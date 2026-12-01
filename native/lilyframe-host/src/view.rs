@@ -539,6 +539,10 @@ pub struct View {
     /// The iframe pressed in (it has the pointer until the release), the one last under the pointer.
     pub(crate) pointer_frame: Option<usize>,
     pub(crate) hover_frame: Option<usize>,
+    /// The page's scripts were told the pointer left the page for one of its iframes (`script_input`).
+    pub(crate) pointer_left_for_frame: bool,
+    /// The page's scripts heard a press not yet released: the pointer is theirs until then, over an iframe too.
+    pub(crate) page_pressed: bool,
     /// An iframe's page: its fonts are reported by the page around it (with its own), not to the host.
     pub(crate) nested: bool,
     pub(crate) own_fonts: Vec<(String, f32)>,
@@ -1028,6 +1032,8 @@ impl View {
             iframe_nodes: None,
             pointer_frame: None,
             hover_frame: None,
+            pointer_left_for_frame: false,
+            page_pressed: false,
             nested: false,
             own_fonts: Vec::new(),
             fonts_changed: false,
@@ -1392,6 +1398,20 @@ impl View {
         root.filter(|&r| self.page.nodes[r].z_index.is_some_and(|z| z < 0))
     }
 
+    /// What is found at a point of the window in a box fixed in it of z-index auto or above (`fixed_at`), when a box of
+    /// the page's scrolled content is painted over it there: that box's topmost node (`hit_test_page`), else None. The
+    /// boxes fixed in the window were found before the rest, as over everything: a backdrop fixed under a dialog, of a
+    /// lower z-index than the dialog's box (absolute, or relative), took every press meant for the dialog, before it
+    /// in the tree or after it. Such a backdrop often closes its dialog when pressed: each press in the dialog closed
+    /// it. (A fixed box of negative z-index: `over_fixed_behind`.)
+    fn over_fixed(&self, n: usize, x: f32, y: f32) -> Option<usize> {
+        let fixed = self.fixed.as_ref().filter(|f| f.contains(&n))?;
+        let other = self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|m| !fixed.contains(&m))?;
+        let mut top = Topmost::default();
+        self.make_top(n, &mut top);
+        self.paints_over(other, &top, &mut Vec::new()).then_some(other)
+    }
+
     /// Whether `n` is a stacking context of its own (as the paint order has it: positioned, fixed, transformed or faded
     /// as a whole, and a context: fixed, transformed, faded, or with an integer z-index), and whether it is painted as
     /// a positioned box at all.
@@ -1416,7 +1436,7 @@ impl View {
     /// (the audit of 7bcff26, F1: 36 ms a hit at 10,000 leaves 400 deep).
     fn over_fixed_behind(&self, found: Option<usize>, x: f32, y: f32) -> Option<usize> {
         let n = found?;
-        let Some(boxed) = self.fixed_behind(n) else { return found };
+        let Some(boxed) = self.fixed_behind(n) else { return self.over_fixed(n, x, y).or(found) };
         let root = self.page.root();
         // The box's stacking context: the nearest box above it that is one (the page's at the root).
         let mut context = self.page.nodes[boxed].parent;

@@ -1773,6 +1773,12 @@ impl Scripts {
         self.call(world, view, "__lily_event", &event) == "prevented"
     }
 
+    /// A press in one of this page's iframes: the user's gesture for this page too (HTML's activation notification gives
+    /// it to the frames around the one pressed in), though the press is the frame's (`script_input`).
+    pub fn activated_by_frame(&mut self) {
+        self.data.borrow_mut().activate();
+    }
+
     /// The window resized: the DOM's viewport (media queries and innerWidth in scripts).
     pub fn viewport(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
         let ratio = view.device_pixel_ratio();

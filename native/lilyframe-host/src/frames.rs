@@ -658,6 +658,16 @@ impl View {
         })
     }
 
+    /// Whether a pointer event at a point of the window (as `pointer` is given it) goes to the page of an iframe of ours
+    /// that shows one: the one pressed in until the release, else the one under it (`iframe_pointer`'s).
+    pub(crate) fn pointer_in_frame(&self, x: f32, y: f32) -> bool {
+        if self.iframes.is_empty() {
+            return false;
+        }
+        let (x, y) = self.page_point(x, y);
+        self.frame_under((x, y), (x - self.bounds.x, y - self.bounds.y)).is_some_and(|n| self.iframes.get(&n).is_some_and(|f| f.view.is_some()))
+    }
+
     fn put_frame(&mut self, n: usize, view: Box<View>, scripts: Option<FrameScripts>) {
         if let Some(f) = self.iframes.get_mut(&n) {
             f.view = Some(view);
