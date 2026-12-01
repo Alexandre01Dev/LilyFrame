@@ -37,6 +37,18 @@ froglight --site examples/FrogletPageLogic/js-twin --hidden --click "88,154;88,1
 
 `--exit-after <s>` ends a run and prints the number of calls into the logic and what they cost.
 
+## Build it for a browser
+
+The same page and logic build to plain HTML, CSS and JavaScript (`frog build --target web`, the C# repository's
+`Docs/froglet/web.md`). Any static server can then serve the folder:
+
+```bash
+frog build --target web examples/FrogletPageLogic/site -o site-web
+```
+
+`site-web/` holds `index.html`, `logic.js` (the logic) and `froglet-page.js` (the page runtime). The section "The same
+logic in a browser" of [docs/froglet-page-logic.md](../../docs/froglet-page-logic.md) has the details.
+
 ## Tests
 
 `native/lilyframe-host/tests/froglet_logic.rs` drives the page through the host's scripts and times one click in
@@ -46,4 +58,12 @@ each twin. Set `FROG_CLI=<frog.exe>` (the test builds the library) or `LFH_FROGL
 ```bash
 cd native/lilyframe-host
 FROG_CLI=... LFH_JSBRIDGE=... cargo test --release --test froglet_logic -- --nocapture --test-threads=1
+```
+
+`native/lilyframe-host/tests/froglet_web.rs` checks that the native and web builds return the same effects, and that
+the browser's page runtime takes and refuses the same effect batches as the host. It needs `FROG_CLI` and Node:
+
+```bash
+cd native/lilyframe-host
+FROG_CLI=... cargo test --test froglet_web -- --nocapture --test-threads=1
 ```
