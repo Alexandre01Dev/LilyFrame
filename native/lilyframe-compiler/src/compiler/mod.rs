@@ -307,8 +307,11 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
         page.tree.intern_styles(&mut styles);
         // Room for a restyling pass's nodes (a hover builds a few, dropped once it is patched): without it the first
         // pass copied the whole tree into one twice as large (15 MB more on big-wikipedia-earth, all of it touched).
-        // Room never used is never in memory.
-        page.tree.nodes.reserve_exact(4096);
+        // As many as the page has, up to 4,096: room never used is never touched, but on Windows a block that large is
+        // committed whole, private bytes for as long as the page (4,096 nodes for a page of 60: 2.9 MB of a tool
+        // window's 40). A small page's pass that builds more grows a small array.
+        let room = page.tree.nodes.len().clamp(16, 4096);
+        page.tree.nodes.reserve_exact(room);
         for c in compilation.computed.values_mut().chain(std::iter::once(&mut compilation.root_parent)) {
             c.style = c.style.interned(&mut styles);
         }
