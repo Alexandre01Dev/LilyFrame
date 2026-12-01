@@ -42,10 +42,13 @@
 
 #include "base/at_exit.h"
 #include "base/check.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
@@ -77,6 +80,7 @@
 #include "net/base/transport_info.h"
 #include "net/base/upload_bytes_element_reader.h"
 #include "net/base/upload_progress.h"
+#include "net/cookies/cookie_store.h"
 #include "net/http/http_connection_info.h"
 #include "net/http/http_network_session.h"
 #include "net/http/http_request_headers.h"
@@ -118,7 +122,7 @@ constexpr std::string_view kTransportHeaders[] = {"Host",     "Connection", "Con
 
 const net::NetworkTrafficAnnotationTag kAnnotation = net::DefineNetworkTrafficAnnotation("lilyframe_net", R"(
     semantics {
-      sender: "lfnet (LilyFrame's network library)"
+      sender: "lfnet, LilyFrame's network library"
       description:
         "A request the application embedding the library made, through lfnet.h. The library adds nothing of its "
         "own: no user agent, no cookie, no referrer."
@@ -138,12 +142,14 @@ void WriteError(char* error, size_t capacity, std::string_view message) {
   if (!error || capacity == 0) {
     return;
   }
+  // SAFETY: lfnet.h: a non-NULL `error` has room for `capacity` bytes.
+  base::span<char> out = UNSAFE_BUFFERS(base::span(error, capacity));
   size_t n = std::min(message.size(), capacity - 1);
   while (n > 0 && n < message.size() && (static_cast<unsigned char>(message[n]) & 0xC0) == 0x80) {
     --n;
   }
-  memcpy(error, message.data(), n);
-  error[n] = '\0';
+  out.copy_prefix_from(base::span(message).first(n));
+  out[n] = '\0';
 }
 
 int Refuse(char* error, size_t capacity, int net_error, std::string_view message) {
@@ -156,7 +162,10 @@ template <typename T>
 T ReadSized(const T* in) {
   T out{};
   if (in) {
-    memcpy(&out, in, std::min<size_t>(in->size, sizeof(T)));
+    // SAFETY: lfnet.h: `in` is the caller's version of T, `in->size` bytes long; no more than sizeof(T) are read.
+    base::span<const uint8_t> given = UNSAFE_BUFFERS(
+        base::span(reinterpret_cast<const uint8_t*>(in), std::min<size_t>(in->size, sizeof(T))));
+    base::byte_span_from_ref(out).copy_prefix_from(given);
   }
   return out;
 }
@@ -191,7 +200,7 @@ lfnet_endpoint EndpointOf(const net::IPEndPoint& at, uint8_t via) {
   } else {
     return e;  // not known: family 0
   }
-  memcpy(e.address, ip.bytes().data(), std::min<size_t>(ip.bytes().size(), sizeof(e.address)));
+  base::span(e.address).copy_prefix_from(ip.bytes().span());  // 4 or 16 bytes
   return e;
 }
 
@@ -235,7 +244,8 @@ struct lfnet_engine {
 };
 
 struct lfnet_request : public base::RefCountedThreadSafe<lfnet_request> {
-  explicit lfnet_request(lfnet_engine* e) : engine(e) {}
+  // Both out of line, after Job: a member's destructor is instantiated where the constructor is defined too.
+  explicit lfnet_request(lfnet_engine* e);
 
   base::Lock lock;
   base::ConditionVariable changed{&lock};
@@ -262,7 +272,8 @@ struct lfnet_request : public base::RefCountedThreadSafe<lfnet_request> {
   // The caller's notify, held while it runs so that destroy waits for one in progress.
   base::Lock notify_lock;
   void (*notify)(void*) GUARDED_BY(notify_lock) = nullptr;
-  void* notify_context GUARDED_BY(notify_lock) = nullptr;
+  // The caller's opaque value, handed back to its notify and never dereferenced: it may not even be a pointer.
+  RAW_PTR_EXCLUSION void* notify_context GUARDED_BY(notify_lock) = nullptr;
 
   const raw_ptr<lfnet_engine> engine;
   // Network thread only: created by lfnet_request_start's task, deleted by lfnet_request_destroy's.
@@ -765,6 +776,8 @@ bool IsTransportHeader(std::string_view name) {
 }  // namespace
 }  // namespace lilyframe_net
 
+lfnet_request::lfnet_request(lfnet_engine* e) : engine(e) {}
+
 lfnet_request::~lfnet_request() {
   DCHECK(!job);
 }
@@ -894,9 +907,12 @@ LFNET_EXPORT int lfnet_request_start(lfnet_engine* engine,
   }
   // One value per name: a repeated name joins the first, ", " or "; " for Cookie (lfnet.h).
   std::vector<std::pair<std::string, std::string>> headers;
-  for (size_t i = 0; o.headers && i < o.header_count; ++i) {
-    std::string name(View(o.headers[i].name, o.headers[i].name_len));
-    std::string value(View(o.headers[i].value, o.headers[i].value_len));
+  // SAFETY: lfnet.h: a non-NULL `headers` points to `header_count` of them.
+  const base::span<const lfnet_header> given_headers =
+      o.headers ? UNSAFE_BUFFERS(base::span(o.headers, o.header_count)) : base::span<const lfnet_header>();
+  for (const lfnet_header& h : given_headers) {
+    std::string name(View(h.name, h.name_len));
+    std::string value(View(h.value, h.value_len));
     if (!net::HttpUtil::IsValidHeaderName(name)) {
       return Refuse(error, error_capacity, net::ERR_INVALID_ARGUMENT,
                     "header \"" + name + "\": the name is not a token");
@@ -939,8 +955,9 @@ LFNET_EXPORT int lfnet_request_start(lfnet_engine* engine,
     p.headers.SetHeader(name, value);
   }
   if (o.body && o.body_len) {
-    const char* b = static_cast<const char*>(o.body);
-    p.body.assign(b, b + o.body_len);
+    // SAFETY: lfnet.h: a non-NULL `body` points to `body_len` bytes.
+    const base::span<const char> given = UNSAFE_BUFFERS(base::span(static_cast<const char*>(o.body), o.body_len));
+    p.body.assign(given.begin(), given.end());
   }
   p.flags = o.flags;
 
@@ -1068,11 +1085,12 @@ LFNET_EXPORT int lfnet_request_read(lfnet_request* r,
       }
       r->changed.TimedWait(left);
     }
-    char* out = static_cast<char*>(buffer);
+    // SAFETY: lfnet.h: `buffer` has room for `capacity` bytes.
+    const base::span<char> out = UNSAFE_BUFFERS(base::span(static_cast<char*>(buffer), capacity));
     while (*got < capacity && !r->body.empty()) {
       const std::string& first = r->body.front();
       const size_t n = std::min(capacity - *got, first.size() - r->offset);
-      memcpy(out + *got, first.data() + r->offset, n);
+      out.subspan(*got, n).copy_from(base::span(first).subspan(r->offset, n));
       *got += n;
       r->offset += n;
       r->buffered -= n;

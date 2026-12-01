@@ -134,13 +134,15 @@ are two ways to get the C ABI.
    binding below speaks it through one module (`api.rs`).
 
 Either way, our directory is added beside Chromium's tree, and `//net` is built as Chrome builds it, with **one
-patch of three lines** (`lfnet/patches/0001-macos-takes-the-ios-icu-alternatives.patch`). Without ICU, `//net` and
+patch of four lines** (`lfnet/patches/0001-macos-takes-the-ios-icu-alternatives.patch`). Without ICU, `//net` and
 `//url` need a platform's replacement for it: Chromium has one for Android (Java) and one for iOS (Foundation), and
 none for macOS, where Chrome always ships ICU (gn stops with `ICU alternative is not implemented for platform`). The
 iOS one needs only CoreFoundation and `//base`, which macOS has too, so the patch makes macOS take it: `IDNToASCII`
 accepts ASCII hosts only (the consumers' WHATWG URLs already hold hosts in Punycode), and charsets convert through
 CoreFoundation. Its third line replaces a `strcmp` the macOS build's unsafe-buffers check refuses with the same
-comparison through `std::string_view`. Each patch is listed in the package's
+comparison through `std::string_view`. Its fourth renames the iOS file's `ToUpper` to `ToUpperUsingLocale`, the
+name `net_string_util.h` has given it since (no build linked that file with NTLM any more, and NTLM upper-cases the
+user name in its hash). Each patch is listed in the package's
 provenance file ([below](#the-package-and-how-it-is-found)).
 
 **Build arguments** start from Cronet's own release arguments (`cr_cronet.py gn --release`):
@@ -211,7 +213,7 @@ ourselves](#building-it-ourselves)), in a directory of ours added beside Chromiu
   It would still lack what LilyFrame needs (the remote endpoint, WebSocket, the verifier and proxy hooks, empty header
   values). More upkeep for less.
 
-So Chromium's tree takes one three-line patch for macOS ([Building it ourselves](#building-it-ourselves)), and the library is current. The ABI is
+So Chromium's tree takes one four-line patch for macOS ([Building it ourselves](#building-it-ourselves)), and the library is current. The ABI is
 [`lfnet.h`](../native/lilyframe-cronet/lfnet/lfnet.h) ([The ABI, `lfnet.h`](#the-abi-lfneth)). The binding and every
 consumer already speak it, over a stand-in until the library is built ([Prototype](#prototype)).
 

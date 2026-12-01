@@ -9,6 +9,11 @@ consumers' WHATWG URLs already hold hosts in Punycode), and charsets convert thr
 The macOS build checks unsafe buffer use (Chromium's unsafe-buffers plugin, -Werror), which refuses the strcmp in
 net_string_util_icu_alternatives_ios.mm: it compares through std::string_view instead, the same comparison.
 
+The iOS file still names its upper-casing ToUpper, which net_string_util.h has since renamed ToUpperUsingLocale (no
+build links iOS's file with NTLM any more): the macOS link needs it, for the user name NTLM upper-cases in its hash
+(net/ntlm/ntlm.cc). The rename alone; it keeps CFStringUppercase with no locale, which also makes the hash the same
+whatever the user's locale, as ntlm.cc's TODO (crbug.com/40674019) asks.
+
 Against chromium/src 159.0.8154.34 (4deb883708d3d25100c5aac2148aafc95dae95ac). Applied in src/ with:
   git apply lilyframe/net/patches/*.patch
 
@@ -26,7 +31,7 @@ index 67db0dea..487022ba 100644
        sources += [ "base/net_string_util_icu_alternatives_ios.mm" ]
      } else {
 diff --git a/net/base/net_string_util_icu_alternatives_ios.mm b/net/base/net_string_util_icu_alternatives_ios.mm
-index 0527191c..9c972c83 100644
+index 0527191c..68e37caa 100644
 --- a/net/base/net_string_util_icu_alternatives_ios.mm
 +++ b/net/base/net_string_util_icu_alternatives_ios.mm
 @@ -20,7 +20,7 @@
@@ -38,6 +43,15 @@ index 0527191c..9c972c83 100644
      *encoding = kCFStringEncodingISOLatin1;
      return true;
    }
+@@ -76,7 +76,7 @@ bool ConvertToUTF16WithSubstitutions(std::string_view text,
+   return false;
+ }
+ 
+-bool ToUpper(std::u16string_view str, std::u16string* output) {
++bool ToUpperUsingLocale(std::u16string_view str, std::u16string* output) {
+   base::apple::ScopedCFTypeRef<CFStringRef> cfstring =
+       base::SysUTF16ToCFStringRef(str);
+   base::apple::ScopedCFTypeRef<CFMutableStringRef> mutable_cfstring(
 diff --git a/url/BUILD.gn b/url/BUILD.gn
 index fccc6c6b..1b6d7b80 100644
 --- a/url/BUILD.gn

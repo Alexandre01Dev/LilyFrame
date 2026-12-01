@@ -13,7 +13,7 @@ unbound-electron talks to) and FrogEngine (P/Invoke). Design, sources and limits
 | `BUILD.gn` | `//lilyframe/net:lfnet`, and the version header | **Draft, never run** |
 | `lfnet_version.h.in` | `LFNET_CHROMIUM_VERSION`, from `//chrome/VERSION` | Draft |
 | `lfnet.gn`, `args.gn`, `gclient_args.gni` | gn's dotfile, the build's args, and the file gclient would generate | **Draft, never run**; checked by `tests/fetch_plan.rs` |
-| `patches/` | Chromium's tree takes one patch, of three lines: macOS uses the iOS replacements for ICU | Applies to the tag |
+| `patches/` | Chromium's tree takes one patch, of four lines: macOS uses the iOS replacements for ICU | Applies to the tag |
 | `more.txt` | The files `--more` adds at 159 for macOS, found by running gn and ninja | Fetched and built with |
 | `fetch-sources.sh` | Downloads the approved sources and toolchain, and records their provenance; `--more` adds what gn names | Not run yet; its plan and `--more` are checked by `tests/fetch_plan.rs` |
 | `lfnet.exports`, `lfnet.lds` | The macOS and Linux export lists (Windows exports what `LFNET_EXPORT` marks) | Checked against `lfnet.h` by `tests/abi.rs` |
@@ -72,6 +72,10 @@ git apply lilyframe/net/patches/*.patch                 # macOS takes the iOS re
 git log -1 --format=%ct > build/util/LASTCHANGE.committime  # the tag's commit time, as gclient's lastchange hook writes it
 # The files gn and ninja also read at this tag (addition C), in one call:
 <LilyFrame>/native/lilyframe-cronet/lfnet/fetch-sources.sh --more ~/RiderProjects/lfnet-159 $(grep -v '^#' lilyframe/net/more.txt)
+# The step after the link reads the library with llvm-otool and llvm-nm, which Chromium ships in a package of its own;
+# Xcode's otool and nm are those same LLVM tools (each says so with --version):
+ln -s "$(xcrun --find otool)" third_party/llvm-build/Release+Asserts/bin/llvm-otool
+ln -s "$(xcrun --find nm)" third_party/llvm-build/Release+Asserts/bin/llvm-nm
 ../gn/gn gen out/lfnet --root=. --dotfile=lilyframe/net/lfnet.gn --args='import("//lilyframe/net/args.gn")'
 ../ninja/ninja -C out/lfnet lilyframe/net:lfnet
 ```
