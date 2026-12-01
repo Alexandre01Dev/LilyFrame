@@ -649,14 +649,24 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     let Some(op) = args.get(0).to_string(scope) else { return };
     let op = op.to_rust_string_lossy(scope);
     let a = args.get(1);
-    let arg = if a.is_undefined() || a.is_null() {
-        String::new()
+    let mut arg = if a.is_undefined() || a.is_null() {
+        Vec::new()
     } else {
         match a.to_string(scope) {
-            Some(s) => s.to_rust_string_lossy(scope),
+            Some(s) => s.to_rust_string_lossy(scope).into_bytes(),
             None => return,
         }
     };
+    // `__lily_host(op, head, bytes)`: a typed array's bytes after the text, as they are, never made text (a canvas's
+    // pixels: 09-host.js's 'canvas.rgba'). lilyjs.c's host_call, the same.
+    if args.length() > 2
+        && let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(2))
+    {
+        let at = arg.len();
+        arg.resize(at + view.byte_length(), 0);
+        let copied = view.copy_contents(&mut arg[at..]);
+        arg.truncate(at + copied);
+    }
     // Which realm asks (lilyjs_calling_realm): known by the context the call comes from, not by the script.
     let (id, kind, _) = current_realm(scope);
     let saved = w.result.take();

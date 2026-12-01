@@ -296,6 +296,49 @@ pub fn host_op_in(realm: i32, op: &str, arg: &str) -> Option<String> {
     with_calling_realm(realm, || host_op(op, arg))
 }
 
+/// Whether an operation's argument ends with bytes as they are (`__lily_host(op, head, bytes)`), for `host_op_bytes`
+/// and never read as text.
+pub fn takes_bytes(op: &str) -> bool {
+    op == "canvas.rgba"
+}
+
+/// A host operation whose argument ends with bytes as they are (`takes_bytes`), answered from the view being run; None:
+/// no answer (the bridge then asks the text one). 'canvas.rgba': a canvas drawn into, its element's id, its bitmap's
+/// width and height, a line break, then its RGBA pixels, which 'canvas' gives in base64 (09-host.js): the base64 made,
+/// its text copied twice and read back took most of each frame for a canvas the size of a sign-in challenge's.
+pub fn host_op_bytes(op: &str, arg: &[u8]) -> Option<String> {
+    if op != "canvas.rgba" {
+        return None;
+    }
+    let (data, view, _) = HOST.with(|h| h.borrow().clone())?;
+    // SAFETY: as in `host_op`: set only for the duration of a call made by `Scripts` with an exclusive borrow of the view.
+    let view = unsafe { &mut *view };
+    if !asked_by_page() {
+        return None;
+    }
+    let line = arg.iter().position(|&b| b == b'\n')?;
+    let mut parts = std::str::from_utf8(&arg[..line]).ok()?.split(' ');
+    let id = parts.next()?.parse::<i32>().ok()?;
+    let (w, h) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
+    let rgba = &arg[line + 1..];
+    if rgba.len() as u64 != w as u64 * h as u64 * 4 {
+        return Some("0".into());
+    }
+    let node = data.borrow().element_node.get(&id).copied();
+    Some(show_canvas(view, id, node, w, h, rgba.to_vec()))
+}
+
+/// A canvas's pixels shown in its box (`View::set_canvas`): "1", or "0" when they are not its width by its height.
+/// Kept in `view.canvases` even before its DOM node is laid out (`display: none`, or created in this turn before
+/// `__lily_mutations` applies): `remap_canvases` binds `canvas_at` as soon as its box appears.
+fn show_canvas(view: &mut View, id: i32, node: Option<usize>, w: u32, h: u32, rgba: Vec<u8>) -> String {
+    if rgba.len() as u64 != w as u64 * h as u64 * 4 {
+        return "0".into();
+    }
+    view.set_canvas(id, node, w, h, rgba);
+    "1".into()
+}
+
 /// Whether the page's own realm asks (not an iframe's, not a worker's).
 fn asked_by_page() -> bool {
     CALLER.with(|c| c.get()) == REALM_PAGE
@@ -690,20 +733,15 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if !page {
                 return None;
             }
-            // A canvas drawn into: its element's id, its bitmap's width and height, its RGBA pixels in base64.
-            // Kept in `view.canvases` even before its DOM node is laid out (`display: none`, or created in this turn
-            // before `__lily_mutations` applies): `remap_canvases` binds `canvas_at` as soon as its box appears, and
-            // returning `"1"` keeps `09-host.js` from disabling `canvasesShown`.
+            // A canvas drawn into: its element's id, its bitmap's width and height, its RGBA pixels in base64 (a bridge
+            // whose host does not take them as they are: `host_op_bytes`). Returning `"1"` keeps `09-host.js` from
+            // disabling `canvasesShown`.
             let mut parts = arg.splitn(4, ' ');
             let id = parts.next()?.parse::<i32>().ok()?;
             let (w, h) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
             let rgba = crate::files::base64_decode(parts.next()?)?;
-            if rgba.len() != w as usize * h as usize * 4 {
-                return Some("0".into());
-            }
             let node = data.element_node.get(&id).copied();
-            view.set_canvas(id, node, w, h, rgba);
-            Some("1".into())
+            Some(show_canvas(view, id, node, w, h, rgba))
         }
         // A page from the web's document.cookie (`cookie.get`: its address) and a cookie its script sets (`cookie.set`:
         // its address, a line, the cookie): its window's session's cookies, which its servers set too, as Chromium's

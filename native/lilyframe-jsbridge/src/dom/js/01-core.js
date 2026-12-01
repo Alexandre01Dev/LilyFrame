@@ -74,6 +74,16 @@
       hostDepth--;
     }
   };
+  // An operation whose argument is `head`, then a typed array's bytes as they are, never made text (`__lily_host`'s third
+  // argument: a canvas's pixels, 09-host.js).
+  const hostCallBytes = (op, head, bytes) => {
+    hostDepth++;
+    try {
+      return host(op, head, bytes);
+    } finally {
+      hostDepth--;
+    }
+  };
   const hostJson = (op, arg) => {
     const r = hostCall(op, arg);
     return r === undefined || r === '' ? undefined : hostParse(r);

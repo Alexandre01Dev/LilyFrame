@@ -452,8 +452,12 @@ elsewhere with `RUSTFLAGS="--cfg lfcrypto_apple_check" cargo check`.
 ## Canvas
 
 A 2D context's bitmap is the bridge's own pixel buffer (`src/dom/js/0864-canvas.js`), straight RGBA as `getImageData`
-gives it; the host is given a bitmap drawn into at the end of a call (`canvas`: host id, width, height, RGBA in base64)
-and shows it in the canvas's box. No second graphics engine: rectangles, image data, images, image patterns, other
+gives it; the host is given a bitmap drawn into at the end of a call and shows it in the canvas's box. Its pixels go
+as they are (`canvas.rgba`: a line of host id, width and height, then the RGBA bytes, `__lily_host`'s third argument
+a typed array whose bytes the engine's glue appends to the text, never made text); a host that does not answer `1`
+to it is given the base64 form instead (`canvas`: host id, width, height, RGBA in base64), and the bridge does not
+ask it again. A sign-in challenge's canvas (1040 x 1140) drawn each frame made some 6 MB of base64 a frame, which
+FrogLight's main thread spent most of its time encoding and decoding. No second graphics engine: rectangles, image data, images, image patterns, other
 canvases and ImageBitmaps are drawn through the current transform (nearest pixel, no antialiasing); paths, text and
 gradients keep their state and draw no pixels. What a script can read back is what it drew.
 

@@ -53,8 +53,10 @@ struct HostState {
     /// viewport's size, in the top page; None: the top page. `raw_frame`: an answer as it is.
     frame: Option<[f64; 8]>,
     raw_frame: Option<String>,
-    /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
-    canvases: Vec<String>,
+    /// What the host was given to show in canvases, as it came: 'canvas.rgba' (the pixels as they are, after a line) or
+    /// 'canvas' (in base64), which a host that refuses the first is given (`refuse_canvas_bytes`, as an older one).
+    canvases: Vec<ShownCanvas>,
+    refuse_canvas_bytes: bool,
     /// An envelope (and its script's source) the host tries to give the world inside each of its calls, as a host
     /// answering script.load with a marker does; and what each try gave: (the realm that asked, lfjs_load_bytecode's
     /// status, lfjs_give_cached_script's).
@@ -80,6 +82,31 @@ struct HostState {
     no_image_size: bool,
     /// What `image.put` was given to keep (address -> base64), as lilyframe-host's WebImages: `image.bytes` gives it back.
     kept_images: std::collections::HashMap<String, String>,
+}
+
+/// A canvas the host was given to show: by which operation, its host id, its bitmap's size, its RGBA pixels.
+#[derive(Clone, Debug, PartialEq)]
+struct ShownCanvas {
+    op: &'static str,
+    id: u32,
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+}
+
+/// The canvas a host was given in an operation's argument ('canvas.rgba': "id w h", a line break, the bytes; 'canvas':
+/// "id w h base64"), as lilyframe-host reads them (scripts.rs).
+fn shown_canvas(op: &'static str, raw: &[u8]) -> ShownCanvas {
+    let (head, rgba) = if op == "canvas.rgba" {
+        let line = raw.iter().position(|&b| b == b'\n').expect("canvas.rgba: a head line");
+        (std::str::from_utf8(&raw[..line]).unwrap().to_string(), raw[line + 1..].to_vec())
+    } else {
+        let text = std::str::from_utf8(raw).unwrap();
+        let (head, b64) = text.rsplit_once(' ').expect("canvas: its pixels");
+        (head.to_string(), media::unbase64(b64))
+    };
+    let n: Vec<u32> = head.split(' ').map(|p| p.parse().unwrap()).collect();
+    ShownCanvas { op, id: n[0], w: n[1], h: n[2], rgba }
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -116,7 +143,18 @@ impl HostState {
 unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
     let state = unsafe { &mut *(user as *mut HostState) };
     let op = unsafe { std::str::from_utf8(std::slice::from_raw_parts(op as *const u8, op_length)).unwrap() };
-    let arg = unsafe { std::str::from_utf8(std::slice::from_raw_parts(arg as *const u8, arg_length)).unwrap() };
+    let raw = if arg.is_null() || arg_length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, arg_length) } };
+    // A canvas's pixels as they are, after a line (09-host.js): bytes, not text.
+    if op == "canvas.rgba" {
+        state.ops.push(op.to_string());
+        state.realms.push((op.to_string(), unsafe { lfjs_calling_realm(js) }));
+        if !state.refuse_canvas_bytes {
+            state.canvases.push(shown_canvas("canvas.rgba", raw));
+            unsafe { lfjs_result(js, c"1".as_ptr(), 1) };
+        }
+        return 0;
+    }
+    let arg = std::str::from_utf8(raw).unwrap();
     let answer = match op {
         _ if {
             state.ops.push(op.to_string());
@@ -217,7 +255,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None
         }
         "canvas" => {
-            state.canvases.push(arg.to_string());
+            state.canvases.push(shown_canvas("canvas", arg.as_bytes()));
             Some("1".to_string())
         }
         "title" => {
@@ -2572,6 +2610,7 @@ fn a_request_forged_at_the_workers_relay_is_checked_again_as_a_workers() {
         ("reflow", "[]", false),
         ("title", "\"forged\"", false),
         ("canvas", "1 1 1 AAAA", false),
+        ("canvas.rgba", "1 1 1\n\u{0}\u{0}\u{0}\u{0}", false),
     ] {
         let (status, text) = crate::workers::serve_forged(bridge, w.js, op, arg);
         assert_eq!(status != 0, refused, "{op}: {status} {text}");

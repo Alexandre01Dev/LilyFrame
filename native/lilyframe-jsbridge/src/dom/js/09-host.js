@@ -98,15 +98,24 @@
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'prop', i: h, n: name, v: value }));
   };
-  // The canvases drawn into during the call: their pixels to the host, which shows them in their boxes ('canvas':
-  // host id, width, height, the RGBA pixels in base64). A host that does not answer is not asked again.
+  // The canvases drawn into during the call: their pixels to the host, which shows them in their boxes. As they are
+  // ('canvas.rgba': host id, width, height and a line break, then the RGBA bytes); a host that does not take them so (no
+  // answer, or not "1": an engine's glue that left the bytes out) is given them in base64 from then on ('canvas': host
+  // id, width, height, the pixels in base64), which a
+  // canvas the size of a sign-in challenge's (1040 x 1140) paid for with most of each frame: base64 made, its text
+  // copied, then read back, some 6 MB a frame. A host that answers neither is not asked again.
   let canvasesShown = !realmParent;
+  let canvasBytes = true;
   function flushCanvases() {
     if (!canvasesShown) { takeCanvases(); return; }
     for (const { element, px, w, h: height } of takeCanvases()) {
       const id = idOf(element);
       const h = id ? N.hostId(id) : NaN;
       if (h !== h || !px || !w || !height || inDocument(id) !== mainDocument) continue;
+      if (canvasBytes) {
+        if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') continue;
+        canvasBytes = false;
+      }
       let b64;
       if (nativeBase64) {
         b64 = nativeBase64(px);
