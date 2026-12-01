@@ -131,6 +131,40 @@ test("a window's page answered with bytes: spooled where its scheme is mirrored,
   assert.equal(out.notFound, 404);
 });
 
+test("a page's subresources whose addresses differ by their query alone are files of their own; its documents keep their path's place", () => {
+  // (Before, the spool named a file by the address's path alone: `/image?id=1` and `/image?id=2` were one file, the one
+  // written last, and the host drew the second picture for both, as a challenge's tiles or a font service's sheets.)
+  const out = probe(`
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { protocol } = require('electron');
+    const internal = require(${JSON.stringify(path.join(ROOT, 'lib', 'electron', 'protocol.cjs'))});
+    const windows = require(${JSON.stringify(path.join(ROOT, 'lib', 'electron', 'windows.cjs'))});
+    protocol.handle('app-q', async (request) => {
+      const url = new URL(request.url);
+      return new Response(url.pathname + url.search, { headers: { 'content-type': 'text/plain' } });
+    });
+    const one = await internal.resolveToFile('app-q://site/image?id=1', { resourceType: 'other' });
+    const two = await internal.resolveToFile('app-q://site/image?id=2', { resourceType: 'other' });
+    const plain = await internal.resolveToFile('app-q://site/image', { resourceType: 'other' });
+    const sheet = await internal.resolveToFile('app-q://site/css/a.css?family=B', { resourceType: 'stylesheet' });
+    const page = await windows.resolvePage('app-q://site/?v=2', { resourceType: 'mainFrame' });
+    const frame = await internal.resolveToFile('app-q://site/frame.html?x=1', { resourceType: 'subFrame' });
+    const site = page.site;
+    const at = (f) => [path.relative(site, f).split(path.sep).join('/'), fs.readFileSync(f, 'utf8')];
+    return { one: at(one), two: at(two), plain: at(plain), sheet: at(sheet), page: [page.page, fs.readFileSync(page.file, 'utf8')], frame: at(frame) };`);
+  assert.equal(out.error, undefined, out.error);
+  assert.equal(out.one[1], '/image?id=1', 'the first picture keeps its bytes');
+  assert.equal(out.two[1], '/image?id=2');
+  assert.notEqual(out.one[0], out.two[0], 'two queries, two files');
+  assert.match(out.one[0], /^image~[0-9a-f]{16}$/);
+  assert.deepEqual(out.plain, ['image', '/image'], 'an address without a query at its path');
+  assert.match(out.sheet[0], /^css\/a~[0-9a-f]{16}\.css$/, 'beside the path, its extension kept');
+  assert.equal(out.sheet[1], '/css/a.css?family=B');
+  assert.deepEqual(out.page, ['index.html?v=2', '/?v=2'], "a window's page at its path's place, its query apart");
+  assert.deepEqual(out.frame, ['frame.html', '/frame.html?x=1'], "an iframe's document too");
+});
+
 const missing = [!froglightPath() && 'FrogLight', process.platform === 'darwin' && !enginePath() && 'the engine', !bridgePath() && 'the JS bridge'].filter(Boolean);
 const skip = missing.length ? `${missing.join(', ')} not built` : false;
 

@@ -237,14 +237,17 @@ function spoolSite(url) {
   const host = u.host || '_';
   if (!/^[a-z][a-z0-9+.-]*$/i.test(scheme) || /[/\\]|^\.\.?$/.test(host)) return null;
   // (A port's colon, and an IPv6 address's, as a name Windows allows: `127.0.0.1!8080`.)
-  return { root: path.join(spoolFolder(), scheme, host.replace(/:/g, '!')), base: `${scheme}://${u.host}`, pathname: u.pathname };
+  return { root: path.join(spoolFolder(), scheme, host.replace(/:/g, '!')), base: `${scheme}://${u.host}`, pathname: u.pathname, search: u.search };
 }
 
 /**
  * The bytes a handler answered for `url`, written where the spool mirrors it (a path ending in `/`: its index.html);
- * where that cannot be (a file where a folder is needed, or the reverse), under the spool's .other folder.
+ * where that cannot be (a file where a folder is needed, or the reverse), under the spool's .other folder. With
+ * `options.query`, an address with a query has a file of its own beside the one its path names (`image~<hash>` for
+ * `/image?id=2`, its extension kept): another resource, as a browser's cache keys it. Only a page's subresource takes
+ * it: a document's address is read back from its place in the mirror (its query kept apart), so it keeps its path's.
  */
-function spool(url, bytes) {
+function spool(url, bytes, options = {}) {
   const site = spoolSite(url);
   if (!site) return null;
   let rel;
@@ -254,7 +257,16 @@ function spool(url, bytes) {
     rel = site.pathname;
   }
   if (rel === '' || rel.endsWith('/')) rel += 'index.html';
-  const file = path.join(site.root, ...rel.split('/').filter((p) => p && p !== '.' && p !== '..'));
+  const names = rel.split('/').filter((p) => p && p !== '.' && p !== '..');
+  // (Before, `/image?id=1` and `/image?id=2` were one file, the one written last: a page's two pictures drawn alike,
+  // the host's store keeping the first one's decoded under that path.)
+  if (options.query && site.search && names.length) {
+    const last = names[names.length - 1];
+    const ext = path.extname(last);
+    const hash = require('node:crypto').createHash('sha256').update(site.search).digest('hex').slice(0, 16);
+    names[names.length - 1] = `${last.slice(0, last.length - ext.length)}~${hash}${ext}`;
+  }
+  const file = path.join(site.root, ...names);
   const inside = path.relative(site.root, file);
   const write = (to) => {
     fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -883,7 +895,10 @@ async function resolveToFile(url, context = null) {
   if (!answer || answer.blocked || answer.failed) return null;
   if (answer.file) return answer.file;
   if (answer.status < 200 || answer.status > 299) return null;
-  return spool(answer.url || url, answer.bytes);
+  // (A page's subresource, by the type it is asked as: an address with a query is a file of its own (`spool`); a window's
+  // page, an iframe's document, and a file asked for no request in particular, at their path's place.)
+  const subresource = !!(context && context.resourceType && !['mainFrame', 'subFrame'].includes(context.resourceType));
+  return spool(answer.url || url, answer.bytes, { query: subresource });
 }
 
 /**
