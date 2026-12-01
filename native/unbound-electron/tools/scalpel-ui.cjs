@@ -3119,6 +3119,9 @@ function parseMenu(argv) {
     else if (a === '--window') o.window = true;
     // (The window's page in Froglet, scalpel v2: scalpel-window/v2.html and logic.flet, beside v1's index.html.)
     else if (a === '--v2') o.v2 = true;
+    // (Scalpel v3: scalpel-window/v3/scalpel.html, its logic a Froglet script beside it, scalpel.flet, sent the views
+    // as JSON.)
+    else if (a === '--v3') o.v3 = true;
     else if (a === '--pid' || a === '--every' || a === '--top') {
       const n = Number(argv[++i]);
       if (!Number.isFinite(n) || n <= 0 || (a !== '--every' && !Number.isInteger(n))) throw new Error(`${a} needs a positive number`);
@@ -3139,7 +3142,7 @@ function parseMenu(argv) {
       const given = a === '--user-agent' ? argv[++i] : a.slice('--user-agent='.length);
       if (given === undefined || given.startsWith('--')) throw new Error("--user-agent needs a value (an empty one: LilyFrame's own)");
       o.userAgent = runSettings.textOf(runSettings.USER_AGENT.id, given).trim();
-    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --v2, --pid, --every, --json, --top, --theme, --lang, --user-agent)`);
+    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --v2, --v3, --pid, --every, --json, --top, --theme, --lang, --user-agent)`);
   }
   return o;
 }
@@ -3230,7 +3233,8 @@ function openWindow(options = {}, argv = []) {
   if (icons.length) env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, icons);
   // (scalpel v2, --v2 or SCALPEL_WINDOW_V2=1: its page's logic is native Froglet (scalpel-window/logic.flet), which
   // FrogLight loads only under the user's froglet-native grant; launching scalpel is that grant, for its own window.)
-  if (argv.includes('--v2') || process.env.SCALPEL_WINDOW_V2 === '1') env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, ['--grant', 'froglet-native']);
+  // (scalpel v3, --v3 or SCALPEL_WINDOW_V3=1, the same: its script beside the page, v3/scalpel.flet, is native Froglet.)
+  if (argv.includes('--v2') || process.env.SCALPEL_WINDOW_V2 === '1' || argv.includes('--v3') || process.env.SCALPEL_WINDOW_V3 === '1') env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, ['--grant', 'froglet-native']);
   const windowArgv = [launcher, path.join(__dirname, 'scalpel-window'), ...args];
   if (windowInProcess()) {
     // The launcher as `node <launcher> <app> <args>` would run it: its arguments and environment, then the app's main

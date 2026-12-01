@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scalpel</title>
+<!-- scalpel v3: v1's window (../index.html) as a plain page, its look in scalpel.css (v1's style sheet) and its logic in
+     scalpel.flet, a Froglet script beside it as JavaScript would be: it finds the elements below, fills them, clones the
+     templates at the end of the body and listens to the page's events (std.dom). The main process sends each pane's
+     view as JSON, as it sends v1 its objects. Natively the script is built to ../.lily/froglet/scalpel.dll
+     (`frog build --lib v3/scalpel.flet -o .lily/froglet`); for a browser, `frog build --target web`. -->
+<link rel="manifest" href="../manifest.json">
+<link rel="stylesheet" href="scalpel.css">
+</head>
+<body>
+<header>
+  <div class="glow" id="glow-a"></div><div class="glow" id="glow-b"></div>
+  <div class="top">
+    <div class="brand"><img class="mark" src="../icons/scalpel-64.png" alt="">Scalpel</div>
+    <div class="crumbs" data-r="crumbs" id="bar-crumbs"></div>
+    <div class="status" data-r="status" id="bar-status"></div>
+    <span class="topgap"></span>
+    <div class="splits" id="splits"><button data-split="row" title="Split side by side"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M8 2.7v10.6"/></svg></button><button data-split="column" title="Split one above the other"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M1.7 8h12.6"/></svg></button></div>
+    <div class="seg theme" id="theme" title="The window's theme (d)"><button data-theme="auto"><span class="disc"></span><span>Auto</span></button><button data-theme="light"><span class="disc"></span><span>Light</span></button><button data-theme="dark"><span class="disc"></span><span>Dark</span></button></div>
+    <div class="lang"><button class="langbtn" id="langbtn" aria-haspopup="menu" aria-expanded="false" title="The interface's language (L)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class="code" id="langcode">EN</span><span class="caret">▼</span></button><div class="langmenu" id="langmenu" role="menu" hidden></div></div>
+  </div>
+  <div class="tools" data-r="tools" id="bar-tools"></div>
+</header>
+<div id="tiling"></div>
+<footer><div class="keys" id="keys"></div></footer>
+
+<!-- A pane, when there are several: its own bar (grip, crumbs, status, close, tools), its message and its screen. -->
+<template id="t-zone"><section class="zone"><div class="zin"><div class="zhead"><div class="glow"></div><div class="glow"></div><div class="ztop"><button class="zgrip" title="Drag to move this pane (or ⌃ and drag anywhere in it)"><svg viewBox="0 0 8 14" fill="currentColor"><circle cx="2" cy="2" r="1.25"/><circle cx="6" cy="2" r="1.25"/><circle cx="2" cy="7" r="1.25"/><circle cx="6" cy="7" r="1.25"/><circle cx="2" cy="12" r="1.25"/><circle cx="6" cy="12" r="1.25"/></svg></button><div class="crumbs" data-r="crumbs"></div><div class="status" data-r="status"></div><button class="zclose" title="Close this pane"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.6 4.6l6.8 6.8M11.4 4.6l-6.8 6.8"/></svg></button></div><div class="tools" data-r="tools"></div></div><div data-r="message"></div><main data-r="main"></main></div></section></template>
+
+<!-- The bar's pieces. -->
+<template id="t-back"><button class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg></button></template>
+<template id="t-save"><button class="tool" data-key="s"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4v7.4M4.9 6.9 8 10l3.1-3.1M2.8 11.4v1.3c0 .6.5 1.1 1.1 1.1h8.2c.6 0 1.1-.5 1.1-1.1v-1.3"/></svg>JSON<kbd>s</kbd></button></template>
+<template id="t-stepper"><div class="stepper"><button data-key="-">−</button><span class="every"></span><button data-key="+">+</button></div></template>
+<template id="t-seg"><div class="seg"><button class="role"></button><button class="group"></button></div></template>
+<!-- A text alone (cloned, then given its words): what goes before an element inside another. -->
+<template id="t-text"></template>
+
+<!-- The running trees. -->
+<template id="t-trees"><div class="card"><div class="title"></div><div class="body" style="padding:8px 0 0"><div class="list"></div><div class="pidrow"><span class="muted"></span><input inputmode="numeric" placeholder="12345"><button class="tool pidgo"></button></div></div></div></template>
+<template id="t-item"><div class="item"><span class="n"></span><span class="kind"><span class="badge"></span></span><span class="name"></span><span class="br"></span><span class="label"></span><span class="procs"><b class="num"></b></span><span class="num cpu"></span><span class="num mem"><span class="v"></span></span><span class="go"></span></div></template>
+
+<!-- A tree. -->
+<template id="t-measure"><button class="measure"><span class="ml"></span><span class="mv"></span></button></template>
+<template id="t-summary"><div class="card"><div class="summary"><div class="total"><div class="big"></div><div class="what"></div></div><div class="stack-wrap"><div class="stack"></div><div class="legend"></div></div></div></div></template>
+<template id="t-rows"><div class="card"><div class="tree-head"><span style="flex:1"></span><span class="num unit"></span><span class="num col-share"></span><span class="col-bar"></span></div></div></template>
+<template id="t-row"><div class="row"><span class="what"><span class="twisty"></span><span class="label"></span></span><span class="num value"></span><span class="num col-share"></span><span class="col-bar"><div class="track"><div class="fill"></div></div></span></div></template>
+
+<script type="application/froglet" src="scalpel.flet"></script>
+</body>
+</html>

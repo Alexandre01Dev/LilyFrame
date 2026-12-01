@@ -1,0 +1,10 @@
+// std.platform natively: a library attached to a page answers what the page's root says (data-platform and
+// data-form-factor), which the host sets from the device it runs on, so that the logic and the page's CSS agree.
+include std.dom;
+include std.platform as platform;
+
+export fun start() {
+    const root = document.documentElement;
+    console.log(platform.name() + " " + platform.form() + " " + str(platform.isMobile()));
+    console.log((root.getAttribute("data-platform") ?? "") + " " + (root.getAttribute("data-form-factor") ?? ""));
+}

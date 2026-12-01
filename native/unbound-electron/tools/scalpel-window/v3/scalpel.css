@@ -1,0 +1,763 @@
+  :root {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --panel-2: #f9fafb;
+    --text: #1b2130;
+    --muted: #6a7386;
+    --faint: #9aa2b2;
+    --line: #e4e7ec;
+    --line-2: #eef0f3;
+    --accent: #3d63dd;
+    --accent-soft: #e8eefc;
+    --sel: #dfe7fb;
+    --track: #eef0f4;
+    --up: #c2412d;
+    --down: #1f8a4c;
+    --warn-bg: #fff6e0;
+    --warn: #8a5a00;
+    --g-js: #e08a00;
+    --g-dom: #7c4ddb;
+    --g-native: #2f6fe0;
+    --g-graphics: #12a07a;
+    --g-code: #5f6f86;
+    --g-files: #0f97b5;
+    --g-stacks: #d3437d;
+    --g-tables: #6a9a12;
+    --g-other: #a0a7b4;
+    --k-unbound: #3d63dd;
+    --k-froglight: #12a07a;
+    --k-electron: #7c4ddb;
+    --k-chromium: #c2560f;
+    --k-pid: #5f6f86;
+    --k-picked: #b5651d;
+    --sb-thumb: #c9ced8;
+    --sb-thumb-hover: #a3abba;
+    --sb-thumb-active: #8c95a6;
+    --mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
+  }
+  /* the dark theme: chosen (data-theme, set by the page from the window's choice), or the system's before one arrives */
+  :root[data-theme="dark"] {
+      --bg: #14161b;
+      --panel: #1c1f26;
+      --panel-2: #20242c;
+      --text: #e6e9ef;
+      --muted: #9aa3b5;
+      --faint: #6d7586;
+      --line: #2d323c;
+      --line-2: #262a33;
+      --accent: #7b9bff;
+      --accent-soft: #263255;
+      --sel: #2a3557;
+      --track: #262a33;
+      --up: #ff8a73;
+      --down: #5fd08f;
+      --warn-bg: #3a2f14;
+      --warn: #f3c86b;
+      --g-js: #f5a524;
+      --g-dom: #a585ff;
+      --g-native: #64a0ff;
+      --g-graphics: #3fd0a4;
+      --g-code: #93a3bb;
+      --g-files: #3cc4e2;
+      --g-stacks: #ff74aa;
+      --g-tables: #a6d64a;
+      --g-other: #737b8a;
+      --k-unbound: #7b9bff;
+      --k-froglight: #3fd0a4;
+      --k-electron: #a585ff;
+      --k-chromium: #f0894a;
+      --k-pid: #93a3bb;
+      --k-picked: #e8a15a;
+      --sb-thumb: #3a404c;
+      --sb-thumb-hover: #525a69;
+      --sb-thumb-active: #646d7e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+      --bg: #14161b;
+      --panel: #1c1f26;
+      --panel-2: #20242c;
+      --text: #e6e9ef;
+      --muted: #9aa3b5;
+      --faint: #6d7586;
+      --line: #2d323c;
+      --line-2: #262a33;
+      --accent: #7b9bff;
+      --accent-soft: #263255;
+      --sel: #2a3557;
+      --track: #262a33;
+      --up: #ff8a73;
+      --down: #5fd08f;
+      --warn-bg: #3a2f14;
+      --warn: #f3c86b;
+      --g-js: #f5a524;
+      --g-dom: #a585ff;
+      --g-native: #64a0ff;
+      --g-graphics: #3fd0a4;
+      --g-code: #93a3bb;
+      --g-files: #3cc4e2;
+      --g-stacks: #ff74aa;
+      --g-tables: #a6d64a;
+      --g-other: #737b8a;
+      --k-unbound: #7b9bff;
+      --k-froglight: #3fd0a4;
+      --k-electron: #a585ff;
+      --k-chromium: #f0894a;
+      --k-pid: #93a3bb;
+      --k-picked: #e8a15a;
+      --sb-thumb: #3a404c;
+      --sb-thumb-hover: #525a69;
+      --sb-thumb-active: #646d7e;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  button { font: inherit; color: inherit; }
+
+  :root { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  /* The scrollbars: the same thin bar on every platform (as macOS draws it, not Windows' with its arrows), in the
+     theme's colours: 10 pixels of gutter, the thumb 6 wide inside its transparent border, rounded, no track. Only
+     ::-webkit-scrollbar: scrollbar-width or scrollbar-color would win over it (Chromium 121 and later, FrogLight too). */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--sb-thumb); border: 2px solid transparent; border-radius: 5px; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--sb-thumb-hover); background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:active { background: var(--sb-thumb-active); background-clip: padding-box; }
+  /* (On the dark theme the badges' colours are light: their text dark.) */
+  :root[data-theme="dark"] .badge { color: #10131a; }
+
+  /* ---- the bar on top: the window's title bar too (no system one). Its first row is 48 pixels from the window's top,
+     the window's buttons centred in it, and keeps clear of them: env(titlebar-area-*) says where they are (macOS: on
+     the left, x past them; Windows, Linux: on the right, the area's width short of them; nothing without them). A
+     press on the header drags the window, but on what is pressed for something else: its buttons, its fields, a crumb
+     that goes back, the language's menu. What only says something (the brand, the crumb of where one is, the status's
+     pills, the gaps between tools) drags it, as a title does: the last region under the pointer decides, and a no-drag
+     one there would keep the press for the page, which does nothing with it. ---- */
+  header {
+    flex: none;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    padding: 10px 18px 10px;
+    app-region: drag;
+    -webkit-app-region: drag;
+  }
+  header button, header input, header .crumb, header .langmenu { app-region: no-drag; -webkit-app-region: no-drag; }
+  header .crumbs .crumb.last { app-region: drag; -webkit-app-region: drag; }
+
+  /* ---- the glow: where one is, as a gradient behind the bar. The trees' accent; a tree's own colour (what it runs
+     on: FrogLight, Electron, Chromium…); a comparison's two, the first tree's on the left, the second's on the right;
+     the warning's while an unbound run is offered. Two layers: the new one fades in over the old, which then takes the
+     next. Short, as FrogLight draws every frame while something moves. ---- */
+  /* (The bar above the panes, its language menu over them: nothing in it clipped, the glow being its own size.) */
+  header { position: relative; z-index: 10; }
+  header > .top, header > .tools { position: relative; z-index: 1; }
+  header > .top { z-index: 2; }
+  .glow { position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 0; pointer-events: none; opacity: 0; transition: opacity 0.35s ease; }
+  .glow.on { opacity: 0.2; }
+  :root[data-theme="dark"] .glow.on { opacity: 0.3; }
+
+  /* ---- the split: two trees side by side, each its own lines and selection; the one the keys move in brighter, its
+     colour along its top. ---- */
+  main.split-main { display: flex; flex-direction: column; overflow: hidden; }
+  .split { flex: 1; min-height: 0; display: flex; gap: 12px; }
+  .pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; opacity: 0.72; transition: opacity 0.2s ease; position: relative; }
+  .pane.focused { opacity: 1; border-color: var(--tint); }
+  .pane .tintbar { position: absolute; left: 0; top: 0; right: 0; height: 3px; opacity: 0.35; }
+  .pane.focused .tintbar { opacity: 1; }
+  .pane .shade { position: absolute; left: 0; top: 0; right: 0; height: 96px; opacity: 0.07; pointer-events: none; }
+  .pane.focused .shade { opacity: 0.13; }
+  :root[data-theme="dark"] .pane.focused .shade { opacity: 0.2; }
+  .pane-head { position: relative; padding: 13px 14px 10px; display: flex; gap: 14px; align-items: center; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .pane-head .big { font-size: 24px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; white-space: nowrap; }
+  .pane-head .big small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .pane-head .who { min-width: 0; flex: 1; }
+  .pane-head .name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pane-head .what { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .pane-head .side { font: 600 10.5px var(--mono); color: var(--tint); border: 1px solid var(--tint); border-radius: 4px; padding: 1px 5px; flex: none; }
+  .pane .stack { margin: 10px 14px 0; height: 10px; position: relative; flex: none; }
+  .pane .rows { flex: 1; min-height: 0; overflow: auto; position: relative; margin-top: 8px; }
+  .pane .tree-head { position: relative; }
+  .pane .col-bar { width: 96px; }
+  .pane .row.sel { background: var(--panel-2); }
+  .pane.focused .row.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--tint); }
+  .top {
+    display: flex; align-items: center; gap: 14px; min-height: 28px;
+    padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px);
+  }
+  .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+  .brand .mark { width: 24px; height: 24px; margin: 0 -2px 0 -4px; }
+  .crumbs { display: flex; align-items: center; gap: 6px; color: var(--muted); min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; }
+  .crumbs .crumb { padding: 2px 6px; border-radius: 5px; cursor: pointer; }
+  .crumbs .crumb:hover { background: var(--line-2); color: var(--text); }
+  .crumbs .crumb.last { color: var(--text); font-weight: 600; cursor: default; }
+  .crumbs .crumb.last:hover { background: none; }
+  .crumbs .sep { color: var(--faint); }
+  /* (Back, before the crumbs wherever there is somewhere to go back to: the earlier crumbs say where, but a pane too
+     narrow for them shows its last alone, and back is where a hand looks first.) */
+  .crumbs .back { flex: none; width: 20px; height: 24px; margin-right: -6px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .crumbs .back:hover { background: var(--line-2); color: var(--text); }
+  .crumbs .back:active { transform: translateX(-1px); }
+  .crumbs .back svg { width: 14px; height: 14px; }
+  .status { display: flex; gap: 6px; align-items: center; flex: none; }
+  .seg.theme { height: 24px; margin-left: 6px; }
+  .seg.theme button { padding: 0 9px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+  .seg.theme button.on { color: var(--accent); }
+  .seg.theme .disc { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; }
+  .seg.theme [data-theme="auto"] .disc { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+  .seg.theme [data-theme="dark"] .disc { background: currentColor; }
+  /* the language: a button with the current one's code, a menu of the five, each in its own words */
+  .lang { position: relative; flex: none; }
+  .langbtn { height: 24px; display: flex; align-items: center; gap: 5px; padding: 0 8px 0 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--muted); font-size: 12px; cursor: pointer; }
+  .langbtn:hover, .langbtn[aria-expanded="true"] { border-color: var(--faint); color: var(--text); }
+  .langbtn svg { width: 13px; height: 13px; flex: none; }
+  .langbtn .code { font-weight: 600; letter-spacing: 0.02em; }
+  .langbtn .caret { font-size: 8px; color: var(--faint); margin-left: 1px; }
+  /* (Splitting the pane with the keys: the window's own control, beside the theme and the language; side by side or
+     one above the other.) */
+  .splits { flex: none; display: flex; height: 24px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden; }
+  .splits button { width: 30px; height: 100%; padding: 0; border: 0; background: none; color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .splits button + button { border-left: 1px solid var(--line); }
+  .splits button:hover { background: var(--line-2); color: var(--text); }
+  .splits svg { width: 15px; height: 15px; flex: none; }
+  .topgap { display: none; }
+  .glow.instant { transition: none; }
+  .langmenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 200px; padding: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 30px rgba(16, 22, 36, 0.14), 0 1px 3px rgba(16, 22, 36, 0.08); app-region: no-drag; -webkit-app-region: no-drag; }
+  :root[data-theme="dark"] .langmenu { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4); }
+  .langmenu[hidden] { display: none; }
+  .langmenu button { display: flex; width: 100%; align-items: center; gap: 10px; border: 0; background: none; padding: 6px 9px; border-radius: 6px; cursor: pointer; text-align: left; }
+  .langmenu button:hover, .langmenu button:focus { background: var(--line-2); outline: none; }
+  .langmenu button.on { color: var(--accent); font-weight: 600; }
+  .langmenu .code { font: 10.5px var(--mono); color: var(--faint); width: 18px; }
+  .langmenu button.on .code { color: var(--accent); }
+  .langmenu .check { margin-left: auto; width: 12px; text-align: right; }
+  .langmenu .foot { margin: 4px 0 0; padding: 7px 9px 3px; border-top: 1px solid var(--line-2); color: var(--faint); font-size: 11.5px; }
+  .langmenu .foot kbd { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--panel-2); margin-right: 5px; }
+  .pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--line-2); color: var(--muted); white-space: nowrap; }
+  .pill.live { background: var(--accent-soft); color: var(--accent); }
+  .pill.mark { background: var(--warn-bg); color: var(--warn); }
+  .pill.gone { background: var(--up); color: #fff; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
+  .busy .dot { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.25; } }
+
+  .tools { display: flex; gap: 5px; margin-top: 9px; flex-wrap: wrap; align-items: center; }
+  .tool svg { width: 13px; height: 13px; flex: none; margin-right: -1px; }
+  .tool {
+    border: 1px solid var(--line);
+    background: var(--panel);
+    border-radius: 6px;
+    padding: 3px 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+  }
+  .tool:hover { border-color: var(--faint); }
+  .tool.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .tool[disabled] { opacity: 0.45; cursor: default; }
+  .tool kbd, .keys kbd {
+    font: 11px var(--mono);
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    padding: 0 4px;
+    background: var(--panel-2);
+  }
+  .tools .gap { flex: 1; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; height: 26px; }
+  .seg button { border: 0; background: var(--panel); padding: 0 10px; cursor: pointer; }
+  .seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .stepper { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 6px; height: 26px; }
+  .stepper button { border: 0; background: none; width: 24px; height: 24px; cursor: pointer; color: var(--muted); }
+  .stepper span { padding: 0 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+  .message { margin: 12px 18px 0; padding: 7px 12px; border-radius: 7px; background: var(--accent-soft); color: var(--text); flex: none; }
+
+  /* ---- the screen ---- */
+  main { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px 18px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; }
+  .card > .title { padding: 10px 14px 0; font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
+  .card > .title .sub { font-weight: 400; color: var(--muted); }
+  .card .body { padding: 10px 14px 12px; }
+  .num { font-family: var(--mono); font-size: 12px; text-align: right; white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .faint { color: var(--faint); }
+  .empty { padding: 28px; text-align: center; color: var(--muted); }
+
+  /* the summary: the total, the groups' bar, its legend */
+  .summary { display: flex; gap: 22px; align-items: center; padding: 14px; }
+  .total { flex: none; min-width: 150px; }
+  .total .big { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
+  .total .big small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .total .what { color: var(--muted); margin-top: 3px; }
+  .stack-wrap { flex: 1; min-width: 0; }
+  .stack { display: flex; height: 16px; border-radius: 5px; overflow: hidden; background: var(--track); }
+  .stack div { height: 100%; }
+  .stack div + div { border-left: 1px solid var(--panel); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 9px; }
+  .legend span { white-space: nowrap; }
+  .legend b { font-weight: 600; font-family: var(--mono); font-size: 12px; margin-left: 4px; }
+  .legend i { font-style: normal; color: var(--faint); font-family: var(--mono); font-size: 11px; margin-left: 4px; }
+  .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+
+  /* tables */
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: right; font-weight: 500; color: var(--muted); font-size: 12px; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th.l, td.l { text-align: left; }
+  td { padding: 4px 8px; border-bottom: 1px solid var(--line-2); }
+  tr.all td { font-weight: 600; border-bottom: 0; border-top: 1px solid var(--line); }
+  tr.sel td { background: var(--sel); }
+  tbody tr:hover td { background: var(--panel-2); }
+  tbody tr.sel:hover td { background: var(--sel); }
+  .delta.up { color: var(--up); }
+  .delta.down { color: var(--down); }
+
+  /* the spark tree */
+  .tree-head, .row { display: flex; align-items: center; gap: 10px; padding: 0 14px; }
+  .tree-head { color: var(--muted); font-size: 12px; height: 30px; border-bottom: 1px solid var(--line); }
+  .row { height: 26px; cursor: pointer; border-bottom: 1px solid var(--line-2); }
+  .row:hover { background: var(--panel-2); }
+  .row.sel { background: var(--sel); }
+  .row .what { flex: 1; min-width: 0; display: flex; align-items: center; white-space: nowrap; overflow: hidden; }
+  .row .twisty { width: 18px; flex: none; color: var(--muted); font-size: 13px; text-align: center; }
+  .row .key { font: 10px var(--mono); color: var(--faint); border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; margin-right: 6px; }
+  .row .label { overflow: hidden; text-overflow: ellipsis; }
+  .row .note { color: var(--faint); margin-left: 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+  .row.k-tree .label, .row.k-role .label { font-weight: 600; }
+  .row.k-group .label { font-weight: 550; }
+  .col-mb { width: 74px; flex: none; }
+  .col-share { width: 54px; flex: none; color: var(--muted); }
+  .col-bar { width: 190px; flex: none; }
+  .col-delta { width: 70px; flex: none; }
+  .track { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .fill { height: 100%; border-radius: 4px; background: var(--accent); min-width: 1px; }
+
+  /* the measures: what the tree is sized by */
+  .measures { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .measure { flex: 1 1 0; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 5px 11px 6px; cursor: pointer; text-align: left; min-width: 92px; }
+  .measure:hover { border-color: var(--faint); }
+  .measure.on { background: var(--accent-soft); border-color: var(--accent); }
+  .measure .ml { display: block; font-size: 11.5px; color: var(--muted); }
+  .measure.on .ml { color: var(--accent); font-weight: 600; }
+  .measure .mv { display: block; font: 600 13px var(--mono); margin-top: 1px; }
+  .measure.off .mv { color: var(--faint); font-weight: 400; }
+  .machine { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .about { color: var(--muted); margin: -4px 2px 12px; max-width: 900px; }
+  .about b { color: var(--text); font-weight: 600; }
+  .columns { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0 0 10px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font-size: 12px; }
+  .columns dt { font-weight: 600; }
+  .columns dd { margin: 0; color: var(--muted); }
+  td .why { display: block; color: var(--faint); font-size: 11.5px; max-width: 520px; white-space: normal; }
+  .col-val { width: 92px; flex: none; }
+
+  /* small graphs: the last samples, a bar each, the newest on the right */
+  .spark { display: flex; align-items: flex-end; justify-content: flex-end; gap: 1px; height: 16px; }
+  .spark i { flex: 1 1 0; min-width: 1px; background: currentColor; opacity: 0.45; border-radius: 1px 1px 0 0; }
+  .spark i.n { background: none; }
+  .spark i.e { background: var(--line); opacity: 1; height: 2px; border-radius: 0; }
+  .spark i:last-child { opacity: 1; }
+  .col-trend { width: 96px; flex: none; }
+  .measure .spark { height: 14px; margin-top: 5px; color: var(--faint); }
+  .measure.on .spark { color: var(--accent); }
+  .trendcol { flex: none; width: 260px; align-self: stretch; display: flex; flex-direction: column; justify-content: flex-end; border-left: 1px solid var(--line-2); padding-left: 18px; }
+  .trendcol .spark { height: 52px; color: var(--accent); }
+  .trendcol .axis { display: flex; justify-content: space-between; gap: 8px; color: var(--faint); font-size: 11px; margin-top: 4px; white-space: nowrap; }
+  .trendcol .head { color: var(--muted); font-size: 12px; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
+  .trendcol .head b { color: var(--text); font: 600 12px var(--mono); }
+  .trendcol .wait { color: var(--faint); font-size: 12px; }
+  .gauge-wrap { display: flex; flex-direction: column; gap: 3px; }
+  .gauge { display: flex; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .gauge div { height: 100%; }
+  .gauge div + div { border-left: 1px solid var(--panel); }
+  .gauge-of { color: var(--faint); font-size: 11px; white-space: nowrap; }
+  .gauge-of b { color: var(--muted); font: 600 11px var(--mono); margin-right: 4px; }
+
+  /* beyond memory: a tile a measure, its value first */
+  .card > .title .explain { margin-left: auto; align-self: center; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 10px; }
+  .tile { border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 9px; padding: 10px 12px 10px; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .tile .tl { color: var(--muted); font-size: 12px; }
+  .tile .tv { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* (Three lines kept for the details, the most a measure has, so the graphs line up across a row.) */
+  .tile .tds { display: flex; flex-direction: column; gap: 1px; min-height: calc(3 * 12px * 1.35 + 2px); }
+  .tile .td { color: var(--muted); font-size: 12px; line-height: 1.35; }
+  .tile .spark { height: 26px; color: var(--accent); padding-top: 4px; }
+  .tile .why { color: var(--faint); font-size: 11.5px; line-height: 1.4; border-top: 1px solid var(--line); padding-top: 7px; }
+  .tile.idle .tv { color: var(--faint); font-weight: 500; }
+  .tile.idle .spark { color: var(--faint); }
+  /* frames: what a FrogLight window says it draws (FROGLIGHT_STATS) */
+  .fbar { position: relative; height: 10px; border-radius: 3px; background: var(--track); }
+  .fbar .fstack { display: flex; height: 100%; border-radius: 3px; overflow: hidden; min-width: 2px; }
+  .fbar .fstack div { height: 100%; }
+  .fbar .fstack div + div { border-left: 1px solid var(--panel); }
+  .fbar .budget { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 1.5px dashed var(--up); opacity: 0.8; }
+  .miss { display: inline-block; font: 600 10.5px var(--mono); padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+  .miss.hard { background: var(--up); color: var(--panel); }
+  .miss.soft { color: var(--up); border: 1px solid var(--up); }
+  .miss.quiet { color: var(--faint); border: 1px solid var(--line); font-weight: 500; }
+  .stale { color: var(--warn); background: var(--warn-bg); border-radius: 5px; padding: 1px 7px; font-size: 12px; }
+  .brief { display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; }
+  .brief + .brief { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-2); }
+  .brief .who { font-weight: 600; }
+  .brief .spark { width: 140px; height: 18px; color: var(--accent); }
+  .frames-stages { margin: 12px 0 2px; }
+  .ftitle { display: flex; align-items: baseline; gap: 8px; font-weight: 600; padding: 16px 0 6px; }
+  .ftitle .sub { font-weight: 400; color: var(--muted); }
+  .frames-stages .head { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  td.frames-bar { width: 32%; min-width: 160px; }
+  .notyours { margin: 0 0 10px; padding: 7px 11px; border-radius: 7px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; }
+
+  /* the trees running */
+  .list .item { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
+  .list .item:hover { background: var(--panel-2); }
+  .list .item.sel { background: var(--sel); }
+  .list .n { width: 20px; flex: none; font: 11px var(--mono); color: var(--faint); text-align: center; }
+  .list .kind { width: 236px; flex: none; display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .badge { flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; color: #fff; white-space: nowrap; }
+  .tag { flex: none; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .tag.native { border-color: var(--k-froglight); color: var(--k-froglight); }
+  .tag.bridge { border-color: var(--g-js); color: var(--g-js); }
+  /* (Scalpel's own tree, in the list beside the others: said in the accent, filled, so it is found at a glance.) */
+  .tag.self { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .item.self .name { color: var(--muted); }
+  .tag.exp { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); text-transform: uppercase; letter-spacing: 0.04em; font-size: 9.5px; }
+  .list .name { font-weight: 600; min-width: 150px; }
+  .list .go { flex: none; width: 124px; display: flex; justify-content: flex-end; }
+  .tool.mini { height: 22px; padding: 1px 7px; font-size: 12px; gap: 5px; }
+  .list .label { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list .num { width: 96px; flex: none; }
+  .list .mem { width: 140px; flex: none; display: flex; align-items: baseline; white-space: nowrap; }
+  .list .mem .v { width: 74px; text-align: right; }
+  .list .mem .whole, .list .mem .rss { margin-left: 5px; }
+  .list .mem .rss { color: var(--faint); font-size: 11px; }
+  .list .procs { width: 110px; flex: none; text-align: right; color: var(--muted); }
+  .list .procs .num { width: auto; font-weight: 600; color: var(--text); margin-right: 3px; }
+  .list .cpu { width: 64px; flex: none; color: var(--muted); }
+  .pidrow { display: flex; gap: 8px; align-items: center; padding: 12px 14px; }
+  .pidrow input {
+    font: 13px var(--mono);
+    width: 140px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--text);
+    outline: none;
+  }
+  .pidrow input:focus { border-color: var(--accent); }
+  .hint { color: var(--faint); font-size: 12px; padding: 0 14px 12px; }
+
+  /* processes picked by hand */
+  .pickbar { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .pickbar input {
+    font-size: 13px;
+    width: 320px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--text);
+    outline: none;
+  }
+  .pickbar input:focus { border-color: var(--accent); }
+  .pickbar .count { color: var(--muted); }
+  .pickbar .count b { color: var(--text); font-weight: 600; }
+  .plist .ghead { display: flex; align-items: center; padding: 12px 14px 5px; font-size: 11.5px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line-2); }
+  .plist .ghead .sw { border-radius: 50%; }
+  .plist .ghead i { font-style: normal; font-weight: 400; color: var(--faint); margin-left: 8px; }
+  .plist .prow { display: flex; align-items: center; gap: 12px; padding: 5px 14px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
+  .plist .prow:hover { background: var(--panel-2); }
+  .plist .prow.sel { background: var(--sel); }
+  .box { flex: none; width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid var(--faint); display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: transparent; }
+  .plist .prow.on .box { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .plist .pid { width: 62px; flex: none; color: var(--muted); }
+  .plist .prog { flex: 0 1 380px; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plist .role { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plist .rss { width: 84px; flex: none; }
+  .plist .rbar { width: 110px; flex: none; }
+  .more { padding: 10px 14px; color: var(--faint); font-size: 12px; }
+
+  /* the experimental unbound option */
+  .caution { display: flex; gap: 12px; padding: 14px; background: var(--warn-bg); border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+  .caution .sign { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--warn); color: var(--warn-bg); font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .caution h2 { margin: 0 0 4px; font-size: 14px; color: var(--warn); }
+  .caution p { margin: 0; max-width: 760px; }
+  .plan { padding: 6px 14px 4px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
+  .plan h3 { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 10px 0 6px; }
+  .plan ul { margin: 0; padding-left: 18px; }
+  .plan li { margin: 0 0 6px; }
+  .actions { display: flex; gap: 8px; align-items: center; padding: 10px 14px 14px; }
+  .tool.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tool.primary kbd { background: transparent; color: #fff; border-color: rgba(255, 255, 255, 0.5); }
+  .problem { color: var(--up); }
+  .run .head { display: flex; align-items: center; gap: 10px; padding: 10px 14px 0; }
+  .run .head b { font-size: 14px; }
+  .run .note { padding: 4px 14px 0; color: var(--muted); }
+  /* the run's output: a line a row, numbered since the run started; a click picks one, a shift-click a range, the
+     picked ones tinted as a list's selection; its own text not selectable, the page's picking instead */
+  .loghead { display: flex; align-items: center; gap: 8px; padding: 12px 14px 0; min-width: 0; }
+  .loghead .what { font-weight: 600; font-size: 12px; color: var(--text); flex: none; }
+  .loghead .count { color: var(--muted); font-size: 12px; flex: none; }
+  .loghead .hint { color: var(--faint); font-size: 12px; padding: 0; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+  .loghead .hint.said { color: var(--accent); font-weight: 600; }
+  .loghead .tool { flex: none; }
+  .log { position: relative; margin: 6px 14px 12px; padding: 4px 0; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font: 11.5px/1.45 var(--mono); color: var(--muted); max-height: 360px; overflow: auto; outline: none; user-select: none; -webkit-user-select: none; cursor: default; }
+  .log:focus { border-color: var(--line); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .log .ln { display: flex; min-height: 1.45em; }
+  .log .ln .no { flex: none; min-width: 5ch; padding: 0 10px 0 8px; text-align: right; color: var(--faint); }
+  .log .ln .tx { flex: 1 1 0; min-width: 0; padding-right: 10px; white-space: pre-wrap; word-break: break-all; }
+  .log .ln:hover { background: var(--track); }
+  .log .ln.on { background: var(--sel); color: var(--text); }
+  .log .ln.on .no { color: var(--accent); }
+  .log:focus .ln.on { box-shadow: inset 2px 0 0 var(--accent); }
+  .log .none { padding: 2px 10px; }
+  .run .settings-used { padding: 4px 14px 0; color: var(--muted); }
+  .run .settings-used code { font: 11.5px/1.45 var(--mono); color: var(--text); word-break: break-all; }
+  /* the run's settings: two columns, a row a setting, its options a segmented control, what it passes in mono */
+  .settings .title .tool { margin-left: auto; }
+  .sgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; padding: 0 14px 4px; }
+  .sgroup h3 { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 10px 0 2px; }
+  .sgroup .gabout { margin: 0 0 6px; color: var(--faint); font-size: 11.5px; }
+  .srow { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 3px 8px; margin: 0 -8px; border-radius: 7px; cursor: default; }
+  .srow.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .srow .slabel { flex: 0 0 150px; display: flex; align-items: center; gap: 6px; font-weight: 500; }
+  /* (a changed one's dot beside its label, never wrapped under it: the label's text wraps, the dot keeps its place) */
+  .srow.changed .slabel::after { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .srow .seg { flex: 0 1 auto; flex-wrap: wrap; height: auto; min-height: 24px; }
+  .srow .seg button { font-size: 12px; padding: 3px 9px; color: var(--muted); white-space: nowrap; }
+  .srow .seg button.on { color: var(--accent); }
+  .srow .seg button[data-value="default"] { font-style: italic; }
+  .srow .seg button[data-value="default"].on { font-style: normal; }
+  .srow .seg button:hover:not(.on) { background: var(--panel-2); color: var(--text); }
+  /* (a typed setting: its label over its field, the whole column wide; the user agent in its group, the more arguments after) */
+  .srow.text { margin-top: 4px; flex-direction: column; align-items: stretch; gap: 5px; padding-top: 6px; padding-bottom: 7px; }
+  .srow.text.extra { margin-top: 10px; }
+  .srow.text .slabel { flex: none; }
+  .srow .sfrom { font: 500 10.5px/16px var(--mono); color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 0 5px; }
+  .stext { width: 100%; box-sizing: border-box; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font: 12px var(--mono); }
+  .stext::placeholder { color: var(--faint); }
+  .stext:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .stext.bad, .stext.bad:focus { border-color: var(--up); }
+  .stext[readonly] { background: transparent; border-style: dashed; color: var(--muted); }
+  .stext[readonly]:focus { border-color: var(--line); box-shadow: none; }
+  .passes { margin: 10px 0 4px; padding: 8px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); }
+  .passes .plabel { display: block; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 3px; }
+  .passes code { font: 11.5px/1.5 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+  .passes .none { color: var(--faint); }
+  .passes .sproblem { color: var(--up); }
+  .sabout { margin: 2px 14px 0; padding: 9px 0 0; border-top: 1px solid var(--line-2); color: var(--muted); min-height: 34px; }
+  .sabout code { font: 11.5px var(--mono); color: var(--accent); margin-right: 6px; }
+  .pill.ended { background: var(--line-2); color: var(--text); }
+  .pill.failed { background: var(--up); color: #fff; }
+
+  /* ---- the panes: the window shared as a tiling window manager (i3) shares a screen, a tree in each; drawn as Hyprland
+     draws its windows: gaps around them, rounded, a ring around each, the one with the keys in a gradient. One pane
+     alone fills the window unframed, its crumbs, status and tools in the window's bar. ---- */
+  :root { --ring-a: #1aa7ec; --ring-b: #0fc48a; --ring-off: #d5dae2; --ring-shadow: rgba(16, 22, 36, 0.12); --gap-bg: #e7eaef; }
+  :root[data-theme="dark"] { --ring-a: #33ccff; --ring-b: #00ff99; --ring-off: #363b46; --ring-shadow: rgba(0, 0, 0, 0.5); --gap-bg: #0d0f13; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { --ring-a: #33ccff; --ring-b: #00ff99; --ring-off: #363b46; --ring-shadow: rgba(0, 0, 0, 0.5); --gap-bg: #0d0f13; }
+  }
+  #tiling { flex: 1; min-height: 0; position: relative; background: var(--bg); }
+  body.multi #tiling { background: var(--gap-bg); }
+  .zone { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; }
+  .zin { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; background: var(--bg); }
+  .zhead { display: none; }
+  body.multi .zone { right: auto; bottom: auto; padding: 2px; border-radius: 12px; background: var(--ring-off); }
+  body.multi .zone.focused { background: linear-gradient(135deg, var(--ring-a), var(--ring-b)); box-shadow: 0 6px 20px var(--ring-shadow); }
+  body.multi .zin { border-radius: 10px; }
+  body.multi .zhead { display: block; flex: none; position: relative; overflow: hidden; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 10px 8px 12px; }
+  .zhead > .ztop, .zhead > .tools { position: relative; z-index: 1; }
+  .ztop { display: flex; align-items: center; gap: 10px; min-height: 24px; }
+  .ztop .crumbs { margin-left: -6px; }
+  .zhead .tools { margin-top: 7px; }
+  .zclose { flex: none; width: 24px; height: 24px; margin-left: -4px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--faint); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .zclose:hover { background: var(--line-2); color: var(--text); }
+  .zclose svg { width: 14px; height: 14px; }
+  /* (The grip: pressed and dragged, the pane goes where it is let go; so does the pane itself with ⌃ held.) */
+  .zgrip { flex: none; width: 16px; height: 24px; margin: 0 -4px 0 -4px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--faint); display: flex; align-items: center; justify-content: center; cursor: grab; }
+  .zgrip:hover { background: var(--line-2); color: var(--text); }
+  .zgrip svg { width: 8px; height: 14px; }
+  body.multi .zin > main { padding: 12px 14px 14px; }
+  body.multi .zin .message { margin: 10px 14px 0; }
+  body.multi header > .tools, body.multi header .crumbs, body.multi header .status { display: none; }
+  body.multi .topgap { display: block; flex: 1; }
+  /* (The dividers: in the gaps, pressed and dragged to share the space again, double-clicked to share it evenly; a
+     handle in the ring's colour where the pointer is. Their direction is split-row or split-column, never row: the
+     tree's .row would give a divider its padding (twice as wide, off the gap's middle), its bottom border (a line
+     under the panes) and its hover (a band over the gap and the next pane's edge).) */
+  .gutter { position: absolute; z-index: 5; }
+  .gutter.split-row { cursor: col-resize; }
+  .gutter.split-column { cursor: row-resize; }
+  .gutter::after { content: ""; position: absolute; left: 50%; top: 50%; border-radius: 3px; background: var(--ring-a); opacity: 0; transition: opacity 0.15s ease; }
+  .gutter.split-row::after { width: 4px; height: 40px; margin: -20px 0 0 -2px; }
+  .gutter.split-column::after { width: 40px; height: 4px; margin: -2px 0 0 -20px; }
+  .gutter:hover::after, .gutter.dragging::after { opacity: 1; }
+  body.dragging * { user-select: none; }
+  /* (The panes move as Hyprland's windows do: to their new place and size in a quarter of a second, eased out with a
+     touch of overshoot; a new one pops in, a closed one pops out. Not while a divider is dragged, nor while the window
+     is resized: the panes then follow the pointer, a frame each.) */
+  .zone { transition: left 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), top 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), width 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), height 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), opacity 0.2s ease; }
+  body.dragging .zone, body.instant .zone { transition: none; }
+  @keyframes zone-in { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: scale(1); } }
+  @keyframes zone-out { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.92); } }
+  .zone.pre { opacity: 0; transition: none; }
+  .zone.entering { animation: zone-in 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03) both; }
+  .zone.leaving { animation: zone-out 0.18s ease-in both; pointer-events: none; z-index: 0; }
+  /* (A pane narrower than the screens were drawn for: the summary's history under its bar, the tree's columns
+     tighter, its heading on one line.) */
+  .zone.narrow .summary { flex-wrap: wrap; gap: 14px 22px; }
+  .zone.narrow .total { min-width: 0; }
+  .zone.narrow .trendcol { flex: 1 1 100%; width: auto; border-left: 0; padding-left: 0; border-top: 1px solid var(--line-2); padding-top: 10px; }
+  .zone.narrow .col-bar { width: 84px; }
+  .zone.narrow .col-trend { width: 60px; }
+  .zone.narrow .tree-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* (The list of trees, narrow: each on two lines, what it is on the first (its button at the end), what it runs, how
+     many processes and its size on the second.) */
+  .list .br { display: none; }
+  .zone.narrow .list .item { flex-wrap: wrap; gap: 3px 10px; padding: 8px 12px; position: relative; }
+  .zone.narrow .list .br { display: block; flex: 0 0 100%; height: 0; }
+  .zone.narrow .list .kind { width: auto; }
+  .zone.narrow .list .name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .zone.narrow .list .item.has-go .name { margin-right: 112px; }
+  .zone.narrow .list .go { position: absolute; right: 12px; top: 6px; width: auto; }
+  .zone.narrow .list .label { flex: 1 1 0; margin-left: 30px; font-size: 12px; }
+  .zone.narrow .list .procs, .zone.narrow .list .cpu { width: auto; font-size: 12px; }
+  .zone.narrow .list .item > .num:not(.cpu) { width: auto; }
+  .zone.narrow .list .mem .v { width: auto; }
+  /* (A pane narrower still, a third of the window or less: what can be left out is, what must stay keeps its room.
+     Its head on one line, the last crumb (q goes back), the status's pills short; the tools without their keys (the
+     foot says them); the summary's figure, bar and history one under the other; a table wider than the pane scrolls
+     in its card; the tree keeps its names, its bars and histories left out.) */
+  .zone.compact .zhead { padding: 7px 8px 7px 10px; }
+  .zone.compact .ztop { gap: 8px; }
+  .zone.compact .crumbs .crumb:not(.last), .zone.compact .crumbs .sep { display: none; }
+  .zone.compact .crumbs .crumb.last { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .zone.compact .status .pill:not(.live):not(.gone):not(.mark) { display: none; }
+  .zone.compact .status .pill.busy { font-size: 0; padding: 2px 6px; }
+  .zone.compact .status .pill.busy .dot { margin-right: 0; vertical-align: 1px; }
+  .zone.compact .tools { gap: 4px; }
+  .zone.compact .tools .tool { padding: 3px 7px; gap: 4px; }
+  .zone.compact .tools .tool kbd, .zone.compact .tools .gap { display: none; }
+  .zone.compact main, body.multi .zone.compact .zin > main { padding: 10px; }
+  body.multi .zone.compact .zin .message { margin: 8px 10px 0; }
+  .zone.compact .card .body { padding: 8px 10px 10px; overflow-x: auto; }
+  .zone.compact .card > .title { padding: 9px 10px 0; flex-wrap: wrap; row-gap: 2px; }
+  .zone.compact .summary { flex-direction: column; align-items: stretch; gap: 12px; padding: 12px 10px; }
+  .zone.compact .total .big { font-size: 26px; }
+  .zone.compact .stack-wrap { width: 100%; }
+  .zone.compact .trendcol { width: auto; }
+  .zone.compact .measures { gap: 5px; }
+  .zone.compact .measure { min-width: 84px; padding: 4px 9px 5px; }
+  .zone.compact .tree-head, .zone.compact .row { gap: 8px; padding: 0 10px; }
+  .zone.compact .col-bar, .zone.compact .col-trend { display: none; }
+  .zone.compact .col-mb { width: 58px; }
+  .zone.compact th, .zone.compact td { padding: 4px 6px; }
+  .zone.compact .card .body > table { width: max-content; min-width: 100%; }
+  .zone.compact .pidrow { flex-wrap: wrap; padding: 10px 12px; }
+  /* (The narrowest: the share column left out too, the list's tags; the tools that can do nothing here (greyed) and the
+     measure's words; the measures three to a line, without their histories.) */
+  .zone.tiny .col-share { display: none; }
+  .zone.tiny .tools .tool[disabled], .zone.tiny .about { display: none; }
+  .zone.tiny .tools .tool { padding: 2px 6px; font-size: 12.5px; }
+  .zone.tiny .measure { min-width: 72px; padding: 4px 8px 5px; }
+  .zone.tiny .measure .ml { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .zone.tiny .measure .spark { display: none; }
+  .zone.tiny .list .kind .tag, .zone.tiny .list .label, .zone.tiny .list .go .tag { display: none; }
+  .zone.tiny .list .procs { flex: 1 1 0; margin-left: 30px; text-align: left; }
+  .zone.tiny .list .item.has-go .name { margin-right: 76px; }
+  /* (The window itself that narrow, one pane in it: its bar as a narrow pane's head, the brand its mark, the theme
+     its discs.) */
+  body.slim header { padding-left: 12px; padding-right: 12px; }
+  body.slim .top { gap: 8px; }
+  body.slim .brand { font-size: 0; gap: 0; }
+  body.slim .seg.theme button > span:not(.disc) { display: none; }
+  body.slim .seg.theme { margin-left: 0; }
+  body.slim header .crumbs .crumb:not(.last), body.slim header .crumbs .sep { display: none; }
+  body.slim header .crumbs .crumb.last { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  body.slim header .status .pill:not(.live):not(.gone):not(.mark) { display: none; }
+  body.slim header .status .pill.busy { font-size: 0; padding: 2px 6px; }
+  body.slim header .status .pill.busy .dot { margin-right: 0; }
+  body.slim header .tools { gap: 4px; }
+  body.slim header .tools .tool { padding: 3px 7px; gap: 4px; }
+  body.slim header .tools .tool kbd, body.slim header .tools .gap { display: none; }
+  /* (Nothing in the bar squeezed but the crumb; the every-n-seconds pill left out, as Auto and the interval say it.) */
+  body.slim .top > * { flex-shrink: 0; }
+  body.slim .top > .crumbs { flex-shrink: 1; }
+  body.slim header .status .pill.live:not(.busy) { display: none; }
+  /* (Narrower still: the split buttons left out (halves that narrow would show nothing), the greyed tools too.) */
+  body.thin .splits, body.thin header .tools .tool[disabled] { display: none; }
+  body.thin header .tools .tool { padding: 2px 6px; font-size: 12.5px; }
+  /* (A short pane: the measure's words and the cards' asides left out, the room for the lines.) */
+  .zone.short .about, .zone.short .measure .spark { display: none; }
+  body.drag-row, body.drag-row * { cursor: col-resize; }
+  body.drag-column, body.drag-column * { cursor: row-resize; }
+  /* (A pane being moved: where it would land drawn in the layout its drop would make, in the ring's colours, saying
+     what the drop does.) */
+  :root { --drop-bg: rgba(26, 167, 236, 0.13); --drop-edge: rgba(26, 167, 236, 0.32); }
+  :root[data-theme="dark"] { --drop-bg: rgba(51, 204, 255, 0.14); --drop-edge: rgba(51, 204, 255, 0.35); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { --drop-bg: rgba(51, 204, 255, 0.14); --drop-edge: rgba(51, 204, 255, 0.35); }
+  }
+  body.multi.ctrl .zone, body.multi.ctrl .zone * { cursor: grab; }
+  /* (The whole of a memory, the GPU's included, beside what it is without it: gold, in parentheses.) */
+  :root { --whole: #a35f00; }
+  :root[data-theme="dark"] { --whole: #f2b13a; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { --whole: #f2b13a; }
+  }
+  .whole { color: var(--whole); font-weight: 500; }
+  .big .whole { font-size: 0.5em; font-weight: 600; letter-spacing: 0; margin-left: 7px; }
+  .measure .mv .whole { font-weight: 500; font-size: 11.5px; margin-left: 4px; }
+  /* (The memory tile, its whole beside it: wider; where it is still too narrow, the whole goes under, whole.) */
+  .measure.with-whole { flex-grow: 1.6; }
+  .measure.with-whole .mv .nw, .measure.with-whole .mv .whole { display: inline-block; white-space: nowrap; }
+  body.moving, body.moving * { cursor: grabbing; user-select: none; }
+  /* (A pane carried: over the others, following the pointer without delay, shrunk around where it was taken as it is
+     picked up; let go, growing back into its place.) */
+  .zone.lifted, .zone.landing-from { z-index: 30; transition: none; pointer-events: none; }
+  /* (Landing, it grows from its top left corner, where it was carried: its box moves and grows as its scale does.) */
+  .zone.landing-from, .zone.landing { transform-origin: 0 0; }
+  body.multi .zone.lifted { box-shadow: 0 22px 60px rgba(0, 0, 0, 0.38); }
+  .zone.lifted.lifting { transition: transform 0.17s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .zone.landing { z-index: 30; transition: left 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), top 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), width 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), height 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), transform 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03); }
+  #drop { position: absolute; z-index: 6; display: none; align-items: center; justify-content: center; box-sizing: border-box; border: 2px solid var(--ring-a); border-radius: 12px; background: var(--drop-bg); box-shadow: 0 0 0 4px var(--drop-edge), 0 10px 30px var(--ring-shadow); pointer-events: none; }
+  #drop.on { display: flex; }
+  #drop.at-top { align-items: flex-start; padding-top: 12px; }
+  #drop.at-bottom { align-items: flex-end; padding-bottom: 12px; }
+  #drop { transition: left 0.14s ease-out, top 0.14s ease-out, width 0.14s ease-out, height 0.14s ease-out; }
+  #drop.snap { transition: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .zone, #drop, .zone.lifted.lifting, .zone.landing { transition: none; }
+    .zone.entering, .zone.leaving { animation: none; }
+  }
+  #drop .chip { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--text); font-size: 12.5px; font-weight: 600; box-shadow: 0 4px 14px var(--ring-shadow); white-space: nowrap; }
+  #drop .chip svg { width: 14px; height: 14px; color: var(--ring-a); flex: none; }
+
+  /* the keys */
+  footer { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 7px 18px; }
+  .keys { display: flex; flex-wrap: wrap; gap: 2px 4px; color: var(--muted); font-size: 12px; margin: 0 -7px; }
+  /* (Each hint a button, the key it says: pressed when clicked. A hint with several keys, a button for each.) */
+  .keys .hint { display: inline-flex; align-items: center; white-space: nowrap; padding: 2px 7px; border-radius: 6px; }
+  /* (The font and colour said outright: LilyFrame gave a button its own, inherit or not, brighter and larger than the
+     hints that are only said.) */
+  .keys button { font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: var(--muted); background: none; border: 0; margin: 0; cursor: pointer; }
+  .keys button.hint:hover, .keys .hk:hover { background: var(--accent-soft); color: var(--accent); }
+  .keys button.hint:hover kbd, .keys .hk:hover kbd { color: var(--accent); border-color: var(--accent); }
+  .keys button.hint:active, .keys .hk:active { transform: translateY(1px); }
+  .keys .hk { padding: 1px; border-radius: 5px; display: inline-flex; }
+  .keys .hint > * { margin-right: 2px; }
+  .keys .hint > :last-child { margin-right: 5px; }

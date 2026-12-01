@@ -1,0 +1,2334 @@
+/// scalpel v3's window: the page's script, in Froglet, beside a plain page (scalpel.html) and its style sheet
+/// (scalpel.css), as v1's JavaScript is beside index.html.
+///
+/// The main process (main.cjs, the model in tools/scalpel-ui.cjs) sends each pane's view as JSON, as it sends v1 its
+/// objects: `view` ({pane, view}), `tiles` (the panes' tree), `theme`, `lang` (the language's words) and `test`. This
+/// script finds the page's elements, fills them, clones its templates for what repeats, and listens to clicks and keys
+/// on the document; it sends back what is pressed (`input`: {pane, input}, the model's input as v1 sends it), the
+/// theme chosen, and in a test's run what it drew (`report`). It never writes markup: the page's structure is its HTML
+/// file, its look its CSS.
+///
+/// Laid out here: the frame (bar, crumbs, status, tools, glow, footer, title), the panes side by side (made, placed,
+/// given the keys, closed; dragging them is v1's), the theme, the language and its menu, the keys, the running trees
+/// and a tree. The other screens say they are v1's for now.
+///
+/// Only Int numbers (the web build takes no Float): the view's figures are read from their JSON text as fixed-point
+/// values (billionths) and written as v1's toFixed writes them.
+include std.dom;
+include std.json as json;
+
+// ---- Figures. ----
+
+/// 10^k.
+fun pow10(k: Int): Int {
+    var out = 1;
+    for (i in 0..k) { out = out * 10; }
+    return out;
+}
+
+/// A JSON number's text as billionths (1.5 is 1500000000): its digits each put at their place, those below a
+/// billionth left out; an exponent read (1e-7, 2.5E+3).
+fun dec(t: String): Int {
+    var text = t.trim();
+    var neg = false;
+    if (text.startsWith("-")) {
+        neg = true;
+        text = text.substring(1, text.length - 1);
+    }
+    var exp = 0;
+    var e = text.indexOf("e");
+    if (e < 0) { e = text.indexOf("E"); }
+    if (e >= 0) {
+        var x = text.substring(e + 1, text.length - e - 1);
+        var expNeg = false;
+        if (x.startsWith("+")) { x = x.substring(1, x.length - 1); }
+        if (x.startsWith("-")) {
+            expNeg = true;
+            x = x.substring(1, x.length - 1);
+        }
+        exp = digitsOf(x);
+        if (expNeg) { exp = 0 - exp; }
+        text = text.substring(0, e);
+    }
+    var whole = text;
+    var frac = "";
+    const dot = text.indexOf(".");
+    if (dot >= 0) {
+        whole = text.substring(0, dot);
+        frac = text.substring(dot + 1, text.length - dot - 1);
+    }
+    var out = 0;
+    const n = whole.length;
+    for (i in 0..n) {
+        const place = n - 1 - i + exp + 9;
+        if (place >= 0 && place <= 18) { out = out + digit(whole.substring(i, 1)) * pow10(place); }
+    }
+    for (j in 0..frac.length) {
+        const place = exp + 9 - j - 1;
+        if (place >= 0 && place <= 18) { out = out + digit(frac.substring(j, 1)) * pow10(place); }
+    }
+    if (neg) { return 0 - out; }
+    return out;
+}
+
+fun digit(c: String): Int {
+    const at = "0123456789".indexOf(c);
+    if (at < 0) { return 0; }
+    return at;
+}
+
+/// A text's digits as an Int (what is not a digit left out).
+fun digitsOf(t: String): Int {
+    var out = 0;
+    for (i in 0..t.length) {
+        const at = "0123456789".indexOf(t.substring(i, 1));
+        if (at >= 0) { out = out * 10 + at; }
+    }
+    return out;
+}
+
+/// What JavaScript's toFixed(digits) writes for the value `v` billionths: rounded half away from zero.
+fun fixed(v: Int, digits: Int): String {
+    var a = v;
+    var sign = "";
+    if (v < 0) {
+        a = 0 - v;
+        sign = "-";
+    }
+    const unit = pow10(9 - digits);
+    const q = (a + unit / 2) / unit;
+    const scale = pow10(digits);
+    const whole = q / scale;
+    if (digits == 0) { return sign + str(whole); }
+    var frac = str(q % scale);
+    while (frac.length < digits) { frac = "0" + frac; }
+    return sign + str(whole) + "." + frac;
+}
+
+/// +v.toFixed(digits) as JavaScript writes it back: without the zeros that end its decimals.
+fun trimFixed(v: Int, digits: Int): String {
+    var t = fixed(v, digits);
+    if (t.indexOf(".") < 0) { return t; }
+    while (t.endsWith("0")) { t = t.substring(0, t.length - 1); }
+    if (t.endsWith(".")) { t = t.substring(0, t.length - 1); }
+    if (t == "-0") { return "0"; }
+    return t;
+}
+
+const BILLION = 1000000000;
+
+/// v1's figures: megabytes (one decimal below 100), shares, a bar's width.
+fun mb(v: Int): String {
+    if (v >= 100 * BILLION) { return fixed(v, 0); }
+    return fixed(v, 1);
+}
+fun mb1(v: Int): String { return fixed(v, 1); }
+fun pct(share: Int): String { return fixed(share * 100, 1) + "%"; }
+fun widthOf(share: Int, digits: Int): String { return fixed(Int(clamp(share, 0, BILLION)) * 100, digits) + "%"; }
+
+// ---- Reading a view (its JSON). ----
+
+/// A member's text: a string's, a number's as written; "" when absent or null.
+fun field(j: Json, name: String): String {
+    const v = j.get(name);
+    if (v == null) { return ""; }
+    if (v.isNull) { return ""; }
+    return v.text;
+}
+
+/// Whether a member is there and not null.
+fun has(j: Json, name: String): Bool {
+    const v = j.get(name);
+    if (v == null) { return false; }
+    return !v.isNull;
+}
+
+fun flag(j: Json, name: String): Bool {
+    const v = j.get(name);
+    if (v == null) { return false; }
+    return v.bool;
+}
+
+/// A member that is a number, as billionths (0 when absent).
+fun num(j: Json, name: String): Int { return dec(field(j, name)); }
+
+fun intOf(j: Json, name: String): Int {
+    const v = j.get(name);
+    if (v == null) { return 0; }
+    return v.int;
+}
+
+/// A member, or an empty object when absent or null (to read on without testing).
+fun part(j: Json, name: String): Json {
+    const v = j.get(name);
+    if (v != null) {
+        if (!v.isNull) { return v; }
+    }
+    return json.parse("{}");
+}
+
+/// A member's elements (none when it is not an array).
+fun itemsOf(j: Json, name: String): List<Json> {
+    const v = j.get(name);
+    List<Json> none = [];
+    if (v == null) { return none; }
+    return v.items();
+}
+
+/// A value written again as text, every member and element: what changed in it changes this (a region's signature).
+fun dump(j: Json): String {
+    if (j.isObject) {
+        var out = "{";
+        for (k in j.keys()) {
+            const v = j.get(k);
+            if (v != null) { out = out + k + ":" + dump(v) + ","; }
+        }
+        return out + "}";
+    }
+    if (j.isArray) {
+        var out = "[";
+        for (v in j.items()) { out = out + dump(v) + ","; }
+        return out + "]";
+    }
+    if (j.isNull) { return "null"; }
+    return j.text;
+}
+
+/// The pieces of `text` between `sep`s.
+fun pieces(text: String, sep: String): List<String> {
+    List<String> out = [];
+    var rest = text;
+    var at = rest.indexOf(sep);
+    while (at >= 0) {
+        out.add(rest.substring(0, at));
+        rest = rest.substring(at + sep.length, rest.length - at - sep.length);
+        at = rest.indexOf(sep);
+    }
+    out.add(rest);
+    return out;
+}
+
+// ---- The window's words, in the model's language (v1's tr and trn over the dictionary main.cjs sends). ----
+
+var langCode = "en";
+var langs: List<String> = ["en"];
+var langNames: Map<String, String> = {};
+var dict: Map<String, String> = {};
+
+fun tr(text: String): String { return dict.get(text, text); }
+fun fill(text: String, name: String, value: String): String { return text.replace("{" + name + "}", value); }
+fun tr1(text: String, name: String, value: String): String { return fill(tr(text), name, value); }
+fun trn(n: Int, one: String, many: String): String {
+    if (n == 1) { return fill(tr(one), "n", str(n)); }
+    return fill(tr(many), "n", str(n));
+}
+/// Between a label and what it says: French puts an unbreakable space before its colon.
+fun colon(): String {
+    if (langCode == "fr") { return " : "; }
+    return ": ";
+}
+
+// ---- Colours. ----
+
+var PARTS: List<String> = ["native", "js", "dom", "graphics", "files", "stacks", "tables", "code", "other"];
+fun color(group: String): String {
+    if (group == "") { return "var(--accent)"; }
+    return "var(--g-" + group + ")";
+}
+fun kindColor(kind: String): String {
+    if (kind == "unbound-electron") { return "var(--k-unbound)"; }
+    return "var(--k-" + kind + ")";
+}
+fun partColor(i: Int): String { return "var(--g-" + PARTS[i % PARTS.length] + ")"; }
+fun tintColor(name: String): String {
+    if (name == "accent") { return "var(--accent)"; }
+    if (name == "warn") { return "var(--warn)"; }
+    if (name == "") { return kindColor("pid"); }
+    return kindColor(name);
+}
+fun tagClass(t: String): String {
+    if (t == "native") { return "native"; }
+    if (t == "self") { return "self"; }
+    if (t.contains("bridge")) { return "bridge"; }
+    return "";
+}
+
+// ---- The page's elements. ----
+
+/// An element by its id (an element of nowhere when the page has none: the call then changes nothing seen).
+fun byId(id: String): Element {
+    const e = document.getElementById(id);
+    if (e != null) { return e; }
+    return document.createElement("div");
+}
+
+/// A copy of a template's element (scalpel.html's <template id=...>).
+fun clone(id: String): Element {
+    const c = byId(id).content.cloneNode(true).firstElementChild;
+    if (c != null) { return c; }
+    return document.createElement("div");
+}
+
+/// A text, to put before an element inside another (a template's empty fragment given the words).
+fun words(text: String): Element {
+    const f = byId("t-text").content.cloneNode(true);
+    f.textContent = text;
+    return f;
+}
+
+/// An element with its class and text ("" for none).
+fun el(tag: String, cls: String, text: String): Element {
+    const e = document.createElement(tag);
+    if (cls != "") { e.className = cls; }
+    if (text != "") { e.textContent = text; }
+    return e;
+}
+
+fun find(root: Element, selector: String): Element {
+    const e = root.querySelector(selector);
+    if (e != null) { return e; }
+    return document.createElement("div");
+}
+
+fun attrOf(e: Element, name: String): String { return e.getAttribute(name) ?? ""; }
+
+/// v1's tags beside a kind's badge.
+fun tagsInto(box: Element, tags: List<Json>) {
+    for (t in tags) {
+        const name = t.text;
+        box.append(el("span", "tag " + tagClass(name), tr(name)));
+    }
+}
+
+// ---- The panes. ----
+
+/// The panes by id, as the main process's tree has them (tools/scalpel-tiles.cjs); `focused` has the keys; `single`
+/// while there is one, which then fills the window unframed, its crumbs, status and tools in the window's bar.
+var panes: List<String> = [];
+var focused = "";
+var single = true;
+var testing = false;
+/// The last tiling and each pane's last view, as sent (JSON: a value read lives only as long as the call that read it).
+var tilesText = "";
+var views: Map<String, String> = {};
+/// What each region was last drawn from: one drawn again only when that changed (a view sent each second for a new
+/// sample changes its numbers, not its toolbar, whose buttons then stay the elements under the pointer).
+var drawn: Map<String, String> = {};
+/// Each pane's toolbar keys (`|r|s|x|`), which its footer leaves out.
+var toolKeys: Map<String, String> = {};
+/// The box the panes were last laid out in.
+var laidW = -1;
+var laidH = -1;
+
+fun hasPane(id: String): Bool { return panes.contains(id); }
+
+/// The element a pane's region is drawn in: the window's bar for its crumbs, status and tools while it is alone.
+fun regionId(pane: String, name: String): String {
+    if (single && (name == "crumbs" || name == "status" || name == "tools")) { return "bar-" + name; }
+    return "z" + pane + "-" + name;
+}
+fun region(pane: String, name: String): Element { return byId(regionId(pane, name)); }
+
+/// Whether a region is to be drawn again for `sig` (and remembered as drawn from it).
+fun changed(id: String, sig: String): Bool {
+    if (drawn.containsKey(id) && drawn.get(id, "") == sig) { return false; }
+    drawn.set(id, sig);
+    return true;
+}
+
+/// A pane's box: v1's markup (the template t-zone), its regions named by id.
+fun makeZone(id: String) {
+    const z = clone("t-zone");
+    z.id = "z" + id;
+    z.setAttribute("data-zone", id);
+    for (name in ["crumbs", "status", "tools", "message", "main"]) {
+        find(z, "[data-r=\"" + name + "\"]").id = "z" + id + "-" + name;
+    }
+    const glows = z.querySelectorAll(".zhead > .glow");
+    if (glows.length == 2) {
+        glows[0].id = "z" + id + "-glow-a";
+        glows[1].id = "z" + id + "-glow-b";
+    }
+    const grip = find(z, ".zgrip");
+    grip.setAttribute("data-zgrip", id);
+    grip.setAttribute("title", tr("Drag to move this pane (or ⌃ and drag anywhere in it)"));
+    const close = find(z, ".zclose");
+    close.setAttribute("data-zclose", id);
+    close.setAttribute("title", tr("Close this pane"));
+    byId("tiling").append(z);
+}
+
+/// A pane gone: it fades out, then leaves the page (v1's popOut).
+fun popOut(id: String) {
+    leaving(id);
+    setTimeout(fun() { byId("z" + id + "-gone").remove(); }, 200);
+}
+
+/// (Apart from popOut: a function that makes a closure keeps its locals as values of any type, which the native
+/// build does not call page members on.)
+fun leaving(id: String) {
+    const z = byId("z" + id);
+    z.id = "z" + id + "-gone";
+    z.classList.remove("focused");
+    z.classList.remove("entering");
+    z.classList.add("leaving");
+}
+
+/// A pane come: it pops in (v1's popIn).
+fun popIn(id: String) {
+    byId("z" + id).classList.add("entering");
+    setTimeout(fun() { byId("z" + id).classList.remove("entering"); }, 300);
+}
+
+/// The bar's regions and the panes' heads trade places, one pane or several: each shown again from nothing.
+fun moveRegions() {
+    for (name in ["crumbs", "status", "tools"]) {
+        byId("bar-" + name).replaceChildren();
+        drawn.remove("bar-" + name);
+        for (p in panes) {
+            byId("z" + p + "-" + name).replaceChildren();
+            drawn.remove("z" + p + "-" + name);
+        }
+    }
+    clearGlow("glow");
+    for (p in panes) { clearGlow("z" + p + "-glow"); }
+}
+
+/// The panes' tree (`tiles`: {tree, shape, focused, panes}).
+fun applyTiles(text: String) {
+    tilesText = text;
+    const t = json.parse(text);
+    const wasSingle = single;
+    const had = panes.length > 0;
+    List<String> now = [];
+    for (p in itemsOf(t, "panes")) { now.add(p.text); }
+    focused = field(t, "focused");
+    single = now.length <= 1;
+    List<String> kept = [];
+    for (p in panes) {
+        if (now.contains(p)) {
+            kept.add(p);
+        } else {
+            popOut(p);
+            views.remove(p);
+            for (name in ["crumbs", "status", "tools", "message", "main"]) { drawn.remove("z" + p + "-" + name); }
+        }
+    }
+    List<String> fresh = [];
+    for (p in now) {
+        if (!kept.contains(p)) {
+            makeZone(p);
+            kept.add(p);
+            fresh.add(p);
+            if (had) { popIn(p); }
+        }
+    }
+    panes = kept;
+    document.body.classList.toggle("multi", !single);
+    if (single != wasSingle) { moveRegions(); }
+    layout(t.get("tree"));
+    for (p in panes) { byId("z" + p).classList.toggle("focused", !single && p == focused); }
+    if (single != wasSingle) {
+        for (p in panes) { drawPane(p); }
+    } else {
+        for (p in fresh) { drawPane(p); }
+    }
+    drawFoot();
+}
+
+// (The tree laid out: v1's gaps around the panes and between them; their places as shares of the box (CSS calc), so
+// that they follow the window's size by themselves; their size classes from the box's size in pixels.)
+const GAP_OUT = 8;
+const GAP_IN = 8;
+const NEAR = 1000;
+
+fun layout(tree: Json?) {
+    const box = byId("tiling");
+    var w = box.clientWidth;
+    var h = box.clientHeight;
+    if (w <= 0 || h <= 0) {
+        // (Not laid out yet: the window's size less the bar and the footer, about.)
+        w = window.innerWidth;
+        h = window.innerHeight - 112;
+    }
+    laidW = w;
+    laidH = h;
+    // (The window's own width: its bar laid out tighter when narrow, whatever its panes.)
+    document.body.classList.toggle("slim", w < 600);
+    document.body.classList.toggle("thin", w < 400);
+    if (single || tree == null) {
+        for (p in panes) { place(p, "left:0px;top:0px;width:100%;height:100%", w, h); }
+        return;
+    }
+    placeNode(tree, 0, 0, BILLION, BILLION, w, h);
+}
+
+fun placeNode(node: Json, x: Int, y: Int, bw: Int, bh: Int, w: Int, h: Int) {
+    if (has(node, "pane")) {
+        var l = 0;
+        var t = 0;
+        var r = 0;
+        var b = 0;
+        if (x > NEAR) { l = GAP_IN / 2; }
+        if (y > NEAR) { t = GAP_IN / 2; }
+        if (x + bw < BILLION - NEAR) { r = GAP_IN / 2; }
+        if (y + bh < BILLION - NEAR) { b = GAP_IN / 2; }
+        const width = "calc(" + trimFixed(bw * 100, 5) + "% - " + trimFixed(bw * 2 * GAP_OUT + (l + r) * BILLION, 5) + "px)";
+        const height = "calc(" + trimFixed(bh * 100, 5) + "% - " + trimFixed(bh * 2 * GAP_OUT + (t + b) * BILLION, 5) + "px)";
+        const style = "left:" + edge(x, l) + ";top:" + edge(y, t) + ";width:" + width + ";height:" + height;
+        const pw = (bw * (w - 2 * GAP_OUT)) / BILLION - l - r;
+        const ph = (bh * (h - 2 * GAP_OUT)) / BILLION - t - b;
+        place(field(node, "pane"), style, pw, ph);
+        return;
+    }
+    const k = num(node, "ratio");
+    const a = part(node, "a");
+    const c = part(node, "b");
+    if (field(node, "dir") == "row") {
+        const aw = bw * k / BILLION;
+        placeNode(a, x, y, aw, bh, w, h);
+        placeNode(c, x + aw, y, bw - aw, bh, w, h);
+    } else {
+        const ah = bh * k / BILLION;
+        placeNode(a, x, y, bw, ah, w, h);
+        placeNode(c, x, y + ah, bw, bh - ah, w, h);
+    }
+}
+
+/// An edge at share `v` of the inner box (the box less GAP_OUT each side), moved half a gap off a neighbour.
+fun edge(v: Int, inward: Int): String {
+    return "calc(" + str(GAP_OUT + inward) + "px + " + trimFixed(v * 100, 5) + "% - " + trimFixed(v * 2 * GAP_OUT, 5) + "px)";
+}
+
+/// A pane put in its place, with its size classes: narrower than 820 its screens are laid out tighter, than 600 what
+/// can be is left out, more below 400; lower than 440 the asides go.
+fun place(id: String, style: String, w: Int, h: Int) {
+    const z = byId("z" + id);
+    if (drawn.get("z" + id + "-style", "") != style) {
+        drawn.set("z" + id + "-style", style);
+        z.setAttribute("style", style);
+    }
+    const classes = sizeClasses(w, h);
+    if (drawn.get("z" + id + "-size", "") != classes) {
+        drawn.set("z" + id + "-size", classes);
+        z.classList.toggle("narrow", w < 820);
+        z.classList.toggle("compact", w < 600);
+        z.classList.toggle("tiny", w < 400);
+        z.classList.toggle("short", h < 440);
+    }
+}
+
+fun sizeClasses(w: Int, h: Int): String {
+    var out = "";
+    if (w < 820) { out = out + "n"; }
+    if (w < 600) { out = out + "c"; }
+    if (w < 400) { out = out + "t"; }
+    if (h < 440) { out = out + "s"; }
+    return out;
+}
+
+/// The window resized: the panes' size classes again (their places follow by themselves).
+fun relayout() {
+    if (tilesText == "") { return; }
+    const t = json.parse(tilesText);
+    layout(t.get("tree"));
+}
+
+// ---- The glow behind the bar (v1's drawGlow): two layers, the new colour fading in over the old. ----
+
+/// Each glow's colour shown (by its layers' prefix: `glow` the bar's, `z<pane>-glow` a pane's), and its layer shown.
+var glowShown: Map<String, String> = {};
+var glowAt: Map<String, String> = {};
+
+fun clearGlow(key: String) {
+    for (l in ["a", "b"]) {
+        const g = byId(key + "-" + l);
+        g.className = "glow";
+        g.setAttribute("style", "");
+    }
+    glowShown.remove(key);
+    glowAt.remove(key);
+}
+
+fun drawGlow(pane: String, tint: List<Json>) {
+    var css = "";
+    if (tint.length > 1) {
+        css = "linear-gradient(100deg, " + tintColor(tint[0].text) + " 0%, transparent 46%, transparent 54%, " + tintColor(tint[1].text) + " 100%)";
+    } else if (tint.length == 1) {
+        css = "linear-gradient(100deg, " + tintColor(tint[0].text) + " 0%, transparent 62%)";
+    }
+    var key = "z" + pane + "-glow";
+    if (single) { key = "glow"; }
+    if (glowShown.containsKey(key) && glowShown.get(key, "") == css) { return; }
+    glowShown.set(key, css);
+    // (The first one shown at once: FrogLight does not draw a fade on what it has just laid out.)
+    const was = glowAt.get(key, "a");
+    var instant = "";
+    if (!glowAt.containsKey(key)) { instant = " instant"; }
+    var next = "b";
+    if (was == "b") { next = "a"; }
+    var style = "";
+    if (css != "") { style = "background: " + css; }
+    const n = byId(key + "-" + next);
+    n.setAttribute("style", style);
+    n.className = "glow on" + instant;
+    byId(key + "-" + was).className = "glow";
+    glowAt.set(key, next);
+}
+
+// ---- A pane's head: its crumbs, status and message (v1's drawHead). ----
+
+fun drawHead(pane: String, v: Json) {
+    const crumbs = itemsOf(v, "crumbs");
+    const n = crumbs.length;
+    var sig = "";
+    for (c in crumbs) { sig = sig + c.text + "\n"; }
+    if (changed(regionId(pane, "crumbs"), sig + langCode)) {
+        const box = region(pane, "crumbs");
+        box.replaceChildren();
+        if (n > 1) {
+            const back = clone("t-back");
+            back.setAttribute("data-back", str(n - 2));
+            back.setAttribute("title", tr1("Back to {name} (q)", "name", crumbs[n - 2].text));
+            box.append(back);
+        }
+        for (i in 0..n) {
+            if (i > 0) { box.append(el("span", "sep", "›")); }
+            var cls = "crumb";
+            if (i == n - 1) { cls = "crumb last"; }
+            const c = el("span", cls, crumbs[i].text);
+            c.setAttribute("data-depth", str(i));
+            box.append(c);
+        }
+    }
+    const st = part(v, "status");
+    const screen = field(v, "screen");
+    List<String> pills = [];
+    if (flag(st, "busy")) {
+        pills.add("pill live busy\t1\t" + tr("sampling"));
+    } else if (has(st, "at") && screen != "trees") {
+        pills.add("pill\t0\t" + tr1("sampled {at}", "at", field(st, "at")));
+    }
+    if (flag(st, "gone")) { pills.add("pill gone\t0\t" + tr("gone")); }
+    if (flag(st, "auto") && screen != "trees") { pills.add("pill live\t1\t" + tr1("every {n} s", "n", field(st, "every"))); }
+    if (has(st, "mark") && screen != "trees") { pills.add("pill mark\t0\t" + tr1("mark {at}", "at", field(st, "mark"))); }
+    var psig = "";
+    for (p in pills) { psig = psig + p + "\n"; }
+    if (changed(regionId(pane, "status"), psig)) {
+        const box = region(pane, "status");
+        box.replaceChildren();
+        for (p in pills) {
+            const f = pieces(p, "\t");
+            const pill = el("span", f[0], f[2]);
+            if (f[1] == "1") { pill.prepend(el("span", "dot", "")); }
+            box.append(pill);
+        }
+    }
+    // (What copying the run's output said is drawn in its log's head: a banner above would push down the button just
+    // clicked.)
+    var message = field(v, "message");
+    const run = part(part(v, "compare"), "unbound");
+    if (message != "" && field(run, "note") == message) { message = ""; }
+    if (changed("z" + pane + "-message", message)) {
+        const box = byId("z" + pane + "-message");
+        box.replaceChildren();
+        if (message != "") { box.append(el("div", "message", message)); }
+    }
+}
+
+// ---- A pane's toolbar (v1's drawTools): its buttons as records, drawn again when they change. ----
+
+/// A button with a key: `tool`, key, label, lit, disabled, class, the key shown, title, a tag.
+fun tool(out: List<String>, key: String, label: String, lit: Bool, disabled: Bool) {
+    toolWith(out, key, label, lit, disabled, "", key, "", "");
+}
+fun toolWith(out: List<String>, key: String, label: String, lit: Bool, disabled: Bool, cls: String, shown: String, title: String, tag: String) {
+    out.add("tool\t" + key + "\t" + label + "\t" + yes(lit) + "\t" + yes(disabled) + "\t" + cls + "\t" + shown + "\t" + title + "\t" + tag);
+}
+fun yes(b: Bool): String {
+    if (b) { return "1"; }
+    return "0";
+}
+fun seg(out: List<String>, pivot: String, measure: String) {
+    var byGroup = tr("By part");
+    if (measure == "memory") { byGroup = tr("By group"); }
+    out.add("seg\t" + pivot + "\t" + tr("By role") + "\t" + byGroup);
+}
+/// Whether the model offers a key on this screen.
+fun offers(v: Json, key: String): Bool {
+    for (k in itemsOf(v, "keys")) {
+        const first = k.at(0);
+        if (first != null) {
+            if (first.text == key) { return true; }
+        }
+    }
+    return false;
+}
+
+fun toolsOf(v: Json): List<String> {
+    List<String> t = [];
+    const screen = field(v, "screen");
+    const st = part(v, "status");
+    if (screen == "trees") {
+        const trees = part(v, "trees");
+        tool(t, "r", tr("List again"), false, false);
+        if (has(trees, "forCompare")) { tool(t, "s", tr("Pick processes to compare"), false, false); } else { tool(t, "s", tr("Pick processes"), false, false); }
+        var selUnbound = false;
+        for (it in itemsOf(trees, "items")) {
+            if (flag(it, "selected")) { selUnbound = flag(it, "unbound"); }
+        }
+        if (!has(trees, "forCompare")) { toolWith(t, "x", tr("Run on unbound-electron"), false, !selUnbound, "", "x", "", tr("experimental")); }
+    } else if (screen == "pick") {
+        const p = part(v, "pick");
+        const n = intOf(part(p, "picked"), "count");
+        const rows = itemsOf(p, "rows");
+        const compare = has(p, "forCompare");
+        var what = "";
+        if (n > 0) {
+            if (compare) { what = tr1("Compare with the {n} picked", "n", str(n)); } else { what = tr1("Open the {n} picked", "n", str(n)); }
+        } else if (compare) {
+            what = tr("Compare with this one");
+        } else {
+            what = tr("Open this one");
+        }
+        toolWith(t, "enter", what, false, n == 0 && rows.length == 0, "primary", "⏎", "", "");
+        var all = rows.length > 0;
+        for (r in rows) {
+            if (!flag(r, "ticked")) { all = false; }
+        }
+        if (all) { tool(t, "a", tr("Untick all shown"), false, rows.length == 0); } else { tool(t, "a", tr("Tick all shown"), false, rows.length == 0); }
+        tool(t, "r", tr("List again"), false, false);
+    } else if (screen == "unbound") {
+        const u = part(v, "unbound");
+        const settings = part(u, "settings");
+        t.add("note\t" + tr("Starting an Electron app again on unbound-electron, beside itself"));
+        t.add("gap\t1");
+        if (flag(settings, "changed")) { tool(t, "0", tr("Defaults"), false, false); }
+        // (On a typed setting ⏎ types, so x starts.)
+        var onText = false;
+        for (x in itemsOf(settings, "texts")) {
+            if (flag(x, "selected")) { onText = true; }
+        }
+        if (onText) { toolWith(t, "x", tr("Start on unbound-electron"), false, !flag(u, "ready"), "primary", "x", "", ""); }
+        else { toolWith(t, "enter", tr("Start on unbound-electron"), false, !flag(u, "ready"), "primary", "⏎", "", ""); }
+    } else if (screen == "split") {
+        tool(t, "r", tr("Sample both"), false, false);
+        tool(t, "a", tr("Auto"), flag(st, "auto"), false);
+        t.add("save");
+        t.add("gap\t0");
+        const first = part(part(v, "split"), "panes").at(0);
+        if (first != null) {
+            const a = part(first, "tree");
+            if (!flag(a, "loading")) { seg(t, field(a, "pivot"), field(a, "measure")); }
+        }
+        tool(t, "w", tr("Table"), false, false);
+    } else {
+        if (screen == "compare") { tool(t, "r", tr("Sample both"), false, false); } else { tool(t, "r", tr("Sample"), false, false); }
+        if (screen == "compare" && has(part(v, "compare"), "unbound")) { tool(t, "a", tr("Auto"), flag(st, "auto"), false); }
+        if (screen == "compare" && offers(v, "w")) { tool(t, "w", tr("Split view"), false, false); }
+        if (screen != "compare") {
+            tool(t, "a", tr("Auto"), flag(st, "auto"), flag(st, "gone"));
+            t.add("stepper\t" + field(st, "every") + " s");
+            if (has(st, "mark")) { tool(t, "m", tr("Mark again"), false, false); } else { tool(t, "m", tr("Mark"), false, false); }
+            if (has(st, "mark")) { tool(t, "u", tr("Unmark"), false, false); }
+        }
+        const tree = part(v, "tree");
+        const isTree = screen == "tree" && has(v, "tree") && !flag(tree, "loading");
+        if (isTree) {
+            var selOk = false;
+            for (r in itemsOf(tree, "rows")) {
+                if (flag(r, "selected")) { selOk = has(r, "pid") && field(r, "pid") != "0" || field(r, "kind") == "role"; }
+            }
+            tool(t, "i", tr("Process"), false, !selOk);
+            tool(t, "h", tr("V8 heaps"), false, !has(tree, "heaps") || field(tree, "heaps") == "0");
+            if (flag(tree, "framesOffered")) { tool(t, "f", tr("Frames"), false, false); }
+            tool(t, "c", tr("Compare"), false, false);
+            if (flag(tree, "unbound")) { toolWith(t, "x", tr("Unbound"), false, flag(st, "gone"), "", "x", tr("Start it again on unbound-electron, beside itself (experimental)"), tr("exp")); }
+        }
+        t.add("save");
+        if (isTree) {
+            t.add("gap\t0");
+            seg(t, field(tree, "pivot"), field(tree, "measure"));
+            if (field(tree, "measure") == "memory") { tool(t, "t", tr("Tables"), flag(tree, "tables"), false); }
+        }
+    }
+    return t;
+}
+
+fun drawTools(pane: String, v: Json) {
+    const t = toolsOf(v);
+    var sig = "";
+    var keys = "|";
+    for (r in t) {
+        sig = sig + r + "\n";
+        const f = pieces(r, "\t");
+        if (f[0] == "tool") { keys = keys + f[1] + "|"; }
+        else if (f[0] == "save") { keys = keys + "s|"; }
+        else if (f[0] == "stepper") { keys = keys + "-|+|"; }
+        else if (f[0] == "seg") { keys = keys + "g|"; }
+    }
+    toolKeys.set(pane, keys);
+    if (!changed(regionId(pane, "tools"), sig + tr("Save JSON"))) { return; }
+    const box = region(pane, "tools");
+    box.replaceChildren();
+    for (r in t) {
+        const f = pieces(r, "\t");
+        const kind = f[0];
+        if (kind == "tool") {
+            var cls = "tool";
+            if (f[3] == "1") { cls = cls + " on"; }
+            if (f[5] != "") { cls = cls + " " + f[5]; }
+            const b = el("button", cls, f[2]);
+            b.setAttribute("data-key", f[1]);
+            if (f[7] != "") { b.setAttribute("title", f[7]); }
+            if (f[4] == "1") { b.setAttribute("disabled", ""); }
+            if (f[8] != "") { b.append(el("span", "tag exp", f[8])); }
+            b.append(el("kbd", "", f[6]));
+            box.append(b);
+        } else if (kind == "stepper") {
+            const s = clone("t-stepper");
+            find(s, "span").textContent = f[1];
+            box.append(s);
+        } else if (kind == "seg") {
+            const s = clone("t-seg");
+            const role = find(s, ".role");
+            const group = find(s, ".group");
+            var onRole = "";
+            var keyRole = "g";
+            var onGroup = "";
+            var keyGroup = "g";
+            if (f[1] == "role") {
+                onRole = "on";
+                keyRole = "";
+            }
+            if (f[1] == "group") {
+                onGroup = "on";
+                keyGroup = "";
+            }
+            role.className = onRole;
+            role.setAttribute("data-key", keyRole);
+            role.textContent = f[2];
+            group.className = onGroup;
+            group.setAttribute("data-key", keyGroup);
+            group.textContent = f[3];
+            box.append(s);
+        } else if (kind == "gap") {
+            const g = el("span", "gap", "");
+            if (f[1] == "1") { g.setAttribute("style", "flex:1"); }
+            box.append(g);
+        } else if (kind == "note") {
+            box.append(el("span", "muted", f[1]));
+        } else if (kind == "save") {
+            const s = clone("t-save");
+            s.setAttribute("title", tr("Save JSON"));
+            box.append(s);
+        }
+    }
+}
+
+// ---- The footer: the keys of the pane that has them (v1's drawFoot and drawHint), and the window's title. ----
+
+fun hintKey(shown: String): String {
+    if (shown == "↑") { return "up"; }
+    if (shown == "↓") { return "down"; }
+    if (shown == "←") { return "left"; }
+    if (shown == "→") { return "right"; }
+    if (shown == "⏎") { return "enter"; }
+    if (shown == "esc") { return "escape"; }
+    if (shown == "space") { return "space"; }
+    if (shown == "−") { return "-"; }
+    if (shown.length == 1) { return shown; }
+    return "";
+}
+
+/// A hint's parts: its words split at spaces, a run of arrows into each arrow.
+fun hintParts(text: String): List<String> {
+    List<String> out = [];
+    for (piece in pieces(text, " ")) {
+        var rest = piece;
+        var arrows = rest != "";
+        for (a in ["↑", "↓", "←", "→"]) { rest = rest.replace(a, ""); }
+        if (rest != "" || piece == "") { arrows = false; }
+        if (!arrows) {
+            out.add(piece);
+        } else {
+            var left = piece;
+            while (left != "") {
+                for (a in ["↑", "↓", "←", "→"]) {
+                    if (left.startsWith(a)) {
+                        out.add(a);
+                        left = left.substring(a.length, left.length - a.length);
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+fun onToolbar(keys: String, one: String): Bool {
+    var k = one;
+    if (one == "−") { k = "-"; }
+    if (one == "⏎") { k = "enter"; }
+    return keys.contains("|" + k + "|");
+}
+
+fun drawFoot() {
+    var pane = focused;
+    if (!views.containsKey(pane) && panes.length > 0) { pane = panes[0]; }
+    if (!views.containsKey(pane)) { return; }
+    const v = part(json.parse(views.get(pane, "{}")), "view");
+    // (The window's title follows the keys' pane: its last crumb.)
+    const crumbs = itemsOf(v, "crumbs");
+    var last = tr("running trees");
+    if (crumbs.length > 0) {
+        if (crumbs[crumbs.length - 1].text != "") { last = crumbs[crumbs.length - 1].text; }
+    }
+    const title = "Scalpel — " + last;
+    if (drawn.get("title", "") != title) {
+        drawn.set("title", title);
+        document.title = title;
+    }
+    const keys = toolKeys.get(pane, "|");
+    var sig = "";
+    List<Json> shown = [];
+    for (k in itemsOf(v, "keys")) {
+        const key = k.at(0);
+        const what = k.at(1);
+        if (key != null && what != null) {
+            if (key.text != "L") {
+                var all = true;
+                for (one in pieces(key.text, " ")) {
+                    if (!onToolbar(keys, one)) { all = false; }
+                }
+                if (!all) {
+                    shown.add(k);
+                    sig = sig + key.text + "\t" + what.text + "\n";
+                }
+            }
+        }
+    }
+    if (!single) { sig = sig + "multi " + langCode; }
+    if (!changed("keys", sig)) { return; }
+    const box = byId("keys");
+    box.replaceChildren();
+    for (k in shown) {
+        const text = k.at(0);
+        const what = k.at(1);
+        if (text != null && what != null) { box.append(hint(text.text, what.text)); }
+    }
+    if (!single) {
+        box.append(windowHint(["⌥", "←↑↓→"], tr("another pane")));
+        box.append(windowHint(["⌥⇧", "←↑↓→"], tr("size")));
+        box.append(windowHint(["⌃"], tr("drag to move")));
+    }
+}
+
+/// The footer's hints are buttons, a click the key they say: a hint with one key is one button; one with several, ↑↓
+/// or + −, a button for each key, its words said once; a range, 1-9, and words, type, are only said.
+fun hint(text: String, what: String): Element {
+    const parts = hintParts(text);
+    if (parts.length == 1 && hintKey(parts[0]) != "") {
+        const b = el("button", "hint", what);
+        b.setAttribute("data-key", hintKey(parts[0]));
+        b.setAttribute("title", text);
+        b.prepend(el("kbd", "", text));
+        return b;
+    }
+    const s = el("span", "hint", what);
+    List<Element> keys = [];
+    for (p in parts) {
+        const key = hintKey(p);
+        if (key != "") {
+            const b = el("button", "hk", "");
+            b.setAttribute("data-key", key);
+            b.setAttribute("title", p);
+            b.append(el("kbd", "", p));
+            keys.add(b);
+        } else {
+            keys.add(el("kbd", "", p));
+        }
+    }
+    prependAll(s, keys);
+    return s;
+}
+
+fun windowHint(kbds: List<String>, what: String): Element {
+    const s = el("span", "hint", what);
+    List<Element> keys = [];
+    for (k in kbds) { keys.add(el("kbd", "", k)); }
+    prependAll(s, keys);
+    return s;
+}
+
+/// Elements put before what `box` holds, in their order.
+fun prependAll(box: Element, items: List<Element>) {
+    const n = items.length;
+    for (i in 0..n) { box.prepend(items[n - 1 - i]); }
+}
+
+// ---- Small graphs (v1's spark): a bar each of the last samples, oldest first; a gap for one not measured; none yet,
+// an empty one, so that what is beside it does not move when the second sample comes. ----
+
+/// A graph's slots, filled from the right: `e` empty, `n` not measured, else the bar's height.
+fun sparkSlots(sp: Json, slots: Int): List<String> {
+    List<String> out = [];
+    const heights = itemsOf(sp, "heights");
+    var from = heights.length - slots;
+    if (from < 0) { from = 0; }
+    const shown = heights.length - from;
+    for (i in 0..slots - shown) { out.add("e"); }
+    for (i in from..heights.length) {
+        const h = heights[i];
+        if (h.isNull) { out.add("n"); } else { out.add(fixed(Int(max(6 * BILLION, dec(h.text) * 100)), 1) + "%"); }
+    }
+    return out;
+}
+
+fun sparkTitle(sp: Json): String {
+    var t = tr("drawn from {low} to {high}; now {last}");
+    t = fill(fill(fill(t, "low", field(sp, "low")), "high", field(sp, "high")), "last", field(sp, "last"));
+    return t;
+}
+
+fun spark(sp: Json, style: String, slots: Int): Element {
+    const s = el("span", "spark", "");
+    if (style != "") { s.setAttribute("style", style); }
+    if (sp.isObject && has(sp, "heights")) { s.setAttribute("title", sparkTitle(sp)); }
+    for (slot in sparkSlots(sp, slots)) { s.append(sparkBar(slot)); }
+    return s;
+}
+
+fun sparkBar(slot: String): Element {
+    if (slot == "e") { return el("i", "e", ""); }
+    if (slot == "n") { return el("i", "n", ""); }
+    const i = el("i", "", "");
+    i.setAttribute("style", "height:" + slot);
+    return i;
+}
+
+/// A graph drawn again in place: each slot that changed (a sample each second moves them all one to the left).
+fun respark(s: Element, sp: Json, slots: Int, key: String) {
+    const now = sparkSlots(sp, slots);
+    var title = "";
+    if (sp.isObject && has(sp, "heights")) { title = sparkTitle(sp); }
+    if (drawn.get(key + "/title", "") != title) {
+        drawn.set(key + "/title", title);
+        if (title == "") { s.removeAttribute("title"); } else { s.setAttribute("title", title); }
+    }
+    const bars = s.children;
+    for (i in 0..now.length) {
+        const k = key + "/" + str(i);
+        if (drawn.get(k, "") != now[i] && i < bars.length) {
+            drawn.set(k, now[i]);
+            const b = bars[i];
+            if (now[i] == "e" || now[i] == "n") {
+                b.className = now[i];
+                b.removeAttribute("style");
+            } else {
+                b.className = "";
+                b.setAttribute("style", "height:" + now[i]);
+            }
+        }
+    }
+}
+
+/// The slots a graph was drawn with, remembered (for respark).
+fun sparkDrawn(sp: Json, slots: Int, key: String) {
+    const now = sparkSlots(sp, slots);
+    var title = "";
+    if (sp.isObject && has(sp, "heights")) { title = sparkTitle(sp); }
+    drawn.set(key + "/title", title);
+    for (i in 0..now.length) { drawn.set(key + "/" + str(i), now[i]); }
+}
+
+// ---- The running trees (v1's drawTrees). ----
+
+fun drawTrees(pane: String, main: Element, t: Json) {
+    const items = itemsOf(t, "items");
+    const cpu = flag(t, "cpu");
+    var title = tr("Running trees");
+    if (has(t, "forCompare")) { title = tr1("Compare {name} with…", "name", field(t, "forCompare")); }
+    var sub = tr("Memory: the footprint without GPU memory; in gold, with it (the same RAM on a Mac)");
+    if (cpu) { sub = sub + " · " + tr("CPU: ps's recent average, 100% is one core"); }
+    var none = "";
+    if (items.length == 0) {
+        none = tr("Listing the processes…");
+        if (flag(t, "listed")) { none = tr("Nothing running worth dissecting: no unbound-electron, VS Code, FrogLight or Electron app. Type a pid below."); }
+    }
+    const key = "z" + pane + "-main";
+    const sig = "trees\t" + title + "\t" + sub + "\t" + none + "\t" + str(items.length) + "\t" + yes(cpu) + "\t" + tr("Or a pid:") + "\t" + tr("Open");
+    if (changed(key, sig)) {
+        main.replaceChildren();
+        const card = clone("t-trees");
+        const head = find(card, ".title");
+        head.textContent = title;
+        head.append(el("span", "sub", sub));
+        const box = find(card, ".list");
+        box.id = "z" + pane + "-list";
+        if (items.length == 0) { box.append(el("div", "empty", none)); }
+        var i = 0;
+        for (it in items) {
+            const row = item(it, cpu);
+            drawn.set(key + "/item/" + str(i), dump(it));
+            box.append(row);
+            i += 1;
+        }
+        find(card, ".pidrow .muted").textContent = tr("Or a pid:");
+        const input = find(card, "input");
+        input.id = "z" + pane + "-pid";
+        input.setAttribute("data-pane", pane);
+        input.setAttribute("value", typedOf(pane, field(t, "typing")));
+        const go = find(card, ".pidgo");
+        go.className = "tool";
+        go.id = "z" + pane + "-pidgo";
+        go.setAttribute("data-pidgo", pane);
+        go.textContent = tr("Open");
+        drawn.remove(key + "/pidrow");
+        main.append(card);
+    } else {
+        // (The same list: each line that changed drawn again, the others kept as they are.)
+        const rows = byId("z" + pane + "-list").children;
+        var i = 0;
+        for (it in items) {
+            const s = dump(it);
+            if (drawn.get(key + "/item/" + str(i), "") != s && i < rows.length) {
+                drawn.set(key + "/item/" + str(i), s);
+                rows[i].replaceWith(item(it, cpu));
+            }
+            i += 1;
+        }
+    }
+    var rowCls = "pidrow";
+    if (flag(t, "promptSelected")) { rowCls = "pidrow sel"; }
+    if (drawn.get(key + "/pidrow", "") != rowCls) {
+        drawn.set(key + "/pidrow", rowCls);
+        find(main, ".pidrow").className = rowCls;
+    }
+}
+
+/// A tree of the list: its number key, kind and tags, name, label, processes, CPU, memory, and the button to start it
+/// again on unbound-electron.
+fun item(it: Json, cpu: Bool): Element {
+    const row = clone("t-item");
+    var cls = "item";
+    if (flag(it, "selected")) { cls = cls + " sel"; }
+    if (flag(it, "self")) { cls = cls + " self"; }
+    if (flag(it, "unbound")) { cls = cls + " has-go"; }
+    row.className = cls;
+    const index = field(it, "index");
+    row.setAttribute("data-pick", index);
+    const n = intOf(it, "n");
+    if (n <= 9) { find(row, ".n").textContent = str(n); }
+    var kind = field(it, "kind");
+    if (kind == "froglight" && !flag(it, "native")) { kind = "unbound-electron"; }
+    const badge = find(row, ".badge");
+    badge.setAttribute("style", "background:" + kindColor(kind));
+    badge.textContent = field(it, "kindLabel");
+    tagsInto(find(row, ".kind"), itemsOf(it, "tags"));
+    find(row, ".name").textContent = field(it, "name");
+    find(row, ".label").textContent = field(it, "label");
+    // ("{n} processes", the number in bold where the language puts it.)
+    const procs = find(row, ".procs");
+    const count = intOf(it, "processes");
+    var said = tr("{n} processes");
+    if (count == 1) { said = tr("{n} process"); }
+    const at = said.indexOf("{n}");
+    if (at >= 0) {
+        procs.textContent = said.substring(at + 3, said.length - at - 3);
+        procs.prepend(el("b", "num", str(count)));
+        if (at > 0) { procs.prepend(words(said.substring(0, at))); }
+    } else {
+        procs.textContent = said;
+    }
+    const cpuCell = find(row, ".cpu");
+    if (!cpu) {
+        cpuCell.remove();
+    } else if (has(it, "cpu")) {
+        cpuCell.textContent = fixed(num(it, "cpu"), 1) + "%";
+    } else {
+        cpuCell.textContent = "–";
+    }
+    const mem = find(row, ".mem");
+    const v = find(mem, ".v");
+    if (!has(it, "ram")) {
+        v.textContent = mb(num(it, "rss")) + " MB";
+        mem.append(el("span", "rss", "RSS"));
+    } else {
+        v.textContent = mb(num(it, "ram")) + " MB";
+        const whole = el("span", "whole", "(" + mb(num(it, "total")) + ")");
+        whole.setAttribute("title", tr("With GPU memory"));
+        mem.append(whole);
+    }
+    if (flag(it, "unbound")) {
+        const go = el("button", "tool mini", tr("Unbound"));
+        go.setAttribute("data-unbound", index);
+        go.setAttribute("title", tr("Start it again on unbound-electron, beside itself (experimental)"));
+        go.append(el("span", "tag exp", tr("exp")));
+        find(row, ".go").append(go);
+    }
+    return row;
+}
+
+/// The pid typed in a pane's field: the logic's, while it is typed; else the model's.
+var typed: Map<String, String> = {};
+fun typedOf(pane: String, model: String): String {
+    if (typed.containsKey(pane)) { return typed.get(pane, ""); }
+    return model;
+}
+
+// ---- A tree (v1's drawTree, measuresBar, summaryCard, measureCard, sinceCard, roleTableCard, framesCard). ----
+
+/// A difference as v1's delta() draws it (in `box`): new, nothing, a dot below 0.05 MB, else signed in red or green.
+fun deltaInto(box: Element, v: Json?, isNew: Bool) {
+    if (isNew) {
+        box.append(el("span", "delta up", tr("new")));
+        return;
+    }
+    if (v == null) { return; }
+    if (v.isNull) { return; }
+    const d = dec(v.text);
+    var a = d;
+    if (d < 0) { a = 0 - d; }
+    if (a < BILLION / 20) {
+        box.append(el("span", "faint", "·"));
+        return;
+    }
+    if (d > 0) { box.append(el("span", "delta up", "+" + fixed(a, 1))); } else { box.append(el("span", "delta down", "−" + fixed(a, 1))); }
+}
+
+/// A non-memory measure's difference: its text, red when it grew, green when it shrank.
+fun deltaTextInto(box: Element, r: Json) {
+    if (!has(r, "deltaText")) { return; }
+    if (flag(r, "isNew")) {
+        box.append(el("span", "delta up", tr("new")));
+        return;
+    }
+    const text = field(r, "deltaText");
+    if (text == "·") {
+        box.append(el("span", "faint", "·"));
+        return;
+    }
+    if (num(r, "delta") > 0) { box.append(el("span", "delta up", text)); } else { box.append(el("span", "delta down", text)); }
+}
+
+fun measuresBar(t: Json): Element {
+    const bar = el("div", "measures", "");
+    for (m in itemsOf(t, "measures")) {
+        const b = clone("t-measure");
+        var cls = "measure";
+        if (flag(m, "selected")) { cls = cls + " on"; }
+        if (!flag(m, "measured")) { cls = cls + " off"; }
+        if (has(m, "whole")) { cls = cls + " with-whole"; }
+        b.className = cls;
+        b.setAttribute("data-measure", field(m, "key"));
+        const label = field(m, "label");
+        if (flag(m, "measured")) {
+            var said = label.toLower();
+            if (langCode == "de") { said = label; }
+            b.setAttribute("title", tr1("Size the tree by {measure}", "measure", said));
+        } else {
+            b.setAttribute("title", tr("Not measured in this sample: macOS only, and only for your own processes"));
+        }
+        find(b, ".ml").textContent = label;
+        const mv = find(b, ".mv");
+        if (has(m, "whole")) {
+            mv.append(el("span", "nw", field(m, "text")));
+            mv.append(el("span", "whole", "(" + field(m, "whole") + ")"));
+        } else {
+            mv.textContent = field(m, "text");
+        }
+        b.append(spark(part(m, "spark"), "", 24));
+        bar.append(b);
+    }
+    return bar;
+}
+
+/// The tree's total over its last samples, beside its summary.
+fun trendCol(trend: Json): Element {
+    const col = el("div", "trendcol", "");
+    if (!has(trend, "spark")) {
+        col.append(el("div", "head", tr("How it went")));
+        col.append(el("div", "wait", field(trend, "hint")));
+        return col;
+    }
+    const sp = part(trend, "spark");
+    const head = el("div", "head", "");
+    head.append(el("span", "", tr("How it went")));
+    head.append(el("b", "", field(sp, "last")));
+    col.append(head);
+    col.append(spark(sp, "", 60));
+    const axis = el("div", "axis", "");
+    axis.append(el("span", "", field(trend, "span")));
+    axis.append(el("span", "", field(sp, "low") + " – " + field(sp, "high")));
+    axis.append(el("span", "", tr("now")));
+    col.append(axis);
+    return col;
+}
+
+/// A legend's entry: its colour, its words, its figure in bold and its share.
+fun legendEntry(colour: String, label: String, figure: String, share: String): Element {
+    const s = el("span", "", label);
+    const sw = el("span", "sw", "");
+    sw.setAttribute("style", "background:" + colour);
+    s.prepend(sw);
+    s.append(el("b", "", figure));
+    s.append(el("i", "", share));
+    return s;
+}
+
+fun stackPart(share: Int, colour: String, label: String): Element {
+    const d = el("div", "", "");
+    d.setAttribute("style", "width:" + fixed(share * 100, 3) + "%;background:" + colour);
+    d.setAttribute("title", label);
+    return d;
+}
+
+/// What the summary says the tree is: its processes or footprint, its label, its kind and tags.
+fun whatInto(box: Element, t: Json, memory: Bool) {
+    const procs = trn(intOf(t, "processes"), "{n} process", "{n} processes");
+    var said = procs;
+    if (memory) {
+        if (has(t, "whole")) { said = tr1("footprint of {procs} without GPU memory; in gold, with it", "procs", procs); }
+        else { said = tr1("footprint of {procs}", "procs", procs); }
+    }
+    if (field(t, "label") != "") { said = said + " · " + field(t, "label"); }
+    box.textContent = said;
+    const tags = itemsOf(t, "tags");
+    if (tags.length > 0) {
+        const line = el("div", "", "");
+        line.setAttribute("style", "margin-top:5px;display:flex;gap:5px;flex-wrap:wrap");
+        var kind = field(t, "kind");
+        var plain = true;
+        for (g in tags) {
+            if (g.text == "native" || g.text == "self") { plain = false; }
+        }
+        if (kind == "froglight" && plain) { kind = "unbound-electron"; }
+        const badge = el("span", "badge", field(t, "kindLabel"));
+        badge.setAttribute("style", "background:" + kindColor(kind));
+        line.append(badge);
+        tagsInto(line, tags);
+        box.append(line);
+    }
+}
+
+fun summaryCard(t: Json, memory: Bool): Element {
+    const card = clone("t-summary");
+    const big = find(card, ".big");
+    whatInto(find(card, ".what"), t, memory);
+    const stack = find(card, ".stack");
+    const legend = find(card, ".legend");
+    if (memory) {
+        big.textContent = mb1(num(t, "ram"));
+        big.append(el("small", "", "MB"));
+        if (has(t, "whole")) {
+            const whole = el("span", "whole", "(" + mb1(num(t, "whole")) + ")");
+            whole.setAttribute("title", tr("With GPU memory"));
+            big.append(whole);
+        }
+        const groups = itemsOf(t, "groups");
+        for (g in groups) { stack.append(stackPart(num(g, "share"), color(field(g, "key")), field(g, "label"))); }
+        // (The legend from the largest down; equal ones in their order.)
+        List<Int> order = [];
+        for (i in 0..groups.length) {
+            var at = order.length;
+            while (at > 0 && num(groups[order[at - 1]], "mb") < num(groups[i], "mb")) { at -= 1; }
+            order = insertAt(order, at, i);
+        }
+        for (i in order) {
+            const g = groups[i];
+            legend.append(legendEntry(color(field(g, "key")), field(g, "label"), mb1(num(g, "mb")), pct(num(g, "share"))));
+        }
+    } else {
+        big.textContent = field(t, "totalText");
+        if (field(t, "unit") == "MB") { big.append(el("small", "", "MB")); }
+        var i = 0;
+        for (r in itemsOf(t, "rows")) {
+            if (intOf(r, "depth") == 1) {
+                stack.append(stackPart(num(r, "share"), partColor(i), field(r, "label")));
+                legend.append(legendEntry(partColor(i), field(r, "label"), field(r, "text"), pct(num(r, "share"))));
+                i += 1;
+            }
+        }
+        const wrap = find(card, ".stack-wrap");
+        if (field(t, "machine") != "") { wrap.append(el("div", "machine", field(t, "machine"))); }
+        if (!flag(t, "measured")) { wrap.append(el("div", "machine", tr("Not measured in this sample: macOS gives it only for your own processes, and only on macOS."))); }
+    }
+    if (has(t, "trend")) { find(card, ".summary").append(trendCol(part(t, "trend"))); }
+    return card;
+}
+
+/// `list` with `v` put at `at`.
+fun insertAt(list: List<Int>, at: Int, v: Int): List<Int> {
+    List<Int> out = [];
+    for (i in 0..list.length) {
+        if (i == at) { out.add(v); }
+        out.add(list[i]);
+    }
+    if (at >= list.length) { out.add(v); }
+    return out;
+}
+
+fun sinceCard(since: Json): Element {
+    const card = el("div", "card", "");
+    const title = el("div", "title", tr("Since the mark"));
+    title.append(el("span", "sub", field(since, "at")));
+    card.append(title);
+    const body = el("div", "body", "");
+    const legend = el("div", "legend", "");
+    legend.setAttribute("style", "margin-top:0");
+    const total = el("span", "", " MB");
+    const b = el("b", "", tr("total") + " ");
+    b.setAttribute("style", "margin-left:0");
+    deltaInto(b, since.get("total"), false);
+    total.prepend(b);
+    legend.append(total);
+    var chips = 0;
+    for (g in itemsOf(since, "groups")) {
+        var d = num(g, "delta");
+        if (d < 0) { d = 0 - d; }
+        if (d >= BILLION / 20) {
+            const chip = el("span", "", field(g, "label") + " ");
+            const sw = el("span", "sw", "");
+            sw.setAttribute("style", "background:" + color(field(g, "key")));
+            chip.prepend(sw);
+            const gb = el("b", "", "");
+            deltaInto(gb, g.get("delta"), false);
+            chip.append(gb);
+            legend.append(chip);
+            chips += 1;
+        }
+    }
+    if (chips == 0) { legend.append(el("span", "muted", tr("no group moved by 0.05 MB or more"))); }
+    body.append(legend);
+    card.append(body);
+    return card;
+}
+
+fun roleTableCard(table: Json): Element {
+    const card = el("div", "card", "");
+    const title = el("div", "title", tr("By role and group"));
+    title.append(el("span", "sub", "MB"));
+    card.append(title);
+    const body = el("div", "body", "");
+    const tab = el("table", "", "");
+    const rows = el("tbody", "", "");
+    const head = el("tr", "", "");
+    head.append(el("th", "l", tr("role")));
+    head.append(el("th", "", "×"));
+    head.append(el("th", "", tr("total")));
+    for (g in itemsOf(table, "groups")) {
+        const th = el("th", "", field(g, "label"));
+        const sw = el("span", "sw", "");
+        sw.setAttribute("style", "background:" + color(field(g, "key")));
+        th.prepend(sw);
+        head.append(th);
+    }
+    rows.append(head);
+    for (r in itemsOf(table, "rows")) { rows.append(tableLine(r, "")); }
+    rows.append(tableLine(part(table, "all"), "all"));
+    tab.append(rows);
+    body.append(tab);
+    card.append(body);
+    return card;
+}
+
+fun tableLine(r: Json, cls: String): Element {
+    const tr_ = el("tr", "", "");
+    tr_.setAttribute("class", cls);
+    tr_.append(el("td", "l", field(r, "role")));
+    tr_.append(el("td", "num muted", field(r, "count")));
+    const total = el("td", "num", "");
+    total.append(el("b", "", mb(num(r, "total"))));
+    tr_.append(total);
+    for (v in itemsOf(r, "values")) {
+        const x = dec(v.text);
+        if (x < BILLION / 2) { tr_.append(el("td", "num faint", "·")); } else { tr_.append(el("td", "num", mb(x))); }
+    }
+    return tr_;
+}
+
+/// A duration in milliseconds as v1 writes it: whole from 100, one decimal from 10, two below.
+fun msText(j: Json, name: String): String {
+    const v = j.get(name);
+    if (v == null) { return "–"; }
+    if (!v.isNumber) { return "–"; }
+    const x = dec(v.text);
+    if (x >= 100 * BILLION) { return fixed(x, 0); }
+    if (x >= 10 * BILLION) { return fixed(x, 1); }
+    return fixed(x, 2);
+}
+
+/// How long ago, in seconds or minutes and seconds.
+fun agoText(j: Json, name: String): String {
+    const v = j.get(name);
+    if (v == null) { return "–"; }
+    if (!v.isNumber) { return "–"; }
+    const s = dec(v.text);
+    if (s < 60 * BILLION) {
+        if (s < 10 * BILLION) { return fixed(s, 1) + " s"; }
+        return fixed(s, 0) + " s";
+    }
+    const whole = s / BILLION;
+    const rest = (s % (60 * BILLION) + BILLION / 2) / BILLION;
+    if (rest > 0) { return str(whole / 60) + " min " + str(rest) + " s"; }
+    return str(whole / 60) + " min";
+}
+
+fun chip(box: Element, label: String, value: String) {
+    const s = el("span", "", label);
+    s.append(el("b", "", value));
+    box.append(s);
+}
+
+fun framesCard(t: Json): Element {
+    const windows = itemsOf(t, "windows");
+    const card = el("div", "card", "");
+    const title = el("div", "title", tr("Frames"));
+    if (windows.length == 1) { title.append(el("span", "sub", tr("what its FrogLight window says it draws, over the last two seconds"))); }
+    else { title.append(el("span", "sub", tr("what its FrogLight windows say they draw, over the last two seconds"))); }
+    const open = el("button", "tool mini explain", tr("Open"));
+    open.setAttribute("data-key", "f");
+    open.append(el("kbd", "", "f"));
+    title.append(open);
+    card.append(title);
+    const body = el("div", "body", "");
+    for (w in windows) {
+        const line = el("div", "brief", "");
+        line.append(el("span", "who", field(w, "who")));
+        if (field(w, "label") != "froglight") { line.append(el("span", "muted", field(w, "label"))); }
+        if (field(w, "size") != "") { line.append(el("span", "muted", field(w, "size"))); }
+        const chips = el("span", "legend", "");
+        chips.setAttribute("style", "margin:0");
+        if (has(w, "fps")) { chip(chips, tr("frames/s"), fixed(num(w, "fps"), 1)); }
+        if (has(w, "over60")) { chip(chips, tr("over 16.7 ms"), field(w, "over60")); }
+        if (has(w, "p99")) { chip(chips, tr("work p99"), msText(w, "p99") + " ms"); }
+        if (has(w, "worst")) { chip(chips, tr("slowest"), msText(w, "worst") + " ms"); }
+        if (has(w, "js")) {
+            if (has(w, "footprint")) { chip(chips, "JS", fill(fill(tr("{mb} of {of} MB"), "mb", mb1(num(w, "js"))), "of", mb1(num(w, "footprint")))); }
+            else { chip(chips, "JS", mb1(num(w, "js")) + " MB"); }
+        }
+        line.append(chips);
+        if (has(w, "spark")) { line.append(spark(part(w, "spark"), "", 30)); }
+        if (flag(w, "stale")) { line.append(el("span", "stale", tr1("file {ago} old", "ago", agoText(w, "age")))); }
+        body.append(line);
+    }
+    card.append(body);
+    return card;
+}
+
+fun emptyCard(text: String): Element {
+    const card = el("div", "card", "");
+    card.append(el("div", "empty", text));
+    return card;
+}
+
+/// The cards above the rows, as a list (their signature is the tree less its rows, but for another measure's first
+/// level, which its summary shows).
+fun cardsOf(t: Json, memory: Bool): List<Element> {
+    List<Element> out = [];
+    out.add(measuresBar(t));
+    if (has(t, "about")) {
+        var label = "";
+        for (m in itemsOf(t, "measures")) {
+            if (flag(m, "selected")) { label = field(m, "label"); }
+        }
+        const about = el("div", "about", colon() + field(t, "about"));
+        about.prepend(el("b", "", label));
+        out.add(about);
+    }
+    out.add(summaryCard(t, memory));
+    if (memory && has(t, "since")) { out.add(sinceCard(part(t, "since"))); }
+    if (memory && flag(t, "tables")) { out.add(roleTableCard(part(t, "table"))); }
+    if (itemsOf(t, "windows").length > 0) { out.add(framesCard(t)); }
+    return out;
+}
+
+fun cardsSig(t: Json, memory: Bool): String {
+    var sig = langCode + "\n";
+    for (k in t.keys()) {
+        if (k != "rows" && k != "caseLines") {
+            const v = t.get(k);
+            if (v != null) { sig = sig + k + "=" + dump(v) + "\n"; }
+        }
+    }
+    if (!memory) {
+        for (r in itemsOf(t, "rows")) {
+            if (intOf(r, "depth") == 1) { sig = sig + field(r, "label") + "\t" + field(r, "text") + "\t" + field(r, "share") + "\n"; }
+        }
+    }
+    return sig;
+}
+
+// ---- A tree's rows: drawn once, then each kept and changed in place as samples come (its figures, its bar, its
+// graph), drawn again only when what it holds changes shape. ----
+
+/// What the rows card shows above its rows, and how many: a change of either draws the card again.
+fun rowsHeadSig(t: Json, memory: Bool, trends: Bool, marked: Bool): String {
+    return field(t, "pivot") + "\t" + field(t, "measure") + "\t" + field(t, "unit") + "\t" + yes(trends) + yes(marked) + yes(memory) + "\t" + str(itemsOf(t, "rows").length) + "\t" + langCode;
+}
+
+fun rowsHeading(t: Json, memory: Bool): String {
+    const role = field(t, "pivot") == "role";
+    if (memory) {
+        if (role) { return tr("By role, process, group and category"); }
+        return tr("By group, category and process");
+    }
+    if (role) { return tr("By role, process and part"); }
+    return tr("By part and process");
+}
+
+fun rowsCard(pane: String, t: Json, memory: Bool, trends: Bool, marked: Bool, palette: Map<String, String>): Element {
+    const card = clone("t-rows");
+    card.id = "z" + pane + "-rows";
+    const head = find(card, ".tree-head");
+    find(head, "span").textContent = rowsHeading(t, memory);
+    const unit = find(head, ".unit");
+    if (memory) {
+        unit.className = "num col-mb";
+        unit.textContent = "MB";
+    } else {
+        unit.className = "num col-val";
+        unit.textContent = field(t, "unit");
+    }
+    find(head, ".col-share").textContent = tr("share");
+    if (trends) {
+        const c = el("span", "col-trend", tr("how it went"));
+        c.setAttribute("style", "text-align:right");
+        head.append(c);
+    }
+    if (marked) {
+        var cls = "num col-val";
+        if (memory) { cls = "num col-delta"; }
+        head.append(el("span", cls, "Δ " + tr("mark")));
+    }
+    var i = 0;
+    for (r in itemsOf(t, "rows")) {
+        const key = "z" + pane + "-main/row/" + str(i);
+        card.append(row(r, memory, trends, marked, palette, key));
+        i += 1;
+    }
+    return card;
+}
+
+/// A row's colour: memory's, its group's; another measure's, that of the first-level row it is under.
+fun barColor(r: Json, memory: Bool, palette: Map<String, String>): String {
+    if (memory) { return color(field(r, "group")); }
+    const id = field(r, "id");
+    if (palette.containsKey(id)) { return palette.get(id, ""); }
+    const top = pieces(id, "/")[0];
+    if (palette.containsKey(top)) { return palette.get(top, ""); }
+    return "var(--accent)";
+}
+
+/// What a row holds, but for what changes from sample to sample: the same shape is changed in place.
+fun rowShape(r: Json, trends: Bool, marked: Bool): String {
+    const shortcut = intOf(r, "shortcut");
+    return yes(shortcut > 0 && shortcut <= 9) + yes(field(r, "note") != "") + yes(trends && has(r, "spark")) + yes(trends) + yes(marked);
+}
+
+fun rowClass(r: Json): String {
+    var cls = "row k-" + field(r, "kind");
+    if (flag(r, "selected")) { cls = cls + " sel"; }
+    return cls;
+}
+
+fun twisty(r: Json): String {
+    if (flag(r, "leaf")) { return ""; }
+    if (flag(r, "open")) { return "▾"; }
+    return "▸";
+}
+
+fun pidOf(r: Json): String {
+    const p = field(r, "pid");
+    if (p == "0") { return ""; }
+    return p;
+}
+
+fun valueOf(r: Json, memory: Bool): String {
+    if (memory) { return mb1(num(r, "mb")); }
+    return field(r, "text");
+}
+
+fun deltaSig(r: Json, memory: Bool): String {
+    if (memory) { return field(r, "delta") + yes(flag(r, "isNew")); }
+    return field(r, "deltaText") + "\t" + field(r, "delta") + yes(flag(r, "isNew"));
+}
+
+fun row(r: Json, memory: Bool, trends: Bool, marked: Bool, palette: Map<String, String>, key: String): Element {
+    const e = clone("t-row");
+    const colour = barColor(r, memory, palette);
+    e.className = rowClass(r);
+    e.setAttribute("data-id", field(r, "id"));
+    e.setAttribute("data-pid", pidOf(r));
+    const what = find(e, ".what");
+    what.setAttribute("style", "padding-left:" + str(intOf(r, "depth") * 18) + "px");
+    find(what, ".twisty").textContent = twisty(r);
+    const shortcut = intOf(r, "shortcut");
+    if (shortcut > 0 && shortcut <= 9) { find(what, ".label").before(el("span", "key", str(shortcut))); }
+    find(what, ".label").textContent = field(r, "label");
+    if (field(r, "note") != "") { what.append(el("span", "note", field(r, "note"))); }
+    const value = find(e, ".value");
+    if (memory) { value.className = "num col-mb"; } else { value.className = "num col-val"; }
+    value.textContent = valueOf(r, memory);
+    find(e, ".col-share").textContent = pct(num(r, "share"));
+    find(e, ".fill").setAttribute("style", "width:" + fixed(num(r, "share") * 100, 2) + "%;background:" + colour);
+    if (trends) {
+        const c = el("span", "col-trend", "");
+        if (has(r, "spark")) {
+            c.append(spark(part(r, "spark"), "color:" + colour, 24));
+            sparkDrawn(part(r, "spark"), 24, key + "/spark");
+        }
+        e.append(c);
+    }
+    if (marked) {
+        var cls = "num col-val";
+        if (memory) { cls = "num col-delta"; }
+        const d = el("span", cls, "");
+        if (memory) { deltaInto(d, r.get("delta"), flag(r, "isNew")); } else { deltaTextInto(d, r); }
+        e.append(d);
+    }
+    drawn.set(key + "/shape", rowShape(r, trends, marked));
+    drawn.set(key + "/class", rowClass(r));
+    drawn.set(key + "/id", field(r, "id"));
+    drawn.set(key + "/pid", pidOf(r));
+    drawn.set(key + "/depth", field(r, "depth"));
+    drawn.set(key + "/twisty", twisty(r));
+    drawn.set(key + "/shortcut", str(shortcut));
+    drawn.set(key + "/label", field(r, "label"));
+    drawn.set(key + "/note", field(r, "note"));
+    drawn.set(key + "/value", valueOf(r, memory));
+    drawn.set(key + "/share", pct(num(r, "share")));
+    drawn.set(key + "/fill", fixed(num(r, "share") * 100, 2) + colour);
+    drawn.set(key + "/delta", deltaSig(r, memory));
+    return e;
+}
+
+/// Whether a remembered field of a row changed (and remembers it).
+fun moved(key: String, now: String): Bool {
+    if (drawn.get(key, "") == now) { return false; }
+    drawn.set(key, now);
+    return true;
+}
+
+/// A row changed in place: only what differs from what it shows.
+fun rerow(e: Element, r: Json, memory: Bool, trends: Bool, marked: Bool, palette: Map<String, String>, key: String) {
+    const colour = barColor(r, memory, palette);
+    if (moved(key + "/class", rowClass(r))) { e.className = rowClass(r); }
+    if (moved(key + "/id", field(r, "id"))) { e.setAttribute("data-id", field(r, "id")); }
+    if (moved(key + "/pid", pidOf(r))) { e.setAttribute("data-pid", pidOf(r)); }
+    if (moved(key + "/depth", field(r, "depth"))) { find(e, ".what").setAttribute("style", "padding-left:" + str(intOf(r, "depth") * 18) + "px"); }
+    if (moved(key + "/twisty", twisty(r))) { find(e, ".twisty").textContent = twisty(r); }
+    if (moved(key + "/shortcut", field(r, "shortcut"))) {
+        const k = e.querySelector(".key");
+        if (k != null) { k.textContent = field(r, "shortcut"); }
+    }
+    if (moved(key + "/label", field(r, "label"))) { find(e, ".label").textContent = field(r, "label"); }
+    if (moved(key + "/note", field(r, "note"))) { find(e, ".note").textContent = field(r, "note"); }
+    if (moved(key + "/value", valueOf(r, memory))) { find(e, ".value").textContent = valueOf(r, memory); }
+    if (moved(key + "/share", pct(num(r, "share")))) { find(e, ".col-share").textContent = pct(num(r, "share")); }
+    if (moved(key + "/fill", fixed(num(r, "share") * 100, 2) + colour)) {
+        find(e, ".fill").setAttribute("style", "width:" + fixed(num(r, "share") * 100, 2) + "%;background:" + colour);
+        const s = e.querySelector(".col-trend .spark");
+        if (s != null) { s.setAttribute("style", "color:" + colour); }
+    }
+    if (trends && has(r, "spark")) {
+        const s = e.querySelector(".col-trend .spark");
+        if (s != null) { respark(s, part(r, "spark"), 24, key + "/spark"); }
+    }
+    if (marked && moved(key + "/delta", deltaSig(r, memory))) {
+        var cls = ".col-val";
+        if (memory) { cls = ".col-delta"; }
+        const d = find(e, cls);
+        d.replaceChildren();
+        if (memory) { deltaInto(d, r.get("delta"), flag(r, "isNew")); } else { deltaTextInto(d, r); }
+    }
+}
+
+fun drawTree(pane: String, main: Element, t: Json) {
+    const key = "z" + pane + "-main";
+    if (flag(t, "loading")) {
+        const text = tr1("Sampling {name}: one footprint call per process…", "name", field(t, "name"));
+        if (changed(key, "loading\t" + text)) {
+            main.replaceChildren();
+            main.append(emptyCard(text));
+        }
+        return;
+    }
+    const memory = field(t, "measure") == "memory";
+    const rows = itemsOf(t, "rows");
+    var marked = false;
+    var trends = false;
+    Map<String, String> palette = {};
+    var top = 0;
+    for (r in rows) {
+        if (has(r, "deltaText")) { marked = true; }
+        if (has(r, "spark")) { trends = true; }
+        if (intOf(r, "depth") == 1) {
+            palette.set(field(r, "id"), partColor(top));
+            top += 1;
+        }
+    }
+    var after = "";
+    if (flag(t, "gone")) { after = tr("This tree is gone: its last sample is shown."); }
+    const picked = part(t, "picked");
+    var pickedText = "";
+    if (has(t, "picked") && intOf(picked, "read") < intOf(picked, "asked")) {
+        pickedText = fill(fill(tr("{read} of the {asked} processes picked were read: the others are gone, or footprint may not read them (only your own processes)."), "read", field(picked, "read")), "asked", field(picked, "asked"));
+    }
+    const headSig = rowsHeadSig(t, memory, trends, marked);
+    const cards = cardsSig(t, memory);
+    if (changed(key, "tree\t" + headSig + "\t" + after + "\t" + pickedText)) {
+        // (Another screen, or the rows' heading or number changed: everything drawn again.)
+        main.replaceChildren();
+        for (c in cardsOf(t, memory)) { main.append(c); }
+        main.append(rowsCard(pane, t, memory, trends, marked, palette));
+        if (after != "") { main.append(emptyCard(after)); }
+        if (pickedText != "") { main.append(emptyCard(pickedText)); }
+        drawn.set(key + "/cards", cards);
+        drawn.set(key + "/ncards", str(main.childElementCount - 1 - countOf(after) - countOf(pickedText)));
+        return;
+    }
+    const card = byId("z" + pane + "-rows");
+    if (changed(key + "/cards", cards)) {
+        // (The cards above the rows: drawn again, the rows kept.)
+        const n = digitsOf(drawn.get(key + "/ncards", "0"));
+        const old = main.children;
+        for (i in 0..n) {
+            if (i < old.length) { old[i].remove(); }
+        }
+        var count = 0;
+        for (c in cardsOf(t, memory)) {
+            main.insertBefore(c, card);
+            count += 1;
+        }
+        drawn.set(key + "/ncards", str(count));
+    }
+    const shown = card.children;
+    var i = 0;
+    for (r in rows) {
+        const rk = key + "/row/" + str(i);
+        if (i + 1 < shown.length) {
+            if (drawn.get(rk + "/shape", "") != rowShape(r, trends, marked)) {
+                shown[i + 1].replaceWith(row(r, memory, trends, marked, palette, rk));
+            } else {
+                rerow(shown[i + 1], r, memory, trends, marked, palette, rk);
+            }
+        }
+        i += 1;
+    }
+}
+
+fun countOf(text: String): Int {
+    if (text == "") { return 0; }
+    return 1;
+}
+
+// ---- A pane's view: its head, toolbar, screen and glow; its selection kept in sight; the footer when it has the
+// keys. ----
+
+/// Each pane's screen and selection when last drawn: a screen shown anew starts at its top; then its selection is kept
+/// in sight as it moves, but not when it stays where it is.
+var sightSeen: Map<String, String> = {};
+
+fun drawPane(pane: String) {
+    if (!views.containsKey(pane) || !hasPane(pane)) { return; }
+    const msg = json.parse(views.get(pane, "{}"));
+    const v = part(msg, "view");
+    const screen = field(v, "screen");
+    drawTools(pane, v);
+    drawHead(pane, v);
+    const main = byId("z" + pane + "-main");
+    if (screen == "trees") {
+        drawTrees(pane, main, part(v, "trees"));
+    } else if (screen == "tree" && has(v, "tree")) {
+        drawTree(pane, main, part(v, "tree"));
+    } else {
+        const text = tr("Not laid out by scalpel v3 yet: open this screen in the v1 window (without --v3).");
+        if (changed("z" + pane + "-main", "todo\t" + screen + "\t" + text)) {
+            main.replaceChildren();
+            main.append(emptyCard(text));
+        }
+    }
+    main.classList.toggle("split-main", has(v, "split"));
+    drawGlow(pane, itemsOf(v, "tint"));
+    keepInSight(pane, main, screen);
+    if (pane == focused || single) { drawFoot(); }
+    // (The window resized without a resize heard: the panes laid out again.)
+    const box = byId("tiling");
+    if (box.clientWidth != laidW || box.clientHeight != laidH) { relayout(); }
+    if (testing) {
+        const st = part(v, "status");
+        if (!flag(st, "busy") && !(screen == "trees" && !flag(part(v, "trees"), "listed"))) { report(pane, msg, v); }
+    }
+}
+
+fun keepInSight(pane: String, main: Element, screen: String) {
+    const sel = main.querySelector(".sel");
+    var key = "";
+    if (sel != null) {
+        key = attrOf(sel, "data-id");
+        if (key == "" && sel.hasAttribute("data-pick")) { key = attrOf(sel, "data-pick"); }
+        if (key == "" && !sel.hasAttribute("data-id")) { key = sel.className; }
+    }
+    const was = sightSeen.get(pane, "");
+    const now = screen + "\t" + key;
+    sightSeen.set(pane, now);
+    if (!was.startsWith(screen + "\t")) {
+        main.scrollTop = 0;
+        return;
+    }
+    if (was == now || sel == null) { return; }
+    sel.scrollIntoView();
+}
+
+/// A test's run: what a pane drew, once its view has settled (main.cjs takes each step's report).
+fun report(pane: String, msg: Json, v: Json) {
+    const main = byId("z" + pane + "-main");
+    const rows = main.querySelectorAll(".row");
+    var labels = "";
+    var i = 0;
+    for (r in rows) {
+        if (i < 12) {
+            if (labels != "") { labels = labels + ","; }
+            labels = labels + json.quote(find(r, ".label").textContent);
+        }
+        i += 1;
+    }
+    var crumbs = "";
+    for (c in region(pane, "crumbs").querySelectorAll(".crumb")) {
+        if (crumbs != "") { crumbs = crumbs + ","; }
+        crumbs = crumbs + json.quote(c.textContent);
+    }
+    var selected = "null";
+    const sel = main.querySelector(".row.sel .label");
+    if (sel != null) { selected = json.quote(sel.textContent); }
+    var total = "null";
+    const big = main.querySelector(".total .big");
+    if (big != null) { total = json.quote(big.textContent); }
+    send("report", "{\"pane\":" + pane + ",\"seq\":" + field(msg, "seq") + ",\"screen\":" + json.quote(field(v, "screen")) + ",\"crumbs\":[" + crumbs + "],\"items\":" + str(main.querySelectorAll(".list .item").length) + ",\"rows\":" + str(rows.length) + ",\"labels\":[" + labels + "],\"selected\":" + selected + ",\"total\":" + total + ",\"single\":" + yes(single) + "}");
+}
+
+// ---- The theme: auto (the system's), light or dark; the main process keeps the choice. ----
+
+var theme = "auto";
+var systemTheme = "light";
+
+fun onTheme(text: String) {
+    const t = json.parse(text);
+    theme = field(t, "theme");
+    systemTheme = field(t, "system");
+    applyTheme();
+}
+
+fun applyTheme() {
+    var shown = theme;
+    if (theme == "auto") { shown = systemTheme; }
+    document.documentElement.setAttribute("data-theme", shown);
+    for (b in document.querySelectorAll("#theme button")) { b.classList.toggle("on", attrOf(b, "data-theme") == theme); }
+}
+
+fun chooseTheme(name: String) {
+    theme = name;
+    applyTheme();
+    send("theme", json.quote(name));
+}
+
+fun nextTheme() {
+    if (theme == "auto") { chooseTheme("light"); }
+    else if (theme == "light") { chooseTheme("dark"); }
+    else { chooseTheme("auto"); }
+}
+
+// ---- The language: the model's; the page is sent its words when it changes, before the view that speaks it. ----
+
+fun applyLang(text: String) {
+    const l = json.parse(text);
+    langCode = field(l, "lang");
+    List<String> codes = [];
+    for (c in itemsOf(l, "langs")) { codes.add(c.text); }
+    langs = codes;
+    const names = part(l, "names");
+    for (c in names.keys()) { langNames.set(c, field(names, c)); }
+    Map<String, String> words = {};
+    const d = part(l, "dict");
+    for (k in d.keys()) { words.set(k, field(d, k)); }
+    dict = words;
+    document.documentElement.setAttribute("lang", langCode);
+    for (b in document.querySelectorAll("#theme button")) {
+        const t = attrOf(b, "data-theme");
+        var word = "Auto";
+        if (t == "light") { word = "Light"; }
+        if (t == "dark") { word = "Dark"; }
+        const w = b.lastElementChild;
+        if (w != null) { w.textContent = tr(word); }
+    }
+    byId("theme").setAttribute("title", tr("The window's theme (d)"));
+    byId("langbtn").setAttribute("title", tr("The interface's language (L)"));
+    for (b in document.querySelectorAll("#splits [data-split]")) {
+        if (attrOf(b, "data-split") == "row") { b.setAttribute("title", tr("Split side by side")); }
+        else { b.setAttribute("title", tr("Split one above the other")); }
+    }
+    for (b in document.querySelectorAll("[data-zclose]")) { b.setAttribute("title", tr("Close this pane")); }
+    for (b in document.querySelectorAll("[data-zgrip]")) { b.setAttribute("title", tr("Drag to move this pane (or ⌃ and drag anywhere in it)")); }
+    byId("langcode").textContent = langCode.toUpper();
+    const menu = byId("langmenu");
+    menu.replaceChildren();
+    for (code in langs) {
+        const lit = code == langCode;
+        var cls = "";
+        var check = "";
+        if (lit) {
+            cls = "on";
+            check = "✓";
+        }
+        const b = el("button", "", langNames.get(code, code));
+        b.setAttribute("role", "menuitemradio");
+        b.setAttribute("aria-checked", jsBool(lit));
+        b.setAttribute("class", cls);
+        b.setAttribute("data-lang", code);
+        b.prepend(el("span", "code", code.toUpper()));
+        b.append(el("span", "check", check));
+        menu.append(b);
+    }
+    const foot = el("div", "foot", tr("the next one, from the keyboard"));
+    foot.prepend(el("kbd", "", "L"));
+    menu.append(foot);
+}
+
+fun jsBool(b: Bool): String {
+    if (b) { return "true"; }
+    return "false";
+}
+
+fun menuOpen(): Bool { return !byId("langmenu").hidden; }
+
+fun openMenu() {
+    byId("langmenu").hidden = false;
+    byId("langbtn").setAttribute("aria-expanded", "true");
+    var lit = document.querySelector("#langmenu button.on");
+    if (lit == null) { lit = document.querySelector("#langmenu button"); }
+    if (lit != null) { lit.focus(); }
+}
+
+fun closeMenu() {
+    if (!menuOpen()) { return; }
+    byId("langmenu").hidden = true;
+    byId("langbtn").setAttribute("aria-expanded", "false");
+    const active = document.activeElement;
+    if (active != null) {
+        if (active.closest("#langmenu") != null) { active.blur(); }
+    }
+}
+
+fun chooseLang(code: String) {
+    closeMenu();
+    if (code != "" && code != langCode) { sendTo(focused, "{\"type\":\"lang\",\"lang\":" + json.quote(code) + "}"); }
+}
+
+// ---- Input: keys and clicks to the model (v1's inputs, as JSON). ----
+
+/// An input to a pane's model: a key's name (as a JSON string) or an object.
+fun sendTo(pane: String, input: String) {
+    if (pane == "") { return; }
+    send("input", "{\"pane\":" + pane + ",\"input\":" + input + "}");
+}
+fun sendKey(pane: String, key: String) { sendTo(pane, json.quote(key)); }
+fun sendTiles(op: String) { sendTo(focused, "{\"type\":\"tiles\"," + op + "}"); }
+
+/// The pane an element is in, "" when none.
+fun zoneOf(e: Element?): String {
+    if (e == null) { return ""; }
+    const z = e.closest(".zone");
+    if (z == null) { return ""; }
+    return attrOf(z, "data-zone");
+}
+
+/// A pane given the keys at once, on a press in it, the main process told.
+fun focusZone(id: String) {
+    if (id == focused || !hasPane(id)) { return; }
+    focused = id;
+    for (p in panes) { byId("z" + p).classList.toggle("focused", !single && p == id); }
+    drawFoot();
+    sendTiles("\"op\":\"focus\",\"pane\":" + id);
+}
+
+fun screenOf(pane: String): String {
+    if (!views.containsKey(pane)) { return ""; }
+    return field(part(json.parse(views.get(pane, "{}")), "view"), "screen");
+}
+
+/// The keys the page does itself, typed or clicked in the footer: the theme, and the pid field's focus. True when done.
+fun pageKey(key: String): Bool {
+    if (key == "d") {
+        nextTheme();
+        return true;
+    }
+    if (key == "p" && screenOf(focused) == "trees") {
+        const pid = document.getElementById("z" + focused + "-pid");
+        if (pid != null) {
+            pid.focus();
+            return true;
+        }
+    }
+    return false;
+}
+
+fun keyName(key: String): String {
+    if (key == "ArrowUp") { return "up"; }
+    if (key == "ArrowDown") { return "down"; }
+    if (key == "ArrowLeft") { return "left"; }
+    if (key == "ArrowRight") { return "right"; }
+    if (key == "Enter") { return "enter"; }
+    if (key == "Escape") { return "escape"; }
+    if (key == " ") { return "space"; }
+    if (key == "PageUp") { return "pageup"; }
+    if (key == "PageDown") { return "pagedown"; }
+    if (key == "Home") { return "home"; }
+    if (key == "End") { return "end"; }
+    if (key == "Backspace") { return "backspace"; }
+    if (key.length == 1) { return key; }
+    return "";
+}
+
+fun arrowName(key: String): String {
+    if (key == "ArrowUp" || key == "ArrowDown" || key == "ArrowLeft" || key == "ArrowRight") { return keyName(key); }
+    return "";
+}
+
+fun openPid(pane: String) {
+    const pid = digitsOf(typedOf(pane, ""));
+    if (pid > 0) { sendTo(pane, "{\"type\":\"open\",\"pid\":" + str(pid) + "}"); }
+}
+
+fun onKey(e: Event) {
+    const target = e.target;
+    var inField = false;
+    var onPid = "";
+    if (target != null) {
+        inField = target.tagName == "INPUT" || target.tagName == "TEXTAREA";
+        if (target.hasAttribute("data-pane") && target.tagName == "INPUT") { onPid = attrOf(target, "data-pane"); }
+    }
+    // (⌥ and an arrow: the keys to the pane that way; ⌥⇧ and an arrow: the divider beside the pane moved that way.)
+    const arrow = arrowName(e.key);
+    if (e.altKey && !e.metaKey && !e.ctrlKey && arrow != "" && !inField) {
+        e.preventDefault();
+        if (!single) {
+            var op = "move";
+            if (e.shiftKey) { op = "nudge"; }
+            sendTiles("\"op\":\"" + op + "\",\"direction\":\"" + arrow + "\"");
+        }
+        return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) { return; }
+    // (The language's menu, open: the arrows move through it, Enter or space chooses, Esc closes it; another key
+    // closes it and goes on.)
+    if (menuOpen()) {
+        const items = document.querySelectorAll("#langmenu [data-lang]");
+        var at = -1;
+        const active = document.activeElement;
+        var i = 0;
+        for (it in items) {
+            if (active != null) {
+                if (attrOf(active, "data-lang") == attrOf(it, "data-lang") && active.hasAttribute("data-lang")) { at = i; }
+            }
+            i += 1;
+        }
+        if (e.key == "ArrowDown" || e.key == "ArrowUp") {
+            e.preventDefault();
+            const n = items.length;
+            if (n > 0) {
+                var next = 0;
+                if (e.key == "ArrowDown") {
+                    if (at >= 0) { next = (at + 1) % n; }
+                } else {
+                    next = n - 1;
+                    if (at >= 0) { next = (at + n - 1) % n; }
+                }
+                items[next].focus();
+            }
+            return;
+        }
+        if (e.key == "Enter" || e.key == " ") {
+            e.preventDefault();
+            if (at >= 0) { chooseLang(attrOf(items[at], "data-lang")); } else { chooseLang(""); }
+            return;
+        }
+        if (e.key == "Escape" || e.key == "Tab") {
+            e.preventDefault();
+            closeMenu();
+            byId("langbtn").focus();
+            return;
+        }
+        closeMenu();
+    }
+    // (The pid field: Enter opens what is typed, Backspace takes its last digit, Esc leaves it; digits come as text.)
+    if (onPid != "" && target != null) {
+        if (e.key == "Enter") {
+            e.preventDefault();
+            openPid(onPid);
+        } else if (e.key == "Escape") {
+            target.blur();
+        } else if (e.key == "Backspace") {
+            e.preventDefault();
+            var t = typedOf(onPid, "");
+            if (t.length > 0) { t = t.substring(0, t.length - 1); }
+            typed.set(onPid, t);
+            target.value = t;
+        }
+        return;
+    }
+    if (pageKey(e.key)) {
+        e.preventDefault();
+        return;
+    }
+    if (e.key == "Tab" && screenOf(focused) == "split") {
+        e.preventDefault();
+        sendKey(focused, "tab");
+        return;
+    }
+    const key = keyName(e.key);
+    if (key == "") { return; }
+    e.preventDefault();
+    sendKey(focused, key);
+}
+
+/// Text typed in a pid field: its digits kept, by the logic, which writes the field's value.
+fun onTyped(e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    if (!target.hasAttribute("data-pane") || target.tagName != "INPUT") { return; }
+    e.preventDefault();
+    const pane = attrOf(target, "data-pane");
+    var t = typedOf(pane, "");
+    const data = e.data ?? "";
+    for (i in 0..data.length) {
+        const c = data.substring(i, 1);
+        if ("0123456789".contains(c) && c.length == 1 && t.length < 10) { t = t + c; }
+    }
+    typed.set(pane, t);
+    target.value = t;
+}
+
+fun onClick(e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    if (target.closest("#langbtn") != null) {
+        if (menuOpen()) { closeMenu(); } else { openMenu(); }
+        return;
+    }
+    const choice = target.closest("#langmenu [data-lang]");
+    if (choice != null) {
+        chooseLang(attrOf(choice, "data-lang"));
+        return;
+    }
+    if (target.closest("#langmenu") != null) { return; }
+    closeMenu();
+    // (A click in a pane is that pane's, given the keys first if it had not them; elsewhere, the keys' pane's.)
+    const clicked = zoneOf(target);
+    if (clicked != "") { focusZone(clicked); }
+    var pane = focused;
+    if (clicked != "") { pane = clicked; }
+    var x = target.closest("[data-split]");
+    if (x != null) {
+        sendTiles("\"op\":\"split\",\"dir\":" + json.quote(attrOf(x, "data-split")));
+        return;
+    }
+    x = target.closest("[data-zclose]");
+    if (x != null) {
+        sendTiles("\"op\":\"close\",\"pane\":" + str(digitsOf(attrOf(x, "data-zclose"))));
+        return;
+    }
+    x = target.closest("#theme [data-theme]");
+    if (x != null) {
+        chooseTheme(attrOf(x, "data-theme"));
+        return;
+    }
+    x = target.closest("[data-measure]");
+    if (x != null) {
+        sendTo(pane, "{\"type\":\"measure\",\"key\":" + json.quote(attrOf(x, "data-measure")) + "}");
+        return;
+    }
+    x = target.closest("[data-unbound]");
+    if (x != null) {
+        sendTo(pane, "{\"type\":\"unbound\",\"index\":" + str(digitsOf(attrOf(x, "data-unbound"))) + "}");
+        return;
+    }
+    x = target.closest("[data-key]");
+    if (x != null) {
+        const key = attrOf(x, "data-key");
+        if (key != "" && !x.hasAttribute("disabled") && !pageKey(key)) { sendKey(pane, key); }
+        return;
+    }
+    x = target.closest("[data-back]");
+    if (x != null) {
+        sendTo(pane, "{\"type\":\"back\",\"depth\":" + str(digitsOf(attrOf(x, "data-back"))) + "}");
+        return;
+    }
+    x = target.closest(".crumb");
+    if (x != null) {
+        if (!x.classList.contains("last")) { sendTo(pane, "{\"type\":\"back\",\"depth\":" + str(digitsOf(attrOf(x, "data-depth"))) + "}"); }
+        return;
+    }
+    x = target.closest("[data-pick]");
+    if (x != null) {
+        sendTo(pane, "{\"type\":\"pick\",\"index\":" + str(digitsOf(attrOf(x, "data-pick"))) + "}");
+        return;
+    }
+    x = target.closest("[data-pidgo]");
+    if (x != null) {
+        openPid(attrOf(x, "data-pidgo"));
+        return;
+    }
+    x = target.closest(".row");
+    if (x != null) {
+        sendTo(pane, "{\"type\":\"toggle\",\"id\":" + json.quote(attrOf(x, "data-id")) + "}");
+        return;
+    }
+}
+
+fun onDoubleClick(e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    const r = target.closest(".row");
+    if (r == null) { return; }
+    const pid = digitsOf(attrOf(r, "data-pid"));
+    if (pid > 0 && !r.hasAttribute("data-pane")) { sendTo(zoneOf(r), "{\"type\":\"process\",\"pid\":" + str(pid) + "}"); }
+}
+
+// ---- What the main process sends. ----
+
+fun onView(text: String) {
+    const msg = json.parse(text);
+    const pane = field(msg, "pane");
+    // (A view come before the panes' tree: its pane alone until the tree comes.)
+    if (panes.length == 0) { applyTiles("{\"tree\":{\"pane\":" + pane + "},\"focused\":" + pane + ",\"panes\":[" + pane + "]}"); }
+    if (!hasPane(pane)) { return; }
+    views.set(pane, text);
+    drawPane(pane);
+}
+
+export fun start() {
+    document.addEventListener("click", fun(e: Event) { onClick(e); });
+    document.addEventListener("dblclick", fun(e: Event) { onDoubleClick(e); });
+    document.addEventListener("keydown", fun(e: Event) { onKey(e); });
+    document.addEventListener("beforeinput", fun(e: Event) { onTyped(e); });
+    window.addEventListener("resize", fun(e: Event) { relayout(); });
+    onMessage(fun(channel: String, payload: String) {
+        if (channel == "view") {
+            onView(payload);
+        } else if (channel == "tiles") {
+            applyTiles(payload);
+        } else if (channel == "theme") {
+            onTheme(payload);
+        } else if (channel == "lang") {
+            applyLang(payload);
+            for (p in panes) { drawPane(p); }
+        } else if (channel == "test") {
+            testing = true;
+            if (payload == "\"lang-menu\"") { openMenu(); }
+        }
+    });
+    applyTheme();
+    send("ready", "");
+}

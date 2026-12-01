@@ -126,9 +126,12 @@ fn run(world: &mut FrogletWorld, page: &str, steps: &str) -> Vec<String> {
         } else if step.get("dump").is_some() {
             take(world, &mut out);
             out.push("dump:".into());
+            let device = lilyframe_compiler::device::get();
             for line in world.dom_dump() {
-                // (The root's platform attributes are the native host's: the web runner's DOM has none.)
-                let line = line.replace(&format!(" data-platform=\"{}\"", lilyframe_host::froglet::PLATFORM), "").replace(" data-form-factor=\"desktop\"", "");
+                // (The root's platform attributes are the native host's, the device's: the web runner's DOM has none.)
+                let line = line
+                    .replace(&format!(" data-platform=\"{}\"", device.platform), "")
+                    .replace(&format!(" data-form-factor=\"{}\"", device.form_factor), "");
                 out.push(line);
             }
         }
@@ -161,27 +164,22 @@ fn attributes_in_name_order(line: &str) -> String {
     out
 }
 
-#[test]
-fn the_todo_page_script_leaves_the_same_tree_natively_as_on_the_web() {
-    let Some(lib) = library("todo") else {
-        eprintln!("LFH_FROGLET_DOM_LIB and FROG_CLI not set: skipped");
-        return;
-    };
-    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = case("todo");
-    let page = std::fs::read_to_string(dir.join("page.html")).unwrap();
-    let steps = std::fs::read_to_string(dir.join("steps.json")).unwrap();
-    let expected = std::fs::read_to_string(dir.join("expected.txt")).unwrap().replace("\r\n", "\n");
-    let mut world = FrogletWorld::open(&lib, "logic").expect("the library loads");
+/// Runs a page script natively and compares what it printed with the web build's expected.txt, line for line.
+fn same_as_the_web(lib: &Path, prefix: &str, page: &str, steps: &str, expected: &str) {
+    let expected = expected.replace("\r\n", "\n");
+    let mut world = FrogletWorld::open(lib, prefix).expect("the library loads");
     assert!(world.is_page_script(), "the library exports no page script");
-    let out = run(&mut world, &page, &steps);
+    let out = run(&mut world, page, steps);
     let got = out.iter().map(|l| attributes_in_name_order(l)).collect::<Vec<_>>().join("\n") + "\n";
     let expected = expected.lines().map(attributes_in_name_order).collect::<Vec<_>>().join("\n") + "\n";
     if got != expected {
         let (g, e): (Vec<&str>, Vec<&str>) = (got.lines().collect(), expected.lines().collect());
         let at = g.iter().zip(&e).position(|(a, b)| a != b).unwrap_or(g.len().min(e.len()));
+        if let Some(path) = std::env::var_os("LFH_FROGLET_DOM_OUT") {
+            std::fs::write(path, &got).unwrap();
+        }
         panic!(
-            "the native host printed something else than the web build, from line {}:\nnative: {:?}\nweb:    {:?}\n--- native ---\n{got}",
+            "the native host printed something else than the web build, from line {}:\nnative: {:?}\nweb:    {:?}",
             at + 1,
             g.get(at..(at + 5).min(g.len())),
             e.get(at..(at + 5).min(e.len()))
@@ -190,4 +188,71 @@ fn the_todo_page_script_leaves_the_same_tree_natively_as_on_the_web() {
     let records = world.call("__lily_mutations", "").unwrap();
     assert!(json::parse(&records).is_some(), "the change records are JSON");
     eprintln!("{} lines, the same natively as on the web; {} bytes of change records", out.len(), records.len());
+}
+
+#[test]
+fn the_todo_page_script_leaves_the_same_tree_natively_as_on_the_web() {
+    let Some(lib) = library("todo") else {
+        eprintln!("LFH_FROGLET_DOM_LIB and FROG_CLI not set: skipped");
+        return;
+    };
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = case("todo");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    same_as_the_web(&lib, "logic", &read("page.html"), &read("steps.json"), &read("expected.txt"));
+}
+
+/// Scalpel v3's window (native/unbound-electron/tools/scalpel-window/v3: scalpel.html, its logic scalpel.flet) given
+/// the messages its main process sends for the running trees, a tree, a second pane and French (steps.json, made from
+/// recorded views), natively and on the web build: the same tree at each dump. expected.txt is what the web build
+/// printed on dom-run.mjs (the C# repository's Tests/Froglet.Js.Tests/Web/dom). Needs FROG_CLI (and FROG_CC).
+#[test]
+fn scalpel_v3_leaves_the_same_tree_natively_as_on_the_web() {
+    let Some(frog) = std::env::var_os("FROG_CLI") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let v3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v3");
+    let out = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v3", std::process::id()));
+    let cc = std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into());
+    let status = Command::new(frog)
+        .args(["build", "--lib", &v3.join("scalpel.flet").to_string_lossy(), "--shared", "-o", &out.to_string_lossy(), "--cc", &cc])
+        .status()
+        .expect("frog runs");
+    assert!(status.success(), "frog build --lib failed");
+    let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = case("scalpel-v3");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let page = std::fs::read_to_string(v3.join("scalpel.html")).unwrap();
+    same_as_the_web(&out.join(format!("scalpel.{ext}")), "scalpel", &page, &read("steps.json"), &read("expected.txt"));
+}
+
+/// std.platform natively reads what the page's root says, and the root says the device the host was told: the build's
+/// operating system and a desktop by default, android and mobile on a phone (FrogLight on Android sets the device before
+/// its first page). The web build answers "web" and the browser's form instead, so this case runs natively only.
+#[test]
+fn std_platform_reads_the_device_the_host_marks_the_page_with() {
+    use lilyframe_compiler::device::{self, Device};
+    let Some(lib) = library("platform") else {
+        eprintln!("LFH_FROGLET_DOM_LIB and FROG_CLI not set: skipped");
+        return;
+    };
+    if std::env::var_os("LFH_FROGLET_DOM_LIB").is_some() {
+        eprintln!("LFH_FROGLET_DOM_LIB names the todo library: skipped (FROG_CLI builds this case's own)");
+        return;
+    }
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let page = std::fs::read_to_string(case("platform").join("page.html")).unwrap();
+    let before = device::get();
+    let mut seen = Vec::new();
+    for (platform, form, mobile) in [(before.platform, before.form_factor, false), ("android", "mobile", true), ("ios", "tablet", false)] {
+        device::set(Device { platform, form_factor: form, touch: form != "desktop", ..before });
+        let mut world = FrogletWorld::open(&lib, "logic").expect("the library loads");
+        let out = run(&mut world, &page, "[]");
+        seen.push(out.clone());
+        assert_eq!(out, vec![format!("log: {platform} {form} {mobile}"), format!("log: {platform} {form}")], "the device {platform} {form}");
+    }
+    device::set(before);
+    eprintln!("{seen:?}");
 }

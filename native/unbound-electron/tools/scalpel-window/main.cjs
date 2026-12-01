@@ -40,10 +40,14 @@ if (TEST) process.env.FROGLIGHT_STARTUP_SNAPSHOT = '0';
 const trace = process.env.SCALPEL_TRACE ? (what) => process.stderr.write(`scalpel: ${(Date.now() / 1000).toFixed(3)} ${what}\n`) : () => {};
 // (scalpel v2: the page in Froglet, v2.html and logic.flet, sent its views shaped (scalpel-shape.cjs) as texts; v1's
 // index.html, sent the views as objects, stays as it was. The model and what it does are the same for both.)
-const V2 = process.argv.includes('--v2') || process.env.SCALPEL_WINDOW_V2 === '1';
+// (scalpel v3: v3/scalpel.html, a plain page, its logic a Froglet script beside it (v3/scalpel.flet) that finds and
+// fills its elements, sent its views, the tiling, the theme and the words as JSON (the objects v1 is sent, as text);
+// it sends its inputs and reports as JSON too. It takes the place of v2 when both are asked for.)
+const V3 = process.argv.includes('--v3') || process.env.SCALPEL_WINDOW_V3 === '1';
+const V2 = !V3 && (process.argv.includes('--v2') || process.env.SCALPEL_WINDOW_V2 === '1');
 let options;
 try {
-  options = ui.parseMenu(process.argv.slice(2).filter((a) => a !== '--window' && a !== '--v2'));
+  options = ui.parseMenu(process.argv.slice(2).filter((a) => a !== '--window' && a !== '--v2' && a !== '--v3'));
 } catch (error) {
   process.stderr.write(`scalpel: ${error.message}\n`);
   process.exit(2);
@@ -72,7 +76,8 @@ const TITLE_BAR = 48;
 const barColors = () => (darkNow() ? { color: '#1c1f26', symbolColor: '#e6e9ef' } : { color: '#ffffff', symbolColor: '#1b2130' });
 function sendTheme() {
   if (!win || win.isDestroyed()) return;
-  win.webContents.send('theme', V2 ? `${theme}\t${systemTheme()}` : { theme, system: systemTheme() });
+  if (V3) win.webContents.send('theme', JSON.stringify({ theme, system: systemTheme() }));
+  else win.webContents.send('theme', V2 ? `${theme}\t${systemTheme()}` : { theme, system: systemTheme() });
   if (process.platform !== 'darwin') {
     try {
       win.setTitleBarOverlay({ ...barColors(), height: TITLE_BAR });
@@ -80,7 +85,15 @@ function sendTheme() {
   }
 }
 nativeTheme.on('updated', () => sendTheme());
-ipcMain.on('theme', (_event, name) => {
+ipcMain.on('theme', (_event, given) => {
+  let name = given;
+  if (V3) {
+    try {
+      name = JSON.parse(String(given));
+    } catch {
+      return;
+    }
+  }
   if (!THEMES.includes(name)) return;
   theme = name;
   if (!TEST && !options.theme) {
@@ -114,7 +127,8 @@ function sendLang(lang) {
     } catch {}
   }
   sentLang = lang;
-  win.webContents.send('lang', V2 ? shape.langText(lang) : { lang, langs: i18n.LANGS, names: i18n.NAMES, dict: i18n.dictionary(lang) });
+  const words = { lang, langs: i18n.LANGS, names: i18n.NAMES, dict: i18n.dictionary(lang) };
+  win.webContents.send('lang', V3 ? JSON.stringify(words) : V2 ? shape.langText(lang) : words);
 }
 
 // (An unbound run's settings, by app: the ones last started with, kept like the theme (a test's run neither reads
@@ -163,6 +177,8 @@ function send(p) {
   ++seq;
   // (v2: the shaped text, its first record numbered: `view pane seq screen`.)
   if (V2) win.webContents.send('view', text.replace(`view\t${p.id}\t0\t`, `view\t${p.id}\t${seq}\t`));
+  // (v3: the view as JSON, its pane and number beside it.)
+  else if (V3) win.webContents.send('view', `{"pane":${p.id},"seq":${seq},"view":${text}}`);
   else win.webContents.send('view', { pane: p.id, view: { ...v, seq } });
   trace(`view ${seq} sent to pane ${p.id} (${v.screen})`);
 }
@@ -184,6 +200,7 @@ function placesOf(tree) {
 function sendTiles() {
   if (!win || win.isDestroyed() || !layout) return;
   if (V2) win.webContents.send('tiles', shape.tilesText({ tree: layout, focused, panes: tiles.ids(layout) }, windowSize[0], windowSize[1]));
+  else if (V3) win.webContents.send('tiles', JSON.stringify({ tree: layout, shape: tiles.shape(layout), focused, panes: tiles.ids(layout) }));
   else win.webContents.send('tiles', { tree: layout, shape: tiles.shape(layout), focused, panes: tiles.ids(layout), places: placesOf(layout) });
   trace(`tiles ${tiles.shape(layout)}, pane ${focused} focused`);
 }
@@ -425,6 +442,14 @@ ipcMain.on('input', (_event, msg) => {
     dispatch(p, input);
     return;
   }
+  // (v3: v1's message, as JSON.)
+  if (V3) {
+    try {
+      msg = JSON.parse(String(msg));
+    } catch {
+      return;
+    }
+  }
   const input = msg && msg.input;
   trace(`input ${JSON.stringify(input)} from pane ${msg && msg.pane}`);
   if (input && input.type === 'tiles') return tilesInput({ ...input, pane: input.pane ?? msg.pane });
@@ -438,6 +463,7 @@ ipcMain.on('ready', () => {
   // desktop`), so one style sheet follows both with [data-platform~=…].)
   if (V2) win.webContents.send('platform', 'native desktop\tdesktop');
   if (TEST && V2) win.webContents.send('test', '1');
+  else if (TEST && V3) win.webContents.send('test', '"start"');
   else if (TEST) win.webContents.send('test');
   sendTheme();
   const was = sentLang;
@@ -462,7 +488,14 @@ function testInput(input) {
 }
 ipcMain.on('report', (_event, given) => {
   // (v2's report: "<pane>\t<seq>", the view it drew.)
-  const what = V2 ? (([pane, n]) => ({ pane: Number(pane), seq: Number(n) }))(String(given).split('\t')) : given;
+  let what = V2 ? (([pane, n]) => ({ pane: Number(pane), seq: Number(n) }))(String(given).split('\t')) : given;
+  if (V3) {
+    try {
+      what = JSON.parse(String(given));
+    } catch {
+      return;
+    }
+  }
   if (!TEST || held || !(what.seq >= expectFrom) || what.pane !== first.id || first.closed) return;
   expectFrom = Infinity;
   reports.push(what);
@@ -473,7 +506,7 @@ ipcMain.on('report', (_event, given) => {
     quitApp();
     return;
   }
-  if (step.page) win.webContents.send('test', step.page);
+  if (step.page) win.webContents.send('test', V3 ? JSON.stringify(step.page) : step.page);
   if (Array.isArray(step.size) && win && !win.isDestroyed()) win.setSize(step.size[0], step.size[1]);
   if (step.hold) {
     held = true;
@@ -516,7 +549,7 @@ app.whenReady().then(() => {
   win.once('ready-to-show', () => win.show());
   win.on('closed', quitApp);
   openPane();
-  win.loadFile(path.join(__dirname, V2 ? 'v2.html' : 'index.html'));
+  win.loadFile(path.join(__dirname, V3 ? 'v3/scalpel.html' : V2 ? 'v2.html' : 'index.html'));
   const timer = setInterval(() => {
     const now = Date.now();
     for (const p of [...panes.values()]) dispatch(p, { type: 'tick', now });

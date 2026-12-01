@@ -498,3 +498,96 @@ What the figures say:
   about 22 MB, the page's bundle about 10 MB, the engine and its fonts), and an active window grows with the
   compiler's restructures, not with the logic.
 - **Start.** v2 draws its first view sooner (no JS world to make), by 0.4 s in the steady runs.
+
+## Scalpel v3: the page and a script beside it
+
+v2's logic built markup in strings and returned effects; v3 is written as a web page with its JavaScript would be.
+`tools/scalpel-window/v3/scalpel.html` is a plain page (v1's header, ids on what the script fills, and `<template>`s
+for every repeated piece: a pane, an item of the list, a measure, a card, a row), `v3/scalpel.css` is v1's style sheet,
+and `v3/scalpel.flet` is the script, about 2,300 lines of std.dom: it finds the elements (`getElementById`,
+`querySelector`), clones the templates, sets their text, classes, attributes and styles, and listens to clicks, double
+clicks, keys, typed text (`beforeinput`) and the window's `resize` with function values. No markup is built in a
+string anywhere.
+
+```bash
+# The script, built once (and again after each change); -static-libgcc through a --cc wrapper (Known limits).
+cd tools/scalpel-window
+frog build --lib v3/scalpel.flet -o .lily/froglet --shared --cc <gcc wrapper>
+node tools/scalpel.cjs --window --v3          # or SCALPEL_WINDOW_V3=1; --v2 and v1 stay as they were
+```
+
+- **The name.** The script is `scalpel.flet`, not `logic.flet`: the host takes the library's prefix from the
+  script's file name (`<site>/.lily/froglet/<stem>.dll`, the site being the app's folder), and v2's `logic.dll` already
+  lives there.
+- **The transport is JSON.** `main.cjs` sends v3 what it sends v1, as JSON text: each pane's view
+  (`{"pane","seq","view"}`, the model's own object; `scalpel-shape.cjs` is not used), the tiling
+  (`{tree, shape, focused, panes}`), the theme (`{theme, system}`) and the words (`{lang, langs, names, dict}`). The
+  script reads them with std.json and formats every number itself (fixed-point figures: `dec`, `fixed`, `mb`,
+  `pct`, as v1's `toFixed`). It sends v1's input messages and reports back as JSON (`send("input", …)`).
+- **Drawn as it changes.** Each region keeps a signature of what it shows: the bar, the tools, the footer and a
+  pane's message are rebuilt only when theirs changes; the running trees replace only the items that changed; a tree's
+  rows are updated in place (text, classes, data attributes, the bar's width, the sparklines' slots) and made again
+  only when a row's shape changes, the cards above them when their content changes. At rest nothing is called: the
+  scripts stage of a frame is empty.
+- **The screens.** The frame (bar, crumbs, pills, tools of every screen, footer hints, glow), the tiling (one pane or
+  several, split, closed, focused with the keys and the mouse, the sizes as CSS `calc()` shares, the entering and
+  leaving animations), the theme, the language menu, the running trees (list, pid field, compare picks) and a tree
+  (measures, summary with stack and legend, the since-mark card, the role and group tables, the windows' frames card,
+  the rows with their sparklines). The other screens (pick, process, heaps, frames alone, compare, the unbound run,
+  the log) say "Not laid out by scalpel v3 yet" and are v1's for now.
+
+### The same picture as v1
+
+Off-screen captures of the presented window (Direct3D 11, 1180x820, PrintWindow), v1 and v3 driven by the same steps
+on the same recorded data (`bench/run.ps1` with a replay of the model's list, memory and sample), compared with
+`overlay.mjs` and `diffreport.mjs`:
+
+| Screen | Identical | Where they differ |
+| --- | --- | --- |
+| The running trees, light | 100 % | — |
+| The running trees, dark | 100 % | — |
+| Three rows down | 100 % | — |
+| A tree | 99.98 % | the "sampled hh:mm:ss" pill (each run's clock, 97 px) and the title bar's window buttons (116 px) |
+| Two panes (a tree opened beside the list) | 99.99 % | the title bar's window buttons only: greyed in one run, the off-screen window having lost the foreground |
+
+### The same tree natively and on the web
+
+`frog build --target web v3/scalpel.flet` gives 99 KB of JavaScript (24.5 KB gzipped). LilyFrame's
+`tests/froglet_dom.rs` (`scalpel_v3_leaves_the_same_tree_natively_as_on_the_web`) runs the native library on
+`v3/scalpel.html` with 15 steps made from recorded views (the theme, the words, the list, a key, a click opening a
+tree, its sampling, a measure clicked, a second pane, French) and compares what it prints, the page's whole tree at
+each dump, with what the web build printed on the C# repository's small DOM for Node (`dom-run.mjs`): 3,315 lines,
+identical.
+
+### The benchmark, v1 against v3
+
+Windows 11, RX 7800 XT, FrogLight release, Direct3D 11, the window off-screen and presented, 2026-12-01. Medians of
+five interleaved runs (`bench.ps1`, `run.ps1`, `analyze.cjs`, as for v2). "At rest": the list on recorded data.
+"Active": a tree sampled every second, live, 20 keys at 13 s.
+
+| | v1 (JS) | v3 (Froglet) |
+| --- | --- | --- |
+| Start to FrogLight's first frame presented (at rest / active) | 417 / 461 ms | 356 / 370 ms |
+| Start to the page's `ready` (at rest / active) | 455 / 496 ms | 378 / 388 ms |
+| Start to the first view drawn (at rest / active) | 575 / 589 ms | 417 / 427 ms |
+| FrogLight's private bytes at rest | 61.3 MB | 52.3 MB |
+| FrogLight's private bytes, active | 86.5 MB | 78.0 MB |
+| FrogLight's working set at rest / active | 5.8 / 3.4 MB | 4.7 / 3.3 MB |
+| The tree's private bytes (Node and FrogLight) at rest / active | 86.1 / 163.2 MB | 76.8 / 153.3 MB |
+| A view frame, active: the scripts stage | 135.6 ms | 53.3 ms |
+| A view frame at rest (the same view again) | 2.4 ms | nothing to do |
+| A key: input and scripts stages | 0.4 ms | 0.3 ms |
+| Calls into the script, active run | — | 45 calls, 79 ms, 1.75 ms a call (a view: its JSON read, then the page calls) |
+
+v3 saves 9 MB of FrogLight's private bytes at rest and active (no JS world), shows its first view 160 ms sooner, and
+a view update costs 2.5 times less than v1's, because only what changed is written (`text` and `attr` records) instead
+of the whole pane's markup compiled again.
+
+### Not done in v3
+
+- The other screens (above); dragging a pane, its gutters and resizing panes with the mouse (the keys do it).
+- A tree's rows are kept in sight with `scrollIntoView` (nearest), not v1's 40 px margin.
+- The language menu's focus follows the arrows but does not move the keyboard focus into the menu as v1 does.
+- A limit of the C backend met on the way: in a function that makes a closure, locals are typed Any, so std.dom
+  members on them fail to compile (FLETC1511); the script keeps such work in helper functions (`leaving()`,
+  `onTheme()`).
