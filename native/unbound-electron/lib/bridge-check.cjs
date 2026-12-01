@@ -54,6 +54,8 @@ const BRIDGE_FEATURES = [
   { what: 'fillRect with an image pattern', since: '26ea6b76', file: '0864-canvas.js', text: 'function fillPattern(s, x, y, w, h, p) {' },
   { what: 'a missing image not fetched when the host says it has no such file', since: '1d8d0951', file: '03-html.js', text: 'image is not asked of the handler a second time; then its bytes, read natively and let go.' },
   { what: "a canvas's pixels given to the host as they are, not in base64", since: '99e73ace', file: '09-host.js', text: "if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}" },
+  { what: "a page from the web's fetch and XMLHttpRequest answered later, the window running meanwhile", since: '6806ad57', file: '07-window.js', text: "const r = hostJson('fetch.later', request);" },
+  { what: "an iframe's img of another origin answered later", since: '6806ad57', file: '03-html.js', text: 'return hostRequestLater(request, (r) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r)))) > 0;' },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */
