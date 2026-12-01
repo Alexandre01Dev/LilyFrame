@@ -596,6 +596,9 @@ fn fetch_reaches_an_allowed_origin_with_its_method_headers_and_bodies_and_stream
 #[cfg(feature = "net-cronet")]
 #[test]
 fn fetch_through_chromiums_network_when_the_process_chose_it() {
+    if super::cronet::chromium_chosen() {
+        return;
+    }
     let s = server();
     super::test_hooks::through_cronet(s.port);
     let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
@@ -1282,6 +1285,12 @@ fn security_a_world_has_a_bounded_number_of_requests_at_once() {
 /// the page sees neither head nor body, for a request nor a WebSocket. A name that does not resolve is refused.
 #[test]
 fn security_the_address_really_connected_to_is_checked_against_the_local_network() {
+    // Chromium's network resolves names itself, out of the test's hooks' reach: over the real library, the same check
+    // is lilyframe_cronet's ("the address connected to is checked before anything is sent", tests/engine.rs).
+    #[cfg(feature = "net-cronet")]
+    if super::cronet::chromium_chosen() {
+        return;
+    }
     let s = server();
     let public: std::net::IpAddr = "93.184.216.34".parse().unwrap();
     let loopback: std::net::IpAddr = "127.0.0.1".parse().unwrap();

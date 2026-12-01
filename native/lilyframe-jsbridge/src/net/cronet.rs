@@ -108,11 +108,39 @@ fn net_error(origin: &str, e: &Error, cancel: &Cancel) -> NetError {
     let what = if kind == Kind::Aborted { "AbortError" } else { "NetworkError" };
     // Chromium's message names its error ("net::ERR_CONNECTION_REFUSED"); the binding's own do not.
     let name = e.name();
-    if e.message.contains(&name) {
-        NetError::new(kind, format!("{what}: {origin}: {}", e.message))
-    } else {
+    if !e.message.contains(&name) {
         NetError::new(kind, format!("{what}: {origin}: {} ({name})", e.message))
+    } else if let Some(said) = words(kind, e.net) {
+        NetError::new(kind, format!("{what}: {origin}: {said} ({})", e.message))
+    } else {
+        NetError::new(kind, format!("{what}: {origin}: {}", e.message))
     }
+}
+
+/// The system transports' words for the same failures (apple.rs, winhttp.rs), so a page or a log reads the same
+/// whichever network the process chose; Chromium's name follows them ("could not connect
+/// (net::ERR_CONNECTION_REFUSED)"). None: Chromium's name alone.
+fn words(kind: Kind, net: i32) -> Option<&'static str> {
+    Some(match (kind, net) {
+        (Kind::Timeout, _) => "timed out",
+        (Kind::Aborted, _) => "the request was aborted",
+        (Kind::Tls, _) => "TLS failed (the server's certificate is not trusted, or the handshake failed)",
+        // ERR_NAME_NOT_RESOLVED, ERR_NAME_RESOLUTION_FAILED.
+        (_, -105 | -137) => "the name does not resolve",
+        // ERR_CONNECTION_REFUSED, ERR_CONNECTION_FAILED, ERR_INTERNET_DISCONNECTED, ERR_ADDRESS_UNREACHABLE.
+        (_, -102 | -104 | -106 | -109) => "could not connect",
+        // ERR_CONNECTION_CLOSED, ERR_CONNECTION_RESET, ERR_EMPTY_RESPONSE.
+        (_, -100 | -101 | -324) => "the connection was closed",
+        _ => return None,
+    })
+}
+
+/// Whether the process chose Chromium's real library. lilyframe_cronet loads one library per process, so the
+/// stand-in's tests (here and in tests.rs) give way to it: asking makes the choice, so the real library is in before a
+/// stand-in could be.
+#[cfg(test)]
+pub fn chromium_chosen() -> bool {
+    matches!(chosen(), Ok(Some(_)))
 }
 
 struct CronetBody {
@@ -129,7 +157,8 @@ impl BodyReader for CronetBody {
 
 #[cfg(test)]
 mod tests {
-    //! The transport over lilyframe_cronet's stand-in of `lfnet.h` (no Chromium here), against a local server.
+    //! The transport over lilyframe_cronet's stand-in of `lfnet.h` (no Chromium here), against a local server. Each
+    //! test gives way when the process chose Chromium's real library (`chromium_chosen`).
 
     use super::*;
     use crate::net::Url;
@@ -184,6 +213,9 @@ mod tests {
 
     #[test]
     fn a_get_through_the_cronet_transport() {
+        if chromium_chosen() {
+            return;
+        }
         let (port, seen) = server(b"HTTP/1.1 200 Fine\r\nContent-Length: 2\r\nX-Test: a\r\nSet-Cookie: s=1\r\n\r\nok");
         let engine = lilyframe_cronet::testing::engine();
         let cancel = Arc::new(Cancel::default());
@@ -210,6 +242,9 @@ mod tests {
 
     #[test]
     fn a_redirect_is_the_bridges_to_follow() {
+        if chromium_chosen() {
+            return;
+        }
         let (port, _seen) = server(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n");
         let engine = lilyframe_cronet::testing::engine();
         let cancel = Arc::new(Cancel::default());
@@ -221,16 +256,41 @@ mod tests {
 
     #[test]
     fn errors_say_chromiums_name() {
+        if chromium_chosen() {
+            return;
+        }
         let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let engine = lilyframe_cronet::testing::engine();
         let cancel = Arc::new(Cancel::default());
         let e = send(engine, &request(&format!("http://127.0.0.1:{closed}/")), &cancel, &mut |_, _| {}, &|_| Ok(())).err().unwrap();
         assert_eq!(e.kind, Kind::Network);
-        assert_eq!(e.message, format!("NetworkError: http://127.0.0.1:{closed}: net::ERR_CONNECTION_REFUSED"));
+        assert_eq!(e.message, format!("NetworkError: http://127.0.0.1:{closed}: could not connect (net::ERR_CONNECTION_REFUSED)"));
+    }
+
+    #[test]
+    fn chromiums_failures_in_the_system_transports_words() {
+        let said = |net: i32| {
+            let e = Error::new(net, format!("net::{}", Error::new(net, "").name()));
+            net_error("https://a.test", &e, &Cancel::default()).message
+        };
+        assert_eq!(said(-202), "NetworkError: https://a.test: TLS failed (the server's certificate is not trusted, or the handshake failed) (net::ERR_CERT_AUTHORITY_INVALID)");
+        assert_eq!(said(-159), "NetworkError: https://a.test: TLS failed (the server's certificate is not trusted, or the handshake failed) (net::ERR_SSL_UNRECOGNIZED_NAME_ALERT)");
+        assert_eq!(said(-105), "NetworkError: https://a.test: the name does not resolve (net::ERR_NAME_NOT_RESOLVED)");
+        assert_eq!(said(-137), "NetworkError: https://a.test: the name does not resolve (net::ERR_NAME_RESOLUTION_FAILED)");
+        assert_eq!(said(-118), "NetworkError: https://a.test: timed out (net::ERR_CONNECTION_TIMED_OUT)");
+        assert_eq!(said(-324), "NetworkError: https://a.test: the connection was closed (net::ERR_EMPTY_RESPONSE)");
+        assert_eq!(said(-3), "AbortError: https://a.test: the request was aborted (net::ERR_ABORTED)");
+        // Others keep Chromium's name alone; the binding's own words keep theirs, with the name after.
+        assert_eq!(said(-310), "NetworkError: https://a.test: net::ERR_TOO_MANY_REDIRECTS");
+        let own = Error::new(-4, "the method contains a space");
+        assert_eq!(net_error("https://a.test", &own, &Cancel::default()).message, "NetworkError: https://a.test: the method contains a space (ERR_INVALID_ARGUMENT)");
     }
 
     #[test]
     fn the_local_network_check_comes_before_anything_is_sent() {
+        if chromium_chosen() {
+            return;
+        }
         let (port, seen) = server(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         let engine = lilyframe_cronet::testing::engine();
         let cancel = Arc::new(Cancel::default());
@@ -246,6 +306,9 @@ mod tests {
 
     #[test]
     fn a_cancelled_request_is_aborted() {
+        if chromium_chosen() {
+            return;
+        }
         let engine = lilyframe_cronet::testing::engine();
         let cancel = Arc::new(Cancel::default());
         cancel.cancel();
