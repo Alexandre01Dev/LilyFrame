@@ -1,15 +1,17 @@
 // A page from the web (http://127.0.0.1:P) and an iframe of another origin in it (http://localhost:P), each showing
-// five pictures of a third origin (http://127.0.0.1:Q), as a sign-in challenge shows its tiles
+// six pictures of a third origin (http://127.0.0.1:Q), as a sign-in challenge shows its tiles
 // (test/other-origin-pictures.test.cjs), in a row of 100 x 100 boxes:
 // - red: a div whose background a script sets once it has preloaded the picture (a challenge's tile);
 // - green: an <img>;
 // - blue: a canvas the picture is drawn into (drawn from the bytes the page's script was given);
 // - magenta: a div whose background the HTML names;
-// - orange: an <img> of an SVG.
+// - orange: an <img> of an SVG;
+// - teal: a div whose background is a blob: URL of the picture, fetched (CORS lets it through) and made a Blob.
 // The frame's row is at the top of the window (its boxes' centres at y = 60), the page's below it (y = 190); the boxes'
-// centres at x = 60, 170, 280, 390, 500. Each realm reports what loaded; one `PICTURES {json}` line is printed with
-// what the picture server was asked. The window stays for the test's capture. In a window, or (REMOTE_PAGE_VIEW=1) in
-// a WebContentsView covering it, as Claude's desktop app shows claude.ai. Only local servers are used.
+// centres at x = 60, 170, 280, 390, 500, 610. Each realm reports what loaded; one `PICTURES {json}` line is printed
+// with what the picture server was asked. The window stays for the test's capture. In a window, or
+// (REMOTE_PAGE_VIEW=1) in a WebContentsView covering it, as Claude's desktop app shows claude.ai. Only local servers
+// are used.
 const path = require('node:path');
 const http = require('node:http');
 const zlib = require('node:zlib');
@@ -51,14 +53,16 @@ const PICTURES = {
   '/canvas.png': ['image/png', png(100, [0x25, 0x63, 0xeb])],
   '/html.png': ['image/png', png(100, [0xc0, 0x26, 0xd3])],
   '/img.svg': ['image/svg+xml', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="#ea580c"/></svg>')],
+  // (Fetched by the realms' scripts: CORS lets every origin read it.)
+  '/blob.png': ['image/png', png(100, [0x0d, 0x94, 0x88]), { 'access-control-allow-origin': '*' }],
 };
 
 // A realm's row and what it runs; `report(seen)` says what loaded.
 const ROW = (pictures, report) => `<style>body{margin:0;background:#fff} .b{display:inline-block;width:100px;height:100px;margin:10px 0 0 10px;vertical-align:top}</style>
-<div class="b" id="tile"></div><img class="b" id="img" src="${pictures}/img.png"><canvas class="b" id="canvas" width="100" height="100"></canvas><div class="b" id="html" style="background-image:url('${pictures}/html.png')"></div><img class="b" id="svg" src="${pictures}/img.svg">
+<div class="b" id="tile"></div><img class="b" id="img" src="${pictures}/img.png"><canvas class="b" id="canvas" width="100" height="100"></canvas><div class="b" id="html" style="background-image:url('${pictures}/html.png')"></div><img class="b" id="svg" src="${pictures}/img.svg"><div class="b" id="blob"></div>
 <script>
 const seen = {};
-let left = 4;
+let left = 5;
 const done = () => { if (--left === 0) setTimeout(() => (${report})(seen), 300); };
 const pre = new Image();
 pre.onload = () => { seen.tile = pre.naturalWidth; document.getElementById('tile').style.background = 'url("${pictures}/tile.png") 50% 50% / 100px 100px no-repeat'; done(); };
@@ -68,6 +72,11 @@ const c = new Image();
 c.onload = () => { try { document.getElementById('canvas').getContext('2d').drawImage(c, 0, 0, 100, 100); seen.canvas = 'drawn'; } catch (e) { seen.canvas = String(e); } done(); };
 c.onerror = () => { seen.canvas = 'error'; done(); };
 c.src = '${pictures}/canvas.png';
+fetch('${pictures}/blob.png').then((r) => r.blob()).then((b) => {
+  document.getElementById('blob').style.background = 'url(' + URL.createObjectURL(b) + ') 50% 50% / 100px 100px no-repeat';
+  seen.blob = b.type;
+  done();
+}, (e) => { seen.blob = String(e); done(); });
 for (const id of ['img', 'svg']) {
   const i = document.getElementById(id);
   const settle = (what) => { if (seen[id] === undefined) { seen[id] = what; done(); } };
@@ -97,7 +106,7 @@ const pages = http.createServer((req, res) => {
     res.end(body);
   };
   if (url.pathname === '/index.html') {
-    return send(`<!doctype html><meta charset="utf-8"><title>page</title><iframe src="${frame}/frame.html" style="display:block;border:0;width:600px;height:130px"></iframe>
+    return send(`<!doctype html><meta charset="utf-8"><title>page</title><iframe src="${frame}/frame.html" style="display:block;border:0;width:720px;height:130px"></iframe>
 ${ROW(pictures, '(s) => window.unboundTest.report(s)')}
 <script>addEventListener('message', (e) => { if (e.data && e.data.frame) window.unboundTest.report({ frame: e.data.frame }); });</script>`);
   }
@@ -113,7 +122,7 @@ const pictureServer = http.createServer((req, res) => {
     res.writeHead(404);
     return res.end();
   }
-  res.writeHead(200, { 'content-type': picture[0] });
+  res.writeHead(200, { 'content-type': picture[0], ...picture[2] });
   res.end(picture[1]);
 });
 
@@ -133,13 +142,13 @@ app.whenReady().then(() => {
       const webPreferences = { preload: path.join(__dirname, 'preload.cjs') };
       // (REMOTE_PAGE_VIEW=1: the page is a WebContentsView's covering the window, as Claude's desktop app has claude.ai.)
       const inView = process.env.REMOTE_PAGE_VIEW === '1';
-      const win = new BrowserWindow({ width: 600, height: 300, ...(inView ? {} : { webPreferences }) });
+      const win = new BrowserWindow({ width: 720, height: 300, ...(inView ? {} : { webPreferences }) });
       let contents = win.webContents;
       if (inView) {
         win.loadFile(path.join(__dirname, 'shell.html'));
         const view = new WebContentsView({ webPreferences });
         win.contentView.addChildView(view);
-        view.setBounds({ x: 0, y: 0, width: 600, height: 300 });
+        view.setBounds({ x: 0, y: 0, width: 720, height: 300 });
         contents = view.webContents;
       }
       contents.loadURL(page + '/index.html').catch((e) => process.stdout.write(`PICTURES ${JSON.stringify({ error: e.message })}\n`));
