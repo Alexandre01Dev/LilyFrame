@@ -2048,7 +2048,8 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   it says (scalpel's lines and the app's output, its pages' console among them) is written as it comes to
   `<logs>/<app>-<date>-<time>-XXXXXX/run.log`, each line after its time, and its windows' and isolates' reports are
   copied to `reports/` there as it stops, so a run is read after it, a crash or a stall included. `<logs>` is
-  `SCALPEL_LOGS`, or `scalpel-logs` in the system's temporary folder; the newest ten runs are kept. VS Code
+  `SCALPEL_LOGS`, or `scalpel-logs` in the system's temporary folder; the newest ten runs are kept (scalpel's tests
+  keep theirs in a folder of their own, so as not to push out the user's). VS Code
   is kept further apart, as its confirmation says (`vscodeIsolation`): it runs portable (`VSCODE_PORTABLE`), with
   `--user-data-dir`, `--extensions-dir` and `--shared-data-dir`, all in the run's scratch folder, no extension, and
   user settings that turn off its updates, its extensions' and its telemetry; nothing of the user's VS Code is read.
