@@ -465,7 +465,15 @@ fn froglet_world(
         eprintln!("froglet: the page's logic runs only from a site's folder (--site), where its build put it");
         return None;
     };
-    let path = lilyframe_host::froglet::library_path(std::path::Path::new(site), script);
+    // Only a library in the site's own `.lily/froglet` folder, a site of this disk (not a folder that mirrors a server
+    // or an app's protocol handler), for a page that did not come from the web: lilyframe-host's `locate`.
+    let path = match lilyframe_host::froglet::locate(std::path::Path::new(site), script) {
+        Ok(path) => path,
+        Err(why) => {
+            eprintln!("{why}");
+            return None;
+        }
+    };
     match lilyframe_host::froglet::FrogletWorld::open(&path, &script.prefix) {
         Ok(world) => {
             let stats = world.stats();
@@ -4038,6 +4046,44 @@ mod tests {
     }
 
     /// `--electron`: the page's network an Electron renderer's (every origin, the local network, no web page's limits).
+    /// A page's Froglet logic is native code: it runs only with `froglet-native`, even with a working library in its
+    /// site's `.lily/froglet`, and only from its site's own folder. The library: `LFH_FROGLET_LIB` (a logic.dll built
+    /// from examples/FrogletPageLogic: `frog build --lib logic.flet --cc gcc`); skipped without it.
+    #[test]
+    fn froglet_logic_runs_only_when_granted_and_from_its_site() {
+        let Some(lib) = std::env::var_os("LFH_FROGLET_LIB").map(std::path::PathBuf::from) else {
+            eprintln!("LFH_FROGLET_LIB not set: skipped");
+            return;
+        };
+        let script = lilyframe_host::froglet::Script { src: "logic.flet".into(), prefix: "logic".into() };
+        let site = std::env::temp_dir().join(format!("froglight-froglet-grant-{}", std::process::id()));
+        let path = lilyframe_host::froglet::library_path(&site, &script);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(&lib, &path).unwrap();
+        let site_text = site.to_string_lossy().into_owned();
+        let none = lilyframe_host::grants::Grants::default();
+        assert!(super::froglet_world(&script, Some(&site_text), &none).is_none(), "ran without froglet-native");
+        let granted = lilyframe_host::grants::Grants { froglet_native: true, ..Default::default() };
+        assert!(super::froglet_world(&script, None, &granted).is_none(), "ran without a site");
+        let world = super::froglet_world(&script, Some(&site_text), &granted);
+        assert!(world.is_some(), "the granted logic of a site did not run");
+        drop(world);
+        // The same library in a folder that holds what a server answered (an Electron window's spool, marked by its
+        // INIT): not run, granted or not.
+        let mirror = std::env::temp_dir().join(format!("froglight-froglet-mirror-{}", std::process::id()));
+        let mirrored = lilyframe_host::froglet::library_path(&mirror, &script);
+        std::fs::create_dir_all(mirrored.parent().unwrap()).unwrap();
+        std::fs::copy(&lib, &mirrored).unwrap();
+        lilyframe_host::froglet::mark_mirror(&mirror);
+        let mirror_text = mirror.to_string_lossy().into_owned();
+        assert!(super::froglet_world(&script, Some(&mirror_text), &granted).is_none(), "ran from a server's bytes");
+        let _ = std::fs::remove_dir_all(&mirror);
+        // A prefix that is no lower-case C identifier names no library, granted or not.
+        let outside = lilyframe_host::froglet::Script { src: "../../logic.flet".into(), prefix: "Logic".into() };
+        assert!(super::froglet_world(&outside, Some(&site_text), &granted).is_none(), "an upper-case prefix");
+        let _ = std::fs::remove_dir_all(&site);
+    }
+
     #[test]
     fn an_electron_page_has_the_network_of_a_renderer() {
         let line = super::capabilities(&lilyframe_host::grants::Grants::default(), Some(super::ELECTRON_NET));

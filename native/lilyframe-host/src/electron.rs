@@ -395,6 +395,8 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 if let Some(site) = json.get("schemeSite") {
                     if let (Some(root), Some(base)) = (site.get("root").and_then(|r| r.str()), site.get("base").and_then(|b| b.str())) {
                         lilyframe_compiler::site::set_scheme_site(root, base);
+                        // (Bytes of a server or a handler: never a site a page's native logic runs from.)
+                        crate::froglet::mark_mirror(std::path::Path::new(root));
                     }
                 }
                 let schemes = |key: &str| -> Vec<String> {
@@ -402,6 +404,10 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 };
                 let (standard_schemes, secure_schemes) = (schemes("standardSchemes"), schemes("secureSchemes"));
                 let network = json.get("network").and_then(|n| n.boolean()).unwrap_or(false);
+                if network {
+                    // (A page from the web, its folder whatever the main process could keep it in: no native logic.)
+                    crate::froglet::mark_network_page();
+                }
                 let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
                 break Init { text, preload, url, standard_schemes, secure_schemes, network, user_agent };
             }
@@ -1112,6 +1118,8 @@ mod tests {
         let page = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-site/app-s/site/index.html");
         assert_eq!(init.url.as_deref(), Some("app-s://site/?v=2#top"));
         assert_eq!(lilyframe_compiler::site::scheme_site_address(&page).as_deref(), Some("app-s://site/index.html"));
+        // (And no page's native logic runs from it: froglet.rs's locate refuses it.)
+        assert!(crate::froglet::is_marked_mirror(std::path::Path::new("/tmp/lfh-scheme-site/app-s/site")));
         assert_eq!(crate::live::page_href(&page, ""), "app-s://site/?v=2#top");
         let other = lilyframe_compiler::site::full_path("/tmp/lfh-scheme-site/app-s/site/sub/a b.html");
         assert_eq!(crate::live::page_href(&other, "?q"), "app-s://site/sub/a%20b.html?q");
