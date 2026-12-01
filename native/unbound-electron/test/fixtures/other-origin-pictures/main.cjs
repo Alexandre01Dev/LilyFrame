@@ -8,11 +8,12 @@
 // - orange: an <img> of an SVG.
 // The frame's row is at the top of the window (its boxes' centres at y = 60), the page's below it (y = 190); the boxes'
 // centres at x = 60, 170, 280, 390, 500. Each realm reports what loaded; one `PICTURES {json}` line is printed with
-// what the picture server was asked. The window stays for the test's capture. Only local servers are used.
+// what the picture server was asked. The window stays for the test's capture. In a window, or (REMOTE_PAGE_VIEW=1) in
+// a WebContentsView covering it, as Claude's desktop app shows claude.ai. Only local servers are used.
 const path = require('node:path');
 const http = require('node:http');
 const zlib = require('node:zlib');
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
 
 /** A `size` x `size` opaque PNG of the colour `[r, g, b]`. */
 function png(size, [r, g, b]) {
@@ -129,8 +130,19 @@ app.whenReady().then(() => {
         else seen.page = s;
         maybeReport();
       });
-      const win = new BrowserWindow({ width: 600, height: 300, webPreferences: { preload: path.join(__dirname, 'preload.cjs') } });
-      win.loadURL(page + '/index.html').catch((e) => process.stdout.write(`PICTURES ${JSON.stringify({ error: e.message })}\n`));
+      const webPreferences = { preload: path.join(__dirname, 'preload.cjs') };
+      // (REMOTE_PAGE_VIEW=1: the page is a WebContentsView's covering the window, as Claude's desktop app has claude.ai.)
+      const inView = process.env.REMOTE_PAGE_VIEW === '1';
+      const win = new BrowserWindow({ width: 600, height: 300, ...(inView ? {} : { webPreferences }) });
+      let contents = win.webContents;
+      if (inView) {
+        win.loadFile(path.join(__dirname, 'shell.html'));
+        const view = new WebContentsView({ webPreferences });
+        win.contentView.addChildView(view);
+        view.setBounds({ x: 0, y: 0, width: 600, height: 300 });
+        contents = view.webContents;
+      }
+      contents.loadURL(page + '/index.html').catch((e) => process.stdout.write(`PICTURES ${JSON.stringify({ error: e.message })}\n`));
       setTimeout(() => {
         if (!reported) process.stdout.write(`PICTURES ${JSON.stringify({ ...seen, timedOut: 'main', asked })}\n`);
         reported = true;
