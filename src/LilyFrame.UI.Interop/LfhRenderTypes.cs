@@ -78,6 +78,11 @@ public enum LfhEventKind : uint
     Key = 2,
     /// <summary><see cref="LfhEvent.Code"/> the code point typed.</summary>
     Text = 3,
+    /// <summary>
+    /// H4.5: a step of a trackpad's pinch: <see cref="LfhEvent.Code"/> its phase bits (1 began, 2 changed, 4 ended),
+    /// <see cref="LfhEvent.Notches"/> the step's scale (above 0), X and Y where the fingers are.
+    /// </summary>
+    Pinch = 4,
 }
 
 /// <summary>One input event of a batch (<c>lfh_event</c>, 32 bytes, H4.4).</summary>
@@ -103,6 +108,14 @@ public struct LfhEvent
 
     /// <summary>A character typed.</summary>
     public static LfhEvent Text(uint codepoint) => new() { Kind = LfhEventKind.Text, Code = codepoint };
+
+    /// <summary>
+    /// A step of a trackpad's pinch (H4.5): <paramref name="phases"/> 1 began, 2 changed, 4 ended (at least one),
+    /// <paramref name="scale"/> the step's (1 + the platform's magnification), at (<paramref name="x"/>, <paramref name="y"/>).
+    /// The page hears it first; one it does not take magnifies the view (<see cref="RustHostView.Pinch"/>).
+    /// </summary>
+    public static LfhEvent Pinch(uint phases, float x, float y, float scale, uint mods = 0) =>
+        new() { Kind = LfhEventKind.Pinch, Code = phases, X = x, Y = y, Notches = scale, Mods = mods };
 }
 
 /// <summary>

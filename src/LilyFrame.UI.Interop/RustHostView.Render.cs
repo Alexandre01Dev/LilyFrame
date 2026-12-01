@@ -18,6 +18,7 @@ public sealed unsafe partial class RustHostView
     private delegate* unmanaged[Cdecl]<IntPtr, float, void> _setScrollY;
     private delegate* unmanaged[Cdecl]<IntPtr, uint, LfhStatus> _setVirtualClock;
     private delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, LfhStatus> _setSite;
+    private delegate* unmanaged[Cdecl]<IntPtr, float*, LfhStatus> _pinch;
     private ILfhHost? _hostCalls;
     private GCHandle _self;
 
@@ -30,6 +31,31 @@ public sealed unsafe partial class RustHostView
         _setScrollY = (delegate* unmanaged[Cdecl]<IntPtr, float, void>)Export("lfh_view_set_scroll_y");
         _setVirtualClock = (delegate* unmanaged[Cdecl]<IntPtr, uint, LfhStatus>)Export("lfh_view_set_virtual_clock");
         _setSite = (delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, LfhStatus>)Export("lfh_view_set_site");
+        // H4.5, additive in ABI 3: a library built before it has no pinch (SupportsPinch false, never magnified).
+        _pinch = NativeLibrary.TryGetExport(_module, "lfh_view_pinch", out IntPtr pinch)
+            ? (delegate* unmanaged[Cdecl]<IntPtr, float*, LfhStatus>)pinch
+            : null;
+    }
+
+    /// <summary>Whether the library takes a trackpad's pinch (<see cref="LfhEventKind.Pinch"/>, H4.5).</summary>
+    public bool SupportsPinch => _pinch != null;
+
+    /// <summary>
+    /// How much a pinch magnifies the view: the scale (1 when it does not) and the corner of the part shown, in the
+    /// window's units before magnification. The host draws the frame's list <c>Scale</c> times larger from its box's
+    /// corner (the list already moved for it). (1, 0, 0) from a library without pinch.
+    /// </summary>
+    public (float Scale, float X, float Y) Pinch
+    {
+        get
+        {
+            if (_pinch == null)
+            {
+                return (1, 0, 0);
+            }
+            float* out3 = stackalloc float[3];
+            return _pinch(Live, out3) == LfhStatus.Ok ? (out3[0], out3[1], out3[2]) : (1, 0, 0);
+        }
     }
 
     /// <summary>The engine calls the library asks for (glyphs, textures, the clipboard, colour pages), from now on.</summary>
