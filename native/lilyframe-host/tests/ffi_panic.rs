@@ -55,6 +55,8 @@ fn a_panic_in_any_exports_work_stays_inside_it() {
         ("lfh_view_render", Box::new(|v, h| unsafe { lfh_view_render(v, h, 0.0, 0.0, 400.0, 300.0, 1.0, &mut LfhFrame::default()) })),
         ("lfh_view_events", Box::new(|v, h| unsafe { lfh_view_events(v, h, std::ptr::null(), 0, std::ptr::null_mut()) })),
         ("lfh_view_forget_glyphs", Box::new(|v, _| unsafe { lfh_view_forget_glyphs(v) })),
+        // (H4.5's: how much a pinch magnifies the view.)
+        ("lfh_view_pinch", Box::new(|v, _| unsafe { lfh_view_pinch(v, [0f32; 3].as_mut_ptr()) })),
         ("lfh_view_set_virtual_clock", Box::new(|v, _| unsafe { lfh_view_set_virtual_clock(v, 1) })),
         ("lfh_view_set_site", Box::new(move |v, _| unsafe { lfh_view_set_site(v, folder.as_ptr(), page.as_ptr()) })),
         ("lfh_view_info", Box::new(|v, _| unsafe { lfh_view_info(v, &mut LfhViewInfo::default()) })),
