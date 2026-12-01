@@ -454,7 +454,24 @@ pub fn scheme_file(address: &str) -> Option<String> {
     if !has_scheme(address) {
         return None;
     }
-    files(address).map(|p| full_path(&p))
+    let file = full_path(&files(address)?);
+    let mut answers = SCHEME_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    if answers.len() >= 65536 {
+        answers.clear();
+    }
+    answers.insert(file.clone());
+    Some(file)
+}
+
+/// The files the authority on addresses named (`scheme_file`'s answers, as `full_path`): its own to give a page, as
+/// Chromium's network service gives a renderer the bytes of any origin. A page's images are read from its site's folder
+/// only, so a page from the web's image of another origin (kept by an Electron app's main process in that origin's
+/// folder, not the page's) was never drawn: Claude's sign-in challenge showed blank pictures.
+static SCHEME_ANSWERS: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether the file `full` (as `full_path`) is one the authority on addresses named for an address (`scheme_file`).
+pub fn scheme_answer(full: &str) -> bool {
+    SCHEME_ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).contains(full)
 }
 
 /// The folders that stand for an application's scheme, each with the address it is (`<spool>\\fluxer-app\\app` for
