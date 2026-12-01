@@ -8,7 +8,12 @@
 // script was given): the Electron app's main process keeps another origin's file in that origin's folder, and the host
 // read a page's pictures from the page's own folder only, so the others stayed white, though every picture was
 // fetched. Before the bridge gave the host a Blob's image as its URL is made (URL.createObjectURL), the blob: URL's
-// background stayed white: only an img loading the URL gave the host its bytes. macOS only (the capture); skipped when
+// background stayed white: only an img loading the URL gave the host its bytes. Each picture shown must also be asked
+// as the realm's own (its Referer that realm's origin): the picture server refuses one that is not, as a server keeping
+// its pictures to its own pages may. Before the host asked for an iframe's files as its frame's (the pictures its HTML
+// names, the background its script sets), they went with the page's Referer and were refused, though its script's
+// preload of the same picture was answered; before the bridge asked a page's img and Image of another origin of the
+// host's network first, they went over the bridge's own, with no Referer. macOS only (the capture); skipped when
 // FrogLight, the engine or the JS bridge is not built. Only local servers are used.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -83,6 +88,9 @@ async function pictures(env) {
     for (const realm of ['page', 'frame']) {
       assert.deepEqual(r[realm], { tile: 100, canvas: 'drawn', img: 100, svg: 100, blob: 'image/png' }, `${realm}: what loaded${tail}`);
     }
+    // (Each request said the realm it was for: the server refuses one that does not.)
+    const refused = r.asked.filter((a) => a.answered !== 200).map((a) => `${a.by}'s ${a.name} asked with the Referer ${a.referrer || '(none)'}`);
+    assert.deepEqual(refused, [], `pictures refused:\n${refused.join('\n')}${tail}`);
     assert.ok(fs.existsSync(shot), `no capture (exit ${code})${tail}`);
 
     const bytes = fs.readFileSync(shot);
