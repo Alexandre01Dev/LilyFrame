@@ -1,7 +1,8 @@
 //! A click on an iframe reaches its page, and its page alone, whatever the page around it lays over or under it: a
 //! backdrop under the iframe's box (positioned, of a lower z-index, before or after it), one over it that lets the
 //! pointer through (`pointer-events: none`), the box in a container of the page's width, the page scrolled, the box
-//! moved by a transform, the box fixed. As a dialog lays its frame out (a box over a backdrop that closes it when
+//! moved by a transform, the box fixed; centred by a percentage translate, scaled, moved in place, shown, faded in or its
+//! frame sized once the frame loaded (a backdrop under it). As a dialog lays its frame out (a box over a backdrop that closes it when
 //! clicked). The page around it hears none of it but that the pointer left it, as Chromium routes a frame's pointer;
 //! a press it heard stays its own until the release, over the frame too. Through the C ABI (`lfh_view_open_site`),
 //! the JS bridge `LFH_JSBRIDGE` names (skipped without it).
@@ -73,7 +74,29 @@ fn cases() -> Vec<(&'static str, String)> {
         ),
         ("the box moved by a transform", page(&boxed("left:40px;top:30px;transform:translate(10px,10px);z-index:2"), "")),
         ("the box fixed", page(&boxed("position:fixed;z-index:2"), "")),
+        ("the box centred by a percentage translate", page(&with_backdrop(&boxed("left:150px;top:115px;transform:translate(-50%,-50%);z-index:2")), "")),
+        ("the box scaled", page(&with_backdrop(&boxed("transform:scale(0.8);z-index:2")), "")),
+        ("the box moved in place once the frame loaded", page(&with_backdrop(&boxed("top:-10000px;z-index:2")), &once_up("document.getElementById('box').style.top = '40px';"))),
+        ("the box shown once the frame loaded", page(&with_backdrop(&boxed("visibility:hidden;z-index:2")), &once_up("document.getElementById('box').style.visibility = 'visible';"))),
+        ("the box faded in once the frame loaded", page(&with_backdrop(&boxed("opacity:0;transition:opacity .1s;z-index:2")), &once_up("document.getElementById('box').style.opacity = '1';"))),
+        (
+            "the frame sized once it loaded",
+            page(
+                &with_backdrop(r#"<div id=box style="position:absolute;left:50px;top:40px;background:#fff;z-index:2"><iframe id=f src="frame.html" scrolling="no" style="border:0;width:0;height:0;display:block"></iframe></div>"#),
+                &once_up("const f = document.getElementById('f'); f.style.width = '200px'; f.style.height = '150px';"),
+            ),
+        ),
     ]
+}
+
+/// A fixed backdrop of the window's size under the box (z-index 1), as a dialog's.
+fn with_backdrop(boxed: &str) -> String {
+    format!(r#"<div id=backdrop style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:1;background:rgba(0,0,0,.05)"></div>{boxed}"#)
+}
+
+/// A script run when the frame's page says it is up (after the page around it is told it is ready).
+fn once_up(body: &str) -> String {
+    format!("addEventListener('message', (e) => {{ if (e.data === 'up') {{ {body} }} }});")
 }
 
 #[test]

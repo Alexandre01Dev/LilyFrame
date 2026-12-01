@@ -627,6 +627,7 @@ impl View {
         let Some(f) = self.iframes.get_mut(&n) else { return false };
         let Some(mut view) = f.view.take() else { return false };
         let mut scripts = f.scripts.take();
+        let content = f.content;
         // The wheel goes to the page around a frame that cannot scroll that way (Chromium's scroll chaining).
         if e.kind == PointerKind::Scroll && self.pointer_frame.is_none() && !view.can_scroll(e.notches) {
             self.put_frame(n, view, scripts);
@@ -640,6 +641,20 @@ impl View {
             self.hover(None);
         }
         // Its page's scripts see presses, releases and clicks before its view acts on them.
+        if matches!(e.kind, PointerKind::Down | PointerKind::Up) && std::env::var_os("FROG_TRACE_POINTER").is_some() {
+            let c = content;
+            eprintln!(
+                "pointer {} at ({:.0}, {:.0}): the page of iframe node {n} (at {:.0},{:.0} {:.0}x{:.0}){}",
+                if e.kind == PointerKind::Down { "down" } else { "up" },
+                e.x,
+                e.y,
+                c.x,
+                c.y,
+                c.w,
+                c.h,
+                if scripts.is_some() { "" } else { ", no scripts to hear it" }
+            );
+        }
         if let Some(s) = scripts.as_mut() {
             script_pointer(s, &mut view, e);
         }
@@ -662,6 +677,45 @@ impl View {
         self.pointer_frame.or_else(|| {
             self.deepest_at(local.0, local.1).filter(|over| self.iframes.get(over).is_some_and(|f| inside(f.content, p.0, p.1)))
         })
+    }
+
+    /// FROG_TRACE_POINTER: where this page's iframes of ours were when the page heard a press at `p` (a point of the
+    /// window), as `pointer_in_frame` looked for one there: each one's node, its content box in the window as last
+    /// painted, whether it was painted in the last frame and shows a page, and the iframe the page's tree has at the
+    /// point. Host-side geometry only, nothing of the pages.
+    pub(crate) fn frames_traced(&self, p: (f32, f32)) -> String {
+        let (x, y) = self.page_point(p.0, p.1);
+        let mut out: Vec<String> = self
+            .iframes
+            .iter()
+            .map(|(n, f)| {
+                let c = f.content;
+                format!(
+                    "iframe node {n} at {:.0},{:.0} {:.0}x{:.0}{}{}{}",
+                    c.x,
+                    c.y,
+                    c.w,
+                    c.h,
+                    if inside(c, x, y) { " (the point inside)" } else { "" },
+                    // (The view counts a frame once it is drawn: the last one drawn is `frames - 1`.)
+                    if f.painted_in.wrapping_add(1) == self.frames { "" } else { " (not painted in the last frame)" },
+                    if f.view.is_some() { "" } else { " (no page)" }
+                )
+            })
+            .collect();
+        out.sort();
+        let deepest = self.deepest_at(x - self.bounds.x, y - self.bounds.y);
+        let under = match deepest {
+            Some(n) if self.iframes.contains_key(&n) => format!("the iframe node {n}"),
+            Some(n) => format!("node {n}, no iframe of ours"),
+            None => "nothing".into(),
+        };
+        let pressed = self.pointer_frame.map(|n| format!(", iframe node {n} pressed in")).unwrap_or_default();
+        if out.is_empty() {
+            format!("no iframe of ours; under it {under}{pressed}")
+        } else {
+            format!("{}; under it {under}{pressed}", out.join("; "))
+        }
     }
 
     /// Whether a pointer event at a point of the window (as `pointer` is given it) goes to the page of an iframe of ours

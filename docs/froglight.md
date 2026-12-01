@@ -102,7 +102,10 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   app's window also the files and bytes its main process answered: docs/electron-compat.md, "Environment"); each
   node naming a picture, what would draw it, a line each time that changes (`named`: whether its box has a fill
   command, its fill, opacities, visibility and box); and a picture a live page names that cannot be drawn at all
-  (`unresolved`).
+  (`unresolved`). `FROG_TRACE_POINTER=1` prints each press and release: the node and element the page's event targets;
+  for a press the page around its iframes hears, where each iframe was (its content box, whether the point is inside,
+  whether it was painted in the last frame) and what the tree has at the point; for a press in an iframe, which iframe
+  hears it. Geometry and ids only.
 - **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
   what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,

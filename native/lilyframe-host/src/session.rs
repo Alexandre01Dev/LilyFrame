@@ -65,8 +65,13 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             return false;
         }
         view.pointer_left_for_frame = false;
-        if let Input::Button(kind, ..) = input {
+        if let Input::Button(kind, at, ..) = input {
             view.page_pressed = kind == PointerKind::Down;
+            // FROG_TRACE_POINTER: a press the page hears, not a frame's: where the frames were (a press meant for a
+            // frame's page that the page around it hears instead closes a dialog whose backdrop it lands on).
+            if kind == PointerKind::Down && std::env::var_os("FROG_TRACE_POINTER").is_some() {
+                eprintln!("pointer down at ({:.0}, {:.0}) heard by the page: {}", at.0, at.1, view.frames_traced(at));
+            }
         }
     }
     match input {
