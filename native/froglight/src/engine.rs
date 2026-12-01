@@ -160,7 +160,9 @@ pub struct Optional {
     /// (FrogEngine-CPP lf-window-controls on).
     pub window_set_title_regions: Option<unsafe extern "C" fn(i32, *const f32, *const i32, i32) -> i32>,
     pub window_title_button_state: Option<unsafe extern "C" fn(i32) -> i32>,
-    /// The screen the window is on: the monitor's and its work area's x, y, width, height in desktop pixels.
+    /// The screen the window is on: the monitor's and its work area's x, y, width, height, in the unit of the window's
+    /// size (`window_get_size`): desktop pixels on Windows (the window's monitor), GLFW's screen coordinates elsewhere
+    /// (the primary monitor; points on macOS). screen.rs makes them CSS pixels.
     pub window_get_screen: Option<unsafe extern "C" fn(i32, *mut i32, *mut i32) -> i32>,
     /// The event pump that sleeps until an event or a timeout, and its wake from any thread (FrogEngine-CPP
     /// lf-wait-events on): what the loop waits on between frames outside Windows, where a worker's message or a pipe's

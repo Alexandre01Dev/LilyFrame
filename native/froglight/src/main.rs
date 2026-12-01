@@ -34,6 +34,7 @@ mod resident;
 #[path = "../../lilyframe-jsbridge/src/private_dir.rs"]
 #[allow(dead_code)]
 mod private_dir;
+mod screen;
 mod snapshot;
 mod sys;
 #[cfg(target_os = "macos")]
@@ -2562,7 +2563,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // Zoomed: the page laid out for the window's size over its zoom and drawn at the device's scale times it (text
         // and images rasterized at their drawn size, as a browser's).
         let zoom = view.zoom();
-        let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 } * zoom;
+        // (The window's pixels per unit of its size: 2 on a Retina display, where its size is in points; 1 on Windows.)
+        let pixels_per_unit = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
+        let scale = pixels_per_unit * zoom;
         // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
         // fingers lifted; stretched while they move).
         host.set_scale(scale * view.pinch_raster_scale());
@@ -2912,8 +2915,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 menu_printed = outline;
             }
         }
+        // The screen the window is on, every window's (screen.rs): the page's at its zoom, its views' pages' unzoomed.
+        let on_screen = screen::Screen::of(e, window);
+        let screen_changed = screen::give(&mut view, on_screen, pixels_per_unit, scale);
+        if let (Some(v), Some(s)) = (view_pages.as_mut(), on_screen) {
+            v.set_screen(s.css(pixels_per_unit, pixels_per_unit));
+        }
         // An app's title bar and the window's: regions, buttons' states, title.
-        if app_chrome.sync(e, window, &mut view, scale)
+        let told = app_chrome.sync(e, window, &mut view, scale);
+        if (told || screen_changed)
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
         {
             s.window_changed(w, &mut view);
