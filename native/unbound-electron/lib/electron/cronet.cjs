@@ -6,17 +6,17 @@
 //
 // The process chooses its network once, on its first request, and keeps it (docs/cronet.md, "Choosing the network at
 // start-up"):
-// 1. LILYFRAME_NETWORK=system: Node's fetch. LILYFRAME_NETWORK=cronet: Chromium's, required: without it every request
+// 1. LILYFRAME_NETWORK=system: Node's (network.cjs's nodeSend). LILYFRAME_NETWORK=cronet: Chromium's, required: without it every request
 //    fails, never through another stack. Any other value is an error.
 // 2. The app's froglet.fletproj (beside its package.json) lists `dependency lilyframe_cronet`, installed in
 //    `.frog/packages/lilyframe_cronet`: its manifest's `native cronet <rid> <path>` and
 //    `native lilyframe_cronet_service <rid> <path>` lines name the library and the service, inside the package only.
 // 3. LILYFRAME_CRONET=<library> and UNBOUND_ELECTRON_CRONET=<service> replace the package's (the service is otherwise
 //    this checkout's build).
-// 4. Otherwise Node's fetch.
+// 4. Otherwise Node's.
 // A library named (2 or 3) requires Chromium's network: when it, or a service for it, cannot be used, that is an error
-// and every request fails with it, never through Node's fetch. A package listed but missing, or without a library and
-// service for this platform, names none: one warning, and Node's fetch.
+// and every request fails with it, never through Node's. A package listed but missing, or without a library and
+// service for this platform, names none: one warning, and Node's.
 // LILYFRAME_TRACE_NET=1 prints the choice.
 //
 // What is not here yet: the service is not restarted when it exits (its requests, and those after, fail with
@@ -160,6 +160,8 @@ function messageReader(onMessage) {
   };
 }
 
+/** The error of a request its signal aborted (network.cjs's netError: ABORTED, -3), as Node's own. */
+const aborted = () => Object.assign(new Error('The operation was aborted.'), { name: 'AbortError', code: 'ABORT_ERR' });
 /** A failure as Chromium names it, as network.cjs's netError gives it: { errno, code }. */
 const failed = (message, errno = -2, code = 'ERR_FAILED') => Object.assign(new Error(message), { netError: { errno, code } });
 
@@ -227,14 +229,16 @@ class Service {
 
   /**
    * One request: resolves with { head, bytes } (head: the service's `head` message: status, statusText, headers as
-   * [name, value] pairs, location…), rejects with an Error carrying `netError` { errno, code }, or, after `timeoutMs`,
-   * with one whose code is ETIMEDOUT (as Node's fetch's, network.cjs's send). Headers are [name, value] pairs.
+   * [name, value] pairs, location…), rejects with an Error carrying `netError` { errno, code }, after `timeoutMs` with
+   * one whose code is ETIMEDOUT (as network.cjs's send), or, when `signal` aborts, with an AbortError (netError:
+   * ABORTED). Either cancels the request in the service. Headers are [name, value] pairs.
    */
-  request(url, { method = 'GET', headers = [], body = null, timeoutMs = 0 } = {}) {
+  request(url, { method = 'GET', headers = [], body = null, timeoutMs = 0, signal = null } = {}) {
     if (this.dead) return Promise.reject(failed(this.dead));
+    if (signal && signal.aborted) return Promise.reject(aborted());
     const id = ++this.lastId;
     return new Promise((resolve, reject) => {
-      const request = { head: null, chunks: [], resolve, reject, timer: null };
+      const request = { head: null, chunks: [], resolve, reject, timer: null, unlisten: null };
       this.requests.set(id, request);
       if (this.requests.size === 1) this._busy();
       if (timeoutMs > 0) {
@@ -242,6 +246,14 @@ class Service {
           this._write({ id, op: 'cancel' });
           this._settle(id, Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }));
         }, timeoutMs);
+      }
+      if (signal) {
+        const abort = () => {
+          this._write({ id, op: 'cancel' });
+          this._settle(id, aborted());
+        };
+        signal.addEventListener('abort', abort, { once: true });
+        request.unlisten = () => signal.removeEventListener('abort', abort);
       }
       this._write({ id, op: 'send', url, method, headers }, body);
     });
@@ -287,6 +299,7 @@ class Service {
     if (!request) return;
     this.requests.delete(id);
     if (request.timer) clearTimeout(request.timer);
+    if (request.unlisten) request.unlisten();
     if (this.requests.size === 0) this._idle();
     if (error) request.reject(error);
     else request.resolve(value);
@@ -352,7 +365,7 @@ function network(appPath = () => null) {
   return processNetwork;
 }
 
-/** A request body as bytes: a Buffer, a typed array or ArrayBuffer, or a string (UTF-8, as Node's fetch sends it). */
+/** A request body as bytes: a Buffer, a typed array or ArrayBuffer, or a string (UTF-8, as nodeSend sends it). */
 function bodyBytes(body) {
   if (Buffer.isBuffer(body)) return body;
   if (typeof body === 'string') return Buffer.from(body, 'utf8');
@@ -363,14 +376,15 @@ function bodyBytes(body) {
 
 /**
  * One request through the service, as network.cjs's send answers: { status, statusText, headers, setCookies, bytes },
- * redirects not followed. The body is decoded by Chromium: its Content-Encoding and Content-Length go, as Node's fetch
- * drops them; a header sent more than once is joined with ', ', Set-Cookie's lines apart.
+ * redirects not followed. The body is decoded by Chromium: its Content-Encoding and Content-Length go, as nodeSend
+ * drops them; a header sent more than once is joined with ', ', Set-Cookie's lines apart. A header whose value is null
+ * or undefined is not sent (as nodeSend). `signal` cancels it (Service.request).
  */
-async function send(service, url, { method = 'GET', headers = {}, body = null, timeoutMs = 0 } = {}) {
+async function send(service, url, { method = 'GET', headers = {}, body = null, timeoutMs = 0, signal = null } = {}) {
   const upper = String(method || 'GET').toUpperCase();
   const hasBody = body != null && upper !== 'GET' && upper !== 'HEAD';
-  const pairs = Object.entries(headers || {}).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : String(v)]);
-  const { head, bytes } = await service.request(url, { method: upper, headers: pairs, body: hasBody ? bodyBytes(body) : null, timeoutMs });
+  const pairs = Object.entries(headers || {}).filter(([, v]) => v != null).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : String(v)]);
+  const { head, bytes } = await service.request(url, { method: upper, headers: pairs, body: hasBody ? bodyBytes(body) : null, timeoutMs, signal });
   const out = {};
   const setCookies = [];
   for (const [name, value] of head.headers || []) {

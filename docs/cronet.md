@@ -13,7 +13,8 @@ It serves three consumers, through **one C ABI**, the library's own ([The ABI, `
   (`native/lilyframe-jsbridge/src/net/`), which FrogLight's plain pages use. Today their transport is the system's:
   WinHTTP on Windows and NSURLSession on macOS. Linux has none.
 - **unbound-electron**: the main process answers its windows' requests (`native/unbound-electron/lib/electron/network.cjs`,
-  `send()`), through Node's `fetch` (undici, OpenSSL) today.
+  `send()`), through Node's own `http`, `https` and `http2` (OpenSSL) today, its headers written as Chromium's network
+  service writes them (Fetch Metadata, `Accept-Encoding`, HTTP/2 by ALPN: round 8).
 - **FrogEngine** (the C# engine, `FrogEngine-Csharp`): its own HTTP clients (`frog`'s registry and native downloads,
   the LilyFrame host's images) and the pages of its LilyFrame host, which use the same JS bridge
   ([FrogEngine](#frogengine-the-third-consumer)).
@@ -515,8 +516,8 @@ In the bridge, the transports stay modules with the same two functions. `sys` is
 | | Built-in (today) | With `lilyframe_cronet` |
 | --- | --- | --- |
 | TLS | Bridge: SChannel (WinHTTP) or Apple's (NSURLSession). unbound-electron: OpenSSL (Node) | BoringSSL, configured as Chromium's `//net` configures it (its ALPN list, GREASE and other extensions) |
-| Protocols | Bridge: HTTP/1.1 and HTTP/2 as the system decides. Node's fetch: HTTP/1.1 | HTTP/1.1, HTTP/2, HTTP/3 (QUIC, after an `Alt-Svc`) |
-| Content encodings | The system's: gzip, deflate, br on recent macOS. Node: gzip, deflate, br | gzip, deflate, br, zstd: Chromium writes `Accept-Encoding` and decodes |
+| Protocols | Bridge: HTTP/1.1 and HTTP/2 as the system decides. unbound-electron: HTTP/1.1, HTTP/2 by ALPN | HTTP/1.1, HTTP/2, HTTP/3 (QUIC, after an `Alt-Svc`) |
+| Content encodings | The system's: gzip, deflate, br on recent macOS. unbound-electron: gzip, deflate, br, zstd | gzip, deflate, br, zstd: Chromium writes `Accept-Encoding` and decodes |
 | Certificate verification | The system's | Chromium's verifier as built for each platform (to confirm in the build: the system's trust store, and on macOS and Windows Chromium's own verifier over it) |
 | Error codes | Mapped from the system's or Node's (`netError()`) | Chromium's own, given as they are |
 
@@ -555,7 +556,7 @@ already speaks those codes.
 - **Electron's overrides** (`session.setCertificateVerifyProc`, `app.on('certificate-error')` with
   `callback(true)`) need a verifier hook, which Cronet's C API never had and `lfnet.h` version 1 does not have
   either. Version 2 adds one: a callback with the chain and Chromium's verdict, whose answer is the app's, as in
-  Electron. Until then these remain "accepted, not applied", as they are with Node's fetch. `lfnet.cc` answers every
+  Electron. Until then these remain "accepted, not applied", as they are with Node's TLS today. `lfnet.cc` answers every
   certificate error with `CancelWithSSLError`, so the request fails with Chromium's own `-2xx`.
 - **HSTS** comes with `//net`. Chromium's preloaded HSTS list is a build argument
   (`include_transport_security_state_preload_list`): our build keeps it, as Chrome's does.
@@ -564,7 +565,7 @@ already speaks those codes.
 
 By default an engine uses the system's proxy settings and PAC scripts, as Cronet did on desktop:
 `net::ProxyConfigService::CreateSystemProxyConfigService` and the system proxy resolver. That is better than today's
-unbound-electron, where Node's fetch goes direct, and the same as the bridge's WinHTTP and NSURLSession.
+unbound-electron, where Node's requests go direct, and the same as the bridge's WinHTTP and NSURLSession.
 
 - `lfnet_engine_options.proxy_mode` also takes `LFNET_PROXY_DIRECT`, `LFNET_PROXY_FIXED` (`proxy_rules` and
   `proxy_bypass` in Chromium's syntax, which is Electron's `proxyRules`) and `LFNET_PROXY_PAC` (`pac_url`).
@@ -600,7 +601,8 @@ write what Chrome's browser and network-service layers add above it:
 - `Upgrade-Insecure-Requests`.
 
 So `lilyframe_cronet` does not fix headers. unbound-electron already writes a browser's `Accept`, `Accept-Language`,
-`Referer` and `Origin` (`network.cjs`), and Fetch Metadata is being added by the unbound-app-starts work. Client hints
+`Referer` and `Origin` (`network.cjs`), and since round 8 Fetch Metadata (`Sec-Fetch-*`, which Chromium's network
+service writes above `//net`, so it reaches `lilyframe_cronet` as the request's own headers). Client hints
 naming a browser brand are never sent: a brand list may only name what LilyFrame honestly is. The `User-Agent` is the
 app's or the user's own (`UNBOUND_ELECTRON_USER_AGENT`, `LILYFRAME_USER_AGENT`), never a value the package supplies.
 
@@ -637,8 +639,11 @@ A WebSocket's TLS is then the system's while HTTP's is Chromium's. This is a kno
   binding uses `NONE` for now. Electron's disk cache under `userData/Cache` comes with the shared network service.
   Persisting HTTP server properties, so that HTTP/3 serves a later run's first request as in Chrome, is not in
   version 1.
-- **The main process's own `net.fetch` and `net.request`** (unbound-electron) can go through the same service. Today
-  they are Node's fetch.
+- **The main process's own `net.fetch` and `net.request`** (unbound-electron) go through `network.send` since round 8,
+  so through the service when Chromium's network is chosen. Their body then comes whole before it is handed over as
+  a stream (round 8's `stream`), and the request's 300 s timeout covers all of it: the service streaming a body as
+  it arrives is version 2. A reload's `cache` becomes the `Cache-Control` and `Pragma` Chromium's HTTP cache reads
+  (`http_cache_transaction.cc`), and an `AbortSignal` cancels the request in the service.
 - **Timeouts** stay the caller's: the bridge's watchdog, and unbound-electron's 28 s.
 - **Electron's command-line switches** that are `//net`'s map to the engine's options when the service starts:
   `--host-resolver-rules` (Cronet's experimental `HostResolverRules`), `--proxy-server`,

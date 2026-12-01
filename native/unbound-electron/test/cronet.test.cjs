@@ -289,6 +289,17 @@ test('failures carry Chromium’s error, and a timeout cancels', async () => {
     assert.equal(e.code, 'ETIMEDOUT');
     assert.deepEqual(network.netError(e), network.failure('CONNECTION_TIMED_OUT'));
     assert.equal(hanging.requests.size, 0, 'settled, and what the service says of it later is dropped');
+
+    // An AbortSignal (round 8's network.send passes the caller's) cancels the request in the service.
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    const aborted = await cronet.send(hanging, 'http://127.0.0.1:1/slow', { timeoutMs: 5000, signal: controller.signal }).then(() => null, (x) => x);
+    assert.equal(aborted.name, 'AbortError');
+    assert.deepEqual(network.netError(aborted), network.failure('ABORTED'));
+    assert.equal(hanging.requests.size, 0, 'settled, its listener gone');
+    const sent = hanging.lastId;
+    await assert.rejects(hanging.request('http://127.0.0.1:1/', { signal: AbortSignal.abort() }), { name: 'AbortError' });
+    assert.equal(hanging.lastId, sent, 'an aborted signal sends nothing');
   } finally {
     hanging.close();
   }
@@ -337,13 +348,24 @@ test('choose: the service, or why not', async () => {
   assert.deepEqual(traced, ['net: cronet 1.2.3.4 (L)\n', 'net: system\n', 'net: unavailable: bad\n']);
 });
 
-/** network.cjs's send() in a process of its own (the choice is once per process), with `env`: { result, stderr }. */
-function sendInAProcess(url, env) {
+/**
+ * network.cjs's send() in a process of its own (the choice is once per process), with `env` and send's `init` (JSON):
+ * { result, stderr }. A streamed answer's body is read whole; `streamed` says it came as a stream.
+ */
+function sendInAProcess(url, env, init = { headers: { accept: '*/*' } }) {
   const script = `
     const n = require(${JSON.stringify(NETWORK)});
-    n.send(${JSON.stringify(url)}, { headers: { accept: '*/*' } }).then(
-      (r) => process.stdout.write(JSON.stringify({ status: r.status, body: r.bytes.toString('utf8') })),
-      (e) => process.stdout.write(JSON.stringify({ error: e.message, net: n.netError(e) })));`;
+    n.send(${JSON.stringify(url)}, ${JSON.stringify(init)}).then(async (r) => {
+      let body = r.bytes;
+      if (r.stream !== undefined) {
+        const chunks = [];
+        if (r.stream) for await (const c of r.stream) chunks.push(c);
+        body = Buffer.concat(chunks);
+      }
+      const out = { status: r.status, body: body.toString('utf8') };
+      if (r.stream !== undefined) out.streamed = r.stream === null ? 'none' : 'yes';
+      process.stdout.write(JSON.stringify(out));
+    }, (e) => process.stdout.write(JSON.stringify({ error: e.message, net: n.netError(e) })));`;
   const clean = { ...process.env };
   for (const k of ['LILYFRAME_NETWORK', 'LILYFRAME_CRONET', 'UNBOUND_ELECTRON_CRONET', 'LILYFRAME_TRACE_NET']) delete clean[k];
   return new Promise((resolve, reject) => {
@@ -385,6 +407,41 @@ test('network.send: Chromium’s when chosen, Node’s otherwise, never Node’s
       assert.match(refused.stderr, /unbound-electron: Chromium's network is required and cannot be used: .*no-such-service/);
     }
     assert.equal(s.seen.length, seenBefore, 'nothing went out through Node');
+  } finally {
+    await s.close();
+  }
+});
+
+test('network.send through Chromium’s: a reload’s headers, a streamed answer, round 8’s options', { skip: process.platform === 'win32' && 'the service stand-in is a shell script' }, async () => {
+  const s = await server();
+  const dir = tempDir();
+  const wrapper = path.join(dir, 'service');
+  fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 });
+  const log = path.join(dir, 'requests.jsonl');
+  const env = { LILYFRAME_CRONET: LIBRARY, UNBOUND_ELECTRON_CRONET: wrapper, FAKE_CRONET_LOG: log };
+  const sentHeaders = () => {
+    const lines = fs.readFileSync(log, 'utf8').trim().split('\n');
+    fs.rmSync(log, { force: true });
+    return JSON.parse(lines[lines.length - 1]).headers;
+  };
+  try {
+    // `cache` becomes the headers Chromium's HTTP cache reads (http_cache_transaction.cc), before the request's own.
+    const validate = await sendInAProcess(`${s.url}/text`, env, { headers: { Accept: '*/*' }, cache: 'validate' });
+    assert.deepEqual(validate.result, { status: 200, body: 'hello' });
+    assert.deepEqual(sentHeaders(), [['Cache-Control', 'max-age=0'], ['Accept', '*/*']]);
+    await sendInAProcess(`${s.url}/text`, env, { headers: { Accept: '*/*' }, cache: 'bypass' });
+    assert.deepEqual(sentHeaders(), [['Pragma', 'no-cache'], ['Cache-Control', 'no-cache'], ['Accept', '*/*']]);
+    await sendInAProcess(`${s.url}/text`, env, { headers: { 'cache-control': 'max-age=5', Gone: null }, cache: 'bypass' });
+    assert.deepEqual(sentHeaders(), [['Pragma', 'no-cache'], ['cache-control', 'max-age=5']], 'the request’s own wins; a null header goes');
+    await sendInAProcess(`${s.url}/text`, env, { headers: { Accept: '*/*' } });
+    assert.deepEqual(sentHeaders(), [['Accept', '*/*']], 'no reload, no header');
+
+    // `stream`: the main process's own requests read the body as a stream.
+    const streamed = await sendInAProcess(`${s.url}/text`, env, { stream: true });
+    assert.deepEqual(streamed.result, { status: 200, body: 'hello', streamed: 'yes' });
+    const head = await sendInAProcess(`${s.url}/text`, env, { method: 'HEAD', stream: true });
+    assert.deepEqual(head.result, { status: 200, body: '', streamed: 'none' });
+    fs.rmSync(log, { force: true });
   } finally {
     await s.close();
   }
