@@ -296,6 +296,55 @@ fn the_crates_error_names_are_the_librarys() {
     assert!(named > 200, "the library names Chromium's errors ({named})");
 }
 
+/// Chromium's proxy settings over the real library. A fixed proxy's challenge, Basic's realm in Latin-1, is the head:
+/// lfnet has no credentials, and //net parses the challenge first (on macOS through the iOS replacements for ICU,
+/// patches/0001). Where the system evaluates PAC scripts (macOS, Windows), a PAC script's answer is followed.
+#[test]
+fn chromiums_proxy_settings() {
+    let Some(path) = std::env::var_os("LILYFRAME_CRONET").filter(|p| !p.is_empty()) else {
+        eprintln!("skipped: LILYFRAME_CRONET names no Chromium library");
+        return;
+    };
+    let api = load(Path::new(&path)).expect("Chromium's library");
+    let port = std::sync::Arc::new(std::sync::OnceLock::<u16>::new());
+    let known = port.clone();
+    // As a proxy, the server is asked for absolute URLs.
+    let server = serve(move |seen| match seen.path.as_str() {
+        "/proxy.pac" => {
+            let script = format!("function FindProxyForURL(url, host) {{ return host == 'lfnet.test' ? 'PROXY 127.0.0.1:{}' : 'DIRECT'; }}", known.get().unwrap());
+            ok(script.as_bytes(), "Content-Type: application/x-ns-proxy-autoconfig\r\n")
+        }
+        "http://lfnet.test/via-pac" => ok(b"through the PAC script's proxy", ""),
+        _ => Answer::Bytes(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"caf\xe9\"\r\nContent-Length: 0\r\n\r\n".to_vec()),
+    });
+    port.set(server.port).unwrap();
+    let get = |engine: &Engine, url: &str| -> (i32, Vec<u8>) {
+        let request = start(api, engine, &mut options(url), 256).expect("started");
+        unsafe {
+            assert_eq!((api.lfnet_request_wait_head)(request, 10_000), LFNET_OK, "{url}");
+            let status = (*(api.lfnet_request_head)(request)).status;
+            let (mut all, mut buf, mut got) = (Vec::new(), [0u8; 256], 1);
+            while got != 0 {
+                assert_eq!((api.lfnet_request_read)(request, buf.as_mut_ptr().cast(), buf.len(), &mut got, 10_000), LFNET_OK, "{url}");
+                all.extend_from_slice(&buf[..got]);
+            }
+            (api.lfnet_request_destroy)(request);
+            (status, all)
+        }
+    };
+
+    let rules = std::ffi::CString::new(format!("http=127.0.0.1:{}", server.port)).unwrap();
+    let fixed = Engine::with(api, &lfnet_engine_options { proxy_mode: LFNET_PROXY_FIXED, proxy_rules: rules.as_ptr(), ..Default::default() });
+    assert_eq!(get(&fixed, "http://lfnet.test/challenge"), (407, Vec::new()));
+    drop(fixed);
+
+    if cfg!(any(target_os = "macos", windows)) {
+        let pac = std::ffi::CString::new(server.url("/proxy.pac")).unwrap();
+        let scripted = Engine::with(api, &lfnet_engine_options { proxy_mode: LFNET_PROXY_PAC, pac_url: pac.as_ptr(), ..Default::default() });
+        assert_eq!(get(&scripted, "http://lfnet.test/via-pac"), (200, b"through the PAC script's proxy".to_vec()));
+    }
+}
+
 // ---- The contract ----
 
 struct Engine<'a> {
@@ -307,6 +356,14 @@ impl Engine<'_> {
     fn new(api: &Api) -> Engine<'_> {
         let mut raw = std::ptr::null_mut();
         assert_eq!(unsafe { (api.lfnet_engine_create)(std::ptr::null(), &mut raw, std::ptr::null_mut(), 0) }, LFNET_OK);
+        Engine { api, raw }
+    }
+
+    fn with<'a>(api: &'a Api, options: &lfnet_engine_options) -> Engine<'a> {
+        let mut raw = std::ptr::null_mut();
+        let mut why = [0u8; 256];
+        let started = unsafe { (api.lfnet_engine_create)(options, &mut raw, why.as_mut_ptr().cast(), why.len()) };
+        assert_eq!(started, LFNET_OK, "{}", written(&why));
         Engine { api, raw }
     }
 }
