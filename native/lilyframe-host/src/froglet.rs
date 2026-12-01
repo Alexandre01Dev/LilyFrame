@@ -87,6 +87,27 @@ pub const MAX_EFFECTS: usize = 10_000;
 pub const MAX_TIMERS: usize = 1024;
 /// The shortest interval of a repeating timer (HTML's clamp of nested timers), so that one cannot spin the host.
 pub const MIN_INTERVAL_MS: f64 = 4.0;
+
+/// What the page's root element's `data-platform` says natively: the operating system, named as Froglet's
+/// std.platform `name()` names it (LILYFRAME_MOBILE_PLAN.md §9). The web build's runtime says `web` (froglet-page.js),
+/// so that one page's CSS serves every target ([data-platform=web], [data-platform=macos]).
+pub const PLATFORM: &str = if cfg!(target_os = "windows") {
+    "windows"
+} else if cfg!(target_os = "android") {
+    "android"
+} else if cfg!(target_os = "ios") {
+    "ios"
+} else if cfg!(target_os = "macos") {
+    "macos"
+} else if cfg!(target_os = "linux") {
+    "linux"
+} else {
+    "unknown"
+};
+
+/// What the page's root element's `data-form-factor` says natively: `desktop`, FrogLight's only form today. The web
+/// build's runtime says `mobile`, `tablet` or `desktop`, from media queries.
+pub const FORM_FACTOR: &str = "desktop";
 /// The folder of a site the libraries are in.
 pub const LIBRARY_DIR: &str = ".lily/froglet";
 
@@ -871,6 +892,17 @@ impl FrogletWorld {
             }
         }
         self.next_node = self.next_node.max(highest.saturating_add(1));
+        // Where the page runs, as the web build's froglet-page.js says it (`web`; `mobile`, `tablet`, `desktop`): one
+        // page's CSS serves every target with [data-platform=...] and [data-form-factor=...] (FROGLET_SPEC.md §15.3).
+        if let Some(root) = self.root {
+            for (name, value) in [("data-platform", PLATFORM), ("data-form-factor", FORM_FACTOR)] {
+                if let Some(node) = self.nodes.get_mut(&root) {
+                    node.attrs.retain(|(k, _)| k != name);
+                    node.attrs.push((name.to_string(), value.to_string()));
+                }
+                self.record(&format!("{{\"o\":\"attr\",\"i\":{root},\"n\":\"{name}\",\"v\":\"{value}\"}}"));
+            }
+        }
         Ok(())
     }
 
@@ -1259,6 +1291,13 @@ impl FrogletWorld {
 
     /// A call into the library: its effects applied, or why not.
     fn invoke(&mut self, call: impl FnOnce(*mut FletString) -> i32) -> Result<(), String> {
+        let text = self.call_text(call)?;
+        let effects = parse_effects(&text).map_err(|e| format!("froglet: the logic's effects were refused, none applied: {e}"))?;
+        self.apply(effects)
+    }
+
+    /// A call into the library: the effects it returned, as their text, or its error.
+    fn call_text(&mut self, call: impl FnOnce(*mut FletString) -> i32) -> Result<String, String> {
         let mut out = FletString { utf8: std::ptr::null_mut(), length: 0 };
         let started = Instant::now();
         let status = call(&mut out);
@@ -1282,8 +1321,45 @@ impl FrogletWorld {
         if status != 0 {
             return Err(format!("froglet: {}", error_of(self.lib, self.rt)));
         }
-        let effects = parse_effects(&text).map_err(|e| format!("froglet: the logic's effects were refused, none applied: {e}"))?;
-        self.apply(effects)
+        Ok(text)
+    }
+
+    /// One of the logic's entry points called as the page would call it (`start`, `handle(kind, action, target)`,
+    /// `timer(id)`, `message(channel, payload)`), its effects returned as their text and not applied: what a test
+    /// compares with another build of the same logic (the web build, docs/froglet-page-logic.md).
+    pub fn call_raw(&mut self, function: &str, args: &[&str]) -> Result<String, String> {
+        let rt = self.rt;
+        let arity = |n: usize| if args.len() == n { Ok(()) } else { Err(format!("froglet: {function} takes {n} arguments")) };
+        match function {
+            "start" => {
+                arity(0)?;
+                let start = self.lib.start;
+                // SAFETY: the runtime this world holds; where to write the result.
+                self.call_text(|out| unsafe { start(rt, out) })
+            }
+            "handle" => {
+                arity(3)?;
+                let handle = self.lib.handle.ok_or("froglet: the logic exports no handle")?;
+                let (k, a, t) = (args[0], args[1], args[2]);
+                // SAFETY: as above; UTF-8 texts with their lengths.
+                self.call_text(|out| unsafe { handle(rt, k.as_ptr(), k.len(), a.as_ptr(), a.len(), t.as_ptr(), t.len(), out) })
+            }
+            "timer" => {
+                arity(1)?;
+                let timer = self.lib.timer.ok_or("froglet: the logic exports no timer")?;
+                let id: i64 = args[0].parse().map_err(|_| format!("froglet: '{}' is no timer id", args[0]))?;
+                // SAFETY: as above.
+                self.call_text(|out| unsafe { timer(rt, id, out) })
+            }
+            "message" => {
+                arity(2)?;
+                let message = self.lib.message.ok_or("froglet: the logic exports no message")?;
+                let (c, p) = (args[0], args[1]);
+                // SAFETY: as above.
+                self.call_text(|out| unsafe { message(rt, c.as_ptr(), c.len(), p.as_ptr(), p.len(), out) })
+            }
+            _ => Err(format!("froglet: no entry point '{function}'")),
+        }
     }
 
     fn apply(&mut self, effects: Vec<Effect>) -> Result<(), String> {

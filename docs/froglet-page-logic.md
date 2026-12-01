@@ -240,6 +240,63 @@ These numbers are for a tiny page. Scalpel v2 is the real test.
 After the same six clicks, the Froglet page's capture and the JS twin's are identical, with 0 differing pixels in
 the card's 500x300. The overlay is `overlay.mjs`, run on the two captures.
 
+## The same logic in a browser: the web export
+
+The page and its `logic.flet` also build for any browser, unchanged: no FrogLight, no WebAssembly. Froglet's CLI does
+it (C# repository, `Docs/froglet/web.md` is the contract):
+
+```bash
+frog build --target web examples/FrogletPageLogic/site -o site-web
+```
+
+- **What it writes.** The site's files, with the page's `<script type="application/froglet" src="logic.flet">`
+  rewritten to `<script type="module" src="froglet-page.js" data-froglet="logic.js">` (and a `modulepreload` of
+  `logic.js`). Also `logic.js`, the logic as an ES module, and `froglet-page.js`, the page runtime. `.lily/` and the
+  `.flet` sources are left out.
+- **The same contract.** `logic.js` exports `start`, `handle`, `timer` and `message` with the native signatures, and
+  each returns the same effect text. `froglet-page.js` plays the host's part:
+  - it calls the nearest `data-on-*` handler; a click is a press and a release of button 0 on the nearest element
+    holding both;
+  - it checks each batch with `froglet.rs`'s bounds and attribute rules (no `on*`, no `srcdoc`, no `javascript:`,
+    `vbscript:` or non-raster `data:` address) and refuses a malformed batch whole;
+  - it runs the timers with the 4 ms floor;
+  - it sends `send` to a channel chosen by the script's `data-channel`: `console` (the default), `none`, `post`
+    (postMessage to the parent or opener), `fetch:<url>` or `ws:<url>`. `message` comes back through the same channel.
+- **Structure effects.** They are not in either runtime yet (`lily/scalpel-v2`). `froglet.effects` is the hook a page
+  can register them through meanwhile.
+- **Platforms.** One code base for every target:
+  - the logic asks with `std.platform`: `isWeb()`, `isNative()`, `name()` (`web`, or the operating system) and
+    `form()` (`mobile`, `tablet` or `desktop`);
+  - a module replaces only what differs with `name.web.flet` or `name.native.flet` beside `name.flet`;
+  - the page's root carries two attributes, for CSS next to its media queries (LILYFRAME_MOBILE_PLAN.md §9):
+    - `data-platform`: the host sets the operating system (`windows`, `macos`, `linux`; `froglet::PLATFORM`), and
+      the browser runtime sets `web`;
+    - `data-form-factor`: the host sets `desktop` (`froglet::FORM_FACTOR`). The browser runtime sets `mobile` or
+      `tablet` for a coarse pointer that cannot hover (a tablet when the screen's shorter side is at least 600 CSS
+      pixels), else `desktop`.
+- **Size.** For the counter, `froglet-page.js` is 5.0 KB raw, 2.6 KB gzipped, with only the parts the logic uses
+  (timers, send). With every part it stays under the 3 KB budget gzipped. `logic.js` is 3.0 KB raw, 1.2 KB gzipped.
+  In total the counter ships 3.9 KB of JavaScript gzipped:
+  - Preact's version ships 5.7 KB;
+  - Vue's ships 22.6 KB;
+  - Svelte's ships 21.7 KB.
+
+  It starts as fast, a click costs the same (about 0.06 ms in Chromium), and the JS heap it adds is the smallest
+  (30 KB, against Preact's 34, Svelte's 69 and Vue's 88). The figures and the bench are in `Docs/froglet/web.md`.
+
+`tests/froglet_web.rs` holds the two runtimes together:
+- `the_native_and_web_builds_of_the_counter_return_the_same_effects`: the native library and `logic.js` (run by
+  Node) return the same effects for the same 16 calls;
+- `the_web_page_runtime_takes_and_refuses_the_batches_the_host_does`: `froglet-page.js`'s checks and `parse_effects`
+  agree on 50,000 seeded batches, well formed or not;
+- `the_root_says_which_system_and_form_the_page_runs_on`: the host's `data-platform` and `data-form-factor`.
+
+The tests need `FROG_CLI` (or `LFH_FROGLET_LIB` and `LFH_FROGLET_WEB`) and Node (on PATH, or `LFH_NODE`).
+
+In Chromium, the exported counter clicked six times shows the same card as FrogLight's native page. The overlay
+differs only in the text's antialiasing, the clock (each run's own time) and FrogLight's selection highlight on
+"Reset" after the repeated clicks.
+
 ## Known limits
 
 - The world's clock between pumps is the last pump's time plus real elapsed time. Under a capture's virtual clock,
