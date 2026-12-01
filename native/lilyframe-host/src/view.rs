@@ -2684,6 +2684,44 @@ impl View {
         }
     }
 
+    /// A page compiled in the process follows the window's size (its media queries and viewport units restyled before
+    /// it is laid out, as LilyFrameView does); a bundle's, the width ranges it was compiled for.
+    fn fit_states(&mut self, width: f32, height: f32) {
+        if self.options.states && self.page.is_live() {
+            if (self.states_width, self.states_height) != (width, height) && width > 0.0 && height > 0.0 {
+                (self.states_width, self.states_height) = (width, height);
+                let unapplied = self.page.unapplied();
+                let changes = self.page.resize(width as f64, height as f64);
+                self.restyled(changes);
+                self.restructured();
+                self.recompile_wanted |= self.page.unapplied() > unapplied;
+            }
+        } else if self.options.states && self.states_width != width && width > 0.0 {
+            self.states_width = width;
+            let media = self.page.media_for(width as f64);
+            if media != self.page.state().media {
+                let state = StateKey { media, ..self.page.state() };
+                self.restyle(state);
+            }
+        }
+    }
+
+    /// The window resized, said to the page's scripts before its next frame (`Scripts::viewport`): the page restyled
+    /// and laid out for the new size at once, as a browser's is before its resize event, so that what the event and the
+    /// animation frame after it ask of the layout (a `clientWidth`, a box) is the new size's, not the last frame's. (The
+    /// scalpel lays its panes out from #tiling's clientWidth on resize: they kept the previous size, a resize late.)
+    pub fn resize_viewport(&mut self, width: f64, height: f64) {
+        let (w, h) = (width as f32, height as f32);
+        if !(w > 0.0 && h > 0.0) || (self.bounds.w, self.bounds.h) == (w, h) {
+            return;
+        }
+        (self.bounds.w, self.bounds.h) = (w, h);
+        self.fit_states(w, h);
+        if self.page.refused().is_none() {
+            self.reflow();
+        }
+    }
+
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         // What it draws is its own in the list's paint attribution (an iframe's view drawn in it, its own in turn).
         let before = list.owner_view_enter(self.inspect_id);
@@ -2709,25 +2747,7 @@ impl View {
         self.rasters_pending = false;
         self.images_decoding = false;
         self.wake = None;
-        // A page compiled in the process follows the window's size (its media queries and viewport units restyled before
-        // it is laid out, as LilyFrameView does); a bundle's, the width ranges it was compiled for.
-        if self.options.states && self.page.is_live() {
-            if (self.states_width, self.states_height) != (bounds.w, bounds.h) && bounds.w > 0.0 && bounds.h > 0.0 {
-                (self.states_width, self.states_height) = (bounds.w, bounds.h);
-                let unapplied = self.page.unapplied();
-                let changes = self.page.resize(bounds.w as f64, bounds.h as f64);
-                self.restyled(changes);
-                self.restructured();
-                self.recompile_wanted |= self.page.unapplied() > unapplied;
-            }
-        } else if self.options.states && self.states_width != bounds.w && bounds.w > 0.0 {
-            self.states_width = bounds.w;
-            let media = self.page.media_for(bounds.w as f64);
-            if media != self.page.state().media {
-                let state = StateKey { media, ..self.page.state() };
-                self.restyle(state);
-            }
-        }
+        self.fit_states(bounds.w, bounds.h);
         self.refused(list)?;
         self.advance_motion();
         self.update_videos(host);

@@ -10,11 +10,12 @@ use lilyframe_host::ffi::*;
 
 const PAGE: &str = r#"<!doctype html><html><head><title>start</title></head><body style="margin:0">
 <button id=b style="position:absolute;left:10px;top:10px;width:100px;height:40px">go</button>
+<div id=w style="width:100%;height:1px"></div>
 <script>
 document.title = 'ready';
 document.getElementById('b').addEventListener('click', (e) => { document.title = 'clicked ' + Math.round(e.clientX) + ' ' + e.isTrusted; });
 addEventListener('keydown', (e) => { if (e.key === 'q') { document.title = 'key ' + e.key; e.preventDefault(); } });
-addEventListener('resize', () => { document.title = 'width ' + innerWidth; });
+addEventListener('resize', () => { document.title = 'width ' + innerWidth + ' box ' + document.getElementById('w').clientWidth; });
 </script></body></html>"#;
 
 #[test]
@@ -50,17 +51,21 @@ fn a_sites_page_runs_its_scripts_and_hears_the_user_first() {
     }
     assert_eq!(until_title(view, &host, "key q", 20), "key q");
 
-    // The window resized: the page's resize event, with the new width.
-    let mut t = String::new();
-    for _ in 0..30 {
-        frames_at(view, &host, 1, 640.0, 300.0);
-        t = title(view);
-        if t == "width 640" {
-            break;
+    // The window resized: the page's resize event, with the new width; the page already laid out for it there, as a
+    // browser's is (a box's clientWidth the new width's, not the last frame's: the scalpel's panes stayed a resize late).
+    for width in [640, 520] {
+        let want = format!("width {width} box {width}");
+        let mut t = String::new();
+        for _ in 0..30 {
+            frames_at(view, &host, 1, width as f32, 300.0);
+            t = title(view);
+            if t.starts_with(&format!("width {width} ")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(t, want);
     }
-    assert_eq!(t, "width 640");
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }

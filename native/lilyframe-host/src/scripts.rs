@@ -1739,6 +1739,8 @@ impl Scripts {
     pub fn viewport(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
         let ratio = view.device_pixel_ratio();
         self.viewport = (width, height, ratio);
+        // (Laid out for it first: what the resize event asks of the layout is the new size's.)
+        view.resize_viewport(width, height);
         self.call(world, view, "__lily_viewport", &format!("[{width},{height},{ratio}]"));
         // An app's title bar area follows the window's width (geometrychange).
         if let Some(window) = window_state(view, width as f32) {
