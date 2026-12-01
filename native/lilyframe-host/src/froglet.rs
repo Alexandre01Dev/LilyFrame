@@ -15,6 +15,7 @@
 //! |---|---|
 //! | `start(): String` | the page is loaded (required) |
 //! | `handle(kind, action, target: String): String` | an event of type `kind` reached an element with `data-on-<kind>="<action>"` (the element itself or its nearest ancestor with one); `target` is that element's `id` ("" when it has none) |
+//! | `handleEvent(kind, action, target, detail: String): String` | as `handle`, with the event's detail (below); called in its place when the library exports it |
 //! | `timer(id: Int): String` | a timer the logic set is due |
 //! | `message(channel, payload: String): String` | the host sent the page a message (an unbound-electron app's main process, `webContents.send`) |
 //!
@@ -33,9 +34,29 @@
 //! | `timer <n> <ms> <0/1>` | `timer(n)` called in `ms`, and every `ms` after when 1 (the same `n` replaces it) |
 //! | `cancel <n>` | the timer `n` cancelled |
 //! | `send <channel> <payload>` | a message to the host: the main process's `ipcMain` in an unbound-electron app, else the standard output |
+//! | `html <id> <markup>` | the element's children replaced by the markup's nodes (`innerHTML`), read by the host's HTML compiler |
+//! | `insert <parent> <before> <markup>` | the markup's nodes put in `parent` before its child `before` (at its end when "") |
+//! | `remove <id>` | the element taken out of the page |
+//! | `move <id> <parent> <before>` | the element moved into `parent` before its child `before` (at its end when "") |
+//! | `prevent` | the event being handled does not take its default action (the view's own: typing, scrolling, focus) |
+//! | `focus <id>` | the element given the focus (once the page is laid out with the batch) |
+//! | `reveal <id>` | the element scrolled into sight in the box that scrolls around it (once laid out) |
+//! | `scroll <id> <x> <y>` | a box scrolled to a place (once laid out) |
+//! | `title <text>` | the window's title |
 //!
 //! Elements are named by their `id` attribute. A batch that breaks the format, or goes past its bounds (`MAX_EFFECT_BYTES`,
-//! `MAX_EFFECTS`, `MAX_TIMERS`), is refused whole: nothing of it is applied (budgets fail closed).
+//! `MAX_EFFECTS`, `MAX_TIMERS`, `MAX_MARKUP_NODES`, `MAX_MARKUP_DEPTH`), is refused whole: nothing of it is applied
+//! (budgets fail closed). Markup is checked as attributes are, and more (`parse_markup`): no element of
+//! `REFUSED_ELEMENTS` (scripts, frames, plug-ins, style sheets, SVG's animations), no `on…` or `srcdoc` attribute, no
+//! script address in a URL attribute, nothing the HTML compiler would put outside the body; markup is never put in an
+//! element of `REFUSED_PARENTS`.
+//!
+//! The events: `click`, `dblclick` (two clicks on one element within 500 ms), `pointerdown`, `pointerup`,
+//! `pointermove`, `wheel`, `pointerleave` (detail `x\ty\tbutton\tmods`, the wheel's with `\tdx\tdy` after; mods the
+//! letters `s`, `c`, `a`, `m` held), `keydown` and `keyup` (on what has the focus, else the page's element; detail
+//! `key\tmods`), `text` (typed text, on what has the focus; `prevent` keeps the view from typing it), `change` (a
+//! control's value) and `resize` (on the page's element; detail `width\theight` in CSS pixels, given once after `start`
+//! and at each resize). A release off the page goes to the page's element, so that a drag the logic follows ends.
 //!
 //! # Trust
 //!
@@ -251,6 +272,8 @@ type FreeFn = unsafe extern "C" fn(*mut FletString);
 type AbiFn = unsafe extern "C" fn() -> i32;
 type StartFn = unsafe extern "C" fn(*mut c_void, *mut FletString) -> i32;
 type HandleFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *const u8, usize, *mut FletString) -> i32;
+type HandleEventFn =
+    unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *const u8, usize, *const u8, usize, *mut FletString) -> i32;
 type TimerFn = unsafe extern "C" fn(*mut c_void, i64, *mut FletString) -> i32;
 type MessageFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *mut FletString) -> i32;
 
@@ -264,6 +287,7 @@ pub struct Library {
     free: FreeFn,
     start: StartFn,
     handle: Option<HandleFn>,
+    handle_event: Option<HandleEventFn>,
     timer: Option<TimerFn>,
     message: Option<MessageFn>,
     /// Whether a world holds its runtime (Froglet's ABI: one runtime at a time).
@@ -318,6 +342,7 @@ fn open(path: &Path, prefix: &str) -> Result<Library, String> {
             free: std::mem::transmute::<*mut c_void, FreeFn>(need("string_free")?),
             start: std::mem::transmute::<*mut c_void, StartFn>(need("start")?),
             handle: sym("handle").map(|p| std::mem::transmute::<*mut c_void, HandleFn>(p)),
+            handle_event: sym("handleEvent").map(|p| std::mem::transmute::<*mut c_void, HandleEventFn>(p)),
             timer: sym("timer").map(|p| std::mem::transmute::<*mut c_void, TimerFn>(p)),
             message: sym("message").map(|p| std::mem::transmute::<*mut c_void, MessageFn>(p)),
             in_use: AtomicBool::new(false),
@@ -377,6 +402,106 @@ pub enum Effect {
     Timer { id: i64, ms: f64, repeat: bool },
     Cancel(i64),
     Send { channel: String, payload: String },
+    /// The element's children replaced by the markup's nodes (`html <id> <markup>`).
+    Html { id: String, nodes: Vec<Frag> },
+    /// The markup's nodes put in `parent`, before its child `before` ("" at its end) (`insert <parent> <before> <markup>`).
+    Insert { parent: String, before: String, nodes: Vec<Frag> },
+    /// The element taken out of the page (`remove <id>`).
+    Remove(String),
+    /// The element moved into `parent`, before its child `before` ("" at its end) (`move <id> <parent> <before>`).
+    Move { id: String, parent: String, before: String },
+    /// The event being handled does not take its default action (`prevent`: preventDefault).
+    Prevent,
+    /// The element given the focus once the page has it (`focus <id>`).
+    Focus(String),
+    /// The window's title (`title <text>`: document.title).
+    Title(String),
+    /// The element scrolled into sight in the box that scrolls around it, once the page has it (`reveal <id>`).
+    Reveal(String),
+    /// A box scrolled to a place, once the page has it (`scroll <id> <x> <y>`).
+    Scroll { id: String, x: i64, y: i64 },
+}
+
+/// A node of an effect's markup, as the host's HTML compiler read it: an element (its tag, attributes, a script's or a
+/// style's raw text, which the checks refuse, and its children) or a text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Frag {
+    Element { tag: String, attrs: Vec<(String, String)>, children: Vec<Frag> },
+    Text(String),
+}
+
+/// The most nodes the markup of one call's effects may make, all effects together.
+pub const MAX_MARKUP_NODES: usize = 50_000;
+/// The deepest the markup of one effect may nest (and a subtree `move` sends): its record, two levels of JSON a node,
+/// stays under the host's JSON reader's 512 (`json::MAX_DEPTH`), past which the whole batch of records would be lost.
+pub const MAX_MARKUP_DEPTH: usize = 200;
+
+/// The elements an effect's markup may not hold: a script (the logic is the page's only code: no JS world runs here, a
+/// later one would run it), a document with scripts of its own or a plug-in (frames, objects), what changes how the
+/// page is read or fetched (base, meta's refresh, a link to a sheet or an import), a style sheet (the page's styles are
+/// its own files: a sheet in markup could fetch, or hide what the user must see), and SVG's animations, which set an
+/// attribute (`href` to `javascript:`) past the checks; and a title, which is the window's (the `title` effect).
+const REFUSED_ELEMENTS: &[&str] = &[
+    "script", "iframe", "frame", "frameset", "object", "embed", "applet", "portal", "fencedframe", "base", "meta", "link",
+    "style", "set", "animate", "animatemotion", "animatetransform", "discard", "handler", "listener", "title",
+];
+
+/// The elements an effect may not put markup in: a script's or a style's text, a frame's or a plug-in's content.
+const REFUSED_PARENTS: &[&str] = &["script", "style", "iframe", "frame", "object", "embed", "template", "noscript", "textarea", "title"];
+
+/// Markup as the host's HTML compiler reads a body's content, its nodes checked: every element's tag (none of
+/// `REFUSED_ELEMENTS`), every attribute's name and value (`attribute_name`, `attribute_value`: no `on…`, no `srcdoc`, no
+/// script address), at most `MAX_MARKUP_DEPTH` deep, and `nodes` counting them against `MAX_MARKUP_NODES`. Refused when
+/// the compiler would put any of it elsewhere than in the body (a `<title>`, a `<head>`): what is applied is what was
+/// checked, nothing dropped quietly.
+fn parse_markup(markup: &str, nodes: &mut usize) -> Result<Vec<Frag>, String> {
+    use lilyframe_compiler::html::{DOCUMENT, Dom, ElementId};
+    let dom = lilyframe_compiler::html::parse(&format!("<!DOCTYPE html><html><head></head><body>{markup}</body></html>"), false);
+    let html = dom[DOCUMENT].children.iter().copied().filter(|&c| !dom[c].is_text() && dom[c].tag == "html").collect::<Vec<_>>();
+    let [html] = html.as_slice() else { return Err("markup that leaves the body".into()) };
+    let parts: Vec<ElementId> = dom[*html].children.clone();
+    let head = parts.iter().copied().find(|&c| dom[c].tag == "head");
+    let body = parts.iter().copied().find(|&c| dom[c].tag == "body");
+    let (Some(head), Some(body)) = (head, body) else { return Err("markup that leaves the body".into()) };
+    let blank = |c: ElementId| dom[c].is_text() && dom[c].text.as_deref().is_some_and(|t| t.trim().is_empty());
+    if !dom[head].children.is_empty()
+        || parts.iter().any(|&c| c != head && c != body && !blank(c))
+        || dom[DOCUMENT].children.iter().any(|&c| c != *html && !blank(c))
+    {
+        return Err("markup that leaves the body (a head's element, or something after it)".into());
+    }
+    // (A `<body onload>` or `<html …>` in the markup gives its attributes to the document's own: never applied, but
+    // refused rather than dropped.)
+    if [*html, head, body].iter().any(|&e| !dom[e].attributes.is_empty()) {
+        return Err("markup that sets the document's own element's attributes".into());
+    }
+    fn frag(dom: &Dom, e: ElementId, depth: usize, nodes: &mut usize) -> Result<Frag, String> {
+        *nodes += 1;
+        if *nodes > MAX_MARKUP_NODES {
+            return Err(format!("more than {MAX_MARKUP_NODES} nodes of markup"));
+        }
+        if depth > MAX_MARKUP_DEPTH {
+            return Err(format!("markup deeper than {MAX_MARKUP_DEPTH}"));
+        }
+        let el = &dom[e];
+        if el.is_text() {
+            return Ok(Frag::Text(el.text.clone().unwrap_or_default()));
+        }
+        let local = el.local_name().to_ascii_lowercase();
+        if el.is_foreign() || REFUSED_ELEMENTS.contains(&local.as_str()) || el.tag.starts_with('#') {
+            return Err(format!("markup may not hold a <{}> element", short(&el.tag)));
+        }
+        for (name, value) in &el.attributes {
+            attribute_name(name)?;
+            attribute_value(name, value)?;
+        }
+        let mut children = Vec::with_capacity(el.children.len());
+        for &c in &el.children {
+            children.push(frag(dom, c, depth + 1, nodes)?);
+        }
+        Ok(Frag::Element { tag: el.tag.clone(), attrs: el.attributes.clone(), children })
+    }
+    dom[body].children.iter().map(|&c| frag(&dom, c, 1, nodes)).collect()
 }
 
 fn unescape(field: &str) -> Result<String, String> {
@@ -462,6 +587,7 @@ pub fn parse_effects(text: &str) -> Result<Vec<Effect>, String> {
         return Err(format!("{} bytes of effects (at most {MAX_EFFECT_BYTES})", text.len()));
     }
     let mut out = Vec::new();
+    let mut markup_nodes = 0usize;
     for (n, line) in text.split('\n').enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() {
@@ -516,6 +642,44 @@ pub fn parse_effects(text: &str) -> Result<Vec<Effect>, String> {
                 count(3)?;
                 Effect::Send { channel: field(1)?, payload: field(2)? }
             }
+            "html" => {
+                count(3)?;
+                let nodes = parse_markup(&field(2)?, &mut markup_nodes).map_err(at)?;
+                Effect::Html { id: field(1)?, nodes }
+            }
+            "insert" => {
+                count(4)?;
+                let nodes = parse_markup(&field(3)?, &mut markup_nodes).map_err(at)?;
+                Effect::Insert { parent: field(1)?, before: field(2)?, nodes }
+            }
+            "remove" => {
+                count(2)?;
+                Effect::Remove(field(1)?)
+            }
+            "move" => {
+                count(4)?;
+                Effect::Move { id: field(1)?, parent: field(2)?, before: field(3)? }
+            }
+            "prevent" => {
+                count(1)?;
+                Effect::Prevent
+            }
+            "focus" => {
+                count(2)?;
+                Effect::Focus(field(1)?)
+            }
+            "title" => {
+                count(2)?;
+                Effect::Title(field(1)?)
+            }
+            "reveal" => {
+                count(2)?;
+                Effect::Reveal(field(1)?)
+            }
+            "scroll" => {
+                count(4)?;
+                Effect::Scroll { id: field(1)?, x: int(2)?.clamp(0, 1 << 24), y: int(3)?.clamp(0, 1 << 24) }
+            }
             other => return Err(format!("effect {}: no effect '{}'", n + 1, other.chars().take(40).collect::<String>())),
         };
         out.push(effect);
@@ -543,25 +707,63 @@ pub struct Stats {
     pub skipped: u64,
 }
 
+/// A node of the page as the world keeps it: what the effects that change the page's structure need to know of it
+/// (where it is, what it holds, its id and handlers), and what a node moved elsewhere is sent as (the host's `insert`
+/// record of a node it has rewrites it to exactly what is sent).
+#[derive(Clone, Debug, Default)]
+struct Node {
+    /// The element's tag; None for a text node.
+    tag: Option<String>,
+    attrs: Vec<(String, String)>,
+    /// A text node's text, or a script's or a style's raw text.
+    text: Option<String>,
+    children: Vec<i32>,
+    parent: Option<i32>,
+}
+
+/// What the logic asked of the page that needs the page laid out with its last changes: done at the next pump, once
+/// the host has applied them.
+#[derive(Clone, Debug, PartialEq)]
+enum Later {
+    Focus(i32),
+    Reveal(i32),
+    Scroll(i32, i64, i64),
+}
+
+/// Two clicks on the same element within this many milliseconds make a double click.
+const DOUBLE_CLICK_MS: f64 = 500.0;
+
 /// A page's Froglet logic as the host's scripts see a JS world.
 pub struct FrogletWorld {
     lib: &'static Library,
     rt: *mut c_void,
-    /// The DOM's elements: by their `id` attribute (the first one, as getElementById), each one's `id`, its parent, its
-    /// handlers (`data-on-<type>` → action).
+    /// The page's nodes (elements and texts) by the host's ids, as the effects left them.
+    nodes: HashMap<i32, Node>,
+    /// The document's element (`<html>`): where keys, text and resizes go when nothing has the focus.
+    root: Option<i32>,
+    /// The DOM's elements by their `id` attribute (the first one, as getElementById), each one's `id`, its handlers
+    /// (`data-on-<type>` → action).
     by_html_id: HashMap<String, i32>,
     html_id: HashMap<i32, String>,
-    parent: HashMap<i32, i32>,
     handlers: HashMap<i32, Vec<(String, String)>>,
-    /// The id of the next text node made (above the DOM's).
+    /// The id of the next node made (above the DOM's).
     next_node: i32,
     /// The DOM's changes not yet taken (`__lily_mutations`): JSON records, comma-separated.
     records: String,
     timers: Vec<Timer>,
+    /// What waits for the next pump (`focus`, `reveal`, `scroll`).
+    later: Vec<Later>,
     /// The page's clock at the last pump, and when that was.
     clock: (f64, Instant),
     /// The element a press began on (its click goes to what it and the release's share).
     pressed: Option<i32>,
+    /// The last click's element and time (a second one there soon after is a double click).
+    last_click: Option<(i32, f64)>,
+    /// Whether the event being handled was cancelled (`prevent`).
+    prevented: bool,
+    /// Whether the logic's `start` ran, and the viewport's size the host gave before it did (sent to it once it has).
+    started: bool,
+    viewport: Option<(f64, f64)>,
     /// The messages sent to the host (`send`), the last 256: for tests and the standard output.
     sent: Vec<(String, String)>,
     stats: Stats,
@@ -589,15 +791,21 @@ impl FrogletWorld {
         Ok(FrogletWorld {
             lib,
             rt,
+            nodes: HashMap::new(),
+            root: None,
             by_html_id: HashMap::new(),
             html_id: HashMap::new(),
-            parent: HashMap::new(),
             handlers: HashMap::new(),
             next_node: 1 << 24,
             records: String::new(),
             timers: Vec::new(),
+            later: Vec::new(),
             clock: (0.0, Instant::now()),
             pressed: None,
+            last_click: None,
+            prevented: false,
+            started: false,
+            viewport: None,
             sent: Vec::new(),
             stats: Stats { load: lib.load_time, create, ..Stats::default() },
         })
@@ -620,31 +828,40 @@ impl FrogletWorld {
     fn load_dom(&mut self, arg: &str) -> Result<(), String> {
         let load = json::parse(arg).ok_or("froglet: the page's DOM is not readable")?;
         let doc = load.get("document").ok_or("froglet: the load has no document")?;
+        if let Some(v) = load.get("viewport")
+            && let (Some(w), Some(h)) = (v.array().first().and_then(Json::num), v.array().get(1).and_then(Json::num))
+        {
+            self.viewport = Some((w, h));
+        }
         let mut highest = 0i32;
         let mut stack: Vec<(&Json, Option<i32>)> = vec![(doc, None)];
         while let Some((n, up)) = stack.pop() {
             let Some(id) = n.get("i").and_then(Json::int).map(|v| v as i32) else { continue };
             highest = highest.max(id);
-            if n.get("t").is_none() {
-                continue;
-            }
+            let tag = n.get("t").and_then(Json::str);
             if id >= 0 {
-                if let Some(p) = up {
-                    self.parent.insert(id, p);
+                let mut node = Node {
+                    tag: tag.map(str::to_string),
+                    text: n.get("x").or_else(|| n.get("r")).and_then(Json::str).map(str::to_string),
+                    parent: up,
+                    ..Node::default()
+                };
+                if let Some(Json::Object(attrs)) = n.get("a") {
+                    node.attrs = attrs.iter().filter_map(|(k, v)| Some((k.clone(), v.str()?.to_string()))).collect();
                 }
-                if let Some(a) = n.get("a")
-                    && let Json::Object(attrs) = a
+                if let Some(p) = up
+                    && let Some(parent) = self.nodes.get_mut(&p)
                 {
-                    for (k, v) in attrs {
-                        let Some(v) = v.str() else { continue };
-                        if k == "id" {
-                            self.by_html_id.entry(v.to_string()).or_insert(id);
-                            self.html_id.insert(id, v.to_string());
-                        } else if let Some(kind) = k.strip_prefix("data-on-") {
-                            self.handlers.entry(id).or_default().push((kind.to_string(), v.to_string()));
-                        }
-                    }
+                    parent.children.push(id);
                 }
+                if tag == Some("html") && self.root.is_none() {
+                    self.root = Some(id);
+                }
+                self.nodes.insert(id, node);
+                self.index_one(id);
+            }
+            if tag.is_none() {
+                continue;
             }
             if let Some(c) = n.get("c") {
                 for child in c.array().iter().rev() {
@@ -654,6 +871,206 @@ impl FrogletWorld {
         }
         self.next_node = self.next_node.max(highest.saturating_add(1));
         Ok(())
+    }
+
+    /// A node's `id` and handlers noted (not its children's).
+    fn index_one(&mut self, e: i32) {
+        let Some(node) = self.nodes.get(&e) else { return };
+        let mut handlers = Vec::new();
+        let mut html_id = None;
+        for (k, v) in &node.attrs {
+            if k == "id" {
+                html_id = Some(v.clone());
+            } else if let Some(kind) = k.strip_prefix("data-on-") {
+                handlers.push((kind.to_string(), v.clone()));
+            }
+        }
+        if let Some(v) = html_id {
+            self.by_html_id.entry(v.clone()).or_insert(e);
+            self.html_id.insert(e, v);
+        }
+        if !handlers.is_empty() {
+            self.handlers.insert(e, handlers);
+        }
+    }
+
+    /// The nodes at and under `e`, `e` first (in the tree's order).
+    fn subtree(&self, e: i32) -> Vec<i32> {
+        let mut out = Vec::new();
+        let mut stack = vec![e];
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            if let Some(node) = self.nodes.get(&n) {
+                stack.extend(node.children.iter().rev().copied());
+            }
+        }
+        out
+    }
+
+    /// How many levels the subtree at `e` has (1 for a leaf).
+    fn depth(&self, e: i32) -> usize {
+        let mut deepest = 0;
+        let mut stack = vec![(e, 1usize)];
+        while let Some((n, d)) = stack.pop() {
+            deepest = deepest.max(d);
+            if let Some(node) = self.nodes.get(&n) {
+                stack.extend(node.children.iter().map(|&c| (c, d + 1)));
+            }
+        }
+        deepest
+    }
+
+    /// The nodes at and under `e` forgotten: they left the page (`remove`, children replaced).
+    fn forget(&mut self, e: i32) {
+        for n in self.subtree(e) {
+            self.nodes.remove(&n);
+            self.handlers.remove(&n);
+            if let Some(v) = self.html_id.remove(&n)
+                && self.by_html_id.get(&v) == Some(&n)
+            {
+                self.by_html_id.remove(&v);
+                // (Another element of that id, as getElementById finds it: the first in the tree's order.)
+                if let Some(root) = self.root
+                    && let Some(other) = self.subtree(root).into_iter().find(|o| self.html_id.get(o) == Some(&v))
+                {
+                    self.by_html_id.insert(v, other);
+                }
+            }
+        }
+    }
+
+    /// `e` taken out of its parent's children (in the world's tree only).
+    fn detach(&mut self, e: i32) {
+        let parent = self.nodes.get_mut(&e).and_then(|n| n.parent.take());
+        if let Some(p) = parent
+            && let Some(node) = self.nodes.get_mut(&p)
+        {
+            node.children.retain(|&c| c != e);
+        }
+    }
+
+    /// `e` put in `parent`, before its child `before` (at its end without one), in the world's tree.
+    fn attach(&mut self, e: i32, parent: i32, before: Option<i32>) {
+        if let Some(node) = self.nodes.get_mut(&e) {
+            node.parent = Some(parent);
+        }
+        if let Some(p) = self.nodes.get_mut(&parent) {
+            let at = before.and_then(|b| p.children.iter().position(|&c| c == b)).unwrap_or(p.children.len());
+            p.children.insert(at, e);
+        }
+    }
+
+    /// A node as the host's `insert` record has it (its subtree, as the world has it).
+    fn node_json(&self, e: i32, out: &mut String) {
+        let Some(node) = self.nodes.get(&e) else { return };
+        let Some(tag) = &node.tag else {
+            out.push_str(&format!("{{\"i\":{e},\"x\":{}}}", json::quote(node.text.as_deref().unwrap_or(""))));
+            return;
+        };
+        out.push_str(&format!("{{\"i\":{e},\"t\":{},\"a\":{{", json::quote(tag)));
+        for (i, (k, v)) in node.attrs.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("{}:{}", json::quote(k), json::quote(v)));
+        }
+        out.push('}');
+        if tag == "script" || tag == "style" {
+            out.push_str(&format!(",\"r\":{}}}", json::quote(node.text.as_deref().unwrap_or(""))));
+            return;
+        }
+        out.push_str(",\"c\":[");
+        for (i, &c) in node.children.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            self.node_json(c, out);
+        }
+        out.push_str("]}");
+    }
+
+    /// The markup's node made in the world (fresh ids), put in `parent`, and written as the host's NODE.
+    fn make(&mut self, f: &Frag, parent: i32, before: Option<i32>, out: &mut String) {
+        let id = self.next_node;
+        self.next_node = self.next_node.saturating_add(1);
+        match f {
+            Frag::Text(text) => {
+                self.nodes.insert(id, Node { text: Some(text.clone()), ..Node::default() });
+                self.attach(id, parent, before);
+                out.push_str(&format!("{{\"i\":{id},\"x\":{}}}", json::quote(text)));
+            }
+            Frag::Element { tag, attrs, children } => {
+                self.nodes.insert(id, Node { tag: Some(tag.clone()), attrs: attrs.clone(), ..Node::default() });
+                self.attach(id, parent, before);
+                self.index_one(id);
+                out.push_str(&format!("{{\"i\":{id},\"t\":{},\"a\":{{", json::quote(tag)));
+                for (i, (k, v)) in attrs.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&format!("{}:{}", json::quote(k), json::quote(v)));
+                }
+                out.push_str("},\"c\":[");
+                for (i, c) in children.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    self.make(c, id, None, out);
+                }
+                out.push_str("]}");
+            }
+        }
+    }
+
+    /// The markup's nodes put in `parent` before `before` (at its end without one): made, and recorded for the host.
+    fn insert_nodes(&mut self, parent: i32, before: Option<i32>, nodes: &[Frag]) {
+        for f in nodes {
+            let mut node = String::new();
+            self.make(f, parent, before, &mut node);
+            let b = before.map(|b| format!(",\"b\":{b}")).unwrap_or_default();
+            self.record(&format!("{{\"o\":\"insert\",\"p\":{parent}{b},\"n\":{node}}}"));
+        }
+    }
+
+    /// The element of the id the logic named, or a warning (the effect skipped, as a script's getElementById(...) null).
+    fn element(&mut self, id: &str) -> Option<i32> {
+        let e = self.by_html_id.get(id).copied();
+        if e.is_none() {
+            self.console("warn", &format!("froglet: no element with the id '{}'", short(id)));
+        }
+        e
+    }
+
+    fn tag(&self, e: i32) -> &str {
+        self.nodes.get(&e).and_then(|n| n.tag.as_deref()).unwrap_or("")
+    }
+
+    /// Whether markup may be put in `e`: an element of the page, none of `REFUSED_PARENTS`.
+    fn takes_markup(&mut self, e: i32, what: &str) -> bool {
+        let tag = self.tag(e).to_ascii_lowercase();
+        if tag.is_empty() || REFUSED_PARENTS.contains(&tag.as_str()) || REFUSED_ELEMENTS.contains(&tag.as_str()) {
+            self.console("warn", &format!("froglet: {what}: nothing is put in a <{}>", short(&tag)));
+            return false;
+        }
+        true
+    }
+
+    /// The child `before` names in `parent` ("" for none: at its end); Err when it names none of its children.
+    fn before(&mut self, parent: i32, before: &str, what: &str) -> Result<Option<i32>, ()> {
+        if before.is_empty() {
+            return Ok(None);
+        }
+        let Some(b) = self.element(before) else { return Err(()) };
+        if self.nodes.get(&b).and_then(|n| n.parent) != Some(parent) {
+            self.console("warn", &format!("froglet: {what}: '{}' is not a child of its parent", short(before)));
+            return Err(());
+        }
+        Ok(Some(b))
+    }
+
+    /// Whether `e` is one of the document's own parts (its element, head or body), which stay where they are.
+    fn is_frame(&self, e: i32) -> bool {
+        Some(e) == self.root || self.nodes.get(&e).and_then(|n| n.parent).is_none() || matches!(self.tag(e), "head" | "body")
     }
 
     /// The element nearest `target` (itself first) that names a handler for `kind`, and that handler.
@@ -670,7 +1087,7 @@ impl FrogletWorld {
             if steps > 4096 {
                 return None;
             }
-            at = self.parent.get(&e).copied();
+            at = self.nodes.get(&e).and_then(|n| n.parent);
         }
         None
     }
@@ -678,7 +1095,7 @@ impl FrogletWorld {
     fn ancestors(&self, e: i32) -> Vec<i32> {
         let mut out = vec![e];
         let mut at = e;
-        while let Some(&p) = self.parent.get(&at) {
+        while let Some(p) = self.nodes.get(&at).and_then(|n| n.parent) {
             if out.len() > 4096 {
                 break;
             }
@@ -688,59 +1105,147 @@ impl FrogletWorld {
         out
     }
 
-    /// An event of `kind` on `target`: the logic's `handle` called when an element on the way up names a handler.
-    fn dispatch(&mut self, target: i32, kind: &str) -> Result<(), String> {
+    /// An event of `kind` on `target`: the logic's `handleEvent` (with `detail`), or its `handle`, called when an element
+    /// on the way up names a handler; whether there was one.
+    fn dispatch(&mut self, target: i32, kind: &str, detail: &str) -> Result<bool, String> {
         let Some((element, action)) = self.handler_for(target, kind) else {
             self.stats.skipped += 1;
-            return Ok(());
+            return Ok(false);
         };
-        let Some(handle) = self.lib.handle else { return Ok(()) };
         let id = self.html_id.get(&element).cloned().unwrap_or_default();
         let rt = self.rt;
+        if let Some(handle) = self.lib.handle_event {
+            self.invoke(|out| unsafe {
+                // SAFETY: the runtime this world holds; UTF-8 texts with their lengths; where to write the result.
+                handle(rt, kind.as_ptr(), kind.len(), action.as_ptr(), action.len(), id.as_ptr(), id.len(), detail.as_ptr(), detail.len(), out)
+            })?;
+            return Ok(true);
+        }
+        let Some(handle) = self.lib.handle else { return Ok(false) };
         self.invoke(|out| unsafe {
             // SAFETY: the runtime this world holds; UTF-8 texts with their lengths; where to write the result.
             handle(rt, kind.as_ptr(), kind.len(), action.as_ptr(), action.len(), id.as_ptr(), id.len(), out)
-        })
+        })?;
+        Ok(true)
+    }
+
+    /// What has the focus in the page, or its element when nothing has.
+    fn focused(&self) -> Option<i32> {
+        crate::scripts::host_op("active", "")
+            .and_then(|a| a.trim().parse::<i32>().ok())
+            .filter(|e| self.nodes.contains_key(e))
+            .or(self.root)
     }
 
     fn event(&mut self, arg: &str) -> Result<String, String> {
         let Some(m) = json::parse(arg) else { return Ok(String::new()) };
+        self.prevented = false;
         let kind = m.get("type").and_then(Json::str).unwrap_or("");
         let target = m.get("target").and_then(Json::int).map(|t| t as i32);
-        if m.get("class").and_then(Json::str) == Some("pointer") {
+        let init = m.get("init");
+        let num = |k: &str| init.and_then(|i| i.get(k)).and_then(Json::num).unwrap_or(0.0);
+        let flag = |k: &str| init.and_then(|i| i.get(k)).is_some_and(|v| matches!(v, Json::Bool(true)));
+        let mods: String = [("shiftKey", 's'), ("ctrlKey", 'c'), ("altKey", 'a'), ("metaKey", 'm')].iter().filter(|(k, _)| flag(k)).map(|(_, c)| *c).collect();
+        match m.get("class").and_then(Json::str) {
             // The host's pointer input: a press, then a release; a click on what both share (button 0), as a browser's.
-            let button = m.get("init").and_then(|i| i.get("button")).and_then(Json::int).unwrap_or(0);
-            match kind {
-                "down" => {
-                    self.pressed = target;
-                    if let Some(t) = target {
-                        self.dispatch(t, "pointerdown")?;
+            Some("pointer") => {
+                let button = num("button") as i64;
+                let at = format!("{}\t{}\t{button}\t{mods}", num("x").round() as i64, num("y").round() as i64);
+                match kind {
+                    "down" => {
+                        self.pressed = target;
+                        if let Some(t) = target {
+                            self.dispatch(t, "pointerdown", &at)?;
+                        }
                     }
-                }
-                "up" => {
-                    let pressed = self.pressed.take();
-                    if let Some(t) = target {
-                        self.dispatch(t, "pointerup")?;
-                        if button == 0
+                    "up" => {
+                        let pressed = self.pressed.take();
+                        // (Released off the page: its element has it, so that a drag the logic follows ends.)
+                        if let Some(t) = target.or(self.root) {
+                            self.dispatch(t, "pointerup", &at)?;
+                        }
+                        if let Some(t) = target
+                            && button == 0
                             && let Some(p) = pressed
                         {
                             let from = self.ancestors(p);
                             if let Some(&shared) = self.ancestors(t).iter().find(|e| from.contains(e)) {
-                                self.dispatch(shared, "click")?;
+                                self.dispatch(shared, "click", &at)?;
+                                let now = self.now();
+                                match self.last_click {
+                                    Some((e, when)) if e == shared && now - when <= DOUBLE_CLICK_MS => {
+                                        self.last_click = None;
+                                        self.dispatch(shared, "dblclick", &at)?;
+                                    }
+                                    _ => self.last_click = Some((shared, now)),
+                                }
                             }
                         }
                     }
+                    // (Only to an element that asks for it, the page's element while the logic follows a drag: no call
+                    // for each move otherwise.)
+                    "move" => {
+                        if let Some(t) = target.or(self.root) {
+                            self.dispatch(t, "pointermove", &at)?;
+                        }
+                    }
+                    "wheel" => {
+                        if let Some(t) = target {
+                            let detail = format!("{at}\t{}\t{}", num("deltaX").round() as i64, num("deltaY").round() as i64);
+                            self.dispatch(t, "wheel", &detail)?;
+                        }
+                    }
+                    "leave" => {
+                        if let Some(r) = self.root {
+                            self.dispatch(r, "pointerleave", &at)?;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+                return Ok(if self.prevented { "prevented".into() } else { String::new() });
             }
-            return Ok(String::new());
+            // A key, on what has the focus (the page's element when nothing has).
+            Some("keyboard") => {
+                if let Some(t) = self.focused() {
+                    let key = init.and_then(|i| i.get("key")).and_then(Json::str).unwrap_or("");
+                    self.dispatch(t, kind, &format!("{key}\t{mods}"))?;
+                }
+                return Ok(if self.prevented { "prevented".into() } else { String::new() });
+            }
+            // Text typed, for what has the focus: "handled" when the logic took it (the view types nothing).
+            Some("text") => {
+                if let Some(t) = self.focused() {
+                    let data = init.and_then(|i| i.get("data")).and_then(Json::str).unwrap_or("");
+                    self.dispatch(t, "text", data)?;
+                }
+                return Ok(if self.prevented { "handled".into() } else { String::new() });
+            }
+            _ => {}
         }
         if let Some(t) = target
             && !kind.is_empty()
         {
-            self.dispatch(t, kind)?;
+            let value = init.and_then(|i| i.get("value")).and_then(Json::str).unwrap_or("");
+            self.dispatch(t, kind, value)?;
         }
-        Ok(String::new())
+        Ok(if self.prevented { "prevented".into() } else { String::new() })
+    }
+
+    /// The viewport's size, for the logic's `resize` handler (on the page's element); kept until `start` ran.
+    fn resized(&mut self, arg: &str) -> Result<(), String> {
+        let Some(v) = json::parse(arg) else { return Ok(()) };
+        let size = v.array();
+        let (Some(w), Some(h)) = (size.first().and_then(Json::num), size.get(1).and_then(Json::num)) else { return Ok(()) };
+        if self.viewport == Some((w, h)) && self.started {
+            return Ok(());
+        }
+        self.viewport = Some((w, h));
+        if self.started
+            && let Some(r) = self.root
+        {
+            self.dispatch(r, "resize", &format!("{}\t{}", w.round() as i64, h.round() as i64))?;
+        }
+        Ok(())
     }
 
     /// A call into the library: its effects applied, or why not.
@@ -795,21 +1300,30 @@ impl FrogletWorld {
         for e in effects {
             match e {
                 Effect::Text { id, text } => {
-                    let Some(&element) = self.by_html_id.get(&id) else {
-                        self.console("warn", &format!("froglet: no element with the id '{id}'"));
-                        continue;
-                    };
+                    let Some(element) = self.element(&id) else { continue };
                     let node = self.next_node;
                     self.next_node = self.next_node.saturating_add(1);
+                    for c in self.nodes.get_mut(&element).map(|n| std::mem::take(&mut n.children)).unwrap_or_default() {
+                        self.forget(c);
+                    }
+                    self.nodes.insert(node, Node { text: Some(text.clone()), ..Node::default() });
+                    self.attach(node, element, None);
                     self.record(&format!("{{\"o\":\"text\",\"i\":{element},\"x\":{},\"t\":{node}}}", json::quote(&text)));
                 }
                 Effect::Attr { id, name, value } => {
-                    let Some(&element) = self.by_html_id.get(&id) else {
-                        self.console("warn", &format!("froglet: no element with the id '{id}'"));
-                        continue;
-                    };
+                    let Some(element) = self.element(&id) else { continue };
                     let v = value.as_deref().map_or_else(|| "null".to_string(), json::quote);
                     self.record(&format!("{{\"o\":\"attr\",\"i\":{element},\"n\":{},\"v\":{v}}}", json::quote(&name)));
+                    if let Some(node) = self.nodes.get_mut(&element) {
+                        match (&value, node.attrs.iter().position(|(k, _)| *k == name)) {
+                            (Some(v), Some(i)) => node.attrs[i].1 = v.clone(),
+                            (Some(v), None) => node.attrs.push((name.clone(), v.clone())),
+                            (None, Some(i)) => {
+                                node.attrs.remove(i);
+                            }
+                            (None, None) => {}
+                        }
+                    }
                     if name == "id" {
                         if self.by_html_id.get(&id) == Some(&element) {
                             self.by_html_id.remove(&id);
@@ -827,6 +1341,85 @@ impl FrogletWorld {
                         }
                     }
                 }
+                Effect::Html { id, nodes } => {
+                    let Some(element) = self.element(&id) else { continue };
+                    if !self.takes_markup(element, "html") {
+                        continue;
+                    }
+                    for c in self.nodes.get_mut(&element).map(|n| std::mem::take(&mut n.children)).unwrap_or_default() {
+                        self.forget(c);
+                    }
+                    // (A text record without a text node: the children taken out.)
+                    self.record(&format!("{{\"o\":\"text\",\"i\":{element},\"x\":\"\"}}"));
+                    self.insert_nodes(element, None, &nodes);
+                }
+                Effect::Insert { parent, before, nodes } => {
+                    let Some(p) = self.element(&parent) else { continue };
+                    if !self.takes_markup(p, "insert") {
+                        continue;
+                    }
+                    let Ok(b) = self.before(p, &before, "insert") else { continue };
+                    self.insert_nodes(p, b, &nodes);
+                }
+                Effect::Remove(id) => {
+                    let Some(e) = self.element(&id) else { continue };
+                    if self.is_frame(e) {
+                        self.console("warn", &format!("froglet: remove: '{}' is one of the document's own parts", short(&id)));
+                        continue;
+                    }
+                    let p = self.nodes.get(&e).and_then(|n| n.parent).unwrap_or(-1);
+                    self.record(&format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{e}}}"));
+                    self.detach(e);
+                    self.forget(e);
+                }
+                Effect::Move { id, parent, before } => {
+                    let (Some(e), Some(p)) = (self.element(&id), self.element(&parent)) else { continue };
+                    if self.is_frame(e) || REFUSED_ELEMENTS.contains(&self.tag(e).to_ascii_lowercase().as_str()) {
+                        self.console("warn", &format!("froglet: move: '{}' stays where it is", short(&id)));
+                        continue;
+                    }
+                    if !self.takes_markup(p, "move") {
+                        continue;
+                    }
+                    if self.ancestors(p).contains(&e) {
+                        self.console("warn", &format!("froglet: move: '{}' would go into itself", short(&id)));
+                        continue;
+                    }
+                    // (The record sends the whole subtree: no deeper than markup may be.)
+                    if self.depth(e) > MAX_MARKUP_DEPTH {
+                        self.console("warn", &format!("froglet: move: '{}' is deeper than {MAX_MARKUP_DEPTH}", short(&id)));
+                        continue;
+                    }
+                    let Ok(b) = self.before(p, &before, "move") else { continue };
+                    if b == Some(e) {
+                        continue;
+                    }
+                    self.detach(e);
+                    self.attach(e, p, b);
+                    let mut node = String::new();
+                    self.node_json(e, &mut node);
+                    let b = b.map(|b| format!(",\"b\":{b}")).unwrap_or_default();
+                    self.record(&format!("{{\"o\":\"insert\",\"p\":{p}{b},\"n\":{node}}}"));
+                }
+                Effect::Prevent => self.prevented = true,
+                Effect::Focus(id) => {
+                    if let Some(e) = self.element(&id) {
+                        self.later.push(Later::Focus(e));
+                    }
+                }
+                Effect::Reveal(id) => {
+                    if let Some(e) = self.element(&id) {
+                        self.later.push(Later::Reveal(e));
+                    }
+                }
+                Effect::Scroll { id, x, y } => {
+                    if let Some(e) = self.element(&id) {
+                        self.later.push(Later::Scroll(e, x, y));
+                    }
+                }
+                Effect::Title(text) => {
+                    crate::scripts::host_op("title", &text);
+                }
                 Effect::Log(text) => self.console("log", &text),
                 Effect::Timer { id, ms, repeat } => {
                     self.timers.retain(|t| t.id != id);
@@ -838,6 +1431,55 @@ impl FrogletWorld {
             }
         }
         Ok(())
+    }
+
+    /// What waited for the page to be laid out with the logic's changes (`focus`, `reveal`, `scroll`), done.
+    fn do_later(&mut self) {
+        for op in std::mem::take(&mut self.later) {
+            match op {
+                Later::Focus(e) => {
+                    crate::scripts::host_op("focus", &e.to_string());
+                }
+                Later::Scroll(e, x, y) => {
+                    crate::scripts::host_op("scroll", &format!("[{e},{x},{y}]"));
+                }
+                Later::Reveal(e) => self.reveal(e),
+            }
+        }
+    }
+
+    /// `e` scrolled into sight in the nearest box around it that scrolls (as `scrollIntoView({block: "nearest"})`).
+    fn reveal(&mut self, e: i32) {
+        let layout = |id: i32| -> Vec<f64> {
+            crate::scripts::host_op("layout", &id.to_string())
+                .and_then(|l| json::parse(&l))
+                .map(|l| l.array().iter().map(|v| v.num().unwrap_or(0.0)).collect())
+                .unwrap_or_default()
+        };
+        let element = layout(e);
+        if element.len() < 4 {
+            return;
+        }
+        for box_id in self.ancestors(e).into_iter().skip(1) {
+            let b = layout(box_id);
+            // [x, y, w, h, flags, margin ×4, border ×4, padding ×4, client w, h, scroll w, h, scroll x, y, ...]
+            if b.len() < 23 || (b[4] as i64) & 1 == 0 {
+                continue;
+            }
+            let top = b[1] + b[10];
+            let bottom = top + b[18];
+            let (y, h) = (element[1], element[3]);
+            let scroll = b[22];
+            let to = if y < top {
+                scroll - (top - y)
+            } else if y + h > bottom {
+                scroll + (y + h - bottom).min(y - top)
+            } else {
+                return;
+            };
+            crate::scripts::host_op("scroll", &format!("[{box_id},{},{}]", b[21], to.max(0.0).round()));
+            return;
+        }
     }
 
     fn record(&mut self, json: &str) {
@@ -903,11 +1545,13 @@ impl FrogletWorld {
         })
     }
 
-    /// The timers due by `now` (those set before this pump: one a timer sets now waits for the next), in their order.
+    /// What waited for the page's layout first, then the timers due by `now` (those set before this pump: one a timer
+    /// sets now waits for the next), in their order.
     fn pump(&mut self, now: f64) -> Result<String, String> {
         if now.is_finite() {
             self.clock = (now, Instant::now());
         }
+        self.do_later();
         let mut due: Vec<(f64, i64)> = self.timers.iter().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
         due.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut first_error = None;
@@ -935,7 +1579,11 @@ impl FrogletWorld {
         }
     }
 
+    /// When the next pump is due: now while something waits for the layout, else the next timer's.
     fn next(&self) -> String {
+        if !self.later.is_empty() {
+            return format!("{:.3}", self.clock.0);
+        }
         self.timers.iter().map(|t| t.due).min_by(f64::total_cmp).map(|d| format!("{d:.3}")).unwrap_or_default()
     }
 }
@@ -974,8 +1622,15 @@ impl JsWorld for FrogletWorld {
             "__lily_run" => {
                 let (start, rt) = (self.lib.start, self.rt);
                 // SAFETY: the runtime this world holds; where to write the result.
-                self.invoke(|out| unsafe { start(rt, out) }).map(|_| String::new())
+                self.invoke(|out| unsafe { start(rt, out) })?;
+                self.started = true;
+                // (The viewport the host gave before the logic ran: its size now, for the logic's layout.)
+                if let (Some((w, h)), Some(r)) = (self.viewport, self.root) {
+                    self.dispatch(r, "resize", &format!("{}\t{}", w.round() as i64, h.round() as i64))?;
+                }
+                Ok(String::new())
             }
+            "__lily_viewport" => self.resized(arg).map(|_| String::new()),
             "__lily_event" => self.event(arg),
             "__lily_mutations" => {
                 let records = std::mem::take(&mut self.records);
@@ -1276,7 +1931,67 @@ mod tests {
             Effect::Timer { id, ms, repeat } => format!("timer\t{id}\t{}\t{}\n", *ms as i64, u8::from(*repeat)),
             Effect::Cancel(id) => format!("cancel\t{id}\n"),
             Effect::Send { channel, payload } => format!("send\t{}\t{}\n", f(channel), f(payload)),
+            Effect::Html { id, nodes } => format!("html\t{}\t{}\n", f(id), f(&markup(nodes))),
+            Effect::Insert { parent, before, nodes } => format!("insert\t{}\t{}\t{}\n", f(parent), f(before), f(&markup(nodes))),
+            Effect::Remove(id) => format!("remove\t{}\n", f(id)),
+            Effect::Move { id, parent, before } => format!("move\t{}\t{}\t{}\n", f(id), f(parent), f(before)),
+            Effect::Prevent => "prevent\n".into(),
+            Effect::Focus(id) => format!("focus\t{}\n", f(id)),
+            Effect::Title(t) => format!("title\t{}\n", f(t)),
+            Effect::Reveal(id) => format!("reveal\t{}\n", f(id)),
+            Effect::Scroll { id, x, y } => format!("scroll\t{}\t{x}\t{y}\n", f(id)),
         }
+    }
+
+    /// Nodes as HTML (text and attribute values escaped), as a logic writes its markup.
+    fn markup(nodes: &[Frag]) -> String {
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+        let mut out = String::new();
+        for n in nodes {
+            match n {
+                Frag::Text(t) => out.push_str(&esc(t)),
+                Frag::Element { tag, attrs, children } => {
+                    out.push('<');
+                    out.push_str(tag);
+                    for (k, v) in attrs {
+                        out.push_str(&format!(" {k}=\"{}\"", esc(v)));
+                    }
+                    out.push('>');
+                    out.push_str(&markup(children));
+                    out.push_str(&format!("</{tag}>"));
+                }
+            }
+        }
+        out
+    }
+
+    /// Nodes the HTML compiler reads back as they are: elements that close nothing implicitly, no two texts side by
+    /// side, no empty text.
+    fn random_frags(rng: &mut Rng, depth: usize) -> Vec<Frag> {
+        const TAGS: &[&str] = &["div", "span", "b", "em", "section", "small", "strong", "code", "article", "aside"];
+        const ATTRS: &[&str] = &["class", "id", "title", "data-on-click", "aria-label", "data-x", "style", "href", "tabindex"];
+        const TEXTS: &[&str] = &["a", "é", "1 < 2", "x & y", "\"q\"", "'", " ", "😀", "\\", "\t", "a\nb", "&amp;", "<b>"];
+        let mut out = Vec::new();
+        let mut last_text = false;
+        for _ in 0..rng.below(4) {
+            if !last_text && rng.below(3) == 0 {
+                out.push(Frag::Text((0..1 + rng.below(3)).map(|_| rng.pick(TEXTS)).collect::<String>().replace('\r', "")));
+                last_text = true;
+                continue;
+            }
+            let mut attrs: Vec<(String, String)> = Vec::new();
+            for _ in 0..rng.below(3) {
+                let k = rng.pick(ATTRS).to_string();
+                if !attrs.iter().any(|(a, _)| *a == k) {
+                    let v = (0..rng.below(3)).map(|_| rng.pick(TEXTS)).collect::<String>().replace(['\r', '\t', '\n'], " ");
+                    attrs.push((k, v));
+                }
+            }
+            let children = if depth < 5 { random_frags(rng, depth + 1) } else { Vec::new() };
+            out.push(Frag::Element { tag: rng.pick(TAGS).into(), attrs, children });
+            last_text = false;
+        }
+        out
     }
 
     #[test]
@@ -1288,7 +2003,16 @@ mod tests {
         for _ in 0..50_000 {
             let mut effects = Vec::new();
             for _ in 0..rng.below(8) {
-                effects.push(match rng.below(7) {
+                effects.push(match rng.below(16) {
+                    7 => Effect::Html { id: text(&mut rng), nodes: random_frags(&mut rng, 0) },
+                    8 => Effect::Insert { parent: text(&mut rng), before: text(&mut rng), nodes: random_frags(&mut rng, 0) },
+                    9 => Effect::Remove(text(&mut rng)),
+                    10 => Effect::Move { id: text(&mut rng), parent: text(&mut rng), before: text(&mut rng) },
+                    11 => Effect::Prevent,
+                    12 => Effect::Focus(text(&mut rng)),
+                    13 => Effect::Title(text(&mut rng)),
+                    14 => Effect::Reveal(text(&mut rng)),
+                    15 => Effect::Scroll { id: text(&mut rng), x: rng.below(1 << 20) as i64, y: rng.below(1 << 20) as i64 },
                     0 => Effect::Text { id: text(&mut rng), text: text(&mut rng) },
                     1 => Effect::Attr { id: text(&mut rng), name: rng.pick(&["class", "disabled", "data-on-click", "aria-label"]).into(), value: Some(text(&mut rng)) },
                     2 => Effect::Attr { id: text(&mut rng), name: "hidden".into(), value: None },
@@ -1314,6 +2038,436 @@ mod tests {
         assert!(parse_effects(&fields).is_err());
         assert_eq!(parse_effects(&most).map(|e| e.len()), Ok(MAX_EFFECTS));
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    /// Markup a logic could be led to write (a process's command line, a file's name put in it unescaped), each of which
+    /// would run script, load a document or a plug-in, fetch, or leave the body: every one refused, the whole batch with it.
+    const HOSTILE_MARKUP: &[&str] = &[
+        "<script>alert(1)</script>",
+        "<SCRIPT SRC=x.js></SCRIPT>",
+        "<div><p><script>alert(1)</script></p></div>",
+        "<img src=x onerror=alert(1)>",
+        "<img src=x ONERROR=alert(1)>",
+        "<div onclick=\"alert(1)\">x</div>",
+        "<body onload=alert(1)>",
+        "<svg onload=alert(1)></svg>",
+        "<a href=\"javascript:alert(1)\">x</a>",
+        "<a href=\" JaVaScRiPt:alert(1)\">x</a>",
+        "<a href=\"java&#x09;script:alert(1)\">x</a>",
+        "<a href=\"java&Tab;script:alert(1)\">x</a>",
+        "<a href=\"&#x20;javascript:alert(1)\">x</a>",
+        "<a href=\"vbscript:msgbox(1)\">x</a>",
+        "<a href=\"data:text/html,<script>alert(1)</script>\">x</a>",
+        "<img src=\"data:image/svg+xml,<svg onload=alert(1)>\">",
+        "<form action=\"javascript:alert(1)\"><button>x</button></form>",
+        "<button formaction=\"javascript:alert(1)\">x</button>",
+        "<svg><a xlink:href=\"javascript:alert(1)\"><text>x</text></a></svg>",
+        "<svg><use href=\"data:text/html,x\"></use></svg>",
+        "<svg><animate attributeName=\"href\" to=\"javascript:alert(1)\"></animate></svg>",
+        "<svg><set attributeName=\"href\" to=\"javascript:alert(1)\"></set></svg>",
+        "<svg><animateTransform></animateTransform></svg>",
+        "<svg><animateMotion></animateMotion></svg>",
+        "<svg><discard></discard></svg>",
+        "<svg><handler>alert(1)</handler></svg>",
+        "<math><mi xlink:href=\"javascript:alert(1)\">x</mi></math>",
+        "<iframe src=\"https://example.com\"></iframe>",
+        "<iframe srcdoc=\"<script>alert(1)</script>\"></iframe>",
+        "<div srcdoc=\"x\"></div>",
+        "<frameset><frame src=x></frameset>",
+        "<frame src=x>",
+        "<object data=\"x.swf\"></object>",
+        "<embed src=\"x.swf\">",
+        "<applet code=x></applet>",
+        "<portal src=x></portal>",
+        "<fencedframe></fencedframe>",
+        "<base href=\"https://example.com/\">",
+        "<meta http-equiv=\"refresh\" content=\"0;url=javascript:alert(1)\">",
+        "<link rel=\"stylesheet\" href=\"https://example.com/x.css\">",
+        "<link rel=\"import\" href=\"x.html\">",
+        "<style>body{background:url(https://example.com/x)}</style>",
+        "<noscript><script>alert(1)</script></noscript>",
+        "<template><script>alert(1)</script></template>",
+        "<table><tr><td><script>alert(1)</script></td></tr></table>",
+        "<select><script>alert(1)</script></select>",
+        "<title>x</title>",
+        "</body><script>alert(1)</script>",
+        "</html><script>alert(1)</script>",
+        "</body></html><div>after</div><script>alert(1)</script>",
+        "<div \"onclick=alert(1)>x</div>",
+        "<div on=x>x</div>",
+        "<video poster=\"javascript:alert(1)\"></video>",
+        "<blockquote cite=\"javascript:alert(1)\">x</blockquote>",
+        "<a ping=\"javascript:alert(1)\">x</a>",
+    ];
+
+    #[test]
+    fn hostile_markup_is_refused_whole() {
+        for m in HOSTILE_MARKUP {
+            for line in [format!("html\troot\t{m}"), format!("insert\troot\t\t{m}")] {
+                let batch = format!("text\tcount\t1\n{line}\nlog\tafter\n");
+                assert!(parse_effects(&batch).is_err(), "taken: {m:?} -> {:?}", parse_effects(&batch));
+            }
+        }
+        // The same markup made harmless (escaped as text) is taken, as text.
+        for m in HOSTILE_MARKUP {
+            let escaped = m.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let e = parse_effects(&format!("html\troot\t{escaped}")).unwrap_or_else(|e| panic!("{m:?}: {e}"));
+            let Effect::Html { nodes, .. } = &e[0] else { panic!() };
+            assert_eq!(nodes, &vec![Frag::Text(m.to_string())], "{m:?}");
+        }
+    }
+
+    #[test]
+    fn plain_markup_is_read_as_the_html_compiler_reads_it() {
+        let e = parse_effects("html\tlist\t<li class=\"row\" data-on-click=\"pick\" id=\"r1\">a &amp; b</li><li>c</li>").unwrap();
+        let Effect::Html { id, nodes } = &e[0] else { panic!() };
+        assert_eq!(id, "list");
+        assert_eq!(
+            nodes,
+            &vec![
+                Frag::Element {
+                    tag: "li".into(),
+                    attrs: vec![("class".into(), "row".into()), ("data-on-click".into(), "pick".into()), ("id".into(), "r1".into())],
+                    children: vec![Frag::Text("a & b".into())],
+                },
+                Frag::Element { tag: "li".into(), attrs: vec![], children: vec![Frag::Text("c".into())] },
+            ]
+        );
+        // A raster image's data: address, an ordinary link, SVG drawn: taken.
+        for ok in [
+            "<img src=\"data:image/png;base64,iVBOR\">",
+            "<a href=\"https://example.com/\">x</a>",
+            "<svg viewBox=\"0 0 1 1\"><path d=\"M0 0L1 1\"></path></svg>",
+            "<table><tbody><tr><td>1</td></tr></tbody></table>",
+            "<input type=\"text\" value=\"x\"><textarea>y</textarea>",
+            "",
+        ] {
+            assert!(parse_effects(&format!("insert\tp\t\t{ok}")).is_ok(), "{ok}: {:?}", parse_effects(&format!("insert\tp\t\t{ok}")));
+        }
+    }
+
+    #[test]
+    fn markup_past_its_bounds_is_refused() {
+        let deep = |n: usize| format!("html\tx\t{}{}", "<div>".repeat(n), "</div>".repeat(n));
+        assert!(parse_effects(&deep(MAX_MARKUP_DEPTH)).is_ok());
+        assert!(parse_effects(&deep(MAX_MARKUP_DEPTH + 1)).is_err());
+        // The nodes of all the batch's markup together.
+        let half = format!("insert\tx\t\t{}\n", "<b></b>".repeat(MAX_MARKUP_NODES / 2));
+        assert!(parse_effects(&half).is_ok());
+        assert!(parse_effects(&format!("{half}{half}")).is_ok());
+        assert!(parse_effects(&format!("{half}{half}insert\tx\t\t<i></i>\n")).is_err());
+        assert!(parse_effects(&format!("insert\tx\t\t{}", "<b></b>".repeat(MAX_MARKUP_NODES + 1))).is_err());
+        // Fields: the markup's effect has its count of them.
+        for bad in ["html\tx", "html\tx\t<b></b>\textra", "insert\tx\t<b></b>", "remove", "remove\ta\tb", "move\ta\tb", "prevent\tx", "focus", "scroll\tx\t1", "scroll\tx\ta\t1", "title"] {
+            assert!(parse_effects(bad).is_err(), "{bad}");
+        }
+    }
+
+    // A world on a library of no code: what the effects do to the page, without a logic.
+    unsafe extern "C" fn stub_create(rt: *mut *mut c_void) -> i32 {
+        unsafe { *rt = std::ptr::dangling_mut::<u8>() as *mut c_void };
+        0
+    }
+    unsafe extern "C" fn stub_destroy(_: *mut c_void) {}
+    unsafe extern "C" fn stub_error(_: *const c_void) -> *const c_char {
+        c"".as_ptr()
+    }
+    unsafe extern "C" fn stub_free(_: *mut FletString) {}
+    unsafe extern "C" fn stub_start(_: *mut c_void, _: *mut FletString) -> i32 {
+        0
+    }
+
+    fn stub_world() -> FrogletWorld {
+        let lib: &'static Library = Box::leak(Box::new(Library {
+            path: PathBuf::from("stub"),
+            create: stub_create,
+            destroy: stub_destroy,
+            error_code: stub_error,
+            error_message: stub_error,
+            free: stub_free,
+            start: stub_start,
+            handle: None,
+            handle_event: None,
+            timer: None,
+            message: None,
+            in_use: AtomicBool::new(false),
+            load_time: Duration::ZERO,
+        }));
+        let mut w = FrogletWorld {
+            lib,
+            rt: std::ptr::null_mut(),
+            nodes: HashMap::new(),
+            root: None,
+            by_html_id: HashMap::new(),
+            html_id: HashMap::new(),
+            handlers: HashMap::new(),
+            next_node: 1 << 24,
+            records: String::new(),
+            timers: Vec::new(),
+            later: Vec::new(),
+            clock: (0.0, Instant::now()),
+            pressed: None,
+            last_click: None,
+            prevented: false,
+            started: false,
+            viewport: None,
+            sent: Vec::new(),
+            stats: Stats::default(),
+        };
+        let load = r##"{"viewport":[800,600,1],"document":{"i":0,"t":"#document","a":{},"c":[{"i":1,"t":"html","a":{},"c":[
+            {"i":2,"t":"head","a":{},"c":[{"i":3,"t":"style","a":{"id":"sheet"},"r":"b{}"}]},
+            {"i":4,"t":"body","a":{"id":"body"},"c":[
+              {"i":5,"t":"main","a":{"id":"root","data-on-click":"main"},"c":[{"i":6,"x":"hi"}]},
+              {"i":7,"t":"ul","a":{"id":"list"},"c":[]},
+              {"i":8,"t":"textarea","a":{"id":"field"},"c":[]}]}]}]}}"##;
+        w.load_dom(load).unwrap();
+        w
+    }
+
+    /// The page as the host has it once the records are applied, kept as live.rs applies them (`text` empties then
+    /// adds its text node, `insert` makes or moves, a node sent again rewritten to what is sent, `remove`, `attr`).
+    #[derive(Default)]
+    struct HostDom {
+        nodes: HashMap<i32, (Option<String>, std::collections::BTreeMap<String, String>, Option<String>, Vec<i32>, Option<i32>)>,
+    }
+    impl HostDom {
+        fn from(w: &FrogletWorld) -> HostDom {
+            let mut h = HostDom::default();
+            for (&id, n) in &w.nodes {
+                h.nodes.insert(id, (n.tag.clone(), n.attrs.iter().cloned().collect(), n.text.clone(), n.children.clone(), n.parent));
+            }
+            h
+        }
+        fn take(&mut self, child: i32) {
+            if let Some(p) = self.nodes.get_mut(&child).and_then(|n| n.4.take())
+                && let Some(parent) = self.nodes.get_mut(&p)
+            {
+                parent.3.retain(|&c| c != child);
+            }
+        }
+        fn put(&mut self, child: i32, parent: i32, before: Option<i32>) {
+            self.take(child);
+            self.nodes.get_mut(&child).unwrap().4 = Some(parent);
+            let kids = &mut self.nodes.get_mut(&parent).expect("a parent the host has").3;
+            let at = before.and_then(|b| kids.iter().position(|&c| c == b)).unwrap_or(kids.len());
+            kids.insert(at, child);
+        }
+        fn materialize(&mut self, n: &Json) -> i32 {
+            let id = n.get("i").and_then(Json::int).unwrap() as i32;
+            let tag = n.get("t").and_then(Json::str).map(str::to_string);
+            let attrs = match n.get("a") {
+                Some(Json::Object(a)) => a.iter().map(|(k, v)| (k.clone(), v.str().unwrap().to_string())).collect(),
+                _ => Default::default(),
+            };
+            let text = n.get("x").or_else(|| n.get("r")).and_then(Json::str).map(str::to_string);
+            let kids: Vec<i32> = n.get("c").map(Json::array).unwrap_or(&[]).iter().map(|c| self.materialize(c)).collect();
+            if let Some(old) = self.nodes.get(&id).map(|n| n.3.clone()) {
+                for c in old {
+                    self.take(c);
+                }
+            }
+            let parent = self.nodes.get(&id).and_then(|n| n.4);
+            self.nodes.insert(id, (tag, attrs, text, Vec::new(), parent));
+            for k in kids {
+                self.put(k, id, None);
+            }
+            id
+        }
+        fn apply(&mut self, records: &str) {
+            let list = json::parse(records).expect("the records are JSON the host reads");
+            for m in list.array() {
+                let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
+                match m.get("o").and_then(Json::str).unwrap() {
+                    "text" => {
+                        let e = id("i").unwrap();
+                        for c in self.nodes[&e].3.clone() {
+                            self.take(c);
+                        }
+                        if let Some(t) = id("t") {
+                            let x = m.get("x").and_then(Json::str).unwrap().to_string();
+                            self.nodes.insert(t, (None, Default::default(), Some(x), Vec::new(), None));
+                            self.put(t, e, None);
+                        }
+                    }
+                    "attr" => {
+                        let (e, n) = (id("i").unwrap(), m.get("n").and_then(Json::str).unwrap().to_string());
+                        let attrs = &mut self.nodes.get_mut(&e).unwrap().1;
+                        match m.get("v").and_then(Json::str) {
+                            Some(v) => attrs.insert(n, v.to_string()),
+                            None => attrs.remove(&n),
+                        };
+                    }
+                    "insert" => {
+                        let p = id("p").unwrap();
+                        assert!(self.nodes.contains_key(&p), "an insert into a node the host has not");
+                        let b = id("b");
+                        if let Some(b) = b {
+                            assert_eq!(self.nodes[&b].4, Some(p), "an insert before a node that is not its parent's");
+                        }
+                        let node = self.materialize(m.get("n").unwrap());
+                        self.put(node, p, b);
+                    }
+                    "remove" => {
+                        let (p, e) = (id("p").unwrap(), id("i").unwrap());
+                        assert_eq!(self.nodes[&e].4, Some(p), "a remove from a node that is not its parent");
+                        self.take(e);
+                    }
+                    o => panic!("record {o}"),
+                }
+            }
+        }
+        /// The tree under `e` as text, to compare.
+        fn dump(&self, e: i32, out: &mut String) {
+            let (tag, attrs, text, kids, _) = &self.nodes[&e];
+            out.push_str(&format!("[{e} {tag:?} {attrs:?} {text:?}"));
+            for &k in kids {
+                assert_eq!(self.nodes[&k].4, Some(e), "{k}'s parent");
+                self.dump(k, out);
+            }
+            out.push(']');
+        }
+    }
+
+    /// Random structure effects on a page, applied by a world: what the host makes of its records is what the world
+    /// keeps (the same tree), the world's ids and handlers name only nodes in the page, no record names a node the host
+    /// does not have, and the document's own parts stay.
+    #[test]
+    fn random_structure_effects_keep_the_host_and_the_world_alike() {
+        let mut rng = Rng(0x57A0_C7E5_2026_1201);
+        const IDS: &[&str] = &["root", "list", "body", "field", "a", "b", "c", "d", "e", "nope", ""];
+        let piece = |rng: &mut Rng| -> String {
+            let id = rng.pick(&["a", "b", "c", "d", "e"]);
+            match rng.below(5) {
+                0 => format!("<li id=\"{id}\" data-on-click=\"x\">t</li>"),
+                1 => format!("<div id=\"{id}\"><span>s</span>u</div>"),
+                2 => "plain".to_string(),
+                3 => format!("<p id=\"{id}\"><b id=\"{}\">b</b></p>", rng.pick(&["a", "b", "c", "d", "e"])),
+                _ => String::new(),
+            }
+        };
+        for round in 0..400 {
+            let mut w = stub_world();
+            let mut host = HostDom::from(&w);
+            for _ in 0..40 {
+                let mut batch = String::new();
+                for _ in 0..1 + rng.below(4) {
+                    let (x, y, z) = (rng.pick(IDS), rng.pick(IDS), rng.pick(IDS));
+                    batch.push_str(&match rng.below(9) {
+                        0 => format!("html\t{x}\t{}{}\n", piece(&mut rng), piece(&mut rng)),
+                        1 | 2 => format!("insert\t{x}\t{y}\t{}\n", piece(&mut rng)),
+                        3 => format!("remove\t{x}\n"),
+                        4 | 5 => format!("move\t{x}\t{y}\t{z}\n"),
+                        6 => format!("text\t{x}\tw{round}\n"),
+                        7 => format!("attr\t{x}\tdata-on-click\tk\n"),
+                        _ => format!("attr\t{x}\tid\t{z}\n"),
+                    });
+                }
+                let effects = parse_effects(&batch).unwrap_or_else(|e| panic!("{batch:?}: {e}"));
+                w.apply(effects).unwrap();
+                let records = format!("[{}]", std::mem::take(&mut w.records));
+                host.apply(&records);
+                // The same tree from the document down.
+                let (mut a, mut b) = (String::new(), String::new());
+                host.dump(0, &mut a);
+                HostDom::from(&w).dump(0, &mut b);
+                assert_eq!(a, b, "after {batch:?}");
+                // Ids and handlers name nodes of the page only; the page's own parts stay.
+                let reachable: std::collections::HashSet<i32> = w.subtree(0).into_iter().collect();
+                assert_eq!(reachable.len(), w.nodes.len(), "nodes kept that left the page");
+                assert!(w.by_html_id.values().all(|e| reachable.contains(e)));
+                assert!(w.html_id.keys().all(|e| reachable.contains(e)));
+                assert!(w.handlers.keys().all(|e| reachable.contains(e)));
+                for (id, &e) in &w.by_html_id {
+                    assert_eq!(w.html_id.get(&e), Some(id));
+                }
+                for (e, tag) in [(1, "html"), (2, "head"), (3, "style"), (4, "body")] {
+                    assert_eq!(w.tag(e), tag);
+                }
+                assert!(w.nodes[&3].children.is_empty() && w.nodes.get(&8).is_none_or(|f| f.children.iter().all(|c| w.nodes[c].tag.is_none())));
+            }
+        }
+    }
+
+    #[test]
+    fn structure_effects_record_what_the_host_applies() {
+        let mut w = stub_world();
+        w.apply(parse_effects("html\tlist\t<li id=\"r1\" data-on-click=\"pick\">one</li><li id=\"r2\">two</li>").unwrap()).unwrap();
+        let first = 1 << 24;
+        assert_eq!(
+            w.records,
+            format!(
+                "{{\"o\":\"text\",\"i\":7,\"x\":\"\"}},{{\"o\":\"insert\",\"p\":7,\"n\":{{\"i\":{first},\"t\":\"li\",\"a\":{{\"id\":\"r1\",\"data-on-click\":\"pick\"}},\"c\":[{{\"i\":{},\"x\":\"one\"}}]}}}},{{\"o\":\"insert\",\"p\":7,\"n\":{{\"i\":{},\"t\":\"li\",\"a\":{{\"id\":\"r2\"}},\"c\":[{{\"i\":{},\"x\":\"two\"}}]}}}}",
+                first + 1,
+                first + 2,
+                first + 3
+            )
+        );
+        assert_eq!(w.handler_for(first + 1, "click"), Some((first, "pick".into())));
+        w.records.clear();
+        // Moved before its sibling: the whole node sent again, before it.
+        w.apply(parse_effects("move\tr2\tlist\tr1").unwrap()).unwrap();
+        assert_eq!(w.records, format!("{{\"o\":\"insert\",\"p\":7,\"b\":{first},\"n\":{{\"i\":{},\"t\":\"li\",\"a\":{{\"id\":\"r2\"}},\"c\":[{{\"i\":{},\"x\":\"two\"}}]}}}}", first + 2, first + 3));
+        assert_eq!(w.nodes[&7].children, vec![first + 2, first]);
+        w.records.clear();
+        w.apply(parse_effects("remove\tr1").unwrap()).unwrap();
+        assert_eq!(w.records, format!("{{\"o\":\"remove\",\"p\":7,\"i\":{first}}}"));
+        assert!(!w.by_html_id.contains_key("r1") && !w.handlers.contains_key(&first) && !w.nodes.contains_key(&(first + 1)));
+        w.records.clear();
+        // Skipped (a warning each): an unknown id, a child not of that parent, the document's parts, into itself, markup
+        // into a textarea or a style, a move of the head.
+        for skipped in [
+            "html\tnope\t<b></b>",
+            "insert\tlist\troot\t<b></b>",
+            "remove\tbody",
+            "move\tbody\troot\t",
+            "move\troot\troot\t",
+            "move\tlist\tr2\t",
+            "html\tfield\t<b></b>",
+            "insert\tfield\t\tx",
+            "move\tr2\tfield\t",
+            "move\tsheet\troot\t",
+        ] {
+            w.apply(parse_effects(skipped).unwrap()).unwrap();
+            assert_eq!(w.records, "", "{skipped}");
+        }
+        // A subtree grown deeper than markup may be, by two inserts: not moved (its record would be past the host's
+        // JSON depth, the whole batch of records lost); its deepest part is.
+        let nest = |id: &str, n: usize| {
+            format!("<div id=\"{id}\">{}{}</div>", "<div>".repeat(n - 2), "</div>".repeat(n - 2)).replacen("<div></div>", &format!("<div id=\"{id}-in\"></div>"), 1)
+        };
+        w.apply(parse_effects(&format!("insert\tlist\t\t{}\ninsert\tdeep-in\t\t{}", nest("deep", 150), nest("deeper", 150))).unwrap()).unwrap();
+        w.records.clear();
+        w.apply(parse_effects("move\tdeep\troot\t").unwrap()).unwrap();
+        assert_eq!(w.records, "");
+        w.apply(parse_effects("move\tdeeper\troot\t").unwrap()).unwrap();
+        assert!(w.records.starts_with("{\"o\":\"insert\",\"p\":5,"), "{}", &w.records[..80.min(w.records.len())]);
+    }
+
+    #[test]
+    fn events_carry_their_detail_and_prevent_says_so() {
+        let mut w = stub_world();
+        // No handler: no call, nothing prevented.
+        assert_eq!(w.event(r#"{"class":"pointer","type":"down","target":6,"init":{"x":10.4,"y":20,"button":0,"shiftKey":true}}"#), Ok(String::new()));
+        assert_eq!(w.event(r#"{"class":"text","init":{"data":"a"}}"#), Ok(String::new()));
+        assert_eq!(w.stats.skipped, 2);
+        w.apply(vec![Effect::Prevent]).unwrap();
+        assert!(w.prevented);
+        // Each event starts unprevented.
+        assert_eq!(w.event(r#"{"class":"keyboard","type":"keydown","target":"active","init":{"key":"a"}}"#), Ok(String::new()));
+        assert!(!w.prevented);
+    }
+
+    #[test]
+    fn focus_reveal_and_scroll_wait_for_the_next_pump() {
+        let mut w = stub_world();
+        assert_eq!(w.next(), "");
+        w.apply(parse_effects("focus\tfield\nreveal\troot\nscroll\tlist\t0\t40\nfocus\tnope").unwrap()).unwrap();
+        assert_eq!(w.later, vec![Later::Focus(8), Later::Reveal(5), Later::Scroll(7, 0, 40)]);
+        // Due now: the host pumps at its next frame, the batch applied and laid out by then.
+        assert_eq!(w.next(), "0.000");
+        w.pump(16.0).unwrap();
+        assert!(w.later.is_empty());
+        assert_eq!(w.next(), "");
     }
 
     #[test]
