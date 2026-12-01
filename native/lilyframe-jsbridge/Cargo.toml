@@ -11,16 +11,23 @@ crate-type = ["cdylib", "rlib"]
 # The engine (build.rs): quickjs-ng without a feature; one of these instead. A host chooses an engine by the library
 # it loads (FrogLight: FROG_JSBRIDGE).
 [features]
-default = ["net-apple"]
+default = ["net-apple", "net-cronet"]
 # Fabrice Bellard's QuickJS (vendor/quickjs-bellard): GCC or clang, on Windows the x86_64-pc-windows-gnu target.
 bellard = []
 # V8 (the v8 crate's prebuilt library, downloaded by its build): the bridge's side in Rust (src/v8world.rs).
 v8 = ["dep:v8"]
 # macOS: the network over NSURLSession (src/net/apple.rs).
 net-apple = []
+# Chromium's network (src/net/cronet.rs, docs/cronet.md), used only when the process names Chromium's library at
+# start-up (LILYFRAME_CRONET, which FrogLight sets from the project's lilyframe_cronet package): compiled in by default
+# so that installing the package is enough, without rebuilding the bridge. The library is loaded at run time, never
+# linked.
+net-cronet = ["dep:lilyframe_cronet"]
 
 [dependencies]
 v8 = { version = "152.2.0", optional = true }
+# Chromium's network through lfnet.h, loaded at run time (native/lilyframe-cronet): no dependency of its own.
+lilyframe_cronet = { path = "../lilyframe-cronet", optional = true }
 
 # macOS on ARM64: V8 with pointer compression (the v8 crate's ptrcomp prebuilt, librusty_v8_ptrcomp_release_*): tagged
 # fields of 32 bits and every heap in one 4 GB cage (README, "Pointer compression"). The other targets keep full

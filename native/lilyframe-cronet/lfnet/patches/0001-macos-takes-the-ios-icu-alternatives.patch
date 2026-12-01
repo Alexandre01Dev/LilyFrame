@@ -1,0 +1,120 @@
+macOS takes the iOS replacements for ICU
+
+lfnet builds //net without ICU (use_platform_icu_alternatives = true, as Cronet does). //net and //url then need a
+platform's replacement for ICU's charset conversion and IDNA: Chromium has one for Android (Java) and one for iOS,
+and none for macOS, where gn stops with "ICU alternative is not implemented for platform". The iOS ones need only
+CoreFoundation and //base, both on macOS, so macOS takes them: hosts must be ASCII (IDNToASCII refuses the rest; the
+consumers' WHATWG URLs already hold hosts in Punycode), and charsets convert through CoreFoundation.
+
+The macOS build checks unsafe buffer use (Chromium's unsafe-buffers plugin, -Werror), which refuses the strcmp in
+net_string_util_icu_alternatives_ios.mm: it compares through std::string_view instead, the same comparison.
+
+The iOS file still names its upper-casing ToUpper, which net_string_util.h has since renamed ToUpperUsingLocale (no
+build links iOS's file with NTLM any more): the macOS link needs it, for the user name NTLM upper-cases in its hash
+(net/ntlm/ntlm.cc). The rename alone; it keeps CFStringUppercase with no locale, which also makes the hash the same
+whatever the user's locale, as ntlm.cc's TODO (crbug.com/40674019) asks.
+
+Three of the iOS file's conversions were stubs, DCHECK(false) "Not implemented yet." and false: the UTF-8 one that
+normalizes, the UTF-16 one, and the UTF-16 one with substitutions. //net calls the first for the realm of every
+Basic and Digest challenge it parses: a proxy's 407 aborted a build with DCHECKs and, without them, had its
+challenge refused as malformed. They now decode as the file's ConvertToUtf8 does (the charsets it knows: Latin-1,
+through CoreFoundation), the first then normalized to NFC as ICU's version is; with Latin-1 every byte is a
+character, so nothing needs substituting.
+
+Against chromium/src 159.0.8154.34 (4deb883708d3d25100c5aac2148aafc95dae95ac). Applied in src/ with:
+  git apply lilyframe/net/patches/*.patch
+
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+index 67db0dea..487022ba 100644
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -1910,7 +1910,7 @@ component("net") {
+     if (is_android) {
+       # Use ICU alternative on Android.
+       sources += [ "base/net_string_util_icu_alternatives_android.cc" ]
+-    } else if (is_ios) {
++    } else if (is_ios || is_mac) {
+       # Use ICU alternative on iOS.
+       sources += [ "base/net_string_util_icu_alternatives_ios.mm" ]
+     } else {
+diff --git a/net/base/net_string_util_icu_alternatives_ios.mm b/net/base/net_string_util_icu_alternatives_ios.mm
+index 0527191c..1394b1c8 100644
+--- a/net/base/net_string_util_icu_alternatives_ios.mm
++++ b/net/base/net_string_util_icu_alternatives_ios.mm
+@@ -12,6 +12,7 @@
+ #include "base/check.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/sys_string_conversions.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "net/base/net_string_util.h"
+ 
+ namespace net {
+@@ -20,7 +21,7 @@
+ 
+ bool CharsetToCFStringEncoding(const char* charset,
+                                CFStringEncoding* encoding) {
+-  if (charset == kCharsetLatin1 || strcmp(charset, kCharsetLatin1) == 0) {
++  if (charset == kCharsetLatin1 || std::string_view(charset) == kCharsetLatin1) {
+     *encoding = kCFStringEncodingISOLatin1;
+     return true;
+   }
+@@ -58,25 +59,39 @@ bool ConvertToUtf8(std::string_view text,
+ bool ConvertToUtf8AndNormalize(std::string_view text,
+                                const char* charset,
+                                std::string* output) {
+-  DCHECK(false) << "Not implemented yet.";
+-  return false;
++  // As ConvertToUtf8, then NFC, as ICU's version normalizes (HTTP auth's realms).
++  std::string utf8;
++  if (!ConvertToUtf8(text, charset, &utf8)) {
++    return false;
++  }
++  base::apple::ScopedCFTypeRef<CFMutableStringRef> normalized(
++      CFStringCreateMutableCopy(kCFAllocatorDefault, 0,
++                                base::SysUTF8ToCFStringRef(utf8).get()));
++  CFStringNormalize(normalized.get(), kCFStringNormalizationFormC);
++  *output = base::SysCFStringRefToUTF8(normalized.get());
++  return true;
+ }
+ 
+ bool ConvertToUTF16(std::string_view text,
+                     const char* charset,
+                     std::u16string* output) {
+-  DCHECK(false) << "Not implemented yet.";
+-  return false;
++  std::string utf8;
++  if (!ConvertToUtf8(text, charset, &utf8)) {
++    return false;
++  }
++  *output = base::UTF8ToUTF16(utf8);
++  return true;
+ }
+ 
+ bool ConvertToUTF16WithSubstitutions(std::string_view text,
+                                      const char* charset,
+                                      std::u16string* output) {
+-  DCHECK(false) << "Not implemented yet.";
+-  return false;
++  // The charsets this file decodes (Latin-1) give every byte a character:
++  // nothing to substitute.
++  return ConvertToUTF16(text, charset, output);
+ }
+ 
+-bool ToUpper(std::u16string_view str, std::u16string* output) {
++bool ToUpperUsingLocale(std::u16string_view str, std::u16string* output) {
+   base::apple::ScopedCFTypeRef<CFStringRef> cfstring =
+       base::SysUTF16ToCFStringRef(str);
+   base::apple::ScopedCFTypeRef<CFMutableStringRef> mutable_cfstring(
+diff --git a/url/BUILD.gn b/url/BUILD.gn
+index fccc6c6b..1b6d7b80 100644
+--- a/url/BUILD.gn
++++ b/url/BUILD.gn
+@@ -105,7 +105,7 @@ component("url") {
+     if (is_android) {
+       sources += [ "url_idna_icu_alternatives_android.cc" ]
+       deps += [ ":buildflags" ]
+-    } else if (is_ios) {
++    } else if (is_ios || is_mac) {
+       sources += [ "url_idna_icu_alternatives_ios.mm" ]
+     } else {
+       assert(false,

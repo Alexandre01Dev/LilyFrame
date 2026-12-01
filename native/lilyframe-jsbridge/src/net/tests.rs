@@ -590,6 +590,45 @@ fn fetch_reaches_an_allowed_origin_with_its_method_headers_and_bodies_and_stream
     p.assert_no_leak();
 }
 
+/// Chromium's network (docs/cronet.md): the same page, its requests through src/net/cronet.rs, over lilyframe_cronet's
+/// stand-in of Chromium's library (plain HTTP/1.1; it answers `Connection: close`, which NSURLSession and WinHTTP do not
+/// send). The bridge's rules stay the bridge's: its headers, its redirections, its limits.
+#[cfg(feature = "net-cronet")]
+#[test]
+fn fetch_through_chromiums_network_when_the_process_chose_it() {
+    if super::cronet::chromium_chosen() {
+        return;
+    }
+    let s = server();
+    super::test_hooks::through_cronet(s.port);
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let base = format!("http://127.0.0.1:{}", s.port);
+    let r = p.run(&format!(
+        "const a = await fetch('{base}/text');
+         const b = await (await fetch('{base}/echo', {{ method: 'POST', body: 'héllo', headers: {{ 'X-Token': 'abc', 'Cookie': 'sid=1' }} }})).json();
+         const c = await fetch('{base}/redirect?to=/echo&code=303', {{ method: 'POST', body: 'x' }});
+         const cj = await c.json();
+         const d = new Uint8Array(await (await fetch('{base}/pattern?n=300000&seed=7')).arrayBuffer());
+         const e = await fetch('{base}/status?code=404');
+         return [a.status, a.statusText, a.headers.get('set-cookie'), a.headers.get('x-multi'), await a.text(),
+                 b.method, b.headers['x-token'], b.headers.cookie, b.text, b.headers.connection, b.headers['user-agent'].includes('LilyFrame'),
+                 c.redirected, c.url, cj.method, cj.length, d.length, d.reduce((x, y) => x + y, 0), e.status, await e.text()];"
+    ));
+    let sum: u64 = pattern(7, 0, 300_000).iter().map(|&b| b as u64).sum();
+    assert_eq!(
+        r,
+        format!(r#"[200,"OK",null,"a, b","hello","POST","abc",null,"héllo","close",true,true,"{base}/echo","GET",0,300000,{sum},404,"nope"]"#)
+    );
+
+    // A refused connection is Chromium's error, as a page sees any network failure: a TypeError.
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    super::test_hooks::through_cronet(closed);
+    let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{closed}"]}}}}"#)), "file:///site/index.html");
+    let r = p.run(&format!("try {{ await fetch('http://127.0.0.1:{closed}/'); return 'resolved'; }} catch (e) {{ return [e.name, e.message]; }}"));
+    assert!(r.starts_with(r#"["TypeError","#), "{r}");
+    p.assert_no_leak();
+}
+
 #[test]
 fn xml_http_request_over_the_network_with_response_types_upload_progress_timeout_and_abort() {
     let s = server();
@@ -1246,6 +1285,13 @@ fn security_a_world_has_a_bounded_number_of_requests_at_once() {
 /// the page sees neither head nor body, for a request nor a WebSocket. A name that does not resolve is refused.
 #[test]
 fn security_the_address_really_connected_to_is_checked_against_the_local_network() {
+    // Chromium's network resolves names itself, out of the test's hooks' reach. Over the real library, the connected
+    // address is checked by lilyframe_cronet's tests/real.rs (`a_hop_through_chromium`: the endpoint Chromium reports,
+    // and a connection refused before anything is sent), and the bridge answers it as here (src/net/cronet.rs).
+    #[cfg(feature = "net-cronet")]
+    if super::cronet::chromium_chosen() {
+        return;
+    }
     let s = server();
     let public: std::net::IpAddr = "93.184.216.34".parse().unwrap();
     let loopback: std::net::IpAddr = "127.0.0.1".parse().unwrap();

@@ -1,0 +1,20 @@
+[package]
+name = "lilyframe_cronet"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Chromium's network stack for LilyFrame: our C ABI over //net (lfnet/lfnet.h) loaded at run time (no crate, nothing linked at build time), one hop per request, and lilyframe-cronet-service for hosts that want it as a process (unbound-electron). docs/cronet.md."
+
+[lib]
+path = "src/lib.rs"
+
+# The network as a process of its own, spoken to over standard input and output (src/service.rs).
+[[bin]]
+name = "lilyframe-cronet-service"
+path = "src/bin/lilyframe-cronet-service.rs"
+
+# The stand-in as a shared library exporting lfnet.h's functions (src/testing.rs): for tests in C (tests/abi.rs) and
+# in other languages (FrogEngine's P/Invoke), and for Engine::open's path through dlopen.
+[[example]]
+name = "lfnet-stand-in"
+crate-type = ["cdylib"]

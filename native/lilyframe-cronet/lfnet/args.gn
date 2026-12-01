@@ -1,0 +1,43 @@
+# The gn args of lfnet's build on a developer's Mac (README.md, "Building it"). Shipped builds, on CI, add
+# is_official_build = true and chrome_pgo_phase = 0 (docs/cronet.md, "Building").
+
+is_debug = false
+is_component_build = false
+is_official_build = false
+symbol_level = 0
+target_cpu = "arm64"
+
+# The library is loaded into someone else's process (FrogEngine, Electron's Node, the service): Chromium's allocator
+# stays inside it instead of replacing that process's malloc. BackupRefPtr protects only what PartitionAlloc allocates,
+# so it goes too (base/allocator/allocator.gni asserts it is off without PartitionAlloc as malloc), and raw_ptr is
+# plain.
+use_partition_alloc_as_malloc = false
+use_allocator_shim = false
+enable_backup_ref_ptr_support = false
+
+# -fsanitize=alloc-token tags each allocation for the allocator shim, which lfnet leaves out
+# (base/allocator/allocator.gni asserts it is off without the shim).
+use_alloc_token = false
+
+# //net as lfnet uses it: no ICU (hosts must be ASCII, as the consumers' WHATWG URLs already are; charsets through
+# CoreFoundation: patches/0001), no file: URLs, WebSocket kept for the next version of the ABI.
+use_platform_icu_alternatives = true
+disable_file_support = true
+enable_websockets = true
+
+# Features of //net that lfnet does not expose, and whose macOS defaults would bring SQLite, ICU's code and re2 into
+# the build (three more DEPS repositories): device-bound session credentials, the mDNS resolver (".local" names still
+# resolve through the system's), the SQL disk-cache backend (the cache keeps Chromium's simple backend), and Reporting
+# and Network Error Logging (lfnet.h, "Limits").
+enable_device_bound_sessions = false
+enable_mdns = false
+enable_disk_cache_sql_backend = false
+enable_reporting = false
+
+# The protobuf compiler that builds //net's protos is built without its JavaScript generator, as Cronet builds it
+# (proto_library.gni turns it off when is_cronet_build): one DEPS repository less.
+enable_js_protobuf = false
+
+# //base traces through Perfetto, whose regex helper takes re2 by default in a Chromium build; without it, it uses the
+# C++ library's <regex> (Perfetto's src/base/regex). lfnet records no trace, so re2 stays out.
+enable_perfetto_re2 = false

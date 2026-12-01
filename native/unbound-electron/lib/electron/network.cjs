@@ -18,6 +18,9 @@
 // requests go direct), Chromium's TLS stack (BoringSSL: Node's OpenSSL makes the connection, as it is), client hints
 // (Sec-CH-UA: the engine has no navigator.userAgentData to agree with), and Upgrade-Insecure-Requests (the engine
 // does not honour the CSP directive the header says it honours).
+//
+// The requests go through Node's own http, https and http2 (send), or through Chromium's own network when the process
+// chose it (lib/electron/cronet.cjs, docs/cronet.md: the lilyframe_cronet package, LILYFRAME_CRONET, LILYFRAME_NETWORK).
 
 const http = require('node:http');
 const https = require('node:https');
@@ -27,6 +30,7 @@ const tls = require('node:tls');
 const zlib = require('node:zlib');
 const { PassThrough, Transform } = require('node:stream');
 const { sameDomainOrHost } = require('./public-suffix.cjs');
+const cronet = require('./cronet.cjs');
 
 /**
  * The ports Chromium refuses to connect to, whatever the scheme (net/base/port_util.cc's kRestrictedPorts: Fetch's bad
@@ -68,6 +72,8 @@ function failure(name) {
 
 /** The error codes of a failed fetch (Node's: its cause, or the causes of an AggregateError), as Chromium's. */
 function netError(e) {
+  // Chromium's network names its failures itself.
+  if (e && e.netError) return e.netError;
   const causes = [];
   for (let c = e; c && causes.length < 8; c = c.cause) {
     causes.push(c);
@@ -272,6 +278,11 @@ function isLocalhost(u) {
   const host = u.hostname.toLowerCase().replace(/\.$/, '');
   if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]') return true;
   return /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
+/** The app's folder, where its froglet.fletproj may list lilyframe_cronet (read once, on the first request). */
+function appFolder() {
+  return require('./app.cjs').app.getAppPath();
 }
 
 /**
@@ -751,7 +762,39 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
 }
 
 /**
- * One request over the network, as Chromium's network stack sends it: over HTTP/2 when the server picks it by ALPN
+ * One request over the network: Chromium's own when the process chose it (lib/electron/cronet.cjs), else nodeSend's.
+ * Options and answers as nodeSend's. Chromium's network makes the connection and writes Host, Connection and
+ * Content-Length itself, refuses an unsafe port or a scheme other than http's (ERR_UNSAFE_PORT,
+ * ERR_DISALLOWED_URL_SCHEME), and reads a reload's Cache-Control and Pragma as its HTTP cache reads them
+ * (http_cache_transaction.cc's special headers): `cache` becomes those headers. Its body comes whole from the network
+ * service, so with `stream` it is handed over as a stream once whole, and the request's timeout
+ * (STREAM_HEADERS_TIMEOUT_MS) covers all of it.
+ */
+async function send(url, init = {}) {
+  const chosen = await cronet.network(appFolder);
+  if (chosen.kind === 'unavailable') throw Object.assign(new Error(`Chromium's network is required and cannot be used (${chosen.why})`), { netError: failure('FAILED') });
+  if (chosen.kind !== 'cronet') return nodeSend(url, init);
+  const { cache = null, stream = false, signal = null, ...rest } = init;
+  if (signal && signal.aborted) throw abortedError();
+  const own = rest.headers || {};
+  const has = (name) => Object.keys(own).some((k) => k.toLowerCase() === name && own[k] != null);
+  const reload = {};
+  if (cache === 'bypass' && !has('pragma')) reload.Pragma = 'no-cache';
+  if (cache === 'bypass' && !has('cache-control')) reload['Cache-Control'] = 'no-cache';
+  if (cache === 'validate' && !has('cache-control')) reload['Cache-Control'] = 'max-age=0';
+  const headers = { ...reload, ...own };
+  const answer = await cronet.send(chosen.service, url, { ...rest, headers, signal, timeoutMs: stream ? STREAM_HEADERS_TIMEOUT_MS : REQUEST_TIMEOUT_MS });
+  if (!stream) return answer;
+  const { bytes, ...head } = answer;
+  const upper = String(rest.method || 'GET').toUpperCase();
+  if (upper === 'HEAD' || answer.status === 204 || answer.status === 304) return { ...head, stream: null };
+  const body = new PassThrough();
+  body.end(bytes);
+  return { ...head, stream: body };
+}
+
+/**
+ * One request over Node's own http, https and http2, as Chromium's network stack sends it: over HTTP/2 when the server picks it by ALPN
  * (one connection per origin, shared), else HTTP/1.1 on a connection kept alive; with exactly the headers given (after
  * Host, Connection, Content-Length and a reload's Cache-Control: `cache` 'validate' or 'bypass', wireHeaders), its
  * redirects not followed (respond follows them, through the session). A request on a connection the server had closed
@@ -762,7 +805,7 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
  * requests: net.fetch, net.request), it answers as soon as the headers come, its body a Readable `stream` for `bytes`
  * (streamAnswerOf), as Electron's net streams a response.
  */
-async function send(url, { method = 'GET', headers = {}, body = null, cache = null, signal = null, stream = false } = {}, again = false) {
+async function nodeSend(url, { method = 'GET', headers = {}, body = null, cache = null, signal = null, stream = false } = {}, again = false) {
   const u = new URL(url);
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw Object.assign(new Error(`not an address of the web: ${url}`), { code: 'ERR_UNKNOWN_URL_SCHEME' });
   if (u.port !== '' && RESTRICTED_PORTS.has(Number(u.port))) throw Object.assign(new Error(`bad port: ${url}`), { code: 'ERR_UNSAFE_PORT' });
@@ -791,7 +834,7 @@ async function send(url, { method = 'GET', headers = {}, body = null, cache = nu
       if (probing.get(origin) === sent) probing.delete(origin);
     }
   } catch (e) {
-    if (!again && e && e.unboundStale && !(signal && signal.aborted)) return send(url, { method, headers, body, cache, signal, stream }, true);
+    if (!again && e && e.unboundStale && !(signal && signal.aborted)) return nodeSend(url, { method, headers, body, cache, signal, stream }, true);
     throw e;
   }
 }
