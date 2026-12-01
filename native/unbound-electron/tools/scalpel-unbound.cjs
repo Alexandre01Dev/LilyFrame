@@ -18,6 +18,8 @@
 //     heaps written to <scratch>/heaps for scalpel;
 //   - it is a process group of its own: stopping it ends the main process, its FrogLight windows and anything they
 //     started, then the scratch folder is deleted. Whatever is still running when this process exits is killed then;
+//   - what it said, and its windows' reports, are kept once it stops, outside the scratch folder (keepLines,
+//     keepReports: <logs>/<app>-<date>-<time>-XXXXXX, the newest ten runs);
 //   - VS Code is isolated further (vscodeIsolation): its home alone would not keep it off the user's VS Code, which it
 //     finds by its data folders and shared storage. It runs as a portable VS Code, its user data, extensions and shared
 //     data (Recently Opened) in folders of its own in the scratch folder, with settings that keep it from updating
@@ -230,9 +232,91 @@ function killGroup(pid, signal) {
   }
 }
 
+// ---- a run's log, kept once it stops ----
+//
+// A run's scratch folder goes when it stops, and its window's log box with scalpel. What it said (scalpel's lines and
+// the app's output, its pages' console among them) is written as it comes to <logs>/<app>-<date>-<time>-XXXXXX/run.log,
+// and its windows' and isolates' reports (<scratch>/heaps: how each window drew its frames, the V8 heaps) are copied to
+// its reports/ folder as it stops, so that a run is read after it, a crash or a stall included. <logs> is SCALPEL_LOGS,
+// or scalpel-logs in the system's temporary folder; the newest KEPT_LOGS runs are kept there.
+
+const KEPT_LOGS = 10;
+const KEPT_REPORT_BYTES = 16 * MIB;
+const LOG_FOLDER = /-\d{8}-\d{6}-[A-Za-z0-9]{6}$/;
+
+/** Where runs' logs are kept: SCALPEL_LOGS, or scalpel-logs in the system's temporary folder. */
+function logsBase(env = process.env) {
+  return env.SCALPEL_LOGS || path.join(os.tmpdir(), 'scalpel-logs');
+}
+
+/**
+ * A new folder for a run's log under `base`, named after the app (`name`) and `now`; of the folders named so already
+ * there, the oldest beyond KEPT_LOGS - 1 deleted (nothing else in `base` is touched).
+ */
+function makeLogFolder(base, name, now = new Date()) {
+  fs.mkdirSync(base, { recursive: true });
+  const two = (n) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+  const safe = String(name || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+/, '').slice(0, 60) || 'app';
+  const dir = fs.mkdtempSync(path.join(base, `${safe}-${stamp}-`));
+  const older = [];
+  for (const entry of fs.readdirSync(base)) {
+    const full = path.join(base, entry);
+    if (full === dir || !LOG_FOLDER.test(entry)) continue;
+    try {
+      const st = fs.lstatSync(full);
+      if (st.isDirectory()) older.push({ full, at: st.mtimeMs });
+    } catch {}
+  }
+  older.sort((a, b) => a.at - b.at);
+  for (const { full } of older.slice(0, Math.max(0, older.length - (KEPT_LOGS - 1)))) {
+    try {
+      fs.rmSync(full, { recursive: true, force: true });
+    } catch {}
+  }
+  return dir;
+}
+
+/** Lines appended to a run's kept log, each after the time it was heard (HH:MM:SS.mmm); nothing when it has none. */
+function keepLines(run, list, now = new Date()) {
+  if (!run.log || !list.length) return;
+  const two = (n) => String(n).padStart(2, '0');
+  const at = `${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}.${String(now.getMilliseconds()).padStart(3, '0')}`;
+  try {
+    fs.appendFileSync(path.join(run.log, 'run.log'), list.map((l) => `${at} ${l}\n`).join(''));
+  } catch {}
+}
+
+/** A run's reports (<scratch>/heaps: its windows' and isolates' JSON files) copied to its kept log's reports/ folder. */
+function keepReports(run) {
+  if (!run.log || !run.dir) return;
+  const heaps = path.join(run.dir, 'heaps');
+  let names = [];
+  try {
+    names = fs.readdirSync(heaps).filter((n) => n.endsWith('.json'));
+  } catch {
+    return;
+  }
+  if (!names.length) return;
+  const out = path.join(run.log, 'reports');
+  try {
+    fs.mkdirSync(out, { recursive: true });
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    try {
+      const from = path.join(heaps, name);
+      const st = fs.lstatSync(from);
+      if (st.isFile() && st.size <= KEPT_REPORT_BYTES) fs.copyFileSync(from, path.join(out, name));
+    } catch {}
+  }
+}
+
 function cleanup(run) {
   clearTimeout(run.timer);
   runs.delete(run.id);
+  keepReports(run);
   // (The home first when it is a folder of its own: <scratch>/home is only a link to it.)
   for (const dir of [run.home, run.dir]) {
     if (!dir) continue;
@@ -313,8 +397,15 @@ function lines(stream, give) {
  * process's by default).
  */
 async function start({ id, bundle, settings = null, vscode = false }, dispatch, { env = process.env } = {}) {
-  const say = (...text) => dispatch({ type: 'unbound-log', id, lines: text });
-  const run = { id, dir: null, home: null, child: null, pid: null, stopped: false, timer: null };
+  const run = { id, dir: null, home: null, log: null, child: null, pid: null, stopped: false, timer: null };
+  // (What the run says, and what the app's output says, kept in its log as it is told: keepLines.)
+  const tell = (event) => {
+    if (event.type === 'unbound-log') keepLines(run, event.lines);
+    else if (event.type === 'unbound-failed') keepLines(run, [`failed: ${event.message}`]);
+    else if (event.type === 'unbound-exit') keepLines(run, [`exited: code ${event.code}, signal ${event.signal}${event.stopped ? ', stopped' : ''}`]);
+    dispatch(event);
+  };
+  const say = (...text) => tell({ type: 'unbound-log', id, lines: text });
   runs.set(id, run);
   if (!exitHooked) {
     exitHooked = true;
@@ -323,6 +414,12 @@ async function start({ id, bundle, settings = null, vscode = false }, dispatch, 
   try {
     const source = probe(bundle);
     if (source.problem) throw new Error(source.problem);
+    try {
+      run.log = makeLogFolder(logsBase(env), path.basename(String(bundle), '.app'));
+      say(`its log, kept once it stops: ${run.log}`);
+    } catch (error) {
+      say(`its log is not kept: ${error && error.message ? error.message : error}`);
+    }
     // (FrogLight, the engine and the JS bridge are found before HOME moves: lib/froglight.cjs looks in the home folder.)
     const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
     const binaries = { UNBOUND_ELECTRON_FROGLIGHT: froglightPath(), FROG_ENGINE: enginePath(), FROG_JSBRIDGE: bridgePath() };
@@ -357,25 +454,25 @@ async function start({ id, bundle, settings = null, vscode = false }, dispatch, 
     const child = spawn(process.execPath, [LAUNCHER, app, ...isolated.args], { cwd: home, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     run.child = child;
     run.pid = child.pid;
-    lines(child.stdout, (l) => dispatch({ type: 'unbound-log', id, lines: l }));
-    lines(child.stderr, (l) => dispatch({ type: 'unbound-log', id, lines: l }));
+    lines(child.stdout, (l) => tell({ type: 'unbound-log', id, lines: l }));
+    lines(child.stderr, (l) => tell({ type: 'unbound-log', id, lines: l }));
     child.on('error', (error) => {
-      dispatch({ type: 'unbound-failed', id, message: `unbound-electron did not start: ${error.message}` });
+      tell({ type: 'unbound-failed', id, message: `unbound-electron did not start: ${error.message}` });
       cleanup(run);
     });
     child.on('exit', (code, signal) => {
       // (What the main process started and left behind, its windows among them, goes with it.)
       killGroup(run.pid, 'SIGKILL');
-      dispatch({ type: 'unbound-exit', id, code, signal, stopped: run.stopped });
+      tell({ type: 'unbound-exit', id, code, signal, stopped: run.stopped });
       cleanup(run);
     });
     if (child.pid) {
       say(`started on unbound-electron: pid ${child.pid}, home ${shortPath(home)}`);
-      dispatch({ type: 'unbound-started', id, pid: child.pid, dir: run.dir, home });
+      tell({ type: 'unbound-started', id, pid: child.pid, dir: run.dir, home, log: run.log });
     }
   } catch (error) {
     cleanup(run);
-    dispatch({ type: 'unbound-failed', id, message: error && error.message ? error.message : String(error) });
+    tell({ type: 'unbound-failed', id, message: error && error.message ? error.message : String(error) });
   }
 }
 
@@ -409,4 +506,4 @@ function running() {
   return [...runs.values()].map(({ id, pid, dir }) => ({ id, pid, dir }));
 }
 
-module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, vscodeIsolation, VSCODE_SETTINGS, homeBase, makeHome, start, stop, stopAll, running };
+module.exports = { readAsar, asarEntries, asarSize, extractAsar, probe, freeBytes, runEnv, vscodeIsolation, VSCODE_SETTINGS, homeBase, makeHome, logsBase, makeLogFolder, keepLines, KEPT_LOGS, start, stop, stopAll, running };

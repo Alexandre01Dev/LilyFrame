@@ -903,6 +903,10 @@ What is not done, and what differs from Chromium:
   `webRequest` and the session's cookies see the page's requests was not looked into.
 - **No Opaque Response Blocking.** A `no-cors` img's answer of another origin reaches the JS bridge whatever its type,
   for its decoder (where Chromium's ORB keeps HTML, JSON and the like from the renderer); the page reads none of it.
+- **An img of another origin shows nothing in its box.** In a page from the web and in its iframes, an `<img>` whose
+  address is of another origin loads for the page's scripts (its natural size, `complete`, drawn into a canvas), but
+  FrogLight draws nothing in its box; one of the page's own origin is drawn. Seen on 2026-12-01 in a hidden window's
+  capture (page `http://127.0.0.1:P`, image `http://127.0.0.1:Q`, the image fetched twice); not fixed yet.
 
 **The system's web view is something else.** FrogLight shows an iframe at a web address through the platform's web
 view in one case (`froglight/src/webview.rs`, the `lilyframe_webview` module, `native/lilyframe-webview`). That module
@@ -1500,7 +1504,8 @@ has less):
   two trees compared, then split into two trees side by side (each side its own lines, Tab, a click, the pivot and the
   measure shared, both sampled), a tree asked for in a pane of its own and adopted there, auto,
   the JSON saved, back and quit, the terminal given back; an unbound run's home under `/tmp`, short enough for a
-  socket an app makes in its caches (Bitwarden); the hardware's parsers (`proc_pid_rusage` read through
+  socket an app makes in its caches (Bitwarden); an unbound run's log and reports kept once it stops, each line timed,
+  the newest ten runs only; the hardware's parsers (`proc_pid_rusage` read through
   JavaScript for Automation, ioreg's GPU clients, `nettop`) and their rates; processes picked by hand and compared; a
   FrogLight window's frames; the window's name, title bar and icon; the experimental unbound run on a fake Electron app,
   its settings chosen by key, click and typing, passed to its windows' FrogLight and its main process (the app saying
@@ -2035,7 +2040,11 @@ whatever touches the machine (`ps`, a sample, a file) is only asked for, so the 
   the split buttons. A screen shown anew starts at its top, and the language's menu opens over the panes. Not in the
   terminal.
 - **Experimental** (`x`, on an Electron app): the app started a second time on unbound-electron, from its own bundle,
-  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. VS Code
+  with a scratch home and profile, and compared with itself (`tools/scalpel-unbound.cjs`); `q` stops that run. What
+  it says (scalpel's lines and the app's output, its pages' console among them) is written as it comes to
+  `<logs>/<app>-<date>-<time>-XXXXXX/run.log`, each line after its time, and its windows' and isolates' reports are
+  copied to `reports/` there as it stops, so a run is read after it, a crash or a stall included. `<logs>` is
+  `SCALPEL_LOGS`, or `scalpel-logs` in the system's temporary folder; the newest ten runs are kept. VS Code
   is kept further apart, as its confirmation says (`vscodeIsolation`): it runs portable (`VSCODE_PORTABLE`), with
   `--user-data-dir`, `--extensions-dir` and `--shared-data-dir`, all in the run's scratch folder, no extension, and
   user settings that turn off its updates, its extensions' and its telemetry; nothing of the user's VS Code is read.
