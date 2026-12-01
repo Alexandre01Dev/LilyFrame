@@ -1,27 +1,76 @@
 # A page's logic in Froglet
 
-Step one of Froglet in LilyFrame. A page's pure logic is written in Froglet and run by the host (`lilyframe-host`,
-hence FrogLight) in place of JavaScript. Its parts are state, functions, timers, event handlers and messages to the
-host. HTML generation and MOSS are not in this step (see [What comes next](#what-comes-next)). The code is
-`native/lilyframe-host/src/froglet.rs`; the example is `examples/FrogletPageLogic`.
+A page's logic in Froglet is a script beside a plain HTML and CSS page, as JavaScript is: the page's structure is its
+HTML file, its look its CSS, and `logic.flet` finds elements, changes their text, classes and attributes, clones
+`<template>`s and listens to events with function values, under the web's names (std.dom, the C# repository's
+Docs/froglet/dom.md). The host (`lilyframe-host`, hence FrogLight) runs it natively in place of JavaScript; the same
+file builds for a browser (`frog build --target web`). The code is `native/lilyframe-host/src/froglet.rs` (the world,
+its loading and trust) and `native/lilyframe-host/src/froglet/dom.rs` (the page the script works on); the examples
+are `native/lilyframe-host/tests/froglet_dom/todo` and scalpel v3 (`native/unbound-electron/tools/scalpel-window`).
 
-## Why this shape
+```html
+<ul id="list"></ul>
+<button id="add" type="button">Add</button>
+<template id="item"><li class="item"><span class="label"></span></li></template>
+<script type="application/froglet" src="logic.flet"></script>
+```
 
-- **One host (H4).** The logic plugs in where a page's JavaScript does: a `JsWorld` (`scripts.rs`). Hit-testing,
-  timers pumped at each frame, the DOM's changes compiled into the page, the console and an unbound-electron app's
-  IPC are the host's code already, so none of it is written twice. FrogLight picks `FrogletWorld` instead of the JS
-  bridge when the page names Froglet logic (`native/froglight/src/js.rs`, `JsBridge::froglet`).
-- **A batch per call (H4.7).** One call into the logic per event, timer or message, which returns all its effects
-  as one text. There is never a call per element. An event that reaches no element naming a handler costs no call:
-  the host walks the DOM, not the logic.
-- **Froglet's own C ABI.** The logic is built with `frog build --lib` (C# repository, `Docs/froglet/c-abi.md`,
-  ABI 1). The host needs nothing new from Froglet's compiler: four exported functions that take and return Strings.
-- **Effects as data.** The logic never touches host memory or the DOM. It returns lines that the host checks and
-  applies, so the host is the only one that writes the page, and it bounds what a call can do.
-- **Measurable against JS.** `examples/FrogletPageLogic/js-twin` is the same page with the same logic in
-  JavaScript, run by the JS bridge, so both can be timed on one host (see [Measurements](#measurements)).
+```froglet
+include std.dom;
 
-## The contract
+export fun start() {
+    document.getElementById("add").addEventListener("click", fun(e: Event) {
+        const row = document.getElementById("item").content.cloneNode(true);
+        row.querySelector(".label").textContent = "New item";
+        document.getElementById("list").append(row);
+    });
+}
+```
+
+Markup is never built in strings, and the script never returns effect text: the older contract below (effects returned
+by `handle`, `timer`, `message`) still runs, for the pages written for it, but new pages are scripts.
+
+## The page script (std.dom)
+
+- **The library.** `frog build --lib logic.flet -o .lily/froglet` (Froglet's C ABI 2) exports `<prefix>_start()` and,
+  because the logic includes std.dom, `<prefix>_dom_attach`, `_dom_dispatch` and `_dom_message`. The host loads it
+  under the `froglet-native` grant only, as before ([Trust](#trust-part-h)).
+- **One host function.** Every page call the script makes (`getElementById`, `textContent = …`, `classList.add`,
+  `append`, `addEventListener`…) is one call of the host's function (`dom::dom_host`), which answers on the world's
+  copy of the page (`FrogletWorld::nodes`, built from `__lily_load`) and records each change the page must see as the
+  JS bridge does (`__lily_mutations`: `attr`, `prop`, `text`, `data`, `insert`, `remove`). Nodes the script makes
+  live in the world, out of the page, until it puts them in.
+- **Events as a browser's.** The host's input becomes the page's events, dispatched at their target and bubbling to
+  the document and the window: `pointerdown`/`mousedown`, `pointerup`/`mouseup`, `click` (`detail` 1 or 2) and
+  `dblclick`, `pointermove`/`mousemove`, `wheel`, `pointerleave`/`mouseleave` (on the root, not bubbling),
+  `keydown`/`keyup` on what has the focus (the body when nothing has), `beforeinput` for typed text (cancel it and the
+  field does not type it), `change` with the control's value, `resize` on the window. A press released off the page
+  ends on the body, so that a drag the script follows ends. An event that reaches no listener costs no call.
+- **Timers and messages.** `setTimeout`/`setInterval` are the host's timers, pumped at each frame; `onMessage`
+  listeners hear what the host sends the page (an unbound-electron app's main process, `webContents.send`), and
+  `send(channel, payload)` goes to the main process's `ipcMain` (else the standard output).
+- **Checked as on the web.** Each call is checked as the web build's runtime checks it: no `on…` or `srcdoc`
+  attribute, no `javascript:`, `vbscript:` or non-raster `data:` URL, no script URL or CSS expression in a style, no
+  script, frame, plug-in, base, meta, link, style, title or SVG animation made or put in the page, no children or text
+  for a script, style, frame or title (`dom::check_attribute`, `DOM_REFUSED_ELEMENTS`, `DOM_REFUSED_PARENTS`). Bounded:
+  500,000 nodes, trees 512 deep (200 for one insertion), 4,096 timers, 262,144 listeners, 16 MiB of text a call, 64 MiB
+  of changes a turn, 20 million steps of work for one call into the script. A refusal fails the listener that asked
+  (FLET3305, FLET3304 for a node the world does not have, FLET3306 past a bound), which the console reports; the page
+  goes on, as a browser reports a listener's exception.
+- **Nodes out of the page.** The host cannot see which handles the script still holds: past 50,000 nodes out of the
+  page, the ones out the longest are let go at the end of a call (a later use fails with FLET3304).
+- **Selectors.** `*`, types, `#id`, `.class`, attribute tests, `:first-child`, `:last-child`, `:only-child`,
+  `:empty`, `:checked`, `:disabled`, `:enabled`, `:not()`, the four combinators and lists; others are refused.
+
+Tests: `native/lilyframe-host/tests/froglet_dom.rs` runs the todo page's script natively and compares what it prints
+(console, messages, the page's tree at each dump) line for line with what the web build printed on a small DOM for Node
+(the C# repository's Tests/Froglet.Js.Tests/Web/dom); `froglet::dom`'s unit tests drive the host function directly:
+the checks, the bounds, and random calls on random pages whose change records, replayed alone, must give the world's
+page after every call.
+
+## The older contract: effects
+
+### The contract
 
 A page names its logic with one script element:
 

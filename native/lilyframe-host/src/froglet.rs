@@ -66,9 +66,11 @@
 //! approved), never because it sits beside the content; without the grant the page's logic does not run at all (the
 //! host says so). Untrusted Froglet is the C# side's to run on its VM (or WASM), never here (plan, part H).
 
+pub mod dom;
+
 use crate::json::{self, Json};
 use crate::scripts::JsWorld;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,8 +79,9 @@ use std::time::{Duration, Instant};
 
 /// The `type` of the script element that names a page's Froglet logic.
 pub const SCRIPT_TYPE: &str = "application/froglet";
-/// Froglet's C ABI this host speaks (`<prefix>_abi_version`).
-pub const ABI_VERSION: i32 = 1;
+/// Froglet's C ABI this host speaks (`<prefix>_abi_version`): 2, which adds a page script's exports (`dom`); a library of
+/// ABI 1 (effects only) is taken too, its exports being the same.
+pub const ABI_VERSION: i32 = 2;
 /// The most effects text one call may return.
 pub const MAX_EFFECT_BYTES: usize = 1 << 20;
 /// The most effects one call may return.
@@ -312,6 +315,12 @@ pub struct Library {
     handle_event: Option<HandleEventFn>,
     timer: Option<TimerFn>,
     message: Option<MessageFn>,
+    /// A page script's exports (std.dom, ABI 2): its page attached, a listener called, a message given; its start
+    /// returns no effects.
+    dom_attach: Option<dom::AttachFn>,
+    dom_dispatch: Option<dom::DispatchFn>,
+    dom_message: Option<dom::DomMessageFn>,
+    start_void: Option<dom::StartVoidFn>,
     /// Whether a world holds its runtime (Froglet's ABI: one runtime at a time).
     in_use: AtomicBool,
     /// How long loading it took.
@@ -352,9 +361,11 @@ fn open(path: &Path, prefix: &str) -> Result<Library, String> {
     unsafe {
         let abi: AbiFn = std::mem::transmute::<*mut c_void, AbiFn>(need("abi_version")?);
         let version = abi();
-        if version != ABI_VERSION {
-            return Err(format!("froglet: {} speaks Froglet's C ABI {version}, this host {ABI_VERSION}", path.display()));
+        if version != ABI_VERSION && version != 1 {
+            return Err(format!("froglet: {} speaks Froglet's C ABI {version}, this host {ABI_VERSION} (and 1)", path.display()));
         }
+        let dom_attach = if version >= 2 { sym("dom_attach").map(|p| std::mem::transmute::<*mut c_void, dom::AttachFn>(p)) } else { None };
+        let page = dom_attach.is_some();
         Ok(Library {
             path: path.to_path_buf(),
             create: std::mem::transmute::<*mut c_void, CreateFn>(need("runtime_create")?),
@@ -367,6 +378,10 @@ fn open(path: &Path, prefix: &str) -> Result<Library, String> {
             handle_event: sym("handleEvent").map(|p| std::mem::transmute::<*mut c_void, HandleEventFn>(p)),
             timer: sym("timer").map(|p| std::mem::transmute::<*mut c_void, TimerFn>(p)),
             message: sym("message").map(|p| std::mem::transmute::<*mut c_void, MessageFn>(p)),
+            dom_attach,
+            dom_dispatch: if page { Some(std::mem::transmute::<*mut c_void, dom::DispatchFn>(need("dom_dispatch")?)) } else { None },
+            dom_message: if page { Some(std::mem::transmute::<*mut c_void, dom::DomMessageFn>(need("dom_message")?)) } else { None },
+            start_void: if page { Some(std::mem::transmute::<*mut c_void, dom::StartVoidFn>(need("start")?)) } else { None },
             in_use: AtomicBool::new(false),
             load_time: started.elapsed(),
         })
@@ -788,6 +803,11 @@ pub struct FrogletWorld {
     viewport: Option<(f64, f64)>,
     /// The messages sent to the host (`send`), the last 256: for tests and the standard output.
     sent: Vec<(String, String)>,
+    /// What the logic wrote on the console and sent, in order (`log: …`, `error: …`, `warn: …`, `send: channel payload`),
+    /// the last 1,024 lines: for the differential tests against the web build.
+    transcript: VecDeque<String>,
+    /// A page script's state (std.dom), when the library is one.
+    dom: Option<dom::DomState>,
     stats: Stats,
 }
 
@@ -810,7 +830,12 @@ impl FrogletWorld {
             lib.in_use.store(false, Ordering::Release);
             return Err(format!("froglet: the logic's top-level code failed: {why}"));
         }
-        Ok(FrogletWorld {
+        Ok(FrogletWorld::from_parts(lib, rt, create))
+    }
+
+    /// A world on a library's runtime already made.
+    fn from_parts(lib: &'static Library, rt: *mut c_void, create: Duration) -> FrogletWorld {
+        FrogletWorld {
             lib,
             rt,
             nodes: HashMap::new(),
@@ -829,8 +854,10 @@ impl FrogletWorld {
             started: false,
             viewport: None,
             sent: Vec::new(),
+            transcript: VecDeque::new(),
+            dom: lib.dom_attach.map(|_| dom::DomState::default()),
             stats: Stats { load: lib.load_time, create, ..Stats::default() },
-        })
+        }
     }
 
     pub fn stats(&self) -> Stats {
@@ -840,6 +867,23 @@ impl FrogletWorld {
     /// The messages the logic sent the host (`send`) when no app's main process took them, the last 256.
     pub fn sent(&self) -> &[(String, String)] {
         &self.sent
+    }
+
+    /// What the logic wrote on the console and sent, in order, the last 1,024 lines (`log: …`, `send: channel payload`).
+    pub fn transcript(&self) -> Vec<String> {
+        self.transcript.iter().cloned().collect()
+    }
+
+    /// Whether the library is a page script (std.dom) rather than a logic returning effects.
+    pub fn is_page_script(&self) -> bool {
+        self.dom.is_some()
+    }
+
+    fn note(&mut self, line: String) {
+        if self.transcript.len() == 1024 {
+            self.transcript.pop_front();
+        }
+        self.transcript.push_back(line);
     }
 
     /// The page's clock now, as the last pump gave it plus the time since.
@@ -1281,6 +1325,13 @@ impl FrogletWorld {
             return Ok(());
         }
         self.viewport = Some((w, h));
+        // (A page script hears it on the window, as a browser's resize.)
+        if self.dom.is_some() {
+            if self.started {
+                self.fire(None, dom::Ev { kind: "resize".into(), ..dom::Ev::default() }, false);
+            }
+            return Ok(());
+        }
         if self.started
             && let Some(r) = self.body()
         {
@@ -1575,6 +1626,7 @@ impl FrogletWorld {
     }
 
     fn console(&mut self, level: &str, text: &str) {
+        self.note(format!("{level}: {text}"));
         let arg = format!("[{},{}]", json::quote(level), json::quote(text));
         // (Outside a call of the host's scripts there is no console: the standard error has it.)
         if crate::scripts::host_op("console", &arg).is_none() && !crate::scripts::in_call() {
@@ -1583,6 +1635,7 @@ impl FrogletWorld {
     }
 
     fn send(&mut self, channel: String, payload: String) {
+        self.note(format!("send: {channel} {payload}"));
         if crate::electron::active() {
             let message = format!("{{\"t\":\"send\",\"ch\":{},\"a\":[{}]}}", json::quote(&channel), json::quote(&payload));
             crate::electron::send_from_page(&message);
@@ -1622,6 +1675,10 @@ impl FrogletWorld {
     }
 
     fn message(&mut self, channel: &str, payload: &str) -> Result<(), String> {
+        if self.dom.is_some() {
+            self.dom_message(channel, payload);
+            return Ok(());
+        }
         let Some(message) = self.lib.message else { return Ok(()) };
         let rt = self.rt;
         self.invoke(|out| unsafe {
@@ -1643,6 +1700,7 @@ impl FrogletWorld {
         for (at, id) in due {
             // (Cancelled or set again by a timer before it: not this one any more.)
             let Some(i) = self.timers.iter().position(|t| t.id == id && t.due == at) else { continue };
+            let repeats = self.timers[i].every.is_some();
             match self.timers[i].every {
                 // (A late repeat goes on from now: no burst to catch up.)
                 Some(every) => self.timers[i].due = if at + every > now { at + every } else { now + every },
@@ -1650,7 +1708,9 @@ impl FrogletWorld {
                     self.timers.remove(i);
                 }
             }
-            if let Some(timer) = self.lib.timer {
+            if self.dom.is_some() {
+                self.dom_timer(id, repeats);
+            } else if let Some(timer) = self.lib.timer {
                 let rt = self.rt;
                 // SAFETY: the runtime this world holds; where to write the result.
                 if let Err(e) = self.invoke(|out| unsafe { timer(rt, id, out) }) {
@@ -1669,7 +1729,9 @@ impl FrogletWorld {
         if !self.later.is_empty() {
             return format!("{:.3}", self.clock.0);
         }
-        self.timers.iter().map(|t| t.due).min_by(f64::total_cmp).map(|d| format!("{d:.3}")).unwrap_or_default()
+        // (Rounded up: a pump at the time written must find the timer due, or a host pumping at each `next` would wait
+        // forever for a timer a fraction of a microsecond later.)
+        self.timers.iter().map(|t| t.due).min_by(f64::total_cmp).map(|d| format!("{:.3}", (d * 1000.0).ceil() / 1000.0)).unwrap_or_default()
     }
 }
 
@@ -1703,6 +1765,22 @@ impl JsWorld for FrogletWorld {
             "__lily_load" => {
                 self.clock = (0.0, Instant::now());
                 self.load_dom(arg).map(|_| String::new())
+            }
+            "__lily_run" if self.dom.is_some() => {
+                let started = self.dom_start();
+                self.collect();
+                started.map(|_| String::new())
+            }
+            "__lily_event" | "__lily_viewport" | "__lily_pump" | "__lily_message" | "__lily_plugin" if self.dom.is_some() => {
+                let out = match name {
+                    "__lily_event" => self.dom_event(arg),
+                    "__lily_viewport" => self.resized(arg).map(|_| String::new()),
+                    "__lily_pump" => self.pump(arg.trim().parse().unwrap_or(f64::NAN)),
+                    "__lily_message" => self.message("message", arg).map(|_| String::new()),
+                    _ => self.plugin(arg).map(|_| String::new()),
+                };
+                self.collect();
+                out
             }
             "__lily_run" => {
                 let (start, rt) = (self.lib.start, self.rt);
@@ -2275,30 +2353,14 @@ mod tests {
             handle_event: None,
             timer: None,
             message: None,
+            dom_attach: None,
+            dom_dispatch: None,
+            dom_message: None,
+            start_void: None,
             in_use: AtomicBool::new(false),
             load_time: Duration::ZERO,
         }));
-        let mut w = FrogletWorld {
-            lib,
-            rt: std::ptr::null_mut(),
-            nodes: HashMap::new(),
-            root: None,
-            by_html_id: HashMap::new(),
-            html_id: HashMap::new(),
-            handlers: HashMap::new(),
-            next_node: 1 << 24,
-            records: String::new(),
-            timers: Vec::new(),
-            later: Vec::new(),
-            clock: (0.0, Instant::now()),
-            pressed: None,
-            last_click: None,
-            prevented: false,
-            started: false,
-            viewport: None,
-            sent: Vec::new(),
-            stats: Stats::default(),
-        };
+        let mut w = FrogletWorld::from_parts(lib, std::ptr::null_mut(), Duration::ZERO);
         let load = r##"{"viewport":[800,600,1],"document":{"i":0,"t":"#document","a":{},"c":[{"i":1,"t":"html","a":{},"c":[
             {"i":2,"t":"head","a":{},"c":[{"i":3,"t":"style","a":{"id":"sheet"},"r":"b{}"}]},
             {"i":4,"t":"body","a":{"id":"body"},"c":[
@@ -2306,6 +2368,9 @@ mod tests {
               {"i":7,"t":"ul","a":{"id":"list"},"c":[]},
               {"i":8,"t":"textarea","a":{"id":"field"},"c":[]}]}]}]}}"##;
         w.load_dom(load).unwrap();
+        // (The root's data-platform and data-form-factor, written at each load since main's cf08ef09: the tests look at
+        // what the effects record after it.)
+        w.records.clear();
         w
     }
 

@@ -1,0 +1,2514 @@
+//! A page script's DOM (std.dom, the C# repository's Docs/froglet/dom.md): a library built from a logic that includes
+//! std.dom exports `<prefix>_dom_attach`, `_dom_dispatch` and `_dom_message` (Froglet's C ABI 2), and calls one
+//! function of the host's for everything it does on the page (`FrogletDomCall`: an operation, a receiver, texts and
+//! numbers). This module is that function: it answers on the world's copy of the page's nodes (`FrogletWorld::nodes`),
+//! records each change the page must see as the JS bridge records them (`__lily_mutations`: `attr`, `prop`, `text`,
+//! `insert`, `remove`), and keeps what a browser keeps for a script: listeners by target and type, timers, the
+//! message listeners, the events being dispatched.
+//!
+//! Every call is checked as the web build's runtime checks it (froglet-lib.js, chunk `fl`): no `on…` or `srcdoc`
+//! attribute, no `javascript:`, `vbscript:` or non-raster `data:` URL, no script URL or CSS expression in a style, no
+//! element of `DOM_REFUSED_ELEMENTS` made or put in the page, no child or text for one of `DOM_REFUSED_PARENTS`; and
+//! bounded: nodes (`MAX_DOM_NODES`), depth (`MAX_DOM_DEPTH`), timers, listeners, text, the change records, and the work
+//! one call into the logic may ask (`MAX_DOM_WORK`: nodes visited, selectors matched). A refusal is the logic's
+//! FLET3305, a node the world does not have FLET3304, a bound FLET3306: a failure of the listener that asked, which the
+//! console reports, as a browser reports a listener's exception.
+//!
+//! Nodes out of the page (made, cloned, taken out) stay the logic's to use: past `DETACHED_KEEP` of them, the ones out
+//! the longest are let go at the end of a call (a later use of one fails with FLET3304), since the host cannot see which
+//! handles the logic still holds.
+
+use super::{FrogletWorld, Later, MAX_MARKUP_DEPTH, MIN_INTERVAL_MS, Node, Timer, short};
+use crate::json::{self, Json};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::c_void;
+use std::time::Instant;
+
+/// One call of the logic on the page (the C ABI's `FrogletDomCall`).
+#[repr(C)]
+pub struct DomCall {
+    pub op: u32,
+    pub reserved: u32,
+    pub node: i64,
+    pub other: i64,
+    pub number: i64,
+    pub text: *const u8,
+    pub text_length: usize,
+    pub text2: *const u8,
+    pub text2_length: usize,
+}
+
+/// The host's answer (the C ABI's `FrogletDomResult`): its texts and nodes stay the world's until its next answer.
+#[repr(C)]
+pub struct DomResult {
+    pub status: i32,
+    pub has_text: i32,
+    pub value: i64,
+    pub text: *const u8,
+    pub text_length: usize,
+    pub nodes: *const i64,
+    pub node_count: usize,
+}
+
+pub(super) type HostFn = unsafe extern "C" fn(*mut c_void, *const DomCall, *mut DomResult);
+pub(super) type AttachFn = unsafe extern "C" fn(*mut c_void, Option<HostFn>, *mut c_void) -> i32;
+pub(super) type DispatchFn = unsafe extern "C" fn(*mut c_void, i64, i64) -> i32;
+pub(super) type DomMessageFn = unsafe extern "C" fn(*mut c_void, i64, *const u8, usize, *const u8, usize) -> i32;
+/// A page script's `start()`: no effects returned.
+pub(super) type StartVoidFn = unsafe extern "C" fn(*mut c_void) -> i32;
+
+/// The handles of the document and the window (an element's is its host id plus one: 0 is null).
+pub const DOCUMENT: i64 = 1 << 40;
+pub const WINDOW: i64 = DOCUMENT + 1;
+/// The most nodes the world holds, in the page and out of it.
+pub const MAX_DOM_NODES: usize = 500_000;
+/// The most work one call into the logic may ask of the page: nodes visited, selector steps.
+pub const MAX_DOM_WORK: u64 = 20_000_000;
+/// The most timers at once (the web build's bound).
+pub const MAX_DOM_TIMERS: usize = 4096;
+/// The most listeners added at once, all targets together.
+pub const MAX_DOM_LISTENERS: usize = 262_144;
+/// The longest text one call may give.
+pub const MAX_DOM_TEXT: usize = 16 << 20;
+/// The deepest the world's trees may nest.
+pub const MAX_DOM_DEPTH: usize = 512;
+/// The most change records one turn may leave for the host.
+pub const MAX_RECORD_BYTES: usize = 64 << 20;
+/// The longest selector.
+pub const MAX_SELECTOR: usize = 4096;
+/// How many nodes out of the page are kept before the oldest are let go (down to half).
+pub const DETACHED_KEEP: usize = 50_000;
+/// How many events stay readable after their dispatch.
+const KEPT_EVENTS: usize = 64;
+
+/// The elements a page script may not make or put in the page (the web build's `BT` is the same list): scripts (the
+/// logic is the page's only code), frames and plug-ins, what changes how the page is read or fetched, style sheets,
+/// the window's title, SVG's animations (they set attributes past the checks).
+pub const DOM_REFUSED_ELEMENTS: &[&str] = &[
+    "script", "iframe", "frame", "frameset", "object", "embed", "applet", "portal", "fencedframe", "base", "meta", "link",
+    "noscript", "style", "title", "set", "animate", "animatemotion", "animatetransform", "discard", "handler", "listener",
+];
+
+/// The elements that take no children or text from a script (the web build's `BP`).
+pub const DOM_REFUSED_PARENTS: &[&str] =
+    &["script", "style", "iframe", "frame", "frameset", "object", "embed", "applet", "noscript", "title"];
+
+/// Attributes whose value is a URL (by their local name: `xlink:href` is `href`); the web build's `URLA`.
+const DOM_URL_ATTRIBUTES: &[&str] = &[
+    "href", "src", "srcset", "imagesrcset", "action", "formaction", "poster", "data", "background", "cite", "ping",
+    "codebase", "manifest", "longdesc", "lowsrc", "dynsrc", "archive", "classid", "icon", "profile", "usemap",
+];
+
+/// Raster images a `data:` URL may hold.
+const RASTER: &[&str] = &["png", "jpeg", "gif", "webp", "bmp", "avif", "x-icon", "vnd.microsoft.icon"];
+
+/// Events that do not bubble.
+const NON_BUBBLING: &[&str] =
+    &["focus", "blur", "load", "unload", "scroll", "resize", "mouseenter", "mouseleave", "pointerenter", "pointerleave"];
+
+/// An event as the logic reads it.
+#[derive(Clone, Debug, Default)]
+pub struct Ev {
+    pub kind: String,
+    pub target: Option<i32>,
+    pub current: i64,
+    pub key: String,
+    pub code: String,
+    /// Shift, Control, Alt, Meta.
+    pub mods: [bool; 4],
+    pub x: i64,
+    pub y: i64,
+    pub button: i64,
+    pub dx: i64,
+    pub dy: i64,
+    pub data: Option<String>,
+    pub detail: i64,
+    pub repeat: bool,
+    pub cancelled: bool,
+    pub stopped: bool,
+}
+
+impl Ev {
+    /// An event of `kind` with what the host's `init` gives of it.
+    pub fn from_init(kind: &str, init: Option<&Json>) -> Ev {
+        let num = |k: &str| init.and_then(|i| i.get(k)).and_then(Json::num);
+        let flag = |k: &str| init.and_then(|i| i.get(k)).and_then(Json::boolean).unwrap_or(false);
+        let text = |k: &str| init.and_then(|i| i.get(k)).and_then(Json::str).map(str::to_string);
+        let round = |v: Option<f64>| v.filter(|v| v.is_finite()).map_or(0, |v| v.round().clamp(-1e15, 1e15) as i64);
+        Ev {
+            kind: kind.to_string(),
+            key: text("key").unwrap_or_default(),
+            code: text("code").unwrap_or_default(),
+            mods: [flag("shiftKey"), flag("ctrlKey"), flag("altKey"), flag("metaKey")],
+            x: round(num("clientX").or_else(|| num("x"))),
+            y: round(num("clientY").or_else(|| num("y"))),
+            button: round(num("button")),
+            dx: round(num("deltaX")),
+            dy: round(num("deltaY")),
+            data: text("data"),
+            detail: round(num("detail")),
+            repeat: flag("repeat"),
+            ..Ev::default()
+        }
+    }
+}
+
+/// What a page script keeps on the host's side.
+#[derive(Default)]
+pub struct DomState {
+    /// Listeners by target handle: (type, the logic's listener index).
+    listeners: HashMap<i64, Vec<(String, i64)>>,
+    registrations: usize,
+    /// onMessage's listeners.
+    messages: Vec<i64>,
+    /// The timers the logic set: id → its callback's listener index.
+    timer_listeners: HashMap<i64, i64>,
+    next_timer: i64,
+    events: HashMap<i64, Ev>,
+    event_order: VecDeque<i64>,
+    next_event: i64,
+    /// Each template's content (a fragment of copies of its children), made when first asked.
+    templates: HashMap<i32, i32>,
+    /// What the user typed or the logic set in a control (`value`), and a checkbox's checkedness.
+    values: HashMap<i32, String>,
+    checked: HashMap<i32, bool>,
+    /// Nodes out of the page, by the turn they left it or were made.
+    detached: HashMap<i32, u64>,
+    turn: u64,
+    collected_at: usize,
+    /// The last answer's text and nodes (the library reads them before its next call).
+    answer: String,
+    answer_nodes: Vec<i64>,
+    /// The work the current call into the logic asked (`MAX_DOM_WORK`).
+    work: Cell<u64>,
+}
+
+type Fail = (i32, String);
+
+fn refuse<T>(message: impl Into<String>) -> Result<T, Fail> {
+    Err((1, message.into()))
+}
+
+fn missing<T>(message: impl Into<String>) -> Result<T, Fail> {
+    Err((2, message.into()))
+}
+
+fn bound<T>(message: impl Into<String>) -> Result<T, Fail> {
+    Err((3, message.into()))
+}
+
+/// What a call answers.
+enum Answer {
+    Nothing,
+    Int(i64),
+    Bool(bool),
+    Node(Option<i64>),
+    Text(Option<String>),
+    Nodes(Vec<i64>),
+}
+
+fn handle(e: i32) -> i64 {
+    e as i64 + 1
+}
+
+fn node_of(h: i64) -> Option<i32> {
+    (1..=i32::MAX as i64 + 1).contains(&h).then(|| (h - 1) as i32)
+}
+
+/// The host's function the library calls for each of its page calls.
+///
+/// # Safety
+/// `context` is the world `with_page` attached, alive and not otherwise borrowed for the call into the library;
+/// `call` and `result` are the library's.
+pub(super) unsafe extern "C" fn dom_host(context: *mut c_void, call: *const DomCall, result: *mut DomResult) {
+    if context.is_null() || call.is_null() || result.is_null() {
+        return;
+    }
+    // SAFETY: the library's result, written here only.
+    let result = unsafe { &mut *result };
+    *result = DomResult { status: 1, has_text: 0, value: 0, text: std::ptr::null(), text_length: 0, nodes: std::ptr::null(), node_count: 0 };
+    // SAFETY: as the function's contract says.
+    let world = unsafe { &mut *(context as *mut FrogletWorld) };
+    // SAFETY: the library's call, read here only.
+    let call = unsafe { &*call };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.dom_call(call)));
+    let Some(dom) = world.dom.as_mut() else { return };
+    let answer = match outcome {
+        Ok(Ok(answer)) => answer,
+        Ok(Err((status, message))) => {
+            dom.answer = message;
+            result.status = status;
+            result.text = dom.answer.as_ptr();
+            result.text_length = dom.answer.len();
+            return;
+        }
+        Err(_) => {
+            dom.answer = "The page's host failed on this call.".into();
+            result.text = dom.answer.as_ptr();
+            result.text_length = dom.answer.len();
+            return;
+        }
+    };
+    result.status = 0;
+    match answer {
+        Answer::Nothing => {}
+        Answer::Int(v) => result.value = v,
+        Answer::Bool(v) => result.value = v as i64,
+        Answer::Node(v) => result.value = v.unwrap_or(0),
+        Answer::Text(Some(text)) => {
+            dom.answer = text;
+            result.has_text = 1;
+            result.text = dom.answer.as_ptr();
+            result.text_length = dom.answer.len();
+        }
+        Answer::Text(None) => {}
+        Answer::Nodes(nodes) => {
+            dom.answer_nodes = nodes;
+            result.nodes = dom.answer_nodes.as_ptr();
+            result.node_count = dom.answer_nodes.len();
+        }
+    }
+}
+
+/// Whether `name` is an attribute name a page script may set, and `value` a value it may give it (the web build's
+/// `attr`): Err with why not.
+pub fn check_attribute(name: &str, value: &str) -> Result<(), String> {
+    let valid = !name.is_empty()
+        && name.len() <= 256
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == ':')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'));
+    if !valid {
+        return Err(format!("'{}' is not an attribute name.", short(name)));
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("on") || lower == "srcdoc" {
+        return Err(format!("The attribute {name} is refused (event handler attributes and srcdoc)."));
+    }
+    let local = lower.rsplit(':').next().unwrap_or(&lower);
+    if DOM_URL_ATTRIBUTES.contains(&local) {
+        let url: String = value.chars().filter(|&c| c > ' ' && c != '\u{7f}').collect::<String>().to_ascii_lowercase();
+        let candidates: Vec<&str> = if local.ends_with("srcset") { url.split(',').collect() } else { vec![url.as_str()] };
+        for c in candidates {
+            let raster = c.strip_prefix("data:image/").is_some_and(|rest| {
+                RASTER.iter().any(|r| rest.strip_prefix(r).is_some_and(|after| after.starts_with(';') || after.starts_with(',')))
+            });
+            if c.starts_with("javascript:") || c.starts_with("vbscript:") || (c.starts_with("data:") && !raster) {
+                return Err(format!("The URL of {name} is refused (script and non-raster data: URLs)."));
+            }
+        }
+    }
+    if lower == "style" {
+        check_css(value)?;
+    }
+    Ok(())
+}
+
+/// A style's text a page script may give (the web build's `css`): no script URL, no CSS expression or binding.
+pub fn check_css(value: &str) -> Result<(), String> {
+    let lower = value.to_ascii_lowercase();
+    let followed = |word: &str, by: char| {
+        lower.match_indices(word).any(|(at, _)| lower[at + word.len()..].trim_start().starts_with(by))
+    };
+    if lower.contains("javascript:")
+        || lower.contains("vbscript:")
+        || lower.contains("-moz-binding")
+        || followed("expression", '(')
+        || followed("behavior", ':')
+    {
+        return Err("A style with a script URL or a CSS expression is refused.".into());
+    }
+    Ok(())
+}
+
+/// A CSS property's name: a custom property, or letters, digits and hyphens.
+fn css_property(name: &str) -> bool {
+    let body = name.strip_prefix("--").map(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    body.unwrap_or_else(|| {
+        let plain = name.strip_prefix('-').unwrap_or(name);
+        plain.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && plain.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }) && name.len() <= 256
+}
+
+fn is_space(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{c}' | '\r' | ' ')
+}
+
+impl FrogletWorld {
+    fn dom(&mut self) -> &mut DomState {
+        self.dom.as_mut().expect("a page script's world")
+    }
+
+    /// Work spent by the current call into the logic: Err past `MAX_DOM_WORK`, or when the change records outgrow theirs.
+    fn spend(&self, n: u64) -> Result<(), Fail> {
+        let Some(dom) = self.dom.as_ref() else { return Ok(()) };
+        let work = dom.work.get().saturating_add(n);
+        dom.work.set(work);
+        if work > MAX_DOM_WORK {
+            return bound(format!("The page's work for one call went past {MAX_DOM_WORK} steps."));
+        }
+        if self.records.len() > MAX_RECORD_BYTES {
+            return bound(format!("The page's changes went past {MAX_RECORD_BYTES} bytes in one turn."));
+        }
+        Ok(())
+    }
+
+    /// The document's node (the html element's parent), when the host gave one.
+    fn doc_node(&self) -> Option<i32> {
+        self.root.and_then(|r| self.nodes.get(&r)?.parent)
+    }
+
+    /// The top of the page's tree.
+    fn page_top(&self) -> Option<i32> {
+        self.doc_node().or(self.root)
+    }
+
+    fn top_of(&self, e: i32) -> i32 {
+        let mut at = e;
+        let mut steps = 0;
+        while let Some(p) = self.nodes.get(&at).and_then(|n| n.parent) {
+            at = p;
+            steps += 1;
+            if steps > MAX_DOM_DEPTH * 4 {
+                break;
+            }
+        }
+        at
+    }
+
+    fn in_page(&self, e: i32) -> bool {
+        self.nodes.contains_key(&e) && Some(self.top_of(e)) == self.page_top()
+    }
+
+    fn tag_of(&self, e: i32) -> Option<&str> {
+        self.nodes.get(&e).and_then(|n| n.tag.as_deref())
+    }
+
+    fn is_element(&self, e: i32) -> bool {
+        self.tag_of(e).is_some_and(|t| !t.starts_with('#')) && Some(e) != self.doc_node()
+    }
+
+    fn attr(&self, e: i32, name: &str) -> Option<&str> {
+        self.nodes.get(&e)?.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    /// A node of the world, by its handle. The document's own node is reached through DOCUMENT only: as a node, its
+    /// text could be set, and that would take out the page's root.
+    fn node_handle(&self, h: i64) -> Result<i32, Fail> {
+        let n = node_of(h).filter(|n| self.nodes.contains_key(n)).map_or_else(|| missing("The page has no such node (it was let go, or never was)."), Ok)?;
+        if Some(n) == self.doc_node() || self.tag_of(n) == Some("#document") {
+            return refuse("The document is not an element: use document.");
+        }
+        Ok(n)
+    }
+
+    /// An element of the world, by its handle.
+    fn element_handle(&self, h: i64) -> Result<i32, Fail> {
+        let e = self.node_handle(h)?;
+        if !self.is_element(e) && self.tag_of(e) != Some("#fragment") {
+            return refuse("This node is not an element.");
+        }
+        Ok(e)
+    }
+
+    /// The nodes under `e` in the tree's order (not `e`).
+    fn under(&self, e: i32) -> Result<Vec<i32>, Fail> {
+        let mut out = Vec::new();
+        let mut stack: Vec<i32> = self.nodes.get(&e).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            if let Some(node) = self.nodes.get(&n) {
+                stack.extend(node.children.iter().rev().copied());
+            }
+        }
+        self.spend(out.len() as u64)?;
+        Ok(out)
+    }
+
+    /// How many levels a node's subtree has (1 for a leaf), and how many nodes.
+    fn extent(&self, e: i32) -> (usize, usize) {
+        let mut deepest = 0;
+        let mut count = 0;
+        let mut stack = vec![(e, 1usize)];
+        while let Some((n, d)) = stack.pop() {
+            count += 1;
+            deepest = deepest.max(d);
+            if let Some(node) = self.nodes.get(&n) {
+                stack.extend(node.children.iter().map(|&c| (c, d + 1)));
+            }
+        }
+        (deepest, count)
+    }
+
+    fn depth_above(&self, e: i32) -> usize {
+        let mut depth = 0;
+        let mut at = e;
+        while let Some(p) = self.nodes.get(&at).and_then(|n| n.parent) {
+            depth += 1;
+            at = p;
+            if depth > MAX_DOM_DEPTH * 4 {
+                break;
+            }
+        }
+        depth
+    }
+
+    fn text_content(&self, e: i32) -> Result<String, Fail> {
+        let node = self.nodes.get(&e).ok_or((2, "no node".to_string()))?;
+        if node.tag.is_none() || matches!(node.tag.as_deref(), Some("script" | "style")) {
+            return Ok(node.text.clone().unwrap_or_default());
+        }
+        let mut out = String::new();
+        for n in self.under(e)? {
+            if let Some(node) = self.nodes.get(&n)
+                && node.tag.is_none()
+            {
+                out.push_str(node.text.as_deref().unwrap_or(""));
+            }
+        }
+        Ok(out)
+    }
+
+    fn new_node(&mut self, node: Node) -> Result<i32, Fail> {
+        if self.nodes.len() >= MAX_DOM_NODES {
+            return bound(format!("The page holds {MAX_DOM_NODES} nodes at most."));
+        }
+        let id = self.next_node;
+        if id == i32::MAX {
+            return bound("The page made all the nodes it may.");
+        }
+        self.next_node += 1;
+        self.nodes.insert(id, node);
+        Ok(id)
+    }
+
+    /// `e` out of the page now: noted, for `collect`.
+    fn let_go(&mut self, e: i32) {
+        let turn = self.dom().turn;
+        self.dom().detached.insert(e, turn);
+    }
+
+    fn is_frame_part(&self, e: i32) -> bool {
+        Some(e) == self.root || Some(e) == self.doc_node() || (matches!(self.tag_of(e), Some("head" | "body")) && self.nodes.get(&e).and_then(|n| n.parent) == self.root)
+    }
+
+    /// The node's children replaced by `text` (none when ""): `textContent`.
+    fn set_text(&mut self, e: i32, text: &str) -> Result<(), Fail> {
+        self.spend(1 + text.len() as u64 / 64)?;
+        let old = self.nodes.get_mut(&e).map(|n| std::mem::take(&mut n.children)).unwrap_or_default();
+        for c in old {
+            if let Some(n) = self.nodes.get_mut(&c) {
+                n.parent = None;
+            }
+            self.let_go(c);
+        }
+        let t = if text.is_empty() {
+            None
+        } else {
+            let t = self.new_node(Node { text: Some(text.to_string()), ..Node::default() })?;
+            self.attach(t, e, None);
+            Some(t)
+        };
+        if self.in_page(e) {
+            let t = t.map(|t| format!(",\"t\":{t}")).unwrap_or_default();
+            self.record(&format!("{{\"o\":\"text\",\"i\":{e},\"x\":{}{t}}}", json::quote(text)));
+        }
+        Ok(())
+    }
+
+    /// An attribute set (Some) or removed (None), unchecked: the callers check.
+    fn write_attr(&mut self, e: i32, name: &str, value: Option<&str>) {
+        if let Some(node) = self.nodes.get_mut(&e) {
+            match (value, node.attrs.iter().position(|(k, _)| k == name)) {
+                (Some(v), Some(i)) => node.attrs[i].1 = v.to_string(),
+                (Some(v), None) => node.attrs.push((name.to_string(), v.to_string())),
+                (None, Some(i)) => {
+                    node.attrs.remove(i);
+                }
+                (None, None) => return,
+            }
+        }
+        if self.in_page(e) {
+            let v = value.map_or_else(|| "null".to_string(), json::quote);
+            self.record(&format!("{{\"o\":\"attr\",\"i\":{e},\"n\":{},\"v\":{v}}}", json::quote(name)));
+        }
+    }
+
+    fn set_attr(&mut self, e: i32, name: &str, value: Option<&str>) -> Result<(), Fail> {
+        if !self.is_element(e) {
+            return refuse("Only an element has attributes.");
+        }
+        let name = name.to_ascii_lowercase();
+        if let Some(v) = value {
+            check_attribute(&name, v).map_err(|m| (1, m))?;
+        }
+        self.spend(1)?;
+        self.write_attr(e, &name, value);
+        Ok(())
+    }
+
+    /// `node` (or a fragment's children) put in `parent` before its child `before` (at its end without one).
+    fn insert(&mut self, parent: i32, node: i32, before: Option<i32>) -> Result<(), Fail> {
+        let Some(ptag) = self.tag_of(parent).map(str::to_ascii_lowercase) else { return refuse("A text node takes no children.") };
+        if DOM_REFUSED_PARENTS.contains(&ptag.as_str()) {
+            return refuse(format!("A {ptag} element cannot take children."));
+        }
+        if node == parent || self.ancestors(parent).contains(&node) {
+            return refuse("A node cannot go into itself.");
+        }
+        if self.is_frame_part(node) {
+            return refuse("The document's own elements stay where they are.");
+        }
+        let mut before = before;
+        if let Some(b) = before {
+            if self.nodes.get(&b).and_then(|n| n.parent) != Some(parent) {
+                return refuse("The node to insert before is not a child of this one.");
+            }
+            if b == node {
+                before = self.next_sibling(node);
+            }
+        }
+        let moving: Vec<i32> = if self.tag_of(node) == Some("#fragment") {
+            self.nodes.get(&node).map(|n| n.children.clone()).unwrap_or_default()
+        } else {
+            vec![node]
+        };
+        let above = self.depth_above(parent) + 1;
+        let into_page = self.in_page(parent);
+        for &m in &moving {
+            for n in std::iter::once(m).chain(self.under(m)?) {
+                if let Some(tag) = self.tag_of(n)
+                    && DOM_REFUSED_ELEMENTS.contains(&tag.to_ascii_lowercase().as_str())
+                {
+                    return refuse(format!("A {} element cannot be put in the page.", short(tag)));
+                }
+            }
+            let (depth, _) = self.extent(m);
+            if above + depth > MAX_DOM_DEPTH || (into_page && depth > MAX_MARKUP_DEPTH) {
+                return bound(format!("The page's trees nest {MAX_DOM_DEPTH} deep at most ({MAX_MARKUP_DEPTH} for one insertion)."));
+            }
+        }
+        for m in moving {
+            let was_in_page = self.in_page(m);
+            let old_parent = self.nodes.get(&m).and_then(|n| n.parent);
+            if was_in_page
+                && !into_page
+                && let Some(p) = old_parent
+            {
+                self.record(&format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{m}}}"));
+            }
+            self.detach(m);
+            self.dom().detached.remove(&m);
+            self.attach(m, parent, before);
+            if into_page {
+                let mut out = String::new();
+                self.node_json(m, &mut out);
+                let b = before.map(|b| format!(",\"b\":{b}")).unwrap_or_default();
+                self.record(&format!("{{\"o\":\"insert\",\"p\":{parent}{b},\"n\":{out}}}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn next_sibling(&self, e: i32) -> Option<i32> {
+        let p = self.nodes.get(&e)?.parent?;
+        let children = &self.nodes.get(&p)?.children;
+        let at = children.iter().position(|&c| c == e)?;
+        children.get(at + 1).copied()
+    }
+
+    /// `e` taken out of its parent (`remove()`).
+    fn take_out(&mut self, e: i32) -> Result<(), Fail> {
+        let Some(p) = self.nodes.get(&e).and_then(|n| n.parent) else { return Ok(()) };
+        if self.is_frame_part(e) {
+            return refuse("The document's own elements stay where they are.");
+        }
+        if self.in_page(e) {
+            self.record(&format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{e}}}"));
+        }
+        self.detach(e);
+        self.let_go(e);
+        Ok(())
+    }
+
+    fn element_children(&self, e: i32) -> Vec<i32> {
+        self.nodes.get(&e).map(|n| n.children.iter().copied().filter(|&c| self.is_element(c)).collect()).unwrap_or_default()
+    }
+
+    fn parent_element(&self, e: i32) -> Option<i32> {
+        self.nodes.get(&e)?.parent.filter(|&p| self.is_element(p))
+    }
+
+    fn sibling_element(&self, e: i32, step: isize) -> Option<i32> {
+        let p = self.nodes.get(&e)?.parent?;
+        let list = self.element_children(p);
+        let at = list.iter().position(|&c| c == e)? as isize + step;
+        (at >= 0).then(|| list.get(at as usize).copied()).flatten()
+    }
+
+    /// A copy of `e` (with its subtree when `deep`), out of the page, with fresh ids; listeners are not copied.
+    fn clone_node(&mut self, e: i32, deep: bool) -> Result<i32, Fail> {
+        let count = if deep { self.extent(e).1 } else { 1 };
+        self.spend(count as u64)?;
+        if self.nodes.len() + count > MAX_DOM_NODES {
+            return bound(format!("The page holds {MAX_DOM_NODES} nodes at most."));
+        }
+        let mut stack = vec![(e, None::<i32>)];
+        let mut first = None;
+        while let Some((src, parent)) = stack.pop() {
+            let Some(node) = self.nodes.get(&src) else { continue };
+            let copy = Node { tag: node.tag.clone(), attrs: node.attrs.clone(), text: node.text.clone(), ..Node::default() };
+            let children = if deep { node.children.clone() } else { Vec::new() };
+            let id = self.new_node(copy)?;
+            if let Some(p) = parent {
+                self.attach(id, p, None);
+            }
+            first.get_or_insert(id);
+            stack.extend(children.into_iter().rev().map(|c| (c, Some(id))));
+        }
+        let root = first.ok_or((2, "no node".to_string()))?;
+        self.let_go(root);
+        Ok(root)
+    }
+
+    /// A template's content: a fragment of copies of its children, made the first time.
+    fn content(&mut self, e: i32) -> Result<i32, Fail> {
+        if self.tag_of(e) != Some("template") {
+            return missing("content is a template element's.");
+        }
+        if let Some(&f) = self.dom().templates.get(&e)
+            && self.nodes.contains_key(&f)
+        {
+            return Ok(f);
+        }
+        let fragment = self.new_node(Node { tag: Some("#fragment".into()), ..Node::default() })?;
+        let children = self.nodes.get(&e).map(|n| n.children.clone()).unwrap_or_default();
+        for c in children {
+            let copy = self.clone_node(c, true)?;
+            self.dom().detached.remove(&copy);
+            self.attach(copy, fragment, None);
+        }
+        self.dom().templates.insert(e, fragment);
+        Ok(fragment)
+    }
+
+    fn tokens(&self, e: i32) -> (bool, Vec<String>) {
+        let Some(class) = self.attr(e, "class") else { return (false, Vec::new()) };
+        let mut out: Vec<String> = Vec::new();
+        for t in class.split(is_space).filter(|t| !t.is_empty()) {
+            if !out.iter().any(|o| o == t) {
+                out.push(t.to_string());
+            }
+        }
+        (true, out)
+    }
+
+    fn write_tokens(&mut self, e: i32, had: bool, tokens: &[String]) {
+        if !had && tokens.is_empty() {
+            return;
+        }
+        self.write_attr(e, "class", Some(&tokens.join(" ")));
+    }
+
+    fn style_map(&self, e: i32) -> Vec<(String, String)> {
+        let mut map: Vec<(String, String)> = Vec::new();
+        for part in self.attr(e, "style").unwrap_or("").split(';') {
+            if let Some(i) = part.find(':')
+                && i > 0
+            {
+                let (k, v) = (part[..i].trim().to_string(), part[i + 1..].trim().to_string());
+                match map.iter_mut().find(|(n, _)| *n == k) {
+                    Some(entry) => entry.1 = v,
+                    None => map.push((k, v)),
+                }
+            }
+        }
+        map
+    }
+
+    fn write_style(&mut self, e: i32, map: &[(String, String)]) -> Result<(), Fail> {
+        let text = map.iter().map(|(k, v)| format!("{k}: {v};")).collect::<Vec<_>>().join(" ");
+        check_css(&text).map_err(|m| (1, m))?;
+        self.write_attr(e, "style", if text.is_empty() { None } else { Some(&text) });
+        Ok(())
+    }
+
+    /// A box's layout as the host gives it (`[x, y, w, h, flags, margins, borders, paddings, client w, h, scroll w, h,
+    /// scroll x, y]`), or nothing before it is laid out.
+    fn layout_of(&self, e: i32) -> Vec<f64> {
+        crate::scripts::host_op("layout", &e.to_string())
+            .and_then(|l| json::parse(&l))
+            .map(|l| l.array().iter().map(|v| v.num().unwrap_or(0.0)).collect())
+            .unwrap_or_default()
+    }
+
+    fn layout_value(&self, e: i32, at: usize) -> i64 {
+        self.layout_of(e).get(at).map_or(0, |v| v.round() as i64)
+    }
+
+    fn title_element(&self) -> Result<Option<i32>, Fail> {
+        let Some(top) = self.page_top() else { return Ok(None) };
+        Ok(self.under(top)?.into_iter().find(|&n| self.tag_of(n) == Some("title")))
+    }
+
+    fn set_title(&mut self, text: &str) -> Result<(), Fail> {
+        let title = match self.title_element()? {
+            Some(t) => Some(t),
+            None => {
+                let head = self.root.and_then(|r| self.element_children(r).into_iter().find(|&c| self.tag_of(c) == Some("head")));
+                match head {
+                    Some(head) => {
+                        let t = self.new_node(Node { tag: Some("title".into()), ..Node::default() })?;
+                        self.attach(t, head, None);
+                        let mut out = String::new();
+                        self.node_json(t, &mut out);
+                        self.record(&format!("{{\"o\":\"insert\",\"p\":{head},\"n\":{out}}}"));
+                        Some(t)
+                    }
+                    None => None,
+                }
+            }
+        };
+        if let Some(t) = title {
+            self.set_text(t, text)?;
+        }
+        crate::scripts::host_op("title", text);
+        Ok(())
+    }
+
+    fn event_of(&self, h: i64) -> Result<&Ev, Fail> {
+        self.dom.as_ref().and_then(|d| d.events.get(&h)).map_or_else(|| missing("The page has no such event."), Ok)
+    }
+
+    fn event_of_mut(&mut self, h: i64) -> Result<&mut Ev, Fail> {
+        self.dom.as_mut().and_then(|d| d.events.get_mut(&h)).map_or_else(|| missing("The page has no such event."), Ok)
+    }
+
+    fn query(&self, scope: i32, selector: &str, all: bool) -> Result<Vec<i32>, Fail> {
+        let selector = selectors::parse(selector).map_err(|m| (1, m))?;
+        let mut out = Vec::new();
+        for n in self.under(scope)? {
+            if self.is_element(n) && self.matches(&selector, n)? {
+                out.push(n);
+                if !all {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn matches(&self, selector: &selectors::Selector, e: i32) -> Result<bool, Fail> {
+        let steps = Cell::new(0u64);
+        let yes = selectors::matches(self, selector, e, &steps);
+        self.spend(steps.get())?;
+        Ok(yes)
+    }
+
+    /// One call of the logic on the page.
+    fn dom_call(&mut self, c: &DomCall) -> Result<Answer, Fail> {
+        let text = |p: *const u8, n: usize| -> Result<String, Fail> {
+            if n > MAX_DOM_TEXT {
+                return bound(format!("A page call's text is {MAX_DOM_TEXT} bytes at most."));
+            }
+            if p.is_null() || n == 0 {
+                return Ok(String::new());
+            }
+            // SAFETY: `n` bytes the library gave at `p`, alive for the call.
+            let bytes = unsafe { std::slice::from_raw_parts(p, n) };
+            std::str::from_utf8(bytes).map(str::to_string).map_err(|_| (1, "A page call's text is not UTF-8.".to_string()))
+        };
+        let t1 = text(c.text, c.text_length)?;
+        let t2 = text(c.text2, c.text2_length)?;
+        self.spend(1)?;
+        let flag = |v: i64| (v >= 0).then_some(v != 0);
+        Ok(match c.op {
+            1 => Answer::Node(Some(DOCUMENT)),
+            7 => Answer::Node(Some(WINDOW)),
+            2 | 3 => {
+                if self.dom().timer_listeners.len() >= MAX_DOM_TIMERS {
+                    return bound(format!("More than {MAX_DOM_TIMERS} timers at once."));
+                }
+                let ms = c.number.clamp(0, i32::MAX as i64) as f64;
+                let dom = self.dom();
+                dom.next_timer += 1;
+                let id = dom.next_timer;
+                dom.timer_listeners.insert(id, c.other);
+                let every = (c.op == 3).then_some(ms.max(MIN_INTERVAL_MS));
+                let due = self.now() + every.unwrap_or(ms);
+                self.timers.push(Timer { id, due, every });
+                Answer::Int(id)
+            }
+            4 => {
+                if self.dom().timer_listeners.remove(&c.other).is_some() {
+                    self.timers.retain(|t| t.id != c.other);
+                }
+                Answer::Nothing
+            }
+            5 => {
+                self.send(t1, t2);
+                Answer::Nothing
+            }
+            6 => {
+                let dom = self.dom();
+                if dom.messages.len() >= MAX_DOM_LISTENERS {
+                    return bound("Too many message listeners.");
+                }
+                dom.messages.push(c.other);
+                Answer::Nothing
+            }
+            10 => {
+                let Some(top) = self.page_top() else { return Ok(Answer::Node(None)) };
+                let found = self.under(top)?.into_iter().find(|&n| self.is_element(n) && self.attr(n, "id") == Some(t1.as_str()));
+                Answer::Node(found.map(handle))
+            }
+            11 | 12 => {
+                let Some(top) = self.page_top() else { return Ok(Answer::Node(None)) };
+                let found = self.query(top, &t1, c.op == 12)?;
+                if c.op == 12 { Answer::Nodes(found.into_iter().map(handle).collect()) } else { Answer::Node(found.first().map(|&e| handle(e))) }
+            }
+            13 => {
+                let valid = t1.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                    && t1.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    && t1.len() <= 256;
+                if !valid {
+                    return refuse(format!("'{}' is not an element name.", short(&t1)));
+                }
+                let tag = t1.to_ascii_lowercase();
+                if DOM_REFUSED_ELEMENTS.contains(&tag.as_str()) {
+                    return refuse(format!("A {tag} element cannot be created."));
+                }
+                self.spend(1)?;
+                let e = self.new_node(Node { tag: Some(tag), ..Node::default() })?;
+                self.let_go(e);
+                Answer::Node(Some(handle(e)))
+            }
+            14 => Answer::Node(self.body().filter(|&b| self.tag_of(b) == Some("body")).map(handle)),
+            15 => Answer::Node(self.root.map(handle)),
+            16 => {
+                let text = match self.title_element()? {
+                    Some(t) => self.text_content(t)?,
+                    None => String::new(),
+                };
+                Answer::Text(Some(text.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")))
+            }
+            17 => {
+                self.set_title(&t1)?;
+                Answer::Nothing
+            }
+            18 => Answer::Node(
+                crate::scripts::host_op("active", "")
+                    .and_then(|a| a.trim().parse::<i32>().ok())
+                    .filter(|&e| self.is_element(e) && self.in_page(e) && self.tag_of(e) != Some("body"))
+                    .map(handle),
+            ),
+            30 | 31 => {
+                if c.node != DOCUMENT && c.node != WINDOW {
+                    self.node_handle(c.node)?;
+                }
+                let dom = self.dom();
+                if c.op == 30 {
+                    let list = dom.listeners.entry(c.node).or_default();
+                    if !list.iter().any(|(k, l)| *k == t1 && *l == c.other) {
+                        if dom.registrations >= MAX_DOM_LISTENERS {
+                            return bound(format!("More than {MAX_DOM_LISTENERS} listeners at once."));
+                        }
+                        list.push((t1, c.other));
+                        dom.registrations += 1;
+                    }
+                } else if let Some(list) = dom.listeners.get_mut(&c.node) {
+                    let before = list.len();
+                    list.retain(|(k, l)| !(*k == t1 && *l == c.other));
+                    dom.registrations -= before - list.len();
+                }
+                Answer::Nothing
+            }
+            40 => {
+                let e = self.node_handle(c.node)?;
+                Answer::Text(Some(self.text_content(e)?))
+            }
+            41 => {
+                let e = self.node_handle(c.node)?;
+                let tag = self.tag_of(e).unwrap_or("").to_ascii_lowercase();
+                if DOM_REFUSED_PARENTS.contains(&tag.as_str()) {
+                    return refuse(format!("The text of a {tag} element cannot be set."));
+                }
+                if self.tag_of(e).is_none() {
+                    // A text node's data.
+                    if let Some(n) = self.nodes.get_mut(&e) {
+                        n.text = Some(t1.clone());
+                    }
+                    if self.in_page(e) {
+                        self.record(&format!("{{\"o\":\"data\",\"i\":{e},\"x\":{}}}", json::quote(&t1)));
+                    }
+                } else {
+                    self.set_text(e, &t1)?;
+                }
+                Answer::Nothing
+            }
+            42 | 44 => {
+                let e = self.element_handle(c.node)?;
+                Answer::Text(Some(self.attr(e, if c.op == 42 { "id" } else { "class" }).unwrap_or("").to_string()))
+            }
+            43 | 45 => {
+                let e = self.element_handle(c.node)?;
+                self.set_attr(e, if c.op == 43 { "id" } else { "class" }, Some(&t1))?;
+                Answer::Nothing
+            }
+            46 => {
+                let e = self.node_handle(c.node)?;
+                let tag = self.tag_of(e).filter(|t| !t.starts_with('#')).unwrap_or("");
+                Answer::Text(Some(tag.to_ascii_uppercase()))
+            }
+            47 => {
+                let e = self.element_handle(c.node)?;
+                Answer::Text(self.attr(e, &t1.to_ascii_lowercase()).map(str::to_string))
+            }
+            48 => {
+                let e = self.element_handle(c.node)?;
+                self.set_attr(e, &t1, Some(&t2))?;
+                Answer::Nothing
+            }
+            49 => {
+                let e = self.element_handle(c.node)?;
+                self.set_attr(e, &t1, None)?;
+                Answer::Nothing
+            }
+            50 => {
+                let e = self.element_handle(c.node)?;
+                Answer::Bool(self.attr(e, &t1.to_ascii_lowercase()).is_some())
+            }
+            51 => {
+                let e = self.element_handle(c.node)?;
+                check_attribute(&t1, "").map_err(|m| (1, m))?;
+                let has = self.attr(e, &t1.to_ascii_lowercase()).is_some();
+                let on = flag(c.number).unwrap_or(!has);
+                if on != has {
+                    self.set_attr(e, &t1, on.then_some(""))?;
+                }
+                Answer::Bool(on)
+            }
+            52 | 53 => {
+                let p = self.element_handle(c.node)?;
+                let n = self.node_handle(c.other)?;
+                let before = if c.op == 53 { self.nodes.get(&p).and_then(|x| x.children.first().copied()) } else { None };
+                self.insert(p, n, before)?;
+                Answer::Node(Some(c.other))
+            }
+            54 => {
+                let e = self.node_handle(c.node)?;
+                self.take_out(e)?;
+                Answer::Nothing
+            }
+            55 => {
+                let e = self.element_handle(c.node)?;
+                let children = self.nodes.get_mut(&e).map(|n| std::mem::take(&mut n.children)).unwrap_or_default();
+                self.spend(children.len() as u64)?;
+                for child in children {
+                    if let Some(n) = self.nodes.get_mut(&child) {
+                        n.parent = None;
+                    }
+                    self.let_go(child);
+                }
+                if self.in_page(e) {
+                    self.record(&format!("{{\"o\":\"text\",\"i\":{e},\"x\":\"\"}}"));
+                }
+                Answer::Nothing
+            }
+            56 => {
+                let p = self.element_handle(c.node)?;
+                let n = self.node_handle(c.other)?;
+                let before = if c.number > 0 { Some(self.node_handle(c.number)?) } else { None };
+                self.insert(p, n, before)?;
+                Answer::Node(Some(c.other))
+            }
+            57..=59 => {
+                let e = self.node_handle(c.node)?;
+                let n = self.node_handle(c.other)?;
+                let Some(p) = self.nodes.get(&e).and_then(|x| x.parent) else { return missing("The element has no parent.") };
+                if c.op == 57 && n == e {
+                    return Ok(Answer::Nothing);
+                }
+                let before = if c.op == 59 { self.next_sibling(e) } else { Some(e) };
+                // (after(e): before the next sibling, which may be the node itself, moved.)
+                let before = if before == Some(n) { self.next_sibling(n) } else { before };
+                self.insert(p, n, before)?;
+                if c.op == 57 {
+                    self.take_out(e)?;
+                }
+                Answer::Nothing
+            }
+            60 | 61 => {
+                let e = self.element_handle(c.node)?;
+                let found = self.query(e, &t1, c.op == 61)?;
+                if c.op == 61 { Answer::Nodes(found.into_iter().map(handle).collect()) } else { Answer::Node(found.first().map(|&e| handle(e))) }
+            }
+            62 => {
+                let e = self.node_handle(c.node)?;
+                let selector = selectors::parse(&t1).map_err(|m| (1, m))?;
+                let mut found = None;
+                for a in self.ancestors(e) {
+                    if !self.is_element(a) {
+                        break;
+                    }
+                    if self.matches(&selector, a)? {
+                        found = Some(handle(a));
+                        break;
+                    }
+                }
+                Answer::Node(found)
+            }
+            63 => {
+                let e = self.node_handle(c.node)?;
+                let selector = selectors::parse(&t1).map_err(|m| (1, m))?;
+                Answer::Bool(self.is_element(e) && self.matches(&selector, e)?)
+            }
+            64 => Answer::Node(self.parent_element(self.node_handle(c.node)?).map(handle)),
+            65 => Answer::Nodes(self.element_children(self.node_handle(c.node)?).into_iter().map(handle).collect()),
+            66 => Answer::Node(self.element_children(self.node_handle(c.node)?).first().map(|&e| handle(e))),
+            67 => Answer::Node(self.element_children(self.node_handle(c.node)?).last().map(|&e| handle(e))),
+            68 => Answer::Node(self.sibling_element(self.node_handle(c.node)?, 1).map(handle)),
+            69 => Answer::Node(self.sibling_element(self.node_handle(c.node)?, -1).map(handle)),
+            70 => Answer::Int(self.element_children(self.node_handle(c.node)?).len() as i64),
+            71 => {
+                let e = self.node_handle(c.node)?;
+                if self.is_frame_part(e) {
+                    return refuse("The document's own elements are not copied.");
+                }
+                Answer::Node(Some(handle(self.clone_node(e, c.number == 1)?)))
+            }
+            72 => {
+                let e = self.node_handle(c.node)?;
+                Answer::Node(Some(handle(self.content(e)?)))
+            }
+            73 => {
+                let e = self.element_handle(c.node)?;
+                let stored = self.dom().values.get(&e).cloned();
+                let value = match stored {
+                    Some(v) => v,
+                    None => match self.attr(e, "value") {
+                        Some(v) => v.to_string(),
+                        None if self.tag_of(e) == Some("textarea") => self.text_content(e)?,
+                        None => String::new(),
+                    },
+                };
+                Answer::Text(Some(value))
+            }
+            74 => {
+                let e = self.element_handle(c.node)?;
+                let control = matches!(self.tag_of(e), Some("input" | "textarea" | "select" | "option" | "button" | "output" | "data"));
+                if control {
+                    self.dom().values.insert(e, t1.clone());
+                    if self.in_page(e) {
+                        self.record(&format!("{{\"o\":\"prop\",\"i\":{e},\"n\":\"value\",\"v\":{}}}", json::quote(&t1)));
+                    }
+                } else {
+                    self.set_attr(e, "value", Some(&t1))?;
+                }
+                Answer::Nothing
+            }
+            75 => {
+                let e = self.element_handle(c.node)?;
+                let on = self.dom().checked.get(&e).copied();
+                Answer::Bool(on.unwrap_or_else(|| self.attr(e, "checked").is_some()))
+            }
+            76 => {
+                let e = self.element_handle(c.node)?;
+                let on = c.number == 1;
+                self.dom().checked.insert(e, on);
+                if self.in_page(e) {
+                    self.record(&format!("{{\"o\":\"prop\",\"i\":{e},\"n\":\"checked\",\"v\":{on}}}"));
+                }
+                Answer::Nothing
+            }
+            77 | 79 => {
+                let e = self.element_handle(c.node)?;
+                Answer::Bool(self.attr(e, if c.op == 77 { "disabled" } else { "hidden" }).is_some())
+            }
+            78 | 80 => {
+                let e = self.element_handle(c.node)?;
+                let name = if c.op == 78 { "disabled" } else { "hidden" };
+                let on = c.number == 1;
+                if on != self.attr(e, name).is_some() {
+                    self.set_attr(e, name, on.then_some(""))?;
+                }
+                Answer::Nothing
+            }
+            81 => {
+                let e = self.element_handle(c.node)?;
+                if self.in_page(e) {
+                    self.later.push(Later::Focus(e));
+                }
+                Answer::Nothing
+            }
+            82 => {
+                let e = self.element_handle(c.node)?;
+                let active = crate::scripts::host_op("active", "").and_then(|a| a.trim().parse::<i32>().ok());
+                if active == Some(e)
+                    && let Some(body) = self.body()
+                {
+                    self.later.push(Later::Focus(body));
+                }
+                Answer::Nothing
+            }
+            83 => {
+                let e = self.element_handle(c.node)?;
+                if self.in_page(e) {
+                    self.later.push(Later::Reveal(e));
+                }
+                Answer::Nothing
+            }
+            84 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 22)),
+            86 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 21)),
+            85 | 87 => {
+                let e = self.element_handle(c.node)?;
+                let (x, y) = (self.layout_value(e, 21), self.layout_value(e, 22));
+                let v = c.other.clamp(0, 1 << 24);
+                if self.in_page(e) {
+                    self.later.push(if c.op == 85 { Later::Scroll(e, x, v) } else { Later::Scroll(e, v, y) });
+                }
+                Answer::Nothing
+            }
+            89 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 17)),
+            90 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 18)),
+            100..=104 => {
+                let e = self.element_handle(c.node)?;
+                for t in [&t1, &t2].into_iter().take(if c.op == 104 { 2 } else { 1 }) {
+                    if t.is_empty() {
+                        return refuse("A class token is empty.");
+                    }
+                    if t.chars().any(is_space) {
+                        return refuse(format!("The class token '{}' holds a space.", short(t)));
+                    }
+                }
+                self.spend(1)?;
+                let (had, mut tokens) = self.tokens(e);
+                let has = tokens.iter().any(|t| *t == t1);
+                match c.op {
+                    100 => {
+                        if !has {
+                            tokens.push(t1);
+                        }
+                        self.write_tokens(e, had, &tokens);
+                        Answer::Nothing
+                    }
+                    101 => {
+                        tokens.retain(|t| *t != t1);
+                        self.write_tokens(e, had, &tokens);
+                        Answer::Nothing
+                    }
+                    102 => {
+                        let force = flag(c.number);
+                        if has {
+                            if force == Some(true) {
+                                return Ok(Answer::Bool(true));
+                            }
+                            tokens.retain(|t| *t != t1);
+                            self.write_tokens(e, had, &tokens);
+                            Answer::Bool(false)
+                        } else {
+                            if force == Some(false) {
+                                return Ok(Answer::Bool(false));
+                            }
+                            tokens.push(t1);
+                            self.write_tokens(e, had, &tokens);
+                            Answer::Bool(true)
+                        }
+                    }
+                    103 => Answer::Bool(has),
+                    _ => {
+                        if !has {
+                            return Ok(Answer::Bool(false));
+                        }
+                        // (An ordered set's replace: the first of either token becomes the new one, the others go.)
+                        let first = tokens.iter().position(|t| *t == t1 || *t == t2).unwrap_or(0);
+                        let mut out = Vec::with_capacity(tokens.len());
+                        for (i, t) in tokens.into_iter().enumerate() {
+                            if i == first {
+                                out.push(t2.clone());
+                            } else if t != t1 && t != t2 {
+                                out.push(t);
+                            }
+                        }
+                        self.write_tokens(e, had, &out);
+                        Answer::Bool(true)
+                    }
+                }
+            }
+            110..=112 => {
+                let e = self.element_handle(c.node)?;
+                let mut map = self.style_map(e);
+                match c.op {
+                    110 => {
+                        if !css_property(&t1) {
+                            return refuse(format!("'{}' is not a CSS property.", short(&t1)));
+                        }
+                        check_css(&t2).map_err(|m| (1, m))?;
+                        if t2.is_empty() {
+                            map.retain(|(k, _)| *k != t1);
+                        } else {
+                            match map.iter_mut().find(|(k, _)| *k == t1) {
+                                Some(entry) => entry.1 = t2,
+                                None => map.push((t1, t2)),
+                            }
+                        }
+                        self.write_style(e, &map)?;
+                        Answer::Nothing
+                    }
+                    111 => {
+                        let old = map.iter().find(|(k, _)| *k == t1).map(|(_, v)| v.clone()).unwrap_or_default();
+                        map.retain(|(k, _)| *k != t1);
+                        self.write_style(e, &map)?;
+                        Answer::Text(Some(old))
+                    }
+                    _ => Answer::Text(Some(map.into_iter().find(|(k, _)| *k == t1).map(|(_, v)| v).unwrap_or_default())),
+                }
+            }
+            120..=138 => {
+                if c.op == 133 || c.op == 134 {
+                    let ev = self.event_of_mut(c.node)?;
+                    if c.op == 133 {
+                        ev.cancelled = true;
+                    } else {
+                        ev.stopped = true;
+                    }
+                    return Ok(Answer::Nothing);
+                }
+                let ev = self.event_of(c.node)?;
+                match c.op {
+                    120 => Answer::Text(Some(ev.kind.clone())),
+                    121 => Answer::Node(ev.target.map(handle)),
+                    122 => Answer::Node(node_of(ev.current).filter(|_| ev.current != DOCUMENT && ev.current != WINDOW).map(handle)),
+                    123 => Answer::Text(Some(ev.key.clone())),
+                    124 => Answer::Text(Some(ev.code.clone())),
+                    125..=128 => Answer::Bool(ev.mods[(c.op - 125) as usize]),
+                    129 => Answer::Int(ev.x),
+                    130 => Answer::Int(ev.y),
+                    131 => Answer::Int(ev.button),
+                    132 => Answer::Int(ev.dy),
+                    135 => Answer::Text(ev.data.clone()),
+                    136 => Answer::Int(ev.detail),
+                    137 => Answer::Bool(ev.repeat),
+                    _ => Answer::Int(ev.dx),
+                }
+            }
+            140 => Answer::Int(self.viewport.map_or(0, |v| v.0.round() as i64)),
+            141 => Answer::Int(self.viewport.map_or(0, |v| v.1.round() as i64)),
+            150 => {
+                self.console("log", &t1);
+                Answer::Nothing
+            }
+            151 => {
+                self.console("error", &t1);
+                Answer::Nothing
+            }
+            other => return refuse(format!("The page has no operation {other}.")),
+        })
+    }
+
+    /// A call into the library with the page attached to its runtime (this world, where it is now): its status.
+    fn with_page(&mut self, call: impl FnOnce(*mut c_void) -> i32) -> i32 {
+        let Some(attach) = self.lib.dom_attach else { return 2 };
+        let rt = self.rt;
+        if let Some(dom) = self.dom.as_ref() {
+            dom.work.set(0);
+        }
+        let started = Instant::now();
+        let me: *mut FrogletWorld = &mut *self;
+        // SAFETY: the runtime this world holds; the world, alive for the call and used through `me` only meanwhile
+        // (dom_host), detached again after it.
+        let status = unsafe {
+            attach(rt, Some(dom_host), me.cast());
+            let status = call(rt);
+            attach(rt, None, std::ptr::null_mut());
+            status
+        };
+        self.stats.time += started.elapsed();
+        self.stats.calls += 1;
+        status
+    }
+
+    /// The logic's error after a failed call, as a browser's console shows an exception: its message.
+    fn failure(&self) -> String {
+        // SAFETY: the runtime the library made.
+        let p = unsafe { (self.lib.error_message)(self.rt) };
+        if p.is_null() {
+            return String::new();
+        }
+        // SAFETY: a NUL-terminated text the library keeps until its next call.
+        unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    }
+
+    fn call_listener(&mut self, listener: i64, event: i64) {
+        let Some(dispatch) = self.lib.dom_dispatch else { return };
+        let status = self.with_page(|rt| unsafe { dispatch(rt, listener, event) });
+        if status != 0 {
+            let why = self.failure();
+            self.console("error", &why);
+        }
+    }
+
+    /// A page script's `start()`.
+    pub(super) fn dom_start(&mut self) -> Result<(), String> {
+        let Some(start) = self.lib.start_void else { return Err("froglet: the library has no start".into()) };
+        let status = self.with_page(|rt| unsafe { start(rt) });
+        self.started = true;
+        if status != 0 {
+            return Err(format!("froglet: {}", super::error_of(self.lib, self.rt)));
+        }
+        Ok(())
+    }
+
+    /// The host's message to the page's onMessage listeners.
+    pub(super) fn dom_message(&mut self, channel: &str, payload: &str) {
+        let Some(message) = self.lib.dom_message else { return };
+        let listeners = self.dom().messages.clone();
+        for l in listeners {
+            let status =
+                self.with_page(|rt| unsafe { message(rt, l, channel.as_ptr(), channel.len(), payload.as_ptr(), payload.len()) });
+            if status != 0 {
+                let why = self.failure();
+                self.console("error", &why);
+            }
+        }
+    }
+
+    /// A timer of the logic's due: its callback called (and forgotten when it does not repeat).
+    pub(super) fn dom_timer(&mut self, id: i64, repeats: bool) {
+        let Some(&listener) = self.dom().timer_listeners.get(&id) else { return };
+        if !repeats {
+            self.dom().timer_listeners.remove(&id);
+        }
+        self.call_listener(listener, 0);
+    }
+
+    /// An event dispatched as a browser does: at `target` (the window when None), then up its ancestors, the document
+    /// and the window when it bubbles; whether a listener cancelled it.
+    pub fn fire(&mut self, target: Option<i32>, mut ev: Ev, bubbles: bool) -> bool {
+        let target = target.map(|t| if self.tag_of(t).is_none() { self.nodes.get(&t).and_then(|n| n.parent).unwrap_or(t) } else { t });
+        let mut path: Vec<i64> = match target {
+            Some(t) => {
+                let mut p: Vec<i64> = self.ancestors(t).into_iter().filter(|&a| self.is_element(a)).map(handle).collect();
+                if self.in_page(t) {
+                    p.push(DOCUMENT);
+                    p.push(WINDOW);
+                }
+                p
+            }
+            None => vec![WINDOW],
+        };
+        if !bubbles {
+            path.truncate(1);
+        }
+        let Some(dom) = self.dom.as_mut() else { return false };
+        if !path.iter().any(|h| dom.listeners.get(h).is_some_and(|l| l.iter().any(|(k, _)| *k == ev.kind))) {
+            self.stats.skipped += 1;
+            return false;
+        }
+        ev.target = target.filter(|&t| self.is_element(t));
+        let dom = self.dom();
+        dom.next_event += 1;
+        let id = dom.next_event;
+        let kind = ev.kind.clone();
+        dom.events.insert(id, ev);
+        dom.event_order.push_back(id);
+        while dom.event_order.len() > KEPT_EVENTS {
+            if let Some(old) = dom.event_order.pop_front() {
+                dom.events.remove(&old);
+            }
+        }
+        for h in path {
+            let list: Vec<i64> =
+                self.dom().listeners.get(&h).map(|l| l.iter().filter(|(k, _)| *k == kind).map(|(_, l)| *l).collect()).unwrap_or_default();
+            if list.is_empty() {
+                continue;
+            }
+            if let Some(ev) = self.dom().events.get_mut(&id) {
+                ev.current = h;
+            }
+            for l in list {
+                self.call_listener(l, id);
+            }
+            if self.dom().events.get(&id).is_some_and(|e| e.stopped) {
+                break;
+            }
+        }
+        let cancelled = self.dom().events.get(&id).is_some_and(|e| e.cancelled);
+        if cancelled {
+            self.prevented = true;
+        }
+        cancelled
+    }
+
+    /// The host's input (`__lily_event`) as the page's events.
+    pub(super) fn dom_event(&mut self, arg: &str) -> Result<String, String> {
+        let Some(m) = json::parse(arg) else { return Ok(String::new()) };
+        self.prevented = false;
+        let kind = m.get("type").and_then(Json::str).unwrap_or("").to_string();
+        let target = m.get("target").and_then(Json::int).map(|t| t as i32).filter(|t| self.nodes.contains_key(t));
+        let init = m.get("init");
+        let class = m.get("class").and_then(Json::str).unwrap_or("");
+        let base = Ev::from_init("", init);
+        let with = |kind: &str, detail: Option<i64>| {
+            let mut ev = base.clone();
+            ev.kind = kind.to_string();
+            if let Some(d) = detail {
+                ev.detail = d;
+            }
+            ev
+        };
+        match class {
+            "pointer" => match kind.as_str() {
+                "down" => {
+                    self.pressed = target;
+                    if let Some(t) = target {
+                        self.fire(Some(t), with("pointerdown", None), true);
+                        self.fire(Some(t), with("mousedown", Some(1)), true);
+                    }
+                }
+                "up" => {
+                    let pressed = self.pressed.take();
+                    // (Released off the page: the body has it, so that a drag the logic follows ends.)
+                    if let Some(t) = target.or_else(|| self.body()) {
+                        self.fire(Some(t), with("pointerup", None), true);
+                        self.fire(Some(t), with("mouseup", Some(1)), true);
+                    }
+                    if let Some(t) = target
+                        && base.button == 0
+                        && let Some(p) = pressed
+                    {
+                        let from = self.ancestors(p);
+                        if let Some(&shared) = self.ancestors(t).iter().find(|e| from.contains(e)) {
+                            let now = self.now();
+                            let second = matches!(self.last_click, Some((e, when)) if e == shared && now - when <= super::DOUBLE_CLICK_MS);
+                            self.fire(Some(shared), with("click", Some(if second { 2 } else { 1 })), true);
+                            if second {
+                                self.last_click = None;
+                                self.fire(Some(shared), with("dblclick", Some(2)), true);
+                            } else {
+                                self.last_click = Some((shared, now));
+                            }
+                        }
+                    }
+                }
+                "move" => {
+                    if let Some(t) = target.or_else(|| self.body()) {
+                        self.fire(Some(t), with("pointermove", None), true);
+                        self.fire(Some(t), with("mousemove", Some(0)), true);
+                    }
+                }
+                "wheel" => {
+                    if let Some(t) = target {
+                        self.fire(Some(t), with("wheel", None), true);
+                    }
+                }
+                "leave" => {
+                    if let Some(r) = self.root {
+                        self.fire(Some(r), with("pointerleave", None), false);
+                        self.fire(Some(r), with("mouseleave", None), false);
+                    }
+                }
+                _ => {}
+            },
+            "keyboard" => {
+                if let Some(t) = self.focused() {
+                    self.fire(Some(t), with(&kind, None), true);
+                }
+            }
+            "text" => {
+                if let Some(t) = self.focused() {
+                    self.fire(Some(t), with("beforeinput", None), true);
+                }
+                return Ok(if self.prevented { "handled".into() } else { String::new() });
+            }
+            _ => {
+                if let Some(t) = target
+                    && !kind.is_empty()
+                {
+                    if let Some(value) = init.and_then(|i| i.get("value")).and_then(Json::str) {
+                        self.dom().values.insert(t, value.to_string());
+                    }
+                    if let Some(checked) = init.and_then(|i| i.get("checked")).and_then(Json::boolean) {
+                        self.dom().checked.insert(t, checked);
+                    }
+                    let bubbles = !NON_BUBBLING.contains(&kind.as_str());
+                    self.fire(Some(t), with(&kind, None), bubbles);
+                }
+            }
+        }
+        Ok(if self.prevented { "prevented".into() } else { String::new() })
+    }
+
+    /// Nodes out of the page past `DETACHED_KEEP`: the ones out the longest let go, down to half of it.
+    pub(super) fn collect(&mut self) {
+        let Some(dom) = self.dom.as_mut() else { return };
+        dom.turn += 1;
+        if self.nodes.len() < dom.collected_at + DETACHED_KEEP {
+            return;
+        }
+        let mut live: HashSet<i32> = HashSet::new();
+        let mut stack: Vec<i32> = self.page_top().into_iter().collect();
+        stack.extend(self.dom.as_ref().expect("a page script's world").templates.iter().filter(|(t, _)| self.nodes.contains_key(t)).map(|(_, &f)| f));
+        while let Some(n) = stack.pop() {
+            if live.insert(n)
+                && let Some(node) = self.nodes.get(&n)
+            {
+                stack.extend(node.children.iter().copied());
+            }
+        }
+        let dom = self.dom.as_ref().expect("a page script's world");
+        let mut roots: Vec<(u64, i32)> = self
+            .nodes
+            .iter()
+            .filter(|(id, n)| n.parent.is_none() && !live.contains(id))
+            .map(|(&id, _)| (dom.detached.get(&id).copied().unwrap_or(0), id))
+            .collect();
+        roots.sort_unstable();
+        let mut out = self.nodes.len() - live.len();
+        for (_, r) in roots {
+            if out <= DETACHED_KEEP / 2 {
+                break;
+            }
+            for n in self.subtree(r) {
+                if self.nodes.remove(&n).is_some() {
+                    out -= 1;
+                }
+                let dom = self.dom();
+                dom.values.remove(&n);
+                dom.checked.remove(&n);
+                dom.detached.remove(&n);
+                dom.templates.remove(&n);
+                if let Some(list) = dom.listeners.remove(&handle(n)) {
+                    dom.registrations -= list.len();
+                }
+            }
+        }
+        let len = self.nodes.len();
+        self.dom().collected_at = len;
+    }
+
+    /// The page's tree as the web build's tests write it (mini-dom.mjs's `serialize`): one line per node, indented by
+    /// depth; elements as `<name a="v" ...>`, texts with their whitespace runs as one space (trimmed, the blank ones
+    /// left out), a template's content under `#content`. For the differential tests.
+    #[doc(hidden)]
+    pub fn dom_dump(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(root) = self.root {
+            self.dump(root, 0, &mut out);
+        }
+        out
+    }
+
+    fn dump(&self, e: i32, depth: usize, out: &mut Vec<String>) {
+        let Some(node) = self.nodes.get(&e) else { return };
+        let pad = "  ".repeat(depth);
+        let Some(tag) = &node.tag else {
+            let text = node.text.as_deref().unwrap_or("").split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
+                out.push(format!("{pad}{}", json::quote(&text)));
+            }
+            return;
+        };
+        let escape = |v: &str| v.replace('&', "&amp;").replace('"', "&quot;").replace('\u{a0}', "&nbsp;");
+        let attrs: String = node.attrs.iter().map(|(k, v)| format!(" {k}=\"{}\"", escape(v))).collect();
+        out.push(format!("{pad}<{tag}{attrs}>"));
+        if tag == "script" || tag == "style" {
+            return;
+        }
+        if tag == "template" {
+            out.push(format!("{pad}  #content"));
+            let content = self.dom.as_ref().and_then(|d| d.templates.get(&e)).copied().unwrap_or(e);
+            for &c in &self.nodes.get(&content).map(|n| n.children.clone()).unwrap_or_default() {
+                self.dump(c, depth + 2, out);
+            }
+            return;
+        }
+        for &c in &node.children {
+            self.dump(c, depth + 1, out);
+        }
+    }
+
+    /// The first element of the page the selector matches: for the differential tests.
+    #[doc(hidden)]
+    pub fn dom_select(&self, selector: &str) -> Option<i32> {
+        let top = self.page_top()?;
+        self.query(top, selector, false).ok()?.first().copied()
+    }
+}
+
+/// Selectors, the subset a page script's host matches: `*`, a type, `#id`, `.class`, `[name]`, `[name=v]` (and `~=`,
+/// `|=`, `^=`, `$=`, `*=`, with ` i`), `:first-child`, `:last-child`, `:only-child`, `:empty`, `:checked`,
+/// `:disabled`, `:enabled`, `:not(...)` of compounds; the descendant, child (`>`), next (`+`) and later (`~`) sibling
+/// combinators; lists (`,`). Anything else is refused (FLET3305), where a browser would match more.
+mod selectors {
+    use super::{FrogletWorld, MAX_DOM_WORK, MAX_SELECTOR, is_space};
+    use std::cell::Cell;
+
+    pub struct Selector(Vec<Complex>);
+
+    struct Complex(Vec<(Compound, char)>);
+
+    #[derive(Default)]
+    struct Compound {
+        tag: Option<String>,
+        ids: Vec<String>,
+        classes: Vec<String>,
+        attrs: Vec<(String, Option<(String, String, bool)>)>,
+        pseudos: Vec<Pseudo>,
+    }
+
+    enum Pseudo {
+        FirstChild,
+        LastChild,
+        OnlyChild,
+        Empty,
+        Checked,
+        Disabled,
+        Enabled,
+        Not(Vec<Compound>),
+    }
+
+    struct Reader<'a> {
+        s: &'a [u8],
+        at: usize,
+    }
+
+    impl Reader<'_> {
+        fn peek(&self) -> Option<u8> {
+            self.s.get(self.at).copied()
+        }
+        fn spaces(&mut self) -> bool {
+            let start = self.at;
+            while self.peek().is_some_and(|c| is_space(c as char)) {
+                self.at += 1;
+            }
+            self.at > start
+        }
+        fn ident(&mut self) -> Option<String> {
+            let start = self.at;
+            while self.peek().is_some_and(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c >= 0x80) {
+                self.at += 1;
+            }
+            (self.at > start).then(|| String::from_utf8_lossy(&self.s[start..self.at]).into_owned())
+        }
+        fn value(&mut self) -> Option<String> {
+            match self.peek()? {
+                q @ (b'"' | b'\'') => {
+                    self.at += 1;
+                    let start = self.at;
+                    while self.peek().is_some_and(|c| c != q) {
+                        if self.peek() == Some(b'\\') {
+                            return None;
+                        }
+                        self.at += 1;
+                    }
+                    let v = String::from_utf8_lossy(&self.s[start..self.at]).into_owned();
+                    self.at += 1;
+                    (self.at <= self.s.len()).then_some(v)
+                }
+                _ => self.ident(),
+            }
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Selector, String> {
+        let bad = || format!("'{}' is not a selector this page's host matches.", super::short(text));
+        if text.len() > MAX_SELECTOR {
+            return Err(format!("A selector is {MAX_SELECTOR} bytes at most."));
+        }
+        let mut r = Reader { s: text.as_bytes(), at: 0 };
+        let mut list = Vec::new();
+        loop {
+            r.spaces();
+            let mut parts: Vec<(Compound, char)> = Vec::new();
+            let mut combinator = ' ';
+            loop {
+                let compound = compound(&mut r, 0).ok_or_else(bad)?;
+                parts.push((compound, combinator));
+                let spaced = r.spaces();
+                match r.peek() {
+                    Some(c @ (b'>' | b'+' | b'~')) => {
+                        r.at += 1;
+                        r.spaces();
+                        combinator = c as char;
+                    }
+                    Some(b',') | None => break,
+                    Some(_) if spaced => combinator = ' ',
+                    Some(_) => return Err(bad()),
+                }
+                if parts.len() > 64 {
+                    return Err(bad());
+                }
+            }
+            list.push(Complex(parts));
+            match r.peek() {
+                Some(b',') => r.at += 1,
+                None => break,
+                Some(_) => return Err(bad()),
+            }
+        }
+        Ok(Selector(list))
+    }
+
+    fn compound(r: &mut Reader, depth: usize) -> Option<Compound> {
+        let mut c = Compound::default();
+        let start = r.at;
+        if r.peek() == Some(b'*') {
+            r.at += 1;
+        } else if r.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+            c.tag = Some(r.ident()?.to_ascii_lowercase());
+        }
+        loop {
+            match r.peek() {
+                Some(b'#') => {
+                    r.at += 1;
+                    c.ids.push(r.ident()?);
+                }
+                Some(b'.') => {
+                    r.at += 1;
+                    c.classes.push(r.ident()?);
+                }
+                Some(b'[') => {
+                    r.at += 1;
+                    r.spaces();
+                    let name = r.ident()?.to_ascii_lowercase();
+                    r.spaces();
+                    let test = match r.peek()? {
+                        b']' => None,
+                        op => {
+                            let op = if op == b'=' {
+                                r.at += 1;
+                                "=".to_string()
+                            } else {
+                                if !matches!(op, b'~' | b'|' | b'^' | b'$' | b'*') || r.s.get(r.at + 1) != Some(&b'=') {
+                                    return None;
+                                }
+                                r.at += 2;
+                                format!("{}=", op as char)
+                            };
+                            r.spaces();
+                            let value = r.value()?;
+                            r.spaces();
+                            let ci = if matches!(r.peek(), Some(b'i' | b'I')) {
+                                r.at += 1;
+                                r.spaces();
+                                true
+                            } else {
+                                false
+                            };
+                            Some((op, value, ci))
+                        }
+                    };
+                    if r.peek()? != b']' {
+                        return None;
+                    }
+                    r.at += 1;
+                    c.attrs.push((name, test));
+                }
+                Some(b':') => {
+                    r.at += 1;
+                    let name = r.ident()?.to_ascii_lowercase();
+                    c.pseudos.push(match name.as_str() {
+                        "first-child" => Pseudo::FirstChild,
+                        "last-child" => Pseudo::LastChild,
+                        "only-child" => Pseudo::OnlyChild,
+                        "empty" => Pseudo::Empty,
+                        "checked" => Pseudo::Checked,
+                        "disabled" => Pseudo::Disabled,
+                        "enabled" => Pseudo::Enabled,
+                        "not" if depth == 0 => {
+                            if r.peek()? != b'(' {
+                                return None;
+                            }
+                            r.at += 1;
+                            let mut inner = Vec::new();
+                            loop {
+                                r.spaces();
+                                inner.push(compound(r, depth + 1)?);
+                                r.spaces();
+                                match r.peek()? {
+                                    b',' => r.at += 1,
+                                    b')' => break,
+                                    _ => return None,
+                                }
+                            }
+                            r.at += 1;
+                            Pseudo::Not(inner)
+                        }
+                        _ => return None,
+                    });
+                }
+                _ => break,
+            }
+        }
+        (r.at > start).then_some(c)
+    }
+
+    pub fn matches(world: &FrogletWorld, selector: &Selector, e: i32, steps: &Cell<u64>) -> bool {
+        selector.0.iter().any(|cx| complex(world, cx, cx.0.len() - 1, e, steps))
+    }
+
+    fn complex(world: &FrogletWorld, cx: &Complex, i: usize, e: i32, steps: &Cell<u64>) -> bool {
+        steps.set(steps.get() + 1);
+        if steps.get() > MAX_DOM_WORK || !compound_matches(world, &cx.0[i].0, e) {
+            return false;
+        }
+        if i == 0 {
+            return true;
+        }
+        match cx.0[i].1 {
+            '>' => world.parent_element(e).is_some_and(|p| complex(world, cx, i - 1, p, steps)),
+            '+' => world.sibling_element(e, -1).is_some_and(|p| complex(world, cx, i - 1, p, steps)),
+            '~' => {
+                let mut at = world.sibling_element(e, -1);
+                while let Some(s) = at {
+                    if complex(world, cx, i - 1, s, steps) {
+                        return true;
+                    }
+                    at = world.sibling_element(s, -1);
+                }
+                false
+            }
+            _ => {
+                let mut at = world.parent_element(e);
+                while let Some(p) = at {
+                    if complex(world, cx, i - 1, p, steps) {
+                        return true;
+                    }
+                    at = world.parent_element(p);
+                }
+                false
+            }
+        }
+    }
+
+    fn compound_matches(world: &FrogletWorld, c: &Compound, e: i32) -> bool {
+        if let Some(tag) = &c.tag
+            && !world.tag_of(e).is_some_and(|t| t.eq_ignore_ascii_case(tag))
+        {
+            return false;
+        }
+        if c.ids.iter().any(|id| world.attr(e, "id") != Some(id.as_str())) {
+            return false;
+        }
+        if !c.classes.is_empty() {
+            let class = world.attr(e, "class").unwrap_or("");
+            if !c.classes.iter().all(|k| class.split(is_space).any(|t| t == k)) {
+                return false;
+            }
+        }
+        for (name, test) in &c.attrs {
+            let Some(v) = world.attr(e, name) else { return false };
+            let Some((op, want, ci)) = test else { continue };
+            let (v, want) = if *ci { (v.to_lowercase(), want.to_lowercase()) } else { (v.to_string(), want.clone()) };
+            let ok = match op.as_str() {
+                "=" => v == want,
+                "~=" => !want.is_empty() && v.split(is_space).any(|t| t == want),
+                "|=" => v == want || v.starts_with(&format!("{want}-")),
+                "^=" => !want.is_empty() && v.starts_with(&want),
+                "$=" => !want.is_empty() && v.ends_with(&want),
+                _ => !want.is_empty() && v.contains(&want),
+            };
+            if !ok {
+                return false;
+            }
+        }
+        for p in &c.pseudos {
+            let ok = match p {
+                Pseudo::FirstChild => world.parent_element(e).is_some() && world.sibling_element(e, -1).is_none(),
+                Pseudo::LastChild => world.parent_element(e).is_some() && world.sibling_element(e, 1).is_none(),
+                Pseudo::OnlyChild => {
+                    world.parent_element(e).is_some() && world.sibling_element(e, -1).is_none() && world.sibling_element(e, 1).is_none()
+                }
+                Pseudo::Empty => world.nodes.get(&e).is_some_and(|n| {
+                    n.children.iter().all(|c| world.nodes.get(c).is_some_and(|x| x.tag.is_none() && x.text.as_deref().unwrap_or("").is_empty()))
+                }),
+                Pseudo::Checked => world.dom.as_ref().and_then(|d| d.checked.get(&e).copied()).unwrap_or_else(|| world.attr(e, "checked").is_some()),
+                Pseudo::Disabled => world.attr(e, "disabled").is_some(),
+                Pseudo::Enabled => world.attr(e, "disabled").is_none(),
+                Pseudo::Not(inner) => !inner.iter().any(|c| compound_matches(world, c, e)),
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attributes_are_checked_as_the_web_build_checks_them() {
+        for (name, value) in [
+            ("onclick", "x"),
+            ("ONload", "x"),
+            ("srcdoc", "<p>"),
+            ("href", "javascript:alert(1)"),
+            ("href", " java\tscript:alert(1)"),
+            ("xlink:href", "JAVASCRIPT:x"),
+            ("src", "data:text/html,<script>"),
+            ("src", "data:image/svg+xml,<svg>"),
+            ("srcset", "a.png 1x, javascript:x 2x"),
+            ("action", "vbscript:x"),
+            ("style", "background: url(javascript:x)"),
+            ("style", "width: expression (alert(1))"),
+            ("style", "behavior : url(x.htc)"),
+            ("1a", "x"),
+            ("a b", "x"),
+        ] {
+            assert!(check_attribute(name, value).is_err(), "{name}={value} was let through");
+        }
+        for (name, value) in [
+            ("class", "a b"),
+            ("href", "https://example.com/"),
+            ("src", "data:image/png;base64,AAAA"),
+            ("data-on-click", "x"),
+            ("style", "color: teal;"),
+            ("title", "javascript: is a word here"),
+        ] {
+            assert!(check_attribute(name, value).is_ok(), "{name}={value} was refused");
+        }
+    }
+
+    #[test]
+    fn css_property_names_are_plain() {
+        assert!(css_property("color") && css_property("--accent") && css_property("-webkit-box-flex"));
+        assert!(!css_property("color: red; x") && !css_property("") && !css_property("a;b") && !css_property("--"));
+    }
+
+    // ───────────── the host driven directly: a library of nothing, the calls made as its C would make them ─────────────
+
+    use super::super::{FletString, Library};
+    use crate::scripts::JsWorld;
+    use std::ffi::c_char;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    unsafe extern "C" fn create(rt: *mut *mut c_void) -> i32 {
+        // SAFETY: where the world asks its runtime written.
+        unsafe { *rt = 8 as *mut c_void };
+        0
+    }
+    unsafe extern "C" fn destroy(_: *mut c_void) {}
+    unsafe extern "C" fn error(_: *const c_void) -> *const c_char {
+        c"".as_ptr()
+    }
+    unsafe extern "C" fn free(_: *mut FletString) {}
+    unsafe extern "C" fn start(_: *mut c_void, _: *mut FletString) -> i32 {
+        0
+    }
+    unsafe extern "C" fn start_void(_: *mut c_void) -> i32 {
+        0
+    }
+    unsafe extern "C" fn attach(_: *mut c_void, _: Option<HostFn>, _: *mut c_void) -> i32 {
+        0
+    }
+    unsafe extern "C" fn dispatch(_: *mut c_void, _: i64, _: i64) -> i32 {
+        0
+    }
+    unsafe extern "C" fn message(_: *mut c_void, _: i64, _: *const u8, _: usize, _: *const u8, _: usize) -> i32 {
+        0
+    }
+
+    fn library() -> &'static Library {
+        Box::leak(Box::new(Library {
+            path: PathBuf::new(),
+            create,
+            destroy,
+            error_code: error,
+            error_message: error,
+            free,
+            start,
+            handle: None,
+            handle_event: None,
+            timer: None,
+            message: None,
+            dom_attach: Some(attach),
+            dom_dispatch: Some(dispatch),
+            dom_message: Some(message),
+            start_void: Some(start_void),
+            in_use: AtomicBool::new(true),
+            load_time: Duration::ZERO,
+        }))
+    }
+
+    fn world(load: &str) -> FrogletWorld {
+        let mut w = FrogletWorld::from_parts(library(), 8 as *mut c_void, Duration::ZERO);
+        w.call("__lily_load", load).unwrap();
+        w
+    }
+
+    /// What the host answered: status, value, text (the refusal's too), nodes.
+    type Reply = (i32, i64, Option<String>, Vec<i64>);
+
+    fn ask(w: &mut FrogletWorld, op: u32, node: i64, other: i64, number: i64, t1: Option<&[u8]>, t2: Option<&[u8]>) -> Reply {
+        if let Some(d) = w.dom.as_ref() {
+            d.work.set(0);
+        }
+        let call = DomCall {
+            op,
+            reserved: 0,
+            node,
+            other,
+            number,
+            text: t1.map_or(std::ptr::null(), <[u8]>::as_ptr),
+            text_length: t1.map_or(0, <[u8]>::len),
+            text2: t2.map_or(std::ptr::null(), <[u8]>::as_ptr),
+            text2_length: t2.map_or(0, <[u8]>::len),
+        };
+        let mut r = DomResult { status: -1, has_text: 0, value: 0, text: std::ptr::null(), text_length: 0, nodes: std::ptr::null(), node_count: 0 };
+        // SAFETY: the world, not otherwise borrowed for the call; the call and result are this function's.
+        unsafe { dom_host((w as *mut FrogletWorld).cast(), &call, &mut r) };
+        let bytes = if r.text.is_null() {
+            &[][..]
+        } else {
+            // SAFETY: what the host answered, alive until its next answer.
+            unsafe { std::slice::from_raw_parts(r.text, r.text_length) }
+        };
+        let text = (r.has_text != 0 || r.status != 0).then(|| String::from_utf8_lossy(bytes).into_owned());
+        // SAFETY: as above.
+        let nodes = if r.nodes.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(r.nodes, r.node_count) }.to_vec() };
+        (r.status, r.value, text, nodes)
+    }
+
+    fn t(text: &str) -> Option<&[u8]> {
+        Some(text.as_bytes())
+    }
+
+    const PAGE: &str = r##"{"document":{"i":0,"t":"#document","a":{},"c":[{"i":1,"t":"html","a":{},"c":[
+        {"i":2,"t":"head","a":{},"c":[{"i":3,"t":"title","a":{},"c":[{"i":4,"x":"T"}]},{"i":5,"t":"style","a":{},"r":"p{}"}]},
+        {"i":6,"t":"body","a":{},"c":[{"i":7,"t":"div","a":{"id":"a","class":"x y"},"c":[{"i":8,"x":"hello"}]},
+        {"i":9,"t":"template","a":{"id":"tpl"},"c":[{"i":10,"t":"li","a":{"class":"item"},"c":[]}]},
+        {"i":11,"t":"script","a":{"type":"application/froglet","src":"logic.flet"},"r":""},
+        {"i":12,"t":"textarea","a":{},"c":[{"i":13,"x":"typed"}]}]}]}]}}"##;
+
+    #[test]
+    fn what_the_web_build_refuses_the_host_refuses() {
+        let mut w = world(PAGE);
+        let div = handle(7);
+        let refused = |r: &Reply| r.0 == 1;
+        for (name, value) in [("onclick", "x"), ("href", "javascript:x"), ("srcdoc", "<p>"), ("style", "x: expression(1)")] {
+            assert!(refused(&ask(&mut w, 48, div, -1, -1, t(name), t(value))), "setAttribute({name}, {value})");
+        }
+        for tag in ["script", "SCRIPT", "iframe", "object", "embed", "base", "meta", "link", "style", "title", "animate", "a b", "", "1x"] {
+            assert!(refused(&ask(&mut w, 13, DOCUMENT, -1, -1, t(tag), None)), "createElement({tag})");
+        }
+        // The page's own script and style, copied (deep or not) and put in the page.
+        for (e, deep) in [(11, 1), (5, 0)] {
+            let (status, clone, ..) = ask(&mut w, 71, handle(e), -1, deep, None, None);
+            assert_eq!(status, 0);
+            assert!(refused(&ask(&mut w, 52, div, clone, -1, None, None)), "the copy of {e} put in the page");
+        }
+        let body = handle(6);
+        assert!(refused(&ask(&mut w, 52, div, body, -1, None, None)), "the body into a div");
+        assert!(refused(&ask(&mut w, 52, div, handle(1), -1, None, None)), "the root into a div");
+        // (Not under the div, so not one of its ancestors: the frame's own rule.)
+        assert!(refused(&ask(&mut w, 52, div, handle(2), -1, None, None)), "the head into a div");
+        let (_, loose, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("section"), None);
+        assert!(refused(&ask(&mut w, 52, loose, body, -1, None, None)), "the body into an element out of the page");
+        assert_eq!((w.nodes[&2].parent, w.nodes[&6].parent), (Some(1), Some(1)), "the head and the body where they were");
+        // The same with nothing refused inside them (the head above holds a style, the body a script).
+        let mut plain = world(r##"{"document":{"i":0,"t":"#document","a":{},"c":[{"i":1,"t":"html","a":{},"c":[
+            {"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[{"i":4,"t":"div","a":{},"c":[]}]}]}]}}"##);
+        let (_, loose, ..) = ask(&mut plain, 13, DOCUMENT, -1, -1, t("section"), None);
+        assert!(refused(&ask(&mut plain, 52, handle(4), handle(2), -1, None, None)), "a plain head into a div");
+        assert!(refused(&ask(&mut plain, 52, loose, handle(3), -1, None, None)), "a plain body out of the page");
+        assert!(refused(&ask(&mut plain, 54, handle(3), -1, -1, None, None)), "a plain body removed");
+        assert_eq!((plain.nodes[&2].parent, plain.nodes[&3].parent), (Some(1), Some(1)));
+        let (_, inner, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("span"), None);
+        assert_eq!(ask(&mut w, 52, div, inner, -1, None, None).0, 0);
+        assert!(refused(&ask(&mut w, 52, inner, div, -1, None, None)), "a node into its own child");
+        // Text and children for elements that take none.
+        assert!(refused(&ask(&mut w, 41, handle(5), -1, -1, t("p{color:red}"), None)), "a style's text");
+        assert!(refused(&ask(&mut w, 41, handle(11), -1, -1, t("alert(1)"), None)), "a script's text");
+        assert!(refused(&ask(&mut w, 41, handle(3), -1, -1, t("title"), None)), "the title's text by textContent");
+        let (_, span, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("span"), None);
+        assert!(refused(&ask(&mut w, 52, handle(5), span, -1, None, None)), "a child for a style");
+        // Styles and their properties.
+        assert!(refused(&ask(&mut w, 110, div, -1, -1, t("color: red; background"), t("url(x)"))), "a property's name with a declaration");
+        assert!(refused(&ask(&mut w, 110, div, -1, -1, t("background"), t("url(javascript:x)"))), "a script URL in a style");
+        // Not UTF-8, and texts past their bound.
+        assert!(refused(&ask(&mut w, 41, div, -1, -1, Some(&[0xff, 0xfe]), None)), "text that is not UTF-8");
+        let long = vec![b'a'; MAX_DOM_TEXT + 1];
+        assert_eq!(ask(&mut w, 41, div, -1, -1, Some(&long), None).0, 3, "a text past its bound");
+        // Nodes the world does not have.
+        for h in [0, -1, 1 << 50, handle(999_999)] {
+            assert_eq!(ask(&mut w, 40, h, -1, -1, None, None).0, 2, "textContent of {h}");
+        }
+        // The page's frame stays.
+        assert!(refused(&ask(&mut w, 54, body, -1, -1, None, None)), "the body removed");
+        // Unknown operations.
+        assert!(refused(&ask(&mut w, 9999, div, -1, -1, None, None)));
+        // Nothing of it reached the page.
+        let records = std::mem::take(&mut w.records);
+        for word in ["onclick", "javascript", "srcdoc", "expression", "\"script\"", "\"iframe\""] {
+            assert!(!records.contains(word), "{word} reached the page: {records}");
+        }
+    }
+
+    #[test]
+    fn bounds_hold() {
+        let mut w = world(PAGE);
+        // Timers.
+        for i in 0..MAX_DOM_TIMERS {
+            assert_eq!(ask(&mut w, 2, 0, 1, 1000, None, None).0, 0, "timer {i}");
+        }
+        assert_eq!(ask(&mut w, 2, 0, 1, 1000, None, None).0, 3);
+        // Depth: a chain made downwards, then put in the page.
+        let (_, top, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+        let mut at = top;
+        let mut refused_at = None;
+        for depth in 0..MAX_DOM_DEPTH + 10 {
+            let (_, next, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+            let (status, ..) = ask(&mut w, 52, at, next, -1, None, None);
+            if status != 0 {
+                assert_eq!(status, 3);
+                refused_at = Some(depth);
+                break;
+            }
+            at = next;
+        }
+        assert!(refused_at.is_some_and(|d| d < MAX_DOM_DEPTH), "{refused_at:?}");
+        assert_eq!(ask(&mut w, 52, handle(7), top, -1, None, None).0, 3, "a chain deeper than an insertion may be, into the page");
+        // A chain within the trees' bound but past one insertion's (MAX_MARKUP_DEPTH), into the page: refused; out of it,
+        // taken.
+        let (_, mid, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+        let mut at = mid;
+        for _ in 0..MAX_MARKUP_DEPTH + 50 {
+            let (_, next, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+            assert_eq!(ask(&mut w, 52, at, next, -1, None, None).0, 0);
+            at = next;
+        }
+        assert_eq!(ask(&mut w, 52, handle(7), mid, -1, None, None).0, 3, "{} levels into the page at once", MAX_MARKUP_DEPTH + 51);
+        let (_, holder, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+        assert_eq!(ask(&mut w, 52, holder, mid, -1, None, None).0, 0, "the same chain out of the page");
+        // The work of one call: a list of 2,000 selectors over 20,000 elements.
+        let (_, grid, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+        for _ in 0..200 {
+            let (_, c, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("i"), None);
+            ask(&mut w, 52, grid, c, -1, None, None);
+        }
+        let (_, many, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+        for _ in 0..100 {
+            let (_, copy, ..) = ask(&mut w, 71, grid, -1, 1, None, None);
+            assert_eq!(ask(&mut w, 52, many, copy, -1, None, None).0, 0);
+        }
+        let list = vec!["b"; 2000].join(",");
+        assert_eq!(ask(&mut w, 61, many, -1, -1, t(&list), None).0, 3, "40 million selector steps in one call");
+        // Let go before the nodes' bound is tried.
+        ask(&mut w, 55, many, -1, -1, None, None);
+        w.collect();
+        // Nodes: copies of a big subtree until the bound.
+        let (_, wide, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+        for _ in 0..1000 {
+            let (_, c, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("i"), None);
+            ask(&mut w, 52, wide, c, -1, None, None);
+        }
+        let mut status = 0;
+        for _ in 0..(MAX_DOM_NODES / 1000 + 2) {
+            status = ask(&mut w, 71, wide, -1, 1, None, None).0;
+            if status != 0 {
+                break;
+            }
+        }
+        assert_eq!(status, 3, "copies past {MAX_DOM_NODES} nodes");
+        assert!(w.nodes.len() <= MAX_DOM_NODES);
+        // Then one node at a time, to the bound.
+        let mut made = 0;
+        loop {
+            let status = ask(&mut w, 13, DOCUMENT, -1, -1, t("b"), None).0;
+            if status != 0 {
+                assert_eq!(status, 3);
+                break;
+            }
+            made += 1;
+            assert!(made <= 1001, "more than {MAX_DOM_NODES} nodes");
+        }
+        assert!(w.nodes.len() <= MAX_DOM_NODES);
+        // Nodes out of the page are let go past DETACHED_KEEP, the page's own kept.
+        w.collect();
+        assert!(w.nodes.len() <= 20 + DETACHED_KEEP, "{} nodes after a collection", w.nodes.len());
+        assert!(w.in_page(7) && w.nodes.contains_key(&10));
+    }
+
+    /// The page as the host has it, rebuilt from the change records alone (live.rs's `apply`, reduced to the tree).
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct M {
+        tag: Option<String>,
+        attrs: Vec<(String, String)>,
+        text: Option<String>,
+        children: Vec<i64>,
+        parent: Option<i64>,
+    }
+
+    #[derive(Default)]
+    struct Model(HashMap<i64, M>);
+
+    impl Model {
+        fn materialize(&mut self, n: &Json) -> i64 {
+            let id = n.get("i").and_then(Json::int).unwrap();
+            let tag = n.get("t").and_then(Json::str).map(str::to_string);
+            let attrs = match n.get("a") {
+                Some(Json::Object(a)) => a.iter().map(|(k, v)| (k.clone(), v.str().unwrap_or("").to_string())).collect(),
+                _ => Vec::new(),
+            };
+            let text = n.get("x").or_else(|| n.get("r")).and_then(Json::str).map(str::to_string);
+            let kids: Vec<i64> = n.get("c").map(Json::array).unwrap_or(&[]).iter().map(|c| self.materialize(c)).collect();
+            let old = self.0.get(&id).map(|m| m.children.clone()).unwrap_or_default();
+            for o in old {
+                if !kids.contains(&o)
+                    && let Some(m) = self.0.get_mut(&o)
+                {
+                    m.parent = None;
+                }
+            }
+            for &k in &kids {
+                self.detach(k);
+                self.0.get_mut(&k).unwrap().parent = Some(id);
+            }
+            let parent = self.0.get(&id).and_then(|m| m.parent);
+            self.0.insert(id, M { tag, attrs, text, children: kids, parent });
+            id
+        }
+        fn detach(&mut self, e: i64) {
+            if let Some(p) = self.0.get_mut(&e).and_then(|m| m.parent.take())
+                && let Some(pm) = self.0.get_mut(&p)
+            {
+                pm.children.retain(|&c| c != e);
+            }
+        }
+        fn apply(&mut self, r: &Json) {
+            let id = |k: &str| r.get(k).and_then(Json::int);
+            match r.get("o").and_then(Json::str).unwrap() {
+                "attr" => {
+                    let m = self.0.get_mut(&id("i").unwrap()).expect("an attr record for a node the page has");
+                    let name = r.get("n").and_then(Json::str).unwrap().to_string();
+                    let at = m.attrs.iter().position(|(k, _)| *k == name);
+                    match (r.get("v").and_then(Json::str), at) {
+                        (Some(v), Some(i)) => m.attrs[i].1 = v.to_string(),
+                        (Some(v), None) => m.attrs.push((name, v.to_string())),
+                        (None, Some(i)) => {
+                            m.attrs.remove(i);
+                        }
+                        (None, None) => {}
+                    }
+                }
+                "text" => {
+                    let e = id("i").unwrap();
+                    for c in std::mem::take(&mut self.0.get_mut(&e).expect("a text record for a node the page has").children) {
+                        self.0.get_mut(&c).unwrap().parent = None;
+                    }
+                    if let Some(t) = id("t") {
+                        let x = r.get("x").and_then(Json::str).unwrap().to_string();
+                        self.0.insert(t, M { text: Some(x), parent: Some(e), ..M::default() });
+                        self.0.get_mut(&e).unwrap().children.push(t);
+                    }
+                }
+                "data" => self.0.get_mut(&id("i").unwrap()).unwrap().text = r.get("x").and_then(Json::str).map(str::to_string),
+                "insert" => {
+                    let p = id("p").unwrap();
+                    assert!(self.0.contains_key(&p), "an insert into a node the page does not have");
+                    let n = self.materialize(r.get("n").unwrap());
+                    self.detach(n);
+                    let pm = self.0.get_mut(&p).unwrap();
+                    let at = id("b").and_then(|b| pm.children.iter().position(|&c| c == b)).unwrap_or(pm.children.len());
+                    pm.children.insert(at, n);
+                    self.0.get_mut(&n).unwrap().parent = Some(p);
+                }
+                "remove" => {
+                    let e = id("i").unwrap();
+                    assert_eq!(self.0.get(&e).and_then(|m| m.parent), id("p"), "a remove from another parent than the node's");
+                    self.detach(e);
+                }
+                "prop" => {}
+                other => panic!("a record the host does not know: {other}"),
+            }
+        }
+    }
+
+    /// Attributes in name order: a node's attributes sent in a record are read back from a JSON object, its names sorted
+    /// (json::Json), and no member of std.dom shows their order.
+    fn sorted(attrs: &[(String, String)]) -> Vec<(String, String)> {
+        let mut a = attrs.to_vec();
+        a.sort();
+        a
+    }
+
+    /// The page's tree under `e` as (id, tag, attributes, text) lines, in the world and in the model.
+    fn world_tree(w: &FrogletWorld, e: i32, out: &mut Vec<String>) {
+        let n = &w.nodes[&e];
+        out.push(format!("{e} {:?} {:?} {:?}", n.tag, sorted(&n.attrs), n.text));
+        for &c in &n.children {
+            assert_eq!(w.nodes[&c].parent, Some(e), "{c}'s parent is not {e}");
+            world_tree(w, c, out);
+        }
+    }
+
+    fn model_tree(m: &Model, e: i64, out: &mut Vec<String>) {
+        let n = &m.0[&e];
+        out.push(format!("{e} {:?} {:?} {:?}", n.tag, sorted(&n.attrs), n.text));
+        for &c in &n.children {
+            model_tree(m, c, out);
+        }
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n.max(1) as u64) as usize
+        }
+        fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
+            &from[self.below(from.len())]
+        }
+    }
+
+    /// A random page: elements of a few tags (templates, inputs, the page's own script and style among them), texts,
+    /// attributes.
+    fn random_page(rng: &mut Rng) -> String {
+        let tags = ["div", "span", "ul", "li", "p", "button", "template", "input", "textarea", "section", "b"];
+        let mut next = 7;
+        fn node(rng: &mut Rng, tags: &[&str], next: &mut i64, depth: usize) -> String {
+            let id = *next;
+            *next += 1;
+            if depth > 4 || rng.below(4) == 0 {
+                return format!("{{\"i\":{id},\"x\":{}}}", json::quote(rng.pick(&["a", " ", "two words", "é😀", ""])));
+            }
+            let tag = *rng.pick(tags);
+            let mut attrs = Vec::new();
+            if rng.below(2) == 0 {
+                attrs.push(format!("\"id\":\"n{id}\""));
+            }
+            if rng.below(2) == 0 {
+                attrs.push(format!("\"class\":{}", json::quote(rng.pick(&["x", "x y", "y  x z", ""]))));
+            }
+            let children: Vec<String> = (0..rng.below(4)).map(|_| node(rng, tags, next, depth + 1)).collect();
+            format!("{{\"i\":{id},\"t\":\"{tag}\",\"a\":{{{}}},\"c\":[{}]}}", attrs.join(","), children.join(","))
+        }
+        let body: Vec<String> = (0..1 + rng.below(6)).map(|_| node(rng, &tags, &mut next, 1)).collect();
+        format!(
+            r##"{{"document":{{"i":0,"t":"#document","a":{{}},"c":[{{"i":1,"t":"html","a":{{}},"c":[{{"i":2,"t":"head","a":{{}},"c":[{{"i":3,"t":"title","a":{{}},"c":[{{"i":4,"x":"T"}}]}},{{"i":5,"t":"style","a":{{}},"r":""}}]}},{{"i":6,"t":"body","a":{{}},"c":[{},{{"i":{next},"t":"script","a":{{}},"r":""}}]}}]}}]}}}}"##,
+            body.join(",")
+        )
+    }
+
+    const NAMES: &[&str] = &[
+        "id", "class", "data-x", "title", "href", "src", "srcset", "style", "onclick", "OnLoad", "srcdoc", "xlink:href",
+        "value", "hidden", "disabled", "checked", "a b", "", "1x", "formaction", "action", "data",
+    ];
+    const VALUES: &[&str] = &[
+        "", "x", "x y", "https://e.x/", "javascript:alert(1)", " JaVa\tScRiPt:x", "vbscript:x", "data:text/html,<script>",
+        "data:image/png;base64,AA", "data:image/svg+xml,<svg>", "a.png 1x, javascript:x 2x", "color: red", "x: expression(1)",
+        "background: url(javascript:x)", "é😀", "<script>alert(1)</script>", "\"quoted\"",
+    ];
+    const TAGS: &[&str] = &["div", "span", "li", "template", "script", "iframe", "style", "title", "img", "a", "x-y", "1", "", "animate"];
+    const SELECTORS: &[&str] =
+        &["div", "#n8", ".x", "li.item", "div > span", "ul li", "[id]", "[class~=y]", "*", "p, span", ":not(.x)", "li:first-child", "a[", ">"];
+
+    /// Random pages, random calls (each operation, with handles of the page's nodes, of nodes made, of ones let go, and
+    /// of none; texts the checks must refuse among them): after each call the world's trees are consistent, nothing
+    /// refused is in them, the bounds hold, and the page rebuilt from the change records alone is the world's page.
+    #[test]
+    fn random_calls_on_random_pages_keep_the_page_and_its_records_in_step() {
+        let ops: Vec<u32> = [
+            1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30, 31, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
+            53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+            100, 101, 102, 103, 104, 110, 111, 112, 120, 133, 134, 140, 150, 0, 9999,
+        ]
+        .into();
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut calls = 0u64;
+        let mut refusals = 0u64;
+        for page in 0..150 {
+            let load = random_page(&mut rng);
+            let mut w = world(&load);
+            let mut model = Model::default();
+            let doc = json::parse(&load).unwrap();
+            model.materialize(doc.get("document").unwrap());
+            let mut original: HashSet<i32> = w.nodes.keys().copied().collect();
+            let mut handles: Vec<i64> = w.nodes.keys().map(|&n| handle(n)).collect();
+            handles.sort_unstable();
+            handles.extend([0, -5, DOCUMENT, WINDOW, 1 << 45]);
+            for step in 0..250 {
+                let op = *rng.pick(&ops);
+                let node = *rng.pick(&handles);
+                let other = if rng.below(3) == 0 { rng.below(4) as i64 - 1 } else { *rng.pick(&handles) };
+                let some_handle = *rng.pick(&handles);
+                let number = *rng.pick(&[-1i64, 0, 1, 2, 100, some_handle]);
+                let t1: Vec<u8> = match (op, rng.below(10)) {
+                    (_, 0) => vec![0xc3, 0x28],
+                    (11 | 12 | 60..=63, _) => rng.pick(SELECTORS).as_bytes().to_vec(),
+                    (13, _) => rng.pick(TAGS).as_bytes().to_vec(),
+                    (47..=51, _) => rng.pick(NAMES).as_bytes().to_vec(),
+                    (100..=104, _) => rng.pick(&["x", "y", "z", "", "a b"]).as_bytes().to_vec(),
+                    (110..=112, _) => rng.pick(&["color", "--v", "background", "a;b"]).as_bytes().to_vec(),
+                    _ => rng.pick(VALUES).as_bytes().to_vec(),
+                };
+                let t2 = rng.pick(VALUES).as_bytes().to_vec();
+                let (status, value, text, nodes) = ask(&mut w, op, node, other, number, Some(&t1), Some(&t2));
+                calls += 1;
+                assert!((0..=3).contains(&status), "status {status}");
+                // (The title setter makes the head's <title> when there is none, as a browser does: the host's, not the
+                // logic's.)
+                if op == 17 && status == 0 {
+                    original.extend(w.nodes.iter().filter(|(_, n)| n.tag.as_deref() == Some("title")).map(|(&id, _)| id));
+                }
+                if status != 0 {
+                    refusals += 1;
+                    assert!(text.as_deref().is_some_and(|t| !t.is_empty() && !t.contains("failed on this call")), "op {op}: {text:?}");
+                }
+                if status == 0 && node_of(value).is_some_and(|n| w.nodes.contains_key(&n)) && !handles.contains(&value) {
+                    handles.push(value);
+                }
+                for n in nodes {
+                    assert!(node_of(n).is_some_and(|n| w.is_element(n)), "a list answer that is no element");
+                }
+                // The trees: parents and children agree, no cycle, the bounds; no attribute the checks refuse.
+                assert!(w.nodes.len() <= MAX_DOM_NODES);
+                for (&id, n) in &w.nodes {
+                    if let Some(p) = n.parent {
+                        assert_eq!(w.nodes[&p].children.iter().filter(|&&c| c == id).count(), 1, "page {page} step {step}: {id} under {p}");
+                    }
+                    for &c in &n.children {
+                        assert_eq!(w.nodes[&c].parent, Some(id));
+                    }
+                    assert!(w.depth_above(id) <= MAX_DOM_DEPTH);
+                    for (k, v) in &n.attrs {
+                        assert!(check_attribute(k, v).is_ok(), "page {page} step {step}: {k}={v:?} on {id}");
+                    }
+                    // A refused element of the logic's (made, or a copy of the page's own) is never in the page.
+                    let tag = n.tag.as_deref().unwrap_or("").to_ascii_lowercase();
+                    if DOM_REFUSED_ELEMENTS.contains(&tag.as_str()) && w.in_page(id) {
+                        assert!(original.contains(&id), "page {page} step {step}: a <{tag}> of the logic's in the page");
+                    }
+                }
+                // The page from its records alone.
+                let records = std::mem::take(&mut w.records);
+                let parsed = json::parse(&format!("[{records}]")).expect("the records are JSON");
+                for r in parsed.array() {
+                    model.apply(r);
+                }
+                if step % 10 == 9 || step == 249 {
+                    let (mut a, mut b) = (Vec::new(), Vec::new());
+                    world_tree(&w, 0, &mut a);
+                    model_tree(&model, 0, &mut b);
+                    assert_eq!(a, b, "page {page} step {step}: the page rebuilt from the records differs from the world's");
+                }
+                if step % 50 == 49 {
+                    w.collect();
+                }
+            }
+        }
+        eprintln!("{calls} calls on 150 pages, {refusals} refused, the page and its records in step after each");
+    }
+}

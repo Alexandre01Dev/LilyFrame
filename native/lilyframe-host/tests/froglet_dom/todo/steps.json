@@ -1,0 +1,15 @@
+[
+  {"event": "click", "target": "#add"},
+  {"event": "click", "target": "#add"},
+  {"dump": true},
+  {"event": "click", "target": "li[data-id=\"1\"] .remove"},
+  {"message": ["items", "{\"items\": [{\"label\": \"From the host <b>\"}, {\"label\": \"Second\"}]}"]},
+  {"advance": 350},
+  {"dump": true},
+  {"event": "click", "target": "#clear"},
+  {"dump": true},
+  {"event": "click", "target": "#add"},
+  {"event": "keydown", "target": "#add", "init": {"key": "Delete"}},
+  {"event": "click", "target": "#clear"},
+  {"dump": true}
+]

@@ -1,0 +1,79 @@
+// A page's script, as JavaScript would be: it finds its elements, clones a template for each item, listens to
+// clicks and keys, and talks to the host. The same file builds for the web (frog build --target web) and natively
+// (frog build --lib); the tests run both on the same page and steps and compare the trees they leave.
+include std.dom;
+include std.json as json;
+
+var next = 1;
+var ticks = 0;
+
+fun count() {
+    const list = document.getElementById("list");
+    const counter = document.getElementById("count");
+    counter.textContent = str(list.childElementCount);
+    counter.classList.toggle("empty", list.childElementCount == 0);
+}
+
+fun addItem(label: String) {
+    const item = document.getElementById("item").content.cloneNode(true);
+    const row = item.querySelector("li");
+    row.setAttribute("data-id", str(next));
+    row.querySelector(".label").textContent = label;
+    row.querySelector(".remove").addEventListener("click", fun(e: Event) {
+        e.stopPropagation();
+        const li = e.currentTarget.closest("li");
+        li.remove();
+        count();
+    });
+    next += 1;
+    document.getElementById("list").append(item);
+    count();
+}
+
+fun status(text: String) {
+    const p = document.getElementById("status");
+    p.textContent = text;
+    p.hidden = text == "";
+}
+
+export fun start() {
+    const add = document.getElementById("add");
+    add.addEventListener("click", fun(e: Event) { addItem("Item " + str(next)); });
+    const clear = document.getElementById("clear");
+    const onClear = fun(e: Event) {
+        document.getElementById("list").replaceChildren();
+        status("cleared");
+        count();
+    };
+    clear.addEventListener("click", onClear);
+    document.body.addEventListener("keydown", fun(e: Event) {
+        if (e.key == "Delete") {
+            clear.removeEventListener("click", onClear);
+            clear.disabled = true;
+            status("clear is off");
+        }
+    });
+    onMessage(fun(channel: String, payload: String) {
+        if (channel == "items") {
+            const model = json.parse(payload);
+            for (entry in model.get("items").items()) {
+                addItem(entry.get("label").text);
+            }
+            document.title = "Todo (" + str(model.get("items").length) + ")";
+        }
+    });
+    const timer = setInterval(fun() {
+        ticks += 1;
+        document.getElementById("heading").setAttribute("data-ticks", str(ticks));
+        if (ticks == 3) { clearInterval(timerId()); send("ticked", json.quote("three \"ticks\"")); }
+    }, 100);
+    rememberTimer(timer);
+    const heading = document.getElementById("heading");
+    heading.style.setProperty("color", "teal");
+    console.log("started");
+    count();
+}
+
+var savedTimer = 0;
+fun rememberTimer(id: Int) { savedTimer = id; }
+fun timerId(): Int { return savedTimer; }
