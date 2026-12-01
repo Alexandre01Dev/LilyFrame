@@ -94,3 +94,24 @@ fn many_variables_are_substituted_in_linear_time() {
     assert_eq!(px(node(&compiled, "x").style.width), 10.0);
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }
+
+/// The scalpel's title bar on Windows, its buttons on the right: env(titlebar-area-x) is 0, and its left padding
+/// calc(0px - 6px). A math function is clamped to the range its property allows (CSS Values 4 §10.12): 0, where the
+/// core refuses a negative padding, and the whole document with it (the window's first batch, status 4). A margin
+/// takes a negative length: kept. Written as such, a negative padding drops the declaration.
+#[test]
+fn a_math_functions_negative_length_is_clamped_where_css_takes_none() {
+    let page = "<!DOCTYPE html><html><head><style>body { margin: 0 }\
+        #lit { padding-left: 3px; padding-left: -6px; }\
+        #calc { padding-left: calc(0px - 6px); width: calc(10px - 20px); row-gap: max(-1px, -3px); margin-left: calc(1px - 5px); }\
+        #scalpel { padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px); }\
+        </style></head><body><div id=lit></div><div id=calc></div><div id=scalpel></div></body></html>";
+    let area = TitlebarArea { x: 0.0, y: 0.0, right: 138.0, height: 33.0 };
+    let page = compile(page, options(800.0, Some(area)));
+    assert_eq!(px(node(&page, "lit").style.padding.left), 3.0);
+    let calc = &node(&page, "calc").style;
+    assert_eq!((px(calc.padding.left), px(calc.width), px(calc.row_gap)), (0.0, 0.0, 0.0));
+    assert_eq!(px(calc.margin.left), -4.0);
+    let scalpel = &node(&page, "scalpel").style;
+    assert_eq!((px(scalpel.padding.left), px(scalpel.padding.right)), (0.0, 138.0));
+}

@@ -316,6 +316,24 @@ fn allowed(property: &str, length: &str) -> bool {
         && (!length.ends_with('%') || !property.starts_with("border"))
 }
 
+/// A math function resolved to a negative length where CSS takes none, clamped to zero: a calc(), min(), max() or
+/// clamp() is clamped to the range its property allows (CSS Values 4 §10.12, "Range Checking"), where a negative
+/// length written as such drops the declaration (`is_valid`). Each of the value's lengths (`padding: 0 calc(…)` has
+/// two); None when none is clamped. The core refuses a negative padding, size or gap, and the whole document with it:
+/// the scalpel's title bar, `calc(env(titlebar-area-x, 6px) - 6px)`, on Windows where the area starts at 0, had the
+/// window's first batch refused.
+pub fn clamp_resolved_math(property: &str, value: &str) -> Option<String> {
+    if !LENGTH_PROPERTIES.contains(&property) {
+        return None;
+    }
+    let parts = crate::values::length_parts(value);
+    let clamp = |t: &str| is_length(t) && t.starts_with('-') && !allowed(property, t);
+    if !parts.iter().any(|t| clamp(t)) {
+        return None;
+    }
+    Some(parts.iter().map(|t| if clamp(t) { if t.ends_with('%') { "0%" } else { "0px" } } else { *t }).collect::<Vec<_>>().join(" "))
+}
+
 fn is_zero(length: &str) -> bool {
     let end = length.bytes().position(|c| !(c.is_ascii_digit() || c == b'+' || c == b'-' || c == b'.')).unwrap_or(length.len());
     crate::number::parse_double(&length[..end]) == Some(0.0)

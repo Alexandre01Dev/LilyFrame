@@ -234,7 +234,9 @@ impl Compilation {
         let reference = if property == "font-size" { parent.font_size } else { c.font_size };
         let rem = if is_root_element { 16.0 } else { self.root_font_size };
         let resolved = self.resolve_units(&value, reference, rem, c);
-        let resolved = resolve_math(&resolved);
+        let math = resolve_math(&resolved);
+        // (Only what a math function gave: a negative length written as such is no valid declaration.)
+        let resolved = if math != resolved { crate::validity::clamp_resolved_math(&property, &math).unwrap_or(math) } else { math };
         let mut attempt = c.clone();
         if self.apply_one(&mut attempt, parent, &property, &resolved) {
             if property == "font-size" {
