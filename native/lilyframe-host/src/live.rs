@@ -1218,6 +1218,14 @@ impl LiveSite {
         (self.dom.nodes.len(), self.dom.free.len())
     }
 
+    /// An iframe's page: its iframe's `scrolling="no"` set or taken off, taken with its next compilation. (Nothing for
+    /// a page that is no iframe's.)
+    pub(crate) fn set_frame_scrolling(&mut self, no_scrolling: bool) {
+        if self.frame.is_some() {
+            self.frame = Some(no_scrolling);
+        }
+    }
+
     fn bundle(&self, mut page: CompiledPage, dom: &Dom) -> Result<Bundle, String> {
         let (canvas, no_scrolling) = match self.frame {
             Some(no_scrolling) => (0, no_scrolling),

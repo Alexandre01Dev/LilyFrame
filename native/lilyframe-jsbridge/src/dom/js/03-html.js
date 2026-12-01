@@ -1312,12 +1312,33 @@
   // CORS let it through (a canvas stays clean, 0864-canvas.js). The host refusing it (an error status, CORS's refusal,
   // the network's error): broken, its error event. A host that does not answer (none fetches the web): nothing to read
   // it with, as before (it loads, sized 0 x 0; drawn, it draws nothing and taints). Before, an iframe's images of
-  // another origin all loaded so: Claude's sign-in challenge drew blank pictures. The host is asked while the realm's
-  // script waits, one image at a time.
+  // another origin all loaded so: Claude's sign-in challenge drew blank pictures. An img's request is answered later
+  // when the host can (otherOriginImageLater: the realm runs meanwhile); this one waits for its answer.
   function otherOriginImage(href, raw, crossOrigin) {
-    const unknown = { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
+    return otherOriginRecord(href, raw, crossOrigin, imageFetch(href, otherOriginRequest(crossOrigin)));
+  }
+  function otherOriginRequest(crossOrigin) {
     const credentials = crossOrigin === null ? 'include' : String(crossOrigin).toLowerCase() === 'use-credentials' ? 'include' : 'same-origin';
-    const fetched = imageFetch(href, { mode: crossOrigin === null ? 'no-cors' : 'cors', credentials, destination: 'image' });
+    return { mode: crossOrigin === null ? 'no-cors' : 'cors', credentials, destination: 'image' };
+  }
+  // An img's request of another origin's image (http or https, not one known already), answered later by the host
+  // (hostRequestLater, 07-window.js), `done` given its record (otherOriginImage's) in a task of its own: the realm runs
+  // meanwhile, its timers and the user's input, and its other images are fetched at the same time, as Blink's renderer
+  // fetches them. Claude's sign-in challenge (an iframe of another origin, its pictures fetched one at a time, each
+  // while the whole window waited) took a click 5 to 10 s later. False: not such a request, or the host answers it at
+  // once (imageRecordAt then asks it).
+  function otherOriginImageLater(href, raw, crossOrigin, done) {
+    if (!/^https?:/i.test(href) || imageResources.has(href)) return false;
+    let mine, origin;
+    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
+    try { origin = new URL(href).origin; } catch { return false; }
+    if (origin === mine) return false;
+    const request = { url: href, method: 'GET', headers: {}, body: null, ...otherOriginRequest(crossOrigin) };
+    return hostRequestLater(request, (r) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r)))) > 0;
+  }
+  // otherOriginImage's record of the host's answer (imageFetch's).
+  function otherOriginRecord(href, raw, crossOrigin, fetched) {
+    const unknown = { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
     if (fetched === undefined) return unknown;
     if (fetched === null) return null;
     const bytes = fetched.source;
@@ -1342,7 +1363,9 @@
   // refusal or the network's error, as an Electron app's main process says it for an img's), undefined when it does not
   // answer. `request`: the request's mode, credentials and destination, when not a fetch's own.
   function imageFetch(href, request) {
-    const r = hostJson('fetch', { url: href, method: 'GET', headers: {}, body: null, ...request });
+    return imageAnswer(hostJson('fetch', { url: href, method: 'GET', headers: {}, body: null, ...request }));
+  }
+  function imageAnswer(r) {
     if (!r || typeof r !== 'object') return undefined;
     if (r.failed === true) return null;
     const status = r.status ?? 200;
@@ -1459,6 +1482,8 @@
       });
       return;
     }
+    // Another origin's, answered later by the host (its record in a task of its own), this realm running meanwhile.
+    if (href !== '' && otherOriginImageLater(href, raw, N.getAttr(id, 'crossorigin'), settle)) return;
     queueTask(() => {
       if (imageRequests.get(id) !== n) return;
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));

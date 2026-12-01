@@ -864,6 +864,34 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
             return JS_EXCEPTION;
         }
     }
+    /* __lily_host(op, head, bytes): a typed array's bytes after the text, as they are, never made text (a canvas's
+       pixels: 09-host.js's 'canvas.rgba'). v8world.rs's host_call, the same: anything else there is let be. */
+    char *joined = NULL;
+    size_t joined_length = 0;
+    if (argc > 2 && JS_IsObject(argv[2])) {
+        size_t offset = 0, length = 0, element = 0, size = 0;
+        JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[2], &offset, &length, &element);
+        const uint8_t *data = NULL;
+        if (!JS_IsException(buffer)) {
+            data = JS_GetArrayBuffer(ctx, &size, buffer);
+            JS_FreeValue(ctx, buffer);
+        }
+        if (data == NULL || offset > size || length > size - offset) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        } else if (length > 0) {
+            joined = (char *)malloc(arg_length + length);
+            if (joined == NULL) {
+                lilyjs_free_utf8(ctx, op, op_own);
+                if (arg)
+                    lilyjs_free_utf8(ctx, arg, arg_own);
+                return JS_ThrowOutOfMemory(ctx);
+            }
+            if (arg_length > 0)
+                memcpy(joined, arg, arg_length);
+            memcpy(joined + arg_length, data + offset, length);
+            joined_length = arg_length + length;
+        }
+    }
     JSValue saved = js->result;
     js->result = JS_UNDEFINED;
     /* Which realm asks (lilyjs_calling_realm): the bridge refuses a worker's or an iframe's realm what the host granted
@@ -873,12 +901,14 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     js->calling_realm = realm_id;
     js->calling_kind = realm ? realm->kind : js->main_kind;
     js->in_host++;
-    int status = js->host(js->user, js, op, op_length, arg ? arg : "", arg_length);
+    int status = joined ? js->host(js->user, js, op, op_length, joined, joined_length)
+                        : js->host(js->user, js, op, op_length, arg ? arg : "", arg_length);
     js->in_host--;
     js->calling_realm = saved_realm;
     js->calling_kind = saved_kind;
     JSValue result = js->result;
     js->result = saved;
+    free(joined);
     lilyjs_free_utf8(ctx, op, op_own);
     if (arg)
         lilyjs_free_utf8(ctx, arg, arg_own);

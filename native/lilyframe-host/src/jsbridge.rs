@@ -351,14 +351,20 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
         // SAFETY: the context is the world's own (`World::open`), alive while the world is.
         let ctx = unsafe { &*(ctx as *const Context) };
         // SAFETY: the bridge passes valid (pointer, length) pairs for the call.
-        let text = |p: *const c_char, n: usize| unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned() };
-        let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
+        let bytes = |p: *const c_char, n: usize| if p.is_null() || n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p.cast::<u8>(), n) } };
+        let op = String::from_utf8_lossy(bytes(op, op_len)).into_owned();
+        let raw = bytes(arg, arg_len);
         // The realm that asks (the page's, an iframe's, a worker's): what the page was granted is served to the page only
         // (trust's counter-check 2 of 2026-11-25); a bridge that cannot say is served no grant (its workers may run in
         // the page's realm).
         // SAFETY: a live world, inside its host call.
         let realm = unsafe { realm_asking(ctx.api.calling_realm, js) };
         let answer = crate::scripts::with_calling_realm(realm, || {
+            // (An argument that ends with bytes as they are, never read as text: a canvas's pixels.)
+            if crate::scripts::takes_bytes(&op) {
+                return crate::scripts::host_op_bytes(&op, raw);
+            }
+            let arg = String::from_utf8_lossy(raw).into_owned();
             if op == "clipboard.read" || op == "clipboard.write" {
                 if !crate::scripts::clipboard_permitted(&op) {
                     None

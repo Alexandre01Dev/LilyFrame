@@ -169,17 +169,37 @@ pub fn web_address(iframe: &Iframe) -> Option<String> {
     Some(format!("{address}{rest}"))
 }
 
-/// Two IFRAME records showing the same page (a page compiled again keeps the frame, its scroll and state).
-/// (The C# `LilyIframe.SamePage`.)
+/// Two IFRAME records showing the same page (a page compiled again keeps the frame, its scroll and state): what it
+/// shows (its src, its srcdoc) and what shows it (the platform's web view or LilyFrame) unchanged. Chromium navigates
+/// a frame only for those: a `name`, `scrolling` or `sandbox` set on an iframe in the document changes the frame in
+/// place (`give_frames`). (The C# `LilyIframe.SamePage` also compares those three.)
 fn same_page(a: &Iframe, b: &Iframe) -> bool {
-    a.source == b.source
-        && a.file == b.file
-        && a.url == b.url
-        && a.srcdoc == b.srcdoc
-        && a.name == b.name
-        && a.scripts == b.scripts
-        && a.webview == b.webview
-        && a.no_scrolling == b.no_scrolling
+    a.source == b.source && a.file == b.file && a.url == b.url && a.srcdoc == b.srcdoc && a.webview == b.webview
+}
+
+/// What made an iframe show another page (`same_page` false), in words, without its addresses: its srcdoc, its web
+/// view, or which part of its src (its fragment alone, its query, the address before them).
+fn navigation(was: &Iframe, now: &Iframe) -> &'static str {
+    if was.srcdoc != now.srcdoc {
+        return "its srcdoc changed";
+    }
+    if was.webview != now.webview {
+        return "it is shown by another view";
+    }
+    if was.source == now.source {
+        return "what its src names changed";
+    }
+    let parts = |s: &Option<String>| {
+        let s = s.as_deref().unwrap_or("");
+        let (rest, fragment) = s.split_once('#').map_or((s, None), |(r, f)| (r, Some(f.to_string())));
+        let (address, query) = rest.split_once('?').map_or((rest, None), |(a, q)| (a, Some(q.to_string())));
+        (address.to_string(), query, fragment)
+    };
+    match (parts(&was.source), parts(&now.source)) {
+        ((a, q, _), (b, r, _)) if a == b && q == r => "its src's fragment changed",
+        ((a, _, _), (b, _, _)) if a == b => "its src's query changed",
+        _ => "its src changed",
+    }
 }
 
 impl View {
@@ -370,7 +390,10 @@ impl View {
         list.corner_budget = corners_left - (corners_left / 2 - list.corner_budget.min(corners_left / 2));
         list.pop_clip();
         match drawn {
+            // Its page shown no more (until it navigates): said, or a frame that goes blank says nothing of why.
             Err(e) => {
+                let source = f.iframe.source.as_deref().unwrap_or("(its srcdoc)");
+                eprintln!("an iframe's page is shown no more ({}): {}", source.split(['?', '#']).next().unwrap_or(source), e.0);
                 f.error = Some(e.0);
                 f.view = None;
             }
@@ -635,6 +658,16 @@ impl View {
         })
     }
 
+    /// Whether a pointer event at a point of the window (as `pointer` is given it) goes to the page of an iframe of ours
+    /// that shows one: the one pressed in until the release, else the one under it (`iframe_pointer`'s).
+    pub(crate) fn pointer_in_frame(&self, x: f32, y: f32) -> bool {
+        if self.iframes.is_empty() {
+            return false;
+        }
+        let (x, y) = self.page_point(x, y);
+        self.frame_under((x, y), (x - self.bounds.x, y - self.bounds.y)).is_some_and(|n| self.iframes.get(&n).is_some_and(|f| f.view.is_some()))
+    }
+
     fn put_frame(&mut self, n: usize, view: Box<View>, scripts: Option<FrameScripts>) {
         if let Some(f) = self.iframes.get_mut(&n) {
             f.view = Some(view);
@@ -767,10 +800,29 @@ impl View {
                 continue;
             };
             if !same_page(iframe, &f.iframe) {
+                // (Said, what changed only, never the address: an app's frame that goes blank tells why in its log.)
+                if f.started {
+                    eprintln!("an iframe's page is loaded again: {}", navigation(&f.iframe, iframe));
+                }
                 self.retired_frames.push(f);
                 continue;
             }
+            // The same page, changed in place as Chromium changes it. `scrolling` at once: its page compiled again for
+            // it (its DOM, scripts and scroll kept; a page without scripts read again, as for a new size). Its
+            // `sandbox` with its next navigation (HTML §4.8.5: the flags are taken when it navigates), so what it runs
+            // now stays as it started. Its new `name` is its record's (its scripts' `window.name` stays the one it
+            // started with).
+            if iframe.no_scrolling != f.iframe.no_scrolling {
+                if let Some(live) = f.scripts.as_mut().and_then(|s| s.scripts.live.as_mut()) {
+                    live.set_frame_scrolling(iframe.no_scrolling);
+                }
+                if let Some(v) = f.view.as_mut() {
+                    v.recompile_wanted = true;
+                }
+            }
+            let scripts = f.iframe.scripts;
             f.iframe = iframe.clone();
+            f.iframe.scripts = scripts;
             if let Some(v) = f.view.as_mut() {
                 v.shadow_textures.share_returns(&self.shadow_textures);
             }
@@ -876,6 +928,21 @@ mod withholds_tests {
         assert!(super::withholds(false, Some(true)));
         assert!(super::withholds(false, None), "an older record, which does not say: closed");
         assert!(super::withholds(true, Some(false)), "within a frame told nothing");
+    }
+
+    #[test]
+    fn a_frame_navigates_for_what_it_shows_only_and_its_log_says_which_part_changed_without_the_address() {
+        use crate::page::Iframe;
+        let of = |src: &str| Iframe { source: Some(src.into()), url: Some(src.into()), scripts: true, ..Default::default() };
+        let a = of("https://x.example/f?k=1#a");
+        let changed = |b: &Iframe| (!super::same_page(&a, b)).then(|| super::navigation(&a, b));
+        assert_eq!(changed(&Iframe { name: Some("n".into()), no_scrolling: true, scripts: false, ..a.clone() }), None);
+        assert_eq!(changed(&of("https://x.example/f?k=1#b")), Some("its src's fragment changed"));
+        assert_eq!(changed(&of("https://x.example/f?k=2#a")), Some("its src's query changed"));
+        assert_eq!(changed(&of("https://y.example/f?k=1#a")), Some("its src changed"));
+        assert_eq!(changed(&Iframe { srcdoc: Some("<p>".into()), ..a.clone() }), Some("its srcdoc changed"));
+        assert_eq!(changed(&Iframe { webview: true, ..a.clone() }), Some("it is shown by another view"));
+        assert_eq!(changed(&Iframe { url: None, ..a.clone() }), Some("what its src names changed"));
     }
 }
 

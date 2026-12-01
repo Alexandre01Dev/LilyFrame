@@ -27,7 +27,7 @@
 //! is what the app's preload exposes with `contextBridge`.
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -78,8 +78,11 @@ struct State {
     to_page: Vec<String>,
     /// Commands for the window, each a JSON object.
     commands: VecDeque<String>,
-    /// Answers to synchronous requests, by id.
+    /// Answers to synchronous requests, by id, and to requests answered later (`Later`) until they are taken.
     replies: HashMap<u64, String>,
+    /// Requests answered later whose asker went before their answer (`Later` dropped): their answers are dropped as
+    /// they come, never kept.
+    abandoned: HashSet<u64>,
     /// The connection ended (the main process went): the window closes.
     closed: bool,
 }
@@ -92,6 +95,8 @@ struct Link {
     next_request: AtomicU64,
     /// The files of the app's own schemes the main process named for this page, by address (`scheme_file`).
     files: Mutex<HashMap<String, Option<String>>>,
+    /// The requests for such files sent before the page asked for them (`scheme_file_ahead`), by address: their ids.
+    ahead: Mutex<HashMap<String, u64>>,
     /// Ends the connection (a page's, when the window drops the page); None for streams that cannot say.
     closer: Option<Closer>,
 }
@@ -411,6 +416,7 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
         init,
         next_request: AtomicU64::new(1),
         files: Mutex::new(HashMap::new()),
+        ahead: Mutex::new(HashMap::new()),
         closer,
     }))
 }
@@ -424,6 +430,7 @@ fn listen(link: Arc<Link>, reader: Box<dyn Read + Send>) -> Result<(), String> {
     if !REGISTERED.swap(true, Ordering::SeqCst) {
         crate::plugins::register_builtin("electron", &PAGE_PLUGIN)?;
         lilyframe_compiler::site::set_scheme_files(scheme_file);
+        lilyframe_compiler::site::set_scheme_files_ahead(scheme_file_ahead);
     }
     Ok(())
 }
@@ -557,14 +564,106 @@ pub fn scheme_file(url: &str) -> Option<String> {
     if let Some(known) = link.files.lock().unwrap_or_else(|e| e.into_inner()).get(url) {
         return known.clone();
     }
-    let answer = request(&format!("{{\"t\":\"protocol\",\"url\":{}{}}}", crate::json::quote(url), frame_member()))?;
-    let file = crate::json::parse(&answer).and_then(|j| j.get("path").and_then(|p| p.str()).map(str::to_owned));
+    // (Asked ahead: its answer, come or under way. Else asked now.)
+    let ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner()).remove(url);
+    let answer = match ahead {
+        Some(id) => wait_reply(&link, id)?,
+        None => wait_reply(&link, send_request(&link, &protocol_request(url))?)?,
+    };
+    let file = file_of(&answer);
+    remember_file(&link, url, file.clone());
+    file
+}
+
+/// The request for the file an address of the app's own scheme is (`scheme_file`), as the page's (or its frame's).
+fn protocol_request(url: &str) -> String {
+    format!("{{\"t\":\"protocol\",\"url\":{}{}}}", crate::json::quote(url), frame_member())
+}
+
+/// The file the main process's answer to `protocol_request` names; None for none.
+fn file_of(answer: &str) -> Option<String> {
+    crate::json::parse(answer).and_then(|j| j.get("path").and_then(|p| p.str()).map(str::to_owned))
+}
+
+fn remember_file(link: &Link, url: &str, file: Option<String>) {
     let mut cache = link.files.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= 65536 {
         cache.clear();
     }
-    cache.insert(url.to_owned(), file.clone());
-    file
+    cache.insert(url.to_owned(), file);
+}
+
+/// The most requests for files sent ahead (`scheme_file_ahead`) whose answer was not taken yet, for a page.
+const AHEAD_MOST: usize = 64;
+
+/// Asks the main process now for the file an address of the app's own scheme is, its answer taken when the page asks
+/// for it (`scheme_file`, which waits then only for what has not come): what the page will ask for soon (a module's
+/// imports, a `<link rel=modulepreload>`), sent at the same time rather than each when it is needed, as Chromium
+/// fetches a module graph and a page's preloads at once. Before, each waited for the one before it: Claude's sign-in
+/// page fetched its 174 modules one at a time (7 s of a white window), and 137 more later, its challenge's frame (on the
+/// same thread) frozen meanwhile. Nothing for an address known or under way already, one the main process does not
+/// answer, and past `AHEAD_MOST` under way.
+pub fn scheme_file_ahead(url: &str) {
+    if !answers(url) {
+        return;
+    }
+    let Some(link) = link() else { return };
+    if link.files.lock().unwrap_or_else(|e| e.into_inner()).contains_key(url) {
+        return;
+    }
+    let mut ahead = link.ahead.lock().unwrap_or_else(|e| e.into_inner());
+    if ahead.contains_key(url) {
+        return;
+    }
+    if ahead.len() >= AHEAD_MOST {
+        settle_ahead(&link, &mut ahead);
+        if ahead.len() >= AHEAD_MOST {
+            return;
+        }
+    }
+    if let Some(id) = send_request(&link, &protocol_request(url)) {
+        ahead.insert(url.to_owned(), id);
+    }
+}
+
+/// The answers come of the requests sent ahead, kept as the files they name (a page that never asks for one does not
+/// keep its answer waiting, nor its place among the `AHEAD_MOST`).
+fn settle_ahead(link: &Link, ahead: &mut HashMap<String, u64>) {
+    let mut come = Vec::new();
+    {
+        let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+        ahead.retain(|url, id| match state.replies.remove(id) {
+            Some(answer) => {
+                come.push((url.clone(), file_of(&answer)));
+                false
+            }
+            None => !state.closed,
+        });
+    }
+    for (url, file) in come {
+        remember_file(link, &url, file);
+    }
+}
+
+/// The answer to the request `id` on `link`, waited for: None when the connection ended or the main process did not
+/// answer in time.
+fn wait_reply(link: &Link, id: u64) -> Option<String> {
+    let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
+    let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some(answer) = state.replies.remove(&id) {
+            return Some(answer);
+        }
+        if state.closed {
+            return None;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            eprintln!("electron: the main process did not answer request {id} in {} s", REQUEST_TIMEOUT.as_secs());
+            return None;
+        }
+        state = link.answered.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
 }
 
 /// The address a page of the app's own scheme has (its `location`), for the file `address` stands for: the one the
@@ -605,7 +704,10 @@ fn read_loop(link: Arc<Link>, mut reader: Box<dyn Read + Send>) {
             COMMAND => state.commands.push_back(String::from_utf8_lossy(&body).into_owned()),
             REPLY if body.len() >= 8 => {
                 let id = u64::from_le_bytes(body[..8].try_into().unwrap_or_default());
-                state.replies.insert(id, String::from_utf8_lossy(&body[8..]).into_owned());
+                // (A request answered later whose asker went: its answer is nobody's.)
+                if !state.abandoned.remove(&id) {
+                    state.replies.insert(id, String::from_utf8_lossy(&body[8..]).into_owned());
+                }
                 link.answered.notify_all();
             }
             other => eprintln!("electron: frame of kind {other} ignored"),
@@ -643,29 +745,67 @@ pub fn send_event(json: &str) -> bool {
 /// None when the connection ended or the main process did not answer in time.
 pub fn request(json: &str) -> Option<String> {
     let link = link()?;
+    let id = send_request(&link, json)?;
+    wait_reply(&link, id)
+}
+
+/// Sends the request `json` on `link`: its id, None when it could not be sent.
+fn send_request(link: &Link, json: &str) -> Option<u64> {
     let id = link.next_request.fetch_add(1, Ordering::Relaxed);
     let mut body = Vec::with_capacity(8 + json.len());
     body.extend_from_slice(&id.to_le_bytes());
     body.extend_from_slice(json.as_bytes());
-    if !send_on(&link, REQUEST, &body) {
-        return None;
+    send_on(link, REQUEST, &body).then_some(id)
+}
+
+/// A request to the main process whose answer is taken later (`take`), the window's thread going on meanwhile (its
+/// timers, its input, its drawing), as Chromium's network service answers a renderer that keeps running: a page's
+/// fetch of the web (`protocol_fetch_later`). Its answer comes in a frame of the link, which wakes the host's loop and
+/// its pages' scripts (`plugins::wake`). Dropped before its answer came, that answer is dropped as it comes.
+pub struct Later {
+    link: Arc<Link>,
+    id: u64,
+    taken: bool,
+}
+
+impl Later {
+    /// Its answer once it came (taken: once), `Some(None)` when it never will be (the main process went, or it was
+    /// taken already), None while it has not come.
+    pub fn take(&mut self) -> Option<Option<String>> {
+        if self.taken {
+            return Some(None);
+        }
+        let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = match state.replies.remove(&self.id) {
+            Some(answer) => Some(Some(answer)),
+            None if state.closed => Some(None),
+            None => None,
+        };
+        self.taken = answer.is_some();
+        answer
     }
-    let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
-    let mut state = link.state.lock().unwrap_or_else(|e| e.into_inner());
-    loop {
-        if let Some(answer) = state.replies.remove(&id) {
-            return Some(answer);
+}
+
+impl Drop for Later {
+    fn drop(&mut self) {
+        if self.taken {
+            return;
         }
-        if state.closed {
-            return None;
+        let mut state = self.link.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.replies.remove(&self.id).is_none() && !state.closed {
+            state.abandoned.insert(self.id);
         }
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            eprintln!("electron: the main process did not answer request {id} in {} s", REQUEST_TIMEOUT.as_secs());
-            return None;
-        }
-        state = link.answered.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
     }
+}
+
+/// `protocol_fetch`, its answer taken later (`Later::take`): the request sent at once, the window's thread never
+/// waiting for the network. A page's `fetch` and `XMLHttpRequest`, and its images of another origin, waited for each
+/// answer, the whole window with them: Claude's sign-in challenge (an iframe from the web, its pictures fetched one at a
+/// time) took a click 5 to 10 s later. None when it could not be sent (no link; the connection gone).
+pub fn protocol_fetch_later(request_json: &str) -> Option<Later> {
+    let link = link()?;
+    let id = send_request(&link, &format!("{{\"t\":\"protocol-fetch\",\"request\":{request_json}{}}}", frame_member()))?;
+    Some(Later { link, id, taken: false })
 }
 
 /// The main process's commands for the window (or the page `with_page` names) since the last call, in order.
@@ -1092,5 +1232,141 @@ mod tests {
         assert_eq!(with_page(9101, || PAGE_PLUGIN.call("send", "{}")), "0");
         assert!(with_page(9101, closed));
         assert_eq!(with_page(9101, || request("{}")), None);
+    }
+
+    /// Requests answered later (`protocol_fetch_later`): three sent at once, the window waiting for none of them (each
+    /// `take` says it has not come, while the main side holds them all); answered in another order than they were
+    /// asked, each answer is its own request's; one dropped before its answer never keeps it (nothing left in the
+    /// link once it came); taken once only; and one the main process went before answering says it never will be.
+    #[cfg(unix)]
+    #[test]
+    fn a_request_answered_later_leaves_the_window_free() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let main = std::thread::spawn(move || {
+            let (kind, _) = read_frame(&mut main).unwrap().unwrap();
+            assert_eq!(kind, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            let mut asked = Vec::new();
+            for _ in 0..3 {
+                let (kind, body) = read_frame(&mut main).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                let text = String::from_utf8(body[8..].to_vec()).unwrap();
+                assert!(text.starts_with(r#"{"t":"protocol-fetch","request":{"url":"https://api.test/"#), "{text}");
+                asked.push((body[..8].to_vec(), text));
+            }
+            // (Held until the window has seen that none of them has come.)
+            gone.recv().unwrap();
+            for i in [2usize, 0, 1] {
+                let (id, text) = &asked[i];
+                let mut reply = id.clone();
+                let name = &text.split("api.test/").nth(1).unwrap()[..2];
+                reply.extend_from_slice(format!(r#"{{"status":200,"for":"{name}"}}"#).as_bytes());
+                write_frame(&mut main, REPLY, &reply).unwrap();
+            }
+            // A fourth, never answered: the main process goes.
+            let (kind, _) = read_frame(&mut main).unwrap().unwrap();
+            assert_eq!(kind, REQUEST);
+        });
+        connect_page_streams(9301, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let ask = |n: u32| with_page(9301, || protocol_fetch_later(&format!(r#"{{"url":"https://api.test/r{n}"}}"#))).expect("sent");
+        let (mut first, second, mut third) = (ask(1), ask(2), ask(3));
+        assert_eq!((first.take(), third.take()), (None, None), "not come yet, and nobody waited");
+        let link = with_page(9301, link).unwrap();
+        // The second's asker goes before its answer.
+        drop(second);
+        assert_eq!(link.state.lock().unwrap().abandoned.len(), 1);
+        go.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (mut a, mut c) = (None, None);
+        while (a.is_none() || c.is_none() || !link.state.lock().unwrap().abandoned.is_empty()) && std::time::Instant::now() < deadline {
+            a = a.or_else(|| first.take());
+            c = c.or_else(|| third.take());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(a, Some(Some(r#"{"status":200,"for":"r1"}"#.to_string())));
+        assert_eq!(c, Some(Some(r#"{"status":200,"for":"r3"}"#.to_string())));
+        {
+            let state = link.state.lock().unwrap();
+            assert!(state.replies.is_empty() && state.abandoned.is_empty(), "the dropped request's answer is nobody's, and is not kept");
+        }
+        assert_eq!(first.take(), Some(None), "taken once only");
+        // The main process goes before answering a fourth.
+        let mut fourth = ask(4);
+        main.join().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut last = None;
+        while last.is_none() && std::time::Instant::now() < deadline {
+            last = fourth.take();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(last, Some(None), "never answered: said so, nobody waiting for ever");
+        drop(fourth);
+        assert!(link.state.lock().unwrap().abandoned.is_empty(), "nothing kept for a request of a link that closed");
+        drop_page(9301);
+    }
+
+    /// The files a page will ask for soon (a module's imports, its modulepreload links) are asked of the main process
+    /// at the same time (`scheme_file_ahead`), each answer taken when the page asks for its file (`scheme_file`), which
+    /// then waits only for what has not come, and sends nothing again: the main side holds all three requests before
+    /// any answer, as Chromium fetches a module graph. Each address is asked once (ahead twice, or ahead then known);
+    /// an answer come while nobody asked yet is kept as the file it names (`settle_ahead`), the page's place among the
+    /// `AHEAD_MOST` freed. Before, `scheme_file` asked for one file at a time, each when it was needed: Claude's
+    /// sign-in page fetched its 174 modules one after the other.
+    #[cfg(unix)]
+    #[test]
+    fn files_asked_ahead_are_under_way_at_once() {
+        use std::os::unix::net::UnixStream;
+        let (window_side, mut main) = UnixStream::pair().unwrap();
+        let main = std::thread::spawn(move || {
+            let (kind, _) = read_frame(&mut main).unwrap().unwrap();
+            assert_eq!(kind, HELLO);
+            write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
+            let mut asked = Vec::new();
+            for _ in 0..3 {
+                let (kind, body) = read_frame(&mut main).unwrap().unwrap();
+                assert_eq!(kind, REQUEST);
+                let text = String::from_utf8(body[8..].to_vec()).unwrap();
+                assert!(text.starts_with(r#"{"t":"protocol","url":"https://page.test/m"#), "{text}");
+                asked.push((body[..8].to_vec(), text));
+            }
+            // All three under way before any answer; answered in another order.
+            for i in [2usize, 0, 1] {
+                let (id, text) = &asked[i];
+                let name = &text.split("page.test/").nth(1).unwrap()[..2];
+                let mut reply = id.clone();
+                reply.extend_from_slice(format!(r#"{{"path":"/spool/{name}.js"}}"#).as_bytes());
+                write_frame(&mut main, REPLY, &reply).unwrap();
+            }
+            // (Anything sent again would come within the test's next steps.)
+            main.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+            asked.len() + read_frame(&mut main).ok().flatten().map_or(0, |_| 1)
+        });
+        connect_page_streams(9302, Box::new(window_side.try_clone().unwrap()), Box::new(window_side), "t", None).unwrap();
+        let (one, two) = with_page(9302, || {
+            for n in [1, 2, 3, 1] {
+                scheme_file_ahead(&format!("https://page.test/m{n}.js"));
+            }
+            let link = link().unwrap();
+            assert_eq!(link.ahead.lock().unwrap().len(), 3, "each address asked once");
+            // The second's answer, waited for: the page asked for it.
+            let two = scheme_file("https://page.test/m2.js");
+            // The others came meanwhile (the main process answered them first): kept as their files.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while link.state.lock().unwrap().replies.len() < 2 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            settle_ahead(&link, &mut link.ahead.lock().unwrap());
+            assert!(link.ahead.lock().unwrap().is_empty() && link.state.lock().unwrap().replies.is_empty(), "nothing left waiting");
+            scheme_file_ahead("https://page.test/m3.js");
+            assert!(link.ahead.lock().unwrap().is_empty(), "a file known is not asked again");
+            (scheme_file("https://page.test/m1.js"), two)
+        });
+        assert_eq!(two.as_deref(), Some("/spool/m2.js"));
+        assert_eq!(one.as_deref(), Some("/spool/m1.js"));
+        assert_eq!(with_page(9302, || scheme_file("https://page.test/m3.js")).as_deref(), Some("/spool/m3.js"));
+        drop_page(9302);
+        assert_eq!(main.join().unwrap(), 3, "three requests in all: none sent again when the page asked");
     }
 }

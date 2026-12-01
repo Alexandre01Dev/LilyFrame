@@ -421,6 +421,30 @@ pub fn set_scheme_files(files: fn(&str) -> Option<String>) {
     let _ = SCHEME_FILES.set(files);
 }
 
+/// The same authority asked now for a file its answer will be taken for later (`scheme_file`, which then waits only
+/// for what has not come): the host of an Electron app's window, whose main process fetches them at the same time.
+static SCHEME_AHEAD: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Installs the way to ask the authority ahead (`resolve_ahead`); a second one is ignored.
+pub fn set_scheme_files_ahead(ahead: fn(&str)) {
+    let _ = SCHEME_AHEAD.set(ahead);
+}
+
+/// Asks the authority now for the file `href` names, when `resolve` would ask it (an address of an application's
+/// scheme, a page from the web's), its answer taken when `resolve` asks: the page's files it will read one after the
+/// other (its @font-face fonts) fetched at the same time, as a browser fetches them. Before, each waited for the one
+/// before it: Claude's sign-in page read its 38 fonts one at a time, its window white meanwhile. Nothing for a file of
+/// this disk, and without such an authority.
+pub fn resolve_ahead(root: &str, directory: &str, href: &str) {
+    let Some(ahead) = SCHEME_AHEAD.get() else { return };
+    if file_url_path(href).is_some() {
+        return;
+    }
+    if let Some(Resolved::Address(address)) = resolve_to(root, directory, href) {
+        ahead(address.trim());
+    }
+}
+
 /// The file an address of an application's own scheme names, as `full_path` (its authority's answer: it may be outside
 /// the site, as an Electron app's protocol handler may serve any file); None for an address without a scheme, one the
 /// authority does not serve, and when none was installed (`set_scheme_files`).
@@ -430,7 +454,24 @@ pub fn scheme_file(address: &str) -> Option<String> {
     if !has_scheme(address) {
         return None;
     }
-    files(address).map(|p| full_path(&p))
+    let file = full_path(&files(address)?);
+    let mut answers = SCHEME_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    if answers.len() >= 65536 {
+        answers.clear();
+    }
+    answers.insert(file.clone());
+    Some(file)
+}
+
+/// The files the authority on addresses named (`scheme_file`'s answers, as `full_path`): its own to give a page, as
+/// Chromium's network service gives a renderer the bytes of any origin. A page's images are read from its site's folder
+/// only, so a page from the web's image of another origin (kept by an Electron app's main process in that origin's
+/// folder, not the page's) was never drawn: Claude's sign-in challenge showed blank pictures.
+static SCHEME_ANSWERS: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether the file `full` (as `full_path`) is one the authority on addresses named for an address (`scheme_file`).
+pub fn scheme_answer(full: &str) -> bool {
+    SCHEME_ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).contains(full)
 }
 
 /// The folders that stand for an application's scheme, each with the address it is (`<spool>\\fluxer-app\\app` for
@@ -479,13 +520,26 @@ fn escape_url_name(name: &str) -> String {
 /// folder (`site_root`: `.`, a drive's root; nothing is a file of such a site). In a folder that stands for an
 /// application's scheme (`set_scheme_site`), the file its authority answers for the scheme's address.
 pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
+    match resolve_to(root, directory, href)? {
+        Resolved::Address(address) => scheme_file(&address),
+        Resolved::File(file) => Some(file),
+    }
+}
+
+/// What `href` names for `resolve`: an address its authority answers, or a file of the site.
+enum Resolved {
+    Address(String),
+    File(String),
+}
+
+fn resolve_to(root: &str, directory: &str, href: &str) -> Option<Resolved> {
     let root = &site_root(root)?;
     let path = href.trim().split(['?', '#']).next().unwrap_or("");
     if path.starts_with("//") {
         // (A scheme-relative address, `//cdn.example.com/a.css`, of a page whose folder stands for a scheme (a page
         // from the web, `https://…`): that scheme's address, which its authority answers.)
         let scheme = scheme_site_address(&full_path(directory)).and_then(|a| a.split_once(':').map(|(s, _)| s.to_string()));
-        return scheme.and_then(|s| scheme_file(&format!("{s}:{}", href.trim())));
+        return scheme.map(|s| Resolved::Address(format!("{s}:{}", href.trim())));
     }
     if path.is_empty() {
         return None;
@@ -496,11 +550,11 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
         // the sheet was empty and the page drawn without its styles. Outside the site, or on another host, none: as an
         // image's (`image_address`) and a font's (`font_source`).)
         let full = full_path(&file);
-        return within_root(root, &full).then_some(full);
+        return within_root(root, &full).then_some(Resolved::File(full));
     }
     if has_scheme(path) {
         // (An application's own scheme, `vscode-file://…`, when its authority was installed: `scheme_file`.)
-        return scheme_file(href);
+        return Some(Resolved::Address(href.to_string()));
     }
     let path = unescape(path);
     let full = full_path(&if let Some(rest) = path.strip_prefix('/') {
@@ -516,9 +570,9 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     if let Some(address) = scheme_site_address(&full) {
         let before_fragment = href.trim().split('#').next().unwrap_or("");
         let query = before_fragment.find('?').map_or("", |i| &before_fragment[i..]);
-        return scheme_file(&format!("{address}{query}"));
+        return Some(Resolved::Address(format!("{address}{query}")));
     }
-    Some(full)
+    Some(Resolved::File(full))
 }
 
 /// The path a `file:` URL names on this machine (`file:///C:/a/b%20c.woff`, VS Code's `file:///c:/…`): unescaped as
