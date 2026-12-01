@@ -97,7 +97,9 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   LilyFrame/1.0 Safari/537.36`). It is the user's setting: FrogLight and LilyFrame never supply a value for it.
 - **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
-  default).
+  default). `LILYFRAME_TRACE_IMAGES=1` prints, on stderr and once each, what becomes of every picture a page names:
+  its file, size, decode, texture and first draw, or the step it stopped at (`images::trace_image!`; in an Electron
+  app's window also the files and bytes its main process answered: docs/electron-compat.md, "Environment").
 - **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
   what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
