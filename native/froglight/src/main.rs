@@ -35,6 +35,7 @@ mod resident;
 #[path = "../../lilyframe-jsbridge/src/private_dir.rs"]
 #[allow(dead_code)]
 mod private_dir;
+mod proc_server;
 mod screen;
 mod snapshot;
 mod sys;
@@ -1009,6 +1010,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
     let raw: Vec<String> = std::env::args().collect();
+    // scalpel's process reader on Windows (proc_server.rs): nothing of a window, the engine or the page is loaded.
+    if raw.get(1).map(String::as_str) == Some("--scalpel-proc") {
+        proc_server::run();
+    }
     if raw.get(1).map(String::as_str) == Some("--diff") {
         let (Some(a), Some(b)) = (raw.get(2), raw.get(3)) else {
             eprintln!("froglight --diff a b [--diff-out d.bmp] [--rows y0,y1]");
@@ -1981,6 +1986,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             );
             println!("exit: {presented_frames} frames presented, {unchanged_frames} laid out as the picture on screen and not drawn again");
             cpuprof::report();
+            // (FROG_HEAP_PROFILE=1: where the Rust heap is at the end of a `--hidden --exit-after` run, an Electron
+            // window's included, as at the end of a capture.)
+            heapprof::report();
             break;
         }
         if target.is_none() {

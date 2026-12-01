@@ -1981,6 +1981,44 @@ group, role, process and category), and compares two measures, pids or saved fil
 `--format json` one document of a fixed shape (`"schema": "scalpel/1"`), with exit codes an agent can act on. Their
 contract is [Scalpel's command line](scalpel-cli.md); `skills/scalpel/` is an agent skill that runs them.
 
+**Scalpel's own memory on Windows.** Measured as private bytes plus GPU memory, at rest, on the same build. The
+window's tree (`scalpel --window`) used to take 251 to 252 MB, more than three times what it measures:
+
+| Process | Before | After |
+| --- | --- | --- |
+| The CLI's Node, left waiting for the window's | 16 MB | gone: the window's main process runs in it |
+| The window's main process (Node) | 29 to 33 MB | 32 to 37 MB |
+| The process reader | PowerShell, 115 to 118 MB | `froglight --scalpel-proc`, 10 to 11 MB |
+| The FrogLight window | 63 MB, and 23 MB of GPU memory | 64 to 73 MB, and 23 MB of GPU memory |
+| Two console hosts | 2.4 MB | 2.4 MB |
+
+The tree now takes 133 to 144 MB. The two changes:
+
+- **The reader.** `tools/scalpel-proc.cjs` keeps FrogLight's own reader open (`froglight --scalpel-proc`, in
+  [froglight.md](froglight.md)) and falls back to the PowerShell for a FrogLight built before it.
+  `SCALPEL_PROC=powershell` forces the PowerShell.
+- **The window's main process.** `openWindow` runs the window's main process in the CLI's Node on Windows, where the
+  launcher does not restart itself with its V8 flags. Elsewhere it stays a child, and on Windows too with
+  `SCALPEL_WINDOW_SPAWN=1`.
+
+The console hosts exist only when no console is inherited. The window is FrogLight's quickjs-ng bridge: the
+`lilyframe_jsbridge.dll` beside `froglight.exe`, unless `bridgePath()` finds a V8 build first.
+
+The window itself is the bulk of what is left: about 41.6 MB of private bytes without scripts. That covers:
+
+- the Direct3D 11 device and driver: about 22 MB, plus 19 MB dedicated and 3 to 4 MB shared GPU memory, of which a
+  15 to 16 MB write-combined block is the driver's;
+- the page's bundle: about 10 MB;
+- the engine and its fonts: a few MB.
+
+The scripts add 30 to 34 MB:
+
+- froglight's Rust heap: about 10 MB (the compiler's computed styles, the UI document and its flex nodes, the host's
+  page nodes);
+- the bridge, QuickJS and the process heap's growth: about 23 MB, of which only 4.7 MB is QuickJS's JS heap.
+
+The main process's V8 holds 11 MB live; the Node floor is about 19 MB, and a 1 MB semi-space saves only about 2 MB.
+
 **Interactive.** With no case, `node tools/scalpel.cjs` opens its interface (`tools/scalpel-ui.cjs`): in a LilyFrame
 window, `tools/scalpel-window`, an app on unbound-electron, when FrogLight is built and there is a terminal to start
 from; in the terminal itself with `--menu`, in raw mode, the terminal given back as it was on quitting. One model draws
