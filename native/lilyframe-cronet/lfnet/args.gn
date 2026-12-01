@@ -33,3 +33,11 @@ enable_device_bound_sessions = false
 enable_mdns = false
 enable_disk_cache_sql_backend = false
 enable_reporting = false
+
+# The protobuf compiler that builds //net's protos is built without its JavaScript generator, as Cronet builds it
+# (proto_library.gni turns it off when is_cronet_build): one DEPS repository less.
+enable_js_protobuf = false
+
+# //base traces through Perfetto, whose regex helper takes re2 by default in a Chromium build; without it, it uses the
+# C++ library's <regex> (Perfetto's src/base/regex). lfnet records no trace, so re2 stays out.
+enable_perfetto_re2 = false

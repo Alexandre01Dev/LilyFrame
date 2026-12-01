@@ -67,6 +67,7 @@ cd ~/RiderProjects/lfnet-159/src
 mkdir -p lilyframe && cp -R <LilyFrame>/native/lilyframe-cronet/lfnet lilyframe/net
 cp lilyframe/net/gclient_args.gni build/config/gclient_args.gni
 git apply lilyframe/net/patches/*.patch                 # macOS takes the iOS replacements for ICU
+git log -1 --format=%ct > build/util/LASTCHANGE.committime  # the tag's commit time, as gclient's lastchange hook writes it
 ../gn/gn gen out/lfnet --root=. --dotfile=lilyframe/net/lfnet.gn --args='import("//lilyframe/net/args.gn")'
 # Only if gn names a file the checkout lacks: fetch it (addition C), then gen again.
 <LilyFrame>/native/lilyframe-cronet/lfnet/fetch-sources.sh --more ~/RiderProjects/lfnet-159 //the/file/gn/named.gni
@@ -87,6 +88,9 @@ git apply lilyframe/net/patches/*.patch                 # macOS takes the iOS re
 - **`patches/0001`** makes macOS build `//net` and `//url` without ICU the way iOS does (`args.gn` turns ICU off,
   as Cronet does). Chromium has no replacement for ICU on macOS, where Chrome always ships it; the iOS one needs only
   CoreFoundation and `//base`. Hosts must then be ASCII, which the consumers' WHATWG URLs already ensure (Punycode).
+- **`LASTCHANGE.committime`** is the other file a gclient sync leaves: `//base` stamps the build with it
+  (`build/compute_build_timestamp.py`). gclient's hook runs `build/util/lastchange.py` for it, which writes the
+  commit time `git log` gives; we write the same from git, and run no hook.
 - **`gclient_args.gni`** is the file gclient writes into `build/config` from `DEPS` at each sync, with `DEPS`'s
   defaults for a Mac checkout. `build/config/chrome_build.gni` imports it.
 - **`args.gn`** holds the args, each explained there. Chromium's allocator stays inside the library, because the

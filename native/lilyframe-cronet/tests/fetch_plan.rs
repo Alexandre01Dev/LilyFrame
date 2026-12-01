@@ -297,6 +297,7 @@ fn the_build_files_agree() {
     for step in [
         "cp lilyframe/net/gclient_args.gni build/config/gclient_args.gni",
         "git apply lilyframe/net/patches/*.patch",
+        "git log -1 --format=%ct > build/util/LASTCHANGE.committime",
         "gn gen out/lfnet --root=. --dotfile=lilyframe/net/lfnet.gn --args='import(\"//lilyframe/net/args.gn\")'",
         "ninja -C out/lfnet lilyframe/net:lfnet",
     ] {

@@ -317,7 +317,10 @@ C++ unit test target is planned: the conformance test is the crate's contract ru
   use_alloc_token=false target_cpu="arm64"`, and
   `enable_device_bound_sessions=false enable_mdns=false enable_disk_cache_sql_backend=false enable_reporting=false`:
   their macOS defaults would bring SQLite, ICU's code and re2 (three more `DEPS` repositories) for features lfnet
-  does not expose; `.local` names still resolve through the system's resolver. Not an official build, so no PGO
+  does not expose; `.local` names still resolve through the system's resolver. `enable_js_protobuf=false`, as
+  Cronet's own build has it: the `protoc` that compiles `//net`'s protos needs no JavaScript generator (one more
+  repository, `protobuf-javascript`). `enable_perfetto_re2=false`: Perfetto, which `//base` traces through, then uses
+  `<regex>` for its regex helper instead of re2. Not an official build, so no PGO
   profile to download and no ThinLTO cache, and the installed SDK is accepted. The allocator stays inside the
   library: a library loaded into FrogEngine's or Node's process must not replace that process's `malloc`. Two more
   args follow from that, because Chromium asserts them without PartitionAlloc as `malloc`: no BackupRefPtr (it guards
