@@ -827,6 +827,18 @@ offers dialogs or a menu. An iframe's realm and a worker get none.
   window when the user presses a drag region (`app-region: drag`, `window_begin_drag`) and a double click there does
   what the user chose in Desktop & Dock (zoom, minimise or nothing). An engine without those exports keeps the
   system's frame.
+- **The screen** (`screen.width`, `height`, `availLeft`, `availTop`, `availWidth`, `availHeight`): the one the window
+  is on, as a browser tells every page, for every window: an app's (`--app`) or not, shown or hidden (a capture shows
+  what the window would show on this machine), its views' pages included (an Electron window's). Pages tell a full
+  screen window by it: VS Code takes a window as high as its screen (`innerHeight === screen.height`) for a full screen
+  one, which hides a `classic` menu bar and the Window Controls Overlay's container. The engine's `window_get_screen`
+  gives the monitor and its work area (without the menu bar, the Dock or the taskbar) in the unit of the window's size,
+  points on macOS and desktop pixels on Windows, and FrogLight makes them the page's CSS pixels as it does the window's
+  size (`screen.rs`: times the window's pixels per unit, over the page's pixel scale): on a 1512 by 982 points Retina
+  display at 100 %, 1512 by 982, its work area below the menu bar and above the Dock; at 200 %, half that, as the
+  viewport. On Windows that is the desktop pixels over the zoom. The viewport stands for the screen only when the
+  engine cannot say (no such export, no monitor), and in `--batch`. Outside Windows the engine names GLFW's primary
+  monitor, whichever the window is on.
 
 ## The app's name, id and icon
 

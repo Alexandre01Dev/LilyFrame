@@ -2129,7 +2129,8 @@
   let wcoVisible = false;
   let wcoRect = [0, 0, 0, 0];
   // The screen the window is on (width, height, availLeft, availTop, availWidth, availHeight in CSS pixels), as the host
-  // says it; null: the viewport stands for it (a capture's window).
+  // says it: FrogLight says it for every window, an app's or not, shown or hidden. null: the viewport stands for it (a
+  // host that says nothing of its screen, or cannot: no monitor).
   let screenInfo = null;
   class WindowControlsOverlay extends EventTarget {
     constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); }
@@ -2798,8 +2799,8 @@
     userActivation,
   })));
   const screenObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Screen', configurable: true } }), {
-    // The host's screen (pages tell a full screen window by innerHeight === screen.height: VS Code does); else the
-    // viewport's size.
+    // The host's screen (pages tell a full screen window by innerHeight === screen.height: VS Code does), in the page's
+    // CSS pixels as its viewport is; else the viewport's size.
     width: { get: () => screenInfo ? screenInfo[0] : viewport[0], enumerable: true },
     height: { get: () => screenInfo ? screenInfo[1] : viewport[1], enumerable: true },
     availWidth: { get: () => screenInfo ? screenInfo[4] : viewport[0], enumerable: true },

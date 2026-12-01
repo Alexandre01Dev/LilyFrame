@@ -347,6 +347,9 @@ pub struct ViewPages {
     window_focused: bool,
     /// Pages dropped since the compositor last asked.
     gone: Vec<u64>,
+    /// The screen the window is on, as its views' pages see it (`View::screen`, CSS pixels: they are not zoomed); None
+    /// until the window says it (their viewports stand for it).
+    screen: Option<[f32; 6]>,
 }
 
 impl ViewPages {
@@ -373,6 +376,23 @@ impl ViewPages {
             scale: 1.0,
             window_focused: false,
             gone: Vec::new(),
+            screen: None,
+        }
+    }
+
+    /// The screen the window is on (`View::screen`'s, in its views' pages' CSS pixels), for each of its views' pages as a
+    /// browser tells every page: each told when it changes (`LiveScripts::window_changed`), a page opened later given it
+    /// at its load. (A page host's page hears it from its own window: the page host's screen.)
+    pub fn set_screen(&mut self, screen: [f32; 6]) {
+        if self.screen == Some(screen) {
+            return;
+        }
+        self.screen = Some(screen);
+        for page in &mut self.pages {
+            if page.view.screen != self.screen {
+                page.view.screen = self.screen;
+                page.session.window_changed(&mut page.view);
+            }
         }
     }
 
@@ -703,6 +723,7 @@ impl ViewPages {
         });
         images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
         view.motion_virtual_clock = self.virtual_clock;
+        view.screen = self.screen;
         let (world, frame_worlds) = match self.worlds.as_ref().and_then(|make| make()) {
             Some((w, f)) => (Some(w), f),
             None => (None, None),
@@ -1329,6 +1350,30 @@ mod tests {
         assert_eq!(hit(170.0), Some(1), "the upper view's clip ends at 150: the one under it");
         assert_eq!(hit(10.0), Some(1), "a hidden view is never hit");
         assert_eq!(hit(250.0), None);
+    }
+
+    /// The window's screen is each of its views' pages', as a browser tells every page the screen its window is on (not
+    /// their viewports: an app takes a page as high as its screen for a full screen one): a page open when it is said,
+    /// one opened after, and each again when the window moves to another screen.
+    #[test]
+    fn the_windows_screen_is_its_views_pages() {
+        let dir = std::env::temp_dir().join(format!("lilyframe-host-view-page-screen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><body style=margin:0>").unwrap();
+        let site = dir.to_string_lossy().into_owned();
+        let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+        let mut host = NoHost;
+        pages.open_page(&mut host, 1, &site, "index.html", (200.0, 100.0), None, false).unwrap();
+        assert_eq!(pages.pages()[0].view.screen, None, "nothing said yet: its viewport stands for it");
+        let retina = [1512.0, 982.0, 0.0, 38.0, 1512.0, 886.0];
+        pages.set_screen(retina);
+        pages.open_page(&mut host, 2, &site, "index.html", (200.0, 100.0), None, false).unwrap();
+        assert_eq!(pages.pages().len(), 2);
+        assert!(pages.pages().iter().all(|p| p.view.screen == Some(retina)), "the open page and the one opened after");
+        let beside = [1920.0, 1080.0, 1512.0, 0.0, 1920.0, 1040.0];
+        pages.set_screen(beside);
+        assert!(pages.pages().iter().all(|p| p.view.screen == Some(beside)), "the window on another screen");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A plain `View`'s background (`setBackgroundColor` on a `View`) is drawn, between the pages in the views' paint

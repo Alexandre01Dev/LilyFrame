@@ -90,25 +90,11 @@ impl AppChrome {
     }
 
     /// Before each frame: what the window says to the page's title bar, and what the page's title bar says to the window.
-    /// `scale` turns the page's CSS pixels into the window's client pixels. Returns true when the screen the window is
-    /// on changed (the page's scripts are to hear it: `Scripts::window_changed`).
+    /// `scale` turns the page's CSS pixels into the window's client pixels. Returns true when the page is to hear of the
+    /// window's state (`Scripts::window_changed`). (The screen the window is on is every window's, not an app's alone:
+    /// screen.rs.)
     pub fn sync(&mut self, e: &Engine, window: i32, view: &mut View, scale: f32) -> bool {
-        if view.app_window.is_none() {
-            return false;
-        }
-        // The screen the window is on, as an installed app's window sees it (not its own size: VS Code takes a window as
-        // high as its screen for a full screen one).
-        let mut screen_changed = false;
-        if let Some(get) = e.optional.window_get_screen {
-            let (mut monitor, mut work) = ([0i32; 4], [0i32; 4]);
-            if unsafe { get(window, monitor.as_mut_ptr(), work.as_mut_ptr()) } != 0 && scale > 0.0 {
-                let css = |v: i32| (v as f32 / scale).round();
-                let screen = Some([css(monitor[2]), css(monitor[3]), css(work[0]), css(work[1]), css(work[2]), css(work[3])]);
-                screen_changed = screen != view.screen;
-                view.screen = screen;
-            }
-        }
-        let Some(app) = view.app_window.as_ref() else { return screen_changed };
+        let Some(app) = view.app_window.as_ref() else { return false };
         let title = view.document_title.clone().filter(|t| !t.trim().is_empty()).or_else(|| app.manifest.name.clone());
         if !self.title_from_main && title.is_some() && title != self.title {
             if let Some(t) = &title {
@@ -117,7 +103,7 @@ impl AppChrome {
             self.title = title;
         }
         if app.controls.is_none() {
-            return screen_changed;
+            return false;
         }
         if !self.undecorated {
             self.undecorated = true;
@@ -127,7 +113,7 @@ impl AppChrome {
         }
         let regions = app.title_regions(view);
         if cfg!(target_os = "macos") {
-            return self.sync_macos(e, window, view, regions) || screen_changed;
+            return self.sync_macos(e, window, view, regions);
         }
         let first = self.rects.is_empty() && self.kinds.is_empty();
         let mut rects = Vec::with_capacity(regions.len() * 4);
@@ -149,7 +135,7 @@ impl AppChrome {
             if let Some(app) = view.app_window.as_mut()
                 && let Some(told) = self.take_answer(hit_test, app, decorate)
             {
-                return told || screen_changed;
+                return told;
             }
         }
         let state = e.optional.window_title_button_state.map_or(0, |f| unsafe { f(window) });
@@ -159,7 +145,7 @@ impl AppChrome {
             (app.hovered, app.pressed) = ((state & 0xF) as u8, ((state >> 4) & 0xF) as u8);
             (app.maximized, app.active) = (maximized, active);
         }
-        screen_changed
+        false
     }
 
     /// macOS, each frame of an overlay: the system's own buttons centred in their bar (the app's when it says one, an

@@ -1543,6 +1543,35 @@ fn an_apps_window_controls_overlay_display_mode_and_colour_scheme_are_the_hosts(
     );
 }
 
+/// A browser's window (not an installed app's) as FrogLight says it: only the screen it is on. Its page sees that
+/// screen, in its CSS pixels as its viewport, and stays a browser's tab (no display mode, no overlay, no event when the
+/// screen changes); a window as high as its screen is what a page takes for a full screen one (VS Code's
+/// detectFullscreen), a lower one is not: with the viewport standing for the screen, every window was.
+#[test]
+fn a_browser_windows_page_sees_the_screen_its_host_says() {
+    let w = World::new();
+    let page = PAGE.replacen("\"viewport\":[400,300,1],", "\"viewport\":[1300,820,2],\"window\":{\"screen\":[1512,982,0,38,1512,886]},", 1);
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    assert_eq!(
+        w.eval("[screen.width, screen.height, screen.availLeft, screen.availTop, screen.availWidth, screen.availHeight, innerWidth, innerHeight].join()"),
+        "1512,982,0,38,1512,886,1300,820"
+    );
+    // VS Code's detectFullscreen: innerHeight === screen.height, else (macOS, Linux) the outer size the screen's.
+    let full_screen = "innerHeight === screen.height || (outerHeight === screen.height && outerWidth === screen.width)";
+    assert_eq!(w.eval(full_screen), "false");
+    assert_eq!(w.eval("[navigator.windowControlsOverlay.visible, matchMedia('(display-mode: browser)').matches].join()"), "false,true");
+    // The screen changes (the window on another screen, the Dock hidden): nothing fires; the page reads it when it asks.
+    w.eval("var heard = []; matchMedia('(display-mode: browser)').onchange = () => heard.push('mode');
+            navigator.windowControlsOverlay.ongeometrychange = () => heard.push('geometry');");
+    w.call("__lily_window", r#"{"screen":[1512,982,0,38,1512,944]}"#);
+    w.call("__lily_pump", "0");
+    assert_eq!(w.eval("heard.length + ' ' + screen.availHeight"), "0 944");
+    // The window as large as its screen (macOS's full screen): now the page takes it for a full screen one.
+    w.call("__lily_viewport", "[1512,982,2]");
+    assert_eq!(w.eval(full_screen), "true");
+}
+
 /// The window's title: the main document's, said to the host at the load and when a script sets another.
 #[test]
 fn the_documents_title_is_said_to_the_host_at_the_load_and_when_a_script_changes_it() {
