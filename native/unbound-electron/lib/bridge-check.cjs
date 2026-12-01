@@ -47,6 +47,11 @@ const BRIDGE_FEATURES = [
   { what: 'document.startViewTransition as a skipped view transition (ViewTransition, its promises)', since: 'fd6af6d3', file: '0867-animations.js', text: "v.ready.reject(new DOMException('Transition was skipped', 'AbortError'));" },
   { what: 'CSSAnimation and CSSTransition in getAnimations, controlled by script', since: '0175053f', file: '0867-animations.js', text: 'function cssAnimationsOf(root, subtree, scope) {' },
   { what: "the console as V8 writes it, running nothing of the page's (LFJS_CONSOLE_DETAIL for the detailed text)", since: '064eb6a8', file: '07-window.js', text: "else say('info', 'console.trace');" },
+  { what: "an img's image as a record kept by its URL: natural size turned by its EXIF orientation, srcset and currentSrc, decode()", since: '26ea6b76', file: '03-html.js', text: 'function imageRecordAt(href, raw, doc, blob) {' },
+  { what: "drawImage, createPattern and createImageBitmap of an img, its pixels decoded natively and kept within a budget", since: '26ea6b76', file: '0864-canvas.js', text: 'function imagePixelsOf(rec) {' },
+  { what: 'createImageBitmap(Blob) in windows and workers', since: '26ea6b76', file: '0864-canvas.js', text: 'function blobImageSource(blob, what) {' },
+  { what: 'fillRect with an image pattern', since: '26ea6b76', file: '0864-canvas.js', text: 'function fillPattern(s, x, y, w, h, p) {' },
+  { what: 'a missing image not fetched when the host says it has no such file', since: '1d8d0951', file: '03-html.js', text: 'image is not asked of the handler a second time; then its bytes, read natively and let go.' },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */

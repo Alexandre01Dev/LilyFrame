@@ -163,6 +163,10 @@ pub enum CursorShape {
 pub const CURSOR_POINTER: u8 = 5;
 pub const CURSOR_TEXT: u8 = 10;
 
+/// What a view's cursor was worked out from (`View::update_cursor`): the pointer, the states (where the hover was found,
+/// at what scroll and revision), the document's revision, the page's serial and its restyles.
+pub(crate) type CursorKey = ((f32, f32), (Option<(f32, f32)>, f32, u64), u64, u64, u64);
+
 /// Options a view starts with.
 #[derive(Debug, Clone)]
 pub struct ViewOptions {
@@ -304,7 +308,7 @@ pub struct View {
     pub(crate) states_at: Option<(f32, f32)>,
     pub(crate) states_active: Option<usize>,
     states_hover: Option<usize>,
-    states_key: (Option<(f32, f32)>, f32, u64),
+    pub(crate) states_key: (Option<(f32, f32)>, f32, u64),
     /// When the page last scrolled (the hover waits for the scroll to end, as Chromium's) and where.
     scrolled_at: Option<Instant>,
     scrolled_y: f32,
@@ -432,6 +436,15 @@ pub struct View {
     /// Ctrl held (a list box's Ctrl+click adds or takes away an option).
     pub(crate) ctrl: bool,
     pub cursor: CursorShape,
+    /// Where the pointer was when the page last worked its cursor out (the window's units, as `cursor_for` takes it):
+    /// worked out again there when the page changes under a pointer that does not move (`update_cursor`). None when the
+    /// last event's cursor is not the page's to work out again (a bar, a drag, a field pressed) or the pointer left.
+    pub(crate) cursor_point: Option<(f32, f32)>,
+    /// What the cursor was last worked out from (`update_cursor`).
+    pub(crate) cursor_key: Option<CursorKey>,
+    /// Counts the page's restyles: what the host works a cursor out from (a node's `click`, its field) may have changed
+    /// with no change in the core.
+    pub(crate) cursor_generation: u64,
     /// Where this page is shown when it is an iframe's (the view around it sets it as it paints it): its scripts'
     /// observers with the implicit root see the top page's viewport through it (`Scripts`' `frame`); None for the top
     /// page.
@@ -606,6 +619,7 @@ impl View {
         }
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
         let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
+        let (cursor, cursor_point) = (self.cursor, self.cursor_point);
         let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
         let (app_window, title, screen) = (self.app_window.take(), self.document_title.take(), self.screen);
         let options = self.options.clone();
@@ -627,8 +641,10 @@ impl View {
         self.bounds = bounds;
         self.scroll_y = scroll;
         self.page_serial = serial + 1;
-        // The pointer is where it was: what it is over is looked for again in the new page.
+        // The pointer is where it was: what it is over is looked for again in the new page, its cursor too (at the first
+        // frame, `update_cursor`: a stylesheet a script added shows its cursor without another move, as in Chromium).
         self.states_at = pointer;
+        (self.cursor, self.cursor_point) = (cursor, cursor_point);
         Ok(())
     }
 
@@ -931,6 +947,9 @@ impl View {
             swallow_text: false,
             ctrl: false,
             cursor: CursorShape::Default,
+            cursor_point: None,
+            cursor_key: None,
+            cursor_generation: 0,
             frame_place: None,
             frame_withheld: false,
             frame_posts: HashMap::new(),
@@ -2451,6 +2470,7 @@ impl View {
         if changes.is_empty() {
             return false;
         }
+        self.cursor_generation = self.cursor_generation.wrapping_add(1);
         // A state giving an element animations or taking them away (CSS Animations 1 §3): the new ones started, those
         // still listed carried on, the others cancelled (before the first frame, the page's are all started then).
         if self.animations_started {
@@ -3162,6 +3182,9 @@ impl View {
         if !self.nested && self.take_frame_fonts_changed() {
             host.fonts_in_use(&self.all_fonts());
         }
+        // The page laid out and drawn (its iframes' pages too): the cursor where the pointer rests, if what is under it
+        // changed (Chromium's EventHandler::ScheduleCursorUpdate, after LayoutObject::StyleDidChange).
+        self.update_cursor();
         self.frames += 1;
         Ok(())
     }

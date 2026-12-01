@@ -453,9 +453,9 @@ elsewhere with `RUSTFLAGS="--cfg lfcrypto_apple_check" cargo check`.
 
 A 2D context's bitmap is the bridge's own pixel buffer (`src/dom/js/0864-canvas.js`), straight RGBA as `getImageData`
 gives it; the host is given a bitmap drawn into at the end of a call (`canvas`: host id, width, height, RGBA in base64)
-and shows it in the canvas's box. No second graphics engine: rectangles, image data, other canvases and ImageBitmaps are
-drawn through the current transform (nearest pixel, no antialiasing); paths, text and gradients keep their state and
-draw no pixels. What a script can read back is what it drew.
+and shows it in the canvas's box. No second graphics engine: rectangles, image data, images, image patterns, other
+canvases and ImageBitmaps are drawn through the current transform (nearest pixel, no antialiasing); paths, text and
+gradients keep their state and draw no pixels. What a script can read back is what it drew.
 
 - `toDataURL(type, quality)`, `toBlob(callback, type, quality)` and `OffscreenCanvas.convertToBlob()` encode natively
   (`src/image`, no crate): PNG (deflate of its own: LZ77 over hash chains with lazy matching, dynamic, fixed or stored
@@ -465,8 +465,45 @@ draw no pixels. What a script can read back is what it drew.
 - `getImageData`, `putImageData` (dirty rectangles, negative sizes, clipping as HTML's algorithm has them),
   `createImageData` and `ImageData` with read-only attributes; `OffscreenCanvas` and its context, in a page or a worker;
   `transferControlToOffscreen` (the placeholder canvas shows what the OffscreenCanvas draws, in a worker too, once
-  transferred with `postMessage(o, [o])`); `ImageBitmap`, `createImageBitmap` (canvases, ImageBitmaps, ImageData;
-  crop, resize, flipY) and `transferToImageBitmap`.
+  transferred with `postMessage(o, [o])`); `ImageBitmap`, `createImageBitmap` (images, canvases, ImageBitmaps,
+  ImageData, Blobs; crop, resize, flipY) and `transferToImageBitmap`.
+- Images (`src/dom/js/03-html.js`), as Blink's `html_image_element.cc` and `image_loader.cc` have them: an img's request
+  settles on a record of its image kept by its absolute URL (the HTML Standard's list of available images: at most 256
+  records, 64 MiB of bytes held), never by the img's node, whose id a freed node gives up. Its size is read from the
+  bytes' header natively (`__dom.imageInfo`, by lilyframe-host's `src/decode.rs`, compiled into the bridge by
+  `src/image`): a site's file by the host's `image.size` (a host that does not tell: `resource.exists` first, so that a
+  missing file is asked for once, then `fetch`); a `blob:` URL's bytes as the request starts (revoking the URL at once
+  does not stop it); a `data:` URL's sniffed whatever type it says (Blink's decoders know a format by its signature);
+  another origin's over `net` downloaded, the host keeping it to show (`image.put`, `image.bytes`). `naturalWidth` and
+  `naturalHeight` are turned by the EXIF orientation (a JPEG's APP1, a PNG's eXIf); `currentSrc` is the URL chosen
+  from `src` and `srcset` (the density nearest at or above `devicePixelRatio`, `src` counting as 1x; widths against
+  the viewport); `complete` is true once the request settles; `decode()` resolves once the pixels are had and rejects
+  with an `EncodingError` for a broken image, none, or a request another replaced. `load` fires once the size is
+  known, `error` for a file the host lacks or one that is no image (Chromium's broken state).
+- Drawing one (`src/dom/js/0864-canvas.js`; `drawImage`, `createPattern`, `createImageBitmap`, as Blink's
+  `image_element_base.cc`, `canvas_2d_recorder_context.cc`, `canvas_pattern.cc`, `image_bitmap.cc` and
+  `image_bitmap_factories.cc`): its pixels are decoded natively the first time a canvas draws it
+  (`__dom.imageDecode`: turned as it shows, and its alpha rounded as Skia's premultiplied pixels give it back, as
+  `image_frame.h`'s `SetRGBAPremultiply` makes them: (200, 100, 50, 128) reads back as (199, 100, 50, 128)) into an
+  array of the world's own, kept by URL in a cache whose budget is a quarter of what the world's memory has left
+  (`__dom.imageRoom`), at most 32 MiB, the least recently drawn let go first and the one being drawn always kept.
+  Memory refused, the cache is emptied and the array asked once more; then the image draws nothing and the console
+  says so once. The cache's `Map` methods are taken as the DOM starts. A broken img throws an `InvalidStateError`
+  ("The HTMLImageElement provided is in the 'broken' state."); one not loaded yet, or with no or an empty `src`, draws
+  nothing. `createPattern` keeps the image's pixels and its repetition (`SyntaxError` for an unknown one, `TypeError`
+  when it is missing, null and "" meaning `repeat`), and `fillRect` fills with it, tiled from the user space's origin.
+  `createImageBitmap(Blob)` decodes the Blob, in a window or a worker (`InvalidStateError`: "The source image could not
+  be decoded.", "The ImageBitmap could not be allocated."). Formats are decode.rs's (PNG, JPEG, GIF, BMP, WebP, ICO),
+  on macOS (ImageIO, its colours converted to sRGB) and Windows (WIC); elsewhere an image has its size and draws
+  nothing.
+- Not as in Chromium: an SVG image or a video gives no pixels (an SVG img loads, sized as the host says, and draws
+  nothing); `premultiplyAlpha: 'none'` and `colorSpaceConversion: 'none'` are not honoured (the pixels are always as
+  Chromium shows the image); an animated image draws its first frame; images draw at the nearest pixel, whatever
+  `imageSmoothingEnabled` says; a pattern's `setTransform` is ignored, and only `fillRect` fills with one; `sizes` is
+  not parsed (100vw); the taint looks at every URL of `src` and `srcset` (Blink at the one chosen), so a `srcset`
+  naming another origin taints even when the page's own image is chosen; an image of an Electron app's scheme, or of a
+  page from the web in unbound-electron, is asked of the main process again the first time a canvas draws it (a
+  request its session's `webRequest` listeners see), the host keeping no copy of it for the bridge.
 - To a worker (a realm that shares no object with the page: the audit of lily/wasm-canvas, E7), an `ImageData` or an
   `ImageBitmap` (cloned, or transferred: the sender's closed) passes as its size and its pixels, copied by the bridge
   into the message that `src/ports.rs` carries, and becomes an object of the worker's own; an ImageBitmap's taint is
@@ -487,11 +524,26 @@ draw no pixels. What a script can read back is what it drew.
   bitmap it sends nor one it receives by what it writes. But they are not out of reach of a page that replaces the
   realm's built-ins: the bridge's canvas code still calls some on the pixels (typed arrays' methods, the constructors it
   makes bitmaps with), and such a page can read, or change, what its own canvases hold (the check of lily/wasm-canvas,
-  N2, and the audit's F1). That gives nothing of another origin's today, since the bridge decodes no image; it would the
-  day it does, and the pixels and the taint must then be held natively, behind an opaque handle.
+  N2, and the audit's F1). The only pixels of another origin the bridge decodes are those of an image downloaded over
+  `net`, which the page can read with `fetch()` all the same (`net`'s allow list stands in for CORS: a page reads
+  whatever origin the host lists, `src/net/mod.rs`); without `net`, another origin's image has no pixels in the bridge
+  at all (it loads, draws nothing, and taints). Were the bridge ever to hold pixels of another origin that the page
+  could not read otherwise, they and the taint would have to be held natively, behind an opaque handle.
 - Bounds: a bitmap of more than 32767 pixels a side or 2^28 pixels has none (drawing does nothing, `toDataURL` gives
   `data:,`); an ImageData past that, or that the world's memory refuses, is a `RangeError`; a data: URL is at most
   500,000,000 characters.
+
+Images are tested by `cargo test` (the pixel cases on macOS and Windows, where an image decodes): `src/image`'s
+`an_images_info_is_its_size_as_it_shows` and `an_image_file_is_decoded_turned_and_rounded_as_chromium_draws_it`;
+`src/tests_media.rs`'s `a_site_image_loads_with_its_size_and_draws` (from a host that tells sizes and from one that
+does not), `an_images_exif_orientation_turns_it_as_chromium_shows_it`, `blob_and_data_url_images_draw`,
+`create_pattern_tiles_an_image`, `create_image_bitmap_decodes_a_blob_in_windows_and_workers`,
+`create_image_bitmap_of_an_image_keeps_its_pixels_and_flips`, `a_broken_image_throws_when_drawn_and_decode_rejects_it`,
+`a_missing_image_is_not_fetched_when_the_host_says_it_has_no_such_file`,
+`srcset_chooses_the_image_and_current_src_says_which` and `decoded_images_past_the_budget_are_dropped_not_the_world`;
+`src/net/tests.rs`'s `an_image_of_another_origin_is_drawn_into_a_canvas_and_taints_it` (a loopback server, `net`
+granted: drawn, then `getImageData` throws a `SecurityError`); and lilyframe-host's `tests/canvas_images.rs` (the
+host's `image.size`, `image.bytes` and image types).
 
 ## WebAssembly
 

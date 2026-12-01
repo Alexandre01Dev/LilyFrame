@@ -757,6 +757,7 @@ impl Compilation {
                 || self.tree[old].no_pointer != self.tree[fresh].no_pointer
                 || self.tree[old].page_look != self.tree[fresh].page_look
                 || self.tree[old].visibility != self.tree[fresh].visibility
+                || self.tree[old].cursor != self.tree[fresh].cursor
             {
                 self.tree[old].text = text;
                 // Its element's visibility as drawn (its colour faded with it).
@@ -764,6 +765,10 @@ impl Compilation {
                 self.tree[old].line_height_fixed = self.tree[fresh].line_height_fixed;
                 // Whether it is selectable, and hit (pointer-events, visibility: a text leaf shown again by a width).
                 (self.tree[old].selectable, self.tree[old].no_pointer) = (self.tree[fresh].selectable, self.tree[fresh].no_pointer);
+                // Its element's cursor, which the leaf carries (`build.rs`): the pointer over a text finds the leaf
+                // first, so a `:hover { cursor: pointer }` the leaf did not take showed the old one over its text (in
+                // Blink a text's style is its element's, cursor included).
+                self.tree[old].cursor = self.tree[fresh].cursor.clone();
                 self.tree[old].page_look = self.tree[fresh].page_look;
                 self.tree[old].text_style = look;
                 changed = true;
@@ -1067,6 +1072,8 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.color == b.color
         && a.visible == b.visible
         && a.pointer_none == b.pointer_none
+        // (`cursor` is inherited: a `:hover { cursor: pointer }` reaches the texts of the elements under the one hovered)
+        && a.cursor == b.cursor
         && a.app_region == b.app_region
         && a.list_markers == b.list_markers
         && a.scrollbar_thumb == b.scrollbar_thumb

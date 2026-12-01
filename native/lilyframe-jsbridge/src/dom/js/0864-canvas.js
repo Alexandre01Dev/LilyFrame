@@ -2,7 +2,8 @@
   // context's bitmap is the bridge's own pixel buffer, straight RGBA as getImageData gives it (no second graphics
   // engine: the host draws the page; this only keeps what a script may read back). Rectangles, image data and other
   // canvases or bitmaps are drawn into it through the current transform (nearest pixel, no antialiasing); paths and text
-  // keep their state and answer as a browser's would, without pixels. A bitmap drawn into is given to the host at the
+  // keep their state and answer as a browser's would, without pixels. Images (img elements, Blobs) are decoded natively
+  // as Chromium draws them (imagePixelsOf, blobImageSource). A bitmap drawn into is given to the host at the
   // end of the call to show in its canvas's box (09-host.js); toDataURL, toBlob and convertToBlob encode it natively
   // (src/image: PNG, JPEG). A bitmap an image of another origin was drawn into is tainted: reading it back throws a
   // SecurityError, as in a browser. The pixels and the taint live behind WeakMaps whose methods are taken as the DOM
@@ -82,8 +83,11 @@
   }
 
   class CanvasGradient { addColorStop() {} }
-  // A pattern keeps whether its image may be read back: drawing with one that may not taints the bitmap.
+  // A pattern keeps whether its image may be read back: drawing with one that may not taints the bitmap. And its image:
+  // { px, w, h, x, y } (px null when the bridge has no pixels of it: nothing is filled; x, y whether it repeats across,
+  // down), a fillStyle that fillRect tiles from the user space's origin (the pattern's own setTransform is ignored).
   const patternClean = canvasSlots();
+  const patternImages = canvasSlots();
   class CanvasPattern { setTransform() {} }
   class TextMetrics {}
   class Path2D {
@@ -288,6 +292,22 @@
     });
   }
 
+  // The rectangle filled with a pattern: each device pixel the image's pixel under it in user space, the image tiled
+  // from the origin across and down as it repeats (nearest pixel).
+  function fillPattern(s, x, y, w, h, p) {
+    const px = bitmapOf(s);
+    if (!px || !p.px) return;
+    [x, y, w, h] = normRect(x, y, w, h);
+    const spx = p.px, galpha = s.state.globalAlpha;
+    eachPixel(s, x, y, w, h, (i, u, v) => {
+      let sx = Math.floor(x + u), sy = Math.floor(y + v);
+      if (p.x) sx = ((sx % p.w) + p.w) % p.w; else if (sx < 0 || sx >= p.w) return;
+      if (p.y) sy = ((sy % p.h) + p.h) % p.h; else if (sy < 0 || sy >= p.h) return;
+      const k = (sy * p.w + sx) * 4;
+      blend(px, i, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
+    });
+  }
+
   // Whether an image at this address may be read back once drawn: data: URLs and the page's own origin (a site's
   // files: file: to file: is the host's own); another origin taints, with or without CORS (the host does not say
   // whether an image's CORS check passed, so none is taken as passed).
@@ -301,10 +321,84 @@
     return u.origin === mine;
   }
   const srcsetURLs = (v) => (v === null ? [] : String(v).split(',').map((c) => c.trim().split(/\s+/)[0]).filter(Boolean));
+  // An image's pixels for a canvas (03-html.js keeps its record: imageResources), as Chromium draws them (turned by its
+  // EXIF orientation, alpha rounded as Skia's premultiplied pixels give it back: src/image, decode.rs): decoded natively
+  // the first time a canvas draws it, into an array of the world's own (counted against its memory, which a native
+  // buffer would not be), then kept by the image's URL in `decodedImages`, never by an img's id (another img of that URL
+  // draws them too; a freed node's id is given to another), the last drawn last, while they fit a budget: a quarter of
+  // the room the world has left (__dom.imageRoom) counting what the cache holds, at most 32 MiB (32 MiB too where the
+  // world tells no room: no limit, QuickJS). The image drawn is kept even alone past it. Memory refused: the cache is let
+  // go and the array asked for once more; refused again, the image draws nothing, and the console says so once. The
+  // entries are reached through Map methods taken as the DOM starts (a page replacing Map.prototype.get is not handed an
+  // image's pixels, which may be another origin's).
+  const cacheGet = Map.prototype.get, cacheSet = Map.prototype.set, cacheDelete = Map.prototype.delete, cacheClear = Map.prototype.clear;
+  const decodedImages = new Map(); // absolute URL -> { url, rec, px, w, h, older, newer }
+  const DECODED_IMAGES_MAX = 32 * 1024 * 1024;
+  let decodedBytes = 0, decodedOldest = null, decodedNewest = null, decodedWarned = false;
+  function unlinkDecoded(e) {
+    if (e.older) e.older.newer = e.newer; else decodedOldest = e.newer;
+    if (e.newer) e.newer.older = e.older; else decodedNewest = e.older;
+    e.older = e.newer = null;
+  }
+  function linkDecoded(e) {
+    e.older = decodedNewest;
+    e.newer = null;
+    if (decodedNewest) decodedNewest.newer = e; else decodedOldest = e;
+    decodedNewest = e;
+  }
+  function dropDecoded(e) {
+    unlinkDecoded(e);
+    slotApply(cacheDelete, decodedImages, [e.url]);
+    decodedBytes -= e.px.length;
+  }
+  function clearDecoded() {
+    slotApply(cacheClear, decodedImages, []);
+    decodedOldest = decodedNewest = null;
+    decodedBytes = 0;
+  }
+  function decodedBudget() {
+    const room = typeof N.imageRoom === 'function' ? N.imageRoom() : -1;
+    return room < 0 ? DECODED_IMAGES_MAX : Math.min(DECODED_IMAGES_MAX, (decodedBytes + room) / 4);
+  }
+  // The pixels of a record of a raster image ({ px, w, h }), or null (no bytes to be had, not decoded, no memory).
+  function imagePixelsOf(rec) {
+    if (!rec || rec.kind !== 'raster' || rec.undecodable || !rec.w || !rec.h) return null;
+    const known = slotApply(cacheGet, decodedImages, [rec.url]);
+    if (known && known.rec === rec) {
+      unlinkDecoded(known);
+      linkDecoded(known);
+      return known;
+    }
+    if (known) dropDecoded(known);
+    const bytes = imageBytesOf(rec);
+    if (bytes === null || bytes === undefined) return null;
+    let px = null;
+    try { px = pixelArray(rec.w, rec.h, 'decode'); } catch { clearDecoded(); }
+    if (!px) try { px = pixelArray(rec.w, rec.h, 'decode'); } catch { px = null; }
+    if (!px) {
+      if (!decodedWarned) {
+        decodedWarned = true;
+        hostCall('console', '[' + hostStringify('warn') + ',' + hostStringify(`An image of ${rec.w} x ${rec.h} pixels was not drawn into a canvas: the page's memory refused its pixels.`) + ']');
+      }
+      return null;
+    }
+    if (!N.imageDecode(bytes, px)) {
+      rec.undecodable = true;
+      return null;
+    }
+    const budget = decodedBudget();
+    while (decodedOldest && decodedBytes + px.length > budget) dropDecoded(decodedOldest);
+    const e = { url: rec.url, rec, px, w: rec.w, h: rec.h, older: null, newer: null };
+    slotApply(cacheSet, decodedImages, [rec.url, e]);
+    linkDecoded(e);
+    decodedBytes += px.length;
+    return e;
+  }
   const canvasImageTypes = "'(HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'";
   // What a CanvasImageSource gives drawImage, createPattern and createImageBitmap: its pixels when the bridge has them
-  // ({ px, w, h }; an image or a video has none here), whether what it puts in a bitmap may be read back (clean), or
-  // null when it is not ready to be drawn (nothing happens). Throws as the HTML Standard's usability check does.
+  // ({ px, w, h }; a video, an SVG image has none here; `live` when they change after: a canvas's), whether what it
+  // puts in a bitmap may be read back (clean), or null when it is not ready to be drawn (nothing happens). Throws as the
+  // HTML Standard's usability check does.
   function imageSource(image, what) {
     if (image === null || typeof image !== 'object') throw new TypeError(`${what}: The provided value is not of type ${canvasImageTypes}.`);
     const id = idOf(image);
@@ -315,13 +409,24 @@
         if (!w || !h) throw fail('InvalidStateError', `${what}: The image argument is a canvas element with a width or height of 0.`);
         const ctx = record ? record.context : elementContexts.get(image);
         const s = ctx && contexts.get(ctx);
-        return { px: s ? bitmapOf(s) : null, w, h, clean: s ? s.clean : true, opaque: s ? !s.alpha : false };
+        return { px: s ? bitmapOf(s) : null, w, h, clean: s ? s.clean : true, opaque: s ? !s.alpha : false, live: true };
       }
       if (isHtml(id, 'img')) {
+        // Not yet loaded, or nothing asked for (no src, an empty or unparsable URL): nothing is drawn. Broken (its
+        // fetch failed, or what came is no image): an InvalidStateError (image_element_base.cc, the usability check).
+        // (Whether it may be read back: every URL its src and srcset name of the page's origin, whichever was chosen.)
         if (imageRequests.has(id)) return null;
+        const state = imageStates.get(id);
+        if (!state) return null;
+        const rec = state.rec;
+        if (!rec) {
+          if (state.failed) throw fail('InvalidStateError', `${what}: The HTMLImageElement provided is in the 'broken' state.`);
+          return null;
+        }
         const urls = [getA(id, 'src'), ...srcsetURLs(getA(id, 'srcset'))].filter((u) => u !== null && u !== '');
         if (urls.length === 0) return null;
-        return { px: null, w: 0, h: 0, clean: urls.every((u) => urlOriginClean(u, id)) };
+        const pixels = imagePixelsOf(rec);
+        return { px: pixels ? pixels.px : null, w: rec.w, h: rec.h, clean: urls.every((u) => urlOriginClean(u, id)), opaque: false };
       }
       if (isHtml(id, 'video')) {
         const urls = [getA(id, 'src'), ...N.elements(id, 1, 'source').map((sid) => getA(sid, 'src'))].filter((u) => u !== null && u !== '');
@@ -344,7 +449,7 @@
       if (record.detached) throw fail('InvalidStateError', `${what}: The image source is detached.`);
       if (!record.width || !record.height) throw fail('InvalidStateError', `${what}: The image argument is an OffscreenCanvas element with a width or height of 0.`);
       const s = record.context && contexts.get(record.context);
-      return { px: s ? bitmapOf(s) : null, w: record.width, h: record.height, clean: s ? s.clean : true, opaque: s ? !s.alpha : false };
+      return { px: s ? bitmapOf(s) : null, w: record.width, h: record.height, clean: s ? s.clean : true, opaque: s ? !s.alpha : false, live: true };
     }
     throw new TypeError(`${what}: The provided value is not of type ${canvasImageTypes}.`);
   }
@@ -398,6 +503,7 @@
       if (![x, y, w, h].every((v) => Number.isFinite(+v))) return;
       const style = s.state.fillStyle;
       if (typeof style === 'string') fillRectangle(s, +x, +y, +w, +h, canvasColor(style));
+      else if (patternImages.has(style)) fillPattern(s, +x, +y, +w, +h, patternImages.get(style));
       changed(this);
     },
     strokeRect() {},
@@ -421,13 +527,22 @@
     createLinearGradient() { return new CanvasGradient(); },
     createRadialGradient() { return new CanvasGradient(); },
     createConicGradient() { return new CanvasGradient(); },
+    // A pattern of the image's pixels as they are now (canvas_2d_recorder_context.cc; canvas_pattern.cc reads the
+    // repetition: null and "" are "repeat"); null for an image not ready to be drawn.
     createPattern(image, repetition) {
       ctxSlots(this);
-      const src = imageSource(image, "Failed to execute 'createPattern' on 'CanvasRenderingContext2D'");
-      void repetition;
+      const what = "Failed to execute 'createPattern' on 'CanvasRenderingContext2D'";
+      if (arguments.length < 2) throw new TypeError(`${what}: 2 arguments required, but only ${arguments.length} present.`);
+      const src = imageSource(image, what);
+      const mode = repetition === null ? '' : String(repetition);
+      if (!['', 'repeat', 'repeat-x', 'repeat-y', 'no-repeat'].includes(mode)) {
+        throw fail('SyntaxError', `${what}: The provided type ('${mode}') is not one of 'repeat', 'no-repeat', 'repeat-x', or 'repeat-y'.`);
+      }
       if (!src) return null;
       const pattern = new CanvasPattern();
       patternClean.set(pattern, src.clean);
+      const across = mode === '' || mode === 'repeat' || mode === 'repeat-x', down = mode === '' || mode === 'repeat' || mode === 'repeat-y';
+      patternImages.set(pattern, { px: src.px && src.w && src.h ? (src.live ? src.px.slice() : src.px) : null, w: src.w, h: src.h, x: across, y: down });
       return pattern;
     },
     createImageData(a, b) {
@@ -497,8 +612,9 @@
         }
       }
     },
-    // Another bitmap of the bridge's (a canvas, an OffscreenCanvas, an ImageBitmap) is drawn pixel by pixel; an image or
-    // a video draws nothing here (its pixels are the host's), but one of another origin taints all the same.
+    // Another bitmap of the bridge's (a canvas, an OffscreenCanvas, an ImageBitmap) or an image's pixels (decoded here:
+    // imagePixelsOf) are drawn pixel by pixel; a video, an SVG image or an image the bridge cannot read draws nothing
+    // here, but one of another origin taints all the same.
     drawImage(image, ...a) {
       const s = ctxSlots(this);
       const what = "Failed to execute 'drawImage' on 'CanvasRenderingContext2D'";
@@ -769,6 +885,19 @@
     if (transfer) { s.px = null; s.w = 0; s.h = 0; }
     return out;
   }
+  // A Blob's image as createImageBitmap takes it (image_bitmap_factories.cc: decoded, turned by its EXIF orientation
+  // as "from-image" asks), its pixels its own; InvalidStateError as Blink's when it is no image the bridge decodes (an
+  // SVG among them) or its pixels cannot be had.
+  function blobImageSource(blob, what) {
+    const record = blobData.get(blob);
+    const bytes = record ? record.bytes : null;
+    const info = bytes && bytes.length ? imageInfoOf(bytes) : null;
+    if (!info || !info[0] || !info[1]) throw fail('InvalidStateError', `${what}: The source image could not be decoded.`);
+    let px;
+    try { px = pixelArray(info[0], info[1], what); } catch { throw fail('InvalidStateError', `${what}: The ImageBitmap could not be allocated.`); }
+    if (!N.imageDecode(bytes, px)) throw fail('InvalidStateError', `${what}: The source image could not be decoded.`);
+    return { px, w: info[0], h: info[1], clean: true, own: true };
+  }
   function createImageBitmap(image, ...rest) {
     const what = "Failed to execute 'createImageBitmap' on 'Window'";
     return new Promise((resolve) => {
@@ -791,7 +920,7 @@
         if (d.data.byteLength !== d.width * d.height * 4) throw fail('InvalidStateError', `${what}: The source data has been detached.`);
         src = { px: d.data, w: d.width, h: d.height, clean: true };
       } else if (image instanceof Blob) {
-        throw fail('InvalidStateError', `${what}: The source image could not be decoded.`);
+        src = blobImageSource(image, what);
       } else {
         src = imageSource(image, what);
       }
@@ -800,8 +929,10 @@
       const rw = options.resizeWidth === undefined ? cw : enforceSize(options.resizeWidth, what);
       const rh = options.resizeHeight === undefined ? ch : enforceSize(options.resizeHeight, what);
       if (!rw || !rh) throw fail('InvalidStateError', `${what}: The resize width or height is 0.`);
-      const out = pixelArray(rw, rh, what);
       const flip = options.imageOrientation === 'flipY';
+      // (A Blob's pixels, decoded for this bitmap alone, are its own when nothing is cropped, scaled or flipped.)
+      if (src.own && !crop && rw === src.w && rh === src.h && !flip) return resolve(makeImageBitmap(src.px, rw, rh, true));
+      const out = pixelArray(rw, rh, what);
       if (src.px) {
         for (let y = 0; y < rh; y++) {
           const sy = cy + Math.floor(((flip ? rh - 1 - y : y) + 0.5) * ch / rh);

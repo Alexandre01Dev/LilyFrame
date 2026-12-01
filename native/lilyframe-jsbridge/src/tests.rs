@@ -72,6 +72,14 @@ struct HostState {
     /// The page's CSS transitions and animations as lilyframe-host lists them (`anim.list`); None: the host answers
     /// nothing, as one with none.
     anim_list: Option<String>,
+    /// The site's files the host has, by their path under file:///site/ (the canvas images' tests): `fetch` answers
+    /// their bytes (body64), typed by their extension, and `image.size` the size an image shows at, as lilyframe-host
+    /// answers them (decode.rs; "0" for a file it lacks or one that is no image). With none, neither is answered.
+    files: std::collections::HashMap<String, Vec<u8>>,
+    /// The host tells no image's size (`image.size` unanswered: an older host, or an Electron app's own scheme).
+    no_image_size: bool,
+    /// What `image.put` was given to keep (address -> base64), as lilyframe-host's WebImages: `image.bytes` gives it back.
+    kept_images: std::collections::HashMap<String, String>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -141,6 +149,38 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             jar.push_str(&format!("; {pair}"));
             "1".to_string()
         }),
+        // A file of the site the host has, as lilyframe-host's fetch_path answers it.
+        "fetch" if state.files.keys().any(|name| arg.contains(&format!("\"file:///site/{name}\""))) => {
+            let name = state.files.keys().find(|name| arg.contains(&format!("\"file:///site/{name}\""))).unwrap();
+            let kind = match name.rsplit('.').next() {
+                Some("png") => "image/png",
+                Some("jpg") => "image/jpeg",
+                Some("svg") => "image/svg+xml",
+                _ => "application/octet-stream",
+            };
+            Some(format!(
+                r#"{{"status":200,"statusText":"OK","headers":{{"content-type":"{kind}"}},"body64":"{}","url":"file:///site/{name}"}}"#,
+                crate::image::base64(&state.files[name])
+            ))
+        }
+        "image.size" if !state.files.is_empty() && !state.no_image_size => {
+            let file = arg.strip_prefix("/site/").and_then(|name| state.files.get(name));
+            Some(match file {
+                Some(bytes) => match crate::image::decode::info(bytes) {
+                    Some(info) => format!("[{},{}]", info.width, info.height),
+                    None if String::from_utf8_lossy(bytes).contains("<svg") => "[40,20,1]".to_string(),
+                    None => "0".to_string(),
+                },
+                None => "0".to_string(),
+            })
+        }
+        "image.put" => {
+            let (url, b64) = arg.split_once('\n').unwrap_or((arg, ""));
+            let info = crate::image::unbase64(b64.as_bytes()).and_then(|bytes| crate::image::decode::info(&bytes));
+            state.kept_images.insert(url.to_string(), b64.to_string());
+            Some(info.map_or("0".to_string(), |i| format!("[{},{}]", i.width, i.height)))
+        }
+        "image.bytes" => state.kept_images.get(arg).cloned(),
         // A page from the web's request, which its network answers (redirected, as an Electron app's main process says).
         "fetch" if arg.contains("\"https://net.test/") => Some(r#"{"status":200,"statusText":"OK","headers":{"content-type":"text/plain"},"body":"ok","url":"https://net.test/final","redirected":true,"type":"basic"}"#.to_string()),
         "desktop.available" => state.desktop.map(str::to_owned),

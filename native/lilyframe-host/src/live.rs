@@ -974,6 +974,29 @@ impl LiveSite {
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
     }
 
+    /// The page a `data:` iframe shows (`frames::data_kind`): its decoded text `html` (XHTML read as XML), at its address
+    /// `href` (the data: URL), for a frame of `width` by `height`, in the mode its doctype gives (not a srcdoc's
+    /// standards mode). Its relative addresses are looked for in its parent page's folder `directory`, where Chromium's
+    /// resolve to nothing (a data: URL is no base for them).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_data_frame(
+        root: &str,
+        directory: &str,
+        html: &str,
+        xhtml: bool,
+        href: &str,
+        no_scrolling: bool,
+        width: f64,
+        height: f64,
+        math_budget: Option<(std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, u64)>,
+    ) -> LiveSite {
+        let (width, height) = (width.max(1.0), height.max(1.0));
+        let root = lilyframe_compiler::site::full_path(root);
+        let directory = lilyframe_compiler::site::full_path(directory);
+        let options = CompileOptions { xhtml, math_budget, ..page_options(&root, &directory, desktop_options(width, height)) };
+        LiveSite::from_html(options, root, directory, href.to_owned(), html, Some(no_scrolling), width, height)
+    }
+
     /// The page of an iframe from the web whose document the main process loaded (`electron::load_frame`): its file
     /// `file`, kept in the folder `root` that stands for its origin (`site::set_scheme_site`), at the address `href` it
     /// ended at (query and fragment kept), for a frame of `width` by `height`. Its files are its origin's, asked of the

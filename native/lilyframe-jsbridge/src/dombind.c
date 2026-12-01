@@ -93,6 +93,10 @@ uint32_t lfcrypto_fill(uint8_t *bytes, size_t length);
 uint32_t lfimage_encode(uint32_t kind, const uint8_t *rgba, size_t length, uint32_t width, uint32_t height, double quality, uint32_t base64);
 const uint8_t *lfimage_output(size_t *length);
 void lfimage_done(void);
+/* An image file's pixels for a canvas (src/image/mod.rs): its size as it shows, orientation and format (1, else 0);
+ * its pixels as they show into out (1, else 0 and out untouched). */
+uint32_t lfimage_info(const uint8_t *source, size_t length, uint32_t base64, uint32_t *out);
+uint32_t lfimage_decode(const uint8_t *source, size_t length, uint32_t base64, uint8_t *out, size_t out_length);
 uint32_t lfcrypto_output_kind(size_t index);
 
 #define W lilyjs_dom_of(ctx)
@@ -831,6 +835,134 @@ FN(image)
     return result;
 }
 
+/*
+ * An image file as imageInfo and imageDecode take it: a typed array's bytes, read in place, or a string's (its base64;
+ * text set, to free). 0 and the bytes, or -1 for neither (nothing to free, no exception left pending).
+ */
+typedef struct {
+    const uint8_t *p;
+    size_t n;
+    const char *text;
+} image_source;
+
+static int image_source_of(JSContext *ctx, JSValueConst v, image_source *s)
+{
+    s->p = NULL;
+    s->n = 0;
+    s->text = NULL;
+    if (JS_IsString(v)) {
+        size_t n = 0;
+        const char *t = JS_ToCStringLen(ctx, &n, v);
+        if (t == NULL) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            return -1;
+        }
+        s->text = t;
+        s->p = (const uint8_t *)t;
+        s->n = n;
+        return 0;
+    }
+    if (!JS_IsObject(v))
+        return -1;
+    size_t offset = 0, length = 0, per = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, v, &offset, &length, &per);
+    if (JS_IsException(buffer)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return -1;
+    }
+    uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (p == NULL) {
+        JS_FreeValue(ctx, JS_GetException(ctx)); /* detached */
+        return length == 0 ? 0 : -1;
+    }
+    if (offset > size || length > size - offset)
+        return -1;
+    s->p = p + offset;
+    s->n = length;
+    return 0;
+}
+
+/*
+ * __dom.imageInfo(source): an image file's [width, height as it shows, orientation, format] (src/image: info), or null
+ * for what is no image file of a format the bridge decodes. source: a typed array of its bytes, or a string of base64.
+ */
+FN(imageInfo)
+{
+    (void)this_val;
+    image_source s;
+    if (argc < 1 || image_source_of(ctx, argv[0], &s) != 0)
+        return JS_NULL;
+    uint32_t found[4] = {0, 0, 0, 0};
+    uint32_t ok = lfimage_info(s.p, s.n, s.text != NULL, found);
+    if (s.text != NULL)
+        JS_FreeCString(ctx, s.text);
+    if (!ok)
+        return JS_NULL;
+    JSValue result = JS_NewArray(ctx);
+    if (JS_IsException(result))
+        return result;
+    for (uint32_t i = 0; i < 4; i++) {
+        if (JS_DefinePropertyValueUint32(ctx, result, i, JS_NewUint32(ctx, found[i]), JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, result);
+            return JS_EXCEPTION;
+        }
+    }
+    return result;
+}
+
+/*
+ * __dom.imageDecode(source, out): the image's pixels as they show into out, a Uint8ClampedArray the surface made of
+ * their size (src/image: decode_into); true, or false with out as it was (not decoded, or out no array of bytes, or
+ * over the source's bytes).
+ */
+FN(imageDecode)
+{
+    (void)this_val;
+    if (argc < 2 || !JS_IsObject(argv[1]))
+        return JS_FALSE;
+#ifndef LILYJS_BELLARD
+    int type = JS_GetTypedArrayType(argv[1]);
+    if (type != JS_TYPED_ARRAY_UINT8C && type != JS_TYPED_ARRAY_UINT8)
+        return JS_FALSE;
+#endif
+    size_t offset = 0, length = 0, per = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &length, &per);
+    if (JS_IsException(buffer)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_FALSE;
+    }
+    uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (p == NULL) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return JS_FALSE;
+    }
+    if (per != 1 || offset > size || length > size - offset)
+        return JS_FALSE;
+    uint8_t *out = p + offset;
+    image_source s;
+    if (image_source_of(ctx, argv[0], &s) != 0)
+        return JS_FALSE;
+    uint32_t ok = 0;
+    uintptr_t s0 = (uintptr_t)s.p, o0 = (uintptr_t)out;
+    if (length == 0 || s.n == 0 || !(s0 < o0 + length && o0 < s0 + s.n))
+        ok = lfimage_decode(s.p, s.n, s.text != NULL, out, length);
+    if (s.text != NULL)
+        JS_FreeCString(ctx, s.text);
+    return JS_NewBool(ctx, ok != 0);
+}
+
+/* __dom.imageRoom(): the bytes the world may still take, which this engine does not tell: -1 (the canvas's cache of
+ * decoded images keeps its fixed budget). */
+FN(imageRoom)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    return JS_NewInt32(ctx, -1);
+}
+
 static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("query", 3, js_query),
     JS_CFUNC_DEF("matches", 2, js_matches),
@@ -903,6 +1035,9 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("idb", 2, js_idb),
     JS_CFUNC_DEF("crypto", 1, js_crypto),
     JS_CFUNC_DEF("image", 6, js_image),
+    JS_CFUNC_DEF("imageInfo", 1, js_imageInfo),
+    JS_CFUNC_DEF("imageDecode", 2, js_imageDecode),
+    JS_CFUNC_DEF("imageRoom", 0, js_imageRoom),
 };
 
 /* Puts __dom on the global object (the DOM's script takes it and deletes it). */

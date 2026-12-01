@@ -642,6 +642,34 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             view.wake_now();
             Some(format!("[{w},{h}]"))
         }
+        // The bytes `image.put` keeps for an address, in base64, for a canvas to draw them (its decoded pixels are the
+        // bridge's); nothing once they are gone (the bridge fetches them again).
+        "image.bytes" => {
+            if !page {
+                return None;
+            }
+            crate::images::web_image_bytes(arg.trim()).map(|bytes| crate::files::base64_encode(&bytes))
+        }
+        // An image file's size as it shows (`images::file_image_size`: "[w,h]", turned by its EXIF orientation;
+        // "[w,h,1]" for an SVG; "0" for no file or no image): its img's naturalWidth and naturalHeight, the file found
+        // as `resource.exists` finds it. Nothing for an address the main process answers with bytes (the bridge then
+        // fetches it, and reads its size itself).
+        "image.size" => {
+            if !page {
+                return None;
+            }
+            let address = crate::electron::network_address(arg).unwrap_or_else(|| arg.to_owned());
+            let file = if !address.starts_with("file:") && crate::electron::answers(&address) {
+                let file = lilyframe_compiler::site::scheme_file(&address)?;
+                Some(std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&file)))
+            } else {
+                let root = data.site_root.as_deref()?;
+                crate::files::within_site_granted(root, arg, &granted_fs)
+                    .map(|p| std::path::PathBuf::from(&*lilyframe_compiler::site::os_path(&p)))
+                    .or_else(|| (!granted_fs.is_empty()).then(|| crate::files::in_scope(&granted_fs, arg, true).ok()).flatten())
+            };
+            Some(file.and_then(|f| crate::images::file_image_size(&f)).unwrap_or_else(|| "0".into()))
+        }
         "resource.exists" => {
             // (An address of an Electron app's own scheme: whether its handler answers it, with a file or with bytes; for a
             // page from the web, an address of the web, or a path from its origin, the main process's network.)
