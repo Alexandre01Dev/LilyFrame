@@ -329,6 +329,11 @@ uint32_t lfh_view_cursor(const lfh_view *view);
 uint32_t lfh_view_animating(const lfh_view *view, double *wake);
 float lfh_view_scroll_y(const lfh_view *view);
 void lfh_view_set_scroll_y(lfh_view *view, float y);
+/* H4.5: how much a pinch magnifies the view (LFH_EVENT_PINCH): out[0] the scale (1 when it does not), out[1], out[2]
+ * the corner of the part shown, in the window's units before magnification. The host draws the frame's list out[0]
+ * larger from its window's corner (the list already moved for it). LFH_INVALID_ARGUMENT when out is NULL. Additive in
+ * ABI 3: a host finds it by its export. */
+uint32_t lfh_view_pinch(const lfh_view *view, float *out);
 
 /* H4.4: a frame in one call (a host's frame: at most three calls, none per element). The host sets size; the library
  * writes the rest. The tables are valid until the view's next frame; picture changes only when the list, its clips,
@@ -357,6 +362,10 @@ uint32_t lfh_view_render(lfh_view *view, const lfh_host *host, float x, float y,
 #define LFH_EVENT_POINTER 1u      /* code: its kind as lfh_view_pointer's (1-5); action: the button; x, y, notches */
 #define LFH_EVENT_KEY 2u          /* code: GLFW's key; action: 0 release, 1 press, 2 repeat; typed: its character or 0 */
 #define LFH_EVENT_TEXT 3u         /* code: the code point typed */
+/* H4.5: a step of a trackpad's pinch. code: its phase bits (1 began, 2 changed, 4 ended, at least one); notches: the
+ * step's scale, finite and above 0 (1 for none); x, y: where the fingers are. The page hears it first (a wheel with Ctrl
+ * held); one it does not take magnifies the view, its layout kept: see lfh_view_pinch. */
+#define LFH_EVENT_PINCH 4u
 #define LFH_MAX_EVENTS 4096u
 
 typedef struct lfh_event {

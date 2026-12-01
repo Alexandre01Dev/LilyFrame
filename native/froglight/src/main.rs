@@ -1,6 +1,7 @@
 //! FrogLight: a LilyFrame page in a FrogEngine window, in Rust, with no .NET and no NativeAOT in the process
-//! (LILYFRAME_PLAN.md §2, `desktop-light`). The page comes compiled in a bundle (`LilyFrameDesktop --site <folder>
-//! --bundle page.lfb`); the LilyFrame core (linked in) lays it out; the shared host logic (`lilyframe_host`) scrolls
+//! (LILYFRAME_PLAN.md §2, `desktop-light`). The page is compiled in the process from its site (`--site <folder>`), or
+//! comes compiled in a bundle (written by the C# host's `LilyFrameDesktop --bundle` until plan H4.5, which removed it;
+//! bundles written before still open); the LilyFrame core (linked in) lays it out; the shared host logic (`lilyframe_host`) scrolls
 //! it, restyles it, selects and edits its text; FrogEngine's C ABI (Engine.dll, Engine.dylib) opens the window and draws.
 //!
 //!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
@@ -1110,7 +1111,7 @@ fn main() {
     }
     let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
         eprintln!(
-            "usage: froglight <page.lfb> [options]; make a bundle with: LilyFrameDesktop --site <folder> --bundle page.lfb"
+            "usage: froglight --site <folder> [--page index.html] [options], or froglight <page.lfb> [options]"
         );
         std::process::exit(64);
     };

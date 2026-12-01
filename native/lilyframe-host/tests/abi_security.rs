@@ -52,6 +52,7 @@ fn every_export_refuses_null_pointers() {
         assert_eq!(lfh_view_animating(null, std::ptr::null_mut()), 0);
         assert_eq!(lfh_view_scroll_y(null), 0.0);
         lfh_view_set_scroll_y(null, 10.0);
+        assert_eq!(lfh_view_pinch(null, [0f32; 3].as_mut_ptr()), LFH_INVALID_ARGUMENT);
         assert_eq!(lfh_view_take_navigation(null, std::ptr::null_mut(), 0, &mut length), LFH_INVALID_ARGUMENT);
         assert_eq!(lfh_view_take_opened(null, std::ptr::null_mut(), 0, &mut length), LFH_INVALID_ARGUMENT);
         assert_eq!(lfh_view_title(null, std::ptr::null_mut(), 0, &mut length), LFH_INVALID_ARGUMENT);
@@ -264,8 +265,11 @@ fn nothing_is_inferred_from_the_sites_folder_or_its_manifest() {
     let probe = format!(
         r#"<!doctype html><html><body><p>p</p><script>
         // (lilyframe is handed over once a document: the first read takes it, as trust's final head has it.)
+        // (Any top-level page may hold the system's dialogs and menu, on the user's gesture (desktop.rs): left out, the
+        // third item names the powers a grant gives, none when there are none.)
         const lf = globalThis.lilyframe;
-        const r = [typeof __lily_host, typeof __dom, typeof lf];
+        const powers = lf ? Object.keys(lf).filter((k) => !['dialog', 'shell', 'menu'].includes(k)).sort().join('+') : '';
+        const r = [typeof __lily_host, typeof __dom, powers || 'none'];
         try {{ lf.fs.readFile({secret:?}); r.push('read'); }} catch (e) {{ r.push('no fs'); }}
         try {{ lf.pty.spawn({{ file: 'C:/Windows/System32/cmd.exe', args: ['/c', 'echo x > {marker}'] }}); r.push('spawned'); }} catch (e) {{ r.push('no pty'); }}
         try {{ r.push(lf.fs.readFile({own:?}).length); }} catch (e) {{ r.push('no own'); }}
@@ -286,7 +290,7 @@ fn nothing_is_inferred_from_the_sites_folder_or_its_manifest() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(!t.contains("SECRET-CANARY"), "a file beside the site was read: {t}");
-    assert!(t.starts_with("undefined,undefined,undefined,no fs,no pty,no own,"), "{t}");
+    assert!(t.starts_with("undefined,undefined,none,no fs,no pty,no own,"), "{t}");
     assert!(!std::path::Path::new(&marker).exists(), "a program ran");
     destroy(view);
 
@@ -302,7 +306,7 @@ fn nothing_is_inferred_from_the_sites_folder_or_its_manifest() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(!t.contains("SECRET-CANARY"), "{t}");
-    assert!(t.starts_with("undefined,undefined,object,no fs,no pty,3,"), "{t}");
+    assert!(t.starts_with("undefined,undefined,fs,no fs,no pty,3,"), "{t}");
     destroy(granted);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&secret_dir);
