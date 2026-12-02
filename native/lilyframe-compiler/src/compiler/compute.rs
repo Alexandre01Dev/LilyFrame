@@ -1025,6 +1025,23 @@ impl Compilation {
         Some(runs.iter().map(|(part, part_face)| width(part_face.as_deref().unwrap_or(face), size, part).unwrap_or(0.0)).sum())
     }
 
+    /// A pass starts (a page's build, a restyle): its own cache of computed values (`MatchedCache`), the one of a pass it
+    /// is inside of held until it ends. LF_MATCHED_CACHE=0 turns the cache off (to compare).
+    pub(crate) fn start_matched(&mut self) -> Option<MatchedCache> {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let off = MATCHED_ON.with(|on| on.get()).map_or_else(|| *OFF.get_or_init(|| std::env::var("LF_MATCHED_CACHE").is_ok_and(|v| v.trim() == "0")), |on| !on);
+        std::mem::replace(&mut self.matched, (!off).then(MatchedCache::default))
+    }
+
+    /// A pass ends: its cache dropped, the one it was inside of back. LF_TRACE_MATCHED=1: its hits and misses on stderr.
+    pub(crate) fn end_matched(&mut self, held: Option<MatchedCache>, what: &str) {
+        if let Some(m) = std::mem::replace(&mut self.matched, held)
+            && std::env::var_os("LF_TRACE_MATCHED").is_some()
+        {
+            eprintln!("trace: computed values of a {what}: {} from the cache, {} computed", m.hits, m.misses);
+        }
+    }
+
     /// The element's computed values: the cascade's declarations applied in order over what it inherits.
     pub(crate) fn compute(&mut self, element: ElementId, parent: &Computed, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> Computed {
         if let Some(done) = self.computed.get(&element) {
@@ -1041,11 +1058,35 @@ impl Compilation {
         let declarations = self.cascade.cascade(&self.dom, element, inline.as_deref(), &mut pseudo);
         check_pseudo_elements(&pseudo, sink);
         let webkit_scrollbar = webkit_scrollbar_width(&pseudo, sink);
+        // HTML's presentational attributes: after the browser's style, under the page's.
+        let hints = self.hints(element);
+        let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
+        // The pass's cache (`MatchedCache`): an element matched as one before it, under a parent of the same values,
+        // computes what that one computed. Not for what sets the root's font size or the viewport's overscroll, not for
+        // an element an animation gives declarations. Its visibility as drawn (`compute_visibility`) is its own, applied
+        // after: the cache keeps what is computed before it.
+        let visibility = (self.holds_visibility && self.pass.is_some()) || !self.visibility_held.is_empty() || !self.visibility_set.is_empty();
+        let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element))
+            .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &c.lang, [self.root_font_size.to_bits(), self.viewport_width.to_bits(), self.viewport_height.to_bits()]));
+        if let Some(key) = &key
+            && let Some(mut found) = self.matched.as_mut().and_then(|m| m.find(key, parent))
+        {
+            self.pseudo_of.insert(element, pseudo);
+            if visibility {
+                self.compute_visibility(element, &mut found);
+            }
+            self.computed.insert(element, found.clone());
+            return found;
+        }
+        // (What only this element's declarations say is not drawn or not compiled, kept apart: a computation that says
+        // anything is not cached, nor one that reads the viewport or warns.)
+        let (outer_sink, outer_not_drawn) = (sink, not_drawn);
+        let (mut own_sink, mut own_not_drawn) = (HashSet::new(), HashSet::new());
+        let (sink, not_drawn) = (&mut own_sink, &mut own_not_drawn);
+        let warnings_before = self.warnings.len();
         let webkit_parts = self.webkit_scrollbar_parts(&pseudo, &c.custom.clone());
         self.selection(&pseudo, &mut c);
         self.pseudo_of.insert(element, pseudo);
-        // HTML's presentational attributes: after the browser's style, under the page's.
-        let hints = self.hints(element);
         let author = declarations.iter().position(|d| !d.source.starts_with("the browser's defaults"));
         let mut ordered: Vec<Declaration> = declarations.iter().map(|d| (*d.declaration).clone()).collect();
         let at = author.unwrap_or(ordered.len());
@@ -1057,7 +1098,6 @@ impl Compilation {
             ordered.splice(at..at, animated.iter().cloned());
         }
         let list = expand(ordered, sink, &mut self.warnings);
-        let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
         // Chromium (121 and later): the standard properties win over ::-webkit-scrollbar; then its width and parts.
         let standard = c.scrollbar_keyword != "auto" || c.scrollbar_thumb.is_some() || c.scrollbar_track.is_some();
@@ -1095,10 +1135,21 @@ impl Compilation {
         if self.uses_viewport && self.options.states {
             self.viewport_elements.insert(element);
         }
+        if let Some(key) = key
+            && own_sink.is_empty()
+            && own_not_drawn.is_empty()
+            && self.warnings.len() == warnings_before
+            && !self.uses_viewport
+            && let Some(m) = self.matched.as_mut()
+        {
+            m.keep(key, parent, &c);
+        }
         // Its visibility as drawn while a transition or an animation of it runs (`compute_visibility`).
-        if (self.holds_visibility && self.pass.is_some()) || !self.visibility_held.is_empty() || !self.visibility_set.is_empty() {
+        if visibility {
             self.compute_visibility(element, &mut c);
         }
+        outer_sink.extend(own_sink);
+        outer_not_drawn.extend(own_not_drawn);
         self.computed.insert(element, c.clone());
         c
     }
@@ -1498,4 +1549,152 @@ fn srcset_candidates(srcset: &str) -> Vec<(String, char, f64)> {
         }
     }
     result
+}
+
+/// A declaration as the matched-properties cache knows it: a rule's by its identity (the sheet's own, kept alive by the
+/// key, so no other can take its place while the key lives), a style attribute's (parsed again at each cascade) by
+/// what it says.
+#[derive(Debug)]
+enum KeyDeclaration {
+    Rule(Rc<Declaration>),
+    Own(Declaration),
+}
+
+impl PartialEq for KeyDeclaration {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (KeyDeclaration::Rule(a), KeyDeclaration::Rule(b)) => Rc::ptr_eq(a, b),
+            (KeyDeclaration::Own(a), KeyDeclaration::Own(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// What an element's values are computed from besides its parent's (`Compilation::compute`): the cascade's
+/// declarations in order, its pseudo-elements' (`::selection`, the scrollbars'), HTML's presentational hints, its
+/// `lang`, and the root's font size and the viewport (rem and viewport units).
+#[derive(Debug, PartialEq)]
+pub(crate) struct MatchedKey {
+    hash: u64,
+    declarations: Vec<KeyDeclaration>,
+    pseudo: Vec<(String, KeyDeclaration)>,
+    hints: Vec<Declaration>,
+    lang: Option<String>,
+    globals: [u64; 3],
+}
+
+/// FxHash's step (rustc's hasher): a cheap hash of words.
+#[derive(Default)]
+struct Fx(u64);
+
+impl std::hash::Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+fn key_declaration(c: &Cascaded, h: &mut Fx) -> KeyDeclaration {
+    use std::hash::Hash;
+    if &*c.source == "style attribute" {
+        c.declaration.property.hash(h);
+        c.declaration.value.hash(h);
+        c.declaration.important.hash(h);
+        KeyDeclaration::Own((*c.declaration).clone())
+    } else {
+        (Rc::as_ptr(&c.declaration) as usize).hash(h);
+        KeyDeclaration::Rule(c.declaration.clone())
+    }
+}
+
+impl MatchedKey {
+    pub(crate) fn new(declarations: &[Cascaded], pseudo: &[(String, Cascaded)], hints: &[Declaration], lang: &Option<String>, globals: [u64; 3]) -> MatchedKey {
+        use std::hash::{Hash, Hasher};
+        let mut h = Fx::default();
+        let declarations: Vec<KeyDeclaration> = declarations.iter().map(|d| key_declaration(d, &mut h)).collect();
+        0xFFu8.hash(&mut h);
+        let pseudo: Vec<(String, KeyDeclaration)> = pseudo
+            .iter()
+            .map(|(name, d)| {
+                name.hash(&mut h);
+                (name.clone(), key_declaration(d, &mut h))
+            })
+            .collect();
+        for d in hints {
+            d.property.hash(&mut h);
+            d.value.hash(&mut h);
+        }
+        lang.hash(&mut h);
+        globals.hash(&mut h);
+        MatchedKey { hash: h.finish(), declarations, pseudo, hints: hints.to_vec(), lang: lang.clone(), globals }
+    }
+}
+
+/// The values computed during a page's build or a restyle (`Compilation::matched`), by what was matched and the
+/// parent's values: an element matched as one before it under a parent of equal values computes the same (Chromium's
+/// `MatchedPropertiesCache`, core/css/resolver/matched_properties_cache.cc, checked there by the parent's inherited
+/// values; here by all of them, since `inherit` may ask for any). The rows of a list then compute their values once.
+/// Dropped at the end of each pass: what the values depend on outside the key (the colour scheme, the options) does not
+/// change during one.
+#[derive(Default)]
+pub(crate) struct MatchedCache {
+    entries: HashMap<u64, Vec<(MatchedKey, Computed, Computed)>>,
+    pub(crate) hits: u32,
+    pub(crate) misses: u32,
+}
+
+/// Entries kept for one hash: the same declarations under parents of other values.
+const MATCHED_PER_KEY: usize = 4;
+
+thread_local! {
+    /// The cache on or off on this thread whatever LF_MATCHED_CACHE says (`set_matched_cache`), and the values it
+    /// gave on this thread (`matched_hits`).
+    static MATCHED_ON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static MATCHED_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The cache of computed values on or off for the pages this thread compiles from now (None: as LF_MATCHED_CACHE says),
+/// for the tests that compare a page compiled with it and without it.
+#[doc(hidden)]
+pub fn set_matched_cache(on: Option<bool>) {
+    MATCHED_ON.with(|c| c.set(on));
+}
+
+/// How many elements' values the cache gave on this thread so far.
+#[doc(hidden)]
+pub fn matched_hits() -> u64 {
+    MATCHED_HITS.with(|c| c.get())
+}
+
+impl MatchedCache {
+    pub(crate) fn find(&mut self, key: &MatchedKey, parent: &Computed) -> Option<Computed> {
+        let found = self.entries.get(&key.hash).and_then(|list| list.iter().find(|(k, p, _)| k == key && p == parent)).map(|(_, _, c)| c.clone());
+        if found.is_some() {
+            MATCHED_HITS.with(|c| c.set(c.get() + 1));
+            self.hits += 1;
+        } else {
+            self.misses += 1;
+        }
+        found
+    }
+
+    pub(crate) fn keep(&mut self, key: MatchedKey, parent: &Computed, computed: &Computed) {
+        let list = self.entries.entry(key.hash).or_default();
+        if list.len() >= MATCHED_PER_KEY {
+            list.remove(0);
+        }
+        list.push((key, parent.clone(), computed.clone()));
+    }
 }

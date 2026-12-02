@@ -733,7 +733,11 @@ impl Compilation {
             self.cascade.forget(e);
         }
         let before = self.tree.nodes.clone();
-        let check = self.rebuild_reconciling(all)?;
+        // (Built without the cache of computed values: what the change computed from it is checked too.)
+        let held = self.matched.take();
+        let check = self.rebuild_reconciling_uncached(all);
+        self.matched = held;
+        let check = check?;
         // (Compacted: the change's node ids no longer hold; the page is compiled again.)
         if check.remap.is_some() {
             return Err("verify: the tree compacted by the check");
@@ -791,8 +795,16 @@ impl Compilation {
         }
     }
 
-    /// Each element built again from the outermost, its fresh nodes reconciled with the tree's.
+    /// Each element built again from the outermost, its fresh nodes reconciled with the tree's, with the pass's cache of
+    /// computed values (`compute::MatchedCache`).
     fn rebuild_reconciling(&mut self, restyled: HashSet<ElementId>) -> Result<Restructured, &'static str> {
+        let held = self.start_matched();
+        let out = self.rebuild_reconciling_uncached(restyled);
+        self.end_matched(held, "restyle");
+        out
+    }
+
+    fn rebuild_reconciling_uncached(&mut self, restyled: HashSet<ElementId>) -> Result<Restructured, &'static str> {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         let counters_read = self.counters_read;

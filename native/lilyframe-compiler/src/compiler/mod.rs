@@ -5,6 +5,8 @@ mod apply;
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod compute;
+#[doc(hidden)]
+pub use compute::{matched_hits, set_matched_cache};
 mod counter_styles;
 mod finish;
 mod grid;
@@ -461,6 +463,9 @@ pub struct Compilation {
     pub(crate) built: HashMap<ElementId, NodeId>,
     /// The custom properties' layers made (`custom_layer`), by their declarations and the layer they are over.
     pub(crate) custom_layers: HashMap<u64, Vec<Rc<crate::computed::CustomProperties>>>,
+    /// The computed values of the pass under way by what was matched and the parent's values (`compute::MatchedCache`,
+    /// Chromium's MatchedPropertiesCache): None outside a page's build or a restyle.
+    pub(crate) matched: Option<compute::MatchedCache>,
     /// What each MathML element built: its node, its computed values, its display and layout (for its parent's).
     pub(crate) math_built: HashMap<ElementId, mathml::MathBuilt>,
     /// What `mathml`'s core_operator found for each MathML element it was asked of, once its subtree was built (the
@@ -591,6 +596,7 @@ impl Compilation {
             natural: None,
             built: HashMap::new(),
             custom_layers: HashMap::new(),
+            matched: None,
             math_built: HashMap::new(),
             math_core: RefCell::new(HashMap::new()),
             math_space_like: RefCell::new(HashMap::new()),
@@ -668,7 +674,9 @@ impl Compilation {
             self.unsupported.insert("quirks mode (a page without a standards doctype such as <!DOCTYPE html>)".into());
         }
         let mut elements = Vec::new();
+        let held = self.start_matched();
         let node = self.build(root, &parent, true, false, &mut elements);
+        self.end_matched(held, "build");
         let mut viewport = None;
         if self.dom[root].tag == "html" {
             // The root's scrollbar styles the window's, or else the body's.
