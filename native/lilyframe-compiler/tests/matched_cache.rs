@@ -89,6 +89,23 @@ fn an_elements_language_keeps_it_apart() {
 }
 
 #[test]
+fn the_substitution_budget_runs_out_where_it_would_without_the_cache() {
+    // Twelve elements alike, each substituting 1 MiB (MAX_SUBSTITUTED_BYTES is 8): without the cache the ninth's var()
+    // is invalid, and every one after it, #last's too. Elements the cache gave their values spend what their
+    // computation substituted; else #last had its 10 px (untrusted_depth's a_documents_var_substitutions_stop_at_their_budget).
+    let big = format!("'{}'", "a".repeat((1 << 20) - 2));
+    let css = format!("<style>body {{ --big: {big}; --w: 10px }} #last {{ width: var(--w) }} .d {{ margin-left: var(--big) }}</style>");
+    let text = format!("<!doctype html><html><head>{css}</head><body>{}<div id=last>x</div><p class=s>q</p><p class=s>q</p></body></html>", "<div class=d></div>".repeat(12));
+    let before = matched_hits();
+    let with = compiled(&text, true);
+    assert!(matched_hits() > before);
+    let without = compiled(&text, false);
+    assert_same(&with, &without, "past the substitution budget");
+    let width = |p: &CompiledPage| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("last")).expect("#last").style.width;
+    assert_ne!(width(&with), lilyframe_compiler::ui::UiLength::Points(10.0));
+}
+
+#[test]
 fn rows_of_a_list_take_their_values_from_the_cache() {
     let rows: String = (0..40).map(|i| format!("<div class=row><span class=cell>{i}</span><span class=cell>name</span><span class=cell>{i} MB</span></div>")).collect();
     let text = text(&rows);

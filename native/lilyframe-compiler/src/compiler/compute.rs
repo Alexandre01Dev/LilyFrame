@@ -1064,12 +1064,14 @@ impl Compilation {
         // The pass's cache (`MatchedCache`): an element matched as one before it, under a parent of the same values,
         // computes what that one computed. Not for what sets the root's font size or the viewport's overscroll, not for
         // an element an animation gives declarations. Its visibility as drawn (`compute_visibility`) is its own, applied
-        // after: the cache keeps what is computed before it.
+        // after: the cache keeps what is computed before it. What its computation substituted (`var()`, `env()`) is
+        // spent again from the pass's MAX_SUBSTITUTED_BYTES, so that the budget runs out where it would without the cache;
+        // past it, the element is computed (its var() then invalid at computed-value time).
         let visibility = (self.holds_visibility && self.pass.is_some()) || !self.visibility_held.is_empty() || !self.visibility_set.is_empty();
         let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element))
             .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &c.lang, [self.root_font_size.to_bits(), self.viewport_width.to_bits(), self.viewport_height.to_bits()]));
         if let Some(key) = &key
-            && let Some(mut found) = self.matched.as_mut().and_then(|m| m.find(key, parent))
+            && let Some(mut found) = self.matched.as_mut().and_then(|m| m.find(key, parent, super::apply::MAX_SUBSTITUTED_BYTES.saturating_sub(super::apply::substituted())))
         {
             self.pseudo_of.insert(element, pseudo);
             if visibility {
@@ -1084,6 +1086,7 @@ impl Compilation {
         let (mut own_sink, mut own_not_drawn) = (HashSet::new(), HashSet::new());
         let (sink, not_drawn) = (&mut own_sink, &mut own_not_drawn);
         let warnings_before = self.warnings.len();
+        let substituted_before = super::apply::substituted();
         let webkit_parts = self.webkit_scrollbar_parts(&pseudo, &c.custom.clone());
         self.selection(&pseudo, &mut c);
         self.pseudo_of.insert(element, pseudo);
@@ -1142,7 +1145,7 @@ impl Compilation {
             && !self.uses_viewport
             && let Some(m) = self.matched.as_mut()
         {
-            m.keep(key, parent, &c);
+            m.keep(key, parent, &c, super::apply::substituted().saturating_sub(substituted_before));
         }
         // Its visibility as drawn while a transition or an animation of it runs (`compute_visibility`).
         if visibility {
@@ -1650,7 +1653,8 @@ impl MatchedKey {
 /// change during one.
 #[derive(Default)]
 pub(crate) struct MatchedCache {
-    entries: HashMap<u64, Vec<(MatchedKey, Computed, Computed)>>,
+    /// By the key's hash: the key, the parent's values, the values computed, the bytes their computation substituted.
+    entries: HashMap<u64, Vec<(MatchedKey, Computed, Computed, usize)>>,
     pub(crate) hits: u32,
     pub(crate) misses: u32,
 }
@@ -1679,8 +1683,17 @@ pub fn matched_hits() -> u64 {
 }
 
 impl MatchedCache {
-    pub(crate) fn find(&mut self, key: &MatchedKey, parent: &Computed) -> Option<Computed> {
-        let found = self.entries.get(&key.hash).and_then(|list| list.iter().find(|(k, p, _)| k == key && p == parent)).map(|(_, _, c)| c.clone());
+    /// The values computed for the same key under the same parent, if what their computation substituted fits in `room`
+    /// (spent from the pass's budget).
+    pub(crate) fn find(&mut self, key: &MatchedKey, parent: &Computed, room: usize) -> Option<Computed> {
+        let found = self
+            .entries
+            .get(&key.hash)
+            .and_then(|list| list.iter().find(|(k, p, _, spent)| k == key && p == parent && *spent <= room))
+            .map(|(_, _, c, spent)| {
+                super::apply::spend(*spent);
+                c.clone()
+            });
         if found.is_some() {
             MATCHED_HITS.with(|c| c.set(c.get() + 1));
             self.hits += 1;
@@ -1690,11 +1703,12 @@ impl MatchedCache {
         found
     }
 
-    pub(crate) fn keep(&mut self, key: MatchedKey, parent: &Computed, computed: &Computed) {
+    /// `computed` for the key under `parent`; its computation substituted `spent` bytes.
+    pub(crate) fn keep(&mut self, key: MatchedKey, parent: &Computed, computed: &Computed, spent: usize) {
         let list = self.entries.entry(key.hash).or_default();
         if list.len() >= MATCHED_PER_KEY {
             list.remove(0);
         }
-        list.push((key, parent.clone(), computed.clone()));
+        list.push((key, parent.clone(), computed.clone(), spent));
     }
 }

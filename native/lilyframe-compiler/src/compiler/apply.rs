@@ -1314,8 +1314,13 @@ pub(crate) fn start_substitutions() {
     SUBSTITUTED.with(|s| s.set(0));
 }
 
+/// What the current pass has substituted so far.
+pub(crate) fn substituted() -> usize {
+    SUBSTITUTED.with(|s| s.get())
+}
+
 /// `bytes` more produced by an expansion; true once the pass is past `MAX_SUBSTITUTED_BYTES`.
-fn spend(bytes: usize) -> bool {
+pub(crate) fn spend(bytes: usize) -> bool {
     SUBSTITUTED.with(|s| {
         let total = s.get().saturating_add(bytes);
         s.set(total);
