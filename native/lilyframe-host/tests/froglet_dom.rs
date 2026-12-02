@@ -7,6 +7,7 @@
 //! `frog build --lib`), else built with `FROG_CLI` (and `FROG_CC`, the C compiler). Skipped, and says so, without.
 
 use lilyframe_host::froglet::FrogletWorld;
+use lilyframe_host::froglet::dom::DETACHED_KEEP;
 use lilyframe_host::json::{self, Json};
 use lilyframe_host::scripts::JsWorld;
 use std::path::{Path, PathBuf};
@@ -90,6 +91,16 @@ fn run(world: &mut FrogletWorld, page: &str, steps: &str) -> Vec<String> {
     let mut now = 0.0f64;
     let steps = json::parse(steps).expect("steps.json");
     for step in steps.array() {
+        apply(world, step, &mut now, &mut out, &mut take);
+        take(world, &mut out);
+    }
+    out
+}
+
+/// One step of a case: an event fired at its target, a message from the main process, the clock advanced (the timers
+/// due run), or the page's tree dumped (into `out`, after what `take` adds of the transcript).
+fn apply(world: &mut FrogletWorld, step: &Json, now: &mut f64, out: &mut Vec<String>, take: &mut dyn FnMut(&FrogletWorld, &mut Vec<String>)) {
+    {
         if let Some(kind) = step.get("event").and_then(Json::str) {
             let target = step.get("target").and_then(Json::str).unwrap_or("");
             let id = match target {
@@ -98,7 +109,7 @@ fn run(world: &mut FrogletWorld, page: &str, steps: &str) -> Vec<String> {
                     Some(id) => Some(id),
                     None => {
                         out.push(format!("missing: {selector}"));
-                        continue;
+                        return;
                     }
                 },
             };
@@ -110,10 +121,15 @@ fn run(world: &mut FrogletWorld, page: &str, steps: &str) -> Vec<String> {
             let plugin = format!("[[\"electron\",[{{\"t\":\"send\",\"ch\":{},\"a\":[{}]}}]]]", json::quote(c), json::quote(p));
             world.call("__lily_plugin", &plugin).unwrap();
         } else if let Some(ms) = step.get("advance").and_then(Json::num) {
-            let end = now + ms;
+            let end = *now + ms;
+            let mut dues = std::collections::VecDeque::new();
             for turn in 0.. {
-                assert!(turn < 100_000, "the pumps never reach {end}: a timer stays due");
+                assert!(turn < 100_000, "the pumps never reach {end}: a timer stays due (the last pumps at {dues:?}; {}; {:?}; the last lines {:?})", world.debug_timers(), world.dom_counts(), world.transcript().iter().rev().take(6).collect::<Vec<_>>());
                 let next: Option<f64> = world.call("__lily_next", "").unwrap().parse().ok();
+                dues.push_back(next);
+                if dues.len() > 4 {
+                    dues.pop_front();
+                }
                 match next {
                     Some(due) if due <= end => {
                         world.call("__lily_pump", &format!("{due}")).unwrap();
@@ -122,9 +138,9 @@ fn run(world: &mut FrogletWorld, page: &str, steps: &str) -> Vec<String> {
                 }
             }
             world.call("__lily_pump", &format!("{end}")).unwrap();
-            now = end;
+            *now = end;
         } else if step.get("dump").is_some() {
-            take(world, &mut out);
+            take(world, out);
             out.push("dump:".into());
             let device = lilyframe_compiler::device::get();
             for line in world.dom_dump() {
@@ -135,9 +151,7 @@ fn run(world: &mut FrogletWorld, page: &str, steps: &str) -> Vec<String> {
                 out.push(line);
             }
         }
-        take(world, &mut out);
     }
-    out
 }
 
 /// A dump's element line with its attributes in name order. The host reads the load's attributes from a JSON object
@@ -226,6 +240,110 @@ fn scalpel_v3_leaves_the_same_tree_natively_as_on_the_web() {
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
     let page = std::fs::read_to_string(v3.join("scalpel.html")).unwrap();
     same_as_the_web(&out.join(format!("scalpel.{ext}")), "scalpel", &page, &read("steps.json"), &read("expected.txt"));
+}
+
+/// A C compiler that is `cc` with -DFROGLET_TRACK_ALLOCATIONS: a library it builds counts its Froglet cells
+/// (`<prefix>_debug_live_cells`).
+fn counting_compiler(dir: &Path, cc: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    if cfg!(windows) {
+        let path = dir.join("cc-counting.cmd");
+        std::fs::write(&path, format!("@\"{cc}\" -DFROGLET_TRACK_ALLOCATIONS %*\r\n")).unwrap();
+        path
+    } else {
+        let path = dir.join("cc-counting.sh");
+        std::fs::write(&path, format!("#!/bin/sh\nexec '{cc}' -DFROGLET_TRACK_ALLOCATIONS \"$@\"\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+}
+
+/// Scalpel v3's panes moved many times (drags.json, made by mkdrags.cjs beside it from two recorded views: two panes,
+/// then a cycle of pane 1 carried by its grip onto pane 2 and back, the divider dragged and shared evenly again, each
+/// answered by the main process's tree, the views refreshed): neither the page script's runtime nor what its host keeps
+/// for it grows with the moves. Counted after every cycle, the Froglet cells alive in the library (built with
+/// -DFROGLET_TRACK_ALLOCATIONS: every setTimeout's closure stayed there until the host let it go with `_dom_forget`, 16
+/// cells a cycle), the nodes in the page, listeners, the functions the host names, timers, events and change records:
+/// their peak over the last 150 of 200 cycles is no more than over the 40 before. The nodes out of the page (about 18 a
+/// cycle, the drop previews and the panes' old contents) do grow: the host keeps them for the logic up to
+/// `DETACHED_KEEP` and then lets the oldest go (dom.rs's `bounds_hold`), so only that bound is checked
+/// for them. Needs FROG_CLI (and FROG_CC).
+#[test]
+fn scalpel_v3_keeps_no_more_after_many_moves() {
+    let Some(frog) = std::env::var_os("FROG_CLI") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let v3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v3");
+    let out = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v3-moves", std::process::id()));
+    let cc = counting_compiler(&out, &std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
+    let status = Command::new(frog)
+        .args(["build", "--lib", &v3.join("scalpel.flet").to_string_lossy(), "--shared", "-o", &out.to_string_lossy(), "--cc"])
+        .arg(&cc)
+        .status()
+        .expect("frog runs");
+    assert!(status.success(), "frog build --lib failed");
+    let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let drags = json::parse(&std::fs::read_to_string(case("scalpel-v3").join("drags.json")).unwrap()).expect("drags.json");
+    let page = std::fs::read_to_string(v3.join("scalpel.html")).unwrap();
+    let mut world = FrogletWorld::open(&out.join(format!("scalpel.{ext}")), "scalpel").expect("the library loads");
+    assert!(world.debug_live_cells().is_some(), "the library counts its cells (-DFROGLET_TRACK_ALLOCATIONS)");
+    world.call("__lily_load", &load_of(&page)).unwrap();
+    world.call("__lily_run", "").unwrap();
+    let views = drags.get("views").expect("views");
+    let (mut now, mut seq) = (0.0f64, 0);
+    let mut lines = Vec::new();
+    let mut skip = |_: &FrogletWorld, _: &mut Vec<String>| {};
+    let mut play = |world: &mut FrogletWorld, steps: &Json| {
+        for step in steps.array() {
+            // (A view refreshed: numbered on, as the main process does, or the page would take it for an old one.)
+            if let Some(v) = step.get("view") {
+                seq += 1;
+                let (pane, name) = (v.array()[0].num().unwrap_or(1.0), v.array()[1].str().unwrap_or("trees"));
+                let payload = format!("{{\"pane\":{pane},\"seq\":{seq},\"view\":{}}}", json::stringify(views.get(name).expect("view")));
+                let message = json::parse(&format!("{{\"message\":[\"view\",{}]}}", json::quote(&payload))).unwrap();
+                apply(world, &message, &mut now, &mut lines, &mut skip);
+            } else {
+                apply(world, step, &mut now, &mut lines, &mut skip);
+            }
+            // (The host takes the change records every frame.)
+            world.call("__lily_mutations", "").unwrap();
+            assert!(lines.iter().all(|l| !l.starts_with("missing:")), "a step's target is not on the page: {lines:?}");
+            lines.clear();
+        }
+    };
+    play(&mut world, drags.get("setup").expect("setup"));
+    let counts = |world: &FrogletWorld| {
+        let mut c = world.dom_counts();
+        c.push(("froglet cells", world.debug_live_cells().unwrap_or(0) as usize));
+        c
+    };
+    let mut seen: Vec<Vec<(&'static str, usize)>> = vec![counts(&world)];
+    for _ in 0..200 {
+        play(&mut world, drags.get("cycle").expect("cycle"));
+        seen.push(counts(&world));
+    }
+    let sent = world.transcript().iter().filter(|l| l.contains("\"op\":\"place\"")).count();
+    assert!(sent >= 64, "the moves reach the main process ({sent} places in the last lines)");
+    let peak = |from: usize, to: usize, i: usize| seen[from..=to].iter().map(|c| c[i].1).max().unwrap();
+    let mut grows = Vec::new();
+    let page_nodes = seen[200].iter().find(|c| c.0 == "in the page").unwrap().1;
+    for (i, &(name, _)) in seen[0].iter().enumerate() {
+        let (at0, at10, at50, at200) = (seen[0][i].1, seen[10][i].1, seen[50][i].1, seen[200][i].1);
+        let (before, after) = (peak(10, 50, i), peak(51, 200, i));
+        eprintln!("{name:>18}: after 0 moves {at0}, 10: {at10}, 50: {at50}, 200: {at200}; peak 10-50 {before}, 51-200 {after}");
+        if matches!(name, "nodes" | "detached") {
+            assert!(after <= page_nodes + DETACHED_KEEP, "{name}: {after} past the page and DETACHED_KEEP");
+        } else if after > before + before / 50 + 8 {
+            grows.push(format!("{name}: peak {before} over cycles 10-50, {after} over 51-200"));
+        }
+    }
+    assert!(grows.is_empty(), "still growing with the moves: {grows:?}");
 }
 
 /// std.platform natively reads what the page's root says, and the root says the device the host was told: the build's

@@ -33,8 +33,10 @@ by `handle`, `timer`, `message`) still runs, for the pages written for it, but n
 ## The page script (std.dom)
 
 - **The library.** `frog build --lib logic.flet -o .lily/froglet` (Froglet's C ABI 2) exports `<prefix>_start()` and,
-  because the logic includes std.dom, `<prefix>_dom_attach`, `_dom_dispatch` and `_dom_message`. The host loads it
-  under the `froglet-native` grant only, as before ([Trust](#trust-part-h)).
+  because the logic includes std.dom, `<prefix>_dom_attach`, `_dom_dispatch`, `_dom_message` and `_dom_forget`. The
+  host loads it under the `froglet-native` grant only, as before ([Trust](#trust-part-h)). The host lets go of a
+  function the script gave once nothing it keeps names it (a timer that ran or was cleared, a listener removed): the
+  library releases it with what it captured (a library built before `_dom_forget` keeps them until its runtime ends).
 - **One host function.** Every page call the script makes (`getElementById`, `textContent = …`, `classList.add`,
   `append`, `addEventListener`…) is one call of the host's function (`dom::dom_host`), which answers on the world's
   copy of the page (`FrogletWorld::nodes`, built from `__lily_load`) and records each change the page must see as the
