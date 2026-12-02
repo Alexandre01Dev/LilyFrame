@@ -5,6 +5,8 @@
 # usage: build_apk.sh <out.apk> <site folder> <abi>=<engine build dir> [<abi>=<engine build dir> ...]
 #   <site folder>: the site FrogLight opens (copied to assets/site; its files listed in assets/site.list). PAGE names
 #   the page to open (default index.html).
+#   SYSTEM_BARS (shown, navigation or all) hides the navigation bar or both system bars for every page, over the
+#   pages' own <meta name="system-bars"> (an intent's frog_system_bars extra overrides it in turn).
 #   <engine build dir>: an NDK CMake build of FrogEngine-CPP holding libEngine.so (cmake --build <dir> --target Engine).
 #   The Rust libraries are taken from $CARGO_TARGET_DIR/<triple>/release: libfroglight.so (cargo build --release
 #   --target <triple> in this folder) and liblilyframe_jsbridge.so (in native/lilyframe-jsbridge, with
@@ -45,7 +47,7 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/stage/assets/site"
 cp -r "$SITE"/. "$WORK/stage/assets/site/"
 # The site's files, one a line (an AAssetManager lists no folders), the page first.
-( cd "$WORK/stage/assets/site" && { echo "page ${PAGE:-index.html}"; find . -type f | sed 's|^\./||' | sort; } ) > "$WORK/stage/assets/site.list"
+( cd "$WORK/stage/assets/site" && { echo "page ${PAGE:-index.html}"; [ -z "${SYSTEM_BARS:-}" ] || echo "system-bars $SYSTEM_BARS"; find . -type f | sed 's|^\./||' | sort; } ) > "$WORK/stage/assets/site.list"
 LIBS=(assets/site.list)
 while IFS= read -r f; do LIBS+=("assets/site/$f"); done < <(cd "$WORK/stage/assets/site" && find . -type f | sed 's|^\./||' | sort)
 echo "site: $((${#LIBS[@]} - 1)) files from $SITE"

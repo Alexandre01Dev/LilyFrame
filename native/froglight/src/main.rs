@@ -6,7 +6,7 @@
 //!
 //!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
 //!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom|mobile|none]
-//!             [--color-scheme light|dark|system]
+//!             [--color-scheme light|dark|system] [--system-bars shown|navigation|all]
 //!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
@@ -335,6 +335,10 @@ struct Args {
     /// --trackpad px,count,x: the gesture is sideways.
     trackpad_sideways: bool,
     scrollbar: Option<ScrollbarStyle>,
+    /// `--system-bars shown|navigation|all`: the system bars a phone keeps (Android), the user's choice over the page's
+    /// `<meta name="system-bars">` and its manifest's `display: fullscreen`. (A desktop has none: read on Android only.)
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    system_bars: Option<lilyframe_host::app_window::SystemBars>,
     wheel: Option<ScrollBehavior>,
     tabs: u32,
     steps: Vec<Step>,
@@ -713,6 +717,7 @@ fn parse() -> Result<Args, String> {
         pinch_at: None,
         trackpad_sideways: false,
         scrollbar: None,
+        system_bars: None,
         wheel: None,
         tabs: 0,
         steps: Vec::new(),
@@ -893,6 +898,11 @@ fn parse() -> Result<Args, String> {
             "--scrollbar" => {
                 a.scrollbar =
                     Some(ScrollbarStyle::parse(&value(&mut i)?).ok_or("--scrollbar chrome|win11|win10|macos|linux|custom|mobile|none")?)
+            }
+            "--system-bars" => {
+                a.system_bars = Some(
+                    lilyframe_host::app_window::SystemBars::parse(&value(&mut i)?).ok_or("--system-bars shown|navigation|all")?,
+                )
             }
             "--wheel" => a.wheel = Some(ScrollBehavior::parse(&value(&mut i)?).ok_or("--wheel chromium|instant|<px>|<pct>%")?),
             "--tab" => a.tabs = value(&mut i)?.parse().map_err(|_| "--tab n")?,
@@ -1662,6 +1672,18 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         let (w, h) = args.size.unwrap_or((1000, 1000));
         let media = lilyframe_host::app_window::viewport_media(w as f64, h as f64, lilyframe_host::platform_dark());
         lilyframe_host::app_window::theme_color_of(l.dom(), media)
+    }));
+    // (On a phone: the system bars kept, the user's --system-bars over the page's `<meta name="system-bars">` over its
+    // manifest's `display: fullscreen`; shown when none asks, so a page that hid them does not hide them for the next.)
+    #[cfg(target_os = "android")]
+    android::set_system_bars(args.system_bars.unwrap_or_else(|| {
+        use lilyframe_host::app_window::{SystemBars, system_bars_of, viewport_media};
+        let Some(l) = live.as_ref() else { return SystemBars::Shown };
+        let (w, h) = args.size.unwrap_or((1000, 1000));
+        let media = viewport_media(w as f64, h as f64, lilyframe_host::platform_dark());
+        system_bars_of(l.dom(), media)
+            .or_else(|| l.app_manifest().filter(|m| m.fullscreen()).map(|_| SystemBars::AllHidden))
+            .unwrap_or_default()
     }));
     // On a phone or a tablet, the width the page lays out at when it is a desktop layout shown scaled to the screen (the
     // "desktop scaled" mode, docs/mobile.md): --layout-width's, else the page's `<meta name="viewport" content="width=N">`,

@@ -41,6 +41,10 @@ pub struct Host {
     /// The system bars' icons dark (1: over a light strip) or light (0), the status bar's and the navigation bar's. Any
     /// thread: the shell applies it on the UI thread.
     pub set_bars: unsafe extern "C" fn(light_status: i32, light_navigation: i32),
+    /// The system bars kept (`SystemBars::code`): 0 both shown, 1 the navigation bar hidden (the gesture bar or the three
+    /// buttons), 2 both hidden. Any thread: the shell applies it on the UI thread, and the safe area follows (a hidden
+    /// bar's inset is 0).
+    pub set_system_bars: unsafe extern "C" fn(mode: i32),
 }
 
 static HOST: AtomicPtr<Host> = AtomicPtr::new(std::ptr::null_mut());
@@ -468,5 +472,14 @@ pub fn set_theme(theme: Option<u32>) {
     if !host.is_null() {
         // SAFETY: the shell's Host lives as long as the process.
         unsafe { ((*host).set_bars)(light as i32, 1) };
+    }
+}
+
+/// The page opened: the system bars it keeps (the user's `--system-bars`, else its code's, else shown).
+pub fn set_system_bars(bars: lilyframe_host::app_window::SystemBars) {
+    let host = HOST.load(Ordering::SeqCst);
+    if !host.is_null() {
+        // SAFETY: the shell's Host lives as long as the process.
+        unsafe { ((*host).set_system_bars)(bars.code()) };
     }
 }
