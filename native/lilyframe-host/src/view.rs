@@ -203,8 +203,8 @@ pub const CURSOR_POINTER: u8 = 5;
 pub const CURSOR_TEXT: u8 = 10;
 
 /// What a view's cursor was worked out from (`View::update_cursor`): the pointer, the states (where the hover was found,
-/// at what scroll and revision), the document's revision, the page's serial and its restyles.
-pub(crate) type CursorKey = ((f32, f32), (Option<(f32, f32)>, f32, u64), u64, u64, u64);
+/// at what scroll, revision and boxes' scrolling), the document's revision, the page's serial and its restyles.
+pub(crate) type CursorKey = ((f32, f32), (Option<(f32, f32)>, f32, u64, u64), u64, u64, u64);
 
 /// Options a view starts with.
 #[derive(Debug, Clone)]
@@ -354,10 +354,14 @@ pub struct View {
     pub(crate) states_at: Option<(f32, f32)>,
     pub(crate) states_active: Option<usize>,
     states_hover: Option<usize>,
-    pub(crate) states_key: (Option<(f32, f32)>, f32, u64),
-    /// When the page last scrolled (the hover waits for the scroll to end, as Chromium's) and where.
+    /// What the hover was found for: the pointer, the page's scroll, the document's revision, its boxes' scrolling
+    /// (`Document::scroll_serial`).
+    pub(crate) states_key: (Option<(f32, f32)>, f32, u64, u64),
+    /// When the page last scrolled (the hover waits for the scroll to end, as Chromium's) and where; how far its boxes
+    /// had scrolled then (`Document::scroll_serial`).
     scrolled_at: Option<Instant>,
     scrolled_y: f32,
+    scrolled_boxes: u64,
     /// The paint order of the display list read at a revision.
     plan: Option<Plan>,
     /// How many times the paint order was planned, and the time it took in all in milliseconds (for measures and tests).
@@ -616,6 +620,16 @@ struct Topmost {
     index: HashMap<usize, usize>,
     context: Vec<usize>,
     positioned: Vec<Option<usize>>,
+}
+
+/// A box of the page scrolled away from its origin (`View::scrolled_boxes`): its node, the last node of its subtree, and
+/// how far right and down it is scrolled.
+#[derive(Debug, Clone, Copy)]
+struct Scrolled {
+    node: usize,
+    end: usize,
+    x: f64,
+    y: f64,
 }
 
 /// One level of a node's place in the paint order (`View::paint_level`): its phase (0 positioned with a negative
@@ -946,9 +960,10 @@ impl View {
             states_at: None,
             states_active: None,
             states_hover: None,
-            states_key: (None, -1.0, u64::MAX),
+            states_key: (None, -1.0, u64::MAX, u64::MAX),
             scrolled_at: None,
             scrolled_y: 0.0,
+            scrolled_boxes: 0,
             plan: None,
             plans: 0,
             plans_ms: 0.0,
@@ -1525,13 +1540,15 @@ impl View {
         let fixed = self.fixed.as_ref();
         let (wx, wy) = (x as f64, y as f64);
         let (px, py) = ((x + self.scroll_x) as f64, (y + self.scroll_y) as f64);
+        let scrolled = self.scrolled_boxes();
         for item in self.doc.scene.iter().rev() {
             let Some(m) = self.doc.node_of(item.id) else { continue };
             let (x, y) = if fixed.is_some_and(|f| f.contains(&m)) { (wx, wy) } else { (px, py) };
-            if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+            let (dx, dy) = self.scrolled_by(m, &scrolled);
+            if x + dx < item.x || y + dy < item.y || x + dx >= item.x + item.width || y + dy >= item.y + item.height {
                 continue;
             }
-            if m == root || self.page.nodes[m].no_pointer || !over(layer_of(m)) || self.clipped_at(m, x, y) {
+            if m == root || self.page.nodes[m].no_pointer || !over(layer_of(m)) || self.clipped_at(m, x, y, &scrolled) {
                 continue;
             }
             return Some(m);
@@ -2063,17 +2080,62 @@ impl View {
         )
     }
 
-    /// The topmost node at a point of the whole page, from the scene's boxes, inside every ancestor that clips.
+    /// The topmost node at a point of the whole page, from the scene's boxes, inside every ancestor that clips; what is in
+    /// a box that scrolls where it is drawn (`scrolled_by`).
     pub(crate) fn hit_test_page(&self, x: f32, y: f32, include: &dyn Fn(usize) -> bool) -> Option<usize> {
         let (x, y) = (x as f64, y as f64);
+        let scrolled = self.scrolled_boxes();
         let found = self.doc.scene.iter().rev().filter_map(|item| {
-            if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+            if scrolled.is_empty() && (x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height) {
                 return None;
             }
             let n = self.doc.node_of(item.id)?;
+            if !scrolled.is_empty() {
+                let (dx, dy) = self.scrolled_by(n, &scrolled);
+                let (x, y) = (x + dx, y + dy);
+                if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+                    return None;
+                }
+            }
             (n != self.page.root() && include(n) && !self.page.nodes[n].no_pointer).then_some(n)
         });
-        self.topmost(found, |n| !self.clipped_at(n, x, y))
+        self.topmost(found, |n| !self.clipped_at(n, x, y, &scrolled))
+    }
+
+    /// The page's boxes scrolled away from their origin: each one's node, the last node of its subtree (the page's nodes
+    /// are in pre-order) and its offset. Empty when none is.
+    fn scrolled_boxes(&self) -> Vec<Scrolled> {
+        let mut out = Vec::new();
+        for (n, x, y) in self.doc.scroll_offsets() {
+            if n < self.page.nodes.len() {
+                out.push(Scrolled { node: n, end: self.page.subtree_end(n), x, y });
+            }
+        }
+        out
+    }
+
+    /// How far up and left of where it is laid out a node is drawn: the offsets of the boxes that scroll it, up to the
+    /// nearest box fixed in the window it is or is in, which none moves. The core draws and hit-tests a box's content so
+    /// (`UiDocument::scrolled_by`, document ABI 18); the scene, read from it, keeps every box where it is laid out. The
+    /// pointer's own hit tests (the hover, `:active`, the cursor, the focus, the wheel's box) went by the scene's boxes
+    /// alone: in a box scrolled down, the pointer found the node laid out under it, drawn higher by the box's offset
+    /// (scalpel v3's list of running trees, its pane scrolled: the hover lit another row than the one under the
+    /// pointer, a click, which the page's scripts get from the core, went to the right one).
+    fn scrolled_by(&self, n: usize, scrolled: &[Scrolled]) -> (f64, f64) {
+        if !scrolled.iter().any(|s| s.node < n && n <= s.end) {
+            return (0.0, 0.0);
+        }
+        let (mut x, mut y) = (0.0, 0.0);
+        let mut at = n;
+        while !self.page.nodes[at].fixed {
+            let Some(p) = self.page.nodes[at].parent else { break };
+            if let Some(s) = scrolled.iter().find(|s| s.node == p) {
+                x += s.x;
+                y += s.y;
+            }
+            at = p;
+        }
+        (x, y)
     }
 
     /// Of the nodes found at a point, the one painted over the others, in the order `paint_order` paints (CSS 2 Appendix
@@ -2175,12 +2237,13 @@ impl View {
         }
     }
 
-    fn clipped_at(&self, n: usize, x: f64, y: f64) -> bool {
-        self.clipped_below(n, None, x, y)
+    fn clipped_at(&self, n: usize, x: f64, y: f64, scrolled: &[Scrolled]) -> bool {
+        self.clipped_below(n, None, x, y, scrolled)
     }
 
-    /// Whether an ancestor of `n` that clips leaves the point out, up to `stop` (that one included) when given.
-    fn clipped_below(&self, n: usize, stop: Option<usize>, x: f64, y: f64) -> bool {
+    /// Whether an ancestor of `n` that clips leaves the point out, up to `stop` (that one included) when given; each
+    /// where it is drawn (the boxes scrolling it, `scrolled_by`).
+    fn clipped_below(&self, n: usize, stop: Option<usize>, x: f64, y: f64, scrolled: &[Scrolled]) -> bool {
         let mut at = self.page.nodes[n].parent;
         while let Some(p) = at {
             if p == self.page.root() {
@@ -2189,9 +2252,12 @@ impl View {
             let node = &self.page.nodes[p];
             if (node.style.clips() || node.field.is_some())
                 && let Some(b) = self.doc.box_of(p)
-                && (x < b.x || y < b.y || x >= b.x + b.width || y >= b.y + b.height)
             {
-                return true;
+                let (dx, dy) = self.scrolled_by(p, scrolled);
+                let (x, y) = (x + dx, y + dy);
+                if x < b.x || y < b.y || x >= b.x + b.width || y >= b.y + b.height {
+                    return true;
+                }
             }
             if Some(p) == stop {
                 break;
@@ -2207,11 +2273,20 @@ impl View {
     fn fixed_at(&self, x: f32, y: f32) -> Option<usize> {
         let fixed = self.fixed.as_ref().filter(|f| !f.is_empty())?;
         let (x, y) = (x as f64, y as f64);
+        let scrolled = self.scrolled_boxes();
         let found = self.doc.scene.iter().rev().filter_map(|item| {
-            if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+            if scrolled.is_empty() && (x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height) {
                 return None;
             }
             let n = self.doc.node_of(item.id)?;
+            // (A box that scrolls inside the fixed one moves what is in it.)
+            if !scrolled.is_empty() {
+                let (dx, dy) = self.scrolled_by(n, &scrolled);
+                let (x, y) = (x + dx, y + dy);
+                if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+                    return None;
+                }
+            }
             (fixed.contains(&n) && !self.page.nodes[n].no_pointer).then_some(n)
         });
         // The topmost of them as painted (`topmost`), the scene being in tree order.
@@ -2225,7 +2300,7 @@ impl View {
                 }
                 at = self.page.nodes[p].parent;
             }
-            self.page.nodes[root].fixed && !self.transformed_ancestor(root) && !self.clipped_below(n, Some(root), x, y)
+            self.page.nodes[root].fixed && !self.transformed_ancestor(root) && !self.clipped_below(n, Some(root), x, y, &scrolled)
         })
     }
 
@@ -2315,8 +2390,17 @@ impl View {
         if self.scroll_y != self.scrolled_y {
             (self.scrolled_y, self.scrolled_at) = (self.scroll_y, Some(now));
         }
+        // A box scrolled under the pointer (the wheel, its bar, the keys, a script): the same, from when it scrolled; then
+        // the hover is found again where the pointer rests (it was kept on the node scrolled away from under it).
+        let boxes = self.doc.scroll_serial();
+        if boxes != self.scrolled_boxes {
+            self.scrolled_boxes = boxes;
+            if let Some(when) = self.doc.scrolled_when() {
+                self.scrolled_at = Some(self.scrolled_at.map_or(when, |t| t.max(when)));
+            }
+        }
         let resting = self.scrolled_at.is_none_or(|t| now.duration_since(t) >= HOVER_AFTER_SCROLL);
-        let key = (self.states_at, self.scroll_y, self.doc.revision());
+        let key = (self.states_at, self.scroll_y, self.doc.revision(), boxes);
         if key != self.states_key && (resting || key.0 != self.states_key.0) {
             self.states_key = key;
             self.states_hover = self.states_at.and_then(|(x, y)| self.deepest_at(x, y));
@@ -2511,7 +2595,7 @@ impl View {
         // have changed in place (a srcdoc or src set by a script).
         self.page_serial += 1;
         // The hover found again where the pointer is (once any scroll settles).
-        self.states_key = (self.states_at, -1.0, u64::MAX);
+        self.states_key = (self.states_at, -1.0, u64::MAX, u64::MAX);
         let now = self.motion_now();
         self.transitions.renumber(&place);
         self.animations.renumber(&place, now, &self.page, &recorded);
