@@ -63,7 +63,7 @@ fn state() -> u8 {
     }
 }
 
-fn on() -> bool {
+pub fn on() -> bool {
     state() == 2
 }
 
@@ -231,12 +231,20 @@ fn plumbing(name: &str) -> bool {
         || name.starts_with("0x")
 }
 
-/// The samples still alive, summed by who asked for them (the first frame outside the plumbing, and its caller).
+/// The samples still alive, summed by who asked for them (the first frame outside the plumbing, and its caller). What
+/// it allocates itself is not sampled; the thread samples and forgets again after it (FROG_MEMORY_MAP_AT reports while
+/// the page runs on: left inside, the main thread's later frees would leave their samples behind, and its later
+/// allocations would go unsampled).
 pub fn report() {
     if !on() {
         return;
     }
     INSIDE.with(|inside| inside.set(true));
+    report_inside();
+    INSIDE.with(|inside| inside.set(false));
+}
+
+fn report_inside() {
     let samples: Vec<(usize, [usize; FRAMES])> = match SAMPLES.lock() {
         Ok(map) => map.as_ref().map(|m| m.values().map(|s| (s.size, s.frames)).collect()).unwrap_or_default(),
         Err(_) => return,

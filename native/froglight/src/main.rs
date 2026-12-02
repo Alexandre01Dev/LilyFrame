@@ -67,6 +67,9 @@ mod cpuprof {
 }
 #[cfg(not(windows))]
 mod heapprof {
+    pub fn on() -> bool {
+        false
+    }
     pub fn report() {
         if std::env::var_os("FROG_HEAP_PROFILE").is_some() {
             eprintln!("FROG_HEAP_PROFILE: the heap profiler is Windows only; ignored");
@@ -2212,7 +2215,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // FROGLIGHT_CAPTURE_EACH: every frame captured once the steps reach FROGLIGHT_CAPTURE_FROM (frame_shots.rs).
     let mut frame_shots = frame_shots::FrameShots::from_env();
     // FROG_MEMORY_MAP_AT=<s>,<s>...: FROG_MEMORY_MAP's report also at those seconds after the start (while a window is
-    // resized, at rest...), not only at the exit.
+    // resized, at rest...), not only at the exit; FROG_HEAP_PROFILE's too, when it is on.
     let mut memmap_at: Vec<f64> = std::env::var("FROG_MEMORY_MAP_AT")
         .ok()
         .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
@@ -2223,6 +2226,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             let label = format!("at {:.1} s", memmap_at.remove(0));
             memmap::mark(&label);
             memmap::report(&label);
+            if heapprof::on() {
+                println!("heap profile {label}:");
+                heapprof::report();
+            }
         }
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
