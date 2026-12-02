@@ -1760,17 +1760,25 @@ impl FrogletWorld {
         // forever for a timer a fraction of a microsecond later. Read back, as the host will: 224736.94700000001, one
         // ulp past what "224736.947" reads as, made 224736947 by the product's rounding, written .947 and never reached.)
         let due = self.timers.iter().map(|t| t.due).min_by(f64::total_cmp);
-        due.map(|d| {
-            let mut ms = (d * 1000.0).ceil();
-            loop {
-                let written = format!("{:.3}", ms / 1000.0);
-                if !written.parse::<f64>().is_ok_and(|w| w < d) {
-                    return written;
-                }
-                ms += 1.0;
-            }
-        })
-        .unwrap_or_default()
+        due.map(due_text).unwrap_or_default()
+    }
+}
+
+/// A timer's due time (ms) written to the microsecond, rounded up so that it reads back no earlier than `due`.
+/// Past 2^53 microseconds (about 9e12 ms, a clock the host gives) a microsecond added no longer changes the sum, and
+/// the loop went round forever: there `due` itself is written, which reads back exactly.
+fn due_text(due: f64) -> String {
+    let mut us = (due * 1000.0).ceil();
+    loop {
+        let written = format!("{:.3}", us / 1000.0);
+        if !written.parse::<f64>().is_ok_and(|w| w < due) {
+            return written;
+        }
+        let next = us + 1.0;
+        if next == us {
+            return format!("{due}");
+        }
+        us = next;
     }
 }
 
@@ -1881,6 +1889,24 @@ mod tests {
             ]
         );
         assert_eq!(parse_effects("").unwrap(), vec![]);
+    }
+
+    /// When the next timer is due, as written for the host: never earlier than due once read back, and written at all
+    /// for a clock past 2^53 microseconds (about 9e12 ms), where a microsecond added no longer changes the sum and the
+    /// rounding loop never ended.
+    #[test]
+    fn the_next_pump_is_written_no_earlier_than_due_on_any_clock() {
+        let ulp_past = "224736.947".parse::<f64>().unwrap().next_up();
+        let cases = [0.0, 16.0, 1.5e-4, ulp_past, 4.5e12 + 0.0007, 9.007e12, 9.5e12, 9.5e12 + 0.25, 1.0e15, 1.0e17, -3.25];
+        for due in cases {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(due_text(due)).unwrap());
+            let written = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no answer for {due}"));
+            let back: f64 = written.parse().unwrap_or_else(|_| panic!("{written:?} for {due}"));
+            assert!(back >= due, "{written} reads back before {due}");
+        }
+        assert_eq!(due_text(ulp_past), "224736.948");
+        assert_eq!(due_text(16.0), "16.000");
     }
 
     #[test]

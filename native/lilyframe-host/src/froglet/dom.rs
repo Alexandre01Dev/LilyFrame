@@ -530,8 +530,17 @@ impl FrogletWorld {
         Some(e) == self.root || Some(e) == self.doc_node() || (matches!(self.tag_of(e), Some("head" | "body")) && self.nodes.get(&e).and_then(|n| n.parent) == self.root)
     }
 
+    /// Whether one of `e`'s children is the document's own (the root, its head or body): emptying `e` would take them
+    /// out, which before, after, remove and replaceWith refuse.
+    fn holds_frame_part(&self, e: i32) -> bool {
+        self.nodes.get(&e).is_some_and(|n| n.children.iter().any(|&c| self.is_frame_part(c)))
+    }
+
     /// The node's children replaced by `text` (none when ""): `textContent`.
     fn set_text(&mut self, e: i32, text: &str) -> Result<(), Fail> {
+        if self.holds_frame_part(e) {
+            return refuse("The document's own elements stay where they are.");
+        }
         self.spend(1 + text.len() as u64 / 64)?;
         let old = self.nodes.get_mut(&e).map(|n| std::mem::take(&mut n.children)).unwrap_or_default();
         for c in old {
@@ -1062,6 +1071,9 @@ impl FrogletWorld {
             }
             55 => {
                 let e = self.element_handle(c.node)?;
+                if self.holds_frame_part(e) {
+                    return refuse("The document's own elements stay where they are.");
+                }
                 let children = self.nodes.get_mut(&e).map(|n| std::mem::take(&mut n.children)).unwrap_or_default();
                 self.spend(children.len() as u64)?;
                 for child in children {
@@ -2839,6 +2851,26 @@ mod tests {
         assert_eq!(ask(&mut w, 59, handle(6), div, -1, None, None).0, 0);
     }
 
+    /// The root's textContent and replaceChildren would take the head and the body out of the page, which remove and
+    /// replaceWith refuse: refused, nothing recorded. The body's are emptied.
+    #[test]
+    fn the_document_s_own_elements_are_not_emptied_out() {
+        let mut w = world(PAGE);
+        std::mem::take(&mut w.records);
+        let html = handle(1);
+        for (op, node, text) in [(41, html, t("x")), (41, html, t("")), (55, html, None)] {
+            assert_eq!(ask(&mut w, op, node, -1, -1, text, None).0, 1, "op {op} on {node:#x}");
+            assert_eq!(w.nodes[&1].children, [2, 6], "op {op} on {node:#x}: the root's children");
+            assert_eq!(w.nodes[&0].children, [1], "op {op} on {node:#x}: the document's children");
+        }
+        assert!(w.records.is_empty(), "{}", w.records);
+        let body = handle(6);
+        assert_eq!(ask(&mut w, 41, body, -1, -1, t("plain"), None).0, 0);
+        assert_eq!(ask(&mut w, 55, body, -1, -1, None, None).0, 0);
+        assert!(w.nodes[&6].children.is_empty());
+        assert_eq!(w.nodes[&1].children, [2, 6]);
+    }
+
     /// Handles past an i32 do not wrap onto a node; the selector's length, the listeners, the message listeners and
     /// the change records of one turn are bounded, each failing closed at its bound and not before.
     #[test]
@@ -3007,13 +3039,17 @@ mod tests {
             ask(&mut w, 52, wide, c, -1, None, None);
         }
         let mut status = 0;
+        let mut before = 0;
         for _ in 0..(MAX_DOM_NODES / 1000 + 2) {
+            before = w.nodes.len();
             status = ask(&mut w, 71, wide, -1, 1, None, None).0;
             if status != 0 {
                 break;
             }
         }
         assert_eq!(status, 3, "copies past {MAX_DOM_NODES} nodes");
+        // A copy refused at its bound makes nothing (not a part of the copy, the nodes' bound reached on the way).
+        assert_eq!(w.nodes.len(), before, "nodes left by a refused copy");
         assert!(w.nodes.len() <= MAX_DOM_NODES);
         // Then one node at a time, to the bound.
         let mut made = 0;
