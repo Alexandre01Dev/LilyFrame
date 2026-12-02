@@ -221,7 +221,7 @@ pub struct ImageStore {
     /// a box whose size is animated asks for another size every frame, and a worker's result for a size no longer asked
     /// for is let go (each one kept was a raster of the box's size: 106 MB after twenty pane moves in scalpel's window).
     rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
-    /// The sizes of large gradients asked for while another size of the same gradient is there to draw, by key: when
+    /// The sizes of gradients (`SETTLE_PIXELS` or more) asked for while another size of the same gradient is there to draw, by key: when
     /// first and last asked. A worker makes one once it has been asked for `SETTLE` without a gap (`SETTLE_GAP`): a
     /// window resized live asks for another size at every frame, and each was a raster of the box's size made and
     /// uploaded (scalpel's window, 506 sizes: 1.6 GB uploaded, a core busy throughout); the view draws the size it has,
@@ -310,6 +310,10 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
 
 /// A size not asked for in this long starts settling again when it is (a window dragged back to a size it had).
 const SETTLE_GAP: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// A gradient raster smaller than this is made at every size asked (a strip along an axis, a small box): cheaper than
+/// the frames drawn while a size settles.
+const SETTLE_PIXELS: u64 = 16384;
 
 /// LILY_GRADIENT_TRACE=1: each gradient raster made (its pixels, how long it took).
 fn gradient_trace() -> bool {
@@ -842,26 +846,19 @@ impl ImageStore {
         let started = std::time::Instant::now();
         let large = pw as u64 * ph as u64 >= WORKER_PIXELS;
         let rgba = if !large {
+            // (Made here, at once; but not at every size of a window resized live: 382 rasters of a 73 px bar in 506
+            // sizes of scalpel's window, once the large ones waited.)
+            if pw as u64 * ph as u64 >= SETTLE_PIXELS && !self.settled(key, address) {
+                return None;
+            }
             make(&gradient)
         } else {
             // Made on a worker: None until it is (the view draws its other size meanwhile, and redraws).
             match self.rendering.get(key) {
                 None => {
-                    // Another size of it there to draw: this one made once asked for `SETTLE` (a window resized live
-                    // asks for one at every frame; it is drawn when the window stands still).
-                    let now = std::time::Instant::now();
-                    self.settling.retain(|_, &mut (_, last)| now.duration_since(last) < SETTLE_GAP * 4);
-                    if self.uploaded.keys().any(|k| gradient_address(k) == Some(address)) {
-                        let (first, last) = self.settling.entry(key.to_owned()).or_insert((now, now));
-                        if now.duration_since(*last) > SETTLE_GAP {
-                            *first = now;
-                        }
-                        *last = now;
-                        if now.duration_since(*first) < SETTLE {
-                            return None;
-                        }
+                    if !self.settled(key, address) {
+                        return None;
                     }
-                    self.settling.remove(key);
                     // Another size of this gradient on a worker: let go once made (nothing asks for it any more), waited
                     // for while it is (one worker a gradient; the view draws the size it has meanwhile).
                     let others: Vec<String> = self.rendering.keys().filter(|k| gradient_address(k) == Some(address)).cloned().collect();
@@ -896,6 +893,26 @@ impl ImageStore {
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
+    }
+
+    /// Whether a gradient's raster at this size may be made: at once when no other size of the gradient is there to
+    /// draw, else once it has been asked for `SETTLE` (a window resized live asks for one at every frame; its last size
+    /// is drawn stretched until the window stands still). Pending until then.
+    fn settled(&mut self, key: &str, address: &str) -> bool {
+        let now = std::time::Instant::now();
+        self.settling.retain(|_, &mut (_, last)| now.duration_since(last) < SETTLE_GAP * 4);
+        if self.uploaded.keys().any(|k| gradient_address(k) == Some(address)) {
+            let (first, last) = self.settling.entry(key.to_owned()).or_insert((now, now));
+            if now.duration_since(*last) > SETTLE_GAP {
+                *first = now;
+            }
+            *last = now;
+            if now.duration_since(*first) < SETTLE {
+                return false;
+            }
+        }
+        self.settling.remove(key);
+        true
     }
 
     /// Whether an image's raster is being made (a large gradient on a worker).
