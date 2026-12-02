@@ -376,6 +376,92 @@ fn the_scripts_read_transformed_boxes_where_they_are_drawn_and_their_size_as_lai
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A box that scrolls, ten rows of 20 px in it, each green under the pointer (`:hover`).
+const ROWS: &str = r#"<!doctype html><html><head><style>
+body { margin: 0 }
+#box { width: 200px; height: 100px; overflow: auto }
+.row { height: 20px; background: #eeeeee }
+.row:hover { background: #00ff00 }
+</style></head><body><div id="box"><div class="row" id="r0"></div><div class="row" id="r1"></div><div class="row" id="r2"></div><div class="row" id="r3"></div><div class="row" id="r4"></div><div class="row" id="r5"></div><div class="row" id="r6"></div><div class="row" id="r7"></div><div class="row" id="r8"></div><div class="row" id="r9"></div></div>
+<div id="after" style="height: 2000px"></div>
+</body></html>"#;
+
+/// Where the hovered row (green) is drawn, if one is.
+fn green(list: &DrawList) -> Option<Rect> {
+    list.items.iter().find(|i| i.rgba == 0x00FF00FF).map(|i| i.rect)
+}
+
+/// The rows' page: opened, drawn, its box (`#box`).
+fn rows_page(name: &str) -> (std::path::PathBuf, lilyframe_host::Opened) {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-box-hover-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), ROWS).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions { behavior: ScrollBehavior { lines_per_notch: Some(3), ..ScrollBehavior::instant() }, ..ViewOptions::default() };
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(options)).unwrap();
+    draw(&mut opened.view);
+    (dir, opened)
+}
+
+#[test]
+fn the_hover_in_a_scrolled_box_is_the_row_drawn_under_the_pointer() {
+    // Scalpel v3's list of running trees, its pane (`main`, overflow: auto) scrolled two rows down: the row the pointer
+    // is over took no hover, another one did (the row laid out there before the scroll), while a click, which the page's
+    // scripts hear through the core's hit test, went to the right one. The core draws a scrolled box's content moved up
+    // by its offset (ABI 18); the host's own hit test (`hit_test_page`, the scene's boxes as laid out) did not move it.
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let (dir, mut opened) = rows_page("scrolled");
+    let view = &mut opened.view;
+    let b = node(view, "box");
+    // Two rows out of view at the top: #r2 is drawn from 0 to 20.
+    assert!((view.doc.scroll(b, 0.0, 40.0).unwrap().y - 40.0).abs() < 1e-3);
+    draw(view);
+    view.pointer(&mut FakeHost, at(PointerKind::Move, 100.0, 10.0, 0.0));
+    draw(view);
+    let list = draw(view);
+    let hovered = green(&list).expect("a row hovered");
+    assert!(hovered.y <= 10.0 && hovered.y + hovered.h > 10.0, "the hovered row is drawn at {hovered:?}, not under the pointer at y 10");
+    // Lower in the box: #r5 (laid out at 100, past the box's end before the scroll) is drawn from 60 to 80.
+    view.pointer(&mut FakeHost, at(PointerKind::Move, 100.0, 70.0, 0.0));
+    draw(view);
+    let list = draw(view);
+    let hovered = green(&list).expect("a row hovered");
+    assert!(hovered.y <= 70.0 && hovered.y + hovered.h > 70.0, "the hovered row is drawn at {hovered:?}, not under the pointer at y 70");
+    // The node found there is the one the core's hit test gives the page's scripts (`node_at`).
+    let r5 = node(view, "r5");
+    assert_eq!(view.node_at(100.0, 70.0), Some(r5), "the core's hit test");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_hover_follows_a_box_scrolled_under_a_pointer_that_rests() {
+    // The pointer still, the box scrolled under it (the wheel, a script's scrollTop, a list kept in view): once the
+    // scroll has rested (100 ms, as for the window's), the hover is the row now under the pointer, as Chromium updates
+    // it after a scroll without a move.
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let (dir, mut opened) = rows_page("rests");
+    let view = &mut opened.view;
+    let b = node(view, "box");
+    view.pointer(&mut FakeHost, at(PointerKind::Move, 100.0, 10.0, 0.0));
+    draw(view);
+    let list = draw(view);
+    let hovered = green(&list).expect("#r0 hovered");
+    assert!(hovered.y <= 10.0 && hovered.y + hovered.h > 10.0, "{hovered:?}");
+    // The wheel over the box, the pointer where it was: a notch moves it 100 px (#r5 drawn from 0 to 20).
+    assert!(view.pointer(&mut FakeHost, at(PointerKind::Scroll, 100.0, 10.0, 1.0)));
+    assert!((view.doc.scroll_state(b).unwrap().y - 100.0).abs() < 1e-3);
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    draw(view);
+    let list = draw(view);
+    let hovered = green(&list).expect("a row hovered");
+    assert!(hovered.y <= 10.0 && hovered.y + hovered.h > 10.0, "the hover stayed on the row scrolled away: drawn at {hovered:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A DOM whose element 5 is node `b`.
 fn dom_of(b: usize) -> lilyframe_host::scripts::Dom {
     lilyframe_host::scripts::Dom {

@@ -248,6 +248,13 @@ pub struct Document {
     scrolled_since_read: bool,
     /// The scroll containers moved since the page's scripts last heard (`take_scrolled`): their scroll events.
     pub(crate) scrolled: Vec<usize>,
+    /// The scroll containers away from their origin, by the core's identifier, and how far (the core's offsets as set,
+    /// read again after each batch, which clamps them or removes their node): what is in each is drawn moved up and left
+    /// by it, which the scene does not show (`scroll_offsets`, `View::hit_test_page`).
+    offsets: Vec<(NodeId, f64, f64)>,
+    /// Counts the changes of those offsets, and when the last one was set (`scroll_serial`, `scrolled_when`).
+    offsets_serial: u64,
+    offsets_when: Option<std::time::Instant>,
     /// Those colours' patches, not sent to the core yet: they go with the next batch that does more (the core applying
     /// even a colour patch walked its whole document, all of it back in memory).
     deferred: Vec<(usize, Pending)>,
@@ -347,6 +354,9 @@ impl Document {
             inserts_ms: 0.0,
             scrolled_since_read: false,
             scrolled: Vec::new(),
+            offsets: Vec::new(),
+            offsets_serial: 0,
+            offsets_when: None,
             deferred: Vec::new(),
             filled: None,
             scene: Vec::new(),
@@ -879,6 +889,10 @@ impl Document {
         }
         self.revision = result.document_revision;
         self.batches += 1;
+        // (A batch clamps the offsets again to what now overflows, and drops a removed node's.)
+        if !self.offsets.is_empty() {
+            self.read_offsets();
+        }
         Ok(())
     }
 
@@ -1362,7 +1376,62 @@ impl Document {
         if !self.scrolled.contains(&n) {
             self.scrolled.push(n);
         }
+        self.set_offset(id, state.x, state.y);
         Some(state)
+    }
+
+    /// A scroll container's offset as the core has it now (none at the origin).
+    fn set_offset(&mut self, id: NodeId, x: f64, y: f64) {
+        let at = self.offsets.iter().position(|o| o.0 == id);
+        let was = at.map(|i| (self.offsets[i].1, self.offsets[i].2));
+        let now = (x != 0.0 || y != 0.0).then_some((x, y));
+        if was == now {
+            return;
+        }
+        match (at, now) {
+            (Some(i), Some((x, y))) => self.offsets[i] = (id, x, y),
+            (Some(i), None) => {
+                self.offsets.swap_remove(i);
+            }
+            (None, Some((x, y))) => self.offsets.push((id, x, y)),
+            (None, None) => {}
+        }
+        self.offsets_serial += 1;
+        self.offsets_when = Some(std::time::Instant::now());
+    }
+
+    /// The offsets read again from the core after a batch.
+    fn read_offsets(&mut self) {
+        for (id, x, y) in std::mem::take(&mut self.offsets) {
+            let mut state = core::Scroll::default();
+            let mut out = core::PointerResult::default();
+            // SAFETY: one node and room for one state, as passed.
+            let status = unsafe { core::lf_ui_document_scroll_states(self.doc, &id, 1, &mut state, 1, &mut out) };
+            let now = if status == core::OK && state.node != core::NodeId::default() { (state.x, state.y) } else { (0.0, 0.0) };
+            if now != (0.0, 0.0) {
+                self.offsets.push((id, now.0, now.1));
+            }
+            if now != (x, y) {
+                self.offsets_serial += 1;
+                self.offsets_when = Some(std::time::Instant::now());
+            }
+        }
+    }
+
+    /// The page's scroll containers away from their origin, and how far (document ABI 18): the core draws and hit-tests
+    /// what is in each moved up and left by it; the scene keeps every box where it is laid out.
+    pub fn scroll_offsets(&self) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
+        self.offsets.iter().filter_map(|&(id, x, y)| self.node_of(id).map(|n| (n, x, y)))
+    }
+
+    /// Counts the changes of the scroll containers' offsets (`scroll_offsets`): a box scrolled, or clamped by a batch.
+    pub fn scroll_serial(&self) -> u64 {
+        self.offsets_serial
+    }
+
+    /// When a scroll container's offset last changed.
+    pub fn scrolled_when(&self) -> Option<std::time::Instant> {
+        self.offsets_when
     }
 
     /// The scroll containers moved since the last call (each once), for the page's scripts.

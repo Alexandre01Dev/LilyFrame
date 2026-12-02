@@ -1356,6 +1356,15 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
     script_input(world, scripts, view, Input::Move(at, 0));
 }
 
+/// The user's pointer moved (a batch's moves, coalesced): to the page's DOM first, then to the view (a drag the page took
+/// ends the view's text selection).
+fn give_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, at: (f32, f32), mods: i32) {
+    if script_input(world, scripts, view, Input::Move(at, mods)) {
+        view.cancel_selection_drag();
+    }
+    view.pointer(host, Pointer { kind: PointerKind::Move, x: at.0, y: at.1, button: 0, notches: 0.0, shift: false });
+}
+
 /// The page asked to go elsewhere (`location`): a page of the same site (another one, the same with another query, the
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
@@ -2566,9 +2575,12 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         let mut index = 0;
         while index < events.len() {
             let ev = events[index];
+            // The batch's last move before any other event, to the page and then to the view, as at the batch's end: given
+            // to the page alone, the view kept the pointer where it was before the moves (its hover, its cursor, the point
+            // a wheel's box was found at and the hover found again after it), until a move came last in a batch.
             if moved && !matches!(ev, Event::Move(..)) {
                 moved = false;
-                script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods));
+                give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
             }
             match ev {
                 Event::Key(key, action, mods) => {
@@ -2611,15 +2623,6 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     }
                 }
                 Event::Button(button, action, mods) => {
-                    if std::mem::take(&mut moved) {
-                        if script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods)) {
-                            view.cancel_selection_drag();
-                        }
-                        view.pointer(
-                            &mut host,
-                            Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
-                        );
-                    }
                     held_mods = mods;
                     // Over the start-up snapshot: a press would land on the page being built under it, unseen.
                     if splash.is_some() {
@@ -2904,13 +2907,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             index += 1;
         }
         if moved {
-            if script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods)) {
-                view.cancel_selection_drag();
-            }
-            view.pointer(
-                &mut host,
-                Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
-            );
+            give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
         }
         if electron_start.is_some() && view.zoom() != zoom_before {
             let level = (view.zoom() as f64).ln() / 1.2f64.ln();
