@@ -1045,7 +1045,7 @@ impl Compilation {
     /// The element's computed values: the cascade's declarations applied in order over what it inherits.
     pub(crate) fn compute(&mut self, element: ElementId, parent: &Computed, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> Computed {
         if let Some(done) = self.computed.get(&element) {
-            return done.clone();
+            return Computed::clone(done);
         }
         let mut c = Computed::inherit(parent);
         if let Some(lang) = self.dom[element].attr("lang").or_else(|| self.dom[element].attr("xml:lang")) {
@@ -1071,14 +1071,20 @@ impl Compilation {
         let key = (self.matched.is_some() && !is_root_element && self.dom[element].tag != "html" && !self.animated.contains_key(&element))
             .then(|| MatchedKey::new(&declarations, &pseudo, &hints, &c.lang, [self.root_font_size.to_bits(), self.viewport_width.to_bits(), self.viewport_height.to_bits()]));
         if let Some(key) = &key
-            && let Some(mut found) = self.matched.as_mut().and_then(|m| m.find(key, parent, super::apply::MAX_SUBSTITUTED_BYTES.saturating_sub(super::apply::substituted())))
+            && let Some(found) = self.matched.as_mut().and_then(|m| m.find(key, parent, super::apply::MAX_SUBSTITUTED_BYTES.saturating_sub(super::apply::substituted())))
         {
             self.pseudo_of.insert(element, pseudo);
-            if visibility {
-                self.compute_visibility(element, &mut found);
-            }
-            self.computed.insert(element, found.clone());
-            return found;
+            // (Kept as the cache has it, one copy for all the elements it gave, unless drawn of its own visibility.)
+            let found = if visibility {
+                let mut own = Computed::clone(&found);
+                self.compute_visibility(element, &mut own);
+                Rc::new(own)
+            } else {
+                found
+            };
+            let out = Computed::clone(&found);
+            self.computed.insert(element, found);
+            return out;
         }
         // (What only this element's declarations say is not drawn or not compiled, kept apart: a computation that says
         // anything is not cached, nor one that reads the viewport or warns.)
@@ -1138,23 +1144,29 @@ impl Compilation {
         if self.uses_viewport && self.options.states {
             self.viewport_elements.insert(element);
         }
-        if let Some(key) = key
-            && own_sink.is_empty()
-            && own_not_drawn.is_empty()
-            && self.warnings.len() == warnings_before
-            && !self.uses_viewport
-            && let Some(m) = self.matched.as_mut()
-        {
-            m.keep(key, parent, &c, super::apply::substituted().saturating_sub(substituted_before));
-        }
-        // Its visibility as drawn while a transition or an animation of it runs (`compute_visibility`).
-        if visibility {
-            self.compute_visibility(element, &mut c);
-        }
+        let keep = key.filter(|_| {
+            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_viewport
+        });
         outer_sink.extend(own_sink);
         outer_not_drawn.extend(own_not_drawn);
-        self.computed.insert(element, c.clone());
-        c
+        // The values the cache keeps are those the element keeps: one copy for both, and for the elements it gives them.
+        let shared = Rc::new(c);
+        if let Some(key) = keep
+            && let Some(m) = self.matched.as_mut()
+        {
+            m.keep(key, parent, Rc::clone(&shared), super::apply::substituted().saturating_sub(substituted_before));
+        }
+        // Its visibility as drawn while a transition or an animation of it runs (`compute_visibility`).
+        let shared = if visibility {
+            let mut own = Computed::clone(&shared);
+            self.compute_visibility(element, &mut own);
+            Rc::new(own)
+        } else {
+            shared
+        };
+        let out = Computed::clone(&shared);
+        self.computed.insert(element, shared);
+        out
     }
 
     /// The colours `::selection` gives the element's selected text.
@@ -1654,7 +1666,7 @@ impl MatchedKey {
 #[derive(Default)]
 pub(crate) struct MatchedCache {
     /// By the key's hash: the key, the parent's values, the values computed, the bytes their computation substituted.
-    entries: HashMap<u64, Vec<(MatchedKey, Computed, Computed, usize)>>,
+    entries: HashMap<u64, Vec<(MatchedKey, Computed, Rc<Computed>, usize)>>,
     pub(crate) hits: u32,
     pub(crate) misses: u32,
 }
@@ -1685,14 +1697,14 @@ pub fn matched_hits() -> u64 {
 impl MatchedCache {
     /// The values computed for the same key under the same parent, if what their computation substituted fits in `room`
     /// (spent from the pass's budget).
-    pub(crate) fn find(&mut self, key: &MatchedKey, parent: &Computed, room: usize) -> Option<Computed> {
+    pub(crate) fn find(&mut self, key: &MatchedKey, parent: &Computed, room: usize) -> Option<Rc<Computed>> {
         let found = self
             .entries
             .get(&key.hash)
             .and_then(|list| list.iter().find(|(k, p, _, spent)| k == key && p == parent && *spent <= room))
             .map(|(_, _, c, spent)| {
                 super::apply::spend(*spent);
-                c.clone()
+                Rc::clone(c)
             });
         if found.is_some() {
             MATCHED_HITS.with(|c| c.set(c.get() + 1));
@@ -1704,11 +1716,11 @@ impl MatchedCache {
     }
 
     /// `computed` for the key under `parent`; its computation substituted `spent` bytes.
-    pub(crate) fn keep(&mut self, key: MatchedKey, parent: &Computed, computed: &Computed, spent: usize) {
+    pub(crate) fn keep(&mut self, key: MatchedKey, parent: &Computed, computed: Rc<Computed>, spent: usize) {
         let list = self.entries.entry(key.hash).or_default();
         if list.len() >= MATCHED_PER_KEY {
             list.remove(0);
         }
-        list.push((key, parent.clone(), computed.clone(), spent));
+        list.push((key, parent.clone(), computed, spent));
     }
 }

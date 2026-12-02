@@ -1040,13 +1040,13 @@ impl Compilation {
                 let anc_parent = if Some(anc) == self.root_element {
                     self.root_parent.clone()
                 } else {
-                    let p = self.computed.get(&self.dom[anc].parent?)?.clone();
+                    let p = crate::computed::Computed::clone(self.computed.get(&self.dom[anc].parent?)?);
                     self.as_parent_computed(p)
                 };
                 self.compute(anc, &anc_parent, &mut HashSet::new(), &mut HashSet::new());
             }
         }
-        let p = self.computed.get(&parent_id)?.clone();
+        let p = crate::computed::Computed::clone(self.computed.get(&parent_id)?);
         Some(self.as_parent_computed(p))
     }
 

@@ -111,7 +111,7 @@ impl Compilation {
         if pass.restyled.contains(&element) || parent.is_some_and(|p| pass.inherit_changed.contains(&p)) || old.is_none() {
             pass.visited.insert(element);
             if let Some(before) = self.computed.remove(&element) {
-                pass.before.insert(element, before);
+                pass.before.insert(element, std::rc::Rc::unwrap_or_clone(before));
             }
             return None;
         }
@@ -520,7 +520,7 @@ impl Compilation {
         } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
             // As a parent, an element faded as a whole (group opacity) gives what is under it its values at opacity 1, as
             // the build compiles it (the C# TryComputedOf).
-            let mut p = p.clone();
+            let mut p = Computed::clone(p);
             let animates = p.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
             if p.opacity < 1.0 || animates {
                 p.opacity = 1.0;

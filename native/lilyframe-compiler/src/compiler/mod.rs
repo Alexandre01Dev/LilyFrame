@@ -356,9 +356,22 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
         // window's 40). A small page's pass that builds more grows a small array.
         let room = page.tree.nodes.len().clamp(16, 4096);
         page.tree.nodes.reserve_exact(room);
-        for c in compilation.computed.values_mut().chain(std::iter::once(&mut compilation.root_parent)) {
-            c.style = c.style.interned(&mut styles);
+        // (Values shared by several elements, as the pass's cache gave them, stay shared: interned once, by the copy they
+        // share; the copies replaced are held until the end, so that no address is taken again by another.)
+        let mut interned: HashMap<*const Computed, (Rc<Computed>, Rc<Computed>)> = HashMap::new();
+        for c in compilation.computed.values_mut() {
+            let at = Rc::as_ptr(c);
+            if let Some((_, done)) = interned.get(&at) {
+                *c = Rc::clone(done);
+                continue;
+            }
+            let mut own = Computed::clone(c);
+            own.style = own.style.interned(&mut styles);
+            let own = Rc::new(own);
+            interned.insert(at, (std::mem::replace(c, Rc::clone(&own)), own));
         }
+        drop(interned);
+        compilation.root_parent.style = compilation.root_parent.style.interned(&mut styles);
         page.compilation = Some(Box::new(compilation));
     }
     page
@@ -372,7 +385,7 @@ pub struct Compilation {
     pub(crate) unsupported: HashSet<String>,
     pub(crate) warnings: HashSet<String>,
     pub(crate) not_drawn: HashSet<String>,
-    pub(crate) computed: HashMap<ElementId, Computed>,
+    pub(crate) computed: HashMap<ElementId, Rc<Computed>>,
     pub(crate) root_font_size: f64,
     pub(crate) tree: Tree,
     // PseudoElements.

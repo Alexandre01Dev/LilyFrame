@@ -2225,7 +2225,7 @@ impl Compilation {
             self.root_parent.clone()
         } else {
             match self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
-                Some(p) => p.clone(),
+                Some(p) => Computed::clone(p),
                 None => return Err("its parent is not compiled".into()),
             }
         };
