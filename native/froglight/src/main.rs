@@ -2271,6 +2271,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 #[cfg(target_os = "android")]
                 let bounds = android::page_bounds(bounds, z);
                 let bounds = snap_to_layout(bounds, desktop_width);
+                let t0 = Instant::now();
                 // The scripts lay the page out for the new size before it is drawn (VS Code sizes its parts in JS).
                 if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                     let size = (bounds.w as f64, bounds.h as f64);
@@ -2279,6 +2280,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         script_viewport = Some(size);
                     }
                 }
+                let t_scripts = Instant::now();
                 list.clear();
                 host.images.begin_frame();
                 let s = inspector.begin_page(&mut list);
@@ -2299,14 +2301,17 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 }
                 // (The inspector's UI drawn as it is, at its new place: it answers nothing until the next frame.)
                 inspector.redraw(&mut host, &mut list, scale);
+                let t_view = Instant::now();
                 // The window's frame started (its swap chain resized to the window: otherwise Windows shows the
                 // old size's buffer stretched), then its viewport.
                 unsafe {
                     (e.window_clear)(window);
                     (e.render_set_viewport)(window);
                 }
+                let t_begin = Instant::now();
                 // Magnified by a pinch: the list drawn that much larger (View::frame made it for that).
                 renderer.draw(e, &list, fw, fh, scale * view.pinch_scale().0, 0xFFFFFFFF);
+                let t_draw = Instant::now();
                 let live = LIVE_FRAMES.with(|n| {
                     n.set(n.get() + 1);
                     n.get()
@@ -2318,6 +2323,17 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     shots.take(e, fw, fh, 1_000_000 + live);
                 }
                 unsafe { (e.render_swap_buffers)(window) };
+                if trace_times {
+                    let now = Instant::now();
+                    eprintln!(
+                        "times: live resize frame {live} at {fw}x{fh}: scripts {:.1}, view {:.1}, begin {:.1}, draw {:.1}, present {:.1} ms",
+                        ms_since(t0, t_scripts),
+                        ms_since(t_scripts, t_view),
+                        ms_since(t_view, t_begin),
+                        ms_since(t_begin, t_draw),
+                        ms_since(t_draw, now)
+                    );
+                }
             };
             let hook: *mut (dyn FnMut() + '_) = &mut redraw;
             // SAFETY: the pointer is cleared right after the poll, while `redraw` is still alive; nothing else borrows
