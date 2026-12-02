@@ -517,6 +517,16 @@ impl Transitions {
         self.running.iter().any(|r| r.frozen.is_none() || r.dirty || r.cancelled)
     }
 
+    /// What runs, for FROGLIGHT_TRACE_ANIMATING: how many, and the first few (node, properties, start, duration).
+    pub fn describe(&self) -> String {
+        let mut s = format!("{} running", self.running.len());
+        for r in self.running.iter().take(6) {
+            s.push_str(&format!("; node {} {:?} start {:.3} dur {:.3} delay {:.3} frozen {:?} dirty {} cancelled {}", r.node,
+                r.properties, r.start, r.duration, r.delay, r.frozen, r.dirty, r.cancelled));
+        }
+        s
+    }
+
     /// The page's nodes numbered again (its scripts changed its tree): each transition follows its node, its events its
     /// element (a text leaf's); those of the nodes taken out end.
     pub fn renumber(&mut self, place: &dyn Fn(usize) -> Option<usize>) {

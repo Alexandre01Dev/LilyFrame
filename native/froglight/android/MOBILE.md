@@ -64,6 +64,25 @@ adb -s emulator-5554 shell am start -n dev.lilyframe.froglight/android.app.Nativ
 goes to `assets/site` with its file list (`assets/site.list`, `page <name>` first); fonts come from `/system/fonts`
 (Roboto, Noto, the CJK and emoji fallbacks, as Chrome on Android).
 
+### Hiding the navigation bar (gesture bar or three buttons)
+
+Three modes, as in FrogEngine C#'s `SystemBarsMode`: `shown`, `navigation` (the gesture bar or the three buttons are
+hidden, the status bar stays) and `all` (both hidden). Hidden bars come back for a moment when the user swipes from
+the edge (`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`) and hide again on their own; FrogLight hides them again when its
+window gets the focus back. While any bar is hidden the window lays out into the cutout (`SHORT_EDGES`); shown again,
+it gets back the cutout mode it had. The safe area follows by itself: a hidden bar's inset is 0, the cutout's stays,
+so `env(safe-area-inset-*)` keeps the page off the camera hole.
+
+Who chooses, first match wins:
+
+1. the intent: `adb shell am start -n dev.lilyframe.froglight/android.app.NativeActivity --es frog_system_bars all`;
+2. the APK: `SYSTEM_BARS=navigation bash build_apk.sh ...` writes `system-bars navigation` into `site.list`;
+   (both reach FrogLight as `--system-bars <mode>`, kept across navigation);
+3. the page: `<meta name="system-bars" content="navigation">` (media allowed, as for `theme-color`; read when the
+   page opens, not again on rotation);
+4. the manifest: `display: fullscreen` (or `fullscreen` first among the known `display_override` values) hides both;
+5. otherwise the bars are shown, so a page without the meta brings them back after one that hid them.
+
 ## The C ABI on Android
 
 The same as on Windows: `liblilyframe_host.so` exports the same 82 functions (all 43 of `lilyframe_host.h` among them,

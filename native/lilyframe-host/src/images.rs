@@ -217,7 +217,9 @@ pub struct ImageStore {
     /// The folder an SVG image named by its address is read from (`set_root`: the site's, or the bundle's): none, no
     /// file is read.
     root: Option<String>,
-    /// The large gradient rasters being made on a worker, by key: drawn once made.
+    /// The large gradient rasters being made on a worker, by key: drawn once made. One gradient has one worker at a time:
+    /// a box whose size is animated asks for another size every frame, and a worker's result for a size no longer asked
+    /// for is let go (each one kept was a raster of the box's size: 106 MB after twenty pane moves in scalpel's window).
     rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
     /// The folder of the site a page compiled in the process comes from (`set_site`): its raster images are read from
     /// it, and from nowhere else. None (a bundle's page): none is read.
@@ -831,6 +833,20 @@ impl ImageStore {
             // Made on a worker: None until it is (the view draws its other size meanwhile, and redraws).
             match self.rendering.get(key) {
                 None => {
+                    // Another size of this gradient on a worker: let go once made (nothing asks for it any more), waited
+                    // for while it is (one worker a gradient; the view draws the size it has meanwhile).
+                    let others: Vec<String> = self.rendering.keys().filter(|k| gradient_address(k) == Some(address)).cloned().collect();
+                    let mut busy = false;
+                    for k in others {
+                        if self.rendering.get(&k).is_some_and(|w| w.is_finished()) {
+                            self.rendering.remove(&k);
+                        } else {
+                            busy = true;
+                        }
+                    }
+                    if busy {
+                        return None;
+                    }
                     let worker = std::thread::spawn(move || make(&gradient));
                     self.rendering.insert(key.to_owned(), worker);
                     return None;
@@ -856,7 +872,13 @@ impl ImageStore {
     /// Whether an image's raster is being made (a large gradient on a worker).
     pub fn pending(&self, key: &str) -> bool {
         let key = key.strip_suffix("|mask").unwrap_or(key);
-        self.rendering.contains_key(key) || self.decoding.contains_key(key) || self.queued.contains(key)
+        self.rendering.contains_key(key)
+            || self.decoding.contains_key(key)
+            || self.queued.contains(key)
+            // (Another size of the gradient on its worker: this one is made after it.)
+            || (!self.rendering.is_empty()
+                && lilyframe_compiler::gradient::is_gradient(key)
+                && gradient_address(key).is_some_and(|a| self.rendering.keys().any(|k| gradient_address(k) == Some(a))))
     }
 
     /// How many rasters are being made.
@@ -868,6 +890,8 @@ impl ImageStore {
     /// bar): their textures, for the host to delete.
     pub fn forget(&mut self, key: &str) -> Vec<u32> {
         let prefix = format!("{key}|");
+        // (A worker still making it: let go, its raster with it once made.)
+        self.rendering.retain(|k, _| k != key && !k.starts_with(&prefix));
         let gone: Vec<String> = self.uploaded.keys().filter(|k| *k == key || k.starts_with(&prefix)).cloned().collect();
         let mut textures = Vec::new();
         for k in gone {
@@ -920,6 +944,13 @@ fn svg_key(key: &str) -> (&str, Option<(u32, u32)>, Option<(f64, f64)>) {
         }
     }
     (key, None, None)
+}
+
+/// A gradient raster's key's gradient (`address|PWxPH|WxH`, a dither after it or not): its address.
+fn gradient_address(key: &str) -> Option<&str> {
+    let (sized, _) = split_dither(key.strip_suffix("|mask").unwrap_or(key));
+    let (rest, _) = sized.rsplit_once('|')?;
+    Some(rest.rsplit_once('|')?.0)
 }
 
 /// A gradient key without its dither (its last segment when it starts `|d`), and that dither.
@@ -1020,5 +1051,49 @@ mod tests {
         assert_eq!(&half[4..8], &[0, 0, 0, 255]);
         let one = super::downscale(&rgba, 4, 4, 1, 1);
         assert_eq!(one, vec![128, 128, 128, 255]);
+    }
+
+    /// A box with a large gradient whose size is animated (a pane landing in scalpel's window) asks for another size at
+    /// every frame: one worker at a time makes the gradient, a size no longer asked for is let go once made, every size
+    /// asked for meanwhile is said pending (the view draws the one it has and draws again), and once the box stands
+    /// still its size is made and nothing is left on a worker. Each worker's raster was kept before (106 MB after twenty
+    /// moves of a pane).
+    #[test]
+    fn an_animated_gradient_keeps_one_worker_and_no_raster_nobody_asks_for() {
+        use std::time::{Duration, Instant};
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        let mut uploads = 0u32;
+        let mut upload = |_: &str, _: u32, _: u32, _: &[u8]| {
+            uploads += 1;
+            uploads
+        };
+        let gradient = "lily-gradient:linear-gradient(90deg, #ff0000ff, #0000ffff)";
+        let key = |w: u32| format!("{gradient}|{w}x300|{w}x300");
+        let mut most = 0;
+        for i in 0..200u32 {
+            let k = key(400 + i);
+            if store.image(&k, None, ((400 + i) as f32, 300.0), &mut upload).is_none() {
+                assert!(store.pending(&k), "frame {i}: a size not made yet is pending");
+            }
+            most = most.max(store.pending_count());
+            if i % 10 == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert_eq!(most, 1, "one worker at a time for the gradient");
+        let last = key(599);
+        let started = Instant::now();
+        while store.image(&last, None, (599.0, 300.0), &mut upload).is_none() {
+            assert!(started.elapsed() < Duration::from_secs(20), "the last size is made");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(store.pending_count(), 0, "no worker left once the box stands still");
+        assert!(!store.pending(&last) && !store.pending(&key(400)));
+        // A raster let go while still being made: its worker goes with it.
+        let next = key(700);
+        assert!(store.image(&next, None, (700.0, 300.0), &mut upload).is_none());
+        assert_eq!(store.pending_count(), 1);
+        assert!(store.forget(&next).is_empty());
+        assert_eq!(store.pending_count(), 0);
     }
 }

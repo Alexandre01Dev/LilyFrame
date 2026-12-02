@@ -301,6 +301,7 @@ type HandleEventFn =
     unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *const u8, usize, *const u8, usize, *mut FletString) -> i32;
 type TimerFn = unsafe extern "C" fn(*mut c_void, i64, *mut FletString) -> i32;
 type MessageFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *mut FletString) -> i32;
+type LiveCellsFn = unsafe extern "C" fn() -> u64;
 
 /// A Froglet library's entry points, loaded for the process (never freed).
 pub struct Library {
@@ -320,7 +321,13 @@ pub struct Library {
     dom_attach: Option<dom::AttachFn>,
     dom_dispatch: Option<dom::DispatchFn>,
     dom_message: Option<dom::DomMessageFn>,
+    /// `<prefix>_dom_forget`: a listener index the host no longer names let go (older libraries have none: their
+    /// listeners stay until the runtime ends).
+    dom_forget: Option<dom::ForgetFn>,
     start_void: Option<dom::StartVoidFn>,
+    /// `<prefix>_debug_live_cells`: the Froglet cells alive in its runtime, in a library built with
+    /// -DFROGLET_TRACK_ALLOCATIONS only (for the tests that bound a page script's memory).
+    debug_live_cells: Option<LiveCellsFn>,
     /// Whether a world holds its runtime (Froglet's ABI: one runtime at a time).
     in_use: AtomicBool,
     /// How long loading it took.
@@ -381,7 +388,9 @@ fn open(path: &Path, prefix: &str) -> Result<Library, String> {
             dom_attach,
             dom_dispatch: if page { Some(std::mem::transmute::<*mut c_void, dom::DispatchFn>(need("dom_dispatch")?)) } else { None },
             dom_message: if page { Some(std::mem::transmute::<*mut c_void, dom::DomMessageFn>(need("dom_message")?)) } else { None },
+            dom_forget: if page { sym("dom_forget").map(|p| std::mem::transmute::<*mut c_void, dom::ForgetFn>(p)) } else { None },
             start_void: if page { Some(std::mem::transmute::<*mut c_void, dom::StartVoidFn>(need("start")?)) } else { None },
+            debug_live_cells: sym("debug_live_cells").map(|p| std::mem::transmute::<*mut c_void, LiveCellsFn>(p)),
             in_use: AtomicBool::new(false),
             load_time: started.elapsed(),
         })
@@ -872,6 +881,20 @@ impl FrogletWorld {
     /// What the logic wrote on the console and sent, in order, the last 1,024 lines (`log: …`, `send: channel payload`).
     pub fn transcript(&self) -> Vec<String> {
         self.transcript.iter().cloned().collect()
+    }
+
+    /// The Froglet cells alive in the library's runtime now, when it was built with -DFROGLET_TRACK_ALLOCATIONS (its
+    /// counter is the calling thread's: ask from the thread that runs the page).
+    #[doc(hidden)]
+    pub fn debug_timers(&self) -> String {
+        let timers: Vec<String> = self.timers.iter().map(|t| format!("{} due {:?} every {:?}", t.id, t.due, t.every)).collect();
+        format!("clock {:?}, later {}, timers {timers:?}", self.clock.0, self.later.len())
+    }
+
+    #[doc(hidden)]
+    pub fn debug_live_cells(&self) -> Option<u64> {
+        // SAFETY: the library's export of that name, which takes nothing and reads a counter.
+        self.lib.debug_live_cells.map(|f| unsafe { f() })
     }
 
     /// Whether the library is a page script (std.dom) rather than a logic returning effects.
@@ -1734,8 +1757,20 @@ impl FrogletWorld {
             return format!("{:.3}", self.clock.0);
         }
         // (Rounded up: a pump at the time written must find the timer due, or a host pumping at each `next` would wait
-        // forever for a timer a fraction of a microsecond later.)
-        self.timers.iter().map(|t| t.due).min_by(f64::total_cmp).map(|d| format!("{:.3}", (d * 1000.0).ceil() / 1000.0)).unwrap_or_default()
+        // forever for a timer a fraction of a microsecond later. Read back, as the host will: 224736.94700000001, one
+        // ulp past what "224736.947" reads as, made 224736947 by the product's rounding, written .947 and never reached.)
+        let due = self.timers.iter().map(|t| t.due).min_by(f64::total_cmp);
+        due.map(|d| {
+            let mut ms = (d * 1000.0).ceil();
+            loop {
+                let written = format!("{:.3}", ms / 1000.0);
+                if !written.parse::<f64>().is_ok_and(|w| w < d) {
+                    return written;
+                }
+                ms += 1.0;
+            }
+        })
+        .unwrap_or_default()
     }
 }
 
@@ -2360,7 +2395,9 @@ mod tests {
             dom_attach: None,
             dom_dispatch: None,
             dom_message: None,
+            dom_forget: None,
             start_void: None,
+            debug_live_cells: None,
             in_use: AtomicBool::new(false),
             load_time: Duration::ZERO,
         }));

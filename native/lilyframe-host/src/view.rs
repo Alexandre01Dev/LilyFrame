@@ -2658,6 +2658,26 @@ impl View {
         self.doc.paint_reads
     }
 
+    /// Why the window is drawn again although nothing happened, for FROGLIGHT_TRACE_ANIMATING.
+    pub fn animating_why(&self) -> String {
+        let flags = [
+            ("motion", self.motion.running),
+            ("bounce", self.bounce.is_some()),
+            ("arrows", self.bar.pressed_arrow != 0 || self.hbar.pressed_arrow != 0),
+            ("selecting", self.selecting || self.field_selecting),
+            ("bars", self.bars_changing()),
+            ("frames", self.frames_animating()),
+            ("rasters", self.rasters_pending),
+            ("transitions", self.transitions.active()),
+            ("animations", self.animations.active()),
+            ("adoption", self.adoption.is_some()),
+            ("videos", self.videos.values().any(crate::video::Video::animating)),
+            ("dates", self.date_picker_settling()),
+        ];
+        let on: Vec<&str> = flags.iter().filter(|f| f.1).map(|f| f.0).collect();
+        format!("{on:?}; transitions {}", self.transitions.describe())
+    }
+
     /// Whether the window has to be drawn again although nothing happened.
     pub fn animating(&self) -> bool {
         self.motion.running
@@ -4254,12 +4274,11 @@ impl View {
         for (face, font, drawn, turned) in faces_and_fonts {
             let own = self.doc.font_size_of(font);
             let drawn = drawn as f64;
-            let size = if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own };
-            let base = crate::document::platform_size(size).max(1.0) as f32;
+            let base = text_size(own, drawn);
             let file = self.font_file(&face);
             let used = if turned {
                 let k = self.turned_text_scale(host, &file, base);
-                (file, base * k)
+                (file, turned_raster_size(base, k))
             } else {
                 (file, base)
             };
@@ -4354,7 +4373,7 @@ impl View {
         // A scaled box's text (document ABI 36) comes at its drawn size in the command, its font's own size otherwise.
         let own = self.doc.font_size_of(c.font);
         let drawn = c.font_size as f64;
-        let size = crate::document::platform_size(if (drawn - own).abs() > 0.001 && drawn > 0.0 { drawn } else { own }).max(1.0) as f32;
+        let size = text_size(own, drawn);
         let field_dx = self.field_offset(owner);
         let field_dy = self.field_offset_y(owner);
         // Turned, skewed or flipped (a matrix pushed, document ABI 37): rasterized finer and not on the grid, which turns
@@ -4458,11 +4477,12 @@ impl View {
             // Beyond the BMP too: an emoji or a Han character of plane 2 drawn from its fallback face.
             let pen = self.bounds.x + placed.x + field_dx;
             let rect = if turned {
-                let Some(g) = host.glyph(&file, size * turned_scale, placed.codepoint) else { continue };
+                let raster = turned_raster_size(size, turned_scale);
+                let Some(g) = host.glyph(&file, raster, placed.codepoint) else { continue };
                 if g.width <= 0.0 || g.height <= 0.0 {
                     continue;
                 }
-                let (k, texture, uv) = (1.0 / turned_scale, g.texture, g.uv);
+                let (k, texture, uv) = (size / raster, g.texture, g.uv);
                 let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
                 let rect = Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k);
                 quads.push((texture, rect, uv, if chosen { selected_color } else { rgba }, host.texture_is_color(texture)));
@@ -5303,6 +5323,30 @@ impl View {
         let end = leaf.map(|l| self.selection.lines_of(l).iter().map(|l| l.end).fold(left, f32::max)).unwrap_or(left);
         self.field_scroll.insert(n, scroll.clamp(0.0, (end + 1.0 - right).max(0.0)));
     }
+}
+
+/// The size a text is drawn at: its font's own, as the browser makes the font for it (`document::platform_size`); in a
+/// scaled box (document ABI 36: the command carries the size it is drawn at), that size to the nearest quarter pixel. A
+/// box whose scale is animated (a pane carried, scaled down, then landing in scalpel's window) gives its text another
+/// size at every frame, and frames never fall at the same moments twice: each size was a face of its own, its atlas and
+/// glyph textures made for one frame and kept ten seconds (1,100 faces and 47,000 glyphs held after 30 pane moves, the
+/// GPU driver's write-combined memory grown from 23 MB to 217 MB after 200). On quarter pixels every move draws from the
+/// same few faces; a glyph is an eighth of a pixel larger or smaller at most.
+pub(crate) fn text_size(own: f64, drawn: f64) -> f32 {
+    if (drawn - own).abs() > 0.001 && drawn > 0.0 {
+        ((crate::document::platform_size(drawn).max(1.0) * 4.0).round() / 4.0) as f32
+    } else {
+        crate::document::platform_size(own).max(1.0) as f32
+    }
+}
+
+/// The size a turned text (a matrix pushed: scaled, turned, skewed) is rasterized at: `k` times its drawn size, rounded
+/// up to a whole pixel, and drawn from there at its size. A box whose scale is animated (a pane carried or landing in
+/// scalpel's window) gives its text another drawn size at every frame: each was a face of its own, its atlas and glyph
+/// textures made for one frame and kept ten seconds (1,100 faces and 47,000 glyphs held after 30 pane moves, the GPU
+/// driver's memory grown with them); rounded up, a few faces serve every frame of every move, finer than asked.
+pub(crate) fn turned_raster_size(size: f32, k: f32) -> f32 {
+    (size * k).ceil().max(1.0)
 }
 
 /// Whether two rasters of an address (keys `address|WxH…`) are a pixel apart at most on each side.

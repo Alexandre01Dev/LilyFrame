@@ -194,6 +194,11 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   presented changed in the last one's draw list: how many items differ, the first three as they were and are, and the
   tables that differ (for the clips: how many there were and are, the first that differs, and whether an item is cut
   to it). That is how the caret's extra frame was found.
+  `FROGLIGHT_TRACE_ANIMATING=1` prints, for each frame the view asked for because it animates, why: which of
+  motion, bounce, arrows, selecting, bars, frames, rasters, transitions, animations, adoption, videos and dates holds
+  it, and the first running transitions (node, properties, start, duration). A frame that animates but comes out as the
+  picture on screen waits for input or for what is due, 16 ms at most: with no present to pace it, a text selection
+  held still went round about a thousand times a second.
 - **The window's stats for scalpel** (`window_stats.rs`): `FROGLIGHT_STATS=<folder>` (unbound-electron sets it to
   `UNBOUND_ELECTRON_HEAP_STATS`'s folder) has FrogLight write `<pid>-window.json` there every two seconds, whole (a
   file beside it, renamed over it; the loop sleeps no longer than until the next one):

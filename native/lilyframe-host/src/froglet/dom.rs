@@ -17,6 +17,13 @@
 //! Nodes out of the page (made, cloned, taken out) stay the logic's to use: past `DETACHED_KEEP` of them, the ones out
 //! the longest are let go at the end of a call (a later use of one fails with FLET3304), since the host cannot see which
 //! handles the logic still holds.
+//!
+//! The library keeps each function the script gives (addEventListener, setTimeout, onMessage) in its own table and hands
+//! the host an index. The host counts the places that name each index (its listeners, its timers, the message
+//! listeners) and, once none does (a timer that ran or was cleared, a listener removed, its node let go), has the
+//! library let it go (`<prefix>_dom_forget`, when the library has it) after the call into it returns: otherwise every
+//! closure a script ever gave stayed alive until the runtime ended, and the table's 65,536 slots ran out (scalpel v3's
+//! moves, eight timers each, after some 8,000).
 
 use super::{FrogletWorld, Later, MAX_MARKUP_DEPTH, MIN_INTERVAL_MS, Node, Timer, short};
 use crate::json::{self, Json};
@@ -55,6 +62,8 @@ pub(super) type HostFn = unsafe extern "C" fn(*mut c_void, *const DomCall, *mut 
 pub(super) type AttachFn = unsafe extern "C" fn(*mut c_void, Option<HostFn>, *mut c_void) -> i32;
 pub(super) type DispatchFn = unsafe extern "C" fn(*mut c_void, i64, i64) -> i32;
 pub(super) type DomMessageFn = unsafe extern "C" fn(*mut c_void, i64, *const u8, usize, *const u8, usize) -> i32;
+/// `<prefix>_dom_forget(runtime, listener)`: the library lets go of a function nothing on the host names any more.
+pub(super) type ForgetFn = unsafe extern "C" fn(*mut c_void, i64) -> i32;
 /// A page script's `start()`: no effects returned.
 pub(super) type StartVoidFn = unsafe extern "C" fn(*mut c_void) -> i32;
 
@@ -182,6 +191,32 @@ pub struct DomState {
     answer_nodes: Vec<i64>,
     /// The work the current call into the logic asked (`MAX_DOM_WORK`).
     work: Cell<u64>,
+    /// How many places above name each listener index (one function may be added to several targets and timers).
+    named: HashMap<i64, u32>,
+    /// The indices nothing names any more, let go (`<prefix>_dom_forget`) once no call into the library is open:
+    /// otherwise the library keeps every function a page ever gave the host (every setTimeout's closure) until its
+    /// runtime ends, and refuses the 65,537th.
+    unnamed: Vec<i64>,
+    /// Calls into the library open (a call is never made from inside one; counted all the same).
+    open: u32,
+    /// How many indices were let go so far (the tests').
+    forgotten: u64,
+}
+
+impl DomState {
+    fn name(&mut self, listener: i64) {
+        *self.named.entry(listener).or_default() += 1;
+    }
+
+    fn unname(&mut self, listener: i64) {
+        if let Some(n) = self.named.get_mut(&listener) {
+            *n -= 1;
+            if *n == 0 {
+                self.named.remove(&listener);
+                self.unnamed.push(listener);
+            }
+        }
+    }
 }
 
 type Fail = (i32, String);
@@ -834,13 +869,15 @@ impl FrogletWorld {
                 dom.next_timer += 1;
                 let id = dom.next_timer;
                 dom.timer_listeners.insert(id, c.other);
+                dom.name(c.other);
                 let every = (c.op == 3).then_some(ms.max(MIN_INTERVAL_MS));
                 let due = self.now() + every.unwrap_or(ms);
                 self.timers.push(Timer { id, due, every });
                 Answer::Int(id)
             }
             4 => {
-                if self.dom().timer_listeners.remove(&c.other).is_some() {
+                if let Some(listener) = self.dom().timer_listeners.remove(&c.other) {
+                    self.dom().unname(listener);
                     self.timers.retain(|t| t.id != c.other);
                 }
                 Answer::Nothing
@@ -855,6 +892,7 @@ impl FrogletWorld {
                     return bound("Too many message listeners.");
                 }
                 dom.messages.push(c.other);
+                dom.name(c.other);
                 Answer::Nothing
             }
             10 => {
@@ -915,11 +953,19 @@ impl FrogletWorld {
                         }
                         list.push((t1, c.other));
                         dom.registrations += 1;
+                        dom.name(c.other);
                     }
                 } else if let Some(list) = dom.listeners.get_mut(&c.node) {
                     let before = list.len();
                     list.retain(|(k, l)| !(*k == t1 && *l == c.other));
-                    dom.registrations -= before - list.len();
+                    let removed = before - list.len();
+                    if list.is_empty() {
+                        dom.listeners.remove(&c.node);
+                    }
+                    dom.registrations -= removed;
+                    for _ in 0..removed {
+                        dom.unname(c.other);
+                    }
                 }
                 Answer::Nothing
             }
@@ -1472,12 +1518,19 @@ impl FrogletWorld {
         let me: *mut FrogletWorld = &mut *self;
         // SAFETY: the runtime this world holds; the world, alive for the call and used through `me` only meanwhile
         // (dom_host), detached again after it.
+        if let Some(dom) = self.dom.as_mut() {
+            dom.open += 1;
+        }
         let status = unsafe {
             attach(rt, Some(dom_host), me.cast());
             let status = call(rt);
             attach(rt, None, std::ptr::null_mut());
             status
         };
+        if let Some(dom) = self.dom.as_mut() {
+            dom.open -= 1;
+        }
+        self.forget_unnamed();
         self.stats.time += started.elapsed();
         self.stats.calls += 1;
         status
@@ -1533,6 +1586,8 @@ impl FrogletWorld {
         let Some(&listener) = self.dom().timer_listeners.get(&id) else { return };
         if !repeats {
             self.dom().timer_listeners.remove(&id);
+            // Let go after the call (with_page): the function runs first.
+            self.dom().unname(listener);
         }
         self.call_listener(listener, 0);
     }
@@ -1735,11 +1790,35 @@ impl FrogletWorld {
                 dom.templates.remove(&n);
                 if let Some(list) = dom.listeners.remove(&handle(n)) {
                     dom.registrations -= list.len();
+                    for (_, l) in list {
+                        dom.unname(l);
+                    }
                 }
             }
         }
         let len = self.nodes.len();
         self.dom().collected_at = len;
+        self.forget_unnamed();
+    }
+
+    /// The listener indices nothing names any more let go in the library, when no call into it is open.
+    fn forget_unnamed(&mut self) {
+        let Some(dom) = self.dom.as_mut() else { return };
+        if dom.open > 0 || dom.unnamed.is_empty() {
+            return;
+        }
+        let unnamed = std::mem::take(&mut dom.unnamed);
+        let Some(forget) = self.lib.dom_forget else { return };
+        for l in unnamed {
+            // Named again since (the page gave the same function anew): kept.
+            if self.dom().named.contains_key(&l) {
+                continue;
+            }
+            self.dom().forgotten += 1;
+            // SAFETY: the runtime the library made; no call into it open. A failure (an index it does not hold) has
+            // nothing to undo.
+            unsafe { forget(self.rt, l) };
+        }
     }
 
     /// The page's tree as the web build's tests write it (mini-dom.mjs's `serialize`): one line per node, indented by
@@ -1788,6 +1867,34 @@ impl FrogletWorld {
     pub fn dom_select(&self, selector: &str) -> Option<i32> {
         let top = self.page_top()?;
         self.query(top, selector, false).ok()?.first().copied()
+    }
+
+    /// What a page script's host keeps for it, counted: for the tests that bound it over a long session (each count
+    /// must stop growing however many gestures there were).
+    #[doc(hidden)]
+    pub fn dom_counts(&self) -> Vec<(&'static str, usize)> {
+        let mut out = vec![
+            ("nodes", self.nodes.len()),
+            ("in the page", self.page_top().map_or(0, |t| self.subtree(t).len())),
+            ("html ids", self.by_html_id.len().max(self.html_id.len())),
+            ("handlers", self.handlers.len()),
+            ("timers", self.timers.len() + self.later.len()),
+            ("record bytes", self.records.len()),
+        ];
+        if let Some(d) = self.dom.as_ref() {
+            out.extend([
+                ("listener targets", d.listeners.len()),
+                ("listeners", d.registrations),
+                ("message listeners", d.messages.len()),
+                ("timer listeners", d.timer_listeners.len()),
+                ("functions named", d.named.len()),
+                ("events", d.events.len()),
+                ("templates", d.templates.len()),
+                ("values", d.values.len() + d.checked.len()),
+                ("detached", d.detached.len()),
+            ]);
+        }
+        out
     }
 }
 
@@ -2495,6 +2602,10 @@ mod tests {
     }
 
     fn library() -> &'static Library {
+        library_with(None)
+    }
+
+    fn library_with(dom_forget: Option<ForgetFn>) -> &'static Library {
         Box::leak(Box::new(Library {
             path: PathBuf::new(),
             create,
@@ -2510,7 +2621,9 @@ mod tests {
             dom_attach: Some(attach),
             dom_dispatch: Some(dispatch),
             dom_message: Some(message),
+            dom_forget,
             start_void: Some(start_void),
+            debug_live_cells: None,
             in_use: AtomicBool::new(true),
             load_time: Duration::ZERO,
         }))
@@ -2565,6 +2678,68 @@ mod tests {
         {"i":9,"t":"template","a":{"id":"tpl"},"c":[{"i":10,"t":"li","a":{"class":"item"},"c":[]}]},
         {"i":11,"t":"script","a":{"type":"application/froglet","src":"logic.flet"},"r":""},
         {"i":12,"t":"textarea","a":{},"c":[{"i":13,"x":"typed"}]}]}]}]}}"##;
+
+    thread_local! {
+        static FORGOTTEN: std::cell::RefCell<Vec<i64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "C" fn forget(_: *mut c_void, listener: i64) -> i32 {
+        FORGOTTEN.with(|f| f.borrow_mut().push(listener));
+        0
+    }
+
+    fn forgotten() -> Vec<i64> {
+        FORGOTTEN.with(|f| std::mem::take(&mut *f.borrow_mut()))
+    }
+
+    /// A pump at the time `next` writes finds the timer due, even one a hair past a millisecond (224736.94700000001, one
+    /// ulp past what "224736.947" reads as: written .947, the test's pumps never reached it).
+    #[test]
+    fn a_pump_at_the_time_next_writes_finds_the_timer_due() {
+        let mut w = world(PAGE);
+        let past = |d: f64| f64::from_bits(d.to_bits() + 1);
+        for due in [past(224736.947), 224536.947 + 200.0, 0.1 + 0.2, 1e6 / 3.0, 5.0, past(5.0), past(261136.591)] {
+            w.timers = vec![super::super::Timer { id: 1, due, every: None }];
+            let written = w.next();
+            let at: f64 = written.parse().unwrap();
+            assert!(at >= due && at - due < 0.0011, "{due:?} written {written}");
+        }
+    }
+
+    /// The library lets go of a function once nothing on the host names it: a timer fired or cleared, a listener
+    /// removed from every target it was added to; never one still named, nor one named again before the call ends.
+    #[test]
+    fn the_host_lets_the_library_forget_the_functions_it_no_longer_names() {
+        let mut w = FrogletWorld::from_parts(library_with(Some(forget)), 8 as *mut c_void, Duration::ZERO);
+        w.call("__lily_load", PAGE).unwrap();
+        forgotten();
+        let div = handle(7);
+        assert_eq!(ask(&mut w, 30, div, 5, 0, t("click"), None).0, 0);
+        assert_eq!(ask(&mut w, 30, div, 5, 0, t("keyup"), None).0, 0);
+        assert_eq!(ask(&mut w, 30, div, 5, 0, t("keyup"), None).0, 0, "added twice: one registration");
+        let once = ask(&mut w, 2, 0, 5, 10, None, None).1;
+        let cleared = ask(&mut w, 2, 0, 6, 10, None, None).1;
+        let every = ask(&mut w, 3, 0, 7, 10, None, None).1;
+        ask(&mut w, 4, 0, cleared, 0, None, None);
+        w.forget_unnamed();
+        assert_eq!(forgotten(), [6], "a cleared timer's function");
+        ask(&mut w, 31, div, 5, 0, t("click"), None);
+        w.dom_timer(once, false);
+        assert_eq!(forgotten(), Vec::<i64>::new(), "still listening to keyup");
+        ask(&mut w, 31, div, 5, 0, t("keyup"), None);
+        w.forget_unnamed();
+        assert_eq!(forgotten(), [5]);
+        w.dom_timer(every, true);
+        assert_eq!(forgotten(), Vec::<i64>::new(), "an interval keeps its function");
+        ask(&mut w, 4, 0, every, 0, None, None);
+        let again = ask(&mut w, 2, 0, 9, 10, None, None).1;
+        ask(&mut w, 4, 0, again, 0, None, None);
+        ask(&mut w, 2, 0, 9, 10, None, None);
+        w.forget_unnamed();
+        assert_eq!(forgotten(), [7], "9 named again before the call ended");
+        let counts = w.dom_counts();
+        assert!(counts.contains(&("functions named", 1)) && counts.contains(&("listener targets", 0)), "{counts:?}");
+    }
 
     #[test]
     fn what_the_web_build_refuses_the_host_refuses() {
