@@ -934,7 +934,13 @@ impl FrogletWorld {
                     return refuse(format!("The text of a {tag} element cannot be set."));
                 }
                 if self.tag_of(e).is_none() {
-                    // A text node's data.
+                    // A text node's data, unless it is a refused element's (the web build's `tdata`).
+                    if let Some(p) = self.nodes.get(&e).and_then(|n| n.parent) {
+                        let ptag = self.tag_of(p).unwrap_or("").to_ascii_lowercase();
+                        if DOM_REFUSED_PARENTS.contains(&ptag.as_str()) {
+                            return refuse(format!("The text of a {ptag} element cannot be set."));
+                        }
+                    }
                     if let Some(n) = self.nodes.get_mut(&e) {
                         n.text = Some(t1.clone());
                     }
@@ -1308,8 +1314,151 @@ impl FrogletWorld {
                 self.console("error", &t1);
                 Answer::Nothing
             }
+            19 => {
+                self.spend(1)?;
+                let n = self.new_node(Node { text: Some(t1), ..Node::default() })?;
+                self.let_go(n);
+                Answer::Node(Some(handle(n)))
+            }
+            20 => {
+                self.spend(1)?;
+                let n = self.new_node(Node { tag: Some("#fragment".into()), ..Node::default() })?;
+                self.let_go(n);
+                Answer::Node(Some(handle(n)))
+            }
+            160 | 161 => {
+                // append(String), prepend(String): the text node made and put in one call.
+                // (insert refuses the parents that take no text, as for any node.)
+                let p = self.element_handle(c.node)?;
+                self.spend(1)?;
+                let n = self.new_node(Node { text: Some(t1), ..Node::default() })?;
+                self.let_go(n);
+                let before = if c.op == 161 { self.nodes.get(&p).and_then(|x| x.children.first().copied()) } else { None };
+                self.insert(p, n, before)?;
+                Answer::Nothing
+            }
+            165..=168 => {
+                // dataset: a camel-case name read as its data-* attribute (rowId is data-row-id).
+                let e = self.element_handle(c.node)?;
+                let name = dataset_attribute(&t1).map_err(|m| (1, m))?;
+                match c.op {
+                    165 => Answer::Text(self.attr(e, &name).map(str::to_string)),
+                    166 => {
+                        self.set_attr(e, &name, Some(&t2))?;
+                        Answer::Nothing
+                    }
+                    167 => {
+                        self.set_attr(e, &name, None)?;
+                        Answer::Nothing
+                    }
+                    _ => Answer::Bool(self.attr(e, &name).is_some()),
+                }
+            }
+            170 => {
+                let e = self.element_handle(c.node)?;
+                if !self.is_element(e) {
+                    return refuse("dom.bind takes an element.");
+                }
+                self.spend(1 + t1.len() as u64 / 64)?;
+                let Some(value) = bind_json(&t1) else { return refuse("dom.bind was given a value that is not JSON.") };
+                self.bind(e, &value)?;
+                Answer::Nothing
+            }
             other => return refuse(format!("The page has no operation {other}.")),
         })
+    }
+
+    /// dom.bind: `root` and the elements under it, down to (not into) a template's contents and an element that
+    /// carries `data-key` (a dom.list item, bound by its own render), filled from `value` in document order: the web
+    /// build's `$fg`, write for write.
+    fn bind(&mut self, root: i32, value: &BindValue) -> Result<(), Fail> {
+        let mut stack = vec![root];
+        while let Some(e) = stack.pop() {
+            self.spend(1)?;
+            self.bind_one(e, value)?;
+            if self.tag_of(e) == Some("template") {
+                continue;
+            }
+            let children = self.element_children(e);
+            for &k in children.iter().rev() {
+                if self.attr(k, "data-key").is_none() {
+                    stack.push(k);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One element's bindings, by attribute name in UTF-16 order (as the web build sorts them), each value read when
+    /// its turn comes: `data-text` (textContent), `data-show` (hidden when the value is null or false),
+    /// `data-attr-<name>` (removed when null or false, "" for true, checked as setAttribute is), `data-class-<name>`.
+    fn bind_one(&mut self, e: i32, value: &BindValue) -> Result<(), Fail> {
+        let mut names: Vec<String> = self.nodes.get(&e).map(|n| n.attrs.iter().map(|(k, _)| k.clone()).collect()).unwrap_or_default();
+        names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        for name in names {
+            let Some(path) = self.attr(e, &name).map(str::to_string) else { continue };
+            if name == "data-text" {
+                let text = bind_show(bind_look(value, &path));
+                if self.shown_text(e)? != text {
+                    let tag = self.tag_of(e).unwrap_or("").to_ascii_lowercase();
+                    if DOM_REFUSED_PARENTS.contains(&tag.as_str()) {
+                        return refuse(format!("The text of a {tag} element cannot be set."));
+                    }
+                    self.set_text(e, &text)?;
+                }
+            } else if name == "data-show" {
+                let hide = !bind_on(bind_look(value, &path));
+                if self.attr(e, "hidden").is_some() != hide {
+                    self.set_attr(e, "hidden", hide.then_some(""))?;
+                }
+            } else if let Some(attribute) = name.strip_prefix("data-attr-").filter(|a| !a.is_empty()) {
+                let found = bind_look(value, &path);
+                if !bind_on(found) {
+                    if self.attr(e, attribute).is_some() {
+                        self.set_attr(e, attribute, None)?;
+                    }
+                } else {
+                    let text = if matches!(found, Some(BindValue::Bool(true))) { String::new() } else { bind_show(found) };
+                    if self.attr(e, attribute) != Some(text.as_str()) {
+                        self.set_attr(e, attribute, Some(&text))?;
+                    }
+                }
+            } else if let Some(class) = name.strip_prefix("data-class-").filter(|c| !c.is_empty()) {
+                let want = bind_on(bind_look(value, &path));
+                let (had, mut tokens) = self.tokens(e);
+                if tokens.iter().any(|t| t == class) != want {
+                    if want {
+                        tokens.push(class.to_string());
+                    } else {
+                        tokens.retain(|t| t != class);
+                    }
+                    self.spend(1)?;
+                    self.write_tokens(e, had, &tokens);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// textContent as the web build reads it for a binding: a template's children are its content there, so neither the
+    /// template's text nor its ancestors' takes them in.
+    fn shown_text(&self, e: i32) -> Result<String, Fail> {
+        match self.tag_of(e) {
+            Some("template") => return Ok(String::new()),
+            None | Some("script" | "style") => return self.text_content(e),
+            _ => {}
+        }
+        let mut out = String::new();
+        let mut stack: Vec<i32> = self.nodes.get(&e).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
+        while let Some(n) = stack.pop() {
+            let Some(node) = self.nodes.get(&n) else { continue };
+            match node.tag.as_deref() {
+                None => out.push_str(node.text.as_deref().unwrap_or("")),
+                Some("template") => {}
+                _ => stack.extend(node.children.iter().rev().copied()),
+            }
+        }
+        Ok(out)
     }
 
     /// A call into the library with the page attached to its runtime (this world, where it is now): its status.
@@ -1942,6 +2091,331 @@ mod selectors {
     }
 }
 
+/// dataset's name of a data-* attribute (the web build's `dn`): `rowId` is `data-row-id`; a hyphen before a lower-case
+/// letter is refused, as the web refuses it.
+fn dataset_attribute(name: &str) -> Result<String, String> {
+    let bytes = name.as_bytes();
+    if bytes.windows(2).any(|w| w[0] == b'-' && w[1].is_ascii_lowercase()) {
+        return Err(format!("'{}' is not a dataset name (a hyphen before a lower-case letter).", short(name)));
+    }
+    let mut out = String::with_capacity(name.len() + 8);
+    out.push_str("data-");
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// A value dom.bind reads from its JSON text, as the web build's reader (`$fj`) keeps it: a number's text as written,
+/// an object's members in the text's order (a repeated name keeps its first place and its last value).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum BindValue {
+    Null,
+    Bool(bool),
+    Number(String),
+    Text(String),
+    Array(Vec<BindValue>),
+    Object(Vec<(String, BindValue)>),
+}
+
+/// The value of bind's JSON text, or None when it is not JSON (or nests past 256 levels).
+pub(crate) fn bind_json(text: &str) -> Option<BindValue> {
+    let mut r = BindReader { s: text.as_bytes(), at: 0 };
+    let v = r.value(1)?;
+    r.ws();
+    (r.at == r.s.len()).then_some(v)
+}
+
+struct BindReader<'a> {
+    s: &'a [u8],
+    at: usize,
+}
+
+impl BindReader<'_> {
+    fn ws(&mut self) {
+        while matches!(self.s.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.s.get(self.at).copied()
+    }
+
+    fn value(&mut self, depth: usize) -> Option<BindValue> {
+        if depth > 256 {
+            return None;
+        }
+        self.ws();
+        match self.peek()? {
+            b'{' => {
+                self.at += 1;
+                let mut members: Vec<(String, BindValue)> = Vec::new();
+                let mut index: HashMap<String, usize> = HashMap::new();
+                self.ws();
+                if self.peek() == Some(b'}') {
+                    self.at += 1;
+                    return Some(BindValue::Object(members));
+                }
+                loop {
+                    self.ws();
+                    if self.peek() != Some(b'"') {
+                        return None;
+                    }
+                    let name = self.string()?;
+                    self.ws();
+                    if self.peek() != Some(b':') {
+                        return None;
+                    }
+                    self.at += 1;
+                    let v = self.value(depth + 1)?;
+                    match index.get(&name) {
+                        Some(&at) => members[at].1 = v,
+                        None => {
+                            index.insert(name.clone(), members.len());
+                            members.push((name, v));
+                        }
+                    }
+                    self.ws();
+                    match self.peek() {
+                        Some(b',') => self.at += 1,
+                        Some(b'}') => {
+                            self.at += 1;
+                            return Some(BindValue::Object(members));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            b'[' => {
+                self.at += 1;
+                let mut items = Vec::new();
+                self.ws();
+                if self.peek() == Some(b']') {
+                    self.at += 1;
+                    return Some(BindValue::Array(items));
+                }
+                loop {
+                    items.push(self.value(depth + 1)?);
+                    self.ws();
+                    match self.peek() {
+                        Some(b',') => self.at += 1,
+                        Some(b']') => {
+                            self.at += 1;
+                            return Some(BindValue::Array(items));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            b'"' => self.string().map(BindValue::Text),
+            _ if self.s[self.at..].starts_with(b"true") => {
+                self.at += 4;
+                Some(BindValue::Bool(true))
+            }
+            _ if self.s[self.at..].starts_with(b"false") => {
+                self.at += 5;
+                Some(BindValue::Bool(false))
+            }
+            _ if self.s[self.at..].starts_with(b"null") => {
+                self.at += 4;
+                Some(BindValue::Null)
+            }
+            _ => self.number(),
+        }
+    }
+
+    fn digits(&mut self) -> usize {
+        let start = self.at;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.at += 1;
+        }
+        self.at - start
+    }
+
+    fn number(&mut self) -> Option<BindValue> {
+        let start = self.at;
+        if self.peek() == Some(b'-') {
+            self.at += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.at += 1,
+            Some(b'1'..=b'9') => {
+                self.digits();
+            }
+            _ => return None,
+        }
+        if self.peek() == Some(b'.') {
+            self.at += 1;
+            if self.digits() == 0 {
+                return None;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.at += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            if self.digits() == 0 {
+                return None;
+            }
+        }
+        std::str::from_utf8(&self.s[start..self.at]).ok().map(|t| BindValue::Number(t.to_string()))
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let h = self.s.get(self.at..self.at + 4)?;
+        let v = u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?;
+        if !h.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        self.at += 4;
+        Some(v)
+    }
+
+    /// A string (the reader is on its quote); a lone \u surrogate is read as U+FFFD, as the web build reads it.
+    fn string(&mut self) -> Option<String> {
+        self.at += 1;
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let c = self.peek()?;
+            match c {
+                b'"' => {
+                    self.at += 1;
+                    return String::from_utf8(out).ok();
+                }
+                0..=0x1f => return None,
+                b'\\' => {
+                    let e = *self.s.get(self.at + 1)?;
+                    self.at += 2;
+                    let ch = match e {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => {
+                            let u = self.hex4()?;
+                            if (0xd800..=0xdbff).contains(&u) {
+                                let low = (self.s.get(self.at..self.at + 2) == Some(b"\\u"))
+                                    .then(|| {
+                                        let save = self.at;
+                                        self.at += 2;
+                                        match self.hex4() {
+                                            Some(l) if (0xdc00..=0xdfff).contains(&l) => Some(l),
+                                            _ => {
+                                                self.at = save;
+                                                None
+                                            }
+                                        }
+                                    })
+                                    .flatten();
+                                match low {
+                                    Some(l) => char::from_u32(0x10000 + ((u - 0xd800) << 10) + (l - 0xdc00)).unwrap_or('\u{fffd}'),
+                                    None => '\u{fffd}',
+                                }
+                            } else {
+                                char::from_u32(u).unwrap_or('\u{fffd}')
+                            }
+                        }
+                        _ => return None,
+                    };
+                    let mut buffer = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
+                }
+                _ => {
+                    out.push(c);
+                    self.at += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The member a binding names: a name, or a dotted path through objects; None when it is not there.
+fn bind_look<'v>(value: &'v BindValue, path: &str) -> Option<&'v BindValue> {
+    let mut at = value;
+    for part in path.split('.') {
+        let BindValue::Object(members) = at else { return None };
+        at = &members.iter().find(|(k, _)| k == part)?.1;
+    }
+    Some(at)
+}
+
+/// Whether a binding's value counts as there: anything but null (or missing) and false.
+fn bind_on(value: Option<&BindValue>) -> bool {
+    !matches!(value, None | Some(BindValue::Null) | Some(BindValue::Bool(false)))
+}
+
+/// A binding's value as text: a String as it is, a number as written, true and false, "" for null; an array or an
+/// object as JSON, as JSON.stringify writes it.
+fn bind_show(value: Option<&BindValue>) -> String {
+    match value {
+        None | Some(BindValue::Null) => String::new(),
+        Some(BindValue::Text(s)) => s.clone(),
+        Some(v) => {
+            let mut out = String::new();
+            bind_write(v, &mut out);
+            out
+        }
+    }
+}
+
+fn bind_write(value: &BindValue, out: &mut String) {
+    match value {
+        BindValue::Null => out.push_str("null"),
+        BindValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        BindValue::Number(t) => out.push_str(t),
+        BindValue::Text(s) => {
+            out.push('"');
+            for c in s.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\u{8}' => out.push_str("\\b"),
+                    '\u{c}' => out.push_str("\\f"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+        BindValue::Array(items) => {
+            out.push('[');
+            for (i, v) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                bind_write(v, out);
+            }
+            out.push(']');
+        }
+        BindValue::Object(members) => {
+            out.push('{');
+            for (i, (k, v)) in members.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                bind_write(&BindValue::Text(k.clone()), out);
+                out.push(':');
+                bind_write(v, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2410,7 +2884,20 @@ mod tests {
 
     const NAMES: &[&str] = &[
         "id", "class", "data-x", "title", "href", "src", "srcset", "style", "onclick", "OnLoad", "srcdoc", "xlink:href",
-        "value", "hidden", "disabled", "checked", "a b", "", "1x", "formaction", "action", "data",
+        "value", "hidden", "disabled", "checked", "a b", "", "1x", "formaction", "action", "data", "data-text", "data-show",
+        "data-attr-href", "data-attr-onclick", "data-attr-title", "data-attr-class", "data-class-on", "data-key",
+    ];
+    /// What dom.bind is given (paths in VALUES: "x", "" among them).
+    const BIND_VALUES: &[&str] = &[
+        r#"{"x":"javascript:alert(1)"}"#,
+        r#"{"x":"https://e.x/","":true}"#,
+        r#"{"x":null}"#,
+        r#"{"x":[1,"é😀",{"b":false}]}"#,
+        r#"{"x":true}"#,
+        r#"{"x":2.50e1}"#,
+        r#""x""#,
+        "{",
+        r#"{"x":"\u0000\ud800"}"#,
     ];
     const VALUES: &[&str] = &[
         "", "x", "x y", "https://e.x/", "javascript:alert(1)", " JaVa\tScRiPt:x", "vbscript:x", "data:text/html,<script>",
@@ -2429,7 +2916,8 @@ mod tests {
         let ops: Vec<u32> = [
             1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30, 31, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52,
             53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
-            100, 101, 102, 103, 104, 110, 111, 112, 120, 133, 134, 140, 150, 0, 9999,
+            100, 101, 102, 103, 104, 110, 111, 112, 120, 133, 134, 140, 150, 0, 9999, 19, 20, 160, 161, 165, 166, 167,
+            168, 170, 170, 170,
         ]
         .into();
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
@@ -2458,6 +2946,8 @@ mod tests {
                     (47..=51, _) => rng.pick(NAMES).as_bytes().to_vec(),
                     (100..=104, _) => rng.pick(&["x", "y", "z", "", "a b"]).as_bytes().to_vec(),
                     (110..=112, _) => rng.pick(&["color", "--v", "background", "a;b"]).as_bytes().to_vec(),
+                    (165..=168, _) => rng.pick(&["x", "rowId", "on-click", "onClick", "srcdoc", "attrHref", "a-b", ""]).as_bytes().to_vec(),
+                    (170, _) => rng.pick(BIND_VALUES).as_bytes().to_vec(),
                     _ => rng.pick(VALUES).as_bytes().to_vec(),
                 };
                 let t2 = rng.pick(VALUES).as_bytes().to_vec();
@@ -2530,5 +3020,536 @@ mod tests {
                 assert_ne!(ask(&mut w, op, node, 0, -1, None, None).0, 0, "op {op} on {node}");
             }
         }
+    }
+
+    fn text_of(w: &mut FrogletWorld, node: i64) -> String {
+        let r = ask(w, 40, node, -1, -1, None, None);
+        assert_eq!(r.0, 0, "textContent of {node}: {:?}", r.2);
+        r.2.unwrap_or_default()
+    }
+
+    /// createTextNode (19), createDocumentFragment (20), append/prepend of a String (160/161), a text node's data (41).
+    #[test]
+    fn text_nodes_fragments_and_strings() {
+        let mut w = world(PAGE);
+        let div = handle(7);
+        let (status, text, ..) = ask(&mut w, 19, DOCUMENT, -1, -1, t("<b>hi</b>"), None);
+        assert_eq!(status, 0);
+        assert!(w.nodes[&node_of(text).unwrap()].tag.is_none(), "a text node");
+        assert_eq!(ask(&mut w, 52, div, text, -1, None, None).0, 0);
+        assert_eq!(text_of(&mut w, div), "hello<b>hi</b>");
+        assert_eq!(ask(&mut w, 160, div, -1, -1, t(" end"), None).0, 0);
+        assert_eq!(ask(&mut w, 161, div, -1, -1, t("start "), None).0, 0);
+        assert_eq!(text_of(&mut w, div), "start hello<b>hi</b> end");
+        assert_eq!(w.nodes[&7].children.len(), 4, "one text node for each string, none parsed");
+        // A fragment: filled, then put in the page (its children move, it stays empty).
+        let (_, fragment, ..) = ask(&mut w, 20, DOCUMENT, -1, -1, None, None);
+        assert_eq!(w.nodes[&node_of(fragment).unwrap()].tag.as_deref(), Some("#fragment"));
+        assert_eq!(ask(&mut w, 160, fragment, -1, -1, t("a"), None).0, 0);
+        let (_, span, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("span"), None);
+        assert_eq!(ask(&mut w, 52, fragment, span, -1, None, None).0, 0);
+        assert_eq!(ask(&mut w, 161, fragment, -1, -1, t("z"), None).0, 0);
+        assert_eq!(text_of(&mut w, fragment), "za");
+        assert_eq!(ask(&mut w, 52, div, fragment, -1, None, None).0, 0);
+        assert!(w.nodes[&node_of(fragment).unwrap()].children.is_empty());
+        assert_eq!(text_of(&mut w, div), "start hello<b>hi</b> endza");
+        // A text node's data, set.
+        assert_eq!(ask(&mut w, 41, text, -1, -1, t("mid"), None).0, 0);
+        assert_eq!(text_of(&mut w, div), "start hellomid endza");
+        // Refused: text into the elements that take none, by any of these ways; the title's own text node.
+        for op in [160, 161] {
+            for e in [5, 11, 3] {
+                assert_eq!(ask(&mut w, op, handle(e), -1, -1, t("alert(1)"), None).0, 1, "op {op} on {e}");
+            }
+        }
+        let (_, loose, ..) = ask(&mut w, 19, DOCUMENT, -1, -1, t("x"), None);
+        assert_eq!(ask(&mut w, 52, handle(5), loose, -1, None, None).0, 1, "a text node into a style");
+        let refusal = ask(&mut w, 41, handle(4), -1, -1, t("new title"), None);
+        assert_eq!((refusal.0, refusal.2.as_deref()), (1, Some("The text of a title element cannot be set.")));
+        assert_eq!(w.nodes[&4].text.as_deref(), Some("T"));
+        // Nodes that are not elements take no strings.
+        assert_eq!(ask(&mut w, 160, text, -1, -1, t("x"), None).0, 1);
+        assert_ne!(ask(&mut w, 160, DOCUMENT, -1, -1, t("x"), None).0, 0, "the document takes no strings");
+    }
+
+    /// dataset (165 get, 166 set, 167 delete, 168 has): rowId is data-row-id; names with a hyphen before a lower-case
+    /// letter are refused; the value goes through setAttribute's checks (data-* takes anything).
+    #[test]
+    fn dataset_is_the_data_attributes() {
+        let mut w = world(PAGE);
+        let div = handle(7);
+        assert_eq!(ask(&mut w, 166, div, -1, -1, t("rowId"), t("7")).0, 0);
+        assert_eq!(w.nodes[&7].attrs.iter().find(|(k, _)| k == "data-row-id").map(|(_, v)| v.as_str()), Some("7"));
+        assert_eq!(ask(&mut w, 165, div, -1, -1, t("rowId"), None).2.as_deref(), Some("7"));
+        assert_eq!(ask(&mut w, 168, div, -1, -1, t("rowId"), None).1, 1);
+        assert_eq!(ask(&mut w, 168, div, -1, -1, t("row"), None).1, 0);
+        assert_eq!(ask(&mut w, 165, div, -1, -1, t("row"), None).2, None, "a missing entry is null");
+        assert_eq!(ask(&mut w, 166, div, -1, -1, t("x"), t("javascript:alert(1)")).0, 0, "data-x is no URL");
+        assert_eq!(ask(&mut w, 166, div, -1, -1, t("onClick"), t("y")).0, 0, "data-on-click is no handler");
+        assert_eq!(ask(&mut w, 167, div, -1, -1, t("rowId"), None).0, 0);
+        assert_eq!(ask(&mut w, 168, div, -1, -1, t("rowId"), None).1, 0);
+        for name in ["row-id", "a-b", "-x"] {
+            let r = ask(&mut w, 166, div, -1, -1, t(name), t("v"));
+            assert_eq!(r.0, 1, "{name}");
+            assert!(r.2.unwrap().contains("is not a dataset name"));
+        }
+        assert_eq!(ask(&mut w, 166, div, -1, -1, t("a b"), t("v")).0, 1, "data-a b is no attribute name");
+        assert_eq!(ask(&mut w, 166, div, -1, -1, t("A-B"), t("v")).0, 0, "a hyphen before an upper-case letter is kept");
+        assert!(w.nodes[&7].attrs.iter().any(|(k, _)| k == "data--a--b"));
+        let records = std::mem::take(&mut w.records);
+        assert!(records.contains("data-row-id") && !records.contains("\"rowId\""), "{records}");
+    }
+
+    const BIND_PAGE: &str = r##"{"document":{"i":0,"t":"#document","a":{},"c":[{"i":1,"t":"html","a":{},"c":[
+        {"i":2,"t":"head","a":{},"c":[{"i":3,"t":"title","a":{"data-text":"name"},"c":[{"i":4,"x":"T"}]}]},
+        {"i":6,"t":"body","a":{},"c":[
+          {"i":7,"t":"section","a":{"class":"k","data-class-on":"flag"},"c":[
+            {"i":8,"t":"span","a":{"data-text":"name"},"c":[{"i":9,"x":"old"}]},
+            {"i":10,"t":"a","a":{"data-attr-href":"link","data-attr-title":"n.deep","data-show":"flag"},"c":[]},
+            {"i":11,"t":"li","a":{"data-key":"x","data-text":"name"},"c":[{"i":12,"x":"keep"}]},
+            {"i":13,"t":"template","a":{},"c":[{"i":14,"t":"b","a":{"data-text":"name"},"c":[]}]},
+            {"i":15,"t":"i","a":{"data-text":"list"},"c":[]},
+            {"i":16,"t":"u","a":{"data-attr-disabled":"flag","data-attr-title":"missing"},"c":[]},
+            {"i":17,"t":"p","a":{"data-text":"missing"},"c":[{"i":18,"t":"template","a":{},"c":[{"i":19,"x":"hidden text"}]}]}]},
+          {"i":20,"t":"div","a":{"data-attr-onclick":"name"},"c":[]},
+          {"i":21,"t":"div","a":{"data-attr-href":"name"},"c":[]}]}]}]}}"##;
+
+    fn attr_of(w: &FrogletWorld, e: i32, name: &str) -> Option<String> {
+        w.nodes[&e].attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    }
+
+    /// dom.bind (170): data-text, data-show, data-attr-*, data-class-*, by a member or a dotted path; not into a
+    /// template's content nor an element that carries data-key; written only where something changes.
+    #[test]
+    fn bind_fills_an_element_and_what_is_under_it() {
+        let mut w = world(BIND_PAGE);
+        let section = handle(7);
+        let value = "{\"name\":\"Ann\",\"flag\":true,\"link\":\"https://x/\",\"n\":{\"deep\":1.50e0},\"list\":[1,\"a\\b\\\"\",null,{\"z\":2,\"a\":false,\"z\":3}]}";
+        let r = ask(&mut w, 170, section, -1, -1, t(value), None);
+        assert_eq!(r.0, 0, "{:?}", r.2);
+        assert_eq!(attr_of(&w, 7, "class").as_deref(), Some("k on"));
+        assert_eq!(text_of(&mut w, handle(8)), "Ann");
+        assert_eq!(attr_of(&w, 10, "href").as_deref(), Some("https://x/"));
+        assert_eq!(attr_of(&w, 10, "title").as_deref(), Some("1.50e0"), "a number as it is written");
+        assert_eq!(attr_of(&w, 10, "hidden"), None);
+        assert_eq!(text_of(&mut w, handle(11)), "keep", "a dom.list item is its render's");
+        assert_eq!(w.nodes[&14].children.len(), 0, "a template's content is not bound");
+        assert_eq!(text_of(&mut w, handle(15)), "[1,\"a\\b\\\"\",null,{\"z\":3,\"a\":false}]", "JSON.stringify's text");
+        assert_eq!(attr_of(&w, 16, "disabled").as_deref(), Some(""), "true is an empty attribute");
+        assert_eq!(attr_of(&w, 16, "title"), None);
+        assert_eq!(w.nodes[&17].children.len(), 1, "a template's text is not its parent's: nothing to write");
+        // Again with the same value: nothing written.
+        let _ = std::mem::take(&mut w.records);
+        assert_eq!(ask(&mut w, 170, section, -1, -1, t(value), None).0, 0);
+        assert_eq!(w.records, "", "a bind that changes nothing writes nothing");
+        // Another value: removed, hidden, the class off.
+        let r = ask(&mut w, 170, section, -1, -1, t("{\"name\":\"Bob\",\"flag\":false,\"link\":null}"), None);
+        assert_eq!(r.0, 0, "{:?}", r.2);
+        assert_eq!(attr_of(&w, 7, "class").as_deref(), Some("k"));
+        assert_eq!(text_of(&mut w, handle(8)), "Bob");
+        assert_eq!((attr_of(&w, 10, "href"), attr_of(&w, 10, "title")), (None, None));
+        assert_eq!(attr_of(&w, 10, "hidden").as_deref(), Some(""));
+        assert_eq!(attr_of(&w, 16, "disabled"), None);
+        assert_eq!(text_of(&mut w, handle(15)), "");
+        assert_eq!(w.nodes[&15].children.len(), 0, "an empty text is no text node");
+        assert_eq!(w.nodes[&17].children.len(), 1);
+        // Refused: a handler attribute, a script URL, a title's text, what is not JSON, what is not an element.
+        let r = ask(&mut w, 170, handle(20), -1, -1, t("{\"name\":\"alert(1)\"}"), None);
+        assert_eq!(r.0, 1);
+        assert!(r.2.unwrap().contains("onclick"));
+        assert_eq!(ask(&mut w, 170, handle(20), -1, -1, t("{\"name\":null}"), None).0, 0, "nothing to write is no refusal");
+        assert_eq!(ask(&mut w, 170, handle(21), -1, -1, t("{\"name\":\" JaVaScRiPt:x\"}"), None).0, 1);
+        assert_eq!(ask(&mut w, 170, handle(21), -1, -1, t("{\"name\":\"https://e.x/\"}"), None).0, 0);
+        let r = ask(&mut w, 170, handle(3), -1, -1, t("{\"name\":\"new\"}"), None);
+        assert_eq!((r.0, r.2.as_deref()), (1, Some("The text of a title element cannot be set.")));
+        assert_eq!(ask(&mut w, 170, handle(3), -1, -1, t("{\"name\":\"T\"}"), None).0, 0, "the same text is not written");
+        for bad in ["{", "", "{\"a\":1,}", "[1 2]", "nul", "\"\\x\"", "01", "1.", "{\"a\" 1}", "\"\u{1}\""] {
+            let r = ask(&mut w, 170, section, -1, -1, t(bad), None);
+            assert_eq!((r.0, r.2.as_deref()), (1, Some("dom.bind was given a value that is not JSON.")), "{bad:?}");
+        }
+        let deep = format!("{}{}", "[".repeat(300), "]".repeat(300));
+        assert_eq!(ask(&mut w, 170, section, -1, -1, t(&deep), None).0, 1, "nested past 256 levels");
+        let (_, fragment, ..) = ask(&mut w, 20, DOCUMENT, -1, -1, None, None);
+        assert_eq!(ask(&mut w, 170, fragment, -1, -1, t("{}"), None).0, 1);
+        let (_, text, ..) = ask(&mut w, 19, DOCUMENT, -1, -1, t("x"), None);
+        assert_eq!(ask(&mut w, 170, text, -1, -1, t("{}"), None).0, 1);
+        let records = std::mem::take(&mut w.records);
+        for word in ["onclick", "javascript", "JaVaScRiPt", "alert"] {
+            assert!(!records.contains(word), "{word} reached the page: {records}");
+        }
+    }
+
+    #[test]
+    fn bind_reads_json_as_the_web_build_does() {
+        let v = bind_json(" { \"a\" : [ 1 , -0.5E+3 , true , false , null ] , \"b\" : \"\\u00e9\\ud83d\\ude00\\ud800x\\udc00\\/\" } ").unwrap();
+        assert_eq!(
+            v,
+            BindValue::Object(vec![
+                (
+                    "a".into(),
+                    BindValue::Array(vec![
+                        BindValue::Number("1".into()),
+                        BindValue::Number("-0.5E+3".into()),
+                        BindValue::Bool(true),
+                        BindValue::Bool(false),
+                        BindValue::Null
+                    ])
+                ),
+                ("b".into(), BindValue::Text("é😀\u{fffd}x\u{fffd}/".into())),
+            ])
+        );
+        assert_eq!(bind_show(Some(&v)), "{\"a\":[1,-0.5E+3,true,false,null],\"b\":\"é😀\u{fffd}x\u{fffd}/\"}");
+        assert_eq!(bind_show(Some(&BindValue::Text("\u{1}\u{8}\u{c}\n\r\t\"\\\u{7f}".into()))), "\u{1}\u{8}\u{c}\n\r\t\"\\\u{7f}");
+        assert_eq!(
+            bind_show(Some(&BindValue::Array(vec![BindValue::Text("\u{1}\u{8}\u{c}\n\r\t\"\\\u{7f}\u{1f}".into())]))),
+            "[\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\\u{7f}\\u001f\"]"
+        );
+        // A high surrogate followed by an escape that is not a low one: U+FFFD, and the escape read on its own.
+        assert_eq!(bind_json(r#""\ud800\u0041\udbff\ud800\udc00""#), Some(BindValue::Text("\u{fffd}A\u{fffd}\u{10000}".into())));
+        assert_eq!(bind_json("{\"a\":1,\"b\":2,\"a\":3}"), Some(BindValue::Object(vec![("a".into(), BindValue::Number("3".into())), ("b".into(), BindValue::Number("2".into()))])));
+        let depth = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        assert!(bind_json(&depth(256)).is_some() && bind_json(&depth(257)).is_none());
+        for bad in ["-", "+1", ".5", "1e", "tru", "\"\\u12G4\"", "\"\\u+123\"", "[1,]", "{,}", "1 2", "\"abc"] {
+            assert_eq!(bind_json(bad), None, "{bad}");
+        }
+        assert_eq!(bind_look(&v, "a.b"), None, "a path through an array");
+        assert_eq!(bind_look(&v, "b"), Some(&BindValue::Text("é😀\u{fffd}x\u{fffd}/".into())));
+        assert_eq!(dataset_attribute("rowIdX").unwrap(), "data-row-id-x");
+        assert_eq!(dataset_attribute("é").unwrap(), "data-é");
+    }
+
+    // ── dom.bind against a model: random elements with bindings, random values; the model is the web build's `$fg`
+    // written again here, on a tree of its own ──
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum MV {
+        Null,
+        Bool(bool),
+        Num(&'static str),
+        Str(String),
+        Arr(Vec<MV>),
+        Obj(Vec<(String, MV)>),
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct MNode {
+        tag: Option<String>,
+        attrs: Vec<(String, String)>,
+        text: Option<String>,
+        kids: Vec<MNode>,
+    }
+
+    fn snapshot(w: &FrogletWorld, e: i32) -> MNode {
+        let n = &w.nodes[&e];
+        MNode { tag: n.tag.clone(), attrs: n.attrs.clone(), text: n.text.clone(), kids: n.children.iter().map(|&c| snapshot(w, c)).collect() }
+    }
+
+    fn m_json(v: &MV, rng: &mut Rng, out: &mut String) {
+        let space = |rng: &mut Rng, out: &mut String| {
+            if rng.below(4) == 0 {
+                out.push_str(rng.pick(&[" ", "\n", "\t ", "\r\n"]));
+            }
+        };
+        space(rng, out);
+        match v {
+            MV::Null => out.push_str("null"),
+            MV::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            MV::Num(n) => out.push_str(n),
+            MV::Str(s) => {
+                out.push('"');
+                for c in s.chars() {
+                    match c {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str(if rng.below(2) == 0 { "\\\\" } else { "\\u005C" }),
+                        '/' if rng.below(2) == 0 => out.push_str("\\/"),
+                        c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04X}", c as u32)),
+                        c if (c as u32) > 0xffff && rng.below(2) == 0 => {
+                            let mut units = [0u16; 2];
+                            for u in c.encode_utf16(&mut units) {
+                                out.push_str(&format!("\\u{u:04x}"));
+                            }
+                        }
+                        c if c.is_ascii_alphabetic() && rng.below(6) == 0 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+            }
+            MV::Arr(items) => {
+                out.push('[');
+                for (i, x) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    m_json(x, rng, out);
+                }
+                space(rng, out);
+                out.push(']');
+            }
+            MV::Obj(members) => {
+                out.push('{');
+                for (i, (k, x)) in members.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    m_json(&MV::Str(k.clone()), rng, out);
+                    space(rng, out);
+                    out.push(':');
+                    m_json(x, rng, out);
+                }
+                space(rng, out);
+                out.push('}');
+            }
+        }
+        space(rng, out);
+    }
+
+    fn m_value(rng: &mut Rng, depth: usize) -> MV {
+        match if depth == 0 { 5 } else { rng.below(if depth > 2 { 4 } else { 6 }) } {
+            0 => MV::Null,
+            1 => MV::Bool(rng.below(2) == 0),
+            2 => MV::Num(*rng.pick(&["0", "-1.50", "1e3", "2"])),
+            3 => MV::Str(rng.pick(&["x", "", "javascript:alert(1)", " JaVa\tScRiPt:x", "https://a/", "q\"\\\u{8}é😀/", "on", "data-text"]).to_string()),
+            4 => MV::Arr((0..rng.below(3)).map(|_| m_value(rng, depth + 1)).collect()),
+            _ => {
+                let mut members: Vec<(String, MV)> = Vec::new();
+                for _ in 0..rng.below(if depth == 0 { 7 } else { 4 }) {
+                    let k = rng.pick(&["a", "b", "c", "d", "e"]).to_string();
+                    let x = m_value(rng, depth + 1);
+                    match members.iter_mut().find(|(n, _)| *n == k) {
+                        Some(m) => m.1 = x,
+                        None => members.push((k, x)),
+                    }
+                }
+                MV::Obj(members)
+            }
+        }
+    }
+
+    fn m_look<'v>(v: &'v MV, path: &str) -> Option<&'v MV> {
+        let mut at = v;
+        for part in path.split('.') {
+            match at {
+                MV::Obj(members) => at = &members.iter().find(|(k, _)| k == part)?.1,
+                _ => return None,
+            }
+        }
+        Some(at)
+    }
+
+    fn m_on(v: Option<&MV>) -> bool {
+        !matches!(v, None | Some(MV::Null) | Some(MV::Bool(false)))
+    }
+
+    fn m_stringify(v: &MV) -> String {
+        match v {
+            MV::Null => "null".into(),
+            MV::Bool(b) => b.to_string(),
+            MV::Num(n) => n.to_string(),
+            MV::Str(s) => {
+                let mut o = String::from("\"");
+                for c in s.chars() {
+                    match c {
+                        '"' => o.push_str("\\\""),
+                        '\\' => o.push_str("\\\\"),
+                        '\n' => o.push_str("\\n"),
+                        '\r' => o.push_str("\\r"),
+                        '\t' => o.push_str("\\t"),
+                        '\u{8}' => o.push_str("\\b"),
+                        '\u{c}' => o.push_str("\\f"),
+                        c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+                        c => o.push(c),
+                    }
+                }
+                o.push('"');
+                o
+            }
+            MV::Arr(items) => format!("[{}]", items.iter().map(m_stringify).collect::<Vec<_>>().join(",")),
+            MV::Obj(members) => format!(
+                "{{{}}}",
+                members.iter().map(|(k, x)| format!("{}:{}", m_stringify(&MV::Str(k.clone())), m_stringify(x))).collect::<Vec<_>>().join(",")
+            ),
+        }
+    }
+
+    fn m_show(v: Option<&MV>) -> String {
+        match v {
+            None | Some(MV::Null) => String::new(),
+            Some(MV::Str(s)) => s.clone(),
+            Some(v) => m_stringify(v),
+        }
+    }
+
+    impl MNode {
+        fn get(&self, name: &str) -> Option<&str> {
+            self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        }
+        fn put(&mut self, name: &str, value: Option<String>) {
+            match (value, self.attrs.iter().position(|(k, _)| k == name)) {
+                (Some(v), Some(i)) => self.attrs[i].1 = v,
+                (Some(v), None) => self.attrs.push((name.to_string(), v)),
+                (None, Some(i)) => {
+                    self.attrs.remove(i);
+                }
+                (None, None) => {}
+            }
+        }
+        /// textContent as a browser has it: a template's children are its content's, not under it.
+        fn shown(&self) -> String {
+            match self.tag.as_deref() {
+                None => self.text.clone().unwrap_or_default(),
+                Some("template") => String::new(),
+                _ => self.kids.iter().map(MNode::shown).collect(),
+            }
+        }
+        fn is_element(&self) -> bool {
+            self.tag.as_deref().is_some_and(|t| !t.starts_with('#'))
+        }
+    }
+
+    /// The model's bind: Err where the web build would throw (the writes before it stay).
+    fn m_bind(n: &mut MNode, v: &MV) -> Result<(), ()> {
+        let mut names: Vec<String> = n.attrs.iter().map(|(k, _)| k.clone()).collect();
+        names.sort();
+        for name in names {
+            let Some(path) = n.get(&name).map(str::to_string) else { continue };
+            if name == "data-text" {
+                let s = m_show(m_look(v, &path));
+                if n.shown() != s {
+                    if matches!(n.tag.as_deref(), Some("title" | "script" | "style")) {
+                        return Err(());
+                    }
+                    n.kids = if s.is_empty() { Vec::new() } else { vec![MNode { tag: None, attrs: Vec::new(), text: Some(s), kids: Vec::new() }] };
+                }
+            } else if name == "data-show" {
+                let hide = !m_on(m_look(v, &path));
+                if n.get("hidden").is_some() != hide {
+                    n.put("hidden", hide.then(String::new));
+                }
+            } else if let Some(a) = name.strip_prefix("data-attr-").filter(|a| !a.is_empty()) {
+                let x = m_look(v, &path);
+                if !m_on(x) {
+                    n.put(a, None);
+                } else {
+                    let s = if x == Some(&MV::Bool(true)) { String::new() } else { m_show(x) };
+                    if n.get(a) != Some(s.as_str()) {
+                        let url: String = s.chars().filter(|&c| c > ' ').collect::<String>().to_ascii_lowercase();
+                        if a.starts_with("on") || (a == "href" && url.starts_with("javascript:")) {
+                            return Err(());
+                        }
+                        n.put(a, Some(s));
+                    }
+                }
+            } else if let Some(c) = name.strip_prefix("data-class-").filter(|c| !c.is_empty()) {
+                let want = m_on(m_look(v, &path));
+                let had = n.get("class").is_some();
+                let mut tokens: Vec<String> = Vec::new();
+                for t in n.get("class").unwrap_or("").split_ascii_whitespace() {
+                    if !tokens.iter().any(|o| o == t) {
+                        tokens.push(t.to_string());
+                    }
+                }
+                if tokens.iter().any(|t| t == c) != want {
+                    if want {
+                        tokens.push(c.to_string());
+                    } else {
+                        tokens.retain(|t| t != c);
+                    }
+                    if had || !tokens.is_empty() {
+                        n.put("class", Some(tokens.join(" ")));
+                    }
+                }
+            }
+        }
+        if n.tag.as_deref() == Some("template") {
+            return Ok(());
+        }
+        for k in &mut n.kids {
+            if k.is_element() && k.get("data-key").is_none() {
+                m_bind(k, v)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Random elements with bindings (in the page, under the body), random values: the host leaves the tree the model
+    /// leaves, refuses where it refuses (onclick, script URLs, a title's text), and nothing refused reaches the page.
+    #[test]
+    fn bind_does_what_the_model_does_on_random_elements_and_values() {
+        const BINDINGS: &[&str] = &[
+            "data-text", "data-show", "data-attr-title", "data-attr-href", "data-attr-onclick", "data-attr-hidden",
+            "data-attr-class", "data-attr-data-text", "data-attr-data-show", "data-class-on", "data-class-x", "data-key",
+            "class", "title", "hidden",
+        ];
+        const PATHS: &[&str] = &["a", "b", "c", "c.a", "c.d", "a.b.c", "missing", ""];
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let (mut runs, mut refused, mut changed) = (0, 0, 0);
+        for round in 0..400 {
+            let mut w = world(PAGE);
+            // A tree: built through the host's own calls.
+            fn grow(w: &mut FrogletWorld, rng: &mut Rng, parent: i64, depth: usize) {
+                for _ in 0..rng.below(if depth == 0 { 3 } else { 4 }) {
+                    if rng.below(4) == 0 {
+                        assert_eq!(ask(w, 160, parent, -1, -1, t(rng.pick(&["x", "", " two words ", "é😀"])), None).0, 0);
+                        continue;
+                    }
+                    let tag = *rng.pick(&["div", "span", "template", "p", "li"]);
+                    let (_, e, ..) = ask(w, 13, DOCUMENT, -1, -1, t(tag), None);
+                    for _ in 0..rng.below(5) {
+                        let name = *rng.pick(BINDINGS);
+                        if name == "data-key" && rng.below(3) != 0 {
+                            continue;
+                        }
+                        let value = if name.starts_with("data-") && name != "data-key" {
+                            *rng.pick(PATHS)
+                        } else {
+                            *rng.pick(&["x", "on x", ""])
+                        };
+                        assert_eq!(ask(w, 48, e, -1, -1, t(name), t(value)).0, 0);
+                    }
+                    assert_eq!(ask(w, 52, parent, e, -1, None, None).0, 0);
+                    if depth < 3 {
+                        grow(w, rng, e, depth + 1);
+                    }
+                }
+            }
+            let (_, root, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+            for _ in 0..rng.below(3) {
+                assert_eq!(ask(&mut w, 48, root, -1, -1, t(rng.pick(BINDINGS)), t(rng.pick(PATHS))).0, 0);
+            }
+            grow(&mut w, &mut rng, root, 0);
+            assert_eq!(ask(&mut w, 52, handle(6), root, -1, None, None).0, 0);
+            // Bound several times over, each value against the tree as the previous left it.
+            let r = node_of(root).unwrap();
+            for _ in 0..3 {
+                let value = m_value(&mut rng, 0);
+                let mut text = String::new();
+                m_json(&value, &mut rng, &mut text);
+                let before = snapshot(&w, r);
+                let mut model = before.clone();
+                let expected = m_bind(&mut model, &value);
+                if model != before {
+                    changed += 1;
+                }
+                let _ = std::mem::take(&mut w.records);
+                let (status, _, message, _) = ask(&mut w, 170, root, -1, -1, t(&text), None);
+                runs += 1;
+                assert_eq!(status == 0, expected.is_ok(), "round {round}: {text} gave {status} {message:?} on {:#?}", snapshot(&w, r));
+                if status != 0 {
+                    refused += 1;
+                }
+                assert_eq!(snapshot(&w, r), model, "round {round}: {text}");
+                fn checked(n: &MNode) {
+                    for (k, v) in &n.attrs {
+                        assert!(check_attribute(k, v).is_ok(), "{k}={v:?}");
+                    }
+                    n.kids.iter().for_each(checked);
+                }
+                checked(&snapshot(&w, r));
+                let _ = std::mem::take(&mut w.records);
+            }
+        }
+        eprintln!("{runs} binds, {changed} that changed the tree, {refused} refused");
+        assert!(changed > runs / 3 && refused > 20, "the random binds do too little");
     }
 }
