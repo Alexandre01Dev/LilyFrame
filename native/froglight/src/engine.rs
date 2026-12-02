@@ -85,6 +85,14 @@ pub(crate) mod os {
     impl Library {
         pub fn open(path: &std::path::Path) -> Result<Library, String> {
             use std::os::unix::ffi::OsStrExt;
+            #[cfg(target_os = "ios")]
+            if path.as_os_str() == "self" {
+                let handle = unsafe { dlopen(std::ptr::null(), RTLD_NOW | RTLD_LOCAL) };
+                if handle.is_null() {
+                    return Err("cannot dlopen main executable on iOS".to_owned());
+                }
+                return Ok(Library(handle));
+            }
             let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("bad path {}", path.display()))?;
             unsafe {
                 let handle = dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL);
@@ -524,6 +532,8 @@ fn stale(path: &std::path::Path) -> String {
 /// run never takes a stale engine. `FROG_ENGINE` is taken whatever it is (the caller named it), with the same warning.
 pub fn find() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
+    #[cfg(target_os = "ios")]
+    return Some(PathBuf::from("self"));
     if let Ok(p) = std::env::var("FROG_ENGINE")
         && !p.is_empty()
     {

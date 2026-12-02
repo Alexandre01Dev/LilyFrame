@@ -1145,4 +1145,28 @@ mod tests {
         assert!(store.forget(&next).is_empty());
         assert_eq!(store.pending_count(), 0);
     }
+
+    /// A size asked for again after a pause longer than `SETTLE_GAP` (a window dragged back to a size it had passed
+    /// through) settles again from that moment: it is not made at once on the strength of the first time it was asked.
+    #[test]
+    fn a_size_asked_again_after_a_pause_settles_again() {
+        use std::time::{Duration, Instant};
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        let mut upload = |_: &str, _: u32, _: u32, _: &[u8]| 1u32;
+        // 200 by 100: past SETTLE_PIXELS, below WORKER_PIXELS, so made here once settled.
+        let gradient = "lily-gradient:linear-gradient(90deg, #ff0000ff, #0000ffff)";
+        let key = |w: u32| format!("{gradient}|{w}x100|{w}x100");
+        assert!(store.image(&key(200), None, (200.0, 100.0), &mut upload).is_some(), "the only size is made at once");
+        let next = key(201);
+        assert!(store.image(&next, None, (201.0, 100.0), &mut upload).is_none(), "another size waits");
+        std::thread::sleep(super::SETTLE_GAP + Duration::from_millis(100));
+        assert!(store.image(&next, None, (201.0, 100.0), &mut upload).is_none(), "after a pause it waits again");
+        assert!(store.pending(&next));
+        let started = Instant::now();
+        while store.image(&next, None, (201.0, 100.0), &mut upload).is_none() {
+            assert!(started.elapsed() < Duration::from_secs(5), "asked frame after frame, it is made");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(started.elapsed() >= super::SETTLE, "not before it has been asked for SETTLE");
+    }
 }

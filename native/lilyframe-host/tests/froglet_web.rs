@@ -245,10 +245,16 @@ fn the_web_page_runtime_takes_and_refuses_the_batches_the_host_does() {
     let verdicts = lilyframe_host::json::parse(&verdicts).expect("node's JSON");
     let verdicts = verdicts.array();
     assert_eq!(verdicts.len(), batches.len());
-    let (mut taken, mut refused) = (0, 0);
+    let (mut taken, mut refused, mut native) = (0, 0, 0);
     for (batch, verdict) in batches.iter().zip(verdicts) {
         let js = verdict.int().unwrap();
         match froglet::parse_effects(batch) {
+            // (The effects only the host applies: the web runtime has not got them yet and refuses a batch holding one,
+            // unless a page registers it, docs/froglet-page-logic.md "Structure effects".)
+            Ok(_) if native_only(batch) => {
+                native += 1;
+                assert_eq!(js, -1, "the web runtime took an effect it has not got: {batch:?}");
+            }
             Ok(effects) => {
                 taken += 1;
                 assert_eq!(js, effects.len() as i64, "the host took {} effects, the web runtime {js}: {batch:?}", effects.len());
@@ -261,5 +267,15 @@ fn the_web_page_runtime_takes_and_refuses_the_batches_the_host_does() {
     }
     // (Both sides reached: about one batch in ten is taken, the generator leaning to what the host must refuse.)
     assert!(taken > 3_000 && refused > 10_000, "taken {taken}, refused {refused}");
-    eprintln!("{} batches: {taken} taken and {refused} refused by both", batches.len());
+    assert!(native > 0, "no batch held an effect only the host has");
+    eprintln!("{} batches: {taken} taken and {refused} refused by both, {native} taken by the host only (its own effects)", batches.len());
+}
+
+/// The effects `parse_effects` takes that froglet-page.js has not got (the structure effects and the others scalpel v2
+/// uses, docs/froglet-page-logic.md): a page registers them through `froglet.effects` meanwhile.
+const NATIVE_ONLY: &[&str] = &["html", "insert", "remove", "move", "prevent", "focus", "title", "reveal", "scroll"];
+
+/// Whether a batch the host took holds one of them (its lines' first fields, as `parse_effects` splits them).
+fn native_only(batch: &str) -> bool {
+    batch.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).any(|l| NATIVE_ONLY.contains(&l.split('\t').next().unwrap_or("")))
 }

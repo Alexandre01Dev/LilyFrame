@@ -286,7 +286,7 @@ What the measurements say:
   view's mutation records. The FFI call and Froglet's code take under 1 µs.
 - **Memory.** It drops by the JS engine's heap and the bridge's DLL.
 
-These numbers are for a tiny page. Scalpel v2 is the real test.
+These numbers are for a tiny page. Scalpel v3 is the real test ([below](#scalpel-v3-the-page-and-a-script-beside-it)).
 
 After the same six clicks, the Froglet page's capture and the JS twin's are identical, with 0 differing pixels in
 the card's 500x300. The overlay is `overlay.mjs`, run on the two captures.
@@ -313,8 +313,8 @@ frog build --target web examples/FrogletPageLogic/site -o site-web
   - it runs the timers with the 4 ms floor;
   - it sends `send` to a channel chosen by the script's `data-channel`: `console` (the default), `none`, `post`
     (postMessage to the parent or opener), `fetch:<url>` or `ws:<url>`. `message` comes back through the same channel.
-- **Structure effects.** They are not in either runtime yet (`lily/scalpel-v2`). `froglet.effects` is the hook a page
-  can register them through meanwhile.
+- **Structure effects.** The native host has them ([Structure effects](#structure-effects)); the web page runtime
+  does not, and refuses a batch holding one. `froglet.effects` is the hook a page can register them through meanwhile.
 - **Platforms.** One code base for every target:
   - the logic asks with `std.platform`: `isWeb()`, `isNative()`, `name()` (`web`, or the operating system) and
     `form()` (`mobile`, `tablet` or `desktop`);
@@ -360,7 +360,7 @@ differs only in the text's antialiasing, the clock (each run's own time) and Fro
   (unbound-electron-preload.js)`), and the IPC goes through the world's own `message` and `send` instead.
 - A Froglet library built by MinGW's gcc may import `libgcc_s_seh-1.dll` (`__popcountdi2`, from the runtime's maps),
   which the host does not look for outside the library's folder and System32: link it with `-static-libgcc` (a
-  `--cc` wrapper; scalpel v2 does so) until `frog build --lib` passes it itself.
+  `--cc` wrapper; scalpel v3's build does so) until `frog build --lib` passes it itself.
 
 ## What comes next
 
@@ -377,133 +377,18 @@ What comes next:
 5. **The VM path for untrusted logic.** The same contract run on the C# VM or in WASM, then a `frog build --page`
    that writes `.lily/froglet/` as part of a site's build.
 
-## Scalpel v2
+## Scalpel v2 (removed)
 
-Scalpel's window (`native/unbound-electron/tools/scalpel-window`) is an unbound-electron app. Its main process holds
-the models (`tools/scalpel-ui.cjs`, one per pane) and reads the machine; v1's page (`index.html`, about 2,000 lines of
-JavaScript) receives each pane's view as an object, renders it with `innerHTML` strings and sends inputs back. In v2
-(`node tools/scalpel.cjs --window --v2`, or `SCALPEL_WINDOW_V2=1`) the page is `v2.html`, the same header and
-`scalpel.css` (v1's style sheet, moved out), and its logic is `logic.flet`, run natively under the `froglet-native`
-grant that launching scalpel gives its own window. v1 stays as it was, beside it.
-
-```bash
-# The logic, built once (and again after each change to logic.flet); -static-libgcc through a --cc wrapper, see
-# Known limits.
-frog build --lib tools/scalpel-window/logic.flet -o tools/scalpel-window/.lily/froglet --shared --cc <gcc wrapper>
-node tools/scalpel.cjs --window --v2
-```
-
-### How it is split
-
-| Part | Where | What |
-| --- | --- | --- |
-| The model | `scalpel-ui.cjs` (unchanged) | `update(state, input)`, `view(state)`, the effects that read the machine |
-| The shared part | `scalpel-shape.cjs` (new) | a view shaped into lines of tab-separated fields (`view`, `title`, `glow`, `crumb`, `pill`, `tool`, `hint`, `item`, `row`…), every number and size formatted and every word translated there (`mb`, `pct`, `delta`, the sparklines' slots, the panes' places as CSS `calc()` shares); `inputOf(action)` reads an input back |
-| The transport | `main.cjs` | channels `view`, `tiles`, `theme`, `lang`, `platform`, `test` out; `input`, `tiles`, `size`, `ready`, `report` in |
-| The page logic | `logic.flet` (new, about 800 lines) | the panes and the tiling, the theme, the language menu, the keys, and the frame, trees and tree screens built as markup through `html`/`insert`/`remove`, each region written again only when its markup changed |
-
-The page never sees a model object, only text, so the logic needs neither a JSON reader nor number formatting, which
-Froglet lacks today (no `split`, no text-to-number parsing: the logic splits lines and fields by divide and conquer).
-
-What v2 lays out today: the frame (bar, crumbs, status pills, tools, footer hints, the glow), the tiling (one pane or
-several, split from the bar, closed, the keys' pane), the theme and language switches, the keys, the running trees
-(the list, the pid field) and a tree (its measures, summary, stack, legend, tables and rows). The other screens (pick,
-process, heaps, frames, compare, the unbound run's settings, the log), dragging a pane and the language menu's arrow
-keys say "not laid out by scalpel v2 yet" and are v1's for now.
-
-### Same picture
-
-Captures of the real, presented window (off every monitor, PrintWindow; Direct3D 11, 1180x820), v1 and v2 driven by
-the same steps (`SCALPEL_WINDOW_TEST`) on the same recorded data (the model's list, memory and sample given back
-instead of reading the machine):
-
-| Screen | Differing pixels | Where |
-| --- | --- | --- |
-| The running trees, light | 0 | — |
-| The running trees, dark | 0 | — |
-| Three rows down (the selection moved) | 0 | — |
-| Two panes (n: a tree opened beside the list) | 0 | — |
-| A tree | 86 px | the "sampled hh:mm:ss" pill: the clock of each run |
-
-The overlays (`overlay.mjs`) and the masks were looked at; the first comparison found v1's glow behind the bar missing
-from v2, which v2 now draws (two layers, the new colour fading in, as v1). Taken again after merging main (d718833b),
-the same: 0 px on four screens, the pill's clock on the tree. A few captures (four of about thirty) had the window's
-buttons greyed (the title bar draws them so when the window has lost the focus): whether Windows lets the off-screen window keep
-the foreground varies from run to run, and the same screens taken again had them as v1.
-
-### The same logic on the web
-
-The same `logic.flet` builds for browsers (`frog build --target web`, FrogEngine-Csharp `feat/froglet-web-export`):
-30.5 KB of JavaScript (8.7 KB gzipped) and the 4.1 KB page runtime. Given the same 17 calls (start, the platform, the
-theme, the words, two tilings, three views of the list and of a tree, a resize, keys, clicks), the native library and
-the web module return the same effects: 111 effects, 57.7 KB, identical byte for byte. The web build exports
-`handleEvent`, but its page runtime (`froglet-page.js`) does not call it yet, nor apply the structure effects,
-`prevent`, `focus`, `reveal`, `scroll` and `title`: until it does, v2 runs natively only.
-
-### The seam between targets
-
-One code base for every target; what differs sits behind a narrow interface:
-
-- **The page side.** The root carries `data-platform` (`native desktop`; the web runtime sets `web desktop` or `web
-  mobile`) and `data-form-factor`, sent by the main process at `ready` (channel `platform`), so the style sheet can
-  follow the platform with `[data-platform~=…]` next to its media queries. The logic asks nothing else of its host.
-- **The transport.** The logic only receives texts (`message`) and sends texts (`send`). In an unbound-electron
-  window that is IPC; on the web it is the page runtime's channel (`post`, `fetch:<url>`, `ws:<url>`), so the same
-  logic can talk to a scalpel server.
-- **The request and the answer.** Everything that crosses is two texts: an input (`<pane>\t<action>`, read by
-  `inputOf`) and a view (`shape()`'s lines). A server that answers inputs with views (the main process today) can
-  move behind HTTP or a WebSocket without the page changing.
-- **Reading the machine.** `scalpel-proc.cjs` keeps one interface for Windows and Linux (FrogLight's reader
-  `froglight --scalpel-proc`, a request a line, or a PowerShell; `/proc` on Linux); macOS keeps its own tools.
-
-### How far v2 follows the one-project plan (§5)
-
-| §5 part | v2 today | What blocks the rest |
-| --- | --- | --- |
-| app/: the window in Froglet | the frame, tiling, theme, language, keys, trees and tree screens | the other screens, to port; Froglet's `split` and text-to-number parsing would shorten the logic |
-| shared/: view models, filters, size formatting, strings | in one module, `scalpel-shape.cjs`, apart from the page | it is JavaScript: shared code in Froglet needs the main process (Node) to run Froglet, or the model ported |
-| server/: the process reading as `server fun` | a request/response contract of two texts over IPC | `server fun` generation and the transports it would choose are compiler work, not started |
-| platform/: per-OS readers behind `expect`/`actual` | one JavaScript interface for Windows and Linux, macOS apart | `expect`/`actual` does not exist yet; `name.native.flet`/`name.web.flet` replace modules by target, not by OS |
-| The same app on desktop and web | the same logic.flet compiles for both and returns the same effects | the web runtime's `handleEvent`, structure effects and the others above; then a scalpel server for the browser |
-
-### The benchmark, v1 against v2
-
-Windows 11, RX 7800 XT, FrogLight release, Direct3D 11, the window off-screen and presented, 2026-12-01, a machine
-loaded by other builds. Medians of five interleaved runs (`bench.ps1`, `run.ps1`, `analyze.cjs`; `start` is node's
-start). "At rest": the list on recorded data, nothing moving. "Active": a tree sampled every second on recorded data
-(the same data each run), 20 keys at 13 s.
-
-| | v1 (JS) | v2 (Froglet) |
-| --- | --- | --- |
-| Start to FrogLight's first frame presented (at rest / active) | 1,785 / 1,222 ms | 1,123 / 1,052 ms |
-| Start to the page's `ready` (at rest / active) | 3,629 / 1,286 ms | 1,210 / 1,137 ms |
-| Start to the first view drawn (at rest / active) | 4,097 / 1,596 ms | 1,269 / 1,166 ms |
-| FrogLight's private bytes at rest | 61.8 MB | 54.6 MB |
-| FrogLight's private bytes, active | 109.2 MB | 99.9 MB |
-| FrogLight's working set at rest (trimmed after 2 s without a frame) / active | 6.2 / 52.9 MB | 5.0 / 54.7 MB |
-| The tree's private bytes (Node and FrogLight) at rest / active | 87.6 / 135.9 MB | 81.0 / 126.4 MB |
-| A view frame, active: the scripts stage (the call and the page compiled again) | 230 ms | 165 ms |
-| A key: input and scripts stages | 0.9 ms | 0.3 ms |
-| Calls into the logic, active run (`exit: froglet`) | — | 71 calls, 59 ms, 0.84 ms a call on average |
-
-With live sampling (the tree read from the machine each second, the reader process in the tree) the tree's private
-bytes were 183 MB (v1) and 159 MB (v2), FrogLight's 108 and 81 MB, but the data differs from run to run.
-
-What the figures say:
-
-- **The logic is not where the time goes.** A view update costs about 1 ms of Froglet, but 150 to 230 ms in the host:
-  the CPU profile of an active run puts 5.6 % of the main thread in `LiveStates::restructure_dom` (the page compiled
-  again for the new markup) and 0.4 % in the Froglet world. v1 pays the same restructure for its `innerHTML`. Smaller
-  structure changes (only the numbers that changed, by `text` and `attr`) are the next gain, on both sides.
-- **Memory.** v2 saves 7 MB of FrogLight's private bytes at rest and 9 MB active: the JS bridge and its heap. The
-  10–20 MB target is not met: FrogLight's floor without scripts is about 42 MB (the Direct3D 11 device and driver
-  about 22 MB, the page's bundle about 10 MB, the engine and its fonts), and an active window grows with the
-  compiler's restructures, not with the logic.
-- **Start.** v2 draws its first view sooner (no JS world to make), by 0.4 s in the steady runs.
+Scalpel v2 put the window's logic in Froglet that built its markup as strings (`html`, `insert`) from views a
+shared shaper (`scalpel-shape.cjs`) sent as text. That design was rejected (a script beside plain HTML, with a DOM
+API, is the model) and its page was removed on 2026-12-02: `v2.html`, `logic.flet`, the shaper and `--v2`. Its history
+is on `lily/scalpel-v2`. What it brought to the host stays: the structure effects and their checks, `handleEvent`,
+`prevent`, `focus`, `reveal`, `scroll`, `title`, and keys and resizes sent to the body's handler.
 
 ## Scalpel v3: the page and a script beside it
 
-v2's logic built markup in strings and returned effects; v3 is written as a web page with its JavaScript would be.
+v2's logic (removed) built markup in strings and returned effects; v3 is written as a web page with its
+JavaScript would be.
 `tools/scalpel-window/v3/scalpel.html` is a plain page (v1's header, ids on what the script fills, and `<template>`s
 for every repeated piece: a pane, an item of the list, a measure, a card, a row), `v3/scalpel.css` is v1's style sheet,
 and `v3/scalpel.flet` is the script, about 2,300 lines of std.dom: it finds the elements (`getElementById`,
@@ -515,14 +400,14 @@ string anywhere.
 # The script, built once (and again after each change); -static-libgcc through a --cc wrapper (Known limits).
 cd tools/scalpel-window
 frog build --lib v3/scalpel.flet -o .lily/froglet --shared --cc <gcc wrapper>
-node tools/scalpel.cjs --window --v3          # or SCALPEL_WINDOW_V3=1; --v2 and v1 stay as they were
+node tools/scalpel.cjs --window --v3          # or SCALPEL_WINDOW_V3=1; v1 stays as it was
 ```
 
 - **The name.** The script is `scalpel.flet`, not `logic.flet`: the host takes the library's prefix from the
-  script's file name (`<site>/.lily/froglet/<stem>.dll`, the site being the app's folder), and v2's `logic.dll` already
-  lives there.
+  script's file name (`<site>/.lily/froglet/<stem>.dll`, the site being the app's folder), and v2's `logic.dll` lived
+  there.
 - **The transport is JSON.** `main.cjs` sends v3 what it sends v1, as JSON text: each pane's view
-  (`{"pane","seq","view"}`, the model's own object; `scalpel-shape.cjs` is not used), the tiling
+  (`{"pane","seq","view"}`, the model's own object), the tiling
   (`{tree, shape, focused, panes}`), the theme (`{theme, system}`) and the words (`{lang, langs, names, dict}`). The
   script reads them with std.json and formats every number itself (fixed-point figures: `dec`, `fixed`, `mb`,
   `pct`, as v1's `toFixed`). It sends v1's input messages and reports back as JSON (`send("input", …)`).
@@ -580,7 +465,7 @@ identical.
 ### The benchmark, v1 against v3
 
 Windows 11, RX 7800 XT, FrogLight release, Direct3D 11, the window off-screen and presented, 2026-12-01. Medians of
-five interleaved runs (`bench.ps1`, `run.ps1`, `analyze.cjs`, as for v2). "At rest": the list on recorded data.
+five interleaved runs (`bench.ps1`, `run.ps1`, `analyze.cjs`). "At rest": the list on recorded data.
 "Active": a tree sampled every second, live, 20 keys at 13 s.
 
 | | v1 (JS) | v3 (Froglet) |

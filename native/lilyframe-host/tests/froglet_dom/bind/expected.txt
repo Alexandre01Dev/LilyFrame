@@ -1,0 +1,383 @@
+log: 7
+log: true
+log: -
+log: >HELLO world
+log: 0
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="card" data-attr-title="name" data-class-paid="paid" title="Pens" class="paid">
+      <h1 data-text="name">
+        "Pens"
+      <p data-show="paid">
+        "paid"
+      <span data-text="customer.city">
+        "Lyon"
+      <a data-attr-href="link" href="https://x.test/a">
+        "x"
+      <template>
+        #content
+          <b data-text="name">
+            "kept"
+    <ul id="rows">
+      <li id="own">
+        "not the list's"
+      <li data-key="a">
+        <b data-text="name">
+          "A"
+        <i data-text="qty" data-class-many="many">
+          "1"
+      <li data-key="b">
+        <b data-text="name">
+          "B"
+        <i data-text="qty" data-class-many="many" class="many">
+          "2"
+      <li data-key="c">
+        <b data-text="name">
+          "C"
+        <i data-text="qty" data-class-many="many" class="many">
+          "3"
+    <ul id="tags">
+      <li data-key="x">
+        "x"
+      <li data-key="y">
+        "y"
+    <p id="t">
+      ">"
+      "HELLO"
+      "world"
+      "<b>not markup</b>"
+      "["
+      <em>
+    <template id="row">
+      #content
+        <li>
+          <b data-text="name">
+          <i data-text="qty" data-class-many="many">
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="card" data-attr-title="name" data-class-paid="paid" title="Pens" class="paid">
+      <h1 data-text="name">
+        "Pens"
+      <p data-show="paid">
+        "paid"
+      <span data-text="customer.city">
+        "Lyon"
+      <a data-attr-href="link" href="https://x.test/a">
+        "x"
+      <template>
+        #content
+          <b data-text="name">
+            "kept"
+    <ul id="rows">
+      <li id="own">
+        "not the list's"
+      <li data-key="c">
+        <b data-text="name">
+          "C"
+        <i data-text="qty" data-class-many="many" class="many">
+          "3"
+      <li data-key="a">
+        <b data-text="name">
+          "A2"
+        <i data-text="qty" data-class-many="many">
+          "1"
+      <li data-key="d">
+        <b data-text="name">
+          "D"
+        <i data-text="qty" data-class-many="many" class="many">
+          "4"
+    <ul id="tags">
+      <li data-key="x">
+        "x"
+      <li data-key="y">
+        "y"
+    <p id="t">
+      ">"
+      "HELLO"
+      "world"
+      "<b>not markup</b>"
+      "["
+      <em>
+    <template id="row">
+      #content
+        <li>
+          <b data-text="name">
+          <i data-text="qty" data-class-many="many">
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="card" data-attr-title="name" data-class-paid="paid" title="Pens" class="paid">
+      <h1 data-text="name">
+        "Pens"
+      <p data-show="paid">
+        "paid"
+      <span data-text="customer.city">
+        "Lyon"
+      <a data-attr-href="link" href="https://x.test/a">
+        "x"
+      <template>
+        #content
+          <b data-text="name">
+            "kept"
+    <ul id="rows">
+      <li id="own">
+        "not the list's"
+      <li data-key="e">
+        <b data-text="name">
+          "E"
+        <i data-text="qty" data-class-many="many">
+          "5"
+      <li data-key="d">
+        <b data-text="name">
+          "D"
+        <i data-text="qty" data-class-many="many" class="many">
+          "4"
+      <li data-key="b">
+        <b data-text="name">
+          "B"
+        <i data-text="qty" data-class-many="many" class="many">
+          "2"
+      <li data-key="c">
+        <b data-text="name">
+          "C"
+        <i data-text="qty" data-class-many="many">
+          "30"
+      <li data-key="a">
+        <b data-text="name">
+          "A2"
+        <i data-text="qty" data-class-many="many">
+          "1"
+    <ul id="tags">
+      <li data-key="x">
+        "x"
+      <li data-key="y">
+        "y"
+    <p id="t">
+      ">"
+      "HELLO"
+      "world"
+      "<b>not markup</b>"
+      "["
+      <em>
+    <template id="row">
+      #content
+        <li>
+          <b data-text="name">
+          <i data-text="qty" data-class-many="many">
+error: FLET3305: dom.list: two items have the key 'x'.
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="card" data-attr-title="name" data-class-paid="paid" title="Pens" class="paid">
+      <h1 data-text="name">
+        "Pens"
+      <p data-show="paid">
+        "paid"
+      <span data-text="customer.city">
+        "Lyon"
+      <a data-attr-href="link" href="https://x.test/a">
+        "x"
+      <template>
+        #content
+          <b data-text="name">
+            "kept"
+    <ul id="rows">
+      <li id="own">
+        "not the list's"
+      <li data-key="e">
+        <b data-text="name">
+          "E"
+        <i data-text="qty" data-class-many="many">
+          "5"
+      <li data-key="d">
+        <b data-text="name">
+          "D"
+        <i data-text="qty" data-class-many="many" class="many">
+          "4"
+      <li data-key="b">
+        <b data-text="name">
+          "B"
+        <i data-text="qty" data-class-many="many" class="many">
+          "2"
+      <li data-key="c">
+        <b data-text="name">
+          "C"
+        <i data-text="qty" data-class-many="many">
+          "30"
+      <li data-key="a">
+        <b data-text="name">
+          "A2"
+        <i data-text="qty" data-class-many="many">
+          "1"
+    <ul id="tags">
+      <li data-key="y">
+        "y"
+      <li data-key="z">
+        "z"
+      <li data-key="x">
+        "x"
+    <p id="t">
+      ">"
+      "HELLO"
+      "world"
+      "<b>not markup</b>"
+      "["
+      <em>
+    <template id="row">
+      #content
+        <li>
+          <b data-text="name">
+          <i data-text="qty" data-class-many="many">
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="card" data-attr-title="name" data-class-paid="paid" title="Pens" class="paid">
+      <h1 data-text="name">
+        "Pens"
+      <p data-show="paid">
+        "paid"
+      <span data-text="customer.city">
+        "Lyon"
+      <a data-attr-href="link" href="https://x.test/a">
+        "x"
+      <template>
+        #content
+          <b data-text="name">
+            "kept"
+    <ul id="rows">
+      <li id="own">
+        "not the list's"
+    <ul id="tags">
+    <p id="t">
+      ">"
+      "HELLO"
+      "world"
+      "<b>not markup</b>"
+      "["
+      <em>
+    <template id="row">
+      #content
+        <li>
+          <b data-text="name">
+          <i data-text="qty" data-class-many="many">
+error: FLET3305: The URL of href is refused (script and non-raster data: URLs).
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="card" data-attr-title="name" data-class-paid="paid" title="x" class="">
+      <h1 data-text="name">
+        "x"
+      <p data-show="paid" hidden="">
+        "paid"
+      <span data-text="customer.city">
+      <a data-attr-href="link" href="https://x.test/a">
+        "x"
+      <template>
+        #content
+          <b data-text="name">
+            "kept"
+    <ul id="rows">
+      <li id="own">
+        "not the list's"
+    <ul id="tags">
+    <p id="t">
+      ">"
+      "HELLO"
+      "world"
+      "<b>not markup</b>"
+      "["
+      <em>
+    <template id="row">
+      #content
+        <li>
+          <b data-text="name">
+          <i data-text="qty" data-class-many="many">
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="card" data-attr-title="name" data-class-paid="paid" title="[1,&quot;a\&quot;b&quot;,{&quot;k&quot;:null}]" class="paid">
+      <h1 data-text="name">
+        "[1,\"a\\\"b\",{\"k\":null}]"
+      <p data-show="paid">
+        "paid"
+      <span data-text="customer.city">
+        "12"
+      <a data-attr-href="link" href="https://y.test/">
+        "x"
+      <template>
+        #content
+          <b data-text="name">
+            "kept"
+    <ul id="rows">
+      <li id="own">
+        "not the list's"
+    <ul id="tags">
+    <p id="t">
+      ">"
+      "HELLO"
+      "world"
+      "<b>not markup</b>"
+      "["
+      <em>
+    <template id="row">
+      #content
+        <li>
+          <b data-text="name">
+          <i data-text="qty" data-class-many="many">
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="card" data-attr-title="name" data-class-paid="paid" title="t" class="paid">
+      <h1 data-text="name">
+        "t"
+      <p data-show="paid">
+        "paid"
+      <span data-text="customer.city">
+      <a data-attr-href="link">
+        "x"
+      <template>
+        #content
+          <b data-text="name">
+            "kept"
+    <ul id="rows">
+      <li id="own">
+        "not the list's"
+    <ul id="tags">
+    <p id="t">
+      ">"
+      "HELLO"
+      "world"
+      "<b>not markup</b>"
+      "["
+      <em>
+    <template id="row">
+      #content
+        <li>
+          <b data-text="name">
+          <i data-text="qty" data-class-many="many">
