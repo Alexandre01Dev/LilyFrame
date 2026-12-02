@@ -65,14 +65,32 @@ fn gradient_uploads(host: &Recorder) -> usize {
     host.uploads.iter().filter(|(k, _, _)| k.starts_with("lily-gradient:")).count()
 }
 
-/// The gradient's image items in a frame: their texture and where.
-fn gradients_drawn(host: &Recorder, list: &DrawList) -> Vec<(u32, [f32; 4])> {
-    list.items
+/// The gradients' image items in a frame: which (the panel's 135deg one, the bar's 100deg one), their texture, their size.
+fn gradients_drawn(host: &Recorder, list: &DrawList) -> Vec<(&'static str, u32, [f32; 2])> {
+    let mut drawn: Vec<_> = list
+        .items
         .iter()
         .filter(|i| i.kind == ItemKind::Image && i.texture >= 1 && (i.texture as usize) <= host.uploads.len())
-        .filter(|i| host.uploads[i.texture as usize - 1].0.starts_with("lily-gradient:"))
-        .map(|i| (i.texture, [i.rect.x, i.rect.y, i.rect.w, i.rect.h]))
-        .collect()
+        .filter_map(|i| {
+            let key = &host.uploads[i.texture as usize - 1].0;
+            let which = if key.contains("135deg") { "panel" } else if key.contains("100deg") { "bar" } else { return None };
+            Some((which, i.texture, [i.rect.w, i.rect.h]))
+        })
+        .collect();
+    drawn.sort_by_key(|d| d.0);
+    drawn
+}
+
+/// The sizes the bar (60% wide, 73 px) and the panel (70% by 70vh) are drawn at in a window of w by h.
+fn boxes(w: f32, h: f32) -> [[f32; 2]; 2] {
+    [[0.6 * w, 73.0], [0.7 * w, 0.7 * h]]
+}
+
+fn drawn_at(drawn: &[(&'static str, u32, [f32; 2])], w: f32, h: f32) -> bool {
+    drawn.len() == 2
+        && drawn[0].0 == "bar"
+        && drawn[1].0 == "panel"
+        && drawn.iter().zip(boxes(w, h)).all(|(d, b)| (d.2[0] - b[0]).abs() <= 1.0 && (d.2[1] - b[1]).abs() <= 1.0)
 }
 
 fn frame(view: &mut View, host: &mut Recorder, list: &mut DrawList, w: f32, h: f32) {
@@ -80,20 +98,21 @@ fn frame(view: &mut View, host: &mut Recorder, list: &mut DrawList, w: f32, h: f
     view.frame(host, list, Rect::new(0.0, 0.0, w, h), 1.0).expect("a frame");
 }
 
-/// Frames at one size until no raster is pending (at least `at_least` of them).
-fn settle(view: &mut View, host: &mut Recorder, list: &mut DrawList, w: f32, h: f32) -> Duration {
+/// Frames at one size until no raster is pending.
+fn settle(view: &mut View, host: &mut Recorder, list: &mut DrawList, w: f32, h: f32) {
     let started = Instant::now();
     for n in 0.. {
         frame(view, host, list, w, h);
         if n >= 3 && host.images.pending_count() == 0 {
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(20), "the gradient is made once the window stands still");
+        assert!(started.elapsed() < Duration::from_secs(20), "the gradients are made once the window stands still");
         std::thread::sleep(Duration::from_millis(5));
     }
-    started.elapsed()
 }
 
+/// Scalpel's two kinds of gradient boxes: a panel large enough for a worker (560 by 420 at first) and a bar made at once
+/// (480 by 73 at first, 660 by 73 at the end: under the worker's 65,536 pixels throughout).
 #[test]
 fn a_window_resized_live_makes_its_gradients_once_it_stands_still_and_never_draws_them_empty() {
     let base = std::env::temp_dir().join(format!("lilyframe-gradient-resize-{}", std::process::id()));
@@ -101,7 +120,9 @@ fn a_window_resized_live_makes_its_gradients_once_it_stands_still_and_never_draw
     std::fs::create_dir_all(&base).unwrap();
     std::fs::write(
         base.join("index.html"),
-        "<!doctype html><html><body style='margin:0'><div style='width:70%;height:70vh;background:linear-gradient(135deg, #1aa7ec, #0fc48a)'></div></body></html>",
+        "<!doctype html><html><body style='margin:0'>\
+         <div style='width:60%;height:73px;background:linear-gradient(100deg, #3d63dd 0%, transparent 62%)'></div>\
+         <div style='width:70%;height:70vh;background:linear-gradient(135deg, #1aa7ec, #0fc48a)'></div></body></html>",
     )
     .unwrap();
     let opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap();
@@ -112,11 +133,9 @@ fn a_window_resized_live_makes_its_gradients_once_it_stands_still_and_never_draw
     let mut list = DrawList::new();
 
     settle(&mut view, &mut host, &mut list, 800.0, 600.0);
-    assert_eq!(gradient_uploads(&host), 1, "{:?}", host.uploads);
+    assert_eq!(gradient_uploads(&host), 2, "{:?}", host.uploads);
     let first = gradients_drawn(&host, &list);
-    assert_eq!(first.len(), 1, "{first:?}");
-    let (first_texture, [_, _, w0, h0]) = first[0];
-    assert!((w0 - 560.0).abs() <= 1.0 && (h0 - 420.0).abs() <= 1.0, "{first:?}");
+    assert!(drawn_at(&first, 800.0, 600.0), "{first:?}");
 
     // The border dragged: a new size every 50 ms, as scalpel's window took them (a SetWindowPos, its frame drawn in
     // WM_SIZE, and a frame or two after it), each drawn by frames 10 ms apart: long enough for a worker to make it.
@@ -127,22 +146,24 @@ fn a_window_resized_live_makes_its_gradients_once_it_stands_still_and_never_draw
         while size.elapsed() < Duration::from_millis(50) {
             frame(&mut view, &mut host, &mut list, w, h);
             let drawn = gradients_drawn(&host, &list);
-            assert_eq!(drawn.len(), 1, "size {i} ({w}x{h}): the gradient drawn, its last size stretched: {drawn:?}");
-            let [_, _, dw, dh] = drawn[0].1;
-            assert!((dw - 0.7 * w).abs() <= 1.0 && (dh - 0.7 * h).abs() <= 1.0, "size {i}: drawn at the box's size: {drawn:?}");
+            assert!(drawn_at(&drawn, w, h), "size {i} ({w}x{h}): both drawn at their boxes' sizes, their last sizes stretched: {drawn:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    assert_eq!(gradient_uploads(&host), 1, "no raster made while the size changes: {:?}", &host.uploads[1..]);
+    assert_eq!(gradient_uploads(&host), 2, "no raster made while the size changes: {:?}", &host.uploads[2..]);
 
-    // The window stands still: its size made, once, and the size before given back.
+    // The window stands still: each one's size made, once, and the sizes before given back.
     settle(&mut view, &mut host, &mut list, w, h);
-    assert_eq!(gradient_uploads(&host), 2, "{:?}", host.uploads);
-    let (_, pw, ph) = host.uploads.last().unwrap().clone();
-    assert!(((pw as f32) - 0.7 * w).abs() <= 1.0 && ((ph as f32) - 0.7 * h).abs() <= 1.0, "{pw}x{ph} for {w}x{h}");
+    assert_eq!(gradient_uploads(&host), 4, "{:?}", host.uploads);
     let drawn = gradients_drawn(&host, &list);
-    assert_eq!(drawn.iter().map(|d| d.0).collect::<Vec<_>>(), vec![host.uploads.len() as u32], "{drawn:?}");
-    assert!(host.forgotten.contains(&first_texture), "the first size given back: {:?}", host.forgotten);
+    assert!(drawn_at(&drawn, w, h), "{drawn:?}");
+    for (d, b) in drawn.iter().zip(boxes(w, h)) {
+        let (_, pw, ph) = &host.uploads[d.1 as usize - 1];
+        assert!(d.1 > 2 && ((*pw as f32) - b[0]).abs() <= 1.0 && ((*ph as f32) - b[1]).abs() <= 1.0, "{} made at {pw}x{ph} for {b:?}", d.0);
+    }
+    for t in first.iter().map(|f| f.1) {
+        assert!(host.forgotten.contains(&t), "the first sizes given back: {:?} ({first:?})", host.forgotten);
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 
