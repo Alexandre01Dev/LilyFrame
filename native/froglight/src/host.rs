@@ -273,6 +273,12 @@ impl<'a> EngineHost<'a> {
     }
 }
 
+/// FROGLIGHT_TRACE_UPLOADS: each texture a page's image puts on the GPU, with its size and key, on stderr.
+fn trace_uploads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FROGLIGHT_TRACE_UPLOADS").is_some_and(|v| v != "0"))
+}
+
 /// The file and the index of a collection's face named "file#index", as the compilers name one
 /// (C:\Windows\Fonts\cambria.ttc#0 is Cambria, #1 Cambria Math) and as `truetype::split_face` and the engine's
 /// `faceFile` (FrogEngine-CPP engine_font.cpp) read it: one to four digits after the last '#'. None for a file, whole.
@@ -334,6 +340,9 @@ impl Textures for EngineHost<'_> {
             return t;
         }
         let rgba = make();
+        if trace_uploads() {
+            eprintln!("upload: texture {width}x{height} {}", key.chars().take(120).collect::<String>());
+        }
         let t = self.upload(width, height, &rgba);
         self.textures.insert(key.to_owned(), t);
         t
@@ -354,6 +363,9 @@ impl Textures for EngineHost<'_> {
         {
             // SAFETY: a texture this host made; the draw list being made no longer uses it.
             unsafe { (self.e.texture_delete)(old, self.window) };
+        }
+        if trace_uploads() {
+            eprintln!("upload: replaced {width}x{height} {}", key.chars().take(120).collect::<String>());
         }
         let t = self.upload(width, height, rgba);
         self.textures.insert(key.to_owned(), t);
@@ -491,7 +503,12 @@ impl Host for EngineHost<'_> {
 
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
         let mut images = std::mem::replace(&mut self.images, ImageStore::new(HashMap::new()));
-        let result = images.image(key, rounded, shown, &mut |_, w, h, rgba| self.upload(w, h, rgba));
+        let result = images.image(key, rounded, shown, &mut |_, w, h, rgba| {
+            if trace_uploads() {
+                eprintln!("upload: image {w}x{h} shown {:.0}x{:.0} {}", shown.0, shown.1, key.chars().take(120).collect::<String>());
+            }
+            self.upload(w, h, rgba)
+        });
         // The textures of raster images no longer drawn (another size of the image took their place).
         for texture in images.take_dropped() {
             // SAFETY: a texture this host uploaded, drawn from no more (last drawn at an earlier frame).

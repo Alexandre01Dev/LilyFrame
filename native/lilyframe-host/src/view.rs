@@ -4149,9 +4149,14 @@ impl View {
             let mut texture =
                 if inner > 0.5 { host.image(&key, Some((area.w, area.h, inner)), shown) } else { host.image(&key, None, shown) };
             if gradient.is_some() && texture.is_none() && host.image_pending(&key) {
-                // Not made yet (a large gradient on a worker): its other size meanwhile, else nothing this frame.
+                // Not made yet (a large gradient on a worker, or one whose size has not stood still: a window resized
+                // live): the size a pixel away, else the size it was last drawn at, stretched to this one. (Only the
+                // first was drawn: a box whose size changed by more than a pixel lost its gradient until its worker was
+                // done, a blink at every size of a window being resized.)
                 self.rasters_pending = true;
-                texture = self.twin_rasters.get(&(n, tracked.clone())).cloned().and_then(|other| host.image(&other, None, shown));
+                let at = (n, tracked.clone());
+                let other = self.twin_rasters.get(&at).or_else(|| self.shown_rasters.get(&at)).filter(|o| **o != key).cloned();
+                texture = other.and_then(|other| host.image(&other, None, shown));
             } else if texture.is_none() && host.image_pending(&key) {
                 // A raster image a worker is decoding: nothing this frame, drawn at a later one.
                 self.rasters_pending = true;
