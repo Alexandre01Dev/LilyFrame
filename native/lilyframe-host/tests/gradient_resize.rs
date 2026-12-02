@@ -1,0 +1,177 @@
+//! A window resized live (scalpel v3's, its border dragged: a new size at every frame) and the large gradients of boxes
+//! that follow its size. Each size was a raster of the box made by a worker and uploaded: 506 sizes of scalpel's window
+//! made 1,534 gradient rasters (1.6 GB uploaded, a core busy throughout, the driver's memory churning), and a frame
+//! whose size's raster was not made yet drew the gradient only if it had one a pixel away: the box blinked empty. Now
+//! a size is made once it has stood still (`images::SETTLE`), the size drawn last is drawn stretched meanwhile, and the
+//! sizes left behind are given back.
+
+use std::time::{Duration, Instant};
+
+use lilyframe_host::draw::{DrawList, ItemKind, Rect};
+use lilyframe_host::images::ImageStore;
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
+
+/// A host whose images come from a store: each upload's key and size kept (texture n is uploads[n - 1]), and the
+/// textures given back.
+struct Recorder {
+    images: ImageStore,
+    uploads: Vec<(String, u32, u32)>,
+    forgotten: Vec<u32>,
+}
+
+impl Textures for Recorder {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        900_000
+    }
+}
+
+impl Host for Recorder {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 100_000, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
+        let uploads = &mut self.uploads;
+        self.images.image(key, rounded, shown, &mut |k, w, h, rgba| {
+            assert_eq!(rgba.len(), w as usize * h as usize * 4);
+            uploads.push((k.to_owned(), w, h));
+            uploads.len() as u32
+        })
+    }
+    fn image_size(&self, key: &str) -> Option<(u32, u32)> {
+        self.images.size(key)
+    }
+    fn image_pending(&self, key: &str) -> bool {
+        self.images.pending(key)
+    }
+    fn forget_image(&mut self, key: &str) {
+        let gone = self.images.forget(key);
+        self.forgotten.extend(gone);
+    }
+    fn has_image(&self, key: &str) -> bool {
+        self.images.has(key)
+    }
+    fn is_svg(&self, address: &str) -> bool {
+        self.images.is_svg(address)
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+fn gradient_uploads(host: &Recorder) -> usize {
+    host.uploads.iter().filter(|(k, _, _)| k.starts_with("lily-gradient:")).count()
+}
+
+/// The gradient's image items in a frame: their texture and where.
+fn gradients_drawn(host: &Recorder, list: &DrawList) -> Vec<(u32, [f32; 4])> {
+    list.items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Image && i.texture >= 1 && (i.texture as usize) <= host.uploads.len())
+        .filter(|i| host.uploads[i.texture as usize - 1].0.starts_with("lily-gradient:"))
+        .map(|i| (i.texture, [i.rect.x, i.rect.y, i.rect.w, i.rect.h]))
+        .collect()
+}
+
+fn frame(view: &mut View, host: &mut Recorder, list: &mut DrawList, w: f32, h: f32) {
+    list.clear();
+    view.frame(host, list, Rect::new(0.0, 0.0, w, h), 1.0).expect("a frame");
+}
+
+/// Frames at one size until no raster is pending (at least `at_least` of them).
+fn settle(view: &mut View, host: &mut Recorder, list: &mut DrawList, w: f32, h: f32) -> Duration {
+    let started = Instant::now();
+    for n in 0.. {
+        frame(view, host, list, w, h);
+        if n >= 3 && host.images.pending_count() == 0 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "the gradient is made once the window stands still");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.elapsed()
+}
+
+#[test]
+fn a_window_resized_live_makes_its_gradients_once_it_stands_still_and_never_draws_them_empty() {
+    let base = std::env::temp_dir().join(format!("lilyframe-gradient-resize-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(
+        base.join("index.html"),
+        "<!doctype html><html><body style='margin:0'><div style='width:70%;height:70vh;background:linear-gradient(135deg, #1aa7ec, #0fc48a)'></div></body></html>",
+    )
+    .unwrap();
+    let opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap();
+    let mut images = ImageStore::new(opened.images);
+    images.set_site(opened.site.clone());
+    let mut view = opened.view;
+    let mut host = Recorder { images, uploads: Vec::new(), forgotten: Vec::new() };
+    let mut list = DrawList::new();
+
+    settle(&mut view, &mut host, &mut list, 800.0, 600.0);
+    assert_eq!(gradient_uploads(&host), 1, "{:?}", host.uploads);
+    let first = gradients_drawn(&host, &list);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let (first_texture, [_, _, w0, h0]) = first[0];
+    assert!((w0 - 560.0).abs() <= 1.0 && (h0 - 420.0).abs() <= 1.0, "{first:?}");
+
+    // The border dragged: a new size every 50 ms, as scalpel's window took them (a SetWindowPos, its frame drawn in
+    // WM_SIZE, and a frame or two after it), each drawn by frames 10 ms apart: long enough for a worker to make it.
+    let (mut w, mut h) = (800.0f32, 600.0f32);
+    for i in 1..=30 {
+        (w, h) = (800.0 + 10.0 * i as f32, 600.0 + 4.0 * i as f32);
+        let size = Instant::now();
+        while size.elapsed() < Duration::from_millis(50) {
+            frame(&mut view, &mut host, &mut list, w, h);
+            let drawn = gradients_drawn(&host, &list);
+            assert_eq!(drawn.len(), 1, "size {i} ({w}x{h}): the gradient drawn, its last size stretched: {drawn:?}");
+            let [_, _, dw, dh] = drawn[0].1;
+            assert!((dw - 0.7 * w).abs() <= 1.0 && (dh - 0.7 * h).abs() <= 1.0, "size {i}: drawn at the box's size: {drawn:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(gradient_uploads(&host), 1, "no raster made while the size changes: {:?}", &host.uploads[1..]);
+
+    // The window stands still: its size made, once, and the size before given back.
+    settle(&mut view, &mut host, &mut list, w, h);
+    assert_eq!(gradient_uploads(&host), 2, "{:?}", host.uploads);
+    let (_, pw, ph) = host.uploads.last().unwrap().clone();
+    assert!(((pw as f32) - 0.7 * w).abs() <= 1.0 && ((ph as f32) - 0.7 * h).abs() <= 1.0, "{pw}x{ph} for {w}x{h}");
+    let drawn = gradients_drawn(&host, &list);
+    assert_eq!(drawn.iter().map(|d| d.0).collect::<Vec<_>>(), vec![host.uploads.len() as u32], "{drawn:?}");
+    assert!(host.forgotten.contains(&first_texture), "the first size given back: {:?}", host.forgotten);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Two boxes with the same gradient at two sizes, both asked for at each frame: each is made (the wait for a size to
+/// stand still is a size's, not the gradient's: one box's size never restarts the other's).
+#[test]
+fn two_sizes_of_one_gradient_asked_together_are_both_made() {
+    let mut store = ImageStore::new(std::collections::HashMap::new());
+    let mut made = Vec::new();
+    let mut upload = |k: &str, _: u32, _: u32, _: &[u8]| {
+        made.push(k.to_owned());
+        made.len() as u32
+    };
+    let gradient = "lily-gradient:linear-gradient(135deg, #1aa7ecff, #0fc48aff)";
+    let key = |w: u32, h: u32| format!("{gradient}|{w}x{h}|{w}x{h}");
+    let started = Instant::now();
+    // One size made first (nothing else of it to draw: made at once).
+    while store.image(&key(400, 300), None, (400.0, 300.0), &mut upload).is_none() {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let (a, b) = (key(500, 300), key(300, 500));
+    let (mut has_a, mut has_b) = (false, false);
+    while !(has_a && has_b) {
+        has_a |= store.image(&a, None, (500.0, 300.0), &mut upload).is_some();
+        has_b |= store.image(&b, None, (300.0, 500.0), &mut upload).is_some();
+        assert!(started.elapsed() < Duration::from_secs(20), "both sizes made (a: {has_a}, b: {has_b})");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(made.len(), 3, "{made:?}");
+    assert_eq!(store.pending_count(), 0);
+}

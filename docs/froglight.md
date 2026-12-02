@@ -661,6 +661,10 @@ As the C# host since d3bc279a:
   other size drawn meanwhile (the view redraws, a capture waits). A raster's size a pixel away from the last is kept
   beside it (a scroll by a fraction of a pixel moves its snapped edges), the others let go here and on the GPU
   (`View::show_raster`, `Host::forget_image`); `LILY_GRADIENT_TRACE=1` prints each one made (the C# host's d42c1e0c).
+  A large one already shown at another size is made at a new size once that size has been asked for 120 ms in a
+  row (`images::SETTLE`): a window resized live asks for one at every frame (scalpel v3, 506 sizes: 1 534 rasters made,
+  1.6 GB uploaded, a core busy), and its last size is drawn stretched until then, as it is while a worker makes one.
+  `FROGLIGHT_TRACE_UPLOADS=1` prints each texture a page's image uploads, its size and key.
   fx-gradients-backgrounds scrolls with its paint at p99 7-8 ms (24-71 before), at most 39-52 ms (87-157).
 - **text-overflow: ellipsis** (the C# host's 6453d461, bundle prop TEXT_OVERFLOW 47): a text leaf's line block (its nearest
   ancestor that is not an inline box) that ellipsizes and whose line (every run of the block on that baseline, read

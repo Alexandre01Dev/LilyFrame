@@ -221,6 +221,12 @@ pub struct ImageStore {
     /// a box whose size is animated asks for another size every frame, and a worker's result for a size no longer asked
     /// for is let go (each one kept was a raster of the box's size: 106 MB after twenty pane moves in scalpel's window).
     rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
+    /// The sizes of large gradients asked for while another size of the same gradient is there to draw, by key: when
+    /// first and last asked. A worker makes one once it has been asked for `SETTLE` without a gap (`SETTLE_GAP`): a
+    /// window resized live asks for another size at every frame, and each was a raster of the box's size made and
+    /// uploaded (scalpel's window, 506 sizes: 1.6 GB uploaded, a core busy throughout); the view draws the size it has,
+    /// stretched, meanwhile.
+    settling: HashMap<String, (std::time::Instant, std::time::Instant)>,
     /// The folder of the site a page compiled in the process comes from (`set_site`): its raster images are read from
     /// it, and from nowhere else. None (a bundle's page): none is read.
     site: Option<String>,
@@ -298,6 +304,13 @@ static DECODING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 /// host's LilyImagePainter.WorkerPixels).
 const WORKER_PIXELS: u64 = 65536;
 
+/// How long a large gradient's new size is asked for, frame after frame, before it is made while another size of it is
+/// drawn in its place (`ImageStore::settling`).
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// A size not asked for in this long starts settling again when it is (a window dragged back to a size it had).
+const SETTLE_GAP: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// LILY_GRADIENT_TRACE=1: each gradient raster made (its pixels, how long it took).
 fn gradient_trace() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -317,6 +330,7 @@ impl ImageStore {
             svg_texts: RefCell::new(HashMap::new()),
             root: None,
             rendering: HashMap::new(),
+            settling: HashMap::new(),
             site: None,
             rasters: RefCell::new(HashMap::new()),
             decoding: HashMap::new(),
@@ -833,6 +847,21 @@ impl ImageStore {
             // Made on a worker: None until it is (the view draws its other size meanwhile, and redraws).
             match self.rendering.get(key) {
                 None => {
+                    // Another size of it there to draw: this one made once asked for `SETTLE` (a window resized live
+                    // asks for one at every frame; it is drawn when the window stands still).
+                    let now = std::time::Instant::now();
+                    self.settling.retain(|_, &mut (_, last)| now.duration_since(last) < SETTLE_GAP * 4);
+                    if self.uploaded.keys().any(|k| gradient_address(k) == Some(address)) {
+                        let (first, last) = self.settling.entry(key.to_owned()).or_insert((now, now));
+                        if now.duration_since(*last) > SETTLE_GAP {
+                            *first = now;
+                        }
+                        *last = now;
+                        if now.duration_since(*first) < SETTLE {
+                            return None;
+                        }
+                    }
+                    self.settling.remove(key);
                     // Another size of this gradient on a worker: let go once made (nothing asks for it any more), waited
                     // for while it is (one worker a gradient; the view draws the size it has meanwhile).
                     let others: Vec<String> = self.rendering.keys().filter(|k| gradient_address(k) == Some(address)).cloned().collect();
@@ -873,6 +902,7 @@ impl ImageStore {
     pub fn pending(&self, key: &str) -> bool {
         let key = key.strip_suffix("|mask").unwrap_or(key);
         self.rendering.contains_key(key)
+            || self.settling.contains_key(key)
             || self.decoding.contains_key(key)
             || self.queued.contains(key)
             // (Another size of the gradient on its worker: this one is made after it.)
@@ -881,9 +911,10 @@ impl ImageStore {
                 && gradient_address(key).is_some_and(|a| self.rendering.keys().any(|k| gradient_address(k) == Some(a))))
     }
 
-    /// How many rasters are being made.
+    /// How many rasters are being made, or wait for their size to stand still (a gradient's asked for lately).
     pub fn pending_count(&self) -> usize {
-        self.rendering.len() + self.decoding.len() + self.queued.len()
+        let settling = self.settling.values().filter(|(_, last)| last.elapsed() < SETTLE_GAP).count();
+        self.rendering.len() + settling + self.decoding.len() + self.queued.len()
     }
 
     /// Lets go of a raster (a sized SVG's or gradient's key) and its rounded variants (their keys are its own and a
@@ -892,6 +923,7 @@ impl ImageStore {
         let prefix = format!("{key}|");
         // (A worker still making it: let go, its raster with it once made.)
         self.rendering.retain(|k, _| k != key && !k.starts_with(&prefix));
+        self.settling.retain(|k, _| k != key && !k.starts_with(&prefix));
         let gone: Vec<String> = self.uploaded.keys().filter(|k| *k == key || k.starts_with(&prefix)).cloned().collect();
         let mut textures = Vec::new();
         for k in gone {
