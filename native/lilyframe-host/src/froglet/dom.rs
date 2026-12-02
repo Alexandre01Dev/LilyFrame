@@ -591,6 +591,11 @@ impl FrogletWorld {
         if DOM_REFUSED_PARENTS.contains(&ptag.as_str()) {
             return refuse(format!("A {ptag} element cannot take children."));
         }
+        // (The document's own node: reached as the root's parent by before, after and replaceWith on the root. A
+        // browser refuses a second child of the document, HierarchyRequestError.)
+        if Some(parent) == self.doc_node() || ptag == "#document" {
+            return refuse("The document takes no other child than its root.");
+        }
         if node == parent || self.ancestors(parent).contains(&node) {
             return refuse("A node cannot go into itself.");
         }
@@ -1642,6 +1647,12 @@ impl FrogletWorld {
                 ev.current = h;
             }
             for l in list {
+                // A listener an earlier one removed is not called (DOM, "inner invoke": its removed flag): the host has
+                // let the library forget it by now, and its slot may hold another function the page gave since.
+                let still = self.dom().listeners.get(&h).is_some_and(|ls| ls.iter().any(|(k, x)| *k == kind && *x == l));
+                if !still {
+                    continue;
+                }
                 self.call_listener(l, id);
             }
             if self.dom().events.get(&id).is_some_and(|e| e.stopped) {
@@ -2611,7 +2622,11 @@ mod tests {
     }
 
     fn library_with(dom_forget: Option<ForgetFn>) -> &'static Library {
-        Box::leak(Box::new(Library {
+        Box::leak(Box::new(Library { dom_forget, ..library_parts() }))
+    }
+
+    fn library_parts() -> Library {
+        Library {
             path: PathBuf::new(),
             create,
             destroy,
@@ -2626,12 +2641,12 @@ mod tests {
             dom_attach: Some(attach),
             dom_dispatch: Some(dispatch),
             dom_message: Some(message),
-            dom_forget,
+            dom_forget: None,
             start_void: Some(start_void),
             debug_live_cells: None,
             in_use: AtomicBool::new(true),
             load_time: Duration::ZERO,
-        }))
+        }
     }
 
     fn world(load: &str) -> FrogletWorld {
@@ -2744,6 +2759,82 @@ mod tests {
         assert_eq!(forgotten(), [7], "9 named again before the call ended");
         let counts = w.dom_counts();
         assert!(counts.contains(&("functions named", 1)) && counts.contains(&("listener targets", 0)), "{counts:?}");
+    }
+
+    // A library whose listener 1 removes listener 2 from the div (as `div.removeEventListener("click", two)` in one),
+    // and which says which listeners the host called.
+    thread_local! {
+        static PAGE_HOST: Cell<Option<(HostFn, usize)>> = const { Cell::new(None) };
+        static DISPATCHED: std::cell::RefCell<Vec<i64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "C" fn attach_keeping(_: *mut c_void, host: Option<HostFn>, context: *mut c_void) -> i32 {
+        PAGE_HOST.with(|p| p.set(host.map(|h| (h, context as usize))));
+        0
+    }
+
+    unsafe extern "C" fn dispatch_removing(_: *mut c_void, listener: i64, _: i64) -> i32 {
+        DISPATCHED.with(|d| d.borrow_mut().push(listener));
+        if listener == 1
+            && let Some((host, context)) = PAGE_HOST.with(Cell::get)
+        {
+            let call = DomCall {
+                op: 31,
+                reserved: 0,
+                node: handle(7),
+                other: 2,
+                number: -1,
+                text: b"click".as_ptr(),
+                text_length: 5,
+                text2: std::ptr::null(),
+                text2_length: 0,
+            };
+            let mut r = DomResult { status: -1, has_text: 0, value: 0, text: std::ptr::null(), text_length: 0, nodes: std::ptr::null(), node_count: 0 };
+            // SAFETY: the host's function and context the world attached for this call.
+            unsafe { host(context as *mut c_void, &call, &mut r) };
+            assert_eq!(r.status, 0);
+        }
+        0
+    }
+
+    /// A listener removed by one dispatched before it, in the same dispatch, is not called (as in a browser): the host
+    /// has let the library forget it after the first returned, and the library may have handed its slot to another
+    /// function since.
+    #[test]
+    fn a_listener_removed_during_a_dispatch_is_not_called() {
+        let lib: &'static Library = Box::leak(Box::new(Library {
+            dom_attach: Some(attach_keeping),
+            dom_dispatch: Some(dispatch_removing),
+            dom_forget: Some(forget),
+            ..library_parts()
+        }));
+        let mut w = FrogletWorld::from_parts(lib, 8 as *mut c_void, Duration::ZERO);
+        w.call("__lily_load", PAGE).unwrap();
+        forgotten();
+        DISPATCHED.with(|d| d.borrow_mut().clear());
+        let div = handle(7);
+        assert_eq!(ask(&mut w, 30, div, 1, 0, t("click"), None).0, 0);
+        assert_eq!(ask(&mut w, 30, div, 2, 0, t("click"), None).0, 0);
+        w.fire(Some(7), Ev { kind: "click".into(), ..Ev::default() }, true);
+        assert_eq!(DISPATCHED.with(|d| d.borrow().clone()), [1], "the removed listener was called");
+        assert_eq!(forgotten(), [2]);
+    }
+
+    /// The root's before, after and replaceWith would give the document a second child: refused, nothing recorded.
+    #[test]
+    fn the_document_takes_no_other_child() {
+        let mut w = world(PAGE);
+        std::mem::take(&mut w.records);
+        let html = handle(1);
+        for op in [57, 58, 59] {
+            let (_, div, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+            assert_eq!(ask(&mut w, op, html, div, -1, None, None).0, 1, "op {op} on the root");
+            assert_eq!(w.nodes[&0].children, [1], "op {op}: the document's children");
+        }
+        assert!(w.records.is_empty(), "{}", w.records);
+        // Beside the body, in the root: as a browser takes it.
+        let (_, div, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+        assert_eq!(ask(&mut w, 59, handle(6), div, -1, None, None).0, 0);
     }
 
     #[test]
