@@ -191,6 +191,9 @@ pub struct DomState {
     answer_nodes: Vec<i64>,
     /// The work the current call into the logic asked (`MAX_DOM_WORK`).
     work: Cell<u64>,
+    /// The library's error after the last call that failed, read before the host's next call into the library
+    /// (detaching the page, forgetting listeners) clears it.
+    failed: String,
     /// How many places above name each listener index (one function may be added to several targets and timers).
     named: HashMap<i64, u32>,
     /// The indices nothing names any more, let go (`<prefix>_dom_forget`) once no call into the library is open:
@@ -1525,6 +1528,12 @@ impl FrogletWorld {
         let status = unsafe {
             attach(rt, Some(dom_host), me.cast());
             let status = call(rt);
+            if status != 0 {
+                let why = super::error_of(self.lib, rt);
+                if let Some(dom) = self.dom.as_mut() {
+                    dom.failed = why;
+                }
+            }
             attach(rt, None, std::ptr::null_mut());
             status
         };
@@ -1537,15 +1546,10 @@ impl FrogletWorld {
         status
     }
 
-    /// The logic's error after a failed call, as a browser's console shows an exception: its message.
+    /// The logic's error after a failed call, as the web build's console shows an uncaught one: its code and message.
+    /// Read when the call returned, before the calls that follow it (detaching the page) clear the library's.
     fn failure(&self) -> String {
-        // SAFETY: the runtime the library made.
-        let p = unsafe { (self.lib.error_message)(self.rt) };
-        if p.is_null() {
-            return String::new();
-        }
-        // SAFETY: a NUL-terminated text the library keeps until its next call.
-        unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
+        self.dom.as_ref().map(|d| d.failed.clone()).unwrap_or_default()
     }
 
     fn call_listener(&mut self, listener: i64, event: i64) {
@@ -1563,7 +1567,7 @@ impl FrogletWorld {
         let status = self.with_page(|rt| unsafe { start(rt) });
         self.started = true;
         if status != 0 {
-            return Err(format!("froglet: {}", super::error_of(self.lib, self.rt)));
+            return Err(format!("froglet: {}", self.failure()));
         }
         Ok(())
     }

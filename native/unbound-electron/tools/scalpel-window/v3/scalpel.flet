@@ -269,13 +269,6 @@ fun clone(id: String): Element {
     return document.createElement("div");
 }
 
-/// A text, to put before an element inside another (a template's empty fragment given the words).
-fun words(text: String): Element {
-    const f = byId("t-text").content.cloneNode(true);
-    f.textContent = text;
-    return f;
-}
-
 /// An element with its class and text ("" for none).
 fun el(tag: String, cls: String, text: String): Element {
     const e = document.createElement(tag);
@@ -943,7 +936,7 @@ fun unsnap() { byId("drop").classList.remove("snap"); }
 fun chipOf(side: String): Element {
     if (side == "center") {
         const c = clone("t-chip-swap");
-        c.append(words(tr("Swap the two panes")));
+        c.append(tr("Swap the two panes"));
         return c;
     }
     const c = clone("t-chip-place");
@@ -952,7 +945,7 @@ fun chipOf(side: String): Element {
     if (side == "right") { d = "M6 3.5l4.5 4.5L6 12.5"; }
     if (side == "top") { d = "M3.5 10L8 5.5l4.5 4.5"; }
     find(c, "path").setAttribute("d", d);
-    c.append(words(tr("Move the pane here")));
+    c.append(tr("Move the pane here"));
     return c;
 }
 
@@ -1744,7 +1737,7 @@ fun item(it: Json, cpu: Bool): Element {
     if (at >= 0) {
         procs.textContent = said.substring(at + 3, said.length - at - 3);
         procs.prepend(el("b", "num", str(count)));
-        if (at > 0) { procs.prepend(words(said.substring(0, at))); }
+        if (at > 0) { procs.prepend(said.substring(0, at)); }
     } else {
         procs.textContent = said;
     }

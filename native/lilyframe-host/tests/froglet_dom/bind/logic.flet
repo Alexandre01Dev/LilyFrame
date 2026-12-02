@@ -1,0 +1,74 @@
+include std.dom;
+include std.json as json;
+
+record Customer { city: String }
+record Order { name: String, paid: Bool, customer: Customer, link: String? }
+record Item { id: String, name: String, qty: Int, many: Bool }
+
+fun row(item: Item): Element {
+    const tpl = document.getElementById("row");
+    var e = document.createElement("li");
+    if (tpl != null) {
+        const f = tpl.content.cloneNode(true);
+        const first = f.firstElementChild;
+        if (first != null) { e = first; }
+    }
+    bind(e, item);
+    return e;
+}
+
+fun show(items: List<Item>) {
+    const rows = document.getElementById("rows");
+    if (rows != null) {
+        list(rows, items, fun(i: Item): String { return i.id; }, row);
+    }
+}
+
+fun tags(names: List<String>) {
+    const parent = document.getElementById("tags");
+    if (parent != null) {
+        list(parent, names, fun(s: String): String { return s; }, fun(s: String): Element {
+            const li = document.createElement("li");
+            li.textContent = s;
+            return li;
+        });
+    }
+}
+
+export fun start() {
+    const card = document.getElementById("card");
+    if (card != null) {
+        bind(card, Order(name: "Pens", paid: true, customer: Customer(city: "Lyon"), link: "https://x.test/a"));
+        card.dataset.set("rowId", "7");
+        console.log(card.dataset.get("rowId") ?? "-");
+        console.log(card.dataset.has("rowId"));
+        card.dataset.delete("rowId");
+        console.log(card.dataset.get("rowId") ?? "-");
+    }
+    const t = document.getElementById("t");
+    if (t != null) {
+        const text = document.createTextNode("hello");
+        t.append(text);
+        t.append(" world");
+        t.prepend(">");
+        text.data = "HELLO";
+        console.log(t.textContent);
+        const frag = document.createDocumentFragment();
+        frag.append("[");
+        frag.append(document.createElement("em"));
+        frag.prepend("<b>not markup</b>");
+        t.append(frag);
+        console.log(frag.childElementCount);
+    }
+    show([Item(id: "a", name: "A", qty: 1, many: false), Item(id: "b", name: "B", qty: 2, many: true), Item(id: "c", name: "C", qty: 3, many: true)]);
+    tags(["x", "y"]);
+    onMessage(fun(channel: String, payload: String) {
+        if (channel == "items") { show(json.decode<List<Item>>(payload)); }
+        if (channel == "tags") { tags(json.decode<List<String>>(payload)); }
+        if (channel == "json") {
+            const card = document.getElementById("card");
+            if (card != null) { bind(card, json.parse(payload)); }
+        }
+    });
+}
+
