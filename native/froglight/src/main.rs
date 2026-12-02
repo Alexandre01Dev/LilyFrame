@@ -2213,6 +2213,12 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             if memmap::on() {
                 memmap::mark("at exit");
                 memmap::report("at exit");
+                eprintln!(
+                    "memmap: the page's images: {} textures ({} MB uploaded so far), {} rasters being made",
+                    host.images.textures,
+                    host.images.texture_bytes >> 20,
+                    host.images.pending_count()
+                );
             }
             break;
         }
@@ -2921,6 +2927,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             eprintln!("frame {} at {:.2}s: dirty {dirty} ({:?}) settle {settle} animating {} woken {woken}", view.frames,
                 started.elapsed().as_secs_f64(), traced, view.animating());
         }
+        if want && std::env::var_os("FROGLIGHT_TRACE_ANIMATING").is_some() && view.animating() {
+            eprintln!("animating at frame {}: {}", view.frames, view.animating_why());
+        }
         if !want {
             skipped += 1;
             // (Between two frames, the last one's work done: the engine's at-rest release, which gives back the
@@ -3564,6 +3573,21 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             if let Some(w) = electron_window.as_mut() {
                 w.frame_drawn(e, window);
             }
+            // (Animating, and yet the picture on screen: a text selection held still, a transition of nothing drawn. No
+            // present paced the loop then: it went round again at once, about a thousand frames a second for as long as
+            // the button stayed down on scalpel's text, "waited 0.0" each. It waits for input or what is due, a frame's
+            // time at most.)
+            if view.animating() {
+                let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
+                let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at()].into_iter().flatten().min();
+                let now = Instant::now();
+                let until = UNCHANGED_FRAME_PACE.saturating_sub(now.duration_since(frame_started));
+                let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
+                if until >= Duration::from_millis(1) {
+                    wait_for_input(e, until.as_millis() as u32);
+                    times.waited += ms_since(now, Instant::now());
+                }
+            }
             continue;
         }
         // FROGLIGHT_TRACE_CHANGES=1: what a presented frame changed of the last one's list (a page that repaints at rest).
@@ -3891,6 +3915,9 @@ fn capture_window(e: &Engine, compositor: Option<&view_surface::Compositor>, sho
 /// resident FrogLight's events), which another thread wakes with a message. Elsewhere: the engine's event pump with a
 /// timeout (glfwWaitEventsTimeout), which glfwPostEmptyEvent wakes from any thread and input wakes at once; without it,
 /// a sleep (input and another thread's news then wait for its end, up to half a second).
+/// The shortest a frame that animates but comes out as the picture on screen takes, waiting for input meanwhile.
+const UNCHANGED_FRAME_PACE: Duration = Duration::from_millis(16);
+
 fn wait_for_input(e: &Engine, ms: u32) {
     match e.optional.window_wait_events_timeout {
         Some(wait) if !cfg!(windows) => unsafe { wait(ms as f64 / 1000.0) },

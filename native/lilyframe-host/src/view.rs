@@ -2658,6 +2658,26 @@ impl View {
         self.doc.paint_reads
     }
 
+    /// Why the window is drawn again although nothing happened, for FROGLIGHT_TRACE_ANIMATING.
+    pub fn animating_why(&self) -> String {
+        let flags = [
+            ("motion", self.motion.running),
+            ("bounce", self.bounce.is_some()),
+            ("arrows", self.bar.pressed_arrow != 0 || self.hbar.pressed_arrow != 0),
+            ("selecting", self.selecting || self.field_selecting),
+            ("bars", self.bars_changing()),
+            ("frames", self.frames_animating()),
+            ("rasters", self.rasters_pending),
+            ("transitions", self.transitions.active()),
+            ("animations", self.animations.active()),
+            ("adoption", self.adoption.is_some()),
+            ("videos", self.videos.values().any(crate::video::Video::animating)),
+            ("dates", self.date_picker_settling()),
+        ];
+        let on: Vec<&str> = flags.iter().filter(|f| f.1).map(|f| f.0).collect();
+        format!("{on:?}; transitions {}", self.transitions.describe())
+    }
+
     /// Whether the window has to be drawn again although nothing happened.
     pub fn animating(&self) -> bool {
         self.motion.running
