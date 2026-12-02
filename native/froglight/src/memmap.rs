@@ -388,6 +388,7 @@ mod imp {
 
         let mut by_owner: HashMap<String, usize> = HashMap::new();
         let mut write_combined = 0usize;
+        let mut write_combined_allocations: HashMap<usize, usize> = HashMap::new();
         let mut other_by_phase: HashMap<String, usize> = HashMap::new();
         let mut other_allocations: HashMap<usize, (usize, u32)> = HashMap::new();
         let mut image_written: HashMap<usize, usize> = HashMap::new();
@@ -400,6 +401,7 @@ mod imp {
                     private_total += r.size;
                     if r.protect & PAGE_WRITECOMBINE != 0 {
                         write_combined += r.size;
+                        *write_combined_allocations.entry(r.allocation).or_default() += r.size;
                         continue;
                     }
                     let outside = give_to_heaps(r.base, r.base + r.size);
@@ -473,7 +475,13 @@ mod imp {
         }
         line(&format!("thread stacks ({} threads)", stacks.len()), by_owner.get("thread stacks").copied().unwrap_or(0), "");
         line("TEBs", by_owner.get("TEBs").copied().unwrap_or(0), "");
-        line("write-combined (GPU driver)", write_combined, "");
+        line("write-combined (GPU driver)", write_combined, &format!("in {} allocations", write_combined_allocations.len()));
+        // (The largest, with the phase each appeared in: a staging buffer grown to an upload, a ring.)
+        let mut wc: Vec<(usize, usize)> = write_combined_allocations.into_iter().collect();
+        wc.sort_by(|a, b| b.1.cmp(&a.1));
+        for (base, bytes) in wc.iter().take(8) {
+            line(&format!("  {base:#014x} write-combined"), *bytes, &phase_of_allocation(*base));
+        }
         let mut others: Vec<(String, usize)> = other_by_phase.into_iter().collect();
         others.sort_by(|a, b| b.1.cmp(&a.1));
         for (phase, bytes) in &others {

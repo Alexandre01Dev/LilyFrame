@@ -107,7 +107,9 @@ enum Event {
     Pinch(f64, f64, f64, i32),
     /// The cursor left the window's content area: what it was over is over no more.
     Leave,
-    Resize,
+    /// The window resized; the picture (`picture_key`) the frame drawn from the resize callback presented at its new
+    /// size, None when no such frame was drawn (outside the poll, or a resize that frame itself caused).
+    Resize(Option<u64>),
 }
 
 thread_local! {
@@ -117,6 +119,8 @@ thread_local! {
     static LIVE_RESIZE: std::cell::Cell<Option<*mut dyn FnMut()>> = const { std::cell::Cell::new(None) };
     /// How many frames were drawn from the resize callback (reported at --exit-after).
     static LIVE_FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The picture the last frame drawn from the resize callback presented (set by it, taken by `on_resize`).
+    static LIVE_PICTURE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// The engine's window_scroll_event, read inside the scroll callback (the event it describes is the one delivered).
     static SCROLL_EVENT: std::cell::Cell<Option<engine::ScrollEventFn>> = const { std::cell::Cell::new(None) };
 }
@@ -168,14 +172,19 @@ unsafe extern "C" fn on_magnify(_: i32, magnification: f64, x: f64, y: f64, phas
     push(Event::Pinch(magnification, x, y, phase));
 }
 unsafe extern "C" fn on_resize(_: i32, _: i32, _: i32) {
-    push(Event::Resize);
     // The page laid out and drawn at the new size now, not when the drag ends (until then Windows would show the last
     // frame stretched). Taken out while it runs: a resize it causes does not draw again inside it.
+    let mut drawn = None;
     if let Some(redraw) = LIVE_RESIZE.with(|h| h.take()) {
+        LIVE_PICTURE.with(|p| p.set(None));
         // SAFETY: set only around the poll, to a closure that outlives it (see the main loop).
         unsafe { (*redraw)() };
         LIVE_RESIZE.with(|h| h.set(Some(redraw)));
+        drawn = LIVE_PICTURE.with(|p| p.take());
     }
+    // (Pushed after the frame: a resize the frame itself caused comes first, not drawn. A picture is taken as the one on
+    // screen only at the size it was drawn at, which its key holds.)
+    push(Event::Resize(drawn));
 }
 
 /// `--bench scroll[:N]` or `--bench resize[:N]`: N frames measured (LilyFrameDesktop's bench).
@@ -2202,7 +2211,19 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     let mut window_stats = window_stats::WindowStats::from_env(started);
     // FROGLIGHT_CAPTURE_EACH: every frame captured once the steps reach FROGLIGHT_CAPTURE_FROM (frame_shots.rs).
     let mut frame_shots = frame_shots::FrameShots::from_env();
+    // FROG_MEMORY_MAP_AT=<s>,<s>...: FROG_MEMORY_MAP's report also at those seconds after the start (while a window is
+    // resized, at rest...), not only at the exit.
+    let mut memmap_at: Vec<f64> = std::env::var("FROG_MEMORY_MAP_AT")
+        .ok()
+        .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+        .unwrap_or_default();
+    memmap_at.sort_by(f64::total_cmp);
     loop {
+        if memmap::on() && memmap_at.first().is_some_and(|&t| started.elapsed().as_secs_f64() >= t) {
+            let label = format!("at {:.1} s", memmap_at.remove(0));
+            memmap::mark(&label);
+            memmap::report(&label);
+        }
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
             println!(
@@ -2323,6 +2344,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     shots.take(e, fw, fh, 1_000_000 + live);
                 }
                 unsafe { (e.render_swap_buffers)(window) };
+                // What is on screen now: the main loop's next frame, which the resize wakes, draws only what differs.
+                LIVE_PICTURE.with(|p| p.set(Some(picture_key(&list, fw, fh, scale * view.pinch_scale().0))));
                 if trace_times {
                     let now = Instant::now();
                     eprintln!(
@@ -2830,8 +2853,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     view.pointer_left();
                 }
                 // The window's buffers may be new though its size is not (an Android surface given back after a pause,
-                // whose first frame the system waits for): the picture drawn again, not taken as the one on screen.
-                Event::Resize => shown = None,
+                // whose first frame the system waits for): the picture drawn again, not taken as the one on screen,
+                // unless the resize callback's frame presented it into them (each size of a window resized live: the
+                // frame after it drew and presented the same picture again, 506 times for 506 sizes).
+                Event::Resize(drawn) => shown = drawn,
             }
             index += 1;
         }
@@ -2890,7 +2915,12 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             }
         }
         if dirty {
-            settle = 3;
+            // Three more frames to settle what the input changed; not for sizes the resize callback's frame drew whole
+            // (its scripts' resize event and animation frame run, laid out, presented): the one frame the resize wakes
+            // follows it. A window resized live ran five layouts a size, three of them for nothing.
+            if electron_redraw || events.iter().any(|e| !matches!(e, Event::Resize(Some(_)))) {
+                settle = 3;
+            }
             quiet_since = Instant::now();
             trimmed = false;
         }
@@ -3989,9 +4019,16 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
         // fields, no padding); read as bytes.
         unsafe { std::slice::from_raw_parts(items.as_ptr() as *const u8, std::mem::size_of_val(items)) }
     }
+    // Eight bytes at a time (a byte at a time, FNV-1a, took 2 % of a window resized live: every frame hashes its whole
+    // list, 2,000 items in scalpel's), each part's length first.
     let mut h: u64 = 0xcbf29ce484222325;
     let mut eat = |data: &[u8]| {
-        for &b in data {
+        h = (h ^ data.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+        let mut words = data.chunks_exact(8);
+        for w in &mut words {
+            h = (h ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+        }
+        for &b in words.remainder() {
             h = (h ^ b as u64).wrapping_mul(0x100000001b3);
         }
     };
