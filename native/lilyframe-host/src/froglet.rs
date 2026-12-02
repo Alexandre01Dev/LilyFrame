@@ -1897,7 +1897,12 @@ mod tests {
     #[test]
     fn the_next_pump_is_written_no_earlier_than_due_on_any_clock() {
         let ulp_past = "224736.947".parse::<f64>().unwrap().next_up();
-        let cases = [0.0, 16.0, 1.5e-4, ulp_past, 4.5e12 + 0.0007, 9.007e12, 9.5e12, 9.5e12 + 0.25, 1.0e15, 1.0e17, -3.25];
+        // (9.5e12 + 0.125 and the others after it: the product in microseconds rounds down to an even number, so the
+        // time written reads back before due, and a microsecond added changes nothing there.)
+        let cases = [
+            0.0, 16.0, 1.5e-4, ulp_past, 4.5e12 + 0.0007, 9.007e12, 9.5e12, 9.5e12 + 0.25, 1.0e15, 1.0e17, -3.25,
+            9.1e12 + 0.125, 9.5e12 + 0.125, 1.2e13 + 0.125, 4.0e13 + 0.5,
+        ];
         for due in cases {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || tx.send(due_text(due)).unwrap());
