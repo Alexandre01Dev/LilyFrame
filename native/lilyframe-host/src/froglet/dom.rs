@@ -1401,7 +1401,8 @@ impl FrogletWorld {
                 }
             }
             170 => {
-                let e = self.element_handle(c.node)?;
+                // (A function's element is its first node argument: `other`.)
+                let e = self.element_handle(c.other)?;
                 if !self.is_element(e) {
                     return refuse("dom.bind takes an element.");
                 }
@@ -3300,7 +3301,7 @@ mod tests {
         let mut w = world(BIND_PAGE);
         let section = handle(7);
         let value = "{\"name\":\"Ann\",\"flag\":true,\"link\":\"https://x/\",\"n\":{\"deep\":1.50e0},\"list\":[1,\"a\\b\\\"\",null,{\"z\":2,\"a\":false,\"z\":3}]}";
-        let r = ask(&mut w, 170, section, -1, -1, t(value), None);
+        let r = ask(&mut w, 170, 0, section, -1, t(value), None);
         assert_eq!(r.0, 0, "{:?}", r.2);
         assert_eq!(attr_of(&w, 7, "class").as_deref(), Some("k on"));
         assert_eq!(text_of(&mut w, handle(8)), "Ann");
@@ -3315,10 +3316,10 @@ mod tests {
         assert_eq!(w.nodes[&17].children.len(), 1, "a template's text is not its parent's: nothing to write");
         // Again with the same value: nothing written.
         let _ = std::mem::take(&mut w.records);
-        assert_eq!(ask(&mut w, 170, section, -1, -1, t(value), None).0, 0);
+        assert_eq!(ask(&mut w, 170, 0, section, -1, t(value), None).0, 0);
         assert_eq!(w.records, "", "a bind that changes nothing writes nothing");
         // Another value: removed, hidden, the class off.
-        let r = ask(&mut w, 170, section, -1, -1, t("{\"name\":\"Bob\",\"flag\":false,\"link\":null}"), None);
+        let r = ask(&mut w, 170, 0, section, -1, t("{\"name\":\"Bob\",\"flag\":false,\"link\":null}"), None);
         assert_eq!(r.0, 0, "{:?}", r.2);
         assert_eq!(attr_of(&w, 7, "class").as_deref(), Some("k"));
         assert_eq!(text_of(&mut w, handle(8)), "Bob");
@@ -3329,25 +3330,25 @@ mod tests {
         assert_eq!(w.nodes[&15].children.len(), 0, "an empty text is no text node");
         assert_eq!(w.nodes[&17].children.len(), 1);
         // Refused: a handler attribute, a script URL, a title's text, what is not JSON, what is not an element.
-        let r = ask(&mut w, 170, handle(20), -1, -1, t("{\"name\":\"alert(1)\"}"), None);
+        let r = ask(&mut w, 170, 0, handle(20), -1, t("{\"name\":\"alert(1)\"}"), None);
         assert_eq!(r.0, 1);
         assert!(r.2.unwrap().contains("onclick"));
-        assert_eq!(ask(&mut w, 170, handle(20), -1, -1, t("{\"name\":null}"), None).0, 0, "nothing to write is no refusal");
-        assert_eq!(ask(&mut w, 170, handle(21), -1, -1, t("{\"name\":\" JaVaScRiPt:x\"}"), None).0, 1);
-        assert_eq!(ask(&mut w, 170, handle(21), -1, -1, t("{\"name\":\"https://e.x/\"}"), None).0, 0);
-        let r = ask(&mut w, 170, handle(3), -1, -1, t("{\"name\":\"new\"}"), None);
+        assert_eq!(ask(&mut w, 170, 0, handle(20), -1, t("{\"name\":null}"), None).0, 0, "nothing to write is no refusal");
+        assert_eq!(ask(&mut w, 170, 0, handle(21), -1, t("{\"name\":\" JaVaScRiPt:x\"}"), None).0, 1);
+        assert_eq!(ask(&mut w, 170, 0, handle(21), -1, t("{\"name\":\"https://e.x/\"}"), None).0, 0);
+        let r = ask(&mut w, 170, 0, handle(3), -1, t("{\"name\":\"new\"}"), None);
         assert_eq!((r.0, r.2.as_deref()), (1, Some("The text of a title element cannot be set.")));
-        assert_eq!(ask(&mut w, 170, handle(3), -1, -1, t("{\"name\":\"T\"}"), None).0, 0, "the same text is not written");
+        assert_eq!(ask(&mut w, 170, 0, handle(3), -1, t("{\"name\":\"T\"}"), None).0, 0, "the same text is not written");
         for bad in ["{", "", "{\"a\":1,}", "[1 2]", "nul", "\"\\x\"", "01", "1.", "{\"a\" 1}", "\"\u{1}\""] {
-            let r = ask(&mut w, 170, section, -1, -1, t(bad), None);
+            let r = ask(&mut w, 170, 0, section, -1, t(bad), None);
             assert_eq!((r.0, r.2.as_deref()), (1, Some("dom.bind was given a value that is not JSON.")), "{bad:?}");
         }
         let deep = format!("{}{}", "[".repeat(300), "]".repeat(300));
-        assert_eq!(ask(&mut w, 170, section, -1, -1, t(&deep), None).0, 1, "nested past 256 levels");
+        assert_eq!(ask(&mut w, 170, 0, section, -1, t(&deep), None).0, 1, "nested past 256 levels");
         let (_, fragment, ..) = ask(&mut w, 20, DOCUMENT, -1, -1, None, None);
-        assert_eq!(ask(&mut w, 170, fragment, -1, -1, t("{}"), None).0, 1);
+        assert_eq!(ask(&mut w, 170, 0, fragment, -1, t("{}"), None).0, 1);
         let (_, text, ..) = ask(&mut w, 19, DOCUMENT, -1, -1, t("x"), None);
-        assert_eq!(ask(&mut w, 170, text, -1, -1, t("{}"), None).0, 1);
+        assert_eq!(ask(&mut w, 170, 0, text, -1, t("{}"), None).0, 1);
         let records = std::mem::take(&mut w.records);
         for word in ["onclick", "javascript", "JaVaScRiPt", "alert"] {
             assert!(!records.contains(word), "{word} reached the page: {records}");
@@ -3707,7 +3708,7 @@ mod tests {
                     changed += 1;
                 }
                 let _ = std::mem::take(&mut w.records);
-                let (status, _, message, _) = ask(&mut w, 170, root, -1, -1, t(&text), None);
+                let (status, _, message, _) = ask(&mut w, 170, 0, root, -1, t(&text), None);
                 runs += 1;
                 assert_eq!(status == 0, expected.is_ok(), "round {round}: {text} gave {status} {message:?} on {:#?}", snapshot(&w, r));
                 if status != 0 {
