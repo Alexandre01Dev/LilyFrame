@@ -73,16 +73,24 @@ pub fn category(name: &CStr) -> i32 {
     api().map_or(0, |a| unsafe { (a.category)(name.as_ptr()) })
 }
 
+/// A category made once, and only once the black box records (asked before [`install`], it is 0 and asked again).
+fn cached(cell: &OnceLock<i32>, name: &CStr) -> i32 {
+    if api().is_none() {
+        return 0;
+    }
+    *cell.get_or_init(|| category(name))
+}
+
 /// "froglight": the frame's phases.
 pub fn host() -> i32 {
     static CAT: OnceLock<i32> = OnceLock::new();
-    *CAT.get_or_init(|| category(c"froglight"))
+    cached(&CAT, c"froglight")
 }
 
 /// "scripts": what the page's scripts did inside a frame (timers, tasks, handlers).
 pub fn scripts() -> i32 {
     static CAT: OnceLock<i32> = OnceLock::new();
-    *CAT.get_or_init(|| category(c"scripts"))
+    cached(&CAT, c"scripts")
 }
 
 /// A span on this thread until the guard is dropped (an early return or a panic ends it too).
@@ -181,7 +189,7 @@ pub fn set_thread_name(name: &CStr) {
     }
 }
 
-/// Asks for a report; `wait_ms` > 0 waits for it (a panic, before the process ends). True when asked.
+/// Asks for a report; `wait_ms` > 0 waits for it. True when asked.
 pub fn report(reason: &str, wait_ms: i32) -> bool {
     api().is_some_and(|a| {
         let reason = c_string(reason);
@@ -189,8 +197,25 @@ pub fn report(reason: &str, wait_ms: i32) -> bool {
     })
 }
 
-/// The panic hook: the panic's message and place as an error line, a report written (3 s at most), then the hook that
-/// was there before (which prints it). Installed once.
+/// Waits (`wait_ms` at most) for the reports already asked to be written: a process about to end after a panic.
+pub fn flush(wait_ms: i32) {
+    if let Some(a) = api() {
+        unsafe { (a.report)(std::ptr::null(), wait_ms) };
+    }
+}
+
+/// Runs `main` and, when a panic ends it, waits for the panic's report (3 s at most) before the panic goes on: the
+/// hook only asks for it, as a panic caught further down (`catch_unwind` around a DOM call) must not wait.
+pub fn guard_main(main: impl FnOnce()) {
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(main)) {
+        flush(3000);
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// The panic hook: the panic's message and place as an error line, a report asked (written by the engine's thread; a
+/// panic that ends the process waits for it in [`guard_main`]), then the hook that was there before (which prints
+/// it). Installed once.
 pub fn install_panic_hook() {
     static DONE: OnceLock<()> = OnceLock::new();
     if !enabled() || DONE.set(()).is_err() {
@@ -208,7 +233,7 @@ pub fn install_panic_hook() {
         let thread = std::thread::current().name().unwrap_or("?").to_string();
         let line = format!("panic in thread {thread}{place}: {what}");
         log(3, &line);
-        // A report for the first panic of ten seconds (a panic caught again and again must not wait each time).
+        // A report for the first panic of ten seconds (a panic caught again and again makes one), asked without waiting.
         static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
         let due = LAST.lock().map(|mut last| {
             let due = last.is_none_or(|t| t.elapsed().as_secs() >= 10);
@@ -218,7 +243,7 @@ pub fn install_panic_hook() {
             due
         });
         if due.unwrap_or(false) {
-            report(&format!("panic{place}"), 3000);
+            report(&format!("panic{place}"), 0);
         }
         previous(info);
     }));
@@ -268,6 +293,17 @@ mod tests {
         set_meta(c"app", "x");
         assert!(!report("r", 0));
         assert_eq!(category(c"x"), 0);
+    }
+
+    #[test]
+    fn guard_main_runs_main_and_lets_its_panic_go_on() {
+        let mut ran = false;
+        guard_main(|| ran = true);
+        assert!(ran);
+        let caught = std::panic::catch_unwind(|| guard_main(|| panic!("the panic")));
+        let payload = caught.expect_err("the panic goes on");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"the panic"));
+        flush(10);
     }
 
     #[test]

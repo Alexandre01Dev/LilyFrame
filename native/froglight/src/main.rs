@@ -1129,7 +1129,12 @@ fn space_efficient_malloc() {
     eprintln!("froglight: not restarted with MallocSpaceEfficient ({error}); going on with the default allocator");
 }
 
+/// FrogLight; a panic that ends it waits for its black box report first (blackbox::guard_main).
 fn main() {
+    lilyframe_host::blackbox::guard_main(froglight_main);
+}
+
+fn froglight_main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
     let raw: Vec<String> = process_args();
