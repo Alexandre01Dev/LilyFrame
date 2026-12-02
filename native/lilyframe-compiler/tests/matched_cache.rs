@@ -1,4 +1,4 @@
-//! The cache of computed values (`compute::MatchedCache`, Chromium's MatchedPropertiesCache): an element matched as one
+﻿//! The cache of computed values (`compute::MatchedCache`, Chromium's MatchedPropertiesCache): an element matched as one
 //! before it, under a parent of the same values, takes what that one computed. A page compiled with it, and restyled in
 //! place with it, must be the page compiled without it, node for node; and what it keys on (the parent's values, a
 //! style attribute's text, HTML's presentational hints, `lang`) must keep apart what it should.
@@ -103,6 +103,70 @@ fn the_substitution_budget_runs_out_where_it_would_without_the_cache() {
     assert_same(&with, &without, "past the substitution budget");
     let width = |p: &CompiledPage| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("last")).expect("#last").style.width;
     assert_ne!(width(&with), lilyframe_compiler::ui::UiLength::Points(10.0));
+}
+
+/// A seeded generator (xorshift64*): the same pages on every run.
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[(self.next() % of.len() as u64) as usize]
+    }
+}
+
+/// A random tree of elements alike and not: classes that inherit, ask `inherit`, read variables, set the font size in
+/// em, the language, style attributes, presentational hints.
+fn random_body(r: &mut Seeded, depth: usize) -> String {
+    let mut out = String::new();
+    for _ in 0..(1 + r.next() % 4) {
+        let tag = r.pick(&["div", "p", "span", "b", "td", "img", "li"]);
+        let class = r.pick(&["", "s", "i", "v", "row", "cell", "l", "f", "g"]);
+        let style = r.pick(&["", "", "", " style='color: green'", " style='--c: red'", " style='font-size: 2em'", " style='border-top: 4px solid'", " style='margin-left: 3px'"]);
+        let other = r.pick(&["", "", "", " lang=fr", " lang=en", " width=12", " hidden", " dir=rtl"]);
+        let inner = if depth > 0 && r.next() % 3 != 0 { random_body(r, depth - 1) } else { r.pick(&["a", "b", "", "texte"]).to_string() };
+        if tag == "img" {
+            out += &format!("<img class='{class}'{style}{other}>");
+        } else if tag == "td" {
+            out += &format!("<table><tr><td class='{class}'{style}{other}>{inner}</td><td class='{class}'>{inner}</td></tr></table>");
+        } else if tag == "li" {
+            out += &format!("<ul><li class='{class}'{style}{other}>{inner}</li><li class='{class}'>{inner}</li></ul>");
+        } else {
+            out += &format!("<{tag} class='{class}'{style}{other}>{inner}</{tag}>");
+        }
+    }
+    out
+}
+
+#[test]
+fn random_pages_compile_and_restyle_as_without_the_cache() {
+    // (The fuzz this change asks, seeded: CONSIGNES Â§5 B.)
+    let extra = "<style>.f { font-size: 1.5em; line-height: 1.2 } .g { color: currentcolor; border: 1px solid; margin: var(--m, 1em) } \
+                 body.moving .cell, body.moving .s { padding: 3px } [lang=fr] .g { font-style: italic }</style>";
+    let mut r = Seeded(0x9e37_79b9_7f4a_7c15);
+    for page in 0..120 {
+        let body = random_body(&mut r, 4);
+        let text = text(&format!("{extra}{body}"));
+        assert_same(&compiled(&text, true), &compiled(&text, false), &format!("page {page}: {body}"));
+        // Restyled in place with the cache, as the page compiled again without it.
+        set_matched_cache(Some(true));
+        let mut restyled = compile_dom(html::parse_with(&text, false, true), options());
+        let b = restyled.dom.find_by_id(DOCUMENT, "b").unwrap();
+        let class = if r.next() % 2 == 0 { "moving" } else { "s" };
+        let done = restyled.restyle_attributes(&[(b, "class".to_string(), Some(class.to_string()))]);
+        set_matched_cache(Some(false));
+        if done.is_some() {
+            let fresh = compile_dom(restyled.dom.clone(), options());
+            assert_same(&restyled, &fresh, &format!("page {page} restyled: {body}"));
+        }
+        set_matched_cache(None);
+    }
 }
 
 #[test]
