@@ -333,6 +333,30 @@ macro_rules! engine {
                         find(b"font_cluster_advance\0")
                             .map(|p| std::mem::transmute::<*mut c_void, lilyframe_host::clusters::AdvanceFn>(p)),
                     );
+                    // The black box (FrogEngine-CPP engine_trace.cpp, feat/boite-noire on): all its exports, or none.
+                    {
+                        use lilyframe_host::blackbox as bb;
+                        macro_rules! sym {
+                            ($n:literal, $t:ty) => {
+                                find(concat!($n, "\0").as_bytes()).map(|p| std::mem::transmute::<*mut c_void, $t>(p))
+                            };
+                        }
+                        if let (Some(enabled), Some(category), Some(begin), Some(end), Some(complete), Some(instant), Some(counter), Some(log), Some(set_meta), Some(set_thread_name), Some(report)) = (
+                            sym!("frog_trace_enabled", bb::EnabledFn),
+                            sym!("frog_trace_category", bb::CategoryFn),
+                            sym!("frog_trace_begin", bb::BeginFn),
+                            sym!("frog_trace_end", bb::EndFn),
+                            sym!("frog_trace_complete", bb::CompleteFn),
+                            sym!("frog_trace_instant", bb::InstantFn),
+                            sym!("frog_trace_counter", bb::CounterFn),
+                            sym!("frog_trace_log", bb::LogFn),
+                            sym!("frog_trace_set_meta", bb::MetaFn),
+                            sym!("frog_trace_set_thread_name", bb::ThreadNameFn),
+                            sym!("frog_trace_report", bb::ReportFn),
+                        ) {
+                            bb::install(bb::Exports { enabled, category, begin, end, complete, instant, counter, log, set_meta, set_thread_name, report });
+                        }
+                    }
                     let engine = Engine {
                         optional,
                         $($name: {

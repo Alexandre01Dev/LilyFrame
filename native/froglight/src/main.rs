@@ -13,6 +13,15 @@
 //!             [--app-name <name>] [--app-id <id>] [--icon <file.png>]…
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
+// What this crate prints with `eprintln!`/`println!` (the diagnostic switches' lines, the profilers' reports) is also
+// kept by the engine's black box (lilyframe_host::blackbox): these shadow the std macros in every module below.
+macro_rules! eprintln {
+    ($($arg:tt)*) => { ::lilyframe_host::lf_eprintln!($($arg)*) };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { ::lilyframe_host::lf_println!($($arg)*) };
+}
+
 mod app;
 // (The attribute below is cpuprof's: a module added above it must not take it, or FrogLight stops building elsewhere.)
 mod batch;
@@ -1347,6 +1356,15 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
     script_input(world, scripts, view, Input::Move(at, 0));
 }
 
+/// The user's pointer moved (a batch's moves, coalesced): to the page's DOM first, then to the view (a drag the page took
+/// ends the view's text selection).
+fn give_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, at: (f32, f32), mods: i32) {
+    if script_input(world, scripts, view, Input::Move(at, mods)) {
+        view.cancel_selection_drag();
+    }
+    view.pointer(host, Pointer { kind: PointerKind::Move, x: at.0, y: at.1, button: 0, notches: 0.0, shift: false });
+}
+
 /// The page asked to go elsewhere (`location`): a page of the same site (another one, the same with another query, the
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
@@ -1507,6 +1525,8 @@ fn trace(stage: &str) {
     if memmap::on() {
         memmap::mark(stage);
     }
+    // The black box: each start-up stage a marker on the timeline (the page's load, in the report).
+    lilyframe_host::blackbox::instant(lilyframe_host::blackbox::PAGE, c"stage", Some(stage));
     if std::env::var_os("FROGLIGHT_TRACE_MEMORY").is_some() {
         let (ws, private) = sys::memory();
         eprintln!("trace: {stage}: working set {}, private {}", sys::mb(ws), sys::mb(private));
@@ -1525,6 +1545,14 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     let path = engine::find()
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
+    // The black box (the engine's): a panic writes a report; the report names this build and the page.
+    {
+        use lilyframe_host::blackbox as bb;
+        bb::install_panic_hook();
+        bb::set_meta(c"lilyframe.commit", option_env!("LILYFRAME_COMMIT").unwrap_or("unknown"));
+        bb::set_meta(c"page", bundle);
+        bb::set_thread_name(c"main");
+    }
     // A worker on its own thread wakes the loop with its news (outside Windows, through the engine's event wait).
     crate::js::set_post_empty_event(e.optional.window_post_empty_event);
 
@@ -2275,6 +2303,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         if target.is_none() {
             // A window resized while the events are polled is drawn from the resize callback (see `on_resize`).
             let mut redraw = || {
+                let frame_t = Instant::now();
                 let (mut fw, mut fh, mut ww, mut wh) = (0, 0, 0, 0);
                 unsafe {
                     (e.window_get_framebuffer_size)(window, &mut fw, &mut fh);
@@ -2351,6 +2380,22 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     shots.take(e, fw, fh, 1_000_000 + live);
                 }
                 unsafe { (e.render_swap_buffers)(window) };
+                // The black box: a live resize frame and its phases (a slow size is a slow frame).
+                {
+                    use lilyframe_host::blackbox as bb;
+                    if bb::enabled() {
+                        let now = Instant::now();
+                        let complete = |name: &std::ffi::CStr, from: Instant, to: Instant| {
+                            bb::complete(bb::host(), name, ms_since(from, to));
+                        };
+                        complete(c"resize: scripts", t0, t_scripts);
+                        complete(c"resize: view (style, layout, display list)", t_scripts, t_view);
+                        complete(c"resize: swap chain", t_view, t_begin);
+                        complete(c"resize: paint", t_begin, t_draw);
+                        complete(c"resize: present", t_draw, now);
+                        bb::complete(bb::FRAME, c"frame (live resize)", ms_since(frame_t, now));
+                    }
+                }
                 // What is on screen now: the main loop's next frame, which the resize wakes, draws only what differs.
                 LIVE_PICTURE.with(|p| p.set(Some(picture_key(&list, fw, fh, scale * view.pinch_scale().0))));
                 if trace_times {
@@ -2530,9 +2575,12 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         let mut index = 0;
         while index < events.len() {
             let ev = events[index];
+            // The batch's last move before any other event, to the page and then to the view, as at the batch's end: given
+            // to the page alone, the view kept the pointer where it was before the moves (its hover, its cursor, the point
+            // a wheel's box was found at and the hover found again after it), until a move came last in a batch.
             if moved && !matches!(ev, Event::Move(..)) {
                 moved = false;
-                script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods));
+                give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
             }
             match ev {
                 Event::Key(key, action, mods) => {
@@ -2575,15 +2623,6 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     }
                 }
                 Event::Button(button, action, mods) => {
-                    if std::mem::take(&mut moved) {
-                        if script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods)) {
-                            view.cancel_selection_drag();
-                        }
-                        view.pointer(
-                            &mut host,
-                            Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
-                        );
-                    }
                     held_mods = mods;
                     // Over the start-up snapshot: a press would land on the page being built under it, unseen.
                     if splash.is_some() {
@@ -2868,13 +2907,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             index += 1;
         }
         if moved {
-            if script_input(&mut world, &mut scripts, &mut view, Input::Move(inspector.page_point(pointer), held_mods)) {
-                view.cancel_selection_drag();
-            }
-            view.pointer(
-                &mut host,
-                Pointer { kind: PointerKind::Move, x: inspector.page_point(pointer).0, y: inspector.page_point(pointer).1, button: 0, notches: 0.0, shift: false },
-            );
+            give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
         }
         if electron_start.is_some() && view.zoom() != zoom_before {
             let level = (view.zoom() as f64).ln() / 1.2f64.ln();
@@ -2933,6 +2966,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         }
         let now = Instant::now();
         times.input += ms_since(input_started, now);
+        lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"input", ms_since(input_started, now));
         if let Some(stats) = window_stats.as_mut().filter(|s| s.due(now)) {
             let (layer_targets, layer_target_bytes) = renderer.target_stats();
             let gpu = window_stats::Gpu {
@@ -3345,6 +3379,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             }
         }
         times.steps += ms_since(steps_started, Instant::now());
+        lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"steps", ms_since(steps_started, Instant::now()));
         if args.self_test {
             self_test(&mut test, &view, &title, view.frames);
         }
@@ -3497,6 +3532,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         }
         let view_started = Instant::now();
         times.scripts += ms_since(frame_started, view_started);
+        lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"scripts", ms_since(frame_started, view_started));
         // The WebContentsViews' pages' turn: their scripts, what their main process asked of them.
         if let Some(v) = view_pages.as_mut() {
             v.before_frame(&mut host);
@@ -3531,6 +3567,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             }
         }
         times.view += ms_since(view_started, Instant::now());
+        lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"view (style, layout, display list)", ms_since(view_started, Instant::now()));
         let nodes = view.page.nodes.len();
         if nodes != structure.0 {
             structure = (nodes, Instant::now());
@@ -3626,7 +3663,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         if hidden_window || unseen {
             last_frame = Instant::now();
             skipped += 1;
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, None);
+            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
             continue;
         }
         let drawn_anyway = capture.is_some()
@@ -3640,7 +3677,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             last_frame = Instant::now();
             skipped += 1;
             unchanged_frames += 1;
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, None);
+            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
             if !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
                 eprintln!("frame {}: the picture on screen, not drawn again", view.frames);
             }
@@ -3681,7 +3718,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 None => {
                     last_frame = Instant::now();
                     skipped += 1;
-                    frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, None);
+                    frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
                     continue;
                 }
             },
@@ -3720,6 +3757,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             unsafe { (e.engine_bind_window_framebuffer)(window) };
         }
         times.draw += ms_since(draw_started, Instant::now());
+        lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"paint", ms_since(draw_started, Instant::now()));
         if let Some(b) = bench.as_mut()
             && b.started
         {
@@ -3848,7 +3886,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         if slow_presents.presented(Instant::now()) {
             spares_due = true;
         }
-        frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, Some(ms_since(present_started, Instant::now())));
+        lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"present", ms_since(present_started, Instant::now()));
+        frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, Some(ms_since(present_started, Instant::now())));
         if view.frames == 1 {
             trace("first frame presented");
         }
@@ -3928,7 +3967,18 @@ struct FrameTimes {
 
 /// A frame done (`present`: None for one not drawn): told to FROGLIGHT_STATS's file and FROGLIGHT_TRACE_TIMES's line, its
 /// times then counted from zero again.
-fn frame_done(times: &mut FrameTimes, stats: &mut Option<window_stats::WindowStats>, trace: bool, frame: u64, started: Instant, present: Option<f64>) {
+fn frame_done(
+    times: &mut FrameTimes,
+    stats: &mut Option<window_stats::WindowStats>,
+    trace: bool,
+    frame: u64,
+    started: Instant,
+    frame_start: Instant,
+    present: Option<f64>,
+) {
+    // The black box: the frame from its input to its present (or to the decision not to draw it), less nothing: a
+    // frame longer than FROG_TRACE_HITCH_MS has the engine write a report, its phases above naming what was slow.
+    lilyframe_host::blackbox::complete(lilyframe_host::blackbox::FRAME, c"frame", ms_since(frame_start, Instant::now()));
     if let Some(s) = stats.as_mut() {
         let t = &*times;
         let sample = window_stats::Frame { number: frame, events: t.events, input: t.input, steps: t.steps, scripts: t.scripts, view: t.view, draw: t.draw, present };
@@ -3962,6 +4012,7 @@ impl FrameTimes {
             self.view
         );
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
+        lilyframe_host::blackbox::log(1, line.trim_end());
         *self = FrameTimes::default();
     }
 }

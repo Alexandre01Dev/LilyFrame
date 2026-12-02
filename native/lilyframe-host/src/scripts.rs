@@ -1470,6 +1470,7 @@ impl Scripts {
 
     /// The frame's turn: the timers due by now (requestAnimationFrame among them), what they changed applied.
     pub fn frame(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"scripts: frame (timers, tasks, changes)");
         // The screen's scale or the page's zoom changed (the window moved to another screen, a zoom step): its
         // devicePixelRatio, its resolution media queries and a resize event, as a browser's.
         if view.device_pixel_ratio() != self.viewport.2 {
@@ -1596,6 +1597,7 @@ impl Scripts {
     /// run): the scripts given the new viewport and run at once, its resize event and then the animation frame it asks
     /// for (where VS Code lays its parts out), as a browser lays a page out while its window is resized.
     pub fn resize_now(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
+        let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"scripts: resize");
         self.viewport(world, view, width, height);
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         self.call(world, view, "__lily_pump", &format!("{now:.3}"));
@@ -1679,6 +1681,7 @@ impl Scripts {
         y: f32,
         button: u32,
     ) -> bool {
+        let _bb = crate::blackbox::span_named(crate::blackbox::scripts(), || format!("handler: {kind}"));
         self.sync_view_rebase(view);
         let target = {
             let data = self.data.borrow();
@@ -1753,6 +1756,7 @@ impl Scripts {
     /// with its `key`, `code` and `keyCode` (VS Code's keybindings read them); true when the page cancelled it or its
     /// default action (typing in a text control, Tab…) took it: the host does nothing more with it.
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
+        let _bb = crate::blackbox::span_named(crate::blackbox::scripts(), || format!("handler: {}", k.kind));
         if k.kind == "keydown" && k.key != "Escape" {
             self.data.borrow_mut().activate();
             // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert; V by its place too (KeyV), for a layout whose key
@@ -1820,6 +1824,7 @@ impl Scripts {
         mods: i32,
         delta: (f64, f64),
     ) -> bool {
+        let _bb = crate::blackbox::span_named(crate::blackbox::scripts(), || format!("handler: {kind}"));
         self.sync_view_rebase(view);
         let target = {
             let data = self.data.borrow();
@@ -1956,6 +1961,7 @@ impl Scripts {
 
     /// A page compiled in the process compiled again, for the window as it is now, and shown in place of the old.
     fn recompile(&mut self, view: &mut View) {
+        let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"recompile");
         self.sync_view_rebase(view);
         let Some(live) = self.live.as_mut() else { return };
         let compiled = crate::live::recompile_into(live, view, &self.data.borrow().node_element);
