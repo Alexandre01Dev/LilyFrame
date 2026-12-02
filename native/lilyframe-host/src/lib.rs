@@ -5,6 +5,17 @@
 //! `ffi` (`include/lilyframe_host.h`), becoming a thin layer over it.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+// What this crate prints with `eprintln!`/`println!` (the diagnostic switches' lines) is also kept by the engine's
+// black box (blackbox.rs): these shadow the std macros in every module below.
+macro_rules! eprintln {
+    ($($arg:tt)*) => { $crate::lf_eprintln!($($arg)*) };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { $crate::lf_println!($($arg)*) };
+}
+
+pub mod blackbox;
+
 pub mod app_window;
 pub mod approvals;
 pub mod bundle;
