@@ -2559,6 +2559,8 @@ mod tests {
             ("style", "background: url(javascript:x)"),
             ("style", "width: expression (alert(1))"),
             ("style", "behavior : url(x.htc)"),
+            ("style", "background: url(VBScript:x)"),
+            ("style", "-MOZ-binding: url(x.xml#b)"),
             ("1a", "x"),
             ("a b", "x"),
         ] {
@@ -2835,6 +2837,51 @@ mod tests {
         // Beside the body, in the root: as a browser takes it.
         let (_, div, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
         assert_eq!(ask(&mut w, 59, handle(6), div, -1, None, None).0, 0);
+    }
+
+    /// Handles past an i32 do not wrap onto a node; the selector's length, the listeners, the message listeners and
+    /// the change records of one turn are bounded, each failing closed at its bound and not before.
+    #[test]
+    fn the_other_bounds_hold() {
+        let mut w = world(PAGE);
+        let div = handle(7);
+        for h in [(1 << 32) + div, div - (1 << 32), (1 << 31) + 1, i64::MIN, i64::MAX] {
+            assert_eq!(ask(&mut w, 40, h, -1, -1, None, None).0, 2, "textContent of {h:#x}");
+        }
+        let at = "a".repeat(MAX_SELECTOR);
+        assert_eq!(ask(&mut w, 11, DOCUMENT, -1, -1, t(&at), None).0, 0, "a selector of {MAX_SELECTOR} bytes");
+        assert_eq!(ask(&mut w, 11, DOCUMENT, -1, -1, t(&format!("{at}a")), None).0, 1, "one byte longer");
+        // Listeners: 512 a target (each target's list is searched for the same one at each addition).
+        let mut targets = Vec::new();
+        for _ in 0..MAX_DOM_LISTENERS / 512 {
+            targets.push(ask(&mut w, 13, DOCUMENT, -1, -1, t("i"), None).1);
+        }
+        for (i, &target) in targets.iter().enumerate() {
+            for l in 0..512 {
+                assert_eq!(ask(&mut w, 30, target, (i * 512 + l) as i64 + 1, 0, t("click"), None).0, 0);
+            }
+        }
+        assert_eq!(ask(&mut w, 30, div, 1, 0, t("click"), None).0, 3, "listener {}", MAX_DOM_LISTENERS + 1);
+        assert_eq!(ask(&mut w, 31, targets[0], 1, 0, t("click"), None).0, 0);
+        assert_eq!(ask(&mut w, 30, div, 1, 0, t("click"), None).0, 0, "one removed, one more taken");
+        for i in 0..MAX_DOM_LISTENERS {
+            assert_eq!(ask(&mut w, 6, 0, i as i64 + 1, 0, None, None).0, 0);
+        }
+        assert_eq!(ask(&mut w, 6, 0, 1, 0, None, None).0, 3, "message listener {}", MAX_DOM_LISTENERS + 1);
+        // Change records: texts of 8 MiB set in the page, until the turn's records pass their bound.
+        std::mem::take(&mut w.records);
+        let text = "x".repeat(8 << 20);
+        let mut taken = 0;
+        loop {
+            let status = ask(&mut w, 41, div, -1, -1, t(&text), None).0;
+            if status != 0 {
+                assert_eq!(status, 3);
+                break;
+            }
+            taken += 1;
+            assert!(taken <= MAX_RECORD_BYTES / (8 << 20) + 1, "records past {MAX_RECORD_BYTES} bytes");
+        }
+        assert!(taken >= MAX_RECORD_BYTES / (8 << 20), "refused at {taken}");
     }
 
     #[test]
