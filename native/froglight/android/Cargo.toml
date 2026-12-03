@@ -12,6 +12,9 @@ path = "../src/main.rs"
 
 [dependencies]
 lilyframe_host = { path = "../../lilyframe-host" }
+# The start-up snapshots' folder checked on Unix (the bridge's private_dir.rs, included by ../src/main.rs:
+# openat, O_NOFOLLOW, geteuid).
+libc = "0.2"
 
 [profile.release]
 opt-level = 3
