@@ -21,7 +21,7 @@ export record Trees {
     listed: Bool, forCompare: String?, typing: String?, items: List<TreeItem>, cpu: Bool, promptSelected: Bool
 }
 
-export record Measure { key: String, label: String, text: String, whole: String, selected: Bool, measured: Bool }
+export record Measure { key: String, label: String, text: String, whole: String?, selected: Bool, measured: Bool }
 
 export record Group { key: String, label: String, mb: Float, share: Float }
 
