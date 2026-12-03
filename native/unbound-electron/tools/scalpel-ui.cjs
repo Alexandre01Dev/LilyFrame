@@ -919,6 +919,9 @@ function save(s) {
   const result = { ...scalpel.resultOf(samples, commands, { top: s.top }), taken: new Date(s.a.at).toISOString() };
   for (const [name, [one]] of Object.entries(samples)) result.cases[name].hardware = hardwareSummary(one);
   result.hardwareUnits = HARDWARE_UNITS;
+  // (The pane as it is drawn now: a saved file given back to Scalpel (a path on the command line, o) shows it again
+  // as it was, beside what the report reader says of the cases above. tools/scalpel-report.cjs.)
+  result.pane = { name: s.a.name, view: view({ ...s, message: null, busy: 0 }) };
   const file = s.json || `scalpel-${s.a.name.replace(/[^\w.-]+/g, '-')}-${stamp(s.a.at)}.json`;
   return ask(s, { kind: 'save', file, result });
 }
@@ -1259,6 +1262,8 @@ function actionKey(s, key) {
       return s.mark ? { ...s, mark: null, message: tr('mark cleared') } : s;
     case 's':
       return save(s);
+    case 'o':
+      return openReport(s);
     default:
       return null;
   }
@@ -1306,6 +1311,8 @@ function treesKey(s, key) {
       return screen.forCompare ? s : offerUnbound(s, items[screen.sel]);
     case 'n':
       return screen.forCompare || screen.sel >= items.length ? s : inNewPane(s, slotOf(items[screen.sel]));
+    case 'o':
+      return screen.forCompare ? s : openReport(s);
     case 'left':
     case 'q':
     case 'escape':
@@ -1504,6 +1511,8 @@ function onKey(s, key) {
       return splitKey(s, key);
     case 'unbound':
       return unboundKey(s, key);
+    case 'report':
+      return reportKey(s, key);
     default:
       return s;
   }
@@ -1590,7 +1599,12 @@ function onEvent(s, e) {
     }
     case 'saved':
       return { ...s, message: tr('saved {file}', { file: e.file }) };
+    case 'report':
+    case 'report-ref':
+    case 'report-loading':
+      return onReport(s, e);
     case 'error':
+      if (e.effect === 'report') return { ...s, busy: Math.max(0, s.busy - 1), message: e.message };
       if (e.effect === 'memory') return { ...s, memoryAsked: false, memory: { footprint: {}, gpu: {}, gpuAt: s.now, ...(s.memory || {}), at: s.now }, message: e.message };
       return { ...s, busy: e.effect === 'sample' ? Math.max(0, s.busy - 1) : s.busy, listing: e.effect === 'list' ? false : s.listing, message: e.message };
     case 'open':
@@ -1678,6 +1692,106 @@ const signedMB = (bytes) => {
   return `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`;
 };
 
+// ---- a report: files read in place of a running tree (tools/scalpel-report.cjs, the reader in tools/scalpel-report/) ----
+
+/** A report's title for the crumbs: cut, so that a long reason does not push the bar's tools away. */
+function reportTitle(screen) {
+  const title = String((screen.report && screen.report.title) || tr('report'));
+  return title.length > 48 ? `${title.slice(0, 47)}…` : title;
+}
+
+/** o: the files of a report are asked for (the window's dialog; a terminal has none and says how to give them). */
+function openReport(s, compareWith = null) {
+  return ask({ ...s, message: null }, { kind: 'open-report', compareWith });
+}
+
+/**
+ * A report read (`report`: { report, sources, paths }, scalpel-report.cjs's load or compare) is a screen over the one
+ * shown; a line it points to chosen (`report-ref`) is shown under the bar, chosen again hidden.
+ */
+function onReport(s, e) {
+  if (e.type === 'report-loading') return { ...s, busy: s.busy + 1, message: null };
+  if (e.type === 'report') {
+    const loaded = e.loaded;
+    if (!loaded || !loaded.report || !Array.isArray(loaded.report.sections)) return { ...s, busy: Math.max(0, s.busy - 1), message: tr('the report could not be read') };
+    return push({ ...s, busy: Math.max(0, s.busy - 1) }, { name: 'report', report: loaded.report, sources: loaded.sources || {}, paths: loaded.paths || [], compared: Boolean(e.compared), sel: null });
+  }
+  const screen = here(s);
+  if (screen.name !== 'report') return s;
+  const file = Number(e.file);
+  const line = Number(e.line);
+  if (!Number.isInteger(file) || !Number.isInteger(line) || !screen.report.files[file]) return s;
+  const same = screen.sel && screen.sel.file === file && screen.sel.line === line;
+  return patchHere(s, { sel: same ? null : { file, line } });
+}
+
+function reportKey(s, key) {
+  const screen = here(s);
+  if (key === 'escape' && screen.sel) return patchHere(s, { sel: null });
+  if (BACK.has(key) || key === 'left') return pop(s);
+  if (key === 'o') return openReport(s);
+  if (key === 'c' && !screen.compared && !screen.report.pane) return openReport(s, screen.paths);
+  return s;
+}
+
+/** A ref with what the page shows of it: the file's name, and the line's text when it was kept. */
+function refView(screen, ref) {
+  const file = screen.report.files[ref.file];
+  return { file: ref.file, line: ref.line, name: file ? file.name : '', text: screen.sources[`${ref.file}:${ref.line}`] ?? null };
+}
+
+/**
+ * A report's screen. A saved pane's is the view it was saved with, drawn as it was drawn live (its crumbs, keys and
+ * status this screen's: nothing in it is sampled again); any other report's is `report`: its files, the reader's
+ * notes, its sections, the line chosen.
+ */
+function reportScreen(s, v) {
+  const screen = here(s);
+  const r = screen.report;
+  const pane = r.pane && typeof r.pane === 'object' && typeof r.pane.screen === 'string' && r.pane.screen !== 'report' ? r.pane : null;
+  const saved = (r.sections.find((x) => x.id === 'summary') || { statements: [] }).statements.map((st) => st.text);
+  if (pane) return { ...pane, lang: v.lang, crumbs: v.crumbs, keys: v.keys, message: v.message, status: { ...(pane.status || {}), busy: v.status.busy, auto: false, saved: true }, saved: { title: r.title, summary: saved } };
+  const refs = (list) => (list || []).map((ref) => refView(screen, ref));
+  v.report = {
+    title: r.title,
+    subtitle: r.subtitle,
+    compared: screen.compared,
+    labels: { lines: tr('lines') },
+    files: r.files.map((f) => ({ name: f.name, kind: f.kind, size: f.size, lines: f.lines })),
+    notes: r.notes.map((n) => ({ level: n.level, text: n.text, ...refView(screen, n) })),
+    sections: r.sections.map((section) => ({
+      id: section.id,
+      title: section.title,
+      statements: section.statements.map((st) => ({ text: st.text, tone: st.tone, refs: refs(st.refs) })),
+      tables: section.tables.map((table) => ({
+        title: table.title,
+        columns: table.columns,
+        // (How wide each column is drawn: figures, a short text (a time, a level), or a text that takes what is left.)
+        kinds: table.columns.map((_, i) => (table.numeric[i] ? 'num' : String(table.columns[i]).length <= 14 && table.rows.every((row) => String(row.cells[i] ?? '').length <= 14) ? 'short' : 'wide')),
+        bars: table.rows.some((row) => row.share >= 0),
+        more: table.more,
+        rows: table.rows.map((row) => ({ cells: row.cells, share: Math.max(0, Math.min(100, Math.round(row.share / 10))), tone: row.tone, depth: row.depth, refs: refs(row.refs) })),
+      })),
+      series: section.series.map((series) => ({ name: series.name, first: series.first, highest: series.highest, last: series.last, change: series.change, spark: reportSpark(series.values), refs: refs(series.refs) })),
+    })),
+    sel: screen.sel ? refView(screen, screen.sel) : null,
+  };
+  // (The line chosen is said where a pane says things: under its bar, above what scrolls.)
+  if (v.report.sel) v.message = `${v.report.sel.name}:${v.report.sel.line}${v.report.sel.text === null ? '' : `   ${v.report.sel.text}`}`;
+  return v;
+}
+
+/** A series' values as heights from 0 to 100, at most 60 of them, for the page's bars. */
+function reportSpark(values) {
+  const list = Array.isArray(values) ? values.filter((x) => typeof x === 'number' && Number.isFinite(x)) : [];
+  if (!list.length) return [];
+  const step = Math.ceil(list.length / 60);
+  const kept = list.filter((_, i) => i % step === 0 || i === list.length - 1);
+  const lo = Math.min(...kept);
+  const hi = Math.max(...kept);
+  return kept.map((x) => (hi > lo ? Math.round(((x - lo) / (hi - lo)) * 100) : 50));
+}
+
 function crumbs(s) {
   const out = [];
   for (const screen of s.screens) {
@@ -1692,6 +1806,7 @@ function crumbs(s) {
     else if (screen.name === 'compare') out.push(tr('with {name}', { name: s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…' }));
     else if (screen.name === 'split') out.push(tr('split view'));
     else if (screen.name === 'unbound') out.push(tr('{app} on unbound-electron', { app: screen.target.app }));
+    else if (screen.name === 'report') out.push(screen.compared ? tr('comparison') : reportTitle(screen));
   }
   return out;
 }
@@ -1711,6 +1826,7 @@ function keysOf(s) {
         ['p', tr('type a pid')],
         ['s', tr('pick processes')],
         ['r', tr('list again')],
+        ...(!screen.forCompare ? [['o', tr('open a report')]] : []),
         ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', tr('unbound (experimental)')]] : []),
         ...(s.panes && !screen.forCompare && screen.sel < choices(s).length ? [['n', tr('open in a new pane')]] : []),
         lang,
@@ -1739,6 +1855,7 @@ function keysOf(s) {
         ...(s.panes ? [['n', tr('new pane')]] : []),
         ...(unboundOffered(s.a) && !s.a.gone ? [['x', tr('unbound (experimental)')]] : []),
         ...sampling,
+        ['o', tr('open a report')],
         lang,
         ['q', tr('back')],
       ];
@@ -1773,6 +1890,8 @@ function keysOf(s) {
       const change = !onText ? ['←→', tr('its value')] : fromOption(s, id) ? null : ['→', agent ? tr('type it') : tr('type them')];
       return [['↑↓', tr('a setting')], change, ['0', tr('defaults')], [onText ? 'x' : '⏎', tr('start')], lang, ['q', tr('cancel')]].filter(Boolean);
     }
+    case 'report':
+      return [...(screen.sel ? [['esc', tr('hide the line')]] : []), ['o', tr('open a report')], ...(screen.compared || screen.report.pane ? [] : [['c', tr('compare with…')]]), lang, ['q', s.screens.length === 1 ? tr('quit') : tr('back')]];
     default:
       return [];
   }
@@ -2480,6 +2599,7 @@ function viewIn(s) {
   else if (screen.name === 'compare') v.compare = compareView(s);
   else if (screen.name === 'split') v.split = splitView(s);
   else if (screen.name === 'unbound') v.unbound = unboundView(s);
+  else if (screen.name === 'report') return reportScreen(s, v);
   return v;
 }
 
@@ -2935,6 +3055,8 @@ function renderIn(v, { height = 0, cols = 0 } = {}) {
   else if (v.compare) part = { body: [...(v.compare.unbound ? runLines(v.compare.unbound, cols) : []), ...(v.compare.loading ? [`  ${v.compare.waiting}`] : v.compare.lines)], selected: -1 };
   else if (v.split) part = splitBody(v.split, cols);
   else if (v.unbound) part = unboundBody(v.unbound, cols);
+  // (A report, as `scalpel read` writes it: its top, as far as the terminal is high.)
+  else if (v.report) part = { body: require('./scalpel-report.cjs').textOf(v.report).split('\n').map((l) => `  ${l}`), selected: -1 };
   const foot = ['', ...wrapKeys(v.keys, (cols || 120) - 4)];
   let body = part.body;
   if (height > 0 && head.length + body.length + foot.length > height) {
@@ -3078,6 +3200,17 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
     case 'copy':
       copyText(effect.text).catch(failed('copy'));
       break;
+    case 'load-report': {
+      // (Files read as a report, or two sets of them compared: tools/scalpel-report.cjs.)
+      const reports = require('./scalpel-report.cjs');
+      const reading = effect.compareWith ? reports.compare(effect.compareWith, effect.paths) : reports.load(effect.paths);
+      reading.then((loaded) => dispatch({ type: 'report', loaded, compared: Boolean(effect.compareWith) }), failed('report'));
+      break;
+    }
+    case 'open-report':
+      // (The window asks for the files with the system's dialog (scalpel-window/main.cjs); a terminal has none.)
+      dispatch({ type: 'error', effect: 'report', message: tr('give the files to read on the command line: scalpel <file or folder>…') });
+      break;
     default:
       break;
   }
@@ -3112,7 +3245,7 @@ function keyName(str, key = {}) {
  * app's own "User agent" setting; an empty one, LilyFrame's own. The value is the user's: none is offered.
  */
 function parseMenu(argv) {
-  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null, userAgent: null };
+  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null, userAgent: null, reports: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--menu') o.window = false;
@@ -3140,7 +3273,11 @@ function parseMenu(argv) {
       const given = a === '--user-agent' ? argv[++i] : a.slice('--user-agent='.length);
       if (given === undefined || given.startsWith('--')) throw new Error("--user-agent needs a value (an empty one: LilyFrame's own)");
       o.userAgent = runSettings.textOf(runSettings.USER_AGENT.id, given).trim();
-    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --v3, --pid, --every, --json, --top, --theme, --lang, --user-agent)`);
+    } else if (!a.startsWith('--') && a !== '') {
+      // (A path: a trace, logs, a black box report's folder or files, a Scalpel export: read as a report,
+      // tools/scalpel-report.cjs. Several paths are one report.)
+      o.reports.push(a);
+    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --v3, --pid, --every, --json, --top, --theme, --lang, --user-agent, and the paths of files to read as a report)`);
   }
   return o;
 }
@@ -3207,6 +3344,11 @@ function runTerminal(options = {}) {
     timer = setInterval(() => dispatch({ type: 'tick', now: Date.now() }), 1000);
     dispatch(options.pid ? { type: 'open', pid: options.pid } : 'r');
     if (options.pid) perform({ kind: 'list' }, dispatch);
+    // (The command line's paths: a report over the running trees.)
+    if (options.reports && options.reports.length) {
+      dispatch({ type: 'report-loading' });
+      perform({ kind: 'load-report', paths: options.reports }, dispatch);
+    }
   });
 }
 

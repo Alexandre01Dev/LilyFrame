@@ -51,7 +51,8 @@ export record Note { level: Int, text: String, file: Int, line: Int }
 
 /// A file given to the reader. `kind` is what its content was recognised as: "trace", "logs", "json-logs",
 /// "black-box-summary", "black-box-marker", "scalpel-export", "memory-map", "heap-profile", "window-stats" or
-/// "unknown". `state` holds [clock, offset, tied (1 when the offset was found), the time the file's times end at].
+/// "unknown". `state` holds [clock, offset, tied (1 when the offset was found), the time the file's times end at,
+/// the time they start at].
 export record FileRead { name: String, kind: String, size: Int, lines: Int, state: List<Int> }
 
 /// A zone of a trace: something that began and ended on a thread.

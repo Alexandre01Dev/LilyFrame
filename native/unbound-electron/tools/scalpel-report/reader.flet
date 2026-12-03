@@ -79,7 +79,7 @@ export fun addFile(bag: m.Bag, name: String, text: String) {
     const size = text.length;
     var total = 0;
     for (f in bag.files) { total = total + f.size; }
-    var state: List<Int> = [0, 0, 0, 0];
+    var state: List<Int> = [0, 0, 0, 0, 0];
     if (size > m.MAX_FILE()) {
         bag.files.add(m.FileRead(name: shown, kind: "too-large", size: size, lines: 0, state: state));
         m.note(bag, m.ERROR(), "the file holds " + megabytes(size) + " of text, more than the " + megabytes(m.MAX_FILE()) + " read from one file: it is not read", file, 0);
@@ -310,7 +310,8 @@ export fun tie(bag: m.Bag) {
             if (window <= 0) { window = bag.files[i].state[3]; }
             tied(bag, i, end - window);
         } else if (clock == m.RELATIVE() && best == m.RELATIVE() && (i == firstTrace || firstTrace < 0)) {
-            tied(bag, i, 0);
+            // No clock anywhere: times are counted from the trace's first event.
+            tied(bag, i, 0 - bag.files[i].state[4]);
             firstTrace = i;
         }
     }

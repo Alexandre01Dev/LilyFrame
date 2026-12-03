@@ -57,6 +57,7 @@ export fun readTrace(bag: m.Bag, doc: s.Doc, root: Int, file: Int) {
     var notObjects = 0;
     var full = false;
     var lastTs = 0;
+    var firstTs = t.MAX();
     var e = s.firstOf(doc, events);
     while (e >= 0) {
         const ev = e;
@@ -76,6 +77,7 @@ export fun readTrace(bag: m.Bag, doc: s.Doc, root: Int, file: Int) {
         const ts = whole(doc, s.member(doc, ev, "ts"));
         const args = s.member(doc, ev, "args");
         if (ts > lastTs) { lastTs = ts; }
+        if (ph != "M" && ts < firstTs) { firstTs = ts; }
         if (ph == "X") {
             const dur = whole(doc, s.member(doc, ev, "dur"));
             if (t.add(ts, dur) > lastTs) { lastTs = t.add(ts, dur); }
@@ -160,10 +162,11 @@ export fun readTrace(bag: m.Bag, doc: s.Doc, root: Int, file: Int) {
     if (file >= 0 && file < bag.files.length) {
         bag.files[file].state[0] = m.RELATIVE();
         bag.files[file].state[3] = lastTs;
+        if (firstTs < t.MAX()) { bag.files[file].state[4] = firstTs; }
     }
     if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_EVENTS()) + " trace events: the rest is not read", file, s.lineAt(doc, e)); }
     if (left > 0) { m.note(bag, m.INFO(), str(left) + " zones begin and never end: they are shown open, to the trace's end", file, 0); }
     if (unmatched > 0) { m.note(bag, m.INFO(), str(unmatched) + " zone ends have no beginning: left out", file, 0); }
     if (skipped > 0) { m.note(bag, m.INFO(), str(skipped) + " events of other kinds (flows, async, samples) are not read", file, 0); }
-    if (notObjects > 0) { m.note(bag, m.WARN(), str(notObjects) + " entries of the ev list are not objects: left out", file, 0); }
+    if (notObjects > 0) { m.note(bag, m.WARN(), str(notObjects) + " entries of the event list are not objects: left out", file, 0); }
 }

@@ -173,7 +173,7 @@ export fun readTextLogs(bag: m.Bag, doc: s.Doc, file: Int) {
 /// Returns [clock, time].
 fun timeOf(doc: s.Doc, v: Int): List<Int> {
     var out: List<Int> = [];
-    if (v >= 0 && s.isString(doc, v) && !s.numeric(doc, v)) {
+    if (v >= 0 && s.isString(doc, v)) {
         const written = s.textOf(doc, v, 64);
         const stamp = t.readStamp(written, 0);
         if (stamp.ok) {

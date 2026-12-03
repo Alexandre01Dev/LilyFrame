@@ -761,3 +761,47 @@
   .keys .hk { padding: 1px; border-radius: 5px; display: inline-flex; }
   .keys .hint > * { margin-right: 2px; }
   .keys .hint > :last-child { margin-right: 5px; }
+
+  /* ---- a report: files read in place of a running tree (reportview.flet) ---- */
+  .rhead .rtitle { font-size: 15px; }
+  .rfiles { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+  .rfile { display: flex; align-items: baseline; gap: 6px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); font-size: 12px; }
+  .rfile .rkind { color: var(--accent); }
+  .rnotes { padding-top: 0; }
+  .rnote, .rst { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; }
+  .rnote .rtext, .rst .rtext { flex: 1; min-width: 0; }
+  .rst .rdot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--line); align-self: center; }
+  .rst.tone-info .rdot { background: var(--accent); }
+  .rst.tone-warning .rdot { background: var(--warn); }
+  .rnote.tone-warning .rtext { color: var(--warn); }
+  .rst.tone-error .rdot { background: var(--up); }
+  .rst.tone-error .rtext, .rnote.tone-error .rtext { color: var(--up); font-weight: 600; }
+  .rst.tone-debug .rtext { color: var(--muted); }
+  .rrefs { flex: none; display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .rst .rrefs, .rnote .rrefs { max-width: 46%; flex-wrap: wrap; justify-content: flex-end; }
+  .rref { font-family: var(--mono); font-size: 11px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-2); color: var(--muted); cursor: pointer; white-space: nowrap; }
+  .rref:hover { color: var(--accent); border-color: var(--accent); }
+  .rmore { font-size: 11px; color: var(--faint); }
+  .rseries { display: flex; align-items: center; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line-2); }
+  .rseries .rname { font-family: var(--mono); font-size: 12px; width: 150px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rseries .rspark { display: flex; align-items: flex-end; gap: 1px; height: 26px; flex: 1; min-width: 60px; }
+  .rseries .rbar { flex: 1; min-height: 2px; border-radius: 1px; background: var(--accent); }
+  .rseries .rchange { color: var(--up); }
+  .rseries .rhigh { font-size: 12px; white-space: nowrap; }
+  .rtable { margin-top: 12px; border-top: 1px solid var(--line-2); padding-top: 8px; }
+  .rtable-title { font-weight: 600; margin-bottom: 4px; }
+  .rrow { display: flex; align-items: baseline; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--line-2); }
+  .rrow-head { color: var(--muted); font-size: 12px; }
+  .rrow .rcell { min-width: 0; overflow-wrap: anywhere; }
+  .rrow .rcell.wide { flex: 1 1 0; }
+  .rrow .rcell.short { flex: none; width: 104px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rrow .rcell.num { flex: none; width: 112px; font-family: var(--mono); font-size: 12px; text-align: right; white-space: nowrap; }
+  .rrow .col-bar { width: 96px; align-self: center; }
+  .rrow .rrefs { width: 200px; justify-content: flex-end; overflow: hidden; }
+  .rrow.tone-warning .rcell:first-child { color: var(--warn); }
+  .rrow.tone-error .rcell:first-child { color: var(--up); font-weight: 600; }
+  .rrow.tone-warning .fill { background: var(--warn); }
+  .rrow.tone-error .fill { background: var(--up); }
+  .rmore-rows { padding: 6px 0 0; font-size: 12px; }
+  .zone.narrow .rrow .rrefs { width: 96px; }
+  .zone.compact .rrow .col-bar, .zone.compact .rseries .rhigh { display: none; }

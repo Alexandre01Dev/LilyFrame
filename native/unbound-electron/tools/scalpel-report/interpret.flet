@@ -202,6 +202,7 @@ fun frameSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
         const f = bag.spans[w.frames[down[k]]];
         if (f.dur >= w.slowFrom && slowRefs.length < 10) { slowRefs.add(m.Ref(file: f.file, line: f.line)); }
     }
+    if (slowRefs.length == 0) { slowRefs = one(longest.file, 0); }
     say(section, tone, plural(slow, "frame is", "frames are") + " slow: " + t.duration(w.slowFrom) + " or more (" + w.slowWhy + ").", slowRefs);
     const first = bag.spans[w.frames[0]];
     metrics.add(v.Metric(key: "frames", label: "Frames", value: count, unit: 0, source: m.Ref(file: first.file, line: first.line)));
@@ -383,10 +384,13 @@ fun looksLikeMemory(name: String): Bool {
     return n.contains("mem") || n.contains("_mb") || n.contains("bytes") || n.contains("heap") || n.contains("private") || n.contains("rss") || n.contains("alloc");
 }
 
-/// A counter's unit, from its name: "MB" for …_mb, "" otherwise.
-fun unitOf(name: String): String {
-    if (name.toLower().endsWith("_mb")) { return " MB"; }
-    return "";
+/// A counter's value (thousandths) as it is shown: megabytes for a name that ends in _mb, a size for one that
+/// counts bytes (…bytes, …Size, …heap…), the number otherwise.
+fun valueText(name: String, value: Int): String {
+    const n = name.toLower();
+    if (n.endsWith("_mb")) { return t.milli(value) + " MB"; }
+    if (n.contains("bytes") || n.contains("size") || n.contains("heap")) { return t.bytes(value / 1000); }
+    return t.milli(value);
 }
 
 fun memorySection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
@@ -433,7 +437,6 @@ fun memorySection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
                 jumpAt = j;
             }
         }
-        const unit = unitOf(names[k]);
         const change = last.value - first.value;
         var sign = "";
         if (change > 0) { sign = "+"; }
@@ -455,12 +458,12 @@ fun memorySection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
         var refs = one(first.file, first.line);
         refs.add(m.Ref(file: highest.file, line: highest.line));
         refs.add(m.Ref(file: last.file, line: last.line));
-        section.series.add(v.Series(name: names[k], first: t.milli(first.value) + unit, highest: t.milli(highest.value) + unit + " at " + shown(w.clock, r.onLine(bag, highest.file, highest.ts)),
-            last: t.milli(last.value) + unit, change: sign + t.milli(change) + unit, times: times, values: values, refs: refs));
+        section.series.add(v.Series(name: names[k], first: valueText(names[k], first.value), highest: valueText(names[k], highest.value) + " at " + shown(w.clock, r.onLine(bag, highest.file, highest.ts)),
+            last: valueText(names[k], last.value), change: sign + valueText(names[k], change), times: times, values: values, refs: refs));
         if (looksLikeMemory(names[k])) {
             var tone = m.INFO();
             if (change > 0 && change * 10 > first.value) { tone = m.WARN(); }
-            say(section, tone, names[k] + " goes from " + t.milli(first.value) + unit + " to " + t.milli(last.value) + unit + " (" + sign + t.milli(change) + unit + "), highest " + t.milli(highest.value) + unit +
+            say(section, tone, names[k] + " goes from " + valueText(names[k], first.value) + " to " + valueText(names[k], last.value) + " (" + sign + valueText(names[k], change) + "), highest " + valueText(names[k], highest.value) +
                 " at " + shown(w.clock, r.onLine(bag, highest.file, highest.ts)) + ".", refs);
             metrics.add(v.Metric(key: "counter." + names[k] + ".first", label: names[k] + " at the start", value: first.value, unit: 3, source: m.Ref(file: first.file, line: first.line)));
             metrics.add(v.Metric(key: "counter." + names[k] + ".highest", label: names[k] + " at the highest", value: highest.value, unit: 3, source: m.Ref(file: highest.file, line: highest.line)));
@@ -469,7 +472,7 @@ fun memorySection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
             if (jumpAt > 0 && jump * 20 > highest.value) {
                 const before = bag.points[points[jumpAt - 1]];
                 const after = bag.points[points[jumpAt]];
-                var growth = "Its largest step is +" + t.milli(jump) + unit + ", between " + shown(w.clock, r.onLine(bag, before.file, before.ts)) + " and " + shown(w.clock, r.onLine(bag, after.file, after.ts));
+                var growth = "Its largest step is +" + valueText(names[k], jump) + ", between " + shown(w.clock, r.onLine(bag, before.file, before.ts)) + " and " + shown(w.clock, r.onLine(bag, after.file, after.ts));
                 var growthRefs = one(before.file, before.line);
                 growthRefs.add(m.Ref(file: after.file, line: after.line));
                 // The zone that took the most of the time between the two values, the longest first.
@@ -500,6 +503,26 @@ fun memorySection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
     var tables = 0;
     var firstMap = 0 - 1;
     var lastMap = 0 - 1;
+    // Several maps of one run: the private bytes from the first to the last, said first.
+    var firstHead = 0 - 1;
+    var lastHead = 0 - 1;
+    for (i in 0..bag.memory.length) {
+        if (bag.memory[i].kind == "map" && bag.memory[i].depth == 0) {
+            if (firstHead < 0) { firstHead = i; }
+            lastHead = i;
+        }
+    }
+    if (firstHead >= 0 && lastHead > firstHead) {
+        const from = bag.memory[firstHead];
+        const to = bag.memory[lastHead];
+        var tone = m.INFO();
+        var sign = "";
+        if (to.size > from.size) { sign = "+"; }
+        if (to.size > from.size && (to.size - from.size) * 10 > from.size) { tone = m.WARN(); }
+        var refs = one(from.file, from.line);
+        refs.add(m.Ref(file: to.file, line: to.line));
+        say(section, tone, "Private bytes go from " + t.bytes(from.size) + " (" + from.label + ") to " + t.bytes(to.size) + " (" + to.label + "): " + sign + t.bytes(to.size - from.size) + ".", refs);
+    }
     for (snapshot in 0..snapshots) {
         var head = 0 - 1;
         var largest = 1;
@@ -567,6 +590,21 @@ fun memorySection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
 
 // ---- Errors and warnings. ----
 
+/// A message's first line, cut to `max` characters, and how many more lines it has.
+fun headOf(text: String, max: Int): String {
+    const lineBreak = text.indexOf("\n");
+    if (lineBreak < 0) { return t.clip(text, max); }
+    var more = 0;
+    var rest = t.slice(text, lineBreak + 1, text.length);
+    while (more < 99) {
+        more = more + 1;
+        const next = rest.indexOf("\n");
+        if (next < 0) { break; }
+        rest = t.slice(rest, next + 1, rest.length);
+    }
+    return t.clip(t.slice(text, 0, lineBreak), max) + " (+" + plural(more, "line", "lines") + ")";
+}
+
 fun messageSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
     const section = newSection("messages", "Errors and warnings");
     if (bag.logs.length == 0) { return section; }
@@ -578,13 +616,17 @@ fun messageSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
     var counts: List<Int> = [];
     var ranks: List<Int> = [];
     var firstError = 0 - 1;
+    var firstWarning = 0 - 1;
     for (i in 0..bag.logs.length) {
         const log = bag.logs[i];
         if (log.level == m.ERROR()) {
             errors = errors + 1;
             if (firstError < 0) { firstError = i; }
         }
-        if (log.level == m.WARN()) { warnings = warnings + 1; }
+        if (log.level == m.WARN()) {
+            warnings = warnings + 1;
+            if (firstWarning < 0) { firstWarning = i; }
+        }
         if (log.level < m.WARN()) { continue; }
         // The same text (its first line), category and level are one message.
         var head = log.text;
@@ -608,8 +650,8 @@ fun messageSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
     var tone = m.INFO();
     if (warnings > 0) { tone = m.WARN(); }
     if (errors > 0) { tone = m.ERROR(); }
-    var refs = none();
-    if (firstError >= 0) { refs = one(bag.logs[firstError].file, bag.logs[firstError].line); }
+    var refs = one(bag.logs[0].file, 0);
+    if (firstError >= 0) { refs = one(bag.logs[firstError].file, bag.logs[firstError].line); } else if (firstWarning >= 0) { refs = one(bag.logs[firstWarning].file, bag.logs[firstWarning].line); }
     say(section, tone, plural(errors, "error", "errors") + " and " + plural(warnings, "warning", "warnings") + " in " + plural(bag.logs.length, "log line", "log lines") + ", " + plural(counts.length, "different message", "different messages") + ".", refs);
     const source = m.Ref(file: bag.logs[0].file, line: 0);
     metrics.add(v.Metric(key: "logs.errors", label: "Errors", value: errors, unit: 0, source: source));
@@ -628,7 +670,7 @@ fun messageSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
         if (table.rows.length >= 50) { break; }
         const first = bag.logs[firstOf[g]];
         const last = bag.logs[lastOf[g]];
-        var said = t.clip(first.text, 400);
+        var said = headOf(first.text, 400);
         if (first.cat != "") { said = "[" + first.cat + "] " + said; }
         var firstAt = "";
         var lastAt = "";
@@ -670,7 +712,7 @@ fun timelineSection(bag: m.Bag, w: Work): v.Section {
             continue;
         }
         const at = r.onLine(bag, log.file, log.time);
-        var said = t.clip(log.text, 200);
+        var said = headOf(log.text, 200);
         if (log.cat != "") { said = "[" + log.cat + "] " + said; }
         var refs = one(log.file, log.line);
         if (log.otherFile >= 0) { refs.add(m.Ref(file: log.otherFile, line: log.otherLine)); }
@@ -1047,8 +1089,10 @@ export fun compare(a: v.Report, b: v.Report): v.Report {
         if (change > 0) { written = "+" + written; }
         if (change == 0) { written = "="; }
         var tone = m.INFO();
-        // More than a tenth more is worth a look: these figures are all better small.
-        if (change > 0 && change * 10 > metric.value) {
+        // More than a tenth more is worth a look, for a figure that is better small (a time, a size, a count of
+        // faults; not a count of frames or of log lines).
+        const smallerIsBetter = metric.unit != 0 || metric.key == "frames.slow" || metric.key == "logs.errors" || metric.key == "logs.warnings";
+        if (smallerIsBetter && change > 0 && change * 10 > metric.value) {
             tone = m.WARN();
             worse = worse + 1;
         }
