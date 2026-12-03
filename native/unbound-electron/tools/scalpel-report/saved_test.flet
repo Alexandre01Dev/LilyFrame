@@ -60,3 +60,18 @@ fun testACutPaneIsRefusedWhole() {
         "note 2 the JSON is cut: the text ends inside a value (line 1); what is before it is read\n");
 }
 
+
+fun testOnlyADatedTimeDatesAnExportAndItsProcessesStopAtTheirBound() {
+    const clocked = one("{\"taken\":\"14:00:00\",\"groups\":[],\"cases\":{}}");
+    eq(m.fact(clocked, "taken"), "14:00:00");
+    eqi(clocked.files[0].state[0], m.NO_CLOCK());
+    eqi(clocked.files[0].state[3], 0);
+    eq(m.fact(one("{\"groups\":[],\"cases\":{}}"), "taken"), "");
+    var list = "";
+    for (k in 0..5001) { list = list + "{\"pid\":" + str(k) + "},"; }
+    const bag = one("{\"groups\":[],\"cases\":{\"big\":{\"lastProcesses\":[" + list + "]}}}");
+    eqi(bag.cases[0].list.length, 5000);
+    eqi(bag.cases[0].list[4999].pid, 4999);
+    eqi(bag.notes.length, 1);
+    eq(bag.notes[0].text, "more than 5000 processes: the rest is not read");
+}

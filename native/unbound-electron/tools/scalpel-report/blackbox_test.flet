@@ -87,7 +87,7 @@ fun testTheWindowAndTheThresholdAreReadWhereTheyAreSaid() {
     eqi(b.thresholdOf(none), 0);
     const digits = m.newBag();
     facts(digits, "End of the buffer", "123456789");
-    facts(digits, "Frames", "0123456789 55");
+    facts(digits, "Reason", "0123456789 55");
     eqi(b.windowOf(digits), 0);
     eqi(b.thresholdOf(digits), 0);
     const first = m.newBag();

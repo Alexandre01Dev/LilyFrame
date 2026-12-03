@@ -61,6 +61,11 @@ fun testAHeapProfileEndsAtTheFirstLineThatIsNotARow() {
     eq(rows(one("heap profile: 1.0 MB live\n  1.0 MB  serde\n  no size\n  3.0 MB  after\n")),
         "0 heap 0 [Rust heap, live] 1048576 [1.0 MB live] @1\n" +
         "0 crate 1 [serde] 1048576 [] @2\n");
+    // A row of no megabyte at all is still a row.
+    eq(rows(one("heap profile: 1.0 MB live\n  0.0 MB  dust\n  1.0 MB  serde\n")),
+        "0 heap 0 [Rust heap, live] 1048576 [1.0 MB live] @1\n" +
+        "0 crate 1 [dust] 0 [] @2\n" +
+        "0 crate 1 [serde] 1048576 [] @3\n");
     // A map after a profile is the next snapshot.
     eq(rows(one("heap profile: 1.0 MB live\nmemmap: end: private bytes 2.00 MB\n")),
         "0 heap 0 [Rust heap, live] 1048576 [1.0 MB live] @1\n" +

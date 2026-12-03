@@ -116,3 +116,46 @@ fun testEachContentIsRecognisedOrSaidNotToBe() {
         "note 3 more than 64 files: 'f64' and those after it are not read @-1:0\n" +
         "note 3 more than 64 files: 'f65' and those after it are not read @-1:0\n");
 }
+
+fun trace(): String {
+    return "{\"traceEvents\":[{\"ph\":\"X\",\"pid\":1,\"tid\":7,\"ts\":1000,\"dur\":500,\"name\":\"z\"},{\"ph\":\"i\",\"pid\":1,\"tid\":7,\"ts\":30000,\"cat\":\"log\",\"name\":\"a\",\"args\":{\"level\":\"error\",\"text\":\"first\"}},{\"ph\":\"i\",\"pid\":1,\"tid\":7,\"ts\":40000,\"cat\":\"log\",\"name\":\"b\",\"args\":{\"level\":\"error\",\"text\":\"needle\"}}]}";
+}
+
+fun testASummaryDatesTheLogsAndPlacesTheTraceByItsWindow() {
+    // The summary first, then a trace and logs that share no line: the logs get the summary's day, the trace ends
+    // where the summary says the buffer does.
+    var names: List<String> = ["resume.md", "trace.json", "logs.txt"];
+    var texts: List<String> = ["# Black box: Game — slow\n- End of the buffer: 2026-12-03 14:00:01.000; window 30.0 s\n", trace(), "13:59:50.000 [I] other\n13:59:51.000 [I] words\n"];
+    const bag = r.readAll(names, texts);
+    const day = 1796256000000000;
+    eq(dump(bag),
+        "black-box-summary clock 3 tied 0\n" +
+        "trace clock 1 tied " + str(day + 50401000000 - 30000000) + "\n" +
+        "logs clock 2 tied " + str(day) + "\n" +
+        "4 logs, 1 zones, 0 rows, line clock 3\n");
+    eqi(r.onLine(bag, 2, 5), day + 5);
+    eqi(r.onLine(bag, 9, 5), 5);
+}
+
+fun testATracesLogLinesAreMatchedInOrderAndNoFurtherThanFiftyLines() {
+    // "first" is in both; "needle" is 60 lines further in the text log: too far to be the same line.
+    var text = "14:00:00.000 [E] first\n";
+    for (k in 0..60) { text = text + "14:00:01.000 [I] filler " + str(k) + "\n"; }
+    text = text + "14:00:02.000 [E] needle\n";
+    var names: List<String> = ["trace.json", "logs.txt"];
+    var texts: List<String> = [trace(), text];
+    const bag = r.readAll(names, texts);
+    // 62 text lines, and the trace's "needle" kept as its own line; its "first" is the text log's.
+    eqi(bag.logs.length, 63);
+    eqi(bag.logs[0].file, 0);
+    eq(bag.logs[0].text, "needle");
+    eqi(bag.logs[1].otherFile, 0);
+    eqi(bag.logs[1].otherLine, 1);
+    eqi(bag.logs[62].otherFile, 0 - 1);
+    assert(r.isTied(bag, 0) && bag.files[0].state[1] == 50400000000 - 30000, "the trace is placed by the line they share: " + str(bag.files[0].state[1]));
+    // A trace's line found nowhere in the text log leaves the others matched.
+    var shortTexts: List<String> = [trace(), "14:00:00.000 [E] first\n"];
+    const short = r.readAll(names, shortTexts);
+    eqi(short.logs.length, 2);
+    eq(short.logs[0].text, "needle");
+}

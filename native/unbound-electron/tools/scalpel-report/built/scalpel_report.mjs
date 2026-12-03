@@ -3220,7 +3220,7 @@ s0=t6;
 s0=false;
 }
 if(s0){
-const t7=f36(l29,0,l29.length)>0;
+const t7=f36(l29,0,l29.length)>=0;
 s0=t7;
 }else{
 s0=false;

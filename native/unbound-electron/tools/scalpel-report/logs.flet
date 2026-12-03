@@ -153,7 +153,7 @@ export fun readTextLogs(bag: m.Bag, doc: s.Doc, file: Int) {
             const word = bracketAt(text, i, to);
             if (word.length == 0) { break; }
             const inside = t.slice(text, word[0], word[1]);
-            if (thread == "" && inside.length > 0 && t.digits(inside, 0, inside.length) > 0 && str(t.digits(inside, 0, inside.length)) == inside) {
+            if (thread == "" && inside.length > 0 && t.digits(inside, 0, inside.length) >= 0 && str(t.digits(inside, 0, inside.length)) == inside) {
                 thread = inside;
             } else if (cat == "") {
                 cat = t.clip(inside, m.MAX_NAME());
