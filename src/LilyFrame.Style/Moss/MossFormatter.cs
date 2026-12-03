@@ -41,7 +41,10 @@ public static class MossFormatter
             switch (item)
             {
                 case TokensNode tokens:
-                    OpenBlock("tokens", tokens.Body, 0);
+                    OpenBlock(tokens.Theme is null ? "tokens" : "tokens @" + tokens.Theme, tokens.Body, 0);
+                    break;
+                case PageNode page:
+                    OpenBlock("page", page.Body, 0);
                     break;
                 case BreakpointsNode breakpoints:
                     OpenBlock("breakpoints", breakpoints.Body, 0);
@@ -119,9 +122,17 @@ public static class MossFormatter
                     OpenBlock(option.Option, option.Body, indent);
                     break;
                 case WhenNode combination:
-                    OpenBlock("when " + string.Join(" and ", combination.Terms.Select(term =>
-                        term.Option is null ? term.Variant : term.Variant + "." + term.Option)), combination.Body,
-                        indent);
+                    OpenBlock("when " + string.Join(" and ", combination.Terms.Select(Term)
+                        .Concat(combination.Ancestors.Select(Ancestor))), combination.Body, indent);
+                    break;
+                case AttributeBlockNode attribute:
+                    OpenBlock(Attribute(attribute.Name, attribute.Value), attribute.Body, indent);
+                    break;
+                case ElementBlockNode element:
+                    OpenBlock("::" + element.Element, element.Body, indent);
+                    break;
+                case PageRuleNode rule:
+                    OpenBlock(string.Join(", ", rule.Selectors), rule.Body, indent);
                     break;
                 case KeyframeNode frame:
                     string selector = string.Join(", ", frame.Selectors.Select(Value));
@@ -154,6 +165,18 @@ public static class MossFormatter
 
             _lines[^1] += " " + comment.Trim();
         }
+
+        private static string Term(WhenTermSyntax term) =>
+            (term.Negated ? "not " : "") + (term.Option is null ? term.Variant : term.Variant + "." + term.Option);
+
+        private static string Attribute(string name, string? value) =>
+            value is null ? "[" + name + "]" : "[" + name + "=\"" + Escape(value) + "\"]";
+
+        private static string Ancestor(WhenAncestorSyntax ancestor) =>
+            "in " + ancestor.Style
+            + (ancestor.Terms.IsEmpty ? "" : "(" + string.Join(" and ", ancestor.Terms.Select(Term)) + ")")
+            + (ancestor.State is null ? "" : ":" + ancestor.State)
+            + (ancestor.AttributeName is null ? "" : Attribute(ancestor.AttributeName, ancestor.AttributeValue));
 
         private static string Value(ValueListNode value) => string.Join(", ", value.Items.Select(Sequence));
 

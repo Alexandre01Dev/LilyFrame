@@ -44,10 +44,23 @@ public sealed record MossVariantDescription(string Name, MossVariantKind Kind,
     ImmutableArray<MossVariantOptionDescription> Options, string? DefaultOption, ImmutableArray<string> Classes);
 
 /// <summary>One term of a combination: a toggle that is on (<see cref="Option"/> null) or a choice's option.</summary>
-public sealed record MossVariantTerm(string Variant, string? Option);
+public sealed record MossVariantTerm(string Variant, string? Option)
+{
+    /// <summary><c>not variant</c>: the term holds when the toggle is off, or when the option is not the active
+    /// one.</summary>
+    public bool Negated { get; init; }
+}
 
 /// <summary>One <c>when</c> of a style: its terms, all of which must hold, and the class tokens it then adds.</summary>
-public sealed record MossCombinationDescription(ImmutableArray<MossVariantTerm> Terms, ImmutableArray<string> Classes);
+public sealed record MossCombinationDescription(ImmutableArray<MossVariantTerm> Terms, ImmutableArray<string> Classes)
+{
+    /// <summary>
+    /// The ancestor terms of the <c>when</c>, as written (<c>pane(focused)</c>, <c>row:hover</c>); information
+    /// only. They are decided by the browser through the CSS: the classes are attached whenever
+    /// <see cref="Terms"/> hold, which is always when there are none.
+    /// </summary>
+    public ImmutableArray<string> Within { get; init; } = ImmutableArray<string>.Empty;
+}
 
 /// <summary>
 /// One style: the class tokens of its base, its variants in declaration order (an extended style's first) and its
@@ -104,7 +117,7 @@ public sealed record MossStyleDescription(string Name, ImmutableArray<string> Ba
         foreach (MossCombinationDescription combination in Combinations)
         {
             if (combination.Terms.All(term => values.TryGetValue(term.Variant, out string? value)
-                    && value == (term.Option ?? ResolvedVariant.ON)))
+                    && (value == (term.Option ?? ResolvedVariant.ON)) != term.Negated))
             {
                 Add(combination.Classes);
             }
@@ -232,9 +245,14 @@ public static class MossModuleDescriber
                         .ToImmutableArray(),
                     variant.IsChoice ? variant.DefaultOption : null, variant.Classes)).ToImmutableArray(),
                 style.Combinations.Select(combination => new MossCombinationDescription(
-                    combination.Terms.Select(term => new MossVariantTerm(term.Variant, term.Option))
-                        .ToImmutableArray(),
-                    combination.Classes)).ToImmutableArray()));
+                    combination.Terms.Select(term => new MossVariantTerm(term.Variant, term.Option)
+                    {
+                        Negated = term.Negated,
+                    }).ToImmutableArray(),
+                    combination.Classes)
+                {
+                    Within = combination.Within,
+                }).ToImmutableArray()));
         }
 
         ImmutableArray<MossTokenDescription> tokens = compilation.Styles.Tokens

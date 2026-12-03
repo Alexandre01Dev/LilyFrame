@@ -15,6 +15,7 @@ internal static class CssEmissionModel
         Styles = OrEmpty(sheet.Styles).Select(style => style with
         {
             Blocks = Blocks(style.Blocks),
+            Markers = OrEmpty(style.Markers),
             Variants = OrEmpty(style.Variants).Select(variant => variant with
             {
                 Blocks = Blocks(variant.Blocks),
@@ -26,8 +27,14 @@ internal static class CssEmissionModel
             Combinations = OrEmpty(style.Combinations).Select(combination => combination with
             {
                 Terms = OrEmpty(combination.Terms),
+                Ancestors = OrEmpty(combination.Ancestors),
                 Blocks = Blocks(combination.Blocks),
             }).ToImmutableArray(),
+        }).ToImmutableArray(),
+        PageRules = OrEmpty(sheet.PageRules).Select(rule => rule with
+        {
+            Selectors = OrEmpty(rule.Selectors),
+            Blocks = Blocks(rule.Blocks),
         }).ToImmutableArray(),
         Keyframes = OrEmpty(sheet.Keyframes).Select(keyframes => keyframes with
         {

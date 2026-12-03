@@ -415,12 +415,12 @@ public sealed class MossVariantTests
             + "@keyframes fade { from { opacity: 0 } to { opacity: 1 } }");
 
         Assert.True(emission.IsLayered);
-        Assert.StartsWith("@layer lf-page,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;:root{", emission.Css);
+        Assert.StartsWith("@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;:root{", emission.Css);
         Assert.Equal(1, emission.Css.Split("@layer lf-page").Length - 1);
         LayeredCss model = LayeredCss.Parse(emission.Css);
         Assert.Equal(new[]
         {
-            "lf-page", "lf-base", "lf-variants", "lf-variants.v0", "lf-variants.v1", "lf-combos", "lf-combos.c0",
+            "lf-page", "lf-elements", "lf-base", "lf-variants", "lf-variants.v0", "lf-variants.v1", "lf-combos", "lf-combos.c0",
         }, model.Layers);
         // Only the tokens' :root is outside a layer; every atom, the plain style's too, is in one.
         Assert.All(model.Rules, rule => Assert.Equal(rule.Layer is null, rule.Selector == ":root"));
@@ -434,23 +434,23 @@ public sealed class MossVariantTests
     {
         // The three levels are always named, with or without sub-layers, so that their order never depends on
         // which sheet a page loads first.
-        Assert.Equal("@layer lf-page,lf-base,lf-variants,lf-combos;", MossLayers.Statement(0, 0));
-        Assert.Equal("@layer lf-page,lf-base,lf-variants.v0,lf-combos;", MossLayers.Statement(1, 0));
-        Assert.Equal("@layer lf-page,lf-base,lf-variants,lf-combos.c0;", MossLayers.Statement(0, 1));
+        Assert.Equal("@layer lf-page,lf-elements,lf-base,lf-variants,lf-combos;", MossLayers.Statement(0, 0));
+        Assert.Equal("@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;", MossLayers.Statement(1, 0));
+        Assert.Equal("@layer lf-page,lf-elements,lf-base,lf-variants,lf-combos.c0;", MossLayers.Statement(0, 1));
         Assert.Equal(
-            "@layer lf-page,lf-base,lf-variants.v0,lf-variants.v1,lf-variants.v2,lf-combos.c0,lf-combos.c1;",
+            "@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-variants.v1,lf-variants.v2,lf-combos.c0,lf-combos.c1;",
             MossLayers.Statement(3, 2));
         Assert.Equal("lf-variants.v10", MossLayers.Variant(10));
         Assert.Equal("lf-combos.c0", MossLayers.Combination(0));
-        Assert.Equal(("lf-page", "lf-base", "lf-variants", "lf-combos"),
-            (MossLayers.PAGE, MossLayers.BASE, MossLayers.VARIANTS, MossLayers.COMBINATIONS));
+        Assert.Equal(("lf-page", "lf-elements", "lf-base", "lf-variants", "lf-combos"),
+            (MossLayers.PAGE, MossLayers.ELEMENTS, MossLayers.BASE, MossLayers.VARIANTS, MossLayers.COMBINATIONS));
         // A sheet with variants but no `when` still names the combinations' layer.
-        Assert.StartsWith("@layer lf-page,lf-base,lf-variants.v0,lf-combos;@layer lf-base{",
+        Assert.StartsWith("@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;@layer lf-base{",
             Emit("style s { width: 1px; variant on { width: 2px } }").Css);
         // A variant with nothing in it makes the sheet layered all the same: its base is in lf-base.
         CssEmission empty = Emit("style s { width: 1px; variant on { } }");
         Assert.True(empty.IsLayered);
-        Assert.StartsWith("@layer lf-page,lf-base,lf-variants.v0,lf-combos;@layer lf-base{.lf-", empty.Css);
+        Assert.StartsWith("@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;@layer lf-base{.lf-", empty.Css);
         Assert.DoesNotContain("@layer lf-variants.v0{", empty.Css);
     }
 
@@ -641,7 +641,7 @@ public sealed class MossVariantTests
             """);
 
         Assert.Empty(plain.ClassesFor("plain").Intersect(layered.ClassesFor("s", Values("on", "true"))));
-        Assert.StartsWith("@layer lf-page,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;", sparse.Css);
+        Assert.StartsWith("@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;", sparse.Css);
         // The same style in two layered sheets has the same classes: the sheets can be loaded together.
         Same(layered.ClassesFor("s", Values("on", "true")).Skip(2),
             sparse.ClassesFor("s", Values("on", "true")).Skip(1));

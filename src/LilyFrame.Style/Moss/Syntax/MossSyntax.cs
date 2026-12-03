@@ -113,12 +113,41 @@ public sealed record VariantNode(string Name, TextSpan NameSpan, bool IsChoice,
 public sealed record VariantOptionBlockNode(string Option, TextSpan NameSpan, BlockNode Body, TextSpan Span)
     : MemberNode(Span);
 
-/// <summary>One term of a <c>when</c>: a yes/no variant (<see cref="Option"/> null) or <c>variant.option</c>.</summary>
-public sealed record WhenTermSyntax(string Variant, string? Option, TextSpan Span);
+/// <summary>One term of a <c>when</c>: a yes/no variant (<see cref="Option"/> null) or <c>variant.option</c>;
+/// <see cref="Negated"/> for <c>not variant</c>.</summary>
+public sealed record WhenTermSyntax(string Variant, string? Option, TextSpan Span)
+{
+    public bool Negated { get; init; }
+}
 
-/// <summary><c>when a and b.c { … }</c>: declarations for one precise combination of variants.</summary>
+/// <summary>
+/// An ancestor term of a <c>when</c>: <c>in style</c>, <c>in style(focused and not size.small)</c>,
+/// <c>in style:hover</c>, <c>in style[open]</c>. It holds when an ancestor element has that style in that condition.
+/// </summary>
+public sealed record WhenAncestorSyntax(string Style, TextSpan StyleSpan, ImmutableArray<WhenTermSyntax> Terms,
+    string? State, string? AttributeName, string? AttributeValue, TextSpan Span);
+
+/// <summary><c>when a and not b.c and in pane(focused) { … }</c>: declarations for one precise combination of the
+/// element's variants and of its ancestors' conditions.</summary>
 public sealed record WhenNode(ImmutableArray<WhenTermSyntax> Terms, BlockNode Body, TextSpan Span)
+    : MemberNode(Span)
+{
+    public ImmutableArray<WhenAncestorSyntax> Ancestors { get; init; } = ImmutableArray<WhenAncestorSyntax>.Empty;
+}
+
+/// <summary><c>[name] { … }</c> or <c>[name=value] { … }</c>: declarations while the element has the attribute.
+/// </summary>
+public sealed record AttributeBlockNode(string Name, string? Value, TextSpan NameSpan, BlockNode Body, TextSpan Span)
     : MemberNode(Span);
+
+/// <summary><c>::after { … }</c>: declarations of a pseudo-element of the element.</summary>
+public sealed record ElementBlockNode(string Element, TextSpan NameSpan, BlockNode Body, TextSpan Span)
+    : MemberNode(Span);
+
+/// <summary>One rule of a <c>page</c> section: element selectors (<c>*</c>, a tag name, <c>::scrollbar</c>) and
+/// a body.</summary>
+public sealed record PageRuleNode(ImmutableArray<string> Selectors, TextSpan SelectorSpan, BlockNode Body,
+    TextSpan Span) : MemberNode(Span);
 
 // ---------------------------------------------------------------- items
 
@@ -131,8 +160,17 @@ public abstract record ItemNode(TextSpan Span) : MossNode(Span)
     public string? TrailingComment { get; init; }
 }
 
-/// <summary><c>tokens { name: value … }</c>.</summary>
-public sealed record TokensNode(BlockNode Body, TextSpan Span) : ItemNode(Span);
+/// <summary><c>tokens { name: value … }</c>, or <c>tokens @dark { … }</c>: the values some tokens take under a
+/// theme (<see cref="Theme"/>).</summary>
+public sealed record TokensNode(BlockNode Body, TextSpan Span) : ItemNode(Span)
+{
+    public string? Theme { get; init; }
+
+    public TextSpan? ThemeSpan { get; init; }
+}
+
+/// <summary><c>page { button { … } * { … } }</c>: rules for elements by their tag, for the whole page.</summary>
+public sealed record PageNode(BlockNode Body, TextSpan Span) : ItemNode(Span);
 
 /// <summary><c>breakpoints { compact: 0px … }</c>.</summary>
 public sealed record BreakpointsNode(BlockNode Body, TextSpan Span) : ItemNode(Span);

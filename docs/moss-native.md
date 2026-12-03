@@ -174,8 +174,9 @@ diagnostics name the node path.
 | `LF1201` | A Tier 2 (web-only) property in a style a node uses |
 | `LF1202` | A property other than font, line height, colour, letter spacing, cursor or transition on an inline run |
 | `LF1203` | `display: flex` on a text node (the web would wrap its text in an anonymous flex item) |
-| `LF1204` | A value without a native equivalent: `baseline` alignment, a percentage radius, an absolute gradient stop |
+| `LF1204` | A value without a native equivalent: `baseline` alignment, a percentage radius, an absolute gradient stop, a run-time value (`var()`, `env()`, `calc()` left to the browser, `inherit`), the `display` and cursor keywords and the intrinsic sizes added for the web (`NativePropertyMap.ReportedKeywords`) |
 | `LF1205` | `ch` without host font metrics |
+| `LF1207` | A condition only a browser evaluates: a structural or attribute condition, a pseudo-element, an ancestor term (`when in …`), a `page` rule. Reported, not approximated; see [moss.md](moss.md#natively) |
 | `LF1206` | Retired. It rejected vertical margins in block containers while native layout stacked them without collapsing; `LilyFrame.Layout` and the Rust core now collapse them as CSS 2.1 §8.3.1 does ([rust-ui-layout-conformance.md](rust-ui-layout-conformance.md)) |
 | `LF4001` | A node kind outside the shared mapping |
 | `LF4002` | A style name the sheet does not declare |

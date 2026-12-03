@@ -65,7 +65,7 @@ public sealed class MossModuleDescriptionTests
         Assert.True(module.IsSuccess, string.Join("\n", module.Diagnostics));
         Assert.Empty(module.Diagnostics);
         Assert.True(module.IsLayered);
-        Assert.StartsWith("@layer lf-page,lf-base,", module.Css);
+        Assert.StartsWith("@layer lf-page,lf-elements,lf-base,", module.Css);
         // Declaration order, not alphabetical.
         Assert.Equal(new[] { "zebra", "item", "badge" }, module.Styles.Select(style => style.Name));
 
@@ -299,7 +299,7 @@ public sealed class MossModuleDescriptionTests
         Assert.Equal("@layer lf-page{" + baseCss + "}", module.PageCss);
         // One file: the statement that orders the layers first, then the page's layer, then the sheet's rules.
         string statement = module.Css[..(module.Css.IndexOf(';') + 1)];
-        Assert.Equal("@layer lf-page,lf-base,lf-variants.v0,lf-combos;", statement);
+        Assert.Equal("@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;", statement);
         Assert.Equal(statement + module.PageCss + "\n" + module.Css[statement.Length..], module.FullCss);
         // The file, and the two parts loaded as two files in either order, rank the layers alike: an atom's
         // `display` (lf-base) is above the page's `display` for the element (lf-page), whatever the selectors weigh.
@@ -309,7 +309,7 @@ public sealed class MossModuleDescriptionTests
                  })
         {
             LayeredCss model = LayeredCss.Parse(css);
-            Assert.Equal(new[] { "lf-page", "lf-base", "lf-variants", "lf-variants.v0", "lf-combos" }, model.Layers);
+            Assert.Equal(new[] { "lf-page", "lf-elements", "lf-base", "lf-variants", "lf-variants.v0", "lf-combos" }, model.Layers);
             Assert.All(model.Rules, rule => Assert.NotNull(rule.Layer));
             LayeredCss.Rule page = model.Rules.First(rule => rule.Layer == "lf-page" && rule.Property == "display");
             LayeredCss.Rule atom = model.Rules.First(rule => rule.Layer == "lf-base" && rule.Property == "display");

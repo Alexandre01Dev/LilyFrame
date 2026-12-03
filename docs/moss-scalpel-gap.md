@@ -5,6 +5,57 @@ This is a gap report, not a design. It reads one real, hand-written style sheet,
 the variants, layers and platform blocks of step J3**, still cannot say. The counts were taken before the theme blocks
 (`@dark`, `@light`) that this report led to; the section on themes says what those change.
 
+## Status after the selector forms (2026-12-03)
+
+The gaps this report lists were then closed in the language, generically (see [moss.md](moss.md#conditions-beyond-the-four-states)).
+The sheet itself has grown since the counts below were taken; recounted on its current text (837 lines,
+**564 rules, 1 843 declarations**, 43 custom properties) with the same script:
+
+| What the sheet does | Rules today | MOSS form now | Same meaning? |
+|---|---|---|---|
+| One class, optionally a state | 126 | a style | yes |
+| One element with modifier classes (`.a.b`) | 46 | `variant`, `when` | yes |
+| An ancestor's modifier class decides (`.pane.focused .shade`, `body.slim …`, `.zone.compact …`) | 127 | `when in pane(focused) { … }` | yes |
+| An ancestor's state or attribute decides (`tr:hover td`, `[data-theme="auto"] .disc`) | 4 + 2 | `when in row:hover`, `when in button[data-theme=auto]` (or a variant of the ancestor) | yes, once the ancestor has a style |
+| The root's theme decides, and the 43 custom properties | 13 rules, 377 declarations in 265 rules read a variable | `tokens @dark { … }`: a declaration that reads a themed token says a value per theme; `@dark` / `@light` blocks for the rest | yes; the CSS is larger (each themed declaration is emitted per theme) |
+| `prefers-color-scheme`, `prefers-reduced-motion` | 4 + 2 | part of the themes; `@reduced-motion { … }` | yes |
+| A value a script sets (`--tint`, 4 declarations) | 3 | `var(tint)` | yes |
+| `:not(.modifier)` | 8 | `when not modifier` | yes |
+| `:first-child`, `:last-child` | 3 + 2 | `:first-child { … }`, `:last-child { … }` | yes |
+| `x + x` (every one but the first) | 6 | `:not-first { … }` | yes where the siblings are all alike, which is the case of the six; "preceded by an element of the same style among others" has no form |
+| The real `:focus` | 7 | `:focused { … }` | yes |
+| Attribute on the element (`[hidden]`, `[readonly]`, `[disabled]`, `[aria-expanded]`, `[data-value]`) | 9 | `[hidden] { … }` | yes |
+| `::after`, `::placeholder`, the scrollbar's parts | 12 | `::after { … }`, `::scrollbar-thumb { :hover { … } }` | yes |
+| Type selectors without a class, `*`, the page's scrollbar (`body`, `button`, `table`, `th`, `td`, …) | 13 + 8 + 6 | a `page { … }` section | yes |
+| `body.dragging *` and the like | 5 of the 8 `*` rules | `page { * { when in app(dragging) { … } } }` | yes |
+| The 42 missing properties, the 56 rejected values | 230 rules, 56 declarations | registry properties and values; run-time values (`calc()`, `env()`, `var()`, `inherit`) | yes: every one of the sheet's declarations compiles (`MossPropertyScalpelSheetTests`) |
+| `@keyframes` | 3 | as before | yes |
+
+What typed MOSS still does not say, by design or for now:
+
+- **Scoping by a selector** (`.pane .tintbar`, `.legend b`: 133 rules that only scope, 57 more that reach an element
+  by its tag under a class). MOSS has no selectors: each such element takes a style of its own
+  (`pane-tintbar`), and the scoping is the component's. Same meaning for the element; the markup names it.
+- **The direct-child relation** (`>`, 18 rules). `when in` is "some ancestor". For 15 of the 18 the difference
+  cannot be observed (the classes do not nest in themselves). The three that mean "every direct child, whatever it
+  is" (`body.slim .top > *`, `.keys .hint > *`, `.keys .hint > :last-child`) need the children to carry a style.
+- **Selector lists** (46 rules): the block is written once per style, or shared with `extends`.
+- **An ancestor that is only a tag** (`tbody tr:hover td`): an `in` term names a style, so the row takes one.
+- **A keyframe name inside a run-time value** (`animation: var(x)`): refused, because keyframes are renamed.
+- **A themed token inside a breakpoint or platform block**: refused (`LF1142`), written in a theme block instead.
+  The sheet has no such case.
+- **Exported `--lf-*` custom properties do not follow the theme**: the classes do, an outside sheet reading the
+  variable does not.
+
+The equivalence is checked in a browser, not only read: `tests/LilyFrame.Tests/Fixtures/moss-forms` holds a
+hand-written sheet with each of these forms taken from the Scalpel sheet (`forms.hand.css`), its typed replacement
+(`forms.moss`) and one page; `tests/browser/moss-forms.mjs` loads the page with each sheet in a headless Chromium
+and compares every computed property of every element and pseudo-element, under each theme, each system colour
+scheme, reduced motion, with the pointer over the marked elements and the focus in the marked fields.
+
+The rest of this document is the report as first written, before those forms: it remains the reference for *why*
+each form exists.
+
 ## How it was measured
 
 - The sheet was parsed into rules by a script (comments removed, `@media` and `@keyframes` opened). Every count below

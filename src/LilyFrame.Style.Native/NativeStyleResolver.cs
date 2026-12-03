@@ -161,6 +161,15 @@ public static class NativeStyleResolver
             return new NativeStyleTree(null, diagnostics.ToImmutableArray(), viewport);
         }
 
+        if (!styles.Styles.PageRules.IsDefaultOrEmpty)
+        {
+            ResolvedPageRule rule = styles.Styles.PageRules[0];
+            diagnostics.Add(NativeStyleDiagnostics.At(NativeStyleDiagnostics.UnsupportedCondition,
+                styles.Styles.Source.Locate(rule.Span),
+                $"$: the sheet's `page` rules ({string.Join(", ", rule.Selectors)} …) select elements by their tag",
+                "natively a node has one style and the page's defaults are PageDefaults"));
+        }
+
         Validator validator = new Validator(styles.Styles, options, diagnostics);
         validator.Visit(root, null, "$");
         if (diagnostics.Any(diagnostic => diagnostic.IsError))
@@ -253,6 +262,8 @@ public static class NativeStyleResolver
     {
         StyleState.Hover => NativeStates.Hover,
         StyleState.Focus => NativeStates.Focus,
+        // Natively there is one focus: the real `:focus` is approximated by it.
+        StyleState.Focused => NativeStates.Focus,
         StyleState.Active => NativeStates.Active,
         _ => NativeStates.Disabled,
     };
@@ -480,6 +491,17 @@ public static class NativeStyleResolver
                 .Concat(style.Combinations.SelectMany(combination => combination.Blocks));
             foreach (ResolvedBlock block in blocks)
             {
+                if (block.Condition.IsWebOnly && !block.Declarations.IsEmpty)
+                {
+                    // Reported once for the block; its declarations never apply natively.
+                    diagnostics.Add(NativeStyleDiagnostics.At(NativeStyleDiagnostics.UnsupportedCondition,
+                        sheet.Source.Locate(block.Declarations[0].Span),
+                        $"{path}: style `{style.Name}` under {block.Condition.Key}: only a browser evaluates this "
+                        + "condition",
+                        "keep it for the web, or express it with a variant the host turns on"));
+                    continue;
+                }
+
                 foreach (ResolvedDeclaration declaration in block.Declarations)
                 {
                     (MossDiagnosticDescriptor Descriptor, string Message, string Help)? problem =

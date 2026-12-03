@@ -206,6 +206,27 @@ public static class MossDiagnostics
         "Hosts set `data-platform` and `data-form-factor` on the root element; none tells Windows 10 from " +
         "Windows 11. The block applies natively; its CSS rule waits for `data-platform-version` on the root.");
 
+    public static readonly MossDiagnosticDescriptor UnknownAncestorStyle = Error("LF1140",
+        "unknown style in an ancestor term",
+        "`when in name(…)` holds while an ancestor element has the style `name` of the same file.");
+
+    public static readonly MossDiagnosticDescriptor InvalidPageRule = Error("LF1141",
+        "invalid page rule",
+        "A `page` section holds rules for elements by their tag (`button`, `td`), for every element (`*`) and " +
+        "for the page's pseudo-elements (`::scrollbar`). They have no variants; a `when` in them takes ancestor " +
+        "terms only.");
+
+    public static readonly MossDiagnosticDescriptor InvalidThemedToken = Error("LF1142",
+        "invalid themed token",
+        "`tokens @dark { }` and `tokens @light { }` restate tokens that a plain `tokens { }` block declares. A " +
+        "declaration that reads one says a value for each theme; inside a breakpoint or a platform block that " +
+        "cannot be emitted, and the theme's value is written in a theme block instead.");
+
+    public static readonly MossDiagnosticDescriptor UnknownPseudoElement = Error("LF1143",
+        "unknown pseudo-element",
+        "The pseudo-elements are ::before, ::after, ::placeholder, ::selection, ::marker and the scrollbar's " +
+        "parts (::scrollbar, ::scrollbar-thumb, ::scrollbar-track, ::scrollbar-corner, ::scrollbar-button).");
+
     public static ImmutableArray<MossDiagnosticDescriptor> All { get; } = ImmutableArray.Create(
         UnexpectedCharacter, UnterminatedString, UnterminatedComment, InvalidHexColor, UnknownUnit, InvalidNumber,
         ExpectedToken,
@@ -215,7 +236,8 @@ public static class MossDiagnostics
         InvalidKeyframes, InvalidArithmetic, Tier2Property, NotAnimatable, UnknownAppliedStyle,
         ConditionalComposition, OverlappingComposition, UnreviewedCompositionMapping, TokenCssNameCollision,
         CssTokenExport, DuplicateVariant, InvalidVariantName, DuplicateVariantOption, UnknownVariantOption,
-        UnknownVariant, InvalidWhenTerm, InvalidVariantDefault, DuplicateCombination, PlatformWithoutWebAttribute);
+        UnknownVariant, InvalidWhenTerm, InvalidVariantDefault, DuplicateCombination, PlatformWithoutWebAttribute,
+        UnknownAncestorStyle, InvalidPageRule, InvalidThemedToken, UnknownPseudoElement);
 
     private static MossDiagnosticDescriptor Error(string code, string title, string why) =>
         new MossDiagnosticDescriptor(code, LfSeverity.Error, title, why);

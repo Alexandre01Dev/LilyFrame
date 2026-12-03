@@ -59,7 +59,7 @@ style card extends page {
 }
 ```
 
-Top-level forms are `tokens {}`, `breakpoints {}`, `style name [extends parent] {}` and
+Top-level forms are `tokens {}` (and `tokens @dark {}`), `breakpoints {}`, `page {}`, `style name [extends parent] {}` and
 `@keyframes name { from|to|percentage { ... } }`. Declarations are `property: value`, one per line or separated by
 semicolons. `:hover`, `:focus`, `:active`, and `:disabled` may be nested directly in a style or breakpoint. Breakpoint
 blocks may contain states; states may not contain breakpoints. A style may also declare typed variants and `when`
@@ -239,11 +239,11 @@ over the parent's base, and any variant, inherited or not, wins over the child's
 
 ### CSS: three cascade layers
 
-A sheet in which **at least one style has a variant or a `when`** is emitted in cascade layers, declared once in
+A sheet in which **at least one style has a variant or a `when`**, or which has a `page` section, is emitted in cascade layers, declared once in
 the first statement of the sheet:
 
 ```css
-@layer lf-page,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;
 :root{--lf-…}
 @layer lf-base{…}
 @layer lf-variants.v0{…}@layer lf-variants.v1{…}
@@ -251,6 +251,8 @@ the first statement of the sheet:
 @keyframes …
 ```
 
+- `lf-page` is for the page base and `lf-elements` for the sheet's own [page rules](#page-rules); both are below
+  every class.
 - `lf-base` holds every style's base, `lf-variants` what variants add, `lf-combos` what `when` blocks add. CSS ranks
   layers before specificity and before source order, which is what makes a variant win over the base and a
   combination over a variant whatever the order of rules, of sheets, or of `<link>` elements.
@@ -284,6 +286,204 @@ choice the name of an option, a variant left out its default; an unknown style, 
 `ArgumentException`). `ClassesFor(styleName)` and `ClassesByStyle` keep their meaning for existing callers: the
 style with every variant at its default. `MossStyleComposer.Compose` (base-only composition) refuses a style with
 variants (`LF1121`).
+
+## Conditions beyond the four states
+
+Everything in this section exists so that a `.moss` file can say what a hand-written sheet says with selectors,
+while a style stays a named value: there is still no selector to write and no specificity to reason about. A
+condition is a block inside a style (or inside a variant, an option, a `when`, a page rule), and its precedence is
+stated by the language.
+
+### Structural conditions and the real focus
+
+```moss
+style segment {
+    border: 0
+    :not-first { border-left: 1px solid #e4e7ec }   // every one but the first: what `x + x` says of a row
+    :last-child { :hover { opacity: 1 } }
+    :focused { border-color: #3d63dd }               // CSS :focus
+    :focus { outline: 2px #3d63dd }                  // CSS :focus-visible, as before
+}
+```
+
+| Block | CSS |
+|---|---|
+| `:first-child` `:last-child` `:only-child` | the same pseudo-class |
+| `:not-first` `:not-last` | `:not(:first-child)`, `:not(:last-child)` |
+| `:empty` `:checked` `:focus-within` `:placeholder-shown` | the same pseudo-class |
+| `:focused` | `:focus`: the element has the focus, however it got it. `:focus` stays `:focus-visible`. |
+
+A structural block may hold declarations, states, attribute blocks and pseudo-elements; it goes outside states
+(`:last-child { :hover { … } }`, not the reverse). The table is `MossSelectors.Structural`.
+
+### Attribute conditions
+
+`[name] { … }` and `[name=value] { … }` (a name, a number or a `"string"`) apply while the element has the
+attribute: `[hidden] { display: none }`, `[readonly] { :focused { … } }`, `[aria-expanded=true] { … }`. They are for
+what the document or a script sets on the element; what the page's own logic decides is better a variant.
+
+### Pseudo-elements
+
+```moss
+style gutter {
+    position: relative
+    ::after { content: ""; position: absolute; left: 50%; width: 4px; opacity: 0 }
+    :hover { ::after { opacity: 1 } }                 // the element's state, the pseudo-element's declarations
+    variant dragging { ::after { opacity: 1 } }
+}
+style field { ::placeholder { color: #9aa2b2 } }
+style list  { ::scrollbar { width: 10px } ::scrollbar-thumb { background: #c9ced8; :hover { background: #a3abba } } }
+```
+
+`::before`, `::after`, `::placeholder`, `::selection`, `::marker`, and the scrollbar's parts `::scrollbar`,
+`::scrollbar-thumb`, `::scrollbar-track`, `::scrollbar-corner`, `::scrollbar-button` (emitted as
+`::-webkit-scrollbar…`). `content` is a property (a string). A state goes **outside** a pseudo-element; only the
+scrollbar's parts take a state of their own, written inside. The atoms of a pseudo-element are classes of the
+element like any other.
+
+### Order inside one part
+
+For the same property, inside one part of a style (its base, one variant, one `when`), later in this list wins:
+the plain declarations; breakpoints; platform and theme blocks; states (`:hover`, `:focused`, `:focus`, `:active`,
+`:disabled`); structural and attribute conditions; those with a state; a platform's or theme's states and
+conditions. This is the order of the emitted rules, each of which weighs at least as much as the ones before.
+
+### `when`: negative terms and ancestors
+
+`when` takes three kinds of terms, joined by `and`:
+
+```moss
+style pill {
+    variant live { }
+    when not live { opacity: 0.6 }                              // the variant is off
+    when not live and in app(slim) { display: none }            // … and an ancestor has style app, slim on
+}
+style shade {
+    when in pane(focused) { opacity: 0.13 }                     // an ancestor's variant
+    when in pane(size.narrow and not focused) { opacity: 0.2 }  // several terms, negation
+    when in row:hover { opacity: 0.3 }                          // an ancestor's state
+    when in menu[open] { opacity: 1 }                           // an ancestor's attribute
+    when in pane(focused) and in row(sel) { opacity: 0.4 }      // two ancestors, outermost first
+}
+```
+
+- **`not variant`**, **`not variant.option`**: the term holds while the toggle is off, or while the option is not
+  the active one. A variant may be named several times only by negative terms (`not kind.a and not kind.b`).
+- **`in style`**, **`in style(terms)`**, **`in style:state`**, **`in style[attribute]`**: the term holds while an
+  **ancestor element** has that style, with those variants, in that state, with that attribute. The style is one of
+  the same file; several `in` terms are nested ancestors, outermost first.
+- How it works: each style, variant and option that an `in` term names gets a **marker class**
+  (`lfm-pane-focused-1a2b3c`, `MossSelectors.Marker`), a class without a rule that elements carry with the style, with
+  the variant on, with the option active. The `when`'s atoms are emitted under a descendant selector on the markers:
+  `.lfm-pane-….lfm-pane-focused-… .lf-…{opacity:0.13;}`. Nothing changes for the consumer: the markers are in
+  `BaseClasses` and in the variants' `Classes`, and a `when`'s classes are attached whenever its **own** terms hold
+  (always, when it has none); the browser decides the ancestor terms. A style that `extends` a named style carries
+  its markers too.
+- Precedence: every `when` is in `lf-combos`, in declaration order, as before. So an ancestor's condition wins over
+  the element's base and over its own variants, and a later `when` over an earlier one, whatever they weigh.
+- A marker's name ends with a hash of the sheet's file name and of the names: two sheets with a style of the same
+  name do not see each other's.
+
+### Page rules
+
+```moss
+page {
+    * { box-sizing: border-box; when in app(dragging) { user-select: none } }
+    html, body { margin: 0; height: 100% }
+    body { background: back; color: ink; font: 13px 1.4 Arial, sans-serif }
+    button { font: inherit; color: inherit; :hover { opacity: 0.8 } }
+    html { color-scheme: light; @dark { color-scheme: dark } }
+    ::scrollbar { width: 10px; height: 10px }
+    ::scrollbar-thumb { background: #c9ced8; :hover { background: #a3abba } }
+}
+```
+
+A `page` section holds rules for **elements by their tag** (lower case), for every element (`*`) and for the page's
+own pseudo-elements. A rule's body is a style's body without variants: declarations, states, structural and
+attribute conditions, pseudo-elements, platform and theme blocks, and `when in style(…) { … }` (ancestor terms
+only: an element rule has no variants of its own). They are emitted as they are written, in source order, in the
+layer `lf-elements`: above the page base (`lf-page`), below every class. Their order among themselves is CSS's (the
+later of two rules of the same weight wins), and any style wins over any page rule. A sheet with a `page` section
+is a layered sheet. `style page { … }` is still a style: `page` opens a section only before a brace at top level.
+
+A sheet that brings its own page rules to replace a hand-written sheet usually wants them instead of LilyFrame's
+page base, not on top of it: load `Css` rather than `FullCss` (the base gives every element `position: relative`
+and `box-sizing: content-box`, which a hand-written page does not assume).
+
+### Themed tokens
+
+```moss
+tokens { ink: #1b2130; line: #e4e7ec; edge: 1px solid line }
+tokens @dark { ink: #e6e9ef; line: #2d323c }
+
+style card { color: ink; border: edge; :hover { color: line } }
+```
+
+`tokens @dark { … }` (and `tokens @light { … }`) restate tokens a plain `tokens { }` block declares. A declaration
+that reads such a token, directly or through another token, then says a value for each theme: the compiler adds the
+same declaration under the theme, exactly as if a `@dark { … }` block restated it, in the same part and under the
+same state, condition or pseudo-element. So each value is stated once per theme, as with CSS custom properties, and
+the result is still literal atoms (the theme's rules are selected by `data-theme` or, without it, by
+`prefers-color-scheme`, see [Themes](#themes)). A theme block the style writes itself for the same property keeps
+the last word; inside a theme block a token has that theme's value; a child's declaration replaces what its
+parent's themed token said, themed or not. Inside a breakpoint or a platform block a themed token cannot be
+followed (`LF1142`): write the theme's value in a theme block. Keyframes and the exported `--lf-*` custom
+properties keep the plain values.
+
+### Reduced motion
+
+`@reduced-motion { transition: none }` is a block of the platforms' kind, the last of them (it wins over every
+platform and theme block). It is emitted under `@media (prefers-reduced-motion:reduce)`; natively it applies when
+the host puts `reduced-motion` among the names of `NativeViewport.Platform`.
+
+### Run-time values
+
+A value can be left to the browser:
+
+- `var(name)` and `var(name, fallback)`: a custom property a script or another sheet sets (`border-color:
+  var(tint)` emits `var(--tint)`; the name is written without its dashes);
+- `env(name, fallback)`;
+- `calc(…)`, `min(…)`, `max(…)`, `clamp(…)` when the content cannot be computed at build time (mixed units,
+  `env()`, `var()`); what can be computed still is;
+- the CSS-wide keywords `inherit`, `initial`, `unset` as a whole value.
+
+Such a value skips the property's grammar and is emitted as written (tokens substituted). It works on every
+property with a single CSS declaration; `ellipsis` refuses it and `animation` takes the keywords only.
+
+### Properties
+
+The registry now has, beside the original properties, the per-side and longhand forms (`margin-top` …,
+`padding-top` …, `border-top` …, `border-width`, `border-style`, `border-color`, the per-side widths, `row-gap`,
+`column-gap`, `overflow-x`, `overflow-y`, `outline-offset`), positioning (`top`, `right`, `bottom`, `left`,
+`z-index`, `transform-origin`), the `flex` and `font` shorthands, text (`white-space`, `text-overflow`,
+`text-transform`, `font-style`, `font-variant-numeric`, `word-break`, `overflow-wrap`, `vertical-align`),
+interaction (`pointer-events`, `user-select`, `app-region`; the last two also emit their `-webkit-` twin), and
+`box-sizing`, `background-clip`, `color-scheme`, `content`, `border-collapse`. They are Tier 2: web-only, reported
+natively (`LF1201`). Their MOSS name is the CSS name (camelCase works too).
+
+- `font` has no slash, which is division in MOSS: `font: [style] [weight] size [line-height] family, family…`;
+  `font: 600 13px 1.4 Inter, sans-serif` emits `font:600 13px/1.4 Inter, sans-serif`.
+- A part written beside its whole in one block (`margin: 0` and `margin-top: 4px`) is allowed, and the part wins
+  whatever the order they are written in. Across styles composed together it is still `LF1122`.
+- Values accepted since: `border: 0`, named colours in borders, outlines and gradient stops, `background: none`,
+  `transition: none`, `animation: none`, `display: inline-block | inline-flex | grid | inline | inline-grid |
+  contents`, any whole `font-weight` from 1 to 1000, the full list of cursors, `max-content | min-content |
+  fit-content` for sizes.
+
+### Natively
+
+The native resolver has one style per node and no document to evaluate selectors on. It does not throw on any of
+these forms:
+
+| Form | Natively |
+|---|---|
+| `:focused` | approximated: the same as `:focus` (there is one focus) |
+| Themed tokens, `@dark`, `@light`, `@reduced-motion` | honoured when the host names the theme or `reduced-motion`; light otherwise |
+| Structural and attribute conditions, pseudo-elements, `when in …` | reported, `LF1207`; `ActiveDeclarations` leaves those blocks out |
+| `page` rules | reported, `LF1207` |
+| `when not …` | honoured (it is decided from the variants' values) |
+| The Tier 2 properties | reported, `LF1201` |
+| Run-time values, the new `display` and cursor keywords, intrinsic sizes | reported, `LF1204` |
 
 ## Values and resolution
 
@@ -552,7 +752,10 @@ its syntax tree. `MossModuleDescriber.Describe(text, filePath)` compiles and emi
 - `Styles`, **in declaration order**: for each its `Name`, `BaseClasses`, its `Variants` in declaration order
   (`Name`; `Kind`, `Toggle` or `Choice`; `Options` in order, each with the `Classes` it adds; `DefaultOption`; the
   `Classes` a toggle adds when on) and its `Combinations` (`Terms`, each a variant and an option or null for a
-  toggle, and the `Classes` added). An extended style lists the variants it inherits first.
+  toggle, and the `Classes` added). A term has `Negated` for `not …`; a combination has `Within`, the ancestor terms as
+  written, for information: they are in the CSS, and the classes are attached whenever the own `Terms` hold (always,
+  when there are none). `BaseClasses` and the variants' `Classes` include the marker classes ancestor terms select
+  on. An extended style lists the variants it inherits first.
 - `Tokens`: name, resolved CSS text, and the custom property the CSS exports it as.
 
 - `PageCss`: the CSS a page that uses the sheet loads **before** it, `PageBaseStylesheet.Css(new PageDefaults())`,
@@ -684,6 +887,11 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 | `LF1132` | More than one option marked `default` |
 | `LF1133` | Duplicate combination: two `when` blocks for the same set of terms, in a style or with one it inherits |
 | `LF1134` | Information: `@windows10` / `@windows11` apply natively only; no host sets their attribute on the web |
+| `LF1140` | Unknown style in an ancestor term (`when in name`) |
+| `LF1141` | Invalid page rule: not an element name, or a `when` with a variant term in it |
+| `LF1142` | Invalid themed token: restated without being declared, under something other than `@dark` / `@light`, or read inside a breakpoint or platform block |
+| `LF1143` | Unknown pseudo-element |
+| `LF1207` | Native: a condition or a page rule that only a browser evaluates (`NativeStyleDiagnostics`) |
 | `LF1201`–`LF1205` | Native mapping (`NativeStyleDiagnostics.All`): web-only property, property on an inline run, flex text node, value without a native equivalent, `ch` without font metrics (`LF1206`, block margins that would collapse, is retired: both native engines now collapse them as CSS does) |
 
 ## Current scope

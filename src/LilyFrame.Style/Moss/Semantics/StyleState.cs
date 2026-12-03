@@ -9,12 +9,20 @@ public enum StyleState
     Focus,
     Active,
     Disabled,
+
+    /// <summary>The element has the focus, however it got it (CSS <c>:focus</c>; <see cref="Focus"/> is
+    /// <c>:focus-visible</c>).</summary>
+    Focused,
 }
 
 public static class StyleStates
 {
     public static ImmutableArray<StyleState> InOrder { get; } =
-        ImmutableArray.Create(StyleState.Hover, StyleState.Focus, StyleState.Active, StyleState.Disabled);
+        ImmutableArray.Create(StyleState.Hover, StyleState.Focused, StyleState.Focus, StyleState.Active,
+            StyleState.Disabled);
+
+    /// <summary>The position of a state in <see cref="InOrder"/>.</summary>
+    public static int Index(this StyleState state) => InOrder.IndexOf(state);
 
     public static StyleState Parse(string name) => name switch
     {
@@ -22,6 +30,7 @@ public static class StyleStates
         "focus" => StyleState.Focus,
         "active" => StyleState.Active,
         "disabled" => StyleState.Disabled,
+        "focused" => StyleState.Focused,
         _ => throw new ArgumentException($"Unknown state '{name}'.", nameof(name)),
     };
 
@@ -36,6 +45,7 @@ public static class StyleStates
         StyleState.Hover => ":hover",
         StyleState.Focus => ":focus-visible",
         StyleState.Active => ":active",
+        StyleState.Focused => ":focus",
         _ => ":disabled",
     };
 }

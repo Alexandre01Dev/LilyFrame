@@ -33,8 +33,32 @@ public static class MossPlatforms
     public static IReadOnlyList<string> Names { get; } =
     [
         "windows", "macos", "linux", "android", "ios", "windows10", "windows11", "mobile", "tablet", "desktop",
-        "web", "native", "light", "dark",
+        "web", "native", "light", "dark", "reduced-motion",
     ];
+
+    /// <summary>
+    /// The block for people who asked their system for less motion (<c>@reduced-motion { transition: none }</c>).
+    /// It is a block of the platforms' kind and the last of them: it wins over every other. In CSS it is the media
+    /// query <c>prefers-reduced-motion: reduce</c>; natively it applies when the host names it.
+    /// </summary>
+    public const string REDUCED_MOTION = "reduced-motion";
+
+    /// <summary>
+    /// The forms a block's rules take in CSS: for each, the media query it is under (or null) and the selector it
+    /// is scoped under, ending with the descendant combinator. A platform has one; a theme two (the root that chose
+    /// it, and under the system's preference the root that chose none); reduced motion one, under its media query.
+    /// </summary>
+    public static IReadOnlyList<(string? Media, string Selector)> WebForms(string name)
+    {
+        if (name == REDUCED_MOTION)
+        {
+            return [("(prefers-reduced-motion:reduce)", ":root ")];
+        }
+
+        return IsTheme(name)
+            ? [(null, WebSelector(name)), (ThemeMedia(name), ThemeFallbackSelector)]
+            : [(null, WebSelector(name))];
+    }
 
     /// <summary>The root element's attribute that names a chosen theme (<c>dark</c>, <c>light</c>).</summary>
     public const string THEME_ATTRIBUTE = "data-theme";
@@ -115,6 +139,7 @@ public static class MossPlatforms
         "mobile" or "tablet" or "desktop" => $"[{FORM_FACTOR_ATTRIBUTE}={name}] ",
         "windows10" or "windows11" => $"[{VERSION_ATTRIBUTE}={name}] ",
         "light" or "dark" => $":where(:root)[{THEME_ATTRIBUTE}={name}] ",
+        REDUCED_MOTION => ":root ",
         _ => $"[{PLATFORM_ATTRIBUTE}={name}] ",
     };
 }

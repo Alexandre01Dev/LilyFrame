@@ -69,6 +69,10 @@ public static class MossLayers
     /// </summary>
     public const string PAGE = "lf-page";
 
+    /// <summary>The sheet's own <c>page</c> rules (elements by their tag): above the page's base rules, below
+    /// every class.</summary>
+    public const string ELEMENTS = "lf-elements";
+
     /// <summary>What a style says outside its variants.</summary>
     public const string BASE = "lf-base";
 
@@ -93,7 +97,7 @@ public static class MossLayers
     /// </summary>
     public static string Statement(int variantLayers, int combinationLayers)
     {
-        List<string> names = new List<string> { PAGE, BASE };
+        List<string> names = new List<string> { PAGE, ELEMENTS, BASE };
         names.AddRange(variantLayers == 0 ? new[] { VARIANTS } : Enumerable.Range(0, variantLayers).Select(Variant));
         names.AddRange(combinationLayers == 0
             ? new[] { COMBINATIONS }
@@ -127,7 +131,14 @@ public sealed record CssVariantClasses(string Name, bool IsChoice, string? Defau
 }
 
 /// <summary>The classes one <c>when</c> adds when every term holds.</summary>
-public sealed record CssCombinationClasses(ImmutableArray<ResolvedVariantTerm> Terms, ImmutableArray<string> Classes);
+public sealed record CssCombinationClasses(ImmutableArray<ResolvedVariantTerm> Terms, ImmutableArray<string> Classes)
+{
+    /// <summary>
+    /// The ancestor terms, as written (<c>pane(focused):hover</c>). They are in the CSS selectors: the classes are
+    /// attached whenever <see cref="Terms"/> hold, and the browser decides the rest.
+    /// </summary>
+    public ImmutableArray<string> Within { get; init; } = ImmutableArray<string>.Empty;
+}
 
 /// <summary>The classes of one style, by part.</summary>
 public sealed record CssStyleClasses(string Name, ImmutableArray<string> Base,
@@ -203,7 +214,8 @@ public static class AtomicCssEmitter
             return Failure(diagnostics);
         }
 
-        bool layered = sheet.Styles.Any(style => style.HasVariants);
+        bool layered = sheet.IsLayered;
+        string pageCss = EmitPageRules(sheet, context, keyframeNames, diagnostics);
         ImmutableArray<CssStyleClasses>.Builder described = ImmutableArray.CreateBuilder<CssStyleClasses>();
         int variantLayers = 0;
         int combinationLayers = 0;
@@ -214,7 +226,11 @@ public static class AtomicCssEmitter
 
             // In a layered sheet the base is in a layer too, under class names of its own: an atom outside every
             // layer (another sheet's, without variants) would win over a variant's whatever the order.
-            ImmutableArray<string> baseClasses = EmitPart(style.Blocks, layered ? MossLayers.BASE : null, "");
+            // The markers first: classes without a rule, which the ancestor terms of other styles select on.
+            ImmutableArray<string> Marked(string? marker, ImmutableArray<string> classes) =>
+                marker is null ? classes : classes.Insert(0, marker);
+            ImmutableArray<string> baseClasses = style.Markers.AddRange(
+                EmitPart(style.Blocks, layered ? MossLayers.BASE : null, ""));
             ImmutableArray<CssVariantClasses>.Builder variants = ImmutableArray.CreateBuilder<CssVariantClasses>();
             for (int index = 0; index < style.Variants.Length; index++)
             {
@@ -223,9 +239,9 @@ public static class AtomicCssEmitter
                 variants.Add(new CssVariantClasses(variant.Name, variant.IsChoice, variant.DefaultOption,
                     variant.IsChoice
                         ? ImmutableArray<string>.Empty
-                        : EmitPart(variant.Blocks, layer, $" / variant {variant.Name}"),
-                    variant.Options.Select(option => new CssVariantOptionClasses(option.Name,
-                        EmitPart(option.Blocks, layer, $" / variant {variant.Name}.{option.Name}")))
+                        : Marked(variant.Marker, EmitPart(variant.Blocks, layer, $" / variant {variant.Name}")),
+                    variant.Options.Select(option => new CssVariantOptionClasses(option.Name, Marked(option.Marker,
+                        EmitPart(option.Blocks, layer, $" / variant {variant.Name}.{option.Name}"))))
                         .ToImmutableArray()));
             }
 
@@ -235,7 +251,10 @@ public static class AtomicCssEmitter
             {
                 ResolvedCombination combination = style.Combinations[index];
                 combinations.Add(new CssCombinationClasses(combination.Terms, EmitPart(combination.Blocks,
-                    MossLayers.Combination(index), " / when " + string.Join(" and ", combination.Terms))));
+                    MossLayers.Combination(index), " / when " + string.Join(" and ", combination.Terms)))
+                {
+                    Within = combination.Ancestors.Select(ancestor => ancestor.ToString()).ToImmutableArray(),
+                });
             }
 
             variantLayers = Math.Max(variantLayers, style.Variants.Length);
@@ -259,6 +278,11 @@ public static class AtomicCssEmitter
         }
 
         cssText.Append(tokensCss);
+        if (pageCss.Length > 0)
+        {
+            cssText.Append("@layer ").Append(MossLayers.ELEMENTS).Append('{').Append(pageCss).Append('}');
+        }
+
         if (!layered)
         {
             AppendRules(cssText, rules.Values, sheet);
@@ -357,7 +381,8 @@ public static class AtomicCssEmitter
     {
         IEnumerable<IGrouping<StyleCondition, AtomicRule>> conditions = rules
             .GroupBy(rule => rule.Condition)
-            .OrderBy(group => ConditionOrder(group.Key, sheet));
+            .OrderBy(group => ConditionOrder(group.Key, sheet))
+            .ThenBy(group => group.Key.Key, StringComparer.Ordinal);
         foreach (IGrouping<StyleCondition, AtomicRule> group in conditions)
         {
             bool media = group.Key.Breakpoint is not null;
@@ -372,32 +397,21 @@ public static class AtomicCssEmitter
                          .ThenBy(item => item.Declaration.Value, StringComparer.Ordinal)
                          .ThenBy(item => item.ClassName, StringComparer.Ordinal))
             {
-                // A platform's rule, under the attribute the host sets on the root element (MossPlatforms).
-                if (group.Key.Platform is { } platform)
+                // A platform's rule is under the attribute the host sets on the root element; a theme's is written
+                // twice, the second time for a root that chose no theme, under the system's preference.
+                foreach ((string? formMedia, string scope) in Forms(group.Key))
                 {
-                    cssText.Append(MossPlatforms.WebSelector(platform));
-                }
-
-                cssText.Append('.').Append(rule.ClassName);
-                if (group.Key.State is { } state)
-                {
-                    cssText.Append(state.CssPseudoClass());
-                }
-
-                cssText.Append('{').Append(rule.Declaration.Property).Append(':')
-                    .Append(rule.Declaration.Value).Append(";}");
-                if (group.Key.Platform is { } theme && MossPlatforms.IsTheme(theme))
-                {
-                    // The same rule again for a root that chose no theme, where the system's preference decides.
-                    cssText.Append("@media ").Append(MossPlatforms.ThemeMedia(theme)).Append('{')
-                        .Append(MossPlatforms.ThemeFallbackSelector).Append('.').Append(rule.ClassName);
-                    if (group.Key.State is { } themeState)
+                    if (formMedia is not null)
                     {
-                        cssText.Append(themeState.CssPseudoClass());
+                        cssText.Append("@media ").Append(formMedia).Append('{');
                     }
 
-                    cssText.Append('{').Append(rule.Declaration.Property).Append(':')
-                        .Append(rule.Declaration.Value).Append(";}}");
+                    cssText.Append(Selector(scope, group.Key, "." + rule.ClassName)).Append('{')
+                        .Append(rule.Declaration.Property).Append(':').Append(rule.Declaration.Value).Append(";}");
+                    if (formMedia is not null)
+                    {
+                        cssText.Append('}');
+                    }
                 }
             }
 
@@ -406,6 +420,80 @@ public static class AtomicCssEmitter
                 cssText.Append('}');
             }
         }
+    }
+
+    private static readonly IReadOnlyList<(string? Media, string Selector)> PLAIN_FORM = [(null, "")];
+
+    private static IReadOnlyList<(string? Media, string Selector)> Forms(StyleCondition condition) =>
+        condition.Platform is { } platform ? MossPlatforms.WebForms(platform) : PLAIN_FORM;
+
+    /// <summary>
+    /// The selector of a rule: the platform's or theme's scope, the ancestors a <c>when in</c> requires, the subject
+    /// (an atom's class, or a page rule's element), its structural and attribute conditions, its state, and the
+    /// pseudo-element.
+    /// </summary>
+    private static string Selector(string scope, StyleCondition condition, string subject) =>
+        scope + (condition.Context is null ? "" : condition.Context + " ") + subject + (condition.Qualifier ?? "")
+        + (condition.State is { } state ? state.CssPseudoClass() : "") + (condition.Element ?? "");
+
+    /// <summary>
+    /// Writes the <c>page</c> rules, in source order: one CSS rule per condition of each, with the element
+    /// selectors as written. They are not atoms: they have no class, and their order is the author's.
+    /// </summary>
+    private static string EmitPageRules(ResolvedStyleSheet sheet, CssEmitContext context,
+        HashSet<string> keyframeNames, DiagnosticBag diagnostics)
+    {
+        StringBuilder text = new StringBuilder();
+        foreach (ResolvedPageRule rule in sheet.PageRules)
+        {
+            foreach (ResolvedBlock block in rule.Blocks)
+            {
+                StringBuilder body = new StringBuilder();
+                foreach (ResolvedDeclaration declaration in block.Declarations.OrderBy(item => item.Property.Order))
+                {
+                    foreach (CssDeclaration css in CssWriteSetValidator.Emit(new[] { declaration }, context,
+                                 diagnostics, $"page {string.Join(", ", rule.Selectors)} / {block.Condition}",
+                                 keyframeNames))
+                    {
+                        body.Append(css.Property).Append(':').Append(css.Value).Append(';');
+                    }
+                }
+
+                Breakpoint? breakpoint = block.Condition.Breakpoint is { } name
+                    ? sheet.Breakpoints.FirstOrDefault(item => item.Name == name)
+                    : null;
+                if (breakpoint is not null)
+                {
+                    text.Append("@media ").Append(breakpoint.MediaQuery).Append('{');
+                }
+
+                foreach ((string? formMedia, string scope) in Forms(block.Condition))
+                {
+                    if (formMedia is not null)
+                    {
+                        text.Append("@media ").Append(formMedia).Append('{');
+                    }
+
+                    // The root element is not inside itself: on `html` the scope is part of the same compound.
+                    text.Append(string.Join(",", rule.Selectors.Select(subject =>
+                            subject == "html" && scope.Length > 0 && block.Condition.Context is null
+                                ? Selector("", block.Condition, "html" + scope.TrimEnd())
+                                : Selector(scope, block.Condition, subject))))
+                        .Append('{').Append(body).Append('}');
+                    if (formMedia is not null)
+                    {
+                        text.Append('}');
+                    }
+                }
+
+                if (breakpoint is not null)
+                {
+                    text.Append('}');
+                }
+            }
+        }
+
+        return text.ToString();
     }
 
     private static string EmitKeyframes(ResolvedStyleSheet sheet, CssEmitContext context,
@@ -479,25 +567,28 @@ public static class AtomicCssEmitter
 
     private static int ConditionOrder(StyleCondition condition, ResolvedStyleSheet sheet)
     {
-        // Lowest first: the base (0); each platform's base in the platforms' order (500…, below 1000); the states
-        // (1001…); each breakpoint and its states (10000…); each platform's states (100000…).
-        if (condition.IsBase)
+        // Lowest first: the plain rule (0); each platform's and theme's plain rule in their order (500…, below
+        // 1000); the states (1001…), then structural and attribute conditions with their states (1050…); each
+        // breakpoint with the same inside (10000…); each platform's states and conditions (100000…).
+        // A pseudo-element's rule sorts as its element's: the two style different boxes.
+        bool plain = condition.State is null && condition.Qualifier is null;
+        if (plain && condition.Breakpoint is null && condition.Platform is null)
         {
             return 0;
         }
 
-        int stateIndex = condition.State is null ? 0 : (int)condition.State + 1;
+        int inner = (condition.Qualifier is null ? 0 : 50) + (condition.State is { } state ? state.Index() + 1 : 0);
         if (condition.Platform is { } platform)
         {
             // [platform] .class is (0,2,0): before the state rules it ties with, so that a state wins over a platform's
             // base; a platform's state rule (0,3,0) wins over both wherever it is.
             // Two platforms' bases can apply together (`@android` and `@mobile`): the later name's comes later.
             int platformIndex = MossPlatforms.IndexOf(platform);
-            return condition.State is null ? 500 + platformIndex : 100000 + (platformIndex * 10) + stateIndex;
+            return plain ? 500 + platformIndex : 100000 + (platformIndex * 100) + inner;
         }
 
         int breakpointIndex = condition.Breakpoint is null ? -1 : sheet.BreakpointIndex(condition.Breakpoint);
-        return condition.Breakpoint is null ? 1000 + stateIndex : 10000 + (breakpointIndex * 10) + stateIndex;
+        return condition.Breakpoint is null ? 1000 + inner : 10000 + (breakpointIndex * 100) + inner;
     }
 
     private static string Hash(string value)

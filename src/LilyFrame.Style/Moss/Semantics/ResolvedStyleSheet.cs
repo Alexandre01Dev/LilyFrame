@@ -57,14 +57,38 @@ public sealed record StyleCondition(string? Breakpoint, StyleState? State, strin
 {
     public static StyleCondition Base { get; } = new StyleCondition(null, null);
 
-    public bool IsBase => Breakpoint is null && State is null && Platform is null;
+    /// <summary>
+    /// Structural and attribute conditions on the element, as the CSS appended to its class
+    /// (<c>:first-child</c>, <c>[hidden]</c>, <c>[readonly]:not(:first-child)</c>); null for none.
+    /// </summary>
+    public string? Qualifier { get; init; }
+
+    /// <summary>
+    /// The pseudo-element the declarations are for, as CSS (<c>::after</c>), with its own state when it has one
+    /// (<c>::-webkit-scrollbar-thumb:hover</c>); null for the element itself.
+    /// </summary>
+    public string? Element { get; init; }
+
+    /// <summary>
+    /// The selector of the ancestors a <c>when in …</c> requires, as CSS (<c>.lfm-pane-1a2b3c.lfm-pane-focused-4d5e6f</c>,
+    /// several ancestors joined by a space); null for none.
+    /// </summary>
+    public string? Context { get; init; }
+
+    public bool IsBase => Breakpoint is null && State is null && Platform is null && Qualifier is null
+        && Element is null && Context is null;
+
+    /// <summary>Whether the condition is one the four states, a breakpoint and a platform cannot say: no native
+    /// meaning.</summary>
+    public bool IsWebOnly => Qualifier is not null || Element is not null || Context is not null;
 
     public int CompareTo(StyleCondition? other) =>
         other is null ? 1 : string.CompareOrdinal(Key, other.Key);
 
     /// <summary>Stable textual key: "", ":hover", "@compact", "@compact:hover".</summary>
     public string Key => (Platform is null ? "" : "@" + Platform) + (Breakpoint is null ? "" : "@" + Breakpoint)
-        + (State is { } s ? ":" + s.MossName() : "");
+        + (Qualifier ?? "") + (State is { } s ? ":" + s.MossName() : "") + (Element ?? "")
+        + (Context is null ? "" : " in " + Context);
 
     public override string ToString() => IsBase ? "base" : Key;
 }
@@ -76,6 +100,12 @@ public sealed record ResolvedDeclaration(
     TextSpan Span,
     string DeclaredIn)
 {
+    /// <summary>
+    /// True for the declaration a themed token adds by itself: the same declaration under <c>@dark</c> (or
+    /// <c>@light</c>) with the theme's value of the token, without an explicit theme block.
+    /// </summary>
+    public bool Themed { get; init; }
+
     public override string ToString() => $"{Property.MossName}: {Value.ToCss()}";
 }
 
@@ -93,6 +123,12 @@ public sealed record ResolvedBlock(StyleCondition Condition, ImmutableArray<Reso
 /// </summary>
 public sealed record ResolvedStyle(string Name, string? Extends, TextSpan Span, ImmutableArray<ResolvedBlock> Blocks)
 {
+    /// <summary>
+    /// The marker classes every element of the style carries (<see cref="MossSelectors.Marker"/>): the style's own
+    /// when a <c>when in style…</c> names it, and those of the styles it extends. Empty otherwise.
+    /// </summary>
+    public ImmutableArray<string> Markers { get; init; } = ImmutableArray<string>.Empty;
+
     /// <summary>
     /// The style's typed variants, in declaration order: the parent's first (inherited through <c>extends</c>), then
     /// its own. Empty for a style without variants.
@@ -180,7 +216,12 @@ internal static class VariantAssignment
 }
 
 /// <summary>One option of a choice variant and the blocks it adds (empty when the option has no block).</summary>
-public sealed record ResolvedVariantOption(string Name, ImmutableArray<ResolvedBlock> Blocks, TextSpan Span);
+public sealed record ResolvedVariantOption(string Name, ImmutableArray<ResolvedBlock> Blocks, TextSpan Span)
+{
+    /// <summary>The marker class an element carries while the option is active, when an ancestor term names it.
+    /// </summary>
+    public string? Marker { get; init; }
+}
 
 /// <summary>
 /// A typed variant of a style. A yes/no variant (<see cref="IsChoice"/> false) is off by default and adds
@@ -190,6 +231,10 @@ public sealed record ResolvedVariantOption(string Name, ImmutableArray<ResolvedB
 public sealed record ResolvedVariant(string Name, bool IsChoice, ImmutableArray<ResolvedBlock> Blocks,
     ImmutableArray<ResolvedVariantOption> Options, string? DefaultOption, TextSpan Span, string DeclaredIn)
 {
+    /// <summary>The marker class an element carries while a yes/no variant is on, when an ancestor term names it.
+    /// </summary>
+    public string? Marker { get; init; }
+
     /// <summary>The value given to a yes/no variant that is on.</summary>
     public const string ON = "true";
 
@@ -221,19 +266,58 @@ public sealed record ResolvedVariant(string Name, bool IsChoice, ImmutableArray<
 /// </summary>
 public sealed record ResolvedVariantTerm(string Variant, string? Option)
 {
+    /// <summary><c>not variant</c>: the term holds when the variant is off, or the option is not the active one.
+    /// </summary>
+    public bool Negated { get; init; }
+
     /// <summary>Whether a complete assignment (<see cref="ResolvedStyle.CompleteVariantValues"/>) satisfies it.
     /// </summary>
     public bool Matches(IReadOnlyDictionary<string, string> values) =>
-        values.TryGetValue(Variant, out string? value) && value == (Option ?? ResolvedVariant.ON);
+        values.TryGetValue(Variant, out string? value) && (value == (Option ?? ResolvedVariant.ON)) != Negated;
 
-    public override string ToString() => Option is null ? Variant : Variant + "." + Option;
+    public override string ToString() => (Negated ? "not " : "") + (Option is null ? Variant : Variant + "." + Option);
 }
 
-/// <summary>A <c>when</c> block: the blocks added when every term holds.</summary>
+/// <summary>
+/// An ancestor term of a <c>when</c> (<c>in pane(focused):hover</c>): an ancestor element has <see cref="Style"/>,
+/// with <see cref="Terms"/> holding, in the state <see cref="State"/> (CSS pseudo-class) and with the attribute
+/// <see cref="Attribute"/> (CSS), when given.
+/// </summary>
+public sealed record ResolvedAncestor(string Style, ImmutableArray<ResolvedVariantTerm> Terms, string? State,
+    string? Attribute, TextSpan Span)
+{
+    public override string ToString() => Style + (Terms.IsDefaultOrEmpty ? "" : "(" + string.Join(" and ", Terms) + ")")
+        + (State ?? "") + (Attribute ?? "");
+}
+
+/// <summary>
+/// A <c>when</c> block: the blocks added when every term holds. The terms on the element's own variants
+/// (<see cref="Terms"/>) are decided by who writes the <c>class</c> attribute; the ancestor terms
+/// (<see cref="Ancestors"/>) are decided by the browser, through the selector <see cref="Context"/> that every
+/// block of the combination carries in its condition.
+/// </summary>
 public sealed record ResolvedCombination(ImmutableArray<ResolvedVariantTerm> Terms,
     ImmutableArray<ResolvedBlock> Blocks, TextSpan Span, string DeclaredIn)
 {
+    public ImmutableArray<ResolvedAncestor> Ancestors { get; init; } = ImmutableArray<ResolvedAncestor>.Empty;
+
+    /// <summary>The CSS selector of the ancestors, or null without ancestor terms.</summary>
+    public string? Context { get; init; }
+
     public bool Matches(IReadOnlyDictionary<string, string> values) => Terms.All(term => term.Matches(values));
+}
+
+/// <summary>
+/// One rule of a <c>page</c> section: element selectors as CSS (<c>*</c>, <c>button</c>,
+/// <c>::-webkit-scrollbar-thumb</c>) and the declarations by condition. A rule written under
+/// <c>when in style(…)</c> is a rule of its own, with the ancestors' selector in <see cref="Context"/>.
+/// </summary>
+public sealed record ResolvedPageRule(ImmutableArray<string> Selectors, ImmutableArray<ResolvedBlock> Blocks,
+    TextSpan Span)
+{
+    public string? Context { get; init; }
+
+    public ImmutableArray<ResolvedAncestor> Ancestors { get; init; } = ImmutableArray<ResolvedAncestor>.Empty;
 }
 
 /// <summary>A token and its fully expanded value.</summary>
@@ -263,6 +347,13 @@ public sealed record ResolvedStyleSheet(
     ImmutableArray<ResolvedStyle> Styles,
     ImmutableArray<ResolvedKeyframes> Keyframes)
 {
+    /// <summary>The rules of the <c>page</c> sections, in source order.</summary>
+    public ImmutableArray<ResolvedPageRule> PageRules { get; init; } = ImmutableArray<ResolvedPageRule>.Empty;
+
+    /// <summary>Whether the sheet is emitted in cascade layers: a style has a variant or a <c>when</c>, or the
+    /// sheet has page rules.</summary>
+    public bool IsLayered => !PageRules.IsDefaultOrEmpty || (!Styles.IsDefault && Styles.Any(style => style.HasVariants));
+
     public ResolvedStyle? FindStyle(string name) => Styles.FirstOrDefault(s => s.Name == name);
 
     public ResolvedToken? FindToken(string name) => Tokens.FirstOrDefault(t => t.Name == name);
