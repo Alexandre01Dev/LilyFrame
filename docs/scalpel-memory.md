@@ -130,8 +130,19 @@ are named as GLFW names them, so the page's shortcuts (n, the arrows, Enter) wor
 Scalpel v3's window uses it by default on Windows (the user's answer to Q21, 2026-12-03): `scalpel-ui.cjs:cpuArgs`
 gives FrogLight `--renderer cpu`, for that window alone (the apps scalpel starts keep their renderer), unless
 `FROGLIGHT_RENDERER` is set (`FROGLIGHT_RENDERER=d3d11` brings the device back), and only to a FrogLight that takes the
-argument. The price is CPU time while panes move: 15.1 s instead of 5.8 s over the 56 s bench below (two panes, eleven
-divider drags), the same at rest.
+argument. It cost CPU time at first: 15.1 s instead of 5.8 s over the 56 s bench below (two panes, eleven divider
+drags). The view animates nearly all the time, and no swap chain paced the CPU renderer's loop: it laid out some 240
+frames a second at rest (13,294 of 13,427 for `animating`, 703 drawn). A frame that animates now takes 16 ms at least
+(main.rs's `UNCHANGED_FRAME_PACE`), and the same bench, on main 2829c8fd merged (lot 7, 2026-12-04, two runs each):
+
+| | private at 18 s (MB) | peak (MB) | CPU at 52 s | frames drawn a second while dragging |
+|---|---|---|---|---|
+| main e264fb02, Direct3D 11 | 105.9-106.4 | 105.9-106.4 | 2.6-3.0 s | 15.8-16.1 |
+| the branch, Direct3D 11 | 102.1 | 102.1 | 2.9 s | 15.9 |
+| the branch, CPU renderer, unpaced | 53.1-54.3 | 55.3-55.5 | 13.8-14.0 s | 16.4-17.4 |
+| the branch, CPU renderer, paced (scalpel's default) | 53.1-53.3 | 55.7-56.4 | 3.7 s | 15.9-17.3 |
+
+`FROGLIGHT_CPU_STATS=1` says when each frame was rasterised and, at exit, why the frames were laid out.
 
 ## What is left, by weight
 
