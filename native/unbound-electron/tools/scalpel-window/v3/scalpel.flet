@@ -2391,18 +2391,23 @@ fun drawTree(pane: String, main: Element, t: Json) {
     }
     const card = byId("z" + pane + "-rows");
     if (changed(key + "/cards", cards)) {
-        // (The cards above the rows: drawn again, the rows kept.)
+        // (The cards above the rows: each made again, then the one shown changed in place to show it, the rows kept. A
+        // sample changes their figures, rarely their shape: the page then changes a few texts, not some 640 nodes.)
         const n = digitsOf(drawn.get(key + "/ncards", "0"));
         const old = main.children;
-        for (i in 0..n) {
-            if (i < old.length) { old[i].remove(); }
+        const fresh = cardsOf(t, memory);
+        if (n == fresh.length && n < old.length) {
+            // (A card whose shape changed, a line more in Frames say, is put whole in place of the one shown.)
+            for (i in 0..n) {
+                if (!morph(old[i], fresh[i])) { old[i].replaceWith(fresh[i]); }
+            }
+        } else {
+            for (i in 0..n) {
+                if (i < old.length) { old[i].remove(); }
+            }
+            for (c in fresh) { main.insertBefore(c, card); }
         }
-        var count = 0;
-        for (c in cardsOf(t, memory)) {
-            main.insertBefore(c, card);
-            count += 1;
-        }
-        drawn.set(key + "/ncards", str(count));
+        drawn.set(key + "/ncards", str(fresh.length));
     }
     const shown = card.children;
     var i = 0;
@@ -2417,6 +2422,39 @@ fun drawTree(pane: String, main: Element, t: Json) {
         }
         i += 1;
     }
+}
+
+/// The attributes this file sets on what it draws (its `setAttribute`s, `hidden`): `morph` makes them the same.
+var MORPHED: List<String> = ["style", "title", "role", "lang", "disabled", "hidden", "d", "aria-checked", "aria-expanded",
+    "data-key", "data-id", "data-pid", "data-pidgo", "data-pick", "data-back", "data-depth", "data-measure", "data-lang",
+    "data-theme", "data-pane", "data-zone", "data-zclose", "data-zgrip", "data-unbound"];
+
+/// `old` changed in place to show what `fresh` shows: its class, the attributes this file sets, the text of its
+/// elements without children, and so on down. False when it cannot be (another element, another number of children, a
+/// control, a text beside children that changed), anywhere down: the caller then puts all of `fresh` in its place, which
+/// this left whole (it takes nothing out of `fresh`).
+fun morph(old: Element, fresh: Element): Bool {
+    if (old.tagName != fresh.tagName) { return false; }
+    const tag = fresh.tagName;
+    if (tag == "INPUT" || tag == "SELECT" || tag == "TEXTAREA" || tag == "OPTION") { return false; }
+    const was = old.children;
+    const now = fresh.children;
+    if (was.length != now.length) { return false; }
+    const text = fresh.textContent;
+    if (old.className != fresh.className) { old.className = fresh.className; }
+    for (name in MORPHED) {
+        if (fresh.hasAttribute(name)) { setAttr(old, name, attrOf(fresh, name)); }
+        else if (old.hasAttribute(name)) { old.removeAttribute(name); }
+    }
+    if (now.length == 0) {
+        if (old.textContent != text) { old.textContent = text; }
+        return true;
+    }
+    for (i in 0..now.length) {
+        if (!morph(was[i], now[i])) { return false; }
+    }
+    // (A text beside the children, as a card's title beside its note: one that changed is not reached above.)
+    return old.textContent == text;
 }
 
 fun countOf(text: String): Int {
