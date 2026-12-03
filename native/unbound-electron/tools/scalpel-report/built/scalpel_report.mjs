@@ -3012,6 +3012,12 @@ const t11=l10==="|";
 s0=t11;
 }
 if(s0){
+s0=true;
+}else{
+const t12=l10==="]";
+s0=t12;
+}
+if(s0){
 l11=$a(l7,1);
 }
 $la(l3,l8);
@@ -3253,7 +3259,10 @@ f112(l0,l2,l5,l6);
 if(l7){
 f19(l0,f16(),"more than "+String(f4())+" log lines: the rest is not read",l2,0);
 }
-if(l8>0){
+if(l8===1){
+f19(l0,f15(),"1 line has no time and follows no timed line: kept without one",l2,0);
+}
+if(l8>1){
 f19(l0,f15(),String(l8)+" lines have no time and follow no timed line: kept without one",l2,0);
 }
 return null;
@@ -3306,13 +3315,13 @@ $la(l2,f12());
 $la(l2,f96(l0,l1,3));
 break L8;
 }
-if(l5<100000000000000000n){
+if(l5<f25()){
 $la(l2,f12());
 $la(l2,l5);
 break L8;
 }
 $la(l2,f12());
-$la(l2,$d(l5,1000));
+$la(l2,f96(l0,l1,$s(0,3)));
 }
 return l2;
 }

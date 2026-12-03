@@ -346,6 +346,22 @@ test('sizes and counts are bounded: a huge file, a huge count, a huge line', asy
   r = JSON.parse(lib.read(['long.log'], [`12:00:01.000 [W] ${'w'.repeat(10000000)}\n`]));
   assert.equal(table(r, 'messages', 'Messages').rows[0].cells[1].length, 401, 'a message is cut');
   assert.ok(JSON.stringify(r).length < 20000, 'and the report stays small');
+  // More events than are kept, in events small enough that the values' own bound is not met first.
+  r = JSON.parse(lib.read(['small.json'], [`[${'{"ph":"X","ts":1},\n'.repeat(200001)}{"ph":"X","ts":2}]`]));
+  assert.ok(notes(r).some((n) => /^warning: more than 200000 trace events: the rest is not read$/.test(n)), notes(r).join('|'));
+  assert.match(said(r, 'zones')[0], /^200000 zones /);
+  // JSON logs past the bound, a line each and as one list; and lines whose values pass the reader's own bound.
+  r = JSON.parse(lib.read(['many.ndjson'], ['{"msg":"a","level":"error"}\n'.repeat(200001)]));
+  assert.ok(notes(r).includes('warning: more than 200000 log lines: the rest is not read'), notes(r).join('|'));
+  assert.match(said(r, 'messages')[0], /^200000 errors and 0 warnings in 200000 log lines, 1 different message\.$/);
+  r = JSON.parse(lib.read(['list.json'], [`[${'{"msg":"a","level":"error"},'.repeat(200001)}{"msg":"z"}]`]));
+  assert.ok(notes(r).includes('warning: more than 200000 log entries: the rest is not read'), notes(r).join('|'));
+  assert.match(said(r, 'messages')[0], /^200000 errors and 0 warnings in 200000 log lines, 1 different message\.$/);
+  r = JSON.parse(lib.read(['wide.ndjson'], ['{"msg":"a","level":"error","a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7}\n'.repeat(190000)]));
+  assert.ok(notes(r).some((n) => /^warning: the JSON holds more than 1500000 values/.test(n)), notes(r).join('|'));
+  assert.ok(!notes(r).some((n) => /not a JSON object/.test(n)), 'the lines past the bound are not called malformed');
+  const kept = Number(/^(\d+) errors/.exec(said(r, 'messages')[0])[1]);
+  assert.ok(kept > 100000 && kept < 190000, `${kept} lines kept`);
   // A million lines of nothing.
   r = JSON.parse(lib.read(['blank'], ['\n'.repeat(1500000)]));
   assert.ok(notes(r).some((n) => /more than 1000000 lines/.test(n)) && notes(r).some((n) => /the file is empty/.test(n)));

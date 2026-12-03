@@ -1,0 +1,77 @@
+include model as m;
+include reader as r;
+
+/// FrogLight's memory map and heap profile lines: which line is which row, and what ends a profile.
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+fun one(text: String): m.Bag {
+    var names: List<String> = ["out.txt"];
+    var texts: List<String> = [text];
+    return r.readAll(names, texts);
+}
+
+fun rows(bag: m.Bag): String {
+    var out = "";
+    for (row in bag.memory) { out = out + str(row.snapshot) + " " + row.kind + " " + str(row.depth) + " [" + row.label + "] " + str(row.size) + " [" + row.note + "] @" + str(row.line) + "\n"; }
+    return out;
+}
+
+fun testAMapIsReadRowByRow() {
+    const bag = one("starting\nmemmap: at exit: private bytes   12.50 MB (the counter); committed  private allocations   12.00 MB\nmemmap:   private bytes when the window opens   3.00 MB ;  before the page\nmemmap:   heap 0      6.25 MB busy\nmemmap:     arena   1.00 MB\nmemmap:   no size here MB\nmemmap:   nothing at all\nmemmap: later: private bytes   0.00 MB; flat\n");
+    eq(rows(bag),
+        "0 map 0 [at exit] 13107200 [committed private allocations 12.00 MB] @2\n" +
+        "0 stage 1 [the window opens] 3145728 [before the page] @3\n" +
+        "0 owner 1 [heap 0] 6553600 [busy] @4\n" +
+        "0 owner 2 [arena] 1048576 [] @5\n" +
+        "1 map 0 [later] 0 [flat] @8\n");
+    eqi(bag.notes.length, 0);
+    eq(bag.files[0].kind, "memory-map");
+}
+
+fun testRowsBeforeAnyHeadBelongToTheFirstMap() {
+    eq(rows(one("memmap:   heap 0   1.00 MB\nmemmap: : private bytes 2.00 MB\n")),
+        "0 owner 1 [heap 0] 1048576 [] @1\n" +
+        "0 owner 1 [: private bytes] 2097152 [] @2\n");
+}
+
+fun testALineLongerThanFourThousandCharactersIsLeftAlone() {
+    var pad = "";
+    for (k in 0..397) { pad = pad + "0123456789"; }
+    // 21 characters, then the padding: 3991 and 4001 characters.
+    const short = "memmap:   a   1.00 MB " + pad;
+    eqi(short.length, 3992);
+    eqi(one(short + "\n").memory.length, 1);
+    eqi(one(short + "012345678\n").memory.length, 0);
+    eqi(one(short + "01234567\n").memory.length, 1);
+}
+
+fun testAHeapProfileEndsAtTheFirstLineThatIsNotARow() {
+    const bag = one("heap profile: 3.0 MB live in Rust allocations (peak 4.0), 9 samples alive\n      2.0 MB  core::alloc\n  1.5 MB  serde\n  0.5 MB  a  <-  b\n  one block of 512 KB: big\n  one block of  KB: none\nplain line\n  9.0 MB  after the end\n");
+    eq(rows(bag),
+        "0 heap 0 [Rust heap, live] 3145728 [3.0 MB live in Rust allocations (peak 4.0), 9 samples alive] @1\n" +
+        "0 site 1 [core::alloc] 2097152 [] @2\n" +
+        "0 crate 1 [serde] 1572864 [] @3\n" +
+        "0 site 1 [a  <-  b] 524288 [] @4\n" +
+        "0 block 1 [big] 524288 [one block] @5\n");
+    // A row that does not start with its size ends it too, and so does a row without a size.
+    eq(rows(one("heap profile: nothing measured\n  serde 2.0 MB\n  3.0 MB  after\n")),
+        "0 heap 0 [Rust heap, live] 0 [nothing measured] @1\n");
+    eq(rows(one("heap profile: 1.0 MB live\n  1.0 MB  serde\n  no size\n  3.0 MB  after\n")),
+        "0 heap 0 [Rust heap, live] 1048576 [1.0 MB live] @1\n" +
+        "0 crate 1 [serde] 1048576 [] @2\n");
+    // A map after a profile is the next snapshot.
+    eq(rows(one("heap profile: 1.0 MB live\nmemmap: end: private bytes 2.00 MB\n")),
+        "0 heap 0 [Rust heap, live] 1048576 [1.0 MB live] @1\n" +
+        "1 map 0 [end] 2097152 [] @2\n");
+}
+
+fun testMemoryRowsStopAtTheirBound() {
+    var map = "";
+    for (k in 0..5001) { map = map + "memmap:   heap " + str(k) + "   1.00 MB\n"; }
+    const bag = one(map);
+    eqi(bag.memory.length, 5000);
+    eqi(bag.notes.length, 1);
+    eq(bag.notes[0].text, "more than 5000 memory rows: the rest is not read");
+}

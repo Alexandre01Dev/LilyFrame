@@ -1,0 +1,62 @@
+include model as m;
+include reader as r;
+
+/// Scalpel's own export and a saved pane: sizes under their groups' labels, and the pane written back as strict JSON.
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+fun one(text: String): m.Bag {
+    var names: List<String> = ["export.json"];
+    var texts: List<String> = [text];
+    return r.readAll(names, texts);
+}
+
+fun sized(list: List<m.Sized>): String {
+    var out = "";
+    for (x in list) { out = out + x.name + "=" + str(x.size) + ";"; }
+    return out;
+}
+
+fun dump(bag: m.Bag): String {
+    var out = "";
+    for (c in bag.cases) {
+        out = out + "case " + c.name + " (" + c.command + ") " + str(c.processes) + " " + str(c.size) + " {" + sized(c.groups) + "} @" + str(c.line) + "\n";
+        for (o in c.roles) { out = out + "  role " + o.name + " x" + str(o.count) + " " + str(o.size) + " {" + sized(o.groups) + "} biggest {" + sized(o.biggest) + "}\n"; }
+        for (p in c.list) { out = out + "  process " + str(p.pid) + " " + p.role + " " + p.label + " " + str(p.size) + " {" + sized(p.groups) + "}\n"; }
+    }
+    for (p in bag.panes) { out = out + "pane " + p.name + " " + p.view + "\n"; }
+    for (f in bag.facts) { out = out + "fact " + f.key + "=" + f.value + "\n"; }
+    for (f in bag.files) { out = out + f.kind + " clock " + str(f.state[0]) + " end " + str(f.state[3]) + "\n"; }
+    for (n in bag.notes) { out = out + "note " + str(n.level) + " " + n.text + "\n"; }
+    return out;
+}
+
+fun testAnExportIsReadUnderItsGroupsLabelsAndItsPaneWrittenStrict() {
+    eq(dump(one("{\"taken\":\"2026-12-03T14:00:00Z\",\"groups\":[{\"key\":\"js\",\"label\":\"JS heap\"},{\"key\":\"gpu\"},{\"label\":\"no key\"}],\n\"cases\":{\"app\":{\"command\":\"c\",\"processes\":2,\"footprint\":10.5,\"groups\":{\"js\":4.5,\"gpu\":1,\"zero\":0,\"neg\":-3},\n\"roles\":{\"main\":{\"count\":1,\"footprint\":10.5,\"groups\":{\"js\":4.5},\"biggest\":[{\"category\":\"x\",\"mb\":1}]}},\n\"lastProcesses\":[{\"pid\":1,\"role\":\"main\",\"label\":\"a\",\"footprint\":10.5,\"groups\":{\"js\":4.5}}]}},\n\"pane\":{\"view\":{\"screen\":\"tree\",\"n\":[01,1.,1e,-0.5e+3,0,10,1E5,0.25,-7,1.5e-2,007,2.e1,],\"deep\":{\"a\":[[],{}],\"t\":true,\"f\":false,\"z\":null},\"s\":\"q\\\"\\n\"},\"name\":\"app\",\"after\":1}}")),
+        "case app (c) 2 11010048 {JS heap=4718592;gpu=1048576;} @2\n" +
+        "  role main x1 11010048 {JS heap=4718592;} biggest {x=1048576;}\n" +
+        "  process 1 main a 11010048 {JS heap=4718592;}\n" +
+        "pane app {\"screen\":\"tree\",\"n\":[0,0,0,-0.5e+3,0,10,1E5,0.25,-7,1.5e-2,0,0],\"deep\":{\"a\":[[],{}],\"t\":true,\"f\":false,\"z\":null},\"s\":\"q\\\"\\n\"}\n" +
+        "fact taken=2026-12-03T14:00:00Z\n" +
+        "scalpel-export clock 3 end 1796306400000000\n");
+}
+
+fun testTheBiggestOfARoleStopAtSixteen() {
+    var big = "";
+    for (k in 0..17) { big = big + "{\"category\":\"c" + str(k) + "\",\"mb\":1},"; }
+    eq(dump(one("{\"cases\":{\"only\":{\"roles\":{\"r\":{\"biggest\":[" + big + "]}}}},\"pane\":{\"name\":\"p\",\"view\":{}}}")),
+        "case only () 0 0 {} @1\n" +
+        "  role r x0 0 {} biggest {c0=1048576;c1=1048576;c2=1048576;c3=1048576;c4=1048576;c5=1048576;c6=1048576;c7=1048576;c8=1048576;c9=1048576;c10=1048576;c11=1048576;c12=1048576;c13=1048576;c14=1048576;c15=1048576;}\n" +
+        "pane p {}\n" +
+        "scalpel-export clock 0 end 0\n");
+}
+
+fun testACutPaneIsRefusedWhole() {
+    eq(dump(one("{\"groups\":[],\"cases\":{\"cut\":{}},\"pane\":{\"name\":\"p\",\"view\":{\"a\":[1,2")),
+        "case cut () 0 0 {} @1\n" +
+        "scalpel-export clock 0 end 0\n" +
+        "note 3 the saved pane is not whole (the file is cut or malformed): it is not shown\n" +
+        "note 2 the JSON is cut: the text ends inside a value (line 1); what is before it is read\n");
+}
+

@@ -1,0 +1,108 @@
+include model as m;
+include reader as r;
+include blackbox as b;
+
+/// The black box's summary and marker: what each line becomes, where the reading stops, and the two figures the
+/// interpretation takes from it (the window and the slow-frame threshold).
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+fun one(name: String, text: String): m.Bag {
+    var names: List<String> = [name];
+    var texts: List<String> = [text];
+    return r.readAll(names, texts);
+}
+
+fun facts(bag: m.Bag, key: String, value: String) { bag.facts.add(m.Fact(section: "", key: key, value: value, file: 0, line: 1)); }
+
+fun testAMarkerSaysWhetherTheRunCrashed() {
+    const crashed = one(".frog-trace-report", "frog-trace-report 2026-12-03 crash\n");
+    eq(crashed.files[0].kind, "black-box-marker");
+    eq(m.fact(crashed, "marker"), "frog-trace-report 2026-12-03 crash");
+    eq(m.fact(crashed, "crashed"), "yes");
+    const slow = one(".frog-trace-report", "frog-trace-report 2026-12-03 slow frame\n");
+    eq(m.fact(slow, "marker"), "frog-trace-report 2026-12-03 slow frame");
+    eq(m.fact(slow, "crashed"), "");
+}
+
+fun testEachLineOfASummaryIsAFact() {
+    var far = "";
+    for (k in 0..45) { far = far + "x"; }
+    var at40 = "";
+    for (k in 0..40) { at40 = at40 + "y"; }
+    var at39 = "";
+    for (k in 0..39) { at39 = at39 + "z"; }
+    const bag = one("resume.md", "# Black box: Game — slow frame\n\n- **Crash**: signal 11\n- : odd\n- " + far + ": late\n- " + at40 + ": forty\n- " + at39 + ": thirty-nine\n- End of the buffer: 2026-12-03 14:00:01.000; window 30.0 s\n\n## Memory\n- Private: 80.5 MB\n");
+    eq(m.fact(bag, "title"), "Game — slow frame");
+    eq(m.fact(bag, "app"), "Game");
+    eq(m.fact(bag, "Crash"), "signal 11");
+    eq(m.fact(bag, at39), "thirty-nine");
+    eq(m.fact(bag, at40), "");
+    eq(m.fact(bag, far), "");
+    var whole = "";
+    var memory = "";
+    for (f in bag.facts) {
+        if (f.section == "" && f.key == "") { whole = whole + f.value + "|"; }
+        if (f.section == "Memory") { memory = memory + f.key + "=" + f.value + "@" + str(f.line); }
+    }
+    eq(whole, ": odd|" + far + ": late|" + at40 + ": forty|");
+    eq(memory, "=Private: 80.5 MB@11");
+    // The end of the buffer dates the file.
+    eqi(bag.files[0].state[0], m.DATED());
+    assert(bag.files[0].state[3] > 1700000000000000, "the time the buffer ends at");
+    eqi(b.windowOf(bag), 30000000);
+    // A title without a reason names no application; a summary without the end of its buffer has no clock.
+    const bare = one("resume.md", "# Black box: Game\n- Reason: slow\n");
+    eq(m.fact(bare, "app"), "");
+    eq(m.fact(bare, "Reason"), "slow");
+    eqi(bare.files[0].state[0], m.NO_CLOCK());
+    eqi(bare.files[0].state[3], 0);
+    const timed = one("resume.md", "# Black box: Game\n- End of the buffer: 14:00:01.000\n");
+    eqi(timed.files[0].state[0], m.TIME_OF_DAY());
+}
+
+fun testASummaryIsReadUpToFourHundredLines() {
+    var text = "# Black box: Game — slow\n";
+    for (k in 0..450) { text = text + "- k" + str(k) + ": v\n"; }
+    const bag = one("resume.md", text);
+    var kept = 0;
+    for (f in bag.facts) {
+        if (f.key.startsWith("k")) { kept = kept + 1; }
+    }
+    eqi(kept, 399);
+    eqi(bag.notes.length, 1);
+    eq(bag.notes[0].text, "the summary has more than 400 lines: the rest is not read");
+    eqi(bag.notes[0].line, 401);
+    eqi(bag.notes[0].level, m.WARN());
+    // Exactly four hundred: all of them, and nothing said.
+    var exact = "# Black box: Game — slow\n";
+    for (k in 0..399) { exact = exact + "- k" + str(k) + ": v\n"; }
+    eqi(one("resume.md", exact).notes.length, 0);
+}
+
+fun testTheWindowAndTheThresholdAreReadWhereTheyAreSaid() {
+    const none = m.newBag();
+    eqi(b.windowOf(none), 0);
+    eqi(b.thresholdOf(none), 0);
+    const digits = m.newBag();
+    facts(digits, "End of the buffer", "123456789");
+    facts(digits, "Frames", "0123456789 55");
+    eqi(b.windowOf(digits), 0);
+    eqi(b.thresholdOf(digits), 0);
+    const first = m.newBag();
+    facts(first, "End of the buffer", "window 5 s");
+    facts(first, "Frames", "threshold 40 ms");
+    facts(first, "reason", "frame (threshold 70 ms)");
+    facts(first, "Reason", "frame (threshold 90 ms)");
+    eqi(b.windowOf(first), 5000000);
+    eqi(b.thresholdOf(first), 40000);
+    const second = m.newBag();
+    facts(second, "Frames", "120 frames");
+    facts(second, "reason", "threshold 70 ms");
+    facts(second, "Reason", "frame (threshold 90 ms)");
+    eqi(b.thresholdOf(second), 70000);
+    const third = m.newBag();
+    facts(third, "Reason", "frame (threshold 90 ms)");
+    eqi(b.thresholdOf(third), 90000);
+}

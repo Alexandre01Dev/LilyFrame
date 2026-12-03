@@ -1,0 +1,118 @@
+include model as m;
+include reader as r;
+
+/// What a file is recognised as from its content, what is said of one that is not, and which files are tied.
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+fun one(text: String): m.Bag {
+    var names: List<String> = ["file"];
+    var texts: List<String> = [text];
+    return r.readAll(names, texts);
+}
+
+fun dump(bag: m.Bag): String {
+    var out = "";
+    for (i in 0..bag.files.length) {
+        const f = bag.files[i];
+        var tied = "loose";
+        if (r.isTied(bag, i)) { tied = "tied " + str(f.state[1]); }
+        out = out + f.kind + " clock " + str(f.state[0]) + " " + tied + "\n";
+    }
+    out = out + str(bag.logs.length) + " logs, " + str(bag.spans.length) + " zones, " + str(bag.memory.length) + " rows, line clock " + str(r.lineClock(bag)) + "\n";
+    for (n in bag.notes) { out = out + "note " + str(n.level) + " " + n.text + " @" + str(n.file) + ":" + str(n.line) + "\n"; }
+    return out;
+}
+
+fun testEachContentIsRecognisedOrSaidNotToBe() {
+    var out = dump(one("\n\n14:00:00.000 one timed line\na\nb\n\n\n\n\n\n\n\n\n\n\n\n\n\nc\nd\n"));
+    out = out + "----\n" + dump(one("14:00:00.000 one timed line\na\nb\nc\nd\ne\n"));
+    out = out + "----\n" + dump(one("{\"msg\":\"a\"\n{\"msg\":\"b\"}\n{\"msg\":\"c\"}\n"));
+    out = out + "----\n" + dump(one("{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7}"));
+    out = out + "----\n" + dump(one("{\"what\":\"froglight\",\"frames\":[]}"));
+    out = out + "----\n" + dump(one("{\"what\":\"other\",\"frames\":[]}"));
+    out = out + "----\n" + dump(one("{\"a\":1} trailing"));
+    out = out + "----\n" + dump(one("heap profile: 1.0 MB live\n  1.0 MB  serde\n"));
+    out = out + "----\n" + dump(one("tracy capture bytes"));
+    out = out + "----\n" + dump(one("tlZ4 capture bytes"));
+    out = out + "----\n" + dump(one("[1,2,3]"));
+    out = out + "----\n" + dump(one("(no log line in the window)\n"));
+    var names: List<String> = ["trace.json", "app.ndjson"];
+    var texts: List<String> = [
+        "{\"traceEvents\":[{\"ph\":\"i\",\"pid\":1,\"tid\":7,\"ts\":30000,\"cat\":\"log\",\"name\":\"lost\",\"args\":{\"level\":\"error\",\"text\":\"connection lost\"}}]}",
+        "{\"time\":\"2026-12-03T14:00:00Z\",\"level\":\"error\",\"msg\":\"connection lost\"}\n{\"time\":\"2026-12-03T14:00:01Z\",\"level\":\"info\",\"msg\":\"ok\"}\n"
+    ];
+    out = out + "----\n" + dump(r.readAll(names, texts));
+    var logNames: List<String> = ["trace.json", "logs.txt"];
+    var logTexts: List<String> = [texts[0], "14:00:00.000 [E] connection lost\n14:00:01.000 [I] ok\n"];
+    out = out + "----\n" + dump(r.readAll(logNames, logTexts));
+    var many: List<String> = [];
+    var manyTexts: List<String> = [];
+    for (k in 0..66) {
+        many.add("f" + str(k));
+        manyTexts.add("14:00:00.000 x\n");
+    }
+    const crowd = r.readAll(many, manyTexts);
+    out = out + "----\n" + str(crowd.files.length) + " files\n";
+    for (n in crowd.notes) { out = out + "note " + str(n.level) + " " + n.text + " @" + str(n.file) + ":" + str(n.line) + "\n"; }
+    eq(out,
+        "logs clock 2 tied 0\n" +
+        "1 logs, 0 zones, 0 rows, line clock 2\n" +
+        "----\n" +
+        "unknown clock 0 loose\n" +
+        "0 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 3 not recognised: not a trace, a log, a black box report, a Scalpel export or a memory output (it starts with '14:00:00.000 one timed line') @0:1\n" +
+        "----\n" +
+        "json-logs clock 0 loose\n" +
+        "3 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 2 1 lines are not a JSON object (the first: line 1): kept as text @0:1\n" +
+        "----\n" +
+        "unknown clock 0 loose\n" +
+        "0 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 3 not recognised: a JSON object that is not a trace (no traceEvents), a log or a Scalpel export (its members: a, b, c, d, e, f) @0:1\n" +
+        "----\n" +
+        "window-stats clock 0 loose\n" +
+        "0 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 1 a FrogLight window's statistics (FROGLIGHT_STATS): Scalpel reads them live, beside a running tree; alone they are not interpreted @0:0\n" +
+        "----\n" +
+        "unknown clock 0 loose\n" +
+        "0 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 3 not recognised: a JSON object that is not a trace (no traceEvents), a log or a Scalpel export (its members: what, frames) @0:1\n" +
+        "----\n" +
+        "json-logs clock 0 loose\n" +
+        "1 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 2 1 lines are not a JSON object (the first: line 1): kept as text @0:1\n" +
+        "----\n" +
+        "heap-profile clock 0 loose\n" +
+        "0 logs, 0 zones, 2 rows, line clock 0\n" +
+        "----\n" +
+        "unknown clock 0 loose\n" +
+        "0 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 3 not recognised: this looks like a Tracy capture in its binary form; export it as JSON (trace events) and give that file @0:0\n" +
+        "----\n" +
+        "unknown clock 0 loose\n" +
+        "0 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 3 not recognised: this looks like a Tracy capture in its binary form; export it as JSON (trace events) and give that file @0:0\n" +
+        "----\n" +
+        "unknown clock 0 loose\n" +
+        "0 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 3 not recognised: a JSON list whose entries are neither trace events (no ph) nor log entries (no message) @0:1\n" +
+        "----\n" +
+        "logs clock 0 loose\n" +
+        "0 logs, 0 zones, 0 rows, line clock 0\n" +
+        "note 1 the black box kept no log line in its window @0:1\n" +
+        "----\n" +
+        "trace clock 1 loose\n" +
+        "json-logs clock 3 tied 0\n" +
+        "3 logs, 0 zones, 0 rows, line clock 3\n" +
+        "note 2 its times cannot be placed among the other files' (no clock in common): they are shown as they are, and not on the time line @0:0\n" +
+        "----\n" +
+        "trace clock 1 tied 50399970000\n" +
+        "logs clock 2 tied 0\n" +
+        "2 logs, 0 zones, 0 rows, line clock 2\n" +
+        "----\n" +
+        "64 files\n" +
+        "note 3 more than 64 files: 'f64' and those after it are not read @-1:0\n" +
+        "note 3 more than 64 files: 'f65' and those after it are not read @-1:0\n");
+}
