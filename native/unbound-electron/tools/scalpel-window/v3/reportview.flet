@@ -88,12 +88,16 @@ fun headCard(r: Json): Element {
     const body = node("div", "body rfiles", "");
     const labels = r.get("labels");
     var lines = "lines";
-    if (labels != null) { lines = text(labels, "lines"); }
+    var line = "line";
+    if (labels != null) {
+        lines = text(labels, "lines");
+        if (text(labels, "line") != "") { line = text(labels, "line"); }
+    }
     for (f in each(r, "files")) {
         const chip = node("span", "rfile", "");
         chip.append(node("b", "", text(f, "name")));
         chip.append(node("span", "rkind", text(f, "kind")));
-        if (text(f, "lines") != "0") { chip.append(node("span", "muted", text(f, "lines") + " " + lines)); }
+        if (text(f, "lines") == "1") { chip.append(node("span", "muted", "1 " + line)); } else if (text(f, "lines") != "0") { chip.append(node("span", "muted", text(f, "lines") + " " + lines)); }
         body.append(chip);
     }
     card.append(body);

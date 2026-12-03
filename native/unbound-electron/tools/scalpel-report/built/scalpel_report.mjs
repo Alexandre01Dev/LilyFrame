@@ -3522,7 +3522,10 @@ f19(l0,f16(),l10,l2,0);
 if(l9){
 f19(l0,f16(),"more than "+String(f4())+" log lines: the rest is not read",l2,0);
 }
-if(l7>0){
+if(l7===1){
+f19(l0,f16(),"1 line is not a JSON object (line "+String(l8)+"): kept as text",l2,l8);
+}
+if(l7>1){
 f19(l0,f16(),String(l7)+" lines are not a JSON object (the first: line "+String(l8)+"): kept as text",l2,l8);
 }
 return null;

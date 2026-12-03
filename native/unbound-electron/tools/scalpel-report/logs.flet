@@ -323,5 +323,6 @@ export fun readJsonLines(bag: m.Bag, doc: s.Doc, file: Int) {
     clocked(bag, file, clock, last);
     if (stopped != "") { m.note(bag, m.WARN(), stopped, file, 0); }
     if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_LOGS()) + " log lines: the rest is not read", file, 0); }
-    if (notJson > 0) { m.note(bag, m.WARN(), str(notJson) + " lines are not a JSON object (the first: line " + str(firstBad) + "): kept as text", file, firstBad); }
+    if (notJson == 1) { m.note(bag, m.WARN(), "1 line is not a JSON object (line " + str(firstBad) + "): kept as text", file, firstBad); }
+    if (notJson > 1) { m.note(bag, m.WARN(), str(notJson) + " lines are not a JSON object (the first: line " + str(firstBad) + "): kept as text", file, firstBad); }
 }

@@ -66,7 +66,7 @@ fun testEachContentIsRecognisedOrSaidNotToBe() {
         "----\n" +
         "json-logs clock 0 loose\n" +
         "3 logs, 0 zones, 0 rows, line clock 0\n" +
-        "note 2 1 lines are not a JSON object (the first: line 1): kept as text @0:1\n" +
+        "note 2 1 line is not a JSON object (line 1): kept as text @0:1\n" +
         "----\n" +
         "unknown clock 0 loose\n" +
         "0 logs, 0 zones, 0 rows, line clock 0\n" +
@@ -82,7 +82,7 @@ fun testEachContentIsRecognisedOrSaidNotToBe() {
         "----\n" +
         "json-logs clock 0 loose\n" +
         "1 logs, 0 zones, 0 rows, line clock 0\n" +
-        "note 2 1 lines are not a JSON object (the first: line 1): kept as text @0:1\n" +
+        "note 2 1 line is not a JSON object (line 1): kept as text @0:1\n" +
         "----\n" +
         "heap-profile clock 0 loose\n" +
         "0 logs, 0 zones, 2 rows, line clock 0\n" +

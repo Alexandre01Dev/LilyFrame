@@ -1972,7 +1972,7 @@ function reportScreen(s, v) {
     compared: screen.compared,
     // (The example says so, with how to show one's own files in its place.)
     example: screen.example ? { label: tr('Example'), hint: tr('This is an example, not your data. Open a trace, logs or a black box report (o), or give its path on the command line.') } : null,
-    labels: { lines: tr('lines') },
+    labels: { lines: tr('lines'), line: tr('line') },
     files: r.files.map((f) => ({ name: f.name, kind: f.kind, size: f.size, lines: f.lines })),
     notes: r.notes.map((n) => ({ level: n.level, text: n.text, ...refView(screen, n) })),
     sections: r.sections.map((section) => ({

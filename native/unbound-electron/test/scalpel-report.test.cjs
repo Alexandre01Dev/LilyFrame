@@ -299,7 +299,7 @@ test('malformed and hostile JSON leaves a note that says what and where', async 
   // Text that only looks like something: an escape cut, a lone surrogate, a huge number as a time.
   const logs = await reportOf('l', '{"level":"error","msg":"a\\ud83d b \\u00e9 \\q","time":1e99}\n{"level":"warn","msg":"\\u12"}\n{"msg":');
   assert.deepEqual(table(logs, 'messages', 'Messages').rows.map((x) => x.cells[1]), ['a\ufffd b é \\q', '\\u12']);
-  assert.match(notes(logs).join('|'), /1 lines are not a JSON object \(the first: line 3\): kept as text/);
+  assert.match(notes(logs).join('|'), /1 line is not a JSON object \(line 3\): kept as text/);
   // A byte order mark before the first line (some programs write one) hides neither a JSON line nor a text line.
   const marked = await reportOf('l', '\ufeff{"level":"error","msg":"first"}\n{"level":"warn","msg":"second"}\n');
   assert.deepEqual([kinds(marked), notes(marked), table(marked, 'messages', 'Messages').rows.map((x) => x.cells[1])], [['json-logs'], [], ['first', 'second']]);
@@ -407,7 +407,7 @@ test('the host reads only regular files, within the bounds, and says what it lef
 test('a report\'s text for a terminal says each statement with where it comes from', async () => {
   const loaded = await reports.load([SLOW]);
   const text = reports.textOf(loaded.report, { rows: 2 });
-  assert.match(text, /^ScalpelSample — slow frame \(logs, black box summary, trace\)\n {2}\.frog-trace-report: black-box-marker, 1 lines\n/);
+  assert.match(text, /^ScalpelSample — slow frame \(logs, black box summary, trace\)\n {2}\.frog-trace-report: black-box-marker, 1 line\n/);
   assert.match(text, /\n {2}!! 2 errors and 6 warnings in 10 log lines, 2 different messages\. {2}\[logs\.txt:6\]\n/);
   assert.match(text, /\n {5}14:54:02\.628 \| 82\.1 ms \| compile water\.frag 70\.0 ms \(85 %\), 6\.0 MB allocated; outside any zone 9\.88 ms \(12 %\) {2}\[trace\.json:606, trace\.json:609\]\n/);
   assert.match(text, /\n {5}… 8 more rows\n {5}… 191 shorter frames are not listed\n/);
