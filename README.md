@@ -1,96 +1,63 @@
 # LilyFrame
 
-LilyFrame is a framework in development for building web and native interfaces with Froglet.
-The current repository contains an interface model, MOSS styling, a constrained static HTML emitter and an experimental
-Rust UI layout core callable from C#. It cannot yet build a complete web or native application. The intended native
-integration reuses FrogEngine's custom renderer, not SkiaSharp.
+LilyFrame is a framework for web and native interfaces. Its core is an HTML, CSS and JavaScript page engine written in
+Rust, with no third-party dependency in its default build. Hosts reach it through C ABIs:
+- FrogLight, a Rust application that shows a page in a FrogEngine window without .NET;
+- the C# host of FrogEngine.
 
-- Plan of record: `LILYFRAME_PROMPT.md` in the FrogEngine-Csharp repository (its locked decisions prevail).
-- Style language: [MOSS — Modular Object Style Sheet](docs/moss.md), source files use `.moss` beside Froglet `.flet` files.
-- Historical design specifications: [`docs/spec.md`](docs/spec.md), [`docs/studio-spec.md`](docs/studio-spec.md).
-  They predate the current native-rendering direction and may describe superseded approaches.
-- Contributor and agent rules: [`AGENTS.md`](AGENTS.md).
+The repository also holds the C# side: the interface model, the MOSS style language and the static HTML emitter.
 
-## Layout
+The flow of a page: `lilyframe-compiler` turns HTML and CSS into nodes; `lilyframe-ui` lays them out and paints them
+(the core); `lilyframe-host` does what a host needs around them; an application shows the result.
 
-```text
-src/LilyFrame.Model        closed node kinds, accessibility metadata, diagnostics
-src/LilyFrame.Style        typed MOSS, CSS emission and stylesheet planning
-src/LilyFrame.Layout       independent Flexbox layout implementation and test oracle
-src/LilyFrame.Web          constrained, fail-closed static HTML: fragments, and pages styled by typed MOSS
-src/LilyFrame.Style.Native MOSS to native: per-node LayoutStyle and paint at a viewport, same meaning as the CSS
-src/LilyFrame.Style.Core   resolved MOSS page to one insert batch of the Rust core's document (styles, text, roles)
-native/lilyframe-ui        experimental Rust UI core: fixed-box retained document behind the C ABI, flexbox engine
-src/LilyFrame.UI.Interop   batched C# binding to the Rust UI library
-tests/LilyFrame.Tests      unit tests
-tests/LilyFrame.Layout.Tests  layout fixtures and browser comparison
-tests/LilyFrame.ArchitectureTests  dependency rules (no FrogEngine, client never references server)
-tests/LilyFrame.Style.Core.Tests   MOSS pages on the Rust core (outside the sln; needs LILYFRAME_RUST_UI_LIBRARY)
-```
+## Map of the repository
 
-## Build
+| Folder | What it does | C ABI |
+|---|---|---|
+| `native/lilyframe-ui` | The core: flex, block, grid, table and inline layout, the retained document, the display list | `lf_ui_*` ([`lilyframe_ui.h`](native/lilyframe-ui/include/lilyframe_ui.h)); also exports `lf_svg_*` |
+| `native/lilyframe-compiler` | HTML and CSS to the core's nodes (a port of the former C# compiler; see its [PORT.md](native/lilyframe-compiler/PORT.md)) | `lfc_*` ([`lilyframe_compiler.h`](native/lilyframe-compiler/include/lilyframe_compiler.h)) |
+| `native/lilyframe-host` | The package, scrolling, selection, fields, cursors, the draw list, the inspector | `lfh_*` ([`lilyframe_host.h`](native/lilyframe-host/include/lilyframe_host.h)) |
+| `native/lilyframe-jsbridge` | JavaScript: quickjs-ng by default, V8 as an option; the emulated DOM, Node, network, crypto, IndexedDB | `lfjs_*` ([`lilyframe_jsbridge.h`](native/lilyframe-jsbridge/include/lilyframe_jsbridge.h)) |
+| `native/lilyframe-svg` | SVG to RGBA | through `lilyframe-ui` |
+| `native/lilyframe-webview` | The platform's web view, off screen | `lfwv_*` ([`lilyframe_webview.h`](native/lilyframe-webview/include/lilyframe_webview.h)) |
+| `native/lilyframe-cronet` | Chromium's network stack, loaded at run time | see [docs/cronet.md](docs/cronet.md) |
+| `native/froglight` | The Rust application: a page in a FrogEngine window | none (an executable) |
+| `native/unbound-electron` | Electron compatibility, in JavaScript | none |
+| `native/lilyframe-wpt` | The web-platform-tests bench | none (a tool) |
+| `native/vendor` | Third-party code kept for comparisons: not built by default, not ours | none |
+| `src/LilyFrame.Model`, `.Style`, `.Web` | C#: the closed node kinds, MOSS, the static HTML emitter | |
+| `src/LilyFrame.UI.Interop` | C#: the batched binding to the Rust core | |
+| `src/LilyFrame.Layout`, `.Style.Native`, `.Style.Core` | C#: the Flexbox oracle, MOSS to native styles, MOSS pages on the Rust core | |
+| `tests/` | C# tests, including the architecture rules | |
+| `examples/`, `scripts/` | Runnable examples, and the scripts that build, test and measure | |
+| `docs/` | The documentation: start at [docs/README.md](docs/README.md) | |
 
-```bash
-dotnet build LilyFrame.sln
-dotnet test LilyFrame.sln
-```
+The Rust crates are not a Cargo workspace: each one builds on its own, with its own `Cargo.lock`.
 
-The planned Froglet integration uses `Froglet.*` NuGet packages rather than cross-repository project references.
-It is not connected yet. LilyFrame never references a FrogEngine project.
-
-The [static HTML emitter](docs/web-emitter.md) supports a documented subset of typed nodes, not arbitrary HTML or
-Froglet source. The [stylesheet planner](docs/css-assets.md) records ordered references without fetching, parsing, or
-publishing CSS. Neither is a complete web build or native CSS renderer. [MOSS on both targets](docs/moss-native.md)
-describes how one typed `.moss` source becomes a styled page and the native layout and paint, with the same meaning.
-
-## Try the Rust UI binding
-
-From the repository root, with the .NET 10 SDK and Rust installed:
+## Build and test
 
 ```bash
-./scripts/run-rust-ui-probe.sh --offline-nuget
+dotnet build LilyFrame.sln && dotnet test LilyFrame.sln      # the C# side
+(cd native/lilyframe-ui && cargo test --release)              # one Rust crate (the same in each crate)
+(cd native/froglight && cargo build --release)                # FrogLight
+./scripts/test-rust-ui.sh --offline-nuget                     # Rust, the C ABI and the C# binding together
 ```
 
-This console probe calls the Rust layout core once for a batch and prints five rectangles; it does not open a window.
-`--offline-nuget` requires cached packages and disables the NuGet vulnerability audit for this run. The subset, buffer
-ownership and platform limits are in [the Rust UI notes](docs/rust-ui-spike.md). To test Rust, the C ABI and the real
-C# binding together, run `./scripts/test-rust-ui.sh --offline-nuget`; `dotnet test LilyFrame.sln` alone does not run
-these interop tests. The retained document (one call per batch of mutations, display-list edits back) and its measured
-C#→Rust costs are described in [the retained ABI notes](docs/rust-ui-retained-abi.md). It is laid out by a flexbox
-engine ported from `LilyFrame.Layout`, checked against the same Chromium fixtures ([the Rust flexbox
-notes](docs/rust-ui-flex.md)) and box by box against Chromium on Taffy's fixtures ([the layout conformance
-notes](docs/rust-ui-layout-conformance.md)), sets text with [its own rules](docs/rust-ui-text.md) and gives renderers a [display
-list](docs/rust-ui-paint.md) of fills, borders, clips and placed glyphs.
+`dotnet test` alone does not run the interop tests. [docs/froglight.md](docs/froglight.md) explains how to run a page in
+FrogLight.
 
-## Try the MOSS browser preview
+## Examples
 
-From the repository root, on macOS or Linux, create a fresh output directory and run the example:
+Each example has its own README:
+- [RustUiProbe](examples/RustUiProbe/README.md) calls the Rust core from C# once and prints the rectangles.
+- [MossPreview](examples/MossPreview/README.md) builds a page styled by typed MOSS for a browser.
+- [StaticHtmlPreview](examples/StaticHtmlPreview/README.md) emits a page from a C# node tree.
+- More are in [examples/](examples/).
 
-```bash
-OUT="$(mktemp -d)" &&
-  dotnet run --project examples/MossPreview/MossPreview.csproj -p:UseAppHost=false -- "$OUT" &&
-  open "$OUT/index.html"
-```
+## Rules and decisions
 
-On Linux, replace `open` with `xdg-open`. The browser opener runs only if generation succeeds. The generated page needs no Node, web
-server, JavaScript or external resources, and the generator makes no network requests (the .NET build may restore packages).
-
-Use a trusted, dedicated directory that already exists and is empty; any entry found at the initial check causes refusal.
-Each output file is created without replacing an existing entry, but the two-file operation is not atomic. If it fails,
-partial output may remain; no files are removed. Paths are not sandboxed: symlink ancestors may redirect the output, so this
-local example is not suitable for untrusted inputs.
-
-This is **handcrafted semantic HTML** paired with external CSS produced by the actual typed MOSS compiler and atomic CSS
-emitter from [`showcase.moss`](examples/MossPreview/showcase.moss). The example attaches the emitter's named-style class
-mapping, including responsive and hover/keyboard-focus styles. Its visual design is opt-in example code, not a framework
-theme. It is not a LilyFrame-generated website: the static HTML emitter is not used by this demo. LilyFrame does not
-yet generate JavaScript, integrate Froglet, provide a native renderer or bridge, or have a LilyFrame CLI or Studio
-integration. Standard CSS preservation is a separate API and is not used by this typed MOSS demo.
-
-## Try the static HTML emitter
-
-The [static HTML preview](examples/StaticHtmlPreview/README.md) provides commands to emit a page from an example C#
-node tree and open it in a browser. It is separate from the MOSS preview and does not compile `.flet` or MOSS.
+[AGENTS.md](AGENTS.md) has the rules for contributors and agents. The plan of record is `LILYFRAME_PROMPT.md` in the
+FrogEngine-Csharp repository; its locked decisions prevail.
 
 ## License
 
