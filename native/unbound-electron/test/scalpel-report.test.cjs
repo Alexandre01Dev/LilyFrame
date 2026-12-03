@@ -367,7 +367,7 @@ test('sizes and counts are bounded: a huge file, a huge count, a huge line', asy
   assert.ok(notes(r).some((n) => /more than 1000000 lines/.test(n)) && notes(r).some((n) => /the file is empty/.test(n)));
 });
 
-test('the host reads only regular files, within the bounds, and says what it left', async () => {
+test('the host reads only regular files, within the bounds, and says what it left', { skip: process.platform === 'win32' && 'needs /dev/zero, /proc and symbolic links' }, async () => {
   await withTemp(async (dir) => {
     fs.writeFileSync(path.join(dir, 'ok.log'), '12:00:00 ERROR boom\n');
     fs.mkdirSync(path.join(dir, 'inner'));
@@ -749,7 +749,7 @@ test('the time line is bounded whatever the capture holds: a block a column a ro
   assert.deepEqual(JSON.parse(lib.timeline(5, 9, 100)).rows, []);
 });
 
-test('a capture in Tracy\'s own form goes to the converter, bounded in time and in what it writes', async () => {
+test('a capture in Tracy\'s own form goes to the converter, bounded in time and in what it writes', { skip: process.platform === 'win32' && 'its stand-in converter is a script run by its first line' }, async () => {
   await withTemp(async (dir) => {
     // What a .tracy file starts with, whatever it is named; and what does not.
     const capture = path.join(dir, 'capture.bin');
@@ -880,6 +880,24 @@ test("the Tracy menu: its example, its views, zoom and move, a block's source, a
   assert.equal(ui.view(s).tracy.timeline.span, '20 µs');
   assert.equal(ui.update(s, '+'), s);
   s = await settle(ui.update(s, '0'));
+  // Keys pressed before the windows they ask for are read: each starts from where the one before it goes. Three
+  // times in is an eighth of the capture, not a half asked for three times; and a move then moves that eighth.
+  const whole = ui.view(s).tracy.timeline;
+  let fast = ui.update(ui.update(ui.update(ui.update(s, '+'), '+'), '+'), 'right');
+  const asked = fast.effects.filter((e) => e.kind === 'tracy-window');
+  assert.equal(asked.length, 4);
+  const spans = asked.map((e) => e.to - e.from);
+  assert.ok(spans[1] < spans[0] && spans[2] < spans[1] && spans[3] === spans[2], JSON.stringify(spans));
+  assert.ok(Math.abs(spans[0] / spans[2] - 4) < 0.01, JSON.stringify(spans));
+  assert.equal(asked[3].from - asked[2].from, Math.round(spans[2] / 4));
+  // The answers come in order: the screen ends on the last one, whatever was drawn on the way.
+  fast = { ...fast, effects: [] };
+  for (const effect of asked) fast = ui.update(fast, await got(effect));
+  assert.equal(fast.busy, s.busy);
+  assert.notEqual(ui.view(fast).tracy.timeline.span, whole.span);
+  assert.equal(ui.update(ui.update(fast, '+'), '-').effects.filter((e) => e.kind === 'tracy-window').length, 2);
+  s = await settle(ui.update(fast, '0'));
+  assert.equal(ui.view(s).tracy.timeline.whole, true);
   // The other views are the reader's sections; the time line is not sent with them.
   for (const [key, tab, ids] of [['2', 'frames', ['frames']], ['3', 'zones', ['zones']], ['4', 'memory', ['memory']], ['5', 'locks', ['locks']], ['6', 'messages', ['messages', 'timeline']], ['7', 'summary', ['summary']]]) {
     v = ui.view(ui.update(s, key));
