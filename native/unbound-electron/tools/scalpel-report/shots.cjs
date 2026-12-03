@@ -101,7 +101,7 @@ async function main() {
     if (scroll) await tab.evaluate((y) => (document.querySelector('main').scrollTop = y), scroll);
     await tab.screenshot({ path: path.join(out, `${name}.png`) });
     const sent = await tab.evaluate(() => globalThis.sent);
-    const drawn = await tab.evaluate(() => ({ sections: [...document.querySelectorAll('.rsection')].map((x) => x.getAttribute('data-section')), rows: document.querySelectorAll('.rrow').length, refs: document.querySelectorAll('.rref').length, message: (document.querySelector('.message') || {}).textContent || null }));
+    const drawn = await tab.evaluate(() => ({ sections: [...document.querySelectorAll('.rsection')].map((x) => x.getAttribute('data-section')), rows: document.querySelectorAll('.rrow').length, refs: document.querySelectorAll('.rref').length, message: (document.querySelector('.message') || {}).textContent || null, blocks: document.querySelectorAll('.tl-block').length, tabs: document.querySelectorAll('.tracy-tab').length }));
     await tab.close();
     process.stdout.write(`${name}.png: ${JSON.stringify(drawn)}${sent.length ? ` sent ${JSON.stringify(sent)}` : ''}${problems.length ? ` PROBLEMS ${JSON.stringify(problems)}` : ''}\n`);
     return { drawn, sent, problems };
@@ -111,6 +111,19 @@ async function main() {
   // Nothing opened yet: the example, said to be one.
   const example = ui.update(ui.initial({ now: Date.UTC(2026, 11, 3, 15, 0, 0), panes: true, trees: [] }), { type: 'report', loaded: await reports.example(), example: true });
   await shot('example-report', [example]);
+  // The Tracy menu: its example, zoomed, a block pressed, its other views.
+  const perform = (effect) => new Promise((resolve) => ui.perform(effect, resolve, {}));
+  let tracy = ui.update(ui.initial({ now: Date.UTC(2026, 11, 3, 15, 0, 0), panes: true, trees: [] }), await perform({ kind: 'load-report', example: true, tracy: true }));
+  await shot('tracy-example-timeline', [tracy]);
+  let zoomed = tracy;
+  for (const input of [{ type: 'tracy-frame', column: Math.floor((264 / 479) * 600) }]) {
+    zoomed = ui.update(zoomed, input);
+    const effect = zoomed.effects.find((e) => e.kind === 'tracy-window');
+    zoomed = ui.update({ ...zoomed, effects: [] }, await perform(effect));
+  }
+  await shot('tracy-zoomed-on-the-slow-frame', [zoomed]);
+  await shot('tracy-block-pressed', [zoomed], { click: '.tl-block.zone' });
+  for (const [key, name] of [['2', 'frames'], ['3', 'zones'], ['4', 'memory'], ['5', 'locks'], ['6', 'messages']]) await shot(`tracy-${name}`, [ui.update(tracy, key)], { height: 1100 });
   await shot('black-box-slow-frame', [await stateOf([slow])]);
   await shot('black-box-slow-frame-whole', [await stateOf([slow])], { height: 3600 });
   await shot('black-box-slow-frame-dark', [await stateOf([slow])], { theme: 'dark', scroll: 420 });

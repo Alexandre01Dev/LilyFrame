@@ -12,6 +12,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { spawn } = require('node:child_process');
 
 const BUILT = path.join(__dirname, 'scalpel-report', 'built', 'scalpel_report.mjs');
 /** The reader's source, for the built module's check (test/scalpel-report.test.cjs). */
@@ -38,6 +39,7 @@ function gather(paths, limits) {
   const names = [];
   const texts = [];
   const skipped = [];
+  const captures = [];
   let total = 0;
   const take = (file, shown) => {
     let stat;
@@ -53,6 +55,11 @@ function gather(paths, limits) {
     }
     if (names.length >= limits.files) {
       skipped.push({ name: shown, why: `more than ${limits.files} files: it is not read` });
+      return;
+    }
+    // (A Tracy capture in its own form is not text: it goes to the converter, whatever its size. convertTracy.)
+    if (isTracyCapture(file)) {
+      captures.push({ file, name: shown });
       return;
     }
     if (stat.size > limits.file) {
@@ -95,7 +102,104 @@ function gather(paths, limits) {
       if (entries.length > limits.files * 4) skipped.push({ name: String(given), why: `the folder holds ${entries.length} entries: those after the first ${limits.files * 4} are not looked at` });
     } else take(file, path.basename(file));
   }
-  return { names, texts, skipped };
+  return { names, texts, skipped, captures };
+}
+
+// ---- Tracy captures in their own form (.tracy) ----
+
+/** The first bytes of a capture Tracy saved: its own header, or LZ4's or Zstd's as older versions wrote them. */
+const TRACY_HEADERS = [Buffer.from([0x74, 0x72, 0xfd, 0x50]), Buffer.from([0x74, 0x6c, 0x5a, 0x04]), Buffer.from([0x74, 0x5a, 0x73, 0x74])];
+
+/** Whether a file starts as a Tracy capture does (its content, not its name). */
+function isTracyCapture(file) {
+  let fd = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    const head = Buffer.alloc(4);
+    return fs.readSync(fd, head, 0, 4, 0) === 4 && TRACY_HEADERS.some((h) => h.equals(head));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
+/** How long the converter may take, and how many events it is asked for at most (the reader keeps 200,000). */
+const TRACY_TIMEOUT = 120000;
+const TRACY_EVENTS = 150000;
+
+/**
+ * The converter: a program built on Tracy's own code that reads a capture and writes it as trace events
+ * (`tracy-export <capture> [--from µs] [--to µs] [--max-events n]`, JSON on stdout; docs/scalpel-reports.md says the
+ * shape). SCALPEL_TRACY_EXPORT names it; else the one beside this file, when it is there. null: none.
+ */
+function tracyConverter(env = process.env) {
+  if (env.SCALPEL_TRACY_EXPORT) return env.SCALPEL_TRACY_EXPORT;
+  const beside = path.join(__dirname, 'scalpel-report', 'bin', process.platform === 'win32' ? 'tracy-export.exe' : 'tracy-export');
+  return fs.existsSync(beside) ? beside : null;
+}
+
+/**
+ * A capture converted: { text } or { why }. The converter runs apart from this process (a capture of hundreds of
+ * megabytes never enters it, and nothing here waits on it but this promise); what it writes is bounded (`limit`
+ * characters: past it, it is stopped), and so is its time. `window`: { from, to } in microseconds, to read a part
+ * of the capture in more detail.
+ */
+function convertTracy(file, { limit, window = null, converter = tracyConverter(), timeout = TRACY_TIMEOUT } = {}) {
+  if (!converter) return Promise.resolve({ why: 'it is a Tracy capture, and the converter that reads one is not there (tracy-export, named by SCALPEL_TRACY_EXPORT): export the capture as JSON and give that file' });
+  const args = [file, '--max-events', String(TRACY_EVENTS)];
+  if (window && window.to > window.from) args.push('--from', String(Math.floor(window.from)), '--to', String(Math.ceil(window.to)));
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(converter, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (error) {
+      resolve({ why: `the Tracy converter could not be started (${error.code || error.message})` });
+      return;
+    }
+    const chunks = [];
+    let size = 0;
+    let said = '';
+    let ended = null;
+    const stop = (why) => {
+      if (ended) return;
+      ended = why;
+      child.kill('SIGKILL');
+    };
+    const timer = setTimeout(() => stop(`the Tracy converter took more than ${Math.round(timeout / 1000)} s: it was stopped`), timeout);
+    child.stdout.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) stop(`the Tracy converter wrote more than ${(limit / 1048576).toFixed(0)} MB: it was stopped`);
+      else chunks.push(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      if (said.length < 400) said += chunk.toString('utf8');
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ why: `the Tracy converter could not be started (${error.code || error.message})` });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (ended) resolve({ why: ended });
+      else if (code !== 0) resolve({ why: `the Tracy converter could not read it (exit ${code}${said.trim() ? `: ${said.trim().split('\n')[0].slice(0, 200)}` : ''})` });
+      else resolve({ text: Buffer.concat(chunks).toString('utf8') });
+    });
+  });
+}
+
+/** The files of `paths` read, the captures among them converted: { names, texts, skipped, captures }. */
+async function gatherAll(paths, limits, { window = null } = {}) {
+  const g = gather(paths, limits);
+  for (const capture of g.captures) {
+    const converted = await convertTracy(capture.file, { limit: limits.file, window });
+    if (converted.text === undefined) g.skipped.push({ name: capture.name, why: converted.why });
+    else {
+      g.names.push(capture.name);
+      g.texts.push(converted.text);
+    }
+  }
+  return g;
 }
 
 /** Every ref of a report: its statements', its rows', its series'. */
@@ -134,21 +238,55 @@ function withSkipped(report, skipped) {
   return report;
 }
 
-/** The report of some files and folders: { report, sources, paths }. */
+/** Whether a report is a Tracy capture's (its export says so): Scalpel shows it in its Tracy menu. */
+const isTracy = (report) => / \(Tracy capture\)$/.test(report.subtitle || '');
+
+/** The columns a time line is asked in: what a wide pane shows, a block a column at the least. */
+const TIMELINE_COLUMNS = 600;
+
+/** The files the reader holds open for `window` (their paths, as a key): one set at a time. */
+let opened = null;
+
+/**
+ * The report of some files and folders: { report, sources, paths }. A Tracy capture's also has `window`: its time
+ * line, whole (timeline.flet says its shape), which `window` reads again between two times.
+ */
 async function load(paths) {
   const lib = await library();
   const limits = JSON.parse(lib.limits());
-  const { names, texts, skipped } = gather(paths, limits);
+  const { names, texts, skipped } = await gatherAll(paths, limits);
   const report = withSkipped(JSON.parse(lib.read(names, texts)), skipped);
-  return { report, sources: sourcesOf(report, texts), paths: paths.map(String) };
+  const loaded = { report, sources: sourcesOf(report, texts), paths: paths.map(String) };
+  if (!isTracy(report)) return loaded;
+  lib.open(names, texts);
+  opened = JSON.stringify(loaded.paths);
+  return { ...loaded, window: JSON.parse(lib.timeline(0, 0, TIMELINE_COLUMNS)) };
+}
+
+/**
+ * A capture's time line between two times (microseconds on the report's time line; to <= from: all of it). The
+ * files are read again only when the reader holds others open.
+ */
+async function window(paths, from, to) {
+  const lib = await library();
+  const key = JSON.stringify(paths.map(String));
+  if (opened !== key) {
+    const limits = JSON.parse(lib.limits());
+    const { names, texts } = await gatherAll(paths, limits);
+    lib.open(names, texts);
+    opened = key;
+  }
+  const a = Number.isFinite(from) ? Math.max(0, Math.floor(from)) : 0;
+  const b = Number.isFinite(to) ? Math.max(0, Math.ceil(to)) : 0;
+  return JSON.parse(lib.timeline(a, b, TIMELINE_COLUMNS));
 }
 
 /** Two reports compared, the second against the first: { report, sources: {}, paths }. */
 async function compare(pathsA, pathsB) {
   const lib = await library();
   const limits = JSON.parse(lib.limits());
-  const a = gather(pathsA, limits);
-  const b = gather(pathsB, limits);
+  const a = await gatherAll(pathsA, limits);
+  const b = await gatherAll(pathsB, limits);
   const report = withSkipped(JSON.parse(lib.compare(a.names, a.texts, b.names, b.texts)), [...a.skipped, ...b.skipped]);
   return { report, sources: {}, paths: [...pathsA, ...pathsB].map(String) };
 }
@@ -164,6 +302,14 @@ async function example() {
   const loaded = await load([EXAMPLE]);
   loaded.report.example = true;
   return { ...loaded, paths: [] };
+}
+
+/** The Tracy menu's example: a small capture as its export writes it, read as anyone's and marked as the other is. */
+const EXAMPLE_TRACY = path.join(__dirname, 'scalpel-report', 'example-tracy');
+async function exampleTracy() {
+  const loaded = await load([EXAMPLE_TRACY]);
+  loaded.report.example = true;
+  return loaded;
 }
 
 /** A ref as a person reads it: "trace.json:158", "logs.txt" for a file as a whole. */
@@ -197,4 +343,4 @@ function textOf(report, { rows = 12 } = {}) {
   return out.join('\n');
 }
 
-module.exports = { BUILT, SOURCE, EXAMPLE, example, library, gather, load, compare, sourcesOf, refText, textOf, MAX_SOURCES, MAX_SOURCE_TEXT };
+module.exports = { BUILT, SOURCE, EXAMPLE, EXAMPLE_TRACY, example, exampleTracy, window, isTracy, isTracyCapture, convertTracy, tracyConverter, gatherAll, TIMELINE_COLUMNS, library, gather, load, compare, sourcesOf, refText, textOf, MAX_SOURCES, MAX_SOURCE_TEXT };

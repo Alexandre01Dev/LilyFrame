@@ -55,8 +55,9 @@ export record Note { level: Int, text: String, file: Int, line: Int }
 /// the time they start at].
 export record FileRead { name: String, kind: String, size: Int, lines: Int, state: List<Int> }
 
-/// A zone of a trace: something that began and ended on a thread.
-export record Span { name: String, cat: String, pid: Int, tid: Int, ts: Int, dur: Int, alloc: Int, open: Bool, file: Int, line: Int }
+/// A zone of a trace: something that began and ended on a thread. `source` is where the program's own code opens it
+/// ("physics.flet:42"), when the trace says (a Tracy capture does); "" otherwise.
+export record Span { name: String, cat: String, pid: Int, tid: Int, ts: Int, dur: Int, alloc: Int, open: Bool, source: String, file: Int, line: Int }
 
 /// An instant of a trace: a marker.
 export record Mark { name: String, cat: String, detail: String, pid: Int, tid: Int, ts: Int, file: Int, line: Int }
@@ -74,7 +75,9 @@ export record Thread { pid: Int, tid: Int, name: String, file: Int, line: Int }
 /// `section` is "" for those, and a summary's heading for the lines under it.
 export record Fact { section: String, key: String, value: String, file: Int, line: Int }
 
-/// A row of a memory map or a heap profile: `snapshot` numbers the map it belongs to, `depth` its indentation.
+/// A row of a memory map or a heap profile: `snapshot` numbers the map it belongs to, `depth` its indentation. A
+/// capture's live allocations are rows too (`kind` "live", `snapshot` -1): `size` what is still allocated at the end,
+/// and `depth` holds the bytes it grew by over the capture.
 export record MemoryRow { snapshot: Int, label: String, size: Int, note: String, depth: Int, kind: String, file: Int, line: Int }
 
 /// A named size, in bytes.

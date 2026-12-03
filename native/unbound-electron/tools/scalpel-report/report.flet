@@ -64,7 +64,7 @@ fun boolsJson(flags: List<Bool>): String {
     return out + "]";
 }
 
-fun sectionJson(section: Section): String {
+export fun sectionJson(section: Section): String {
     var out = "{\"id\":" + json.quote(section.id) + ",\"title\":" + json.quote(section.title) + ",\"statements\":[";
     for (i in 0..section.statements.length) {
         const st = section.statements[i];

@@ -261,8 +261,31 @@ function screens(lang) {
   const withSettings = run(set, 'x', { type: 'sample', slot: 'a', pid: 500, sample: sampleOf(), at: AT }, { type: 'unbound-started', id: 1, pid: 900, dir: '/tmp/scalpel-unbound-x' });
   at('unbound, running with settings', withSettings);
   at('unbound, FrogLight refused', run(withSettings, { type: 'unbound-log', id: 1, lines: ['froglight: --wheel chromium|instant|<px>|<pct>%', 'usage: froglight <page.lfb> [--size WxH] …'] }));
+  // (Files read in place of a running tree: a report, its example, a line shown, a comparison; a Tracy capture's
+  // screen, its example, its views. REPORTS is read once, before the tests.)
+  const report = run(start(lang), { type: 'report', loaded: REPORTS.report });
+  at('report', report);
+  at('report, a line shown', run(report, { type: 'report-ref', file: 0, line: 1 }));
+  at('report, the example', run(start(lang), { type: 'report', loaded: REPORTS.example, example: true }));
+  at('report, compared', run(report, { type: 'report', loaded: REPORTS.compared, compared: true }));
+  at('report, not one', run(start(lang), { type: 'report', loaded: {} }));
+  const tracy = run(start(lang), { type: 'report', loaded: REPORTS.tracy, example: true });
+  at('tracy', tracy);
+  at('tracy, a block pressed', run(tracy, { type: 'tracy-block', index: 0 }));
+  at('tracy, its zones', run(tracy, '3'));
+  at('tracy, opened', run(start(lang), { type: 'report', loaded: REPORTS.tracy }));
   return out;
 }
+
+/** A report, the example, a comparison and a Tracy capture, read once (tools/scalpel-report.cjs). */
+const REPORTS = {};
+test.before(async () => {
+  const reports = require('../tools/scalpel-report.cjs');
+  REPORTS.report = await reports.load([path.join(TOOLS, 'scalpel-report', 'samples', 'logs-text.log')]);
+  REPORTS.example = await reports.example();
+  REPORTS.compared = await reports.compare([reports.EXAMPLE], [reports.EXAMPLE]);
+  REPORTS.tracy = await reports.exampleTracy();
+});
 
 /** Each screen viewed and drawn, wide and narrow. */
 function drawn(state) {

@@ -8,6 +8,7 @@ include model as m;
 include reader as r;
 include interpret as i;
 include report as v;
+include timeline as tl;
 
 /// The report of some files, as JSON. `names` and `texts` go in pairs; a name is only shown.
 export fun read(names: List<String>, texts: List<String>): String {
@@ -25,6 +26,22 @@ export fun readOne(name: String, text: String): String {
 /// Two reports compared, as JSON: the first's files, then the second's.
 export fun compare(namesA: List<String>, textsA: List<String>, namesB: List<String>, textsB: List<String>): String {
     return v.toJson(i.compare(i.interpret(r.readAll(namesA, textsA)), i.interpret(r.readAll(namesB, textsB))));
+}
+
+/// The files a time line is asked of: `open` reads them once, `timeline` answers a window of them again and again
+/// (a zoom, a move) without reading them again. One set of files at a time: `open` replaces the last.
+var opened = m.newBag();
+
+/// Reads files and keeps them for `timeline`; answers their report, as `read` does.
+export fun open(names: List<String>, texts: List<String>): String {
+    opened = r.readAll(names, texts);
+    return v.toJson(i.interpret(opened));
+}
+
+/// A window of the opened files' trace between two times (microseconds on the report's time line; `to` <= `from`
+/// asks for the whole trace), `columns` wide, as JSON (timeline.flet's toJson says its shape).
+export fun timeline(from: Int, to: Int, columns: Int): String {
+    return tl.toJson(tl.window(opened, from, to, columns));
 }
 
 /// The reader's bounds, as JSON: {"file", "files", "total"}, in characters and files.

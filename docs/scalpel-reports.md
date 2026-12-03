@@ -14,6 +14,42 @@ beside a statement shows the line it comes from under the pane's bar, **q** goes
 pane as it is drawn; that file given back to Scalpel shows the pane again as it was, with nothing sampled. Two reports
 side by side are two panes, as two live trees are.
 
+With nothing opened yet, **o** shows an example instead of an empty pane: a small real black box report (a slow
+frame, errors in its logs), read by the same reader, under a banner that says it is an example and not the person's
+data. The first report read takes its place.
+
+## Tracy
+
+**t** opens the Tracy menu: a capture's own screen, apart from a report's. A capture given on the command line or
+opened with **o** goes there by itself. With no capture yet it shows an example capture, marked as the report's is.
+
+| View | What |
+|---|---|
+| 1 Time line | the zones by thread, a row a depth, the frames above them as bars (the slow ones marked), lock waits and holds in their own colours. **+** and **−** zoom, **←** and **→** move, **0** shows all. A frame's bar pressed zooms onto it; a block pressed says what it is, when, its source (the Froglet file and line) and its line in the file, and pressed again zooms onto it |
+| 2 Frames | how many, median, 95 %, the slowest with what ran in each |
+| 3 Zones | statistics by zone (times, total, mean, worst, source), the longest, where the time goes, the most repeated |
+| 4 Plots and memory | each plot from first to last with its largest step and the zone across it; what is still allocated at the end, by place, and what grew |
+| 5 Locks | each lock: waits, time waited, longest wait, time held, source |
+| 6 Messages | grouped, and in order with the zone and frame each fell in |
+| 7 Summary | what the reader says of it all |
+
+The time line never holds more than the pane can show: zones narrower than a column of the pane that fall in the same
+column of the same row are one block that says how many they are, and a window is at most 6,000 blocks. Each zoom or
+move asks the reader for the new window; the page is sent blocks, never the capture.
+
+**A capture in Tracy's own form** (`.tracy`) is recognised by its first bytes and handed to a converter, a program
+built on Tracy's own code, which the main process runs apart from itself: `tracy-export <capture> [--from <µs>]
+[--to <µs>] [--max-events <n>]`, JSON on stdout. `SCALPEL_TRACY_EXPORT` names it, else
+`tools/scalpel-report/bin/tracy-export`. It is given two minutes and 32 MiB of output; past either it is stopped and
+the pane says why. Without a converter the pane says the file is a Tracy capture and what to do. **The converter
+does not exist yet**: it was asked of the session that pins Tracy 0.14.1.
+
+What the converter writes, and what a capture exported as JSON by other means must be to be read as Tracy's: Chrome
+trace events with `otherData.source` = `"tracy"`; zones `ph: "X"` with `args.file` and `args.line`; frames
+`cat: "frame"`; plots `ph: "C"`; messages `ph: "i"`, `cat: "log"`, `args.level`, `args.text`; a lock waited for
+`ph: "X"`, `cat: "lock-wait"`, `name` the lock's, and held `cat: "lock-hold"`; and a root member `"memory": [{ zone,
+file, line, bytes, count, grew }]`, the places that still hold memory at the end.
+
 ## What is read
 
 What a file is comes from its content, never from its name.
@@ -75,6 +111,10 @@ bound before reading it.
 - `tools/scalpel-report.cjs`: the host's part, the only one that touches the disk.
 - `tools/scalpel-window/v3/reportview.flet`: a report drawn from its JSON (statements, series, tables, a button for
   each place a statement comes from). It knows nothing of the window.
+- `tools/scalpel-report/timeline.flet`: a trace's zones as a time line at the level of detail asked for
+  (`window(bag, from, to, columns)`); the entry's `open(names, texts)` keeps the files read and `timeline(from, to,
+  columns)` answers a window of them. `tools/scalpel-window/v3/tracyview.flet` draws it.
+- `tools/scalpel-report/example/` and `example-tracy/`: what is shown where nothing is opened (40 KB and 31 KB).
 - `tools/scalpel-report/samples/`: a sample of each kind, two of them real black box reports.
 - `tools/scalpel-report/mutants.cjs`: mutants of the reader by hand; `shots.cjs`: off-screen pictures of the pane.
 
@@ -85,6 +125,17 @@ metrics: [{ key, label, value, unit }], pane }`. A ref is `{ file, line }`: a pl
 the file as a whole). `tone` and `level` are `error`, `warning`, `info`, `debug`. `share` is a bar's length per
 thousand, -1 for none. Times are microseconds, a series' values thousandths.
 
+## What each way of reading a capture does not read
+
+| Way | Where | Does not read |
+|---|---|---|
+| the converter on Tracy's code | the desktop: the main process runs it | captures of a Tracy newer than the one it is built on (Tracy reads older ones); more than 150,000 events at once (it keeps the longest, and a zoom asks again for the window); more than 32 MiB of JSON for one window. The capture's own size is not bounded by Scalpel: it never enters its process |
+| the same converter compiled to WebAssembly | the site, which has no process | not built. It would hold the whole capture in the page's memory, uncompressed: hundreds of megabytes are out of its reach |
+| a capture exported as JSON beforehand | everywhere, today | more than 32 MiB of text or 200,000 events |
+
+A reader of the `.tracy` format in Froglet was not written: the format is Tracy's own memory layout under LZ4 or Zstd,
+it changes with each version, and Froglet has no bytes on the web.
+
 ## Not there yet
 
 - Files dropped on the window: FrogLight does not hand a drop to the page or to the main process. The main process
@@ -92,4 +143,8 @@ thousand, -1 for none. Times are microseconds, a series' values thousandths.
 - The reader's sentences are English; the interface around them follows the window's language.
 - The C backend (`frog build --lib`) does not build the reader: it has no lists of records that hold text. The
   virtual machine and the web build do. Natively Scalpel runs the web build in its main process.
-- A `.tracy` capture in its binary form is refused with what to do: export it as JSON.
+- The Tracy converter (`tracy-export`) and its WebAssembly build: until then a `.tracy` file gives a message, and
+  the menu works on a capture exported as JSON.
+- In the Tracy menu: allocations one by one (only the places that still hold memory at the end), call stacks, GPU
+  zones, context switches, and dragging the time line with the mouse (keys and presses only: std.dom gives the
+  page a wheel but the model is asked for each window).
