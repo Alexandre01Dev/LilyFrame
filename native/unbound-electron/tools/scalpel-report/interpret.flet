@@ -69,8 +69,8 @@ fun threadName(bag: m.Bag, pid: Int, tid: Int): String {
     return "thread " + str(tid);
 }
 
-/// What the trace's zones are worked out to: each zone's own time (its length less its children's), the frames in
-/// time order, and the frame time past which a frame is called slow, with why.
+/// What the trace's zones are worked out to: each zone's own time (its length less its children's) in nanoseconds, the
+/// frames in time order, and the frame time past which a frame is called slow (nanoseconds), with why.
 record Work { self: List<Int>, frames: List<Int>, slowFrom: Int, slowWhy: String, clock: Int, main: List<Int> }
 
 fun work(bag: m.Bag): Work {
@@ -78,14 +78,19 @@ fun work(bag: m.Bag): Work {
     var self: List<Int> = [];
     var lengths: List<Int> = [];
     for (sp in bag.spans) {
-        self.add(sp.dur);
-        lengths.add(sp.dur);
+        self.add(sp.ns);
+        lengths.add(sp.ns);
     }
     // In time order, the longer first among those that start together: a parent comes before its children.
     const byLength = o.order(lengths, true);
+    var fracs: List<Int> = [];
+    for (i in byLength) { fracs.add(bag.spans[i].frac); }
+    const byFrac = o.order(fracs, false);
     var starts: List<Int> = [];
-    for (i in byLength) { starts.add(bag.spans[i].ts); }
-    const byStart = o.order(starts, false);
+    for (k in byFrac) { starts.add(bag.spans[byLength[k]].ts); }
+    const byTs = o.order(starts, false);
+    var byStart: List<Int> = [];
+    for (k in byTs) { byStart.add(byFrac[k]); }
     var stacks: Map<String, List<Int>> = {};
     var frames: List<Int> = [];
     var frameThreads: Map<String, Int> = {};
@@ -101,12 +106,12 @@ fun work(bag: m.Bag): Work {
         }
         while (stacks[key].length > 0) {
             const top = bag.spans[stacks[key].last];
-            if (t.add(top.ts, top.dur) > sp.ts) { break; }
+            if (!m.endedBefore(top, sp)) { break; }
             stacks[key].pop();
         }
         if (stacks[key].length > 0) {
             const parent = stacks[key].last;
-            var left = self[parent] - sp.dur;
+            var left = self[parent] - sp.ns;
             if (left < 0) { left = 0; }
             self[parent] = left;
         }
@@ -126,20 +131,36 @@ fun work(bag: m.Bag): Work {
             mainTid = t.digits(key, 0, key.length);
         }
     }
+    // (A capture's frames may belong to no thread (Tracy's are on thread 0): the main thread is then the one whose
+    // zones took the most time.)
+    var workOf: Map<String, Int> = {};
+    for (i in 0..n) {
+        const sp = bag.spans[i];
+        if (!isFrame(sp) && !isIdle(sp)) { workOf.set(str(sp.tid), t.add(workOf.get(str(sp.tid), 0), self[i])); }
+    }
+    if (mainTid < 0 || !workOf.containsKey(str(mainTid))) {
+        var busiest = 0 - 1;
+        for (key in workOf) {
+            if (workOf[key] > busiest) {
+                busiest = workOf[key];
+                mainTid = t.digits(key, 0, key.length);
+            }
+        }
+    }
     if (mainTid < 0 && n > 0) { mainTid = bag.spans[0].tid; }
     main.add(mainTid);
     var durations: List<Int> = [];
-    for (f in frames) { durations.add(bag.spans[f].dur); }
+    for (f in frames) { durations.add(bag.spans[f].ns); }
     const ordered = o.order(durations, false);
     var ascending: List<Int> = [];
     for (i in ordered) { ascending.add(durations[i]); }
-    var slowFrom = blackbox.thresholdOf(bag);
+    var slowFrom = t.times(blackbox.thresholdOf(bag), 1000);
     var slowWhy = "the black box's threshold";
     if (slowFrom <= 0) {
         slowFrom = o.quantile(ascending, 500) * 3;
         slowWhy = "three times the median frame";
-        if (slowFrom < 16667) {
-            slowFrom = 16667;
+        if (slowFrom < 16667000) {
+            slowFrom = 16667000;
             slowWhy = "a 60 Hz frame";
         }
     }
@@ -188,7 +209,7 @@ fun frameSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
     const count = w.frames.length;
     if (count == 0) { return section; }
     var durations: List<Int> = [];
-    for (f in w.frames) { durations.add(bag.spans[f].dur); }
+    for (f in w.frames) { durations.add(bag.spans[f].ns); }
     const down = o.order(durations, true);
     var ascending: List<Int> = [];
     for (k in 0..count) { ascending.add(durations[down[count - 1 - k]]); }
@@ -199,22 +220,22 @@ fun frameSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
     const longest = bag.spans[w.frames[down[0]]];
     const median = o.quantile(ascending, 500);
     const p95 = o.quantile(ascending, 950);
-    say(section, m.INFO(), plural(count, "frame", "frames") + ": median " + t.duration(median) + ", 95 % under " + t.duration(p95) + ", longest " + t.duration(longest.dur) +
+    say(section, m.INFO(), plural(count, "frame", "frames") + ": median " + t.span(median) + ", 95 % under " + t.span(p95) + ", longest " + t.span(longest.ns) +
         " at " + shown(w.clock, r.onLine(bag, longest.file, longest.ts)) + ".", one(longest.file, longest.line));
     var tone = m.INFO();
     if (slow > 0) { tone = m.WARN(); }
     var slowRefs = none();
     for (k in 0..count) {
         const f = bag.spans[w.frames[down[k]]];
-        if (f.dur >= w.slowFrom && slowRefs.length < 10) { slowRefs.add(m.Ref(file: f.file, line: f.line)); }
+        if (f.ns >= w.slowFrom && slowRefs.length < 10) { slowRefs.add(m.Ref(file: f.file, line: f.line)); }
     }
     if (slowRefs.length == 0) { slowRefs = one(longest.file, 0); }
-    say(section, tone, plural(slow, "frame is", "frames are") + " slow: " + t.duration(w.slowFrom) + " or more (" + w.slowWhy + ").", slowRefs);
+    say(section, tone, plural(slow, "frame is", "frames are") + " slow: " + t.span(w.slowFrom) + " or more (" + w.slowWhy + ").", slowRefs);
     const first = bag.spans[w.frames[0]];
     metrics.add(v.Metric(key: "frames", label: "Frames", value: count, unit: 0, source: m.Ref(file: first.file, line: first.line)));
     metrics.add(v.Metric(key: "frame.median", label: "Median frame", value: median, unit: 1, source: m.Ref(file: first.file, line: first.line)));
     metrics.add(v.Metric(key: "frame.p95", label: "Frame at 95 %", value: p95, unit: 1, source: m.Ref(file: first.file, line: first.line)));
-    metrics.add(v.Metric(key: "frame.longest", label: "Longest frame", value: longest.dur, unit: 1, source: m.Ref(file: longest.file, line: longest.line)));
+    metrics.add(v.Metric(key: "frame.longest", label: "Longest frame", value: longest.ns, unit: 1, source: m.Ref(file: longest.file, line: longest.line)));
     metrics.add(v.Metric(key: "frames.slow", label: "Slow frames", value: slow, unit: 0, source: m.Ref(file: longest.file, line: longest.line)));
     // The slowest frames, and in each what took the time: the zones that start in it, on any thread, by their own
     // time; then the markers and the log lines that fall in it.
@@ -233,7 +254,7 @@ fun frameSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
         for (i in 0..bag.spans.length) {
             const sp = bag.spans[i];
             if (sp.file != f.file || sp.ts < f.ts || sp.ts >= frameEnd || isFrame(sp) || isIdle(sp)) { continue; }
-            if (sp.tid == f.tid && sp.pid == f.pid) { covered = t.add(covered, w.self[i]); }
+            if (sp.tid == w.main[0] && sp.pid == f.pid) { covered = t.add(covered, w.self[i]); }
             partTimes.add(w.self[i]);
             partPlaces.add(i);
         }
@@ -241,20 +262,20 @@ fun frameSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
         var what = "";
         var parts = 0;
         for (p in partOrder) {
-            if (parts >= 4 || partTimes[p] * 50 < f.dur) { break; }
+            if (parts >= 4 || partTimes[p] * 50 < f.ns) { break; }
             const sp = bag.spans[partPlaces[p]];
             if (parts > 0) { what = what + "; "; }
-            what = what + sp.name + " " + t.duration(partTimes[p]) + " (" + t.percent(partTimes[p], f.dur) + ")";
-            if (sp.tid != f.tid || sp.pid != f.pid) { what = what + " on " + threadName(bag, sp.pid, sp.tid); }
+            what = what + sp.name + " " + t.span(partTimes[p]) + " (" + t.percent(partTimes[p], f.ns) + ")";
+            if (sp.tid != w.main[0] || sp.pid != f.pid) { what = what + " on " + threadName(bag, sp.pid, sp.tid); }
             if (sp.alloc >= 1048576) { what = what + ", " + t.bytes(sp.alloc) + " allocated"; }
             refs.add(m.Ref(file: sp.file, line: sp.line));
             parts = parts + 1;
         }
-        var outside = f.dur - covered;
+        var outside = f.ns - covered;
         if (outside < 0) { outside = 0; }
-        if (outside * 10 > f.dur) {
+        if (outside * 10 > f.ns) {
             if (what != "") { what = what + "; "; }
-            what = what + "outside any zone " + t.duration(outside) + " (" + t.percent(outside, f.dur) + ")";
+            what = what + "outside any zone " + t.span(outside) + " (" + t.percent(outside, f.ns) + ")";
         }
         var inside = "";
         var insideCount = 0;
@@ -281,9 +302,9 @@ fun frameSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
             }
         }
         var rowTone = m.INFO();
-        if (f.dur >= w.slowFrom) { rowTone = m.WARN(); }
-        var cells: List<String> = [shown(w.clock, from), t.duration(f.dur), what, inside];
-        table.rows.add(v.Row(cells: cells, share: f.dur * 1000 / (longest.dur + 1), tone: rowTone, depth: 0, refs: refs));
+        if (f.ns >= w.slowFrom) { rowTone = m.WARN(); }
+        var cells: List<String> = [shown(w.clock, from), t.span(f.ns), what, inside];
+        table.rows.add(v.Row(cells: cells, share: f.ns / (longest.ns / 1000 + 1), tone: rowTone, depth: 0, refs: refs));
     }
     if (count > shownFrames) { section.tables.add(table with { more: str(count - shownFrames) + " shorter frames are not listed" }); } else { section.tables.add(table); }
     return section;
@@ -298,7 +319,7 @@ fun zoneSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
     for (i in 0..bag.spans.length) {
         if (!isFrame(bag.spans[i]) && !isIdle(bag.spans[i])) {
             places.add(i);
-            lengths.add(bag.spans[i].dur);
+            lengths.add(bag.spans[i].ns);
         }
     }
     if (places.length == 0) { return section; }
@@ -329,14 +350,14 @@ fun zoneSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
             wholes.add(0);
             sources.add(sp.source);
         }
-        wholes[g] = t.add(wholes[g], sp.dur);
+        wholes[g] = t.add(wholes[g], sp.ns);
         counts[g] = counts[g] + 1;
         totals[g] = t.add(totals[g], w.self[i]);
         allocs[g] = t.add(allocs[g], sp.alloc);
-        if (sp.dur > bag.spans[longestOf[g]].dur) { longestOf[g] = i; }
+        if (sp.ns > bag.spans[longestOf[g]].ns) { longestOf[g] = i; }
         all = t.add(all, w.self[i]);
     }
-    say(section, m.INFO(), plural(places.length, "zone", "zones") + " under " + plural(names.length, "name", "names") + ", " + t.duration(all) + " of own time together.", one(bag.spans[places[0]].file, 0));
+    say(section, m.INFO(), plural(places.length, "zone", "zones") + " under " + plural(names.length, "name", "names") + ", " + t.span(all) + " of own time together.", one(bag.spans[places[0]].file, 0));
 
     var columns: List<String> = ["Zone", "Thread", "At", "Length", "Own time"];
     var numeric: List<Bool> = [false, false, false, true, true];
@@ -350,8 +371,8 @@ fun zoneSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
         var name = sp.name;
         if (sp.cat != "") { name = sp.cat + ": " + sp.name; }
         if (sp.open) { name = name + " (never ended)"; }
-        var cells: List<String> = [name, threadName(bag, sp.pid, sp.tid), shown(w.clock, r.onLine(bag, sp.file, sp.ts)), t.duration(sp.dur), t.duration(w.self[i])];
-        longest.rows.add(v.Row(cells: cells, share: sp.dur * 1000 / (lengths[byLength[0]] + 1), tone: m.INFO(), depth: 0, refs: one(sp.file, sp.line)));
+        var cells: List<String> = [name, threadName(bag, sp.pid, sp.tid), shown(w.clock, r.onLine(bag, sp.file, sp.ts)), t.span(sp.ns), t.span(w.self[i])];
+        longest.rows.add(v.Row(cells: cells, share: sp.ns / (lengths[byLength[0]] / 1000 + 1), tone: m.INFO(), depth: 0, refs: one(sp.file, sp.line)));
     }
     section.tables.add(longest);
 
@@ -366,8 +387,8 @@ fun zoneSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
         const top = bag.spans[longestOf[g]];
         var allocated = "";
         if (allocs[g] > 0) { allocated = t.bytes(allocs[g]); }
-        var cells: List<String> = [names[g], str(counts[g]), t.duration(totals[g]), t.percent(totals[g], all), t.duration(top.dur), allocated];
-        where.rows.add(v.Row(cells: cells, share: totals[g] * 1000 / (totals[byTotal[0]] + 1), tone: m.INFO(), depth: 0, refs: one(top.file, top.line)));
+        var cells: List<String> = [names[g], str(counts[g]), t.span(totals[g]), t.percent(totals[g], all), t.span(top.ns), allocated];
+        where.rows.add(v.Row(cells: cells, share: totals[g] / (totals[byTotal[0]] / 1000 + 1), tone: m.INFO(), depth: 0, refs: one(top.file, top.line)));
         if (k < 40) { metrics.add(v.Metric(key: "zone." + names[g], label: names[g] + " (own time)", value: totals[g], unit: 1, source: m.Ref(file: top.file, line: top.line))); }
     }
     if (byTotal.length > groups) { section.tables.add(where with { more: str(byTotal.length - groups) + " more names are not listed" }); } else { section.tables.add(where); }
@@ -382,8 +403,8 @@ fun zoneSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
     for (k in 0..statRows) {
         const g = byWhole[k];
         const top = bag.spans[longestOf[g]];
-        var cells: List<String> = [names[g], str(counts[g]), t.duration(wholes[g]), t.duration(wholes[g] / counts[g]), t.duration(top.dur), sources[g]];
-        stats.rows.add(v.Row(cells: cells, share: wholes[g] * 1000 / (wholes[byWhole[0]] + 1), tone: m.INFO(), depth: 0, refs: one(top.file, top.line)));
+        var cells: List<String> = [names[g], str(counts[g]), t.span(wholes[g]), t.span(wholes[g] / counts[g]), t.span(top.ns), sources[g]];
+        stats.rows.add(v.Row(cells: cells, share: wholes[g] / (wholes[byWhole[0]] / 1000 + 1), tone: m.INFO(), depth: 0, refs: one(top.file, top.line)));
     }
     if (byWhole.length > statRows) { section.tables.add(stats with { more: str(byWhole.length - statRows) + " more names are not listed" }); } else { section.tables.add(stats); }
 
@@ -395,7 +416,7 @@ fun zoneSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
     for (g in byCount) {
         if (repeated >= 10 || counts[g] < 2) { break; }
         const top = bag.spans[longestOf[g]];
-        var cells: List<String> = [names[g], str(counts[g]), t.duration(totals[g]), t.duration(totals[g] / counts[g])];
+        var cells: List<String> = [names[g], str(counts[g]), t.span(totals[g]), t.span(totals[g] / counts[g])];
         often.rows.add(v.Row(cells: cells, share: counts[g] * 1000 / (counts[byCount[0]] + 1), tone: m.INFO(), depth: 0, refs: one(top.file, top.line)));
         repeated = repeated + 1;
     }
@@ -411,11 +432,11 @@ fun looksLikeMemory(name: String): Bool {
 }
 
 /// A counter's value (thousandths) as it is shown: megabytes for a name that ends in _mb, a size for one that
-/// counts bytes (…bytes, …Size, …heap…), the number otherwise.
+/// counts bytes (memory.<pool>, …bytes, …Size, …heap…), the number otherwise.
 fun valueText(name: String, value: Int): String {
     const n = name.toLower();
     if (n.endsWith("_mb")) { return t.milli(value) + " MB"; }
-    if (n.contains("bytes") || n.contains("size") || n.contains("heap")) { return t.bytes(value / 1000); }
+    if (n.startsWith("memory.") || n.contains("bytes") || n.contains("size") || n.contains("heap")) { return t.bytes(value / 1000); }
     return t.milli(value);
 }
 
@@ -510,7 +531,7 @@ fun memorySection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
                 }
                 if (during >= 0) {
                     const sp = bag.spans[during];
-                    growth = growth + ", while '" + sp.name + "' ran (" + t.duration(sp.dur);
+                    growth = growth + ", while '" + sp.name + "' ran (" + t.span(sp.ns);
                     if (sp.alloc > 0) { growth = growth + ", " + t.bytes(sp.alloc) + " allocated in it"; }
                     growth = growth + ")";
                     growthRefs.add(m.Ref(file: sp.file, line: sp.line));
@@ -679,25 +700,25 @@ fun lockSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
             worstOf.add(0 - 1);
         }
         if (cat == "lock-hold") {
-            held[g] = t.add(held[g], sp.dur);
+            held[g] = t.add(held[g], sp.ns);
             continue;
         }
         waits[g] = waits[g] + 1;
-        waited[g] = t.add(waited[g], sp.dur);
-        allWaited = t.add(allWaited, sp.dur);
+        waited[g] = t.add(waited[g], sp.ns);
+        allWaited = t.add(allWaited, sp.ns);
         allWaits = allWaits + 1;
-        if (worstOf[g] < 0 || sp.dur > bag.spans[worstOf[g]].dur) { worstOf[g] = i; }
-        if (worst < 0 || sp.dur > bag.spans[worst].dur) { worst = i; }
+        if (worstOf[g] < 0 || sp.ns > bag.spans[worstOf[g]].ns) { worstOf[g] = i; }
+        if (worst < 0 || sp.ns > bag.spans[worst].ns) { worst = i; }
     }
     if (names.length == 0) { return section; }
     if (worst >= 0) {
         const sp = bag.spans[worst];
         var tone = m.INFO();
-        if (sp.dur >= w.slowFrom) { tone = m.WARN(); }
-        say(section, tone, plural(allWaits, "wait", "waits") + " for " + plural(names.length, "lock", "locks") + ", " + t.duration(allWaited) + " in all; the longest is " + t.duration(sp.dur) + " for '" + sp.name + "' on " +
+        if (sp.ns >= w.slowFrom) { tone = m.WARN(); }
+        say(section, tone, plural(allWaits, "wait", "waits") + " for " + plural(names.length, "lock", "locks") + ", " + t.span(allWaited) + " in all; the longest is " + t.span(sp.ns) + " for '" + sp.name + "' on " +
             threadName(bag, sp.pid, sp.tid) + " at " + shown(w.clock, r.onLine(bag, sp.file, sp.ts)) + ".", one(sp.file, sp.line));
         metrics.add(v.Metric(key: "locks.waited", label: "Waited for locks", value: allWaited, unit: 1, source: m.Ref(file: sp.file, line: sp.line)));
-        metrics.add(v.Metric(key: "locks.longest", label: "Longest wait for a lock", value: sp.dur, unit: 1, source: m.Ref(file: sp.file, line: sp.line)));
+        metrics.add(v.Metric(key: "locks.longest", label: "Longest wait for a lock", value: sp.ns, unit: 1, source: m.Ref(file: sp.file, line: sp.line)));
     } else {
         say(section, m.INFO(), plural(names.length, "lock", "locks") + " held, none waited for.", none());
     }
@@ -712,14 +733,14 @@ fun lockSection(bag: m.Bag, w: Work, metrics: List<v.Metric>): v.Section {
         var refs = none();
         if (worstOf[g] >= 0) {
             const sp = bag.spans[worstOf[g]];
-            longest = t.duration(sp.dur);
+            longest = t.span(sp.ns);
             source = sp.source;
             refs = one(sp.file, sp.line);
         }
         var heldText = "";
-        if (held[g] > 0) { heldText = t.duration(held[g]); }
-        var cells: List<String> = [names[g], str(waits[g]), t.duration(waited[g]), longest, heldText, source];
-        table.rows.add(v.Row(cells: cells, share: waited[g] * 1000 / (waited[byWaited[0]] + 1), tone: m.INFO(), depth: 0, refs: refs));
+        if (held[g] > 0) { heldText = t.span(held[g]); }
+        var cells: List<String> = [names[g], str(waits[g]), t.span(waited[g]), longest, heldText, source];
+        table.rows.add(v.Row(cells: cells, share: waited[g] / (waited[byWaited[0]] / 1000 + 1), tone: m.INFO(), depth: 0, refs: refs));
     }
     section.tables.add(table);
     return section;
@@ -868,7 +889,7 @@ fun timelineSection(bag: m.Bag, w: Work): v.Section {
             }
             if (frame >= 0) {
                 if (zone >= 0) { said = said + ", in"; } else { said = said + " — in"; }
-                said = said + " a frame of " + t.duration(bag.spans[frame].dur);
+                said = said + " a frame of " + t.span(bag.spans[frame].ns);
                 refs.add(m.Ref(file: bag.spans[frame].file, line: bag.spans[frame].line));
             }
         }
@@ -895,12 +916,12 @@ fun timelineSection(bag: m.Bag, w: Work): v.Section {
     }
     for (f in w.frames) {
         const sp = bag.spans[f];
-        if (sp.dur < w.slowFrom || !r.isTied(bag, sp.file)) { continue; }
+        if (sp.ns < w.slowFrom || !r.isTied(bag, sp.file)) { continue; }
         if (times.length >= 300) {
             left = left + 1;
             continue;
         }
-        var said = "a frame of " + t.duration(sp.dur);
+        var said = "a frame of " + t.span(sp.ns);
         var refs = one(sp.file, sp.line);
         var longest = 0 - 1;
         for (i in 0..bag.spans.length) {
@@ -909,7 +930,7 @@ fun timelineSection(bag: m.Bag, w: Work): v.Section {
             if (longest < 0 || w.self[i] > w.self[longest]) { longest = i; }
         }
         if (longest >= 0) {
-            said = said + ": '" + bag.spans[longest].name + "' took " + t.duration(w.self[longest]);
+            said = said + ": '" + bag.spans[longest].name + "' took " + t.span(w.self[longest]);
             refs.add(m.Ref(file: bag.spans[longest].file, line: bag.spans[longest].line));
         }
         times.add(r.onLine(bag, sp.file, sp.ts));
@@ -1032,6 +1053,7 @@ fun summarySection(bag: m.Bag, w: Work, sections: List<v.Section>): v.Section {
     if (reason != "") {
         var tone = m.WARN();
         var what = "The black box wrote this report because of: ";
+        if (m.fact(bag, "source") == "tracy") { what = "A Tracy capture, taken for: "; }
         if (crashed) {
             tone = m.ERROR();
             what = "The program crashed: ";
@@ -1193,7 +1215,7 @@ export fun interpret(bag: m.Bag): v.Report {
 }
 
 fun metricText(unit: Int, value: Int): String {
-    if (unit == 1) { return t.duration(value); }
+    if (unit == 1) { return t.span(value); }
     if (unit == 2) { return t.bytes(value); }
     if (unit == 3) { return t.milli(value); }
     return str(value);

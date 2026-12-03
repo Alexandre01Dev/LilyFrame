@@ -234,6 +234,19 @@ export fun duration(us: Int): String {
     return sign + str(seconds / 3600) + " h " + padded(seconds % 3600 / 60, 2) + " min";
 }
 
+/// A length of time in nanoseconds as a person reads it: "370 ns", "1.31 µs", "32.4 µs", "149 µs", then as
+/// `duration` writes it ("2.20 ms", "1.25 s"). A trace's zones are often shorter than a microsecond.
+export fun span(ns: Int): String {
+    const a = abs(ns);
+    var sign = "";
+    if (ns < 0) { sign = "-"; }
+    if (a < 1000) { return sign + str(a) + " ns"; }
+    if (a < 10000) { return sign + fixed(a, 1000, 2) + " µs"; }
+    if (a < 100000) { return sign + fixed(a, 1000, 1) + " µs"; }
+    if (a < 999500) { return sign + fixed(a, 1000, 0) + " µs"; }
+    return sign + duration((a + 500) / 1000);
+}
+
 /// A size in bytes as a person reads it: "17 B", "512 KB", "12.3 MB", "1.50 GB".
 export fun bytes(b: Int): String {
     const a = abs(b);

@@ -19,7 +19,7 @@ export fun MAX_DEPTH(): Int { return 12; }
 export fun MAX_COLUMNS(): Int { return 2000; }
 
 /// A block: `row` its row, `x` and `w` its place in columns, `count` the zones it stands for (1: the zone `name`,
-/// `cat`, `dur` microseconds, opened at `source`; more: that many zones too short to tell apart, `dur` their time
+/// `cat`, `dur` nanoseconds, opened at `source`; more: that many zones too short to tell apart, `dur` their time
 /// together, `name` the first of them), `file` and `line` where it (or the first) is read from.
 export record Block { row: Int, x: Int, w: Int, count: Int, name: String, cat: String, dur: Int, source: String, file: Int, line: Int }
 
@@ -27,8 +27,7 @@ export record Block { row: Int, x: Int, w: Int, count: Int, name: String, cat: S
 export record Row { thread: String, depth: Int }
 
 /// A window of a trace. Times are on the report's time line; `first` and `last` are the whole trace's, `from` and
-/// `to` the window's. `frames` is the longest frame that starts in each column, in microseconds (0: none), and
-/// `slow` the frame time past which one is slow. `zones` is how many zones the window holds, `dropped` how many of
+/// `to` the window's. `frames` is the longest frame that starts in each column, in nanoseconds (0: none). `zones` is how many zones the window holds, `dropped` how many of
 /// them no block shows (past MAX_BLOCKS).
 export record Window { first: Int, last: Int, from: Int, to: Int, columns: Int, rows: List<Row>, blocks: List<Block>, frames: List<Int>, zones: Int, dropped: Int }
 
@@ -85,19 +84,25 @@ export fun window(bag: m.Bag, from: Int, to: Int, columns: Int): Window {
     for (i in 0..bag.spans.length) {
         if (bag.spans[i].file == file) {
             places.add(i);
-            lengths.add(bag.spans[i].dur);
+            lengths.add(bag.spans[i].ns);
         }
     }
     const byLength = o.order(lengths, true);
+    var fracs: List<Int> = [];
+    for (k in byLength) { fracs.add(bag.spans[places[k]].frac); }
+    const byFrac = o.order(fracs, false);
     var starts: List<Int> = [];
-    for (k in byLength) { starts.add(bag.spans[places[k]].ts); }
-    const byStart = o.order(starts, false);
+    for (k in byFrac) { starts.add(bag.spans[places[byLength[k]]].ts); }
+    const byTs = o.order(starts, false);
+    // (The zones' places in `byLength`, in the order they start, to the nanosecond.)
+    var byStart: List<Int> = [];
+    for (k in byTs) { byStart.add(byFrac[k]); }
     // First each zone's thread and depth (the zones open on its thread when it starts), and how deep each thread
     // goes over the whole trace: a thread keeps its rows whatever the window, so that a zoom does not move them.
     var threadOf: Map<String, Int> = {};
     var threadName: List<String> = [];
     var threadDepth: List<Int> = [];
-    var openEnds: List<List<Int>> = [];
+    var openZones: List<List<Int>> = [];
     var zoneThread: List<Int> = [];
     var zoneDepth: List<Int> = [];
     for (k in byStart) {
@@ -113,14 +118,14 @@ export fun window(bag: m.Bag, from: Int, to: Int, columns: Int): Window {
             }
             threadName.add(name);
             threadDepth.add(0);
-            var ends: List<Int> = [];
-            openEnds.add(ends);
+            var held: List<Int> = [];
+            openZones.add(held);
         }
         var depth = 0 - 1;
         if (th >= 0 && !isFrame(sp)) {
-            while (openEnds[th].length > 0 && openEnds[th].last <= sp.ts) { openEnds[th].pop(); }
-            depth = openEnds[th].length;
-            openEnds[th].add(t.add(sp.ts, sp.dur));
+            while (openZones[th].length > 0 && m.endedBefore(bag.spans[openZones[th].last], sp)) { openZones[th].pop(); }
+            depth = openZones[th].length;
+            openZones[th].add(places[byLength[k]]);
             if (depth >= MAX_DEPTH()) { depth = MAX_DEPTH() - 1; }
             if (depth + 1 > threadDepth[th]) { threadDepth[th] = depth + 1; }
         }
@@ -153,7 +158,7 @@ export fun window(bag: m.Bag, from: Int, to: Int, columns: Int): Window {
             if (start >= a && start < b) {
                 var c = (start - a) * cols / width;
                 if (c >= cols) { c = cols - 1; }
-                if (sp.dur > frames[c]) { frames[c] = sp.dur; }
+                if (sp.ns > frames[c]) { frames[c] = sp.ns; }
             }
             continue;
         }
@@ -172,7 +177,7 @@ export fun window(bag: m.Bag, from: Int, to: Int, columns: Int): Window {
             // No wider than a column: it joins the block of its column on its row, when that one is as narrow.
             if (lastColumn[row] == x && lastBlock[row] >= 0) {
                 const before = blocks[lastBlock[row]];
-                blocks[lastBlock[row]] = before with { count: before.count + 1, dur: t.add(before.dur, sp.dur) };
+                blocks[lastBlock[row]] = before with { count: before.count + 1, dur: t.add(before.dur, sp.ns) };
                 continue;
             }
             w = 1;
@@ -186,13 +191,14 @@ export fun window(bag: m.Bag, from: Int, to: Int, columns: Int): Window {
             lastBlock[row] = blocks.length;
             lastColumn[row] = x;
         }
-        blocks.add(Block(row: row, x: x, w: w, count: 1, name: sp.name, cat: sp.cat, dur: sp.dur, source: sp.source, file: sp.file, line: sp.line));
+        blocks.add(Block(row: row, x: x, w: w, count: 1, name: sp.name, cat: sp.cat, dur: sp.ns, source: sp.source, file: sp.file, line: sp.line));
     }
     return Window(first: first, last: last, from: a, to: b, columns: cols, rows: rows, blocks: blocks, frames: frames, zones: zones, dropped: dropped);
 }
 
 /// A window as JSON: {"first", "last", "from", "to", "columns", "zones", "dropped", "rows": [{thread, depth}],
-/// "blocks": [[row, x, w, count, name, cat, dur, source, file, line]], "frames": [microseconds a column]}. A block
+/// "blocks": [[row, x, w, count, name, cat, dur, source, file, line]], "frames": [nanoseconds a column]}; a block's
+/// `dur` is nanoseconds too. A block
 /// is a list, not an object: there are thousands of them.
 export fun toJson(w: Window): String {
     var out = "{\"first\":" + str(w.first) + ",\"last\":" + str(w.last) + ",\"from\":" + str(w.from) + ",\"to\":" + str(w.to) + ",\"columns\":" + str(w.columns) + ",\"zones\":" + str(w.zones) + ",\"dropped\":" + str(w.dropped) + ",\"rows\":[";

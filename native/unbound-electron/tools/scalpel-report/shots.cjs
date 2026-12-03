@@ -124,6 +124,16 @@ async function main() {
   await shot('tracy-zoomed-on-the-slow-frame', [zoomed]);
   await shot('tracy-block-pressed', [zoomed], { click: '.tl-block.zone' });
   for (const [key, name] of [['2', 'frames'], ['3', 'zones'], ['4', 'memory'], ['5', 'locks'], ['6', 'messages']]) await shot(`tracy-${name}`, [ui.update(tracy, key)], { height: 1100 });
+  // A real capture: the .tracy file through the converter when there is one, else its export.
+  const real = sample(reports.tracyConverter() ? 'tracy-real.tracy' : 'tracy-real-export.json');
+  let realState = ui.update(ui.initial({ now: Date.UTC(2026, 11, 3, 15, 0, 0), panes: true, trees: [] }), { type: 'report', loaded: await reports.load([real]) });
+  await shot('tracy-real-capture', [realState]);
+  for (const key of ['+', '+', '+']) {
+    realState = ui.update(realState, key);
+    realState = ui.update({ ...realState, effects: [] }, await perform(realState.effects.find((e) => e.kind === 'tracy-window')));
+  }
+  await shot('tracy-real-capture-zoomed', [realState]);
+  await shot('tracy-real-capture-zones', [ui.update(realState, '3')], { height: 1200 });
   await shot('black-box-slow-frame', [await stateOf([slow])]);
   await shot('black-box-slow-frame-whole', [await stateOf([slow])], { height: 3600 });
   await shot('black-box-slow-frame-dark', [await stateOf([slow])], { theme: 'dark', scroll: 420 });

@@ -1821,7 +1821,9 @@ function onTracy(s, e) {
   if (e.type === 'tracy-window') {
     const next = { ...s, busy: Math.max(0, s.busy - 1) };
     if (screen.name !== 'tracy' || !e.window || !Array.isArray(e.window.blocks) || JSON.stringify(e.paths) !== JSON.stringify(screen.paths)) return next;
-    return patchHere(next, { window: e.window, picked: null });
+    // (A part of a capture read again knows only its own ends: the capture's are the first window's.)
+    const window = e.window.part ? { ...e.window, first: screen.window.first, last: screen.window.last } : e.window;
+    return patchHere(next, { window, picked: null });
   }
   if (screen.name !== 'tracy') return s;
   const w = screen.window;
@@ -1831,7 +1833,8 @@ function onTracy(s, e) {
     const column = Number(e.column);
     if (!Number.isInteger(column) || column < 0 || column >= w.columns || !w.frames[column]) return s;
     const from = w.from + column * unit;
-    return tracyWindow(s, Math.round(from - w.frames[column] * 0.25), Math.round(from + w.frames[column] * 1.5));
+    const length = w.frames[column] / 1000;
+    return tracyWindow(s, Math.round(from - length * 0.25), Math.round(from + length * 1.5));
   }
   const index = Number(e.index);
   const block = Number.isInteger(index) ? w.blocks[index] : null;
@@ -1842,10 +1845,17 @@ function onTracy(s, e) {
   return tracyWindow(s, Math.round(from - length * 0.1), Math.round(from + length * 1.1));
 }
 
-/** A time of the capture, counted from its first zone: "+0.264 s". */
-const tracyTime = (w, at) => `+${((at - w.first) / 1e6).toFixed(3)} s`;
-/** A length of time as a person reads it (the reader's own sentences use the same words). */
-function tracySpan(us) {
+/** A time of the capture, counted from its first zone: "+0.264 s"; in a window of under 10 ms, "+1.234 ms". */
+const tracyTime = (w, at) => (w.to - w.from < 10000 ? `+${((at - w.first) / 1e3).toFixed(3)} ms` : `+${((at - w.first) / 1e6).toFixed(3)} s`);
+/** A length of time in nanoseconds as a person reads it (the reader's own sentences use the same words). */
+function tracySpan(ns) {
+  if (ns < 1000) return `${Math.round(ns)} ns`;
+  const us = ns / 1000;
+  if (us < 999.5) return `${(Math.round(us * (us < 10 ? 100 : us < 100 ? 10 : 1)) / (us < 10 ? 100 : us < 100 ? 10 : 1)).toFixed(us < 10 ? 2 : us < 100 ? 1 : 0)} µs`;
+  return tracyLength(Math.round(us));
+}
+/** A length of time in microseconds: a window's. */
+function tracyLength(us) {
   if (us < 1000) return `${Math.round(us)} µs`;
   // (Rounded half up on whole numbers, as the reader rounds: 58650 µs is 58.7 ms in both.)
   const fixed = (unit, places) => (Math.round((us * 10 ** places) / unit) / 10 ** places).toFixed(places);
@@ -1870,8 +1880,8 @@ function tracyScreen(s, v) {
   const has = (ids) => ids.length === 0 || sections.some((x) => ids.includes(x.id) && (x.statements.length || x.tables.length || x.series.length));
   const longest = Math.max(1, ...w.frames);
   const slowFrom = (() => {
-    const said = (sections.find((x) => x.id === 'frames') || { statements: [] }).statements.map((st) => /slow: ([\d.]+) (µs|ms|s) or more/.exec(st.text)).find(Boolean);
-    return said ? Number(said[1]) * { µs: 1, ms: 1000, s: 1e6 }[said[2]] : Infinity;
+    const said = (sections.find((x) => x.id === 'frames') || { statements: [] }).statements.map((st) => /slow: ([\d.]+) (ns|µs|ms|s) or more/.exec(st.text)).find(Boolean);
+    return said ? Number(said[1]) * { ns: 1, µs: 1e3, ms: 1e6, s: 1e9 }[said[2]] : Infinity;
   })();
   const picked = screen.picked !== null && w.blocks[screen.picked] ? w.blocks[screen.picked] : null;
   const unit = (w.to - w.from) / w.columns;
@@ -1889,7 +1899,7 @@ function tracyScreen(s, v) {
         : {
             from: tracyTime(w, w.from),
             to: tracyTime(w, w.to),
-            span: tracySpan(w.to - w.from),
+            span: tracyLength(w.to - w.from),
             whole: w.from <= w.first && w.to >= w.last,
             holds: tr('{zones} zones in {blocks} blocks', { zones: w.zones, blocks: w.blocks.length }),
             dropped: w.dropped ? tr('{n} more zones are not drawn: zoom in', { n: w.dropped }) : null,

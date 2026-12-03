@@ -41,8 +41,12 @@ move asks the reader for the new window; the page is sent blocks, never the capt
 built on Tracy's own code, which the main process runs apart from itself: `tracy-export <capture> [--from <µs>]
 [--to <µs>] [--max-events <n>]`, JSON on stdout. `SCALPEL_TRACY_EXPORT` names it, else
 `tools/scalpel-report/bin/tracy-export`. It is given two minutes and 32 MiB of output; past either it is stopped and
-the pane says why. Without a converter the pane says the file is a Tracy capture and what to do. **The converter
-does not exist yet**: it was asked of the session that pins Tracy 0.14.1.
+the pane says why. Without a converter the pane says the file is a Tracy capture and what to do. It is asked for
+150,000 events at most; when it had to leave zones out to stay within that (it keeps the longest), each zoom asks it
+again for the window alone, where they are back.
+
+The converter is `frog-tracy-export`, in the `froglet` repository (`Tools/TracyExport/`, branch `feat/froglet-tracy`,
+built on Tracy 0.14.1). It is not shipped with Scalpel yet: `SCALPEL_TRACY_EXPORT` must name it.
 
 What the converter writes, and what a capture exported as JSON by other means must be to be read as Tracy's: Chrome
 trace events with `otherData.source` = `"tracy"`; zones `ph: "X"` with `args.file` and `args.line`; frames
@@ -123,14 +127,15 @@ line }], sections: [{ id, title, statements: [{ text, tone, refs }], tables: [{ 
 [{ cells, share, tone, depth, refs }] }], series: [{ name, first, highest, last, change, times, values, refs }] }],
 metrics: [{ key, label, value, unit }], pane }`. A ref is `{ file, line }`: a place in `files` and a line from 1 (0:
 the file as a whole). `tone` and `level` are `error`, `warning`, `info`, `debug`. `share` is a bar's length per
-thousand, -1 for none. Times are microseconds, a series' values thousandths.
+thousand, -1 for none. Times are microseconds, a series' values thousandths; a zone's length is kept in nanoseconds (a capture's zones are
+often shorter than a microsecond).
 
 ## What each way of reading a capture does not read
 
 | Way | Where | Does not read |
 |---|---|---|
-| the converter on Tracy's code | the desktop: the main process runs it | captures of a Tracy newer than the one it is built on (Tracy reads older ones); more than 150,000 events at once (it keeps the longest, and a zoom asks again for the window); more than 32 MiB of JSON for one window. The capture's own size is not bounded by Scalpel: it never enters its process |
-| the same converter compiled to WebAssembly | the site, which has no process | not built. It would hold the whole capture in the page's memory, uncompressed: hundreds of megabytes are out of its reach |
+| the converter on Tracy's code (`frog-tracy-export`) | the desktop: the main process runs it | captures of a Tracy newer than 0.14.1 (refused, with both versions said) or older than 0.11; GPU zones, sampling, context switches; more than 150,000 events at once (it keeps the longest, and a zoom asks again for the window); more than 32 MiB of JSON for one window. The capture never enters Scalpel's process, but the converter loads it whole in its own memory, as Tracy's viewer does: nothing bounds that |
+| the same converter compiled to WebAssembly | the site, which has no process | not built yet (begun by the session that wrote the converter). It would hold the whole capture in the page's memory, uncompressed: hundreds of megabytes are out of its reach |
 | a capture exported as JSON beforehand | everywhere, today | more than 32 MiB of text or 200,000 events |
 
 A reader of the `.tracy` format in Froglet was not written: the format is Tracy's own memory layout under LZ4 or Zstd,
@@ -143,8 +148,8 @@ it changes with each version, and Froglet has no bytes on the web.
 - The reader's sentences are English; the interface around them follows the window's language.
 - The C backend (`frog build --lib`) does not build the reader: it has no lists of records that hold text. The
   virtual machine and the web build do. Natively Scalpel runs the web build in its main process.
-- The Tracy converter (`tracy-export`) and its WebAssembly build: until then a `.tracy` file gives a message, and
-  the menu works on a capture exported as JSON.
+- The converter shipped with Scalpel (it is found through `SCALPEL_TRACY_EXPORT` only), and its WebAssembly build
+  for the site.
 - In the Tracy menu: allocations one by one (only the places that still hold memory at the end), call stacks, GPU
   zones, context switches, and dragging the time line with the mouse (keys and presses only: std.dom gives the
   page a wheel but the model is asked for each window).

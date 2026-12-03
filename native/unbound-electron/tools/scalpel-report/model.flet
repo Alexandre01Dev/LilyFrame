@@ -56,8 +56,11 @@ export record Note { level: Int, text: String, file: Int, line: Int }
 export record FileRead { name: String, kind: String, size: Int, lines: Int, state: List<Int> }
 
 /// A zone of a trace: something that began and ended on a thread. `source` is where the program's own code opens it
-/// ("physics.flet:42"), when the trace says (a Tracy capture does); "" otherwise.
-export record Span { name: String, cat: String, pid: Int, tid: Int, ts: Int, dur: Int, alloc: Int, open: Bool, source: String, file: Int, line: Int }
+/// ("physics.flet:42"), when the trace says (a Tracy capture does); "" otherwise. `ts` and `dur` are whole
+/// microseconds, for where a zone is; `ns` is its length in nanoseconds, for how long it took (a trace writes
+/// decimals of a microsecond, and a zone is often shorter than one), and `frac` the nanoseconds of its start past
+/// `ts` (0 to 999), which say which of two zones of the same microsecond holds the other.
+export record Span { name: String, cat: String, pid: Int, tid: Int, ts: Int, frac: Int, dur: Int, ns: Int, alloc: Int, open: Bool, source: String, file: Int, line: Int }
 
 /// An instant of a trace: a marker.
 export record Mark { name: String, cat: String, detail: String, pid: Int, tid: Int, ts: Int, file: Int, line: Int }
@@ -129,6 +132,14 @@ export fun newBag(): Bag {
 /// Adds a note, unless the report already holds MAX_NOTES of them.
 export fun note(bag: Bag, level: Int, text: String, file: Int, line: Int) {
     if (bag.notes.length < MAX_NOTES()) { bag.notes.add(Note(level: level, text: text, file: file, line: line)); }
+}
+
+/// Whether zone `a`, which starts no later than `b`, has ended when `b` starts (to the nanosecond): `b` is then
+/// beside it, not in it.
+export fun endedBefore(a: Span, b: Span): Bool {
+    const apart = a.ts - b.ts;
+    if (apart < 0 - 9000000000000) { return true; }
+    return apart * 1000 + a.frac + a.ns <= b.frac;
 }
 
 /// How many trace events the report holds.

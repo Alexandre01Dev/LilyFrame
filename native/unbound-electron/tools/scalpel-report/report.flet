@@ -22,7 +22,7 @@ export record Series { name: String, first: String, highest: String, last: Strin
 
 export record Section { id: String, title: String, statements: List<Statement>, tables: List<Table>, series: List<Series> }
 
-/// A figure two reports are compared by. `unit`: 0 a count, 1 microseconds, 2 bytes, 3 thousandths.
+/// A figure two reports are compared by. `unit`: 0 a count, 1 nanoseconds, 2 bytes, 3 thousandths.
 export record Metric { key: String, label: String, value: Int, unit: Int, source: m.Ref }
 
 /// A report read and interpreted. `pane` is a saved pane's view as JSON ("" when the report is not one).

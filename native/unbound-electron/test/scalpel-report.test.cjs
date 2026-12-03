@@ -295,7 +295,7 @@ test('malformed and hostile JSON leaves a note that says what and where', async 
   const odd = await reportOf('t', '{"traceEvents":[1,"x",null,[],{"ph":"X","ts":1e400,"dur":-5,"name":"a","pid":"p","tid":{}},{"ph":"X","ts":"12","dur":99999999999999999999999,"name":7},{"ph":"E","ts":3},{"ph":"Q"},{}]}');
   assert.deepEqual(notes(odd), ['info: 1 zone ends have no beginning: left out'.replace('1 zone ends', '1 zone ends'), 'info: 2 events of other kinds (flows, async, samples) are not read', 'warning: 4 entries of the event list are not objects: left out']);
   assert.match(said(odd, 'zones')[0], /^2 zones under 2 names/);
-  assert.equal(table(odd, 'zones', 'The longest zones').rows[0].cells[3], '2500000 h 00 min');
+  assert.equal(table(odd, 'zones', 'The longest zones').rows[0].cells[3], '2500 h 00 min');
   // Text that only looks like something: an escape cut, a lone surrogate, a huge number as a time.
   const logs = await reportOf('l', '{"level":"error","msg":"a\\ud83d b \\u00e9 \\q","time":1e99}\n{"level":"warn","msg":"\\u12"}\n{"msg":');
   assert.deepEqual(table(logs, 'messages', 'Messages').rows.map((x) => x.cells[1]), ['a\ufffd b é \\q', '\\u12']);
@@ -693,12 +693,12 @@ test('the time line is bounded whatever the capture holds: a block a column a ro
     }
   }
   // The frames: the longest that starts in each column; the slow one stands out.
-  assert.deepEqual(whole.frames.filter((d) => d > 20000), [61250]);
+  assert.deepEqual(whole.frames.filter((d) => d > 20000000), [61250500]);
   // Zoomed onto the slow frame: each zone alone, at its depth, with its source and its line in the file.
   const near = JSON.parse(lib.timeline(260000, 330000, 100));
   assert.deepEqual(near.rows, whole.rows, 'the rows do not move with the zoom');
   assert.deepEqual([near.from, near.to, near.zones], [260000, 330000, 9]);
-  assert.deepEqual(near.blocks.find((b) => b[4] === 'LoadChunk'), [0, 8, 83, 1, 'LoadChunk', 'zone', 58650, 'game/world.flet:310', 0, 201]);
+  assert.deepEqual(near.blocks.find((b) => b[4] === 'LoadChunk'), [0, 8, 83, 1, 'LoadChunk', 'zone', 58650500, 'game/world.flet:310', 0, 201]);
   assert.deepEqual(near.blocks.find((b) => b[4] === 'Collide').slice(0, 4), [1, 6, 1, 1]);
   // A window outside the capture, upside down or absurd is brought back within it.
   for (const [from, to, columns] of [[-5, 9e15, 100], [400000, 100, 100], [478865, 478865, 100], [9e15, 9e15, 100], [0, 0, 0], [0, 0, 1e9], [-1e15, -1, 3]]) {
@@ -760,9 +760,9 @@ test('a capture in Tracy\'s own form goes to the converter, bounded in time and 
       const good = fake(`const fs=require('fs');fs.writeFileSync(${JSON.stringify(path.join(dir, 'args.json'))},JSON.stringify(process.argv.slice(2)));process.stdout.write(fs.readFileSync(${JSON.stringify(sample('tracy-export.json'))}));`);
       let c = await reports.convertTracy(capture, { limit: 1 << 20, converter: good });
       assert.ok(c.text.startsWith('{"displayTimeUnit"'));
-      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'args.json'), 'utf8')), [capture, '--max-events', '150000']);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'args.json'), 'utf8')), [capture, '--max-events', '150000', '--max-memory', '0']);
       await reports.convertTracy(capture, { limit: 1 << 20, converter: good, window: { from: 10.7, to: 99.2 } });
-      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'args.json'), 'utf8')), [capture, '--max-events', '150000', '--from', '10', '--to', '100']);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'args.json'), 'utf8')), [capture, '--max-events', '150000', '--max-memory', '0', '--from', '10', '--to', '100']);
       // Through load: the capture's screen has its time line, and the report says it is Tracy's.
       process.env.SCALPEL_TRACY_EXPORT = good;
       const loaded = await reports.load([capture]);
@@ -881,4 +881,89 @@ test("the Tracy menu: its example, its views, zoom and move, a block's source, a
   assert.equal(ui.view(ui.update(ui.update(s, { type: 'report', loaded: real }), { type: 'report', loaded: await reports.exampleTracy(), example: true })).tracy.example, null);
   assert.equal(ui.view(ui.update(s, 'q')).screen, 'trees');
   assert.deepEqual(ui.update(s, 'o').effects, [{ kind: 'open-report', compareWith: null }]);
+});
+
+test("a real Tracy capture, as the converter exports it: the reader's figures are Tracy's own", async () => {
+  // samples/tracy-real-export.json: frog-tracy-export (froglet feat/froglet-tracy, on Tracy 0.14.1) run on
+  // samples/tracy-real.tracy with --max-events 2500. Its root "summary" holds Tracy's own statistics of the capture.
+  const text = fs.readFileSync(sample('tracy-real-export.json'), 'utf8');
+  const own = JSON.parse(text);
+  const loaded = await reports.load([sample('tracy-real-export.json')]);
+  const r = loaded.report;
+  assert.ok(reports.isTracy(r));
+  assert.equal(said(r, 'summary')[0], 'program. A Tracy capture, taken for: diagnosis.');
+  // The frames: Tracy's count, median and longest (its figures are microseconds with decimals).
+  const frames = own.summary.frames[0];
+  assert.equal(frames.count, 40);
+  assert.equal(said(r, 'frames')[0], `40 frames: median ${frames.median_us.toFixed(1)} µs, 95 % under ${frames.p95_us.toFixed(1)} µs, longest ${Math.round(frames.max_us)} µs at +0.215 s.`);
+  // Frames belong to no thread in a capture: what ran in one is found on the thread that works, and not said to be
+  // "on" it, nor "outside any zone".
+  const slowest = table(r, 'frames', 'The slowest frames').rows[0];
+  assert.match(slowest.cells[2], /^labels 49\.1 µs \(33 %\); spawn 47\.1 µs \(31 %\)/);
+  assert.doesNotMatch(slowest.cells[2], /outside any zone| on /);
+  assert.equal(slowest.cells[3], '', 'allocations one by one are not markers');
+  // A zone kept whole by the converter (it keeps the longest) has Tracy's own figures: its longest call, and where
+  // its code is, the path cut to its last two parts.
+  const stats = Object.fromEntries(table(r, 'zones', 'Statistics by zone').rows.map((x) => [x.cells[0], x.cells]));
+  for (const z of own.summary.zones.filter((x) => ['labels', 'spawn', 'main'].includes(x.name))) {
+    const row = stats[`${z.cat}: ${z.name}`];
+    assert.equal(row[1], String(z.count), z.name);
+    assert.equal(row[5], `tracy/diagnose.flet:${own.traceEvents.find((e) => e.name === z.name).args.line}`);
+    // (Three figures are written: within a hundredth of Tracy's.)
+    const near = (written, us) => Math.abs(parseFloat(written) * (written.endsWith('ms') ? 1000 : 1) - us) <= us / 100;
+    assert.ok(near(row[4], z.max_us), `${z.name}: worst ${row[4]} against ${z.max_us}`);
+    assert.ok(near(row[2], z.total_us), `${z.name}: total ${row[2]} against ${z.total_us}`);
+  }
+  // Memory in bytes, said as sizes; what is still allocated at the end, by the Froglet function that allocated it.
+  assert.equal(said(r, 'memory')[0], 'memory.default goes from 48 B to 6 KB (+6 KB), highest 12 KB at +0.216 s.');
+  assert.deepEqual(table(r, 'memory', 'Live allocations').rows.map((x) => x.cells.slice(0, 2)), [['main', '5 KB'], ['labels', '96 B'], ['spawn', '48 B']]);
+  assert.equal(own.summary.memory.not_freed_bytes, 5744);
+  // The converter said what it left out; the reader says nothing false about it.
+  assert.equal(own.otherData['zones.dropped'], '16553');
+  refsHold(loaded, true);
+  // Its time line: times counted from the capture's start, as the converter counts them, so that a part read again
+  // lines up with the whole.
+  assert.ok(loaded.window.first >= 215000 && loaded.window.last <= 217000 && loaded.window.rows[0].thread === 'Main thread');
+});
+
+const CONVERTER = process.env.SCALPEL_TRACY_EXPORT;
+test('a real .tracy file through the real converter: opened, and read again by parts when it had to be thinned', { skip: !CONVERTER && 'SCALPEL_TRACY_EXPORT is not set' }, async () => {
+  const capture = sample('tracy-real.tracy');
+  assert.equal(reports.isTracyCapture(capture), true);
+  const loaded = await reports.load([capture]);
+  assert.deepEqual(notes(loaded.report), []);
+  assert.equal(said(loaded.report, 'zones')[0], '18807 zones under 10 names, 1.40 ms of own time together.');
+  // Own time by name equals Tracy's own (self_us of the converter's summary), to the nanosecond's rounding.
+  const where = Object.fromEntries(table(loaded.report, 'zones', 'Where the time goes').rows.map((x) => [x.cells[0], x.cells[2]]));
+  assert.deepEqual([where['froglet: fib'], where['froglet: labels'], where['froglet: main'], where['measure: think']], ['1.18 ms', '122 µs', '32.0 µs', '636 ns']);
+  assert.equal(loaded.window.zones, 18807);
+  assert.ok(loaded.window.blocks.length <= 6000);
+  // The model's screen, zoomed twice with the real converter behind it.
+  const got = (effect) => new Promise((resolve) => ui.perform(effect, resolve, {}));
+  let s = ui.update(ui.initial({ now: 1, trees: [] }), { type: 'report', loaded });
+  assert.equal(ui.view(s).screen, 'tracy');
+  for (const key of ['+', '+', 'right']) {
+    s = ui.update(s, key);
+    s = ui.update({ ...s, effects: [] }, await got(s.effects.find((e) => e.kind === 'tracy-window')));
+  }
+  const tl = ui.view(s).tracy.timeline;
+  assert.equal(tl.span, '350 µs');
+  assert.ok(tl.blocks.length > 100);
+  // Thinned: asked for 2000 events, the converter keeps the longest zones of 18807; a window then asks it again for
+  // that part alone, where the zones it had left out are back, and the capture's ends stay the whole's.
+  const saved = reports.TRACY.events;
+  reports.TRACY.events = 2000;
+  try {
+    const thin = await reports.load([capture]);
+    assert.ok(thin.window.zones < 3000, `${thin.window.zones} zones kept of 18807`);
+    const part = await reports.window([capture], 215500, 215700);
+    assert.equal(part.part, true);
+    assert.ok(part.zones > 500, `${part.zones} zones in the part`);
+    let t = ui.update(ui.initial({ now: 1, trees: [] }), { type: 'report', loaded: thin });
+    t = ui.update({ ...t, effects: [] }, { type: 'tracy-window', window: part, paths: thin.paths });
+    assert.deepEqual([ui.view(t).tracy.timeline.from, ui.view(t).tracy.timeline.whole], [`+${((215500 - thin.window.first) / 1e3).toFixed(3)} ms`, false]);
+    assert.equal(t.screens.at(-1).window.last, thin.window.last);
+  } finally {
+    reports.TRACY.events = saved;
+  }
 });

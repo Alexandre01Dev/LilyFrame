@@ -310,8 +310,9 @@ export fun tie(bag: m.Bag) {
             if (window <= 0) { window = bag.files[i].state[3]; }
             tied(bag, i, end - window);
         } else if (clock == m.RELATIVE() && best == m.RELATIVE() && (i == firstTrace || firstTrace < 0)) {
-            // No clock anywhere: times are counted from the trace's first event.
-            tied(bag, i, 0 - bag.files[i].state[4]);
+            // No clock anywhere: times are counted from the trace's first event. A Tracy capture's stay counted from
+            // its own start, so that a part of it read again (a zoom) has the same times as the whole.
+            if (m.fact(bag, "source") == "tracy") { tied(bag, i, 0); } else { tied(bag, i, 0 - bag.files[i].state[4]); }
             firstTrace = i;
         }
     }

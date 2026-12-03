@@ -125,8 +125,7 @@ function isTracyCapture(file) {
 }
 
 /** How long the converter may take, and how many events it is asked for at most (the reader keeps 200,000). */
-const TRACY_TIMEOUT = 120000;
-const TRACY_EVENTS = 150000;
+const TRACY = { timeout: 120000, events: 150000 };
 
 /**
  * The converter: a program built on Tracy's own code that reads a capture and writes it as trace events
@@ -145,9 +144,10 @@ function tracyConverter(env = process.env) {
  * characters: past it, it is stopped), and so is its time. `window`: { from, to } in microseconds, to read a part
  * of the capture in more detail.
  */
-function convertTracy(file, { limit, window = null, converter = tracyConverter(), timeout = TRACY_TIMEOUT } = {}) {
+function convertTracy(file, { limit, window = null, converter = tracyConverter(), timeout = TRACY.timeout } = {}) {
   if (!converter) return Promise.resolve({ why: 'it is a Tracy capture, and the converter that reads one is not there (tracy-export, named by SCALPEL_TRACY_EXPORT): export the capture as JSON and give that file' });
-  const args = [file, '--max-events', String(TRACY_EVENTS)];
+  // (No allocation one by one: the reader takes the places that hold memory at the end.)
+  const args = [file, '--max-events', String(TRACY.events), '--max-memory', '0'];
   if (window && window.to > window.from) args.push('--from', String(Math.floor(window.from)), '--to', String(Math.ceil(window.to)));
   return new Promise((resolve) => {
     let child;
@@ -197,6 +197,9 @@ async function gatherAll(paths, limits, { window = null } = {}) {
     else {
       g.names.push(capture.name);
       g.texts.push(converted.text);
+      // (The converter says in its first line what it left out to stay within its bounds: a zoom then asks it again
+      // for the window alone, where everything fits.)
+      if (/"(zones|plots|messages|frames|locks)\.dropped":"[1-9]/.test(converted.text.slice(0, 4000))) g.partial = true;
     }
   }
   return g;
@@ -244,7 +247,10 @@ const isTracy = (report) => / \(Tracy capture\)$/.test(report.subtitle || '');
 /** The columns a time line is asked in: what a wide pane shows, a block a column at the least. */
 const TIMELINE_COLUMNS = 600;
 
-/** The files the reader holds open for `window` (their paths, as a key): one set at a time. */
+/**
+ * The files the reader holds open for `window`: their paths (as a key), the part of them read (`from`, `to`; null:
+ * all), and whether the converter left zones out of it. One set at a time.
+ */
 let opened = null;
 
 /**
@@ -254,12 +260,12 @@ let opened = null;
 async function load(paths) {
   const lib = await library();
   const limits = JSON.parse(lib.limits());
-  const { names, texts, skipped } = await gatherAll(paths, limits);
+  const { names, texts, skipped, partial } = await gatherAll(paths, limits);
   const report = withSkipped(JSON.parse(lib.read(names, texts)), skipped);
   const loaded = { report, sources: sourcesOf(report, texts), paths: paths.map(String) };
   if (!isTracy(report)) return loaded;
   lib.open(names, texts);
-  opened = JSON.stringify(loaded.paths);
+  opened = { key: JSON.stringify(loaded.paths), part: null, partial: Boolean(partial) };
   return { ...loaded, window: JSON.parse(lib.timeline(0, 0, TIMELINE_COLUMNS)) };
 }
 
@@ -270,15 +276,24 @@ async function load(paths) {
 async function window(paths, from, to) {
   const lib = await library();
   const key = JSON.stringify(paths.map(String));
-  if (opened !== key) {
-    const limits = JSON.parse(lib.limits());
-    const { names, texts } = await gatherAll(paths, limits);
-    lib.open(names, texts);
-    opened = key;
-  }
   const a = Number.isFinite(from) ? Math.max(0, Math.floor(from)) : 0;
   const b = Number.isFinite(to) ? Math.max(0, Math.ceil(to)) : 0;
-  return JSON.parse(lib.timeline(a, b, TIMELINE_COLUMNS));
+  // What is held open serves when it is these files, whole and with nothing left out, or the part that holds the
+  // window asked for. Else they are read again: all of them, or (a capture the converter had to thin) the window
+  // alone with a margin, where the converter keeps every zone it can.
+  const serves = opened && opened.key === key && (opened.part ? b > a && a >= opened.part.from && b <= opened.part.to : !opened.partial || b <= a);
+  if (!serves) {
+    const limits = JSON.parse(lib.limits());
+    const thinned = opened && opened.key === key ? opened.partial || Boolean(opened.part) : true;
+    const margin = Math.ceil((b - a) / 2);
+    const part = thinned && b > a ? { from: Math.max(0, a - margin), to: b + margin } : null;
+    const g = await gatherAll(paths, limits, { window: part });
+    lib.open(g.names, g.texts);
+    opened = { key, part, partial: Boolean(g.partial) };
+  }
+  const w = JSON.parse(lib.timeline(a, b, TIMELINE_COLUMNS));
+  // (A part's ends are not the capture's: the whole's are kept by whoever asked, tools/scalpel-ui.cjs.)
+  return opened.part ? { ...w, part: true } : w;
 }
 
 /** Two reports compared, the second against the first: { report, sources: {}, paths }. */
@@ -343,4 +358,4 @@ function textOf(report, { rows = 12 } = {}) {
   return out.join('\n');
 }
 
-module.exports = { BUILT, SOURCE, EXAMPLE, EXAMPLE_TRACY, example, exampleTracy, window, isTracy, isTracyCapture, convertTracy, tracyConverter, gatherAll, TIMELINE_COLUMNS, library, gather, load, compare, sourcesOf, refText, textOf, MAX_SOURCES, MAX_SOURCE_TEXT };
+module.exports = { BUILT, SOURCE, EXAMPLE, EXAMPLE_TRACY, example, exampleTracy, window, isTracy, isTracyCapture, TRACY, convertTracy, tracyConverter, gatherAll, TIMELINE_COLUMNS, library, gather, load, compare, sourcesOf, refText, textOf, MAX_SOURCES, MAX_SOURCE_TEXT };
