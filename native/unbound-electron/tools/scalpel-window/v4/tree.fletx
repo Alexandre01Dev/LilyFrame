@@ -632,6 +632,91 @@ fun RowsCard(pane: Int): Node {
     return <div class={s.card} id={id + "-rows"}><div class={s.treeHead(compact: m.placeOf(pane).compact)}>{headNodes(pane)}</div>{for (r in m.rowsOf(pane)) key(rowKey(r)) <RowView pane={pane} r={r} memory={memoryOf(pane)} trends={hasTrends(pane)} marked={isMarked(pane)}/>}</div>;
 }
 
+// ---- The frames: what its FrogLight windows say they draw (v3's framesCard). ----
+
+/// A duration in milliseconds as v1 writes it: whole from 100, one decimal from 10, two below.
+fun msText(v: Float?): String {
+    if (v == null) { return "–"; }
+    const x: Float = v;
+    if (x >= 100.0) { return x.toFixed(0); }
+    if (x >= 10.0) { return x.toFixed(1); }
+    return x.toFixed(2);
+}
+
+/// How long ago, in seconds or minutes and seconds.
+fun agoText(v: Float?): String {
+    if (v == null) { return "–"; }
+    const secs: Float = v;
+    if (secs < 60.0) {
+        if (secs < 10.0) { return secs.toFixed(1) + " s"; }
+        return secs.toFixed(0) + " s";
+    }
+    const whole = Int(secs);
+    const rest = Int(secs - Float((whole / 60) * 60) + 0.5);
+    if (rest > 0) { return str(whole / 60) + " min " + str(rest) + " s"; }
+    return str(whole / 60) + " min";
+}
+
+fun chip(out: List<Node>, label: String, value: String) {
+    out.add(<span class={s.legendEntry}>{label}<b class={s.legendFigure}>{value}</b></span>);
+}
+
+fun briefNode(pane: Int, w: m.FrameWindow, first: Bool): Node {
+    var line: List<Node> = [];
+    line.add(<span class={s.who}>{w.who}</span>);
+    const label = w.label ?? "";
+    if (label != "froglight") { line.add(<span class={s.muted}>{label}</span>); }
+    const size = w.size ?? "";
+    if (size != "") { line.add(<span class={s.muted}>{size}</span>); }
+    var chips: List<Node> = [];
+    const fps = w.fps;
+    if (fps != null) {
+        const v: Float = fps;
+        chip(chips, m.tr("frames/s"), v.toFixed(1));
+    }
+    const over = w.over60;
+    if (over != null) { chip(chips, m.tr("over 16.7 ms"), str(over)); }
+    if (w.p99 != null) { chip(chips, m.tr("work p99"), msText(w.p99) + " ms"); }
+    if (w.worst != null) { chip(chips, m.tr("slowest"), msText(w.worst) + " ms"); }
+    const js = w.js;
+    if (js != null) {
+        const v: Float = js;
+        const footprint = w.footprint;
+        if (footprint != null) {
+            const all: Float = footprint;
+            chip(chips, "JS", m.fill(m.fill(m.tr("{mb} of {of} MB"), "mb", mb1(v)), "of", mb1(all)));
+        } else {
+            chip(chips, "JS", mb1(v) + " MB");
+        }
+    }
+    line.add(<span class={s.legend(flush: true)}>{chips}</span>);
+    if (w.spark != null) { line.add(<span class={s.spark(place: SparkPlace.brief)} title={sparkTitle(w.spark)}>{sparkBars(w.spark, 30)}</span>); }
+    if (w.stale ?? false) { line.add(<span class={s.stale}>{m.tr1("file {ago} old", "ago", agoText(w.age))}</span>); }
+    return <div class={s.brief(next: !first)}>{line}</div>;
+}
+
+fun framesInner(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    var windows: List<m.FrameWindow> = [];
+    const some = m.cardsOf(pane).windows;
+    if (some != null) { windows = some; }
+    var sub = m.tr("what its FrogLight windows say they draw, over the last two seconds");
+    if (windows.length == 1) { sub = m.tr("what its FrogLight window says it draws, over the last two seconds"); }
+    const compact = m.placeOf(pane).compact;
+    out.add(<div class={s.cardTitle(compact: compact)}>{m.tr("Frames")}<span class={s.sub}>{sub}</span><button class={s.tool(mini: true, explain: true)} data-key="f"
+        onClick={fun(e: Event) { m.focusPane(pane); m.sendTo(pane, json.quote("f")); }}>{m.tr("Open")}<kbd class={s.toolKbd}>f</kbd></button></div>);
+    var lines: List<Node> = [];
+    var first = true;
+    for (w in windows) {
+        lines.add(briefNode(pane, w, first));
+        first = false;
+    }
+    out.add(<div class={s.cardBody(compact: compact)}>{lines}</div>);
+    return out;
+}
+
+fun FramesCard(pane: Int): Node { return <div class={s.card}>{framesInner(pane)}</div>; }
+
 fun emptyCard(text: String): Node { return <div class={s.card}><div class={s.empty}>{text}</div></div>; }
 
 /// A tree's screen, put in `out` (its pane's main): the cards its shape says (m.shapeOf: which are there), each
@@ -648,6 +733,11 @@ export fun treeNodes(pane: Int, out: List<Node>) {
     const memory = (t.measure ?? "") == "memory";
     if (memory && t.since != null) { out.add(<SinceCard pane={pane}/>); }
     if (memory && (t.tables ?? false) && t.table != null) { out.add(<TableCard pane={pane}/>); }
+    const windows = t.windows;
+    if (windows != null) {
+        const all: List<m.FrameWindow> = windows;
+        if (all.length > 0) { out.add(<FramesCard pane={pane}/>); }
+    }
     out.add(<RowsCard pane={pane}/>);
     if (t.gone ?? false) { out.add(emptyCard(m.tr("This tree is gone: its last sample is shown."))); }
     const found = t.picked;

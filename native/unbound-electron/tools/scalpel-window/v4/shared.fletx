@@ -474,7 +474,13 @@ fun shapeFrom(v: View): String {
         const p: Picked = picked;
         short = p.read < p.asked;
     }
-    return "tree " + yes(t.about != null) + yes(memory && t.since != null) + yes(memory && (t.tables ?? false) && t.table != null) + yes(t.gone ?? false) + yes(short);
+    var framed = false;
+    const windows = t.windows;
+    if (windows != null) {
+        const all: List<FrameWindow> = windows;
+        framed = all.length > 0;
+    }
+    return "tree " + yes(framed) + yes(t.about != null) + yes(memory && t.since != null) + yes(memory && (t.tables ?? false) && t.table != null) + yes(t.gone ?? false) + yes(short);
 }
 
 fun putHead(pane: String, v: Head) {

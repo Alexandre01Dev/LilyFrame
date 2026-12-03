@@ -782,6 +782,11 @@ style tool {
         font-size: 12.5px
     }
     variant hideDisabled { display: none }
+    variant explain {
+        margin: 0 0 0 auto
+        alignSelf: center
+        font-weight: 600
+    }
     // (In a card's title, whose weight v3's buttons inherit.)
     variant timeline {
         min-width: 28px
@@ -1667,7 +1672,13 @@ style spark {
     justify: flex-end
     gap: 1px
     height: 16px
-    variant place: row | measure | trend {
+    variant place: row | measure | trend | brief {
+        brief {
+            width: 140px
+            height: 18px
+            color: c.accent
+            @dark { color: d.accent }
+        }
         measure {
             height: 14px
             margin: 5px 0 0 0
@@ -1905,9 +1916,11 @@ style legend {
     variant flush { margin: 0 }
 }
 
+// (v3: white-space: nowrap. A flex item not shrunk keeps its line whole.)
 style legendEntry {
     display: flex
     align: baseline
+    shrink: 0
 }
 
 // A swatch: a flex item on its entry's baseline (v3: an inline-block); in a table's head, an inline box of no
@@ -2054,6 +2067,34 @@ style delta {
     variant down {
         color: c.down
         @dark { color: d.down }
+    }
+}
+
+// The frames: a line a window.
+style brief {
+    display: flex
+    gap: 6px 16px
+    align: center
+    wrap: wrap
+    variant next {
+        margin: 8px 0 0 0
+        padding: 9px 0 0 0
+        shadow: inset 0 1px 0 c.line2
+        @dark { shadow: inset 0 1px 0 d.line2 }
+    }
+}
+
+style who { font-weight: 600 }
+
+style stale {
+    padding: 1px 7px
+    radius: 5px
+    font-size: 12px
+    background: c.warnBg
+    color: c.warn
+    @dark {
+        background: d.warnBg
+        color: d.warn
     }
 }
 

@@ -70,7 +70,7 @@ fun drawGlow(key: String, tint: List<String>) {
 fun glowTint(name: String): GlowTint {
     if (name == "accent") { return GlowTint.accent; }
     if (name == "warn") { return GlowTint.warn; }
-    if (name == "unbound-electron") { return GlowTint.unbound; }
+    if (name == "unbound-electron" || name == "unbound") { return GlowTint.unbound; }
     if (name == "froglight") { return GlowTint.froglight; }
     if (name == "electron") { return GlowTint.electron; }
     if (name == "chromium") { return GlowTint.chromium; }

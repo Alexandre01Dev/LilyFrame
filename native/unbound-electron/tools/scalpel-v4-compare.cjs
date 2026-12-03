@@ -170,6 +170,23 @@ async function modelScreens() {
   const recorded = JSON.parse(fs.readFileSync(path.join(STEPS, 'scalpel-v3', 'steps.json'), 'utf8')).filter((step) => step.message);
   const first = (channel, screen) => recorded.find((step) => step.message[0] === channel && (!screen || JSON.parse(step.message[1]).view.screen === screen)).message;
   const narrow = (screen) => (theme) => [['theme', JSON.stringify({ theme, system: theme })], first('lang'), first('tiles'), first('view', screen)];
+  // (A live tree, as the model's tests make one (test/scalpel-frames.test.cjs): a FrogLight window's footprint and
+  // frames, sampled three times, marked after the second: its history, its marks, its frames.)
+  const scalpel = require('./scalpel.cjs');
+  const MB = 1048576;
+  const fixture = (name) => fs.readFileSync(path.join(TOOLS, '..', 'test', 'fixtures', name), 'utf8');
+  const WINDOW = JSON.parse(fixture('froglight-window.json'));
+  const AT = WINDOW.at + 1500;
+  const sampleOf = (grow) => {
+    const [window] = scalpel.parseFootprint(fixture('footprint-window.txt'));
+    const main = { name: 'node', pid: 100, footprint: (40 + grow) * MB, categories: [{ category: 'App-Specific Tag 16', dirty: (30 + grow) * MB, clean: 0, reclaimable: 0, regions: 4 }, { category: 'Malloc Small', dirty: 10 * MB, clean: 0, reclaimable: 0, regions: 2 }] };
+    const isolates = [{ pid: 100, thread: 0, what: 'main', heap: { physical: 20 * MB, used: 15 * MB }, spaces: [{ name: 'old_space', size: 16 * MB, used: 12 * MB, physical: 16 * MB }, { name: 'new_space', size: 4 * MB, used: 3 * MB, physical: 4 * MB }] }];
+    return scalpel.dissect([{ pid: 100, role: 'main', label: 'node' }, { pid: 36884, role: 'window', label: 'froglight' }], new Map([[100, main], [36884, window]]), isolates, [WINDOW]);
+  };
+  const run = (state, ...inputs) => inputs.reduce((s, input) => ({ ...ui.update(s, input), effects: [] }), state);
+  const trees = [{ pid: 100, kind: 'unbound-electron', name: 'unbound-electron 100', label: 'examples/vscode', processes: 2, rss: 300 * MB }];
+  const live = run(ui.initial({ trees, now: AT, panes: true }), 'enter', { type: 'sample', slot: 'a', pid: 100, sample: sampleOf(0), at: AT });
+  const marked = run(live, { type: 'sample', slot: 'a', pid: 100, sample: sampleOf(5), at: AT + 5000 }, 'm', { type: 'sample', slot: 'a', pid: 100, sample: sampleOf(12), at: AT + 10000 });
   const example = ui.update(initial(), { type: 'report', loaded: await reports.example(), example: true });
   const tracy = ui.update(initial(), await perform({ kind: 'load-report', example: true, tracy: true }));
   return [
@@ -184,6 +201,15 @@ async function modelScreens() {
     { name: 'tree-slim', width: 560, height: 820, messages: narrow('tree') },
     { name: 'tree-thin', width: 380, height: 820, messages: narrow('tree') },
     { name: 'report-phone', width: 390, height: 844, messages: messages([await report(['EcoleDemo-20261203-145408'])]) },
+    { name: 'tree-frames', messages: messages([live]) },
+    { name: 'tree-marked', messages: messages([marked]) },
+    { name: 'tree-marked-cpu', messages: messages([run(marked, 'v')]) },
+    { name: 'tree-marked-group', messages: messages([run(marked, 'g')]) },
+    { name: 'tree-marked-tables', messages: messages([run(marked, 't')]) },
+    { name: 'trees-to-compare', messages: messages([run(marked, 'c')]) },
+    { name: 'heaps', messages: messages([run(marked, 'h')]) },
+    { name: 'frames', messages: messages([run(marked, 'f')]) },
+    { name: 'trees-marked-side-by-side', messages: messages([marked, run(marked, 'v')]) },
     { name: 'tracy-example', messages: messages([tracy]) },
     { name: 'tracy-zones', messages: messages([ui.update(tracy, '3')]) },
   ];
