@@ -227,6 +227,7 @@ impl Cascade {
                     specificity: s,
                     order: entry.order,
                     index: 0,
+                    entry: u32::MAX,
                     value: super::Cascaded { declaration: Rc::new(Declaration { property: String::new(), value: String::new(), important: false }), source: entry.sheet.clone() },
                 };
                 // A selector list matched by several of its selectors: once, with the highest specificity.
@@ -260,6 +261,7 @@ impl Cascade {
                     specificity: Default::default(),
                     order: i32::MAX,
                     index: 0,
+                    entry: u32::MAX,
                     value: super::Cascaded { declaration: Rc::new(Declaration { property: String::new(), value: String::new(), important: false }), source: Rc::from("style attribute") },
                 };
                 rules.push((rule, key));

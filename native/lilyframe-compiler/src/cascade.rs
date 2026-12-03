@@ -66,6 +66,28 @@ impl Entry {
     fn source(&self) -> RuleSource<'_> {
         RuleSource(self)
     }
+
+    /// The rule's declaration `index` (`declaration`, the inspector's edit of it when there is one) as the cascade
+    /// sorts it; `at` is the rule's place in `entries`.
+    fn found(&self, at: usize, index: usize, declaration: &Rc<Declaration>) -> Found {
+        let rank = if self.origin == Origin::UserAgent {
+            if declaration.important { 5 } else { 0 }
+        } else if declaration.important {
+            3
+        } else {
+            1
+        };
+        Found {
+            rank,
+            layer: self.layer.clone(),
+            reverse: declaration.important,
+            specificity: self.selector.specificity,
+            order: self.order,
+            index: index as i32,
+            entry: at as u32,
+            value: Cascaded { declaration: declaration.clone(), source: self.sheet.clone() },
+        }
+    }
 }
 
 struct RuleSource<'a>(&'a Entry);
@@ -222,7 +244,9 @@ pub struct Cascade {
     state_reach: HashMap<ElementId, (bool, bool)>,
     /// Per-element sorted stylesheet declarations and pseudo-element declarations for a given `MatchState`, reused when
     /// only an element's inline `style` attribute changes (e.g. `row.style.top = "264px"` during virtualized scrolling).
-    matched_rules: HashMap<ElementId, (selector::MatchState, Rc<[Found]>, Rc<[(String, Cascaded)]>)>,
+    /// Each declaration kept as its rule (its place in `entries`) and its index there, 8 bytes, the rule giving the rest
+    /// when it is served (`Entry::found`): a `Found` kept whole was 72, 2 to 3 MB of them on a workbench page.
+    matched_rules: HashMap<ElementId, (selector::MatchState, Rc<[(u32, u32)]>, Rc<[(String, Cascaded)]>)>,
     /// The rules naming each id, class, attribute and pseudo-class (kinds 1, 2, 3, 4 at 0, 1, 2, 3) in a compound
     /// (`invalidation`); None until first asked.
     invalidation_index: Option<[Lists; 4]>,
@@ -613,6 +637,8 @@ struct Found {
     specificity: Specificity,
     order: i32,
     index: i32,
+    /// The rule's place in `entries` (`u32::MAX`: the style attribute's): what `matched_rules` keeps.
+    entry: u32,
     value: Cascaded,
 }
 
@@ -1029,20 +1055,27 @@ impl Cascade {
             && edits.is_none()
             && let Some((st, cached_found, cached_pseudo)) = self.matched_rules.get(&element)
             && *st == cur_state
+            // (Every rule it names still there: the rules only grow, and clear the cache when they do.)
+            && cached_found.iter().all(|&(at, i)| self.entries.get(at as usize).is_some_and(|e| (i as usize) < e.declarations.len()))
         {
             if !selector::spend(1, &mut None) {
                 return Vec::new();
             }
             pseudo.extend(cached_pseudo.iter().cloned());
+            let entries = &self.entries;
+            let cached = cached_found.iter().map(|&(at, index)| {
+                let entry = &entries[at as usize];
+                entry.found(at as usize, index as usize, &entry.declarations[index as usize])
+            });
             let Some(inline) = inline_style else {
-                return cached_found.iter().map(|f| f.value.clone()).collect();
+                return cached.map(|f| f.value).collect();
             };
             let decls = css_parser::parse_declarations(inline);
             if decls.is_empty() {
-                return cached_found.iter().map(|f| f.value.clone()).collect();
+                return cached.map(|f| f.value).collect();
             }
             let mut found: Vec<Found> = Vec::with_capacity(cached_found.len() + decls.len());
-            found.extend(cached_found.iter().cloned());
+            found.extend(cached);
             let source: Rc<str> = Rc::from("style attribute");
             for (i, declaration) in decls.into_iter().enumerate() {
                 let important = declaration.important;
@@ -1053,6 +1086,7 @@ impl Cascade {
                     specificity: Specificity::default(),
                     order: i32::MAX,
                     index: i as i32,
+                    entry: u32::MAX,
                     value: Cascaded { declaration: Rc::new(declaration), source: source.clone() },
                 });
             }
@@ -1110,23 +1144,7 @@ impl Cascade {
                     Some(list) => (list[k].0 as usize, &list[k].1),
                     None => (k, &entry.declarations[k]),
                 };
-                let value = Cascaded { declaration: declaration.clone(), source: entry.sheet.clone() };
-                let rank = if entry.origin == Origin::UserAgent {
-                    if declaration.important { 5 } else { 0 }
-                } else if declaration.important {
-                    3
-                } else {
-                    1
-                };
-                let item = Found {
-                    rank,
-                    layer: entry.layer.clone(),
-                    reverse: declaration.important,
-                    specificity: entry.selector.specificity,
-                    order: entry.order,
-                    index: i as i32,
-                    value,
-                };
+                let item = entry.found(candidate, i, declaration);
                 if let Some(name) = entry.selector.pseudo_element() {
                     generated.push((name.to_string(), item));
                     continue;
@@ -1138,7 +1156,7 @@ impl Cascade {
         let pseudo_sorted: Vec<(String, Cascaded)> = generated.into_iter().map(|(n, f)| (n, f.value)).collect();
         if !exhausted && !cur_state.any_state && edits.is_none() {
             found.sort_by(precedence);
-            let sheet_found: Rc<[Found]> = found.clone().into();
+            let sheet_found: Rc<[(u32, u32)]> = found.iter().map(|f| (f.entry, f.index as u32)).collect();
             let sheet_pseudo: Rc<[(String, Cascaded)]> = pseudo_sorted.clone().into();
             self.matched_rules.insert(element, (cur_state, sheet_found, sheet_pseudo));
         }
@@ -1153,6 +1171,7 @@ impl Cascade {
                     specificity: Specificity::default(),
                     order: i32::MAX,
                     index: i as i32,
+                    entry: u32::MAX,
                     value: Cascaded { declaration: Rc::new(declaration), source: source.clone() },
                 });
             }

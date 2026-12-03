@@ -1822,17 +1822,21 @@ impl Page {
     }
 
     /// Nodes as their compilation patched them (their records).
-    pub(crate) fn patch_records(&mut self, records: Vec<(usize, Vec<u8>)>) -> Vec<Changed> {
+    pub(crate) fn patch_records(&mut self, records: Vec<(usize, lilyframe_compiler::node::NodeId)>) -> Vec<Changed> {
         self.assign_records(records)
     }
 
-    fn assign_records(&mut self, records: Vec<(usize, Vec<u8>)>) -> Vec<Changed> {
+    /// The patched nodes' records, each made from the compilation's tree, read and assigned before the next is made: one
+    /// record alive at a time, not the whole restyle's.
+    fn assign_records(&mut self, records: Vec<(usize, lilyframe_compiler::node::NodeId)>) -> Vec<Changed> {
         let mut changes = Vec::new();
-        for (n, record) in records {
+        for (n, id) in records {
             if n >= self.nodes.len() {
                 continue;
             }
+            let Some(record) = self.live.as_ref().map(|l| l.record_of(id)) else { break };
             if let Some(value) = Node::from_record(&record) {
+                drop(record);
                 changes.extend(self.assign(n, value));
             }
         }

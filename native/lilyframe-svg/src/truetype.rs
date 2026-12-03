@@ -293,7 +293,13 @@ impl Kerning {
         if k.read_gpos().is_none() {
             k.lookups.clear();
         }
-        if !k.lookups.is_empty() || kern.is_empty() {
+        if !k.lookups.is_empty() {
+            return k;
+        }
+        // No kerning lookup in it: the table is not read again, and not kept (a GPOS of mark positioning alone can be a
+        // font's largest table, and every face read held a copy).
+        k.gpos = Vec::new();
+        if kern.is_empty() {
             return k;
         }
         if let Some(legacy) = legacy(kern) {

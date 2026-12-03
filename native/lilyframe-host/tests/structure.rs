@@ -394,7 +394,7 @@ fn past_the_cores_depth_a_hidden_element_hides_what_flattening_put_beside_and_a_
         u32::from_le_bytes(record[8..12].try_into().unwrap())
     };
     let sent: Option<u32> = match live.apply(Some(x), None, None) {
-        Restyled::Records(records) => records.iter().find(|r| r.0 == secret).map(|r| display(&r.1)),
+        Restyled::Records(records) => records.iter().find(|r| r.0 == secret).map(|r| display(&live.record_of(r.1))),
         Restyled::Tree(change) => change.place(secret).and_then(|now| change.record(now)).map(|r| display(r)),
         Restyled::Refused(why) => panic!("refused: {why}"),
     };
