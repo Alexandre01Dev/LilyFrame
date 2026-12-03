@@ -3601,9 +3601,22 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         }
         // The magnification as it is now (a pinch handled since the scale was set above).
         host.set_scale(scale * view.pinch_raster_scale());
-        // The snapshot and the page both drawn: neither gives back the other's faces.
-        // (So are the views' pages and the window's page, each drawn in this frame.)
-        host.keep_fonts = splash.is_some() || view_pages.as_ref().is_some_and(|v| !v.is_empty()) || inspector.is_open();
+        // The snapshot, the page, the views' pages and the inspector each drawn in this frame: none gives back the others'
+        // faces (each view's are kept under its name, host.rs FontReporter); the views not drawn any more, forgotten.
+        {
+            use host::FontReporter as R;
+            let mut drawn = vec![R::Page];
+            if splash.is_some() {
+                drawn.push(R::Snapshot);
+            }
+            if view_pages.as_ref().is_some_and(|v| !v.is_empty()) {
+                drawn.push(R::ViewPages);
+            }
+            if inspector.is_open() {
+                drawn.push(R::Inspector);
+            }
+            host.font_reporters_drawn(&drawn);
+        }
         // A menu the page set from another thread, put in place on this one (macOS: AppKit's menus are the main thread's).
         lilyframe_host::desktop::apply_pending_menu();
         // FROGLIGHT_TRACE_MENU=1: the menu bar as the system has it, printed each time it changes (checked twice a second).
@@ -3646,6 +3659,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         android::begin_page(&mut list);
+        host.font_reporter = host::FontReporter::Page;
         let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
         #[cfg(any(target_os = "android", target_os = "ios"))]
         android::end_page(&mut list);
@@ -3689,12 +3703,14 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             } else {
                 list.clear();
                 host.begin_frame();
+                host.font_reporter = host::FontReporter::Snapshot;
                 let _ = sp.frame(&mut host, &mut list, bounds, scale);
             }
         }
         // The WebContentsViews' pages over the window's, each at its view's bounds (in the window's points: a window's
         // page zoomed is not followed by them, docs/electron-compat.md).
         if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
+            host.font_reporter = host::FontReporter::ViewPages;
             v.frame(&mut host, &mut list, scale / zoom);
         }
         // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
@@ -3714,7 +3730,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             };
             let site = args.site.as_deref().map(|s| (s, args.page.as_str()));
             let page = inspector::Inspected { view: &mut view, scripts: page_scripts, site, info };
+            host.font_reporter = host::FontReporter::Inspector;
             inspector.frame(&mut host, &mut list, page, scale);
+            host.font_reporter = host::FontReporter::Page;
         }
         if let Some((of, resized)) = snapshot_done {
             println!(

@@ -38,13 +38,42 @@ pub struct EngineHost<'a> {
     pub texture_bytes: usize,
     /// The web view module, when the project turned it on: the iframes it shows.
     pub webviews: Option<crate::webview::WebViews>,
-    /// Two views drawn each frame (the start-up snapshot over the page starting under it): no face given back, as each
-    /// view reports only its own and would give back the other's, made again (its glyphs rasterized again) at once.
-    pub keep_fonts: bool,
+    /// Which view draws now (`FontReporter`). Several views may be drawn each frame (the start-up snapshot over the page
+    /// starting under it, the inspector beside the page, an app's WebContentsViews); each reports only its own faces,
+    /// and only when they change, so each report is kept under the view that made it and a face is given back only when
+    /// none of them draws it. (Before, two views kept every face ever drawn: 743 faces, 300 MB, F12 open on Sources.)
+    pub font_reporter: FontReporter,
+    /// The faces each view drawn reported last (`fonts_in_use`'s keys).
+    font_reports: HashMap<FontReporter, std::collections::HashSet<(String, u32)>>,
     /// The faces loaded that the last frames did not draw, since when (`fonts_in_use`).
     unused_since: HashMap<(String, u32), std::time::Instant>,
     /// The faces the engine did not load, each said once (`font`).
     not_loaded: std::collections::HashSet<String>,
+}
+
+/// The faces each view drawn reported last, `reported` now `reporter`'s: their union, the faces to keep
+/// (`EngineHost::faces_kept`).
+fn faces_kept(
+    reports: &mut HashMap<FontReporter, std::collections::HashSet<(String, u32)>>,
+    reporter: FontReporter,
+    reported: std::collections::HashSet<(String, u32)>,
+) -> std::collections::HashSet<(String, u32)> {
+    let entry = reports.entry(reporter).or_default();
+    if reporter == FontReporter::ViewPages {
+        entry.extend(reported);
+    } else {
+        *entry = reported;
+    }
+    reports.values().flatten().cloned().collect()
+}
+
+/// A view that draws with the host's faces in a frame (`EngineHost::font_reporter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontReporter {
+    Page,
+    Snapshot,
+    ViewPages,
+    Inspector,
 }
 
 impl<'a> EngineHost<'a> {
@@ -65,7 +94,8 @@ impl<'a> EngineHost<'a> {
             images,
             texture_bytes: 0,
             webviews: None,
-            keep_fonts: false,
+            font_reporter: FontReporter::Page,
+            font_reports: HashMap::new(),
             unused_since: HashMap::new(),
             not_loaded: std::collections::HashSet::new(),
         }
@@ -417,12 +447,22 @@ impl EngineHost<'_> {
         (pixels * 4.0) as u64
     }
 
+    /// The faces to keep after `reported`, the faces the view drawing now reported: those of every view drawn, as each
+    /// reported them last (kept with one view too: the page's are known when the inspector opens). The WebContentsViews'
+    /// pages report under one name, so theirs add up while they are shown.
+    fn faces_kept(&mut self, reported: std::collections::HashSet<(String, u32)>) -> std::collections::HashSet<(String, u32)> {
+        faces_kept(&mut self.font_reports, self.font_reporter, reported)
+    }
+
+    /// The views drawn in this frame: the reports of the others forgotten (their faces given back ten seconds on, as
+    /// any face no view draws).
+    pub fn font_reporters_drawn(&mut self, drawn: &[FontReporter]) {
+        self.font_reports.retain(|r, _| drawn.contains(r));
+    }
+
     /// The memory budget's releaser: the faces the last frames did not draw given back now, without the ten seconds
     /// `fonts_in_use` waits (they are loaded and rasterized again when drawn). Returns the glyph bytes given back.
     pub fn release_unused_faces(&mut self) -> u64 {
-        if self.keep_fonts {
-            return 0;
-        }
         let Some(unload) = self.e.optional.font_unload else { return 0 };
         let before = self.glyph_bytes();
         let gone: Vec<(String, u32)> = self.unused_since.keys().cloned().collect();
@@ -444,13 +484,11 @@ impl EngineHost<'_> {
 
 impl Host for EngineHost<'_> {
     fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
-        if self.keep_fonts {
-            return;
-        }
         let Some(unload) = self.e.optional.font_unload else { return };
         // The keys `font` makes for them.
-        let keep: std::collections::HashSet<(String, u32)> =
+        let reported: std::collections::HashSet<(String, u32)> =
             fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
+        let keep = self.faces_kept(reported);
         // A face given back only after ten seconds without being drawn: one a tooltip or a hover draws now and then was
         // made again each time, its glyphs rasterized again and its atlas page made again.
         let now = std::time::Instant::now();
@@ -874,5 +912,42 @@ mod collection_face_tests {
         }
         lines.sort();
         assert_eq!(lines.iter().map(|l| l.1).collect::<Vec<_>>(), [12, 7, 11], "Plain Cambria, Georgia, Bold Cambria: {lines:?}");
+    }
+}
+
+#[cfg(test)]
+mod font_report_tests {
+    use std::collections::{HashMap, HashSet};
+
+    use super::{FontReporter as R, faces_kept};
+
+    fn faces(names: &[&str]) -> HashSet<(String, u32)> {
+        names.iter().map(|n| (n.to_string(), 16)).collect()
+    }
+
+    fn sorted(s: HashSet<(String, u32)>) -> Vec<String> {
+        let mut v: Vec<String> = s.into_iter().map(|(n, _)| n).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_face_is_kept_while_any_view_drawn_draws_it() {
+        let mut reports = HashMap::new();
+        assert_eq!(sorted(faces_kept(&mut reports, R::Page, faces(&["page"]))), ["page"]);
+        // The inspector opens and reports its own: the page's, reported before, still kept.
+        assert_eq!(sorted(faces_kept(&mut reports, R::Inspector, faces(&["mono", "ui"]))), ["mono", "page", "ui"]);
+        // The inspector draws other faces: the one it no longer draws is not kept.
+        assert_eq!(sorted(faces_kept(&mut reports, R::Inspector, faces(&["ui"]))), ["page", "ui"]);
+        // The inspector closed: its report forgotten.
+        reports.retain(|r, _| [R::Page].contains(r));
+        assert_eq!(sorted(faces_kept(&mut reports, R::Page, faces(&["page"]))), ["page"]);
+    }
+
+    #[test]
+    fn the_views_pages_reports_add_up() {
+        let mut reports = HashMap::new();
+        faces_kept(&mut reports, R::ViewPages, faces(&["a"]));
+        assert_eq!(sorted(faces_kept(&mut reports, R::ViewPages, faces(&["b"]))), ["a", "b"]);
     }
 }

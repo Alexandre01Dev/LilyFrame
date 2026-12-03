@@ -128,17 +128,21 @@
     return lines;
   }
 
-  // A code view: numbers in a gutter, the lines beside them; the first `max` lines, the rest behind a button.
+  // A code view: numbers in a gutter, the lines beside them; the first `max` lines (or the first `first`, when more),
+  // the rest behind a button, `max` at a time.
   function codeView(element, text, opts) {
-    const o = Object.assign({ lang: 'text', max: 2000 }, opts || {});
+    const o = Object.assign({ lang: 'text', max: 2000, first: 0 }, opts || {});
     const total = text ? text.split('\n').length : 0;
     let shown = 0;
     element.innerHTML = '<div class="code"><div class="gutter"></div><div class="lines"></div></div>';
     const gutter = $('.gutter', element);
+    // (The gutter as wide as the last line's number from the start, so showing more lines does not move the text; a
+    // span, so the gutter's line divs stay indexed by line.)
+    if (total) gutter.innerHTML = `<span style="display:block;height:0;overflow:hidden">${total}</span>`;
     const linesEl = $('.lines', element);
     // Each further piece is coloured from the start of the text, so a comment opened above still colours it.
     function more() {
-      const upto = Math.min(total, shown + o.max);
+      const upto = Math.min(total, shown + (shown === 0 ? Math.max(o.max, o.first) : o.max));
       // Only the text up to the last line shown is read (a big file is not coloured whole for its first lines).
       let end = 0;
       for (let i = 0; i < upto && end >= 0; i++) end = text.indexOf('\n', end + (i ? 1 : 0));
