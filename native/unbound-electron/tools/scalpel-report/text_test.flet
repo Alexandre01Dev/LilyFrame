@@ -1,0 +1,215 @@
+include text as t;
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+fun testScaledReadsDecimalsAndExponents() {
+    eqi(t.scaled("29136382.789", 0, 12, 0), 29136382);
+    eqi(t.scaled("29136382.789", 0, 12, 3), 29136382789);
+    eqi(t.scaled("-1.5", 0, 4, 3), 0 - 1500);
+    eqi(t.scaled("2.5E+3", 0, 6, 0), 2500);
+    eqi(t.scaled("1e-7", 0, 4, 9), 100);
+    eqi(t.scaled("80.8", 0, 4, 3), 80800);
+    eqi(t.scaled("  12", 0, 4, 0), 12);
+    eqi(t.scaled(".5", 0, 2, 1), 5);
+    eqi(t.scaled("abc", 0, 3, 0), 0);
+    eqi(t.scaled("", 0, 0, 0), 0);
+    eqi(t.scaled("-", 0, 1, 0), 0);
+}
+
+fun testScaledSaturatesInsteadOfOverflowing() {
+    eqi(t.scaled("99999999999999999999999999", 0, 26, 0), t.MAX());
+    eqi(t.scaled("-99999999999999999999999999", 0, 27, 0), 0 - t.MAX());
+    eqi(t.scaled("1e400", 0, 5, 0), t.MAX());
+    eqi(t.scaled("1e-400", 0, 6, 3), 0);
+    eqi(t.scaled("9000000000000001", 0, 16, 0), t.MAX());
+    eqi(t.scaled("9000000000000000", 0, 16, 0), t.MAX());
+    eqi(t.scaled("8999999999999999", 0, 16, 0), 8999999999999999);
+    eqi(t.scaled("1e15", 0, 4, 0), 1000000000000000);
+    eqi(t.scaled("1e16", 0, 4, 0), t.MAX());
+    eqi(t.digits("123456789012345678901234567890", 0, 30), t.MAX());
+    eqi(t.digits("12a3", 0, 4), 123);
+    eqi(t.add(t.MAX(), t.MAX()), t.MAX());
+    eqi(t.add(0 - t.MAX(), 0 - 5), 0 - t.MAX());
+    eqi(t.times(t.MAX(), 3), t.MAX());
+    eqi(t.times(3000000, 3000000), 9000000000000);
+    eqi(t.times(0 - 3, 4), 0);
+}
+
+fun testFixedRoundsHalfAwayFromZero() {
+    eq(t.fixed(72246, 1000, 1), "72.2");
+    eq(t.fixed(72250, 1000, 1), "72.3");
+    eq(t.fixed(999, 1000, 0), "1");
+    eq(t.fixed(1999, 1000, 2), "2.00");
+    eq(t.fixed(0 - 1500, 1000, 1), "-1.5");
+    eq(t.fixed(0, 1000, 1), "0.0");
+    eq(t.fixed(5, 0, 0), "5");
+    eq(t.fixed(t.MAX(), 1073741824, 2), "8381903.17");
+    eq(t.fixed(0 - 1, 1000, 1), "0.0");
+}
+
+fun testDurationsAndSizes() {
+    eq(t.duration(850), "850 µs");
+    eq(t.duration(2232), "2.23 ms");
+    eq(t.duration(72246), "72.2 ms");
+    eq(t.duration(350400), "350 ms");
+    eq(t.duration(1250000), "1.25 s");
+    eq(t.duration(125000000), "2 min 05 s");
+    eq(t.duration(7500000000), "2 h 05 min");
+    eq(t.duration(0 - 2232), "-2.23 ms");
+    eq(t.bytes(17), "17 B");
+    eq(t.bytes(524288), "512 KB");
+    eq(t.bytes(12897485), "12.3 MB");
+    eq(t.bytes(1610612736), "1.50 GB");
+    eq(t.bytes(0 - 2097152), "-2.0 MB");
+    eq(t.milli(80800), "80.8");
+    eq(t.milli(12000), "12");
+    eq(t.milli(5), "0.005");
+    eq(t.percent(1, 3), "33 %");
+    eq(t.percent(1, 0), "–");
+    eq(t.percent(t.MAX(), t.MAX()), "100 %");
+}
+
+fun testClipSliceAndCharacters() {
+    eq(t.clip("abcdef", 3), "abc…");
+    eq(t.clip("abc", 3), "abc");
+    eq(t.slice("abcdef", 0 - 4, 2), "ab");
+    eq(t.slice("abcdef", 4, 99), "ef");
+    eq(t.slice("abcdef", 5, 2), "");
+    eq(t.at("abc", 3), "");
+    eq(t.at("abc", 0 - 1), "");
+    eqi(t.hexOf("f"), 15);
+    eqi(t.hexOf("F"), 15);
+    eqi(t.hexOf("g"), 0 - 1);
+    eqi(t.hexOf(""), 0 - 1);
+    eqi(t.digitOf(""), 0 - 1);
+    assert(!t.isDigit(""), "the empty text is not a digit");
+    assert(!t.isLetter(""), "the empty text is not a letter");
+    assert(t.looksNumber("-.5", 0, 3), "-.5 is a number");
+    assert(!t.looksNumber("-", 0, 1), "a sign alone is not a number");
+    eqi(t.pow10(3), 1000);
+    eqi(t.pow10(99), 1000000000000000);
+    eqi(t.pow10(0 - 2), 1);
+}
+
+fun testStampsAreReadAndWrittenBack() {
+    const a = t.readStamp("2026-12-03T14:37:20.537Z rest", 0);
+    assert(a.ok && a.dated, "an ISO time is read");
+    eq(t.stamp(a.us), "2026-12-03 14:37:20.537");
+    eqi(a.end, 24);
+    const b = t.readStamp("x 14:37:19.708 [W]", 2);
+    assert(b.ok && !b.dated, "a clock alone is read");
+    eq(t.stamp(b.us), "14:37:19.708");
+    eqi(b.end, 14);
+    const c = t.readStamp("2026-12-03 15:37:20,5+01:00", 0);
+    eq(t.stamp(c.us), "2026-12-03 14:37:20.500");
+    eqi(c.end, 27);
+    const d = t.readStamp("2024/02/29 23:59:59", 0);
+    eq(t.stamp(d.us), "2024-02-29 23:59:59.000");
+    const e = t.readStamp("2026-12-03T14:37:20-0230", 0);
+    eq(t.stamp(e.us), "2026-12-03 17:07:20.000");
+    eq(t.stamp(0), "00:00:00.000");
+    eq(t.stamp(t.DAY()), "1970-01-02 00:00:00.000");
+    eqi(t.daysOf(1970, 1, 1), 0);
+    eqi(t.daysOf(2000, 3, 1), 11017);
+}
+
+fun testWhatIsNotATimeIsRefused() {
+    assert(!t.readStamp("", 0).ok, "nothing");
+    assert(!t.readStamp("14:37", 0).ok, "no seconds");
+    assert(!t.readStamp("24:00:00", 0).ok, "hour 24");
+    assert(!t.readStamp("12:60:00", 0).ok, "minute 60");
+    assert(!t.readStamp("2026-13-03T14:37:20", 0).ok, "month 13");
+    assert(!t.readStamp("2026-12-00T14:37:20", 0).ok, "day 0");
+    assert(!t.readStamp("2026-12-03X14:37:20", 0).ok, "no joint");
+    assert(!t.readStamp("2026-12-03T14:37", 0).ok, "a date without a full clock");
+    assert(!t.readStamp("ab:cd:ef", 0).ok, "letters");
+    assert(!t.readStamp("12:00:00", 5).ok, "past the text");
+}
+
+fun testTheEdgesOfNumbersAndLengths() {
+    eqi(t.digits("12", 0 - 3, 2), 12);
+    eqi(t.scaled("0.5e16", 0, 6, 0), 5000000000000000);
+    eqi(t.scaled("0.5e17", 0, 6, 0), t.MAX());
+    eqi(t.scaled("0.05e17", 0, 7, 0), 5000000000000000);
+    assert(!t.looksNumber("5", 0, 0), "nothing before the end is not a number");
+    assert(!t.looksNumber("-5", 0, 1), "a sign before the end is not a number");
+    eq(t.fixed(5, 1, 0 - 2), "5");
+    eq(t.fixed(1234567, 1000000, 9), "1.234567");
+    eq(t.duration(999), "999 µs");
+    eq(t.duration(1000), "1.00 ms");
+    eq(t.duration(10000), "10.0 ms");
+    eq(t.duration(100000), "100 ms");
+    eq(t.duration(1000000), "1.00 s");
+    eq(t.duration(60000000), "1 min 00 s");
+    eq(t.duration(3599000000), "59 min 59 s");
+    eq(t.duration(3600000000), "1 h 00 min");
+    eq(t.span(370), "370 ns");
+    eq(t.span(1000), "1.00 µs");
+    eq(t.span(1310), "1.31 µs");
+    eq(t.span(32400), "32.4 µs");
+    eq(t.span(149000), "149 µs");
+    eq(t.span(999499), "999 µs");
+    eq(t.span(999500), "1.00 ms");
+    eq(t.span(2200000), "2.20 ms");
+    eq(t.span(0 - 1310), "-1.31 µs");
+    eq(t.bytes(1023), "1023 B");
+    eq(t.bytes(1024), "1 KB");
+    eq(t.bytes(1048576), "1.0 MB");
+    eq(t.bytes(1073741824), "1.00 GB");
+    eq(t.percent(t.MAX(), 5), "–");
+    eq(t.percent(0 - 1, 4), "25 %");
+    eq(t.percent(1, 0 - 3), "–");
+}
+
+fun testDatesOutsideTheirRangesAreBroughtWithin() {
+    eqi(t.daysOf(0, 1, 1), t.daysOf(1, 1, 1));
+    eqi(t.daysOf(10000, 1, 1), t.daysOf(9999, 1, 1));
+    eqi(t.daysOf(2026, 0, 5), t.daysOf(2026, 1, 5));
+    eqi(t.daysOf(2026, 13, 5), t.daysOf(2026, 12, 5));
+    eqi(t.daysOf(2026, 1, 0), t.daysOf(2026, 1, 1));
+    eqi(t.daysOf(2026, 1, 32), t.daysOf(2026, 1, 31));
+    eqi(t.daysOf(2026, 1, 31) - t.daysOf(2026, 1, 30), 1);
+    eqi(t.daysOf(9999, 12, 31) - t.daysOf(9999, 12, 30), 1);
+    eqi(t.daysOf(1, 1, 2) - t.daysOf(1, 1, 1), 1);
+    eq(t.stamp(0 - 5), "00:00:00.000");
+    eq(t.stamp(t.DAY() - 1000), "23:59:59.999");
+    eq(t.clockOf(0 - 5), "00:00:00.000");
+}
+
+fun testTheEdgesOfATime() {
+    assert(t.readStamp("00:00:00", 0).ok, "midnight");
+    eqi(t.readStamp("00:00:01", 0).us, 1000000);
+    eqi(t.readStamp("23:59:60", 0).us, 86400000000);
+    assert(!t.readStamp("23:59:61", 0).ok, "second 61");
+    assert(!t.readStamp("ab:10:10", 0).ok, "letters for the hour");
+    assert(!t.readStamp("10:ab:10", 0).ok, "letters for the minute");
+    assert(!t.readStamp("10:10:ab", 0).ok, "letters for the second");
+    assert(!t.readStamp("10-10:10", 0).ok, "no first colon");
+    assert(!t.readStamp("10:10-10", 0).ok, "no second colon");
+    eq(t.stamp(t.readStamp("2026-01-01T00:00:00", 0).us), "2026-01-01 00:00:00.000");
+    eq(t.stamp(t.readStamp("2026-12-31t23:59:59", 0).us), "2026-12-31 23:59:59.000");
+    assert(!t.readStamp("2026-12-32T00:00:00", 0).ok, "day 32");
+    assert(!t.readStamp("2026-00-10T00:00:00", 0).ok, "month 0");
+    // A zone up to fourteen hours is taken; past it, or with minutes that are not, it is left where it is.
+    const far = t.readStamp("2026-12-03T14:00:00+14:00", 0);
+    eq(t.stamp(far.us), "2026-12-03 00:00:00.000");
+    eqi(far.end, 25);
+    const zero = t.readStamp("2026-12-03T14:00:00-00:00", 0);
+    eq(t.stamp(zero.us), "2026-12-03 14:00:00.000");
+    eqi(zero.end, 25);
+    const tooFar = t.readStamp("2026-12-03T14:00:00+15:00", 0);
+    eq(t.stamp(tooFar.us), "2026-12-03 14:00:00.000");
+    eqi(tooFar.end, 19);
+    const odd = t.readStamp("2026-12-03T14:00:00+01:60", 0);
+    eq(t.stamp(odd.us), "2026-12-03 14:00:00.000");
+    eqi(odd.end, 19);
+    const last = t.readStamp("2026-12-03T14:00:00+01:59", 0);
+    eq(t.stamp(last.us), "2026-12-03 12:01:00.000");
+    // A fraction is read to the microsecond, and a comma alone is not one.
+    eqi(t.readStamp("10:00:00.1234567", 0).us, 36000123456);
+    eqi(t.readStamp("10:00:00.1234567", 0).end, 16);
+    eqi(t.readStamp("10:00:00, next", 0).end, 8);
+    // A time of year 1 with a zone that would bring it before it stays at nothing.
+    eqi(t.readStamp("0001-01-01T00:00:00+01:00", 0).us, 0);
+}

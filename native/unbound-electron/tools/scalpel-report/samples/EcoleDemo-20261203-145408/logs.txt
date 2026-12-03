@@ -1,0 +1,12 @@
+14:54:06.076 [W] [130712] [render] texture atlas.png has no mipmaps
+14:54:06.383 [W] [130712] [render] texture atlas.png has no mipmaps
+14:54:06.681 [W] [130712] [render] texture atlas.png has no mipmaps
+14:54:06.714 [I] [130712] [game] level 3 loaded in 212 ms
+14:54:06.978 [W] [130712] [render] texture atlas.png has no mipmaps
+14:54:07.045 [E] [130712] [net] connection to 10.0.0.5:7777 lost
+14:54:07.144 [D] [130712] [game] checkpoint saved
+14:54:07.276 [W] [130712] [render] texture atlas.png has no mipmaps
+14:54:07.408 [E] [130712] [net] connection to 10.0.0.5:7777 lost
+14:54:07.573 [W] [130712] [render] texture atlas.png has no mipmaps
+14:54:07.871 [W] [130712] [render] texture atlas.png has no mipmaps
+14:54:08.035 [E] [130712] [game] save file is corrupt: slot 2

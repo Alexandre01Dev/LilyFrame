@@ -1,0 +1,493 @@
+{
+  "schema": "scalpel/1",
+  "command": "measure",
+  "taken": "2026-12-03T14:54:52.523Z",
+  "units": {
+    "memory": "MB (1 MB is 1048576 bytes) of physical footprint, as macOS's footprint charges it: what a process wrote, plus what was compressed or swapped (Activity Monitor's Memory column); on Windows its private bytes and the GPU memory it holds, on Linux its private dirty pages and swap, by smaps, and its DRM clients' memory. Every footprint, group, role, category, change and min/max/start/end is in it",
+    "rss": "MB resident, from ps (list): cheap, read for every process, and not the footprint",
+    "cpu": "percent of one core, ps's recent average (list): 100 is one core busy",
+    "t": "seconds since the first sample",
+    "slope": "MB per minute: a least-squares line through the samples",
+    "pct": "percent of a, for a change b − a (compare); null below 0.5 MB",
+    "heaps": "bytes: each V8 isolate of unbound-electron's, as lib/heap-stats.cjs writes it",
+    "hardware": "as hardwareUnits says, where there is a hardware field (--hardware)"
+  },
+  "hardwareUnits": {
+    "cpu": "cores busy (1 is one core, 100% in the interface)",
+    "cpuP": "cores busy, on the performance cores",
+    "gpu": "share of the GPU's time",
+    "vram": "bytes",
+    "energy": "watts, the CPU's (rusage's energy)",
+    "disk": "bytes per second",
+    "network": "bytes per second, on open sockets",
+    "threads": "threads",
+    "totals": "since the process started: seconds, joules, bytes"
+  },
+  "groups": [
+    {
+      "key": "js",
+      "label": "JS heap"
+    },
+    {
+      "key": "dom",
+      "label": "DOM"
+    },
+    {
+      "key": "native",
+      "label": "native heap"
+    },
+    {
+      "key": "graphics",
+      "label": "graphics"
+    },
+    {
+      "key": "code",
+      "label": "code & data"
+    },
+    {
+      "key": "files",
+      "label": "mapped files"
+    },
+    {
+      "key": "stacks",
+      "label": "stacks"
+    },
+    {
+      "key": "tables",
+      "label": "page tables"
+    },
+    {
+      "key": "other",
+      "label": "other"
+    }
+  ],
+  "cases": {
+    "pid 29513": {
+      "pid": 29513,
+      "command": "the tree below 29513",
+      "samples": 1,
+      "processes": 4,
+      "footprint": 268.883,
+      "groups": {
+        "js": 0,
+        "dom": 0,
+        "native": 6.969,
+        "graphics": 0,
+        "code": 0.953,
+        "files": 0.031,
+        "stacks": 0.223,
+        "tables": 3.215,
+        "other": 257.492
+      },
+      "roles": {
+        "main": {
+          "count": 1,
+          "footprint": 227.438,
+          "groups": {
+            "js": 0,
+            "dom": 0,
+            "native": 1.703,
+            "graphics": 0,
+            "code": 0.402,
+            "files": 0,
+            "stacks": 0.125,
+            "tables": 1.371,
+            "other": 223.836
+          },
+          "biggest": [
+            {
+              "category": "anonymous",
+              "group": "other",
+              "mb": 190.773
+            },
+            {
+              "category": "anon: JSJITCode",
+              "group": "other",
+              "mb": 25.344
+            },
+            {
+              "category": "anon: JSStructureHeap",
+              "group": "other",
+              "mb": 7.719
+            },
+            {
+              "category": "malloc arena",
+              "group": "native",
+              "mb": 1.703
+            }
+          ]
+        },
+        "codeman mcp": {
+          "count": 1,
+          "footprint": 28.355,
+          "groups": {
+            "js": 0,
+            "dom": 0,
+            "native": 3.281,
+            "graphics": 0,
+            "code": 0.258,
+            "files": 0.016,
+            "stacks": 0.051,
+            "tables": 1.164,
+            "other": 23.586
+          },
+          "biggest": [
+            {
+              "category": "anonymous",
+              "group": "other",
+              "mb": 23.586
+            },
+            {
+              "category": "malloc heap",
+              "group": "native",
+              "mb": 3.281
+            },
+            {
+              "category": "page table",
+              "group": "tables",
+              "mb": 1.164
+            },
+            {
+              "category": "library data",
+              "group": "code",
+              "mb": 0.258
+            }
+          ]
+        },
+        "work.mjs slot": {
+          "count": 1,
+          "footprint": 12.93,
+          "groups": {
+            "js": 0,
+            "dom": 0,
+            "native": 1.977,
+            "graphics": 0,
+            "code": 0.25,
+            "files": 0.016,
+            "stacks": 0.031,
+            "tables": 0.625,
+            "other": 10.031
+          },
+          "biggest": [
+            {
+              "category": "anonymous",
+              "group": "other",
+              "mb": 10.031
+            },
+            {
+              "category": "malloc heap",
+              "group": "native",
+              "mb": 1.977
+            },
+            {
+              "category": "page table",
+              "group": "tables",
+              "mb": 0.625
+            },
+            {
+              "category": "library data",
+              "group": "code",
+              "mb": 0.25
+            }
+          ]
+        },
+        "launcher": {
+          "count": 1,
+          "footprint": 0.16,
+          "groups": {
+            "js": 0,
+            "dom": 0,
+            "native": 0.008,
+            "graphics": 0,
+            "code": 0.043,
+            "files": 0,
+            "stacks": 0.016,
+            "tables": 0.055,
+            "other": 0.039
+          },
+          "biggest": [
+            {
+              "category": "page table",
+              "group": "tables",
+              "mb": 0.055
+            },
+            {
+              "category": "library data",
+              "group": "code",
+              "mb": 0.043
+            },
+            {
+              "category": "anonymous",
+              "group": "other",
+              "mb": 0.039
+            },
+            {
+              "category": "Stack",
+              "group": "stacks",
+              "mb": 0.016
+            }
+          ]
+        }
+      },
+      "heaps": [],
+      "lastProcesses": [
+        {
+          "pid": 29513,
+          "role": "main",
+          "label": "2.1.332-1e5a8abcce80",
+          "footprint": 227.438,
+          "groups": {
+            "js": 0,
+            "dom": 0,
+            "native": 1.703,
+            "graphics": 0,
+            "code": 0.402,
+            "files": 0,
+            "stacks": 0.125,
+            "tables": 1.371,
+            "other": 223.836
+          }
+        },
+        {
+          "pid": 29565,
+          "role": "codeman mcp",
+          "label": "codeman mcp",
+          "footprint": 28.355,
+          "groups": {
+            "js": 0,
+            "dom": 0,
+            "native": 3.281,
+            "graphics": 0,
+            "code": 0.258,
+            "files": 0.016,
+            "stacks": 0.051,
+            "tables": 1.164,
+            "other": 23.586
+          }
+        },
+        {
+          "pid": 45664,
+          "role": "work.mjs slot",
+          "label": "work.mjs slot",
+          "footprint": 12.93,
+          "groups": {
+            "js": 0,
+            "dom": 0,
+            "native": 1.977,
+            "graphics": 0,
+            "code": 0.25,
+            "files": 0.016,
+            "stacks": 0.031,
+            "tables": 0.625,
+            "other": 10.031
+          }
+        },
+        {
+          "pid": 136777,
+          "role": "launcher",
+          "label": "timeout 60 node scalpel.cjs measure",
+          "footprint": 0.16,
+          "groups": {
+            "js": 0,
+            "dom": 0,
+            "native": 0.008,
+            "graphics": 0,
+            "code": 0.043,
+            "files": 0,
+            "stacks": 0.016,
+            "tables": 0.055,
+            "other": 0.039
+          }
+        }
+      ],
+      "categories": [
+        {
+          "category": "anonymous",
+          "group": "other",
+          "mb": 224.43
+        },
+        {
+          "category": "anon: JSJITCode",
+          "group": "other",
+          "mb": 25.344
+        },
+        {
+          "category": "anon: JSStructureHeap",
+          "group": "other",
+          "mb": 7.719
+        },
+        {
+          "category": "malloc heap",
+          "group": "native",
+          "mb": 5.266
+        },
+        {
+          "category": "page table",
+          "group": "tables",
+          "mb": 3.215
+        },
+        {
+          "category": "malloc arena",
+          "group": "native",
+          "mb": 1.703
+        },
+        {
+          "category": "library data",
+          "group": "code",
+          "mb": 0.953
+        },
+        {
+          "category": "Stack",
+          "group": "stacks",
+          "mb": 0.223
+        },
+        {
+          "category": "mapped file",
+          "group": "files",
+          "mb": 0.031
+        }
+      ],
+      "hardware": {
+        "seconds": 1.014,
+        "machine": {
+          "cpu": "AMD Ryzen 7 H 255 w/ Radeon 780M Graphics",
+          "cores": 16,
+          "performance": null,
+          "efficiency": null,
+          "memory": 21474836480,
+          "gpu": null,
+          "gpuCores": null
+        },
+        "gpuBusy": null,
+        "gpuInUse": null,
+        "totals": {
+          "cpu": 0,
+          "gpu": 0,
+          "vram": 0,
+          "energy": null,
+          "disk": 12118.343,
+          "network": 0,
+          "threads": 36
+        },
+        "processes": [
+          {
+            "pid": 29513,
+            "role": "main",
+            "label": "2.1.332-1e5a8abcce80",
+            "vram": 0,
+            "cpu": 0,
+            "cpuP": null,
+            "threads": 21,
+            "running": null,
+            "wakeups": null,
+            "ipc": null,
+            "gpu": 0,
+            "energy": null,
+            "energyP": null,
+            "diskRead": 0,
+            "diskWrite": 12118.343,
+            "netIn": 0,
+            "netOut": 0,
+            "neural": null,
+            "totals": {
+              "cpu": 19.06,
+              "gpu": 0,
+              "energy": null,
+              "diskRead": 144986112,
+              "diskWrite": 41877504,
+              "netIn": 0,
+              "netOut": 0
+            }
+          },
+          {
+            "pid": 29565,
+            "role": "codeman mcp",
+            "label": "codeman mcp",
+            "vram": 0,
+            "cpu": 0,
+            "cpuP": null,
+            "threads": 7,
+            "running": null,
+            "wakeups": null,
+            "ipc": null,
+            "gpu": 0,
+            "energy": null,
+            "energyP": null,
+            "diskRead": 0,
+            "diskWrite": 0,
+            "netIn": 0,
+            "netOut": 0,
+            "neural": null,
+            "totals": {
+              "cpu": 0.3,
+              "gpu": 0,
+              "energy": null,
+              "diskRead": 0,
+              "diskWrite": 0,
+              "netIn": 0,
+              "netOut": 0
+            }
+          },
+          {
+            "pid": 45664,
+            "role": "work.mjs slot",
+            "label": "work.mjs slot",
+            "vram": 0,
+            "cpu": 0,
+            "cpuP": null,
+            "threads": 7,
+            "running": null,
+            "wakeups": null,
+            "ipc": null,
+            "gpu": 0,
+            "energy": null,
+            "energyP": null,
+            "diskRead": 0,
+            "diskWrite": 0,
+            "netIn": 0,
+            "netOut": 0,
+            "neural": null,
+            "totals": {
+              "cpu": 0.36,
+              "gpu": 0,
+              "energy": null,
+              "diskRead": 0,
+              "diskWrite": 4096,
+              "netIn": 0,
+              "netOut": 0
+            }
+          },
+          {
+            "pid": 136777,
+            "role": "launcher",
+            "label": "timeout 60 node scalpel.cjs measure",
+            "vram": 0,
+            "cpu": 0,
+            "cpuP": null,
+            "threads": 1,
+            "running": null,
+            "wakeups": null,
+            "ipc": null,
+            "gpu": 0,
+            "energy": null,
+            "energyP": null,
+            "diskRead": 0,
+            "diskWrite": 0,
+            "netIn": 0,
+            "netOut": 0,
+            "neural": null,
+            "totals": {
+              "cpu": 0,
+              "gpu": 0,
+              "energy": null,
+              "diskRead": 0,
+              "diskWrite": 0,
+              "netIn": 0,
+              "netOut": 0
+            }
+          }
+        ]
+      }
+    }
+  }
+}

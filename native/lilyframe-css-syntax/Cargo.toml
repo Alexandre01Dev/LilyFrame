@@ -1,9 +1,0 @@
-[package]
-name = "lilyframe_css_syntax"
-version = "0.1.0"
-edition = "2024"
-license = "AGPL-3.0-only"
-publish = false
-
-[dependencies]
-cssparser = { version = "=0.37.0", default-features = false }

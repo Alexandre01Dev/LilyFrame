@@ -919,6 +919,9 @@ function save(s) {
   const result = { ...scalpel.resultOf(samples, commands, { top: s.top }), taken: new Date(s.a.at).toISOString() };
   for (const [name, [one]] of Object.entries(samples)) result.cases[name].hardware = hardwareSummary(one);
   result.hardwareUnits = HARDWARE_UNITS;
+  // (The pane as it is drawn now: a saved file given back to Scalpel (a path on the command line, o) shows it again
+  // as it was, beside what the report reader says of the cases above. tools/scalpel-report.cjs.)
+  result.pane = { name: s.a.name, view: view({ ...s, message: null, busy: 0 }) };
   const file = s.json || `scalpel-${s.a.name.replace(/[^\w.-]+/g, '-')}-${stamp(s.a.at)}.json`;
   return ask(s, { kind: 'save', file, result });
 }
@@ -1259,6 +1262,8 @@ function actionKey(s, key) {
       return s.mark ? { ...s, mark: null, message: tr('mark cleared') } : s;
     case 's':
       return save(s);
+    case 'o':
+      return openReport(s);
     default:
       return null;
   }
@@ -1306,6 +1311,10 @@ function treesKey(s, key) {
       return screen.forCompare ? s : offerUnbound(s, items[screen.sel]);
     case 'n':
       return screen.forCompare || screen.sel >= items.length ? s : inNewPane(s, slotOf(items[screen.sel]));
+    case 'o':
+      return screen.forCompare ? s : openReport(s);
+    case 't':
+      return screen.forCompare ? s : openTracy(s);
     case 'left':
     case 'q':
     case 'escape':
@@ -1504,6 +1513,10 @@ function onKey(s, key) {
       return splitKey(s, key);
     case 'unbound':
       return unboundKey(s, key);
+    case 'report':
+      return reportKey(s, key);
+    case 'tracy':
+      return tracyKey(s, key);
     default:
       return s;
   }
@@ -1590,7 +1603,17 @@ function onEvent(s, e) {
     }
     case 'saved':
       return { ...s, message: tr('saved {file}', { file: e.file }) };
+    case 'report':
+    case 'report-ref':
+    case 'report-loading':
+      return onReport(s, e);
+    case 'tracy-window':
+    case 'tracy-block':
+    case 'tracy-frame':
+    case 'tracy-tab':
+      return onTracy(s, e);
     case 'error':
+      if (e.effect === 'report') return { ...s, busy: Math.max(0, s.busy - 1), message: e.message };
       if (e.effect === 'memory') return { ...s, memoryAsked: false, memory: { footprint: {}, gpu: {}, gpuAt: s.now, ...(s.memory || {}), at: s.now }, message: e.message };
       return { ...s, busy: e.effect === 'sample' ? Math.max(0, s.busy - 1) : s.busy, listing: e.effect === 'list' ? false : s.listing, message: e.message };
     case 'open':
@@ -1678,6 +1701,313 @@ const signedMB = (bytes) => {
   return `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`;
 };
 
+// ---- a report: files read in place of a running tree (tools/scalpel-report.cjs, the reader in tools/scalpel-report/) ----
+
+/** A report's title for the crumbs: cut, so that a long reason does not push the bar's tools away. */
+function reportTitle(screen) {
+  const title = String((screen.report && screen.report.title) || tr('report'));
+  return title.length > 48 ? `${title.slice(0, 47)}…` : title;
+}
+
+/**
+ * o: the files of a report are asked for (the window's dialog; a terminal has none and says how to give them). Where
+ * no report is shown yet, the example is shown meanwhile instead of nothing: a real report read by the same reader,
+ * said to be an example, and replaced by the first report read.
+ */
+function openReport(s, compareWith = null) {
+  const asked = ask({ ...s, message: null }, { kind: 'open-report', compareWith });
+  if (here(s).name === 'report' || compareWith) return asked;
+  return ask({ ...asked, busy: asked.busy + 1 }, { kind: 'load-report', example: true });
+}
+
+/**
+ * A report read (`report`: { report, sources, paths }, scalpel-report.cjs's load or compare) is a screen over the one
+ * shown; a line it points to chosen (`report-ref`) is shown under the bar, chosen again hidden.
+ */
+function onReport(s, e) {
+  if (e.type === 'report-loading') return { ...s, busy: s.busy + 1, message: null };
+  if (e.type === 'report') {
+    const loaded = e.loaded;
+    if (!loaded || !loaded.report || !Array.isArray(loaded.report.sections)) return { ...s, busy: Math.max(0, s.busy - 1), message: tr('the report could not be read') };
+    const next = { ...s, busy: Math.max(0, s.busy - 1) };
+    // (A Tracy capture has its own screen, wherever it was opened from: its time line and its views. The example
+    // gives way to it as a report's does, and it takes the place of the capture shown before it.)
+    if (loaded.window && Array.isArray(loaded.window.blocks) && !e.compared) {
+      const tracy = { name: 'tracy', report: loaded.report, sources: loaded.sources || {}, paths: loaded.paths || [], example: Boolean(e.example), window: loaded.window, tab: 'timeline', sel: null, picked: null };
+      if (here(s).name === 'tracy') return e.example ? next : { ...patchHere(next, tracy), message: null };
+      if (here(s).name === 'report' && here(s).example) return { ...patchHere(next, tracy), message: null };
+      return push(next, tracy);
+    }
+    const screen = { name: 'report', report: loaded.report, sources: loaded.sources || {}, paths: loaded.paths || [], compared: Boolean(e.compared), example: Boolean(e.example), sel: null };
+    // (The example gives way to the first report read; it never covers one, and is not shown twice.)
+    if (here(s).name === 'report' && here(s).example && !e.compared) return e.example ? next : { ...patchHere(next, screen), message: null };
+    if (e.example && here(s).name === 'report') return next;
+    return push(next, screen);
+  }
+  const screen = here(s);
+  if (screen.name !== 'report' && screen.name !== 'tracy') return s;
+  const file = Number(e.file);
+  const line = Number(e.line);
+  if (!Number.isInteger(file) || !Number.isInteger(line) || !screen.report.files[file]) return s;
+  const same = screen.sel && screen.sel.file === file && screen.sel.line === line;
+  return patchHere(s, { sel: same ? null : { file, line } });
+}
+
+// ---- Tracy: a capture's own screen. Its time line by thread, read again at each zoom and move at the level of detail
+// the pane can show (tools/scalpel-report/timeline.flet), and its views: frames, zones, plots and memory, locks,
+// messages, and what the reader says of it all. ----
+
+const TRACY_TABS = [
+  ['timeline', () => tr('Time line'), []],
+  ['frames', () => tr('Frames'), ['frames']],
+  ['zones', () => tr('Zones'), ['zones']],
+  ['memory', () => tr('Plots and memory'), ['memory']],
+  ['locks', () => tr('Locks'), ['locks']],
+  ['messages', () => tr('Messages'), ['messages', 'timeline']],
+  ['summary', () => tr('Summary'), ['summary']],
+];
+
+/** t: the Tracy menu. With no capture yet, its example, and the files asked for as o asks. */
+function openTracy(s) {
+  return ask({ ...s, busy: s.busy + 1, message: null }, { kind: 'load-report', example: true, tracy: true });
+}
+
+/** A window of the capture asked for: from and to in microseconds, kept within the capture and no narrower than 20 µs. */
+/**
+ * The window a key or a press acts on: the one asked for last while its answer is on its way (`want`), else the one
+ * drawn. Keys pressed faster than windows are read each start from where the one before them goes, not from what
+ * is still on the screen.
+ */
+function tracyAim(s) {
+  const screen = here(s);
+  // (Nothing on its way: a window asked for and never answered, its read having failed, is forgotten.)
+  return screen.want && s.busy > 0 ? { ...screen.window, from: screen.want.from, to: screen.want.to } : screen.window;
+}
+
+function tracyWindow(s, from, to) {
+  const screen = here(s);
+  const w = tracyAim(s);
+  // (Already at the narrowest: zooming in further asks for nothing.)
+  if (to - from < 20 && w.to - w.from <= 20) return s;
+  const span = Math.max(20, Math.min(w.last - w.first, to - from));
+  const a = clamp(from, w.first, Math.max(w.first, w.last - span));
+  if (a === w.from && a + span === w.to) return s;
+  return ask(patchHere({ ...s, busy: s.busy + 1 }, { want: { from: a, to: a + span } }), { kind: 'tracy-window', paths: screen.paths, from: a, to: a + span });
+}
+
+function tracyKey(s, key) {
+  const screen = here(s);
+  const w = tracyAim(s);
+  if (key === 'escape' && (screen.sel || screen.picked)) return patchHere(s, { sel: null, picked: null });
+  if (BACK.has(key)) return pop(s);
+  if (key === 'o') return ask({ ...s, message: null }, { kind: 'open-report', compareWith: null });
+  if (/^[1-7]$/.test(key)) return patchHere(s, { tab: TRACY_TABS[Number(key) - 1][0], sel: null });
+  if (key === 'tab') return patchHere(s, { tab: TRACY_TABS[(TRACY_TABS.findIndex((t) => t[0] === screen.tab) + 1) % TRACY_TABS.length][0], sel: null });
+  if (screen.tab !== 'timeline') return key === 'left' ? pop(s) : s;
+  const span = w.to - w.from;
+  const mid = w.from + span / 2;
+  switch (key) {
+    case '+':
+    case '=':
+      return tracyWindow(s, Math.round(mid - span / 4), Math.round(mid + span / 4));
+    case '-':
+      return tracyWindow(s, Math.round(mid - span), Math.round(mid + span));
+    case 'left':
+      return tracyWindow(s, Math.round(w.from - span / 4), Math.round(w.to - span / 4));
+    case 'right':
+      return tracyWindow(s, Math.round(w.from + span / 4), Math.round(w.to + span / 4));
+    case '0':
+      return tracyWindow(s, w.first, w.last);
+    default:
+      return s;
+  }
+}
+
+/**
+ * The capture's screen heard from: a window read (`tracy-window`); a block pressed (`tracy-block`: said under the bar,
+ * with its source; pressed again, zoomed onto); a frame's column pressed (`tracy-frame`: zoomed onto); a view chosen.
+ */
+function onTracy(s, e) {
+  const screen = here(s);
+  if (e.type === 'tracy-window') {
+    const next = { ...s, busy: Math.max(0, s.busy - 1) };
+    if (screen.name !== 'tracy' || !e.window || !Array.isArray(e.window.blocks) || JSON.stringify(e.paths) !== JSON.stringify(screen.paths)) return next;
+    // (A part of a capture read again knows only its own ends: the capture's are the first window's.)
+    const window = e.window.part ? { ...e.window, first: screen.window.first, last: screen.window.last } : e.window;
+    // (The window asked for last is still on its way while this one is an earlier answer.)
+    const want = screen.want && e.from === screen.want.from && e.to === screen.want.to ? null : screen.want || null;
+    return patchHere(next, { window, picked: null, want });
+  }
+  if (screen.name !== 'tracy') return s;
+  const w = screen.window;
+  const unit = (w.to - w.from) / w.columns;
+  if (e.type === 'tracy-tab') return TRACY_TABS.some((t) => t[0] === e.tab) ? patchHere(s, { tab: e.tab, sel: null }) : s;
+  if (e.type === 'tracy-frame') {
+    const column = Number(e.column);
+    if (!Number.isInteger(column) || column < 0 || column >= w.columns || !w.frames[column]) return s;
+    const from = w.from + column * unit;
+    const length = w.frames[column] / 1000;
+    return tracyWindow(s, Math.round(from - length * 0.25), Math.round(from + length * 1.5));
+  }
+  const index = Number(e.index);
+  const block = Number.isInteger(index) ? w.blocks[index] : null;
+  if (!block) return s;
+  if (screen.picked !== index) return patchHere(s, { picked: index, sel: null });
+  const from = w.from + block[1] * unit;
+  const length = block[2] * unit;
+  return tracyWindow(s, Math.round(from - length * 0.1), Math.round(from + length * 1.1));
+}
+
+/** A time of the capture, counted from its first zone: "+0.264 s"; in a window of under 10 ms, "+1.234 ms". */
+const tracyTime = (w, at) => (w.to - w.from < 10000 ? `+${((at - w.first) / 1e3).toFixed(3)} ms` : `+${((at - w.first) / 1e6).toFixed(3)} s`);
+/** A length of time in nanoseconds as a person reads it (the reader's own sentences use the same words). */
+function tracySpan(ns) {
+  if (ns < 1000) return `${Math.round(ns)} ns`;
+  const us = ns / 1000;
+  if (us < 999.5) return `${(Math.round(us * (us < 10 ? 100 : us < 100 ? 10 : 1)) / (us < 10 ? 100 : us < 100 ? 10 : 1)).toFixed(us < 10 ? 2 : us < 100 ? 1 : 0)} µs`;
+  return tracyLength(Math.round(us));
+}
+/** A length of time in microseconds: a window's. */
+function tracyLength(us) {
+  if (us < 1000) return `${Math.round(us)} µs`;
+  // (Rounded half up on whole numbers, as the reader rounds: 58650 µs is 58.7 ms in both.)
+  const fixed = (unit, places) => (Math.round((us * 10 ** places) / unit) / 10 ** places).toFixed(places);
+  if (us < 1e6) return `${fixed(1000, us < 10000 ? 2 : us < 100000 ? 1 : 0)} ms`;
+  return `${fixed(1e6, 2)} s`;
+}
+/** A share as a CSS length: "12.5%". */
+const pctOf = (n, of) => `${+((n * 100) / of).toFixed(3)}%`;
+
+/**
+ * The capture's screen: its views (`tabs`), the one shown. The time line: rows (a thread, then a row a depth),
+ * blocks placed in shares of the width, the frames above them (a bar a column, the slow ones marked), what the window
+ * holds. The other views: the reader's sections, as a report's screen shows them.
+ */
+function tracyScreen(s, v) {
+  const screen = here(s);
+  const r = screen.report;
+  const w = screen.window;
+  const asReport = reportScreen(s, { ...v });
+  const sections = asReport.report.sections;
+  const tab = TRACY_TABS.find((t) => t[0] === screen.tab) || TRACY_TABS[0];
+  const has = (ids) => ids.length === 0 || sections.some((x) => ids.includes(x.id) && (x.statements.length || x.tables.length || x.series.length));
+  const longest = Math.max(1, ...w.frames);
+  const slowFrom = (() => {
+    const said = (sections.find((x) => x.id === 'frames') || { statements: [] }).statements.map((st) => /slow: ([\d.]+) (ns|µs|ms|s) or more/.exec(st.text)).find(Boolean);
+    return said ? Number(said[1]) * { ns: 1, µs: 1e3, ms: 1e6, s: 1e9 }[said[2]] : Infinity;
+  })();
+  const picked = screen.picked !== null && w.blocks[screen.picked] ? w.blocks[screen.picked] : null;
+  const unit = (w.to - w.from) / w.columns;
+  const blockText = (b) => (b[3] > 1 ? `${b[3]} ${tr('zones')} · ${tracySpan(b[6])}` : `${b[4]} · ${tracySpan(b[6])}${b[7] ? ` · ${b[7]}` : ''}`);
+  v.tracy = {
+    title: r.title,
+    example: asReport.report.example ? { ...asReport.report.example, hint: tr('This is an example, not your data. Open a Tracy capture (o), or give its path on the command line.') } : null,
+    tabs: TRACY_TABS.map(([key, label, ids], i) => ({ key, n: i + 1, label: label(), selected: key === tab[0], empty: !has(ids) })),
+    tab: tab[0],
+    files: asReport.report.files,
+    notes: asReport.report.notes,
+    timeline:
+      tab[0] !== 'timeline'
+        ? null
+        : {
+            from: tracyTime(w, w.from),
+            to: tracyTime(w, w.to),
+            span: tracyLength(w.to - w.from),
+            whole: w.from <= w.first && w.to >= w.last,
+            holds: tr('{zones} zones in {blocks} blocks', { zones: w.zones, blocks: w.blocks.length }),
+            dropped: w.dropped ? tr('{n} more zones are not drawn: zoom in', { n: w.dropped }) : null,
+            ticks: [0, 1, 2, 3].map((i) => ({ left: `${i * 25}%`, text: tracyTime(w, w.from + ((w.to - w.from) * i) / 4) })),
+            frames: w.frames.map((dur, column) => (dur ? { column, left: pctOf(column, w.columns), height: Math.max(4, Math.round((dur * 100) / longest)), slow: dur >= slowFrom, title: tracySpan(dur) } : null)).filter(Boolean),
+            rows: w.rows.map((row) => ({ thread: row.thread, depth: row.depth })),
+            blocks: w.blocks.map((b, index) => ({
+              index,
+              row: b[0],
+              left: pctOf(b[1], w.columns),
+              width: pctOf(b[2], w.columns),
+              // (A name is written in a block wide enough to hold some of it.)
+              label: b[3] === 1 && b[2] * 1000 >= w.columns * 28 ? b[4] : '',
+              kind: b[3] > 1 ? 'many' : /^lock-/.test(b[5]) ? b[5] : 'zone',
+              title: blockText(b),
+              picked: index === screen.picked,
+            })),
+          },
+    picked: picked ? { text: blockText(picked), at: tracyTime(w, w.from + picked[1] * unit), source: picked[7] || null, ref: refView(screen, { file: picked[8], line: picked[9] }) } : null,
+    // (The other views are the reader's sections, drawn as a report's.)
+    report: tab[0] === 'timeline' ? null : { ...asReport.report, example: null, files: [], notes: [], title: tab[1](), subtitle: '', sections: sections.filter((x) => tab[2].includes(x.id)) },
+  };
+  v.message = asReport.message || (picked ? `${blockText(picked)}   ${tracyTime(w, w.from + picked[1] * unit)}${picked[9] ? `   ${v.tracy.picked.ref.name}:${picked[9]}` : ''}` : v.message);
+  return v;
+}
+
+function reportKey(s, key) {
+  const screen = here(s);
+  if (key === 'escape' && screen.sel) return patchHere(s, { sel: null });
+  if (BACK.has(key) || key === 'left') return pop(s);
+  if (key === 'o') return openReport(s);
+  if (key === 'c' && !screen.compared && !screen.example && !screen.report.pane) return openReport(s, screen.paths);
+  return s;
+}
+
+/** A ref with what the page shows of it: the file's name, and the line's text when it was kept. */
+function refView(screen, ref) {
+  const file = screen.report.files[ref.file];
+  return { file: ref.file, line: ref.line, name: file ? file.name : '', text: screen.sources[`${ref.file}:${ref.line}`] ?? null };
+}
+
+/**
+ * A report's screen. A saved pane's is the view it was saved with, drawn as it was drawn live (its crumbs, keys and
+ * status this screen's: nothing in it is sampled again); any other report's is `report`: its files, the reader's
+ * notes, its sections, the line chosen.
+ */
+function reportScreen(s, v) {
+  const screen = here(s);
+  const r = screen.report;
+  const pane = r.pane && typeof r.pane === 'object' && typeof r.pane.screen === 'string' && r.pane.screen !== 'report' ? r.pane : null;
+  const saved = (r.sections.find((x) => x.id === 'summary') || { statements: [] }).statements.map((st) => st.text);
+  if (pane) return { ...pane, lang: v.lang, crumbs: v.crumbs, keys: v.keys, message: v.message, status: { ...(pane.status || {}), busy: v.status.busy, auto: false, saved: true }, saved: { title: r.title, summary: saved } };
+  const refs = (list) => (list || []).map((ref) => refView(screen, ref));
+  v.report = {
+    title: r.title,
+    subtitle: r.subtitle,
+    compared: screen.compared,
+    // (The example says so, with how to show one's own files in its place.)
+    example: screen.example ? { label: tr('Example'), hint: tr('This is an example, not your data. Open a trace, logs or a black box report (o), or give its path on the command line.') } : null,
+    labels: { lines: tr('lines'), line: tr('line') },
+    files: r.files.map((f) => ({ name: f.name, kind: f.kind, size: f.size, lines: f.lines })),
+    notes: r.notes.map((n) => ({ level: n.level, text: n.text, ...refView(screen, n) })),
+    sections: r.sections.map((section) => ({
+      id: section.id,
+      title: section.title,
+      statements: section.statements.map((st) => ({ text: st.text, tone: st.tone, refs: refs(st.refs) })),
+      tables: section.tables.map((table) => ({
+        title: table.title,
+        columns: table.columns,
+        // (How wide each column is drawn: figures, a short text (a time, a level), or a text that takes what is left.)
+        kinds: table.columns.map((_, i) => (table.numeric[i] ? 'num' : String(table.columns[i]).length <= 14 && table.rows.every((row) => String(row.cells[i] ?? '').length <= 14) ? 'short' : 'wide')),
+        bars: table.rows.some((row) => row.share >= 0),
+        more: table.more,
+        rows: table.rows.map((row) => ({ cells: row.cells, share: Math.max(0, Math.min(100, Math.round(row.share / 10))), tone: row.tone, depth: row.depth, refs: refs(row.refs) })),
+      })),
+      series: section.series.map((series) => ({ name: series.name, first: series.first, highest: series.highest, last: series.last, change: series.change, spark: reportSpark(series.values), refs: refs(series.refs) })),
+    })),
+    sel: screen.sel ? refView(screen, screen.sel) : null,
+  };
+  // (The line chosen is said where a pane says things: under its bar, above what scrolls.)
+  if (v.report.sel) v.message = `${v.report.sel.name}:${v.report.sel.line}${v.report.sel.text === null ? '' : `   ${v.report.sel.text}`}`;
+  return v;
+}
+
+/** A series' values as heights from 0 to 100, at most 60 of them, for the page's bars. */
+function reportSpark(values) {
+  const list = Array.isArray(values) ? values.filter((x) => typeof x === 'number' && Number.isFinite(x)) : [];
+  if (!list.length) return [];
+  const step = Math.ceil(list.length / 60);
+  const kept = list.filter((_, i) => i % step === 0 || i === list.length - 1);
+  const lo = Math.min(...kept);
+  const hi = Math.max(...kept);
+  return kept.map((x) => (hi > lo ? Math.round(((x - lo) / (hi - lo)) * 100) : 50));
+}
+
 function crumbs(s) {
   const out = [];
   for (const screen of s.screens) {
@@ -1692,6 +2022,8 @@ function crumbs(s) {
     else if (screen.name === 'compare') out.push(tr('with {name}', { name: s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…' }));
     else if (screen.name === 'split') out.push(tr('split view'));
     else if (screen.name === 'unbound') out.push(tr('{app} on unbound-electron', { app: screen.target.app }));
+    else if (screen.name === 'report') out.push(screen.compared ? tr('comparison') : screen.example ? tr('example report') : reportTitle(screen));
+    else if (screen.name === 'tracy') out.push(screen.example ? tr('Tracy: example capture') : `Tracy: ${reportTitle(screen)}`);
   }
   return out;
 }
@@ -1711,6 +2043,7 @@ function keysOf(s) {
         ['p', tr('type a pid')],
         ['s', tr('pick processes')],
         ['r', tr('list again')],
+        ...(!screen.forCompare ? [['o', tr('open a report')], ['t', tr('Tracy')]] : []),
         ...(!screen.forCompare && unboundOffered(choices(s)[screen.sel]) ? [['x', tr('unbound (experimental)')]] : []),
         ...(s.panes && !screen.forCompare && screen.sel < choices(s).length ? [['n', tr('open in a new pane')]] : []),
         lang,
@@ -1739,6 +2072,7 @@ function keysOf(s) {
         ...(s.panes ? [['n', tr('new pane')]] : []),
         ...(unboundOffered(s.a) && !s.a.gone ? [['x', tr('unbound (experimental)')]] : []),
         ...sampling,
+        ['o', tr('open a report')],
         lang,
         ['q', tr('back')],
       ];
@@ -1773,6 +2107,17 @@ function keysOf(s) {
       const change = !onText ? ['←→', tr('its value')] : fromOption(s, id) ? null : ['→', agent ? tr('type it') : tr('type them')];
       return [['↑↓', tr('a setting')], change, ['0', tr('defaults')], [onText ? 'x' : '⏎', tr('start')], lang, ['q', tr('cancel')]].filter(Boolean);
     }
+    case 'tracy':
+      return [
+        ['1-7', tr('a view')],
+        ...(screen.tab === 'timeline' ? [['+ −', tr('zoom')], ['← →', tr('move')], ['0', tr('all of it')]] : []),
+        ...(screen.sel ? [['esc', tr('hide the line')]] : []),
+        ['o', tr('open a capture')],
+        lang,
+        ['q', s.screens.length === 1 ? tr('quit') : tr('back')],
+      ];
+    case 'report':
+      return [...(screen.sel ? [['esc', tr('hide the line')]] : []), ['o', tr('open a report')], ...(screen.compared || screen.example || screen.report.pane ? [] : [['c', tr('compare with…')]]), lang, ['q', s.screens.length === 1 ? tr('quit') : tr('back')]];
     default:
       return [];
   }
@@ -2480,6 +2825,8 @@ function viewIn(s) {
   else if (screen.name === 'compare') v.compare = compareView(s);
   else if (screen.name === 'split') v.split = splitView(s);
   else if (screen.name === 'unbound') v.unbound = unboundView(s);
+  else if (screen.name === 'report') return reportScreen(s, v);
+  else if (screen.name === 'tracy') return tracyScreen(s, v);
   return v;
 }
 
@@ -2935,6 +3282,8 @@ function renderIn(v, { height = 0, cols = 0 } = {}) {
   else if (v.compare) part = { body: [...(v.compare.unbound ? runLines(v.compare.unbound, cols) : []), ...(v.compare.loading ? [`  ${v.compare.waiting}`] : v.compare.lines)], selected: -1 };
   else if (v.split) part = splitBody(v.split, cols);
   else if (v.unbound) part = unboundBody(v.unbound, cols);
+  // (A report, as `scalpel read` writes it: its top, as far as the terminal is high.)
+  else if (v.report) part = { body: require('./scalpel-report.cjs').textOf(v.report).split('\n').map((l) => `  ${l}`), selected: -1 };
   const foot = ['', ...wrapKeys(v.keys, (cols || 120) - 4)];
   let body = part.body;
   if (height > 0 && head.length + body.length + foot.length > height) {
@@ -3078,6 +3427,22 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
     case 'copy':
       copyText(effect.text).catch(failed('copy'));
       break;
+    case 'load-report': {
+      // (Files read as a report, or two sets of them compared: tools/scalpel-report.cjs.)
+      const reports = require('./scalpel-report.cjs');
+      const reading = effect.example && effect.tracy ? reports.exampleTracy() : effect.example ? reports.example() : effect.compareWith ? reports.compare(effect.compareWith, effect.paths) : reports.load(effect.paths);
+      reading.then((loaded) => dispatch({ type: 'report', loaded, compared: Boolean(effect.compareWith), example: Boolean(effect.example) }), failed('report'));
+      break;
+    }
+    case 'tracy-window':
+      require('./scalpel-report.cjs')
+        .window(effect.paths, effect.from, effect.to)
+        .then((window) => dispatch({ type: 'tracy-window', window, paths: effect.paths, from: effect.from, to: effect.to }), failed('report'));
+      break;
+    case 'open-report':
+      // (The window asks for the files with the system's dialog (scalpel-window/main.cjs); a terminal has none.)
+      dispatch({ type: 'error', effect: 'report', message: tr('give the files to read on the command line: scalpel <file or folder>…') });
+      break;
     default:
       break;
   }
@@ -3112,7 +3477,7 @@ function keyName(str, key = {}) {
  * app's own "User agent" setting; an empty one, LilyFrame's own. The value is the user's: none is offered.
  */
 function parseMenu(argv) {
-  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null, userAgent: null };
+  const o = { window: null, pid: null, every: 5, json: null, top: 4, theme: null, lang: null, userAgent: null, reports: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--menu') o.window = false;
@@ -3140,7 +3505,11 @@ function parseMenu(argv) {
       const given = a === '--user-agent' ? argv[++i] : a.slice('--user-agent='.length);
       if (given === undefined || given.startsWith('--')) throw new Error("--user-agent needs a value (an empty one: LilyFrame's own)");
       o.userAgent = runSettings.textOf(runSettings.USER_AGENT.id, given).trim();
-    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --v3, --pid, --every, --json, --top, --theme, --lang, --user-agent)`);
+    } else if (!a.startsWith('--') && a !== '') {
+      // (A path: a trace, logs, a black box report's folder or files, a Scalpel export: read as a report,
+      // tools/scalpel-report.cjs. Several paths are one report.)
+      o.reports.push(a);
+    } else throw new Error(`unknown option ${a} (the interface takes --menu, --window, --v3, --pid, --every, --json, --top, --theme, --lang, --user-agent, and the paths of files to read as a report)`);
   }
   return o;
 }
@@ -3207,6 +3576,11 @@ function runTerminal(options = {}) {
     timer = setInterval(() => dispatch({ type: 'tick', now: Date.now() }), 1000);
     dispatch(options.pid ? { type: 'open', pid: options.pid } : 'r');
     if (options.pid) perform({ kind: 'list' }, dispatch);
+    // (The command line's paths: a report over the running trees.)
+    if (options.reports && options.reports.length) {
+      dispatch({ type: 'report-loading' });
+      perform({ kind: 'load-report', paths: options.reports }, dispatch);
+    }
   });
 }
 
