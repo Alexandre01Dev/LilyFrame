@@ -833,14 +833,23 @@ impl Panel {
 
     /// Whether the panel wants a frame now: opened or closed, its UI's timers and changes, an exchange to settle.
     pub fn wants_frame(&mut self, now: Instant) -> bool {
-        self.poll_endpoint()
-            || self.settle > 0
-            || self.open && self.pages.is_none() && self.window_ui.is_none() && !self.said_no_bridge
-            || self.inspector.recompile
-            || self.open && self.inspector.overlay_moving()
-            || self.pages.as_ref().is_some_and(|p| p.wants_frame(now))
-            || self.bar.as_ref().is_some_and(|b| b.wants_frame(now))
-            || self.open && self.inspector.device.on && self.bar.is_none()
+        let terms = [
+            ("endpoint", self.poll_endpoint()),
+            ("settle", self.settle > 0),
+            ("starting", self.open && self.pages.is_none() && self.window_ui.is_none() && !self.said_no_bridge),
+            ("recompile", self.inspector.recompile),
+            ("overlay", self.open && self.inspector.overlay_moving()),
+            ("pages", self.pages.as_ref().is_some_and(|p| p.wants_frame(now))),
+            ("bar", self.bar.as_ref().is_some_and(|b| b.wants_frame(now))),
+            ("device", self.open && self.inspector.device.on && self.bar.is_none()),
+        ];
+        let wanted = terms.iter().any(|t| t.1);
+        if wanted && std::env::var_os("FROGLIGHT_TRACE_INSPECTOR").is_some() {
+            let on: Vec<&str> = terms.iter().filter(|t| t.1).map(|t| t.0).collect();
+            let why = self.pages.as_ref().map(|p| p.wants_frame_why(now)).unwrap_or_default();
+            eprintln!("inspector wants a frame: {on:?} {why}");
+        }
+        wanted
     }
 
     /// When the UI wants its next frame (its timers), for the loop's sleep.
