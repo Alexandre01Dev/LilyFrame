@@ -294,6 +294,26 @@ uint32_t lfh_set_device(const char *platform, const char *form_factor, uint32_t 
    non-finite is 0, past 10000 is LFH_INVALID_ARGUMENT with nothing changed. */
 uint32_t lfh_set_safe_area(double top, double right, double bottom, double left);
 
+/* ABI 3 (added): what the memory budget saw, in bytes and counts; size set by the caller to sizeof(lfh_memory_stats). */
+typedef struct lfh_memory_stats {
+    uint32_t size;
+    uint32_t reserved;
+    uint64_t budget, usage, peak, soft_limit;
+    uint64_t soft_overs, hard_overs, released, pressure_events;
+} lfh_memory_stats;               /* size 72 */
+#define LFH_MAX_MEMORY_BUDGET_MB (1ull << 20)
+/* ABI 3 (added): the memory budget of the process's pages in MB (frog-memory); 0 turns it off. The first call makes
+ * it on the caller's thread, which alone may call lfh_memory_* after (LFH_WRONG_THREAD elsewhere) until it ends (the
+ * budget then gone, another thread may make one); past LFH_MAX_MEMORY_BUDGET_MB is LFH_INVALID_ARGUMENT with nothing
+ * changed. Going past it never stops a page. */
+uint32_t lfh_set_memory_budget(uint64_t budget_mb);
+/* ABI 3 (added): between two frames, on the budget's thread: the accounts pushed, a pass when one was asked. Nothing
+ * wakes the host for it: call it also while no frame is drawn (every 250 ms to 1 s), or the system's memory pressure
+ * waits for the next frame. */
+uint32_t lfh_memory_govern(void);
+/* ABI 3 (added): what the budget saw (all 0 with none made); out->size at least sizeof(lfh_memory_stats). */
+uint32_t lfh_memory_stats(lfh_memory_stats *out);
+
 /* Opens a bundle; on LFH_OK writes a view the caller destroys. abi must be LFH_ABI_VERSION. */
 uint32_t lfh_view_open(uint32_t abi, const char *bundle_path, lfh_view **out);
 /* ABI 3: compiles a site's page here, its scripts run with what the options grant; on LFH_OK writes a view. */

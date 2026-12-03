@@ -162,6 +162,16 @@ fn a_panic_in_any_exports_work_stays_inside_it() {
     fault::arm();
     assert_eq!(lfh_set_safe_area(0.0, 0.0, 0.0, 0.0), LFH_PANIC);
     assert!(!fault::armed());
+    fault::arm();
+    assert_eq!(lfh_set_memory_budget(0), LFH_PANIC);
+    assert!(!fault::armed());
+    fault::arm();
+    assert_eq!(lfh_memory_govern(), LFH_PANIC);
+    assert!(!fault::armed());
+    fault::arm();
+    // SAFETY: the panic comes first: nothing is read.
+    assert_eq!(unsafe { lfh_memory_stats(std::ptr::null_mut()) }, LFH_PANIC);
+    assert!(!fault::armed());
     let view = drawn(&dir, &host);
     fault::arm();
     // SAFETY: a live view.

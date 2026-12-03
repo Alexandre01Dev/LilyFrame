@@ -21,6 +21,9 @@ _Static_assert(offsetof(lfh_host, frame_pointer) == 8 + 7 * sizeof(void *), "hos
 _Static_assert(offsetof(lfh_host, glyph_variant) == 8 + 8 * sizeof(void *), "host.glyph_variant");
 _Static_assert(offsetof(lfh_host, reserved) == 8 + 9 * sizeof(void *), "host.reserved");
 _Static_assert(sizeof(lfh_glyph_variant) == 40, "glyph_variant");
+_Static_assert(sizeof(lfh_memory_stats) == 72, "memory_stats");
+_Static_assert(offsetof(lfh_memory_stats, budget) == 8, "memory_stats.budget");
+_Static_assert(offsetof(lfh_memory_stats, pressure_events) == 64, "memory_stats.pressure_events");
 _Static_assert(sizeof(lfh_host) == 8 + (9 + LFH_HOST_RESERVED) * sizeof(void *), "host");
 _Static_assert(sizeof(lfh_engine) == 8 + 7 * sizeof(void *), "engine");
 _Static_assert(offsetof(lfh_site_options, width) == 8 + 2 * sizeof(void *), "site.width");

@@ -1349,6 +1349,190 @@ pub extern "C" fn lfh_set_safe_area(top: f64, right: f64, bottom: f64, left: f64
     })
 }
 
+/// What the memory budget saw (`lfh_memory_stats`), in bytes and counts. `size` is the caller's: at least this struct's.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LfhMemoryStats {
+    pub size: u32,
+    pub reserved: u32,
+    pub budget: u64,
+    pub usage: u64,
+    pub peak: u64,
+    pub soft_limit: u64,
+    pub soft_overs: u64,
+    pub hard_overs: u64,
+    pub released: u64,
+    pub pressure_events: u64,
+}
+
+/// The largest budget taken, in MB (1 TB): past it the caller's mistake, refused with nothing changed.
+pub const LFH_MAX_MEMORY_BUDGET_MB: u64 = 1 << 20;
+
+thread_local! {
+    /// The process's memory budget, on the thread that made it (`lfh_set_memory_budget`): only it governs.
+    static MEMORY: std::cell::RefCell<Option<MemoryBudget>> = const { std::cell::RefCell::new(None) };
+}
+/// The thread the budget was made on, while it lives: none before, after a failed start, and once that thread ended
+/// (its budget dropped with it), so that another thread may make one again.
+static MEMORY_THREAD: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
+
+fn memory_owner() -> std::sync::MutexGuard<'static, Option<std::thread::ThreadId>> {
+    MEMORY_THREAD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The budget and the thread it belongs to: dropped (the thread ended), the thread is no longer the budget's.
+struct MemoryBudget {
+    budget: crate::memory::Budget,
+    thread: std::thread::ThreadId,
+}
+
+impl Drop for MemoryBudget {
+    fn drop(&mut self) {
+        let mut owner = memory_owner();
+        if *owner == Some(self.thread) {
+            *owner = None;
+        }
+    }
+}
+
+/// What this host lends the budget: the fetched images' cache. The views' textures, the engine's targets and the
+/// script heaps are the caller's (the C# host), which gives them back itself; the rest of the process is counted.
+struct LfhHolder;
+
+impl crate::memory::Holder for LfhHolder {
+    fn usage(&self, kind: crate::memory::Kind) -> u64 {
+        match kind {
+            crate::memory::Kind::Images => crate::images::web_images_bytes(),
+            _ => 0,
+        }
+    }
+    fn release(&mut self, kind: crate::memory::Kind, max: u64, pressed: bool) -> u64 {
+        match kind {
+            // (Pressed only: an `<img>` compiled again would not find its source; see `release_web_images`.)
+            crate::memory::Kind::Images if pressed => crate::images::release_web_images(max),
+            _ => 0,
+        }
+    }
+}
+
+/// Whether the caller may use the budget: the thread it belongs to, or any while there is none (with `take`, the
+/// caller's then becomes it).
+fn memory_thread(take: bool) -> bool {
+    let me = std::thread::current().id();
+    let mut owner = memory_owner();
+    match *owner {
+        Some(t) => t == me,
+        None => {
+            if take {
+                *owner = Some(me);
+            }
+            true
+        }
+    }
+}
+
+/// ABI 3 (added): the memory budget of the process's pages, in MB (lilyframe-host's `memory`, on frog-memory); 0
+/// turns it off (counted, nothing given back but on the system's pressure). The first call makes it on the caller's
+/// thread, which alone may call the `lfh_memory_*` functions after (LFH_WRONG_THREAD elsewhere) until it ends (its
+/// budget then gone, another thread may make one); later calls change its size. LFH_INVALID_ARGUMENT past `LFH_MAX_MEMORY_BUDGET_MB`, nothing changed; LFH_CORE_FAILED when frog-memory
+/// cannot start. Going past the budget never stops a page: it is said, and given to the black box.
+#[unsafe(no_mangle)]
+pub extern "C" fn lfh_set_memory_budget(budget_mb: u64) -> u32 {
+    guard(LFH_PANIC, || {
+        fault::point();
+        if budget_mb > LFH_MAX_MEMORY_BUDGET_MB {
+            return LFH_INVALID_ARGUMENT;
+        }
+        if !memory_thread(true) {
+            return LFH_WRONG_THREAD;
+        }
+        MEMORY.with(|m| {
+            let mut m = m.borrow_mut();
+            match m.as_mut() {
+                Some(owned) => match owned.budget.set_budget(budget_mb << 20) {
+                    Ok(()) => LFH_OK,
+                    Err(_) => LFH_CORE_FAILED,
+                },
+                None => match crate::memory::Budget::new(budget_mb << 20, || {}) {
+                    Ok(budget) => {
+                        let _ = budget.watch_os();
+                        *m = Some(MemoryBudget { budget, thread: std::thread::current().id() });
+                        LFH_OK
+                    }
+                    Err(_) => {
+                        // (Not started: the thread is not the budget's.)
+                        *memory_owner() = None;
+                        LFH_CORE_FAILED
+                    }
+                },
+            }
+        })
+    })
+}
+
+/// ABI 3 (added): the host's turn between two frames, on the budget's thread: the accounts pushed, then a pass when
+/// one was asked (a threshold crossed, the system's pressure). LFH_OK with no budget made. Nothing wakes the host
+/// for it: call it also while no frame is drawn (every 250 ms to 1 s), or the system's pressure waits for the next
+/// frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn lfh_memory_govern() -> u32 {
+    guard(LFH_PANIC, || {
+        fault::point();
+        if !memory_thread(false) {
+            return LFH_WRONG_THREAD;
+        }
+        MEMORY.with(|m| {
+            if let Some(MemoryBudget { budget, .. }) = m.borrow().as_ref() {
+                let mut holder = LfhHolder;
+                budget.update(&holder);
+                if budget.due() {
+                    budget.govern(&mut holder);
+                }
+            }
+        });
+        LFH_OK
+    })
+}
+
+/// ABI 3 (added): what the budget saw, written to `out` (its `size` set by the caller to at least
+/// `sizeof(LfhMemoryStats)`, LFH_INVALID_ARGUMENT else); all 0 with no budget made. On the budget's thread.
+///
+/// # Safety
+/// `out` must be null or point to writable memory of at least its `size` field's bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_memory_stats(out: *mut LfhMemoryStats) -> u32 {
+    guard(LFH_PANIC, || {
+        fault::point();
+        if out.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented; the size first.
+        let size = unsafe { std::ptr::addr_of!((*out).size).read_unaligned() };
+        if (size as usize) < size_of::<LfhMemoryStats>() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        if !memory_thread(false) {
+            return LFH_WRONG_THREAD;
+        }
+        let s = MEMORY.with(|m| m.borrow().as_ref().map(|b| b.budget.stats())).unwrap_or_default();
+        let stats = LfhMemoryStats {
+            size: size_of::<LfhMemoryStats>() as u32,
+            reserved: 0,
+            budget: s.budget,
+            usage: s.usage,
+            peak: s.peak,
+            soft_limit: s.soft_limit,
+            soft_overs: s.soft_overs,
+            hard_overs: s.hard_overs,
+            released: s.released,
+            pressure_events: s.pressure_events,
+        };
+        // SAFETY: as documented (checked large enough).
+        unsafe { out.write_unaligned(stats) };
+        LFH_OK
+    })
+}
+
 /// Opens a bundle (`path`, NUL-terminated UTF-8). On success writes a view owned by the caller.
 ///
 /// # Safety
@@ -2363,6 +2547,7 @@ const _: () = {
     assert!(size_of::<Rect>() == 16);
     assert!(size_of::<LfhGlyph>() == 36);
     assert!(size_of::<LfhFrameInfo>() == 16);
+    assert!(size_of::<LfhMemoryStats>() == 72);
     assert!(size_of::<LfhFilter>() == 8);
     assert!(size_of::<LfhFilterOp>() == 68);
     assert!(size_of::<[f32; 6]>() == 24);

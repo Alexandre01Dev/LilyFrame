@@ -2858,6 +2858,12 @@ impl View {
         self.shadow_textures.release(host);
     }
 
+    /// The memory budget's releaser: the shadow textures the last frame did not draw given back (made again when
+    /// drawn); returns their pixels.
+    pub fn release_undrawn_shadows(&mut self, host: &mut dyn Host) -> u64 {
+        self.shadow_textures.release_undrawn(host)
+    }
+
     /// The shadows' textures kept and their pixels, and the names waiting to be given back to the host.
     pub fn shadow_textures_held(&self) -> (usize, u64, usize) {
         let (count, pixels) = self.shadow_textures.held();
