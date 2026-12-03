@@ -1,0 +1,129 @@
+/// Scalpel v4, a tree (v1's drawTree): the measures to choose from, the total with what makes it (a stack and its
+/// legend), and the tree's rows, each with its value, its share and its bar. A row is drawn again only when it
+/// changed; a measure clicked asks the model for it.
+include std.dom;
+include std.json as json;
+include "scalpel.moss" as s;
+include shared as m;
+import figures.{mb, pct, widthOf};
+
+fun MeasureButton(x: m.Measure): Node {
+    return <button class={s.measure(selected: x.selected, measured: x.measured)} type="button" data-measure={x.key}
+        onClick={fun(e: Event) { m.sendInput("{\"type\":\"measure\",\"key\":" + json.quote(x.key) + "}"); }}>
+        <span class={s.measureLabel}>{x.label}</span>
+        <span class={s.measureValue}>{x.text}</span>
+    </button>;
+}
+
+fun partGroup(key: String): StackPartGroup {
+    if (key == "js") { return StackPartGroup.js; }
+    if (key == "dom") { return StackPartGroup.dom; }
+    if (key == "graphics") { return StackPartGroup.graphics; }
+    if (key == "files") { return StackPartGroup.files; }
+    if (key == "stacks") { return StackPartGroup.stacks; }
+    if (key == "tables") { return StackPartGroup.tables; }
+    if (key == "code") { return StackPartGroup.code; }
+    if (key == "native") { return StackPartGroup.native; }
+    return StackPartGroup.other;
+}
+
+fun swatchGroup(key: String): SwatchGroup {
+    if (key == "js") { return SwatchGroup.js; }
+    if (key == "dom") { return SwatchGroup.dom; }
+    if (key == "graphics") { return SwatchGroup.graphics; }
+    if (key == "files") { return SwatchGroup.files; }
+    if (key == "stacks") { return SwatchGroup.stacks; }
+    if (key == "tables") { return SwatchGroup.tables; }
+    if (key == "code") { return SwatchGroup.code; }
+    if (key == "native") { return SwatchGroup.native; }
+    return SwatchGroup.other;
+}
+
+fun fillGroup(key: String): FillGroup {
+    if (key == "js") { return FillGroup.js; }
+    if (key == "dom") { return FillGroup.dom; }
+    if (key == "graphics") { return FillGroup.graphics; }
+    if (key == "files") { return FillGroup.files; }
+    if (key == "stacks") { return FillGroup.stacks; }
+    if (key == "tables") { return FillGroup.tables; }
+    if (key == "code") { return FillGroup.code; }
+    if (key == "native") { return FillGroup.native; }
+    return FillGroup.other;
+}
+
+fun StackPart(g: m.Group): Node {
+    return <span class={s.stackPart(group: partGroup(g.key))} style={{"width": widthOf(g.share)}} title={g.label}></span>;
+}
+
+fun LegendEntry(g: m.Group): Node {
+    return <span class={s.legendEntry}>
+        <span class={s.swatch(group: swatchGroup(g.key))}></span>
+        <span class={s.legendLabel}>{g.label}</span>
+        <span class={s.legendValue}>{mb(g.mb)} MB · {pct(g.share)}</span>
+    </span>;
+}
+
+fun what(): String {
+    const head = m.treeHead();
+    var text = head.about;
+    if (head.processes == 1) {
+        text = text + " · " + m.tr1("{n} process", "n", str(head.processes));
+    } else {
+        text = text + " · " + m.tr1("{n} processes", "n", str(head.processes));
+    }
+    if (head.machine != "") { text = text + " · " + head.machine; }
+    return text;
+}
+
+fun twisty(r: m.Row): String {
+    if (r.leaf) { return ""; }
+    if (r.open) { return "▾"; }
+    return "▸";
+}
+
+fun toggle(id: String) { m.sendInput("{\"type\":\"toggle\",\"id\":" + json.quote(id) + "}"); }
+
+fun RowView(r: m.Row): Node {
+    return <div class={s.row(selected: r.selected, fresh: r.isNew)} data-id={r.id} onClick={fun(e: Event) { toggle(r.id); }}>
+        <span class={s.rowWhat} style={{"padding-left": str(r.depth * 18) + "px"}}>
+            <span class={s.twisty}>{twisty(r)}</span>
+            {if (r.shortcut != null) <span class={s.kbd}>{r.shortcut}</span>}
+            <span class={s.rowLabel}>{r.label}</span>
+            {if (r.note != "") <span class={s.note}>{r.note}</span>}
+        </span>
+        <span class={s.numCol}>{r.text}</span>
+        <span class={s.numCol}>{pct(r.share)}</span>
+        <span class={s.barCol}><span class={s.fill(group: fillGroup(r.group ?? ""))} style={{"width": widthOf(r.share)}}></span></span>
+    </div>;
+}
+
+export fun TreeScreen(): Node {
+    return <div class={s.treeScreen}>
+        <div class={s.measures}>
+            {for (x in m.measures()) key(x.key) <MeasureButton x={x}/>}
+        </div>
+        <div class={s.card}>
+            <div class={s.summary}>
+                <div class={s.total}>
+                    <div class={s.big}>{m.treeHead().totalText}</div>
+                    <div class={s.what}>{what()}</div>
+                </div>
+                <div class={s.stackWrap}>
+                    <div class={s.stack}>{for (g in m.groups()) key(g.key) <StackPart g={g}/>}</div>
+                    <div class={s.legend}>{for (g in m.groups()) key(g.key) <LegendEntry g={g}/>}</div>
+                </div>
+            </div>
+        </div>
+        <div class={s.card}>
+            <div class={s.rowsHead}>
+                <span class={s.headWhat}>{m.treeHead().name}</span>
+                <span class={s.numCol}>{m.treeHead().unit}</span>
+                <span class={s.numCol}>{m.tr("share")}</span>
+                <span class={s.barCol}></span>
+            </div>
+            <div class={s.rows}>
+                {for (r in m.rows()) key(r.id) <RowView r={r}/>}
+            </div>
+        </div>
+    </div>;
+}

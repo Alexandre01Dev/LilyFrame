@@ -1,0 +1,140 @@
+/// Scalpel v4's window: the whole application, with no HTML file and no CSS file. Its screens are components
+/// (trees.fletx, tree.fletx), its look is scalpel.moss, its state is model.fletx's store; `frog build` writes the
+/// page (scalpel.html), the style sheet (scalpel.css) and the library or the JavaScript.
+///
+/// Natively: `frog build --lib v4/scalpel.fletx -o .lily/froglet --shared`, then `node tools/scalpel.cjs --window
+/// --v4`. For a browser: `frog build --target web v4 -o <folder>`.
+///
+/// Laid out here: the bar (crumbs, status, theme, language), the message, the running trees and a tree (source.fletx:
+/// the native window only), a report (reportpane.fletx), and the footer's keys, for the pane that has the keys. Built
+/// for a browser, source.web.fletx stands for source.fletx: the site follows no process and reads the files the
+/// person chooses or drops. Not yet: several panes side by side and their dragging, the toolbar, the
+/// glow, the sparklines, the tables of roles and the other screens (v1's and v3's still show those).
+include std.dom;
+include "scalpel.moss" as s;
+include shared as m;
+import source.{Screens, startSource, sourceKey, live};
+import reportpane.{ReportScreen};
+
+fun back(depth: Int) { m.sendInput("{\"type\":\"back\",\"depth\":" + str(depth) + "}"); }
+
+fun CrumbView(c: m.Crumb): Node {
+    return <span class={s.crumbBox}>
+        {if (c.depth > 0) <span class={s.sep}>›</span>}
+        <span class={s.crumb(last: c.last)} data-depth={c.depth} onClick={fun(e: Event) { if (!c.last) { back(c.depth); } }}>{c.text}</span>
+    </span>;
+}
+
+fun toneOf(tone: String): PillTone {
+    if (tone == "busy") { return PillTone.busy; }
+    if (tone == "live") { return PillTone.live; }
+    if (tone == "gone") { return PillTone.gone; }
+    if (tone == "mark") { return PillTone.mark; }
+    return PillTone.plain;
+}
+
+fun PillView(p: m.Pill): Node {
+    return <span class={s.pill(tone: toneOf(p.tone))}>{if (p.live) <span class={s.dot}></span>}{p.text}</span>;
+}
+
+fun ThemeButton(name: String, label: String): Node {
+    return <button class={s.segButton(active: m.theme() == name)} type="button" data-theme={name}
+        onClick={fun(e: Event) { m.chooseTheme(name); }}>
+        <span class={s.disc}></span><span>{m.tr(label)}</span>
+    </button>;
+}
+
+fun Header(): Node {
+    return <header class={s.header}>
+        <div class={s.top}>
+            <div class={s.brand}>Scalpel</div>
+            <div class={s.crumbs}>{for (c in m.crumbs()) key(c.depth) <CrumbView c={c}/>}</div>
+            <div class={s.status}>{for (p in m.pills()) key(p.text) <PillView p={p}/>}</div>
+            <span class={s.spacer}></span>
+            <div class={s.seg} title={m.tr("The window's theme (d)")}>
+                <ThemeButton name="auto" label="Auto"/>
+                <ThemeButton name="light" label="Light"/>
+                <ThemeButton name="dark" label="Dark"/>
+            </div>
+            <button class={s.langButton} type="button" title={m.tr("The interface's language (L)")}
+                onClick={fun(e: Event) { m.nextLang(); }}>{m.lang().toUpper()}</button>
+        </div>
+    </header>;
+}
+
+fun HintView(h: m.Hint): Node {
+    return <span class={s.hint} data-key={h.key} onClick={fun(e: Event) { press(h.key); }}><kbd class={s.kbd}>{h.key}</kbd> {h.what}</span>;
+}
+
+fun Footer(): Node {
+    return <footer class={s.footer}>
+        <div class={s.keys}>{for (h in m.hints()) key(h.key) <HintView h={h}/>}</div>
+    </footer>;
+}
+
+/// A key, typed or clicked in the footer: the theme is the page's own, the others are the model's.
+fun press(name: String) {
+    if (name == "d") {
+        m.nextTheme();
+        return;
+    }
+    if (name == "p" && live() && m.screen() == "trees") {
+        const field = document.getElementById("pid");
+        if (field != null) {
+            const input: Element = field;
+            input.focus();
+            return;
+        }
+    }
+    sourceKey(name);
+}
+
+fun keyName(k: String): String {
+    if (k == "ArrowUp") { return "up"; }
+    if (k == "ArrowDown") { return "down"; }
+    if (k == "ArrowLeft") { return "left"; }
+    if (k == "ArrowRight") { return "right"; }
+    if (k == "Enter") { return "enter"; }
+    if (k == "Escape") { return "escape"; }
+    if (k == " ") { return "space"; }
+    if (k == "PageUp") { return "pageup"; }
+    if (k == "PageDown") { return "pagedown"; }
+    if (k == "Home") { return "home"; }
+    if (k == "End") { return "end"; }
+    if (k == "Backspace") { return "backspace"; }
+    if (k == "Tab") { return "tab"; }
+    if (k.length == 1) { return k; }
+    return "";
+}
+
+fun onKey(e: Event) {
+    const target = e.target;
+    if (target != null) {
+        if (target.tagName == "INPUT") { return; }
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) { return; }
+    const name = keyName(e.key);
+    if (name == "") { return; }
+    e.preventDefault();
+    press(name);
+}
+
+export fun App(): Node {
+    effect { document.documentElement.setAttribute("data-theme", m.shownTheme()); }
+    effect { document.documentElement.setAttribute("lang", m.lang()); }
+    return <div class={s.page}>
+        <Header/>
+        <main class={s.main}>
+            {if (m.message() != "") <div class={s.message}>{m.message()}</div>}
+            <Screens/>
+            <ReportScreen/>
+        </main>
+        <Footer/>
+    </div>;
+}
+
+export fun start() {
+    document.body.append(App());
+    document.addEventListener("keydown", onKey);
+    startSource();
+}

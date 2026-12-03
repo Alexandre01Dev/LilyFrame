@@ -1,0 +1,212 @@
+/// Scalpel v4's model: what the main process sends (main.cjs, the model in tools/scalpel-ui.cjs), read into typed
+/// records, and the window's shared state as a store. Each field is a state of its own, set only when what it holds
+/// changed, so that a new sample rewrites the figures that moved and nothing else.
+///
+/// The main process sends `view` ({pane, seq, view}), `tiles`, `theme` and `lang` as JSON text, as it sends v1 its
+/// objects and v3 the same text; the window sends back `input` ({pane, input}: a key's name or an object), `theme`
+/// and `ready`.
+include std.dom;
+include std.json as json;
+
+// ---- What the main process sends. ----
+
+export record Status { busy: Bool, at: String?, auto: Bool, every: Int, mark: String?, gone: Bool }
+
+export record TreeItem {
+    index: Int, n: Int, kind: String, kindLabel: String, native: Bool?, unbound: Bool?, pid: Int, name: String,
+    label: String, processes: Int, rss: Float, ram: Float?, total: Float?, cpu: Float?, selected: Bool
+}
+
+export record Trees {
+    listed: Bool, forCompare: String?, typing: String?, items: List<TreeItem>, cpu: Bool, promptSelected: Bool
+}
+
+export record Measure { key: String, label: String, text: String, whole: String, selected: Bool, measured: Bool }
+
+export record Group { key: String, label: String, mb: Float, share: Float }
+
+export record Row {
+    id: String, depth: Int, label: String, note: String, kind: String, group: String?, pid: Int?, mb: Float,
+    text: String, share: Float, deltaText: String?, isNew: Bool, open: Bool, leaf: Bool, selected: Bool, shortcut: Int?
+}
+
+export record Tree {
+    name: String, pid: Int, kind: String, kindLabel: String, label: String, gone: Bool, measure: String, unit: String,
+    about: String, measured: Bool, measures: List<Measure>, machine: String, total: Float, totalText: String,
+    processes: Int, groups: List<Group>, rows: List<Row>
+}
+
+export record View {
+    screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
+    trees: Trees?, tree: Tree?
+}
+
+export record ViewMessage { pane: Int, seq: Int, view: View }
+export record Tiles { focused: Int, panes: List<Int> }
+export record Theme { theme: String, system: String }
+export record Lang { lang: String, langs: List<String>, names: Map<String, String>, dict: Map<String, String> }
+
+// ---- What the screens show: the view's parts that are not lists, as small records compared as a whole. ----
+
+export record TreesHead { listed: Bool, forCompare: String, cpu: Bool, promptSelected: Bool, count: Int }
+
+export record TreeHead {
+    name: String, kindLabel: String, measure: String, unit: String, about: String, measured: Bool, machine: String,
+    totalText: String, processes: Int, gone: Bool
+}
+
+export record Crumb { depth: Int, text: String, last: Bool }
+export record Pill { text: String, tone: String, live: Bool }
+export record Hint { key: String, what: String }
+
+store {
+    screen: String = ""
+    crumbs: List<Crumb> = []
+    pills: List<Pill> = []
+    message: String = ""
+    hints: List<Hint> = []
+    treesHead: TreesHead = TreesHead(listed: false, forCompare: "", cpu: false, promptSelected: false, count: 0)
+    items: List<TreeItem> = []
+    treeHead: TreeHead = TreeHead(name: "", kindLabel: "", measure: "", unit: "", about: "", measured: false, machine: "", totalText: "", processes: 0, gone: false)
+    measures: List<Measure> = []
+    groups: List<Group> = []
+    rows: List<Row> = []
+    theme: String = "auto"
+    systemTheme: String = "light"
+    lang: String = "en"
+    langs: List<String> = []
+    words: Map<String, String> = {}
+    focused: Int = 1
+    paneCount: Int = 1
+}
+
+// ---- The window's words, in the model's language. ----
+
+/// The text in the window's language (the text itself when the language has no word for it).
+export fun tr(text: String): String { return words().get(text, text); }
+
+/// A text with one name filled: tr1("sampled {at}", "at", "12:00:01").
+export fun tr1(text: String, name: String, value: String): String {
+    return tr(text).replace("{" + name + "}", value);
+}
+
+// ---- Reading what arrives. ----
+
+/// Sets a list only when what it would show differs: a sample that changes nothing rewrites nothing.
+fun sameText(a: String, b: String): Bool { return a == b; }
+
+export fun applyView(text: String) {
+    const message = json.decode<ViewMessage>(text);
+    if (message.pane != focused()) { return; }
+    const v = message.view;
+    setScreen(v.screen);
+    setMessage(v.message ?? "");
+
+    var crumbList: List<Crumb> = [];
+    var depth = 0;
+    for (c in v.crumbs) {
+        crumbList.add(Crumb(depth: depth, text: c, last: depth == v.crumbs.length - 1));
+        depth += 1;
+    }
+    if (!sameText(str(crumbList), str(crumbs()))) { setCrumbs(crumbList); }
+
+    var pillList: List<Pill> = [];
+    const st = v.status;
+    const at = st.at ?? "";
+    const mark = st.mark ?? "";
+    if (st.busy) {
+        pillList.add(Pill(text: tr("sampling"), tone: "busy", live: true));
+    } else if (at != "" && v.screen != "trees") {
+        pillList.add(Pill(text: tr1("sampled {at}", "at", at), tone: "plain", live: false));
+    }
+    if (st.gone) { pillList.add(Pill(text: tr("gone"), tone: "gone", live: false)); }
+    if (st.auto && v.screen != "trees") {
+        pillList.add(Pill(text: tr1("every {n} s", "n", str(st.every)), tone: "live", live: true));
+    }
+    if (mark != "" && v.screen != "trees") {
+        pillList.add(Pill(text: tr1("mark {at}", "at", mark), tone: "mark", live: false));
+    }
+    if (!sameText(str(pillList), str(pills()))) { setPills(pillList); }
+
+    var hintList: List<Hint> = [];
+    for (k in v.keys) {
+        if (k.length >= 2) { hintList.add(Hint(key: k[0], what: k[1])); }
+    }
+    if (!sameText(str(hintList), str(hints()))) { setHints(hintList); }
+
+    const t = v.trees;
+    if (t != null) {
+        const trees: Trees = t;
+        setTreesHead(TreesHead(listed: trees.listed, forCompare: trees.forCompare ?? "", cpu: trees.cpu,
+            promptSelected: trees.promptSelected, count: trees.items.length));
+        setItems(trees.items);
+    }
+    const one = v.tree;
+    if (one != null) {
+        const tree: Tree = one;
+        setTreeHead(TreeHead(name: tree.name, kindLabel: tree.kindLabel, measure: tree.measure, unit: tree.unit,
+            about: tree.about, measured: tree.measured, machine: tree.machine, totalText: tree.totalText,
+            processes: tree.processes, gone: tree.gone));
+        setMeasures(tree.measures);
+        setGroups(tree.groups);
+        setRows(tree.rows);
+    }
+}
+
+export fun applyTiles(text: String) {
+    const tiles = json.decode<Tiles>(text);
+    setFocused(tiles.focused);
+    setPaneCount(tiles.panes.length);
+}
+
+export fun applyTheme(text: String) {
+    const t = json.decode<Theme>(text);
+    setTheme(t.theme);
+    setSystemTheme(t.system);
+}
+
+export fun applyLang(text: String) {
+    const l = json.decode<Lang>(text);
+    setLang(l.lang);
+    setLangs(l.langs);
+    setWords(l.dict);
+}
+
+/// The theme the page shows: the one chosen, or the system's.
+export fun shownTheme(): String {
+    if (theme() == "auto") { return systemTheme(); }
+    return theme();
+}
+
+// ---- What the window sends back. ----
+
+/// An input to the focused pane's model: a JSON value (a key's name as a JSON string, or an object).
+export fun sendInput(input: String) {
+    send("input", "{\"pane\":" + str(focused()) + ",\"input\":" + input + "}");
+}
+
+export fun sendKey(key: String) { sendInput(json.quote(key)); }
+
+export fun chooseTheme(name: String) {
+    setTheme(name);
+    send("theme", json.quote(name));
+}
+
+export fun nextTheme() {
+    if (theme() == "auto") {
+        chooseTheme("light");
+    } else if (theme() == "light") {
+        chooseTheme("dark");
+    } else {
+        chooseTheme("auto");
+    }
+}
+
+/// The language after the one shown, asked of the model (which sends its words back).
+export fun nextLang() {
+    const all = langs();
+    if (all.length < 2) { return; }
+    var at = all.indexOf(lang());
+    if (at < 0) { at = 0; }
+    sendInput("{\"type\":\"lang\",\"lang\":" + json.quote(all[(at + 1) % all.length]) + "}");
+}

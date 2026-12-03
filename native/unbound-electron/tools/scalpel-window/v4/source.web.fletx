@@ -1,0 +1,58 @@
+/// Scalpel v4 as a site: source.fletx's part in a browser. A page reaches no process, so nothing here is live: the
+/// screens of running trees are not compiled in, and what the site shows is a report of the files the person chooses
+/// or drops, read in the page by Scalpel's reader (tools/scalpel-report, Froglet compiled to JavaScript with the
+/// rest). No file leaves the page.
+///
+/// The page runtime reads the files (an `<input type="file" data-froglet-files>`, a drop on `data-froglet-drop`) and
+/// hands each as a `file` message ({name, text}), then `files` with their count; `file-refused` names one it did not
+/// read (larger than the reader takes).
+include std.dom;
+include std.json as json;
+include "scalpel.moss" as s;
+include shared as m;
+include reportpane as report;
+include scalpel_report as reader;
+
+record Dropped { name: String, text: String }
+
+var names: List<String> = [];
+var texts: List<String> = [];
+
+store {
+    refused: String = ""
+}
+
+/// False: this build follows no process.
+export fun live(): Bool { return false; }
+
+/// What stands where the live screens are natively: the place to choose or drop files.
+export fun Screens(): Node {
+    return <div class={s.drop} data-froglet-drop="1">
+        <span>{m.tr("Drop a report's files here (a trace, logs, a memory report), or choose them")}</span>
+        <input class={s.pick} type="file" multiple data-froglet-files="1" aria-label={m.tr("Choose files")}/>
+        {if (refused() != "") <span data-refused="1">{m.tr1("Not read (too large): {name}", "name", refused())}</span>}
+    </div>;
+}
+
+export fun startSource() {
+    m.setScreen("report");
+    onMessage(fun(channel: String, payload: String) {
+        if (channel == "file") {
+            const file = json.decode<Dropped>(payload);
+            names.add(file.name);
+            texts.add(file.text);
+        }
+        if (channel == "file-refused") { setRefused(payload); }
+        if (channel == "files") {
+            if (names.length > 0) {
+                setRefused("");
+                report.showReport(reader.read(names, texts));
+            }
+            names = [];
+            texts = [];
+        }
+    });
+}
+
+/// A key the source takes: none in a browser.
+export fun sourceKey(name: String) { }

@@ -1,0 +1,186 @@
+/// Scalpel v4, a report: what Scalpel's reader (tools/scalpel-report, `read(names, texts)`) made of some files, as
+/// its JSON says it: files, notes, and sections of sentences, tables and series, each with the places it comes from.
+/// The pane knows nothing of where the JSON comes from: the main process sends it natively (channel `report`), the
+/// site reads the files itself (source.web.fletx).
+///
+/// Not drawn yet: a series' curve (its first, highest and last values are written), the time line of a capture, the
+/// line a statement comes from shown under the bar (its place is written beside it).
+include std.dom;
+include std.json as json;
+include "scalpel.moss" as s;
+include shared as m;
+
+export record Ref { file: Int, line: Int }
+export record FileInfo { name: String, kind: String, size: Int, lines: Int }
+export record Note { level: String, text: String, file: Int, line: Int }
+export record Statement { text: String, tone: String, refs: List<Ref> }
+export record TableRow { cells: List<String>, share: Int, tone: String, depth: Int, refs: List<Ref> }
+export record Table { title: String, columns: List<String>, numeric: List<Bool>, more: String, rows: List<TableRow> }
+export record Series { name: String, first: String, highest: String, last: String, change: String, refs: List<Ref> }
+export record Section { id: String, title: String, statements: List<Statement>, tables: List<Table>, series: List<Series> }
+export record Report {
+    version: Int, title: String, subtitle: String, files: List<FileInfo>, notes: List<Note>, sections: List<Section>
+}
+
+store {
+    shown: Bool = false
+    title: String = ""
+    subtitle: String = ""
+    files: List<FileInfo> = []
+    notes: List<Note> = []
+    sections: List<Section> = []
+}
+
+/// Shows the report this JSON says (the reader's `read`); an empty text shows none.
+export fun showReport(text: String) {
+    if (text == "") {
+        setShown(false);
+        return;
+    }
+    const report = json.decode<Report>(text);
+    setTitle(report.title);
+    setSubtitle(report.subtitle);
+    setFiles(report.files);
+    setNotes(report.notes);
+    setSections(report.sections);
+    setShown(true);
+}
+
+/// Where a sentence or a row comes from: "trace.json:12, logs.txt", at most three places.
+fun places(refs: List<Ref>): String {
+    var out = "";
+    var count = 0;
+    for (r in refs) {
+        if (count == 3) {
+            out = out + "…";
+            break;
+        }
+        var name = "";
+        if (r.file >= 0 && r.file < files().length) { name = files()[r.file].name; }
+        if (name != "") {
+            if (out != "") { out = out + ", "; }
+            out = out + name;
+            if (r.line > 0) { out = out + ":" + str(r.line); }
+            count += 1;
+        }
+    }
+    return out;
+}
+
+fun statementTone(tone: String): StatementTone {
+    if (tone == "error") { return StatementTone.error; }
+    if (tone == "warning") { return StatementTone.warning; }
+    if (tone == "debug") { return StatementTone.debug; }
+    return StatementTone.info;
+}
+
+fun rowTone(tone: String): TableRowTone {
+    if (tone == "error") { return TableRowTone.error; }
+    if (tone == "warning") { return TableRowTone.warning; }
+    if (tone == "debug") { return TableRowTone.debug; }
+    return TableRowTone.info;
+}
+
+fun barWidth(share: Int): String {
+    var per = share;
+    if (per < 0) { per = 0; }
+    if (per > 1000) { per = 1000; }
+    return str(per / 10) + "." + str(per % 10) + "%";
+}
+
+fun StatementView(st: Statement): Node {
+    return <div class={s.statement(tone: statementTone(st.tone))}>
+        <span>{st.text}</span>
+        <span class={s.refs}>{places(st.refs)}</span>
+    </div>;
+}
+
+fun CellView(text: String, numeric: Bool, depth: Int): Node {
+    return <span class={s.cell(numeric: numeric)} style={{"padding-left": str(depth * 14) + "px"}} title={text}>{text}</span>;
+}
+
+fun isNumeric(table: Table, column: Int): Bool {
+    if (column < table.numeric.length) { return table.numeric[column]; }
+    return false;
+}
+
+fun cellDepth(row: TableRow, column: Int): Int {
+    if (column == 0) { return row.depth; }
+    return 0;
+}
+
+fun columnsOf(count: Int): List<Int> {
+    var out: List<Int> = [];
+    var i = 0;
+    while (i < count) {
+        out.add(i);
+        i += 1;
+    }
+    return out;
+}
+
+fun RowView(table: Table, row: TableRow): Node {
+    return <div class={s.tableRow(tone: rowTone(row.tone))}>
+        {for (c in columnsOf(row.cells.length)) key(c) <CellView text={row.cells[c]} numeric={isNumeric(table, c)} depth={cellDepth(row, c)}/>}
+        {if (row.share >= 0) <span class={s.barCol}><span class={s.fill} style={{"width": barWidth(row.share)}}></span></span>}
+    </div>;
+}
+
+fun TableView(table: Table): Node {
+    return <div class={s.list}>
+        <div class={s.tableTitle}>{table.title}</div>
+        <div class={s.tableHead}>
+            {for (c in columnsOf(table.columns.length)) key(c) <CellView text={table.columns[c]} numeric={isNumeric(table, c)} depth={0}/>}
+        </div>
+        {for (row in table.rows) <RowView table={table} row={row}/>}
+        {if (table.more != "") <div class={s.more}>{table.more}</div>}
+    </div>;
+}
+
+fun SeriesView(series: Series): Node {
+    return <div class={s.tableRow}>
+        <span class={s.cell}>{series.name}</span>
+        <span class={s.cell(numeric: true)}>{series.first}</span>
+        <span class={s.cell(numeric: true)}>{series.highest}</span>
+        <span class={s.cell(numeric: true)}>{series.last}</span>
+        <span class={s.cell(numeric: true)}>{series.change}</span>
+    </div>;
+}
+
+fun SectionView(sec: Section): Node {
+    return <section class={s.card} data-section={sec.id}>
+        <div class={s.cardTitle}>{sec.title}</div>
+        <div class={s.reportBody}>
+            {for (st in sec.statements) <StatementView st={st}/>}
+            {for (table in sec.tables) <TableView table={table}/>}
+            {if (sec.series.length > 0) <div class={s.tableHead}>
+                <span class={s.cell}>{m.tr("Series")}</span>
+                <span class={s.cell(numeric: true)}>{m.tr("first")}</span>
+                <span class={s.cell(numeric: true)}>{m.tr("highest")}</span>
+                <span class={s.cell(numeric: true)}>{m.tr("last")}</span>
+                <span class={s.cell(numeric: true)}>{m.tr("change")}</span>
+            </div>}
+            {for (series in sec.series) <SeriesView series={series}/>}
+        </div>
+    </section>;
+}
+
+fun NoteView(note: Note): Node {
+    return <div class={s.statement(tone: statementTone(note.level))}><span>{note.text}</span></div>;
+}
+
+fun FileChip(file: FileInfo): Node {
+    return <span class={s.chip} title={file.kind}>{file.name} · {file.lines} {m.tr("lines")}</span>;
+}
+
+/// The report shown, or nothing while there is none.
+export fun ReportScreen(): Node {
+    return <div class={s.reportScreen} data-pane="report" hidden={!shown()}>
+        <section class={s.card}>
+            <div class={s.cardTitle}><span>{title()}</span><span class={s.sub}>{subtitle()}</span></div>
+            <div class={s.chips}>{for (f in files()) key(f.name) <FileChip file={f}/>}</div>
+            {if (notes().length > 0) <div class={s.reportBody}>{for (n in notes()) <NoteView note={n}/>}</div>}
+        </section>
+        {for (sec in sections()) key(sec.id) <SectionView sec={sec}/>}
+    </div>;
+}

@@ -1,0 +1,37 @@
+/// Scalpel v4, where what the window shows comes from. Natively (this file): the main process, which samples the
+/// running trees and reads the files it is asked to open; the page reaches neither a process nor a file.
+/// In a browser, source.web.fletx stands for this file: no process, the person's files read in the page.
+include std.dom;
+include shared as m;
+include reportpane as report;
+import trees.{TreesScreen};
+import tree.{TreeScreen};
+
+/// True where the window follows running processes.
+export fun live(): Bool { return true; }
+
+fun other(): Bool { return m.screen() != "" && m.screen() != "trees" && m.screen() != "tree" && m.screen() != "report"; }
+
+/// The screens of what runs: the trees, a tree, and a word for those v4 does not lay out yet.
+export fun Screens(): Node {
+    return <div>
+        {if (m.screen() == "trees") <TreesScreen/>}
+        {if (m.screen() == "tree") <TreeScreen/>}
+        {if (other()) <div data-screen="other">{m.tr("Not laid out by scalpel v4 yet")}</div>}
+    </div>;
+}
+
+/// Listens to the main process.
+export fun startSource() {
+    onMessage(fun(channel: String, payload: String) {
+        if (channel == "view") { m.applyView(payload); }
+        if (channel == "tiles") { m.applyTiles(payload); }
+        if (channel == "theme") { m.applyTheme(payload); }
+        if (channel == "lang") { m.applyLang(payload); }
+        if (channel == "report") { report.showReport(payload); }
+    });
+    send("ready", "");
+}
+
+/// A key the source takes: natively every key is the main process's.
+export fun sourceKey(name: String) { m.sendKey(name); }

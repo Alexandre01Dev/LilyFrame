@@ -1,0 +1,1049 @@
+// Scalpel v4's look, in typed MOSS: every element of the window's components (scalpel.fletx, trees.fletx,
+// tree.fletx) takes one style by name, with its variants as arguments. The colours are v1's style sheet's, light and
+// dark; the dark ones are each style's @dark block (the root says the theme in data-theme, or the system does).
+//
+// What v1's sheet does that typed MOSS has no form for is not here: borders on one side, the scrollbars, the pane's
+// glow, what an element takes from its ancestor's state (docs/moss-scalpel-gap.md).
+
+tokens {
+    color.bg: #f5f6f8
+    color.panel: #ffffff
+    color.panel2: #f9fafb
+    color.text: #1b2130
+    color.muted: #6a7386
+    color.faint: #9aa2b2
+    color.line: #e4e7ec
+    color.line2: #eef0f3
+    color.accent: #3d63dd
+    color.accentSoft: #e8eefc
+    color.sel: #dfe7fb
+    color.track: #eef0f4
+    color.up: #c2412d
+    color.warnBg: #fff6e0
+    color.warn: #8a5a00
+
+    dark.bg: #14161b
+    dark.panel: #1c1f26
+    dark.panel2: #20242c
+    dark.text: #e6e9ef
+    dark.muted: #9aa3b5
+    dark.faint: #6d7586
+    dark.line: #2d323c
+    dark.line2: #262a33
+    dark.accent: #7b9bff
+    dark.accentSoft: #263255
+    dark.sel: #2a3557
+    dark.track: #262a33
+    dark.up: #ff8a73
+    dark.warnBg: #3a2f14
+    dark.warn: #f3c86b
+
+    font.ui: system-ui, "Segoe UI", Roboto, sans-serif
+    font.mono: "SF Mono", Menlo, Monaco, Consolas, monospace
+}
+
+// ---- The page. ----
+
+style page {
+    display: flex
+    direction: column
+    height: 100vh
+    background: color.bg
+    color: color.text
+    font-family: font.ui
+    font-size: 13px
+    line-height: 1.4
+    @dark {
+        background: dark.bg
+        color: dark.text
+    }
+}
+
+style header {
+    display: flex
+    direction: column
+    background: color.panel
+    border: 1px solid color.line
+    @dark {
+        background: dark.panel
+        border: 1px solid dark.line
+    }
+}
+
+style top {
+    display: flex
+    direction: row
+    align: center
+    gap: 12px
+    height: 44px
+    padding: 0 14px
+}
+
+style brand {
+    display: flex
+    align: center
+    gap: 8px
+    font-weight: 700
+    font-size: 15px
+}
+
+style crumbs {
+    display: flex
+    direction: row
+    align: center
+    gap: 6px
+    grow: 1
+    min-width: 0
+    overflow: hidden
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style crumbBox {
+    display: flex
+    direction: row
+    align: center
+    gap: 6px
+}
+
+style sep {
+    color: color.faint
+    @dark { color: dark.faint }
+}
+
+style crumb {
+    padding: 2px 6px
+    radius: 5px
+    cursor: pointer
+    :hover {
+        background: color.line2
+        color: color.text
+    }
+    @dark {
+        :hover {
+            background: dark.line2
+            color: dark.text
+        }
+    }
+    variant last {
+        color: color.text
+        font-weight: 600
+        cursor: default
+        :hover { background: color.panel }
+        @dark {
+            color: dark.text
+            :hover { background: dark.panel }
+        }
+    }
+}
+
+style status {
+    display: flex
+    direction: row
+    align: center
+    gap: 6px
+}
+
+style pill {
+    display: flex
+    direction: row
+    align: center
+    gap: 5px
+    font-size: 12px
+    padding: 2px 9px
+    radius: 999px
+    background: color.line2
+    color: color.muted
+    @dark {
+        background: dark.line2
+        color: dark.muted
+    }
+    variant tone: plain | busy | live | gone | mark {
+        busy {
+            background: color.accentSoft
+            color: color.accent
+            @dark {
+                background: dark.accentSoft
+                color: dark.accent
+            }
+        }
+        live {
+            background: color.accentSoft
+            color: color.accent
+            @dark {
+                background: dark.accentSoft
+                color: dark.accent
+            }
+        }
+        gone {
+            background: color.up
+            color: #ffffff
+            @dark { background: dark.up }
+        }
+        mark {
+            background: color.warnBg
+            color: color.warn
+            @dark {
+                background: dark.warnBg
+                color: dark.warn
+            }
+        }
+    }
+}
+
+style dot {
+    width: 6px
+    height: 6px
+    radius: 3px
+    background: color.accent
+    @dark { background: dark.accent }
+}
+
+style spacer {
+    grow: 1
+}
+
+style seg {
+    display: flex
+    direction: row
+    height: 24px
+    border: 1px solid color.line
+    radius: 6px
+    overflow: hidden
+    @dark { border: 1px solid dark.line }
+}
+
+style segButton {
+    display: flex
+    direction: row
+    align: center
+    gap: 5px
+    padding: 0 9px
+    font-size: 12px
+    background: color.panel
+    color: color.muted
+    cursor: pointer
+    @dark {
+        background: dark.panel
+        color: dark.muted
+    }
+    variant active {
+        background: color.accentSoft
+        color: color.accent
+        font-weight: 600
+        @dark {
+            background: dark.accentSoft
+            color: dark.accent
+        }
+    }
+}
+
+style disc {
+    width: 8px
+    height: 8px
+    radius: 4px
+    background: color.faint
+    @dark { background: dark.faint }
+}
+
+style langButton {
+    height: 24px
+    padding: 0 9px
+    font-size: 12px
+    font-weight: 600
+    background: color.panel
+    color: color.muted
+    border: 1px solid color.line
+    radius: 6px
+    cursor: pointer
+    :hover { color: color.text }
+    @dark {
+        background: dark.panel
+        color: dark.muted
+        border: 1px solid dark.line
+        :hover { color: dark.text }
+    }
+}
+
+style main {
+    display: flex
+    direction: column
+    grow: 1
+    min-height: 0
+    overflow: auto
+    padding: 14px 18px 18px 18px
+}
+
+style message {
+    padding: 8px 12px
+    margin: 0 0 12px 0
+    radius: 8px
+    background: color.warnBg
+    color: color.warn
+    @dark {
+        background: dark.warnBg
+        color: dark.warn
+    }
+}
+
+// ---- A card, and the running trees. ----
+
+style card {
+    display: flex
+    direction: column
+    background: color.panel
+    border: 1px solid color.line
+    radius: 10px
+    margin: 0 0 12px 0
+    @dark {
+        background: dark.panel
+        border: 1px solid dark.line
+    }
+}
+
+style cardTitle {
+    display: flex
+    direction: row
+    align: baseline
+    gap: 8px
+    padding: 10px 14px 0 14px
+    font-weight: 600
+}
+
+style sub {
+    font-weight: 400
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style cardBody {
+    display: flex
+    direction: column
+    padding: 8px 0 0 0
+}
+
+style list {
+    display: flex
+    direction: column
+}
+
+style empty {
+    padding: 18px 14px
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style item {
+    display: flex
+    direction: row
+    align: center
+    gap: 10px
+    height: 34px
+    padding: 0 14px
+    cursor: pointer
+    :hover { background: color.panel2 }
+    @dark {
+        :hover { background: dark.panel2 }
+    }
+    variant selected {
+        background: color.sel
+        :hover { background: color.sel }
+        @dark {
+            background: dark.sel
+            :hover { background: dark.sel }
+        }
+    }
+}
+
+style itemN {
+    width: 14px
+    text-align: right
+    font-family: font.mono
+    font-size: 11px
+    color: color.faint
+    @dark { color: dark.faint }
+}
+
+style kind {
+    display: flex
+    direction: row
+    align: center
+    gap: 4px
+    width: 96px
+}
+
+style badge {
+    padding: 1px 7px
+    radius: 4px
+    font-size: 11px
+    font-weight: 600
+    color: #ffffff
+    background: #5f6f86
+    variant kind: pid | electron | froglight | unbound | chromium | picked {
+        electron { background: #7c4ddb }
+        froglight { background: #12a07a }
+        unbound { background: #3d63dd }
+        chromium { background: #c2560f }
+        picked { background: #b5651d }
+    }
+}
+
+style name {
+    font-weight: 600
+    ellipsis: true
+}
+
+style label {
+    grow: 1
+    min-width: 0
+    ellipsis: true
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style procs {
+    width: 110px
+    text-align: right
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style num {
+    font-family: font.mono
+    font-weight: 600
+    color: color.text
+    @dark { color: dark.text }
+}
+
+style cpu {
+    width: 64px
+    text-align: right
+    font-family: font.mono
+    font-size: 12px
+}
+
+style mem {
+    display: flex
+    direction: row
+    justify: flex-end
+    align: baseline
+    gap: 6px
+    width: 150px
+}
+
+style memValue {
+    font-family: font.mono
+    font-size: 12px
+    font-weight: 600
+}
+
+style rss {
+    font-size: 10px
+    color: color.faint
+    @dark { color: dark.faint }
+}
+
+style whole {
+    font-family: font.mono
+    font-size: 11px
+    color: #b5651d
+    @dark { color: #e8a15a }
+}
+
+style tool {
+    display: flex
+    direction: row
+    align: center
+    gap: 6px
+    height: 26px
+    padding: 0 10px
+    background: color.panel
+    color: color.text
+    border: 1px solid color.line
+    radius: 6px
+    cursor: pointer
+    :hover { border: 1px solid color.faint }
+    @dark {
+        background: dark.panel
+        color: dark.text
+        border: 1px solid dark.line
+        :hover { border: 1px solid dark.faint }
+    }
+}
+
+style pidRow {
+    display: flex
+    direction: row
+    align: center
+    gap: 8px
+    padding: 10px 14px 12px 14px
+    variant selected {
+        background: color.sel
+        @dark { background: dark.sel }
+    }
+}
+
+style muted {
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style pidInput {
+    width: 90px
+    height: 26px
+    padding: 0 8px
+    font-family: font.mono
+    background: color.panel
+    color: color.text
+    border: 1px solid color.line
+    radius: 6px
+    :focus { border: 1px solid color.accent }
+    @dark {
+        background: dark.panel
+        color: dark.text
+        border: 1px solid dark.line
+        :focus { border: 1px solid dark.accent }
+    }
+}
+
+// ---- A tree. ----
+
+style treeScreen {
+    display: flex
+    direction: column
+}
+
+style measures {
+    display: flex
+    direction: row
+    wrap: wrap
+    gap: 6px
+    margin: 0 0 12px 0
+}
+
+style measure {
+    display: flex
+    direction: column
+    gap: 2px
+    padding: 6px 12px
+    background: color.panel
+    color: color.text
+    border: 1px solid color.line
+    radius: 8px
+    cursor: pointer
+    opacity: 0.6
+    :hover { border: 1px solid color.faint }
+    @dark {
+        background: dark.panel
+        color: dark.text
+        border: 1px solid dark.line
+        :hover { border: 1px solid dark.faint }
+    }
+    variant measured {
+        opacity: 1
+    }
+    variant selected {
+        background: color.accentSoft
+        border: 1px solid color.accent
+        @dark {
+            background: dark.accentSoft
+            border: 1px solid dark.accent
+        }
+    }
+}
+
+style measureLabel {
+    font-size: 11px
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style measureValue {
+    font-family: font.mono
+    font-weight: 600
+}
+
+style summary {
+    display: flex
+    direction: row
+    align: center
+    gap: 22px
+    padding: 14px
+}
+
+style total {
+    display: flex
+    direction: column
+}
+
+style big {
+    font-size: 26px
+    font-weight: 700
+    line-height: 1.1
+}
+
+style what {
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style stackWrap {
+    display: flex
+    direction: column
+    grow: 1
+    min-width: 0
+}
+
+style stack {
+    display: flex
+    direction: row
+    height: 16px
+    radius: 5px
+    overflow: hidden
+    background: color.track
+    @dark { background: dark.track }
+}
+
+style stackPart {
+    height: 16px
+    background: #a0a7b4
+    @dark { background: #737b8a }
+    variant group: other | native | js | dom | graphics | files | stacks | tables | code {
+        native {
+            background: #2f6fe0
+            @dark { background: #64a0ff }
+        }
+        js {
+            background: #e08a00
+            @dark { background: #f5a524 }
+        }
+        dom {
+            background: #7c4ddb
+            @dark { background: #a585ff }
+        }
+        graphics {
+            background: #12a07a
+            @dark { background: #3fd0a4 }
+        }
+        files {
+            background: #0f97b5
+            @dark { background: #3cc4e2 }
+        }
+        stacks {
+            background: #d3437d
+            @dark { background: #ff74aa }
+        }
+        tables {
+            background: #6a9a12
+            @dark { background: #a6d64a }
+        }
+        code {
+            background: #5f6f86
+            @dark { background: #93a3bb }
+        }
+    }
+}
+
+style legend {
+    display: flex
+    direction: row
+    wrap: wrap
+    gap: 4px 16px
+    margin: 9px 0 0 0
+}
+
+style legendEntry {
+    display: flex
+    direction: row
+    align: center
+    gap: 5px
+}
+
+style swatch {
+    width: 9px
+    height: 9px
+    radius: 2px
+    background: #a0a7b4
+    @dark { background: #737b8a }
+    variant group: other | native | js | dom | graphics | files | stacks | tables | code {
+        native {
+            background: #2f6fe0
+            @dark { background: #64a0ff }
+        }
+        js {
+            background: #e08a00
+            @dark { background: #f5a524 }
+        }
+        dom {
+            background: #7c4ddb
+            @dark { background: #a585ff }
+        }
+        graphics {
+            background: #12a07a
+            @dark { background: #3fd0a4 }
+        }
+        files {
+            background: #0f97b5
+            @dark { background: #3cc4e2 }
+        }
+        stacks {
+            background: #d3437d
+            @dark { background: #ff74aa }
+        }
+        tables {
+            background: #6a9a12
+            @dark { background: #a6d64a }
+        }
+        code {
+            background: #5f6f86
+            @dark { background: #93a3bb }
+        }
+    }
+}
+
+style legendLabel {
+    color: color.text
+    @dark { color: dark.text }
+}
+
+style legendValue {
+    font-family: font.mono
+    font-size: 11px
+    color: color.faint
+    @dark { color: dark.faint }
+}
+
+style rowsHead {
+    display: flex
+    direction: row
+    align: center
+    gap: 10px
+    height: 28px
+    padding: 0 14px
+    font-size: 11px
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style headWhat {
+    grow: 1
+    min-width: 0
+    font-weight: 600
+    ellipsis: true
+}
+
+style rows {
+    display: flex
+    direction: column
+}
+
+style row {
+    display: flex
+    direction: row
+    align: center
+    gap: 10px
+    height: 26px
+    padding: 0 14px
+    cursor: pointer
+    :hover { background: color.panel2 }
+    @dark {
+        :hover { background: dark.panel2 }
+    }
+    variant selected {
+        background: color.sel
+        :hover { background: color.sel }
+        @dark {
+            background: dark.sel
+            :hover { background: dark.sel }
+        }
+    }
+    variant fresh {
+        font-weight: 600
+    }
+}
+
+style rowWhat {
+    display: flex
+    direction: row
+    align: center
+    grow: 1
+    min-width: 0
+    overflow: hidden
+}
+
+style twisty {
+    width: 18px
+    shrink: 0
+    text-align: center
+    font-size: 13px
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style rowLabel {
+    ellipsis: true
+}
+
+style note {
+    margin: 0 0 0 8px
+    font-size: 11px
+    color: color.faint
+    @dark { color: dark.faint }
+}
+
+style numCol {
+    width: 84px
+    shrink: 0
+    text-align: right
+    font-family: font.mono
+    font-size: 12px
+}
+
+style barCol {
+    display: flex
+    direction: row
+    width: 160px
+    shrink: 0
+    height: 8px
+    radius: 4px
+    overflow: hidden
+    background: color.track
+    @dark { background: dark.track }
+}
+
+style fill {
+    height: 8px
+    background: #3d63dd
+    @dark { background: #7b9bff }
+    variant group: other | native | js | dom | graphics | files | stacks | tables | code {
+        native {
+            background: #2f6fe0
+            @dark { background: #64a0ff }
+        }
+        js {
+            background: #e08a00
+            @dark { background: #f5a524 }
+        }
+        dom {
+            background: #7c4ddb
+            @dark { background: #a585ff }
+        }
+        graphics {
+            background: #12a07a
+            @dark { background: #3fd0a4 }
+        }
+        files {
+            background: #0f97b5
+            @dark { background: #3cc4e2 }
+        }
+        stacks {
+            background: #d3437d
+            @dark { background: #ff74aa }
+        }
+        tables {
+            background: #6a9a12
+            @dark { background: #a6d64a }
+        }
+        code {
+            background: #5f6f86
+            @dark { background: #93a3bb }
+        }
+    }
+}
+
+// ---- The footer's keys. ----
+
+style footer {
+    display: flex
+    direction: row
+    align: center
+    height: 30px
+    padding: 0 14px
+    background: color.panel
+    border: 1px solid color.line
+    @dark {
+        background: dark.panel
+        border: 1px solid dark.line
+    }
+}
+
+style keys {
+    display: flex
+    direction: row
+    wrap: wrap
+    gap: 4px 14px
+    font-size: 12px
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style hint {
+    display: flex
+    direction: row
+    align: center
+    gap: 5px
+    cursor: pointer
+    :hover { color: color.text }
+    @dark {
+        :hover { color: dark.text }
+    }
+}
+
+style kbd {
+    padding: 0 5px
+    font-family: font.mono
+    font-size: 11px
+    background: color.line2
+    color: color.text
+    border: 1px solid color.line
+    radius: 4px
+    @dark {
+        background: dark.line2
+        color: dark.text
+        border: 1px solid dark.line
+    }
+}
+
+// ---- A report (reportpane.fletx): what was read from files, as sentences, tables and series. ----
+
+style reportScreen {
+    display: flex
+    direction: column
+}
+
+style reportBody {
+    display: flex
+    direction: column
+    padding: 8px 14px 12px 14px
+    gap: 6px
+}
+
+style chips {
+    display: flex
+    direction: row
+    wrap: wrap
+    gap: 6px
+    padding: 8px 14px 10px 14px
+}
+
+style chip {
+    font-size: 12px
+    padding: 2px 9px
+    radius: 999px
+    background: color.line2
+    color: color.muted
+    @dark {
+        background: dark.line2
+        color: dark.muted
+    }
+}
+
+style statement {
+    display: flex
+    direction: row
+    align: baseline
+    gap: 8px
+    variant tone: info | debug | warning | error {
+        debug {
+            color: color.muted
+            @dark { color: dark.muted }
+        }
+        warning {
+            color: color.warn
+            @dark { color: dark.warn }
+        }
+        error {
+            color: color.up
+            @dark { color: dark.up }
+        }
+    }
+}
+
+style refs {
+    font-family: font.mono
+    font-size: 11px
+    color: color.faint
+    @dark { color: dark.faint }
+}
+
+style tableTitle {
+    font-weight: 600
+    padding: 6px 0 2px 0
+}
+
+style tableHead {
+    display: flex
+    direction: row
+    gap: 10px
+    padding: 3px 0
+    font-size: 11px
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+style tableRow {
+    display: flex
+    direction: row
+    align: center
+    gap: 10px
+    padding: 3px 0
+    variant tone: info | debug | warning | error {
+        debug {
+            color: color.muted
+            @dark { color: dark.muted }
+        }
+        warning {
+            color: color.warn
+            @dark { color: dark.warn }
+        }
+        error {
+            color: color.up
+            @dark { color: dark.up }
+        }
+    }
+}
+
+style cell {
+    grow: 1
+    basis: 0
+    min-width: 0
+    ellipsis: true
+    variant numeric {
+        text-align: right
+        font-family: font.mono
+        font-size: 12px
+    }
+}
+
+style more {
+    font-size: 12px
+    color: color.muted
+    @dark { color: dark.muted }
+}
+
+// ---- Choosing or dropping files (the site: source.web.fletx). ----
+
+style drop {
+    display: flex
+    direction: column
+    align: center
+    gap: 10px
+    padding: 28px 14px
+    margin: 0 0 12px 0
+    radius: 10px
+    border: 1px dashed color.line
+    background: color.panel2
+    color: color.muted
+    @dark {
+        border: 1px dashed dark.line
+        background: dark.panel2
+        color: dark.muted
+    }
+}
+
+style pick {
+    font-family: font.ui
+    font-size: 13px
+    color: color.text
+    @dark { color: dark.text }
+}
