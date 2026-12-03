@@ -349,4 +349,8 @@ impl JsWorld for JsBridge {
     fn pending(&self) -> bool {
         self.world_ref().pending()
     }
+
+    fn runs_host_scripts(&self) -> bool {
+        self.world_ref().runs_host_scripts()
+    }
 }
