@@ -11,7 +11,7 @@ include std.json as json;
 include "scalpel.moss" as s;
 include shared as m;
 include reportpane as report;
-import reportpane.{ReportScreen};
+import reportpane.{reportNodes};
 include scalpel_report as reader;
 
 record Dropped { name: String, text: String }
@@ -34,7 +34,7 @@ export fun screenNodes(pane: Int): List<Node> {
         <input class={s.pick} type="file" multiple data-froglet-files="1" aria-label={m.tr("Choose files")}/>
         {if (refused() != "") <span data-refused="1">{m.tr1("Not read (too large): {name}", "name", refused())}</span>}
     </div>);
-    out.add(<ReportScreen/>);
+    if (m.shapeOf(pane) != "report" && m.shapeOf(pane) != "") { reportNodes(pane, out); }
     return out;
 }
 
@@ -49,7 +49,7 @@ fun keep(payload: String) {
 fun readKept() {
     if (names.length > 0) {
         setRefused("");
-        report.showReport(reader.read(names, texts));
+        m.showReport(1, report.fromReader(reader.read(names, texts)));
     }
     const noNames: List<String> = [];
     const noTexts: List<String> = [];

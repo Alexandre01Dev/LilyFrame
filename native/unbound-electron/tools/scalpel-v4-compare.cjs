@@ -8,7 +8,10 @@
 //
 // For each screen: v3.png, v4.png, diff.png (differing pixels in red over a faded v3) and the share of differing
 // pixels, in <out>/compare.json. The screens are the first ones of lilyframe-host's recorded steps (the running trees,
-// a tree, the tree's CPU in French), in the light theme and again in the dark one.
+// a tree, two panes: the tree with its table beside the trees in French), then screens the model makes from
+// Scalpel's report samples (reports, two reports side by side, a Tracy capture), in the light theme and again in the
+// dark one. A dump waits for the page to settle (SCALPEL_SETTLE ms, 600) before its picture;
+// SCALPEL_RECORDED_ONLY=1 keeps the recorded screens only.
 //
 // Chromium: as tools/scalpel-site-check.cjs (PLAYWRIGHT_CHROMIUM, LD_LIBRARY_PATH for its libraries). This compares
 // two pages in one renderer: whether FrogLight draws them as Chromium does is another question.
@@ -134,6 +137,58 @@ async function diff(browser, a, b, out) {
   return result.share;
 }
 
+/**
+ * More screens, made by the model itself (tools/scalpel-ui.cjs) as tools/scalpel-report/shots.cjs makes them: for
+ * each, the messages the main process sends for its panes' states (the words, the theme, the tiling, each view).
+ * Each is drawn on a page of its own.
+ */
+async function modelScreens() {
+  const ui = require('./scalpel-ui.cjs');
+  const tiles = require('./scalpel-tiles.cjs');
+  const i18n = require('./scalpel-i18n.cjs');
+  const reports = require('./scalpel-report.cjs');
+  const samples = path.join(TOOLS, 'scalpel-report', 'samples');
+  const NOW = Date.UTC(2026, 11, 3, 15, 0, 0);
+  const initial = (lang = 'en') => ui.initial({ now: NOW, lang, panes: true, trees: [] });
+  const report = async (names, { lang = 'en', compareWith = null } = {}) => {
+    const paths = names.map((name) => path.join(samples, name));
+    const loaded = compareWith ? await reports.compare(compareWith.map((name) => path.join(samples, name)), paths) : await reports.load(paths);
+    return ui.update(initial(lang), { type: 'report', loaded, compared: Boolean(compareWith) });
+  };
+  const perform = (effect) => new Promise((resolve) => ui.perform(effect, resolve, {}));
+  const messages = (states) => (theme) => {
+    const out = [['theme', JSON.stringify({ theme, system: theme })]];
+    const lang = states[0].lang;
+    out.push(['lang', JSON.stringify({ lang, langs: i18n.LANGS, names: i18n.NAMES, dict: i18n.dictionary(lang) })]);
+    let layout = tiles.leaf(1);
+    for (let id = 2; id <= states.length; id++) layout = tiles.split(layout, id - 1, id, 'row');
+    out.push(['tiles', JSON.stringify({ tree: layout, shape: tiles.shape(layout), focused: 1, panes: tiles.ids(layout), places: {} })]);
+    states.forEach((state, i) => out.push(['view', `{"pane":${i + 1},"seq":${i + 1},"view":${JSON.stringify(ui.view(state))}}`]));
+    return out;
+  };
+  // (The recorded views again, in narrower windows: the bar laid out tighter, a pane's narrow, compact and tiny forms.)
+  const recorded = JSON.parse(fs.readFileSync(path.join(STEPS, 'scalpel-v3', 'steps.json'), 'utf8')).filter((step) => step.message);
+  const first = (channel, screen) => recorded.find((step) => step.message[0] === channel && (!screen || JSON.parse(step.message[1]).view.screen === screen)).message;
+  const narrow = (screen) => (theme) => [['theme', JSON.stringify({ theme, system: theme })], first('lang'), first('tiles'), first('view', screen)];
+  const example = ui.update(initial(), { type: 'report', loaded: await reports.example(), example: true });
+  const tracy = ui.update(initial(), await perform({ kind: 'load-report', example: true, tracy: true }));
+  return [
+    { name: 'report-crash', messages: messages([await report(['EcoleDemo-20261203-145408'])]) },
+    { name: 'report-slow-fr', messages: messages([await report(['ScalpelSample-20261203-145403'], { lang: 'fr' })]) },
+    { name: 'report-example', messages: messages([example]) },
+    { name: 'report-compared', messages: messages([await report(['EcoleDemo-20261203-145408'], { compareWith: ['ScalpelSample-20261203-145403'] })]) },
+    { name: 'report-logs', messages: messages([await report(['logs-pino.ndjson'])]) },
+    { name: 'reports-side-by-side', messages: messages([await report(['ScalpelSample-20261203-145403']), await report(['EcoleDemo-20261203-145408'])]) },
+    { name: 'trees-slim', width: 560, height: 820, messages: narrow('trees') },
+    { name: 'trees-thin', width: 380, height: 820, messages: narrow('trees') },
+    { name: 'tree-slim', width: 560, height: 820, messages: narrow('tree') },
+    { name: 'tree-thin', width: 380, height: 820, messages: narrow('tree') },
+    { name: 'report-phone', width: 390, height: 844, messages: messages([await report(['EcoleDemo-20261203-145408'])]) },
+    { name: 'tracy-example', messages: messages([tracy]) },
+    { name: 'tracy-zones', messages: messages([ui.update(tracy, '3')]) },
+  ];
+}
+
 async function main(out) {
   const { chromium: launcher } = require(path.join(process.env.PLAYWRIGHT || '', 'playwright-core'));
   fs.mkdirSync(out, { recursive: true });
@@ -144,6 +199,7 @@ async function main(out) {
   const browser = await launcher.launch({ executablePath: chromium() });
   const screens = 3;
   const names = ['trees', 'tree', 'tree-cpu-fr'];
+  const more = process.env.SCALPEL_RECORDED_ONLY ? [] : await modelScreens();
   const results = [];
   try {
     for (const theme of ['light', 'dark']) {
@@ -160,7 +216,22 @@ async function main(out) {
         if (problems.length) process.stderr.write(`${version} ${theme}: ${problems.join('; ')}\n`);
         await page.close();
       }
-      for (const name of names) {
+      for (const screen of more) {
+        for (const version of ['v3', 'v4']) {
+          const page = await browser.newPage({ viewport: { width: screen.width || 1180, height: screen.height || 820 } });
+          const problems = [];
+          page.on('pageerror', (error) => problems.push(String(error)));
+          await page.goto(`${base}/${version}/scalpel.html`);
+          await page.waitForFunction(() => globalThis.froglet && typeof globalThis.froglet.message === 'function');
+          await page.evaluate(() => { globalThis.froglet.channel = () => {}; });
+          for (const message of screen.messages(theme)) await page.evaluate(([c, p]) => globalThis.froglet.message(c, p), message);
+          await page.waitForTimeout(SETTLE);
+          await page.screenshot({ path: path.join(out, `${screen.name}-${theme}-${version}.png`) });
+          if (problems.length) process.stderr.write(`${screen.name} ${version} ${theme}: ${problems.join('; ')}\n`);
+          await page.close();
+        }
+      }
+      for (const name of [...names, ...more.map((screen) => screen.name)]) {
         const file = (version) => path.join(out, `${name}-${theme}-${version}.png`);
         const share = await diff(browser, file('v3'), file('v4'), path.join(out, `${name}-${theme}-diff.png`));
         results.push({ screen: name, theme, differing: Number((share * 100).toFixed(2)) });

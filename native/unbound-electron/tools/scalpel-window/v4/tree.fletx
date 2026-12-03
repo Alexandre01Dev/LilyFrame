@@ -461,7 +461,7 @@ fun tableInner(pane: Int): List<Node> {
     for (r in table.rows) { lines.add(tableLine(r, false, compact)); }
     lines.add(tableLine(table.all, true, compact));
     out.add(<div class={s.cardTitle(compact: compact)}>{m.tr("By role and group")}<span class={s.sub}>MB</span></div>);
-    out.add(<div class={s.tableBody(cols: colsOf(3 + table.groups.length), compact: compact)}><table class={s.table}><tbody><tr class={s.tr}><th class={s.th(left: true, compact: compact)}>{m.tr("role")}</th><th class={s.th(compact: compact, at: ThAt.a1)}>×</th><th class={s.th(compact: compact, at: ThAt.a2)}>{m.tr("total")}</th>{heads}</tr>{lines}</tbody></table></div>);
+    out.add(<div class={s.tableBody(cols: colsOf(3 + table.groups.length), compact: compact)}><table class={s.table(compact: compact)}><tbody><tr class={s.tr}><th class={s.th(left: true, compact: compact)}>{m.tr("role")}</th><th class={s.th(compact: compact, at: ThAt.a1)}>×</th><th class={s.th(compact: compact, at: ThAt.a2)}>{m.tr("total")}</th>{heads}</tr>{lines}</tbody></table></div>);
     return out;
 }
 

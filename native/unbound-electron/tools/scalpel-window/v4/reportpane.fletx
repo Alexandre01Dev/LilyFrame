@@ -1,14 +1,234 @@
-/// Scalpel v4, a report: what Scalpel's reader (tools/scalpel-report, `read(names, texts)`) made of some files, as
-/// its JSON says it: files, notes, and sections of sentences, tables and series, each with the places it comes from.
-/// The pane knows nothing of where the JSON comes from: the main process sends it natively (channel `report`), the
-/// site reads the files itself (source.web.fletx).
+/// Scalpel v4, a report (v3's reportview.flet): what Scalpel's report reader says of files, as the model sends it
+/// (tools/scalpel-ui.cjs, reportScreen): its files, the reader's notes, then its sections, each made of statements,
+/// series and tables. Every statement and row ends with where it comes from: a button a file and a line, which sends
+/// back `report-ref` to have the line shown.
 ///
-/// Not drawn yet: a series' curve (its first, highest and last values are written), the time line of a capture, the
-/// line a statement comes from shown under the bar (its place is written beside it).
+/// The site has no model: it reads the files itself (tools/scalpel-report's `read`) and makes the model's report from
+/// the reader's JSON (fromReader), as scalpel-ui.cjs does.
 include std.dom;
 include std.json as json;
 include "scalpel.moss" as s;
 include shared as m;
+
+// ---- Drawn: the head card, then a card a section. ----
+
+fun pickRef(pane: Int, file: Int, line: Int) {
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"report-ref\",\"file\":" + str(file) + ",\"line\":" + str(line) + "}");
+}
+
+fun refPlace(place: String): RrefsPlace {
+    if (place == "row") { return RrefsPlace.row; }
+    if (place == "series") { return RrefsPlace.series; }
+    return RrefsPlace.statement;
+}
+
+/// Where something comes from: at most `max` buttons, each a file and a line, then how many more.
+fun refsInto(pane: Int, out: List<Node>, refs: List<m.RefView>, max: Int, place: String) {
+    if (refs.length == 0) { return; }
+    var buttons: List<Node> = [];
+    var shown = 0;
+    var seen = "";
+    const narrow = m.placeOf(pane).narrow;
+    for (r in refs) {
+        if (r.name != "") {
+            var label = r.name;
+            if (r.line != 0) { label = r.name + ":" + str(r.line); }
+            // (The same place twice is said once.)
+            if (!seen.contains("\n" + label + "\n")) {
+                seen = seen + "\n" + label + "\n";
+                if (shown >= max) {
+                    shown += 1;
+                } else {
+                    const file = r.file;
+                    const line = r.line;
+                    var title: String? = null;
+                    const source = r.text ?? "";
+                    if (source != "") { title = source; }
+                    buttons.add(<button class={s.rref} data-ref-file={str(file)} data-ref-line={str(line)} title={title}
+                        onClick={fun(e: Event) { pickRef(pane, file, line); }}>{label}</button>);
+                    shown += 1;
+                }
+            }
+        }
+    }
+    if (shown > max) { buttons.add(<span class={s.rmore}>{"+" + str(shown - max)}</span>); }
+    out.add(<span class={s.rrefs(place: refPlace(place), narrow: narrow)}>{buttons}</span>);
+}
+
+fun tone(t: String): RtextTone {
+    if (t == "debug") { return RtextTone.debug; }
+    if (t == "warning") { return RtextTone.warning; }
+    if (t == "error") { return RtextTone.error; }
+    return RtextTone.info;
+}
+
+fun dotTone(t: String): RdotTone {
+    if (t == "debug") { return RdotTone.debug; }
+    if (t == "warning") { return RdotTone.warning; }
+    if (t == "error") { return RdotTone.error; }
+    if (t == "info") { return RdotTone.info; }
+    return RdotTone.none;
+}
+
+fun headNodes(pane: Int, r: m.ReportView): List<Node> {
+    var out: List<Node> = [];
+    const compact = m.placeOf(pane).compact;
+    // (An example says so before anything else: it is never taken for one's own data.)
+    const example = r.example;
+    if (example != null) {
+        const said: m.ReportExample = example;
+        out.add(<div class={s.rexample}><span class={s.rexampleBadge}>{said.label.toUpper()}</span><span>{said.hint}</span></div>);
+    }
+    if (r.subtitle != "") {
+        out.add(<div class={s.cardTitle(compact: compact)}><span class={s.rtitle}>{r.title}</span><span class={s.sub}>{r.subtitle}</span></div>);
+    } else {
+        out.add(<div class={s.cardTitle(compact: compact)}><span class={s.rtitle}>{r.title}</span></div>);
+    }
+    var lines = "lines";
+    const labels = r.labels;
+    if (labels != null) {
+        const known: m.ReportLabels = labels;
+        lines = known.lines;
+    }
+    var chips: List<Node> = [];
+    for (f in r.files) {
+        if (f.lines != 0) {
+            chips.add(<span class={s.rfile}><b>{f.name}</b><span class={s.rkind}>{f.kind}</span><span class={s.muted}>{str(f.lines) + " " + lines}</span></span>);
+        } else {
+            chips.add(<span class={s.rfile}><b>{f.name}</b><span class={s.rkind}>{f.kind}</span></span>);
+        }
+    }
+    out.add(<div class={s.rfiles(compact: compact)}>{chips}</div>);
+    if (r.notes.length > 0) {
+        var notes: List<Node> = [];
+        for (n in r.notes) {
+            var said = n.text ?? "";
+            const name = n.name ?? "";
+            if (name != "") { said = name + ": " + said; }
+            var line: List<Node> = [];
+            line.add(<span class={s.rtext(tone: tone(n.level), note: true)}>{said}</span>);
+            const at = n.line ?? 0;
+            if (at != 0 && name != "") {
+                const one = m.RefView(file: n.file ?? 0, line: at, name: name, text: null);
+                refsInto(pane, line, [one], 1, "statement");
+            }
+            notes.add(<div class={s.rst(note: true)}>{line}</div>);
+        }
+        out.add(<div class={s.rnotes(compact: compact)}>{notes}</div>);
+    }
+    return out;
+}
+
+fun HeadCard(pane: Int): Node {
+    return <div class={s.card}>{headNodes(pane, m.reportOf(pane))}</div>;
+}
+
+fun statementNode(pane: Int, st: m.ReportStatement): Node {
+    var line: List<Node> = [];
+    line.add(<span class={s.rdot(tone: dotTone(st.tone))}></span>);
+    line.add(<span class={s.rtext(tone: tone(st.tone))}>{st.text}</span>);
+    refsInto(pane, line, st.refs, 3, "statement");
+    return <div class={s.rst}>{line}</div>;
+}
+
+fun seriesNode(pane: Int, x: m.ReportSeries): Node {
+    var bars: List<Node> = [];
+    for (h in x.spark) {
+        const bar = <span class={s.rbar}></span>;
+        bar.setAttribute("style", "height: " + str(h) + "%;");
+        bars.add(bar);
+    }
+    var row: List<Node> = [];
+    row.add(<span class={s.rname}>{x.name}</span>);
+    row.add(<span class={s.rspark}>{bars}</span>);
+    row.add(<span class={s.num}>{x.first + " → " + x.last}</span>);
+    row.add(<span class={s.num(change: true)}>{x.change}</span>);
+    row.add(<span class={s.rhigh(compact: m.placeOf(pane).compact)}>{"↑ " + x.highest}</span>);
+    refsInto(pane, row, x.refs, 2, "series");
+    return <div class={s.rseries}>{row}</div>;
+}
+
+fun cellKind(kinds: List<String>, i: Int): RcellKind {
+    var kind = "wide";
+    if (i < kinds.length) { kind = kinds[i]; }
+    if (kind == "num") { return RcellKind.num; }
+    if (kind == "short") { return RcellKind.short; }
+    return RcellKind.wide;
+}
+
+fun rowTone(t: String): RcellTone {
+    if (t == "warning") { return RcellTone.warning; }
+    if (t == "error") { return RcellTone.error; }
+    return RcellTone.info;
+}
+
+fun fillTone(t: String): ReportFillTone {
+    if (t == "warning") { return ReportFillTone.warning; }
+    if (t == "error") { return ReportFillTone.error; }
+    return ReportFillTone.info;
+}
+
+fun tableNode(pane: Int, t: m.ReportTable): Node {
+    const place = m.placeOf(pane);
+    var head: List<Node> = [];
+    var i = 0;
+    while (i < t.columns.length) {
+        head.add(<span class={s.rcell(kind: cellKind(t.kinds, i))}>{t.columns[i]}</span>);
+        i += 1;
+    }
+    if (t.bars) { head.add(<span class={s.rcolBar(compact: place.compact)}></span>); }
+    head.add(<span class={s.rrefs(place: RrefsPlace.row, narrow: place.narrow)}></span>);
+    var rows: List<Node> = [];
+    rows.add(<div class={s.rtableTitle}>{t.title}</div>);
+    rows.add(<div class={s.rrow(head: true)}>{head}</div>);
+    for (r in t.rows) {
+        var cells: List<Node> = [];
+        var k = 0;
+        while (k < r.cells.length) {
+            const cell = <span class={s.rcell(kind: cellKind(t.kinds, k), tone: rowTone(r.tone), first: k == 0)}>{r.cells[k]}</span>;
+            if (k == 0 && r.depth != 0) { cell.setAttribute("style", "padding-left: " + str(r.depth * 16) + "px;"); }
+            cells.add(cell);
+            k += 1;
+        }
+        if (t.bars) {
+            const fill = <div class={s.reportFill(tone: fillTone(r.tone))}></div>;
+            fill.setAttribute("style", "width: " + str(r.share) + "%;");
+            cells.add(<span class={s.rcolBar(compact: place.compact)}><div class={s.track}>{fill}</div></span>);
+        }
+        if (r.refs.length > 0) {
+            refsInto(pane, cells, r.refs, 2, "row");
+        } else {
+            cells.add(<span class={s.rrefs(place: RrefsPlace.row, narrow: place.narrow)}></span>);
+        }
+        rows.add(<div class={s.rrow}>{cells}</div>);
+    }
+    const more = t.more ?? "";
+    if (more != "") { rows.add(<div class={s.rmoreRows}>{"… " + more}</div>); }
+    return <div class={s.rtable}>{rows}</div>;
+}
+
+fun sectionNodes(pane: Int, x: m.ReportSection): List<Node> {
+    var out: List<Node> = [];
+    for (st in x.statements) { out.add(statementNode(pane, st)); }
+    for (series in x.series) { out.add(seriesNode(pane, series)); }
+    for (t in x.tables) { out.add(tableNode(pane, t)); }
+    return out;
+}
+
+fun SectionCard(pane: Int, x: m.ReportSection): Node {
+    const compact = m.placeOf(pane).compact;
+    return <div class={s.card} data-section={x.id}><div class={s.cardTitle(compact: compact)}>{x.title}</div><div class={s.cardBody(compact: compact)}>{sectionNodes(pane, x)}</div></div>;
+}
+
+/// A report's screen, put in `out` (its pane's main): its head, then a card a section. Drawn again from nothing for
+/// another report (the pane's shape says it).
+export fun reportNodes(pane: Int, out: List<Node>) {
+    out.add(<HeadCard pane={pane}/>);
+    for (x in m.reportOf(pane).sections) { out.add(<SectionCard pane={pane} x={x}/>); }
+}
+
+// ---- The site: the reader's report made the model's (scalpel-ui.cjs, reportScreen and reportSpark). ----
 
 export record Ref { file: Int, line: Int }
 export record FileInfo { name: String, kind: String, size: Int, lines: Int }
@@ -16,171 +236,114 @@ export record Note { level: String, text: String, file: Int, line: Int }
 export record Statement { text: String, tone: String, refs: List<Ref> }
 export record TableRow { cells: List<String>, share: Int, tone: String, depth: Int, refs: List<Ref> }
 export record Table { title: String, columns: List<String>, numeric: List<Bool>, more: String, rows: List<TableRow> }
-export record Series { name: String, first: String, highest: String, last: String, change: String, refs: List<Ref> }
+export record Series {
+    name: String, first: String, highest: String, last: String, change: String, values: List<Int>, refs: List<Ref>
+}
 export record Section { id: String, title: String, statements: List<Statement>, tables: List<Table>, series: List<Series> }
 export record Report {
     version: Int, title: String, subtitle: String, files: List<FileInfo>, notes: List<Note>, sections: List<Section>
 }
 
-store {
-    shown: Bool = false
-    title: String = ""
-    subtitle: String = ""
-    files: List<FileInfo> = []
-    notes: List<Note> = []
-    sections: List<Section> = []
+fun refView(files: List<FileInfo>, r: Ref): m.RefView {
+    var name = "";
+    if (r.file >= 0 && r.file < files.length) { name = files[r.file].name; }
+    return m.RefView(file: r.file, line: r.line, name: name, text: null);
 }
 
-/// Shows the report this JSON says (the reader's `read`); an empty text shows none.
-export fun showReport(text: String) {
-    if (text == "") {
-        setShown(false);
-        return;
-    }
-    const report = json.decode<Report>(text);
-    setTitle(report.title);
-    setSubtitle(report.subtitle);
-    setFiles(report.files);
-    setNotes(report.notes);
-    setSections(report.sections);
-    setShown(true);
-}
-
-/// Where a sentence or a row comes from: "trace.json:12, logs.txt", at most three places.
-fun places(refs: List<Ref>): String {
-    var out = "";
-    var count = 0;
-    for (r in refs) {
-        if (count == 3) {
-            out = out + "…";
-            break;
-        }
-        var name = "";
-        if (r.file >= 0 && r.file < files().length) { name = files()[r.file].name; }
-        if (name != "") {
-            if (out != "") { out = out + ", "; }
-            out = out + name;
-            if (r.line > 0) { out = out + ":" + str(r.line); }
-            count += 1;
-        }
-    }
+fun refViews(files: List<FileInfo>, refs: List<Ref>): List<m.RefView> {
+    var out: List<m.RefView> = [];
+    for (r in refs) { out.add(refView(files, r)); }
     return out;
 }
 
-fun statementTone(tone: String): StatementTone {
-    if (tone == "error") { return StatementTone.error; }
-    if (tone == "warning") { return StatementTone.warning; }
-    if (tone == "debug") { return StatementTone.debug; }
-    return StatementTone.info;
-}
-
-fun rowTone(tone: String): TableRowTone {
-    if (tone == "error") { return TableRowTone.error; }
-    if (tone == "warning") { return TableRowTone.warning; }
-    if (tone == "debug") { return TableRowTone.debug; }
-    return TableRowTone.info;
-}
-
-fun barWidth(share: Int): String {
-    var per = share;
-    if (per < 0) { per = 0; }
-    if (per > 1000) { per = 1000; }
-    return str(per / 10) + "." + str(per % 10) + "%";
-}
-
-fun StatementView(st: Statement): Node {
-    return <div class={s.statement(tone: statementTone(st.tone))}>
-        <span>{st.text}</span>
-        <span class={s.refs}>{places(st.refs)}</span>
-    </div>;
-}
-
-fun CellView(text: String, numeric: Bool, depth: Int): Node {
-    return <span class={s.cell(numeric: numeric)} style={{"padding-left": str(depth * 14) + "px"}} title={text}>{text}</span>;
-}
-
-fun isNumeric(table: Table, column: Int): Bool {
-    if (column < table.numeric.length) { return table.numeric[column]; }
-    return false;
-}
-
-fun cellDepth(row: TableRow, column: Int): Int {
-    if (column == 0) { return row.depth; }
-    return 0;
-}
-
-fun columnsOf(count: Int): List<Int> {
-    var out: List<Int> = [];
+/// How wide each column is drawn: figures, a short text (a time, a level), or a text that takes what is left.
+fun kindsOf(t: Table): List<String> {
+    var out: List<String> = [];
     var i = 0;
-    while (i < count) {
-        out.add(i);
+    while (i < t.columns.length) {
+        var numeric = false;
+        if (i < t.numeric.length) { numeric = t.numeric[i]; }
+        if (numeric) {
+            out.add("num");
+        } else {
+            var short = t.columns[i].length <= 14;
+            for (row in t.rows) {
+                if (i < row.cells.length && row.cells[i].length > 14) { short = false; }
+            }
+            if (short) { out.add("short"); } else { out.add("wide"); }
+        }
         i += 1;
     }
     return out;
 }
 
-fun RowView(table: Table, row: TableRow): Node {
-    return <div class={s.tableRow(tone: rowTone(row.tone))}>
-        {for (c in columnsOf(row.cells.length)) key(c) <CellView text={row.cells[c]} numeric={isNumeric(table, c)} depth={cellDepth(row, c)}/>}
-        {if (row.share >= 0) <span class={s.barCol}><span class={s.fill} style={{"width": barWidth(row.share)}}></span></span>}
-    </div>;
+/// A share in thousandths as a whole percentage, rounded as JavaScript's Math.round rounds.
+fun percent(share: Int): Int {
+    var v = share;
+    if (v < 0) { v = 0; }
+    var p = (v + 5) / 10;
+    if (p > 100) { p = 100; }
+    return p;
 }
 
-fun TableView(table: Table): Node {
-    return <div class={s.list}>
-        <div class={s.tableTitle}>{table.title}</div>
-        <div class={s.tableHead}>
-            {for (c in columnsOf(table.columns.length)) key(c) <CellView text={table.columns[c]} numeric={isNumeric(table, c)} depth={0}/>}
-        </div>
-        {for (row in table.rows) <RowView table={table} row={row}/>}
-        {if (table.more != "") <div class={s.more}>{table.more}</div>}
-    </div>;
+/// A series' values as heights from 0 to 100, at most 60 of them, for the page's bars.
+fun sparkOf(values: List<Int>): List<Int> {
+    var out: List<Int> = [];
+    if (values.length == 0) { return out; }
+    const step = (values.length + 59) / 60;
+    var kept: List<Int> = [];
+    var i = 0;
+    while (i < values.length) {
+        if (i % step == 0 || i == values.length - 1) { kept.add(values[i]); }
+        i += 1;
+    }
+    var lo = kept[0];
+    var hi = kept[0];
+    for (x in kept) {
+        if (x < lo) { lo = x; }
+        if (x > hi) { hi = x; }
+    }
+    for (x in kept) {
+        if (hi > lo) { out.add(Int((Float(x - lo) / Float(hi - lo)) * 100.0 + 0.5)); } else { out.add(50); }
+    }
+    return out;
 }
 
-fun SeriesView(series: Series): Node {
-    return <div class={s.tableRow}>
-        <span class={s.cell}>{series.name}</span>
-        <span class={s.cell(numeric: true)}>{series.first}</span>
-        <span class={s.cell(numeric: true)}>{series.highest}</span>
-        <span class={s.cell(numeric: true)}>{series.last}</span>
-        <span class={s.cell(numeric: true)}>{series.change}</span>
-    </div>;
+fun tableView(files: List<FileInfo>, t: Table): m.ReportTable {
+    var bars = false;
+    var rows: List<m.ReportRow> = [];
+    for (r in t.rows) {
+        if (r.share >= 0) { bars = true; }
+        rows.add(m.ReportRow(cells: r.cells, share: percent(r.share), tone: r.tone, depth: r.depth, refs: refViews(files, r.refs)));
+    }
+    return m.ReportTable(title: t.title, columns: t.columns, kinds: kindsOf(t), bars: bars, more: t.more, rows: rows);
 }
 
-fun SectionView(sec: Section): Node {
-    return <section class={s.card} data-section={sec.id}>
-        <div class={s.cardTitle}>{sec.title}</div>
-        <div class={s.reportBody}>
-            {for (st in sec.statements) <StatementView st={st}/>}
-            {for (table in sec.tables) <TableView table={table}/>}
-            {if (sec.series.length > 0) <div class={s.tableHead}>
-                <span class={s.cell}>{m.tr("Series")}</span>
-                <span class={s.cell(numeric: true)}>{m.tr("first")}</span>
-                <span class={s.cell(numeric: true)}>{m.tr("highest")}</span>
-                <span class={s.cell(numeric: true)}>{m.tr("last")}</span>
-                <span class={s.cell(numeric: true)}>{m.tr("change")}</span>
-            </div>}
-            {for (series in sec.series) <SeriesView series={series}/>}
-        </div>
-    </section>;
+fun sectionView(files: List<FileInfo>, x: Section): m.ReportSection {
+    var statements: List<m.ReportStatement> = [];
+    for (st in x.statements) { statements.add(m.ReportStatement(text: st.text, tone: st.tone, refs: refViews(files, st.refs))); }
+    var tables: List<m.ReportTable> = [];
+    for (t in x.tables) { tables.add(tableView(files, t)); }
+    var series: List<m.ReportSeries> = [];
+    for (v in x.series) {
+        series.add(m.ReportSeries(name: v.name, first: v.first, highest: v.highest, last: v.last, change: v.change,
+            spark: sparkOf(v.values), refs: refViews(files, v.refs)));
+    }
+    return m.ReportSection(id: x.id, title: x.title, statements: statements, tables: tables, series: series);
 }
 
-fun NoteView(note: Note): Node {
-    return <div class={s.statement(tone: statementTone(note.level))}><span>{note.text}</span></div>;
-}
-
-fun FileChip(file: FileInfo): Node {
-    return <span class={s.chip} title={file.kind}>{file.name} · {file.lines} {m.tr("lines")}</span>;
-}
-
-/// The report shown, or nothing while there is none.
-export fun ReportScreen(): Node {
-    return <div class={s.reportScreen} data-pane="report" hidden={!shown()}>
-        <section class={s.card}>
-            <div class={s.cardTitle}><span>{title()}</span><span class={s.sub}>{subtitle()}</span></div>
-            <div class={s.chips}>{for (f in files()) key(f.name) <FileChip file={f}/>}</div>
-            {if (notes().length > 0) <div class={s.reportBody}>{for (n in notes()) <NoteView note={n}/>}</div>}
-        </section>
-        {for (sec in sections()) key(sec.id) <SectionView sec={sec}/>}
-    </div>;
+/// The reader's report (its JSON) as the model says it.
+export fun fromReader(text: String): m.ReportView {
+    const r = json.decode<Report>(text);
+    var files: List<m.ReportFile> = [];
+    for (f in r.files) { files.add(m.ReportFile(name: f.name, kind: f.kind, lines: f.lines)); }
+    var notes: List<m.ReportNote> = [];
+    for (n in r.notes) {
+        const place = refView(r.files, Ref(file: n.file, line: n.line));
+        notes.add(m.ReportNote(level: n.level, text: n.text, file: n.file, line: n.line, name: place.name));
+    }
+    var sections: List<m.ReportSection> = [];
+    for (x in r.sections) { sections.add(sectionView(r.files, x)); }
+    return m.ReportView(title: r.title, subtitle: r.subtitle, example: null, labels: m.ReportLabels(lines: m.tr("lines")),
+        files: files, notes: notes, sections: sections);
 }

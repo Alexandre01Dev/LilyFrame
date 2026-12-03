@@ -49,15 +49,15 @@ function serve(folder) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-/** What the report pane shows, read from the page. */
+/** What the report pane shows, read from the page: the pane's main, its head card after the place to drop files, then a card a section (v3's DOM). */
 function readPane() {
-  const pane = document.querySelector('[data-pane="report"]');
-  if (!pane || pane.hidden) return null;
+  const pane = document.querySelector('main');
+  if (!pane || !pane.querySelector('[data-section]')) return null;
   const sections = [...pane.querySelectorAll('[data-section]')].map((section) => ({
     id: section.getAttribute('data-section'),
     text: section.textContent.length,
   }));
-  return { title: pane.querySelector('section span').textContent, sections, text: pane.textContent };
+  return { title: pane.querySelector('[data-froglet-drop] + div span').textContent, sections, text: pane.textContent };
 }
 
 async function main(site, out) {
@@ -84,7 +84,7 @@ async function main(site, out) {
     result.before = await page.evaluate(readPane);
 
     await page.setInputFiles('input[data-froglet-files]', files);
-    await page.waitForSelector('[data-pane="report"]:not([hidden]) [data-section]', { timeout: 30000 });
+    await page.waitForSelector('main [data-section]', { timeout: 30000 });
     result.chosen = await page.evaluate(readPane);
     await page.screenshot({ path: path.join(out, 'report.png'), fullPage: true });
 
@@ -105,7 +105,7 @@ async function main(site, out) {
       const place = document.querySelector('[data-froglet-drop]');
       place.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
     }, texts);
-    await second.waitForSelector('[data-pane="report"]:not([hidden]) [data-section]', { timeout: 30000 });
+    await second.waitForSelector('main [data-section]', { timeout: 30000 });
     result.dropped = await second.evaluate(readPane);
     result.form = await second.evaluate(() => document.documentElement.getAttribute('data-form-factor'));
     await second.screenshot({ path: path.join(out, 'report-mobile.png'), fullPage: true });

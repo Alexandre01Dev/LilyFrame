@@ -63,10 +63,33 @@ export record Tree {
     framesOffered: Bool?, picked: Picked?, rows: List<Row>?, since: Since?
 }
 
+/// A report, as the model says it (scalpel-ui.cjs, reportScreen): the reader's, each place it comes from with its
+/// file's name and its line's text.
+export record RefView { file: Int, line: Int, name: String, text: String? }
+export record ReportExample { label: String, hint: String }
+export record ReportLabels { lines: String }
+export record ReportFile { name: String, kind: String, lines: Int }
+export record ReportNote { level: String, text: String?, file: Int?, line: Int?, name: String? }
+export record ReportStatement { text: String, tone: String, refs: List<RefView> }
+export record ReportRow { cells: List<String>, share: Int, tone: String, depth: Int, refs: List<RefView> }
+export record ReportTable {
+    title: String, columns: List<String>, kinds: List<String>, bars: Bool, more: String?, rows: List<ReportRow>
+}
+export record ReportSeries {
+    name: String, first: String, highest: String, last: String, change: String, spark: List<Int>, refs: List<RefView>
+}
+export record ReportSection {
+    id: String, title: String, statements: List<ReportStatement>, tables: List<ReportTable>, series: List<ReportSeries>
+}
+export record ReportView {
+    title: String, subtitle: String, example: ReportExample?, labels: ReportLabels?, files: List<ReportFile>,
+    notes: List<ReportNote>, sections: List<ReportSection>
+}
+
 export record View {
     screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
     tint: List<String>?, trees: Trees?, tree: Tree?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
-    unbound: Json?, report: Json?, tracy: Json?
+    unbound: Json?, report: ReportView?, tracy: Json?
 }
 
 export record ViewMessage { pane: Int, seq: Int, view: View }
@@ -118,6 +141,7 @@ store {
     items: Map<String, List<TreeItem>> = {}
     cards: Map<String, Tree> = {}
     rows: Map<String, List<Row>> = {}
+    reports: Map<String, ReportView> = {}
     theme: String = "auto"
     systemTheme: String = "light"
     lang: String = "en"
@@ -125,6 +149,8 @@ store {
     langNames: Map<String, String> = {}
     words: Map<String, String> = {}
     menuOpen: Bool = false
+    slim: Bool = false
+    thin: Bool = false
 }
 
 /// A pane's key in the maps.
@@ -182,6 +208,15 @@ export fun cardsOf(pane: Int): Tree {
 export fun rowsOf(pane: Int): List<Row> {
     const none: List<Row> = [];
     return rows().get(at(pane), none);
+}
+
+export fun reportOf(pane: Int): ReportView {
+    const noFiles: List<ReportFile> = [];
+    const noNotes: List<ReportNote> = [];
+    const noSections: List<ReportSection> = [];
+    const none = ReportView(title: "", subtitle: "", example: null, labels: null, files: noFiles, notes: noNotes,
+        sections: noSections);
+    return reports().get(at(pane), none);
 }
 
 export fun placeOf(pane: Int): Place {
@@ -402,6 +437,7 @@ fun yes(b: Bool): String {
 
 /// What a view's screen is made of (shapeOf).
 fun shapeFrom(v: View): String {
+    if (v.screen == "report") { return "report " + str(reportMade); }
     const one = v.tree;
     if (v.screen != "tree" || one == null) { return v.screen; }
     const t: Tree = one;
@@ -465,6 +501,24 @@ fun putCards(pane: String, v: Tree) {
     touchCards();
 }
 
+/// A pane's report, as the model says it (the site, which has no model, makes it from the reader's).
+export fun putReport(pane: Int, v: ReportView) {
+    const key = at(pane);
+    if (reports().containsKey(key) && str(reportOf(pane)) == str(v)) { return; }
+    reports()[key] = v;
+    reportMade += 1;
+    touchReports();
+}
+
+/// A report shown in a pane by what is not the model (the site's reader): its screen drawn again.
+export fun showReport(pane: Int, v: ReportView) {
+    putReport(pane, v);
+    putShape(at(pane), "report " + str(reportMade));
+}
+
+/// How many reports were put: a report's screen is drawn again from nothing for another (its shape says it).
+var reportMade = 0;
+
 fun putRows(pane: String, v: List<Row>) {
     const none: List<Row> = [];
     if (rows().containsKey(pane) && str(rows().get(pane, none)) == str(v)) { return; }
@@ -514,7 +568,6 @@ export fun applyView(text: String) {
     if (!panes().contains(message.pane)) { return; }
     const v = message.view;
     putScreen(pane, v.screen);
-    putShape(pane, shapeFrom(v));
     putHead(pane, headFrom(v));
     putTools(pane, toolsFrom(v));
     putKeys(pane, v.keys);
@@ -526,6 +579,9 @@ export fun applyView(text: String) {
     if (t != null) { putTrees(pane, t); }
     const one = v.tree;
     if (one != null) { putTree(pane, one); }
+    const r = v.report;
+    if (r != null) { putReport(message.pane, r); }
+    putShape(pane, shapeFrom(v));
 }
 
 // ---- The panes laid out (v3's layout and placeNode): v1's gaps around the panes and between them; their places as
@@ -623,6 +679,9 @@ export fun layout() {
     const tiles = json.decode<Tiles>(lastTiles);
     const multi = tiles.panes.length > 1;
     const w = Float(window.innerWidth);
+    // (The window's own width: its bar laid out tighter when narrow, whatever its panes.)
+    setSlim(w < 600.0);
+    setThin(w < 400.0);
     var bar = 84.0;
     if (multi) { bar = 49.0; }
     var foot = 37.0;

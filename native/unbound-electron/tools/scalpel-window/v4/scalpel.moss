@@ -144,6 +144,7 @@ style header {
         background: d.panel
         shadow: 0 1px 0 0 d.line
     }
+    variant slim { padding: 10px 12px }
 }
 
 // The glow: where one is, as a gradient behind a bar, over its whole box (v3: left, top, right and bottom 0; here the
@@ -196,6 +197,7 @@ style glow {
     }
     variant zone { margin: -8px 0 0 -12px }
     variant compact { margin: -7px 0 0 -10px }
+    variant slim { margin: -10px 0 0 -12px }
 }
 
 style top {
@@ -203,6 +205,7 @@ style top {
     align: center
     gap: 14px
     min-height: 28px
+    variant slim { gap: 8px }
 }
 
 style brand {
@@ -212,6 +215,12 @@ style brand {
     font-weight: 700
     font-size: 15px
     letter-spacing: -0.01em
+    // (A slim window: the brand its mark, nothing in the bar squeezed but the crumbs.)
+    variant slim {
+        font-size: 0
+        gap: 0
+        shrink: 0
+    }
 }
 
 style mark {
@@ -233,6 +242,7 @@ style crumbs {
     @dark { color: d.muted }
     variant hidden { display: none }
     variant zone { margin: 0 0 0 -6px }
+    variant slim { }
 }
 
 style crumb {
@@ -360,7 +370,9 @@ style pill {
         }
     }
     variant compact { }
+    variant slim { }
     when tone.plain and compact { display: none }
+    when tone.live and slim { display: none }
     when tone.busy and compact {
         font-size: 0
         padding: 2px 6px
@@ -403,6 +415,7 @@ style splits {
         border: 1px solid d.line
         background: d.panel
     }
+    variant thin { display: none }
 }
 
 style splitButton {
@@ -449,6 +462,14 @@ style themeSeg {
     radius: 6px
     overflow: hidden
     @dark { border: 1px solid d.line }
+    variant slim {
+        margin: 0
+        shrink: 0
+    }
+}
+
+style themeWord {
+    variant slim { display: none }
 }
 
 style themeButton {
@@ -1618,10 +1639,12 @@ style mv {
     }
 }
 
-style nw { }
+// (v3: inline-blocks that do not wrap; flex items here, not shrunk.)
+style nw { shrink: 0 }
 
 // (On a line of its own, an inline-block of v3's line box, which the monospace font's strut makes a pixel taller.)
 style mvWhole {
+    shrink: 0
     padding: 1px 0 0 0
     margin: 0 0 0 4px
     font-size: 11.5px
@@ -2055,7 +2078,10 @@ style tableBody {
         c11 { margin: 0 -8px 0 -2px }
         c12 { margin: 0 -10px 0 -2px }
     }
+    // (Compact: the table as wide as its content, scrolled in its card (v3: width: max-content, min-width: 100%);
+    // here as a flex item of its body, which is as wide as its content when it is not shrunk.)
     variant compact {
+        display: flex
         padding: 8px 0 10px 10px
         overflow: auto
     }
@@ -2074,6 +2100,11 @@ style tableBody {
 style table {
     width: 100%
     margin: -2px 0
+    variant compact {
+        width: auto
+        shrink: 0
+        min-width: 100%
+    }
 }
 
 style tr { }
@@ -2349,138 +2380,341 @@ style fill {
     }
 }
 
-// ---- A report (reportpane.fletx): what was read from files, as sentences, tables and series. ----
+// ---- A report (reportpane.fletx): files read in place of a running tree. ----
 
-style reportScreen {
+style rexample {
     display: flex
-    direction: column
-}
-
-style reportBody {
-    display: flex
-    direction: column
-    padding: 8px 14px 12px 14px
-    gap: 6px
-}
-
-style chips {
-    display: flex
-    direction: row
-    wrap: wrap
-    gap: 6px
-    padding: 8px 14px 10px 14px
-}
-
-style chip {
-    font-size: 12px
-    padding: 2px 9px
-    radius: 999px
-    background: c.line2
-    color: c.muted
+    align: baseline
+    gap: 10px
+    padding: 9px 14px 10px 14px
+    shadow: inset 0 -1px 0 c.line
+    radius: 10px 10px 0 0
+    background: c.warnBg
+    color: c.warn
     @dark {
-        background: d.line2
-        color: d.muted
+        shadow: inset 0 -1px 0 d.line
+        background: d.warnBg
+        color: d.warn
     }
 }
 
-style statement {
+style rexampleBadge {
+    shrink: 0
+    font-size: 11px
+    font-weight: 700
+    letter-spacing: 0.06em
+    padding: 2px 8px
+    radius: 999px
+    border: 1px solid c.warn
+    @dark { border: 1px solid d.warn }
+}
+
+style rtitle { font-size: 15px }
+
+style rfiles {
     display: flex
-    direction: row
+    wrap: wrap
+    gap: 6px 8px
+    padding: 10px 14px 12px 14px
+    variant compact {
+        padding: 8px 10px 10px 10px
+        overflow: auto
+    }
+}
+
+style rfile {
+    display: flex
+    align: baseline
+    gap: 6px
+    padding: 3px 9px
+    border: 1px solid c.line
+    radius: 999px
+    background: c.panel2
+    font-size: 12px
+    @dark {
+        border: 1px solid d.line
+        background: d.panel2
+    }
+}
+
+style rkind {
+    color: c.accent
+    @dark { color: d.accent }
+}
+
+style rnotes {
+    display: block
+    padding: 0 14px 12px 14px
+    variant compact {
+        padding: 8px 10px 10px 10px
+        overflow: auto
+    }
+}
+
+// A statement (or a note): its dot, its words, where it comes from.
+style rst {
+    display: flex
     align: baseline
     gap: 8px
+    padding: 3px 0
+    variant note { }
+}
+
+style rdot {
+    shrink: 0
+    width: 7px
+    height: 7px
+    radius: 50%
+    alignSelf: center
+    background: c.line
+    @dark { background: d.line }
+    variant tone: none | info | debug | warning | error {
+        info {
+            background: c.accent
+            @dark { background: d.accent }
+        }
+        warning {
+            background: c.warn
+            @dark { background: d.warn }
+        }
+        error {
+            background: c.up
+            @dark { background: d.up }
+        }
+    }
+}
+
+style rtext {
+    grow: 1
+    basis: 0
+    min-width: 0
     variant tone: info | debug | warning | error {
         debug {
             color: c.muted
             @dark { color: d.muted }
         }
-        warning {
-            color: c.warn
-            @dark { color: d.warn }
-        }
         error {
             color: c.up
+            font-weight: 600
             @dark { color: d.up }
+        }
+    }
+    variant note { }
+    when note and tone.debug {
+        color: c.text
+        @dark { color: d.text }
+    }
+    when note and tone.warning {
+        color: c.warn
+        @dark { color: d.warn }
+    }
+}
+
+style rrefs {
+    shrink: 0
+    display: flex
+    align: center
+    gap: 4px
+    min-width: 0
+    variant place: statement | row | series {
+        statement {
+            max-width: 46%
+            wrap: wrap
+            justify: flex-end
+        }
+        row {
+            width: 224px
+            justify: flex-end
+            overflow: hidden
+        }
+    }
+    variant narrow { }
+    when place.row and narrow { width: 96px }
+}
+
+style rref {
+    font-family: font.mono
+    font-size: 11px
+    line-height: 1.4
+    font-weight: 400
+    padding: 1px 6px
+    border: 1px solid c.line
+    radius: 5px
+    background: c.panel2
+    color: c.muted
+    cursor: pointer
+    // (v3: white-space: nowrap. Not shrunk, a flex item keeps its line whole, and overflows as v3's does.)
+    shrink: 0
+    :hover {
+        color: c.accent
+        border: 1px solid c.accent
+    }
+    @dark {
+        border: 1px solid d.line
+        background: d.panel2
+        color: d.muted
+        :hover {
+            color: d.accent
+            border: 1px solid d.accent
         }
     }
 }
 
-style refs {
-    font-family: font.mono
+style rmore {
     font-size: 11px
     color: c.faint
     @dark { color: d.faint }
 }
 
-style tableTitle {
-    font-weight: 600
-    padding: 6px 0 2px 0
-}
-
-style tableHead {
+style rseries {
     display: flex
-    direction: row
-    gap: 10px
-    padding: 3px 0
-    font-size: 11px
-    color: c.muted
-    @dark { color: d.muted }
-}
-
-style tableRow {
-    display: flex
-    direction: row
     align: center
-    gap: 10px
-    padding: 3px 0
-    variant tone: info | debug | warning | error {
-        debug {
-            color: c.muted
-            @dark { color: d.muted }
-        }
-        warning {
-            color: c.warn
-            @dark { color: d.warn }
-        }
-        error {
-            color: c.up
-            @dark { color: d.up }
-        }
-    }
+    gap: 12px
+    padding: 7px 0 6px 0
+    shadow: inset 0 1px 0 c.line2
+    @dark { shadow: inset 0 1px 0 d.line2 }
 }
 
-style cell {
-    grow: 1
-    basis: 0
-    min-width: 0
+style rname {
+    font-family: font.mono
+    font-size: 12px
+    width: 150px
+    shrink: 0
     ellipsis: true
-    variant numeric {
-        text-align: right
-        font-family: font.mono
-        font-size: 12px
+}
+
+style rspark {
+    display: flex
+    align: flex-end
+    gap: 1px
+    height: 26px
+    grow: 1
+    shrink: 1
+    basis: 0
+    min-width: 60px
+}
+
+style rbar {
+    grow: 1
+    shrink: 1
+    basis: 0
+    min-height: 2px
+    radius: 1px
+    background: c.accent
+    @dark { background: d.accent }
+}
+
+style num {
+    font-family: font.mono
+    font-size: 12px
+    text-align: right
+    variant change {
+        color: c.up
+        @dark { color: d.up }
     }
 }
 
-style more {
+style rhigh {
     font-size: 12px
     color: c.muted
     @dark { color: d.muted }
+    variant compact { display: none }
 }
 
-style barCol {
+style rtable {
+    display: block
+    margin: 12px 0 0 0
+    padding: 9px 0 0 0
+    shadow: inset 0 1px 0 c.line2
+    @dark { shadow: inset 0 1px 0 d.line2 }
+}
+
+style rtableTitle {
+    display: block
+    font-weight: 600
+    margin: 0 0 4px 0
+}
+
+style rrow {
     display: flex
-    width: 160px
+    align: baseline
+    gap: 12px
+    padding: 4px 0 5px 0
+    shadow: inset 0 -1px 0 c.line2
+    @dark { shadow: inset 0 -1px 0 d.line2 }
+    variant head {
+        font-size: 12px
+        color: c.muted
+        @dark { color: d.muted }
+    }
+}
+
+style rcell {
+    min-width: 0
+    variant kind: wide | short | num {
+        wide {
+            grow: 1
+            shrink: 1
+            basis: 0
+        }
+        short {
+            shrink: 0
+            width: 104px
+            ellipsis: true
+        }
+        num {
+            shrink: 0
+            width: 112px
+            font-family: font.mono
+            font-size: 12px
+            text-align: right
+        }
+    }
+    variant tone: info | warning | error { }
+    variant first { }
+    when tone.warning and first {
+        color: c.warn
+        @dark { color: d.warn }
+    }
+    when tone.error and first {
+        color: c.up
+        font-weight: 600
+        @dark { color: d.up }
+    }
+}
+
+style rcolBar {
+    width: 96px
     shrink: 0
-    height: 8px
-    radius: 4px
-    overflow: hidden
-    background: c.track
-    @dark { background: d.track }
+    alignSelf: center
+    variant compact { display: none }
 }
 
 style reportFill {
-    height: 8px
+    display: block
+    height: 100%
+    min-width: 1px
+    radius: 4px
     background: c.accent
     @dark { background: d.accent }
+    variant tone: info | warning | error {
+        warning {
+            background: c.warn
+            @dark { background: d.warn }
+        }
+        error {
+            background: c.up
+            @dark { background: d.up }
+        }
+    }
+}
+
+style rmoreRows {
+    display: block
+    padding: 6px 0 0 0
+    font-size: 12px
+    color: c.muted
+    @dark { color: d.muted }
 }
 
 // ---- Choosing or dropping files (the site: source.web.fletx). ----
