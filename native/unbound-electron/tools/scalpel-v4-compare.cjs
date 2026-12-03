@@ -245,6 +245,8 @@ async function main(out) {
   fs.writeFileSync(path.join(out, 'compare.json'), `${JSON.stringify(results, null, 2)}\n`);
 }
 
+module.exports = { modelScreens };
+
 if (require.main === module) {
   if (process.argv.length !== 3) {
     process.stderr.write('usage: node tools/scalpel-v4-compare.cjs <out folder>\n');

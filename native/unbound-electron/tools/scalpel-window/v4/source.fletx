@@ -7,6 +7,7 @@ include shared as m;
 import trees.{TreesScreen};
 import tree.{treeNodes};
 import reportpane.{reportNodes};
+import tracypane.{tracyNodes};
 
 /// True where the window follows running processes.
 export fun live(): Bool { return true; }
@@ -23,6 +24,8 @@ export fun screenNodes(pane: Int): List<Node> {
         if (shape != "") { treeNodes(pane, out); }
     } else if (screen == "report") {
         if (shape != "") { reportNodes(pane, out); }
+    } else if (screen == "tracy") {
+        if (shape != "") { tracyNodes(pane, out); }
     } else if (screen != "") {
         out.add(<div class={s.card}><div class={s.empty}>{m.tr("Not laid out by scalpel v4 yet: open this screen in the v1 window (without --v4).")}</div></div>);
     }

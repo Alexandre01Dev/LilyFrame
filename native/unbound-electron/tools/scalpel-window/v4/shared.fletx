@@ -65,7 +65,7 @@ export record Tree {
 
 /// A report, as the model says it (scalpel-ui.cjs, reportScreen): the reader's, each place it comes from with its
 /// file's name and its line's text.
-export record RefView { file: Int, line: Int, name: String, text: String? }
+export record RefView { file: Int, line: Int, name: String?, text: String? }
 export record ReportExample { label: String, hint: String }
 export record ReportLabels { lines: String }
 export record ReportFile { name: String, kind: String, lines: Int }
@@ -73,10 +73,10 @@ export record ReportNote { level: String, text: String?, file: Int?, line: Int?,
 export record ReportStatement { text: String, tone: String, refs: List<RefView> }
 export record ReportRow { cells: List<String>, share: Int, tone: String, depth: Int, refs: List<RefView> }
 export record ReportTable {
-    title: String, columns: List<String>, kinds: List<String>, bars: Bool, more: String?, rows: List<ReportRow>
+    title: String, columns: List<String>, kinds: List<String>?, bars: Bool?, more: String?, rows: List<ReportRow>
 }
 export record ReportSeries {
-    name: String, first: String, highest: String, last: String, change: String, spark: List<Int>, refs: List<RefView>
+    name: String, first: String, highest: String, last: String, change: String, spark: List<Int>?, refs: List<RefView>
 }
 export record ReportSection {
     id: String, title: String, statements: List<ReportStatement>, tables: List<ReportTable>, series: List<ReportSeries>
@@ -86,10 +86,28 @@ export record ReportView {
     notes: List<ReportNote>, sections: List<ReportSection>
 }
 
+/// A Tracy capture, as the model says it (scalpel-ui.cjs, tracyScreen): its views as tabs, the time line or the
+/// reader's sections of the view chosen.
+export record TracyTab { key: String, n: Int, label: String, selected: Bool, empty: Bool }
+export record TracyNote { level: String, text: String }
+export record Tick { left: String, text: String }
+export record Frame { column: Int, left: String, height: Int, slow: Bool, title: String }
+export record TimelineRow { thread: String, depth: Int }
+export record Block {
+    index: Int, row: Int, left: String, width: String, label: String, kind: String, title: String, picked: Bool
+}
+export record Timeline {
+    from: String, to: String, span: String, holds: String, dropped: String?, ticks: List<Tick>, frames: List<Frame>,
+    rows: List<TimelineRow>, blocks: List<Block>
+}
+export record TracyView {
+    example: ReportExample?, tabs: List<TracyTab>, notes: List<TracyNote>?, timeline: Timeline?, report: ReportView?
+}
+
 export record View {
     screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
     tint: List<String>?, trees: Trees?, tree: Tree?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
-    unbound: Json?, report: ReportView?, tracy: Json?
+    unbound: Json?, report: ReportView?, tracy: TracyView?
 }
 
 export record ViewMessage { pane: Int, seq: Int, view: View }
@@ -142,6 +160,7 @@ store {
     cards: Map<String, Tree> = {}
     rows: Map<String, List<Row>> = {}
     reports: Map<String, ReportView> = {}
+    tracies: Map<String, TracyView> = {}
     theme: String = "auto"
     systemTheme: String = "light"
     lang: String = "en"
@@ -217,6 +236,12 @@ export fun reportOf(pane: Int): ReportView {
     const none = ReportView(title: "", subtitle: "", example: null, labels: null, files: noFiles, notes: noNotes,
         sections: noSections);
     return reports().get(at(pane), none);
+}
+
+export fun tracyOf(pane: Int): TracyView {
+    const noTabs: List<TracyTab> = [];
+    const none = TracyView(example: null, tabs: noTabs, notes: null, timeline: null, report: null);
+    return tracies().get(at(pane), none);
 }
 
 export fun placeOf(pane: Int): Place {
@@ -437,7 +462,7 @@ fun yes(b: Bool): String {
 
 /// What a view's screen is made of (shapeOf).
 fun shapeFrom(v: View): String {
-    if (v.screen == "report") { return "report " + str(reportMade); }
+    if (v.screen == "report" || v.screen == "tracy") { return v.screen + " " + str(reportMade); }
     const one = v.tree;
     if (v.screen != "tree" || one == null) { return v.screen; }
     const t: Tree = one;
@@ -508,6 +533,14 @@ export fun putReport(pane: Int, v: ReportView) {
     reports()[key] = v;
     reportMade += 1;
     touchReports();
+}
+
+fun putTracy(pane: Int, v: TracyView) {
+    const key = at(pane);
+    if (tracies().containsKey(key) && str(tracyOf(pane)) == str(v)) { return; }
+    tracies()[key] = v;
+    reportMade += 1;
+    touchTracies();
 }
 
 /// A report shown in a pane by what is not the model (the site's reader): its screen drawn again.
@@ -581,6 +614,8 @@ export fun applyView(text: String) {
     if (one != null) { putTree(pane, one); }
     const r = v.report;
     if (r != null) { putReport(message.pane, r); }
+    const capture = v.tracy;
+    if (capture != null) { putTracy(message.pane, capture); }
     putShape(pane, shapeFrom(v));
 }
 

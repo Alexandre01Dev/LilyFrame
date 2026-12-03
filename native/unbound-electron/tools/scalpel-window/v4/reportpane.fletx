@@ -31,9 +31,10 @@ fun refsInto(pane: Int, out: List<Node>, refs: List<m.RefView>, max: Int, place:
     var seen = "";
     const narrow = m.placeOf(pane).narrow;
     for (r in refs) {
-        if (r.name != "") {
-            var label = r.name;
-            if (r.line != 0) { label = r.name + ":" + str(r.line); }
+        const name = r.name ?? "";
+        if (name != "") {
+            var label = name;
+            if (r.line != 0) { label = name + ":" + str(r.line); }
             // (The same place twice is said once.)
             if (!seen.contains("\n" + label + "\n")) {
                 seen = seen + "\n" + label + "\n";
@@ -134,7 +135,10 @@ fun statementNode(pane: Int, st: m.ReportStatement): Node {
 
 fun seriesNode(pane: Int, x: m.ReportSeries): Node {
     var bars: List<Node> = [];
-    for (h in x.spark) {
+    var heights: List<Int> = [];
+    const spark = x.spark;
+    if (spark != null) { heights = spark; }
+    for (h in heights) {
         const bar = <span class={s.rbar}></span>;
         bar.setAttribute("style", "height: " + str(h) + "%;");
         bars.add(bar);
@@ -171,13 +175,17 @@ fun fillTone(t: String): ReportFillTone {
 
 fun tableNode(pane: Int, t: m.ReportTable): Node {
     const place = m.placeOf(pane);
+    var kinds: List<String> = [];
+    const someKinds = t.kinds;
+    if (someKinds != null) { kinds = someKinds; }
+    const bars = t.bars ?? false;
     var head: List<Node> = [];
     var i = 0;
     while (i < t.columns.length) {
-        head.add(<span class={s.rcell(kind: cellKind(t.kinds, i))}>{t.columns[i]}</span>);
+        head.add(<span class={s.rcell(kind: cellKind(kinds, i))}>{t.columns[i]}</span>);
         i += 1;
     }
-    if (t.bars) { head.add(<span class={s.rcolBar(compact: place.compact)}></span>); }
+    if (bars) { head.add(<span class={s.rcolBar(compact: place.compact)}></span>); }
     head.add(<span class={s.rrefs(place: RrefsPlace.row, narrow: place.narrow)}></span>);
     var rows: List<Node> = [];
     rows.add(<div class={s.rtableTitle}>{t.title}</div>);
@@ -186,12 +194,12 @@ fun tableNode(pane: Int, t: m.ReportTable): Node {
         var cells: List<Node> = [];
         var k = 0;
         while (k < r.cells.length) {
-            const cell = <span class={s.rcell(kind: cellKind(t.kinds, k), tone: rowTone(r.tone), first: k == 0)}>{r.cells[k]}</span>;
+            const cell = <span class={s.rcell(kind: cellKind(kinds, k), tone: rowTone(r.tone), first: k == 0)}>{r.cells[k]}</span>;
             if (k == 0 && r.depth != 0) { cell.setAttribute("style", "padding-left: " + str(r.depth * 16) + "px;"); }
             cells.add(cell);
             k += 1;
         }
-        if (t.bars) {
+        if (bars) {
             const fill = <div class={s.reportFill(tone: fillTone(r.tone))}></div>;
             fill.setAttribute("style", "width: " + str(r.share) + "%;");
             cells.add(<span class={s.rcolBar(compact: place.compact)}><div class={s.track}>{fill}</div></span>);
@@ -225,7 +233,12 @@ fun SectionCard(pane: Int, x: m.ReportSection): Node {
 /// another report (the pane's shape says it).
 export fun reportNodes(pane: Int, out: List<Node>) {
     out.add(<HeadCard pane={pane}/>);
-    for (x in m.reportOf(pane).sections) { out.add(<SectionCard pane={pane} x={x}/>); }
+    sectionCards(pane, m.reportOf(pane), out);
+}
+
+/// A report's sections, a card each (a Tracy capture's view that is not its time line).
+export fun sectionCards(pane: Int, r: m.ReportView, out: List<Node>) {
+    for (x in r.sections) { out.add(<SectionCard pane={pane} x={x}/>); }
 }
 
 // ---- The site: the reader's report made the model's (scalpel-ui.cjs, reportScreen and reportSpark). ----

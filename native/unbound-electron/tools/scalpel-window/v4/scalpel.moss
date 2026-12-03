@@ -782,6 +782,12 @@ style tool {
         font-size: 12.5px
     }
     variant hideDisabled { display: none }
+    // (In a card's title, whose weight v3's buttons inherit.)
+    variant timeline {
+        min-width: 28px
+        justify: center
+        font-weight: 600
+    }
 }
 
 // A key: its bottom border two pixels (a shadow inside the second).
@@ -2715,6 +2721,206 @@ style rmoreRows {
     font-size: 12px
     color: c.muted
     @dark { color: d.muted }
+}
+
+// ---- A Tracy capture (tracypane.fletx): its views as tabs, its time line. ----
+
+style tracyTabs {
+    display: flex
+    wrap: wrap
+    gap: 4px
+    padding: 8px 10px
+}
+
+style tracyTab {
+    display: flex
+    align: center
+    gap: 6px
+    padding: 5px 10px
+    border: 1px solid rgba(0, 0, 0, 0)
+    radius: 7px
+    background: transparent
+    color: c.muted
+    font-family: font.ui
+    font-size: 13px
+    line-height: 1.4
+    font-weight: 400
+    cursor: pointer
+    :hover {
+        background: c.accentSoft
+        color: c.accent
+    }
+    @dark {
+        color: d.muted
+        :hover {
+            background: d.accentSoft
+            color: d.accent
+        }
+    }
+    variant lit {
+        border: 1px solid c.line
+        background: c.panel2
+        color: c.text
+        font-weight: 600
+        @dark {
+            border: 1px solid d.line
+            background: d.panel2
+            color: d.text
+        }
+    }
+    variant empty {
+        color: c.faint
+        @dark { color: d.faint }
+    }
+}
+
+style tracyKbd {
+    font-family: font.mono
+    font-size: 10px
+    padding: 0 4px
+    border: 1px solid c.line
+    radius: 4px
+    color: c.faint
+    @dark {
+        border: 1px solid d.line
+        color: d.faint
+    }
+}
+
+// (A note's tone colours its words in v3 only when they are in their own element: here they are not, as there.)
+style tracyNote {
+    display: flex
+    align: baseline
+    gap: 8px
+    padding: 4px 14px 8px 14px
+    variant tone: info | warning | error { }
+}
+
+style tlKeys {
+    margin: 0 0 0 auto
+    display: flex
+    gap: 4px
+}
+
+style tlBody {
+    display: block
+    padding: 10px 14px 12px 14px
+    overflow: hidden
+}
+
+style tlLine {
+    display: flex
+    align: stretch
+    height: 18px
+    margin: 0 0 2px 0
+    variant kind: row | thread | ruler | frames {
+        thread { margin: 8px 0 2px 0 }
+        ruler { height: 16px }
+        frames { height: 34px }
+    }
+}
+
+style tlLabel {
+    shrink: 0
+    width: 116px
+    padding: 0 8px 0 0
+    font-size: 12px
+    ellipsis: true
+    alignSelf: center
+    color: c.muted
+    @dark { color: d.muted }
+    variant narrow { width: 68px }
+}
+
+style tlTrack {
+    display: flex
+    position: relative
+    grow: 1
+    shrink: 1
+    basis: 0
+    min-width: 0
+    radius: 3px
+    overflow: hidden
+    background: c.panel2
+    @dark { background: d.panel2 }
+    variant ruler {
+        background: transparent
+        overflow: visible
+    }
+}
+
+style tlTick {
+    position: absolute
+    font-family: font.mono
+    font-size: 10px
+    padding: 0 0 0 4px
+    shadow: inset 1px 0 0 c.line
+    color: c.faint
+    @dark {
+        shadow: inset 1px 0 0 d.line
+        color: d.faint
+    }
+}
+
+style tlFrame {
+    position: absolute
+    alignSelf: flex-end
+    width: 3px
+    min-height: 2px
+    padding: 0
+    border: none
+    radius: 1px
+    background: c.gCode
+    cursor: pointer
+    @dark { background: d.gCode }
+    variant slow {
+        background: c.up
+        @dark { background: d.up }
+    }
+}
+
+// A block: its line on the right a shadow, in a pixel more of padding (a button's box is its border box, as v3's).
+style tlBlock {
+    position: absolute
+    height: 100%
+    min-width: 0
+    padding: 0 5px 0 4px
+    border: none
+    shadow: inset -1px 0 0 c.panel
+    radius: 2px
+    background: c.accent
+    color: #ffffff
+    font-family: font.ui
+    font-size: 11px
+    line-height: 18px
+    font-weight: 400
+    text-align: left
+    overflow: hidden
+    cursor: pointer
+    :hover { outline: 2px solid c.text offset -2px }
+    @dark {
+        shadow: inset -1px 0 0 d.panel
+        background: d.accent
+        :hover { outline: 2px solid d.text offset -2px }
+    }
+    variant kind: zone | many | lockWait | lockHold {
+        many {
+            background: c.gOther
+            @dark { background: d.gOther }
+        }
+        lockWait {
+            background: c.up
+            @dark { background: d.up }
+        }
+        lockHold {
+            background: c.warn
+            @dark { background: d.warn }
+        }
+    }
+    variant picked {
+        outline: 2px solid c.text offset -2px
+        @dark { outline: 2px solid d.text offset -2px }
+    }
 }
 
 // ---- Choosing or dropping files (the site: source.web.fletx). ----
