@@ -33,7 +33,9 @@ public sealed unsafe partial class RustHostView
         return ((delegate* unmanaged[Cdecl]<ulong, LfhStatus>)f)(budgetMb);
     }
 
-    /// <summary>The host's turn between two frames, on the budget's thread: the accounts pushed, a pass when asked.</summary>
+    /// <summary>The host's turn between two frames, on the budget's thread: the accounts pushed, a pass when asked.
+    /// Nothing wakes the host for it: call it also while no frame is drawn (every 250 ms to 1 s), or the system's
+    /// memory pressure waits for the next frame.</summary>
     public static LfhStatus GovernMemory(string trustedAbsoluteLibraryPath)
     {
         if (!TryExport(trustedAbsoluteLibraryPath, "lfh_memory_govern", out IntPtr f))
@@ -57,14 +59,22 @@ public sealed unsafe partial class RustHostView
         }
     }
 
-    /// <summary>An export of the library at a trusted absolute path (kept loaded for the process), or false.</summary>
+    /// <summary>The exports looked up, by library path and name (zero: missing): <see cref="GovernMemory"/> runs every
+    /// frame, and loading the library again each time took the loader's lock and raised its count without end.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Path, string Name), IntPtr> s_memoryExports = new();
+
+    /// <summary>An export of the library at a trusted absolute path (loaded once, kept for the process), or false.</summary>
     private static bool TryExport(string trustedAbsoluteLibraryPath, string name, out IntPtr export)
     {
         if (!Path.IsPathFullyQualified(trustedAbsoluteLibraryPath))
         {
             throw new ArgumentException("Supply a trusted absolute library path.", nameof(trustedAbsoluteLibraryPath));
         }
-        IntPtr module = NativeLibrary.Load(trustedAbsoluteLibraryPath);
-        return NativeLibrary.TryGetExport(module, name, out export);
+        export = s_memoryExports.GetOrAdd((trustedAbsoluteLibraryPath, name), static key =>
+        {
+            IntPtr module = NativeLibrary.Load(key.Path);
+            return NativeLibrary.TryGetExport(module, key.Name, out IntPtr found) ? found : IntPtr.Zero;
+        });
+        return export != IntPtr.Zero;
     }
 }

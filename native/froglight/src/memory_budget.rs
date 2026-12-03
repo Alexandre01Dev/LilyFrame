@@ -9,10 +9,10 @@
 //! - gpu: the layer targets the last frame did not use, and the engine's working set;
 //! - js: a full collection of the page's world (`JsBridge::trim`), last.
 //!
-//! Past the soft limit only the CPU's stores give back (the fetched images, the script heap); the GPU's (glyphs,
-//! image textures, shadows, targets) wait until the budget itself is passed or the system is pressed: Direct3D 11's
-//! driver keeps the memory of textures given back, and takes more to make them again (no `IDXGIDevice3::Trim` in the
-//! engine yet).
+//! Past the soft limit only the script heap gives back. The GPU's stores (glyphs, image textures, shadows, targets)
+//! wait until the budget itself is passed or the system is pressed: Direct3D 11's driver keeps the memory of textures
+//! given back, and takes more to make them again (no `IDXGIDevice3::Trim` in the engine yet). So do the fetched
+//! images' bytes: an `<img>` compiled again no longer finds its source once they are gone.
 
 use std::cell::RefCell;
 
@@ -50,11 +50,13 @@ impl Holder for Hold<'_, '_> {
         // Direct3D 11's driver kept what was given back and took more to make it again (scalpel at 160 MB: 42 -> 64 MB of
         // write-combined memory, private bytes as much higher than without a budget).
         match kind {
+            Kind::Glyphs | Kind::Images | Kind::Shadows | Kind::Gpu if !pressed => 0,
+            // (The fetched images' bytes too: an `<img>` compiled again would not find its source, see
+            // `release_web_images`.)
             Kind::Images => {
                 let web = lilyframe_host::images::release_web_images(max);
-                web + if pressed { self.host.release_undrawn_images(max.saturating_sub(web)) } else { 0 }
+                web + self.host.release_undrawn_images(max.saturating_sub(web))
             }
-            Kind::Glyphs | Kind::Shadows | Kind::Gpu if !pressed => 0,
             Kind::Glyphs => self.host.release_unused_faces(),
             // (Those on screen kept: given back, they were made again at the next frame.)
             Kind::Shadows => self.view.release_undrawn_shadows(&mut *self.host) * 4,

@@ -113,8 +113,10 @@ pub fn web_images_bytes() -> u64 {
     web_images().lock().map_or(0, |s| s.total_bytes as u64)
 }
 
-/// Lets go of the oldest fetched images until about `max` bytes are given back (the memory budget's releaser); returns
-/// the bytes given back. A page that shows one again has it fetched again (its `<img>` keeps its size).
+/// Lets go of the oldest fetched images until about `max` bytes are given back (the memory budget's releaser, pressed
+/// only); returns the bytes given back. What is lost, as with the cache's own eviction past its 64 MB: a canvas asks the
+/// bridge, which fetches the bytes again (`image.bytes`), but an `<img>` whose page is compiled again no longer resolves
+/// its source (`resolve_live_image`) until the bridge puts it again; the textures already drawn stay.
 pub fn release_web_images(max: u64) -> u64 {
     let Ok(mut store) = web_images().lock() else { return 0 };
     let mut freed = 0u64;
@@ -378,9 +380,13 @@ impl ImageStore {
 
     /// A texture uploaded: counted, and held as drawn in this frame.
     fn count_upload(&mut self, texture: u32, bytes: usize) {
+        // (An id the host gave again is one texture: counted once, at its last size.)
+        if let Some((old, _)) = self.held.insert(texture, (bytes, self.frame)) {
+            self.textures = self.textures.saturating_sub(1);
+            self.texture_bytes = self.texture_bytes.saturating_sub(old);
+        }
         self.textures += 1;
         self.texture_bytes += bytes;
-        self.held.insert(texture, (bytes, self.frame));
     }
 
     /// A texture let go: no longer counted.
@@ -412,9 +418,12 @@ impl ImageStore {
                 break;
             }
             self.uploaded.remove(&key);
-            self.uncount(texture);
-            textures.push(texture);
-            freed += bytes as u64;
+            // (A texture two keys shared is given back once: the second finds it no longer held.)
+            if self.held.contains_key(&texture) {
+                self.uncount(texture);
+                textures.push(texture);
+                freed += bytes as u64;
+            }
         }
         (textures, freed)
     }
@@ -1246,6 +1255,24 @@ mod tests {
         assert_ne!(again, l);
         assert_eq!(store.image(&shown, None, (30.0, 10.0), &mut upload).map(|t| t.texture), Some(w));
         assert_eq!(store.texture_bytes, (800 + 300) * 4);
+    }
+
+    /// A host that gives two images one texture (an id it reuses): the budget gives it back once, its bytes once.
+    #[test]
+    fn a_texture_two_images_share_is_given_back_once() {
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        let mut upload = |_: &str, _: u32, _: u32, _: &[u8]| 7u32;
+        let gradient = |c: &str| format!("lily-gradient:linear-gradient(90deg, {c}, #0000ffff)|20x10|20x10");
+        store.begin_frame();
+        assert!(store.image(&gradient("#ff0000ff"), None, (20.0, 10.0), &mut upload).is_some());
+        assert!(store.image(&gradient("#00ff00ff"), None, (20.0, 10.0), &mut upload).is_some());
+        assert_eq!((store.textures, store.texture_bytes), (1, 200 * 4), "one texture counted");
+        store.begin_frame();
+        let (textures, bytes) = store.release_undrawn(u64::MAX);
+        assert_eq!(textures, vec![7], "deleted once");
+        assert_eq!(bytes, 200 * 4);
+        assert_eq!(store.release_undrawn(u64::MAX), (vec![], 0));
+        assert_eq!((store.textures, store.texture_bytes), (0, 0));
     }
 
     /// A size asked for again after a pause longer than `SETTLE_GAP` (a window dragged back to a size it had passed

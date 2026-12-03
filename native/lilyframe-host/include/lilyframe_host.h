@@ -303,10 +303,13 @@ typedef struct lfh_memory_stats {
 } lfh_memory_stats;               /* size 72 */
 #define LFH_MAX_MEMORY_BUDGET_MB (1ull << 20)
 /* ABI 3 (added): the memory budget of the process's pages in MB (frog-memory); 0 turns it off. The first call makes
- * it on the caller's thread, which alone may call lfh_memory_* after (LFH_WRONG_THREAD elsewhere); past
- * LFH_MAX_MEMORY_BUDGET_MB is LFH_INVALID_ARGUMENT with nothing changed. Going past it never stops a page. */
+ * it on the caller's thread, which alone may call lfh_memory_* after (LFH_WRONG_THREAD elsewhere) until it ends (the
+ * budget then gone, another thread may make one); past LFH_MAX_MEMORY_BUDGET_MB is LFH_INVALID_ARGUMENT with nothing
+ * changed. Going past it never stops a page. */
 uint32_t lfh_set_memory_budget(uint64_t budget_mb);
-/* ABI 3 (added): between two frames, on the budget's thread: the accounts pushed, a pass when one was asked. */
+/* ABI 3 (added): between two frames, on the budget's thread: the accounts pushed, a pass when one was asked. Nothing
+ * wakes the host for it: call it also while no frame is drawn (every 250 ms to 1 s), or the system's memory pressure
+ * waits for the next frame. */
 uint32_t lfh_memory_govern(void);
 /* ABI 3 (added): what the budget saw (all 0 with none made); out->size at least sizeof(lfh_memory_stats). */
 uint32_t lfh_memory_stats(lfh_memory_stats *out);

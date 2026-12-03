@@ -122,9 +122,13 @@ struct Window {
 #[derive(Default)]
 struct Seen {
     pressure: u64,
-    /// Release events in the order they came (kind, bytes given back): the order tests read it.
-    releases: Vec<(String, i64)>,
+    /// The last release events in the order they came (kind, bytes given back), at most `RELEASES_KEPT`: the order
+    /// tests read it (all of them would grow without end: every pass past the soft limit has some).
+    releases: std::collections::VecDeque<(String, i64)>,
 }
+
+/// How many release events [`Budget::releases`] keeps.
+pub const RELEASES_KEPT: usize = 64;
 
 /// One process's budget.
 pub struct Budget {
@@ -285,6 +289,10 @@ impl Budget {
     /// Runs the jobs posted for this thread and a pass of the governor, with the host's stores lent to the
     /// releasers. Call it on the UI thread, from the loop.
     pub fn govern(&self, holder: &mut dyn Holder) {
+        // Called again from inside a pass (a releaser that governs): nothing, the holder lent once.
+        if HOLDER.with(|h| h.get().is_some()) {
+            return;
+        }
         let now = std::time::Instant::now();
         let pass = self.asked.load(Ordering::Acquire) && now >= self.not_before.get();
         if pass {
@@ -350,9 +358,9 @@ impl Budget {
         }
     }
 
-    /// The releases in the order they came: (account, bytes given back).
+    /// The last releases (at most `RELEASES_KEPT`) in the order they came: (account, bytes given back).
     pub fn releases(&self) -> Vec<(String, i64)> {
-        self.seen.lock().map_or_else(|_| Vec::new(), |s| s.releases.clone())
+        self.seen.lock().map_or_else(|_| Vec::new(), |s| s.releases.iter().cloned().collect())
     }
 }
 
@@ -372,7 +380,10 @@ fn event(seen: &Mutex<Seen>, e: &frog_memory::Event) {
         HARD_OVER => Some(format!("memory: {} past its budget, {:.1} MB of {:.1} (going on: never a stop)", e.name, mb(e.bytes), mb(e.limit))),
         RELEASE => {
             if let Ok(mut s) = seen.lock() {
-                s.releases.push((e.name.clone(), e.bytes));
+                if s.releases.len() >= RELEASES_KEPT {
+                    s.releases.pop_front();
+                }
+                s.releases.push_back((e.name.clone(), e.bytes));
             }
             // (One that gave nothing is counted, not said.)
             (e.bytes > 0).then(|| format!("memory: {} gave back {:.2} MB of {:.2} asked", e.name, mb(e.bytes), mb(e.limit)))
@@ -503,6 +514,36 @@ mod tests {
     }
 
     const MB: u64 = 1 << 20;
+
+    /// A holder whose releasers govern the same budget again (with another holder), as a careless host's might.
+    struct Again<'b> {
+        budget: &'b Budget,
+        inner: Fake,
+        again: Fake,
+    }
+
+    impl Holder for Again<'_> {
+        fn usage(&self, kind: Kind) -> u64 {
+            self.inner.usage(kind)
+        }
+        fn release(&mut self, kind: Kind, max: u64, pressed: bool) -> u64 {
+            self.budget.govern(&mut self.again);
+            self.inner.release(kind, max, pressed)
+        }
+        fn private_bytes(&self) -> u64 {
+            self.inner.private_bytes()
+        }
+    }
+
+    #[test]
+    fn a_pass_governed_again_from_a_releaser_does_nothing_more() {
+        let b = Budget::new(100 * MB, || {}).unwrap();
+        let mut h = Again { budget: &b, inner: fake(30 * MB), again: fake(30 * MB) };
+        b.update(&h);
+        b.govern(&mut h);
+        assert!(!h.inner.order.is_empty(), "the pass gave back");
+        assert!(h.again.order.is_empty(), "the holder governed again from inside was lent nothing: {:?}", h.again.order);
+    }
 
     fn fake(js: u64) -> Fake {
         let held = vec![(Kind::Glyphs, 4 * MB), (Kind::Images, 8 * MB), (Kind::Shadows, 2 * MB), (Kind::Styles, MB), (Kind::Gpu, 6 * MB), (Kind::Js, js)];
