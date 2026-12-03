@@ -2834,4 +2834,24 @@ mod tests {
         c.cascade(&dom, dom.find_by_id(DOCUMENT, "p").unwrap(), None, &mut pseudo);
         assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: p)")), "{:?}", c.unsupported);
     }
+
+    /// The cache of matched rules keeps a rule's place and a declaration's index (`matched_rules`). Should it name a
+    /// declaration its rule no longer has (the rules only grow, and clear the cache when they do), the element is matched
+    /// again, not served out of bounds.
+    #[test]
+    fn matched_rules_naming_a_declaration_gone_are_matched_again() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let dom = parse("<!doctype html><p class=a>x</p>", false);
+        let p = (0..dom.nodes.len()).find(|&e| dom.nodes[e].tag == "p").expect("a paragraph");
+        let mut c = Cascade::new(media, None);
+        c.add(".a { color: red; padding-left: 1px }", Origin::Author, "s", None, None);
+        let said = |l: &[Cascaded]| l.iter().map(|x| (x.declaration.property.clone(), x.declaration.value.clone())).collect::<Vec<_>>();
+        let first = said(&c.cascade(&dom, p, None, &mut Vec::new()));
+        assert!(first.iter().any(|(name, value)| name == "color" && value == "red"), "{first:?}");
+        // Each index just past its rule's last declaration.
+        let lengths: Vec<usize> = c.entries.iter().map(|e| e.declarations.len()).collect();
+        let cached = c.matched_rules.get_mut(&p).expect("the element's rules cached");
+        cached.1 = cached.1.iter().map(|&(at, _)| (at, lengths[at as usize] as u32)).collect();
+        assert_eq!(said(&c.cascade(&dom, p, None, &mut Vec::new())), first);
+    }
 }
