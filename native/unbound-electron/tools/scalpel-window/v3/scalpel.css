@@ -606,12 +606,18 @@
   .gutter.split-row::after { width: 4px; height: 40px; margin: -20px 0 0 -2px; }
   .gutter.split-column::after { width: 40px; height: 4px; margin: -2px 0 0 -20px; }
   .gutter:hover::after, .gutter.dragging::after { opacity: 1; }
-  body.dragging * { user-select: none; }
+  /* (While a divider or a pane is dragged, a cover over the whole window gives the cursor and keeps text from being
+     selected: one element restyled, where a class on body with a `*` rule restyled the whole document twice a drag.) */
+  .gutter { user-select: none; -webkit-user-select: none; }
+  #shield { display: none; position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 1000; user-select: none; -webkit-user-select: none; }
+  #shield.row { display: block; cursor: col-resize; }
+  #shield.column { display: block; cursor: row-resize; }
+  #shield.move { display: block; cursor: grabbing; }
   /* (The panes move as Hyprland's windows do: to their new place and size in a quarter of a second, eased out with a
      touch of overshoot; a new one pops in, a closed one pops out. Not while a divider is dragged, nor while the window
      is resized: the panes then follow the pointer, a frame each.) */
   .zone { transition: left 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), top 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), width 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), height 0.26s cubic-bezier(0.1, 0.9, 0.2, 1.03), opacity 0.2s ease; }
-  body.dragging .zone, body.instant .zone { transition: none; }
+  body.instant .zone { transition: none; }
   @keyframes zone-in { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: scale(1); } }
   @keyframes zone-out { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.92); } }
   .zone.pre { opacity: 0; transition: none; }
@@ -703,8 +709,6 @@
   body.thin header .tools .tool { padding: 2px 6px; font-size: 12.5px; }
   /* (A short pane: the measure's words and the cards' asides left out, the room for the lines.) */
   .zone.short .about, .zone.short .measure .spark { display: none; }
-  body.drag-row, body.drag-row * { cursor: col-resize; }
-  body.drag-column, body.drag-column * { cursor: row-resize; }
   /* (A pane being moved: where it would land drawn in the layout its drop would make, in the ring's colours, saying
      what the drop does.) */
   :root { --drop-bg: rgba(26, 167, 236, 0.13); --drop-edge: rgba(26, 167, 236, 0.32); }
@@ -725,7 +729,6 @@
   /* (The memory tile, its whole beside it: wider; where it is still too narrow, the whole goes under, whole.) */
   .measure.with-whole { flex-grow: 1.6; }
   .measure.with-whole .mv .nw, .measure.with-whole .mv .whole { display: inline-block; white-space: nowrap; }
-  body.moving, body.moving * { cursor: grabbing; user-select: none; }
   /* (A pane carried: over the others, following the pointer without delay, shrunk around where it was taken as it is
      picked up; let go, growing back into its place.) */
   .zone.lifted, .zone.landing-from { z-index: 30; transition: none; pointer-events: none; }
