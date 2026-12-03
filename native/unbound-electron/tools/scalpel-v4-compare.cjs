@@ -21,6 +21,8 @@ const { execFileSync } = require('node:child_process');
 
 const TOOLS = __dirname;
 const STEPS = path.join(TOOLS, '..', '..', 'lilyframe-host', 'tests', 'froglet_dom');
+/** How long a dump waits for the page to settle before its picture (SCALPEL_SETTLE, in ms). */
+const SETTLE = Number(process.env.SCALPEL_SETTLE || 600);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.svg': 'image/svg+xml' };
 
 function chromium() {
@@ -82,7 +84,8 @@ async function play(page, steps, screens, shoot) {
         if (element) element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
       }, step.target);
     } else if (step.dump) {
-      await page.waitForTimeout(50);
+      // (Settled: the panes' moves, a new pane's pop and the glow's fade take up to 350 ms.)
+      await page.waitForTimeout(SETTLE);
       await shoot(taken);
       taken += 1;
     }

@@ -1,5 +1,6 @@
 /// Scalpel v4's model: what the main process sends (main.cjs, the model in tools/scalpel-ui.cjs), read into typed
-/// records, and the window's shared state as a store. Each field is a state of its own, set only when what it holds
+/// records, and the window's shared state as a store. The window holds panes side by side (tools/scalpel-tiles.cjs),
+/// each with its own view: each part of a view is kept by pane, in a map, and said changed only when that pane's part
 /// changed, so that a new sample rewrites the figures that moved and nothing else.
 ///
 /// The main process sends `view` ({pane, seq, view}), `tiles`, `theme` and `lang` as JSON text, as it sends v1 its
@@ -13,150 +14,638 @@ include std.json as json;
 export record Status { busy: Bool, at: String?, auto: Bool, every: Int, mark: String?, gone: Bool }
 
 export record TreeItem {
-    index: Int, n: Int, kind: String, kindLabel: String, native: Bool?, unbound: Bool?, pid: Int, name: String,
-    label: String, processes: Int, rss: Float, ram: Float?, total: Float?, cpu: Float?, selected: Bool
+    index: Int, n: Int, kind: String, kindLabel: String, tags: List<String>?, native: Bool?, self: Bool?,
+    unbound: Bool?, pid: Int, name: String, label: String, processes: Int, rss: Float, ram: Float?, total: Float?,
+    cpu: Float?, selected: Bool
 }
 
 export record Trees {
     listed: Bool, forCompare: String?, typing: String?, items: List<TreeItem>, cpu: Bool, promptSelected: Bool
 }
 
-export record Measure { key: String, label: String, text: String, whole: String?, selected: Bool, measured: Bool }
+/// A small graph: the last samples' heights (0 to 1, null where not measured), and its figures as text.
+export record Spark { heights: List<Float?>, low: String?, high: String?, last: String? }
+
+export record Measure {
+    key: String, label: String, text: String, whole: String?, selected: Bool, measured: Bool, spark: Spark?
+}
+
+export record Trend { spark: Spark?, points: Int?, span: String?, hint: String? }
 
 export record Group { key: String, label: String, mb: Float, share: Float }
 
+export record TableGroup { key: String, label: String }
+export record TableLine { role: String, count: Int, total: Float, values: List<Float> }
+export record RoleTable { groups: List<TableGroup>, rows: List<TableLine>, all: TableLine }
+
+export record SinceGroup { key: String, label: String, delta: Float? }
+export record Since { at: String, total: Float?, groups: List<SinceGroup> }
+
+/// A FrogLight window's frames, as the tree's summary says them (scalpel-ui.cjs, windowBrief).
+export record FrameWindow {
+    who: String, label: String?, size: String?, stale: Bool?, age: Float?, fps: Float?, over60: Int?, p99: Float?,
+    worst: Float?, js: Float?, footprint: Float?, spark: Spark?
+}
+
+export record Picked { asked: Int, read: Int }
+
 export record Row {
-    id: String, depth: Int, label: String, note: String, kind: String, group: String?, pid: Int?, mb: Float,
-    text: String, share: Float, deltaText: String?, isNew: Bool, open: Bool, leaf: Bool, selected: Bool, shortcut: Int?
+    id: String, depth: Int, label: String, note: String, kind: String, group: String?, pid: Int?, mb: Float?,
+    text: String, share: Float, delta: Float?, deltaText: String?, isNew: Bool, spark: Spark?, open: Bool, leaf: Bool,
+    selected: Bool, shortcut: Int?
 }
 
 export record Tree {
-    name: String, pid: Int, kind: String, kindLabel: String, label: String, gone: Bool, measure: String, unit: String,
-    about: String, measured: Bool, measures: List<Measure>, machine: String, total: Float, totalText: String,
-    processes: Int, groups: List<Group>, rows: List<Row>
+    name: String, kind: String?, kindLabel: String?, tags: List<String>?, label: String?, unbound: Bool?,
+    gone: Bool?, loading: Bool?, pivot: String?, measure: String?, unit: String?, about: String?, measured: Bool?,
+    measures: List<Measure>?, trend: Trend?, machine: String?, totalText: String?, ram: Float?, whole: Float?,
+    processes: Int?, groups: List<Group>?, tables: Bool?, table: RoleTable?, heaps: Int?, windows: List<FrameWindow>?,
+    framesOffered: Bool?, picked: Picked?, rows: List<Row>?, since: Since?
 }
 
 export record View {
     screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
-    trees: Trees?, tree: Tree?
+    tint: List<String>?, trees: Trees?, tree: Tree?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
+    unbound: Json?, report: Json?, tracy: Json?
 }
 
 export record ViewMessage { pane: Int, seq: Int, view: View }
-export record Tiles { focused: Int, panes: List<Int> }
+
+/// The panes' tree (scalpel-tiles.cjs): a pane, or a split of two in a direction at a ratio.
+export record TileNode { pane: Int?, dir: String?, ratio: Float?, a: TileNode?, b: TileNode? }
+export record Tiles { tree: TileNode?, shape: String?, focused: Int, panes: List<Int> }
+
 export record Theme { theme: String, system: String }
 export record Lang { lang: String, langs: List<String>, names: Map<String, String>, dict: Map<String, String> }
 
-// ---- What the screens show: the view's parts that are not lists, as small records compared as a whole. ----
+// ---- What the screens show, by pane. ----
 
-export record TreesHead { listed: Bool, forCompare: String, cpu: Bool, promptSelected: Bool, count: Int }
+/// A pane's head: its crumbs, the status's pills, its message.
+export record Pill { cls: String, live: Bool, busy: Bool, text: String }
+export record Head { crumbs: List<String>, pills: List<Pill>, message: String }
 
-export record TreeHead {
-    name: String, kindLabel: String, measure: String, unit: String, about: String, measured: Bool, machine: String,
-    totalText: String, processes: Int, gone: Bool
+/// A button of a pane's toolbar (v3's toolsOf): `tool`, `stepper`, `seg`, `gap`, `note` or `save`.
+export record Tool {
+    kind: String, key: String, label: String, lit: Bool, disabled: Bool, cls: String, shown: String, title: String,
+    tag: String, pivot: String, byGroup: String, flexible: Bool
 }
 
-export record Crumb { depth: Int, text: String, last: Bool }
-export record Pill { text: String, tone: String, live: Bool }
-export record Hint { key: String, what: String }
+/// The running trees' screen but its items.
+export record TreesHead {
+    listed: Bool, forCompare: String, typing: String, cpu: Bool, promptSelected: Bool, count: Int
+}
+
+/// Where a pane is in the window: its box (CSS, as v3 writes it) and its size classes.
+export record Place {
+    left: String, top: String, width: String, height: String, narrow: Bool, compact: Bool, tiny: Bool, short: Bool
+}
+
+/// A divider between two panes: its path in the tree, its direction, its box in pixels.
+export record Gutter { path: String, row: Bool, style: String, box: String }
 
 store {
-    screen: String = ""
-    crumbs: List<Crumb> = []
-    pills: List<Pill> = []
-    message: String = ""
-    hints: List<Hint> = []
-    treesHead: TreesHead = TreesHead(listed: false, forCompare: "", cpu: false, promptSelected: false, count: 0)
-    items: List<TreeItem> = []
-    treeHead: TreeHead = TreeHead(name: "", kindLabel: "", measure: "", unit: "", about: "", measured: false, machine: "", totalText: "", processes: 0, gone: false)
-    measures: List<Measure> = []
-    groups: List<Group> = []
-    rows: List<Row> = []
+    panes: List<Int> = []
+    focused: Int = 0
+    places: Map<String, Place> = {}
+    gutters: List<Gutter> = []
+    screens: Map<String, String> = {}
+    shapes: Map<String, String> = {}
+    heads: Map<String, Head> = {}
+    tools: Map<String, List<Tool>> = {}
+    keys: Map<String, List<List<String>>> = {}
+    tints: Map<String, List<String>> = {}
+    treesHeads: Map<String, TreesHead> = {}
+    items: Map<String, List<TreeItem>> = {}
+    cards: Map<String, Tree> = {}
+    rows: Map<String, List<Row>> = {}
     theme: String = "auto"
     systemTheme: String = "light"
     lang: String = "en"
     langs: List<String> = []
+    langNames: Map<String, String> = {}
     words: Map<String, String> = {}
-    focused: Int = 1
-    paneCount: Int = 1
+    menuOpen: Bool = false
 }
 
-// ---- The window's words, in the model's language. ----
+/// A pane's key in the maps.
+export fun at(pane: Int): String { return str(pane); }
+
+/// Whether the window shows one pane (its crumbs, status and tools then in the window's bar).
+export fun single(): Bool { return panes().length <= 1; }
+
+export fun screenOf(pane: Int): String { return screens().get(at(pane), ""); }
+
+/// A pane's screen and which of its cards are there: what changes it draws the screen again from nothing.
+export fun shapeOf(pane: Int): String { return shapes().get(at(pane), ""); }
+
+export fun headOf(pane: Int): Head {
+    const noCrumbs: List<String> = [];
+    const noPills: List<Pill> = [];
+    const none = Head(crumbs: noCrumbs, pills: noPills, message: "");
+    return heads().get(at(pane), none);
+}
+
+export fun toolsOf(pane: Int): List<Tool> {
+    const none: List<Tool> = [];
+    return tools().get(at(pane), none);
+}
+
+export fun keysOf(pane: Int): List<List<String>> {
+    const none: List<List<String>> = [];
+    return keys().get(at(pane), none);
+}
+
+export fun tintOf(pane: Int): List<String> {
+    const none: List<String> = [];
+    return tints().get(at(pane), none);
+}
+
+export fun treesHeadOf(pane: Int): TreesHead {
+    const none = TreesHead(listed: false, forCompare: "", typing: "", cpu: false, promptSelected: false, count: 0);
+    return treesHeads().get(at(pane), none);
+}
+
+export fun itemsOf(pane: Int): List<TreeItem> {
+    const none: List<TreeItem> = [];
+    return items().get(at(pane), none);
+}
+
+export fun cardsOf(pane: Int): Tree {
+    const none = Tree(name: "", kind: null, kindLabel: null, tags: null, label: null, unbound: null, gone: null,
+        loading: true, pivot: null, measure: null, unit: null, about: null, measured: null, measures: null,
+        trend: null, machine: null, totalText: null, ram: null, whole: null, processes: null, groups: null,
+        tables: null, table: null, heaps: null, windows: null, framesOffered: null, picked: null, rows: null,
+        since: null);
+    return cards().get(at(pane), none);
+}
+
+export fun rowsOf(pane: Int): List<Row> {
+    const none: List<Row> = [];
+    return rows().get(at(pane), none);
+}
+
+export fun placeOf(pane: Int): Place {
+    const none = Place(left: "0px", top: "0px", width: "100%", height: "100%", narrow: false, compact: false,
+        tiny: false, short: false);
+    return places().get(at(pane), none);
+}
+
+// ---- The window's words, in the model's language (v1's tr and trn over the dictionary main.cjs sends). ----
 
 /// The text in the window's language (the text itself when the language has no word for it).
 export fun tr(text: String): String { return words().get(text, text); }
 
+export fun fill(text: String, name: String, value: String): String { return text.replace("{" + name + "}", value); }
+
 /// A text with one name filled: tr1("sampled {at}", "at", "12:00:01").
-export fun tr1(text: String, name: String, value: String): String {
-    return tr(text).replace("{" + name + "}", value);
+export fun tr1(text: String, name: String, value: String): String { return fill(tr(text), name, value); }
+
+export fun trn(n: Int, one: String, many: String): String {
+    if (n == 1) { return fill(tr(one), "n", str(n)); }
+    return fill(tr(many), "n", str(n));
+}
+
+/// Between a label and what it says: French puts a space before its colon.
+export fun colon(): String {
+    if (lang() == "fr") { return " : "; }
+    return ": ";
+}
+
+/// A text's first letter in upper case.
+export fun capital(text: String): String {
+    if (text.length == 0) { return text; }
+    return text.substring(0, 1).toUpper() + text.substring(1, text.length - 1);
 }
 
 // ---- Reading what arrives. ----
 
-/// Sets a list only when what it would show differs: a sample that changes nothing rewrites nothing.
-fun sameText(a: String, b: String): Bool { return a == b; }
-
-export fun applyView(text: String) {
-    const message = json.decode<ViewMessage>(text);
-    if (message.pane != focused()) { return; }
-    const v = message.view;
-    setScreen(v.screen);
-    setMessage(v.message ?? "");
-
-    var crumbList: List<Crumb> = [];
-    var depth = 0;
-    for (c in v.crumbs) {
-        crumbList.add(Crumb(depth: depth, text: c, last: depth == v.crumbs.length - 1));
-        depth += 1;
-    }
-    if (!sameText(str(crumbList), str(crumbs()))) { setCrumbs(crumbList); }
-
-    var pillList: List<Pill> = [];
+/// A pane's head: the crumbs, and v1's pills from the status.
+fun headFrom(v: View): Head {
+    var pills: List<Pill> = [];
     const st = v.status;
     const at = st.at ?? "";
     const mark = st.mark ?? "";
     if (st.busy) {
-        pillList.add(Pill(text: tr("sampling"), tone: "busy", live: true));
-    } else if (at != "" && v.screen != "trees") {
-        pillList.add(Pill(text: tr1("sampled {at}", "at", at), tone: "plain", live: false));
+        pills.add(Pill(cls: "busy", live: true, busy: true, text: tr("sampling")));
+    } else if (st.at != null && v.screen != "trees") {
+        pills.add(Pill(cls: "plain", live: false, busy: false, text: tr1("sampled {at}", "at", at)));
     }
-    if (st.gone) { pillList.add(Pill(text: tr("gone"), tone: "gone", live: false)); }
+    if (st.gone) { pills.add(Pill(cls: "gone", live: false, busy: false, text: tr("gone"))); }
     if (st.auto && v.screen != "trees") {
-        pillList.add(Pill(text: tr1("every {n} s", "n", str(st.every)), tone: "live", live: true));
+        pills.add(Pill(cls: "live", live: true, busy: false, text: tr1("every {n} s", "n", str(st.every))));
     }
-    if (mark != "" && v.screen != "trees") {
-        pillList.add(Pill(text: tr1("mark {at}", "at", mark), tone: "mark", live: false));
+    if (st.mark != null && v.screen != "trees") {
+        pills.add(Pill(cls: "mark", live: false, busy: false, text: tr1("mark {at}", "at", mark)));
     }
-    if (!sameText(str(pillList), str(pills()))) { setPills(pillList); }
+    return Head(crumbs: v.crumbs, pills: pills, message: v.message ?? "");
+}
 
-    var hintList: List<Hint> = [];
+fun tool(out: List<Tool>, key: String, label: String, lit: Bool, disabled: Bool) {
+    toolWith(out, key, label, lit, disabled, "", key, "", "");
+}
+
+fun toolWith(out: List<Tool>, key: String, label: String, lit: Bool, disabled: Bool, cls: String, shown: String, title: String, tag: String) {
+    out.add(Tool(kind: "tool", key: key, label: label, lit: lit, disabled: disabled, cls: cls, shown: shown,
+        title: title, tag: tag, pivot: "", byGroup: "", flexible: false));
+}
+
+fun piece(out: List<Tool>, kind: String, label: String, flexible: Bool) {
+    out.add(Tool(kind: kind, key: "", label: label, lit: false, disabled: false, cls: "", shown: "", title: "",
+        tag: "", pivot: "", byGroup: "", flexible: flexible));
+}
+
+fun seg(out: List<Tool>, pivot: String, measure: String) {
+    var byGroup = tr("By part");
+    if (measure == "memory") { byGroup = tr("By group"); }
+    out.add(Tool(kind: "seg", key: "g", label: tr("By role"), lit: false, disabled: false, cls: "", shown: "",
+        title: "", tag: "", pivot: pivot, byGroup: byGroup, flexible: false));
+}
+
+/// What the model says a key does on this screen, its first letter a capital; "" when it does not offer it.
+fun keyLabel(v: View, key: String): String {
     for (k in v.keys) {
-        if (k.length >= 2) { hintList.add(Hint(key: k[0], what: k[1])); }
+        if (k.length >= 2) {
+            if (k[0] == key && k[1].length > 0) { return capital(k[1]); }
+        }
     }
-    if (!sameText(str(hintList), str(hints()))) { setHints(hintList); }
+    return "";
+}
 
-    const t = v.trees;
-    if (t != null) {
-        const trees: Trees = t;
-        setTreesHead(TreesHead(listed: trees.listed, forCompare: trees.forCompare ?? "", cpu: trees.cpu,
-            promptSelected: trees.promptSelected, count: trees.items.length));
-        setItems(trees.items);
+fun offers(v: View, key: String): Bool {
+    for (k in v.keys) {
+        if (k.length >= 1) {
+            if (k[0] == key) { return true; }
+        }
     }
+    return false;
+}
+
+/// A pane's toolbar (v3's toolsOf). The pick, unbound, compare's and split's own screens are not laid out by v4 yet:
+/// their toolbars are v3's but for what those screens' data would say.
+fun toolsFrom(v: View): List<Tool> {
+    var t: List<Tool> = [];
+    const screen = v.screen;
+    const st = v.status;
+    if (screen == "tracy") {
+        tool(t, "o", keyLabel(v, "o"), false, false);
+        return t;
+    }
+    if (screen == "report" || v.saved != null) {
+        // (A site's report has no main process behind it, so no keys: no tool either.)
+        if (!offers(v, "o")) { return t; }
+        tool(t, "o", keyLabel(v, "o"), false, false);
+        if (offers(v, "c")) { tool(t, "c", keyLabel(v, "c"), false, false); }
+        return t;
+    }
+    if (screen == "trees") {
+        const found = v.trees;
+        var forCompare = false;
+        var selUnbound = false;
+        if (found != null) {
+            const trees: Trees = found;
+            forCompare = trees.forCompare != null;
+            for (it in trees.items) {
+                if (it.selected) { selUnbound = it.unbound ?? false; }
+            }
+        }
+        tool(t, "r", tr("List again"), false, false);
+        if (forCompare) {
+            tool(t, "s", tr("Pick processes to compare"), false, false);
+        } else {
+            tool(t, "s", tr("Pick processes"), false, false);
+        }
+        if (!forCompare) { toolWith(t, "x", tr("Run on unbound-electron"), false, !selUnbound, "", "x", "", tr("experimental")); }
+        return t;
+    }
+    if (screen == "split") {
+        tool(t, "r", tr("Sample both"), false, false);
+        tool(t, "a", tr("Auto"), st.auto, false);
+        piece(t, "save", "", false);
+        piece(t, "gap", "", false);
+        tool(t, "w", tr("Table"), false, false);
+        return t;
+    }
+    if (screen == "pick" || screen == "unbound") { return t; }
+    if (screen == "compare") {
+        tool(t, "r", tr("Sample both"), false, false);
+    } else {
+        tool(t, "r", tr("Sample"), false, false);
+    }
+    if (screen == "compare" && offers(v, "w")) { tool(t, "w", tr("Split view"), false, false); }
+    if (screen != "compare") {
+        tool(t, "a", tr("Auto"), st.auto, st.gone);
+        piece(t, "stepper", str(st.every) + " s", false);
+        if (st.mark != null) {
+            tool(t, "m", tr("Mark again"), false, false);
+        } else {
+            tool(t, "m", tr("Mark"), false, false);
+        }
+        if (st.mark != null) { tool(t, "u", tr("Unmark"), false, false); }
+    }
+    const oneTree = v.tree;
+    if (screen == "tree" && oneTree != null) {
+        const tree: Tree = oneTree;
+        if (!(tree.loading ?? false)) {
+            var selOk = false;
+            var treeRows: List<Row> = [];
+            const someRows = tree.rows;
+            if (someRows != null) { treeRows = someRows; }
+            for (r in treeRows) {
+                if (r.selected) { selOk = (r.pid ?? 0) != 0 || r.kind == "role"; }
+            }
+            tool(t, "i", tr("Process"), false, !selOk);
+            tool(t, "h", tr("V8 heaps"), false, (tree.heaps ?? 0) == 0);
+            if (tree.framesOffered ?? false) { tool(t, "f", tr("Frames"), false, false); }
+            tool(t, "c", tr("Compare"), false, false);
+            if (tree.unbound ?? false) {
+                toolWith(t, "x", tr("Unbound"), false, st.gone, "", "x", tr("Start it again on unbound-electron, beside itself (experimental)"), tr("exp"));
+            }
+            piece(t, "save", "", false);
+            piece(t, "gap", "", false);
+            seg(t, tree.pivot ?? "", tree.measure ?? "");
+            if ((tree.measure ?? "") == "memory") { tool(t, "t", tr("Tables"), tree.tables ?? false, false); }
+            return t;
+        }
+    }
+    piece(t, "save", "", false);
+    return t;
+}
+
+/// The keys a toolbar has (`|r|s|x|`), which the footer leaves out.
+export fun toolKeys(pane: Int): String {
+    var keys = "|";
+    for (t in toolsOf(pane)) {
+        if (t.kind == "tool") { keys = keys + t.key + "|"; }
+        if (t.kind == "save") { keys = keys + "s|"; }
+        if (t.kind == "stepper") { keys = keys + "-|+|"; }
+        if (t.kind == "seg") { keys = keys + "g|"; }
+    }
+    return keys;
+}
+
+fun putScreen(pane: String, v: String) {
+    if (screens().containsKey(pane) && screens().get(pane, "") == v) { return; }
+    screens()[pane] = v;
+    touchScreens();
+}
+
+fun putShape(pane: String, v: String) {
+    if (shapes().containsKey(pane) && shapes().get(pane, "") == v) { return; }
+    shapes()[pane] = v;
+    touchShapes();
+}
+
+fun yes(b: Bool): String {
+    if (b) { return "1"; }
+    return "0";
+}
+
+/// What a view's screen is made of (shapeOf).
+fun shapeFrom(v: View): String {
     const one = v.tree;
-    if (one != null) {
-        const tree: Tree = one;
-        setTreeHead(TreeHead(name: tree.name, kindLabel: tree.kindLabel, measure: tree.measure, unit: tree.unit,
-            about: tree.about, measured: tree.measured, machine: tree.machine, totalText: tree.totalText,
-            processes: tree.processes, gone: tree.gone));
-        setMeasures(tree.measures);
-        setGroups(tree.groups);
-        setRows(tree.rows);
+    if (v.screen != "tree" || one == null) { return v.screen; }
+    const t: Tree = one;
+    if (t.loading ?? false) { return "tree loading"; }
+    const memory = (t.measure ?? "") == "memory";
+    var short = false;
+    const picked = t.picked;
+    if (picked != null) {
+        const p: Picked = picked;
+        short = p.read < p.asked;
+    }
+    return "tree " + yes(t.about != null) + yes(memory && t.since != null) + yes(memory && (t.tables ?? false) && t.table != null) + yes(t.gone ?? false) + yes(short);
+}
+
+fun putHead(pane: String, v: Head) {
+    const noCrumbs: List<String> = [];
+    const noPills: List<Pill> = [];
+    const none = Head(crumbs: noCrumbs, pills: noPills, message: "");
+    if (heads().containsKey(pane) && str(heads().get(pane, none)) == str(v)) { return; }
+    heads()[pane] = v;
+    touchHeads();
+}
+
+fun putTools(pane: String, v: List<Tool>) {
+    const none: List<Tool> = [];
+    if (tools().containsKey(pane) && str(tools().get(pane, none)) == str(v)) { return; }
+    tools()[pane] = v;
+    touchTools();
+}
+
+fun putKeys(pane: String, v: List<List<String>>) {
+    const none: List<List<String>> = [];
+    if (keys().containsKey(pane) && str(keys().get(pane, none)) == str(v)) { return; }
+    keys()[pane] = v;
+    touchKeys();
+}
+
+fun putTint(pane: String, v: List<String>) {
+    const none: List<String> = [];
+    if (tints().containsKey(pane) && str(tints().get(pane, none)) == str(v)) { return; }
+    tints()[pane] = v;
+    touchTints();
+}
+
+fun putTreesHead(pane: String, v: TreesHead) {
+    if (treesHeads().containsKey(pane) && str(treesHeadOf(Int(digitsOf(pane)))) == str(v)) { return; }
+    treesHeads()[pane] = v;
+    touchTreesHeads();
+}
+
+fun putItems(pane: String, v: List<TreeItem>) {
+    const none: List<TreeItem> = [];
+    if (items().containsKey(pane) && str(items().get(pane, none)) == str(v)) { return; }
+    items()[pane] = v;
+    touchItems();
+}
+
+fun putCards(pane: String, v: Tree) {
+    if (cards().containsKey(pane) && str(cardsOf(Int(digitsOf(pane)))) == str(v)) { return; }
+    cards()[pane] = v;
+    touchCards();
+}
+
+fun putRows(pane: String, v: List<Row>) {
+    const none: List<Row> = [];
+    if (rows().containsKey(pane) && str(rows().get(pane, none)) == str(v)) { return; }
+    rows()[pane] = v;
+    touchRows();
+}
+
+/// A text's digits as an Int (what is not a digit left out).
+export fun digitsOf(t: String): Int {
+    var out = 0;
+    var i = 0;
+    while (i < t.length) {
+        const d = "0123456789".indexOf(t.substring(i, 1));
+        if (d >= 0) { out = out * 10 + d; }
+        i += 1;
+    }
+    return out;
+}
+
+fun putTrees(pane: String, trees: Trees) {
+    const forCompare: String = trees.forCompare ?? "";
+    const typing: String = trees.typing ?? "";
+    putTreesHead(pane, TreesHead(listed: trees.listed, forCompare: forCompare, typing: typing, cpu: trees.cpu,
+        promptSelected: trees.promptSelected, count: trees.items.length));
+    putItems(pane, trees.items);
+}
+
+fun putTree(pane: String, tree: Tree) {
+    var treeRows: List<Row> = [];
+    const someRows = tree.rows;
+    if (someRows != null) { treeRows = someRows; }
+    putCards(pane, tree with { rows: null });
+    putRows(pane, treeRows);
+}
+
+/// Each pane's last view, as sent: its words are said again in a language chosen afterwards.
+var viewTexts: Map<String, String> = {};
+
+export fun applyView(text: String) {
+    const message = json.decode<ViewMessage>(text);
+    const pane = at(message.pane);
+    viewTexts[pane] = text;
+    // (A view come before the panes' tree: its pane alone until the tree comes.)
+    if (panes().length == 0) {
+        applyTiles("{\"tree\":{\"pane\":" + pane + "},\"focused\":" + pane + ",\"panes\":[" + pane + "]}");
+    }
+    if (!panes().contains(message.pane)) { return; }
+    const v = message.view;
+    putScreen(pane, v.screen);
+    putShape(pane, shapeFrom(v));
+    putHead(pane, headFrom(v));
+    putTools(pane, toolsFrom(v));
+    putKeys(pane, v.keys);
+    var tint: List<String> = [];
+    const someTint = v.tint;
+    if (someTint != null) { tint = someTint; }
+    putTint(pane, tint);
+    const t = v.trees;
+    if (t != null) { putTrees(pane, t); }
+    const one = v.tree;
+    if (one != null) { putTree(pane, one); }
+}
+
+// ---- The panes laid out (v3's layout and placeNode): v1's gaps around the panes and between them; their places as
+// shares of the box (CSS calc), so that they follow the window's size by themselves; their size classes. ----
+
+const GAP_OUT = 8.0;
+const GAP_IN = 8.0;
+const GRIP = 14.0;
+
+/// +v.toFixed(digits) as JavaScript writes it back: without the zeros that end its decimals.
+fun trimFixed(v: Float, digits: Int): String {
+    var t: String = v.toFixed(digits);
+    if (t.indexOf(".") < 0) { return t; }
+    while (t.endsWith("0")) { t = t.substring(0, t.length - 1); }
+    if (t.endsWith(".")) { t = t.substring(0, t.length - 1); }
+    if (t == "-0") { return "0"; }
+    return t;
+}
+
+/// An edge at share `v` of the inner box (the box less GAP_OUT each side), moved half a gap off a neighbour.
+fun edge(v: Float, inward: Float): String {
+    return "calc(" + trimFixed(GAP_OUT + inward, 0) + "px + " + trimFixed(v * 100.0, 5) + "% - " + trimFixed(v * 2.0 * GAP_OUT, 5) + "px)";
+}
+
+/// The nearest whole pixel, as v1 rounds its edges.
+fun near(v: Float): Int { return Int(v + 0.5); }
+
+fun boxOf(x: Float, y: Float, bw: Float, bh: Float, iw: Float, ih: Float): String {
+    return str(near(GAP_OUT + x * iw)) + "," + str(near(GAP_OUT + y * ih)) + "," + str(near(bw * iw)) + "," + str(near(bh * ih));
+}
+
+fun placeNode(node: TileNode, path: String, x: Float, y: Float, bw: Float, bh: Float, w: Float, h: Float, out: Map<String, Place>, guts: List<Gutter>) {
+    const iw = w - 2.0 * GAP_OUT;
+    const ih = h - 2.0 * GAP_OUT;
+    const someId = node.pane;
+    if (someId != null) {
+        const id: Int = someId;
+        const close = 0.000001;
+        var l = 0.0;
+        var t = 0.0;
+        var r = 0.0;
+        var b = 0.0;
+        if (x > close) { l = GAP_IN / 2.0; }
+        if (y > close) { t = GAP_IN / 2.0; }
+        if (x + bw < 1.0 - close) { r = GAP_IN / 2.0; }
+        if (y + bh < 1.0 - close) { b = GAP_IN / 2.0; }
+        const width = "calc(" + trimFixed(bw * 100.0, 5) + "% - " + trimFixed(bw * 2.0 * GAP_OUT + l + r, 5) + "px)";
+        const height = "calc(" + trimFixed(bh * 100.0, 5) + "% - " + trimFixed(bh * 2.0 * GAP_OUT + t + b, 5) + "px)";
+        const pw = bw * iw - l - r;
+        const ph = bh * ih - t - b;
+        out[str(id)] = Place(left: edge(x, l), top: edge(y, t), width: width, height: height, narrow: pw < 820.0,
+            compact: pw < 600.0, tiny: pw < 400.0, short: ph < 440.0);
+        return;
+    }
+    var k = 0.5;
+    const ratio = node.ratio;
+    if (ratio != null) { k = ratio; }
+    var row = true;
+    const dir = node.dir;
+    if (dir != null) { row = dir == "row"; }
+    const a = node.a;
+    const c = node.b;
+    if (a == null || c == null) { return; }
+    const first: TileNode = a;
+    const second: TileNode = c;
+    if (row) {
+        const aw = bw * k;
+        placeNode(first, path + "a", x, y, aw, bh, w, h, out, guts);
+        placeNode(second, path + "b", x + aw, y, bw - aw, bh, w, h, out, guts);
+        const style = "left:" + str(near(GAP_OUT + (x + aw) * iw - GRIP / 2.0)) + "px;top:" + str(near(GAP_OUT + y * ih)) + "px;width:" + trimFixed(GRIP, 0) + "px;height:" + str(near(bh * ih)) + "px";
+        guts.add(Gutter(path: path, row: true, style: style, box: boxOf(x, y, bw, bh, iw, ih)));
+    } else {
+        const ah = bh * k;
+        placeNode(first, path + "a", x, y, bw, ah, w, h, out, guts);
+        placeNode(second, path + "b", x, y + ah, bw, bh - ah, w, h, out, guts);
+        const style = "left:" + str(near(GAP_OUT + x * iw)) + "px;top:" + str(near(GAP_OUT + (y + ah) * ih - GRIP / 2.0)) + "px;width:" + str(near(bw * iw)) + "px;height:" + trimFixed(GRIP, 0) + "px";
+        guts.add(Gutter(path: path, row: false, style: style, box: boxOf(x, y, bw, bh, iw, ih)));
     }
 }
 
+var lastTiles = "";
+
 export fun applyTiles(text: String) {
+    lastTiles = text;
     const tiles = json.decode<Tiles>(text);
     setFocused(tiles.focused);
-    setPaneCount(tiles.panes.length);
+    if (str(tiles.panes) != str(panes())) { setPanes(tiles.panes); }
+    layout();
+}
+
+/// The panes laid out again from the last tree (the panes changed, the window resized). The tiling's size is the
+/// window's less its bar and its footer: the bar has no toolbar when there are several panes.
+export fun layout() {
+    if (lastTiles == "") { return; }
+    const tiles = json.decode<Tiles>(lastTiles);
+    const multi = tiles.panes.length > 1;
+    const w = Float(window.innerWidth);
+    var bar = 84.0;
+    if (multi) { bar = 49.0; }
+    var foot = 37.0;
+    const footer = document.querySelector("footer");
+    if (footer != null) {
+        const f: Element = footer;
+        if (f.offsetHeight > 0) { foot = Float(f.offsetHeight); }
+    }
+    const h = Float(window.innerHeight) - bar - foot;
+    var out: Map<String, Place> = {};
+    var guts: List<Gutter> = [];
+    const tree = tiles.tree;
+    if (!multi || tree == null) {
+        for (p in tiles.panes) {
+            out[at(p)] = Place(left: "0px", top: "0px", width: "100%", height: "100%", narrow: w < 820.0,
+                compact: w < 600.0, tiny: w < 400.0, short: h < 440.0);
+        }
+    } else {
+        const root: TileNode = tree;
+        placeNode(root, "", 0.0, 0.0, 1.0, 1.0, w, h, out, guts);
+    }
+    if (str(out) != str(places())) { setPlaces(out); }
+    if (str(guts) != str(gutters())) { setGutters(guts); }
 }
 
 export fun applyTheme(text: String) {
@@ -169,7 +658,13 @@ export fun applyLang(text: String) {
     const l = json.decode<Lang>(text);
     setLang(l.lang);
     setLangs(l.langs);
+    setLangNames(l.names);
     setWords(l.dict);
+    // (The panes' views said again in the language: their pills and tools are words of the window's.)
+    for (p in panes()) {
+        const text = viewTexts.get(at(p), "");
+        if (text != "") { applyView(text); }
+    }
 }
 
 /// The theme the page shows: the one chosen, or the system's.
@@ -180,12 +675,24 @@ export fun shownTheme(): String {
 
 // ---- What the window sends back. ----
 
-/// An input to the focused pane's model: a JSON value (a key's name as a JSON string, or an object).
-export fun sendInput(input: String) {
-    send("input", "{\"pane\":" + str(focused()) + ",\"input\":" + input + "}");
+/// An input to a pane's model: a JSON value (a key's name as a JSON string, or an object).
+export fun sendTo(pane: Int, input: String) {
+    if (pane == 0) { return; }
+    send("input", "{\"pane\":" + str(pane) + ",\"input\":" + input + "}");
 }
 
+export fun sendInput(input: String) { sendTo(focused(), input); }
+
 export fun sendKey(key: String) { sendInput(json.quote(key)); }
+
+export fun sendTiles(op: String) { sendTo(focused(), "{\"type\":\"tiles\"," + op + "}"); }
+
+/// A pane given the keys at once, on a press in it, the main process told.
+export fun focusPane(pane: Int) {
+    if (pane == focused() || !panes().contains(pane)) { return; }
+    setFocused(pane);
+    sendTiles("\"op\":\"focus\",\"pane\":" + str(pane));
+}
 
 export fun chooseTheme(name: String) {
     setTheme(name);
@@ -202,11 +709,7 @@ export fun nextTheme() {
     }
 }
 
-/// The language after the one shown, asked of the model (which sends its words back).
-export fun nextLang() {
-    const all = langs();
-    if (all.length < 2) { return; }
-    var at = all.indexOf(lang());
-    if (at < 0) { at = 0; }
-    sendInput("{\"type\":\"lang\",\"lang\":" + json.quote(all[(at + 1) % all.length]) + "}");
+export fun chooseLang(code: String) {
+    setMenuOpen(false);
+    if (code != "" && code != lang()) { sendInput("{\"type\":\"lang\",\"lang\":" + json.quote(code) + "}"); }
 }

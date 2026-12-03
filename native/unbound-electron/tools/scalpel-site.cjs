@@ -69,6 +69,9 @@ function build(output, frog) {
   const page = path.join(output, 'scalpel.html');
   if (!fs.existsSync(page)) fail('the build wrote no scalpel.html (is scalpel.fletx still the application?)');
   fs.renameSync(page, path.join(output, 'index.html'));
+  // The brand's mark, which the bar shows as the window does (../icons/ from the page: the site's icons/).
+  fs.mkdirSync(path.join(output, 'icons'), { recursive: true });
+  fs.copyFileSync(path.join(tools, 'scalpel-window', 'icons', 'scalpel-64.png'), path.join(output, 'icons', 'scalpel-64.png'));
   return weigh(output);
 }
 

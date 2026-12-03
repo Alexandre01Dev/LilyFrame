@@ -1,85 +1,443 @@
 /// Scalpel v4's window: the whole application, with no HTML file and no CSS file. Its screens are components
-/// (trees.fletx, tree.fletx), its look is scalpel.moss, its state is model.fletx's store; `frog build` writes the
-/// page (scalpel.html), the style sheet (scalpel.css) and the library or the JavaScript.
+/// (trees.fletx, tree.fletx, reportpane.fletx), its look is scalpel.moss, its state is shared.fletx's store; `frog
+/// build` writes the page (scalpel.html), the style sheet (scalpel.css) and the library or the JavaScript.
 ///
 /// Natively: `frog build --lib v4/scalpel.fletx -o .lily/froglet --shared`, then `node tools/scalpel.cjs --window
 /// --v4`. For a browser: `frog build --target web v4 -o <folder>`.
 ///
-/// Laid out here: the bar (crumbs, status, theme, language), the message, the running trees and a tree (source.fletx:
-/// the native window only), a report (reportpane.fletx), and the footer's keys, for the pane that has the keys. Built
-/// for a browser, source.web.fletx stands for source.fletx: the site follows no process and reads the files the
-/// person chooses or drops. Not yet: several panes side by side and their dragging, the toolbar, the
-/// glow, the sparklines, the tables of roles and the other screens (v1's and v3's still show those).
+/// The page is v3's (v3/scalpel.html and scalpel.flet), element for element: the bar (brand, crumbs, status, split
+/// buttons, theme, language and its menu, the toolbar), the panes side by side (each its own head when there are
+/// several), and the footer's keys. Built for a browser, source.web.fletx stands for source.fletx: the site follows
+/// no process and reads the files the person chooses or drops. Not yet: dragging a pane or a divider.
 include std.dom;
+include std.json as json;
+include std.ui;
 include "scalpel.moss" as s;
 include shared as m;
-import source.{Screens, startSource, sourceKey, live};
-import reportpane.{ReportScreen};
+import source.{screenNodes, startSource, sourceKey, live};
+import tools.{toolNodes};
 
-fun back(depth: Int) { m.sendInput("{\"type\":\"back\",\"depth\":" + str(depth) + "}"); }
+// ---- The glow: where one is, as a gradient behind a bar (v3's drawGlow). Two layers: the new one fades in over the
+// old, which then takes the next. ----
 
-fun CrumbView(c: m.Crumb): Node {
-    return <span class={s.crumbBox}>
-        {if (c.depth > 0) <span class={s.sep}>›</span>}
-        <span class={s.crumb(last: c.last)} data-depth={c.depth} onClick={fun(e: Event) { if (!c.last) { back(c.depth); } }}>{c.text}</span>
-    </span>;
+export record GlowLayer { tint: String, lit: Bool, instant: Bool }
+export record Glow { a: GlowLayer, b: GlowLayer, at: String, shown: String }
+
+store {
+    glows: Map<String, Glow> = {}
 }
 
-fun toneOf(tone: String): PillTone {
-    if (tone == "busy") { return PillTone.busy; }
-    if (tone == "live") { return PillTone.live; }
-    if (tone == "gone") { return PillTone.gone; }
-    if (tone == "mark") { return PillTone.mark; }
+fun noGlow(): Glow {
+    const off = GlowLayer(tint: "", lit: false, instant: false);
+    return Glow(a: off, b: off, at: "", shown: "\n");
+}
+
+fun glowOf(key: String): Glow { return glows().get(key, noGlow()); }
+
+fun putGlow(key: String, g: Glow) {
+    if (str(glowOf(key)) == str(g)) { return; }
+    glows()[key] = g;
+    touchGlows();
+}
+
+/// A bar's glow forgotten: both layers off, the next one shown at once.
+fun clearGlow(key: String) {
+    if (glows().containsKey(key)) { putGlow(key, noGlow()); }
+}
+
+/// A tint as its key: the first of the view's (a comparison's second one is not drawn yet).
+fun tintKey(tint: List<String>): String {
+    if (tint.length == 0) { return ""; }
+    if (tint[0] == "") { return "pid"; }
+    return tint[0];
+}
+
+fun drawGlow(key: String, tint: List<String>) {
+    const css = tintKey(tint);
+    const g = glowOf(key);
+    if (g.shown == css) { return; }
+    // (The first one shown at once: FrogLight does not draw a fade on what it has just laid out.)
+    const instant = g.at == "";
+    var was = g.at;
+    if (was == "") { was = "a"; }
+    if (was == "b") {
+        putGlow(key, Glow(a: GlowLayer(tint: css, lit: true, instant: instant), b: g.b with { lit: false, instant: false }, at: "a", shown: css));
+    } else {
+        putGlow(key, Glow(a: g.a with { lit: false, instant: false }, b: GlowLayer(tint: css, lit: true, instant: instant), at: "b", shown: css));
+    }
+}
+
+fun glowTint(name: String): GlowTint {
+    if (name == "accent") { return GlowTint.accent; }
+    if (name == "warn") { return GlowTint.warn; }
+    if (name == "unbound-electron") { return GlowTint.unbound; }
+    if (name == "froglight") { return GlowTint.froglight; }
+    if (name == "electron") { return GlowTint.electron; }
+    if (name == "chromium") { return GlowTint.chromium; }
+    if (name == "pid") { return GlowTint.pid; }
+    if (name == "picked") { return GlowTint.picked; }
+    return GlowTint.none;
+}
+
+fun glowStyle(layer: GlowLayer, inZone: Bool, compact: Bool): Style {
+    return s.glow(lit: layer.lit, instant: layer.instant, tint: glowTint(layer.tint), zone: inZone, compact: compact);
+}
+
+// ---- A pane's head: its crumbs (with back), its status (v3's drawHead). ----
+
+fun back(pane: Int, depth: Int) {
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"back\",\"depth\":" + str(depth) + "}");
+}
+
+fun crumbNodes(pane: Int, compact: Bool, out: List<Node>) {
+    const crumbs = m.headOf(pane).crumbs;
+    const n = crumbs.length;
+    if (n > 1) {
+        const to = n - 2;
+        out.add(<button class={s.back} data-back={str(to)} title={m.tr1("Back to {name} (q)", "name", crumbs[to])}
+            onClick={fun(e: Event) { back(pane, to); }}><svg class={s.backIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8l4.5 4.5"/></svg></button>);
+    }
+    var i = 0;
+    while (i < n) {
+        const depth = i;
+        const last = i == n - 1;
+        if (i > 0) { out.add(<span class={s.sep(compact: compact)}>›</span>); }
+        out.add(<span class={s.crumb(last: last, compact: compact)} data-depth={str(depth)}
+            onClick={fun(e: Event) { if (!last) { back(pane, depth); } }}>{crumbs[depth]}</span>);
+        i += 1;
+    }
+}
+
+fun pillTone(cls: String): PillTone {
+    if (cls == "busy") { return PillTone.busy; }
+    if (cls == "live") { return PillTone.live; }
+    if (cls == "gone") { return PillTone.gone; }
+    if (cls == "mark") { return PillTone.mark; }
     return PillTone.plain;
 }
 
-fun PillView(p: m.Pill): Node {
-    return <span class={s.pill(tone: toneOf(p.tone))}>{if (p.live) <span class={s.dot}></span>}{p.text}</span>;
+fun pillNodes(pane: Int, compact: Bool, out: List<Node>) {
+    for (p in m.headOf(pane).pills) {
+        if (p.live) {
+            out.add(<span class={s.pill(tone: pillTone(p.cls), compact: compact)}><span class={s.dot(busy: p.busy, compact: compact)}></span>{p.text}</span>);
+        } else {
+            out.add(<span class={s.pill(tone: pillTone(p.cls), compact: compact)}>{p.text}</span>);
+        }
+    }
 }
 
-fun ThemeButton(name: String, label: String): Node {
-    return <button class={s.segButton(active: m.theme() == name)} type="button" data-theme={name}
-        onClick={fun(e: Event) { m.chooseTheme(name); }}>
-        <span class={s.disc}></span><span>{m.tr(label)}</span>
-    </button>;
+/// The pane whose crumbs, status and tools the window's bar shows: the only one; none when there are several.
+fun barPane(): Int {
+    if (!m.single() || m.panes().length == 0) { return 0; }
+    return m.panes()[0];
 }
+
+fun barCrumbs(): List<Node> {
+    var out: List<Node> = [];
+    const pane = barPane();
+    if (pane != 0) { crumbNodes(pane, false, out); }
+    return out;
+}
+
+fun barStatus(): List<Node> {
+    var out: List<Node> = [];
+    const pane = barPane();
+    if (pane != 0) { pillNodes(pane, false, out); }
+    return out;
+}
+
+fun barTools(): List<Node> {
+    var out: List<Node> = [];
+    const pane = barPane();
+    if (pane != 0) { toolNodes(pane, false, false, out); }
+    return out;
+}
+
+fun zoneCrumbs(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    if (!m.single()) { crumbNodes(pane, m.placeOf(pane).compact, out); }
+    return out;
+}
+
+fun zoneStatus(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    if (!m.single()) { pillNodes(pane, m.placeOf(pane).compact, out); }
+    return out;
+}
+
+fun zoneTools(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    if (!m.single()) {
+        const place = m.placeOf(pane);
+        toolNodes(pane, place.compact, place.tiny, out);
+    }
+    return out;
+}
+
+// ---- The bar: the window's title bar too. ----
+
+fun ThemeButton(name: String, label: String, fill: DiscFill): Node {
+    return <button class={s.themeButton(lit: m.theme() == name, next: name != "auto")} data-theme={name}
+        onClick={fun(e: Event) { m.chooseTheme(name); }}><span class={s.disc(lit: m.theme() == name, fill: fill)}></span><span>{m.tr(label)}</span></button>;
+}
+
+fun LangItem(code: String): Node {
+    const lit = code == m.lang();
+    var check = "";
+    if (lit) { check = "✓"; }
+    var cls: String? = null;
+    if (lit) { cls = "on"; }
+    return <button class={s.menuItem(lit: lit)} role="menuitemradio" aria-checked={lit} data-lang={code}
+        onClick={fun(e: Event) { m.chooseLang(code); }}><span class={s.menuCode(lit: lit)}>{code.toUpper()}</span>{m.langNames().get(code, code)}<span class={s.menuCheck}>{check}</span></button>;
+}
+
+fun langItems(): List<Node> {
+    var out: List<Node> = [];
+    for (code in m.langs()) { out.add(<LangItem code={code}/>); }
+    return out;
+}
+
+fun split(dir: String) { m.sendTiles("\"op\":\"split\",\"dir\":" + json.quote(dir)); }
+
+fun toggleMenu() { m.setMenuOpen(!m.menuOpen()); }
 
 fun Header(): Node {
+    const key = "glow";
     return <header class={s.header}>
+        <div class={glowStyle(glowOf(key).a, false, false)} id="glow-a"></div><div class={glowStyle(glowOf(key).b, false, false)} id="glow-b"></div>
         <div class={s.top}>
-            <div class={s.brand}>Scalpel</div>
-            <div class={s.crumbs}>{for (c in m.crumbs()) key(c.depth) <CrumbView c={c}/>}</div>
-            <div class={s.status}>{for (p in m.pills()) key(p.text) <PillView p={p}/>}</div>
-            <span class={s.spacer}></span>
-            <div class={s.seg} title={m.tr("The window's theme (d)")}>
-                <ThemeButton name="auto" label="Auto"/>
-                <ThemeButton name="light" label="Light"/>
-                <ThemeButton name="dark" label="Dark"/>
-            </div>
-            <button class={s.langButton} type="button" title={m.tr("The interface's language (L)")}
-                onClick={fun(e: Event) { m.nextLang(); }}>{m.lang().toUpper()}</button>
+            <div class={s.brand}><img class={s.mark} src="../icons/scalpel-64.png" alt=""/>Scalpel</div>
+            <div class={s.crumbs(hidden: !m.single())} data-r="crumbs" id="bar-crumbs">{barCrumbs()}</div>
+            <div class={s.status(hidden: !m.single())} data-r="status" id="bar-status">{barStatus()}</div>
+            <span class={s.topgap(multi: !m.single())}></span>
+            <div class={s.splits} id="splits"><button class={s.splitButton} data-split="row" title={m.tr("Split side by side")}
+                onClick={fun(e: Event) { split("row"); }}><svg class={s.splitIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M8 2.7v10.6"/></svg></button><button class={s.splitButton(next: true)} data-split="column" title={m.tr("Split one above the other")}
+                onClick={fun(e: Event) { split("column"); }}><svg class={s.splitIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M1.7 8h12.6"/></svg></button></div>
+            <div class={s.themeSeg} id="theme" title={m.tr("The window's theme (d)")}><ThemeButton name="auto" label="Auto" fill={DiscFill.half}/><ThemeButton name="light" label="Light" fill={DiscFill.none}/><ThemeButton name="dark" label="Dark" fill={DiscFill.full}/></div>
+            <div class={s.lang}><button class={s.langButton(open: m.menuOpen())} id="langbtn" aria-haspopup="menu" aria-expanded={m.menuOpen()}
+                title={m.tr("The interface's language (L)")} onClick={fun(e: Event) { toggleMenu(); }}><svg class={s.langIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class={s.langCode} id="langcode">{m.lang().toUpper()}</span><span class={s.caret}>▼</span></button><div class={s.langMenu(open: m.menuOpen())} id="langmenu" role="menu" hidden={!m.menuOpen()}>{langItems()}<div class={s.menuFoot}><kbd class={s.menuKbd}>L</kbd>{m.tr("the next one, from the keyboard")}</div></div></div>
         </div>
+        <div class={s.tools(hidden: !m.single())} data-r="tools" id="bar-tools">{barTools()}</div>
     </header>;
 }
 
-fun HintView(h: m.Hint): Node {
-    return <span class={s.hint} data-key={h.key} onClick={fun(e: Event) { press(h.key); }}><kbd class={s.kbd}>{h.key}</kbd> {h.what}</span>;
+// ---- The panes: one fills the window unframed; several are laid out as a tiling window manager lays out windows. ----
+
+fun close(pane: Int) { m.sendTiles("\"op\":\"close\",\"pane\":" + str(pane)); }
+
+fun messageNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const text = m.headOf(pane).message;
+    if (text != "") {
+        const place = m.placeOf(pane);
+        out.add(<div class={s.message(zone: !m.single(), compact: place.compact && !m.single())}>{text}</div>);
+    }
+    return out;
+}
+
+fun zoneStyle(pane: Int): String {
+    const p = m.placeOf(pane);
+    return "left:" + p.left + ";top:" + p.top + ";width:" + p.width + ";height:" + p.height;
+}
+
+/// Whether a pane was laid out already: the next ones pop in (v3's popIn).
+var paneMade = false;
+
+fun Pane(pane: Int): Node {
+    const id = "z" + str(pane);
+    state entering = paneMade;
+    paneMade = true;
+    if (entering) { setTimeout(fun() { entering = false; }, 300); }
+    const glowKey = id + "-glow";
+    const zone = <section class={s.zone(multi: !m.single(), focused: !m.single() && m.focused() == pane, entering: entering)} id={id} data-zone={str(pane)}
+        onClick={fun(e: Event) { m.focusPane(pane); }}>
+        <div class={s.zin(multi: !m.single())}>
+            <div class={s.zhead(multi: !m.single(), compact: m.placeOf(pane).compact)}>
+                <div class={glowStyle(glowOf(glowKey).a, true, m.placeOf(pane).compact)} id={glowKey + "-a"}></div><div class={glowStyle(glowOf(glowKey).b, true, m.placeOf(pane).compact)} id={glowKey + "-b"}></div>
+                <div class={s.ztop(compact: m.placeOf(pane).compact)}>
+                    <button class={s.zgrip} title={m.tr("Drag to move this pane (or ⌃ and drag anywhere in it)")} data-zgrip={str(pane)}><svg class={s.gripIcon} viewBox="0 0 8 14" fill="currentColor"><circle cx="2" cy="2" r="1.25"/><circle cx="6" cy="2" r="1.25"/><circle cx="2" cy="7" r="1.25"/><circle cx="6" cy="7" r="1.25"/><circle cx="2" cy="12" r="1.25"/><circle cx="6" cy="12" r="1.25"/></svg></button>
+                    <div class={s.crumbs(zone: true)} data-r="crumbs" id={id + "-crumbs"}>{zoneCrumbs(pane)}</div>
+                    <div class={s.status} data-r="status" id={id + "-status"}>{zoneStatus(pane)}</div>
+                    <button class={s.zclose} title={m.tr("Close this pane")} data-zclose={str(pane)}
+                        onClick={fun(e: Event) { close(pane); }}><svg class={s.closeIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.6 4.6l6.8 6.8M11.4 4.6l-6.8 6.8"/></svg></button>
+                </div>
+                <div class={s.tools(zone: true, compact: m.placeOf(pane).compact)} data-r="tools" id={id + "-tools"}>{zoneTools(pane)}</div>
+            </div>
+            <div class={s.messageBox} data-r="message" id={id + "-message"}>{messageNodes(pane)}</div>
+            <main class={s.main(multi: !m.single(), compact: m.placeOf(pane).compact)} data-r="main" id={id + "-main"}>{screenNodes(pane)}</main>
+        </div>
+    </section>;
+    effect { zone.setAttribute("style", zoneStyle(pane)); }
+    effect {
+        // (The glow of the bar the pane's head is in: the window's while it is alone, its own beside others.)
+        const tint = m.tintOf(pane);
+        if (m.screenOf(pane) == "") { return; }
+        if (m.single()) {
+            clearGlow(glowKey);
+            drawGlow("glow", tint);
+        } else {
+            clearGlow("glow");
+            drawGlow(glowKey, tint);
+        }
+    }
+    return zone;
+}
+
+fun gutterNodes(): List<Node> {
+    var out: List<Node> = [];
+    for (g in m.gutters()) {
+        const made = <div class={s.gutter(row: g.row)} id={"gutter-" + g.path} data-path={g.path} data-box={g.box}
+            title={m.tr("drag to resize, double-click to share evenly")}></div>;
+        made.setAttribute("style", g.style);
+        out.add(made);
+    }
+    return out;
+}
+
+fun Tiling(): Node {
+    return <div class={s.tiling(multi: !m.single())} id="tiling">{for (p in m.panes()) key(str(p)) <Pane pane={p}/>}{gutterNodes()}</div>;
+}
+
+// ---- The footer: the keys of the pane that has them (v3's drawFoot and hint), the window's own when there are
+// several panes. ----
+
+fun hintKey(shown: String): String {
+    if (shown == "↑") { return "up"; }
+    if (shown == "↓") { return "down"; }
+    if (shown == "←") { return "left"; }
+    if (shown == "→") { return "right"; }
+    if (shown == "⏎") { return "enter"; }
+    if (shown == "esc") { return "escape"; }
+    if (shown == "space") { return "space"; }
+    if (shown == "−") { return "-"; }
+    if (shown.length == 1) { return shown; }
+    return "";
+}
+
+/// The pieces of `text` between `sep`s.
+fun pieces(text: String, sep: String): List<String> {
+    var out: List<String> = [];
+    var rest = text;
+    var at = rest.indexOf(sep);
+    while (at >= 0) {
+        out.add(rest.substring(0, at));
+        rest = rest.substring(at + sep.length, rest.length - at - sep.length);
+        at = rest.indexOf(sep);
+    }
+    out.add(rest);
+    return out;
+}
+
+/// A hint's parts: its words split at spaces, a run of arrows into each arrow.
+fun hintParts(text: String): List<String> {
+    var out: List<String> = [];
+    for (piece in pieces(text, " ")) {
+        var rest = piece;
+        var arrows = rest != "";
+        for (a in ["↑", "↓", "←", "→"]) { rest = rest.replace(a, ""); }
+        if (rest != "" || piece == "") { arrows = false; }
+        if (!arrows) {
+            out.add(piece);
+        } else {
+            var left = piece;
+            while (left != "") {
+                for (a in ["↑", "↓", "←", "→"]) {
+                    if (left.startsWith(a)) {
+                        out.add(a);
+                        left = left.substring(a.length, left.length - a.length);
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+fun onToolbar(keys: String, one: String): Bool {
+    var k = one;
+    if (one == "−") { k = "-"; }
+    if (one == "⏎") { k = "enter"; }
+    return keys.contains("|" + k + "|");
+}
+
+/// A hint is a button, a click the key it says: one with one key is one button; one with several, ↑↓ or + −, a
+/// button for each key, its words said once; a range, 1-9, and words, type, are only said.
+fun hint(text: String, what: String): Node {
+    const parts = hintParts(text);
+    if (parts.length == 1 && hintKey(parts[0]) != "") {
+        const key = hintKey(parts[0]);
+        return <button class={s.hint(button: true)} data-key={key} title={text} onClick={fun(e: Event) { press(key); }}><kbd class={s.keyKbd(last: true)}>{text}</kbd>{what}</button>;
+    }
+    var keys: List<Node> = [];
+    var i = 0;
+    for (p in parts) {
+        const key = hintKey(p);
+        const last = i == parts.length - 1;
+        if (key != "") {
+            keys.add(<button class={s.hk(last: last)} data-key={key} title={p} onClick={fun(e: Event) { press(key); }}><kbd class={s.keyKbd(inside: true)}>{p}</kbd></button>);
+        } else {
+            keys.add(<kbd class={s.keyKbd(last: last)}>{p}</kbd>);
+        }
+        i += 1;
+    }
+    return <span class={s.hint}>{keys}{what}</span>;
+}
+
+fun windowHint(kbds: List<String>, what: String): Node {
+    var keys: List<Node> = [];
+    var i = 0;
+    for (k in kbds) {
+        keys.add(<kbd class={s.keyKbd(last: i == kbds.length - 1)}>{k}</kbd>);
+        i += 1;
+    }
+    return <span class={s.hint}>{keys}{what}</span>;
+}
+
+/// The pane whose keys the footer says: the focused one, or the first.
+fun keysPane(): Int {
+    const all = m.panes();
+    if (all.contains(m.focused())) { return m.focused(); }
+    if (all.length > 0) { return all[0]; }
+    return 0;
+}
+
+fun footNodes(): List<Node> {
+    var out: List<Node> = [];
+    const pane = keysPane();
+    if (pane == 0) { return out; }
+    const keys = m.toolKeys(pane);
+    for (k in m.keysOf(pane)) {
+        if (k.length >= 2 && k[0] != "L") {
+            var all = true;
+            for (one in pieces(k[0], " ")) {
+                if (!onToolbar(keys, one)) { all = false; }
+            }
+            if (!all) { out.add(hint(k[0], k[1])); }
+        }
+    }
+    if (!m.single()) {
+        out.add(windowHint(["⌥", "←↑↓→"], m.tr("another pane")));
+        out.add(windowHint(["⌥⇧", "←↑↓→"], m.tr("size")));
+        out.add(windowHint(["⌃"], m.tr("drag to move")));
+    }
+    return out;
 }
 
 fun Footer(): Node {
-    return <footer class={s.footer}>
-        <div class={s.keys}>{for (h in m.hints()) key(h.key) <HintView h={h}/>}</div>
-    </footer>;
+    return <footer class={s.footer}><div class={s.keys} id="keys">{footNodes()}</div></footer>;
 }
 
-/// A key, typed or clicked in the footer: the theme is the page's own, the others are the model's.
+// ---- Keys: the page's own (the theme, the pid field, the language's menu), the others the model's. ----
+
+/// A key, typed or clicked: the theme is the page's own, the pid field's focus too; the others are the model's.
 fun press(name: String) {
     if (name == "d") {
         m.nextTheme();
         return;
     }
-    if (name == "p" && live() && m.screen() == "trees") {
-        const field = document.getElementById("pid");
+    if (name == "p" && live() && m.screenOf(m.focused()) == "trees") {
+        const field = document.getElementById("z" + str(m.focused()) + "-pid");
         if (field != null) {
             const input: Element = field;
             input.focus();
@@ -102,39 +460,126 @@ fun keyName(k: String): String {
     if (k == "Home") { return "home"; }
     if (k == "End") { return "end"; }
     if (k == "Backspace") { return "backspace"; }
-    if (k == "Tab") { return "tab"; }
     if (k.length == 1) { return k; }
     return "";
 }
 
+fun arrowName(k: String): String {
+    if (k == "ArrowUp" || k == "ArrowDown" || k == "ArrowLeft" || k == "ArrowRight") { return keyName(k); }
+    return "";
+}
+
+/// The language's menu, open: the arrows move through it, Enter or space chooses, Esc closes it. True when the key
+/// was the menu's.
+fun menuKey(e: Event): Bool {
+    const items = document.querySelectorAll("#langmenu [data-lang]");
+    var at = -1;
+    const active = document.activeElement;
+    var i = 0;
+    for (it in items) {
+        if (active != null) {
+            if (active.hasAttribute("data-lang") && (active.getAttribute("data-lang") ?? "") == (it.getAttribute("data-lang") ?? "")) { at = i; }
+        }
+        i += 1;
+    }
+    if (e.key == "ArrowDown" || e.key == "ArrowUp") {
+        e.preventDefault();
+        const n = items.length;
+        if (n > 0) {
+            var next = 0;
+            if (e.key == "ArrowDown") {
+                if (at >= 0) { next = (at + 1) % n; }
+            } else {
+                next = n - 1;
+                if (at >= 0) { next = (at + n - 1) % n; }
+            }
+            items[next].focus();
+        }
+        return true;
+    }
+    if (e.key == "Enter" || e.key == " ") {
+        e.preventDefault();
+        if (at >= 0) { m.chooseLang(items[at].getAttribute("data-lang") ?? ""); } else { m.chooseLang(""); }
+        return true;
+    }
+    if (e.key == "Escape" || e.key == "Tab") {
+        e.preventDefault();
+        m.setMenuOpen(false);
+        const button = document.getElementById("langbtn");
+        if (button != null) {
+            const b: Element = button;
+            b.focus();
+        }
+        return true;
+    }
+    m.setMenuOpen(false);
+    return false;
+}
+
 fun onKey(e: Event) {
     const target = e.target;
-    if (target != null) {
-        if (target.tagName == "INPUT") { return; }
+    var inField = false;
+    if (target != null) { inField = target.tagName == "INPUT" || target.tagName == "TEXTAREA"; }
+    // (⌥ and an arrow: the keys to the pane that way; ⌥⇧ and an arrow: the divider beside the pane moved that way.)
+    const arrow = arrowName(e.key);
+    if (e.altKey && !e.metaKey && !e.ctrlKey && arrow != "" && !inField) {
+        e.preventDefault();
+        if (!m.single()) {
+            var op = "move";
+            if (e.shiftKey) { op = "nudge"; }
+            m.sendTiles("\"op\":\"" + op + "\",\"direction\":\"" + arrow + "\"");
+        }
+        return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) { return; }
+    if (m.menuOpen()) {
+        if (menuKey(e)) { return; }
+    }
+    if (inField) { return; }
+    if (e.key == "Tab" && m.screenOf(m.focused()) == "split") {
+        e.preventDefault();
+        m.sendKey("tab");
+        return;
+    }
     const name = keyName(e.key);
     if (name == "") { return; }
     e.preventDefault();
     press(name);
 }
 
+/// A click outside the language's menu closes it.
+fun onClick(e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    if (target.closest("#langbtn") != null || target.closest("#langmenu") != null) { return; }
+    m.setMenuOpen(false);
+}
+
+/// The window's title: its keys' pane's last crumb.
+fun title(): String {
+    var last = m.tr("running trees");
+    const pane = keysPane();
+    if (pane != 0) {
+        const crumbs = m.headOf(pane).crumbs;
+        if (crumbs.length > 0 && crumbs[crumbs.length - 1] != "") { last = crumbs[crumbs.length - 1]; }
+    }
+    return "Scalpel — " + last;
+}
+
 export fun App(): Node {
-    effect { document.documentElement.setAttribute("data-theme", m.shownTheme()); }
-    effect { document.documentElement.setAttribute("lang", m.lang()); }
-    return <div class={s.page}>
-        <Header/>
-        <main class={s.main}>
-            {if (m.message() != "") <div class={s.message}>{m.message()}</div>}
-            <Screens/>
-            <ReportScreen/>
-        </main>
-        <Footer/>
-    </div>;
+    return <div><Header/><Tiling/><Footer/></div>;
 }
 
 export fun start() {
-    document.body.append(App());
+    addStyle(document.body, s.body);
+    document.body.append(Header());
+    document.body.append(Tiling());
+    document.body.append(Footer());
+    effect { document.documentElement.setAttribute("data-theme", m.shownTheme()); }
+    effect { document.documentElement.setAttribute("lang", m.lang()); }
+    effect { document.title = title(); }
     document.addEventListener("keydown", onKey);
+    document.addEventListener("click", onClick);
+    window.addEventListener("resize", fun(e: Event) { m.layout(); });
     startSource();
 }

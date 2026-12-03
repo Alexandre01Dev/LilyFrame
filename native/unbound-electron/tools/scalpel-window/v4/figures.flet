@@ -1,10 +1,14 @@
 /// Scalpel's figures, written as v1 writes them (JavaScript's toFixed): megabytes with one decimal below 100,
 /// shares as percentages, a bar's width.
 
+export fun fixed(v: Float, digits: Int): String { return v.toFixed(digits); }
+
 export fun mb(v: Float): String {
     if (v >= 100.0) { return v.toFixed(0); }
     return v.toFixed(1);
 }
+
+export fun mb1(v: Float): String { return v.toFixed(1); }
 
 export fun pct(share: Float): String { return (share * 100.0).toFixed(1) + "%"; }
 

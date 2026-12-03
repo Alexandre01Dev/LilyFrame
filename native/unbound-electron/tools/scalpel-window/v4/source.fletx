@@ -2,23 +2,32 @@
 /// running trees and reads the files it is asked to open; the page reaches neither a process nor a file.
 /// In a browser, source.web.fletx stands for this file: no process, the person's files read in the page.
 include std.dom;
+include "scalpel.moss" as s;
 include shared as m;
 include reportpane as report;
 import trees.{TreesScreen};
-import tree.{TreeScreen};
+import tree.{treeNodes};
+import reportpane.{ReportScreen};
 
 /// True where the window follows running processes.
 export fun live(): Bool { return true; }
 
-fun other(): Bool { return m.screen() != "" && m.screen() != "trees" && m.screen() != "tree" && m.screen() != "report"; }
-
-/// The screens of what runs: the trees, a tree, and a word for those v4 does not lay out yet.
-export fun Screens(): Node {
-    return <div>
-        {if (m.screen() == "trees") <TreesScreen/>}
-        {if (m.screen() == "tree") <TreeScreen/>}
-        {if (other()) <div data-screen="other">{m.tr("Not laid out by scalpel v4 yet")}</div>}
-    </div>;
+/// A pane's screen, as nodes of its main: the running trees, a tree, a report, and a card for those v4 does not lay
+/// out yet. Drawn again from nothing when its shape changes (m.shapeOf); each part follows its own state.
+export fun screenNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const shape = m.shapeOf(pane);
+    const screen = m.screenOf(pane);
+    if (screen == "trees") {
+        out.add(<TreesScreen pane={pane}/>);
+    } else if (screen == "tree") {
+        if (shape != "") { treeNodes(pane, out); }
+    } else if (screen == "report") {
+        out.add(<ReportScreen/>);
+    } else if (screen != "") {
+        out.add(<div class={s.card}><div class={s.empty}>{m.tr("Not laid out by scalpel v4 yet: open this screen in the v1 window (without --v4).")}</div></div>);
+    }
+    return out;
 }
 
 /// Listens to the main process.
