@@ -1617,7 +1617,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         bb::set_meta(c"page", bundle);
         bb::set_thread_name(c"main");
     }
-    // A worker on its own thread wakes the loop with its news (outside Windows, through the engine's event wait).
+    // Another thread's news (a worker's, a plugin's, the Electron main process's) wakes the loop: here, its thread.
     crate::js::set_post_empty_event(e.optional.window_post_empty_event);
 
     let mut options =
