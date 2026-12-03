@@ -3659,13 +3659,14 @@ function iconArgs(froglight, icons = require('./scalpel-window/make-icon.cjs').I
 }
 
 /**
- * FrogLight's arguments for scalpel v3's window to be drawn on the CPU (`--renderer cpu`, cpu.rs): on Windows, unless
- * FROGLIGHT_RENDERER says otherwise, for a FrogLight that takes them (its refusal names cpu). A list of rows redrawn
- * where they change needs no graphics device: about half the memory of Direct3D 11 (lot 6, docs/scalpel-memory.md).
- * An argument, not FROGLIGHT_RENDERER, so the apps scalpel starts keep their own renderer.
+ * FrogLight's arguments for scalpel v3's window to be drawn on the CPU (`--renderer cpu`, cpu.rs), asked with
+ * SCALPEL_RENDERER=cpu: on Windows, unless FROGLIGHT_RENDERER says otherwise, for a FrogLight that takes them (its
+ * refusal names cpu). The window is drawn by Direct3D 11 otherwise (the user's choice, 2026-12-04: Direct3D 11, aiming
+ * at 70 MB); the CPU renderer needs no graphics device, about half its memory (docs/scalpel-memory.md). An argument,
+ * not FROGLIGHT_RENDERER, so the apps scalpel starts keep their own renderer.
  */
 function cpuArgs(froglight, platform = process.platform, env = process.env) {
-  if (platform !== 'win32' || (env.FROGLIGHT_RENDERER || '').trim()) return [];
+  if (platform !== 'win32' || (env.SCALPEL_RENDERER || '').trim() !== 'cpu' || (env.FROGLIGHT_RENDERER || '').trim()) return [];
   let binary;
   try {
     binary = froglight ? fs.readFileSync(froglight) : null;

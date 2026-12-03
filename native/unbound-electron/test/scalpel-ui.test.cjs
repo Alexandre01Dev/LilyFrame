@@ -770,19 +770,21 @@ test("the window's main process: this one on Windows (no Node left waiting for i
   assert.equal(ui.windowInProcess('linux', {}), false);
 });
 
-test("scalpel v3's window drawn on the CPU on Windows, by an argument, for a FrogLight that takes it", () => {
+test("scalpel v3's window drawn on the CPU when SCALPEL_RENDERER=cpu asks, on Windows, by an argument, for a FrogLight that takes it", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scalpel-cpu-'));
   const takes = path.join(dir, 'new.exe');
   const old = path.join(dir, 'old.exe');
   fs.writeFileSync(takes, 'x --renderer {other}: opengl, vulkan, metal, d3d11, d3d12 or cpu x');
   fs.writeFileSync(old, 'x --renderer {other}: opengl, vulkan, metal, d3d11 or d3d12 x');
   try {
-    assert.deepEqual(ui.cpuArgs(takes, 'win32', {}), ['--renderer', 'cpu']);
-    assert.deepEqual(ui.cpuArgs(old, 'win32', {}), [], 'an older FrogLight would refuse the argument and the window not open');
-    assert.deepEqual(ui.cpuArgs(takes, 'win32', { FROGLIGHT_RENDERER: 'd3d11' }), [], 'the variable decides when it is set');
-    assert.deepEqual(ui.cpuArgs(takes, 'darwin', {}), [], 'the CPU renderer is Windows only');
-    assert.deepEqual(ui.cpuArgs(path.join(dir, 'none.exe'), 'win32', {}), []);
-    assert.deepEqual(ui.cpuArgs(null, 'win32', {}), []);
+    const cpu = { SCALPEL_RENDERER: 'cpu' };
+    assert.deepEqual(ui.cpuArgs(takes, 'win32', {}), [], 'Direct3D 11 unless the CPU renderer is asked');
+    assert.deepEqual(ui.cpuArgs(takes, 'win32', cpu), ['--renderer', 'cpu']);
+    assert.deepEqual(ui.cpuArgs(old, 'win32', cpu), [], 'an older FrogLight would refuse the argument and the window not open');
+    assert.deepEqual(ui.cpuArgs(takes, 'win32', { ...cpu, FROGLIGHT_RENDERER: 'd3d11' }), [], 'the variable decides when it is set');
+    assert.deepEqual(ui.cpuArgs(takes, 'darwin', cpu), [], 'the CPU renderer is Windows only');
+    assert.deepEqual(ui.cpuArgs(path.join(dir, 'none.exe'), 'win32', cpu), []);
+    assert.deepEqual(ui.cpuArgs(null, 'win32', cpu), []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

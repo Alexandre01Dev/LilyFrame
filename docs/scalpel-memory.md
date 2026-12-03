@@ -127,7 +127,8 @@ are named as GLFW names them, so the page's shortcuts (n, the arrows, Enter) wor
   (none in 338 frames of that bench); `FROGLIGHT_CPU_STATS=1` prints each frame's rectangles and time;
 - blurs, masks and blend modes are folded, and dashed borders are drawn solid.
 
-Scalpel v3's window uses it by default on Windows (the user's answer to Q21, 2026-12-03): `scalpel-ui.cjs:cpuArgs`
+Scalpel v3's window used it by default on Windows from the user's answer to Q21 (2026-12-03) to their choice of
+2026-12-04: Direct3D 11, aiming at 70 MB. It is now asked with `SCALPEL_RENDERER=cpu`: `scalpel-ui.cjs:cpuArgs`
 gives FrogLight `--renderer cpu`, for that window alone (the apps scalpel starts keep their renderer), unless
 `FROGLIGHT_RENDERER` is set (`FROGLIGHT_RENDERER=d3d11` brings the device back), and only to a FrogLight that takes the
 argument. It cost CPU time at first: 15.1 s instead of 5.8 s over the 56 s bench below (two panes, eleven divider
@@ -140,7 +141,7 @@ frames a second at rest (13,294 of 13,427 for `animating`, 703 drawn). A frame t
 | main e264fb02, Direct3D 11 | 105.9-106.4 | 105.9-106.4 | 2.6-3.0 s | 15.8-16.1 |
 | the branch, Direct3D 11 | 102.1 | 102.1 | 2.9 s | 15.9 |
 | the branch, CPU renderer, unpaced | 53.1-54.3 | 55.3-55.5 | 13.8-14.0 s | 16.4-17.4 |
-| the branch, CPU renderer, paced (scalpel's default) | 53.1-53.3 | 55.7-56.4 | 3.7 s | 15.9-17.3 |
+| the branch, CPU renderer, paced (`SCALPEL_RENDERER=cpu`) | 53.1-53.3 | 55.7-56.4 | 3.7 s | 15.9-17.3 |
 
 `FROGLIGHT_CPU_STATS=1` says when each frame was rasterised and, at exit, why the frames were laid out.
 
@@ -204,7 +205,7 @@ at 1 s, eleven divider drags from 20 s), FrogLight's private bytes at 18 s, the 
 | cuts 1 and 3 | 109.3 | 113.4 | 4.6 s |
 | cuts 1, 3, 6, 7, 9, 10, 15 | 110.1 | 111.8 | 5.8 s |
 | all the host cuts (also 8, 11, 14) | 104.0 | 114.3 | 5.9 s |
-| the same on the CPU renderer (cut 2, scalpel's default now) | 53.4 | 69.7 | 15.1 s |
+| the same on the CPU renderer (cut 2) | 53.4 | 69.7 | 15.1 s |
 | the CPU renderer, F12 at 15 s | 103.9 | 119.6 | 19.4 s |
 
 What each cut became:
