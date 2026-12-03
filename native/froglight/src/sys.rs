@@ -274,6 +274,8 @@ pub fn set_client_size(window: usize, width: i32, height: i32) {
             right: i32,
             bottom: i32,
         }
+        // (cpu.rs declares GetWindowRect too, its rectangle as four i32: the same layout.)
+        #[allow(clashing_extern_declarations)]
         #[link(name = "user32")]
         unsafe extern "system" {
             fn GetWindowRect(window: *mut std::ffi::c_void, rect: *mut Rect) -> i32;

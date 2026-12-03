@@ -827,6 +827,8 @@ mod win {
         pub inc_update: i32,
         pub reserved: [u8; 32],
     }
+    // (GetWindowRect: sys.rs declares it with its own RECT, the same layout.)
+    #[allow(clashing_extern_declarations)]
     #[link(name = "user32")]
     unsafe extern "system" {
         pub fn RegisterClassExW(c: *const WndClassExW) -> u16;
@@ -860,6 +862,22 @@ mod win {
         pub fn SetWindowPos(h: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, cy: i32, flags: u32) -> i32;
         pub fn LoadCursorW(i: *mut c_void, name: *const u16) -> *mut c_void;
         pub fn GetKeyState(vk: i32) -> i16;
+        pub fn ScreenToClient(h: Hwnd, p: *mut [i32; 2]) -> i32;
+        pub fn GetWindowRect(h: Hwnd, r: *mut [i32; 4]) -> i32;
+        pub fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+        pub fn IsZoomed(h: Hwnd) -> i32;
+        pub fn SetCapture(h: Hwnd) -> Hwnd;
+        pub fn ReleaseCapture() -> i32;
+        pub fn GetCapture() -> Hwnd;
+        pub fn PostMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> i32;
+        pub fn TrackMouseEvent(t: *mut TrackMouseEvent) -> i32;
+    }
+    #[repr(C)]
+    pub struct TrackMouseEvent {
+        pub size: u32,
+        pub flags: u32,
+        pub hwnd: Hwnd,
+        pub hover_time: u32,
     }
     #[link(name = "gdi32")]
     unsafe extern "system" {
@@ -968,9 +986,271 @@ fn push(e: Event) {
     EVENTS.with(|q| q.borrow_mut().push(e));
 }
 
+/// The page's title bar as the window's (an app's or an Electron window's Window Controls Overlay), as the engine's
+/// window has it (FrogEngine's engine_window_chrome.cpp, `FrogChromeProc`): the window keeps its styles (snap,
+/// maximise, the system menu) and loses its frame in WM_NCCALCSIZE; WM_NCHITTEST answers the page's regions (its
+/// buttons, its drag regions) and puts the resize edges back; the buttons' presses are taken here (the default handling
+/// would paint Windows 95's over the page's) and run on their release, their hover and pressed states kept for the page
+/// to draw them.
+#[derive(Default)]
+struct Chrome {
+    framed: bool,
+    /// The regions in client pixels and their kinds (`TitleRegion::kind`: 0 no drag, 1 drag, 2 minimise, 3 maximise,
+    /// 4 close).
+    regions: Vec<([f32; 4], u8)>,
+    hovered: u8,
+    pressed: u8,
+    tracking: bool,
+}
+
+thread_local! {
+    static CHROME: RefCell<Chrome> = RefCell::new(Chrome::default());
+}
+
+const HTCLIENT: isize = 1;
+const HTCAPTION: isize = 2;
+const HTMINBUTTON: isize = 8;
+const HTMAXBUTTON: isize = 9;
+const HTCLOSE: isize = 20;
+
+/// What the page's title bar has at a client point: a button's hit, HTCAPTION or HTCLIENT.
+fn title_hit(x: f32, y: f32) -> isize {
+    CHROME.with(|c| {
+        let c = c.borrow();
+        let inside = |r: &[f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+        if let Some((_, k)) = c.regions.iter().find(|(r, k)| *k >= 2 && inside(r)) {
+            return [HTMINBUTTON, HTMAXBUTTON, HTCLOSE][(*k as usize - 2).min(2)];
+        }
+        // The last region over the point says (a no-drag region inside a drag region takes it out).
+        let drag = c.regions.iter().filter(|(r, k)| *k <= 1 && inside(r)).last().is_some_and(|(_, k)| *k == 1);
+        if drag { HTCAPTION } else { HTCLIENT }
+    })
+}
+
+fn button_of(hit: usize) -> u8 {
+    match hit as isize {
+        HTMINBUTTON => 2,
+        HTMAXBUTTON => 3,
+        HTCLOSE => 4,
+        _ => 0,
+    }
+}
+
+fn set_hovered(h: win::Hwnd, kind: u8) {
+    let track = CHROME.with(|c| {
+        let mut c = c.borrow_mut();
+        c.hovered = kind;
+        let track = kind != 0 && !c.tracking;
+        c.tracking = kind != 0;
+        track
+    });
+    if track {
+        // TME_LEAVE | TME_NONCLIENT: WM_NCMOUSELEAVE when the pointer leaves the button.
+        let mut t = win::TrackMouseEvent { size: std::mem::size_of::<win::TrackMouseEvent>() as u32, flags: 0x12, hwnd: h, hover_time: 0 };
+        // SAFETY: a structure that lives through the call, for this thread's window.
+        unsafe { win::TrackMouseEvent(&mut t) };
+    }
+}
+
+/// A button released where it was pressed: what the system's own does (SC_MINIMIZE, SC_MAXIMIZE or SC_RESTORE,
+/// SC_CLOSE through WM_SYSCOMMAND, so its animations come along).
+fn run_button(h: win::Hwnd, kind: u8) {
+    // SAFETY: this thread's window.
+    let command = match kind {
+        2 => 0xF020,
+        4 => 0xF060,
+        _ if unsafe { win::IsZoomed(h) } != 0 => 0xF120,
+        _ => 0xF030,
+    };
+    // SAFETY: a message posted to this thread's window.
+    unsafe { win::PostMessageW(h, 0x0112, command, 0) };
+}
+
+/// The window's messages when the page's title bar is its: Some(answer) for those handled here.
+fn chrome_message(h: win::Hwnd, m: u32, w: usize, l: isize) -> Option<isize> {
+    let (framed, titled, pressed) = CHROME.with(|c| {
+        let c = c.borrow();
+        (c.framed, !c.regions.is_empty(), c.pressed)
+    });
+    if !framed {
+        return None;
+    }
+    let client = |l: isize| ((l & 0xFFFF) as i16 as f32 + 0.5, ((l >> 16) & 0xFFFF) as i16 as f32 + 0.5);
+    match m {
+        // WM_NCCALCSIZE: no frame, maximised or not (the engine measured a maximised window at the work area exactly).
+        0x0083 if w == 1 => Some(0),
+        // WM_NCHITTEST: the page's buttons first (over the top edge, as a system title bar's), then the edges, then its
+        // drag regions.
+        0x0084 => {
+            // SAFETY: the default handling, then plain reads of this thread's window.
+            unsafe {
+                let hit = win::DefWindowProcW(h, m, w, l);
+                if hit != HTCLIENT {
+                    return Some(hit);
+                }
+                let (sx, sy) = ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32);
+                let mut p = [sx, sy];
+                win::ScreenToClient(h, &mut p);
+                let title = title_hit(p[0] as f32 + 0.5, p[1] as f32 + 0.5);
+                if matches!(title, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) || win::IsZoomed(h) != 0 {
+                    return Some(title);
+                }
+                let mut r = [0; 4];
+                win::GetWindowRect(h, &mut r);
+                let dpi = win::GetDpiForWindow(h).max(96);
+                // SM_CXSIZEFRAME, SM_CYSIZEFRAME, each with SM_CXPADDEDBORDER (the invisible grab margin).
+                let pad = win::GetSystemMetricsForDpi(92, dpi);
+                let (bx, by) = (win::GetSystemMetricsForDpi(32, dpi) + pad, win::GetSystemMetricsForDpi(33, dpi) + pad);
+                let (left, right, top, bottom) = (sx < r[0] + bx, sx >= r[2] - bx, sy < r[1] + by, sy >= r[3] - by);
+                Some(match (top, bottom, left, right) {
+                    (true, _, true, _) => 13,
+                    (true, _, _, true) => 14,
+                    (_, true, true, _) => 16,
+                    (_, true, _, true) => 17,
+                    (_, _, true, _) => 10,
+                    (_, _, _, true) => 11,
+                    (true, ..) => 12,
+                    (_, true, ..) => 15,
+                    _ => title,
+                })
+            }
+        }
+        // WM_NCMOUSEMOVE: a button hovered (no system button lit up).
+        0x00A0 if titled => {
+            let kind = button_of(w);
+            set_hovered(h, kind);
+            (kind != 0).then_some(0)
+        }
+        // WM_NCMOUSELEAVE
+        0x02A2 if titled => {
+            set_hovered(h, 0);
+            None
+        }
+        // WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK on a button: captured, so the release comes here wherever it is.
+        0x00A1 | 0x00A3 if titled && button_of(w) != 0 => {
+            CHROME.with(|c| c.borrow_mut().pressed = button_of(w));
+            // SAFETY: this thread's window.
+            unsafe { win::SetCapture(h) };
+            Some(0)
+        }
+        // WM_NCLBUTTONUP
+        0x00A2 if pressed != 0 => {
+            CHROME.with(|c| c.borrow_mut().pressed = 0);
+            // SAFETY: this thread's window and capture.
+            unsafe {
+                if win::GetCapture() == h {
+                    win::ReleaseCapture();
+                }
+            }
+            if button_of(w) == pressed {
+                run_button(h, pressed);
+            }
+            Some(0)
+        }
+        // WM_MOUSEMOVE, WM_LBUTTONUP with a button pressed and captured: the button's, not the page's.
+        0x0200 | 0x0202 if pressed != 0 => {
+            let (x, y) = client(l);
+            let under = button_of(title_hit(x, y) as usize);
+            if m == 0x0200 {
+                set_hovered(h, if under == pressed { pressed } else { 0 });
+            } else {
+                CHROME.with(|c| c.borrow_mut().pressed = 0);
+                // SAFETY: this thread's capture.
+                unsafe { win::ReleaseCapture() };
+                if under == pressed {
+                    run_button(h, pressed);
+                }
+            }
+            Some(0)
+        }
+        // Into the page from a button: no longer hovered (then the page's own move).
+        0x0200 if titled => {
+            if CHROME.with(|c| c.borrow().hovered) != 0 {
+                set_hovered(h, 0);
+            }
+            None
+        }
+        // WM_CAPTURECHANGED
+        0x0215 => {
+            CHROME.with(|c| c.borrow_mut().pressed = 0);
+            None
+        }
+        // WM_NCRBUTTONDOWN, WM_NCRBUTTONUP on a button: nothing (the system menu is the caption's).
+        0x00A4 | 0x00A5 if titled && button_of(w) != 0 => Some(0),
+        _ => None,
+    }
+}
+
+/// The window's frame taken out (once): the page's title bar is the window's from now on, the client area the whole
+/// window of `w` by `h` device pixels.
+fn undecorate(h: win::Hwnd, w: i32, hh: i32) {
+    if CHROME.with(|c| std::mem::replace(&mut c.borrow_mut().framed, true)) {
+        return;
+    }
+    // SAFETY: this thread's window: SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED, at the client's size.
+    unsafe { win::SetWindowPos(h, std::ptr::null_mut(), 0, 0, w, hh, 0x0002 | 0x0004 | 0x0010 | 0x0020) };
+}
+
+/// The frame last shown (SHOWN) into `dc` at its top left; nothing while there is none.
+///
+/// # Safety
+/// `dc` is a device context valid for this call, on this thread.
+unsafe fn blit_shown(dc: *mut std::ffi::c_void) {
+    let (pixels, fw, fh) = SHOWN.with(|f| f.get());
+    if pixels == 0 {
+        return;
+    }
+    let info = win::BitmapInfoHeader {
+        size: 40,
+        width: fw,
+        height: -fh,
+        planes: 1,
+        bit_count: 32,
+        compression: 0,
+        size_image: 0,
+        x_ppm: 0,
+        y_ppm: 0,
+        clr_used: 0,
+        clr_important: 0,
+    };
+    // SAFETY: SHOWN points at the frame's fw * fh pixels, alive until the next resize resets it.
+    unsafe { win::SetDIBitsToDevice(dc, 0, 0, fw as u32, fh as u32, 0, 0, 0, fh as u32, pixels as *const std::ffi::c_void, &info, 0) };
+}
+
+/// Each frame of a window whose page has a title bar: its regions given to the window in client pixels (`scale`
+/// device pixels a CSS pixel), and the buttons' hover and pressed states, the window's maximised and focused ones
+/// given to the page. True when they changed (the frame is drawn again).
+fn sync_chrome(h: win::Hwnd, view: &mut lilyframe_host::view::View, scale: f32) -> bool {
+    let Some(app) = view.app_window.as_ref() else { return false };
+    if app.controls.is_none() {
+        return false;
+    }
+    let regions: Vec<([f32; 4], u8)> = app
+        .title_regions(view)
+        .iter()
+        .map(|r| ([r.rect.x * scale, r.rect.y * scale, r.rect.w * scale, r.rect.h * scale], r.kind))
+        .collect();
+    let (hovered, pressed) = CHROME.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.regions != regions {
+            c.regions = regions;
+        }
+        (c.hovered, c.pressed)
+    });
+    // SAFETY: plain reads of this thread's window.
+    let (maximized, active) = unsafe { (win::IsZoomed(h) != 0, win::GetForegroundWindow() == h) };
+    let Some(app) = view.app_window.as_mut() else { return false };
+    let changed = (app.hovered, app.pressed, app.maximized, app.active) != (hovered, pressed, maximized, active);
+    (app.hovered, app.pressed, app.maximized, app.active) = (hovered, pressed, maximized, active);
+    changed
+}
+
 unsafe extern "system" fn wnd_proc(h: win::Hwnd, m: u32, w: usize, l: isize) -> isize {
     let (x, y) = ((l & 0xFFFF) as i16 as f32, ((l >> 16) & 0xFFFF) as i16 as f32);
     let s = SCALE.with(|c| c.get());
+    if let Some(answer) = chrome_message(h, m, w, l) {
+        return answer;
+    }
     match m {
         0x0010 => {
             push(Event::Close);
@@ -986,27 +1266,16 @@ unsafe extern "system" fn wnd_proc(h: win::Hwnd, m: u32, w: usize, l: isize) -> 
             // SAFETY: the window's own paint, its pixels the frame kept for it.
             unsafe {
                 let dc = win::BeginPaint(h, &mut ps);
-                let (pixels, fw, fh) = SHOWN.with(|f| f.get());
-                if pixels != 0 {
-                    {
-                        let info = win::BitmapInfoHeader {
-                            size: 40,
-                            width: fw,
-                            height: -fh,
-                            planes: 1,
-                            bit_count: 32,
-                            compression: 0,
-                            size_image: 0,
-                            x_ppm: 0,
-                            y_ppm: 0,
-                            clr_used: 0,
-                            clr_important: 0,
-                        };
-                        win::SetDIBitsToDevice(dc, 0, 0, fw as u32, fh as u32, 0, 0, 0, fh as u32, pixels as *const std::ffi::c_void, &info, 0);
-                    }
-                }
+                blit_shown(dc);
                 win::EndPaint(h, &ps);
             }
+            0
+        }
+        // WM_PRINTCLIENT: the frame into the DC given (PrintWindow's, where the compositor has no surface to copy: a
+        // frameless window off every monitor).
+        0x0318 => {
+            // SAFETY: the DC the caller gave for this message.
+            unsafe { blit_shown(w as *mut std::ffi::c_void) };
             0
         }
         0x0200 => {
@@ -1172,13 +1441,14 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     if let Some(bar) = args.scrollbar.clone() {
         options.scrollbar = bar;
     }
+    let inspector_options = options.clone();
     let mut opened = match &args.site {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
             // An Electron window drawing its own title bar: the page's overlay, as the engine's window gives it on
-            // Windows (a hidden or captured window; a shown one keeps the system's frame, this window not frameless yet).
-            let overlay = args.hidden || args.capture.is_some();
+            // Windows (the window's frame taken out once it is made: `undecorate`).
+            let overlay = true;
             let opened = match &title_bar {
                 Some(bar) => lilyframe_host::open_app_as(site, &args.page, w as f64, h as f64, Some(options), overlay, |_| Some(bar.app_window()))?,
                 None if args.app => lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?,
@@ -1243,7 +1513,9 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     crate::trace("world made");
     let show = !args.hidden && capture.is_none();
     let title = electron_start.as_ref().and_then(|s| s.title.clone()).unwrap_or_else(|| "FrogLight (CPU)".to_owned());
-    let (hwnd, mut scale) = make_window(&title, width, height, show)?;
+    // (A window whose page draws its title bar is shown once its frame is out: `undecorate` below.)
+    let titled = opened.view.app_window.as_ref().is_some_and(|a| a.controls.is_some());
+    let (hwnd, mut scale) = make_window(&title, width, height, show && !titled)?;
     crate::trace("window made");
     let mut host = CpuHost {
         scale,
@@ -1266,6 +1538,14 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     // The client area asked for (make_window sized the frame around it); WM_SIZE says when it changes.
     let (fb_w, fb_h) = (((width as f32 * scale).round() as i32).max(1), ((height as f32 * scale).round() as i32).max(1));
     let mut frame = Frame { w: fb_w, h: fb_h, px: vec![0x00FF_FFFF; (fb_w * fb_h) as usize] };
+    // The page's title bar the window's: its frame taken out, the client area the whole window.
+    if titled {
+        undecorate(hwnd, fb_w, fb_h);
+        if show {
+            // SAFETY: this thread's window.
+            unsafe { win::ShowWindow(hwnd, 1) };
+        }
+    }
     let mut list = DrawList::new();
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
     let mut script_viewport: Option<(f64, f64)> = None;
@@ -1292,7 +1572,14 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     // An Electron window's `did-finish-load` and `ready-to-show`, each sent once.
     let (mut loaded_sent, mut ready_sent) = (false, false);
     let mut skipped_ops: Vec<String> = Vec::new();
-    let mut said_no_inspector = false;
+    // The inspector (inspector.rs), as main.rs has it: its UI a page of its own beside the window's, in a world granted
+    // nothing; F12 opens it.
+    let inspector_worlds: lilyframe_host::view_pages::PageWorlds = std::rc::Rc::new(|| {
+        js::JsBridge::with_capabilities("").map(|w| (Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>, None))
+    });
+    let mut inspector = crate::inspector::Panel::new(Some(inspector_worlds), inspector_options, args.inspect, capture.is_some());
+    // Where the pointer is, in the window's CSS pixels (the wheel's place).
+    let mut pointer = (0.0f32, 0.0f32);
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
@@ -1361,9 +1648,10 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                         Some(&Event::Char(cp)) if action != keys::RELEASE => char::from_u32(cp),
                         _ => None,
                     };
-                    if key == 301 && action == keys::PRESS && !said_no_inspector {
-                        eprintln!("froglight: the CPU renderer has no inspector yet (F12)");
-                        said_no_inspector = true;
+                    // The inspector's keys (F12, Ctrl+Shift+I, Ctrl+Shift+C), or its UI's when it is focused.
+                    if let Some(taken) = inspector.key(&mut host, key, action, mods, typed) {
+                        swallow_char = taken && action != keys::RELEASE;
+                        continue;
                     }
                     let taken = crate::script_input(&mut world, &mut scripts, &mut view, Input::Key(key, action, mods, typed, true));
                     swallow_char = taken && action != keys::RELEASE;
@@ -1394,12 +1682,31 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                     SCALE.with(|c| c.set(s));
                     shown = None;
                 }
+                Event::Char(c) if inspector.text(&mut host, c) => {}
                 Event::Char(c) => {
                     if !crate::script_input(&mut world, &mut scripts, &mut view, Input::Text(c)) {
                         view.text(&mut host, c);
                     }
                 }
+                // Over the inspector's UI: its wheel.
+                Event::Pointer(PointerKind::Scroll, _, _, _, notches) if inspector.wheel(&mut host, pointer, notches, held_mods()) => {}
                 Event::Pointer(kind, x, y, button, notches) => {
+                    let shift = held_mods() & keys::MOD_SHIFT != 0;
+                    // The inspector: its edge, its UI, or the page in pick mode; the page's point where it is drawn.
+                    let (x, y) = if kind == PointerKind::Scroll {
+                        (x, y)
+                    } else {
+                        pointer = (x, y);
+                        let route = inspector.pointer(&mut host, &view, Pointer { kind, x, y, button, notches, shift }, held_mods());
+                        if route.main_left {
+                            crate::script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods()));
+                            view.pointer_left();
+                        }
+                        if route.taken {
+                            continue;
+                        }
+                        inspector.page_point((x, y))
+                    };
                     if kind == PointerKind::Move {
                         crate::script_input(&mut world, &mut scripts, &mut view, Input::Move((x, y), 0));
                         view.pointer(&mut host, Pointer { kind, x, y, button, notches, shift: false });
@@ -1469,6 +1776,10 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
+        // The page's title bar: its regions to the window, the buttons' and the window's states to the page.
+        if sync_chrome(hwnd, &mut view, scale) {
+            dirty = true;
+        }
         // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
         if let Some(dark) = theme.changed() {
             view.set_color_scheme(dark);
@@ -1498,7 +1809,8 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             || woken
             || step_due
             || heartbeat
-            || (world.is_some() && scripts.is_none());
+            || (world.is_some() && scripts.is_none())
+            || inspector.wants_frame(now);
         if !want {
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
                 trimmed = true;
@@ -1514,7 +1826,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 sys::trim();
             }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
-            let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
+            let wake = [view.wake_at(), script_wake, step_wake, inspector.wake_at()].into_iter().flatten().min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             sys::wait_for_input(until.as_millis().clamp(1, 5000) as u32);
@@ -1527,6 +1839,8 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let frame_started = Instant::now();
         let bounds = Rect::new(0.0, 0.0, frame.w as f32 / scale, frame.h as f32 / scale);
+        // The inspector open: the page has what it leaves of the window.
+        let bounds = inspector.split(bounds);
         let frames = view.frames;
         // The scripted steps, as main.rs runs them: one every other frame from the second, each after its wait.
         if frames >= 2
@@ -1628,7 +1942,34 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         list.clear();
         host.images.begin_frame();
-        if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
+        // (The inspector open: each item drawn says which element drew it; device mode: the page at the device's place,
+        // its text rasterized at its scale.)
+        list.track_owners = inspector.is_open() || inspector.serves_agents();
+        let device_scale = inspector.begin_page(&mut list);
+        host.scale = scale * device_scale;
+        let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
+        inspector.end_page(&mut list);
+        host.scale = scale;
+        // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
+        {
+            let (_, footprint) = sys::memory();
+            let info = lilyframe_host::inspect::HostInfo {
+                host: "FrogLight (CPU)".into(),
+                title: view.document_title.clone().unwrap_or_default(),
+                url: args.site.as_ref().map_or_else(|| bundle.to_string(), |s| format!("{s}/{}", args.page)),
+                frame_ms: frame_started.elapsed().as_secs_f64() * 1000.0,
+                fps: 0.0,
+                memory_mb: footprint as f64 / 1048576.0,
+            };
+            let page_scripts = match (scripts.as_mut(), world.as_mut()) {
+                (Some(s), Some(w)) => Some((s, w as &mut dyn lilyframe_host::scripts::JsWorld)),
+                _ => None,
+            };
+            let site = args.site.as_deref().map(|s| (s, args.page.as_str()));
+            let page = crate::inspector::Inspected { view: &mut view, scripts: page_scripts, site, info };
+            inspector.frame(&mut host, &mut list, page, scale);
+        }
+        if let Err(err) = page_drawn {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
                 first_error = Some(err.0.clone());

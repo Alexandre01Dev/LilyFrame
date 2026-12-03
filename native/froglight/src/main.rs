@@ -407,6 +407,10 @@ struct Args {
     /// The engine backend asked for (engine_request_backend: 0 OpenGL, 1 Vulkan, 2 Metal, 3 Direct3D 12, 4 Direct3D 11);
     /// None: the platform's lightest, Direct3D 11 on Windows and Metal on macOS, where the engine has them.
     renderer: Option<i32>,
+    /// `--renderer cpu`: the window drawn on the CPU (cpu.rs, Windows), as FROGLIGHT_RENDERER=cpu, for this process alone
+    /// (the variable would reach every FrogLight it starts).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    cpu: bool,
     memory_profile: bool,
     /// Images uploaded no larger than they are drawn (--images displayed).
     images_displayed: bool,
@@ -772,6 +776,7 @@ fn parse() -> Result<Args, String> {
         bench: None,
         bench_away: false,
         renderer: None,
+        cpu: false,
         memory_profile: true,
         images_displayed: false,
         layout_width: None,
@@ -1028,14 +1033,16 @@ fn parse() -> Result<Args, String> {
             "--scripts" => a.scripts = value(&mut i)? != "off",
             "--net" => a.net = Some(value(&mut i)?),
             "--renderer" => {
-                a.renderer = Some(match value(&mut i)?.to_ascii_lowercase().as_str() {
-                    "opengl" | "gl" => 0,
-                    "vulkan" => 1,
-                    "metal" | "mtl" => 2,
-                    "d3d12" | "dx12" => 3,
-                    "d3d11" | "dx11" => 4,
-                    other => return Err(format!("--renderer {other}: opengl, vulkan, metal, d3d11 or d3d12")),
-                })
+                let name = value(&mut i)?.to_ascii_lowercase();
+                match name.as_str() {
+                    "cpu" if cfg!(windows) => a.cpu = true,
+                    "opengl" | "gl" => a.renderer = Some(0),
+                    "vulkan" => a.renderer = Some(1),
+                    "metal" | "mtl" => a.renderer = Some(2),
+                    "d3d12" | "dx12" => a.renderer = Some(3),
+                    "d3d11" | "dx11" => a.renderer = Some(4),
+                    other => return Err(format!("--renderer {other}: opengl, vulkan, metal, d3d11, d3d12 or cpu")),
+                }
             }
             "--memory-profile" => a.memory_profile = value(&mut i)? != "off",
             "--images" => a.images_displayed = value(&mut i)? == "displayed",
@@ -1605,7 +1612,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
     cpuprof::start();
     #[cfg(windows)]
-    if cpu::wanted() {
+    if args.cpu || cpu::wanted() {
         return cpu::run(args, bundle);
     }
     trace("start");

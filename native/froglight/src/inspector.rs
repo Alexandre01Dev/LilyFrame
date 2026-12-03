@@ -1722,7 +1722,8 @@ mod tests {
         let st = stage_in(area, &d);
         assert_eq!(st.bar, Rect::new(0.0, 0.0, 740.0, BAR_HEIGHT));
         assert_eq!(st.room, Rect::new(0.0, BAR_HEIGHT, 740.0, 800.0 - BAR_HEIGHT));
-        let fit = (800.0 - BAR_HEIGHT - 2.0 * STAGE_MARGIN) / 852.0;
+        // (In 32nds, rounded down: each scale rasterizes the page's faces anew, inspect_device.rs.)
+        let fit = ((800.0 - BAR_HEIGHT - 2.0 * STAGE_MARGIN) / 852.0 * 32.0).floor() / 32.0;
         assert!((st.scale - fit).abs() < 1e-4, "{st:?}");
         assert_eq!(st.page.y, BAR_HEIGHT + STAGE_MARGIN);
         assert!((st.page.x - (740.0 - 393.0 * fit) / 2.0).abs() <= 0.5, "centred: {st:?}");

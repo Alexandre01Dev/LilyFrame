@@ -3234,7 +3234,9 @@ function openWindow(options = {}, argv = []) {
   if (icons.length) env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, icons);
   // (scalpel v3, --v3 or SCALPEL_WINDOW_V3=1: its script beside the page, v3/scalpel.flet, is native Froglet, which
   // FrogLight loads only under the user's froglet-native grant; launching scalpel is that grant, for its own window.)
-  if (argv.includes('--v3') || process.env.SCALPEL_WINDOW_V3 === '1') env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, ['--grant', 'froglet-native']);
+  if (argv.includes('--v3') || process.env.SCALPEL_WINDOW_V3 === '1') {
+    env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, ['--grant', 'froglet-native', ...cpuArgs(froglightPath())]);
+  }
   const windowArgv = [launcher, path.join(__dirname, 'scalpel-window'), ...args];
   if (windowInProcess()) {
     // The launcher as `node <launcher> <app> <args>` would run it: its arguments and environment, then the app's main
@@ -3280,6 +3282,23 @@ function iconArgs(froglight, icons = require('./scalpel-window/make-icon.cjs').I
   }
   if (!binary || !binary.includes('--icon: ') || !binary.includes('--app-id ')) return [];
   return icons.filter((file) => fs.existsSync(file)).flatMap((file) => ['--icon', file]);
+}
+
+/**
+ * FrogLight's arguments for scalpel v3's window to be drawn on the CPU (`--renderer cpu`, cpu.rs): on Windows, unless
+ * FROGLIGHT_RENDERER says otherwise, for a FrogLight that takes them (its refusal names cpu). A list of rows redrawn
+ * where they change needs no graphics device: about half the memory of Direct3D 11 (lot 6, docs/scalpel-memory.md).
+ * An argument, not FROGLIGHT_RENDERER, so the apps scalpel starts keep their own renderer.
+ */
+function cpuArgs(froglight, platform = process.platform, env = process.env) {
+  if (platform !== 'win32' || (env.FROGLIGHT_RENDERER || '').trim()) return [];
+  let binary;
+  try {
+    binary = froglight ? fs.readFileSync(froglight) : null;
+  } catch {
+    binary = null;
+  }
+  return binary && binary.includes('d3d11, d3d12 or cpu') ? ['--renderer', 'cpu'] : [];
 }
 
 /** UNBOUND_ELECTRON_FROGLIGHT_ARGS with `more` after what it says already, as the JSON array form (a path may hold a space). */
@@ -3340,6 +3359,7 @@ module.exports = {
   runTerminal,
   openWindow,
   windowInProcess,
+  cpuArgs,
   windowMissing,
   iconArgs,
   withFrogLightArgs,
