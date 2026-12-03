@@ -24,7 +24,7 @@ use lilyframe_host::images::ImageStore;
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::session::Input;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
-use lilyframe_host::{Pointer, PointerKind};
+use lilyframe_host::{Pointer, PointerKind, keys};
 
 use crate::{Args, Step, js, sys};
 
@@ -725,6 +725,7 @@ mod win {
         pub fn AdjustWindowRectExForDpi(r: *mut [i32; 4], style: u32, menu: i32, ex: u32, dpi: u32) -> i32;
         pub fn SetWindowPos(h: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, cy: i32, flags: u32) -> i32;
         pub fn LoadCursorW(i: *mut c_void, name: *const u16) -> *mut c_void;
+        pub fn GetKeyState(vk: i32) -> i16;
     }
     #[link(name = "gdi32")]
     unsafe extern "system" {
@@ -749,8 +750,72 @@ mod win {
     }
 }
 
+/// A Windows virtual key as GLFW names it (glfw's win32_init.c `createKeyTables`, which goes by scan code; this goes by
+/// the virtual key, the same on a US layout), or None for one GLFW has no name for.
+fn glfw_key(vk: usize) -> Option<i32> {
+    Some(match vk {
+        0x30..=0x39 | 0x41..=0x5A => vk as i32,
+        0x20 => keys::SPACE,
+        0x0D => keys::ENTER,
+        0x1B => keys::ESCAPE,
+        0x09 => keys::TAB,
+        0x08 => keys::BACKSPACE,
+        0x2D => 260,
+        0x2E => keys::DELETE,
+        0x27 => keys::RIGHT,
+        0x25 => keys::LEFT,
+        0x28 => keys::DOWN,
+        0x26 => keys::UP,
+        0x21 => keys::PAGE_UP,
+        0x22 => keys::PAGE_DOWN,
+        0x24 => keys::HOME,
+        0x23 => keys::END,
+        0x70..=0x87 => 290 + (vk as i32 - 0x70),
+        0x60..=0x69 => 320 + (vk as i32 - 0x60),
+        0xBA => 59,
+        0xBB => 61,
+        0xBC => 44,
+        0xBD => 45,
+        0xBE => 46,
+        0xBF => 47,
+        0xC0 => 96,
+        0xDB => 91,
+        0xDC => 92,
+        0xDD => 93,
+        0xDE => 39,
+        0x10 => 340,
+        0x11 => 341,
+        0x12 => 342,
+        0x5B => 343,
+        0x5C => 347,
+        _ => return None,
+    })
+}
+
+/// The modifiers held now, as GLFW's (Shift, Control, Alt, Super).
+fn held_mods() -> i32 {
+    // SAFETY: GetKeyState reads this thread's keyboard state.
+    let down = |vk: i32| unsafe { win::GetKeyState(vk) } < 0;
+    let mut mods = 0;
+    if down(0x10) {
+        mods |= keys::MOD_SHIFT;
+    }
+    if down(0x11) {
+        mods |= keys::MOD_CONTROL;
+    }
+    if down(0x12) {
+        mods |= keys::MOD_ALT;
+    }
+    if down(0x5B) || down(0x5C) {
+        mods |= keys::MOD_SUPER;
+    }
+    mods
+}
+
 enum Event {
     Pointer(PointerKind, f32, f32, u32, f32),
+    /// A key (GLFW's key, action and modifiers).
+    Key(i32, i32, i32),
     Char(u32),
     Size(i32, i32),
     Dpi(f32),
@@ -827,8 +892,28 @@ unsafe extern "system" fn wnd_proc(h: win::Hwnd, m: u32, w: usize, l: isize) -> 
             push(Event::Pointer(PointerKind::Scroll, f32::NAN, f32::NAN, 0, -delta));
             0
         }
+        // WM_KEYDOWN, WM_SYSKEYDOWN (a repeat when the key was already down: bit 30), WM_KEYUP, WM_SYSKEYUP. The system's
+        // keys (Alt held, F10) go on to the default handling as well, which keeps Alt+F4 and Alt+Space.
+        0x0100 | 0x0104 | 0x0101 | 0x0105 => {
+            if let Some(key) = glfw_key(w) {
+                let action = if m == 0x0101 || m == 0x0105 {
+                    keys::RELEASE
+                } else if (l >> 30) & 1 == 1 {
+                    keys::REPEAT
+                } else {
+                    keys::PRESS
+                };
+                push(Event::Key(key, action, held_mods()));
+            }
+            // SAFETY: the default handling of a system key.
+            if m == 0x0104 || m == 0x0105 { unsafe { win::DefWindowProcW(h, m, w, l) } } else { 0 }
+        }
+        // WM_CHAR: what a key types. GLFW gives no character below a space nor DEL (Enter, Tab, Backspace, Escape and
+        // Ctrl+letter are keys, above), and neither does this.
         0x0102 => {
-            push(Event::Char(w as u32));
+            if w >= 0x20 && w != 0x7F {
+                push(Event::Char(w as u32));
+            }
             0
         }
         0x02E0 => {
@@ -1062,10 +1147,13 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     // An Electron window's `did-finish-load` and `ready-to-show`, each sent once.
     let (mut loaded_sent, mut ready_sent) = (false, false);
     let mut skipped_ops: Vec<String> = Vec::new();
+    let mut said_no_inspector = false;
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
             println!("exit: working set {}, private {}; CPU renderer", sys::mb(ws), sys::mb(private));
+            let (peak_ws, peak_private) = sys::peak_memory();
+            println!("exit: peak private {}, peak working set {}", sys::mb(peak_private), sys::mb(peak_ws));
             let n = times.frames.max(1) as f64;
             let r = times.rasters.max(1) as f64;
             println!(
@@ -1109,8 +1197,28 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let events = pump();
         let mut dirty = !events.is_empty();
-        for ev in events {
+        // (After a key the page cancelled, the character it typed is not given: main.rs's `swallow_char`.)
+        let mut swallow_char = false;
+        let mut events = events.into_iter().peekable();
+        while let Some(ev) = events.next() {
             match ev {
+                Event::Key(key, action, mods) => {
+                    // The character the key types, which Windows posts right after it.
+                    let typed = match events.peek() {
+                        Some(&Event::Char(cp)) if action != keys::RELEASE => char::from_u32(cp),
+                        _ => None,
+                    };
+                    if key == 301 && action == keys::PRESS && !said_no_inspector {
+                        eprintln!("froglight: the CPU renderer has no inspector yet (F12)");
+                        said_no_inspector = true;
+                    }
+                    let taken = crate::script_input(&mut world, &mut scripts, &mut view, Input::Key(key, action, mods, typed, true));
+                    swallow_char = taken && action != keys::RELEASE;
+                    if !taken {
+                        view.key(&mut host, key, action, mods);
+                    }
+                }
+                Event::Char(_) if std::mem::take(&mut swallow_char) => {}
                 // (An Electron window's main process decides: its BrowserWindow's `close` event.)
                 Event::Close if electron_start.is_some() => {
                     lilyframe_host::electron::send_event("{\"ev\":\"close\"}");
@@ -1122,6 +1230,8 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 Event::Size(w, h) if w > 0 && h > 0 && (w, h) != (frame.w, frame.h) => {
                     SHOWN.with(|f| f.set((0, 0, 0)));
+                    // The old pixels given back before the new are made: a resize holds one frame, not two.
+                    frame.px = Vec::new();
                     frame = Frame { w, h, px: vec![0x00FF_FFFF; (w * h) as usize] };
                     shown = None;
                 }
@@ -1527,6 +1637,32 @@ mod tests {
         assert_eq!(at(&f, 2, 7), 0x0000_0000, "on the turned bar");
         assert_eq!(at(&f, 13, 8), 0x0000_0000, "on the turned bar");
         assert_eq!(at(&f, 8, 2), 0x00FF_FFFF, "where the bar was");
+    }
+
+    #[test]
+    fn a_windows_key_is_named_as_glfw_names_it() {
+        // Letters and digits keep their code; the rest by GLFW's table (glfw3.h).
+        assert_eq!(glfw_key(0x4E), Some(78), "N");
+        assert_eq!(glfw_key(0x37), Some(55), "7");
+        assert_eq!(glfw_key(0x7B), Some(301), "F12");
+        assert_eq!(glfw_key(0x70), Some(290), "F1");
+        assert_eq!(glfw_key(0x28), Some(keys::DOWN));
+        assert_eq!(glfw_key(0x26), Some(keys::UP));
+        assert_eq!(glfw_key(0x25), Some(keys::LEFT));
+        assert_eq!(glfw_key(0x27), Some(keys::RIGHT));
+        assert_eq!(glfw_key(0x0D), Some(keys::ENTER));
+        assert_eq!(glfw_key(0x1B), Some(keys::ESCAPE));
+        assert_eq!(glfw_key(0x08), Some(keys::BACKSPACE));
+        assert_eq!(glfw_key(0x2E), Some(keys::DELETE));
+        assert_eq!(glfw_key(0x21), Some(keys::PAGE_UP));
+        assert_eq!(glfw_key(0x22), Some(keys::PAGE_DOWN));
+        assert_eq!(glfw_key(0x24), Some(keys::HOME));
+        assert_eq!(glfw_key(0x23), Some(keys::END));
+        assert_eq!(glfw_key(0xBF), Some(47), "slash");
+        assert_eq!(glfw_key(0x60), Some(320), "keypad 0");
+        assert_eq!(glfw_key(0x10), Some(340), "shift");
+        assert_eq!(glfw_key(0xFF), None);
+        assert_eq!(glfw_key(0x01), None, "a mouse button is not a key");
     }
 
     #[test]

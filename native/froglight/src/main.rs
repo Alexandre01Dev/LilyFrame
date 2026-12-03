@@ -2342,6 +2342,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 view.pinch_scale().2
             );
             println!("exit: {presented_frames} frames presented, {unchanged_frames} laid out as the picture on screen and not drawn again");
+            let (peak_ws, peak_private) = sys::peak_memory();
+            println!("exit: peak private {}, peak working set {}", sys::mb(peak_private), sys::mb(peak_ws));
             if let Some(budget) = memory.as_ref() {
                 println!("exit: {}", memory_budget_line(&budget.stats()));
             }
