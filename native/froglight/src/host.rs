@@ -51,6 +51,22 @@ pub struct EngineHost<'a> {
     not_loaded: std::collections::HashSet<String>,
 }
 
+/// The pixels of the atlas pages `glyphs` are on, at device scale `s`: each page once, its size the largest a glyph
+/// of it gives (its pixels over its share of the page's texels), at most 16,384 a side.
+fn atlas_pixels<'g>(glyphs: impl Iterator<Item = &'g Glyph>, s: f64) -> f64 {
+    let mut pages: HashMap<u32, (f64, f64)> = HashMap::new();
+    for g in glyphs {
+        if g.width <= 0.0 || g.height <= 0.0 || g.uv.w <= 0.0 || g.uv.h <= 0.0 {
+            continue;
+        }
+        let w = (f64::from(g.width) * s / f64::from(g.uv.w)).round().min(16_384.0);
+        let h = (f64::from(g.height) * s / f64::from(g.uv.h)).round().min(16_384.0);
+        let page = pages.entry(g.texture).or_insert((0.0, 0.0));
+        *page = (page.0.max(w), page.1.max(h));
+    }
+    pages.values().map(|(w, h)| w * h).sum()
+}
+
 /// The faces each view drawn reported last, `reported` now `reporter`'s: their union, the faces to keep
 /// (`EngineHost::faces_kept`).
 fn faces_kept(
@@ -436,15 +452,15 @@ impl EngineHost<'_> {
         self.gray_glyphs.retain(|(font, _, _), _| live.contains(font));
     }
 
-    /// An estimate of what the glyphs rasterized hold in the engine's atlases: each one's pixels at the device scale,
-    /// four bytes each (the engine reports no atlas size). For the memory budget.
+    /// What the glyphs rasterized hold in the engine's atlases, for the memory budget: the atlas pages they are on, each
+    /// counted whole once, four bytes a pixel (the engine reports no atlas size: a page's is a glyph's pixels over its
+    /// share of the page's texels); at least the glyphs' own pixels. (The glyphs alone said 0.3 MB of 5.25 MB of pages.)
     pub fn glyph_bytes(&self) -> u64 {
         let s = f64::from(self.scale.max(1.0));
-        let px = |g: &Option<Glyph>| g.map_or(0.0, |g| (f64::from(g.width) * s).ceil() * (f64::from(g.height) * s).ceil());
-        let pixels: f64 = self.glyphs.values().map(px).sum::<f64>()
-            + self.offset_glyphs.values().map(px).sum::<f64>()
-            + self.gray_glyphs.values().map(px).sum::<f64>();
-        (pixels * 4.0) as u64
+        let all = || self.glyphs.values().chain(self.offset_glyphs.values()).chain(self.gray_glyphs.values()).flatten();
+        let px = |g: &Glyph| (f64::from(g.width) * s).ceil() * (f64::from(g.height) * s).ceil();
+        let glyphs: f64 = all().map(px).sum();
+        (atlas_pixels(all(), s).max(glyphs) * 4.0) as u64
     }
 
     /// The faces to keep after `reported`, the faces the view drawing now reported: those of every view drawn, as each
@@ -912,6 +928,31 @@ mod collection_face_tests {
         }
         lines.sort();
         assert_eq!(lines.iter().map(|l| l.1).collect::<Vec<_>>(), [12, 7, 11], "Plain Cambria, Georgia, Bold Cambria: {lines:?}");
+    }
+}
+
+#[cfg(test)]
+mod atlas_tests {
+    use lilyframe_host::draw::Rect;
+    use lilyframe_host::view::Glyph;
+
+    fn glyph(texture: u32, w: f32, h: f32, uv: Rect) -> Glyph {
+        Glyph { texture, width: w, height: h, bearing_x: 0.0, bearing_y: 0.0, uv }
+    }
+
+    #[test]
+    fn each_atlas_page_is_counted_whole_once() {
+        // Two glyphs on a 1,024 x 512 page, one on a 256 x 256 page, one empty: the pages' pixels, not the glyphs'.
+        let gs = [
+            glyph(1, 8.0, 16.0, Rect::new(0.0, 0.0, 8.0 / 1024.0, 16.0 / 512.0)),
+            glyph(1, 10.0, 12.0, Rect::new(0.5, 0.5, 10.0 / 1024.0, 12.0 / 512.0)),
+            glyph(2, 16.0, 16.0, Rect::new(0.0, 0.0, 16.0 / 256.0, 16.0 / 256.0)),
+            glyph(3, 0.0, 0.0, Rect::new(0.0, 0.0, 0.0, 0.0)),
+        ];
+        assert_eq!(super::atlas_pixels(gs.iter(), 1.0), 1024.0 * 512.0 + 256.0 * 256.0);
+        // At device scale 2 the glyphs' logical pixels are twice as many device pixels: the same pages at twice the size.
+        let gs2 = [glyph(1, 4.0, 8.0, Rect::new(0.0, 0.0, 8.0 / 1024.0, 16.0 / 512.0))];
+        assert_eq!(super::atlas_pixels(gs2.iter(), 2.0), 1024.0 * 512.0);
     }
 }
 

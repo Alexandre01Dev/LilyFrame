@@ -87,8 +87,10 @@ pub const MAX_DOM_DEPTH: usize = 512;
 pub const MAX_RECORD_BYTES: usize = 64 << 20;
 /// The longest selector.
 pub const MAX_SELECTOR: usize = 4096;
-/// How many nodes out of the page are kept before the oldest are let go (down to half): about 4 MB of them at most.
-pub const DETACHED_KEEP: usize = 10_000;
+/// How many nodes out of the page are kept before the oldest are let go (down to half): under 1 MB of them. (10,000
+/// held a table of 1.8 MB in Scalpel, whose logic keeps none out of the page from one call to the next: it rebuilds a
+/// few hundred at a sample and finds the ones it shows again by id.)
+pub const DETACHED_KEEP: usize = 2_000;
 /// How many events stay readable after their dispatch.
 const KEPT_EVENTS: usize = 64;
 
@@ -1829,6 +1831,12 @@ impl FrogletWorld {
             }
         }
         self.dom().live_at = live.len();
+        // (The tables given back down to what they hold and the next collection's worth: they grew to the bound.)
+        let room = self.nodes.len() + DETACHED_KEEP;
+        self.nodes.shrink_to(room);
+        let dom = self.dom();
+        dom.detached.shrink_to(DETACHED_KEEP);
+        dom.values.shrink_to(dom.values.len());
         self.forget_unnamed();
     }
 

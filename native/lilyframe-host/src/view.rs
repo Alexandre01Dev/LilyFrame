@@ -313,6 +313,13 @@ pub(crate) enum ElementPlaces {
     Whole,
 }
 
+/// A glyph as `paint_glyphs` draws it: its atlas, rect, texels, colour and whether it is a colour glyph (an emoji's,
+/// drawn as a picture).
+type GlyphQuad = (u32, Rect, Rect, u32, bool);
+
+/// The most glyphs `paint_glyphs`' buffers keep between texts (a paragraph's; a longer text's buffer is let go).
+const GLYPH_BUF_KEEP: usize = 4096;
+
 /// The page in a window.
 pub struct View {
     /// The view's number in the process (from 1), as a draw list's paint attribution names it (`DrawList::owner_marks`).
@@ -332,6 +339,10 @@ pub struct View {
     pub(crate) arrow_pressed_x: Instant,
     pub(crate) arrow_repeated_x: Instant,
     pub selection: TextSelection,
+    /// `paint_glyphs`' buffers, kept from one text to the next (a frame draws hundreds of texts; each allocated two
+    /// vectors, 155 to 216 MB a minute while Scalpel's divider was dragged).
+    glyph_buf: Vec<core::PaintGlyph>,
+    quad_buf: Vec<GlyphQuad>,
     /// The canvases a page's scripts drew into, by their element's id (`set_canvas`), and the node each is now.
     pub canvases: HashMap<i32, CanvasPicture>,
     pub canvas_at: HashMap<usize, i32>,
@@ -944,6 +955,8 @@ impl View {
             scroll_y: 0.0,
             motion: ScrollAnimation::default(),
             selection: TextSelection::default(),
+            glyph_buf: Vec::new(),
+            quad_buf: Vec::new(),
             canvases: HashMap::new(),
             canvas_at: HashMap::new(),
             pending_element_places: None,
@@ -4504,7 +4517,9 @@ impl View {
                 selected_color = text;
             }
         }
-        let glyphs = self.doc.glyphs_of(c).to_vec();
+        let mut glyphs = std::mem::take(&mut self.glyph_buf);
+        glyphs.clear();
+        glyphs.extend_from_slice(self.doc.glyphs_of(c));
         // text-overflow: ellipsis: on a line that passes its block's content edge, the glyphs that end past the edge less the
         // ellipsis are not drawn, and the run where they start draws the ellipsis after its last glyph that shows (the C#
         // host's 6453d461).
@@ -4556,10 +4571,11 @@ impl View {
         let shadow = owner.filter(|_| !mask).and_then(|n| self.page.nodes[n].text_style.shadow.clone());
         let blurred = shadow.as_ref().is_some_and(|s| s.ops.iter().any(|op| op.sigma > 0.0)) && host.blurs_layers();
         // Each glyph's atlas, rect, texels, colour and whether it is a colour glyph (an emoji's, drawn as a picture).
-        let mut quads: Vec<(u32, Rect, Rect, u32, bool)> = Vec::new();
+        let mut quads = std::mem::take(&mut self.quad_buf);
+        quads.clear();
         let mut silhouette: Option<Vec<(u32, Rect, Rect, bool)>> = (blurred && !turned).then(Vec::new);
         let (mut at, mut glyph_index) = (0usize, 0usize);
-        for placed in glyphs {
+        for &placed in &glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
             if glyph_index >= hidden_from {
                 break;
@@ -4713,6 +4729,13 @@ impl View {
             if let Some(y) = through {
                 crate::text_lines::paint(list, &line, y, 0, None);
             }
+        }
+        // (Given back for the next text; a buffer grown past a long text's is let go, not kept for every frame.)
+        if glyphs.capacity() <= GLYPH_BUF_KEEP {
+            self.glyph_buf = glyphs;
+        }
+        if quads.capacity() <= GLYPH_BUF_KEEP {
+            self.quad_buf = quads;
         }
     }
 
