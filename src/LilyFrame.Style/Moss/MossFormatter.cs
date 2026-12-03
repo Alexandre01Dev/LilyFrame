@@ -108,6 +108,21 @@ public static class MossFormatter
                 case BreakpointBlockNode breakpoint:
                     OpenBlock("@" + breakpoint.Breakpoint, breakpoint.Body, indent);
                     break;
+                case VariantNode variant:
+                    string options = variant.IsChoice
+                        ? ": " + string.Join(" | ",
+                            variant.Options.Select(option => (option.IsDefault ? "default " : "") + option.Name))
+                        : "";
+                    OpenBlock("variant " + variant.Name + options, variant.Body, indent);
+                    break;
+                case VariantOptionBlockNode option:
+                    OpenBlock(option.Option, option.Body, indent);
+                    break;
+                case WhenNode combination:
+                    OpenBlock("when " + string.Join(" and ", combination.Terms.Select(term =>
+                        term.Option is null ? term.Variant : term.Variant + "." + term.Option)), combination.Body,
+                        indent);
+                    break;
                 case KeyframeNode frame:
                     string selector = string.Join(", ", frame.Selectors.Select(Value));
                     OpenBlock(selector, frame.Body, indent);

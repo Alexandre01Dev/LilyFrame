@@ -21,6 +21,9 @@ public enum MossTokenKind
     Minus,
     Star,
     Slash,
+
+    /// <summary><c>|</c>, between the options of a choice variant.</summary>
+    Pipe,
     Newline,
     Comment,
     Bad,

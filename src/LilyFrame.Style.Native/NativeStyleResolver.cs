@@ -175,10 +175,23 @@ public static class NativeStyleResolver
 
     /// <summary>The declarations active at a viewport width and state set, in ascending CSS precedence.</summary>
     public static ImmutableArray<ResolvedDeclaration> ActiveDeclarations(ResolvedStyleSheet sheet,
-        ResolvedStyle style, double viewportWidth, NativeStates states, string platform = "")
+        ResolvedStyle style, double viewportWidth, NativeStates states, string platform = "") =>
+        ActiveDeclarations(sheet, style, viewportWidth, states, platform, null);
+
+    /// <summary>
+    /// The declarations active at a viewport width, a state set and an assignment of the style's variants, in
+    /// ascending precedence, as the layered CSS orders them: the base, then each active variant in declaration
+    /// order, then each matching <c>when</c> in declaration order; inside each, the order of the conditions. A
+    /// variant left out of <paramref name="variantValues"/> has its default value.
+    /// </summary>
+    /// <exception cref="ArgumentException">A variant or a value does not exist in the style.</exception>
+    public static ImmutableArray<ResolvedDeclaration> ActiveDeclarations(ResolvedStyleSheet sheet,
+        ResolvedStyle style, double viewportWidth, NativeStates states, string platform,
+        IReadOnlyDictionary<string, string>? variantValues)
     {
         ArgumentNullException.ThrowIfNull(sheet);
         ArgumentNullException.ThrowIfNull(style);
+        ArgumentNullException.ThrowIfNull(platform);
         // Base and breakpoint blocks are single-class rules (specificity 0,1,0) emitted before the state rules
         // (0,2,0); among state rules, those outside any breakpoint come first, each group in state order.
         Breakpoint? breakpoint = sheet.Breakpoints.FirstOrDefault(candidate => candidate.Contains(viewportWidth));
@@ -190,7 +203,8 @@ public static class NativeStyleResolver
 
         // Platform blocks ([platform] .class, 0,2,0) come before the state rules they tie with; their own states
         // (0,3,0) after everything, as the web's cascade orders them (AtomicCssEmitter).
-        string[] platforms = [.. MossPlatforms.Names.Where(name => MossPlatforms.Matches(name, platform))];
+        // Themes are among them: `light` unless the host names `dark` (there is no system colour scheme here).
+        string[] platforms = [.. MossPlatforms.ActiveNames(platform)];
         conditions.AddRange(platforms.Select(name => new StyleCondition(null, null, name)));
         IEnumerable<StyleState> active = StyleStates.InOrder.Where(state => states.HasFlag(Flag(state))).ToArray();
         conditions.AddRange(active.Select(state => new StyleCondition(null, state)));
@@ -201,11 +215,38 @@ public static class NativeStyleResolver
 
         conditions.AddRange(platforms.SelectMany(name => active.Select(state => new StyleCondition(null, state, name))));
 
-        return conditions
-            .Select(style.Get)
+        IEnumerable<ResolvedDeclaration> Active(ImmutableArray<ResolvedBlock> blocks) => conditions
+            .Select(condition => blocks.FirstOrDefault(block => block.Condition == condition))
             .OfType<ResolvedBlock>()
-            .SelectMany(block => block.Declarations.OrderBy(declaration => declaration.Property.Order))
-            .ToImmutableArray();
+            .SelectMany(block => block.Declarations.OrderBy(declaration => declaration.Property.Order));
+
+        if (!style.HasVariants)
+        {
+            if (variantValues is { Count: > 0 })
+            {
+                throw new ArgumentException($"Style `{style.Name}` has no variants.", nameof(variantValues));
+            }
+
+            return Active(style.Blocks).ToImmutableArray();
+        }
+
+        // Each layer wins over the ones before it whatever its conditions: a variant's base over the base's :hover.
+        ImmutableDictionary<string, string> values = style.CompleteVariantValues(variantValues, out string? error)
+            ?? throw new ArgumentException(error, nameof(variantValues));
+        ImmutableArray<ResolvedDeclaration>.Builder declarations =
+            ImmutableArray.CreateBuilder<ResolvedDeclaration>();
+        declarations.AddRange(Active(style.Blocks));
+        foreach (ResolvedVariant variant in style.Variants)
+        {
+            declarations.AddRange(Active(variant.BlocksFor(values[variant.Name])));
+        }
+
+        foreach (ResolvedCombination combination in style.Combinations.Where(item => item.Matches(values)))
+        {
+            declarations.AddRange(Active(combination.Blocks));
+        }
+
+        return declarations.ToImmutable();
     }
 
     private static NativeStates Flag(StyleState state) => state switch
@@ -432,7 +473,12 @@ public static class NativeStyleResolver
         public static void ValidateStyle(ResolvedStyleSheet sheet, ResolvedStyle style, NodeRole role, string path,
             NativeStyleOptions options, List<LfDiagnostic> diagnostics)
         {
-            foreach (ResolvedBlock block in style.Blocks)
+            // The base's blocks, and every block a variant, an option or a `when` can add: any of them can apply.
+            IEnumerable<ResolvedBlock> blocks = style.Blocks
+                .Concat(style.Variants.SelectMany(variant => variant.Blocks
+                    .Concat(variant.Options.SelectMany(option => option.Blocks))))
+                .Concat(style.Combinations.SelectMany(combination => combination.Blocks));
+            foreach (ResolvedBlock block in blocks)
             {
                 foreach (ResolvedDeclaration declaration in block.Declarations)
                 {

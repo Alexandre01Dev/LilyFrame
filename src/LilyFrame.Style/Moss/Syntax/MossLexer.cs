@@ -165,6 +165,7 @@ public static class MossLexer
                     '-' => MossTokenKind.Minus,
                     '*' => MossTokenKind.Star,
                     '/' => MossTokenKind.Slash,
+                    '|' => MossTokenKind.Pipe,
                     _ => null,
                 };
                 _position++;

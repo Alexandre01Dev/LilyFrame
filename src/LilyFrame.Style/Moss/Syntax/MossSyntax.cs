@@ -68,7 +68,8 @@ public sealed record ValueListNode(ImmutableArray<ValueSequenceNode> Items, Text
 
 // ---------------------------------------------------------------- members
 
-/// <summary>A member of a block: a declaration, a state block or a breakpoint block.</summary>
+/// <summary>A member of a block: a declaration, a state block, a breakpoint or platform block, a variant or a
+/// <c>when</c>.</summary>
 public abstract record MemberNode(TextSpan Span) : MossNode(Span)
 {
     public MossTrivia Leading { get; init; } = MossTrivia.None;
@@ -95,6 +96,28 @@ public sealed record StateBlockNode(string State, TextSpan StateSpan, BlockNode 
 
 /// <summary><c>@compact { … }</c>.</summary>
 public sealed record BreakpointBlockNode(string Breakpoint, TextSpan NameSpan, BlockNode Body, TextSpan Span)
+    : MemberNode(Span);
+
+/// <summary>One option in the header of a choice variant (<c>small | default medium | large</c>).</summary>
+public sealed record VariantOptionSyntax(string Name, TextSpan Span, bool IsDefault);
+
+/// <summary>
+/// <c>variant name { … }</c> (a yes/no variant: <see cref="IsChoice"/> false, the body holds the declarations that
+/// apply when it is on) or <c>variant name: a | b | c { a { … } … }</c> (a choice: the body holds
+/// <see cref="VariantOptionBlockNode"/> members only).
+/// </summary>
+public sealed record VariantNode(string Name, TextSpan NameSpan, bool IsChoice,
+    ImmutableArray<VariantOptionSyntax> Options, BlockNode Body, TextSpan Span) : MemberNode(Span);
+
+/// <summary>The block of one option inside a choice variant (<c>small { … }</c>).</summary>
+public sealed record VariantOptionBlockNode(string Option, TextSpan NameSpan, BlockNode Body, TextSpan Span)
+    : MemberNode(Span);
+
+/// <summary>One term of a <c>when</c>: a yes/no variant (<see cref="Option"/> null) or <c>variant.option</c>.</summary>
+public sealed record WhenTermSyntax(string Variant, string? Option, TextSpan Span);
+
+/// <summary><c>when a and b.c { … }</c>: declarations for one precise combination of variants.</summary>
+public sealed record WhenNode(ImmutableArray<WhenTermSyntax> Terms, BlockNode Body, TextSpan Span)
     : MemberNode(Span);
 
 // ---------------------------------------------------------------- items

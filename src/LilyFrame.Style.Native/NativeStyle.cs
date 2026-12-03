@@ -35,8 +35,10 @@ public readonly record struct NativeViewport
     public double Height { get; }
 
     /// <summary>
-    /// The platform the page is shown on, by its names (<c>"windows windows11 native"</c>, <c>"macos native"</c>): a
-    /// style's <c>@windows</c>, <c>@macos</c>, <c>@native</c>… blocks apply where it names them; empty for none.
+    /// The platform the page is shown on, by its names (<c>"windows windows11 desktop native"</c>,
+    /// <c>"android mobile native"</c>, <c>"macos desktop native"</c>): the system, Windows' generation, the form
+    /// factor and the target. A style's <c>@windows</c>, <c>@android</c>, <c>@mobile</c>, <c>@native</c>… blocks apply
+    /// where it names them; empty for none.
     /// </summary>
     public string Platform { get; init; } = "";
 }

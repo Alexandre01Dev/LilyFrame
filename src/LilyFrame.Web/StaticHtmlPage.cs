@@ -75,7 +75,7 @@ public static partial class StaticHtmlEmitter
     /// <summary>
     /// Emits a complete HTML page for <paramref name="root"/>, styled by <paramref name="styles"/>. Each node
     /// references at most one MOSS style by name (<see cref="Node.Styles"/>) and gets that style's atomic classes
-    /// (<see cref="CssEmission.ClassesFor"/>). The CSS is returned separately for an external
+    /// (<see cref="CssEmission.ClassesFor(string)"/>). The CSS is returned separately for an external
     /// <c>&lt;link rel="stylesheet"&gt;</c>; no <c>style</c> element, inline style, script or event attribute is
     /// ever emitted. Fails closed: MOSS errors (of compilation or of CSS emission), invalid options and every
     /// fragment rule give diagnostics and no output.
@@ -125,13 +125,14 @@ public static partial class StaticHtmlEmitter
             .Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
             .Append("<title>").Append(HtmlEncoder.Default.Encode(options.Title)).Append("</title>\n")
             .Append("<link rel=\"stylesheet\" href=\"").Append(HtmlEncoder.Default.Encode(href)).Append("\">\n")
-            // A stylesheet with platform blocks needs the root to name its platform: one inline script, only then.
-            .Append(styles.Styles.Styles.Any(style => style.Blocks.Any(block => block.Condition.Platform is not null))
-                ? LilyFrame.Style.Moss.Semantics.MossPlatforms.WebScript + "\n" : "")
             .Append("</head>\n")
             .Append("<body>").Append(context.Output).Append("</body>\n")
             .Append("</html>\n");
-        string stylesheet = PageBaseStylesheet.Css(options.Defaults) + "\n" + css.Css + "\n";
+        // The base rules are outside every layer when the MOSS rules are, and in the page's layer, the lowest, when
+        // the sheet is layered: outside a layer they would win over every layered MOSS rule despite `:where()`.
+        string baseCss = PageBaseStylesheet.Css(options.Defaults);
+        string stylesheet = (css.IsLayered ? "@layer " + MossLayers.PAGE + "{" + baseCss + "}" : baseCss) + "\n"
+            + css.Css + "\n";
         return new HtmlPageResult(html.ToString(), stylesheet, href,
             styles.Diagnostics.Where(diagnostic => !diagnostic.IsError).ToImmutableArray());
     }

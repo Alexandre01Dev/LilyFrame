@@ -93,6 +93,38 @@ public sealed record ResolvedBlock(StyleCondition Condition, ImmutableArray<Reso
 /// </summary>
 public sealed record ResolvedStyle(string Name, string? Extends, TextSpan Span, ImmutableArray<ResolvedBlock> Blocks)
 {
+    /// <summary>
+    /// The style's typed variants, in declaration order: the parent's first (inherited through <c>extends</c>), then
+    /// its own. Empty for a style without variants.
+    /// </summary>
+    public ImmutableArray<ResolvedVariant> Variants { get; init; } = ImmutableArray<ResolvedVariant>.Empty;
+
+    /// <summary>The style's <c>when</c> combinations, in declaration order (the parent's first).</summary>
+    public ImmutableArray<ResolvedCombination> Combinations { get; init; } =
+        ImmutableArray<ResolvedCombination>.Empty;
+
+    /// <summary>Whether the style has a variant or a combination, which makes its sheet a layered one.</summary>
+    public bool HasVariants => !Variants.IsDefaultOrEmpty || !Combinations.IsDefaultOrEmpty;
+
+    public ResolvedVariant? FindVariant(string name) =>
+        Variants.IsDefault ? null : Variants.FirstOrDefault(variant => variant.Name == name);
+
+    /// <summary>
+    /// Checks an assignment of variants and completes it: every variant of the style gets a value, the given one or
+    /// its default (a yes/no variant is <c>"false"</c>, a choice its default option). Returns null and an explanation
+    /// when the assignment names an unknown variant or gives a value the variant does not have. A yes/no variant
+    /// takes <c>"true"</c> or <c>"false"</c>.
+    /// </summary>
+    public ImmutableDictionary<string, string>? CompleteVariantValues(
+        IReadOnlyDictionary<string, string>? values, out string? error)
+    {
+        ImmutableArray<ResolvedVariant> variants = Variants.IsDefault
+            ? ImmutableArray<ResolvedVariant>.Empty
+            : Variants;
+        return VariantAssignment.Complete(Name,
+            variants.Select(variant => (variant.Name, variant.DefaultValue, variant.Values)), values, out error);
+    }
+
     public ResolvedBlock Base => Get(StyleCondition.Base) ?? new ResolvedBlock(StyleCondition.Base,
         ImmutableArray<ResolvedDeclaration>.Empty);
 
@@ -106,6 +138,102 @@ public sealed record ResolvedStyle(string Name, string? Extends, TextSpan Span, 
     /// <summary>Convenience lookup: canonical CSS value text of a property under a condition, or null.</summary>
     public string? ValueText(string propertyName, StyleCondition? condition = null) =>
         Get(condition ?? StyleCondition.Base)?.Find(propertyName)?.Value.ToCss();
+}
+
+/// <summary>Completes and checks an assignment of variants against a style's variants.</summary>
+internal static class VariantAssignment
+{
+    public static ImmutableDictionary<string, string>? Complete(string styleName,
+        IEnumerable<(string Name, string Default, IEnumerable<string> Values)> variants,
+        IReadOnlyDictionary<string, string>? values, out string? error)
+    {
+        ImmutableDictionary<string, string>.Builder complete =
+            ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string[]> accepted = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach ((string name, string defaultValue, IEnumerable<string> variantValues) in variants)
+        {
+            complete[name] = defaultValue;
+            accepted[name] = variantValues.ToArray();
+        }
+
+        foreach (KeyValuePair<string, string> pair in values ?? ImmutableDictionary<string, string>.Empty)
+        {
+            if (!accepted.TryGetValue(pair.Key, out string[]? allowed))
+            {
+                error = $"style `{styleName}` has no variant `{pair.Key}`";
+                return null;
+            }
+
+            if (!allowed.Contains(pair.Value, StringComparer.Ordinal))
+            {
+                error = $"variant `{pair.Key}` of style `{styleName}` has no value `{pair.Value}` (expected "
+                    + string.Join(", ", allowed.Select(value => "`" + value + "`")) + ")";
+                return null;
+            }
+
+            complete[pair.Key] = pair.Value;
+        }
+
+        error = null;
+        return complete.ToImmutable();
+    }
+}
+
+/// <summary>One option of a choice variant and the blocks it adds (empty when the option has no block).</summary>
+public sealed record ResolvedVariantOption(string Name, ImmutableArray<ResolvedBlock> Blocks, TextSpan Span);
+
+/// <summary>
+/// A typed variant of a style. A yes/no variant (<see cref="IsChoice"/> false) is off by default and adds
+/// <see cref="Blocks"/> when on. A choice has <see cref="Options"/>, exactly one of which is active:
+/// <see cref="DefaultOption"/> unless the element says otherwise. The blocks are ordered as a style's.
+/// </summary>
+public sealed record ResolvedVariant(string Name, bool IsChoice, ImmutableArray<ResolvedBlock> Blocks,
+    ImmutableArray<ResolvedVariantOption> Options, string? DefaultOption, TextSpan Span, string DeclaredIn)
+{
+    /// <summary>The value given to a yes/no variant that is on.</summary>
+    public const string ON = "true";
+
+    /// <summary>The value given to a yes/no variant that is off.</summary>
+    public const string OFF = "false";
+
+    /// <summary>The value the variant has when an element does not give one.</summary>
+    public string DefaultValue => IsChoice ? DefaultOption ?? "" : OFF;
+
+    /// <summary>Every value the variant takes, in order.</summary>
+    public IEnumerable<string> Values => IsChoice ? Options.Select(option => option.Name) : new[] { OFF, ON };
+
+    public bool Accepts(string value) => Values.Contains(value, StringComparer.Ordinal);
+
+    /// <summary>The blocks the variant adds for <paramref name="value"/> (none when off or unknown).</summary>
+    public ImmutableArray<ResolvedBlock> BlocksFor(string value)
+    {
+        if (!IsChoice)
+        {
+            return value == ON && !Blocks.IsDefault ? Blocks : ImmutableArray<ResolvedBlock>.Empty;
+        }
+
+        ResolvedVariantOption? option = Options.FirstOrDefault(candidate => candidate.Name == value);
+        return option is null || option.Blocks.IsDefault ? ImmutableArray<ResolvedBlock>.Empty : option.Blocks;
+    }
+}
+
+/// <summary>One term of a combination: a yes/no variant that is on (<see cref="Option"/> null) or a choice's option.
+/// </summary>
+public sealed record ResolvedVariantTerm(string Variant, string? Option)
+{
+    /// <summary>Whether a complete assignment (<see cref="ResolvedStyle.CompleteVariantValues"/>) satisfies it.
+    /// </summary>
+    public bool Matches(IReadOnlyDictionary<string, string> values) =>
+        values.TryGetValue(Variant, out string? value) && value == (Option ?? ResolvedVariant.ON);
+
+    public override string ToString() => Option is null ? Variant : Variant + "." + Option;
+}
+
+/// <summary>A <c>when</c> block: the blocks added when every term holds.</summary>
+public sealed record ResolvedCombination(ImmutableArray<ResolvedVariantTerm> Terms,
+    ImmutableArray<ResolvedBlock> Blocks, TextSpan Span, string DeclaredIn)
+{
+    public bool Matches(IReadOnlyDictionary<string, string> values) => Terms.All(term => term.Matches(values));
 }
 
 /// <summary>A token and its fully expanded value.</summary>

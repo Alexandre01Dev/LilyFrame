@@ -14,9 +14,19 @@ internal static class CssEmissionModel
         Breakpoints = OrEmpty(sheet.Breakpoints),
         Styles = OrEmpty(sheet.Styles).Select(style => style with
         {
-            Blocks = OrEmpty(style.Blocks).Select(block => block with
+            Blocks = Blocks(style.Blocks),
+            Variants = OrEmpty(style.Variants).Select(variant => variant with
             {
-                Declarations = OrEmpty(block.Declarations),
+                Blocks = Blocks(variant.Blocks),
+                Options = OrEmpty(variant.Options).Select(option => option with
+                {
+                    Blocks = Blocks(option.Blocks),
+                }).ToImmutableArray(),
+            }).ToImmutableArray(),
+            Combinations = OrEmpty(style.Combinations).Select(combination => combination with
+            {
+                Terms = OrEmpty(combination.Terms),
+                Blocks = Blocks(combination.Blocks),
             }).ToImmutableArray(),
         }).ToImmutableArray(),
         Keyframes = OrEmpty(sheet.Keyframes).Select(keyframes => keyframes with
@@ -28,6 +38,12 @@ internal static class CssEmissionModel
             }).ToImmutableArray(),
         }).ToImmutableArray(),
     };
+
+    private static ImmutableArray<ResolvedBlock> Blocks(ImmutableArray<ResolvedBlock> blocks) =>
+        OrEmpty(blocks).Select(block => block with
+        {
+            Declarations = OrEmpty(block.Declarations),
+        }).ToImmutableArray();
 
     private static ImmutableArray<T> OrEmpty<T>(ImmutableArray<T> values) =>
         values.IsDefault ? ImmutableArray<T>.Empty : values;

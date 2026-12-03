@@ -89,68 +89,332 @@ public static class MossResolver
                 }
             }
 
-            AddBlock(node.Body, StyleCondition.Base, node.Name, blocks, expander, keyframeNames, diagnostics);
-            foreach (MemberNode member in node.Body.Members)
+            List<ResolvedVariant> variants = new List<ResolvedVariant>();
+            List<ResolvedCombination> combinations = new List<ResolvedCombination>();
+            if (node.Extends is { } inheritedFrom && styleNodes.ContainsKey(inheritedFrom)
+                && resolvedCache.GetValueOrDefault(inheritedFrom) is { } resolvedParent)
             {
-                if (member is StateBlockNode state)
-                {
-                    AddBlock(state.Body, new StyleCondition(null, StyleStates.Parse(state.State)), node.Name,
-                        blocks, expander, keyframeNames, diagnostics);
-                }
-                else if (member is BreakpointBlockNode platform && MossPlatforms.IsPlatform(platform.Breakpoint))
-                {
-                    // A platform's block: its declarations, and its states, apply on that platform only.
-                    AddBlock(platform.Body, new StyleCondition(null, null, platform.Breakpoint), node.Name,
-                        blocks, expander, keyframeNames, diagnostics);
-                    foreach (MemberNode nested in platform.Body.Members)
-                    {
-                        if (nested is StateBlockNode nestedState)
-                        {
-                            AddBlock(nestedState.Body,
-                                new StyleCondition(null, StyleStates.Parse(nestedState.State), platform.Breakpoint),
-                                node.Name, blocks, expander, keyframeNames, diagnostics);
-                        }
-                    }
-                }
-                else if (member is BreakpointBlockNode breakpoint)
-                {
-                    if (!breakpoints.Any(candidate => candidate.Name == breakpoint.Breakpoint))
-                    {
-                        string? suggestion = Suggestions.Best(breakpoint.Breakpoint,
-                            breakpoints.Select(candidate => candidate.Name));
-                        diagnostics.Report(MossDiagnostics.UnknownBreakpoint, breakpoint.NameSpan,
-                            $"unknown breakpoint `@{breakpoint.Breakpoint}`", suggestion is null
-                                ? "declare it in `breakpoints { }`"
-                                : $"did you mean `@{suggestion}`?",
-                            suggestion is null ? Array.Empty<LfFix>() : new[]
-                            {
-                                diagnostics.Replace(breakpoint.NameSpan, "@" + suggestion,
-                                    $"use `@{suggestion}`", false),
-                            });
-                        continue;
-                    }
-
-                    AddBlock(breakpoint.Body, new StyleCondition(breakpoint.Breakpoint, null), node.Name,
-                        blocks, expander, keyframeNames, diagnostics);
-                    foreach (MemberNode nested in breakpoint.Body.Members)
-                    {
-                        if (nested is StateBlockNode nestedState)
-                        {
-                            AddBlock(nestedState.Body,
-                                new StyleCondition(breakpoint.Breakpoint, StyleStates.Parse(nestedState.State)),
-                                node.Name, blocks, expander, keyframeNames, diagnostics);
-                        }
-                    }
-                }
+                // The child inherits its parent's variants and combinations, before its own.
+                variants.AddRange(resolvedParent.Variants);
+                combinations.AddRange(resolvedParent.Combinations);
             }
+
+            BodyContext bodyContext = new BodyContext(node.Name, breakpoints, expander, keyframeNames, diagnostics);
+            CollectBody(node.Body, blocks, bodyContext);
+            ResolveVariants(node, variants, bodyContext);
+            ResolveCombinations(node, variants, combinations, bodyContext);
 
             resolving.Remove(name);
             ResolvedStyle result = new ResolvedStyle(node.Name, node.Extends, node.Span,
-                OrderBlocks(blocks, breakpoints));
+                OrderBlocks(blocks, breakpoints))
+            {
+                Variants = variants.ToImmutableArray(),
+                Combinations = combinations.ToImmutableArray(),
+            };
             resolvedCache[name] = result;
             return result;
         }
     }
+
+    /// <summary>What resolving the body of a style, a variant, an option or a <c>when</c> needs.</summary>
+    private sealed record BodyContext(string StyleName, ImmutableArray<Breakpoint> Breakpoints,
+        ValueExpander Expander, HashSet<string> KeyframeNames, DiagnosticBag Diagnostics);
+
+    /// <summary>
+    /// Adds a body's declarations to <paramref name="blocks"/>, by condition: its own, its states', its platforms' and
+    /// its breakpoints' (each with their states). The same for a style and for what a variant, an option or a
+    /// <c>when</c> adds.
+    /// </summary>
+    private static void CollectBody(BlockNode body,
+        Dictionary<StyleCondition, Dictionary<string, ResolvedDeclaration>> blocks, BodyContext context)
+    {
+        ImmutableArray<Breakpoint> breakpoints = context.Breakpoints;
+        ValueExpander expander = context.Expander;
+        HashSet<string> keyframeNames = context.KeyframeNames;
+        DiagnosticBag diagnostics = context.Diagnostics;
+        AddBlock(body, StyleCondition.Base, context.StyleName, blocks, expander, keyframeNames, diagnostics);
+        foreach (MemberNode member in body.Members)
+        {
+            if (member is StateBlockNode state)
+            {
+                AddBlock(state.Body, new StyleCondition(null, StyleStates.Parse(state.State)), context.StyleName,
+                    blocks, expander, keyframeNames, diagnostics);
+            }
+            else if (member is BreakpointBlockNode platform && MossPlatforms.IsPlatform(platform.Breakpoint))
+            {
+                // A platform's block: its declarations, and its states, apply on that platform only.
+                if (MossPlatforms.WebAttributeIsUnset(platform.Breakpoint))
+                {
+                    diagnostics.Report(MossDiagnostics.PlatformWithoutWebAttribute, platform.NameSpan,
+                        $"`@{platform.Breakpoint}` applies natively only: no host sets its attribute on the web",
+                        "use `@windows` for a rule that every Windows host applies; the rule emitted for "
+                        + $"`@{platform.Breakpoint}` waits for `{MossPlatforms.VERSION_ATTRIBUTE}` on the root "
+                        + "element");
+                }
+
+                AddBlock(platform.Body, new StyleCondition(null, null, platform.Breakpoint), context.StyleName,
+                    blocks, expander, keyframeNames, diagnostics);
+                foreach (MemberNode nested in platform.Body.Members)
+                {
+                    if (nested is StateBlockNode nestedState)
+                    {
+                        AddBlock(nestedState.Body,
+                            new StyleCondition(null, StyleStates.Parse(nestedState.State), platform.Breakpoint),
+                            context.StyleName, blocks, expander, keyframeNames, diagnostics);
+                    }
+                }
+            }
+            else if (member is BreakpointBlockNode breakpoint)
+            {
+                if (!breakpoints.Any(candidate => candidate.Name == breakpoint.Breakpoint))
+                {
+                    string? suggestion = Suggestions.Best(breakpoint.Breakpoint,
+                        breakpoints.Select(candidate => candidate.Name));
+                    diagnostics.Report(MossDiagnostics.UnknownBreakpoint, breakpoint.NameSpan,
+                        $"unknown breakpoint `@{breakpoint.Breakpoint}`", suggestion is null
+                            ? "declare it in `breakpoints { }`"
+                            : $"did you mean `@{suggestion}`?",
+                        suggestion is null ? Array.Empty<LfFix>() : new[]
+                        {
+                            diagnostics.Replace(breakpoint.NameSpan, "@" + suggestion,
+                                $"use `@{suggestion}`", false),
+                        });
+                    continue;
+                }
+
+                AddBlock(breakpoint.Body, new StyleCondition(breakpoint.Breakpoint, null), context.StyleName,
+                    blocks, expander, keyframeNames, diagnostics);
+                foreach (MemberNode nested in breakpoint.Body.Members)
+                {
+                    if (nested is StateBlockNode nestedState)
+                    {
+                        AddBlock(nestedState.Body,
+                            new StyleCondition(breakpoint.Breakpoint, StyleStates.Parse(nestedState.State)),
+                            context.StyleName, blocks, expander, keyframeNames, diagnostics);
+                    }
+                }
+            }
+        }
+    }
+
+    private static ImmutableArray<ResolvedBlock> ResolveBody(BlockNode body, BodyContext context)
+    {
+        Dictionary<StyleCondition, Dictionary<string, ResolvedDeclaration>> blocks = new();
+        CollectBody(body, blocks, context);
+        // A part adds only what it declares: a condition without a declaration is not one of its blocks.
+        return OrderBlocks(blocks, context.Breakpoints).Where(block => !block.Declarations.IsEmpty)
+            .ToImmutableArray();
+    }
+
+    private static bool IsValidVariantName(string name, TextSpan span, string what, bool isVariant,
+        DiagnosticBag diagnostics)
+    {
+        string? reason = name.Contains('.', StringComparison.Ordinal)
+            ? "contains a dot, which separates a variant from its option in `when`"
+            : MossParser.VARIANT_KEYWORDS.Contains(name)
+                ? "is a word of the variant syntax"
+                : isVariant && (PropertyRegistry.Find(name) ?? PropertyRegistry.FindByMossName(name)) is not null
+                    ? "is the name of a style property"
+                    : null;
+        if (reason is null)
+        {
+            return true;
+        }
+
+        diagnostics.Report(MossDiagnostics.InvalidVariantName, span, $"{what} name `{name}` {reason}",
+            "choose a plain name that is not a property and not `variant`, `when`, `and` or `default`");
+        return false;
+    }
+
+    private static void ResolveVariants(StyleNode node, List<ResolvedVariant> variants, BodyContext context)
+    {
+        DiagnosticBag diagnostics = context.Diagnostics;
+        foreach (VariantNode variant in node.Body.Members.OfType<VariantNode>())
+        {
+            bool valid = IsValidVariantName(variant.Name, variant.NameSpan, "variant", true, diagnostics);
+            if (valid && variants.FirstOrDefault(candidate => candidate.Name == variant.Name) is { } existing)
+            {
+                diagnostics.Report(MossDiagnostics.DuplicateVariant, variant.NameSpan,
+                    existing.DeclaredIn == node.Name
+                        ? $"variant `{variant.Name}` is declared more than once in style `{node.Name}`"
+                        : $"variant `{variant.Name}` is already declared by `{existing.DeclaredIn}`, which "
+                            + $"`{node.Name}` extends",
+                    "keep one declaration; to change what an inherited variant does, give this style a variant "
+                    + "of another name or a `when` on the inherited one");
+                valid = false;
+            }
+
+            if (!variant.IsChoice)
+            {
+                ImmutableArray<ResolvedBlock> blocks = ResolveBody(variant.Body, context);
+                if (valid)
+                {
+                    variants.Add(new ResolvedVariant(variant.Name, false, blocks,
+                        ImmutableArray<ResolvedVariantOption>.Empty, null, variant.Span, node.Name));
+                }
+
+                continue;
+            }
+
+            List<VariantOptionSyntax> options = new List<VariantOptionSyntax>();
+            string? defaultOption = null;
+            foreach (VariantOptionSyntax option in variant.Options)
+            {
+                if (!IsValidVariantName(option.Name, option.Span, "option", false, diagnostics))
+                {
+                    valid = false;
+                    continue;
+                }
+
+                if (options.Any(seen => seen.Name == option.Name))
+                {
+                    diagnostics.Report(MossDiagnostics.DuplicateVariantOption, option.Span,
+                        $"option `{option.Name}` is listed more than once in variant `{variant.Name}`",
+                        "list each option once");
+                    continue;
+                }
+
+                options.Add(option);
+                if (!option.IsDefault)
+                {
+                    continue;
+                }
+
+                if (defaultOption is not null)
+                {
+                    diagnostics.Report(MossDiagnostics.InvalidVariantDefault, option.Span,
+                        $"variant `{variant.Name}` marks both `{defaultOption}` and `{option.Name}` as default",
+                        "keep `default` before one option only");
+                    continue;
+                }
+
+                defaultOption = option.Name;
+            }
+
+            Dictionary<string, ImmutableArray<ResolvedBlock>> optionBlocks = new(StringComparer.Ordinal);
+            foreach (VariantOptionBlockNode block in variant.Body.Members.OfType<VariantOptionBlockNode>())
+            {
+                ImmutableArray<ResolvedBlock> blocks = ResolveBody(block.Body, context);
+                if (!options.Any(option => option.Name == block.Option))
+                {
+                    string? suggestion = Suggestions.Best(block.Option, options.Select(option => option.Name));
+                    diagnostics.Report(MossDiagnostics.UnknownVariantOption, block.NameSpan,
+                        $"variant `{variant.Name}` has no option `{block.Option}`", suggestion is null
+                            ? $"list `{block.Option}` in the header: `variant {variant.Name}: … | {block.Option}`"
+                            : $"did you mean `{suggestion}`?",
+                        suggestion is null ? Array.Empty<LfFix>() : new[]
+                        {
+                            diagnostics.Replace(block.NameSpan, suggestion, $"use `{suggestion}`", false),
+                        });
+                    continue;
+                }
+
+                if (!optionBlocks.TryAdd(block.Option, blocks))
+                {
+                    diagnostics.Report(MossDiagnostics.DuplicateVariantOption, block.NameSpan,
+                        $"option `{block.Option}` of variant `{variant.Name}` has more than one block",
+                        "merge the blocks into one");
+                }
+            }
+
+            if (valid && options.Count > 0)
+            {
+                variants.Add(new ResolvedVariant(variant.Name, true, ImmutableArray<ResolvedBlock>.Empty,
+                    options.Select(option => new ResolvedVariantOption(option.Name,
+                        optionBlocks.GetValueOrDefault(option.Name, ImmutableArray<ResolvedBlock>.Empty),
+                        option.Span)).ToImmutableArray(),
+                    defaultOption ?? options[0].Name, variant.Span, node.Name));
+            }
+        }
+    }
+
+    private static void ResolveCombinations(StyleNode node, List<ResolvedVariant> variants,
+        List<ResolvedCombination> combinations, BodyContext context)
+    {
+        DiagnosticBag diagnostics = context.Diagnostics;
+        foreach (WhenNode whenNode in node.Body.Members.OfType<WhenNode>())
+        {
+            ImmutableArray<ResolvedBlock> blocks = ResolveBody(whenNode.Body, context);
+            List<ResolvedVariantTerm> terms = new List<ResolvedVariantTerm>();
+            bool valid = true;
+            foreach (WhenTermSyntax term in whenNode.Terms)
+            {
+                ResolvedVariant? variant = variants.FirstOrDefault(candidate => candidate.Name == term.Variant);
+                if (variant is null)
+                {
+                    string? suggestion = Suggestions.Best(term.Variant, variants.Select(candidate => candidate.Name));
+                    diagnostics.Report(MossDiagnostics.UnknownVariant, term.Span,
+                        $"style `{node.Name}` has no variant `{term.Variant}`", suggestion is null
+                            ? $"declare `variant {term.Variant} {{ … }}` in this style or in the one it extends"
+                            : $"did you mean `{suggestion}`?");
+                    valid = false;
+                    continue;
+                }
+
+                if (terms.Any(seen => seen.Variant == term.Variant))
+                {
+                    diagnostics.Report(MossDiagnostics.InvalidWhenTerm, term.Span, variant.IsChoice
+                            ? $"`when` names choice `{term.Variant}` twice; two of its options are never active "
+                                + "together"
+                            : $"`when` names variant `{term.Variant}` twice",
+                        "name each variant once; write one `when` block per option");
+                    valid = false;
+                    continue;
+                }
+
+                if (!variant.IsChoice && term.Option is not null)
+                {
+                    diagnostics.Report(MossDiagnostics.InvalidWhenTerm, term.Span,
+                        $"`{term.Variant}` is a yes/no variant and has no option `{term.Option}`",
+                        $"write `{term.Variant}` alone");
+                    valid = false;
+                    continue;
+                }
+
+                if (variant.IsChoice && term.Option is null)
+                {
+                    diagnostics.Report(MossDiagnostics.InvalidWhenTerm, term.Span,
+                        $"`{term.Variant}` is a choice: say which option",
+                        "write one of " + string.Join(", ",
+                            variant.Options.Select(option => $"`{term.Variant}.{option.Name}`")));
+                    valid = false;
+                    continue;
+                }
+
+                if (term.Option is { } optionName && !variant.Accepts(optionName))
+                {
+                    string? suggestion = Suggestions.Best(optionName, variant.Options.Select(o => o.Name));
+                    diagnostics.Report(MossDiagnostics.UnknownVariantOption, term.Span,
+                        $"variant `{term.Variant}` has no option `{term.Option}`", suggestion is null
+                            ? "use one of " + string.Join(", ", variant.Options.Select(o => $"`{o.Name}`"))
+                            : $"did you mean `{term.Variant}.{suggestion}`?");
+                    valid = false;
+                    continue;
+                }
+
+                terms.Add(new ResolvedVariantTerm(term.Variant, term.Option));
+            }
+
+            if (!valid)
+            {
+                continue;
+            }
+
+            string key = CombinationKey(terms);
+            if (combinations.Any(existing => CombinationKey(existing.Terms) == key))
+            {
+                diagnostics.Report(MossDiagnostics.DuplicateCombination, whenNode.Terms[0].Span,
+                    $"style `{node.Name}` already has a `when` for " + string.Join(" and ", terms),
+                    "merge the two blocks into one");
+                continue;
+            }
+
+            combinations.Add(new ResolvedCombination(terms.ToImmutableArray(), blocks, whenNode.Span, node.Name));
+        }
+    }
+
+    private static string CombinationKey(IEnumerable<ResolvedVariantTerm> terms) =>
+        string.Join("\0", terms.Select(term => term.ToString()).Order(StringComparer.Ordinal));
 
     private static Dictionary<string, ValueExpander.TokenEntry> CollectTokens(MossFile file,
         DiagnosticBag diagnostics)
@@ -196,7 +460,8 @@ public static class MossResolver
             if (MossPlatforms.IsPlatform(declaration.Name))
             {
                 diagnostics.Report(MossDiagnostics.InvalidBreakpoints, declaration.NameSpan,
-                    $"`{declaration.Name}` names a platform, not a breakpoint",
+                    $"`{declaration.Name}` names a {(MossPlatforms.IsTheme(declaration.Name) ? "theme" : "platform")}, "
+                    + "not a breakpoint",
                     "give the breakpoint another name; `@" + declaration.Name + " { }` in a style is that platform's block");
                 continue;
             }
