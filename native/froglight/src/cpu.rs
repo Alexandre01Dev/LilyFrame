@@ -1567,6 +1567,8 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     let heartbeat_every = Duration::from_millis(500);
     // FROGLIGHT_CPU_STATS=1: each frame rasterised, when (seconds since the start), its items and time.
     let stats = std::env::var_os("FROGLIGHT_CPU_STATS").is_some();
+    // (With it, why each frame was laid out, counted: the reasons of `want` below, in its order.)
+    let mut why = [0u64; 12];
     // The system's light or dark theme, followed as main.rs follows it.
     let mut theme = lilyframe_host::app_window::ThemeWatch::default();
     // An Electron window's `did-finish-load` and `ready-to-show`, each sent once.
@@ -1604,6 +1606,12 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 times.drawn_px as f64 * 100.0 / times.frame_px.max(1) as f64,
                 if full_redraw { "FROGLIGHT_CPU_FULL: all of each frame" } else { "the tiles that changed" }
             );
+            if stats {
+                println!(
+                    "exit: cpu: frames wanted for: capture {}, dirty {}, settle {}, animating {}, view wake {}, script wake {}, io {}, electron {}, step {}, heartbeat {}, no scripts {}, inspector {}",
+                    why[0], why[1], why[2], why[3], why[4], why[5], why[6], why[7], why[8], why[9], why[10], why[11]
+                );
+            }
             if check_redraw {
                 println!("exit: cpu: {checked} frames redrawn checked against the frame drawn whole, {check_failures} differ");
             }
@@ -1811,6 +1819,25 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             || heartbeat
             || (world.is_some() && scripts.is_none())
             || inspector.wants_frame(now);
+        if stats && want {
+            let reasons = [
+                capture.is_some(),
+                dirty,
+                settle > 0,
+                view.animating(),
+                view.wake_at().is_some_and(|t| now >= t),
+                script_wake.is_some_and(|t| now >= t),
+                scripts.as_ref().is_some_and(|s| s.io_pending()),
+                electron_start.is_some() && lilyframe_host::electron::pending(),
+                step_due,
+                heartbeat,
+                world.is_some() && scripts.is_none(),
+                inspector.wants_frame(now),
+            ];
+            for (n, r) in why.iter_mut().zip(reasons) {
+                *n += u64::from(r);
+            }
+        }
         if !want {
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
                 trimmed = true;
@@ -2036,6 +2063,19 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
             if view.frames <= 2 || view.frames == 10 {
                 crate::trace(&format!("frame {} rasterised", view.frames));
+            }
+        }
+        // (Animating: no present paces this renderer, as a swap chain's paces the GPU ones, and it went round again at
+        // once: about 240 frames a second laid out while Scalpel v3 sat still, 13 of 14 thousand for `animating`, 700 of
+        // them drawn, 14 s of CPU in 56 against 3 on Direct3D 11. A frame that animates takes a display refresh at least,
+        // main.rs's UNCHANGED_FRAME_PACE, waiting for input or what is due meanwhile.)
+        if view.animating() && capture.is_none() {
+            let now = Instant::now();
+            let wake = [view.wake_at(), script_wake, step_wake, inspector.wake_at()].into_iter().flatten().min();
+            let until = crate::UNCHANGED_FRAME_PACE.saturating_sub(now.duration_since(frame_started));
+            let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
+            if until >= Duration::from_millis(1) {
+                sys::wait_for_input(until.as_millis() as u32);
             }
         }
         last_frame = Instant::now();
