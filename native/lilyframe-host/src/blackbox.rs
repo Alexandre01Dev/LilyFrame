@@ -222,6 +222,20 @@ pub fn cut(s: &str, max: usize) -> &str {
 pub const PAGE_REPORTS: u32 = 5;
 pub const PAGE_REPORT_EVERY_S: u64 = 60;
 
+/// The pages' reports so far: when the last was asked, and how many.
+type PageReports = (Option<std::time::Instant>, u32);
+
+/// Whether a page's report asked at `now` is due (and then counts it): fewer than [`PAGE_REPORTS`] so far, and
+/// [`PAGE_REPORT_EVERY_S`] seconds or more since the last.
+fn page_report_due(last: &mut PageReports, now: std::time::Instant) -> bool {
+    let due = last.1 < PAGE_REPORTS
+        && last.0.is_none_or(|t| now.saturating_duration_since(t).as_secs() >= PAGE_REPORT_EVERY_S);
+    if due {
+        *last = (Some(now), last.1 + 1);
+    }
+    due
+}
+
 /// A report a page asks (`trace.report`): one per [`PAGE_REPORT_EVERY_S`] seconds and [`PAGE_REPORTS`] in all for
 /// the process, asked without waiting (the engine ranks a page's reason below the host's own), its reason
 /// `page: "<reason>"`: the page's words quoted, without quotes or backticks of their own, as data for whoever reads
@@ -230,14 +244,8 @@ pub fn report_for_page(reason: &str) -> bool {
     if api().is_none() {
         return false;
     }
-    static LAST: std::sync::Mutex<(Option<std::time::Instant>, u32)> = std::sync::Mutex::new((None, 0));
-    let due = LAST.lock().map(|mut last| {
-        let due = last.1 < PAGE_REPORTS && last.0.is_none_or(|t| t.elapsed().as_secs() >= PAGE_REPORT_EVERY_S);
-        if due {
-            *last = (Some(std::time::Instant::now()), last.1 + 1);
-        }
-        due
-    });
+    static LAST: std::sync::Mutex<PageReports> = std::sync::Mutex::new((None, 0));
+    let due = LAST.lock().map(|mut last| page_report_due(&mut last, std::time::Instant::now()));
     let quoted: String = cut(reason, MAX_NAME).chars().map(|c| if matches!(c, '"' | '`') { '\'' } else { c }).collect();
     due.unwrap_or(false) && report(&format!("page: \"{quoted}\""), 0)
 }
@@ -425,5 +433,20 @@ mod tests {
         assert!(!configure(Some(false), 10.0));
         mark(froglet(), "m", Some("d"));
         assert!(!report_for_page("r"));
+    }
+
+    #[test]
+    fn pages_ask_five_reports_at_most_a_minute_apart() {
+        let start = std::time::Instant::now();
+        let at = |s: u64| start + std::time::Duration::from_secs(s);
+        let mut last: PageReports = (None, 0);
+        assert!(page_report_due(&mut last, at(0)));
+        assert!(!page_report_due(&mut last, at(PAGE_REPORT_EVERY_S - 1)), "a minute apart");
+        for k in 1..PAGE_REPORTS as u64 {
+            assert!(page_report_due(&mut last, at(k * PAGE_REPORT_EVERY_S)), "report {}", k + 1);
+        }
+        assert_eq!(last.1, PAGE_REPORTS);
+        assert!(!page_report_due(&mut last, at(100 * PAGE_REPORT_EVERY_S)), "five in all");
+        assert_eq!(last.1, PAGE_REPORTS);
     }
 }

@@ -87,6 +87,11 @@ pub const MAX_TRACE_MEASURES: usize = 64;
 /// `trace.mark`s and `trace.measure`s one call into the logic may give the black box: past it they record nothing
 /// (a page could otherwise push the host's own last 30 seconds out of the thread's ring).
 pub const MAX_TRACE_OPS: u32 = 256;
+
+/// A `trace.mark`'s detail as the black box takes it: none when the page gave an empty one.
+fn trace_detail(detail: &str) -> Option<&str> {
+    (!detail.is_empty()).then_some(detail)
+}
 /// The most change records one turn may leave for the host.
 pub const MAX_RECORD_BYTES: usize = 64 << 20;
 /// The longest selector.
@@ -1394,11 +1399,12 @@ impl FrogletWorld {
                 Answer::Nothing
             }
             // std.trace (the black box, FrogEngine-CPP engine_trace.cpp; nothing when it is off): a marker with its
-            // detail, a named phase begun and ended (`trace.measure`), a report asked (one per ten seconds at most).
-            // Names are cut to 120 bytes, details to 1,000; the page chooses none of the report's folder or contents.
+            // detail, a named phase begun and ended (`trace.measure`), a report asked (one a minute and five a process
+            // at most). Names are cut to 120 bytes, details to 1,000; the page chooses none of the report's folder or
+            // contents.
             180 => {
                 if self.trace_budget() {
-                    crate::blackbox::mark(crate::blackbox::froglet(), &t1, (!t2.is_empty()).then_some(t2.as_str()));
+                    crate::blackbox::mark(crate::blackbox::froglet(), &t1, trace_detail(&t2));
                 }
                 Answer::Nothing
             }
@@ -2791,8 +2797,12 @@ mod tests {
         }
     }
 
-    /// The library lets go of a function once nothing on the host names it: a timer fired or cleared, a listener
-    /// removed from every target it was added to; never one still named, nor one named again before the call ends.
+    #[test]
+    fn a_marks_empty_detail_is_none() {
+        assert_eq!(trace_detail(""), None);
+        assert_eq!(trace_detail("cart"), Some("cart"));
+    }
+
     #[test]
     fn trace_marks_measures_and_reports_are_bounded_and_end_with_their_call() {
         let mut w = world(PAGE);
@@ -2855,6 +2865,8 @@ mod tests {
         });
     }
 
+    /// The library lets go of a function once nothing on the host names it: a timer fired or cleared, a listener
+    /// removed from every target it was added to; never one still named, nor one named again before the call ends.
     #[test]
     fn the_host_lets_the_library_forget_the_functions_it_no_longer_names() {
         let mut w = FrogletWorld::from_parts(library_with(Some(forget)), 8 as *mut c_void, Duration::ZERO);
