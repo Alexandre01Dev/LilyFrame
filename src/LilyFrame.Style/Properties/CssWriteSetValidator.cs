@@ -29,7 +29,8 @@ internal sealed class CssWriteSetValidator
     {
         writeSets ??= new[] { new CssWriteSetValidator(scope) };
         ImmutableArray<CssDeclaration>.Builder output = ImmutableArray.CreateBuilder<CssDeclaration>();
-        foreach (ResolvedDeclaration declaration in declarations.OrderBy(item => item.Property.Order))
+        ResolvedDeclaration[] block = declarations.OrderBy(item => item.Property.Order).ToArray();
+        foreach (ResolvedDeclaration declaration in block)
         {
             if (!ReferenceEquals(declaration.Property, PropertyRegistry.Find(declaration.Property.Name)))
             {
@@ -64,7 +65,7 @@ internal sealed class CssWriteSetValidator
 
             foreach (CssWriteSetValidator writeSet in writeSets)
             {
-                writeSet.Check(declaration, emitted, diagnostics);
+                writeSet.Check(declaration, emitted, diagnostics, block);
             }
 
             output.AddRange(emitted);
@@ -78,8 +79,21 @@ internal sealed class CssWriteSetValidator
                 "add and test its shorthand/longhand effects in the property registry before emitting it");
     }
 
+    /// <summary>
+    /// Whether <paramref name="declaration"/> is a part written beside its whole (<c>margin-top</c> with
+    /// <c>margin</c>): in the same emitted block and declared by the same style or keyframes, the part refines the
+    /// whole, and the registry order emits it after. That is an ordering the author wrote, not one emission
+    /// invents; a part and a whole that come from different styles, or from two keyframe blocks selecting the same
+    /// offset, still collide.
+    /// </summary>
+    private static bool Refines(ResolvedDeclaration declaration, ResolvedDeclaration previous,
+        ResolvedDeclaration[] block) =>
+        declaration.DeclaredIn == previous.DeclaredIn
+        && declaration.Property.Refines.Contains(previous.Property.Name, StringComparer.Ordinal)
+        && Array.IndexOf(block, previous) >= 0;
+
     private void Check(ResolvedDeclaration declaration, ImmutableArray<CssDeclaration> emitted,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics, ResolvedDeclaration[] block)
     {
         HashSet<string> reported = new(StringComparer.Ordinal);
         foreach (CssDeclaration css in emitted)
@@ -92,7 +106,8 @@ internal sealed class CssWriteSetValidator
             foreach (string effect in effects)
             {
                 if (_writes.TryGetValue(effect, out ResolvedDeclaration? previous) && previous != declaration
-                    && !(_allowSameProperty && previous.Property.Name == declaration.Property.Name))
+                    && !(_allowSameProperty && previous.Property.Name == declaration.Property.Name)
+                    && !Refines(declaration, previous, block))
                 {
                     if (reported.Add(previous.Property.Name))
                     {

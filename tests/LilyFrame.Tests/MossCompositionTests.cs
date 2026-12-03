@@ -227,7 +227,7 @@ public sealed class MossCompositionTests
     }
 
     [Theory]
-    [InlineData("style a { padding: 1px; padding-top: 2px }", "LF1101")]
+    [InlineData("style a { padding: 1px; padding-inline: 2px }", "LF1101")]
     [InlineData("style a { font-size: 1px; fontSize: 2px }", "LF1114")]
     public void InvalidCompilationsNeverEmitRecoveredPartialStyles(string source, string code)
     {
@@ -287,6 +287,18 @@ public sealed class MossCompositionTests
                 outline: 1px #fff offset 2px; transition: opacity 0ms; transform: none; filter: none
                 backdropFilter: none
                 mixBlendMode: normal; animation: fade 1s; grid: 1fr 1fr; position: relative
+                flex: 1 1 auto; font: 12px 1.4 Inter; rowGap: 1px; columnGap: 1px
+                paddingTop: 1px; paddingRight: 1px; paddingBottom: 1px; paddingLeft: 1px
+                marginTop: 1px; marginRight: 1px; marginBottom: 1px; marginLeft: auto
+                borderWidth: 1px; borderStyle: solid; borderColor: #000
+                borderTop: 1px #000; borderRight: 1px #000; borderBottom: 1px #000; borderLeft: 1px #000
+                borderTopWidth: 1px; borderRightWidth: 1px; borderBottomWidth: 1px; borderLeftWidth: 1px
+                borderCollapse: collapse; backgroundClip: padding-box; boxSizing: border-box
+                overflowX: auto; overflowY: hidden; whiteSpace: nowrap; textOverflow: clip
+                textTransform: none; fontStyle: normal; fontVariantNumeric: tabular-nums; wordBreak: normal
+                overflowWrap: normal; verticalAlign: baseline; outlineOffset: 1px
+                top: 0; right: 0; bottom: 0; left: 0; zIndex: 1; transformOrigin: 0 0
+                pointerEvents: auto; userSelect: none; appRegion: drag; colorScheme: light; content: ""
             }
             @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
             """;

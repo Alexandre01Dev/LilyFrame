@@ -11,6 +11,12 @@ namespace LilyFrame.Style.Moss.Semantics;
 /// token reference (so a token may be called <c>ease</c>); otherwise a declared keyframes name is a keyword, even
 /// when dotted. Remaining dotted identifiers are unknown tokens (LF1103); other plain identifiers are keywords,
 /// checked later by the property's value grammar.
+/// <para>
+/// Run-time functions (<see cref="RUN_TIME_FUNCTIONS"/>) are not evaluated: their arguments are serialized to CSS
+/// text, tokens substituted, and they become a <see cref="RawAtom"/>. <c>var(name)</c> names a custom property a
+/// script or another sheet sets, written without its two dashes; <c>calc()</c> is folded to a number when every
+/// operand is known at build time and has a compatible unit.
+/// </para>
 /// </summary>
 internal sealed class ValueExpander
 {
@@ -21,6 +27,11 @@ internal sealed class ValueExpander
         "blur", "brightness", "contrast", "saturate", "grayscale", "invert", "sepia", "hue-rotate");
 
     public static readonly ImmutableArray<string> COLOR_FUNCTIONS = ImmutableArray.Create("rgb", "rgba", "hsl", "hsla");
+
+    /// <summary>Functions the browser evaluates; they expand to a <see cref="RawAtom"/> (a foldable <c>calc()</c>
+    /// to a <see cref="NumberAtom"/>).</summary>
+    public static readonly ImmutableArray<string> RUN_TIME_FUNCTIONS = ImmutableArray.Create(
+        "var", "env", "calc", "min", "max", "clamp");
 
     private readonly DiagnosticBag _diagnostics;
     private readonly Dictionary<string, TokenEntry> _tokens;
@@ -259,7 +270,9 @@ internal sealed class ValueExpander
             Atom bad = leftAtom is NumberAtom ? rightAtom : leftAtom;
             _diagnostics.Report(MossDiagnostics.InvalidArithmetic, bad.Span,
                 $"`{bad.Text}` is not a number and cannot be used with `{symbol}`",
-                "arithmetic applies to numbers and lengths only");
+                bad is RawAtom
+                    ? "a run-time value cannot be computed at build time; wrap the expression in `calc( )`"
+                    : "arithmetic applies to numbers and lengths only");
             return null;
         }
 
@@ -320,10 +333,16 @@ internal sealed class ValueExpander
 
     private Atom? ExpandFunction(FunctionNode function)
     {
+        if (RUN_TIME_FUNCTIONS.Contains(function.Name))
+        {
+            return ExpandRunTime(function);
+        }
+
         bool isColor = COLOR_FUNCTIONS.Contains(function.Name);
         if (!isColor && !VALUE_FUNCTIONS.Contains(function.Name))
         {
-            string? suggestion = Suggestions.Best(function.Name, COLOR_FUNCTIONS.Concat(VALUE_FUNCTIONS));
+            string? suggestion = Suggestions.Best(function.Name,
+                COLOR_FUNCTIONS.Concat(VALUE_FUNCTIONS).Concat(RUN_TIME_FUNCTIONS));
             _diagnostics.Report(MossDiagnostics.UnknownFunction, function.NameSpan,
                 $"unknown function `{function.Name}()`",
                 suggestion is null
@@ -343,9 +362,235 @@ internal sealed class ValueExpander
             return null;
         }
 
+        if (isColor && arguments.ContainsRaw)
+        {
+            // rgba(var(r), 0, 0, 0.5): a channel only the browser knows, so the browser computes the colour.
+            return new RawAtom($"{function.Name}({arguments.Text})", function.Span);
+        }
+
         return isColor
             ? EvaluateColor(function, arguments)
             : new FunctionAtom(function.Name, arguments.Items, function.Span);
+    }
+
+    // ------------------------------------------------------------ run-time functions
+
+    private Atom? ExpandRunTime(FunctionNode function)
+    {
+        ImmutableArray<ValueSequenceNode> items = function.Arguments.Items;
+        switch (function.Name)
+        {
+            case "var":
+            {
+                if (items.IsEmpty || items[0].Components.Length != 1
+                    || items[0].Components[0] is not IdentifierNode name
+                    || name.Name.Contains('.', StringComparison.Ordinal))
+                {
+                    return WrongRunTime(function, "`var()` takes the name of a custom property, then an optional " +
+                        "fallback", "write the name without its two dashes: `var(tint)` is the CSS `var(--tint)`, " +
+                        "`var(tint, #ffffff)` adds a fallback; a MOSS token is used by its name alone");
+                }
+
+                string? fallback = Fallback(function, items);
+                return fallback is null ? null : new RawAtom($"var(--{name.Name}{fallback})", function.Span);
+            }
+
+            case "env":
+            {
+                if (items.IsEmpty || items[0].Components[0] is not IdentifierNode name
+                    || name.Name.Contains('.', StringComparison.Ordinal)
+                    || items[0].Components.Skip(1).Any(component => component is not NumberNode
+                    {
+                        Unit: "", Value: >= 0
+                    } index || index.Value != Math.Floor(index.Value)))
+                {
+                    return WrongRunTime(function, "`env()` takes the name of an environment variable, then an " +
+                        "optional fallback", "write `env(safe-area-inset-top)` or `env(titlebar-area-x, 0px)`");
+                }
+
+                string indices = string.Concat(items[0].Components.Skip(1)
+                    .Select(component => " " + CssNumber.Format(((NumberNode)component).Value)));
+                string? fallback = Fallback(function, items);
+                return fallback is null ? null : new RawAtom($"env({name.Name}{indices}{fallback})", function.Span);
+            }
+
+            case "calc":
+            {
+                if (items.Length != 1 || items[0].Components.Length != 1)
+                {
+                    return WrongRunTime(function, "`calc()` takes one expression",
+                        "write one expression with `+`, `-`, `*` and `/`, for example `calc(100% - 2 * 8px)`");
+                }
+
+                MathTerm? term = Operand(items[0].Components[0]);
+                if (term is null)
+                {
+                    return null;
+                }
+
+                return term.Number is { } number
+                    ? number with { Span = function.Span }
+                    : new RawAtom($"calc({term.Css})", function.Span);
+            }
+
+            default:
+            {
+                bool clamp = function.Name == "clamp";
+                if (items.IsEmpty || clamp && items.Length != 3
+                    || items.Any(item => item.Components.Length != 1))
+                {
+                    return WrongRunTime(function, clamp
+                            ? "`clamp()` takes a minimum, a preferred value and a maximum"
+                            : $"`{function.Name}()` takes comma-separated expressions",
+                        clamp ? "write `clamp(200px, 50%, 600px)`" : $"write `{function.Name}(100%, 320px)`");
+                }
+
+                List<string> arguments = new List<string>(items.Length);
+                foreach (ValueSequenceNode item in items)
+                {
+                    MathTerm? term = Operand(item.Components[0]);
+                    if (term is null)
+                    {
+                        return null;
+                    }
+
+                    arguments.Add(term.Css);
+                }
+
+                return new RawAtom($"{function.Name}({string.Join(", ", arguments)})", function.Span);
+            }
+        }
+    }
+
+    private RawAtom? WrongRunTime(FunctionNode function, string message, string help)
+    {
+        _diagnostics.Report(MossDiagnostics.InvalidValue, function.Span, message, help);
+        return null;
+    }
+
+    /// <summary>The fallback of var()/env() as CSS text with its leading comma: every argument after the first,
+    /// expanded as an ordinary value (it may hold commas). Empty without a fallback; null when it is invalid.
+    /// </summary>
+    private string? Fallback(FunctionNode function, ImmutableArray<ValueSequenceNode> items)
+    {
+        if (items.Length == 1)
+        {
+            return "";
+        }
+
+        AtomList? fallback = Expand(new ValueListNode(items.RemoveAt(0), function.Span));
+        return fallback is null ? null : ", " + fallback.Text;
+    }
+
+    /// <summary>One operand of a math function: a number known at build time, or CSS text.</summary>
+    private sealed record MathTerm(NumberAtom? Number, string Css)
+    {
+        public static MathTerm Of(NumberAtom number) => new MathTerm(number, number.Text);
+
+        public static MathTerm Of(string css) => new MathTerm(null, css);
+    }
+
+    /// <summary>
+    /// Serializes an expression inside a math function. Sub-expressions whose operands are all known and compatible
+    /// are folded, as MOSS arithmetic does; the rest is written for the browser, with the spaces CSS requires around
+    /// <c>+</c> and <c>-</c>. The parser's tree already carries precedence, and its parentheses are kept.
+    /// </summary>
+    private MathTerm? Operand(ValueNode node)
+    {
+        switch (node)
+        {
+            case ParenthesizedNode parenthesized:
+                return Operand(parenthesized.Inner) switch
+                {
+                    null => null,
+                    { Number: not null } folded => folded,
+                    { } text => MathTerm.Of($"({text.Css})"),
+                };
+            case NegateNode negate:
+                return Operand(negate.Operand) switch
+                {
+                    null => null,
+                    { Number: { } number } => MathTerm.Of(new NumberAtom(-number.Value, number.Unit, negate.Span)),
+                    { } text => MathTerm.Of($"(-1 * {text.Css})"),
+                };
+            case BinaryNode binary:
+                return MathBinary(binary);
+            default:
+            {
+                Atom? atom = ExpandSingle(node);
+                switch (atom)
+                {
+                    case null:
+                        return null;
+                    case NumberAtom number:
+                        return MathTerm.Of(number);
+                    case RawAtom raw:
+                        return MathTerm.Of(raw.Css);
+                    default:
+                        _diagnostics.Report(MossDiagnostics.InvalidArithmetic, atom.Span,
+                            $"`{atom.Text}` is not a number and cannot be used in a math function",
+                            "calc(), min(), max() and clamp() take numbers, lengths, var() and env()");
+                        return null;
+                }
+            }
+        }
+    }
+
+    private MathTerm? MathBinary(BinaryNode binary)
+    {
+        MathTerm? left = Operand(binary.Left);
+        MathTerm? right = Operand(binary.Right);
+        if (left is null || right is null)
+        {
+            return null;
+        }
+
+        string symbol = binary.Operator switch
+        {
+            BinaryOperator.Add => "+",
+            BinaryOperator.Subtract => "-",
+            BinaryOperator.Multiply => "*",
+            _ => "/",
+        };
+        if (right.Number is { Value: 0 } && binary.Operator == BinaryOperator.Divide)
+        {
+            _diagnostics.Report(MossDiagnostics.InvalidArithmetic, binary.Right.Span, "division by zero",
+                "divide by a non-zero number");
+            return null;
+        }
+
+        if (left.Number is { } a && right.Number is { } b)
+        {
+            switch (binary.Operator)
+            {
+                case BinaryOperator.Add or BinaryOperator.Subtract when a.Unit == b.Unit:
+                    return MathTerm.Of(new NumberAtom(binary.Operator == BinaryOperator.Add ? a.Value + b.Value
+                        : a.Value - b.Value, a.Unit, binary.Span));
+                case BinaryOperator.Add or BinaryOperator.Subtract when a.IsUnitless || b.IsUnitless:
+                    // CSS has no `1 + 2px` either: the browser would drop the declaration.
+                    ReportUnitMismatch(binary, a, b, symbol, "a plain number cannot be added to a length; give " +
+                        "both sides a unit (units may differ inside calc())");
+                    return null;
+                case BinaryOperator.Multiply when a.IsUnitless || b.IsUnitless:
+                    return MathTerm.Of(new NumberAtom(a.Value * b.Value, a.IsUnitless ? b.Unit : a.Unit,
+                        binary.Span));
+                case BinaryOperator.Multiply:
+                    ReportUnitMismatch(binary, a, b, symbol,
+                        $"multiply by a plain number, for example `{a.Text} * 2`");
+                    return null;
+                case BinaryOperator.Divide when b.IsUnitless:
+                    return MathTerm.Of(new NumberAtom(a.Value / b.Value, a.Unit, binary.Span));
+                case BinaryOperator.Divide when a.Unit == b.Unit:
+                    return MathTerm.Of(new NumberAtom(a.Value / b.Value, "", binary.Span));
+                case BinaryOperator.Divide:
+                    ReportUnitMismatch(binary, a, b, symbol,
+                        $"divide by a plain number, for example `{a.Text} / 2`");
+                    return null;
+            }
+        }
+
+        // Mixed units (`100% + 6px`) or a run-time operand: the browser computes it.
+        return MathTerm.Of($"{left.Css} {symbol} {right.Css}");
     }
 
     private Atom? EvaluateColor(FunctionNode function, AtomList arguments)

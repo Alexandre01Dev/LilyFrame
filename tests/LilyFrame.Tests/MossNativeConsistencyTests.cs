@@ -44,29 +44,32 @@ public sealed class MossNativeConsistencyTests
             ["background"] = new[] { "#112233", "rgba(10, 20, 30, 0.5)", "transparent", "red", "currentColor",
                 "linear-gradient(90deg, #ff0000, #0000ff)",
                 "linear-gradient(45deg, #ff0000 10%, #00ff00, #0000ff 80%)",
-                "linear-gradient(0.25turn, #000000, #ffffff 0, #ff0000)", "#ff000080" },
+                "linear-gradient(0.25turn, #000000, #ffffff 0, #ff0000)", "#ff000080", "none",
+                "linear-gradient(90deg, currentColor 50%, transparent 50%)",
+                "linear-gradient(180deg, red, navy 40%, currentColor)" },
             ["border"] = new[] { "1px #ffffff", "2px dashed #ff000080", "none", "0.5em dotted #00ff00",
-                "3px double rgba(0, 0, 0, 0.25)", "1px none #ffffff" },
+                "3px double rgba(0, 0, 0, 0.25)", "1px none #ffffff", "0", "2px solid transparent",
+                "1.5px solid currentColor", "1px red" },
             ["radius"] = new[] { "4px", "4px 8px", "1px 2px 3px 4px", "1em", "0", "1px 2px 3px" },
             ["shadow"] = new[] { "none", "0 2px 8px #00000040", "inset 1px 1px #ff0000", "0 1px 2px 3px #000000",
                 "-2px -2px 4px #00ff00, 0 0 1em #0000ff" },
             ["opacity"] = new[] { "0", "0.5", "1" },
             ["overflow"] = new[] { "visible", "hidden", "scroll", "auto" },
             ["cursor"] = new[] { "default", "pointer", "text", "move", "grab", "grabbing", "not-allowed", "wait",
-                "crosshair", "ew-resize", "ns-resize", "help" },
+                "crosshair", "ew-resize", "ns-resize", "help", "auto" },
             ["fontFamily"] = new[] { "Inter", "\"Helvetica Neue\", Arial, sans-serif", "serif" },
             ["fontSize"] = new[] { "12px", "1.5em", "120%", "2rem", "3vw" },
-            ["fontWeight"] = new[] { "normal", "bold", "100", "600", "900" },
+            ["fontWeight"] = new[] { "normal", "bold", "100", "600", "900", "1", "550", "650", "1000" },
             ["lineHeight"] = new[] { "1.6", "24px", "150%", "1.5em", "0" },
             ["letterSpacing"] = new[] { "0.5px", "-1px", "0.1em", "0" },
             ["textAlign"] = new[] { "left", "right", "center", "justify", "start", "end" },
             ["color"] = new[] { "#EDEDF2", "rgba(255, 255, 255, 0.5)", "red", "transparent", "currentColor" },
             ["ellipsis"] = new[] { "true", "false" },
             ["outline"] = new[] { "2px #4CC2FF", "3px dashed #ff0000 offset 2px", "none",
-                "1px solid #000000 offset -1px" },
+                "1px solid #000000 offset -1px", "0", "2px solid currentColor offset 1px", "1px dotted teal" },
             ["transition"] = new[] { "background 140ms ease-out", "color 200ms",
                 "opacity 1s linear 50ms, border-color 100ms cubic-bezier(0.1, 0.2, 0.3, 0.4)",
-                "all 0.3s steps(4, end)" },
+                "all 0.3s steps(4, end)", "none", "left 0.14s ease-out, top 0.14s ease-out, width 0.14s ease-out" },
         }.ToImmutableSortedDictionary(StringComparer.Ordinal);
 
     /// <summary>Values valid in MOSS and on the web that have no equal native meaning yet, with their diagnostic.
@@ -83,7 +86,107 @@ public sealed class MossNativeConsistencyTests
             ("mixBlendMode", "multiply", "LF1201"),
             ("animation", "fade 1s", "LF1201"),
             ("grid", "repeat(2, 1fr)", "LF1201"),
-            ("position", "absolute", "LF1201"));
+            ("position", "absolute", "LF1201"),
+            // The web-only parts and properties: one sample each, reported as a whole.
+            ("flex", "1 1 0", "LF1201"),
+            ("font", "600 13px 1.4 Inter, sans-serif", "LF1201"),
+            ("rowGap", "2px", "LF1201"),
+            ("columnGap", "1em", "LF1201"),
+            ("paddingTop", "4px", "LF1201"),
+            ("paddingRight", "10px", "LF1201"),
+            ("paddingBottom", "7px", "LF1201"),
+            ("paddingLeft", "18px", "LF1201"),
+            ("marginTop", "2px", "LF1201"),
+            ("marginRight", "-6px", "LF1201"),
+            ("marginBottom", "12px", "LF1201"),
+            ("marginLeft", "auto", "LF1201"),
+            ("borderWidth", "1px 2px", "LF1201"),
+            ("borderStyle", "dashed", "LF1201"),
+            ("borderColor", "#ff0000 currentColor", "LF1201"),
+            ("borderTop", "1px solid #cccccc", "LF1201"),
+            ("borderRight", "1px solid #cccccc", "LF1201"),
+            ("borderBottom", "0", "LF1201"),
+            ("borderLeft", "1.5px dashed #00ff00", "LF1201"),
+            ("borderTopWidth", "1px", "LF1201"),
+            ("borderRightWidth", "1px", "LF1201"),
+            ("borderBottomWidth", "2px", "LF1201"),
+            ("borderLeftWidth", "1px", "LF1201"),
+            ("borderCollapse", "collapse", "LF1201"),
+            ("backgroundClip", "padding-box", "LF1201"),
+            ("boxSizing", "border-box", "LF1201"),
+            ("overflowX", "auto", "LF1201"),
+            ("overflowY", "hidden", "LF1201"),
+            ("whiteSpace", "nowrap", "LF1201"),
+            ("textOverflow", "ellipsis", "LF1201"),
+            ("textTransform", "uppercase", "LF1201"),
+            ("fontStyle", "italic", "LF1201"),
+            ("fontVariantNumeric", "tabular-nums", "LF1201"),
+            ("wordBreak", "break-all", "LF1201"),
+            ("overflowWrap", "anywhere", "LF1201"),
+            ("verticalAlign", "1px", "LF1201"),
+            ("outlineOffset", "-2px", "LF1201"),
+            ("top", "calc(100% + 6px)", "LF1201"),
+            ("right", "0", "LF1201"),
+            ("bottom", "-3px", "LF1201"),
+            ("left", "50%", "LF1201"),
+            ("zIndex", "10", "LF1201"),
+            ("transformOrigin", "0 0", "LF1201"),
+            ("pointerEvents", "none", "LF1201"),
+            ("userSelect", "none", "LF1201"),
+            ("appRegion", "drag", "LF1201"),
+            ("colorScheme", "light dark", "LF1201"),
+            ("content", "\"\"", "LF1201"),
+            // Keywords of native-supported properties the native renderer does not have yet.
+            ("display", "inline-block", "LF1204"),
+            ("display", "inline-flex", "LF1204"),
+            ("display", "grid", "LF1204"),
+            ("display", "inline", "LF1204"),
+            ("display", "inline-grid", "LF1204"),
+            ("display", "contents", "LF1204"),
+            ("cursor", "none", "LF1204"),
+            ("cursor", "context-menu", "LF1204"),
+            ("cursor", "progress", "LF1204"),
+            ("cursor", "cell", "LF1204"),
+            ("cursor", "vertical-text", "LF1204"),
+            ("cursor", "alias", "LF1204"),
+            ("cursor", "copy", "LF1204"),
+            ("cursor", "no-drop", "LF1204"),
+            ("cursor", "e-resize", "LF1204"),
+            ("cursor", "n-resize", "LF1204"),
+            ("cursor", "ne-resize", "LF1204"),
+            ("cursor", "nw-resize", "LF1204"),
+            ("cursor", "s-resize", "LF1204"),
+            ("cursor", "se-resize", "LF1204"),
+            ("cursor", "sw-resize", "LF1204"),
+            ("cursor", "w-resize", "LF1204"),
+            ("cursor", "nesw-resize", "LF1204"),
+            ("cursor", "nwse-resize", "LF1204"),
+            ("cursor", "col-resize", "LF1204"),
+            ("cursor", "row-resize", "LF1204"),
+            ("cursor", "all-scroll", "LF1204"),
+            ("cursor", "zoom-in", "LF1204"),
+            ("cursor", "zoom-out", "LF1204"),
+            ("width", "max-content", "LF1204"),
+            ("height", "min-content", "LF1204"),
+            ("minWidth", "fit-content", "LF1204"),
+            ("maxWidth", "max-content", "LF1204"),
+            ("minHeight", "min-content", "LF1204"),
+            ("maxHeight", "fit-content", "LF1204"),
+            ("basis", "max-content", "LF1204"),
+            // Values the browser resolves at run time.
+            ("color", "var(tint)", "LF1204"),
+            ("background", "linear-gradient(135deg, var(ring-a), var(ring-b))", "LF1204"),
+            ("border", "1px solid var(tint)", "LF1204"),
+            ("shadow", "inset 3px 0 0 var(tint)", "LF1204"),
+            ("padding", "0 calc(100vw - env(titlebar-area-x, 0px)) 0 calc(env(titlebar-area-x, 6px) - 6px)",
+                "LF1204"),
+            ("width", "calc(100% - 8px)", "LF1204"),
+            ("fontFamily", "var(mono)", "LF1204"),
+            ("fontSize", "inherit", "LF1204"),
+            ("color", "inherit", "LF1204"),
+            ("opacity", "initial", "LF1204"),
+            ("transition", "unset", "LF1204"),
+            ("outline", "2px solid var(text)", "LF1204"));
 
     public static TheoryData<string, string> Samples()
     {
@@ -158,9 +261,22 @@ public sealed class MossNativeConsistencyTests
             .Order(StringComparer.Ordinal), SAMPLES.Keys);
         Assert.Equal(PropertyRegistry.All.Where(p => !p.NativeSupported).Select(p => p.Name)
             .Order(StringComparer.Ordinal), webOnly);
+        // Every keyword is sampled (and so compared with the browser model), or declared without a native
+        // equivalent in NATIVE_REJECTED (and so checked to be reported): `baseline`, the display types and cursors
+        // the native renderer lacks.
         Assert.All(PropertyRegistry.All.Where(p => p.ValueKind == StyleValueKind.Keyword && p.NativeSupported),
-            p => Assert.Equal(p.Keywords.Where(keyword => keyword != "baseline").Order(StringComparer.Ordinal),
+            p => Assert.Equal(p.Keywords.Where(keyword => !NATIVE_REJECTED.Contains((p.Name, keyword, "LF1204")))
+                    .Order(StringComparer.Ordinal),
                 SAMPLES[p.Name].Order(StringComparer.Ordinal)));
+        // The same for the extra keywords of the size properties: none is sampled, each is declared rejected.
+        Assert.All(NativePropertyMap.ReportedKeywords, pair => Assert.All(pair.Value, keyword =>
+        {
+            Assert.Contains(keyword, PropertyRegistry.Find(pair.Key)!.Keywords);
+            Assert.DoesNotContain(keyword, SAMPLES[pair.Key]);
+        }));
+        Assert.All(new[] { "basis", "width", "height", "minWidth", "maxWidth", "minHeight", "maxHeight" },
+            name => Assert.Equal(PropertyRegistry.Find(name)!.Keywords.Order(StringComparer.Ordinal),
+                NativePropertyMap.ReportedKeywords[name].Order(StringComparer.Ordinal)));
     }
 
     [Fact]
@@ -307,7 +423,8 @@ public sealed class MossNativeConsistencyTests
         "color", "cursor", "direction", "font", "font-family", "font-size", "font-style", "font-variant",
         "font-weight", "letter-spacing", "line-height", "list-style", "quotes", "text-align", "text-indent",
         "text-transform", "visibility", "white-space", "word-spacing", "word-break", "overflow-wrap", "hyphens",
-        "tab-size", "text-shadow", "caret-color", "accent-color", "pointer-events",
+        "tab-size", "text-shadow", "caret-color", "accent-color", "pointer-events", "font-variant-numeric",
+        "color-scheme", "border-collapse",
     };
 
     [Fact]
@@ -316,6 +433,9 @@ public sealed class MossNativeConsistencyTests
         // A registry property is inherited when every CSS property it emits inherits, and not when none does. The
         // one mixed property is ellipsis: overflow and text-overflow do not inherit, white-space does; the native
         // resolver inherits that longhand alone (NativeTextStyle.NoWrap), which the chains below check.
+        // `InheritedInCss` is what CSS does; `Inherited` also promises a native meaning, so it is the same flag
+        // for a native-supported property and is never set on a web-only one (the browser inherits by itself).
+        Assert.All(PropertyRegistry.All, p => Assert.Equal(p.NativeSupported && p.InheritedInCss, p.Inherited));
         IEnumerable<(string Property, string Value)> samples = SAMPLES
             .Select(pair => (pair.Key, pair.Value[0]))
             .Concat(NATIVE_REJECTED.Where(item => item.Code == "LF1201").Select(item => (item.Property, item.Value)));
@@ -331,12 +451,13 @@ public sealed class MossNativeConsistencyTests
             {
                 mixed.Add(property);
                 Assert.False(PropertyRegistry.Find(property)!.Inherited, property);
+                Assert.False(PropertyRegistry.Find(property)!.InheritedInCss, property);
                 continue;
             }
 
-            Assert.True(PropertyRegistry.Find(property)!.Inherited == (inherited != 0),
-                $"`{property}` emits {string.Join(", ", css)}; registry Inherited = " +
-                PropertyRegistry.Find(property)!.Inherited);
+            Assert.True(PropertyRegistry.Find(property)!.InheritedInCss == (inherited != 0),
+                $"`{property}` emits {string.Join(", ", css)}; registry InheritedInCss = " +
+                PropertyRegistry.Find(property)!.InheritedInCss);
         }
 
         Assert.Equal(new[] { "ellipsis" }, mixed);

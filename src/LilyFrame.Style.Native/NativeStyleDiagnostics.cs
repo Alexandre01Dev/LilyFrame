@@ -30,11 +30,12 @@ public static class NativeStyleDiagnostics
         "measured block of text. The two would align and size the text differently.");
 
     /// <summary>A value has no native equivalent (baseline alignment, a percentage radius, an absolute gradient
-    /// stop).</summary>
+    /// stop, a keyword the native renderer lacks, a value the browser resolves at run time).</summary>
     public static readonly MossDiagnosticDescriptor UnsupportedValue = Error("LF1204",
         "value without a native equivalent",
         "The native renderer has no equal meaning for this value yet (no text baselines, single-radius corners, " +
-        "gradient stops resolved before layout).");
+        "gradient stops resolved before layout, no inline or grid boxes, no content-sized keywords, no custom " +
+        "properties or environment variables).");
 
     /// <summary>A <c>ch</c> length is used without host font metrics.</summary>
     public static readonly MossDiagnosticDescriptor FontMetricsRequired = Error("LF1205",

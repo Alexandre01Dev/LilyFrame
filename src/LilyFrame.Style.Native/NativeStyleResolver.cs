@@ -514,6 +514,22 @@ public static class NativeStyleResolver
             }
 
             StyleValue value = declaration.Value;
+            if (value is RawCssValue raw)
+            {
+                return (NativeStyleDiagnostics.UnsupportedValue,
+                    $"`{name}: {raw.Css}` is resolved by the browser at run time",
+                    "var(), env(), calc() and the CSS-wide keywords have no native value; give the styles of " +
+                    "native pages a value known at build time");
+            }
+
+            if (value is KeywordValue reported
+                && NativePropertyMap.IsReported(declaration.Property.Name, reported.Keyword))
+            {
+                return (NativeStyleDiagnostics.UnsupportedValue,
+                    $"`{name}: {reported.Keyword}` has no native equivalent yet",
+                    "use a value the native renderer has, or keep this style on web pages only");
+            }
+
             if (role == NodeRole.TextBlock && declaration.Property.Name == "display"
                 && value is KeywordValue { Keyword: "flex" })
             {

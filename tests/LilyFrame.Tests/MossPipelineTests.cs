@@ -142,6 +142,14 @@ public sealed class MossPipelineTests
             "border", "radius", "shadow", "opacity", "overflow", "cursor", "fontFamily", "fontSize", "fontWeight",
             "lineHeight", "letterSpacing", "textAlign", "color", "ellipsis", "outline", "transition", "transform",
             "filter", "backdropFilter", "mixBlendMode", "animation", "grid", "position",
+            // The parts of the shorthands above and the web-only properties of hand-written sheets.
+            "flex", "font", "rowGap", "columnGap", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+            "marginTop", "marginRight", "marginBottom", "marginLeft", "borderWidth", "borderStyle", "borderColor",
+            "borderTop", "borderRight", "borderBottom", "borderLeft", "borderTopWidth", "borderRightWidth",
+            "borderBottomWidth", "borderLeftWidth", "borderCollapse", "backgroundClip", "boxSizing", "overflowX",
+            "overflowY", "whiteSpace", "textOverflow", "textTransform", "fontStyle", "fontVariantNumeric",
+            "wordBreak", "overflowWrap", "verticalAlign", "outlineOffset", "top", "right", "bottom", "left",
+            "zIndex", "transformOrigin", "pointerEvents", "userSelect", "appRegion", "colorScheme", "content",
         };
 
         Assert.All(planned, name => Assert.NotNull(PropertyRegistry.Find(name)));
