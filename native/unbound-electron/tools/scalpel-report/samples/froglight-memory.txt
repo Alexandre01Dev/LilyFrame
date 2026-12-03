@@ -1,0 +1,70 @@
+froglight: site examples/gallery, 1280x800
+memmap: at 2 s: private bytes   14.20 MB (the counter); committed private allocations   13.90 MB
+memmap:   private bytes when the process started                 1.10 MB
+memmap:   private bytes when the window was made                 6.40 MB; loaded d3d11.dll, dxgi.dll
+memmap:   private bytes when the first frame was drawn          13.80 MB; loaded dwrite.dll
+memmap: private, by owner:
+memmap:   heap 0 (process heap: Rust, CRT)                6.10 MB 3 regions committing 6.30 MB; busy 5.20 MB in 18234 blocks (1.50 MB in blocks of 256 KB+), free 0.41 MB; created before main
+memmap:     its blocks of 256 KB+: 1024 KB, 512 KB
+memmap:   heap 1                                          0.40 MB 1 regions committing 0.44 MB; busy 0.31 MB in 211 blocks (0.00 MB in blocks of 256 KB+), free 0.05 MB; created when the window was made
+memmap:   thread stacks (9 threads)                       0.60 MB 
+memmap:   TEBs                                            0.07 MB 
+memmap:   write-combined (GPU driver)                     2.00 MB in 3 allocations
+memmap:     0x00021a40000 write-combined                  1.00 MB appeared when the first frame was drawn
+memmap:   other VirtualAlloc, appeared when the window was made    3.30 MB 
+memmap:     0x00021b80000 protect 0x4                     2.00 MB appeared when the window was made
+memmap:   images: writable and copy-on-write pages        1.20 MB 
+memmap:     froglight.exe                                 0.50 MB 
+memmap:     d3d11.dll                                     0.30 MB 
+memmap:   pagefile-backed sections (shared, not private)    4.00 MB in 12 views
+memmap:   of the process heap: Rust's live allocations    4.90 MB peak 5.30 MB
+frame 240 presented
+memmap: at 10 s: private bytes   20.50 MB (the counter); committed private allocations   20.10 MB
+memmap:   private bytes when the process started                 1.10 MB
+memmap:   private bytes when the window was made                 6.40 MB; loaded d3d11.dll, dxgi.dll
+memmap:   private bytes when the first frame was drawn          13.80 MB; loaded dwrite.dll
+memmap: private, by owner:
+memmap:   heap 0 (process heap: Rust, CRT)               10.90 MB 3 regions committing 11.10 MB; busy 9.70 MB in 18234 blocks (1.50 MB in blocks of 256 KB+), free 0.41 MB; created before main
+memmap:     its blocks of 256 KB+: 1024 KB, 512 KB
+memmap:   heap 1                                          0.40 MB 1 regions committing 0.44 MB; busy 0.31 MB in 211 blocks (0.00 MB in blocks of 256 KB+), free 0.05 MB; created when the window was made
+memmap:   thread stacks (9 threads)                       0.60 MB 
+memmap:   TEBs                                            0.07 MB 
+memmap:   write-combined (GPU driver)                     3.20 MB in 3 allocations
+memmap:     0x00021a40000 write-combined                  2.20 MB appeared when the first frame was drawn
+memmap:   other VirtualAlloc, appeared when the window was made    3.50 MB 
+memmap:     0x00021b80000 protect 0x4                     2.00 MB appeared when the window was made
+memmap:   images: writable and copy-on-write pages        1.20 MB 
+memmap:     froglight.exe                                 0.50 MB 
+memmap:     d3d11.dll                                     0.30 MB 
+memmap:   pagefile-backed sections (shared, not private)    4.00 MB in 12 views
+memmap:   of the process heap: Rust's live allocations    9.30 MB peak 9.90 MB
+memmap: at the exit: private bytes   26.80 MB (the counter); committed private allocations   26.30 MB
+memmap:   private bytes when the process started                 1.10 MB
+memmap:   private bytes when the window was made                 6.40 MB; loaded d3d11.dll, dxgi.dll
+memmap:   private bytes when the first frame was drawn          13.80 MB; loaded dwrite.dll
+memmap: private, by owner:
+memmap:   heap 0 (process heap: Rust, CRT)               15.70 MB 3 regions committing 15.90 MB; busy 14.20 MB in 18234 blocks (1.50 MB in blocks of 256 KB+), free 0.41 MB; created before main
+memmap:     its blocks of 256 KB+: 1024 KB, 512 KB
+memmap:   heap 1                                          0.40 MB 1 regions committing 0.44 MB; busy 0.31 MB in 211 blocks (0.00 MB in blocks of 256 KB+), free 0.05 MB; created when the window was made
+memmap:   thread stacks (9 threads)                       0.60 MB 
+memmap:   TEBs                                            0.07 MB 
+memmap:   write-combined (GPU driver)                     4.40 MB in 3 allocations
+memmap:     0x00021a40000 write-combined                  3.40 MB appeared when the first frame was drawn
+memmap:   other VirtualAlloc, appeared when the window was made    3.70 MB 
+memmap:     0x00021b80000 protect 0x4                     2.00 MB appeared when the window was made
+memmap:   images: writable and copy-on-write pages        1.20 MB 
+memmap:     froglight.exe                                 0.50 MB 
+memmap:     d3d11.dll                                     0.30 MB 
+memmap:   pagefile-backed sections (shared, not private)    4.00 MB in 12 views
+memmap:   of the process heap: Rust's live allocations   13.70 MB peak 14.50 MB
+heap profile: 13.7 MB live in Rust allocations (peak 14.5), 214 samples alive (one per 64 KB allocated)
+      6.2 MB  lilyframe_ui_core
+      4.1 MB  lilyframe_host
+      2.3 MB  froglight
+      1.1 MB  alloc
+      3.9 MB  lilyframe_ui_core::text::shape_run  <-  lilyframe_ui_core::layout::inline
+      2.2 MB  lilyframe_host::images::decode_png  <-  lilyframe_host::site::load
+      1.6 MB  froglight::atlas::Atlas::grow
+  one block of 1024 KB: froglight::atlas::Atlas::grow  <-  froglight::paint::glyphs
+  one block of 512 KB: lilyframe_host::images::decode_png
+froglight: exit 0

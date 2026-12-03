@@ -1,0 +1,350 @@
+/// Scalpel's report reader: files in, a typed model out.
+///
+/// `addFile(bag, name, text)` recognises a file by its content (never by its name) and reads it into the bag;
+/// `tie(bag)` then puts the files' times on one time line. Nothing here reaches a file, a process or the system: the
+/// host hands over the text. A file that is too large, cut or malformed leaves a note and what could be read; nothing
+/// fails.
+include scan as s;
+include text as t;
+include model as m;
+include sort as o;
+include trace as trace;
+include logs as logs;
+include blackbox as blackbox;
+include memory as memory;
+include saved as scalpel;
+
+fun megabytes(characters: Int): String { return t.fixed(characters, 1048576, 1) + " MB"; }
+
+/// Whether at least a fifth of a text's first 200 lines that are not empty start with a time.
+fun looksLikeLogs(doc: s.Doc): Bool {
+    const lines = s.lineCount(doc);
+    var seen = 0;
+    var timed = 0;
+    var n = 1;
+    while (n <= lines && seen < 200) {
+        const span = s.lineSpan(doc, n);
+        const from = t.skipSpaces(doc.text, span[0], span[1]);
+        if (from < span[1]) {
+            seen = seen + 1;
+            if (logs.startsWithTime(doc.text, from)) { timed = timed + 1; }
+        }
+        n = n + 1;
+    }
+    return timed > 0 && timed * 5 >= seen;
+}
+
+/// How many of a text's first 20 lines that are not empty start with "{".
+fun objectLines(doc: s.Doc): Int {
+    const lines = s.lineCount(doc);
+    var seen = 0;
+    var objects = 0;
+    var n = 1;
+    while (n <= lines && seen < 20) {
+        const span = s.lineSpan(doc, n);
+        const from = t.skipSpaces(doc.text, span[0], span[1]);
+        if (from < span[1]) {
+            seen = seen + 1;
+            if (doc.text.substring(from, 1) == "{") { objects = objects + 1; }
+        }
+        n = n + 1;
+    }
+    return objects;
+}
+
+/// An object's first member names, for a note: "a, b, c".
+fun membersOf(doc: s.Doc, v: Int): String {
+    var out = "";
+    var c = s.firstOf(doc, v);
+    var n = 0;
+    while (c >= 0 && n < 6) {
+        if (n > 0) { out = out + ", "; }
+        out = out + s.nameOf(doc, c, 30);
+        n = n + 1;
+        c = s.nextOf(doc, c);
+    }
+    return out;
+}
+
+fun setKind(bag: m.Bag, file: Int, kind: String) { bag.files[file] = bag.files[file] with { kind: kind }; }
+
+/// Reads one file into the bag. `name` is only shown; the content decides what the file is.
+export fun addFile(bag: m.Bag, name: String, text: String) {
+    const shown = t.clip(name, 300);
+    if (bag.files.length >= m.MAX_FILES()) {
+        m.note(bag, m.ERROR(), "more than " + str(m.MAX_FILES()) + " files: '" + shown + "' and those after it are not read", 0 - 1, 0);
+        return;
+    }
+    const file = bag.files.length;
+    const size = text.length;
+    var total = 0;
+    for (f in bag.files) { total = total + f.size; }
+    var state: List<Int> = [0, 0, 0, 0, 0];
+    if (size > m.MAX_FILE()) {
+        bag.files.add(m.FileRead(name: shown, kind: "too-large", size: size, lines: 0, state: state));
+        m.note(bag, m.ERROR(), "the file holds " + megabytes(size) + " of text, more than the " + megabytes(m.MAX_FILE()) + " read from one file: it is not read", file, 0);
+        return;
+    }
+    if (total + size > m.MAX_TOTAL()) {
+        bag.files.add(m.FileRead(name: shown, kind: "too-large", size: size, lines: 0, state: state));
+        m.note(bag, m.ERROR(), "with this file the report holds more than " + megabytes(m.MAX_TOTAL()) + " of text: it is not read", file, 0);
+        return;
+    }
+    const doc = s.open(text);
+    bag.files.add(m.FileRead(name: shown, kind: "unknown", size: size, lines: s.lineCount(doc), state: state));
+    if (doc.lines.length >= s.MAX_LINES()) { m.note(bag, m.WARN(), "more than " + str(s.MAX_LINES()) + " lines: what is past them is said to be on the last line counted", file, 0); }
+    var start = t.skipSpaces(text, 0, size);
+    // (A byte order mark, U+FEFF: the character itself is between the quotes, Froglet having no \u escape.)
+    if (t.at(text, start) == "﻿") { start = t.skipSpaces(text, start + 1, size); }
+    if (start >= size) {
+        setKind(bag, file, "empty");
+        m.note(bag, m.WARN(), "the file is empty", file, 0);
+        return;
+    }
+    const c = text.substring(start, 1);
+    if (c == "{" || c == "[") {
+        const root = s.read(doc, start, size);
+        const fault = s.faultText(doc);
+        const faultLine = s.lineOf(doc, doc.fault[1]);
+        const ended = doc.fault[2];
+        if (trace.isTrace(doc, root)) {
+            setKind(bag, file, "trace");
+            const before = m.events(bag) + bag.logs.length;
+            trace.readTrace(bag, doc, root, file);
+            if (fault != "") { m.note(bag, m.WARN(), fault + "; the " + str(m.events(bag) + bag.logs.length - before) + " events before it are read", file, faultLine); }
+            return;
+        }
+        if (scalpel.isExport(doc, root)) {
+            setKind(bag, file, "scalpel-export");
+            scalpel.readExport(bag, doc, root, file);
+            if (fault != "") { m.note(bag, m.WARN(), fault + "; what is before it is read", file, faultLine); }
+            return;
+        }
+        if (s.isArray(doc, root) && logs.isLogEntry(doc, s.firstOf(doc, root))) {
+            setKind(bag, file, "json-logs");
+            const before = bag.logs.length;
+            logs.readJsonArray(bag, doc, root, file);
+            if (fault != "") { m.note(bag, m.WARN(), fault + "; the " + str(bag.logs.length - before) + " entries before it are read", file, faultLine); }
+            return;
+        }
+        if (s.isObject(doc, root) && s.textOf(doc, s.member(doc, root, "what"), 20) == "froglight" && s.member(doc, root, "frames") >= 0) {
+            setKind(bag, file, "window-stats");
+            m.note(bag, m.INFO(), "a FrogLight window's statistics (FROGLIGHT_STATS): Scalpel reads them live, beside a running tree; alone they are not interpreted", file, 0);
+            return;
+        }
+        // One object a line: the first line is an object whole and more follows it, or the first lines start with "{".
+        const more = fault == "" && t.skipSpaces(text, ended, size) < size;
+        if (s.isObject(doc, root) && (more || objectLines(doc) >= 2 || (fault == "" && logs.isLogEntry(doc, root)))) {
+            setKind(bag, file, "json-logs");
+            logs.readJsonLines(bag, doc, file);
+            return;
+        }
+        if (fault != "") {
+            m.note(bag, m.ERROR(), "not recognised: it starts as JSON, but " + fault, file, faultLine);
+        } else if (s.isObject(doc, root)) {
+            m.note(bag, m.ERROR(), "not recognised: a JSON object that is not a trace (no traceEvents), a log or a Scalpel export (its members: " + membersOf(doc, root) + ")", file, 1);
+        } else {
+            m.note(bag, m.ERROR(), "not recognised: a JSON list whose entries are neither trace events (no ph) nor log entries (no message)", file, 1);
+        }
+        return;
+    }
+    if (blackbox.isSummary(text)) {
+        setKind(bag, file, "black-box-summary");
+        blackbox.readSummary(bag, doc, file);
+        return;
+    }
+    if (blackbox.isMarker(text)) {
+        setKind(bag, file, "black-box-marker");
+        blackbox.readMarker(bag, doc, file);
+        return;
+    }
+    if (memory.hasMemoryMap(text) || memory.hasHeapProfile(text)) {
+        if (memory.hasMemoryMap(text)) { setKind(bag, file, "memory-map"); } else { setKind(bag, file, "heap-profile"); }
+        memory.readMemory(bag, doc, file);
+        return;
+    }
+    if (text.trim() == "(no log line in the window)") {
+        setKind(bag, file, "logs");
+        m.note(bag, m.INFO(), "the black box kept no log line in its window", file, 1);
+        return;
+    }
+    if (looksLikeLogs(doc)) {
+        setKind(bag, file, "logs");
+        logs.readTextLogs(bag, doc, file);
+        return;
+    }
+    const head = t.slice(text, start, start + 5);
+    if (head == "tracy" || head.startsWith("tlZ") || head.startsWith("tr�")) {
+        m.note(bag, m.ERROR(), "not recognised: this looks like a Tracy capture in its binary form; export it as JSON (trace events) and give that file", file, 0);
+        return;
+    }
+    if (text.indexOf("�") >= 0 && text.indexOf("�") < 4096) {
+        m.note(bag, m.ERROR(), "not recognised: it does not look like text", file, 0);
+        return;
+    }
+    const span = s.lineSpan(doc, s.lineOf(doc, start));
+    m.note(bag, m.ERROR(), "not recognised: not a trace, a log, a black box report, a Scalpel export or a memory output (it starts with '" + t.clip(t.slice(text, start, span[1]), 60) + "')", file, s.lineOf(doc, start));
+}
+
+// ---- One time line. ----
+
+fun clockOf(bag: m.Bag, file: Int): Int {
+    if (file < 0 || file >= bag.files.length) { return m.NO_CLOCK(); }
+    return bag.files[file].state[0];
+}
+
+fun tied(bag: m.Bag, file: Int, offset: Int) {
+    bag.files[file].state[1] = offset;
+    bag.files[file].state[2] = 1;
+}
+
+/// Whether a file's times are on the report's time line.
+export fun isTied(bag: m.Bag, file: Int): Bool { return file >= 0 && file < bag.files.length && bag.files[file].state[2] == 1; }
+
+/// A time read in a file, on the report's time line (the file's own when it is not tied).
+export fun onLine(bag: m.Bag, file: Int, time: Int): Int {
+    if (file < 0 || file >= bag.files.length) { return time; }
+    return t.add(time, bag.files[file].state[1]);
+}
+
+fun comparable(text: String): String { return t.clip(s.oneLine(text).trim(), 160); }
+
+/// A trace's log instants and a text log's lines that say the same thing in the same order are the same lines
+/// (the black box writes both): each text line gets its instant's place, the instants are dropped, and the middle
+/// difference between their times is returned as [1, difference]. [0, 0] when fewer than one pair matches.
+fun matchLogs(bag: m.Bag, traceFile: Int, logFile: Int): List<Int> {
+    var traceLogs: List<Int> = [];
+    var textLogs: List<Int> = [];
+    for (i in 0..bag.logs.length) {
+        if (bag.logs[i].file == traceFile) { traceLogs.add(i); }
+        if (bag.logs[i].file == logFile && bag.logs[i].timed) { textLogs.add(i); }
+    }
+    var differences: List<Int> = [];
+    var matched: List<Bool> = [];
+    for (i in 0..bag.logs.length) { matched.add(false); }
+    var next = 0;
+    for (a in traceLogs) {
+        const wanted = comparable(bag.logs[a].text);
+        var k = next;
+        // The same text, at most 50 lines further on.
+        while (k < textLogs.length && k < next + 50) {
+            const b = textLogs[k];
+            if (comparable(bag.logs[b].text) == wanted) {
+                differences.add(bag.logs[b].time - bag.logs[a].time);
+                bag.logs[b] = bag.logs[b] with { otherFile: traceFile, otherLine: bag.logs[a].line };
+                matched[a] = true;
+                next = k + 1;
+                break;
+            }
+            k = k + 1;
+        }
+    }
+    var out: List<Int> = [];
+    if (differences.length == 0) {
+        out.add(0);
+        out.add(0);
+        return out;
+    }
+    var kept: List<m.Log> = [];
+    for (i in 0..bag.logs.length) {
+        if (!matched[i]) { kept.add(bag.logs[i]); }
+    }
+    bag.logs.clear();
+    for (l in kept) { bag.logs.add(l); }
+    const ordered = o.order(differences, false);
+    out.add(1);
+    out.add(differences[ordered[ordered.length / 2]]);
+    return out;
+}
+
+/// Puts the files' times on one time line, the richest clock among them: a date, else a time of day, else the
+/// trace's own time. A black box's summary dates its logs (a time of day) and its trace (the summary says when the
+/// buffer ends and how long it is); a trace's log lines found in a text log place the trace by it. A file whose
+/// times cannot be placed keeps them and a note says so.
+export fun tie(bag: m.Bag) {
+    var summary = 0 - 1;
+    var firstTrace = 0 - 1;
+    var best = m.NO_CLOCK();
+    for (i in 0..bag.files.length) {
+        const kind = bag.files[i].kind;
+        if (kind == "black-box-summary" && summary < 0 && clockOf(bag, i) == m.DATED()) { summary = i; }
+        if (kind == "trace" && firstTrace < 0) { firstTrace = i; }
+        if (clockOf(bag, i) > best) { best = clockOf(bag, i); }
+    }
+    if (best == m.NO_CLOCK()) { return; }
+    // The trace against the text logs: the same lines in both.
+    var traceShift = 0;
+    var traceMatched = false;
+    var matchedLog = 0 - 1;
+    if (firstTrace >= 0) {
+        for (i in 0..bag.files.length) {
+            if (!traceMatched && bag.files[i].kind == "logs" && clockOf(bag, i) >= m.TIME_OF_DAY()) {
+                const found = matchLogs(bag, firstTrace, i);
+                if (found[0] == 1) {
+                    traceMatched = true;
+                    traceShift = found[1];
+                    matchedLog = i;
+                }
+            }
+        }
+    }
+    var day = 0;
+    var end = 0;
+    if (summary >= 0) {
+        end = bag.files[summary].state[3];
+        day = end / t.DAY() * t.DAY();
+    }
+    for (i in 0..bag.files.length) {
+        const clock = clockOf(bag, i);
+        if (clock == m.NO_CLOCK()) { continue; }
+        if (clock == best && clock != m.RELATIVE()) {
+            tied(bag, i, 0);
+        } else if (clock == m.TIME_OF_DAY() && best == m.DATED() && summary >= 0) {
+            // A time of day gets the summary's date; a line later in the day than the buffer's end is the day before's.
+            var shift = day;
+            if (bag.files[i].state[3] > end % t.DAY() + 3600000000) { shift = day - t.DAY(); }
+            tied(bag, i, shift);
+        } else if (clock == m.RELATIVE() && i == firstTrace && traceMatched) {
+            tied(bag, i, t.add(traceShift, bag.files[matchedLog].state[1]));
+        } else if (clock == m.RELATIVE() && i == firstTrace && summary >= 0) {
+            var window = blackbox.windowOf(bag);
+            if (window <= 0) { window = bag.files[i].state[3]; }
+            tied(bag, i, end - window);
+        } else if (clock == m.RELATIVE() && best == m.RELATIVE() && (i == firstTrace || firstTrace < 0)) {
+            // No clock anywhere: times are counted from the trace's first event. A Tracy capture's stay counted from
+            // its own start, so that a part of it read again (a zoom) has the same times as the whole.
+            if (m.fact(bag, "source") == "tracy") { tied(bag, i, 0); } else { tied(bag, i, 0 - bag.files[i].state[4]); }
+            firstTrace = i;
+        }
+    }
+    // The matched log was tied in the loop above, perhaps after the trace: the trace's shift is taken again from it.
+    if (firstTrace >= 0 && traceMatched) { tied(bag, firstTrace, t.add(traceShift, bag.files[matchedLog].state[1])); }
+    for (i in 0..bag.files.length) {
+        if (clockOf(bag, i) != m.NO_CLOCK() && !isTied(bag, i)) {
+            m.note(bag, m.WARN(), "its times cannot be placed among the other files' (no clock in common): they are shown as they are, and not on the time line", i, 0);
+        }
+    }
+}
+
+/// The clock of the report's time line.
+export fun lineClock(bag: m.Bag): Int {
+    var best = m.NO_CLOCK();
+    for (i in 0..bag.files.length) {
+        if (isTied(bag, i)) {
+            var clock = clockOf(bag, i);
+            if (bag.files[i].state[1] >= t.DAY()) { clock = m.DATED(); } else if (clock == m.RELATIVE() && bag.files[i].state[1] > 0) { clock = m.TIME_OF_DAY(); }
+            if (clock > best) { best = clock; }
+        }
+    }
+    return best;
+}
+
+/// Reads files (their names and texts, in pairs) and ties them: the whole reading, in one call.
+export fun readAll(names: List<String>, texts: List<String>): m.Bag {
+    const bag = m.newBag();
+    var n = names.length;
+    if (texts.length < n) { n = texts.length; }
+    for (i in 0..n) { addFile(bag, names[i], texts[i]); }
+    tie(bag);
+    return bag;
+}

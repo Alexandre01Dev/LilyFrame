@@ -1,0 +1,178 @@
+/// Scalpel's report reader: Scalpel's own JSON export (the JSON button of a pane, `scalpel --json`), and a pane
+/// saved as a report.
+///
+/// The export (tools/scalpel.cjs, resultOf): {"groups": [{key, label}], "cases": {<name>: {command, processes,
+/// footprint, groups: {<key>: MB}, roles: {<role>: {count, footprint, groups, biggest: [{category, mb}]}},
+/// lastProcesses: [{pid, role, label, footprint, groups}]}}, "taken": <date>}; sizes are megabytes. A saved pane adds
+/// "pane": {"name": …, "view": <the view the window drew>}: the view is handed back as JSON, for the window to draw
+/// as it drew it live.
+include std.json as json;
+include scan as s;
+include text as t;
+include model as m;
+
+export fun isExport(doc: s.Doc, root: Int): Bool {
+    return s.isObject(doc, root) && s.isObject(doc, s.member(doc, root, "cases")) && (s.member(doc, root, "groups") >= 0 || s.member(doc, root, "pane") >= 0);
+}
+
+/// Megabytes as bytes.
+fun megabytes(doc: s.Doc, v: Int): Int {
+    const thousandths = s.numberOf(doc, v, 3);
+    if (thousandths <= 0) { return 0; }
+    return t.times(thousandths, 1048576) / 1000;
+}
+
+/// An object's members as named sizes, those that are not zero.
+fun sizes(doc: s.Doc, v: Int, labels: Map<String, String>): List<m.Sized> {
+    var out: List<m.Sized> = [];
+    var c = s.firstOf(doc, v);
+    while (c >= 0 && out.length < 64) {
+        const size = megabytes(doc, c);
+        if (size > 0) {
+            const key = s.nameOf(doc, c, m.MAX_NAME());
+            out.add(m.Sized(name: labels.get(key, key), size: size));
+        }
+        c = s.nextOf(doc, c);
+    }
+    return out;
+}
+
+/// Whether a number's text is one JSON takes as it is.
+fun strictNumber(text: String): Bool {
+    var i = 0;
+    const n = text.length;
+    if (t.at(text, i) == "-") { i = i + 1; }
+    const whole = i;
+    while (i < n && t.isDigit(text.substring(i, 1))) { i = i + 1; }
+    if (i == whole || (i - whole > 1 && t.at(text, whole) == "0")) { return false; }
+    if (t.at(text, i) == ".") {
+        i = i + 1;
+        const frac = i;
+        while (i < n && t.isDigit(text.substring(i, 1))) { i = i + 1; }
+        if (i == frac) { return false; }
+    }
+    if (t.at(text, i) == "e" || t.at(text, i) == "E") {
+        i = i + 1;
+        if (t.at(text, i) == "+" || t.at(text, i) == "-") { i = i + 1; }
+        const exp = i;
+        while (i < n && t.isDigit(text.substring(i, 1))) { i = i + 1; }
+        if (i == exp) { return false; }
+    }
+    return i == n;
+}
+
+/// A value written again as strict JSON (what was read leniently, a trailing comma or an odd escape, comes out
+/// well formed), nothing recursive. "" when the value passes `max` characters once written.
+export fun write(doc: s.Doc, root: Int, max: Int): String {
+    if (root < 0) { return "null"; }
+    var out = "";
+    // The containers being written, and for each the child to write next (-2: none written yet).
+    var open: List<Int> = [];
+    var v = root;
+    var first = true;
+    while (true) {
+        if (out.length > max) { return ""; }
+        if (v >= 0) {
+            if (!first) { out = out + ","; }
+            if (open.length > 0 && s.kindOf(doc, open[open.length - 1]) == s.OBJECT()) { out = out + json.quote(s.nameOf(doc, v, 100000)) + ":"; }
+            const kind = s.kindOf(doc, v);
+            if (kind == s.OBJECT() || kind == s.ARRAY()) {
+                if (kind == s.OBJECT()) { out = out + "{"; } else { out = out + "["; }
+                open.add(v);
+                v = s.firstOf(doc, v);
+                first = true;
+                continue;
+            }
+            if (kind == s.STRING()) {
+                out = out + json.quote(s.textOf(doc, v, max));
+            } else if (kind == s.NUMBER()) {
+                const written = t.slice(doc.text, doc.start[v], doc.end[v]);
+                if (strictNumber(written)) { out = out + written; } else { out = out + "0"; }
+            } else if (kind == s.TRUE()) {
+                out = out + "true";
+            } else if (kind == s.FALSE()) {
+                out = out + "false";
+            } else {
+                out = out + "null";
+            }
+            first = false;
+            if (open.length == 0) { break; }
+            v = s.nextOf(doc, v);
+            continue;
+        }
+        // No more children: the container closes, and its next sibling follows.
+        if (open.length == 0) { break; }
+        const closed = open.pop();
+        if (s.kindOf(doc, closed) == s.OBJECT()) { out = out + "}"; } else { out = out + "]"; }
+        first = false;
+        if (open.length == 0) { break; }
+        v = s.nextOf(doc, closed);
+    }
+    if (out.length > max) { return ""; }
+    return out;
+}
+
+/// Reads an export into the bag, as file `file`.
+export fun readExport(bag: m.Bag, doc: s.Doc, root: Int, file: Int) {
+    var labels: Map<String, String> = {};
+    var g = s.firstOf(doc, s.member(doc, root, "groups"));
+    while (g >= 0 && labels.length < 64) {
+        const key = s.textOf(doc, s.member(doc, g, "key"), m.MAX_NAME());
+        const label = s.textOf(doc, s.member(doc, g, "label"), m.MAX_NAME());
+        if (key != "" && label != "") { labels.set(key, label); }
+        g = s.nextOf(doc, g);
+    }
+    const taken = s.textOf(doc, s.member(doc, root, "taken"), 64);
+    if (taken != "") {
+        bag.facts.add(m.Fact(section: "", key: "taken", value: taken, file: file, line: s.lineAt(doc, s.member(doc, root, "taken"))));
+        const stamp = t.readStamp(taken, 0);
+        if (stamp.ok && stamp.dated && file >= 0 && file < bag.files.length) {
+            bag.files[file].state[0] = m.DATED();
+            bag.files[file].state[3] = stamp.us;
+        }
+    }
+    var c = s.firstOf(doc, s.member(doc, root, "cases"));
+    var rows = 0;
+    while (c >= 0 && bag.cases.length < 64) {
+        var roles: List<m.Role> = [];
+        var r = s.firstOf(doc, s.member(doc, c, "roles"));
+        while (r >= 0 && roles.length < 200) {
+            var biggest: List<m.Sized> = [];
+            var b = s.firstOf(doc, s.member(doc, r, "biggest"));
+            while (b >= 0 && biggest.length < 16) {
+                biggest.add(m.Sized(name: s.textOf(doc, s.member(doc, b, "category"), m.MAX_NAME()), size: megabytes(doc, s.member(doc, b, "mb"))));
+                b = s.nextOf(doc, b);
+            }
+            roles.add(m.Role(name: s.nameOf(doc, r, m.MAX_NAME()), count: s.numberOf(doc, s.member(doc, r, "count"), 0), size: megabytes(doc, s.member(doc, r, "footprint")),
+                groups: sizes(doc, s.member(doc, r, "groups"), labels), biggest: biggest, line: s.lineAt(doc, r)));
+            r = s.nextOf(doc, r);
+        }
+        var list: List<m.Process> = [];
+        var p = s.firstOf(doc, s.member(doc, c, "lastProcesses"));
+        while (p >= 0 && rows < m.MAX_ROWS()) {
+            list.add(m.Process(pid: s.numberOf(doc, s.member(doc, p, "pid"), 0), role: s.textOf(doc, s.member(doc, p, "role"), m.MAX_NAME()), label: s.textOf(doc, s.member(doc, p, "label"), m.MAX_NAME()),
+                size: megabytes(doc, s.member(doc, p, "footprint")), groups: sizes(doc, s.member(doc, p, "groups"), labels), line: s.lineAt(doc, p)));
+            rows = rows + 1;
+            p = s.nextOf(doc, p);
+        }
+        if (p >= 0) { m.note(bag, m.WARN(), "more than " + str(m.MAX_ROWS()) + " processes: the rest is not read", file, s.lineAt(doc, p)); }
+        bag.cases.add(m.Case(name: s.nameOf(doc, c, m.MAX_NAME()), command: s.textOf(doc, s.member(doc, c, "command"), 400), processes: s.numberOf(doc, s.member(doc, c, "processes"), 0),
+            size: megabytes(doc, s.member(doc, c, "footprint")), groups: sizes(doc, s.member(doc, c, "groups"), labels), roles: roles, list: list, file: file, line: s.lineAt(doc, c)));
+        c = s.nextOf(doc, c);
+    }
+    const pane = s.member(doc, root, "pane");
+    const view = s.member(doc, pane, "view");
+    if (s.isObject(doc, view)) {
+        // A view cut by the end of the file would be drawn half: it is refused whole.
+        if (doc.fault[0] != s.OK()) {
+            m.note(bag, m.ERROR(), "the saved pane is not whole (the file is cut or malformed): it is not shown", file, s.lineAt(doc, pane));
+        } else {
+            const written = write(doc, view, 4000000);
+            if (written == "") {
+                m.note(bag, m.ERROR(), "the saved pane is larger than 4000000 characters: it is not shown", file, s.lineAt(doc, pane));
+            } else {
+                bag.panes.add(m.Pane(name: s.textOf(doc, s.member(doc, pane, "name"), m.MAX_NAME()), view: written, file: file, line: s.lineAt(doc, pane)));
+            }
+        }
+    }
+}

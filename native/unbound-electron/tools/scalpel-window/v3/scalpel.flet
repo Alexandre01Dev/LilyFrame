@@ -16,6 +16,8 @@
 /// values (billionths) and written as v1's toFixed writes them.
 include std.dom;
 include std.json as json;
+include reportview as reportview;
+include tracyview as tracyview;
 
 // ---- Figures. ----
 
@@ -1275,6 +1277,18 @@ fun seg(out: List<String>, pivot: String, measure: String) {
     if (measure == "memory") { byGroup = tr("By group"); }
     out.add("seg\t" + pivot + "\t" + tr("By role") + "\t" + byGroup);
 }
+/// What the model says a key does on this screen, its first letter a capital; "" when it does not offer it.
+fun keyLabel(v: Json, key: String): String {
+    for (k in itemsOf(v, "keys")) {
+        const first = k.at(0);
+        const what = k.at(1);
+        if (first != null && what != null) {
+            if (first.text == key && what.text.length > 0) { return what.text.substring(0, 1).toUpper() + what.text.substring(1, what.text.length - 1); }
+        }
+    }
+    return "";
+}
+
 /// Whether the model offers a key on this screen.
 fun offers(v: Json, key: String): Bool {
     for (k in itemsOf(v, "keys")) {
@@ -1290,6 +1304,17 @@ fun toolsOf(v: Json): List<String> {
     List<String> t = [];
     const screen = field(v, "screen");
     const st = part(v, "status");
+    // (A report, and a pane read back from a file: nothing is sampled, only another report opened or compared.)
+    if (screen == "tracy") {
+        tool(t, "o", keyLabel(v, "o"), false, false);
+        return t;
+    }
+    if (screen == "report" || has(v, "saved")) {
+        // (Their words are the model's, said in the window's language with its keys.)
+        tool(t, "o", keyLabel(v, "o"), false, false);
+        if (offers(v, "c")) { tool(t, "c", keyLabel(v, "c"), false, false); }
+        return t;
+    }
     if (screen == "trees") {
         const trees = part(v, "trees");
         tool(t, "r", tr("List again"), false, false);
@@ -2502,6 +2527,10 @@ fun drawPane(pane: String) {
         drawTrees(pane, main, part(v, "trees"));
     } else if (screen == "tree" && has(v, "tree")) {
         drawTree(pane, main, part(v, "tree"));
+    } else if (screen == "report" && has(v, "report")) {
+        drawReport(pane, main, part(v, "report"));
+    } else if (screen == "tracy" && has(v, "tracy")) {
+        drawTracy(pane, main, part(v, "tracy"));
     } else {
         const text = tr("Not laid out by scalpel v3 yet: open this screen in the v1 window (without --v3).");
         if (changed("z" + pane + "-main", "todo\t" + screen + "\t" + text)) {
@@ -2520,6 +2549,32 @@ fun drawPane(pane: String) {
         const st = part(v, "status");
         if (!flag(st, "busy") && !(screen == "trees" && !flag(part(v, "trees"), "listed"))) { report(pane, msg, v); }
     }
+}
+
+/// A report (files read in place of a running tree): reportview.flet makes its cards, drawn again when it changes.
+fun drawReport(pane: String, main: Element, r: Json) {
+    if (!changed("z" + pane + "-main", "report\t" + dump(r))) { return; }
+    main.replaceChildren();
+    for (card in reportview.reportCards(r)) { main.append(card); }
+}
+
+/// A Tracy capture: its views as tabs, then the time line (tracyview.flet) or the view's sections (reportview.flet).
+fun drawTracy(pane: String, main: Element, t: Json) {
+    if (!changed("z" + pane + "-main", "tracy\t" + dump(t))) { return; }
+    // (The place scrolled to is kept across a zoom or a move: only the blocks change.)
+    const top = main.scrollTop;
+    main.replaceChildren();
+    main.append(tracyview.tabsCard(t));
+    if (has(t, "timeline")) { main.append(tracyview.timelineCard(part(t, "timeline"))); }
+    if (has(t, "report")) {
+        var first = true;
+        for (card in reportview.reportCards(part(t, "report"))) {
+            // (The view's sections without a report's head: the capture's is the tabs' card.)
+            if (!first) { main.append(card); }
+            first = false;
+        }
+    }
+    main.scrollTop = top;
 }
 
 fun keepInSight(pane: String, main: Element, screen: String) {
@@ -2903,6 +2958,28 @@ fun onClick(e: Event) {
     var x = target.closest("[data-split]");
     if (x != null) {
         sendTiles("\"op\":\"split\",\"dir\":" + json.quote(attrOf(x, "data-split")));
+        return;
+    }
+    // (A Tracy capture: a view chosen, a block or a frame pressed.)
+    x = target.closest("[data-tracy-tab]");
+    if (x != null) {
+        sendTo(pane, "{\"type\":\"tracy-tab\",\"tab\":" + json.quote(attrOf(x, "data-tracy-tab")) + "}");
+        return;
+    }
+    x = target.closest("[data-tracy-block]");
+    if (x != null) {
+        sendTo(pane, "{\"type\":\"tracy-block\",\"index\":" + str(digitsOf(attrOf(x, "data-tracy-block"))) + "}");
+        return;
+    }
+    x = target.closest("[data-tracy-frame]");
+    if (x != null) {
+        sendTo(pane, "{\"type\":\"tracy-frame\",\"column\":" + str(digitsOf(attrOf(x, "data-tracy-frame"))) + "}");
+        return;
+    }
+    // (Where a report's statement comes from: its line is asked for, and said under the pane's bar.)
+    x = target.closest("[data-ref-file]");
+    if (x != null) {
+        sendTo(pane, "{\"type\":\"report-ref\",\"file\":" + str(digitsOf(attrOf(x, "data-ref-file"))) + ",\"line\":" + str(digitsOf(attrOf(x, "data-ref-line"))) + "}");
         return;
     }
     x = target.closest("[data-zclose]");

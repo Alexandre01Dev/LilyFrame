@@ -1,0 +1,9 @@
+15:18:58.426 [W] [418149] [render] texture atlas.png has no mipmaps
+15:18:58.560 [I] [418149] [game] level 3 loaded in 212 ms
+15:18:58.560 [W] [418149] [render] texture atlas.png has no mipmaps
+15:18:58.642 [E] [418149] [net] connection to 10.0.0.5:7777 lost
+15:18:58.667 [D] [418149] [game] checkpoint saved
+15:18:58.692 [W] [418149] [render] texture atlas.png has no mipmaps
+15:18:58.905 [W] [418149] [render] texture atlas.png has no mipmaps
+15:18:58.905 [E] [418149] [net] connection to 10.0.0.5:7777 lost
+15:18:59.038 [W] [418149] [render] texture atlas.png has no mipmaps

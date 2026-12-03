@@ -1,0 +1,65 @@
+include model as m;
+include reader as r;
+
+/// The model's own rules: the words that name a level, which of two zones holds the other, and the bounds on what
+/// is kept of a text, a name, the notes and the memory rows.
+
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+fun testEveryLevelWordNamesItsLevel() {
+    var errors: List<String> = ["error", "err", "e", "fatal", "critical", "crit", "panic", "severe", "alert", "emerg", " ERROR ", "Fatal"];
+    for (w in errors) { assert(m.levelOf(w) == m.ERROR(), w); }
+    var warnings: List<String> = ["warn", "warning", "w", "WARN"];
+    for (w in warnings) { assert(m.levelOf(w) == m.WARN(), w); }
+    var infos: List<String> = ["info", "i", "notice", "information", "log", "Info"];
+    for (w in infos) { assert(m.levelOf(w) == m.INFO(), w); }
+    var debugs: List<String> = ["debug", "d", "trace", "verbose", "v", "t", "TRACE"];
+    for (w in debugs) { assert(m.levelOf(w) == m.DEBUG(), w); }
+    var none: List<String> = ["", "x", "errors", "inf", "warnin", "de", "logs", "notic", "verb", "tr"];
+    for (w in none) { assert(m.levelOf(w) == m.UNKNOWN(), w); }
+    assert(m.levelName(m.ERROR()) == "error" && m.levelName(m.WARN()) == "warning" && m.levelName(m.INFO()) == "info" && m.levelName(m.DEBUG()) == "debug" && m.levelName(m.UNKNOWN()) == "", "names");
+}
+
+fun span(ts: Int, frac: Int, ns: Int): m.Span {
+    return m.Span(name: "z", cat: "", pid: 1, tid: 1, ts: ts, frac: frac, dur: ns / 1000, ns: ns, alloc: 0, open: false, source: "", file: 0, line: 1);
+}
+
+fun testAZoneThatEndsWhenTheNextStartsIsBesideIt() {
+    // Ends at 10 µs + 500 ns exactly, where the next one starts.
+    assert(m.endedBefore(span(8, 200, 2300), span(10, 500, 100)), "ends on the start");
+    assert(!m.endedBefore(span(8, 200, 2301), span(10, 500, 100)), "one nanosecond inside");
+    assert(m.endedBefore(span(8, 200, 2299), span(10, 500, 100)), "one nanosecond before");
+    // Far apart: no product that would overflow.
+    assert(m.endedBefore(span(0, 0, 5), span(9000000000001, 0, 5)), "far apart");
+}
+
+fun testNotesStopAtTheirBound() {
+    const bag = m.newBag();
+    for (k in 0..150) { m.note(bag, m.INFO(), "n", 0, 0); }
+    eqi(bag.notes.length, 150);
+    for (k in 0..150) { m.note(bag, m.INFO(), "n", 0, 0); }
+    eqi(bag.notes.length, 200);
+    eqi(m.events(bag), 0);
+}
+
+fun testATextANameAndMemoryRowsAreKeptUpToTheirBounds() {
+    var long = "";
+    for (k in 0..150) { long = long + "0123456789"; }
+    var name = "";
+    for (k in 0..15) { name = name + "0123456789"; }
+    var map = "";
+    for (k in 0..3000) { map = map + "memmap:   heap " + str(k) + "   1.00 MB\n"; }
+    var names: List<String> = ["logs.txt", "trace.json", "map.txt"];
+    var texts: List<String> = [
+        "14:00:00.100 [E] " + long + "\n14:00:00.200 [E] " + long + long + "\n",
+        "{\"traceEvents\":[{\"ph\":\"X\",\"pid\":1,\"tid\":1,\"ts\":1,\"dur\":5,\"name\":\"" + name + "\"},{\"ph\":\"X\",\"pid\":1,\"tid\":1,\"ts\":10,\"dur\":5,\"name\":\"" + name + name + "\"}]}",
+        map
+    ];
+    const bag = r.readAll(names, texts);
+    assert(bag.logs[0].text.contains(long), "1500 characters of a line are kept");
+    assert(bag.logs[1].text.length >= 2000 && bag.logs[1].text.length < 2010, "a longer line is cut at 2000: " + str(bag.logs[1].text.length));
+    assert(bag.spans[0].name == name, "150 characters of a name are kept");
+    assert(bag.spans[1].name.length >= 200 && bag.spans[1].name.length < 210, "a longer name is cut at 200: " + str(bag.spans[1].name.length));
+    eqi(bag.memory.length, 3000);
+    for (n in bag.notes) { assert(!n.text.contains("memory rows") && !n.text.contains("not read"), n.text); }
+}
