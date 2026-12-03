@@ -1,0 +1,39 @@
+# Seeded fuzzing (cargo-fuzz, nightly) of the readers of untrusted data that lots change: CONSIGNES section 5, class B.
+# Out of every workspace; run from this folder: `cargo +nightly fuzz run <target> seeds/<target> -- -max_len=...`.
+[package]
+name = "lilyframe-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lilyframe_compiler = { path = "../lilyframe-compiler" }
+lilyframe_host = { path = "../lilyframe-host" }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "cascade_cache"
+path = "fuzz_targets/cascade_cache.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "truetype_compiler"
+path = "fuzz_targets/truetype_compiler.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "truetype_host"
+path = "fuzz_targets/truetype_host.rs"
+test = false
+doc = false
+bench = false
