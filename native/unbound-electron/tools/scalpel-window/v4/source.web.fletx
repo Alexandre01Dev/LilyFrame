@@ -34,23 +34,31 @@ export fun Screens(): Node {
     </div>;
 }
 
+/// A file read by the page: kept until the batch's end.
+fun keep(payload: String) {
+    const file = json.decode<Dropped>(payload);
+    names.add(file.name);
+    texts.add(file.text);
+}
+
+/// The batch's end: the report of the files kept, then none kept.
+fun readKept() {
+    if (names.length > 0) {
+        setRefused("");
+        report.showReport(reader.read(names, texts));
+    }
+    const noNames: List<String> = [];
+    const noTexts: List<String> = [];
+    names = noNames;
+    texts = noTexts;
+}
+
 export fun startSource() {
     m.setScreen("report");
     onMessage(fun(channel: String, payload: String) {
-        if (channel == "file") {
-            const file = json.decode<Dropped>(payload);
-            names.add(file.name);
-            texts.add(file.text);
-        }
+        if (channel == "file") { keep(payload); }
         if (channel == "file-refused") { setRefused(payload); }
-        if (channel == "files") {
-            if (names.length > 0) {
-                setRefused("");
-                report.showReport(reader.read(names, texts));
-            }
-            names = [];
-            texts = [];
-        }
+        if (channel == "files") { readKept(); }
     });
 }
 

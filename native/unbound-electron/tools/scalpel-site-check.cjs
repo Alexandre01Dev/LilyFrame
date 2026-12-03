@@ -13,6 +13,8 @@
 // - the weight of what the browser downloaded for the page (each response's body, as served, uncompressed).
 //
 // Chromium is the one Playwright installed (PLAYWRIGHT_CHROMIUM, else the newest under ~/.cache/ms-playwright).
+// On a machine without its system libraries (libatk and the others), give a folder of them extracted without
+// admin rights: LD_LIBRARY_PATH=~/opt/chromium-libs/usr/lib/x86_64-linux-gnu on the agents' machine.
 // The layout and the paint are Chromium's: this says nothing of FrogLight's.
 'use strict';
 const fs = require('node:fs');
