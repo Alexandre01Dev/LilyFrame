@@ -135,7 +135,7 @@ often shorter than a microsecond).
 | Way | Where | Does not read |
 |---|---|---|
 | the converter on Tracy's code (`frog-tracy-export`) | the desktop: the main process runs it | captures of a Tracy newer than 0.14.1 (refused, with both versions said) or older than 0.11; GPU zones, sampling, context switches; more than 150,000 events at once (it keeps the longest, and a zoom asks again for the window); more than 32 MiB of JSON for one window. The capture never enters Scalpel's process, but the converter loads it whole in its own memory, as Tracy's viewer does: nothing bounds that |
-| the same converter compiled to WebAssembly | the site, which has no process | not built, and not begun: it needs emscripten, which is not installed. Until it exists the site reads only a capture already exported as JSON, and says so when given a `.tracy` file. It would hold the whole capture in the page's memory, uncompressed: hundreds of megabytes are out of its reach |
+| the same converter compiled to WebAssembly | the site, which has no process | not built yet (emscripten is installed on the agents machine, the build belongs to the `froglet-tracy` work). Until it exists the site reads only a capture already exported as JSON, and says so when given a `.tracy` file. It would hold the whole capture in the page's memory, uncompressed: hundreds of megabytes are out of its reach |
 | a capture exported as JSON beforehand | everywhere, today | more than 32 MiB of text or 200,000 events |
 
 A reader of the `.tracy` format in Froglet was not written: the format is Tracy's own memory layout under LZ4 or Zstd,
