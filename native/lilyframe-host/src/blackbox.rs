@@ -10,6 +10,7 @@
 
 use std::ffi::{CStr, c_char};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type EnabledFn = unsafe extern "C" fn() -> i32;
 pub type CategoryFn = unsafe extern "C" fn(*const c_char) -> i32;
@@ -22,6 +23,8 @@ pub type LogFn = unsafe extern "C" fn(i32, i32, *const c_char, usize);
 pub type MetaFn = unsafe extern "C" fn(*const c_char, *const c_char);
 pub type ThreadNameFn = unsafe extern "C" fn(*const c_char);
 pub type ReportFn = unsafe extern "C" fn(*const c_char, i32) -> i32;
+/// `frog_trace_configure` (phase 2 engines only): the application's own settings.
+pub type ConfigureFn = unsafe extern "C" fn(i32, f64) -> i32;
 
 /// The engine's exports, all of them or none.
 #[derive(Clone, Copy)]
@@ -40,6 +43,9 @@ pub struct Exports {
 }
 
 static API: OnceLock<Exports> = OnceLock::new();
+static CONFIGURE: OnceLock<ConfigureFn> = OnceLock::new();
+/// Turned off by the project after it was installed ([`configure`]): off for good, as in the engine.
+static OFF: AtomicBool = AtomicBool::new(false);
 
 /// The engine's exports (FrogLight, when it loads its Engine.dll), kept only when the black box records; the first
 /// call counts. True when it records.
@@ -52,7 +58,34 @@ pub fn install(exports: Exports) -> bool {
 
 #[inline]
 fn api() -> Option<&'static Exports> {
+    if OFF.load(Ordering::Relaxed) {
+        return None;
+    }
     API.get()
+}
+
+/// `frog_trace_configure`, from an engine that has it (an older one has none: the project's line then changes nothing).
+pub fn install_configure(configure: ConfigureFn) {
+    let _ = CONFIGURE.set(configure);
+}
+
+/// What the project's `blackbox` line asks ([`crate::project::blackbox`]): `enabled` Some(false) turns the black box
+/// off for the process, None changes nothing; `hitch_ms` > 0 is the slow frame's threshold. FROG_TRACE and
+/// FROG_TRACE_HITCH_MS win (the engine decides). True when it still records.
+pub fn configure(enabled: Option<bool>, hitch_ms: f64) -> bool {
+    let (Some(_), Some(f)) = (api(), CONFIGURE.get()) else { return self::enabled() };
+    let enabled = match enabled {
+        None => -1,
+        Some(true) => 1,
+        Some(false) => 0,
+    };
+    let hitch_ms = if hitch_ms.is_finite() && hitch_ms > 0.0 { hitch_ms } else { 0.0 };
+    // SAFETY: the engine's export, given plain numbers.
+    let on = unsafe { f(enabled, hitch_ms) } != 0;
+    if !on {
+        OFF.store(true, Ordering::Relaxed);
+    }
+    on
 }
 
 /// Whether the black box records.
@@ -93,6 +126,12 @@ pub fn memory() -> i32 {
     cached(&CAT, c"memory")
 }
 
+/// "froglet": what a page's Froglet logic marks and measures (`trace.mark`, `trace.measure`), as the C# host's scripts.
+pub fn froglet() -> i32 {
+    static CAT: OnceLock<i32> = OnceLock::new();
+    cached(&CAT, c"froglet")
+}
+
 /// "scripts": what the page's scripts did inside a frame (timers, tasks, handlers).
 pub fn scripts() -> i32 {
     static CAT: OnceLock<i32> = OnceLock::new();
@@ -101,6 +140,13 @@ pub fn scripts() -> i32 {
 
 /// A span on this thread until the guard is dropped (an early return or a panic ends it too).
 pub struct Span(Option<i32>);
+
+impl Span {
+    /// A span that records nothing (a page's `trace.measure` past its budget, kept so that its end still pairs).
+    pub fn none() -> Span {
+        Span(None)
+    }
+}
 
 impl Drop for Span {
     fn drop(&mut self) {
@@ -147,6 +193,53 @@ pub fn instant(cat: i32, name: &CStr, detail: Option<&str>) {
         let detail = detail.map(c_string);
         unsafe { (a.instant)(cat, name.as_ptr(), detail.as_ref().map_or(std::ptr::null(), |d| d.as_ptr())) };
     }
+}
+
+/// A marker named at run time (a page's `trace.mark`): its name cut to [`MAX_NAME`] bytes, made only when it records.
+pub fn mark(cat: i32, name: &str, detail: Option<&str>) {
+    if api().is_some() {
+        instant(cat, &c_string(cut(name, MAX_NAME)), detail.map(|d| cut(d, MAX_DETAIL)));
+    }
+}
+
+/// The longest name and detail a page gives a marker, a phase or a report, in bytes (cut at a character).
+pub const MAX_NAME: usize = 120;
+pub const MAX_DETAIL: usize = 1000;
+
+/// `s` cut to `max` bytes at most, at a character's boundary.
+pub fn cut(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// The most reports pages may ask in one process, and the time between two.
+pub const PAGE_REPORTS: u32 = 5;
+pub const PAGE_REPORT_EVERY_S: u64 = 60;
+
+/// A report a page asks (`trace.report`): one per [`PAGE_REPORT_EVERY_S`] seconds and [`PAGE_REPORTS`] in all for
+/// the process, asked without waiting (the engine ranks a page's reason below the host's own), its reason
+/// `page: "<reason>"`: the page's words quoted, without quotes or backticks of their own, as data for whoever reads
+/// resume.md. True when asked.
+pub fn report_for_page(reason: &str) -> bool {
+    if api().is_none() {
+        return false;
+    }
+    static LAST: std::sync::Mutex<(Option<std::time::Instant>, u32)> = std::sync::Mutex::new((None, 0));
+    let due = LAST.lock().map(|mut last| {
+        let due = last.1 < PAGE_REPORTS && last.0.is_none_or(|t| t.elapsed().as_secs() >= PAGE_REPORT_EVERY_S);
+        if due {
+            *last = (Some(std::time::Instant::now()), last.1 + 1);
+        }
+        due
+    });
+    let quoted: String = cut(reason, MAX_NAME).chars().map(|c| if matches!(c, '"' | '`') { '\'' } else { c }).collect();
+    due.unwrap_or(false) && report(&format!("page: \"{quoted}\""), 0)
 }
 
 /// A counter's value at this instant.
@@ -316,5 +409,21 @@ mod tests {
     fn a_c_string_stops_at_its_first_nul() {
         assert_eq!(c_string("ab\0cd").as_bytes(), b"ab");
         assert_eq!(c_string("").as_bytes(), b"");
+    }
+
+    #[test]
+    fn a_name_is_cut_at_a_character() {
+        assert_eq!(cut("abc", 5), "abc");
+        assert_eq!(cut("abcdef", 3), "abc");
+        assert_eq!(cut("aé", 2), "a"); // é is two bytes: not cut in the middle
+        assert_eq!(cut("🐸🐸", 5), "🐸");
+        assert_eq!(cut("", 0), "");
+    }
+
+    #[test]
+    fn without_the_engine_the_settings_and_a_pages_calls_do_nothing() {
+        assert!(!configure(Some(false), 10.0));
+        mark(froglet(), "m", Some("d"));
+        assert!(!report_for_page("r"));
     }
 }
