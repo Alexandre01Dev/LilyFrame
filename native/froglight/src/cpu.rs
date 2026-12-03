@@ -13,13 +13,16 @@
 //! (drawn solid), the halo of mode 3, colour glyphs (emoji), video and canvases on the GPU, web views. Input: the mouse's
 //! buttons, its moves and wheel, and characters typed; scripted steps --click, --move, --wheel-at, --wait and --shot; --capture.
 //!
+//! A frame changed is drawn again only where its quads differ from those its pixels show: the tiles of 32 px they touch
+//! (damage.rs), and only those are shown again. FROGLIGHT_CPU_FULL=1 draws each frame whole.
+//!
 //! A prototype behind a flag: what it measures is in the branch's report (perf/froglight-idle-memory).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, Rect};
+use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, Rect, Shape};
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::session::Input;
@@ -310,28 +313,40 @@ struct Raster<'a> {
     rows: &'static [[u8; 256]; 8],
 }
 
-impl Raster<'_> {
-    fn item(&self, frame: &mut Frame, item: &Item) {
+/// Where a quad lands: what `Raster::item` needs to paint it, and the pixels it may touch.
+struct Cover<'b> {
+    shape: Option<&'b Shape>,
+    tex: Option<&'b Tex>,
+    /// The matrix's inverse (local device pixels from screen ones), its translation in device pixels, the matrix.
+    inverse: Option<([f32; 4], (f32, f32), [f32; 6])>,
+    /// The quad drawn, local device pixels.
+    quad: (f32, f32, f32, f32),
+    /// The item's rectangle, device pixels.
+    rect: (f32, f32, f32, f32),
+    round_clip: Option<((f32, f32), (f32, f32), [f32; 4])>,
+    /// The pixels it may touch: `[x0, y0, x1, y1)`, in the frame, not empty.
+    area: [i32; 4],
+}
+
+impl<'a> Raster<'a> {
+    /// Where the item lands in a frame `w` by `h`, None where it draws nothing (off the frame, cut away, its texture or
+    /// shape gone).
+    fn cover(&self, item: &Item, w: i32, h: i32) -> Option<Cover<'a>> {
         let s = self.scale;
         let kind = item.kind;
         let shape = if kind == ItemKind::Shape { (item.texture as usize).checked_sub(1).and_then(|i| self.list.shapes.get(i)) } else { None };
         if kind == ItemKind::Shape && shape.is_none() {
-            return;
+            return None;
         }
         let tex = match kind {
-            ItemKind::Image | ItemKind::Glyph => match self.host.textures.get(&item.texture) {
-                Some(t) => Some(t),
-                None => return,
-            },
+            ItemKind::Image | ItemKind::Glyph => Some(self.host.textures.get(&item.texture)?),
             ItemKind::Shape => shape.filter(|sh| sh.is_cut() && sh.image != 0).and_then(|sh| self.host.textures.get(&sh.image)),
             ItemKind::Rect | ItemKind::Ring => None,
-            _ => return,
+            _ => return None,
         };
         let sdf = matches!(kind, ItemKind::Rect | ItemKind::Ring | ItemKind::Shape);
         let r = item.rect;
         let (rx0, ry0, rx1, ry1) = (r.x * s, r.y * s, (r.x + r.w) * s, (r.y + r.h) * s);
-        let (cx, cy) = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5);
-        let (hw, hh) = ((rx1 - rx0) * 0.5, (ry1 - ry0) * 0.5);
         // The quad drawn (local device pixels): the item's, a shape's part of it, grown under a matrix for its edges.
         let (mut qx0, mut qy0, mut qx1, mut qy1) = (rx0, ry0, rx1, ry1);
         let matrix = if item.matrix > 0 { self.list.matrices.get(item.matrix as usize - 1).copied() } else { None };
@@ -352,7 +367,7 @@ impl Raster<'_> {
             Some(m) => {
                 let det = m[0] * m[3] - m[1] * m[2];
                 if det.abs() < 1e-12 {
-                    return;
+                    return None;
                 }
                 // (m maps (x, y) to (m0 x + m2 y + m4, m1 x + m3 y + m5): local x = (m3 dx - m2 dy) / det, local
                 // y = (-m1 dx + m0 dy) / det.)
@@ -375,7 +390,7 @@ impl Raster<'_> {
         };
         let mut round_clip = None;
         if item.clip >= 0 {
-            let Some(c) = self.list.clips.get(item.clip as usize) else { return };
+            let c = self.list.clips.get(item.clip as usize)?;
             let left = f64::from((c.x * s).floor());
             let top = f64::from((c.y * s).floor());
             let right = left + f64::from((c.w * s).ceil());
@@ -394,10 +409,56 @@ impl Raster<'_> {
             }
         }
         let (bx0, by0) = (bx0.max(0.0) as i32, by0.max(0.0) as i32);
-        let (bx1, by1) = (bx1.min(frame.w as f32) as i32, by1.min(frame.h as f32) as i32);
+        let (bx1, by1) = (bx1.min(w as f32) as i32, by1.min(h as f32) as i32);
+        if bx1 <= bx0 || by1 <= by0 {
+            return None;
+        }
+        Some(Cover { shape, tex, inverse, quad: (qx0, qy0, qx1, qy1), rect: (rx0, ry0, rx1, ry1), round_clip, area: [bx0, by0, bx1, by1] })
+    }
+
+    /// What the item paints, as a number: its bytes, with its clip's rounded corners, its matrix and its shape in place
+    /// of their indices (a clip pushed before it moves no pixel of it). The clip's rectangle is in the item's area (its
+    /// scissor), not in the number. A texture's number is never given twice (`CpuHost::add`), so its pixels are its
+    /// number; an image or glyph whose texture is gone has no area at all.
+    fn key(&self, item: &Item) -> u64 {
+        let mut plain = *item;
+        plain.clip = -1;
+        plain.matrix = 0;
+        let mut k = crate::damage::Key::new();
+        let shape = if item.kind == ItemKind::Shape { (item.texture as usize).checked_sub(1).and_then(|i| self.list.shapes.get(i)) } else { None };
+        if item.kind == ItemKind::Shape {
+            plain.texture = 0;
+        }
+        k.eat_plain(&plain);
+        if item.clip >= 0
+            && let Some(r) = self.list.clip_rounds.get(item.clip as usize)
+        {
+            k.eat_plain(r);
+        }
+        if item.matrix > 0
+            && let Some(m) = self.list.matrices.get(item.matrix as usize - 1)
+        {
+            k.eat_plain(m);
+        }
+        if let Some(sh) = shape {
+            k.eat_plain(sh);
+        }
+        k.done()
+    }
+
+    /// The item painted, its pixels cut to `scissor` (`[x0, y0, x1, y1)`).
+    fn item(&self, frame: &mut Frame, item: &Item, scissor: [i32; 4]) {
+        let Some(cover) = self.cover(item, frame.w, frame.h) else { return };
+        let [bx0, by0, bx1, by1] = cover.area;
+        let (bx0, by0, bx1, by1) = (bx0.max(scissor[0]), by0.max(scissor[1]), bx1.min(scissor[2]), by1.min(scissor[3]));
         if bx1 <= bx0 || by1 <= by0 {
             return;
         }
+        let Cover { shape, tex, inverse, quad: (qx0, qy0, qx1, qy1), rect: (rx0, ry0, rx1, ry1), round_clip, area: _ } = cover;
+        let s = self.scale;
+        let kind = item.kind;
+        let (cx, cy) = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5);
+        let (hw, hh) = ((rx1 - rx0) * 0.5, (ry1 - ry0) * 0.5);
         let color = unpack(item.rgba);
         let upp = match inverse {
             Some((inv, _, _)) => (inv[0] * inv[0] + inv[1] * inv[1]).sqrt().max(1e-6),
@@ -577,9 +638,51 @@ impl Raster<'_> {
         }
     }
 
-    /// The list drawn over a white frame: layers folded into their items (alpha, colour matrix), a mask's items left out.
+    /// The list drawn into a frame whose pixels show the items marked `before` (None: not known, all of it drawn): the
+    /// tiles where the two differ drawn again (damage.rs). Gives the rectangles drawn and the list's marks.
+    fn redraw(&self, frame: &mut Frame, before: Option<&[crate::damage::Mark]>) -> (Vec<[i32; 4]>, Vec<crate::damage::Mark>) {
+        let items = self.folded();
+        let areas: Vec<Option<[i32; 4]>> = items.iter().map(|i| self.cover(i, frame.w, frame.h).map(|c| c.area)).collect();
+        let marks: Vec<crate::damage::Mark> =
+            items.iter().zip(&areas).filter_map(|(i, a)| a.map(|area| crate::damage::Mark { key: self.key(i), area })).collect();
+        let rects = match before.and_then(|b| crate::damage::changed(b, &marks)) {
+            Some(changed) => crate::damage::tiles(&changed, frame.w, frame.h),
+            None => vec![[0, 0, frame.w, frame.h]],
+        };
+        for r in &rects {
+            self.draw_in(frame, &items, &areas, *r);
+        }
+        (rects, marks)
+    }
+
+    /// The list drawn over a white frame, all of it.
     fn draw(&self, frame: &mut Frame) {
-        frame.px.fill(0x00FF_FFFF);
+        let items = self.folded();
+        let areas: Vec<Option<[i32; 4]>> = items.iter().map(|i| self.cover(i, frame.w, frame.h).map(|c| c.area)).collect();
+        self.draw_in(frame, &items, &areas, [0, 0, frame.w, frame.h]);
+    }
+
+    /// The items drawn again in `rect` (`[x0, y0, x1, y1)`), over white: those whose area (`areas`, by the same index)
+    /// reaches it, cut to it.
+    fn draw_in(&self, frame: &mut Frame, items: &[Item], areas: &[Option<[i32; 4]>], rect: [i32; 4]) {
+        let [x0, y0, x1, y1] = [rect[0].max(0), rect[1].max(0), rect[2].min(frame.w), rect[3].min(frame.h)];
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        for y in y0..y1 {
+            frame.px[(y * frame.w + x0) as usize..(y * frame.w + x1) as usize].fill(0x00FF_FFFF);
+        }
+        let rect = [x0, y0, x1, y1];
+        for (item, area) in items.iter().zip(areas) {
+            if area.is_some_and(|a| crate::damage::overlap(&a, &rect)) {
+                self.item(frame, item, rect);
+            }
+        }
+    }
+
+    /// The items as drawn, in order: layers folded into their items (alpha, colour matrix), a mask's items left out.
+    fn folded(&self) -> Vec<Item> {
+        let mut out = Vec::with_capacity(self.list.items.len());
         let list = self.list;
         let mut fold = 1.0f32;
         let mut filter: Option<ColorMatrix> = None;
@@ -629,12 +732,12 @@ impl Raster<'_> {
                     Some(m) if item.kind != ItemKind::Image => m.apply(item.rgba),
                     _ => item.rgba,
                 };
-                let faded = Item { rgba: if fold < 1.0 { fade(rgba, fold) } else { rgba }, ..*item };
-                self.item(frame, &faded);
+                out.push(Item { rgba: if fold < 1.0 { fade(rgba, fold) } else { rgba }, ..*item });
             } else {
-                self.item(frame, item);
+                out.push(*item);
             }
         }
+        out
     }
 }
 
@@ -1003,6 +1106,9 @@ struct Times {
     layout_ms: f64,
     raster_ms: f64,
     raster_max: f64,
+    /// Pixels drawn again, and the frames' pixels where they were (what partial redraws saved).
+    drawn_px: u64,
+    frame_px: u64,
     clicks: Vec<f64>,
 }
 
@@ -1136,6 +1242,14 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let (mut steps_done, mut wait_until, mut pending_shot) = (0usize, Instant::now(), None::<String>);
     let mut shown: Option<u64> = None;
+    // What the frame's pixels show: the marks of the items drawn (damage.rs), at that scale and size; a spare list.
+    let mut drawn_before = Vec::<crate::damage::Mark>::new();
+    let (mut drawn_scale, mut drawn_size) = (None::<f32>, (0, 0));
+    // FROGLIGHT_CPU_FULL=1: each frame drawn whole, as before partial redraws (to compare them).
+    let full_redraw = std::env::var_os("FROGLIGHT_CPU_FULL").is_some();
+    // FROGLIGHT_CPU_CHECK=1: each frame redrawn also drawn whole beside it, and the pixels that differ said.
+    let check_redraw = std::env::var_os("FROGLIGHT_CPU_CHECK").is_some();
+    let (mut checked, mut check_failures) = (0u64, 0u64);
     let mut first_error = None::<String>;
     let mut times = Times::default();
     let mut click_started: Option<Instant> = None;
@@ -1167,6 +1281,14 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 frame.w,
                 frame.h
             );
+            println!(
+                "exit: cpu: {:.1} % of the frames' pixels drawn again ({})",
+                times.drawn_px as f64 * 100.0 / times.frame_px.max(1) as f64,
+                if full_redraw { "FROGLIGHT_CPU_FULL: all of each frame" } else { "the tiles that changed" }
+            );
+            if check_redraw {
+                println!("exit: cpu: {checked} frames redrawn checked against the frame drawn whole, {check_failures} differ");
+            }
             if !times.clicks.is_empty() {
                 let mut c = times.clicks.clone();
                 c.sort_by(f64::total_cmp);
@@ -1494,10 +1616,35 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         let picture = crate::picture_key(&list, frame.w, frame.h, scale);
         if shown != Some(picture) || capture.is_some() || pending_shot.is_some() {
             let raster = Raster { list: &list, host: &host, scale, rows };
-            raster.draw(&mut frame);
+            // The items as drawn and where each lands; what changed since the frame's pixels were drawn (all of it for a
+            // new frame, a new scale or FROGLIGHT_CPU_FULL), drawn again tile by tile.
+            let known = shown.is_some() && !full_redraw && drawn_scale == Some(scale) && drawn_size == (frame.w, frame.h);
+            let (rects, marks) = raster.redraw(&mut frame, known.then_some(drawn_before.as_slice()));
+            if check_redraw {
+                let mut whole = Frame { w: frame.w, h: frame.h, px: vec![0; frame.px.len()] };
+                raster.draw(&mut whole);
+                let wrong: Vec<usize> = frame.px.iter().zip(&whole.px).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+                if let Some(&first) = wrong.first() {
+                    let w = frame.w as usize;
+                    eprintln!("cpu: frame {}: {} pixels redrawn differ from the frame drawn whole, the first at {},{}", view.frames, wrong.len(), first % w, first / w);
+                }
+                checked += 1;
+                check_failures += u64::from(!wrong.is_empty());
+            }
+            let drawn: u64 = rects.iter().map(|r| ((r[2] - r[0]).max(0) as u64) * ((r[3] - r[1]).max(0) as u64)).sum();
+            times.drawn_px += drawn;
+            times.frame_px += (frame.w as u64) * (frame.h as u64);
+            drawn_before = marks;
+            (drawn_scale, drawn_size) = (Some(scale), (frame.w, frame.h));
             let ms = layout_done.elapsed().as_secs_f64() * 1000.0;
             if stats {
-                eprintln!("cpu: frame {}: {} items rasterised in {ms:.2} ms (laid out in {:.2} ms)", view.frames, list.items.len(), (layout_done - laid_out).as_secs_f64() * 1000.0);
+                eprintln!(
+                    "cpu: frame {}: {} items, {} rectangles ({drawn} px) rasterised in {ms:.2} ms (laid out in {:.2} ms)",
+                    view.frames,
+                    list.items.len(),
+                    rects.len(),
+                    (layout_done - laid_out).as_secs_f64() * 1000.0
+                );
             }
             times.rasters += 1;
             times.raster_ms += ms;
@@ -1505,8 +1652,11 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             shown = Some(picture);
             if show {
                 SHOWN.with(|f| f.set((frame.px.as_ptr() as usize, frame.w, frame.h)));
-                // SAFETY: this thread's window.
-                unsafe { win::InvalidateRect(hwnd, std::ptr::null(), 0) };
+                // Only what was drawn again: WM_PAINT's DC is cut to it ([left, top, right, bottom], a RECT).
+                for r in &rects {
+                    // SAFETY: this thread's window; r lives through the call.
+                    unsafe { win::InvalidateRect(hwnd, r.as_ptr() as *const std::ffi::c_void, 0) };
+                }
             }
             if let Some(t) = click_started.take() {
                 times.clicks.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -1568,6 +1718,81 @@ mod tests {
 
     fn at(f: &Frame, x: i32, y: i32) -> u32 {
         f.px[(y * f.w + x) as usize]
+    }
+
+    /// Each list in turn drawn into one frame of 96 by 96 by `redraw` (the tiles that changed), and each checked against
+    /// the list drawn whole on a frame of its own; the rectangles each drew again.
+    fn redrawn(lists: &[DrawList]) -> Vec<Vec<[i32; 4]>> {
+        let host = host();
+        let rows = lilyframe_svg::coverage_rows();
+        let mut frame = Frame { w: 96, h: 96, px: vec![0; 96 * 96] };
+        let mut before: Option<Vec<crate::damage::Mark>> = None;
+        let mut drawn = Vec::new();
+        for (n, list) in lists.iter().enumerate() {
+            let raster = Raster { list, host: &host, scale: 1.0, rows };
+            let (rects, marks) = raster.redraw(&mut frame, before.as_deref());
+            let mut whole = Frame { w: 96, h: 96, px: vec![0; 96 * 96] };
+            raster.draw(&mut whole);
+            let wrong = frame.px.iter().zip(&whole.px).position(|(a, b)| a != b);
+            assert!(wrong.is_none(), "list {n}: pixel {:?} redrawn differs from the list drawn whole", wrong.map(|i| (i % 96, i / 96)));
+            before = Some(marks);
+            drawn.push(rects);
+        }
+        drawn
+    }
+
+    /// A page of sorts: a background, a clipped panel with a rounded card and a translucent bar over it, a faded layer,
+    /// a turned square; `x` moves the card, `alpha` the layer's opacity, `extra` pushes a clip first (every clip after
+    /// it gets another index).
+    fn page(x: f32, alpha: f32, extra: bool) -> DrawList {
+        let mut list = DrawList::new();
+        if extra {
+            list.push_clip(Rect::new(0.0, 0.0, 1.0, 1.0));
+            list.pop_clip();
+        }
+        list.rect(Rect::new(0.0, 0.0, 96.0, 96.0), 0xEEEE_EEFF, 0.0, None);
+        list.push_clip(Rect::new(4.0, 4.0, 60.0, 50.0));
+        list.rect(Rect::new(x, 10.0, 20.0, 14.0), 0x2040_80FF, 4.0, None);
+        list.rect(Rect::new(0.0, 20.0, 96.0, 6.0), 0xFF00_0080, 0.0, None);
+        list.pop_clip();
+        list.push_layer(alpha);
+        list.rect(Rect::new(70.0, 70.0, 20.0, 20.0), 0x0080_00FF, 3.0, None);
+        list.pop_layer();
+        list.push_matrix([0.0, 1.0, -1.0, 0.0, 50.0, 60.0]);
+        list.rect(Rect::new(2.0, 2.0, 12.0, 4.0), 0x0000_00FF, 0.0, None);
+        list.pop_matrix();
+        list
+    }
+
+    #[test]
+    fn a_frame_redrawn_where_it_changed_is_the_frame_drawn_whole() {
+        let lists = [page(8.0, 1.0, false), page(9.0, 1.0, false), page(9.0, 0.5, false), page(9.0, 0.5, true), page(40.0, 0.5, true)];
+        let drawn = redrawn(&lists);
+        assert_eq!(drawn[0], vec![[0, 0, 96, 96]], "the first frame is drawn whole");
+        // The card moved a pixel: its tile (it stays in the first column of tiles, rows 0) alone.
+        assert_eq!(drawn[1], vec![[0, 0, 32, 32]]);
+        // The layer's opacity: the tiles under its square alone.
+        assert_eq!(drawn[2], vec![[64, 64, 96, 96]]);
+        // A clip pushed before everything: the clips' indices move, not one pixel.
+        assert_eq!(drawn[3], Vec::<[i32; 4]>::new());
+        // The card moved across two columns of tiles.
+        assert_eq!(drawn[4], vec![[0, 0, 64, 32]]);
+    }
+
+    #[test]
+    fn a_texture_given_back_is_drawn_again() {
+        let mut host = host();
+        let id = host.add(Tex::Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] });
+        let mut list = DrawList::new();
+        list.image(id, Rect::new(40.0, 40.0, 8.0, 8.0), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
+        let rows = lilyframe_svg::coverage_rows();
+        let mut frame = Frame { w: 96, h: 96, px: vec![0; 96 * 96] };
+        let (_, marks) = Raster { list: &list, host: &host, scale: 1.0, rows }.redraw(&mut frame, None);
+        assert_eq!(at(&frame, 44, 44), 0);
+        host.textures.remove(&id);
+        let (rects, _) = Raster { list: &list, host: &host, scale: 1.0, rows }.redraw(&mut frame, Some(&marks));
+        assert_eq!(rects, vec![[32, 32, 64, 64]]);
+        assert_eq!(at(&frame, 44, 44), 0x00FF_FFFF, "the image gone, white again");
     }
 
     #[test]

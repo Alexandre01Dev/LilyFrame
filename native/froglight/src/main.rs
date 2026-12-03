@@ -30,6 +30,9 @@ mod cpuprof;
 /// FROGLIGHT_RENDERER=cpu: a window drawn on the CPU, without the engine or a graphics device.
 #[cfg(windows)]
 mod cpu;
+/// What the CPU renderer draws again between two frames.
+#[cfg(windows)]
+mod damage;
 mod diff;
 mod electron;
 mod engine;
