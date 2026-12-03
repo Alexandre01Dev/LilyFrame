@@ -109,6 +109,7 @@ module.exports = [
   ["give the files to read on the command line: scalpel <file or folder>…", "donnez les fichiers à lire sur la ligne de commande\u00a0: scalpel <fichier ou dossier>…", "indique los archivos que leer en la línea de comandos: scalpel <archivo o carpeta>…", "die zu lesenden Dateien auf der Befehlszeile angeben: scalpel <Datei oder Ordner>…", "indique os arquivos a ler na linha de comando: scalpel <arquivo ou pasta>…"],
   ["hide the line", "masquer la ligne", "ocultar la línea", "Zeile ausblenden", "ocultar a linha"],
   ["lines", "lignes", "líneas", "Zeilen", "linhas"],
+  ["line", "ligne", "línea", "Zeile", "linha"],
   ["Locks", "Verrous", "Bloqueos", "Sperren", "Bloqueios"],
   ["Memory: the footprint without GPU memory; in gold, with it (the same RAM on a Mac)", "Mémoire\u00a0: l'empreinte sans la mémoire GPU\u00a0; en doré, avec (la même RAM sur un Mac)", "Memoria: la huella sin la memoria de GPU; en dorado, con ella (la misma RAM en un Mac)", "Speicher: der Footprint ohne GPU-Speicher; in Gold, mit ihm (auf einem Mac derselbe RAM)", "Memória: a pegada sem a memória da GPU; em dourado, com ela (a mesma RAM num Mac)"],
   ["Messages", "Messages", "Mensajes", "Meldungen", "Mensagens"],

@@ -1,0 +1,83 @@
+include model as m;
+include reader as r;
+
+/// Chrome trace events one kind at a time: what each becomes, to the nanosecond, and what is counted and said.
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+fun one(text: String): m.Bag {
+    var names: List<String> = ["trace.json"];
+    var texts: List<String> = [text];
+    return r.readAll(names, texts);
+}
+
+fun dump(bag: m.Bag): String {
+    var out = "";
+    for (z in bag.spans) {
+        var open = "";
+        if (z.open) { open = " open"; }
+        out = out + "zone " + z.name + "/" + z.cat + " " + str(z.pid) + ":" + str(z.tid) + " ts " + str(z.ts) + "+" + str(z.frac) + " dur " + str(z.dur) + " ns " + str(z.ns) + " alloc " + str(z.alloc) + open + " <" + z.source + "> @" + str(z.line) + "\n";
+    }
+    for (k in bag.marks) { out = out + "mark " + k.name + "/" + k.cat + " [" + k.detail + "] " + str(k.pid) + ":" + str(k.tid) + " ts " + str(k.ts) + " @" + str(k.line) + "\n"; }
+    for (p in bag.points) { out = out + "point " + p.name + " ts " + str(p.ts) + " = " + str(p.value) + " @" + str(p.line) + "\n"; }
+    for (l in bag.logs) { out = out + "log " + str(l.time) + " " + m.levelName(l.level) + " <" + l.cat + "> <" + l.thread + "> [" + l.text + "] @" + str(l.line) + "\n"; }
+    for (h in bag.threads) { out = out + "thread " + str(h.pid) + ":" + str(h.tid) + " " + h.name + "\n"; }
+    for (f in bag.facts) { out = out + "fact " + f.key + "=" + f.value + " @" + str(f.line) + "\n"; }
+    for (w in bag.memory) { out = out + "live [" + w.label + "] " + str(w.size) + " grew " + str(w.depth) + " [" + w.note + "] " + w.kind + " " + str(w.snapshot) + " @" + str(w.line) + "\n"; }
+    for (f in bag.files) { out = out + f.kind + " clock " + str(f.state[0]) + " from " + str(f.state[4]) + " to " + str(f.state[3]) + "\n"; }
+    for (n in bag.notes) { out = out + "note " + str(n.level) + " " + n.text + "\n"; }
+    return out;
+}
+
+fun testEachKindOfEventIsReadAndTheRestIsCounted() {
+    eq(dump(one("{\"otherData\":{\"app\":\"Game\",\"nested\":{\"a\":1},\"list\":[1],\"build\":7},\"memory\":[\n{\"zone\":\"load\",\"file\":\"/src/a/b/game.flet\",\"line\":12,\"bytes\":2048,\"count\":3,\"grew\":1024},\n{\"file\":\"c\\\\d\\\\e.flet\",\"line\":0,\"bytes\":-5,\"count\":1,\"grew\":-2048},\n{\"name\":\"flat\",\"bytes\":10,\"count\":2,\"grew\":0},\n7],\"traceEvents\":[\n{\"ph\":\"M\",\"pid\":1,\"tid\":7,\"name\":\"thread_name\",\"args\":{\"name\":\"main\"}},\n{\"ph\":\"M\",\"pid\":1,\"tid\":7,\"name\":\"process_name\",\"args\":{\"name\":\"game.exe\"}},\n{\"ph\":\"M\",\"pid\":1,\"tid\":7,\"name\":\"process_name\",\"args\":{}},\n{\"ph\":\"B\",\"pid\":1,\"tid\":7,\"ts\":1.250,\"name\":\"outer\",\"cat\":\"c\",\"args\":{\"file\":\"x.flet\",\"line\":0}},\n{\"ph\":\"B\",\"pid\":1,\"tid\":7,\"ts\":2,\"name\":\"inner\"},\n{\"ph\":\"E\",\"pid\":1,\"tid\":7,\"ts\":3.5},\n{\"ph\":\"E\",\"pid\":1,\"tid\":7,\"ts\":10.750},\n{\"ph\":\"E\",\"pid\":1,\"tid\":7,\"ts\":11},\n{\"ph\":\"B\",\"pid\":1,\"tid\":8,\"ts\":100,\"name\":\"backwards\"},\n{\"ph\":\"E\",\"pid\":1,\"tid\":8,\"ts\":50},\n{\"ph\":\"B\",\"pid\":1,\"tid\":9,\"ts\":20,\"name\":\"left open\"},\n{\"ph\":\"X\",\"pid\":1,\"tid\":7,\"ts\":30,\"dur\":-4,\"name\":\"negative\"},\n{\"ph\":\"i\",\"pid\":1,\"tid\":7,\"ts\":40,\"cat\":\"memory\",\"name\":\"alloc\"},\n{\"ph\":\"I\",\"pid\":1,\"tid\":7,\"ts\":41,\"cat\":\"memory\",\"name\":\"free\"},\n{\"ph\":\"i\",\"pid\":1,\"tid\":7,\"ts\":42,\"cat\":\"net\",\"name\":\"n\",\"args\":{\"level\":\"warn\"}},\n{\"ph\":\"R\",\"pid\":1,\"tid\":7,\"ts\":43,\"cat\":\"log\",\"name\":\"only a name\"},\n{\"ph\":\"i\",\"pid\":1,\"tid\":7,\"ts\":44,\"cat\":\"page\",\"name\":\"loaded\",\"args\":{\"detail\":\"d\"}},\n{\"ph\":\"C\",\"pid\":1,\"tid\":7,\"ts\":45,\"name\":\"mem\",\"args\":{\"value\":1.5,\"mem\":2,\"a\":\"x\",\"b\":3,\"c\":4,\"d\":5,\"e\":6,\"f\":7,\"g\":8,\"h\":9,\"i\":10}},\n{\"ph\":\"s\",\"pid\":1,\"tid\":7,\"ts\":46,\"name\":\"flow\"},\n5,\n{\"ph\":\"X\",\"pid\":1,\"tid\":7,\"ts\":200,\"dur\":5,\"name\":\"last\"}\n]}")),
+        "zone inner/ 1:7 ts 2+0 dur 1 ns 1500 alloc 0 <> @10\n" +
+        "zone outer/c 1:7 ts 1+250 dur 9 ns 9500 alloc 0 <x.flet> @9\n" +
+        "zone backwards/ 1:8 ts 100+0 dur 0 ns 0 alloc 0 <> @14\n" +
+        "zone negative/ 1:7 ts 30+0 dur 0 ns 0 alloc 0 <> @17\n" +
+        "zone last/ 1:7 ts 200+0 dur 5 ns 5000 alloc 0 <> @26\n" +
+        "zone left open/ 1:9 ts 20+0 dur 185 ns 185000 alloc 0 open <> @16\n" +
+        "mark loaded/page [d] 1:7 ts 44 @22\n" +
+        "point mem ts 45 = 1500 @23\n" +
+        "point mem ts 45 = 2000 @23\n" +
+        "point mem.b ts 45 = 3000 @23\n" +
+        "point mem.c ts 45 = 4000 @23\n" +
+        "point mem.d ts 45 = 5000 @23\n" +
+        "point mem.e ts 45 = 6000 @23\n" +
+        "point mem.f ts 45 = 7000 @23\n" +
+        "point mem.g ts 45 = 8000 @23\n" +
+        "log 42 warning <net> <7> [n] @20\n" +
+        "log 43  <log> <7> [only a name] @21\n" +
+        "thread 1:7 main\n" +
+        "fact app=Game @1\n" +
+        "fact build=7 @1\n" +
+        "fact process=game.exe @7\n" +
+        "live [load] 2048 grew 1024 [3 allocations, +1 KB over the capture, b/game.flet:12] live -1 @2\n" +
+        "live [d\\e.flet] 0 grew -2048 [1 allocation, -2 KB over the capture] live -1 @3\n" +
+        "live [flat] 10 grew 0 [2 allocations] live -1 @4\n" +
+        "trace clock 1 from 1 to 205\n" +
+        "note 1 1 zones begin and never end: they are shown open, to the trace's end\n" +
+        "note 1 1 zone ends have no beginning: left out\n" +
+        "note 1 2 allocation events are not shown one by one: the memory view says what is still allocated at the end\n" +
+        "note 1 1 events of other kinds (flows, async, samples) are not read\n" +
+        "note 2 1 entries of the event list are not objects: left out\n");
+}
+
+fun testATraceOfNamesOnlyHasNoTimes() {
+    eq(dump(one("{\"traceEvents\":[{\"ph\":\"M\",\"pid\":1,\"tid\":7,\"ts\":5,\"name\":\"thread_name\",\"args\":{\"name\":\"main\"}}]}")),
+        "thread 1:7 main\n" +
+        "trace clock 1 from 0 to 5\n");
+}
+
+fun testATracesOwnDataAndLiveAllocationsStopAtTheirBounds() {
+    var other = "";
+    for (k in 0..70) { other = other + "\"k" + str(k) + "\":" + str(k) + ","; }
+    var live = "";
+    for (k in 0..501) { live = live + "{\"zone\":\"z" + str(k) + "\",\"bytes\":1,\"count\":1},"; }
+    const bag = one("{\"otherData\":{" + other + "\"end\":0},\"memory\":[" + live + "0],\"traceEvents\":[]}");
+    eqi(bag.facts.length, 64);
+    eq(bag.facts[63].key, "k63");
+    eqi(bag.memory.length, 500);
+    eq(bag.memory[499].label, "z499");
+}

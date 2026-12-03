@@ -1,0 +1,115 @@
+include model as m;
+include reader as r;
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+fun dump(bag: m.Bag): String {
+    var out = "";
+    for (l in bag.logs) {
+        var timed = "-";
+        if (l.timed) { timed = str(l.time); }
+        out = out + str(l.file) + ":" + str(l.line) + " " + timed + " " + m.levelName(l.level) + " <" + l.cat + "> <" + l.thread + "> [" + l.text + "] " + str(l.otherFile) + "\n";
+    }
+    for (f in bag.files) { out = out + f.kind + " clock " + str(f.state[0]) + " end " + str(f.state[3]) + "\n"; }
+    for (n in bag.notes) { out = out + "note " + str(n.level) + " " + n.text + " @" + str(n.file) + ":" + str(n.line) + "\n"; }
+    return out;
+}
+
+fun one(name: String, text: String): m.Bag {
+    var names: List<String> = [name];
+    var texts: List<String> = [text];
+    return r.readAll(names, texts);
+}
+
+fun testTextLinesAreReadInEveryUsualShape() {
+    const bag = one("logs.txt", "loose first\nWARN: second loose\n14:00:00.000 (W) paren\n[14:00:01.000 WARN] in brackets\n14:00:02.000 ERROR\n14:00:03.000 error: boom\n14:00:04.000 WARN| piped\n14:00:05.000 [] [net] empty bracket\n\n[14:00:06.000] x\n14:00:07.000 [E] [7] [net] [more] text\n14:00:08.000 - dashed\n14:00:09.000 I saw\n  at somewhere\n14:00:10.000 <info> angle\n14:00:11.000 [render] [W] [12] swapped\n");
+    eq(dump(bag),
+        "0:1 -  <> <> [loose first] -1\n" +
+        "0:2 - warning <> <> [second loose] -1\n" +
+        "0:3 50400000000 warning <> <> [paren] -1\n" +
+        "0:4 50401000000 warning <> <> [in brackets] -1\n" +
+        "0:5 50402000000 error <> <> [] -1\n" +
+        "0:6 50403000000 error <> <> [boom] -1\n" +
+        "0:7 50404000000 warning <> <> [piped] -1\n" +
+        "0:8 50405000000  <net> <> [empty bracket] -1\n" +
+        "0:10 50406000000  <> <> [x] -1\n" +
+        "0:11 50407000000 error <net> <7> [[more] text] -1\n" +
+        "0:12 50408000000  <> <> [dashed] -1\n" +
+        "0:13 50409000000  <> <> [I saw\n  at somewhere] -1\n" +
+        "0:15 50410000000 info <> <> [angle] -1\n" +
+        "0:16 50411000000 warning <render> <12> [swapped] -1\n" +
+        "logs clock 2 end 50411000000\n" +
+        "note 1 2 lines have no time and follow no timed line: kept without one @0:0\n");
+}
+
+fun testALineWithoutATimeNeverJoinsAnotherFilesLine() {
+    var names: List<String> = ["a.log", "b.log"];
+    var texts: List<String> = ["14:00:00.000 [E] first file\n", "continuation of nothing\n14:00:01.000 [W] a\n14:00:02.000 [W] b\n14:00:03.000 [W] c\n"];
+    eq(dump(r.readAll(names, texts)),
+        "0:1 50400000000 error <> <> [first file] -1\n" +
+        "1:1 -  <> <> [continuation of nothing] -1\n" +
+        "1:2 50401000000 warning <> <> [a] -1\n" +
+        "1:3 50402000000 warning <> <> [b] -1\n" +
+        "1:4 50403000000 warning <> <> [c] -1\n" +
+        "logs clock 2 end 50400000000\n" +
+        "logs clock 2 end 50403000000\n" +
+        "note 1 1 line has no time and follows no timed line: kept without one @1:0\n");
+}
+
+fun testAJsonLogsTimeAndLevelAreReadWhateverTheirUnit() {
+    // Seconds from the start, then seconds, milliseconds, microseconds and nanoseconds since 1970, at the sizes
+    // where one becomes the other; levels as the engine and as pino count them.
+    eq(dump(one("j.ndjson", "{\"time\":100000000,\"msg\":\"a\",\"level\":20}\n\n{\"time\":99999999,\"msg\":\"b\",\"level\":0}\n{\"time\":100000000000,\"msg\":\"c\",\"level\":1}\n{\"time\":100000000000000,\"msg\":\"d\",\"level\":2}\n{\"time\":1796306400123456789,\"msg\":\"e\",\"level\":3}\n{\"time\":-5,\"msg\":\"f\",\"level\":-1}\n{\"time\":1796306400,\"level\":10,\"err\":\"boom\"}\n{\"time\":1796306400,\"level\":30,\"msg\":\"m\",\"err\":{\"message\":\"inner\"}}\n{\"time\":1796306400.5,\"level\":40,\"msg\":\"m\",\"logger\":\"net\",\"tid\":7}\n{\"time\":1796306400123,\"level\":50,\"msg\":\"ms\"}\n{\"time\":1796306400123456,\"level\":\"warn\",\"msg\":\"us\"}\n")),
+        "0:1 100000000000000 debug <> <> [a] -1\n" +
+        "0:3 99999999000000 debug <> <> [b] -1\n" +
+        "0:4 100000000000000 info <> <> [c] -1\n" +
+        "0:5 100000000000000 warning <> <> [d] -1\n" +
+        "0:6 1796306400123456 error <> <> [e] -1\n" +
+        "0:7 -  <> <> [f] -1\n" +
+        "0:8 1796306400000000 debug <> <> [boom] -1\n" +
+        "0:9 1796306400000000 info <> <> [m: inner] -1\n" +
+        "0:10 1796306400500000 warning <net> <7> [m] -1\n" +
+        "0:11 1796306400123000 error <> <> [ms] -1\n" +
+        "0:12 1796306400123456 warning <> <> [us] -1\n" +
+        "json-logs clock 3 end 1796306400500000\n");
+}
+
+fun testAListOfEntriesKeepsItsLatestTimeAndSaysWhatIsNotAnEntry() {
+    eq(dump(one("l.json", "[{\"ts\":5,\"msg\":\"late\"},{\"ts\":3,\"msg\":\"early\"},7,{\"msg\":\"untimed\"}]")),
+        "0:1 5000000  <> <> [late] -1\n" +
+        "0:1 3000000  <> <> [early] -1\n" +
+        "0:1 -  <> <> [untimed] -1\n" +
+        "json-logs clock 1 end 5000000\n" +
+        "note 2 1 entries of the list are not objects: left out @0:0\n");
+    eq(dump(one("n.ndjson", "{\"ts\":5,\"msg\":\"late\"}\n{\"ts\":3,\"msg\":\"early\"}\n{\"msg\":\"untimed\"}\n")),
+        "0:1 5000000  <> <> [late] -1\n" +
+        "0:2 3000000  <> <> [early] -1\n" +
+        "0:3 -  <> <> [untimed] -1\n" +
+        "json-logs clock 1 end 5000000\n");
+}
+
+fun testAnObjectIsALogEntryWithAMessageOrALevelAndATime() {
+    eq(one("o.json", "{\"level\":\"info\",\"x\":1}").files[0].kind, "unknown");
+    eq(one("o.json", "{\"ts\":5,\"x\":1}").files[0].kind, "unknown");
+    eq(dump(one("o.json", "{\"level\":\"info\",\"ts\":5}")), "0:1 5000000 info <> <> [] -1\njson-logs clock 1 end 5000000\n");
+}
+
+fun testWhatFollowsALevelOrABracketNeedsNoSpace() {
+    eq(dump(one("logs.txt", "14:00:00.000 WARN|piped\n[14:00:01.000]x\n14:00:02.000 [E] [0] [net] thread nought\n14:00:03.000 error:boom\n")),
+        "0:1 50400000000 warning <> <> [piped] -1\n" +
+        "0:2 50401000000  <> <> [x] -1\n" +
+        "0:3 50402000000 error <net> <0> [thread nought] -1\n" +
+        "0:4 50403000000 error <> <> [boom] -1\n" +
+        "logs clock 2 end 50403000000\n");
+}
+
+fun testALineThatIsNotJsonAmongJsonLinesIsKeptWithoutATime() {
+    eq(dump(one("j.ndjson", "{\"ts\":5,\"msg\":\"a\",\"level\":5}\nplain text\n{\"ts\":6,\"msg\":\"b\",\"level\":9}\n{\"ts\":7,\"msg\":\"c\",\"level\":3}\n")),
+        "0:1 5000000 error <> <> [a] -1\n" +
+        "0:2 -  <> <> [plain text] -1\n" +
+        "0:3 6000000 error <> <> [b] -1\n" +
+        "0:4 7000000 error <> <> [c] -1\n" +
+        "json-logs clock 1 end 7000000\n" +
+        "note 2 1 line is not a JSON object (line 2): kept as text @0:2\n");
+}

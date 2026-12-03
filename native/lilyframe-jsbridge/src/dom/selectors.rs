@@ -350,13 +350,6 @@ impl<'a> Parser<'a> {
                 if self.peek() == Some('|') && self.s.get(self.i + 1) != Some(&'=') {
                     // ns|name: querySelector declares no namespace prefix, so a named one makes the selector invalid.
                     return Err(());
-                    let name = if self.peek() == Some('*') {
-                        self.i += 1;
-                        None
-                    } else {
-                        Some(self.ident()?)
-                    };
-                    c.tag = name;
                 } else {
                     c.tag = Some(name);
                 }
@@ -394,7 +387,7 @@ impl<'a> Parser<'a> {
                     }
                     c.ids.push(id);
                 }
-                Some('.') | Some('[') | Some('#') if self.pseudo_element => return Err(()),
+                Some('.') | Some('[') if self.pseudo_element => return Err(()),
                 Some('.') => {
                     self.i += 1;
                     c.classes.push(self.ident()?);

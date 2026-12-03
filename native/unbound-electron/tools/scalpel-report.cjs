@@ -342,7 +342,7 @@ function textOf(report, { rows = 12 } = {}) {
     return list.length ? `  [${list.slice(0, 4).join(', ')}${list.length > 4 ? ', …' : ''}]` : '';
   };
   out.push(`${report.title}${report.subtitle ? ` (${report.subtitle})` : ''}`);
-  for (const f of report.files) out.push(`  ${f.name}: ${f.kind}, ${f.lines} lines`);
+  for (const f of report.files) out.push(`  ${f.name}: ${f.kind}, ${f.lines} ${f.lines === 1 ? 'line' : 'lines'}`);
   for (const n of report.notes) out.push(`  ${n.level}: ${report.files[n.file] ? `${report.files[n.file].name}: ` : ''}${n.text}`);
   for (const section of report.sections) {
     out.push('', section.title);

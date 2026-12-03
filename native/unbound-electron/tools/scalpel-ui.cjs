@@ -1773,20 +1773,31 @@ function openTracy(s) {
 }
 
 /** A window of the capture asked for: from and to in microseconds, kept within the capture and no narrower than 20 µs. */
+/**
+ * The window a key or a press acts on: the one asked for last while its answer is on its way (`want`), else the one
+ * drawn. Keys pressed faster than windows are read each start from where the one before them goes, not from what
+ * is still on the screen.
+ */
+function tracyAim(s) {
+  const screen = here(s);
+  // (Nothing on its way: a window asked for and never answered, its read having failed, is forgotten.)
+  return screen.want && s.busy > 0 ? { ...screen.window, from: screen.want.from, to: screen.want.to } : screen.window;
+}
+
 function tracyWindow(s, from, to) {
   const screen = here(s);
-  const w = screen.window;
+  const w = tracyAim(s);
   // (Already at the narrowest: zooming in further asks for nothing.)
   if (to - from < 20 && w.to - w.from <= 20) return s;
   const span = Math.max(20, Math.min(w.last - w.first, to - from));
   const a = clamp(from, w.first, Math.max(w.first, w.last - span));
   if (a === w.from && a + span === w.to) return s;
-  return ask({ ...s, busy: s.busy + 1 }, { kind: 'tracy-window', paths: screen.paths, from: a, to: a + span });
+  return ask(patchHere({ ...s, busy: s.busy + 1 }, { want: { from: a, to: a + span } }), { kind: 'tracy-window', paths: screen.paths, from: a, to: a + span });
 }
 
 function tracyKey(s, key) {
   const screen = here(s);
-  const w = screen.window;
+  const w = tracyAim(s);
   if (key === 'escape' && (screen.sel || screen.picked)) return patchHere(s, { sel: null, picked: null });
   if (BACK.has(key)) return pop(s);
   if (key === 'o') return ask({ ...s, message: null }, { kind: 'open-report', compareWith: null });
@@ -1823,7 +1834,9 @@ function onTracy(s, e) {
     if (screen.name !== 'tracy' || !e.window || !Array.isArray(e.window.blocks) || JSON.stringify(e.paths) !== JSON.stringify(screen.paths)) return next;
     // (A part of a capture read again knows only its own ends: the capture's are the first window's.)
     const window = e.window.part ? { ...e.window, first: screen.window.first, last: screen.window.last } : e.window;
-    return patchHere(next, { window, picked: null });
+    // (The window asked for last is still on its way while this one is an earlier answer.)
+    const want = screen.want && e.from === screen.want.from && e.to === screen.want.to ? null : screen.want || null;
+    return patchHere(next, { window, picked: null, want });
   }
   if (screen.name !== 'tracy') return s;
   const w = screen.window;
@@ -1959,7 +1972,7 @@ function reportScreen(s, v) {
     compared: screen.compared,
     // (The example says so, with how to show one's own files in its place.)
     example: screen.example ? { label: tr('Example'), hint: tr('This is an example, not your data. Open a trace, logs or a black box report (o), or give its path on the command line.') } : null,
-    labels: { lines: tr('lines') },
+    labels: { lines: tr('lines'), line: tr('line') },
     files: r.files.map((f) => ({ name: f.name, kind: f.kind, size: f.size, lines: f.lines })),
     notes: r.notes.map((n) => ({ level: n.level, text: n.text, ...refView(screen, n) })),
     sections: r.sections.map((section) => ({
@@ -3424,7 +3437,7 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
     case 'tracy-window':
       require('./scalpel-report.cjs')
         .window(effect.paths, effect.from, effect.to)
-        .then((window) => dispatch({ type: 'tracy-window', window, paths: effect.paths }), failed('report'));
+        .then((window) => dispatch({ type: 'tracy-window', window, paths: effect.paths, from: effect.from, to: effect.to }), failed('report'));
       break;
     case 'open-report':
       // (The window asks for the files with the system's dialog (scalpel-window/main.cjs); a terminal has none.)

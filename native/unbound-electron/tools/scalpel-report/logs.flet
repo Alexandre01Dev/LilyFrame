@@ -46,7 +46,7 @@ fun levelAt(text: String, from: Int, to: Int): List<Int> {
     }
     if (level != m.UNKNOWN() && closer == "" && (after == " " || after == ":" || after == "\t" || after == "|" || after == "]" || j >= to)) {
         var next = j;
-        if (after == ":" || after == "|") { next = j + 1; }
+        if (after == ":" || after == "|" || after == "]") { next = j + 1; }
         out.add(level);
         out.add(next);
         return out;
@@ -153,7 +153,7 @@ export fun readTextLogs(bag: m.Bag, doc: s.Doc, file: Int) {
             const word = bracketAt(text, i, to);
             if (word.length == 0) { break; }
             const inside = t.slice(text, word[0], word[1]);
-            if (thread == "" && inside.length > 0 && t.digits(inside, 0, inside.length) > 0 && str(t.digits(inside, 0, inside.length)) == inside) {
+            if (thread == "" && inside.length > 0 && t.digits(inside, 0, inside.length) >= 0 && str(t.digits(inside, 0, inside.length)) == inside) {
                 thread = inside;
             } else if (cat == "") {
                 cat = t.clip(inside, m.MAX_NAME());
@@ -167,7 +167,8 @@ export fun readTextLogs(bag: m.Bag, doc: s.Doc, file: Int) {
     }
     clocked(bag, file, clock, last);
     if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_LOGS()) + " log lines: the rest is not read", file, 0); }
-    if (untimed > 0) { m.note(bag, m.INFO(), str(untimed) + " lines have no time and follow no timed line: kept without one", file, 0); }
+    if (untimed == 1) { m.note(bag, m.INFO(), "1 line has no time and follows no timed line: kept without one", file, 0); }
+    if (untimed > 1) { m.note(bag, m.INFO(), str(untimed) + " lines have no time and follow no timed line: kept without one", file, 0); }
 }
 
 /// A JSON log's time: a text written as a date or a clock, or a number (seconds, milliseconds, microseconds or
@@ -198,12 +199,14 @@ fun timeOf(doc: s.Doc, v: Int): List<Int> {
         } else if (seconds < 100000000000000) {
             out.add(m.DATED());
             out.add(s.numberOf(doc, v, 3));
-        } else if (seconds < 100000000000000000) {
+        } else if (seconds < t.MAX()) {
             out.add(m.DATED());
             out.add(seconds);
         } else {
+            // Nanoseconds are past what a whole number is read up to: read as microseconds, their last three
+            // digits dropped.
             out.add(m.DATED());
-            out.add(seconds / 1000);
+            out.add(s.numberOf(doc, v, 0 - 3));
         }
         return out;
     }
@@ -320,5 +323,6 @@ export fun readJsonLines(bag: m.Bag, doc: s.Doc, file: Int) {
     clocked(bag, file, clock, last);
     if (stopped != "") { m.note(bag, m.WARN(), stopped, file, 0); }
     if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_LOGS()) + " log lines: the rest is not read", file, 0); }
-    if (notJson > 0) { m.note(bag, m.WARN(), str(notJson) + " lines are not a JSON object (the first: line " + str(firstBad) + "): kept as text", file, firstBad); }
+    if (notJson == 1) { m.note(bag, m.WARN(), "1 line is not a JSON object (line " + str(firstBad) + "): kept as text", file, firstBad); }
+    if (notJson > 1) { m.note(bag, m.WARN(), str(notJson) + " lines are not a JSON object (the first: line " + str(firstBad) + "): kept as text", file, firstBad); }
 }

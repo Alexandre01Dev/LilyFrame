@@ -299,7 +299,7 @@ test('malformed and hostile JSON leaves a note that says what and where', async 
   // Text that only looks like something: an escape cut, a lone surrogate, a huge number as a time.
   const logs = await reportOf('l', '{"level":"error","msg":"a\\ud83d b \\u00e9 \\q","time":1e99}\n{"level":"warn","msg":"\\u12"}\n{"msg":');
   assert.deepEqual(table(logs, 'messages', 'Messages').rows.map((x) => x.cells[1]), ['a\ufffd b é \\q', '\\u12']);
-  assert.match(notes(logs).join('|'), /1 lines are not a JSON object \(the first: line 3\): kept as text/);
+  assert.match(notes(logs).join('|'), /1 line is not a JSON object \(line 3\): kept as text/);
   // A byte order mark before the first line (some programs write one) hides neither a JSON line nor a text line.
   const marked = await reportOf('l', '\ufeff{"level":"error","msg":"first"}\n{"level":"warn","msg":"second"}\n');
   assert.deepEqual([kinds(marked), notes(marked), table(marked, 'messages', 'Messages').rows.map((x) => x.cells[1])], [['json-logs'], [], ['first', 'second']]);
@@ -346,12 +346,28 @@ test('sizes and counts are bounded: a huge file, a huge count, a huge line', asy
   r = JSON.parse(lib.read(['long.log'], [`12:00:01.000 [W] ${'w'.repeat(10000000)}\n`]));
   assert.equal(table(r, 'messages', 'Messages').rows[0].cells[1].length, 401, 'a message is cut');
   assert.ok(JSON.stringify(r).length < 20000, 'and the report stays small');
+  // More events than are kept, in events small enough that the values' own bound is not met first.
+  r = JSON.parse(lib.read(['small.json'], [`[${'{"ph":"X","ts":1},\n'.repeat(200001)}{"ph":"X","ts":2}]`]));
+  assert.ok(notes(r).some((n) => /^warning: more than 200000 trace events: the rest is not read$/.test(n)), notes(r).join('|'));
+  assert.match(said(r, 'zones')[0], /^200000 zones /);
+  // JSON logs past the bound, a line each and as one list; and lines whose values pass the reader's own bound.
+  r = JSON.parse(lib.read(['many.ndjson'], ['{"msg":"a","level":"error"}\n'.repeat(200001)]));
+  assert.ok(notes(r).includes('warning: more than 200000 log lines: the rest is not read'), notes(r).join('|'));
+  assert.match(said(r, 'messages')[0], /^200000 errors and 0 warnings in 200000 log lines, 1 different message\.$/);
+  r = JSON.parse(lib.read(['list.json'], [`[${'{"msg":"a","level":"error"},'.repeat(200001)}{"msg":"z"}]`]));
+  assert.ok(notes(r).includes('warning: more than 200000 log entries: the rest is not read'), notes(r).join('|'));
+  assert.match(said(r, 'messages')[0], /^200000 errors and 0 warnings in 200000 log lines, 1 different message\.$/);
+  r = JSON.parse(lib.read(['wide.ndjson'], ['{"msg":"a","level":"error","a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7}\n'.repeat(190000)]));
+  assert.ok(notes(r).some((n) => /^warning: the JSON holds more than 1500000 values/.test(n)), notes(r).join('|'));
+  assert.ok(!notes(r).some((n) => /not a JSON object/.test(n)), 'the lines past the bound are not called malformed');
+  const kept = Number(/^(\d+) errors/.exec(said(r, 'messages')[0])[1]);
+  assert.ok(kept > 100000 && kept < 190000, `${kept} lines kept`);
   // A million lines of nothing.
   r = JSON.parse(lib.read(['blank'], ['\n'.repeat(1500000)]));
   assert.ok(notes(r).some((n) => /more than 1000000 lines/.test(n)) && notes(r).some((n) => /the file is empty/.test(n)));
 });
 
-test('the host reads only regular files, within the bounds, and says what it left', async () => {
+test('the host reads only regular files, within the bounds, and says what it left', { skip: process.platform === 'win32' && 'needs /dev/zero, /proc and symbolic links' }, async () => {
   await withTemp(async (dir) => {
     fs.writeFileSync(path.join(dir, 'ok.log'), '12:00:00 ERROR boom\n');
     fs.mkdirSync(path.join(dir, 'inner'));
@@ -391,7 +407,7 @@ test('the host reads only regular files, within the bounds, and says what it lef
 test('a report\'s text for a terminal says each statement with where it comes from', async () => {
   const loaded = await reports.load([SLOW]);
   const text = reports.textOf(loaded.report, { rows: 2 });
-  assert.match(text, /^ScalpelSample — slow frame \(logs, black box summary, trace\)\n {2}\.frog-trace-report: black-box-marker, 1 lines\n/);
+  assert.match(text, /^ScalpelSample — slow frame \(logs, black box summary, trace\)\n {2}\.frog-trace-report: black-box-marker, 1 line\n/);
   assert.match(text, /\n {2}!! 2 errors and 6 warnings in 10 log lines, 2 different messages\. {2}\[logs\.txt:6\]\n/);
   assert.match(text, /\n {5}14:54:02\.628 \| 82\.1 ms \| compile water\.frag 70\.0 ms \(85 %\), 6\.0 MB allocated; outside any zone 9\.88 ms \(12 %\) {2}\[trace\.json:606, trace\.json:609\]\n/);
   assert.match(text, /\n {5}… 8 more rows\n {5}… 191 shorter frames are not listed\n/);
@@ -733,7 +749,7 @@ test('the time line is bounded whatever the capture holds: a block a column a ro
   assert.deepEqual(JSON.parse(lib.timeline(5, 9, 100)).rows, []);
 });
 
-test('a capture in Tracy\'s own form goes to the converter, bounded in time and in what it writes', async () => {
+test('a capture in Tracy\'s own form goes to the converter, bounded in time and in what it writes', { skip: process.platform === 'win32' && 'its stand-in converter is a script run by its first line' }, async () => {
   await withTemp(async (dir) => {
     // What a .tracy file starts with, whatever it is named; and what does not.
     const capture = path.join(dir, 'capture.bin');
@@ -864,6 +880,24 @@ test("the Tracy menu: its example, its views, zoom and move, a block's source, a
   assert.equal(ui.view(s).tracy.timeline.span, '20 µs');
   assert.equal(ui.update(s, '+'), s);
   s = await settle(ui.update(s, '0'));
+  // Keys pressed before the windows they ask for are read: each starts from where the one before it goes. Three
+  // times in is an eighth of the capture, not a half asked for three times; and a move then moves that eighth.
+  const whole = ui.view(s).tracy.timeline;
+  let fast = ui.update(ui.update(ui.update(ui.update(s, '+'), '+'), '+'), 'right');
+  const asked = fast.effects.filter((e) => e.kind === 'tracy-window');
+  assert.equal(asked.length, 4);
+  const spans = asked.map((e) => e.to - e.from);
+  assert.ok(spans[1] < spans[0] && spans[2] < spans[1] && spans[3] === spans[2], JSON.stringify(spans));
+  assert.ok(Math.abs(spans[0] / spans[2] - 4) < 0.01, JSON.stringify(spans));
+  assert.equal(asked[3].from - asked[2].from, Math.round(spans[2] / 4));
+  // The answers come in order: the screen ends on the last one, whatever was drawn on the way.
+  fast = { ...fast, effects: [] };
+  for (const effect of asked) fast = ui.update(fast, await got(effect));
+  assert.equal(fast.busy, s.busy);
+  assert.notEqual(ui.view(fast).tracy.timeline.span, whole.span);
+  assert.equal(ui.update(ui.update(fast, '+'), '-').effects.filter((e) => e.kind === 'tracy-window').length, 2);
+  s = await settle(ui.update(fast, '0'));
+  assert.equal(ui.view(s).tracy.timeline.whole, true);
   // The other views are the reader's sections; the time line is not sent with them.
   for (const [key, tab, ids] of [['2', 'frames', ['frames']], ['3', 'zones', ['zones']], ['4', 'memory', ['memory']], ['5', 'locks', ['locks']], ['6', 'messages', ['messages', 'timeline']], ['7', 'summary', ['summary']]]) {
     v = ui.view(ui.update(s, key));
