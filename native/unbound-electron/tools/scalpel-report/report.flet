@@ -1,0 +1,128 @@
+/// Scalpel's report reader: what an interpretation is made of, and its JSON.
+///
+/// An interpretation is sections ("summary", "frames", "zones", "memory", "messages", "timeline", "processes",
+/// "black-box", "compare"), each made of statements, tables and series. Every statement and every row says where it
+/// comes from: `refs`, files and lines. A view draws these three shapes and nothing else, so the same view draws
+/// every kind of report. `toJson` writes the whole as JSON for a host that is not Froglet.
+include std.json as json;
+include model as m;
+
+/// A sentence. `tone` is a level of model.flet: INFO for what is plain, WARN, ERROR, DEBUG for what is secondary.
+export record Statement { text: String, tone: Int, refs: List<m.Ref> }
+
+/// A table's row. `share` is a bar's length per thousand (-1: no bar), `depth` the row's indentation.
+export record Row { cells: List<String>, share: Int, tone: Int, depth: Int, refs: List<m.Ref> }
+
+/// A table: `numeric[i]` says column i holds figures (set to the right). `more` says what was left out ("" when
+/// nothing was).
+export record Table { title: String, columns: List<String>, numeric: List<Bool>, rows: List<Row>, more: String }
+
+/// A value over time: at most 120 points, times in microseconds on the report's time line, values in thousandths.
+export record Series { name: String, first: String, highest: String, last: String, change: String, times: List<Int>, values: List<Int>, refs: List<m.Ref> }
+
+export record Section { id: String, title: String, statements: List<Statement>, tables: List<Table>, series: List<Series> }
+
+/// A figure two reports are compared by. `unit`: 0 a count, 1 microseconds, 2 bytes, 3 thousandths.
+export record Metric { key: String, label: String, value: Int, unit: Int, source: m.Ref }
+
+/// A report read and interpreted. `pane` is a saved pane's view as JSON ("" when the report is not one).
+export record Report { title: String, subtitle: String, files: List<m.FileRead>, notes: List<m.Note>, sections: List<Section>, metrics: List<Metric>, pane: String }
+
+fun refsJson(refs: List<m.Ref>): String {
+    var out = "[";
+    for (i in 0..refs.length) {
+        if (i > 0) { out = out + ","; }
+        out = out + "{\"file\":" + str(refs[i].file) + ",\"line\":" + str(refs[i].line) + "}";
+    }
+    return out + "]";
+}
+
+fun textsJson(texts: List<String>): String {
+    var out = "[";
+    for (i in 0..texts.length) {
+        if (i > 0) { out = out + ","; }
+        out = out + json.quote(texts[i]);
+    }
+    return out + "]";
+}
+
+fun numbersJson(numbers: List<Int>): String {
+    var out = "[";
+    for (i in 0..numbers.length) {
+        if (i > 0) { out = out + ","; }
+        out = out + str(numbers[i]);
+    }
+    return out + "]";
+}
+
+fun boolsJson(flags: List<Bool>): String {
+    var out = "[";
+    for (i in 0..flags.length) {
+        if (i > 0) { out = out + ","; }
+        if (flags[i]) { out = out + "true"; } else { out = out + "false"; }
+    }
+    return out + "]";
+}
+
+fun sectionJson(section: Section): String {
+    var out = "{\"id\":" + json.quote(section.id) + ",\"title\":" + json.quote(section.title) + ",\"statements\":[";
+    for (i in 0..section.statements.length) {
+        const st = section.statements[i];
+        if (i > 0) { out = out + ","; }
+        out = out + "{\"text\":" + json.quote(st.text) + ",\"tone\":" + json.quote(m.levelName(st.tone)) + ",\"refs\":" + refsJson(st.refs) + "}";
+    }
+    out = out + "],\"tables\":[";
+    for (i in 0..section.tables.length) {
+        const table = section.tables[i];
+        if (i > 0) { out = out + ","; }
+        out = out + "{\"title\":" + json.quote(table.title) + ",\"columns\":" + textsJson(table.columns) + ",\"numeric\":" + boolsJson(table.numeric) + ",\"more\":" + json.quote(table.more) + ",\"rows\":[";
+        for (k in 0..table.rows.length) {
+            const row = table.rows[k];
+            if (k > 0) { out = out + ","; }
+            out = out + "{\"cells\":" + textsJson(row.cells) + ",\"share\":" + str(row.share) + ",\"tone\":" + json.quote(m.levelName(row.tone)) + ",\"depth\":" + str(row.depth) + ",\"refs\":" + refsJson(row.refs) + "}";
+        }
+        out = out + "]}";
+    }
+    out = out + "],\"series\":[";
+    for (i in 0..section.series.length) {
+        const series = section.series[i];
+        if (i > 0) { out = out + ","; }
+        out = out + "{\"name\":" + json.quote(series.name) + ",\"first\":" + json.quote(series.first) + ",\"highest\":" + json.quote(series.highest) + ",\"last\":" + json.quote(series.last) + ",\"change\":" + json.quote(series.change) +
+            ",\"times\":" + numbersJson(series.times) + ",\"values\":" + numbersJson(series.values) + ",\"refs\":" + refsJson(series.refs) + "}";
+    }
+    return out + "]}";
+}
+
+/// The report as JSON: {"version": 1, "title", "subtitle", "files": [{name, kind, size, lines}], "notes": [{level,
+/// text, file, line}], "sections": [{id, title, statements: [{text, tone, refs}], tables: [{title, columns, numeric,
+/// more, rows: [{cells, share, tone, depth, refs}]}], series: [{name, first, highest, last, change, times, values,
+/// refs}]}], "metrics": [{key, label, value, unit}], "pane": <a saved pane's view, or null>}. A ref is {file, line}:
+/// a place in "files" and a line from 1 (0: the file as a whole; file -1: no file).
+export fun toJson(report: Report): String {
+    var out = "{\"version\":1,\"title\":" + json.quote(report.title) + ",\"subtitle\":" + json.quote(report.subtitle) + ",\"files\":[";
+    for (i in 0..report.files.length) {
+        const f = report.files[i];
+        if (i > 0) { out = out + ","; }
+        out = out + "{\"name\":" + json.quote(f.name) + ",\"kind\":" + json.quote(f.kind) + ",\"size\":" + str(f.size) + ",\"lines\":" + str(f.lines) + "}";
+    }
+    out = out + "],\"notes\":[";
+    for (i in 0..report.notes.length) {
+        const n = report.notes[i];
+        if (i > 0) { out = out + ","; }
+        out = out + "{\"level\":" + json.quote(m.levelName(n.level)) + ",\"text\":" + json.quote(n.text) + ",\"file\":" + str(n.file) + ",\"line\":" + str(n.line) + "}";
+    }
+    out = out + "],\"sections\":[";
+    for (i in 0..report.sections.length) {
+        if (i > 0) { out = out + ","; }
+        out = out + sectionJson(report.sections[i]);
+    }
+    out = out + "],\"metrics\":[";
+    for (i in 0..report.metrics.length) {
+        const metric = report.metrics[i];
+        if (i > 0) { out = out + ","; }
+        out = out + "{\"key\":" + json.quote(metric.key) + ",\"label\":" + json.quote(metric.label) + ",\"value\":" + str(metric.value) + ",\"unit\":" + str(metric.unit) + "}";
+    }
+    out = out + "],\"pane\":";
+    if (report.pane == "") { out = out + "null"; } else { out = out + report.pane; }
+    return out + "}";
+}

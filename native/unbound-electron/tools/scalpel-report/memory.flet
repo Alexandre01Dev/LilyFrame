@@ -1,0 +1,124 @@
+/// Scalpel's report reader: FrogLight's memory outputs.
+///
+/// FROG_MEMORY_MAP=1 (native/froglight/src/memmap.rs) prints lines that start with "memmap:": a head line for each
+/// map ("memmap: <when>: private bytes 41.20 MB (the counter); committed private allocations 40.90 MB"), the
+/// private bytes at each stage of the start ("memmap:   private bytes when <stage>   12.30 MB"), then rows by owner
+/// ("memmap:   <what>   12.30 MB <note>"), indented under the row they detail. FROG_MEMORY_MAP_AT prints several
+/// maps in one run. FROG_HEAP_PROFILE=1 (heapprof.rs) prints "heap profile: 12.3 MB live in Rust allocations (peak
+/// 15.0), 190 samples alive…", then "  <size> MB  <crate or allocation site>" rows and "  one block of 512 KB: …".
+/// Both are often mixed with the program's other output: the other lines are left alone.
+include scan as s;
+include text as t;
+include model as m;
+
+export fun hasMemoryMap(text: String): Bool { return text.indexOf("memmap: ") >= 0; }
+
+export fun hasHeapProfile(text: String): Bool { return text.indexOf("heap profile: ") >= 0; }
+
+/// The megabytes written before the first " MB" at or after `from` in the line, in bytes; -1 when there are none.
+/// `found` receives [where the number starts, where " MB" ends].
+fun megabytes(line: String, from: Int, found: List<Int>): Int {
+    const rest = t.slice(line, from, line.length);
+    const at = rest.indexOf(" MB");
+    if (at <= 0) { return 0 - 1; }
+    var start = from + at;
+    while (start > from && (t.isDigit(line.substring(start - 1, 1)) || line.substring(start - 1, 1) == ".")) { start = start - 1; }
+    if (start == from + at) { return 0 - 1; }
+    found.clear();
+    found.add(start);
+    found.add(from + at + 3);
+    // Megabytes with their decimals, as bytes: thousandths of a megabyte times 1048576, over 1000.
+    const thousandths = t.scaled(line, start, from + at, 3);
+    return t.times(thousandths, 1048576) / 1000;
+}
+
+fun indentOf(line: String, from: Int): Int {
+    var i = from;
+    while (i < line.length && line.substring(i, 1) == " ") { i = i + 1; }
+    return i - from;
+}
+
+/// Reads the memory map and heap profile lines of a text into the bag, as file `file`.
+export fun readMemory(bag: m.Bag, doc: s.Doc, file: Int) {
+    const text = doc.text;
+    const lines = s.lineCount(doc);
+    var snapshot = 0 - 1;
+    var inHeap = false;
+    var full = false;
+    var found: List<Int> = [];
+    for (n in 1..(lines + 1)) {
+        const span = s.lineSpan(doc, n);
+        if (span[1] - span[0] > 4000) { continue; }
+        const line = t.slice(text, span[0], span[1]);
+        const map = line.indexOf("memmap: ");
+        if (bag.memory.length >= m.MAX_ROWS()) {
+            full = true;
+            break;
+        }
+        if (map >= 0) {
+            inHeap = false;
+            const body = t.slice(line, map + 7, line.length);
+            const indent = indentOf(body, 0);
+            const said = body.trim();
+            const counter = said.indexOf(": private bytes ");
+            if (indent == 1 && counter > 0) {
+                // A map's head line: its name, the counter, then what the allocations sum to.
+                snapshot = snapshot + 1;
+                const size = megabytes(said, counter, found);
+                var note = "";
+                if (size >= 0) { note = t.slice(said, found[1], said.length).trim(); }
+                bag.memory.add(m.MemoryRow(snapshot: snapshot, label: t.clip(t.slice(said, 0, counter), m.MAX_NAME()), size: t.abs(size), note: t.clip(note, 300), depth: 0, kind: "map", file: file, line: n));
+                continue;
+            }
+            if (snapshot < 0) { snapshot = 0; }
+            if (said.startsWith("private bytes when ")) {
+                const size = megabytes(said, 19, found);
+                if (size >= 0) {
+                    bag.memory.add(m.MemoryRow(snapshot: snapshot, label: t.clip(t.slice(said, 19, found[0]).trim(), m.MAX_NAME()), size: size, note: t.clip(t.slice(said, found[1], said.length).trim(), 300), depth: 1, kind: "stage", file: file, line: n));
+                }
+                continue;
+            }
+            const size = megabytes(said, 0, found);
+            if (size < 0) { continue; }
+            var depth = (indent - 1) / 2;
+            if (depth < 1) { depth = 1; }
+            bag.memory.add(m.MemoryRow(snapshot: snapshot, label: t.clip(t.slice(said, 0, found[0]).trim(), m.MAX_NAME()), size: size, note: t.clip(t.slice(said, found[1], said.length).trim(), 300), depth: depth, kind: "owner", file: file, line: n));
+            continue;
+        }
+        const heap = line.indexOf("heap profile: ");
+        if (heap >= 0) {
+            inHeap = true;
+            snapshot = snapshot + 1;
+            const said = t.slice(line, heap + 14, line.length);
+            var size = megabytes(said, 0, found);
+            if (size < 0) { size = 0; }
+            bag.memory.add(m.MemoryRow(snapshot: snapshot, label: "Rust heap, live", size: size, note: t.clip(said, 300), depth: 0, kind: "heap", file: file, line: n));
+            continue;
+        }
+        if (inHeap) {
+            // Rows are indented by two spaces; the first line that is not ends the profile.
+            if (!line.startsWith("  ")) {
+                inHeap = false;
+                continue;
+            }
+            const said = line.trim();
+            if (said.startsWith("one block of ")) {
+                const kb = said.indexOf(" KB: ");
+                if (kb > 13) {
+                    bag.memory.add(m.MemoryRow(snapshot: snapshot, label: t.clip(t.slice(said, kb + 5, said.length), m.MAX_NAME()), size: t.times(t.digits(said, 13, kb), 1024), note: "one block", depth: 1, kind: "block", file: file, line: n));
+                }
+                continue;
+            }
+            const size = megabytes(said, 0, found);
+            if (size < 0 || found[0] != 0) {
+                inHeap = false;
+                continue;
+            }
+            const what = t.slice(said, found[1], said.length).trim();
+            var kind = "crate";
+            if (what.indexOf("::") >= 0 || what.indexOf("  <-  ") >= 0) { kind = "site"; }
+            bag.memory.add(m.MemoryRow(snapshot: snapshot, label: t.clip(what, m.MAX_NAME()), size: size, note: "", depth: 1, kind: kind, file: file, line: n));
+        }
+    }
+    if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_ROWS()) + " memory rows: the rest is not read", file, 0); }
+}

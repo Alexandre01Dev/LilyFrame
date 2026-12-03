@@ -1,0 +1,169 @@
+/// Scalpel's report reader: Chrome trace events (the black box's trace.json, a Tracy capture's JSON export, a
+/// browser's or any tool's trace), in the object form ({"traceEvents": [...]}) and the array form ([...]).
+///
+/// Read: complete zones (ph X), zones begun and ended (B, E), instants (i, I, R), counters (C) and names (M).
+/// Other phases are counted and said. Times are microseconds, as the format has them; their decimals are dropped.
+include scan as s;
+include text as t;
+include model as m;
+
+fun text(doc: s.Doc, v: Int): String { return s.textOf(doc, v, m.MAX_NAME()); }
+
+fun whole(doc: s.Doc, v: Int): Int {
+    const n = s.numberOf(doc, v, 0);
+    if (n < 0) { return 0; }
+    return n;
+}
+
+/// Whether a root value is a trace: an object with a traceEvents array, or an array whose first element is an
+/// object with a "ph".
+export fun isTrace(doc: s.Doc, root: Int): Bool {
+    if (s.isObject(doc, root)) { return s.isArray(doc, s.member(doc, root, "traceEvents")); }
+    if (s.isArray(doc, root)) {
+        const first = s.firstOf(doc, root);
+        return s.isObject(doc, first) && s.member(doc, first, "ph") >= 0;
+    }
+    return false;
+}
+
+/// Reads a trace's events into the bag, as file `file`.
+export fun readTrace(bag: m.Bag, doc: s.Doc, root: Int, file: Int) {
+    var events = root;
+    if (s.isObject(doc, root)) {
+        events = s.member(doc, root, "traceEvents");
+        const other = s.member(doc, root, "otherData");
+        var o = s.firstOf(doc, other);
+        var kept = 0;
+        while (o >= 0 && kept < 64) {
+            const kind = s.kindOf(doc, o);
+            if (kind != s.OBJECT() && kind != s.ARRAY()) {
+                bag.facts.add(m.Fact(section: "", key: s.nameOf(doc, o, m.MAX_NAME()), value: s.textOf(doc, o, 400), file: file, line: s.lineAt(doc, o)));
+                kept = kept + 1;
+            }
+            o = s.nextOf(doc, o);
+        }
+    }
+    // Zones begun and not yet ended, by thread: each thread's list holds places in the begun* lists.
+    var stacks: Map<String, List<Int>> = {};
+    var begunName: List<String> = [];
+    var begunCat: List<String> = [];
+    var begunTs: List<Int> = [];
+    var begunLine: List<Int> = [];
+    var begunPid: List<Int> = [];
+    var begunTid: List<Int> = [];
+    var begunDone: List<Bool> = [];
+    var skipped = 0;
+    var unmatched = 0;
+    var notObjects = 0;
+    var full = false;
+    var lastTs = 0;
+    var e = s.firstOf(doc, events);
+    while (e >= 0) {
+        const ev = e;
+        e = s.nextOf(doc, e);
+        if (!s.isObject(doc, ev)) {
+            notObjects = notObjects + 1;
+            continue;
+        }
+        if (m.events(bag) >= m.MAX_EVENTS()) {
+            full = true;
+            break;
+        }
+        const ph = s.textOf(doc, s.member(doc, ev, "ph"), 4);
+        const line = s.lineAt(doc, ev);
+        const pid = whole(doc, s.member(doc, ev, "pid"));
+        const tid = whole(doc, s.member(doc, ev, "tid"));
+        const ts = whole(doc, s.member(doc, ev, "ts"));
+        const args = s.member(doc, ev, "args");
+        if (ts > lastTs) { lastTs = ts; }
+        if (ph == "X") {
+            const dur = whole(doc, s.member(doc, ev, "dur"));
+            if (t.add(ts, dur) > lastTs) { lastTs = t.add(ts, dur); }
+            bag.spans.add(m.Span(name: text(doc, s.member(doc, ev, "name")), cat: text(doc, s.member(doc, ev, "cat")), pid: pid, tid: tid, ts: ts, dur: dur,
+                alloc: whole(doc, s.member(doc, args, "alloc_bytes")), open: s.kindOf(doc, s.member(doc, args, "open")) == s.TRUE(), file: file, line: line));
+        } else if (ph == "B") {
+            const key = str(pid) + ":" + str(tid);
+            if (!stacks.containsKey(key)) {
+                var fresh: List<Int> = [];
+                stacks.set(key, fresh);
+            }
+            if (begunName.length < m.MAX_EVENTS()) {
+                stacks[key].add(begunName.length);
+                begunName.add(text(doc, s.member(doc, ev, "name")));
+                begunCat.add(text(doc, s.member(doc, ev, "cat")));
+                begunTs.add(ts);
+                begunLine.add(line);
+                begunPid.add(pid);
+                begunTid.add(tid);
+                begunDone.add(false);
+            }
+        } else if (ph == "E") {
+            const key = str(pid) + ":" + str(tid);
+            if (!stacks.containsKey(key) || stacks[key].length == 0) {
+                unmatched = unmatched + 1;
+            } else {
+                const b = stacks[key].pop();
+                begunDone[b] = true;
+                var dur = ts - begunTs[b];
+                if (dur < 0) { dur = 0; }
+                bag.spans.add(m.Span(name: begunName[b], cat: begunCat[b], pid: pid, tid: tid, ts: begunTs[b], dur: dur, alloc: 0, open: false, file: file, line: begunLine[b]));
+            }
+        } else if (ph == "i" || ph == "I" || ph == "R") {
+            const cat = text(doc, s.member(doc, ev, "cat"));
+            const name = text(doc, s.member(doc, ev, "name"));
+            const level = s.member(doc, args, "level");
+            if (cat == "log" || level >= 0) {
+                if (bag.logs.length < m.MAX_LOGS()) {
+                    var said = s.textOf(doc, s.member(doc, args, "text"), m.MAX_TEXT());
+                    if (said == "") { said = name; }
+                    bag.logs.add(m.Log(time: ts, timed: true, level: m.levelOf(s.textOf(doc, level, 16)), cat: cat, thread: str(tid), text: said, file: file, line: line, otherFile: 0 - 1, otherLine: 0));
+                }
+            } else {
+                bag.marks.add(m.Mark(name: name, cat: cat, detail: s.textOf(doc, s.member(doc, args, "detail"), 400), pid: pid, tid: tid, ts: ts, file: file, line: line));
+            }
+        } else if (ph == "C") {
+            const name = text(doc, s.member(doc, ev, "name"));
+            var a = s.firstOf(doc, args);
+            var series = 0;
+            while (a >= 0 && series < 8) {
+                if (s.numeric(doc, a) && m.events(bag) < m.MAX_EVENTS()) {
+                    const part = s.nameOf(doc, a, m.MAX_NAME());
+                    var label = name;
+                    if (part != "value" && part != name) { label = name + "." + part; }
+                    bag.points.add(m.Point(name: label, ts: ts, value: s.numberOf(doc, a, 3), file: file, line: line));
+                    series = series + 1;
+                }
+                a = s.nextOf(doc, a);
+            }
+        } else if (ph == "M") {
+            const what = s.textOf(doc, s.member(doc, ev, "name"), 40);
+            const named = text(doc, s.member(doc, args, "name"));
+            if (what == "thread_name" && bag.threads.length < 4096) {
+                bag.threads.add(m.Thread(pid: pid, tid: tid, name: named, file: file, line: line));
+            } else if (what == "process_name" && named != "") {
+                bag.facts.add(m.Fact(section: "", key: "process", value: named, file: file, line: line));
+            }
+        } else {
+            skipped = skipped + 1;
+        }
+    }
+    // A zone begun and never ended lasts to the trace's end, and says it is open.
+    var left = 0;
+    for (b in 0..begunName.length) {
+        if (!begunDone[b] && m.events(bag) < m.MAX_EVENTS()) {
+            var dur = lastTs - begunTs[b];
+            if (dur < 0) { dur = 0; }
+            bag.spans.add(m.Span(name: begunName[b], cat: begunCat[b], pid: begunPid[b], tid: begunTid[b], ts: begunTs[b], dur: dur, alloc: 0, open: true, file: file, line: begunLine[b]));
+            left = left + 1;
+        }
+    }
+    if (file >= 0 && file < bag.files.length) {
+        bag.files[file].state[0] = m.RELATIVE();
+        bag.files[file].state[3] = lastTs;
+    }
+    if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_EVENTS()) + " trace events: the rest is not read", file, s.lineAt(doc, e)); }
+    if (left > 0) { m.note(bag, m.INFO(), str(left) + " zones begin and never end: they are shown open, to the trace's end", file, 0); }
+    if (unmatched > 0) { m.note(bag, m.INFO(), str(unmatched) + " zone ends have no beginning: left out", file, 0); }
+    if (skipped > 0) { m.note(bag, m.INFO(), str(skipped) + " events of other kinds (flows, async, samples) are not read", file, 0); }
+    if (notObjects > 0) { m.note(bag, m.WARN(), str(notObjects) + " entries of the ev list are not objects: left out", file, 0); }
+}

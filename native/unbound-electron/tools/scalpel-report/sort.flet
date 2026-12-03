@@ -1,0 +1,57 @@
+/// Scalpel's report reader: ordering. Froglet compares numbers only, so what is ordered is a list of places by a
+/// list of numbers; nothing recursive, stable.
+
+/// The places 0..keys.length ordered by their key, smallest first (largest first when `descending`); places with
+/// equal keys keep their order.
+export fun order(keys: List<Int>, descending: Bool): List<Int> {
+    const n = keys.length;
+    var from: List<Int> = [];
+    var into: List<Int> = [];
+    for (i in 0..n) {
+        from.add(i);
+        into.add(i);
+    }
+    var width = 1;
+    while (width < n) {
+        var lo = 0;
+        while (lo < n) {
+            var mid = lo + width;
+            if (mid > n) { mid = n; }
+            var hi = lo + 2 * width;
+            if (hi > n) { hi = n; }
+            var a = lo;
+            var b = mid;
+            var k = lo;
+            while (k < hi) {
+                var takeA = b >= hi;
+                if (a < mid && b < hi) {
+                    if (descending) { takeA = keys[from[a]] >= keys[from[b]]; } else { takeA = keys[from[a]] <= keys[from[b]]; }
+                }
+                if (takeA) {
+                    into[k] = from[a];
+                    a = a + 1;
+                } else {
+                    into[k] = from[b];
+                    b = b + 1;
+                }
+                k = k + 1;
+            }
+            lo = hi;
+        }
+        const swap = from;
+        from = into;
+        into = swap;
+        width = width * 2;
+    }
+    return from;
+}
+
+/// The value at a share (per thousand) of an ascending list: its median at 500, its last at 1000. 0 when empty.
+export fun quantile(ascending: List<Int>, perThousand: Int): Int {
+    const n = ascending.length;
+    if (n == 0) { return 0; }
+    var at = (n - 1) * perThousand / 1000;
+    if (at < 0) { at = 0; }
+    if (at >= n) { at = n - 1; }
+    return ascending[at];
+}

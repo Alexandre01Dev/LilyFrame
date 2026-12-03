@@ -1,0 +1,157 @@
+/// Scalpel's report reader: what is read from files, as typed values.
+///
+/// Times are microseconds. A trace's are counted from its own start; a log's are a time of day or a full date. Each
+/// file says which (`clock`), and `offset` is what brings its times onto the report's time line once the files are
+/// tied together (reader.flet). Every value keeps the file and the line it was read from.
+
+// ---- Bounds. Past one, the reading stops there and a note says so. ----
+
+/// Characters in one file.
+export fun MAX_FILE(): Int { return 33554432; }
+/// Files in one report.
+export fun MAX_FILES(): Int { return 64; }
+/// Characters in all the files of one report.
+export fun MAX_TOTAL(): Int { return 67108864; }
+/// Trace events kept (spans, instants and counter values together).
+export fun MAX_EVENTS(): Int { return 200000; }
+/// Log lines kept.
+export fun MAX_LOGS(): Int { return 200000; }
+/// Characters kept of a log line's text.
+export fun MAX_TEXT(): Int { return 2000; }
+/// Characters kept of a name (a zone, a category, a thread, a key).
+export fun MAX_NAME(): Int { return 200; }
+/// Notes kept.
+export fun MAX_NOTES(): Int { return 200; }
+/// Rows kept of a memory map, a heap profile or a list of processes.
+export fun MAX_ROWS(): Int { return 5000; }
+
+// ---- Clocks. ----
+
+export fun NO_CLOCK(): Int { return 0; }
+/// Microseconds from the file's own start.
+export fun RELATIVE(): Int { return 1; }
+/// A time of day, no date.
+export fun TIME_OF_DAY(): Int { return 2; }
+/// Microseconds since 1970.
+export fun DATED(): Int { return 3; }
+
+// ---- Levels (a log's, a note's, a statement's tone). ----
+
+export fun UNKNOWN(): Int { return 0 - 1; }
+export fun DEBUG(): Int { return 0; }
+export fun INFO(): Int { return 1; }
+export fun WARN(): Int { return 2; }
+export fun ERROR(): Int { return 3; }
+
+/// Where a statement comes from: a file (its place in the report's files) and a line from 1 (0: the file as a whole).
+export record Ref { file: Int, line: Int }
+
+/// Something the reader says about a file: what it could not read, where it stopped.
+export record Note { level: Int, text: String, file: Int, line: Int }
+
+/// A file given to the reader. `kind` is what its content was recognised as: "trace", "logs", "json-logs",
+/// "black-box-summary", "black-box-marker", "scalpel-export", "memory-map", "heap-profile", "window-stats" or
+/// "unknown". `state` holds [clock, offset, tied (1 when the offset was found), the time the file's times end at].
+export record FileRead { name: String, kind: String, size: Int, lines: Int, state: List<Int> }
+
+/// A zone of a trace: something that began and ended on a thread.
+export record Span { name: String, cat: String, pid: Int, tid: Int, ts: Int, dur: Int, alloc: Int, open: Bool, file: Int, line: Int }
+
+/// An instant of a trace: a marker.
+export record Mark { name: String, cat: String, detail: String, pid: Int, tid: Int, ts: Int, file: Int, line: Int }
+
+/// A counter's value at a time, in thousandths.
+export record Point { name: String, ts: Int, value: Int, file: Int, line: Int }
+
+/// A log line. `time` is read on its file's clock (`timed` false: the line had none). `other` is the place of the
+/// same line in another file (a trace's log instant for a logs.txt line), or -1.
+export record Log { time: Int, timed: Bool, level: Int, cat: String, thread: String, text: String, file: Int, line: Int, otherFile: Int, otherLine: Int }
+
+export record Thread { pid: Int, tid: Int, name: String, file: Int, line: Int }
+
+/// Something a file says about itself or the run: a trace's otherData, a black box summary's first lines.
+/// `section` is "" for those, and a summary's heading for the lines under it.
+export record Fact { section: String, key: String, value: String, file: Int, line: Int }
+
+/// A row of a memory map or a heap profile: `snapshot` numbers the map it belongs to, `depth` its indentation.
+export record MemoryRow { snapshot: Int, label: String, size: Int, note: String, depth: Int, kind: String, file: Int, line: Int }
+
+/// A named size, in bytes.
+export record Sized { name: String, size: Int }
+
+/// A process of a Scalpel export.
+export record Process { pid: Int, role: String, label: String, size: Int, groups: List<Sized>, line: Int }
+
+/// A role of a Scalpel export: its processes together.
+export record Role { name: String, count: Int, size: Int, groups: List<Sized>, biggest: List<Sized>, line: Int }
+
+/// A case of a Scalpel export (a tree sampled). Sizes are bytes.
+export record Case { name: String, command: String, processes: Int, size: Int, groups: List<Sized>, roles: List<Role>, list: List<Process>, file: Int, line: Int }
+
+/// A pane saved by Scalpel: its view, as the JSON the window draws.
+export record Pane { name: String, view: String, file: Int, line: Int }
+
+/// Everything read from the files of one report.
+export record Bag {
+    files: List<FileRead>,
+    notes: List<Note>,
+    spans: List<Span>,
+    marks: List<Mark>,
+    points: List<Point>,
+    logs: List<Log>,
+    threads: List<Thread>,
+    facts: List<Fact>,
+    memory: List<MemoryRow>,
+    cases: List<Case>,
+    panes: List<Pane>
+}
+
+export fun newBag(): Bag {
+    var files: List<FileRead> = [];
+    var notes: List<Note> = [];
+    var spans: List<Span> = [];
+    var marks: List<Mark> = [];
+    var points: List<Point> = [];
+    var logs: List<Log> = [];
+    var threads: List<Thread> = [];
+    var facts: List<Fact> = [];
+    var memory: List<MemoryRow> = [];
+    var cases: List<Case> = [];
+    var panes: List<Pane> = [];
+    return Bag(files: files, notes: notes, spans: spans, marks: marks, points: points, logs: logs, threads: threads,
+        facts: facts, memory: memory, cases: cases, panes: panes);
+}
+
+/// Adds a note, unless the report already holds MAX_NOTES of them.
+export fun note(bag: Bag, level: Int, text: String, file: Int, line: Int) {
+    if (bag.notes.length < MAX_NOTES()) { bag.notes.add(Note(level: level, text: text, file: file, line: line)); }
+}
+
+/// How many trace events the report holds.
+export fun events(bag: Bag): Int { return bag.spans.length + bag.marks.length + bag.points.length; }
+
+/// A fact's value: the first of that key outside any section, "" when there is none.
+export fun fact(bag: Bag, key: String): String {
+    for (f in bag.facts) {
+        if (f.section == "" && f.key == key) { return f.value; }
+    }
+    return "";
+}
+
+/// The level a word names (debug, INFO, Warning, err, fatal…), UNKNOWN when it names none.
+export fun levelOf(word: String): Int {
+    const w = word.trim().toLower();
+    if (w == "error" || w == "err" || w == "e" || w == "fatal" || w == "critical" || w == "crit" || w == "panic" || w == "severe" || w == "alert" || w == "emerg") { return ERROR(); }
+    if (w == "warn" || w == "warning" || w == "w") { return WARN(); }
+    if (w == "info" || w == "i" || w == "notice" || w == "information" || w == "log") { return INFO(); }
+    if (w == "debug" || w == "d" || w == "trace" || w == "verbose" || w == "v" || w == "t") { return DEBUG(); }
+    return UNKNOWN();
+}
+
+export fun levelName(level: Int): String {
+    if (level == ERROR()) { return "error"; }
+    if (level == WARN()) { return "warning"; }
+    if (level == INFO()) { return "info"; }
+    if (level == DEBUG()) { return "debug"; }
+    return "";
+}

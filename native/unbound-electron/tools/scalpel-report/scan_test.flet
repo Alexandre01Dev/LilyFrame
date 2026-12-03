@@ -1,0 +1,210 @@
+include scan as s;
+include text as t;
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+/// A value written back as compact JSON (strings decoded then shown between quotes as they are).
+fun show(doc: s.Doc, v: Int): String {
+    if (v < 0) { return "<none>"; }
+    const kind = s.kindOf(doc, v);
+    if (kind == s.OBJECT() || kind == s.ARRAY()) {
+        var out = "[";
+        if (kind == s.OBJECT()) { out = "{"; }
+        var c = s.firstOf(doc, v);
+        var firstOne = true;
+        while (c >= 0) {
+            if (!firstOne) { out = out + ","; }
+            firstOne = false;
+            if (kind == s.OBJECT()) { out = out + s.nameOf(doc, c, 100) + ":"; }
+            out = out + show(doc, c);
+            c = s.nextOf(doc, c);
+        }
+        if (kind == s.OBJECT()) { return out + "}"; }
+        return out + "]";
+    }
+    if (kind == s.STRING()) { return "'" + s.textOf(doc, v, 100) + "'"; }
+    if (kind == s.NULL()) { return "null"; }
+    return s.textOf(doc, v, 100);
+}
+
+fun parsed(text: String): String {
+    const doc = s.open(text);
+    const root = s.read(doc, 0, text.length);
+    return show(doc, root) + " " + str(doc.fault[0]);
+}
+
+fun testReadsEveryKindOfValue() {
+    eq(parsed("{\"a\":1,\"b\":[true,false,null,\"x\"],\"c\":{\"d\":-2.5e3}}"), "{a:1,b:[true,false,null,'x'],c:{d:-2.5e3}} 0");
+    eq(parsed("  [ ]  "), "[] 0");
+    eq(parsed("{}"), "{} 0");
+    eq(parsed("7"), "7 0");
+    eq(parsed("\"only\""), "'only' 0");
+    eq(parsed("[1 , 2\n,\t3]"), "[1,2,3] 0");
+    eq(parsed("[[[]],{}]"), "[[[]],{}] 0");
+}
+
+fun testKeepsWhatWasReadBeforeACut() {
+    eq(parsed("{\"traceEvents\":[{\"ph\":\"X\",\"ts\":1},{\"ph\":\"X\",\"na"), "{traceEvents:[{ph:'X',ts:1},{ph:'X'}]} 1");
+    eq(parsed("[1,2,"), "[1,2] 1");
+    eq(parsed("[1,2"), "[1,2] 1");
+    eq(parsed("{\"a\":"), "{} 1");
+    eq(parsed("{\"a\""), "{} 1");
+    eq(parsed("\"abc"), "<none> 1");
+    eq(parsed("[tru"), "[] 1");
+    eq(parsed("[nul"), "[] 1");
+    eq(parsed("[-"), "[] 1");
+    eq(parsed(""), "<none> 1");
+    eq(parsed("   "), "<none> 1");
+    eq(parsed("[\"a\\"), "[] 1");
+}
+
+fun testStopsAtWhatIsNotJson() {
+    eq(parsed("[1,2,oops]"), "[1,2] 2");
+    eq(parsed("{a:1}"), "{} 2");
+    eq(parsed("{\"a\" 1}"), "{} 2");
+    eq(parsed("[1 2]"), "[1] 2");
+    eq(parsed("[1}"), "[1] 2");
+    eq(parsed("{\"a\":1]"), "{a:1} 2");
+    eq(parsed("]"), "<none> 2");
+    eq(parsed("[truth]"), "[] 2");
+    eq(parsed("[--]"), "[] 2");
+    eq(parsed("@"), "<none> 2");
+}
+
+fun testATrailingCommaIsRead() {
+    eq(parsed("[1,2,]"), "[1,2] 0");
+    eq(parsed("{\"a\":1,}"), "{a:1} 0");
+}
+
+fun testStopsAtTheDepthLimit() {
+    var deep = "";
+    for (i in 0..200) { deep = deep + "["; }
+    const doc = s.open(deep);
+    const root = s.read(doc, 0, deep.length);
+    eqi(doc.fault[0], s.TOO_DEEP());
+    eqi(doc.kind.length, s.MAX_DEPTH());
+    eqi(root, 0);
+    assert(s.faultText(doc).contains("deeper than 64"), s.faultText(doc));
+    var fits = "";
+    for (i in 0..64) { fits = fits + "["; }
+    for (i in 0..64) { fits = fits + "]"; }
+    const ok = s.open(fits);
+    s.read(ok, 0, fits.length);
+    eqi(ok.fault[0], s.OK());
+}
+
+fun testReadsOneValueAndSaysWhereItEnded() {
+    const text = "{\"a\":1}\n{\"b\":2}\n";
+    const doc = s.open(text);
+    const one = s.read(doc, 0, text.length);
+    eqi(doc.fault[0], s.OK());
+    eqi(doc.fault[2], 7);
+    const two = s.read(doc, doc.fault[2], text.length);
+    eq(show(doc, one) + show(doc, two), "{a:1}{b:2}");
+    eqi(s.lineAt(doc, two), 2);
+    const none = s.read(doc, doc.fault[2], text.length);
+    eqi(none, 0 - 1);
+    eqi(doc.fault[0], s.CUT());
+}
+
+fun testAReadStaysWithinItsRange() {
+    const text = "[1,2,3]";
+    const doc = s.open(text);
+    const root = s.read(doc, 0, 4);
+    eq(show(doc, root), "[1,2]");
+    eqi(doc.fault[0], s.CUT());
+    eqi(doc.end[root], 4);
+    const word = s.open("true");
+    eqi(s.read(word, 0, 3), 0 - 1);
+    eqi(word.fault[0], s.CUT());
+}
+
+fun testMembersAndNumbers() {
+    const text = "{\"ts\":29136382.789,\"dur\":\"12\",\"name\":\"a\",\"nam\":\"b\",\"args\":{\"value\":80.8},\"n\":null}";
+    const doc = s.open(text);
+    const root = s.read(doc, 0, text.length);
+    eqi(s.numberOf(doc, s.member(doc, root, "ts"), 0), 29136382);
+    eqi(s.numberOf(doc, s.member(doc, root, "dur"), 3), 12000);
+    eqi(s.numberOf(doc, s.member(doc, root, "name"), 0), 0);
+    eqi(s.numberOf(doc, s.member(doc, root, "missing"), 0), 0);
+    eqi(s.numberOf(doc, s.member(doc, s.member(doc, root, "args"), "value"), 3), 80800);
+    eq(s.textOf(doc, s.member(doc, root, "nam"), 10), "b");
+    eq(s.textOf(doc, s.member(doc, root, "name"), 10), "a");
+    eq(s.textOf(doc, s.member(doc, root, "n"), 10), "");
+    eq(s.textOf(doc, s.member(doc, root, "args"), 10), "");
+    eqi(s.member(doc, root, "na"), 0 - 1);
+    eqi(s.member(doc, s.member(doc, root, "ts"), "x"), 0 - 1);
+    eqi(s.memberOf(doc, root, ["zz", "dur", "ts"]), s.member(doc, root, "dur"));
+    eqi(s.memberOf(doc, root, ["zz"]), 0 - 1);
+    eqi(s.countOf(doc, root), 6);
+    eqi(s.countOf(doc, 0 - 1), 0);
+    assert(s.numeric(doc, s.member(doc, root, "dur")), "a string holding a number counts as one");
+    assert(!s.numeric(doc, s.member(doc, root, "name")), "a word does not");
+    assert(!s.isObject(doc, 0 - 1) && !s.isArray(doc, 999), "no value is no container");
+    eqi(s.kindOf(doc, 0 - 5), s.NULL());
+}
+
+fun testDecodesEscapes() {
+    const text = "[\"a\\n\\t\\\"\\\\\\/b\",\"\\u00e9t\\u00E9\",\"\\ud83d\\ude00!\",\"\\u12\",\"\\q\",\"x\\b\\fy\",\"\\u0041\"]";
+    const doc = s.open(text);
+    const root = s.read(doc, 0, text.length);
+    var c = s.firstOf(doc, root);
+    eq(s.textOf(doc, c, 100), "a\n\t\"\\/b");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "été");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "😀!");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "\\u12");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "\\q");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "x  y");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "A");
+    eqi(doc.escapes.length, 4);
+}
+
+fun testCutsLongTexts() {
+    const text = "[\"abcdefghij\",\"ab\\ncdefghij\",1234567890]";
+    const doc = s.open(text);
+    const root = s.read(doc, 0, text.length);
+    var c = s.firstOf(doc, root);
+    eq(s.textOf(doc, c, 4), "abcd…");
+    eq(s.textOf(doc, c, 10), "abcdefghij");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 4), "ab\nc…");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 4), "1234…");
+}
+
+fun testLines() {
+    const doc = s.open("ab\ncd\r\n\nef");
+    eqi(s.lineOf(doc, 0), 1);
+    eqi(s.lineOf(doc, 2), 1);
+    eqi(s.lineOf(doc, 3), 2);
+    eqi(s.lineOf(doc, 7), 3);
+    eqi(s.lineOf(doc, 8), 4);
+    eqi(s.lineOf(doc, 999), 4);
+    eqi(s.lineCount(doc), 4);
+    eqi(s.lineCount(s.open("a\n")), 1);
+    eqi(s.lineCount(s.open("")), 1);
+    eq(t.slice(doc.text, s.lineSpan(doc, 2)[0], s.lineSpan(doc, 2)[1]), "cd");
+    eq(t.slice(doc.text, s.lineSpan(doc, 4)[0], s.lineSpan(doc, 4)[1]), "ef");
+    eq(t.slice(doc.text, s.lineSpan(doc, 3)[0], s.lineSpan(doc, 3)[1]), "");
+    eqi(s.lineSpan(doc, 0)[1], 0);
+    eqi(s.lineSpan(doc, 9)[1], 0);
+}
+
+fun testFaultTexts() {
+    const cut = s.open("[1,\n2,");
+    s.read(cut, 0, 6);
+    eq(s.faultText(cut), "the JSON is cut: the text ends inside a value (line 2)");
+    const bad = s.open("[1,\n oops\there]");
+    s.read(bad, 0, 15);
+    eq(s.faultText(bad), "the JSON is malformed at line 2, near 'oops here]': the rest is not read");
+    const fine = s.open("[1]");
+    s.read(fine, 0, 3);
+    eq(s.faultText(fine), "");
+}
