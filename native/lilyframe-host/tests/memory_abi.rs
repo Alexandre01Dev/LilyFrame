@@ -41,6 +41,11 @@ fn the_budget_is_refused_what_is_wrong_and_kept_on_its_thread() {
     assert!(stats(72).1.usage > 0, "the process's memory is counted");
     // A budget below what the process holds (16 MB more of its own here: a test process holds about 1 MB): governing
     // gives back what it can and goes on, never a stop.
+    // A fetched image in the cache this host lends the budget: given back first.
+    let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><!--{}--></svg>", "x".repeat(MB as usize));
+    assert_eq!(lilyframe_host::images::put_web_image("https://example.test/big.svg", svg.into_bytes()), Some((10, 10)));
+    let cached = lilyframe_host::images::web_images_bytes();
+    assert!(cached > MB, "{cached}");
     let held = std::hint::black_box(vec![1u8; 16 << 20]);
     assert_eq!(lfh_set_memory_budget(1), LFH_OK);
     for _ in 0..3 {
@@ -48,6 +53,8 @@ fn the_budget_is_refused_what_is_wrong_and_kept_on_its_thread() {
     }
     let s = stats(72).1;
     assert!(s.hard_overs >= 1, "past the budget is said: {s:?}");
+    assert_eq!(lilyframe_host::images::web_images_bytes(), 0, "the fetched images went");
+    assert!(s.released >= cached, "what they held is counted given back: {s:?}");
     drop(held);
     // 0 turns it off.
     assert_eq!(lfh_set_memory_budget(0), LFH_OK);
