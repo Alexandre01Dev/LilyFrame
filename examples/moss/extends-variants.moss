@@ -1,0 +1,13 @@
+// `extends` inherits the parent's variants and `when` blocks, before the child's own.
+// Compiled CSS: extends-variants.css.
+style button {
+    padding: 6px 12px
+    radius: 6px
+    variant primary { background: #3d63dd; color: #ffffff }
+}
+
+style icon-button extends button {
+    padding: 6px
+    variant round { radius: 999px }
+    when primary and round { shadow: 0 1px 3px #00000040 }
+}

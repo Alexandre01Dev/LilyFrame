@@ -1095,6 +1095,17 @@ public static class MossResolver
                     "the native renderer does not guarantee this property's behaviour yet");
             }
 
+            // A whole the style writes replaces the parts a style it extends wrote for the same condition
+            // (`margin: 0` over a parent's `margin-top`): in one block a part always wins over its whole, so the
+            // parent's part would otherwise survive the child's whole.
+            foreach (string part in declarations.Values
+                         .Where(other => other.DeclaredIn != styleName
+                             && other.Property.Refines.Contains(property.Name))
+                         .Select(other => other.Property.Name).ToArray())
+            {
+                declarations.Remove(part);
+            }
+
             declarations[property.Name] = new ResolvedDeclaration(property, value, declaration.Span, styleName);
             if (own is null)
             {

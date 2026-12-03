@@ -1,0 +1,14 @@
+.lf-8c52d6d1ba1a{background:#ffffff;}
+.lf-9ec9d9f08674{color:#111111;}
+:where(:root)[data-theme=dark] .lf-12ce58de1032{background:#000000;}
+@media (prefers-color-scheme:dark){
+:where(:root):not([data-theme]) .lf-12ce58de1032{background:#000000;}
+}
+:where(:root)[data-theme=dark] .lf-b6d26b7001d7{color:#eeeeee;}
+@media (prefers-color-scheme:dark){
+:where(:root):not([data-theme]) .lf-b6d26b7001d7{color:#eeeeee;}
+}
+:where(:root)[data-theme=dark] .lf-d3badbb5e14a:hover{color:#ffffff;}
+@media (prefers-color-scheme:dark){
+:where(:root):not([data-theme]) .lf-d3badbb5e14a:hover{color:#ffffff;}
+}

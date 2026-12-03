@@ -485,6 +485,24 @@ these forms:
 | The Tier 2 properties | reported, `LF1201` |
 | Run-time values, the new `display` and cursor keywords, intrinsic sizes | reported, `LF1204` |
 
+## Examples
+
+`examples/moss/` has one small sheet per form, each with the CSS it compiles to next to it (one rule per line);
+`MossExamplesTests` compiles every sheet and compares, so the listings are always what the compiler emits.
+
+| Example | Shows |
+|---|---|
+| `variants.moss`, `extends-variants.moss` | `variant`, `when`, defaults, inheritance, the three layers |
+| `platforms.moss`, `themes.moss`, `reduced-motion.moss` | platform, theme and reduced-motion blocks |
+| `themed-tokens.moss` | `tokens @dark { … }` |
+| `structural.moss`, `attributes.moss`, `pseudo-elements.moss` | `:first-child`, `:not-first`, `:focused`, `[hidden]`, `::after`, the scrollbar |
+| `when-not.moss`, `when-in.moss` | negative terms, ancestor terms and their marker classes |
+| `page.moss` | a `page` section |
+| `run-time-values.moss`, `properties.moss` | `var()`, `env()`, `calc()`, `inherit`; `flex`, `font`, per-side and positioning properties |
+
+`tests/LilyFrame.Tests/Fixtures/moss-forms` is a larger one: a page, a hand-written sheet and the MOSS that replaces
+it, compared in a browser by `tests/browser/moss-forms.mjs`.
+
 ## Values and resolution
 
 The lexer recognizes unitless numbers, lengths (`px`, `%`, `em`, `rem`, `vw`, `vh`, `ch`, `fr`), times (`ms`, `s`),

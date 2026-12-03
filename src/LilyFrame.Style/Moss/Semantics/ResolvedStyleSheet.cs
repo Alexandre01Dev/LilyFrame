@@ -104,6 +104,11 @@ public sealed record ResolvedDeclaration(
     /// True for the declaration a themed token adds by itself: the same declaration under <c>@dark</c> (or
     /// <c>@light</c>) with the theme's value of the token, without an explicit theme block.
     /// </summary>
+    /// <example>
+    /// With <c>tokens { ink: #111111 } tokens @dark { ink: #eeeeee }</c>, <c>style s { color: ink }</c> has
+    /// <c>color: #111111</c> in its base block and a themed <c>color: #eeeeee</c> in its <c>@dark</c> block; see
+    /// examples/moss/themed-tokens.moss.
+    /// </example>
     public bool Themed { get; init; }
 
     public override string ToString() => $"{Property.MossName}: {Value.ToCss()}";
@@ -312,6 +317,11 @@ public sealed record ResolvedCombination(ImmutableArray<ResolvedVariantTerm> Ter
 /// <c>::-webkit-scrollbar-thumb</c>) and the declarations by condition. A rule written under
 /// <c>when in style(…)</c> is a rule of its own, with the ancestors' selector in <see cref="Context"/>.
 /// </summary>
+/// <example>
+/// <c>page { button { cursor: pointer; :hover { opacity: 0.8 } } }</c> is one rule with the selector
+/// <c>button</c> and two blocks, emitted as <c>button{cursor:pointer;}button:hover{opacity:0.8;}</c> in the layer
+/// <c>lf-elements</c>; see examples/moss/page.moss.
+/// </example>
 public sealed record ResolvedPageRule(ImmutableArray<string> Selectors, ImmutableArray<ResolvedBlock> Blocks,
     TextSpan Span)
 {

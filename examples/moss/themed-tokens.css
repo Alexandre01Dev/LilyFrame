@@ -1,0 +1,17 @@
+:root{--lf-edge:1px solid #e4e7ec;--lf-ink:#1b2130;--lf-line:#e4e7ec;}
+.lf-ce70e03a9ac7{padding:8px;}
+.lf-380c1adacbfc{border:1px solid #e4e7ec;}
+.lf-10fcfe1636bf{color:#1b2130;}
+:where(:root)[data-theme=dark] .lf-b3ccbc635286{border:1px solid #2d323c;}
+@media (prefers-color-scheme:dark){
+:where(:root):not([data-theme]) .lf-b3ccbc635286{border:1px solid #2d323c;}
+}
+:where(:root)[data-theme=dark] .lf-f931d7468e1f{color:#e6e9ef;}
+@media (prefers-color-scheme:dark){
+:where(:root):not([data-theme]) .lf-f931d7468e1f{color:#e6e9ef;}
+}
+.lf-ce2f4b971be3:hover{color:#e4e7ec;}
+:where(:root)[data-theme=dark] .lf-3abb6de3fff6:hover{color:#2d323c;}
+@media (prefers-color-scheme:dark){
+:where(:root):not([data-theme]) .lf-3abb6de3fff6:hover{color:#2d323c;}
+}

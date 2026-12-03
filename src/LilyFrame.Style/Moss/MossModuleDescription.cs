@@ -48,6 +48,8 @@ public sealed record MossVariantTerm(string Variant, string? Option)
 {
     /// <summary><c>not variant</c>: the term holds when the toggle is off, or when the option is not the active
     /// one.</summary>
+    /// <example><c>when not live and not tone.warn { … }</c> has the terms <c>("live", null, Negated)</c> and
+    /// <c>("tone", "warn", Negated)</c>; see examples/moss/when-not.moss.</example>
     public bool Negated { get; init; }
 }
 
@@ -59,6 +61,8 @@ public sealed record MossCombinationDescription(ImmutableArray<MossVariantTerm> 
     /// only. They are decided by the browser through the CSS: the classes are attached whenever
     /// <see cref="Terms"/> hold, which is always when there are none.
     /// </summary>
+    /// <example><c>when sel and in pane(focused) and in row:hover { … }</c> has <c>Terms</c> = <c>sel</c> and
+    /// <c>Within</c> = <c>["pane(focused)", "row:hover"]</c>; see examples/moss/when-in.moss.</example>
     public ImmutableArray<string> Within { get; init; } = ImmutableArray<string>.Empty;
 }
 
@@ -198,6 +202,18 @@ public static class MossModuleDescriber
     /// <summary>
     /// Compiles typed MOSS source and describes it. User mistakes are diagnostics in the result, never exceptions.
     /// </summary>
+    /// <example>
+    /// <code>
+    /// MossModuleDescription module = MossModuleDescriber.Describe(
+    ///     "style pill { padding: 2px 9px; variant live { color: #3d63dd } when not live { opacity: 0.6 } }",
+    ///     "pill.moss");
+    /// // module.IsSuccess is true; module.Css starts with "@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos.c0;"
+    /// // module.Styles[0].Variants[0] is the toggle "live"; Combinations[0].Terms[0] is "live" with Negated true.
+    /// string off = module.ClassAttributeFor("pill", null);   // the base's class and the `when not live` class
+    /// string on = module.ClassAttributeFor("pill", new Dictionary&lt;string, string&gt; { ["live"] = "true" });
+    /// </code>
+    /// The sheets under examples/moss are compiled this way by MossExamplesTests.
+    /// </example>
     /// <param name="text">The source text of the <c>.moss</c> file.</param>
     /// <param name="filePath">Its path, kept for messages only.</param>
     public static MossModuleDescription Describe(string text, string? filePath = null) =>

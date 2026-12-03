@@ -49,6 +49,11 @@ public sealed record CssEmission(string Css, ImmutableSortedDictionary<string, I
     /// declaration order, then each matching combination's. A variant left out has its default value; a yes/no
     /// variant takes <c>"true"</c> or <c>"false"</c>, a choice the name of an option.
     /// </summary>
+    /// <example>
+    /// For examples/moss/variants.moss, <c>ClassesFor("item", new Dictionary&lt;string, string&gt; { ["selected"] =
+    /// "true", ["size"] = "small" })</c> is the two classes of the base, the two of <c>selected</c>, the one of
+    /// <c>size.small</c> and the one of <c>when selected and size.small</c>, in that order.
+    /// </example>
     /// <exception cref="ArgumentException">The style, a variant or a value does not exist.</exception>
     public ImmutableArray<string> ClassesFor(string styleName, IReadOnlyDictionary<string, string>? variantValues)
     {
@@ -95,6 +100,12 @@ public static class MossLayers
     /// The statement a layered sheet starts with. It names every layer in order, so that the order holds whichever
     /// sheet or rule a page loads first.
     /// </summary>
+    /// <example>
+    /// <c>Statement(2, 1)</c> is
+    /// <c>@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;</c>;
+    /// <c>Statement(0, 0)</c> is <c>@layer lf-page,lf-elements,lf-base,lf-variants,lf-combos;</c>.
+    /// See examples/moss/variants.css.
+    /// </example>
     public static string Statement(int variantLayers, int combinationLayers)
     {
         List<string> names = new List<string> { PAGE, ELEMENTS, BASE };

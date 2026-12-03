@@ -48,6 +48,13 @@ public static class MossPlatforms
     /// is scoped under, ending with the descendant combinator. A platform has one; a theme two (the root that chose
     /// it, and under the system's preference the root that chose none); reduced motion one, under its media query.
     /// </summary>
+    /// <example>
+    /// <c>WebForms("macos")</c> is <c>(null, "[data-platform=macos] ")</c>; <c>WebForms("dark")</c> is
+    /// <c>(null, ":where(:root)[data-theme=dark] ")</c> and
+    /// <c>("(prefers-color-scheme:dark)", ":where(:root):not([data-theme]) ")</c>; <c>WebForms("reduced-motion")</c>
+    /// is <c>("(prefers-reduced-motion:reduce)", ":root ")</c>. See examples/moss/platforms.moss, themes.moss and
+    /// reduced-motion.moss.
+    /// </example>
     public static IReadOnlyList<(string? Media, string Selector)> WebForms(string name)
     {
         if (name == REDUCED_MOTION)

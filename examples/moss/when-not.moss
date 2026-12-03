@@ -1,0 +1,12 @@
+// Negative terms: `not variant` holds while the variant is off, `not variant.option` while another option is active.
+// Compiled CSS: when-not.css.
+style pill {
+    padding: 2px 9px
+    variant live { color: #3d63dd }
+    variant tone: plain | warn | gone {
+        warn { background: #fff6e0 }
+        gone { background: #c2412d }
+    }
+    when not live { opacity: 0.6 }
+    when not tone.warn and not tone.gone { background: #eef0f3 }
+}

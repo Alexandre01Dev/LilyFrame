@@ -193,6 +193,12 @@ public static class NativeStyleResolver
     /// order, then each matching <c>when</c> in declaration order; inside each, the order of the conditions. A
     /// variant left out of <paramref name="variantValues"/> has its default value.
     /// </summary>
+    /// <example>
+    /// For <c>style s { width: 1px; :hover { width: 2px } variant on { width: 3px } }</c>, with the pointer over the
+    /// node and <c>on</c> = <c>"true"</c>, the widths come in the order 1px, 2px, 3px: the variant's last, so it
+    /// wins over the base's <c>:hover</c>. Blocks only a browser decides (<c>::after</c>, <c>:first-child</c>,
+    /// <c>when in …</c>) are left out.
+    /// </example>
     /// <exception cref="ArgumentException">A variant or a value does not exist in the style.</exception>
     public static ImmutableArray<ResolvedDeclaration> ActiveDeclarations(ResolvedStyleSheet sheet,
         ResolvedStyle style, double viewportWidth, NativeStates states, string platform,

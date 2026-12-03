@@ -1,0 +1,11 @@
+// Theme blocks: `@dark` applies when the root says data-theme="dark", or says nothing and the system prefers dark.
+// Compiled CSS: themes.css (each themed declaration is emitted for both conditions).
+style card {
+    color: #111111
+    background: #ffffff
+    @dark {
+        color: #eeeeee
+        background: #000000
+        :hover { color: #ffffff }
+    }
+}

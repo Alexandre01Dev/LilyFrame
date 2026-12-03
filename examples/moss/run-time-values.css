@@ -1,0 +1,13 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;
+@layer lf-base{
+.lf-ac5e57183630{padding:0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px);}
+.lf-8bc1db32e23e{min-height:50.6px;}
+.lf-ba29587e8228{border:1px solid #e4e7ec;}
+.lf-150373b2581f{color:inherit;}
+.lf-7098897f9a64{position:absolute;}
+.lf-560a5316942c{top:calc(100% + 6px);}
+}
+@layer lf-variants.v0{
+.lf-5e57d7fbf504{box-shadow:inset 3px 0 0 var(--tint, #3d63dd);}
+.lf-32510ae43cb6{border-color:var(--tint);}
+}

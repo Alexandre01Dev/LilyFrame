@@ -1,0 +1,18 @@
+// Reduced motion: a block for people who asked their system for less of it.
+// Compiled CSS: reduced-motion.css (under @media (prefers-reduced-motion:reduce)).
+style glow {
+    opacity: 0
+    transition: opacity 0.35s ease
+    variant on { opacity: 0.2 }
+    @reduced-motion { transition: none }
+}
+
+style spinner {
+    animation: spin 1s linear infinite
+    @reduced-motion { animation: none }
+}
+
+@keyframes spin {
+    from { transform: rotate(0deg) }
+    to { transform: rotate(360deg) }
+}

@@ -627,6 +627,27 @@ public sealed class MossSelectorFormsTests
             diagnostic => diagnostic.Code == "LF1113");
     }
 
+    [Fact]
+    public void AWholeTheChildWritesReplacesThePartsItsParentWrote()
+    {
+        ResolvedStyleSheet sheet = Compile("""
+            style parent { margin: 4px; margin-top: 8px; :hover { margin-top: 9px } }
+            style whole extends parent { margin: 0 }
+            style part extends parent { margin-top: 1px }
+            style both extends parent { margin: 0; margin-top: 2px }
+            """).Styles;
+
+        Assert.Equal("8px", sheet.FindStyle("parent")!.ValueText("marginTop"));
+        // The child's whole comes after the parent's part: the part is gone, in that condition only.
+        Assert.Null(sheet.FindStyle("whole")!.ValueText("marginTop"));
+        Assert.NotNull(sheet.FindStyle("whole")!.ValueText("margin"));
+        Assert.Equal("9px", sheet.FindStyle("whole")!.ValueText("marginTop", new StyleCondition(null, StyleState.Hover)));
+        Assert.Equal("1px", sheet.FindStyle("part")!.ValueText("marginTop"));
+        Assert.Equal("4px", sheet.FindStyle("part")!.ValueText("margin"));
+        // A part the child writes itself beside its whole stays, whatever the order.
+        Assert.Equal("2px", sheet.FindStyle("both")!.ValueText("marginTop"));
+    }
+
     // ------------------------------------------------------------ native, formatter
 
     [Theory]

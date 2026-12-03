@@ -1,0 +1,26 @@
+// Ancestor terms: the look depends on a style up the tree. `in pane(focused)` holds while an ancestor element has
+// the style `pane` with `focused` on; the compiler gives `pane` marker classes and writes a descendant selector.
+// Compiled CSS: when-in.css.
+style pane {
+    opacity: 0.72
+    variant focused { opacity: 1 }
+    variant size: wide | narrow { }
+}
+
+style row {
+    height: 26px
+    variant sel { background: #f9fafb }
+    // The element's own variant and an ancestor's.
+    when sel and in pane(focused) { background: #dfe7fb }
+}
+
+style label {
+    color: #6a7386
+    when in pane(focused) { color: #1b2130 }
+    when in pane(size.narrow and not focused) { display: none }
+    // An ancestor's state, an ancestor's attribute.
+    when in row:hover { color: #3d63dd }
+    when in row[aria-current=true] { font-weight: 600 }
+    // Two ancestors, outermost first.
+    when in pane(focused) and in row(sel) { color: #000000 }
+}
