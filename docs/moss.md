@@ -62,19 +62,28 @@ style card extends page {
 Top-level forms are `tokens {}`, `breakpoints {}`, `style name [extends parent] {}` and
 `@keyframes name { from|to|percentage { ... } }`. Declarations are `property: value`, one per line or separated by
 semicolons. `:hover`, `:focus`, `:active`, and `:disabled` may be nested directly in a style or breakpoint. Breakpoint
-blocks may contain states; states may not contain breakpoints. Comments use `//` or `/* ... */`.
+blocks may contain states; states may not contain breakpoints. A style may also declare typed variants and `when`
+blocks ([Variants](#variants)). Comments use `//` or `/* ... */`.
 
 ### Platforms
 
-A style can single out platforms as it singles out widths, with a block of its own: `@windows`, `@macos`, `@linux`,
-`@windows10`, `@windows11`, `@web`, `@native`. One stylesheet then serves every platform, and an element shown on
-some only takes `display: none` elsewhere: no markup or style is written twice.
+A style can single out platforms as it singles out widths, with a block of its own. One stylesheet then serves every
+platform, and an element shown on some only takes `display: none` elsewhere: no markup or style is written twice.
+
+| Blocks | What they select | In CSS, on the root element |
+|---|---|---|
+| `@windows` `@macos` `@linux` `@android` `@ios` | the system | `[data-platform=windows] .c` … |
+| `@mobile` `@tablet` `@desktop` | the form factor | `[data-form-factor=mobile] .c` … |
+| `@web` | a browser | `[data-platform=web] .c` |
+| `@native` | everything that is not a browser | `:where(:root):not([data-platform=web]) .c` |
+| `@windows10` `@windows11` | a generation of Windows, natively | `[data-platform-version=windows11] .c` (see below) |
 
 ```moss
 style toolbar {
     height: 40px
     @macos { height: 52px }
-    @windows11 {
+    @android { height: 56px }
+    @mobile {
         height: 48px
         :hover { background: #F3F3F3 }
     }
@@ -84,22 +93,202 @@ style toolbar {
 style install { @native { display: none } }
 ```
 
-A platform block holds declarations and states. Natively the host names its platform (`NativeViewport.Platform`, such
-as `"windows windows11 native"`); on the web the page's root carries it in `data-lily-platform` and
-`data-lily-target`, set by one inline script the page emitter adds only when a stylesheet has platform blocks
-(`MossPlatforms.WebScript`), and the blocks become attribute selectors (`[data-lily-platform~=macos] .c`). Their
-precedence is the web's on both targets: a platform's base after the breakpoints and before the states it ties with
-(a `:hover` wins over `@macos`), a platform's states over both. The platform names are reserved: no breakpoint may
-take one (LF1113).
+A platform block holds declarations and states; it goes directly inside a style, a variant, an option or a `when`.
+The platform names are reserved: no breakpoint may take one (LF1113). That includes the five names added with the
+form factors and the mobile systems (`android`, `ios`, `mobile`, `tablet`, `desktop`): a sheet that had a breakpoint
+called `mobile` or `desktop` must rename it.
+
+**On the web the hosts name the platform, not the page.** Every host sets two attributes on the root element:
+`data-platform` (`windows`, `macos`, `linux`, `android`, `ios`; `web` in a browser) and `data-form-factor` (`mobile`,
+`tablet`, `desktop`); see [mobile.md](mobile.md) and [froglet-page-logic.md](froglet-page-logic.md). The emitted
+rules select on those two attributes, and the page needs no script: the former `data-lily-platform` /
+`data-lily-target` attributes and their inline `navigator.platform` script (`MossPlatforms.WebScript`) are gone, and
+`StaticHtmlEmitter.EmitPage` writes no `<script>` for platform blocks. Consequences worth knowing:
+
+- In a browser `data-platform` is `web`, whatever the system under it: `@windows` selects FrogLight on Windows, not
+  a browser on Windows. Use `@web` for browsers and `@mobile` / `@tablet` / `@desktop` for their form factor.
+- `@native` is "the root is not the web", so a root no host has marked counts as native. Its `:root` is wrapped in
+  `:where()` so that the rule weighs exactly what every other platform rule weighs (a class and an attribute).
+- `@windows10` and `@windows11` keep working natively, where the host names the generation. No host sets an
+  attribute for it on the web, so their CSS rule is written under `[data-platform-version=windows11]`, an attribute
+  reserved for that purpose which nothing sets today: the rule is inert in CSS until a host does. It is never
+  widened to every Windows. The compiler says so with the informational diagnostic `LF1134`.
+
+Natively the host names its platform in `NativeViewport.Platform`, as the names that apply, separated by spaces:
+the system, the generation of Windows, the form factor and the target (`"windows windows11 desktop native"`,
+`"android mobile native"`, `"web desktop"`). A block applies when its name is among them.
+
+Precedence is the web's on both targets: a platform's base comes after the breakpoints and before the states it
+ties with (a `:hover` wins over `@macos`), and a platform's states win over both. When two platform blocks apply
+together and set the same property (`@android` and `@mobile`), the later name in this order wins: `windows`, `macos`,
+`linux`, `android`, `ios`, `windows10`, `windows11`, `mobile`, `tablet`, `desktop`, `web`, `native`
+(`MossPlatforms.Names`, which ends with the two themes): a form factor over a system, a target over both.
+
+### Themes
+
+`@dark { … }` and `@light { … }` are blocks of the same kind as platform blocks: declarations and states, directly
+inside a style, a variant, an option or a `when`, in the layer of the part they belong to. The two names are
+reserved like the platforms' (LF1113 for a breakpoint called `dark`).
+
+```moss
+style card {
+    color: #111111
+    background: #ffffff
+    @dark {
+        color: #eeeeee
+        background: #000000
+        :hover { color: #ffffff }
+    }
+}
+```
+
+`@dark` applies when the root element says `data-theme="dark"`, and also when the root has **no** `data-theme`
+attribute and the system prefers dark; `@light` is the mirror. Each declaration is therefore emitted twice, under
+the same class:
+
+```css
+:where(:root)[data-theme=dark] .lf-…{color:#eeeeee;}
+@media (prefers-color-scheme:dark){:where(:root):not([data-theme]) .lf-…{color:#eeeeee;}}
+```
+
+A `data-theme` with another value selects neither. The `:root` is inside `:where()` so that a theme rule weighs
+what a platform rule weighs (a class and an attribute), which gives themes the platforms' precedence: a theme's
+declarations win over the same part's plain declarations and over its breakpoints; a plain state (`:hover`) wins
+over a theme's base, and the theme's own states win over both, so a colour that must change under the pointer in
+the dark theme is restated in `@dark { :hover { … } }`. Between a theme block and a platform block that set the same
+property the **theme wins**: `light` and `dark` are the last two names of `MossPlatforms.Names`. This is a fixed
+order, not the order of the blocks in the style: atoms are shared between styles, and one sheet cannot follow two
+styles that write the two blocks in opposite orders.
+
+Natively a block applies when the host names it: `@native` too (an unmarked root counts as native only in CSS). There is no system colour scheme to read: the theme is **light** unless the host puts `dark` among the
+names of `NativeViewport.Platform` (`"macos dark native"`), and then `@dark` applies and `@light` does not
+(`MossPlatforms.ActiveNames`).
+
+Theme blocks change declarations, not tokens: a token still has one value. A sheet whose colours are all tokens
+restates the themed properties in `@dark`.
 
 Identifiers can contain dots for token names (`color.text`), inner hyphens, and camelCase property names. Both the
 registry's camelCase name and its CSS-style kebab-case name are accepted for properties. Newlines and semicolons end
 declarations. Parentheses, commas and arithmetic are parsed structurally, not passed through as arbitrary CSS.
 
+## Variants
+
+A style can declare typed inputs, its **variants**. The element that takes the style says which are on; the style
+says what each one changes. There is still no selector and no cascade to reason about: the precedence is fixed by
+the language (below), not by specificity or by the order of files.
+
+```moss
+style item {
+    padding: 8px 12px
+    :hover { background: #eee }
+
+    variant selected {                       // a yes/no
+        background: #dde
+        :hover { background: #ccd }
+    }
+
+    variant size: small | medium | large {   // one choice among several
+        small  { padding: 4px 8px }
+        large  { padding: 12px 16px }
+    }
+
+    when selected and size.small {           // one precise combination
+        font-weight: 600
+    }
+}
+```
+
+- **`variant name { … }`** is a yes/no variant. It is **off** unless the element turns it on.
+- **`variant name: a | b | c { … }`** is a choice: exactly one option is active. The default is the **first**
+  option, unless one option is marked: `variant size: small | default medium | large { … }`. The body holds one
+  `option { … }` block per option that changes something; an option may have no block (it then adds nothing, like
+  `medium` above). The list may continue on the next line after a `|`.
+- **`when a and b.c { … }`** adds declarations for one precise combination. Terms are joined by `and`; a term is the
+  name of a yes/no variant (it must be on) or `variant.option`. A `when` with one term is allowed: it says the same
+  as the variant, with a combination's precedence.
+- The body of a variant, of an option and of a `when` is a style's body without variants: declarations, states
+  (`:hover` …), breakpoint blocks and platform blocks, with states inside those.
+- Variants and `when` blocks go directly inside a style, in any order: a `when` may come before the variants it
+  names.
+- Names: a variant cannot be named like a style property (`padding`, `font-weight`, `fontWeight`) nor `variant`,
+  `when`, `and`, `default`; an option cannot take one of those four words; neither contains a dot. Elsewhere those
+  words stay ordinary names: `variant: …` is still a (wrong) declaration, not a variant.
+
+### Precedence
+
+For one element, from the weakest to the strongest:
+
+1. the **base**: what the style says outside its variants, with its own conditions in their usual order;
+2. each **active variant**, in declaration order: a variant declared later wins over an earlier one;
+3. each **matching `when`**, in declaration order.
+
+A level wins over the ones before it **whatever their conditions**: a variant's plain declaration wins over the
+base's `:hover` or `@macos:hover` for the same property. That is why `selected` above restates its own `:hover`:
+without it, the selected item would not change under the pointer. Inside one level the conditions keep their usual
+order (base, breakpoint, platform, states, a breakpoint's states, a platform's states). The native resolver applies
+the same order: `NativeStyleResolver.ActiveDeclarations(sheet, style, width, states, platform, variantValues)`.
+
+### `extends`
+
+A child style **inherits** its parent's variants and `when` blocks, before its own: in the child the parent's
+variants are declared first (and so are weaker than the child's), and the parent's combinations come before the
+child's. The child may add variants and may write a `when` on an inherited variant. It cannot declare a variant of
+a name it inherits (`LF1126`) nor a `when` for a combination it inherits (`LF1133`): to change what an inherited
+variant does, add a `when` with one more term or a variant of another name. As everywhere, the child's base wins
+over the parent's base, and any variant, inherited or not, wins over the child's base.
+
+### CSS: three cascade layers
+
+A sheet in which **at least one style has a variant or a `when`** is emitted in cascade layers, declared once in
+the first statement of the sheet:
+
+```css
+@layer lf-page,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;
+:root{--lf-…}
+@layer lf-base{…}
+@layer lf-variants.v0{…}@layer lf-variants.v1{…}
+@layer lf-combos.c0{…}
+@keyframes …
+```
+
+- `lf-base` holds every style's base, `lf-variants` what variants add, `lf-combos` what `when` blocks add. CSS ranks
+  layers before specificity and before source order, which is what makes a variant win over the base and a
+  combination over a variant whatever the order of rules, of sheets, or of `<link>` elements.
+- Inside `lf-variants` there is one sub-layer per **position** of a variant in its style (`v0` for the first variant
+  of any style, `v1` for the second …), and inside `lf-combos` one per position of a `when`. That is what makes
+  "declared later wins" hold in every style at once while atoms stay shared: two styles can declare the same two
+  declarations in opposite orders. The options of one choice share their variant's sub-layer; they are never active
+  together.
+- The statement names every layer the sheet uses, always in the same order, so several layered sheets agree
+  whichever is loaded first; a sheet that uses fewer sub-layers names a prefix of the same list.
+- The classes stay atomic and content-addressed. In a layered sheet an atom's address includes its layer, so the
+  base of a layered sheet does not share class names with an unlayered sheet (see the next point), and a variant's
+  `padding: 4px 8px` is a different class from the base's.
+- **A sheet with no variant at all is emitted exactly as before**: no `@layer`, the same class names, byte for byte.
+- **CSS outside every layer wins over all layered CSS**, whatever its specificity. This is the one thing to respect
+  when a page mixes sources: everything in a layered sheet is in a layer (only the tokens' `:root` custom properties
+  and the keyframes are outside, and they compete with nothing), and the page's own base rules must be in the layer
+  MOSS reserves for them, `lf-page`, the lowest. `StaticHtmlEmitter.EmitPage` does it: with a layered sheet it writes
+  `@layer lf-page{…PageBaseStylesheet…}`. A host that adds a reset or other global rules next to a layered MOSS sheet
+  puts them in `@layer lf-page { … }` too. Do not put one style's classes from an unlayered sheet and another's from
+  a layered sheet on the same element.
+- `CssEmission.IsLayered` says which kind a sheet is; `MossLayers` has the names.
+
+### Classes
+
+`CssEmission.Styles` gives, for each style, the classes of its base, of each yes/no variant, of each option and of
+each `when` (`CssStyleClasses`). The `class` attribute of an element is their concatenation: the base's, then each
+active variant's in declaration order, then each matching combination's;
+`CssEmission.ClassesFor(styleName, variantValues)` does exactly that (a yes/no variant takes `"true"` or `"false"`, a
+choice the name of an option, a variant left out its default; an unknown style, variant or value is an
+`ArgumentException`). `ClassesFor(styleName)` and `ClassesByStyle` keep their meaning for existing callers: the
+style with every variant at its default. `MossStyleComposer.Compose` (base-only composition) refuses a style with
+variants (`LF1121`).
+
 ## Values and resolution
 
 The lexer recognizes unitless numbers, lengths (`px`, `%`, `em`, `rem`, `vw`, `vh`, `ch`, `fr`), times (`ms`, `s`),
-angles (`deg`, `rad`, `turn`), hex colours, quoted strings, identifiers and the punctuation needed by MOSS. Length
+angles (`deg`, `rad`, `turn`), hex colours, quoted strings, identifiers and the punctuation needed by MOSS (including `|` between the options of a choice). Length
 properties accept unitless `0` only. Arithmetic is evaluated at build time: addition/subtraction require equal units;
 multiplication/division require a unitless operand (division by zero is an error). Token references are expanded lazily,
 so forward references work; unknown tokens and cycles are diagnosed.
@@ -132,7 +321,8 @@ content-addressed property atom under one condition; identical atoms under the s
 exports become `--lf-*` custom properties under the export contract below; states become pseudo-class selectors,
 breakpoints become media queries, and keyframes are
 emitted in stable order. Call `CssEmission.ClassesFor(styleName)` to get the legacy class tokens for **one** named
-style. Unknown names still return an empty array for compatibility. `max-width`/`max-height: auto` is emitted as
+style (with variants, the style at their defaults; see [Variants](#variants) for the layered output and the
+per-variant classes). Unknown names still return an empty array for compatibility. `max-width`/`max-height: auto` is emitted as
 `none` (CSS has no `auto` maximum). One CSS declaration can come from two registry properties (`overflow: hidden` from
 `overflow` and from `ellipsis: true`); within a condition the shared atom is ordered by the later registry property, so
 `ellipsis` wins over `overflow` in the same block whichever style registered the atom first. The existing preview uses
@@ -349,6 +539,47 @@ Its contract is deliberately restricted and fail-closed:
 No automatic host/HTML integration is supplied here; future renderers must check `IsSuccess` and use this contract
 (or implement and test a fuller one), not treat the legacy class map as an ordered composition engine.
 
+## Describing a module for typed code
+
+A program that turns a `.moss` file into typed functions (the Froglet module provider) needs the file's shape, not
+its syntax tree. `MossModuleDescriber.Describe(text, filePath)` compiles and emits in one call and returns a
+`MossModuleDescription`:
+
+- `IsSuccess`, and `Diagnostics`: code, message, `Start` offset and `Length` in UTF-16 code units, severity, 1-based
+  line and column, help. Information (`LF1118`, `LF1134`) does not fail a module; any error does, including an
+  emission error, and then `Css` is empty and `Styles` and `Tokens` are empty: nothing partial is described.
+- `Css`, the stylesheet text, and `IsLayered`.
+- `Styles`, **in declaration order**: for each its `Name`, `BaseClasses`, its `Variants` in declaration order
+  (`Name`; `Kind`, `Toggle` or `Choice`; `Options` in order, each with the `Classes` it adds; `DefaultOption`; the
+  `Classes` a toggle adds when on) and its `Combinations` (`Terms`, each a variant and an option or null for a
+  toggle, and the `Classes` added). An extended style lists the variants it inherits first.
+- `Tokens`: name, resolved CSS text, and the custom property the CSS exports it as.
+
+- `PageCss`: the CSS a page that uses the sheet loads **before** it, `PageBaseStylesheet.Css(new PageDefaults())`,
+  which gives elements the defaults MOSS assumes (each element's display, no margins, inherited fonts …). It can
+  never win over a MOSS class: its selectors are `:where()` (zero specificity), and when the sheet is layered it is
+  wrapped in `@layer lf-page{…}`, the lowest layer, since unlayered CSS would win over every layered class.
+- `FullCss`: `PageCss` and `Css` as one valid file. With a layered sheet the `@layer` order statement stays the
+  first rule, followed by the page's layer, then the sheet's rules. Loading `PageCss` and `Css` as two files, in
+  either order, means the same.
+
+`ClassesFor(styleName, variantValues)` computes the class tokens of any assignment, and `ClassAttributeFor` the
+attribute's value. A consumer may also do it itself, since the rule is only a concatenation: `BaseClasses`, then for
+each variant in order the classes of its active value, then the classes of each combination whose terms all hold.
+
+```csharp
+MossModuleDescription module = MossModuleDescriber.Describe(File.ReadAllText(path), path);
+if (!module.IsSuccess)
+{
+    foreach (MossModuleDiagnostic d in module.Diagnostics) { Report(d.Code, d.Message, d.Start, d.Length); }
+    return;
+}
+WriteStylesheet(module.Css);
+foreach (MossStyleDescription style in module.Styles) { GenerateFunction(style); }   // one function per style
+string attribute = module.ClassAttributeFor("item",
+    new Dictionary<string, string> { ["selected"] = "true", ["size"] = "large" });
+```
+
 ## Native target and styled pages
 
 The same typed source also has a native meaning. `LilyFrame.Style.Native` resolves each node's style, at a viewport
@@ -412,7 +643,13 @@ idempotent.
 - `LilyFrame.Style.Moss.MossCssWebCompiler`, `MossCssWebDocument`, and `MossCssWebProcessing` for explicit CSS
   pass-through
 - `LilyFrame.Style.Moss.Semantics.MossResolver`, `ResolvedStyleSheet`, `ResolvedStyle`, and typed values
-- `LilyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for legacy typed MOSS emission
+- `LilyFrame.Style.Moss.AtomicCssEmitter` and `CssEmission` for typed MOSS emission, with `CssStyleClasses`,
+  `CssVariantClasses`, `CssCombinationClasses` and `MossLayers` for variants
+- `LilyFrame.Style.Moss.MossModuleDescriber` and `MossModuleDescription` (with `MossStyleDescription`,
+  `MossVariantDescription`, `MossCombinationDescription`, `MossTokenDescription`, `MossModuleDiagnostic`) for
+  module providers
+- `LilyFrame.Style.Moss.Semantics.ResolvedVariant`, `ResolvedVariantOption`, `ResolvedCombination` and
+  `MossPlatforms`
 - `LilyFrame.Style.Moss.MossStyleComposer` and `MossComposition` for checked base-only ordered composition
 - `LilyFrame.Style.Moss.CssTokenExports` for explicit whole-property CSS token views or omission of exports
 - `LilyFrame.Style.Page.PageDefaults`, `NodeRoles`, and `PageBaseStylesheet`, shared by both targets
@@ -430,7 +667,7 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 | Code | Meaning |
 |---|---|
 | `LF1001`–`LF1006` | Unexpected character, unterminated string/comment, invalid hex colour/unit, number out of range |
-| `LF1010`–`LF1014` | Expected token, unexpected top-level form, missing value, invalid nesting, unknown state |
+| `LF1010`–`LF1014` | Expected token (also a malformed `variant` or `when` header), unexpected top-level form, missing value, invalid nesting (also a variant or a `when` that is not directly in a style), unknown state |
 | `LF1101`–`LF1119` | Unknown property, wrong value type, unknown/cyclic token, unit/arithmetic errors, unknown/duplicate style or token, invalid extends/breakpoints/keyframes, duplicate property, unknown function/breakpoint, non-animatable property |
 | `LF1120` | Unknown applied style in checked composition |
 | `LF1121` | Conditional input in base-only composition |
@@ -438,6 +675,15 @@ mechanical. The catalogue lives in `MossDiagnostics.All` and each code has a uni
 | `LF1123` | Custom/unreviewed registry mapping or unknown CSS output in styles, composition or keyframes |
 | `LF1124` | Token names collide after normalization to CSS custom property names |
 | `LF1125` | Ambiguous keyframe-name token export, unknown property context or unsupported multi-declaration export |
+| `LF1126` | Duplicate variant: declared twice in a style, or again in a style that inherits it |
+| `LF1127` | Invalid variant or option name: a style property, one of `variant` `when` `and` `default`, or dotted |
+| `LF1128` | Duplicate option: listed twice in a choice, or given two blocks |
+| `LF1129` | Unknown option: an option block or a `variant.option` term the choice's header does not list |
+| `LF1130` | Unknown variant in a `when` |
+| `LF1131` | Invalid `when` term: an option on a yes/no variant, a choice without an option, or a variant named twice (two options of one choice are never active together) |
+| `LF1132` | More than one option marked `default` |
+| `LF1133` | Duplicate combination: two `when` blocks for the same set of terms, in a style or with one it inherits |
+| `LF1134` | Information: `@windows10` / `@windows11` apply natively only; no host sets their attribute on the web |
 | `LF1201`–`LF1205` | Native mapping (`NativeStyleDiagnostics.All`): web-only property, property on an inline run, flex text node, value without a native equivalent, `ch` without font metrics (`LF1206`, block margins that would collapse, is retired: both native engines now collapse them as CSS does) |
 
 ## Current scope
