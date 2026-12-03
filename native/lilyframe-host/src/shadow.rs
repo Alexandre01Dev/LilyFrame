@@ -327,6 +327,28 @@ impl Cache {
         }
     }
 
+    /// The memory budget's releaser: the textures the last frame did not draw given back (as `release`, but those on
+    /// screen kept: given back, they were made again at the next frame, and the driver kept both). Returns their pixels.
+    pub fn release_undrawn(&mut self, host: &mut dyn Textures) -> u64 {
+        let frame = self.frame;
+        let mut gone: Vec<(String, u64)> = Vec::new();
+        let mut drawn = |e: &mut Entry| {
+            e.used >= frame || {
+                gone.push((std::mem::take(&mut e.name), e.pixels));
+                false
+            }
+        };
+        self.outer.retain(|_, e| drawn(e));
+        self.inset.retain(|_, e| drawn(e));
+        let pixels: u64 = gone.iter().map(|(_, p)| p).sum();
+        self.pixels -= pixels;
+        self.returned.borrow_mut().extend(gone.into_iter().map(|(n, _)| n));
+        if !self.nested {
+            self.give_back(host);
+        }
+        pixels
+    }
+
     /// An iframe's cache gives its names back through its page's (`page`): what it had waiting moves there.
     pub fn share_returns(&mut self, page: &Cache) {
         if std::rc::Rc::ptr_eq(&self.returned, &page.returned) {
@@ -1380,6 +1402,30 @@ mod tests {
         forgotten.sort();
         forgotten.dedup();
         assert_eq!(forgotten.len(), made, "each given back once");
+    }
+
+    /// The memory budget's releaser gives back the textures the last frame did not draw, and keeps those it drew (given
+    /// back, they were made again at once).
+    #[test]
+    fn the_budget_gives_back_the_shadows_not_drawn_by_the_last_frame_only() {
+        let (mut cache, mut host) = (Cache::default(), Forgetful::default());
+        let (a, b) = (Rect::new(0.0, 0.0, 120.0, 80.0), Rect::new(0.0, 0.0, 60.0, 300.0));
+        cache.begin_frame(&mut host);
+        paint_outer(&mut cache, &mut host, &mut DrawList::new(), a, [0.0; 4], &[shadow(12.0)], 0xFF, 1.0, false);
+        paint_outer(&mut cache, &mut host, &mut DrawList::new(), b, [0.0; 4], &[shadow(30.0)], 0xFF, 1.0, false);
+        assert_eq!(cache.held().0, 2);
+        // The next frame draws `a` only.
+        cache.begin_frame(&mut host);
+        paint_outer(&mut cache, &mut host, &mut DrawList::new(), a, [0.0; 4], &[shadow(12.0)], 0xFF, 1.0, false);
+        let (_, before) = cache.held();
+        let gave = cache.release_undrawn(&mut host);
+        assert!(gave > 0 && gave < before, "{gave} of {before}");
+        assert_eq!((cache.held().0, cache.held().1), (1, before - gave), "the one drawn stays");
+        assert_eq!(host.forgotten.len(), 1, "the other told to the host");
+        assert_eq!(cache.release_undrawn(&mut host), 0, "nothing more to give");
+        let made = host.made;
+        paint_outer(&mut cache, &mut host, &mut DrawList::new(), a, [0.0; 4], &[shadow(12.0)], 0xFF, 1.0, false);
+        assert_eq!(host.made, made, "the one kept is not made again");
     }
 
     /// A host that keeps its textures by name, as FrogLight's does, never gives an id twice, and knows which live.

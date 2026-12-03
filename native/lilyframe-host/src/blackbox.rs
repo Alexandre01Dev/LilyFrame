@@ -87,6 +87,12 @@ pub fn host() -> i32 {
     cached(&CAT, c"froglight")
 }
 
+/// "memory": the memory budget's crossings, releases and the system's pressure (`memory`).
+pub fn memory() -> i32 {
+    static CAT: OnceLock<i32> = OnceLock::new();
+    cached(&CAT, c"memory")
+}
+
 /// "scripts": what the page's scripts did inside a frame (timers, tasks, handlers).
 pub fn scripts() -> i32 {
     static CAT: OnceLock<i32> = OnceLock::new();

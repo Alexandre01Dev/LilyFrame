@@ -373,28 +373,9 @@ impl Textures for EngineHost<'_> {
     }
 }
 
-impl Host for EngineHost<'_> {
-    fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
-        if self.keep_fonts {
-            return;
-        }
-        let Some(unload) = self.e.optional.font_unload else { return };
-        // The keys `font` makes for them.
-        let keep: std::collections::HashSet<(String, u32)> =
-            fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
-        // A face given back only after ten seconds without being drawn: one a tooltip or a hover draws now and then was
-        // made again each time, its glyphs rasterized again and its atlas page made again.
-        let now = std::time::Instant::now();
-        self.unused_since.retain(|k, _| !keep.contains(k));
-        for k in self.fonts.keys().filter(|k| !keep.contains(*k)) {
-            self.unused_since.entry(k.clone()).or_insert(now);
-        }
-        let gone: Vec<(String, u32)> = self
-            .unused_since
-            .iter()
-            .filter(|(_, since)| now.duration_since(**since) >= std::time::Duration::from_secs(10))
-            .map(|(k, _)| k.clone())
-            .collect();
+impl EngineHost<'_> {
+    /// Gives the faces back to the engine (their atlas pages with them) and forgets their glyphs.
+    fn unload_faces(&mut self, gone: Vec<(String, u32)>, unload: unsafe extern "C" fn(i32, i32)) {
         if gone.is_empty() {
             return;
         }
@@ -423,6 +404,67 @@ impl Host for EngineHost<'_> {
         self.glyphs.retain(|(font, _), _| live.contains(font));
         self.offset_glyphs.retain(|(font, _, _), _| live.contains(font));
         self.gray_glyphs.retain(|(font, _, _), _| live.contains(font));
+    }
+
+    /// An estimate of what the glyphs rasterized hold in the engine's atlases: each one's pixels at the device scale,
+    /// four bytes each (the engine reports no atlas size). For the memory budget.
+    pub fn glyph_bytes(&self) -> u64 {
+        let s = f64::from(self.scale.max(1.0));
+        let px = |g: &Option<Glyph>| g.map_or(0.0, |g| (f64::from(g.width) * s).ceil() * (f64::from(g.height) * s).ceil());
+        let pixels: f64 = self.glyphs.values().map(px).sum::<f64>()
+            + self.offset_glyphs.values().map(px).sum::<f64>()
+            + self.gray_glyphs.values().map(px).sum::<f64>();
+        (pixels * 4.0) as u64
+    }
+
+    /// The memory budget's releaser: the faces the last frames did not draw given back now, without the ten seconds
+    /// `fonts_in_use` waits (they are loaded and rasterized again when drawn). Returns the glyph bytes given back.
+    pub fn release_unused_faces(&mut self) -> u64 {
+        if self.keep_fonts {
+            return 0;
+        }
+        let Some(unload) = self.e.optional.font_unload else { return 0 };
+        let before = self.glyph_bytes();
+        let gone: Vec<(String, u32)> = self.unused_since.keys().cloned().collect();
+        self.unload_faces(gone, unload);
+        before.saturating_sub(self.glyph_bytes())
+    }
+
+    /// The memory budget's releaser: the textures of images no frame drew since the last began, deleted (made again
+    /// when drawn). Returns their bytes.
+    pub fn release_undrawn_images(&mut self, max: u64) -> u64 {
+        let (textures, bytes) = self.images.release_undrawn(max);
+        for texture in textures {
+            // SAFETY: a texture this host uploaded, not drawn in the last frame (its list no longer names it).
+            unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
+        bytes
+    }
+}
+
+impl Host for EngineHost<'_> {
+    fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
+        if self.keep_fonts {
+            return;
+        }
+        let Some(unload) = self.e.optional.font_unload else { return };
+        // The keys `font` makes for them.
+        let keep: std::collections::HashSet<(String, u32)> =
+            fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
+        // A face given back only after ten seconds without being drawn: one a tooltip or a hover draws now and then was
+        // made again each time, its glyphs rasterized again and its atlas page made again.
+        let now = std::time::Instant::now();
+        self.unused_since.retain(|k, _| !keep.contains(k));
+        for k in self.fonts.keys().filter(|k| !keep.contains(*k)) {
+            self.unused_since.entry(k.clone()).or_insert(now);
+        }
+        let gone: Vec<(String, u32)> = self
+            .unused_since
+            .iter()
+            .filter(|(_, since)| now.duration_since(**since) >= std::time::Duration::from_secs(10))
+            .map(|(k, _)| k.clone())
+            .collect();
+        self.unload_faces(gone, unload);
     }
 
     fn snap(&self, v: f32) -> f32 {

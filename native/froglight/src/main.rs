@@ -42,6 +42,7 @@ mod inspector;
 mod js;
 mod media;
 mod memmap;
+mod memory_budget;
 mod webview;
 mod renderer;
 mod resident;
@@ -331,6 +332,9 @@ struct Args {
     capture_steps: Option<String>,
     frames: u64,
     memory: bool,
+    /// `--memory-budget <MB>`: the memory budget (lilyframe-host's `memory`); 0 turns it off. Else
+    /// FROG_MEMORY_BUDGET_MB, then the device's default.
+    memory_budget: Option<String>,
     trim: bool,
     redraw_always: bool,
     states: bool,
@@ -728,6 +732,7 @@ fn parse() -> Result<Args, String> {
         capture_steps: None,
         frames: 30,
         memory: false,
+        memory_budget: None,
         trim: true,
         redraw_always: false,
         states: true,
@@ -886,6 +891,7 @@ fn parse() -> Result<Args, String> {
             }
             "--frames" => a.frames = value(&mut i)?.parse().map_err(|_| "--frames n")?,
             "--memory" => a.memory = true,
+            "--memory-budget" => a.memory_budget = Some(value(&mut i)?),
             "--trim" => a.trim = value(&mut i)? != "off",
             "--redraw" => a.redraw_always = value(&mut i)? == "always",
             "--states" => a.states = value(&mut i)? != "off",
@@ -1100,6 +1106,59 @@ fn inspector_window(args: &mut Args) -> Result<inspector::RemoteUi, String> {
     args.resident = false;
     args.app = false;
     Ok(remote)
+}
+
+/// The window's memory budget (lilyframe-host's `memory`): `--memory-budget <MB>`, FROG_MEMORY_BUDGET_MB, then the
+/// device's default; 0 turns it off (counted, nothing given back but on the system's pressure). None when frog-memory
+/// cannot start (said). FROG_MEMORY_BENCH_LIMIT_MB=<MB>: a bench's hard ceiling on the process, past which an
+/// allocation fails (a Job Object): for benches only.
+fn memory_budget_start(args: &Args) -> Option<lilyframe_host::memory::Budget> {
+    use lilyframe_host::memory;
+    let flag: Vec<String> = args.memory_budget.iter().flat_map(|v| ["--memory-budget".to_owned(), v.clone()]).collect();
+    // The saved setting (a prototype, QUESTIONS-OUVERTES Q20): %LOCALAPPDATA%\FrogEngine\memory-budget-mb.txt, its MB.
+    let saved = std::env::var_os("LOCALAPPDATA")
+        .map(|d| std::path::PathBuf::from(d).join("FrogEngine").join("memory-budget-mb.txt"))
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .filter(|s| s.len() <= 32);
+    let bytes = memory::budget_from(&flag, saved.as_deref(), memory::machine_memory_mb());
+    if let Some(mb) = std::env::var("FROG_MEMORY_BENCH_LIMIT_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&m| m > 0)
+        && let Err(e) = memory::bench_hard_limit(mb << 20)
+    {
+        eprintln!("memory: FROG_MEMORY_BENCH_LIMIT_MB={mb}: no hard limit ({e})");
+    }
+    match memory::Budget::new(bytes, js::wake) {
+        Ok(budget) => {
+            if let Err(e) = budget.watch_os() {
+                eprintln!("memory: the system's memory pressure is not watched ({e})");
+            }
+            if args.memory {
+                println!("memory budget: {:.0} MB{}", bytes as f64 / 1048576.0, if bytes == 0 { " (off)" } else { "" });
+            }
+            Some(budget)
+        }
+        Err(e) => {
+            eprintln!("memory: no budget ({e})");
+            None
+        }
+    }
+}
+
+/// What the memory budget saw, on one line (`--exit-after`'s report; benches read it).
+fn memory_budget_line(s: &lilyframe_host::memory::Stats) -> String {
+    let mb = |b: u64| b as f64 / 1048576.0;
+    let kinds: Vec<String> = s.kinds.iter().map(|(k, used, given)| format!("{} {:.1} (gave {:.1})", k.name(), mb(*used), mb(*given))).collect();
+    format!(
+        "memory budget {:.1} MB: usage {:.1} MB, peak {:.1}, soft limit {:.1}, {} soft overs, {} hard overs, gave back {:.1} MB, {} pressure events; {}",
+        mb(s.budget),
+        mb(s.usage),
+        mb(s.peak),
+        mb(s.soft_limit),
+        s.soft_overs,
+        s.hard_overs,
+        mb(s.released),
+        s.pressure_events,
+        kinds.join(", ")
+    )
 }
 
 /// The options that script a run (its steps, its capture, its measures) rather than choose the app: a window the page
@@ -2186,6 +2245,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     );
 
     let mut list = DrawList::new();
+    // The memory budget: its accounts pushed from this loop, its releasers run between frames (`memory_budget`).
+    let memory = memory_budget_start(&args);
+    let mut memory_updated = Instant::now() - Duration::from_secs(1);
     let mut pointer = (0f32, 0f32);
     let mut cursor_shown = CursorShape::Default;
     // `cursor: none`'s transparent cursor once made (null: the engine could not make one).
@@ -2280,6 +2342,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 view.pinch_scale().2
             );
             println!("exit: {presented_frames} frames presented, {unchanged_frames} laid out as the picture on screen and not drawn again");
+            if let Some(budget) = memory.as_ref() {
+                println!("exit: {}", memory_budget_line(&budget.stats()));
+            }
             if let Some(f) = world.as_ref().and_then(|w| w.froglet_stats()) {
                 println!(
                     "exit: froglet: {} calls into the page's logic in {:.3} ms ({:.0} ns a call), {} events without a handler not sent",
@@ -2988,6 +3053,27 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 eprintln!("froglight: FROGLIGHT_STATS {}: {err}", stats.file().display());
             }
         }
+        // The memory budget: its accounts pushed twice a second, and a pass when one was asked (a threshold crossed, the
+        // system's pressure), here between two frames: what the last frame drew stays.
+        if let Some(budget) = memory.as_ref() {
+            let update = now.duration_since(memory_updated) >= Duration::from_millis(500);
+            if update || budget.due() {
+                let mut hold = memory_budget::Hold {
+                    e,
+                    host: &mut host,
+                    view: &mut view,
+                    renderer: &mut renderer,
+                    world: std::cell::RefCell::new(world.as_mut()),
+                };
+                if update {
+                    memory_updated = now;
+                    budget.update(&hold);
+                }
+                if budget.due() {
+                    budget.govern(&mut hold);
+                }
+            }
+        }
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
         // (A page host's frame that had no surface to draw into: drawn again soon, view_out.rs.)
         #[cfg(target_os = "macos")]
@@ -3084,7 +3170,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
-            let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at()].into_iter().flatten().min();
+            // (A pass of the memory budget waiting its turn: the loop comes round for it.)
+            let memory_wake = memory.as_ref().and_then(|m| m.next_pass());
+            let wake = [view.wake_at(), script_wake, step_wake, views_wake, out_retry, inspector.wake_at(), memory_wake].into_iter().flatten().min();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let wake = wake.into_iter().chain(android::fling_wake()).min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);

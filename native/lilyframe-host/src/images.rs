@@ -108,6 +108,26 @@ pub fn put_web_image(url: &str, bytes: Vec<u8>) -> Option<(u32, u32)> {
     Some(size)
 }
 
+/// The bytes the fetched images' cache holds (`put_web_image`; at most 64 MB), for the memory budget.
+pub fn web_images_bytes() -> u64 {
+    web_images().lock().map_or(0, |s| s.total_bytes as u64)
+}
+
+/// Lets go of the oldest fetched images until about `max` bytes are given back (the memory budget's releaser); returns
+/// the bytes given back. A page that shows one again has it fetched again (its `<img>` keeps its size).
+pub fn release_web_images(max: u64) -> u64 {
+    let Ok(mut store) = web_images().lock() else { return 0 };
+    let mut freed = 0u64;
+    while freed < max {
+        let Some(oldest) = store.order.pop_front() else { break };
+        if let Some(gone) = store.entries.remove(&oldest) {
+            store.total_bytes = store.total_bytes.saturating_sub(gone.byte_len);
+            freed += gone.byte_len as u64;
+        }
+    }
+    freed
+}
+
 /// The size an SVG image's text shows at: its natural size (300 by 150 with neither size nor ratio, a side of 0 made
 /// 32), whole pixels up; None for text that is no SVG.
 fn svg_shown_size(text: &str) -> Option<(u32, u32)> {
@@ -259,6 +279,8 @@ pub struct ImageStore {
     clock: u64,
     frame: u64,
     dropped: Vec<u32>,
+    /// Each texture uploaded: its bytes, and the last of the host's frames that drew it (`release_undrawn`).
+    held: HashMap<u32, (usize, u64)>,
     /// How long a decode is waited for (`decode::MAX_TIME`; a test sets less).
     pub decode_time: std::time::Duration,
 }
@@ -349,8 +371,52 @@ impl ImageStore {
             clock: 0,
             frame: 0,
             dropped: Vec::new(),
+            held: HashMap::new(),
             decode_time: crate::decode::MAX_TIME,
         }
+    }
+
+    /// A texture uploaded: counted, and held as drawn in this frame.
+    fn count_upload(&mut self, texture: u32, bytes: usize) {
+        self.textures += 1;
+        self.texture_bytes += bytes;
+        self.held.insert(texture, (bytes, self.frame));
+    }
+
+    /// A texture let go: no longer counted.
+    fn uncount(&mut self, texture: u32) {
+        if let Some((bytes, _)) = self.held.remove(&texture) {
+            self.textures = self.textures.saturating_sub(1);
+            self.texture_bytes = self.texture_bytes.saturating_sub(bytes);
+        }
+    }
+
+    /// Lets go of the textures no frame drew since the last one began (`begin_frame`), the largest first, until about
+    /// `max` bytes are given back (the memory budget's releaser): those of the bundle's images, SVG images and
+    /// gradients, made again from what the store keeps when drawn again. A raster image's are kept: its pixels were
+    /// let go once uploaded, and decoding it again spends the page's budget of decodes. Returns the textures, for the
+    /// host to delete, and their bytes.
+    pub fn release_undrawn(&mut self, max: u64) -> (Vec<u32>, u64) {
+        let rasters: HashSet<&str> = self.variants.values().flatten().map(|v| v.key.as_str()).collect();
+        let frame = self.frame;
+        let mut undrawn: Vec<(String, u32, usize)> = self
+            .uploaded
+            .iter()
+            .filter(|(k, t)| t.texture != 0 && !rasters.contains(k.as_str()))
+            .filter_map(|(k, t)| self.held.get(&t.texture).filter(|(_, drawn)| *drawn != frame).map(|&(bytes, _)| (k.clone(), t.texture, bytes)))
+            .collect();
+        undrawn.sort_by(|a, b| b.2.cmp(&a.2));
+        let (mut textures, mut freed) = (Vec::new(), 0u64);
+        for (key, texture, bytes) in undrawn {
+            if freed >= max {
+                break;
+            }
+            self.uploaded.remove(&key);
+            self.uncount(texture);
+            textures.push(texture);
+            freed += bytes as u64;
+        }
+        (textures, freed)
     }
 
     /// The site's folder (for a bundle opened alone, its own): the only place an SVG image the bundle names by its
@@ -607,10 +673,17 @@ impl ImageStore {
         shown: (f32, f32),
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> Option<ImageTexture> {
-        let Some(base) = key.strip_suffix("|mask") else {
-            return self.image_as(key, rounded, shown, upload, false);
+        let t = match key.strip_suffix("|mask") {
+            None => self.image_as(key, rounded, shown, upload, false),
+            Some(base) => self.image_as(base, rounded, shown, upload, true),
         };
-        self.image_as(base, rounded, shown, upload, true)
+        // (Drawn in this frame: not let go by `release_undrawn`.)
+        if let Some(t) = t
+            && let Some(held) = self.held.get_mut(&t.texture)
+        {
+            held.1 = self.frame;
+        }
+        t
     }
 
     fn image_as(
@@ -674,8 +747,7 @@ impl ImageStore {
         let texture = upload(&upload_key, tw, th, &rgba);
         let t = ImageTexture { texture, width, height };
         if texture != 0 {
-            self.textures += 1;
-            self.texture_bytes += rgba.len();
+            self.count_upload(texture, rgba.len());
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
@@ -756,8 +828,7 @@ impl ImageStore {
             for v in gone {
                 if let Some(t) = self.uploaded.remove(&v.key) {
                     self.raster_texture_pixels = self.raster_texture_pixels.saturating_sub(v.pixels);
-                    self.textures = self.textures.saturating_sub(1);
-                    self.texture_bytes = self.texture_bytes.saturating_sub(v.pixels as usize * 4);
+                    self.uncount(t.texture);
                     if t.texture != 0 {
                         self.dropped.push(t.texture);
                     }
@@ -775,8 +846,7 @@ impl ImageStore {
         let texture = upload(&upload_key, tw, th, &rgba);
         let t = ImageTexture { texture, width, height };
         if texture != 0 {
-            self.textures += 1;
-            self.texture_bytes += rgba.len();
+            self.count_upload(texture, rgba.len());
             self.raster_texture_pixels += pixels;
             self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: self.frame });
         }
@@ -813,8 +883,7 @@ impl ImageStore {
         let texture = upload(&upload_key, w, h, &rgba);
         let t = ImageTexture { texture, width: natural.0, height: natural.1 };
         if texture != 0 {
-            self.textures += 1;
-            self.texture_bytes += rgba.len();
+            self.count_upload(texture, rgba.len());
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
@@ -888,8 +957,7 @@ impl ImageStore {
         let texture = upload(key, pw, ph, &rgba);
         let t = ImageTexture { texture, width: pw, height: ph };
         if texture != 0 {
-            self.textures += 1;
-            self.texture_bytes += rgba.len();
+            self.count_upload(texture, rgba.len());
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
@@ -948,7 +1016,7 @@ impl ImageStore {
                 && t.texture != 0
             {
                 textures.push(t.texture);
-                self.textures = self.textures.saturating_sub(1);
+                self.uncount(t.texture);
             }
         }
         textures
@@ -958,6 +1026,7 @@ impl ImageStore {
     pub fn take_textures(&mut self) -> Vec<u32> {
         self.textures = 0;
         self.texture_bytes = 0;
+        self.held.clear();
         self.uploaded.drain().map(|(_, t)| t.texture).filter(|&t| t != 0).collect()
     }
 
@@ -1144,6 +1213,39 @@ mod tests {
         assert_eq!(store.pending_count(), 1);
         assert!(store.forget(&next).is_empty());
         assert_eq!(store.pending_count(), 0);
+    }
+
+    /// The memory budget's releaser lets go of the textures no frame drew since the last began, the largest first and
+    /// no more than asked, never one the frame being made drew; one let go is made again when drawn again, and the
+    /// store's counts follow.
+    #[test]
+    fn the_budget_lets_go_of_undrawn_textures_only() {
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        let mut next = 0u32;
+        let mut upload = |_: &str, _: u32, _: u32, _: &[u8]| {
+            next += 1;
+            next
+        };
+        let gradient = |c: &str, w: u32, h: u32| format!("lily-gradient:linear-gradient(90deg, {c}, #0000ffff)|{w}x{h}|{w}x{h}");
+        let (small, large, shown) = (gradient("#ff0000ff", 20, 10), gradient("#00ff00ff", 40, 20), gradient("#ffffffff", 30, 10));
+        store.begin_frame();
+        let s = store.image(&small, None, (20.0, 10.0), &mut upload).expect("made at once").texture;
+        let l = store.image(&large, None, (40.0, 20.0), &mut upload).expect("made at once").texture;
+        let w = store.image(&shown, None, (30.0, 10.0), &mut upload).expect("made at once").texture;
+        assert_eq!((store.textures, store.texture_bytes), (3, (200 + 800 + 300) * 4));
+        // The next frame draws one of them only.
+        store.begin_frame();
+        assert!(store.image(&shown, None, (30.0, 10.0), &mut upload).is_some());
+        // Asked for one byte: the largest undrawn one goes, alone.
+        assert_eq!(store.release_undrawn(1), (vec![l], 800 * 4));
+        assert_eq!(store.release_undrawn(u64::MAX), (vec![s], 200 * 4));
+        assert_eq!(store.release_undrawn(u64::MAX), (vec![], 0), "the one drawn in this frame stays");
+        assert_eq!((store.textures, store.texture_bytes), (1, 300 * 4));
+        // Drawn again, made again.
+        let again = store.image(&large, None, (40.0, 20.0), &mut upload).expect("made again").texture;
+        assert_ne!(again, l);
+        assert_eq!(store.image(&shown, None, (30.0, 10.0), &mut upload).map(|t| t.texture), Some(w));
+        assert_eq!(store.texture_bytes, (800 + 300) * 4);
     }
 
     /// A size asked for again after a pause longer than `SETTLE_GAP` (a window dragged back to a size it had passed

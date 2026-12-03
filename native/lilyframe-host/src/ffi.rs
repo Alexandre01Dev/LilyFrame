@@ -1349,6 +1349,157 @@ pub extern "C" fn lfh_set_safe_area(top: f64, right: f64, bottom: f64, left: f64
     })
 }
 
+/// What the memory budget saw (`lfh_memory_stats`), in bytes and counts. `size` is the caller's: at least this struct's.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LfhMemoryStats {
+    pub size: u32,
+    pub reserved: u32,
+    pub budget: u64,
+    pub usage: u64,
+    pub peak: u64,
+    pub soft_limit: u64,
+    pub soft_overs: u64,
+    pub hard_overs: u64,
+    pub released: u64,
+    pub pressure_events: u64,
+}
+
+/// The largest budget taken, in MB (1 TB): past it the caller's mistake, refused with nothing changed.
+pub const LFH_MAX_MEMORY_BUDGET_MB: u64 = 1 << 20;
+
+thread_local! {
+    /// The process's memory budget, on the thread that made it (`lfh_set_memory_budget`): only it governs.
+    static MEMORY: std::cell::RefCell<Option<crate::memory::Budget>> = const { std::cell::RefCell::new(None) };
+}
+/// The thread the budget was made on.
+static MEMORY_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+
+/// What this host lends the budget: the fetched images' cache. The views' textures, the engine's targets and the
+/// script heaps are the caller's (the C# host), which gives them back itself; the rest of the process is counted.
+struct LfhHolder;
+
+impl crate::memory::Holder for LfhHolder {
+    fn usage(&self, kind: crate::memory::Kind) -> u64 {
+        match kind {
+            crate::memory::Kind::Images => crate::images::web_images_bytes(),
+            _ => 0,
+        }
+    }
+    fn release(&mut self, kind: crate::memory::Kind, max: u64, _pressed: bool) -> u64 {
+        match kind {
+            crate::memory::Kind::Images => crate::images::release_web_images(max),
+            _ => 0,
+        }
+    }
+}
+
+/// Whether the caller is on the budget's thread (with `set`, the first caller's becomes it).
+fn memory_thread(set: bool) -> bool {
+    let me = std::thread::current().id();
+    if set {
+        *MEMORY_THREAD.get_or_init(|| me) == me
+    } else {
+        MEMORY_THREAD.get() == Some(&me)
+    }
+}
+
+/// ABI 3 (added): the memory budget of the process's pages, in MB (lilyframe-host's `memory`, on frog-memory); 0
+/// turns it off (counted, nothing given back but on the system's pressure). The first call makes it on the caller's
+/// thread, which alone may call the `lfh_memory_*` functions after (LFH_WRONG_THREAD elsewhere); later calls change
+/// its size. LFH_INVALID_ARGUMENT past `LFH_MAX_MEMORY_BUDGET_MB`, nothing changed; LFH_CORE_FAILED when frog-memory
+/// cannot start. Going past the budget never stops a page: it is said, and given to the black box.
+#[unsafe(no_mangle)]
+pub extern "C" fn lfh_set_memory_budget(budget_mb: u64) -> u32 {
+    guard(LFH_PANIC, || {
+        fault::point();
+        if budget_mb > LFH_MAX_MEMORY_BUDGET_MB {
+            return LFH_INVALID_ARGUMENT;
+        }
+        if !memory_thread(true) {
+            return LFH_WRONG_THREAD;
+        }
+        MEMORY.with(|m| {
+            let mut m = m.borrow_mut();
+            match m.as_mut() {
+                Some(budget) => match budget.set_budget(budget_mb << 20) {
+                    Ok(()) => LFH_OK,
+                    Err(_) => LFH_CORE_FAILED,
+                },
+                None => match crate::memory::Budget::new(budget_mb << 20, || {}) {
+                    Ok(budget) => {
+                        let _ = budget.watch_os();
+                        *m = Some(budget);
+                        LFH_OK
+                    }
+                    Err(_) => LFH_CORE_FAILED,
+                },
+            }
+        })
+    })
+}
+
+/// ABI 3 (added): the host's turn between two frames, on the budget's thread: the accounts pushed, then a pass when
+/// one was asked (a threshold crossed, the system's pressure). LFH_OK with no budget made.
+#[unsafe(no_mangle)]
+pub extern "C" fn lfh_memory_govern() -> u32 {
+    guard(LFH_PANIC, || {
+        fault::point();
+        if MEMORY_THREAD.get().is_some() && !memory_thread(false) {
+            return LFH_WRONG_THREAD;
+        }
+        MEMORY.with(|m| {
+            if let Some(budget) = m.borrow().as_ref() {
+                let mut holder = LfhHolder;
+                budget.update(&holder);
+                if budget.due() {
+                    budget.govern(&mut holder);
+                }
+            }
+        });
+        LFH_OK
+    })
+}
+
+/// ABI 3 (added): what the budget saw, written to `out` (its `size` set by the caller to at least
+/// `sizeof(LfhMemoryStats)`, LFH_INVALID_ARGUMENT else); all 0 with no budget made. On the budget's thread.
+///
+/// # Safety
+/// `out` must be null or point to writable memory of at least its `size` field's bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_memory_stats(out: *mut LfhMemoryStats) -> u32 {
+    guard(LFH_PANIC, || {
+        fault::point();
+        if out.is_null() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        // SAFETY: as documented; the size first.
+        let size = unsafe { std::ptr::addr_of!((*out).size).read_unaligned() };
+        if (size as usize) < size_of::<LfhMemoryStats>() {
+            return LFH_INVALID_ARGUMENT;
+        }
+        if MEMORY_THREAD.get().is_some() && !memory_thread(false) {
+            return LFH_WRONG_THREAD;
+        }
+        let s = MEMORY.with(|m| m.borrow().as_ref().map(|b| b.stats())).unwrap_or_default();
+        let stats = LfhMemoryStats {
+            size: size_of::<LfhMemoryStats>() as u32,
+            reserved: 0,
+            budget: s.budget,
+            usage: s.usage,
+            peak: s.peak,
+            soft_limit: s.soft_limit,
+            soft_overs: s.soft_overs,
+            hard_overs: s.hard_overs,
+            released: s.released,
+            pressure_events: s.pressure_events,
+        };
+        // SAFETY: as documented (checked large enough).
+        unsafe { out.write_unaligned(stats) };
+        LFH_OK
+    })
+}
+
 /// Opens a bundle (`path`, NUL-terminated UTF-8). On success writes a view owned by the caller.
 ///
 /// # Safety
@@ -2363,6 +2514,7 @@ const _: () = {
     assert!(size_of::<Rect>() == 16);
     assert!(size_of::<LfhGlyph>() == 36);
     assert!(size_of::<LfhFrameInfo>() == 16);
+    assert!(size_of::<LfhMemoryStats>() == 72);
     assert!(size_of::<LfhFilter>() == 8);
     assert!(size_of::<LfhFilterOp>() == 68);
     assert!(size_of::<[f32; 6]>() == 24);
