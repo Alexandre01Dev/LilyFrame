@@ -1565,7 +1565,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut times = Times::default();
     let mut click_started: Option<Instant> = None;
     let heartbeat_every = Duration::from_millis(500);
-    // FROGLIGHT_CPU_STATS=1: each frame rasterised, its items and time.
+    // FROGLIGHT_CPU_STATS=1: each frame rasterised, when (seconds since the start), its items and time.
     let stats = std::env::var_os("FROGLIGHT_CPU_STATS").is_some();
     // The system's light or dark theme, followed as main.rs follows it.
     let mut theme = lilyframe_host::app_window::ThemeWatch::default();
@@ -2011,8 +2011,9 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             let ms = layout_done.elapsed().as_secs_f64() * 1000.0;
             if stats {
                 eprintln!(
-                    "cpu: frame {}: {} items, {} rectangles ({drawn} px) rasterised in {ms:.2} ms (laid out in {:.2} ms)",
+                    "cpu: frame {} at {:.3}s: {} items, {} rectangles ({drawn} px) rasterised in {ms:.2} ms (laid out in {:.2} ms)",
                     view.frames,
+                    started.elapsed().as_secs_f64(),
                     list.items.len(),
                     rects.len(),
                     (layout_done - laid_out).as_secs_f64() * 1000.0
