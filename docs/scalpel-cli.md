@@ -22,6 +22,7 @@ The agent skill, `native/unbound-electron/skills/scalpel/SKILL.md`, tells an age
 | `measure --pid <pid>… [--picked] [--samples <n>] [--interval <d>] [--top <n>] [--hardware] [--categories]` | The tree below each pid, now: one case each (or, `--picked`, the pids alone as one case), medians of `--samples` (1) taken `--interval` (2s) apart. `--hardware` adds CPU, GPU, GPU memory, energy, disk, network and threads by process (a second longer); `--categories` each process's own categories |
 | `watch --pid <pid> [--for <d>] [--every <d>] [--top <n>] [--hardware]` | The tree sampled every `--every` (5s) for `--for` (60s): a least-squares line through the tree's total, each group, role, process and category, the `--top` (5) processes and categories that changed most. Ctrl-C ends it and reports what was sampled |
 | `compare <a> <b> [--top <n>]` | b against a. Each is a pid, measured now, or a JSON file scalpel wrote (`measure`'s, `--json`'s, the window's); `file.json#case` picks a case other than the first |
+| `read <path> [--with <path>]… [--against <path>]… [--rows <n>]` | files read and interpreted, with no access to the process that wrote them: a trace, logs, a black box report (its folder or its files), a memory output, a JSON file scalpel wrote. `--with` adds files to the same report; `--against` compares another report with it. See [scalpel-reports.md](scalpel-reports.md) |
 | `help [<command>]` | The commands, options, units, exit and error codes; as data with `--format json` |
 
 Every command takes `--format text|json` (text by default) and `--json <file>`, which writes the JSON document there
@@ -53,7 +54,7 @@ Every document starts with:
 | Field | |
 | --- | --- |
 | `schema` | `"scalpel/1"` |
-| `command` | `list`, `measure`, `watch`, `compare` or `help` |
+| `command` | `list`, `measure`, `watch`, `compare`, `read` or `help` |
 | `taken` | when, ISO 8601 |
 | `units` | what each kind of number is in, in words |
 
@@ -105,6 +106,12 @@ line's in MB a minute, `r2` how well that line explains the samples (0 to 1). `t
   badly (r² under 0.5, from 4 samples): up and down, no steady way;
 - else `flat` when the line's change over the watch is under 1 MB or 1% of the mean, whichever is more;
 - else `growing` or `shrinking`; `unknown` with one sample.
+
+**read** — `paths` as given, `rows` (the rows the text shows of each table), `report` (the reader's report:
+`title`, `subtitle`, `files`, `notes`, `sections` of `statements`, `tables` and `series`, `metrics`, `pane`; every
+statement and row with `refs`, each `{ file, line }`), and `sources`: the text of every line the report points to, by
+`"file:line"`. [scalpel-reports.md](scalpel-reports.md) says the shape in full. It reads files only, and works on
+every system.
 
 **compare** — `a` and `b`, where each came from (`{ pid }` or `{ file, case, taken }`, and `categories`: `all`, or
 `each role's biggest` for a file written before cases had every category), `summary`, then `{ a, b, change, pct }` for

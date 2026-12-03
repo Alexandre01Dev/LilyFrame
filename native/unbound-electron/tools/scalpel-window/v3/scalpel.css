@@ -797,7 +797,7 @@
   .rrow .rcell.short { flex: none; width: 104px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .rrow .rcell.num { flex: none; width: 112px; font-family: var(--mono); font-size: 12px; text-align: right; white-space: nowrap; }
   .rrow .col-bar { width: 96px; align-self: center; }
-  .rrow .rrefs { width: 200px; justify-content: flex-end; overflow: hidden; }
+  .rrow .rrefs { width: 224px; justify-content: flex-end; overflow: hidden; }
   .rrow.tone-warning .rcell:first-child { color: var(--warn); }
   .rrow.tone-error .rcell:first-child { color: var(--up); font-weight: 600; }
   .rrow.tone-warning .fill { background: var(--warn); }

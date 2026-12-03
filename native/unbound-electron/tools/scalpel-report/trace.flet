@@ -104,7 +104,8 @@ export fun readTrace(bag: m.Bag, doc: s.Doc, root: Int, file: Int) {
             if (!stacks.containsKey(key) || stacks[key].length == 0) {
                 unmatched = unmatched + 1;
             } else {
-                const b = stacks[key].pop();
+                const b = stacks[key][stacks[key].length - 1];
+                stacks[key].pop();
                 begunDone[b] = true;
                 var dur = ts - begunTs[b];
                 if (dur < 0) { dur = 0; }

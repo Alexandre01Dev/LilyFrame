@@ -266,7 +266,9 @@ export fun read(doc: Doc, from: Int, to: Int): Int {
         var more = false;
         while (true) {
             if (closes) {
-                const top = open.pop();
+                // (Read, then popped: the C backend takes an index it knows to be an Int.)
+                const top = open[open.length - 1];
+                open.pop();
                 last.pop();
                 pos = pos + 1;
                 doc.end[top] = pos;

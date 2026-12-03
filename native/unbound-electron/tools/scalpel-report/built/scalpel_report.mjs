@@ -1697,7 +1697,8 @@ L54:{
 for(;;){
 if(false)break L54;
 if(l13){
-l26=$lp(l6);
+l26=$gi(l6,$s(l6.length,1));
+$lp(l6);
 $lp(l7);
 l8=$a(l8,1);
 $xr(l0.v[3],l26).s(l8);
@@ -2402,7 +2403,8 @@ s0=t5;
 if(s0){
 l23=$a(l23,1);
 }else{
-l50=$lp($gi(l14,l49));
+l50=$gi($gi(l14,l49),$s($gi(l14,l49).length,1));
+$lp($gi(l14,l49));
 $xr(l21,l50).s(true);
 l51=$s(l34,$gi(l17,l50));
 if(l51<0){
