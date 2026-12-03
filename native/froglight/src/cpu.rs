@@ -311,6 +311,8 @@ struct Raster<'a> {
     host: &'a CpuHost,
     scale: f32,
     rows: &'static [[u8; 256]; 8],
+    /// Rectangles' cores filled a run of pixels at once (false: pixel by pixel, to check that they are the same).
+    runs: bool,
 }
 
 /// Where a quad lands: what `Raster::item` needs to paint it, and the pixels it may touch.
@@ -486,7 +488,36 @@ impl<'a> Raster<'a> {
         });
         for py in by0..by1 {
             let row = &mut frame.px[(py * frame.w) as usize..((py + 1) * frame.w) as usize];
-            for px in bx0..bx1 {
+            // A rectangle's core on this row is one run of pixels (its distance from the centre across at most a bound):
+            // found from each end by the core's own test, filled at once; the pixels either side of it, one by one.
+            let (mut run0, mut run1) = (bx1, bx1);
+            if let Some((r, opaque, rgb)) = core.filter(|_| self.runs) {
+                let ay = (py as f32 + 0.5 - cy).abs();
+                let inside = |px: i32| {
+                    let ax = (px as f32 + 0.5 - cx).abs();
+                    (ay <= hh - r - 0.5 && ax <= hw - 0.5) || (ay <= hh - 0.5 && ax <= hw - r - 0.5)
+                };
+                let mut a = bx0;
+                while a < bx1 && !inside(a) {
+                    a += 1;
+                }
+                let mut b = bx1;
+                while b > a && !inside(b - 1) {
+                    b -= 1;
+                }
+                if a < b {
+                    let run = &mut row[a as usize..b as usize];
+                    if opaque {
+                        run.fill(rgb);
+                    } else if color[3] > 0.001 {
+                        for dst in run {
+                            blend(dst, [color[0], color[1], color[2]], color[3]);
+                        }
+                    }
+                    (run0, run1) = (a, b);
+                }
+            }
+            for px in (bx0..run0).chain(run1..bx1) {
                 let (sx, sy) = (px as f32 + 0.5, py as f32 + 0.5);
                 let (lx, ly) = match inverse {
                     None => (sx, sy),
@@ -1615,7 +1646,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let picture = crate::picture_key(&list, frame.w, frame.h, scale);
         if shown != Some(picture) || capture.is_some() || pending_shot.is_some() {
-            let raster = Raster { list: &list, host: &host, scale, rows };
+            let raster = Raster { list: &list, host: &host, scale, rows, runs: true };
             // The items as drawn and where each lands; what changed since the frame's pixels were drawn (all of it for a
             // new frame, a new scale or FROGLIGHT_CPU_FULL), drawn again tile by tile.
             let known = shown.is_some() && !full_redraw && drawn_scale == Some(scale) && drawn_size == (frame.w, frame.h);
@@ -1712,7 +1743,7 @@ mod tests {
     fn drawn(list: &DrawList) -> Frame {
         let host = host();
         let mut frame = Frame { w: 16, h: 16, px: vec![0; 256] };
-        Raster { list, host: &host, scale: 1.0, rows: lilyframe_svg::coverage_rows() }.draw(&mut frame);
+        Raster { list, host: &host, scale: 1.0, rows: lilyframe_svg::coverage_rows(), runs: true }.draw(&mut frame);
         frame
     }
 
@@ -1729,7 +1760,7 @@ mod tests {
         let mut before: Option<Vec<crate::damage::Mark>> = None;
         let mut drawn = Vec::new();
         for (n, list) in lists.iter().enumerate() {
-            let raster = Raster { list, host: &host, scale: 1.0, rows };
+            let raster = Raster { list, host: &host, scale: 1.0, rows, runs: true };
             let (rects, marks) = raster.redraw(&mut frame, before.as_deref());
             let mut whole = Frame { w: 96, h: 96, px: vec![0; 96 * 96] };
             raster.draw(&mut whole);
@@ -1780,6 +1811,39 @@ mod tests {
     }
 
     #[test]
+    fn rectangles_filled_a_run_at_a_time_are_the_same_as_pixel_by_pixel() {
+        // Rectangles at fractional places and sizes, square and rounded (a bottom radius of their own too), opaque
+        // and translucent, overlapping, some past the frame's edges; at scale 1 and 1.5.
+        let mut list = DrawList::new();
+        let mut seed = 0x2545_F491u32;
+        let mut next = |n: f32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % 10_000) as f32 / 10_000.0 * n
+        };
+        for i in 0..120 {
+            let rect = Rect::new(next(110.0) - 10.0, next(110.0) - 10.0, 0.3 + next(40.0), 0.3 + next(40.0));
+            let alpha = if i % 3 == 0 { 0x60 + (i as u32 % 0x90) } else { 0xFF };
+            let rgba = ((i as u32 * 0x0003_1F57) << 8) | alpha;
+            let radius = if i % 4 == 0 { 0.0 } else { next(12.0) };
+            let bottom = (i % 5 == 0).then(|| next(8.0));
+            list.rect(rect, rgba, radius, bottom);
+        }
+        let host = host();
+        for scale in [1.0, 1.5] {
+            let (w, h) = ((96.0 * scale) as i32, (96.0 * scale) as i32);
+            let mut fast = Frame { w, h, px: vec![0; (w * h) as usize] };
+            let mut slow = Frame { w, h, px: vec![0; (w * h) as usize] };
+            let rows = lilyframe_svg::coverage_rows();
+            Raster { list: &list, host: &host, scale, rows, runs: true }.draw(&mut fast);
+            Raster { list: &list, host: &host, scale, rows, runs: false }.draw(&mut slow);
+            let wrong = fast.px.iter().zip(&slow.px).position(|(a, b)| a != b);
+            assert!(wrong.is_none(), "scale {scale}: pixel {:?} differs", wrong.map(|i| (i as i32 % w, i as i32 / w)));
+        }
+    }
+
+    #[test]
     fn a_texture_given_back_is_drawn_again() {
         let mut host = host();
         let id = host.add(Tex::Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] });
@@ -1787,10 +1851,10 @@ mod tests {
         list.image(id, Rect::new(40.0, 40.0, 8.0, 8.0), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
         let rows = lilyframe_svg::coverage_rows();
         let mut frame = Frame { w: 96, h: 96, px: vec![0; 96 * 96] };
-        let (_, marks) = Raster { list: &list, host: &host, scale: 1.0, rows }.redraw(&mut frame, None);
+        let (_, marks) = Raster { list: &list, host: &host, scale: 1.0, rows, runs: true }.redraw(&mut frame, None);
         assert_eq!(at(&frame, 44, 44), 0);
         host.textures.remove(&id);
-        let (rects, _) = Raster { list: &list, host: &host, scale: 1.0, rows }.redraw(&mut frame, Some(&marks));
+        let (rects, _) = Raster { list: &list, host: &host, scale: 1.0, rows, runs: true }.redraw(&mut frame, Some(&marks));
         assert_eq!(rects, vec![[32, 32, 64, 64]]);
         assert_eq!(at(&frame, 44, 44), 0x00FF_FFFF, "the image gone, white again");
     }
