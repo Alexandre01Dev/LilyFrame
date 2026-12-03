@@ -1,0 +1,50 @@
+include sort as o;
+
+fun show(list: List<Int>): String {
+    var out = "";
+    for (v in list) { out = out + str(v) + " "; }
+    return out.trim();
+}
+
+fun testOrdersBothWaysAndKeepsEqualKeysInPlace() {
+    var keys: List<Int> = [5, 1, 4, 1, 9, 0, 5];
+    assert(show(o.order(keys, false)) == "5 1 3 2 0 6 4", show(o.order(keys, false)));
+    assert(show(o.order(keys, true)) == "4 0 6 2 1 3 5", show(o.order(keys, true)));
+    var none: List<Int> = [];
+    assert(o.order(none, false).length == 0, "nothing to order");
+    var one: List<Int> = [7];
+    assert(show(o.order(one, true)) == "0", "one value");
+    var two: List<Int> = [2, 1];
+    assert(show(o.order(two, false)) == "1 0", "two values");
+    var three: List<Int> = [3, 2, 1];
+    assert(show(o.order(three, false)) == "2 1 0", show(o.order(three, false)));
+}
+
+fun testOrdersALongList() {
+    var keys: List<Int> = [];
+    var x = 7;
+    for (i in 0..1000) {
+        x = (x * 1103515245 + 12345) % 2147483648;
+        keys.add(x % 1000);
+    }
+    const up = o.order(keys, false);
+    assert(up.length == 1000, "every place is there");
+    for (i in 1..1000) {
+        assert(keys[up[i - 1]] <= keys[up[i]], "ascending at " + str(i));
+        if (keys[up[i - 1]] == keys[up[i]]) { assert(up[i - 1] < up[i], "stable at " + str(i)); }
+    }
+    const down = o.order(keys, true);
+    for (i in 1..1000) { assert(keys[down[i - 1]] >= keys[down[i]], "descending at " + str(i)); }
+}
+
+fun testQuantiles() {
+    var values: List<Int> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    assert(o.quantile(values, 500) == 5, str(o.quantile(values, 500)));
+    assert(o.quantile(values, 950) == 9, str(o.quantile(values, 950)));
+    assert(o.quantile(values, 1000) == 10, "the last");
+    assert(o.quantile(values, 0) == 1, "the first");
+    assert(o.quantile(values, 5000) == 10, "past the end");
+    assert(o.quantile(values, 0 - 5) == 1, "before the start");
+    var none: List<Int> = [];
+    assert(o.quantile(none, 500) == 0, "empty");
+}

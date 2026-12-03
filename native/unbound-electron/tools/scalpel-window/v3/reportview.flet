@@ -1,0 +1,205 @@
+/// A report drawn: what Scalpel's report reader says of files (tools/scalpel-report/), as the model sends it
+/// (tools/scalpel-ui.cjs, reportScreen): its files, the reader's notes, then its sections, each made of statements,
+/// series and tables. Every statement and row ends with where it comes from: a button a file and a line, which the
+/// page's click sends back (data-ref-file, data-ref-line) to have the line shown.
+///
+/// Nothing here is the window's: no pane, no message to the host, only elements made from a report's JSON. Another
+/// page that has a report (Scalpel's site, which has only the reader) draws it with this file and its styles
+/// (scalpel.css, "a report").
+include std.dom;
+include std.json as json;
+
+fun text(j: Json, name: String): String {
+    const v = j.get(name);
+    if (v == null) { return ""; }
+    if (v.isNull) { return ""; }
+    return v.text;
+}
+
+fun each(j: Json, name: String): List<Json> {
+    const v = j.get(name);
+    if (v == null) {
+        List<Json> none = [];
+        return none;
+    }
+    return v.items();
+}
+
+fun node(tag: String, cls: String, said: String): Element {
+    const e = document.createElement(tag);
+    if (cls != "") { e.className = cls; }
+    if (said != "") { e.textContent = said; }
+    return e;
+}
+
+/// Where something comes from: at most `max` buttons, each a file and a line, then how many more.
+fun refsInto(box: Element, refs: List<Json>, max: Int) {
+    if (refs.length == 0) { return; }
+    const out = node("span", "rrefs", "");
+    var shown = 0;
+    var seen = "";
+    for (r in refs) {
+        const name = text(r, "name");
+        const line = text(r, "line");
+        if (name == "") { continue; }
+        var label = name;
+        if (line != "0") { label = name + ":" + line; }
+        // (The same place twice is said once.)
+        if (seen.contains("\n" + label + "\n")) { continue; }
+        seen = seen + "\n" + label + "\n";
+        if (shown >= max) {
+            shown = shown + 1;
+            continue;
+        }
+        const b = node("button", "rref", label);
+        b.setAttribute("data-ref-file", text(r, "file"));
+        b.setAttribute("data-ref-line", line);
+        const source = text(r, "text");
+        if (source != "") { b.setAttribute("title", source); }
+        out.append(b);
+        shown = shown + 1;
+    }
+    if (shown > max) { out.append(node("span", "rmore", "+" + str(shown - max))); }
+    box.append(out);
+}
+
+fun toneClass(base: String, tone: String): String {
+    if (tone == "") { return base; }
+    return base + " tone-" + tone;
+}
+
+fun headCard(r: Json): Element {
+    const card = node("div", "card rhead", "");
+    // (An example says so before anything else: it is never taken for one's own data.)
+    const example = r.get("example");
+    if (example != null) {
+        if (example.isObject) {
+            const banner = node("div", "rexample", "");
+            banner.append(node("span", "rexample-badge", text(example, "label")));
+            banner.append(node("span", "rtext", text(example, "hint")));
+            card.append(banner);
+        }
+    }
+    const title = node("div", "title", "");
+    title.append(node("span", "rtitle", text(r, "title")));
+    const sub = text(r, "subtitle");
+    if (sub != "") { title.append(node("span", "sub", sub)); }
+    card.append(title);
+    const body = node("div", "body rfiles", "");
+    const labels = r.get("labels");
+    var lines = "lines";
+    if (labels != null) { lines = text(labels, "lines"); }
+    for (f in each(r, "files")) {
+        const chip = node("span", "rfile", "");
+        chip.append(node("b", "", text(f, "name")));
+        chip.append(node("span", "rkind", text(f, "kind")));
+        if (text(f, "lines") != "0") { chip.append(node("span", "muted", text(f, "lines") + " " + lines)); }
+        body.append(chip);
+    }
+    card.append(body);
+    const notes = each(r, "notes");
+    if (notes.length > 0) {
+        const box = node("div", "body rnotes", "");
+        for (n in notes) {
+            const line = node("div", toneClass("rnote", text(n, "level")), "");
+            var said = text(n, "text");
+            if (text(n, "name") != "") { said = text(n, "name") + ": " + said; }
+            line.append(node("span", "rtext", said));
+            if (text(n, "line") != "0" && text(n, "name") != "") {
+                List<Json> one = [n];
+                refsInto(line, one, 1);
+            }
+            box.append(line);
+        }
+        card.append(box);
+    }
+    return card;
+}
+
+fun seriesRow(s: Json): Element {
+    const row = node("div", "rseries", "");
+    row.append(node("span", "rname", text(s, "name")));
+    const bars = node("span", "rspark", "");
+    for (h in each(s, "spark")) {
+        const bar = node("span", "rbar", "");
+        bar.style.setProperty("height", h.text + "%");
+        bars.append(bar);
+    }
+    row.append(bars);
+    row.append(node("span", "num", text(s, "first") + " → " + text(s, "last")));
+    row.append(node("span", "num rchange", text(s, "change")));
+    row.append(node("span", "muted rhigh", "↑ " + text(s, "highest")));
+    refsInto(row, each(s, "refs"), 2);
+    return row;
+}
+
+fun tableBox(t: Json): Element {
+    const box = node("div", "rtable", "");
+    box.append(node("div", "rtable-title", text(t, "title")));
+    const kinds = each(t, "kinds");
+    const columns = each(t, "columns");
+    var bars = false;
+    const withBars = t.get("bars");
+    if (withBars != null) { bars = withBars.bool; }
+    const head = node("div", "rrow rrow-head", "");
+    for (i in 0..columns.length) {
+        var kind = "wide";
+        if (i < kinds.length) { kind = kinds[i].text; }
+        head.append(node("span", "rcell " + kind, columns[i].text));
+    }
+    if (bars) { head.append(node("span", "col-bar", "")); }
+    head.append(node("span", "rrefs", ""));
+    box.append(head);
+    for (r in each(t, "rows")) {
+        const row = node("div", toneClass("rrow", text(r, "tone")), "");
+        const cells = each(r, "cells");
+        for (i in 0..cells.length) {
+            var kind = "wide";
+            if (i < kinds.length) { kind = kinds[i].text; }
+            const cell = node("span", "rcell " + kind, cells[i].text);
+            if (i == 0 && text(r, "depth") != "0") { cell.style.setProperty("padding-left", str(json.parse(text(r, "depth")).int * 16) + "px"); }
+            row.append(cell);
+        }
+        if (bars) {
+            const col = node("span", "col-bar", "");
+            const track = node("div", "track", "");
+            const fill = node("div", "fill", "");
+            fill.style.setProperty("width", text(r, "share") + "%");
+            track.append(fill);
+            col.append(track);
+            row.append(col);
+        }
+        const refs = each(r, "refs");
+        if (refs.length > 0) { refsInto(row, refs, 2); } else { row.append(node("span", "rrefs", "")); }
+        box.append(row);
+    }
+    const more = text(t, "more");
+    if (more != "") { box.append(node("div", "rmore-rows muted", "… " + more)); }
+    return box;
+}
+
+fun sectionCard(s: Json): Element {
+    const card = node("div", "card rsection", "");
+    card.setAttribute("data-section", text(s, "id"));
+    card.append(node("div", "title", text(s, "title")));
+    const body = node("div", "body", "");
+    for (st in each(s, "statements")) {
+        const line = node("div", toneClass("rst", text(st, "tone")), "");
+        line.append(node("span", "rdot", ""));
+        line.append(node("span", "rtext", text(st, "text")));
+        refsInto(line, each(st, "refs"), 3);
+        body.append(line);
+    }
+    for (series in each(s, "series")) { body.append(seriesRow(series)); }
+    for (t in each(s, "tables")) { body.append(tableBox(t)); }
+    card.append(body);
+    return card;
+}
+
+/// A report's elements, in order: its head (title, files, notes), then a card a section.
+export fun reportCards(r: Json): List<Element> {
+    List<Element> out = [];
+    out.add(headCard(r));
+    for (s in each(r, "sections")) { out.add(sectionCard(s)); }
+    return out;
+}

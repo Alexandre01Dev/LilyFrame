@@ -1,0 +1,492 @@
+/// Scalpel's report reader: a JSON reader that never fails.
+///
+/// std.json's parse refuses a document whole, and a web build cannot catch its failure. A report is often cut (a
+/// crash while it was written, a file half copied), so this reader keeps what it read before the fault and says where
+/// the fault is. It is bounded: a depth, a number of values, and nothing recursive. Values are numbered; a value's
+/// text stays in the file's text and is decoded only when asked for, cut to a length.
+include std.json as json;
+include text as t;
+
+export fun NULL(): Int { return 0; }
+export fun FALSE(): Int { return 1; }
+export fun TRUE(): Int { return 2; }
+export fun NUMBER(): Int { return 3; }
+export fun STRING(): Int { return 4; }
+export fun ARRAY(): Int { return 5; }
+export fun OBJECT(): Int { return 6; }
+
+/// Containers nested deeper than this stop the reading.
+export fun MAX_DEPTH(): Int { return 64; }
+/// Values past this number stop the reading.
+export fun MAX_VALUES(): Int { return 1500000; }
+/// Line starts kept: a position past the last one kept is said to be on that line "or later".
+export fun MAX_LINES(): Int { return 1000000; }
+
+export fun OK(): Int { return 0; }
+/// The text ends inside a value.
+export fun CUT(): Int { return 1; }
+/// A character that cannot be there.
+export fun BAD(): Int { return 2; }
+export fun TOO_DEEP(): Int { return 3; }
+export fun TOO_MANY(): Int { return 4; }
+
+/// A text and the values read from it. Value `i` has a kind, its place in the text (`start` to `end`: a string's
+/// characters between its quotes, a container's from its opening bracket), its first child and its next sibling
+/// (-1 for none) and, for an object's member, its name's place. `fault` holds [code, position, where the reading
+/// stopped]; `lines` each line's start; `escapes` the \u escapes already decoded.
+export record Doc {
+    text: String,
+    kind: List<Int>,
+    start: List<Int>,
+    end: List<Int>,
+    first: List<Int>,
+    next: List<Int>,
+    keyStart: List<Int>,
+    keyEnd: List<Int>,
+    fault: List<Int>,
+    lines: List<Int>,
+    escapes: Map<String, String>
+}
+
+/// A text ready to be read: its lines found, no value yet.
+export fun open(text: String): Doc {
+    var kind: List<Int> = [];
+    var start: List<Int> = [];
+    var end: List<Int> = [];
+    var first: List<Int> = [];
+    var next: List<Int> = [];
+    var keyStart: List<Int> = [];
+    var keyEnd: List<Int> = [];
+    var fault: List<Int> = [0, 0, 0];
+    var lines: List<Int> = [0];
+    const n = text.length;
+    var i = 0;
+    while (i < n && lines.length < MAX_LINES()) {
+        if (text.substring(i, 1) == "\n") { lines.add(i + 1); }
+        i = i + 1;
+    }
+    var escapes: Map<String, String> = {};
+    return Doc(text: text, kind: kind, start: start, end: end, first: first, next: next, keyStart: keyStart,
+        keyEnd: keyEnd, fault: fault, lines: lines, escapes: escapes);
+}
+
+/// The line (from 1) a position of the text is on.
+export fun lineOf(doc: Doc, position: Int): Int {
+    var lo = 0;
+    var hi = doc.lines.length - 1;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) / 2;
+        if (doc.lines[mid] <= position) { lo = mid; } else { hi = mid - 1; }
+    }
+    return lo + 1;
+}
+
+/// How many lines the text has (those counted).
+export fun lineCount(doc: Doc): Int {
+    const n = doc.lines.length;
+    if (n > 1 && doc.lines[n - 1] >= doc.text.length) { return n - 1; }
+    return n;
+}
+
+/// Where line `line` (from 1) starts and ends (its line break left out), as [start, end]; [0, 0] outside.
+export fun lineSpan(doc: Doc, line: Int): List<Int> {
+    if (line < 1 || line > doc.lines.length) { return [0, 0]; }
+    const from = doc.lines[line - 1];
+    var to = doc.text.length;
+    if (line < doc.lines.length) { to = doc.lines[line] - 1; }
+    if (to > from && t.at(doc.text, to - 1) == "\r") { to = to - 1; }
+    if (to < from) { to = from; }
+    var span: List<Int> = [];
+    span.add(from);
+    span.add(to);
+    return span;
+}
+
+fun push(doc: Doc, kind: Int, start: Int, end: Int, keyStart: Int, keyEnd: Int): Int {
+    doc.kind.add(kind);
+    doc.start.add(start);
+    doc.end.add(end);
+    doc.first.add(0 - 1);
+    doc.next.add(0 - 1);
+    doc.keyStart.add(keyStart);
+    doc.keyEnd.add(keyEnd);
+    return doc.kind.length - 1;
+}
+
+/// The position of the quote that closes the string whose characters start at `from`; -1 when the text ends first.
+fun stringEnd(text: String, from: Int, to: Int): Int {
+    var i = from;
+    while (i < to) {
+        const c = text.substring(i, 1);
+        if (c == "\"") { return i; }
+        if (c == "\\") { i = i + 1; }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+fun isNumberChar(c: String): Bool { return c.length == 1 && "0123456789+-.eE".indexOf(c) >= 0; }
+
+fun stop(doc: Doc, code: Int, position: Int): Int {
+    doc.fault[0] = code;
+    doc.fault[1] = position;
+    doc.fault[2] = position;
+    return code;
+}
+
+/// Reads one JSON value from the text between `from` and `to` and returns its number, -1 when there is none.
+/// On a fault the values read before it stay (a container holds the members read so far), `doc.fault` says what and
+/// where; without one `doc.fault[2]` is where the value ended.
+export fun read(doc: Doc, from: Int, to: Int): Int {
+    const text = doc.text;
+    var limit = to;
+    if (limit > text.length) { limit = text.length; }
+    doc.fault[0] = OK();
+    doc.fault[1] = 0;
+    doc.fault[2] = from;
+    var root = 0 - 1;
+    var open: List<Int> = [];
+    var last: List<Int> = [];
+    var pos = from;
+    if (pos < 0) { pos = 0; }
+    var keyStart = 0 - 1;
+    var keyEnd = 0 - 1;
+    var needValue = true;
+    while (true) {
+        pos = t.skipSpaces(text, pos, limit);
+        if (pos >= limit) {
+            stop(doc, CUT(), limit);
+            break;
+        }
+        const c = text.substring(pos, 1);
+        var closes = false;
+        if (open.length > 0) {
+            const top = open[open.length - 1];
+            if (doc.kind[top] == OBJECT()) {
+                if (c == "}") {
+                    closes = true;
+                } else if (keyStart < 0) {
+                    if (c != "\"") {
+                        stop(doc, BAD(), pos);
+                        break;
+                    }
+                    const nameEnd = stringEnd(text, pos + 1, limit);
+                    if (nameEnd < 0) {
+                        stop(doc, CUT(), limit);
+                        break;
+                    }
+                    const colon = t.skipSpaces(text, nameEnd + 1, limit);
+                    if (colon >= limit) {
+                        stop(doc, CUT(), limit);
+                        break;
+                    }
+                    if (text.substring(colon, 1) != ":") {
+                        stop(doc, BAD(), colon);
+                        break;
+                    }
+                    keyStart = pos + 1;
+                    keyEnd = nameEnd;
+                    pos = colon + 1;
+                    continue;
+                }
+            } else if (c == "]") {
+                closes = true;
+            }
+        }
+        var value = 0 - 1;
+        if (!closes) {
+            if (doc.kind.length >= MAX_VALUES()) {
+                stop(doc, TOO_MANY(), pos);
+                break;
+            }
+            if (c == "{" || c == "[") {
+                if (open.length >= MAX_DEPTH()) {
+                    stop(doc, TOO_DEEP(), pos);
+                    break;
+                }
+                var kind = ARRAY();
+                if (c == "{") { kind = OBJECT(); }
+                value = push(doc, kind, pos, pos + 1, keyStart, keyEnd);
+            } else if (c == "\"") {
+                const close = stringEnd(text, pos + 1, limit);
+                if (close < 0) {
+                    stop(doc, CUT(), limit);
+                    break;
+                }
+                value = push(doc, STRING(), pos + 1, close, keyStart, keyEnd);
+                pos = close + 1;
+            } else if (t.isDigit(c) || c == "-") {
+                var numberEnd = pos + 1;
+                while (numberEnd < limit && isNumberChar(text.substring(numberEnd, 1))) { numberEnd = numberEnd + 1; }
+                if (!t.looksNumber(text, pos, numberEnd)) {
+                    if (numberEnd >= limit) { stop(doc, CUT(), limit); } else { stop(doc, BAD(), pos); }
+                    break;
+                }
+                value = push(doc, NUMBER(), pos, numberEnd, keyStart, keyEnd);
+                pos = numberEnd;
+            } else if (t.slice(text, pos, pos + 4) == "true" && pos + 4 <= limit) {
+                value = push(doc, TRUE(), pos, pos + 4, keyStart, keyEnd);
+                pos = pos + 4;
+            } else if (t.slice(text, pos, pos + 5) == "false" && pos + 5 <= limit) {
+                value = push(doc, FALSE(), pos, pos + 5, keyStart, keyEnd);
+                pos = pos + 5;
+            } else if (t.slice(text, pos, pos + 4) == "null" && pos + 4 <= limit) {
+                value = push(doc, NULL(), pos, pos + 4, keyStart, keyEnd);
+                pos = pos + 4;
+            } else {
+                // A word cut by the end of the text (tru, nul) is a cut, anything else a character out of place.
+                const word = t.slice(text, pos, limit);
+                if (word.length < 5 && ("true".startsWith(word) || "false".startsWith(word) || "null".startsWith(word))) {
+                    stop(doc, CUT(), limit);
+                } else {
+                    stop(doc, BAD(), pos);
+                }
+                break;
+            }
+            keyStart = 0 - 1;
+            keyEnd = 0 - 1;
+            // The value takes its place: the document's, or the last of its container's.
+            if (open.length == 0) {
+                root = value;
+            } else {
+                const top = open[open.length - 1];
+                const before = last[last.length - 1];
+                if (before < 0) { doc.first[top] = value; } else { doc.next[before] = value; }
+                last[last.length - 1] = value;
+            }
+            if (doc.kind[value] == ARRAY() || doc.kind[value] == OBJECT()) {
+                open.add(value);
+                last.add(0 - 1);
+                pos = pos + 1;
+                continue;
+            }
+        }
+        // After a value, or at a closing bracket: close what closes, then a comma goes on.
+        var faulted = false;
+        var more = false;
+        while (true) {
+            if (closes) {
+                // (Read, then popped: the C backend takes an index it knows to be an Int.)
+                const top = open[open.length - 1];
+                open.pop();
+                last.pop();
+                pos = pos + 1;
+                doc.end[top] = pos;
+                closes = false;
+            }
+            if (open.length == 0) { break; }
+            pos = t.skipSpaces(text, pos, limit);
+            if (pos >= limit) {
+                stop(doc, CUT(), limit);
+                faulted = true;
+                break;
+            }
+            const d = text.substring(pos, 1);
+            const top = open[open.length - 1];
+            if (d == ",") {
+                pos = pos + 1;
+                more = true;
+                break;
+            }
+            if ((d == "}" && doc.kind[top] == OBJECT()) || (d == "]" && doc.kind[top] == ARRAY())) {
+                closes = true;
+                continue;
+            }
+            stop(doc, BAD(), pos);
+            faulted = true;
+            break;
+        }
+        if (faulted) { break; }
+        if (!more) {
+            doc.fault[2] = pos;
+            break;
+        }
+    }
+    // What was still open when the reading stopped ends there.
+    for (i in 0..open.length) { doc.end[open[i]] = doc.fault[1]; }
+    return root;
+}
+
+/// What stopped the reading, for a person: "" when nothing did.
+export fun faultText(doc: Doc): String {
+    const code = doc.fault[0];
+    if (code == OK()) { return ""; }
+    const where = "line " + str(lineOf(doc, doc.fault[1]));
+    if (code == CUT()) { return "the JSON is cut: the text ends inside a value (" + where + ")"; }
+    if (code == TOO_DEEP()) { return "the JSON nests deeper than " + str(MAX_DEPTH()) + " levels (" + where + "): the rest is not read"; }
+    if (code == TOO_MANY()) { return "the JSON holds more than " + str(MAX_VALUES()) + " values (" + where + "): the rest is not read"; }
+    return "the JSON is malformed at " + where + ", near '" + oneLine(t.slice(doc.text, doc.fault[1], doc.fault[1] + 24)) + "': the rest is not read";
+}
+
+/// A text on one line: line breaks and tabs as spaces.
+export fun oneLine(text: String): String {
+    return text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ");
+}
+
+// ---- Reading values. ----
+
+export fun kindOf(doc: Doc, v: Int): Int {
+    if (v < 0 || v >= doc.kind.length) { return NULL(); }
+    return doc.kind[v];
+}
+
+export fun isObject(doc: Doc, v: Int): Bool { return v >= 0 && kindOf(doc, v) == OBJECT(); }
+export fun isArray(doc: Doc, v: Int): Bool { return v >= 0 && kindOf(doc, v) == ARRAY(); }
+export fun isString(doc: Doc, v: Int): Bool { return v >= 0 && kindOf(doc, v) == STRING(); }
+export fun isNumber(doc: Doc, v: Int): Bool { return v >= 0 && kindOf(doc, v) == NUMBER(); }
+
+/// A container's first child, -1 for none.
+export fun firstOf(doc: Doc, v: Int): Int {
+    if (v < 0 || v >= doc.first.length) { return 0 - 1; }
+    return doc.first[v];
+}
+
+/// The value after this one in its container, -1 for none.
+export fun nextOf(doc: Doc, v: Int): Int {
+    if (v < 0 || v >= doc.next.length) { return 0 - 1; }
+    return doc.next[v];
+}
+
+/// How many children a container has.
+export fun countOf(doc: Doc, v: Int): Int {
+    var n = 0;
+    var c = firstOf(doc, v);
+    while (c >= 0) {
+        n = n + 1;
+        c = doc.next[c];
+    }
+    return n;
+}
+
+/// An object's member of that name (the first), -1 when it has none or is not an object.
+export fun member(doc: Doc, v: Int, name: String): Int {
+    if (!isObject(doc, v)) { return 0 - 1; }
+    var c = doc.first[v];
+    const length = name.length;
+    while (c >= 0) {
+        if (doc.keyEnd[c] - doc.keyStart[c] == length && doc.text.substring(doc.keyStart[c], length) == name) { return c; }
+        c = doc.next[c];
+    }
+    return 0 - 1;
+}
+
+/// The first of several names an object has, -1 when it has none of them.
+export fun memberOf(doc: Doc, v: Int, names: List<String>): Int {
+    for (name in names) {
+        const m = member(doc, v, name);
+        if (m >= 0) { return m; }
+    }
+    return 0 - 1;
+}
+
+/// A member's name, cut to `max` characters.
+export fun nameOf(doc: Doc, v: Int, max: Int): String {
+    if (v < 0 || v >= doc.kind.length || doc.keyStart[v] < 0) { return ""; }
+    return decode(doc, doc.keyStart[v], doc.keyEnd[v], max);
+}
+
+/// The line (from 1) a value starts on.
+export fun lineAt(doc: Doc, v: Int): Int {
+    if (v < 0 || v >= doc.start.length) { return 0; }
+    return lineOf(doc, doc.start[v]);
+}
+
+/// A value as text, cut to `max` characters: a string decoded, a number or a word as written, "" for a container
+/// or no value.
+export fun textOf(doc: Doc, v: Int, max: Int): String {
+    const kind = kindOf(doc, v);
+    if (v < 0 || kind == ARRAY() || kind == OBJECT() || kind == NULL()) { return ""; }
+    if (kind == STRING()) { return decode(doc, doc.start[v], doc.end[v], max); }
+    return t.clip(t.slice(doc.text, doc.start[v], doc.end[v]), max);
+}
+
+/// A number (or a string holding one) times 10^scale, within ±MAX; 0 for anything else.
+export fun numberOf(doc: Doc, v: Int, scale: Int): Int {
+    const kind = kindOf(doc, v);
+    if (v < 0 || (kind != NUMBER() && kind != STRING())) { return 0; }
+    if (!t.looksNumber(doc.text, doc.start[v], doc.end[v])) { return 0; }
+    return t.scaled(doc.text, doc.start[v], doc.end[v], scale);
+}
+
+/// Whether a value is a number, or a string written as one.
+export fun numeric(doc: Doc, v: Int): Bool {
+    const kind = kindOf(doc, v);
+    if (v < 0 || (kind != NUMBER() && kind != STRING())) { return false; }
+    return t.looksNumber(doc.text, doc.start[v], doc.end[v]);
+}
+
+fun hex4(text: String, at: Int): Bool {
+    return t.hexOf(t.at(text, at)) >= 0 && t.hexOf(t.at(text, at + 1)) >= 0 && t.hexOf(t.at(text, at + 2)) >= 0 && t.hexOf(t.at(text, at + 3)) >= 0;
+}
+
+/// The character a \uXXXX escape (or a pair of them) stands for. std.json decodes it: the escape was checked to be
+/// four hexadecimal digits, so its parse cannot fail. At most 4096 different escapes are decoded for a text.
+fun unicode(doc: Doc, escape: String): String {
+    const known = doc.escapes.get(escape, "");
+    if (known != "") { return known; }
+    if (doc.escapes.length >= 4096) { return "�"; }
+    const decoded = json.parse("\"" + escape + "\"").text;
+    doc.escapes.set(escape, decoded);
+    return decoded;
+}
+
+/// A JSON string's characters (between its quotes, `from` to `to`) decoded, cut to `max` characters. An escape that
+/// is not JSON's is kept as written.
+export fun decode(doc: Doc, from: Int, to: Int, max: Int): String {
+    const text = doc.text;
+    var end = to;
+    if (end > text.length) { end = text.length; }
+    var out = "";
+    var i = from;
+    var plainFrom = from;
+    var cut = false;
+    while (i < end) {
+        if (out.length + (i - plainFrom) >= max) {
+            cut = true;
+            break;
+        }
+        if (text.substring(i, 1) != "\\") {
+            i = i + 1;
+            continue;
+        }
+        out = out + t.slice(text, plainFrom, i);
+        const e = t.at(text, i + 1);
+        var length = 2;
+        if (e == "n") {
+            out = out + "\n";
+        } else if (e == "t") {
+            out = out + "\t";
+        } else if (e == "r") {
+            out = out + "\r";
+        } else if (e == "b" || e == "f") {
+            out = out + " ";
+        } else if (e == "\"" || e == "\\" || e == "/") {
+            out = out + e;
+        } else if (e == "u" && i + 6 <= end && hex4(text, i + 2)) {
+            length = 6;
+            const high = t.hexOf(t.at(text, i + 2)) * 16 + t.hexOf(t.at(text, i + 3));
+            // A surrogate is half a character: a high one (D800 to DBFF) goes with the low one (DC00 to DFFF) that
+            // follows it, and the pair is decoded together. Half a pair alone is no character: it is written as
+            // the replacement character here, and never handed to std.json, whose runtimes do not agree on it (the
+            // virtual machine fails).
+            var half = high >= 216 && high <= 223;
+            if (high >= 216 && high <= 219 && i + 12 <= end && t.at(text, i + 6) == "\\" && t.at(text, i + 7) == "u" && hex4(text, i + 8)) {
+                const low = t.hexOf(t.at(text, i + 8)) * 16 + t.hexOf(t.at(text, i + 9));
+                if (low >= 220 && low <= 223) {
+                    length = 12;
+                    half = false;
+                }
+            }
+            if (half) { out = out + "�"; } else { out = out + unicode(doc, t.slice(text, i, i + length)); }
+        } else {
+            out = out + t.slice(text, i, i + 2);
+        }
+        i = i + length;
+        plainFrom = i;
+    }
+    var plainTo = i;
+    if (plainTo > end) { plainTo = end; }
+    out = out + t.slice(text, plainFrom, plainTo);
+    if (cut) { return t.slice(out, 0, max) + "…"; }
+    return t.clip(out, max);
+}

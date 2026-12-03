@@ -1,0 +1,17 @@
+2026-12-03 13:20:00.000 INFO  [main] Application starting
+2026-12-03 13:20:00.031 DEBUG [main] Loaded 14 plugins
+2026-12-03 13:20:00.200 INFO  [worker-0] job 0 done
+2026-12-03 13:20:00.900 INFO  [worker-1] job 1 done
+2026-12-03 13:20:01.600 WARN  [worker-0] queue is 90% full
+2026-12-03 13:20:02.300 INFO  [worker-1] job 3 done
+2026-12-03 13:20:03.000 INFO  [worker-0] job 4 done
+2026-12-03 13:20:03.700 WARN  [worker-1] queue is 90% full
+2026-12-03 13:20:04.400 INFO  [worker-0] job 6 done
+2026-12-03 13:20:05.100 INFO  [worker-1] job 7 done
+2026-12-03 13:20:05.800 WARN  [worker-0] queue is 90% full
+2026-12-03 13:20:06.500 INFO  [worker-1] job 9 done
+2026-12-03 13:20:08.000 ERROR [worker-1] job 11 failed: connection reset
+java.io.IOException: connection reset
+	at app.Worker.run(Worker.java:88)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+2026-12-03 13:20:08.100 INFO  [main] shutting down

@@ -109,6 +109,16 @@ const COMMANDS = {
     args: ['a', 'b'],
     options: [{ flag: 'top', value: 'n', type: 'count', default: 10, about: 'the categories that changed most' }],
   },
+  read: {
+    about:
+      "Files read and interpreted, with no access to the process that wrote them: a trace (Chrome trace events, the black box's trace.json, a Tracy capture exported as JSON), JSON or text logs, a black box report (its folder, or resume.md, trace.json and logs.txt), FrogLight's memory map or heap profile, a JSON file scalpel wrote. What each file is comes from its content, not its name. A summary first, then the slow frames and what ran in them, the longest and most repeated zones, memory over time, the errors and warnings grouped, and a time line; every statement with the files and lines it comes from.",
+    args: ['path'],
+    options: [
+      { flag: 'with', value: 'path', repeat: true, about: 'another file or folder of the same report; again for more' },
+      { flag: 'against', value: 'path', repeat: true, about: "compare instead: the report of this path (again for more of it) against <path>'s, figure by figure" },
+      { flag: 'rows', value: 'n', type: 'count', default: 12, about: 'the rows shown of each table (text)' },
+    ],
+  },
   help: { about: 'These commands, their options, units and exit codes; with --format json, the same as data.', args: ['command?'], options: [] },
 };
 
@@ -561,7 +571,10 @@ function helpText(doc) {
   return `${lines.join('\n')}\n`;
 }
 
-const TEXT = { list: listText, measure: measureText, watch: watchText, compare: compareText, help: helpText };
+/** read's report for a terminal (tools/scalpel-report.cjs writes it). */
+const readText = (doc) => `${require('./scalpel-report.cjs').textOf(doc.report, { rows: doc.rows })}\n`;
+
+const TEXT = { list: listText, measure: measureText, watch: watchText, compare: compareText, read: readText, help: helpText };
 
 // ---- the machine, read ----
 
@@ -702,6 +715,13 @@ async function execute({ command, options, args }, { m = machine, log = () => {}
       const a = await side(args[0], m, log, now);
       const b = await side(args[1], m, log, now);
       return compareDoc(a, b, { top: options.top, now: now() });
+    }
+    case 'read': {
+      const reports = require('./scalpel-report.cjs');
+      const paths = [args[0], ...options.with];
+      const loaded = options.against.length ? await reports.compare(paths, options.against) : await reports.load(paths);
+      if (!loaded.report.files.length && !options.against.length) throw new Failure('file', loaded.report.notes.map((n) => n.text).join('; ') || `${args[0]}: nothing to read`);
+      return envelope('read', now(), { paths: loaded.paths, rows: options.rows, report: loaded.report, sources: loaded.sources });
     }
     default:
       throw usage(`unknown command ${command}`);

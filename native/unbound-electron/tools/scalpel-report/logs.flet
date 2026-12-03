@@ -1,0 +1,324 @@
+/// Scalpel's report reader: logs.
+///
+/// Three shapes: text lines that start with a time (the black box's logs.txt, "14:37:19.708 [W] [47318] [render]
+/// text", and most programs' logs), one JSON object a line, and a JSON array of objects. A JSON log's members are
+/// found by their usual names.
+include scan as s;
+include text as t;
+include model as m;
+
+fun add(bag: m.Bag, time: Int, timed: Bool, level: Int, cat: String, thread: String, text: String, file: Int, line: Int) {
+    bag.logs.add(m.Log(time: time, timed: timed, level: level, cat: cat, thread: thread, text: text, file: file, line: line, otherFile: 0 - 1, otherLine: 0));
+}
+
+/// The file's clock: the richest its lines had.
+fun clocked(bag: m.Bag, file: Int, clock: Int, last: Int) {
+    if (file < 0 || file >= bag.files.length) { return; }
+    if (clock > bag.files[file].state[0]) { bag.files[file].state[0] = clock; }
+    if (last > bag.files[file].state[3]) { bag.files[file].state[3] = last; }
+}
+
+/// A level word at `from`, between brackets or not, followed by a space, a colon or a bracket: [W], WARN, error:,
+/// <info>. Returns [level, where the text goes on], or [UNKNOWN, from].
+fun levelAt(text: String, from: Int, to: Int): List<Int> {
+    var out: List<Int> = [];
+    var i = from;
+    const opener = t.at(text, i);
+    var closer = "";
+    if (opener == "[") { closer = "]"; }
+    if (opener == "<") { closer = ">"; }
+    if (opener == "(") { closer = ")"; }
+    if (closer != "") { i = i + 1; }
+    var j = i;
+    while (j < to && j < i + 12 && t.isLetter(text.substring(j, 1))) { j = j + 1; }
+    var level = m.UNKNOWN();
+    if (j > i) {
+        const word = t.slice(text, i, j);
+        // A single letter is a level only between brackets, a word only when it is written in one case throughout
+        // or starts a bracket: "I saw" is not an info line.
+        if (word.length > 1 || closer != "") { level = m.levelOf(word); }
+    }
+    const after = t.at(text, j);
+    if (level != m.UNKNOWN() && closer != "" && after == closer) {
+        out.add(level);
+        out.add(j + 1);
+        return out;
+    }
+    if (level != m.UNKNOWN() && closer == "" && (after == " " || after == ":" || after == "\t" || after == "|" || after == "]" || j >= to)) {
+        var next = j;
+        if (after == ":" || after == "|") { next = j + 1; }
+        out.add(level);
+        out.add(next);
+        return out;
+    }
+    out.add(m.UNKNOWN());
+    out.add(from);
+    return out;
+}
+
+/// A bracketed word at `from` ("[render]"): [where its text starts, where it ends, where the line goes on], or an
+/// empty list.
+fun bracketAt(text: String, from: Int, to: Int): List<Int> {
+    var out: List<Int> = [];
+    if (t.at(text, from) != "[") { return out; }
+    var j = from + 1;
+    while (j < to && j < from + 60 && text.substring(j, 1) != "]" && text.substring(j, 1) != "[") { j = j + 1; }
+    if (j >= to || text.substring(j, 1) != "]") { return out; }
+    out.add(from + 1);
+    out.add(j);
+    out.add(j + 1);
+    return out;
+}
+
+/// The first position at or after `from` that is not a space, a tab or a byte order mark (U+FEFF, which some
+/// programs write before a file's first line: the character itself is between the quotes below).
+fun skipBlanks(text: String, from: Int, to: Int): Int {
+    var i = from;
+    while (i < to && (text.substring(i, 1) == " " || text.substring(i, 1) == "\t" || text.substring(i, 1) == "﻿")) { i = i + 1; }
+    return i;
+}
+
+/// Whether a line starts with a time (after an opening bracket, if any).
+export fun startsWithTime(text: String, from: Int): Bool {
+    var i = from;
+    if (t.at(text, i) == "[") { i = i + 1; }
+    return t.readStamp(text, i).ok;
+}
+
+/// Reads text logs into the bag, as file `file`. A line without a time goes on the line before it (a stack trace,
+/// a message on several lines); before any timed line it is kept alone, without a time.
+export fun readTextLogs(bag: m.Bag, doc: s.Doc, file: Int) {
+    const text = doc.text;
+    const lines = s.lineCount(doc);
+    var clock = m.NO_CLOCK();
+    var last = 0;
+    var full = false;
+    var untimed = 0;
+    for (n in 1..(lines + 1)) {
+        const span = s.lineSpan(doc, n);
+        var i = skipBlanks(text, span[0], span[1]);
+        const to = span[1];
+        if (i >= to) { continue; }
+        var bracketed = false;
+        if (text.substring(i, 1) == "[") {
+            bracketed = true;
+            i = i + 1;
+        }
+        const stamp = t.readStamp(text, i);
+        if (!stamp.ok) {
+            // No time: more of the line before, when there is one of this file.
+            const count = bag.logs.length;
+            if (count > 0 && bag.logs[count - 1].file == file && bag.logs[count - 1].timed) {
+                const before = bag.logs[count - 1];
+                if (before.text.length < m.MAX_TEXT()) {
+                    bag.logs[count - 1] = before with { text: t.clip(before.text + "\n" + t.slice(text, span[0], to), m.MAX_TEXT()) };
+                }
+                continue;
+            }
+            if (bag.logs.length >= m.MAX_LOGS()) {
+                full = true;
+                break;
+            }
+            untimed = untimed + 1;
+            const found = levelAt(text, skipBlanks(text, span[0], to), to);
+            add(bag, 0, false, found[0], "", "", t.clip(t.slice(text, skipBlanks(text, found[1], to), to), m.MAX_TEXT()), file, n);
+            continue;
+        }
+        if (bag.logs.length >= m.MAX_LOGS()) {
+            full = true;
+            break;
+        }
+        var kind = m.TIME_OF_DAY();
+        if (stamp.dated) { kind = m.DATED(); }
+        if (kind > clock) { clock = kind; }
+        if (stamp.us > last) { last = stamp.us; }
+        i = stamp.end;
+        if (bracketed && t.at(text, i) == "]") { i = i + 1; }
+        i = skipBlanks(text, i, to);
+        // After the time: a level, then bracketed words (a thread's number, a category), in either order.
+        var level = m.UNKNOWN();
+        var cat = "";
+        var thread = "";
+        var steps = 0;
+        while (steps < 4) {
+            steps = steps + 1;
+            if (level == m.UNKNOWN()) {
+                const found = levelAt(text, i, to);
+                if (found[0] != m.UNKNOWN()) {
+                    level = found[0];
+                    i = skipBlanks(text, found[1], to);
+                    continue;
+                }
+            }
+            const word = bracketAt(text, i, to);
+            if (word.length == 0) { break; }
+            const inside = t.slice(text, word[0], word[1]);
+            if (thread == "" && inside.length > 0 && t.digits(inside, 0, inside.length) > 0 && str(t.digits(inside, 0, inside.length)) == inside) {
+                thread = inside;
+            } else if (cat == "") {
+                cat = t.clip(inside, m.MAX_NAME());
+            } else {
+                break;
+            }
+            i = skipBlanks(text, word[2], to);
+        }
+        if (t.at(text, i) == "-" && t.at(text, i + 1) == " ") { i = i + 2; }
+        add(bag, stamp.us, true, level, cat, thread, t.clip(t.slice(text, i, to), m.MAX_TEXT()), file, n);
+    }
+    clocked(bag, file, clock, last);
+    if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_LOGS()) + " log lines: the rest is not read", file, 0); }
+    if (untimed > 0) { m.note(bag, m.INFO(), str(untimed) + " lines have no time and follow no timed line: kept without one", file, 0); }
+}
+
+/// A JSON log's time: a text written as a date or a clock, or a number (seconds, milliseconds, microseconds or
+/// nanoseconds since 1970, told apart by their size; a small number is seconds from the program's start).
+/// Returns [clock, time].
+fun timeOf(doc: s.Doc, v: Int): List<Int> {
+    var out: List<Int> = [];
+    if (v >= 0 && s.isString(doc, v)) {
+        const written = s.textOf(doc, v, 64);
+        const stamp = t.readStamp(written, 0);
+        if (stamp.ok) {
+            if (stamp.dated) { out.add(m.DATED()); } else { out.add(m.TIME_OF_DAY()); }
+            out.add(stamp.us);
+            return out;
+        }
+    }
+    if (v >= 0 && s.numeric(doc, v)) {
+        const seconds = s.numberOf(doc, v, 0);
+        if (seconds < 0) {
+            out.add(m.NO_CLOCK());
+            out.add(0);
+        } else if (seconds < 100000000) {
+            out.add(m.RELATIVE());
+            out.add(s.numberOf(doc, v, 6));
+        } else if (seconds < 100000000000) {
+            out.add(m.DATED());
+            out.add(s.numberOf(doc, v, 6));
+        } else if (seconds < 100000000000000) {
+            out.add(m.DATED());
+            out.add(s.numberOf(doc, v, 3));
+        } else if (seconds < 100000000000000000) {
+            out.add(m.DATED());
+            out.add(seconds);
+        } else {
+            out.add(m.DATED());
+            out.add(seconds / 1000);
+        }
+        return out;
+    }
+    out.add(m.NO_CLOCK());
+    out.add(0);
+    return out;
+}
+
+/// A JSON log's level: a word, or a number (the engine's 0 to 3; 10 to 60 as pino and bunyan count them).
+fun levelIn(doc: s.Doc, v: Int): Int {
+    if (v < 0) { return m.UNKNOWN(); }
+    if (s.numeric(doc, v)) {
+        const n = s.numberOf(doc, v, 0);
+        if (n >= 50) { return m.ERROR(); }
+        if (n >= 40) { return m.WARN(); }
+        if (n >= 30) { return m.INFO(); }
+        if (n >= 10) { return m.DEBUG(); }
+        if (n >= 3) { return m.ERROR(); }
+        if (n < 0) { return m.UNKNOWN(); }
+        return n;
+    }
+    return m.levelOf(s.textOf(doc, v, 16));
+}
+
+/// Whether an object looks like a log entry: it has a message, or a level and a time.
+export fun isLogEntry(doc: s.Doc, v: Int): Bool {
+    if (!s.isObject(doc, v)) { return false; }
+    if (s.memberOf(doc, v, ["msg", "message", "text", "event", "log", "body"]) >= 0) { return true; }
+    return s.memberOf(doc, v, ["level", "severity", "lvl"]) >= 0 && s.memberOf(doc, v, ["ts", "time", "timestamp", "@timestamp", "t"]) >= 0;
+}
+
+/// Reads one JSON log entry. Returns its clock.
+fun readEntry(bag: m.Bag, doc: s.Doc, v: Int, file: Int): Int {
+    const time = timeOf(doc, s.memberOf(doc, v, ["ts", "time", "timestamp", "@timestamp", "t", "date", "datetime"]));
+    const level = levelIn(doc, s.memberOf(doc, v, ["level", "severity", "lvl", "levelname", "loglevel", "log.level"]));
+    var said = s.textOf(doc, s.memberOf(doc, v, ["msg", "message", "text", "event", "log", "body"]), m.MAX_TEXT());
+    // An error's own text goes with the message.
+    const failure = s.memberOf(doc, v, ["err", "error", "exception", "stack"]);
+    if (failure >= 0) {
+        var more = s.textOf(doc, failure, 400);
+        if (s.isObject(doc, failure)) { more = s.textOf(doc, s.memberOf(doc, failure, ["message", "msg", "stack"]), 400); }
+        if (more != "" && said == "") { said = more; } else if (more != "") { said = t.clip(said + ": " + more, m.MAX_TEXT()); }
+    }
+    const cat = s.textOf(doc, s.memberOf(doc, v, ["cat", "category", "logger", "module", "target", "component", "name"]), m.MAX_NAME());
+    const thread = s.textOf(doc, s.memberOf(doc, v, ["tid", "thread", "threadName", "pid"]), 40);
+    add(bag, time[1], time[0] != m.NO_CLOCK(), level, cat, thread, said, file, s.lineAt(doc, v));
+    return time[0];
+}
+
+/// Reads a JSON array of log entries.
+export fun readJsonArray(bag: m.Bag, doc: s.Doc, root: Int, file: Int) {
+    var clock = m.NO_CLOCK();
+    var last = 0;
+    var others = 0;
+    var full = false;
+    var e = s.firstOf(doc, root);
+    while (e >= 0) {
+        if (!s.isObject(doc, e)) {
+            others = others + 1;
+        } else if (bag.logs.length >= m.MAX_LOGS()) {
+            full = true;
+            break;
+        } else {
+            const c = readEntry(bag, doc, e, file);
+            if (c > clock) { clock = c; }
+            const read = bag.logs[bag.logs.length - 1];
+            if (read.timed && read.time > last) { last = read.time; }
+        }
+        e = s.nextOf(doc, e);
+    }
+    clocked(bag, file, clock, last);
+    if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_LOGS()) + " log entries: the rest is not read", file, 0); }
+    if (others > 0) { m.note(bag, m.WARN(), str(others) + " entries of the list are not objects: left out", file, 0); }
+}
+
+/// Reads logs written one JSON object a line. A line that is not one is kept as a text line and counted.
+export fun readJsonLines(bag: m.Bag, doc: s.Doc, file: Int) {
+    const text = doc.text;
+    const lines = s.lineCount(doc);
+    var clock = m.NO_CLOCK();
+    var last = 0;
+    var notJson = 0;
+    var firstBad = 0;
+    var full = false;
+    var stopped = "";
+    for (n in 1..(lines + 1)) {
+        const span = s.lineSpan(doc, n);
+        const from = skipBlanks(text, span[0], span[1]);
+        if (from >= span[1]) { continue; }
+        if (bag.logs.length >= m.MAX_LOGS()) {
+            full = true;
+            break;
+        }
+        var entry = 0 - 1;
+        if (text.substring(from, 1) == "{") {
+            entry = s.read(doc, from, span[1]);
+            if (doc.fault[0] == s.TOO_MANY()) {
+                stopped = s.faultText(doc);
+                break;
+            }
+            if (doc.fault[0] != s.OK() || t.skipSpaces(text, doc.fault[2], span[1]) < span[1]) { entry = 0 - 1; }
+        }
+        if (entry < 0) {
+            notJson = notJson + 1;
+            if (firstBad == 0) { firstBad = n; }
+            add(bag, 0, false, m.UNKNOWN(), "", "", t.clip(t.slice(text, from, span[1]), m.MAX_TEXT()), file, n);
+            continue;
+        }
+        const c = readEntry(bag, doc, entry, file);
+        if (c > clock) { clock = c; }
+        const read = bag.logs[bag.logs.length - 1];
+        if (read.timed && read.time > last) { last = read.time; }
+    }
+    clocked(bag, file, clock, last);
+    if (stopped != "") { m.note(bag, m.WARN(), stopped, file, 0); }
+    if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_LOGS()) + " log lines: the rest is not read", file, 0); }
+    if (notJson > 0) { m.note(bag, m.WARN(), str(notJson) + " lines are not a JSON object (the first: line " + str(firstBad) + "): kept as text", file, firstBad); }
+}

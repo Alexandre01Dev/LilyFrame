@@ -1,0 +1,83 @@
+/// Scalpel's report reader: the black box's summary (resume.md) and marker (.frog-trace-report), as FrogEngine's
+/// engine_trace.cpp writes them and LilyFrame's host with it.
+///
+/// The summary is Markdown: a title ("# Black box: <app> — <reason>"), a list of "- Key: value" lines, then
+/// sections ("## The 10 slowest frames", "## Memory"…) of "- " lines. Each line is kept as a fact, with its section.
+include scan as s;
+include text as t;
+include model as m;
+
+export fun isSummary(text: String): Bool { return text.trim().startsWith("# Black box:"); }
+
+export fun isMarker(text: String): Bool { return text.trim().startsWith("frog-trace-report"); }
+
+export fun readMarker(bag: m.Bag, doc: s.Doc, file: Int) {
+    const line = t.clip(s.oneLine(doc.text.trim()), 80);
+    bag.facts.add(m.Fact(section: "", key: "marker", value: line, file: file, line: 1));
+    if (line.endsWith(" crash")) { bag.facts.add(m.Fact(section: "", key: "crashed", value: "yes", file: file, line: 1)); }
+}
+
+export fun readSummary(bag: m.Bag, doc: s.Doc, file: Int) {
+    const text = doc.text;
+    const lines = s.lineCount(doc);
+    var section = "";
+    var kept = 0;
+    for (n in 1..(lines + 1)) {
+        if (kept >= 400) {
+            m.note(bag, m.WARN(), "the summary has more than 400 lines: the rest is not read", file, n);
+            break;
+        }
+        const span = s.lineSpan(doc, n);
+        const line = t.slice(text, span[0], span[1]).trim();
+        if (line == "") { continue; }
+        if (line.startsWith("# Black box:")) {
+            const title = t.slice(line, 12, line.length).trim();
+            bag.facts.add(m.Fact(section: "", key: "title", value: t.clip(title, 200), file: file, line: n));
+            const dash = title.indexOf(" — ");
+            if (dash > 0) { bag.facts.add(m.Fact(section: "", key: "app", value: t.clip(t.slice(title, 0, dash), m.MAX_NAME()), file: file, line: n)); }
+            kept = kept + 1;
+        } else if (line.startsWith("## ")) {
+            section = t.clip(t.slice(line, 3, line.length), 120);
+        } else if (line.startsWith("- ")) {
+            var item = t.slice(line, 2, line.length);
+            var key = "";
+            if (section == "") {
+                // "Reason: slow frame — …", "**Crash**: signal 11 at 0x0".
+                const colon = item.indexOf(": ");
+                if (colon > 0 && colon < 40) {
+                    key = t.slice(item, 0, colon).replace("**", "");
+                    item = t.slice(item, colon + 2, item.length);
+                }
+            }
+            bag.facts.add(m.Fact(section: section, key: key, value: t.clip(item, 600), file: file, line: n));
+            kept = kept + 1;
+        }
+    }
+    // "End of the buffer: 2026-12-03 14:37:20.537; window 30.0 s": when the report's times end, and how far back
+    // they go.
+    const end = m.fact(bag, "End of the buffer");
+    const stamp = t.readStamp(end, 0);
+    if (stamp.ok && file >= 0 && file < bag.files.length) {
+        if (stamp.dated) { bag.files[file].state[0] = m.DATED(); } else { bag.files[file].state[0] = m.TIME_OF_DAY(); }
+        bag.files[file].state[3] = stamp.us;
+    }
+}
+
+/// The length of the black box's window in microseconds, from "…; window 30.0 s"; 0 when it is not said.
+export fun windowOf(bag: m.Bag): Int {
+    const end = m.fact(bag, "End of the buffer");
+    const at = end.indexOf("window ");
+    if (at < 0) { return 0; }
+    return t.scaled(end, at + 7, end.length, 6);
+}
+
+/// The frame time past which the black box calls a frame slow, in microseconds, from "(threshold 50 ms)"; 0 when it
+/// is not said.
+export fun thresholdOf(bag: m.Bag): Int {
+    var said = m.fact(bag, "Frames");
+    if (said.indexOf("threshold ") < 0) { said = m.fact(bag, "reason"); }
+    if (said.indexOf("threshold ") < 0) { said = m.fact(bag, "Reason"); }
+    const at = said.indexOf("threshold ");
+    if (at < 0) { return 0; }
+    return t.scaled(said, at + 10, said.length, 3);
+}

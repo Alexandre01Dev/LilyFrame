@@ -1,0 +1,50 @@
+/// Scalpel's report reader, as a host that is not Froglet calls it: file names and texts in, JSON out
+/// (report.flet's toJson says its shape). Scalpel's main process loads this module's web build (scalpel-report.cjs);
+/// a Froglet program includes reader.flet and interpret.flet instead and gets the typed values.
+///
+/// The host reads the files; nothing here reaches a file, a process or the system. `limits()` says how much text the
+/// reader takes, so that the host does not read more.
+include model as m;
+include reader as r;
+include interpret as i;
+include report as v;
+include timeline as tl;
+
+/// The report of some files, as JSON. `names` and `texts` go in pairs; a name is only shown.
+export fun read(names: List<String>, texts: List<String>): String {
+    return v.toJson(i.interpret(r.readAll(names, texts)));
+}
+
+/// The report of one file, as JSON.
+export fun readOne(name: String, text: String): String {
+    const bag = m.newBag();
+    r.addFile(bag, name, text);
+    r.tie(bag);
+    return v.toJson(i.interpret(bag));
+}
+
+/// Two reports compared, as JSON: the first's files, then the second's.
+export fun compare(namesA: List<String>, textsA: List<String>, namesB: List<String>, textsB: List<String>): String {
+    return v.toJson(i.compare(i.interpret(r.readAll(namesA, textsA)), i.interpret(r.readAll(namesB, textsB))));
+}
+
+/// The files a time line is asked of: `open` reads them once, `timeline` answers a window of them again and again
+/// (a zoom, a move) without reading them again. One set of files at a time: `open` replaces the last.
+var opened = m.newBag();
+
+/// Reads files and keeps them for `timeline`; answers their report, as `read` does.
+export fun open(names: List<String>, texts: List<String>): String {
+    opened = r.readAll(names, texts);
+    return v.toJson(i.interpret(opened));
+}
+
+/// A window of the opened files' trace between two times (microseconds on the report's time line; `to` <= `from`
+/// asks for the whole trace), `columns` wide, as JSON (timeline.flet's toJson says its shape).
+export fun timeline(from: Int, to: Int, columns: Int): String {
+    return tl.toJson(tl.window(opened, from, to, columns));
+}
+
+/// The reader's bounds, as JSON: {"file", "files", "total"}, in characters and files.
+export fun limits(): String {
+    return "{\"file\":" + str(m.MAX_FILE()) + ",\"files\":" + str(m.MAX_FILES()) + ",\"total\":" + str(m.MAX_TOTAL()) + "}";
+}
