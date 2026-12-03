@@ -1,0 +1,221 @@
+/// Scalpel's report reader: a trace's zones as a time line, at the level of detail a view can show.
+///
+/// `window(bag, from, to, columns)` gives the zones between two times as blocks on rows: a row a thread and a depth
+/// (a zone under the zone that holds it). A view `columns` wide cannot show more than one block a column on a row, so
+/// zones narrower than a column that fall in the same column of the same row are one block that says how many they
+/// are: however many zones the trace holds, a window is at most `columns` blocks a row, and MAX_BLOCKS in all. Zooming
+/// in is asking for a narrower window: the same number of blocks, each a shorter time.
+include std.json as json;
+include text as t;
+include model as m;
+include sort as o;
+include reader as r;
+
+/// Blocks in one window, at most.
+export fun MAX_BLOCKS(): Int { return 6000; }
+/// Rows of one thread, at most: zones nested deeper are counted in the last row.
+export fun MAX_DEPTH(): Int { return 12; }
+/// Columns a window may ask for.
+export fun MAX_COLUMNS(): Int { return 2000; }
+
+/// A block: `row` its row, `x` and `w` its place in columns, `count` the zones it stands for (1: the zone `name`,
+/// `cat`, `dur` nanoseconds, opened at `source`; more: that many zones too short to tell apart, `dur` their time
+/// together, `name` the first of them), `file` and `line` where it (or the first) is read from.
+export record Block { row: Int, x: Int, w: Int, count: Int, name: String, cat: String, dur: Int, source: String, file: Int, line: Int }
+
+/// A row of the time line: a thread's name on its first row, "" on the rows under it.
+export record Row { thread: String, depth: Int }
+
+/// A window of a trace. Times are on the report's time line; `first` and `last` are the whole trace's, `from` and
+/// `to` the window's. `frames` is the longest frame that starts in each column, in nanoseconds (0: none). `zones` is how many zones the window holds, `dropped` how many of
+/// them no block shows (past MAX_BLOCKS).
+export record Window { first: Int, last: Int, from: Int, to: Int, columns: Int, rows: List<Row>, blocks: List<Block>, frames: List<Int>, zones: Int, dropped: Int }
+
+fun isFrame(span: m.Span): Bool {
+    const cat = span.cat.toLower();
+    return cat == "frame" || (cat == "" && span.name.toLower() == "frame");
+}
+
+/// The trace file a time line is drawn from: the first one tied to the report's clock, -1 for none.
+fun traceOf(bag: m.Bag): Int {
+    for (i in 0..bag.files.length) {
+        if (bag.files[i].kind == "trace" && r.isTied(bag, i)) { return i; }
+    }
+    return 0 - 1;
+}
+
+/// The window of `bag`'s first trace between `from` and `to` (both brought within the trace; `to` <= `from` asks
+/// for all of it), `columns` wide (brought within 16 and MAX_COLUMNS).
+export fun window(bag: m.Bag, from: Int, to: Int, columns: Int): Window {
+    var cols = columns;
+    if (cols < 16) { cols = 16; }
+    if (cols > MAX_COLUMNS()) { cols = MAX_COLUMNS(); }
+    var rows: List<Row> = [];
+    var blocks: List<Block> = [];
+    var frames: List<Int> = [];
+    for (c in 0..cols) { frames.add(0); }
+    const file = traceOf(bag);
+    var first = t.MAX();
+    var last = 0;
+    for (sp in bag.spans) {
+        if (sp.file != file) { continue; }
+        const start = r.onLine(bag, sp.file, sp.ts);
+        const end = t.add(start, sp.dur);
+        if (start < first) { first = start; }
+        if (end > last) { last = end; }
+    }
+    if (file < 0 || last <= first) { return Window(first: 0, last: 0, from: 0, to: 0, columns: cols, rows: rows, blocks: blocks, frames: frames, zones: 0, dropped: 0); }
+    var a = from;
+    var b = to;
+    if (b <= a) {
+        a = first;
+        b = last;
+    }
+    if (a < first) { a = first; }
+    if (b > last) { b = last; }
+    if (b <= a) {
+        a = first;
+        b = last;
+    }
+    const width = b - a;
+    // The zones in time order, the longer first among those that start together: a zone comes before those in it.
+    var lengths: List<Int> = [];
+    var places: List<Int> = [];
+    for (i in 0..bag.spans.length) {
+        if (bag.spans[i].file == file) {
+            places.add(i);
+            lengths.add(bag.spans[i].ns);
+        }
+    }
+    const byLength = o.order(lengths, true);
+    var fracs: List<Int> = [];
+    for (k in byLength) { fracs.add(bag.spans[places[k]].frac); }
+    const byFrac = o.order(fracs, false);
+    var starts: List<Int> = [];
+    for (k in byFrac) { starts.add(bag.spans[places[byLength[k]]].ts); }
+    const byTs = o.order(starts, false);
+    // (The zones' places in `byLength`, in the order they start, to the nanosecond.)
+    var byStart: List<Int> = [];
+    for (k in byTs) { byStart.add(byFrac[k]); }
+    // First each zone's thread and depth (the zones open on its thread when it starts), and how deep each thread
+    // goes over the whole trace: a thread keeps its rows whatever the window, so that a zoom does not move them.
+    var threadOf: Map<String, Int> = {};
+    var threadName: List<String> = [];
+    var threadDepth: List<Int> = [];
+    var openZones: List<List<Int>> = [];
+    var zoneThread: List<Int> = [];
+    var zoneDepth: List<Int> = [];
+    for (k in byStart) {
+        const sp = bag.spans[places[byLength[k]]];
+        const key = str(sp.pid) + ":" + str(sp.tid);
+        var th = threadOf.get(key, 0 - 1);
+        if (th < 0 && threadName.length < 64) {
+            th = threadName.length;
+            threadOf.set(key, th);
+            var name = "thread " + str(sp.tid);
+            for (named in bag.threads) {
+                if (named.tid == sp.tid && named.pid == sp.pid && named.name != "") { name = named.name; }
+            }
+            threadName.add(name);
+            threadDepth.add(0);
+            var held: List<Int> = [];
+            openZones.add(held);
+        }
+        var depth = 0 - 1;
+        if (th >= 0 && !isFrame(sp)) {
+            while (openZones[th].length > 0 && m.endedBefore(bag.spans[openZones[th].last], sp)) { openZones[th].pop(); }
+            depth = openZones[th].length;
+            openZones[th].add(places[byLength[k]]);
+            if (depth >= MAX_DEPTH()) { depth = MAX_DEPTH() - 1; }
+            if (depth + 1 > threadDepth[th]) { threadDepth[th] = depth + 1; }
+        }
+        zoneThread.add(th);
+        zoneDepth.add(depth);
+    }
+    var threadRow: List<Int> = [];
+    // The narrow block being filled on each row: its place in `blocks` and its column, -1 for none.
+    var lastBlock: List<Int> = [];
+    var lastColumn: List<Int> = [];
+    for (th in 0..threadName.length) {
+        threadRow.add(rows.length);
+        for (d in 0..threadDepth[th]) {
+            var shownName = "";
+            if (d == 0) { shownName = threadName[th]; }
+            rows.add(Row(thread: shownName, depth: d));
+            lastBlock.add(0 - 1);
+            lastColumn.add(0 - 1);
+        }
+    }
+    var zones = 0;
+    var dropped = 0;
+    for (n in 0..byStart.length) {
+        const sp = bag.spans[places[byLength[byStart[n]]]];
+        const th = zoneThread[n];
+        if (th < 0) { continue; }
+        const start = r.onLine(bag, sp.file, sp.ts);
+        const end = t.add(start, sp.dur);
+        if (isFrame(sp)) {
+            if (start >= a && start < b) {
+                var c = (start - a) * cols / width;
+                if (c >= cols) { c = cols - 1; }
+                if (sp.ns > frames[c]) { frames[c] = sp.ns; }
+            }
+            continue;
+        }
+        if (end < a || start > b) { continue; }
+        zones = zones + 1;
+        const row = threadRow[th] + zoneDepth[n];
+        var from0 = start;
+        if (from0 < a) { from0 = a; }
+        var to0 = end;
+        if (to0 > b) { to0 = b; }
+        var x = (from0 - a) * cols / width;
+        if (x >= cols) { x = cols - 1; }
+        var w = (to0 - from0) * cols / width;
+        if (x + w > cols) { w = cols - x; }
+        if (w <= 1) {
+            // No wider than a column: it joins the block of its column on its row, when that one is as narrow.
+            if (lastColumn[row] == x && lastBlock[row] >= 0) {
+                const before = blocks[lastBlock[row]];
+                blocks[lastBlock[row]] = before with { count: before.count + 1, dur: t.add(before.dur, sp.ns) };
+                continue;
+            }
+            w = 1;
+        }
+        if (blocks.length >= MAX_BLOCKS()) {
+            dropped = dropped + 1;
+            continue;
+        }
+        // (Only a block one column wide takes the zones narrower than a column that follow it there.)
+        if (w == 1) {
+            lastBlock[row] = blocks.length;
+            lastColumn[row] = x;
+        }
+        blocks.add(Block(row: row, x: x, w: w, count: 1, name: sp.name, cat: sp.cat, dur: sp.ns, source: sp.source, file: sp.file, line: sp.line));
+    }
+    return Window(first: first, last: last, from: a, to: b, columns: cols, rows: rows, blocks: blocks, frames: frames, zones: zones, dropped: dropped);
+}
+
+/// A window as JSON: {"first", "last", "from", "to", "columns", "zones", "dropped", "rows": [{thread, depth}],
+/// "blocks": [[row, x, w, count, name, cat, dur, source, file, line]], "frames": [nanoseconds a column]}; a block's
+/// `dur` is nanoseconds too. A block
+/// is a list, not an object: there are thousands of them.
+export fun toJson(w: Window): String {
+    var out = "{\"first\":" + str(w.first) + ",\"last\":" + str(w.last) + ",\"from\":" + str(w.from) + ",\"to\":" + str(w.to) + ",\"columns\":" + str(w.columns) + ",\"zones\":" + str(w.zones) + ",\"dropped\":" + str(w.dropped) + ",\"rows\":[";
+    for (i in 0..w.rows.length) {
+        if (i > 0) { out = out + ","; }
+        out = out + "{\"thread\":" + json.quote(w.rows[i].thread) + ",\"depth\":" + str(w.rows[i].depth) + "}";
+    }
+    out = out + "],\"blocks\":[";
+    for (i in 0..w.blocks.length) {
+        const b = w.blocks[i];
+        if (i > 0) { out = out + ","; }
+        out = out + "[" + str(b.row) + "," + str(b.x) + "," + str(b.w) + "," + str(b.count) + "," + json.quote(b.name) + "," + json.quote(b.cat) + "," + str(b.dur) + "," + json.quote(b.source) + "," + str(b.file) + "," + str(b.line) + "]";
+    }
+    out = out + "],\"frames\":[";
+    for (i in 0..w.frames.length) {
+        if (i > 0) { out = out + ","; }
+        out = out + str(w.frames[i]);
+    }
+    return out + "]}";
+}

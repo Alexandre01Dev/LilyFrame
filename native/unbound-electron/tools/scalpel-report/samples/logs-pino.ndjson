@@ -1,0 +1,50 @@
+{"level":30,"time":1796304000000,"pid":4242,"hostname":"build-7","name":"api","msg":"server listening","port":8080}
+{"level":30,"time":1796304000500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":0,"status":200,"ms":12}
+{"level":30,"time":1796304000750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":1,"status":200,"ms":13}
+{"level":30,"time":1796304001000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":2,"status":200,"ms":14}
+{"level":30,"time":1796304001250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":3,"status":200,"ms":15}
+{"level":40,"time":1796304001270,"pid":4242,"hostname":"build-7","name":"api","msg":"slow query","table":"orders","ms":840}
+{"level":30,"time":1796304001500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":4,"status":200,"ms":16}
+{"level":30,"time":1796304001750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":5,"status":200,"ms":17}
+{"level":30,"time":1796304002000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":6,"status":200,"ms":18}
+{"level":30,"time":1796304002250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":7,"status":200,"ms":12}
+{"level":30,"time":1796304002500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":8,"status":200,"ms":13}
+{"level":30,"time":1796304002750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":9,"status":200,"ms":14}
+{"level":30,"time":1796304003000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":10,"status":200,"ms":15}
+{"level":30,"time":1796304003250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":11,"status":200,"ms":16}
+{"level":40,"time":1796304003270,"pid":4242,"hostname":"build-7","name":"api","msg":"slow query","table":"orders","ms":840}
+{"level":30,"time":1796304003500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":12,"status":200,"ms":17}
+{"level":30,"time":1796304003750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":13,"status":200,"ms":18}
+{"level":30,"time":1796304004000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":14,"status":200,"ms":12}
+{"level":30,"time":1796304004250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":15,"status":200,"ms":13}
+{"level":30,"time":1796304004500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":16,"status":200,"ms":14}
+{"level":30,"time":1796304004750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":17,"status":200,"ms":15}
+{"level":30,"time":1796304005000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":18,"status":200,"ms":16}
+{"level":30,"time":1796304005250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":19,"status":200,"ms":17}
+{"level":40,"time":1796304005270,"pid":4242,"hostname":"build-7","name":"api","msg":"slow query","table":"orders","ms":840}
+{"level":30,"time":1796304005500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":20,"status":200,"ms":18}
+{"level":30,"time":1796304005750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":21,"status":200,"ms":12}
+{"level":30,"time":1796304006000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":22,"status":200,"ms":13}
+{"level":50,"time":1796304006040,"pid":4242,"hostname":"build-7","name":"api","msg":"upstream timed out","err":{"type":"Error","message":"ETIMEDOUT 10.0.0.9:5432","stack":"Error: ETIMEDOUT\n    at Socket.<anonymous> (net.js:1)"}}
+{"level":30,"time":1796304006250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":23,"status":200,"ms":14}
+{"level":50,"time":1796304006290,"pid":4242,"hostname":"build-7","name":"api","msg":"upstream timed out","err":{"type":"Error","message":"ETIMEDOUT 10.0.0.9:5432","stack":"Error: ETIMEDOUT\n    at Socket.<anonymous> (net.js:1)"}}
+{"level":30,"time":1796304006500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":24,"status":200,"ms":15}
+{"level":30,"time":1796304006750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":25,"status":200,"ms":16}
+{"level":30,"time":1796304007000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":26,"status":200,"ms":17}
+{"level":30,"time":1796304007250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":27,"status":200,"ms":18}
+{"level":40,"time":1796304007270,"pid":4242,"hostname":"build-7","name":"api","msg":"slow query","table":"orders","ms":840}
+{"level":30,"time":1796304007500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":28,"status":200,"ms":12}
+{"level":30,"time":1796304007750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":29,"status":200,"ms":13}
+{"level":30,"time":1796304008000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":30,"status":200,"ms":14}
+{"level":30,"time":1796304008250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":31,"status":200,"ms":15}
+{"level":50,"time":1796304008290,"pid":4242,"hostname":"build-7","name":"api","msg":"upstream timed out","err":{"type":"Error","message":"ETIMEDOUT 10.0.0.9:5432","stack":"Error: ETIMEDOUT\n    at Socket.<anonymous> (net.js:1)"}}
+{"level":30,"time":1796304008500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":32,"status":200,"ms":16}
+{"level":30,"time":1796304008750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":33,"status":200,"ms":17}
+{"level":30,"time":1796304009000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":34,"status":200,"ms":18}
+{"level":30,"time":1796304009250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":35,"status":200,"ms":12}
+{"level":40,"time":1796304009270,"pid":4242,"hostname":"build-7","name":"api","msg":"slow query","table":"orders","ms":840}
+{"level":30,"time":1796304009500,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":36,"status":200,"ms":13}
+{"level":30,"time":1796304009750,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":37,"status":200,"ms":14}
+{"level":30,"time":1796304010000,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":38,"status":200,"ms":15}
+{"level":30,"time":1796304010250,"pid":4242,"hostname":"build-7","name":"api","msg":"request completed","reqId":39,"status":200,"ms":16}
+{"level":60,"time":1796304011000,"pid":4242,"hostname":"build-7","name":"api","msg":"out of memory, shutting down"}

@@ -1,0 +1,150 @@
+/// A Tracy capture drawn: what the model sends for its screen (tools/scalpel-ui.cjs, tracyScreen). Its views as
+/// tabs; the time line (a ruler, the frames as bars, a row a thread and a depth, each zone a block placed in shares of
+/// the width); the other views are the reader's sections, which reportview.flet draws.
+///
+/// What is pressed is said by attributes the page's click reads: data-tracy-tab (a view), data-tracy-block (a block's
+/// number), data-tracy-frame (a frame's column), data-key (a key: + - 0 and the arrows). Nothing here is the
+/// window's: another page that has the same JSON draws it with this file and its styles (scalpel.css, "Tracy").
+include std.dom;
+include std.json as json;
+
+fun text(j: Json, name: String): String {
+    const v = j.get(name);
+    if (v == null) { return ""; }
+    if (v.isNull) { return ""; }
+    return v.text;
+}
+
+fun each(j: Json, name: String): List<Json> {
+    const v = j.get(name);
+    if (v == null) {
+        List<Json> none = [];
+        return none;
+    }
+    return v.items();
+}
+
+fun yes(j: Json, name: String): Bool {
+    const v = j.get(name);
+    if (v == null) { return false; }
+    return v.bool;
+}
+
+fun node(tag: String, cls: String, said: String): Element {
+    const e = document.createElement(tag);
+    if (cls != "") { e.className = cls; }
+    if (said != "") { e.textContent = said; }
+    return e;
+}
+
+fun keyButton(key: String, label: String, title: String): Element {
+    const b = node("button", "tool tl-key", label);
+    b.setAttribute("data-key", key);
+    if (title != "") { b.setAttribute("title", title); }
+    return b;
+}
+
+/// The capture's head: that it is an example when it is one, its views as tabs.
+export fun tabsCard(t: Json): Element {
+    const card = node("div", "card tracy-head", "");
+    const example = t.get("example");
+    if (example != null) {
+        if (example.isObject) {
+            const banner = node("div", "rexample", "");
+            banner.append(node("span", "rexample-badge", text(example, "label")));
+            banner.append(node("span", "rtext", text(example, "hint")));
+            card.append(banner);
+        }
+    }
+    const tabs = node("div", "tracy-tabs", "");
+    for (tab in each(t, "tabs")) {
+        var cls = "tracy-tab";
+        if (yes(tab, "selected")) { cls = cls + " on"; }
+        if (yes(tab, "empty")) { cls = cls + " empty"; }
+        const b = node("button", cls, "");
+        b.setAttribute("data-tracy-tab", text(tab, "key"));
+        b.append(node("kbd", "", text(tab, "n")));
+        b.append(node("span", "", text(tab, "label")));
+        tabs.append(b);
+    }
+    card.append(tabs);
+    for (n in each(t, "notes")) {
+        var said = text(n, "text");
+        card.append(node("div", "rnote tone-" + text(n, "level") + " tracy-note", said));
+    }
+    return card;
+}
+
+/// The time line: what the window is, its keys, the frames, then the rows with their blocks.
+export fun timelineCard(tl: Json): Element {
+    const card = node("div", "card tl", "");
+    const head = node("div", "title tl-head", "");
+    head.append(node("span", "", text(tl, "from") + " → " + text(tl, "to")));
+    head.append(node("span", "sub", text(tl, "span") + " · " + text(tl, "holds")));
+    const keys = node("span", "tl-keys", "");
+    keys.append(keyButton("left", "←", ""));
+    keys.append(keyButton("-", "−", ""));
+    keys.append(keyButton("0", "0", ""));
+    keys.append(keyButton("+", "+", ""));
+    keys.append(keyButton("right", "→", ""));
+    head.append(keys);
+    card.append(head);
+    const dropped = text(tl, "dropped");
+    if (dropped != "") { card.append(node("div", "rnote tone-warning tracy-note", dropped)); }
+    const body = node("div", "body tl-body", "");
+    // The ruler and the frames share the rows' width: the label column is left empty beside them.
+    const ruler = node("div", "tl-line tl-ruler", "");
+    ruler.append(node("span", "tl-label", ""));
+    const marks = node("div", "tl-track", "");
+    for (tick in each(tl, "ticks")) {
+        const mark = node("span", "tl-tick", text(tick, "text"));
+        mark.style.setProperty("left", text(tick, "left"));
+        marks.append(mark);
+    }
+    ruler.append(marks);
+    body.append(ruler);
+    const frames = each(tl, "frames");
+    if (frames.length > 0) {
+        const line = node("div", "tl-line tl-frames", "");
+        line.append(node("span", "tl-label", "frames"));
+        const track = node("div", "tl-track", "");
+        for (f in frames) {
+            var cls = "tl-frame";
+            if (yes(f, "slow")) { cls = "tl-frame slow"; }
+            const bar = node("button", cls, "");
+            bar.style.setProperty("left", text(f, "left"));
+            bar.style.setProperty("height", text(f, "height") + "%");
+            bar.setAttribute("title", text(f, "title"));
+            bar.setAttribute("data-tracy-frame", text(f, "column"));
+            track.append(bar);
+        }
+        line.append(track);
+        body.append(line);
+    }
+    // A row's track is made once, then each block goes to its row's.
+    List<Element> tracks = [];
+    for (row in each(tl, "rows")) {
+        var cls = "tl-line";
+        if (text(row, "depth") == "0") { cls = "tl-line tl-thread"; }
+        const line = node("div", cls, "");
+        line.append(node("span", "tl-label", text(row, "thread")));
+        const track = node("div", "tl-track", "");
+        line.append(track);
+        tracks.add(track);
+        body.append(line);
+    }
+    for (b in each(tl, "blocks")) {
+        const at = json.parse(text(b, "row")).int;
+        if (at < 0 || at >= tracks.length) { continue; }
+        var cls = "tl-block " + text(b, "kind");
+        if (yes(b, "picked")) { cls = cls + " picked"; }
+        const block = node("button", cls, text(b, "label"));
+        block.style.setProperty("left", text(b, "left"));
+        block.style.setProperty("width", text(b, "width"));
+        block.setAttribute("title", text(b, "title"));
+        block.setAttribute("data-tracy-block", text(b, "index"));
+        tracks[at].append(block);
+    }
+    card.append(body);
+    return card;
+}
