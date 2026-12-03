@@ -4,7 +4,7 @@
 
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scrollbar::Textures;
-use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
+use lilyframe_host::view::{Glyph, Host, ImageTexture};
 
 struct FakeHost;
 

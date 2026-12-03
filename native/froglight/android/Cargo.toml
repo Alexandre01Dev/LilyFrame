@@ -12,8 +12,6 @@ path = "../src/main.rs"
 
 [dependencies]
 lilyframe_host = { path = "../../lilyframe-host" }
-lilyframe_ui = { path = "../../lilyframe-ui" }
-libc = "0.2"
 
 [profile.release]
 opt-level = 3
