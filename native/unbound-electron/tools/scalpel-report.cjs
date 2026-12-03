@@ -153,6 +153,19 @@ async function compare(pathsA, pathsB) {
   return { report, sources: {}, paths: [...pathsA, ...pathsB].map(String) };
 }
 
+/** The example's files: a small black box report, real, written by FrogEngine's own writer (a slow frame, errors). */
+const EXAMPLE = path.join(__dirname, 'scalpel-report', 'example');
+
+/**
+ * The example shown where there is no report yet: the files of EXAMPLE read by the same reader as anyone's files,
+ * and marked (`report.example`), so that a view says it is an example and never the person's own data.
+ */
+async function example() {
+  const loaded = await load([EXAMPLE]);
+  loaded.report.example = true;
+  return { ...loaded, paths: [] };
+}
+
 /** A ref as a person reads it: "trace.json:158", "logs.txt" for a file as a whole. */
 function refText(report, ref) {
   const file = report.files[ref.file];
@@ -184,4 +197,4 @@ function textOf(report, { rows = 12 } = {}) {
   return out.join('\n');
 }
 
-module.exports = { BUILT, SOURCE, library, gather, load, compare, sourcesOf, refText, textOf, MAX_SOURCES, MAX_SOURCE_TEXT };
+module.exports = { BUILT, SOURCE, EXAMPLE, example, library, gather, load, compare, sourcesOf, refText, textOf, MAX_SOURCES, MAX_SOURCE_TEXT };

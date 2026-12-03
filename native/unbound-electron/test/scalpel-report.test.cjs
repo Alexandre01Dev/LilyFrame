@@ -417,9 +417,9 @@ const loadedInto = (s, loaded, compared = false) => ui.update(ui.update(s, { typ
 test('a report is a screen over the trees: its crumbs and keys, a line shown and hidden, back', async () => {
   let s = ui.initial({ now: 1, trees: [], panes: true });
   assert.ok(ui.view(s).keys.some(([key, what]) => key === 'o' && what === 'open a report'));
-  s = ui.update(s, 'o');
-  assert.deepEqual(s.effects, [{ kind: 'open-report', compareWith: null }]);
-  s = ui.update({ ...s, effects: [] }, { type: 'report-loading' });
+  // o asks for files, and for the example to show meanwhile (the next test).
+  assert.deepEqual(ui.update(s, 'o').effects, [{ kind: 'open-report', compareWith: null }, { kind: 'load-report', example: true }]);
+  s = ui.update(s, { type: 'report-loading' });
   assert.equal(ui.view(s).status.busy, true);
   s = ui.update(s, { type: 'report', loaded: await reports.load([SLOW]) });
   let v = ui.view(s);
@@ -460,6 +460,48 @@ test('a report is a screen over the trees: its crumbs and keys, a line shown and
   assert.deepEqual([ui.view(refused).screen, ui.view(refused).message, ui.view(refused).status.busy], ['trees', 'the report could not be read', false]);
   const failed = ui.update(ui.update(ui.initial({ now: 1, trees: [] }), { type: 'report-loading' }), { type: 'error', effect: 'report', message: 'report: boom' });
   assert.deepEqual([ui.view(failed).message, ui.view(failed).status.busy], ['report: boom', false]);
+});
+
+test('where there is no report yet the example is shown, said to be one, and gives way to the first report read', async () => {
+  // The example is a real black box report, read by the same reader, and light.
+  const files = fs.readdirSync(reports.EXAMPLE);
+  assert.deepEqual(files.sort(), ['.frog-trace-report', 'logs.txt', 'resume.md', 'trace.json']);
+  const bytes = files.reduce((n, f) => n + fs.statSync(path.join(reports.EXAMPLE, f)).size, 0);
+  assert.ok(bytes < 48 * 1024, `the example weighs ${bytes} bytes`);
+  const example = await reports.example();
+  assert.equal(example.report.example, true);
+  assert.deepEqual(example.paths, []);
+  assert.deepEqual(notes(example.report), []);
+  assert.match(said(example.report, 'summary')[0], /^ExampleGame\. The black box wrote this report because of: slow frame — frame of 81\.4 ms/);
+  assert.match(said(example.report, 'frames')[1], /^1 frame is slow/);
+  assert.match(said(example.report, 'messages')[0], /^2 errors and \d warnings in 9 log lines/);
+  refsHold(example, true);
+  // o from the trees: the dialog is asked for and the example read; it arrives as a report's screen that says so.
+  const got = (effect) => new Promise((resolve) => ui.perform(effect, resolve, {}));
+  let s = ui.update(ui.initial({ now: 1, trees: [], panes: true }), 'o');
+  assert.equal(ui.view(s).status.busy, true);
+  s = ui.update({ ...s, effects: [] }, await got({ kind: 'load-report', example: true }));
+  let v = ui.view(s);
+  assert.deepEqual([v.screen, v.status.busy, v.crumbs], ['report', false, ['running trees', 'example report']]);
+  assert.deepEqual(v.report.example, { label: 'Example', hint: 'This is an example, not your data. Open a trace, logs or a black box report (o), or give its path on the command line.' });
+  // It offers to open a report, not to compare; o on it asks for files only.
+  assert.deepEqual(v.keys.map(([key]) => key), ['o', 'L', 'q']);
+  assert.equal(ui.update(s, 'c'), s);
+  assert.deepEqual(ui.update(s, 'o').effects, [{ kind: 'open-report', compareWith: null }]);
+  // The example a second time changes nothing.
+  assert.equal(ui.view(ui.update(s, { type: 'report', loaded: example, example: true })).crumbs.length, 2);
+  // A real report takes its place: one screen, no longer an example.
+  const real = loadedInto(s, await reports.load([SLOW]));
+  v = ui.view(real);
+  assert.deepEqual([v.crumbs, v.report.example, v.status.busy], [['running trees', 'ScalpelSample — slow frame'], null, false]);
+  assert.ok(v.keys.some(([key]) => key === 'c'));
+  assert.equal(ui.view(ui.update(real, 'q')).screen, 'trees');
+  // The example come late does not cover a report already shown.
+  const late = ui.update(real, { type: 'report', loaded: example, example: true });
+  assert.deepEqual(ui.view(late).crumbs, ['running trees', 'ScalpelSample — slow frame']);
+  // A report's own files never say they are an example.
+  assert.equal((await reports.load([reports.EXAMPLE])).report.example, undefined);
+  assert.equal(ui.view(ui.update(s, { type: 'lang', lang: 'fr' })).report.example.label, 'Exemple');
 });
 
 test('a report is drawn for the terminal too, and in every language', async () => {

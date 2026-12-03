@@ -230,6 +230,7 @@ function apply(p, input) {
   for (const e of effects) {
     if (e.kind === 'pane') openPane({ slot: e.slot, from: p });
     else if (e.kind === 'open-report') askReport(p, e.compareWith);
+    else if (e.kind === 'load-report') ui.perform(e, to, { self: process.pid });
     else if (e.kind === 'run-settings') saveRunSettings(e.all);
     else if (e.kind === 'copy') copy(e.text, to);
     else ui.perform(e, to, { self: process.pid, write: p.write });

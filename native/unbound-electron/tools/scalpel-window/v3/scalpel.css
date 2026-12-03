@@ -764,6 +764,8 @@
 
   /* ---- a report: files read in place of a running tree (reportview.flet) ---- */
   .rhead .rtitle { font-size: 15px; }
+  .rexample { display: flex; align-items: baseline; gap: 10px; padding: 9px 14px; border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; background: var(--warn-bg); color: var(--warn); }
+  .rexample-badge { flex: none; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--warn); }
   .rfiles { display: flex; flex-wrap: wrap; gap: 6px 8px; }
   .rfile { display: flex; align-items: baseline; gap: 6px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); font-size: 12px; }
   .rfile .rkind { color: var(--accent); }

@@ -108,6 +108,9 @@ async function main() {
   };
   const slow = sample('ScalpelSample-20261203-145403');
   const crash = sample('EcoleDemo-20261203-145408');
+  // Nothing opened yet: the example, said to be one.
+  const example = ui.update(ui.initial({ now: Date.UTC(2026, 11, 3, 15, 0, 0), panes: true, trees: [] }), { type: 'report', loaded: await reports.example(), example: true });
+  await shot('example-report', [example]);
   await shot('black-box-slow-frame', [await stateOf([slow])]);
   await shot('black-box-slow-frame-whole', [await stateOf([slow])], { height: 3600 });
   await shot('black-box-slow-frame-dark', [await stateOf([slow])], { theme: 'dark', scroll: 420 });

@@ -1700,9 +1700,15 @@ function reportTitle(screen) {
   return title.length > 48 ? `${title.slice(0, 47)}…` : title;
 }
 
-/** o: the files of a report are asked for (the window's dialog; a terminal has none and says how to give them). */
+/**
+ * o: the files of a report are asked for (the window's dialog; a terminal has none and says how to give them). Where
+ * no report is shown yet, the example is shown meanwhile instead of nothing: a real report read by the same reader,
+ * said to be an example, and replaced by the first report read.
+ */
 function openReport(s, compareWith = null) {
-  return ask({ ...s, message: null }, { kind: 'open-report', compareWith });
+  const asked = ask({ ...s, message: null }, { kind: 'open-report', compareWith });
+  if (here(s).name === 'report' || compareWith) return asked;
+  return ask({ ...asked, busy: asked.busy + 1 }, { kind: 'load-report', example: true });
 }
 
 /**
@@ -1714,7 +1720,12 @@ function onReport(s, e) {
   if (e.type === 'report') {
     const loaded = e.loaded;
     if (!loaded || !loaded.report || !Array.isArray(loaded.report.sections)) return { ...s, busy: Math.max(0, s.busy - 1), message: tr('the report could not be read') };
-    return push({ ...s, busy: Math.max(0, s.busy - 1) }, { name: 'report', report: loaded.report, sources: loaded.sources || {}, paths: loaded.paths || [], compared: Boolean(e.compared), sel: null });
+    const screen = { name: 'report', report: loaded.report, sources: loaded.sources || {}, paths: loaded.paths || [], compared: Boolean(e.compared), example: Boolean(e.example), sel: null };
+    const next = { ...s, busy: Math.max(0, s.busy - 1) };
+    // (The example gives way to the first report read; it never covers one, and is not shown twice.)
+    if (here(s).name === 'report' && here(s).example && !e.compared) return e.example ? next : { ...patchHere(next, screen), message: null };
+    if (e.example && here(s).name === 'report') return next;
+    return push(next, screen);
   }
   const screen = here(s);
   if (screen.name !== 'report') return s;
@@ -1730,7 +1741,7 @@ function reportKey(s, key) {
   if (key === 'escape' && screen.sel) return patchHere(s, { sel: null });
   if (BACK.has(key) || key === 'left') return pop(s);
   if (key === 'o') return openReport(s);
-  if (key === 'c' && !screen.compared && !screen.report.pane) return openReport(s, screen.paths);
+  if (key === 'c' && !screen.compared && !screen.example && !screen.report.pane) return openReport(s, screen.paths);
   return s;
 }
 
@@ -1756,6 +1767,8 @@ function reportScreen(s, v) {
     title: r.title,
     subtitle: r.subtitle,
     compared: screen.compared,
+    // (The example says so, with how to show one's own files in its place.)
+    example: screen.example ? { label: tr('Example'), hint: tr('This is an example, not your data. Open a trace, logs or a black box report (o), or give its path on the command line.') } : null,
     labels: { lines: tr('lines') },
     files: r.files.map((f) => ({ name: f.name, kind: f.kind, size: f.size, lines: f.lines })),
     notes: r.notes.map((n) => ({ level: n.level, text: n.text, ...refView(screen, n) })),
@@ -1806,7 +1819,7 @@ function crumbs(s) {
     else if (screen.name === 'compare') out.push(tr('with {name}', { name: s.b ? s.b.name : s.unbound ? `${s.unbound.app} · unbound-electron` : '…' }));
     else if (screen.name === 'split') out.push(tr('split view'));
     else if (screen.name === 'unbound') out.push(tr('{app} on unbound-electron', { app: screen.target.app }));
-    else if (screen.name === 'report') out.push(screen.compared ? tr('comparison') : reportTitle(screen));
+    else if (screen.name === 'report') out.push(screen.compared ? tr('comparison') : screen.example ? tr('example report') : reportTitle(screen));
   }
   return out;
 }
@@ -1891,7 +1904,7 @@ function keysOf(s) {
       return [['↑↓', tr('a setting')], change, ['0', tr('defaults')], [onText ? 'x' : '⏎', tr('start')], lang, ['q', tr('cancel')]].filter(Boolean);
     }
     case 'report':
-      return [...(screen.sel ? [['esc', tr('hide the line')]] : []), ['o', tr('open a report')], ...(screen.compared || screen.report.pane ? [] : [['c', tr('compare with…')]]), lang, ['q', s.screens.length === 1 ? tr('quit') : tr('back')]];
+      return [...(screen.sel ? [['esc', tr('hide the line')]] : []), ['o', tr('open a report')], ...(screen.compared || screen.example || screen.report.pane ? [] : [['c', tr('compare with…')]]), lang, ['q', s.screens.length === 1 ? tr('quit') : tr('back')]];
     default:
       return [];
   }
@@ -3203,8 +3216,8 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
     case 'load-report': {
       // (Files read as a report, or two sets of them compared: tools/scalpel-report.cjs.)
       const reports = require('./scalpel-report.cjs');
-      const reading = effect.compareWith ? reports.compare(effect.compareWith, effect.paths) : reports.load(effect.paths);
-      reading.then((loaded) => dispatch({ type: 'report', loaded, compared: Boolean(effect.compareWith) }), failed('report'));
+      const reading = effect.example ? reports.example() : effect.compareWith ? reports.compare(effect.compareWith, effect.paths) : reports.load(effect.paths);
+      reading.then((loaded) => dispatch({ type: 'report', loaded, compared: Boolean(effect.compareWith), example: Boolean(effect.example) }), failed('report'));
       break;
     }
     case 'open-report':

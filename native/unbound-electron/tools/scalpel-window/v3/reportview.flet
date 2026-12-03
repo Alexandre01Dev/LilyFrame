@@ -70,6 +70,16 @@ fun toneClass(base: String, tone: String): String {
 
 fun headCard(r: Json): Element {
     const card = node("div", "card rhead", "");
+    // (An example says so before anything else: it is never taken for one's own data.)
+    const example = r.get("example");
+    if (example != null) {
+        if (example.isObject) {
+            const banner = node("div", "rexample", "");
+            banner.append(node("span", "rexample-badge", text(example, "label")));
+            banner.append(node("span", "rtext", text(example, "hint")));
+            card.append(banner);
+        }
+    }
     const title = node("div", "title", "");
     title.append(node("span", "rtitle", text(r, "title")));
     const sub = text(r, "subtitle");
