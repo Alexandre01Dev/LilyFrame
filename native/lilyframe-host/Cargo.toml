@@ -17,7 +17,7 @@ lilyframe_compiler = { path = "../lilyframe-compiler" }
 lilyframe_svg = { path = "../lilyframe-svg" }
 # The memory budget (frog-memory), at a fixed rev of its forge repository. The forge takes SSH keys only: where the
 # key sits in an agent cargo's own git does not reach, build with CARGO_NET_GIT_FETCH_WITH_CLI=true.
-frog-memory = { git = "ssh://git@192.168.0.78/alexandre/frog-memory.git", rev = "daf21770082cd5ed30fdc1fc1a088911f89b6c6a" }
+frog-memory = { git = "ssh://git@192.168.0.78/alexandre/frog-memory.git", rev = "7e9237fff50ad57e74721428e5bdec00716e4950" }
 
 [profile.release]
 panic = "unwind"
