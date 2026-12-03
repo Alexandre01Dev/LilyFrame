@@ -533,11 +533,34 @@ mod tests {
         assert!(b.next_pass().is_some_and(|t| t > std::time::Instant::now()));
         let wait = b.next_pass().unwrap() - std::time::Instant::now();
         assert!(wait > PASS_EVERY && wait <= 2 * PASS_EVERY, "{wait:?}");
+        // A twentieth of the budget exactly: still the wait.
+        f.private = 95 * MB;
+        b.update(&f);
+        assert!(!b.due(), "a growth of budget/20 exactly waits");
         // A jump of more than a twentieth of the budget: a pass at once.
         f.private = 97 * MB;
         b.update(&f);
         assert!(b.due(), "a jump in usage passes at once");
         assert_eq!(b.stats().peak, 97 * MB);
+    }
+
+    #[test]
+    fn the_rest_of_the_process_crossing_alone_asks_a_pass() {
+        let mut f = fake(0);
+        for slot in &mut f.held {
+            slot.1 = 0;
+        }
+        // Under the soft limit (80 MB of 100): nothing crossed.
+        f.private = 50 * MB;
+        let b = Budget::new(100 * MB, || {}).unwrap();
+        // (Until a first pass sets the trips, every push crosses.)
+        b.update(&f);
+        b.govern(&mut f);
+        assert!(!b.update(&f), "the same usage again crosses nothing");
+        // The kinds unchanged, the rest of the process past the soft limit: crossed.
+        f.private = 95 * MB;
+        assert!(b.update(&f), "the rest's crossing is one");
+        assert!(b.due());
     }
 
     #[test]
