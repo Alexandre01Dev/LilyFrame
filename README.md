@@ -56,7 +56,7 @@ Each example has its own README:
 
 ## Rules and decisions
 
-[AGENTS.md](AGENTS.md) has the rules for contributors and agents. The plan of record is `LILYFRAME_PROMPT.md` in the
+[AGENTS.md](AGENTS.md) has the rules for contributors and agents. The plan of record is `docs/lilyframe/LILYFRAME_PROMPT.md` in the
 FrogEngine-Csharp repository; its locked decisions prevail.
 
 ## License
