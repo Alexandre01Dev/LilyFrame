@@ -111,8 +111,16 @@ are named as GLFW names them, so the page's shortcuts (n, the arrows, Enter) wor
 
 - it has no inspector: F12 says so once and does nothing;
 - the title bar is the system's, not the page's;
-- each frame is rasterised whole on one thread: 113 ms at 1414x1231, so dragging a divider shows about 9 frames a
-  second;
+- it rasterises on one thread. A frame that changed is drawn again only where its quads changed
+  (`froglight/src/damage.rs`): each quad is marked by what it paints and the pixels it may touch, and the areas of the
+  quads one frame has and the other has not are drawn again as rows of 32 px tiles, and only those are shown again
+  (as Chromium's damage tracker does with layers). A rectangle's core is filled a run of pixels at a time. On the
+  bench below (scalpel, two panes, F12 pressed, 20 divider drags, 60 window sizes in 110 s), 378 of the 671 frames
+  drawn were partial (12 ms on average, 0.1 ms when nothing moved), and a whole frame took 71 ms instead of 113 ms
+  (lot 4). The window's CPU time went from 41.3 s (each frame whole, `FROGLIGHT_CPU_FULL=1`) to 33.5 s; at rest,
+  from 0.55 s to 0.25 s in 5 s. While a divider is dragged both panes move, so those frames stay whole (about 14 a
+  second). `FROGLIGHT_CPU_CHECK=1` draws each frame whole beside the partial one and says any pixel that differs
+  (none in 338 frames of that bench); `FROGLIGHT_CPU_STATS=1` prints each frame's rectangles and time;
 - blurs, masks and blend modes are folded, and dashed borders are drawn solid.
 
 Whether scalpel should use it by default is an open question for the user (Q21 in `lf-wt\QUESTIONS-OUVERTES.md`).
@@ -127,5 +135,38 @@ Whether scalpel should use it by default is an open question for the user (Q21 i
 4. **Gradients as textures in the CPU renderer**: 4.7 MB. Drawing linear gradients analytically, as rectangles are,
    would remove them.
 5. **The frame's pixels**: 7 MB at 1430x1270. That is the floor of a CPU-drawn window that size.
-6. **Peaks**: up to 87 MB with two panes on the CPU renderer while a divider is dragged (both panes laid out again at
-   each step; not attributed yet), 55 MB with one pane while the window is resized.
+6. **Peaks**: up to 87 MB with two panes on the CPU renderer while a divider is dragged, 55 MB with one pane while
+   the window is resized. What makes them is below.
+
+## Where to cut next (analysis of 2026-12-03)
+
+Measured on Direct3D 11 and on the CPU renderer with the same two panes. RX 7800 XT, a discrete card: textures and the
+swap chain sit in video memory and are not private bytes. What is private is the driver's write-combined memory
+(its upload pools, the staging texture) and the heap. "Measured" figures come from runs; the others are read from the
+code.
+
+| cut | where | MB | risk |
+|---|---|---|---|
+| F12 open on Sources keeps every face ever drawn, rescales continuously ("Fit 63 %") and lays out all 2,995 lines of `scalpel.flet` | `froglight/src/main.rs` (`keep_fonts … \|\| inspector.is_open()`), `inspect_device.rs:scale_for`, the Sources panel | measured 91 → 300-384 MB (743 faces, 12 atlas pages, 41 MB of video memory); the split between the three is read from the code | medium |
+| the CPU renderer instead of the device (Q21) | | measured: rest 87-94 → 52-60, peak 128.4 → 83.8 | known |
+| the divider drag restyles the whole document twice (`body.dragging * { user-select: none }`) and the whole pane when it crosses 820 or 600 px | `scalpel-window/v3/scalpel.css`, `scalpel.flet` (`dragStart`, `dragEnd`, `place`) | 10 to 20 at the peak (Rust +10-17 measured; the cause read from the code) | low |
+| gradients rasterised again at each pane size, uploaded through a staging texture sized to the largest width times the largest height | `lilyframe-host/src/images.rs:gradient_image`; the engine's `d3d11_backend.cpp:stagingFor` | 10 to 15 at the peak on Direct3D (staging 0.25 → 15.25 MB measured), 4.7 at rest on the CPU renderer | medium (dither) |
+| the AMD driver's write-combined pool: 13 MB on a blank page, 23-29 MB with scalpel; not the glyphs' format (R8 atlases leave it at 28.5) | `UpdateSubresource` on `DEFAULT` buffers (instances, uniforms) is the suspect | 5 to 15 (a guess) | low to medium |
+| heap fragmentation: committed heap minus live Rust is 13-20 MB | try the segment heap (`<heapType>SegmentHeap</heapType>` in froglight.exe's manifest) | 5 to 15 (a guess) | low |
+| the compiler's node array doubled by a restyle (new nodes appended, then truncated) and never shrunk | `lilyframe-compiler/src/compiler/structure.rs:rebuild_reconciling_uncached` | 2.3 at rest, 4.6 at the peak (a 4,669 KB block measured) | low |
+| all of a restyle's records held at once | `lilyframe-host/src/live.rs:LiveStates::records` | 3 to 6 at the peak | medium |
+| up to 10,000 detached Froglet nodes kept; its node table never shrunk | `lilyframe-host/src/froglet/dom.rs` (`DETACHED_KEEP`) | 1.5 to 3.5 | medium |
+| flex layout pools never given back | `lilyframe-ui/src/flex/pass.rs:Pool` | 1.2 to 3 | low |
+
+Other facts:
+
+- Of the 9 write-combined allocations of 16 and 32 MB, 6 commit nothing: they are the driver's reservations. One holds
+  its pool, one the staging texture (released 1.5 s after the last frame), one 0.07 MB.
+- `memory_budget.rs` gives nothing back below its budget (1,024 MB by default): at 128 MB scalpel never released
+  anything. It counts glyphs by estimate (0.3 MB for 5.25 MB of atlas pages) and a Direct3D 11 layer target once
+  where the backend makes two textures.
+- One page node exists six times: the Froglet DOM, its changes as JSON, the HTML DOM, the states' copy of it, the
+  compiler's tree, and the page's nodes with the UI document.
+- The drag's peak lives inside a frame (a second tree while the compiler restyles, every record at once, page nodes
+  made again, arrays doubled), and the heap keeps its commitment afterwards: 10 to 13 MB more.
+- `FROG_MEMORY_MAP_AT` is read by the Direct3D loop only; on the CPU renderer the map is made at exit.
