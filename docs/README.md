@@ -26,6 +26,7 @@ The map of the repository is in the [README](../README.md). This page lists the 
 - [vscompiled-web-memory.md](vscompiled-web-memory.md): VsCompiled web's memory on FrogLight.
 - [mobile.md](mobile.md): pages on phones and tablets.
 - [scalpel-cli.md](scalpel-cli.md): Scalpel's command line.
+- [scalpel-reports.md](scalpel-reports.md): Scalpel reading what a process left behind (reports, traces, logs).
 
 ## The C# side
 
