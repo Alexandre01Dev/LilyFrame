@@ -1,0 +1,252 @@
+/// Scalpel's report reader: Chrome trace events (the black box's trace.json, a Tracy capture's JSON export, a
+/// browser's or any tool's trace), in the object form ({"traceEvents": [...]}) and the array form ([...]).
+///
+/// Read: complete zones (ph X), zones begun and ended (B, E), instants (i, I, R), counters (C) and names (M).
+/// Other phases are counted and said. Times are microseconds, as the format has them; their decimals are dropped.
+include scan as s;
+include text as t;
+include model as m;
+
+fun text(doc: s.Doc, v: Int): String { return s.textOf(doc, v, m.MAX_NAME()); }
+
+fun whole(doc: s.Doc, v: Int): Int {
+    const n = s.numberOf(doc, v, 0);
+    if (n < 0) { return 0; }
+    return n;
+}
+
+/// Where a zone's code is, from its args' file and line: "physics.flet:42", "" when the trace does not say.
+fun sourceOf(doc: s.Doc, args: Int): String {
+    var file = s.textOf(doc, s.member(doc, args, "file"), 400);
+    if (file == "") { return ""; }
+    // (A path's last two parts say which file it is; the whole of a build machine's path does not help.)
+    var cut = 0;
+    var parts = 0;
+    var i = file.length - 1;
+    while (i >= 0 && parts < 2) {
+        const c = file.substring(i, 1);
+        if (c == "/" || c == "\\") {
+            parts = parts + 1;
+            if (parts == 2) { cut = i + 1; }
+        }
+        i = i - 1;
+    }
+    file = t.slice(file, cut, file.length);
+    const line = s.numberOf(doc, s.member(doc, args, "line"), 0);
+    if (line <= 0) { return file; }
+    return file + ":" + str(line);
+}
+
+/// The nanoseconds of a time past its whole microseconds (0 to 999); 0 for a time too large to tell.
+fun fracOf(doc: s.Doc, v: Int): Int {
+    const ns = s.numberOf(doc, v, 3);
+    if (ns < 0 || ns >= t.MAX()) { return 0; }
+    return ns % 1000;
+}
+
+/// Megabytes are not what a capture counts in: bytes, as written.
+fun bytesOf(doc: s.Doc, v: Int): Int {
+    const n = s.numberOf(doc, v, 0);
+    return n;
+}
+
+/// A capture's live allocations ({"memory": [{zone, file, line, bytes, count, grew}]}, a Tracy export's): a row each.
+fun readLive(bag: m.Bag, doc: s.Doc, root: Int, file: Int) {
+    var e = s.firstOf(doc, s.member(doc, root, "memory"));
+    var kept = 0;
+    while (e >= 0 && kept < 500 && bag.memory.length < m.MAX_ROWS()) {
+        if (s.isObject(doc, e)) {
+            var what = text(doc, s.memberOf(doc, e, ["zone", "site", "name"]));
+            const source = sourceOf(doc, e);
+            if (what == "") { what = source; }
+            const count = whole(doc, s.member(doc, e, "count"));
+            const grew = bytesOf(doc, s.member(doc, e, "grew"));
+            var note = str(count) + " allocations";
+            if (count == 1) { note = "1 allocation"; }
+            var sign = "+";
+            if (grew < 0) { sign = ""; }
+            if (grew != 0) { note = note + ", " + sign + t.bytes(grew) + " over the capture"; }
+            if (source != "" && source != what) { note = note + ", " + source; }
+            var size = bytesOf(doc, s.member(doc, e, "bytes"));
+            if (size < 0) { size = 0; }
+            bag.memory.add(m.MemoryRow(snapshot: 0 - 1, label: what, size: size, note: note, depth: grew, kind: "live", file: file, line: s.lineAt(doc, e)));
+            kept = kept + 1;
+        }
+        e = s.nextOf(doc, e);
+    }
+}
+
+/// Whether a root value is a trace: an object with a traceEvents array, or an array whose first element is an
+/// object with a "ph".
+export fun isTrace(doc: s.Doc, root: Int): Bool {
+    if (s.isObject(doc, root)) { return s.isArray(doc, s.member(doc, root, "traceEvents")); }
+    if (s.isArray(doc, root)) {
+        const first = s.firstOf(doc, root);
+        return s.isObject(doc, first) && s.member(doc, first, "ph") >= 0;
+    }
+    return false;
+}
+
+/// Reads a trace's events into the bag, as file `file`.
+export fun readTrace(bag: m.Bag, doc: s.Doc, root: Int, file: Int) {
+    var events = root;
+    if (s.isObject(doc, root)) {
+        events = s.member(doc, root, "traceEvents");
+        readLive(bag, doc, root, file);
+        const other = s.member(doc, root, "otherData");
+        var o = s.firstOf(doc, other);
+        var kept = 0;
+        while (o >= 0 && kept < 64) {
+            const kind = s.kindOf(doc, o);
+            if (kind != s.OBJECT() && kind != s.ARRAY()) {
+                bag.facts.add(m.Fact(section: "", key: s.nameOf(doc, o, m.MAX_NAME()), value: s.textOf(doc, o, 400), file: file, line: s.lineAt(doc, o)));
+                kept = kept + 1;
+            }
+            o = s.nextOf(doc, o);
+        }
+    }
+    // Zones begun and not yet ended, by thread: each thread's list holds places in the begun* lists.
+    var stacks: Map<String, List<Int>> = {};
+    var begunName: List<String> = [];
+    var begunCat: List<String> = [];
+    var begunTs: List<Int> = [];
+    var begunLine: List<Int> = [];
+    var begunPid: List<Int> = [];
+    var begunTid: List<Int> = [];
+    var begunDone: List<Bool> = [];
+    var begunSource: List<String> = [];
+    var begunNs: List<Int> = [];
+    var skipped = 0;
+    var unmatched = 0;
+    var notObjects = 0;
+    var allocations = 0;
+    var full = false;
+    var lastTs = 0;
+    var firstTs = t.MAX();
+    var e = s.firstOf(doc, events);
+    while (e >= 0) {
+        const ev = e;
+        e = s.nextOf(doc, e);
+        if (!s.isObject(doc, ev)) {
+            notObjects = notObjects + 1;
+            continue;
+        }
+        if (m.events(bag) >= m.MAX_EVENTS()) {
+            full = true;
+            break;
+        }
+        const ph = s.textOf(doc, s.member(doc, ev, "ph"), 4);
+        const line = s.lineAt(doc, ev);
+        const pid = whole(doc, s.member(doc, ev, "pid"));
+        const tid = whole(doc, s.member(doc, ev, "tid"));
+        const ts = whole(doc, s.member(doc, ev, "ts"));
+        const args = s.member(doc, ev, "args");
+        if (ts > lastTs) { lastTs = ts; }
+        if (ph != "M" && ts < firstTs) { firstTs = ts; }
+        if (ph == "X") {
+            const dur = whole(doc, s.member(doc, ev, "dur"));
+            var ns = s.numberOf(doc, s.member(doc, ev, "dur"), 3);
+            if (ns < 0) { ns = 0; }
+            if (t.add(ts, dur) > lastTs) { lastTs = t.add(ts, dur); }
+            bag.spans.add(m.Span(name: text(doc, s.member(doc, ev, "name")), cat: text(doc, s.member(doc, ev, "cat")), pid: pid, tid: tid, ts: ts, frac: fracOf(doc, s.member(doc, ev, "ts")), dur: dur, ns: ns,
+                alloc: whole(doc, s.member(doc, args, "alloc_bytes")), open: s.kindOf(doc, s.member(doc, args, "open")) == s.TRUE(), source: sourceOf(doc, args), file: file, line: line));
+        } else if (ph == "B") {
+            const key = str(pid) + ":" + str(tid);
+            if (!stacks.containsKey(key)) {
+                var fresh: List<Int> = [];
+                stacks.set(key, fresh);
+            }
+            if (begunName.length < m.MAX_EVENTS()) {
+                stacks[key].add(begunName.length);
+                begunName.add(text(doc, s.member(doc, ev, "name")));
+                begunCat.add(text(doc, s.member(doc, ev, "cat")));
+                begunTs.add(ts);
+                begunLine.add(line);
+                begunPid.add(pid);
+                begunTid.add(tid);
+                begunDone.add(false);
+                begunSource.add(sourceOf(doc, args));
+                var startNs = s.numberOf(doc, s.member(doc, ev, "ts"), 3);
+                if (startNs < 0 || startNs >= t.MAX()) { startNs = 0; }
+                begunNs.add(startNs);
+            }
+        } else if (ph == "E") {
+            const key = str(pid) + ":" + str(tid);
+            if (!stacks.containsKey(key) || stacks[key].length == 0) {
+                unmatched = unmatched + 1;
+            } else {
+                const b = stacks[key][stacks[key].length - 1];
+                stacks[key].pop();
+                begunDone[b] = true;
+                var dur = ts - begunTs[b];
+                if (dur < 0) { dur = 0; }
+                var endNs = s.numberOf(doc, s.member(doc, ev, "ts"), 3);
+                var ns = endNs - begunNs[b];
+                // (Times too large to count in nanoseconds: the microseconds' difference.)
+                if (endNs >= t.MAX() || begunNs[b] == 0 || ns < 0) { ns = t.times(dur, 1000); }
+                bag.spans.add(m.Span(name: begunName[b], cat: begunCat[b], pid: pid, tid: tid, ts: begunTs[b], frac: begunNs[b] % 1000, dur: dur, ns: ns, alloc: 0, open: false, source: begunSource[b], file: file, line: begunLine[b]));
+            }
+        } else if (ph == "i" || ph == "I" || ph == "R") {
+            const cat = text(doc, s.member(doc, ev, "cat"));
+            const name = text(doc, s.member(doc, ev, "name"));
+            const level = s.member(doc, args, "level");
+            if (cat == "memory") {
+                // (A capture's allocations one by one: the places that hold memory at its end are read instead.)
+                allocations = allocations + 1;
+            } else if (cat == "log" || level >= 0) {
+                if (bag.logs.length < m.MAX_LOGS()) {
+                    var said = s.textOf(doc, s.member(doc, args, "text"), m.MAX_TEXT());
+                    if (said == "") { said = name; }
+                    bag.logs.add(m.Log(time: ts, timed: true, level: m.levelOf(s.textOf(doc, level, 16)), cat: cat, thread: str(tid), text: said, file: file, line: line, otherFile: 0 - 1, otherLine: 0));
+                }
+            } else {
+                bag.marks.add(m.Mark(name: name, cat: cat, detail: s.textOf(doc, s.member(doc, args, "detail"), 400), pid: pid, tid: tid, ts: ts, file: file, line: line));
+            }
+        } else if (ph == "C") {
+            const name = text(doc, s.member(doc, ev, "name"));
+            var a = s.firstOf(doc, args);
+            var series = 0;
+            while (a >= 0 && series < 8) {
+                if (s.numeric(doc, a) && m.events(bag) < m.MAX_EVENTS()) {
+                    const part = s.nameOf(doc, a, m.MAX_NAME());
+                    var label = name;
+                    if (part != "value" && part != name) { label = name + "." + part; }
+                    bag.points.add(m.Point(name: label, ts: ts, value: s.numberOf(doc, a, 3), file: file, line: line));
+                    series = series + 1;
+                }
+                a = s.nextOf(doc, a);
+            }
+        } else if (ph == "M") {
+            const what = s.textOf(doc, s.member(doc, ev, "name"), 40);
+            const named = text(doc, s.member(doc, args, "name"));
+            if (what == "thread_name" && bag.threads.length < 4096) {
+                bag.threads.add(m.Thread(pid: pid, tid: tid, name: named, file: file, line: line));
+            } else if (what == "process_name" && named != "") {
+                bag.facts.add(m.Fact(section: "", key: "process", value: named, file: file, line: line));
+            }
+        } else {
+            skipped = skipped + 1;
+        }
+    }
+    // A zone begun and never ended lasts to the trace's end, and says it is open.
+    var left = 0;
+    for (b in 0..begunName.length) {
+        if (!begunDone[b] && m.events(bag) < m.MAX_EVENTS()) {
+            var dur = lastTs - begunTs[b];
+            if (dur < 0) { dur = 0; }
+            bag.spans.add(m.Span(name: begunName[b], cat: begunCat[b], pid: begunPid[b], tid: begunTid[b], ts: begunTs[b], frac: begunNs[b] % 1000, dur: dur, ns: t.times(dur, 1000), alloc: 0, open: true, source: begunSource[b], file: file, line: begunLine[b]));
+            left = left + 1;
+        }
+    }
+    if (file >= 0 && file < bag.files.length) {
+        bag.files[file].state[0] = m.RELATIVE();
+        bag.files[file].state[3] = lastTs;
+        if (firstTs < t.MAX()) { bag.files[file].state[4] = firstTs; }
+    }
+    if (full) { m.note(bag, m.WARN(), "more than " + str(m.MAX_EVENTS()) + " trace events: the rest is not read", file, s.lineAt(doc, e)); }
+    if (left > 0) { m.note(bag, m.INFO(), str(left) + " zones begin and never end: they are shown open, to the trace's end", file, 0); }
+    if (unmatched > 0) { m.note(bag, m.INFO(), str(unmatched) + " zone ends have no beginning: left out", file, 0); }
+    if (allocations > 0) { m.note(bag, m.INFO(), str(allocations) + " allocation events are not shown one by one: the memory view says what is still allocated at the end", file, 0); }
+    if (skipped > 0) { m.note(bag, m.INFO(), str(skipped) + " events of other kinds (flows, async, samples) are not read", file, 0); }
+    if (notObjects > 0) { m.note(bag, m.WARN(), str(notObjects) + " entries of the event list are not objects: left out", file, 0); }
+}

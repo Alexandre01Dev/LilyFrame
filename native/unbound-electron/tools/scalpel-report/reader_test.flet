@@ -1,0 +1,123 @@
+include reader as r;
+include interpret as i;
+include report as v;
+include timeline as tl;
+include model as m;
+
+/// The whole reader on the virtual machine, as the web build's tests run it in Node: every kind of file from a text
+/// written here, read, interpreted, written as JSON and asked for a time line. What differs between the runtimes
+/// (std.json's own failures, integers) shows here.
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+fun trace(): String {
+    return "{\"otherData\":{\"reason\":\"slow frame: frame of 60.0 ms (threshold 50 ms)\",\"app\":\"Game\"},\"traceEvents\":[\n" +
+        "{\"ph\":\"M\",\"pid\":1,\"tid\":7,\"name\":\"thread_name\",\"args\":{\"name\":\"main\"}},\n" +
+        "{\"ph\":\"X\",\"pid\":1,\"tid\":7,\"ts\":1000.250,\"dur\":60000.500,\"cat\":\"frame\",\"name\":\"frame\"},\n" +
+        "{\"ph\":\"X\",\"pid\":1,\"tid\":7,\"ts\":1100,\"dur\":50000,\"cat\":\"shader\",\"name\":\"compile\",\"args\":{\"alloc_bytes\":2097152,\"file\":\"a/b/game.flet\",\"line\":12}},\n" +
+        "{\"ph\":\"X\",\"pid\":1,\"tid\":7,\"ts\":1200.100,\"dur\":0.400,\"cat\":\"shader\",\"name\":\"parse\"},\n" +
+        "{\"ph\":\"X\",\"pid\":1,\"tid\":7,\"ts\":1200.600,\"dur\":0.300,\"cat\":\"shader\",\"name\":\"parse\"},\n" +
+        "{\"ph\":\"X\",\"pid\":1,\"tid\":9,\"ts\":2000,\"dur\":700,\"cat\":\"lock-wait\",\"name\":\"cache\"},\n" +
+        "{\"ph\":\"C\",\"pid\":1,\"tid\":7,\"ts\":900,\"name\":\"private_mb\",\"args\":{\"value\":80.5}},\n" +
+        "{\"ph\":\"C\",\"pid\":1,\"tid\":7,\"ts\":61500,\"name\":\"private_mb\",\"args\":{\"value\":120.5}},\n" +
+        "{\"ph\":\"i\",\"s\":\"t\",\"pid\":1,\"tid\":7,\"ts\":30000,\"cat\":\"log\",\"name\":\"lost\",\"args\":{\"level\":\"error\",\"text\":\"connection lost \\ud83d \\u00e9\"}},\n" +
+        "{\"ph\":\"i\",\"s\":\"t\",\"pid\":1,\"tid\":7,\"ts\":31000,\"cat\":\"page\",\"name\":\"level loaded\",\"args\":{\"detail\":\"3\"}}\n" +
+        "]}\n";
+}
+
+fun statements(report: v.Report, id: String): String {
+    var out = "";
+    for (section in report.sections) {
+        if (section.id == id) {
+            for (st in section.statements) { out = out + st.text + "\n"; }
+        }
+    }
+    return out;
+}
+
+fun testATraceIsReadInterpretedAndWrittenOnTheVirtualMachine() {
+    var names: List<String> = ["trace.json"];
+    var texts: List<String> = [trace()];
+    const bag = r.readAll(names, texts);
+    eq(bag.files[0].kind, "trace");
+    eqi(bag.notes.length, 0);
+    eqi(bag.spans.length, 5);
+    // Lengths to the nanosecond, starts to the nanosecond: two zones of the same microsecond are side by side.
+    eqi(bag.spans[2].ns, 400);
+    eqi(bag.spans[2].frac, 100);
+    assert(m.endedBefore(bag.spans[2], bag.spans[3]), "parse ends before the next parse starts");
+    assert(!m.endedBefore(bag.spans[1], bag.spans[2]), "compile holds parse");
+    eq(bag.spans[1].source, "b/game.flet:12");
+    const report = i.interpret(bag);
+    eq(report.title, "Game — slow frame: frame of 60.0 ms (threshold 50 ms)");
+    assert(statements(report, "frames").contains("1 frame: median 60.0 ms, 95 % under 60.0 ms, longest 60.0 ms at +0.000 s."), statements(report, "frames"));
+    assert(statements(report, "frames").contains("1 frame is slow: 50.0 ms or more (the black box's threshold)."), statements(report, "frames"));
+    assert(statements(report, "zones").contains("3 zones under 2 names, 50.0 ms of own time together."), statements(report, "zones"));
+    assert(statements(report, "locks").contains("1 wait for 1 lock, 700 µs in all"), statements(report, "locks"));
+    assert(statements(report, "memory").contains("private_mb goes from 80.5 MB to 120.5 MB (+40 MB)"), statements(report, "memory"));
+    assert(statements(report, "messages").contains("1 error and 0 warnings in 1 log line, 1 different message."), statements(report, "messages"));
+    // A half surrogate in a message is the replacement character, here as in the web build.
+    assert(bag.logs[0].text == "connection lost � é", bag.logs[0].text);
+    const written = v.toJson(report);
+    assert(written.startsWith("{\"version\":1,\"title\":\"Game — slow frame") && written.endsWith("\"pane\":null}"), "the report's JSON");
+    // The time line: compile on the main thread's first row, the two parses under it in one block (a column each
+    // would be narrower than a column), the lock wait on its own thread.
+    const whole = tl.window(bag, 0, 0, 100);
+    eqi(whole.zones, 4);
+    eqi(whole.rows.length, 3);
+    eq(whole.rows[0].thread, "main");
+    eqi(whole.frames[0], 60000500);
+    var parses = 0;
+    for (b in whole.blocks) {
+        if (b.name == "parse") {
+            parses = parses + b.count;
+            eqi(b.row, 1);
+            eqi(b.dur, 700);
+        }
+    }
+    eqi(parses, 2);
+    assert(tl.toJson(tl.window(bag, 9, 3, 0 - 4)).startsWith("{\"first\":100,\"last\":60100,\"from\":100,\"to\":60100,\"columns\":16,"), tl.toJson(tl.window(bag, 9, 3, 0 - 4)).substring(0, 80));
+}
+
+fun testEveryOtherKindAndHostileTextOnTheVirtualMachine() {
+    var names: List<String> = ["resume.md", "logs.txt", "pino", "list.json", "memmap.txt", "export.json", "junk", "empty", "cut", "deep", "bom"];
+    var deep = "";
+    for (k in 0..300) { deep = deep + "[{\"a\":"; }
+    var texts: List<String> = [
+        "# Black box: Game — slow frame\n\n- Reason: slow frame — frame of 60.0 ms (threshold 50 ms)\n- End of the buffer: 2026-12-03 14:00:01.000; window 30.0 s\n\n## Memory\n- Private: 80.5 MB\n",
+        "14:00:00.100 [E] [7] [net] connection lost\n  at somewhere\n14:00:00.200 [W] [7] [render] no mipmaps\n",
+        "{\"level\":50,\"time\":1796306400000,\"msg\":\"boom\",\"err\":{\"message\":\"E\\ude00\"}}\n{\"level\":30,\"time\":1796306400500,\"msg\":\"ok\"}\nnot json\n",
+        "[{\"timestamp\":\"2026-12-03T14:00:00Z\",\"level\":\"WARN\",\"message\":\"retry\"}]",
+        "memmap: at exit: private bytes   12.50 MB (the counter); committed private allocations   12.00 MB\nmemmap:   heap 0                                           6.25 MB busy\nheap profile: 3.0 MB live in Rust allocations (peak 4.0), 9 samples alive\n      2.0 MB  core::alloc\n  one block of 512 KB: big\n",
+        "{\"groups\":[{\"key\":\"js\",\"label\":\"JS heap\"}],\"cases\":{\"app\":{\"command\":\"c\",\"processes\":2,\"footprint\":10.5,\"groups\":{\"js\":4.5},\"roles\":{\"main\":{\"count\":1,\"footprint\":10.5,\"groups\":{\"js\":4.5},\"biggest\":[{\"category\":\"x\",\"mb\":1}]}},\"lastProcesses\":[{\"pid\":1,\"role\":\"main\",\"label\":\"a\",\"footprint\":10.5,\"groups\":{\"js\":4.5}}]}},\"pane\":{\"name\":\"app\",\"view\":{\"screen\":\"tree\",\"n\":[1,2,],\"t\":\"a\\ud83d\"}}}",
+        "hello\nworld",
+        "  \n",
+        "{\"traceEvents\":[{\"ph\":\"X\",\"ts\":99999999999999999999,\"dur\":-1e400,\"name\":\"z\"},{\"ph\":\"X\",\"na",
+        deep,
+        // (The next text starts with a byte order mark, U+FEFF, written as the character itself: Froglet has no \u.)
+        "﻿{\"msg\":\"after a byte order mark\",\"level\":\"error\"}"
+    ];
+    const bag = r.readAll(names, texts);
+    var kinds = "";
+    for (f in bag.files) { kinds = kinds + f.kind + " "; }
+    eq(kinds.trim(), "black-box-summary logs json-logs json-logs memory-map scalpel-export unknown empty trace unknown json-logs");
+    const report = i.interpret(bag);
+    assert(v.toJson(report).length > 2000, "a report, whatever the files");
+    // The saved pane comes back as strict JSON, its half surrogate made a character.
+    eq(report.pane, "{\"screen\":\"tree\",\"n\":[1,2],\"t\":\"a�\"}");
+    assert(statements(report, "messages").contains("3 errors and 2 warnings in 7 log lines"), statements(report, "messages"));
+    assert(statements(report, "memory").contains("Memory map: at exit: 12.5 MB."), statements(report, "memory"));
+    assert(statements(report, "processes").contains("app: 2 processes, 10.5 MB (c)."), statements(report, "processes"));
+    var notes = "";
+    for (n in bag.notes) { notes = notes + n.text + "\n"; }
+    assert(notes.contains("the JSON is cut") && notes.contains("nests deeper than 64 levels") && notes.contains("the file is empty") && notes.contains("not recognised: not a trace"), notes);
+    // Two reports compared, and nothing compared with nothing.
+    const same = i.compare(report, report);
+    assert(same.sections[0].tables[0].rows.length > 3, "figures in both");
+    var none: List<String> = [];
+    const nothing = i.interpret(r.readAll(none, none));
+    eq(statements(nothing, "summary"), "Nothing could be read from what was given.\n");
+    eqi(i.compare(nothing, nothing).sections[0].tables.length, 0);
+    eqi(tl.window(r.readAll(none, none), 0, 0, 100).blocks.length, 0);
+}

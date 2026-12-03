@@ -229,6 +229,8 @@ function apply(p, input) {
   const to = (next) => dispatch(p, next);
   for (const e of effects) {
     if (e.kind === 'pane') openPane({ slot: e.slot, from: p });
+    else if (e.kind === 'open-report') askReport(p, e.compareWith);
+    else if (e.kind === 'load-report' || e.kind === 'tracy-window') ui.perform(e, to, { self: process.pid });
     else if (e.kind === 'run-settings') saveRunSettings(e.all);
     else if (e.kind === 'copy') copy(e.text, to);
     else ui.perform(e, to, { self: process.pid, write: p.write });
@@ -262,6 +264,33 @@ function copy(text, to) {
 
 function dispatch(p, input) {
   if (apply(p, input)) send(p);
+}
+
+/**
+ * Files read as a report in a pane (tools/scalpel-report.cjs): the one way in for the paths of the command line, the
+ * Open dialog, files dropped on the window and a test's step. `compareWith`: the paths of the report they are compared
+ * with. The files are read here, in the main process; the page is sent what the reader says of them.
+ */
+function openReports(p, paths, compareWith = null) {
+  const list = (Array.isArray(paths) ? paths : []).filter((x) => typeof x === 'string' && x !== '').slice(0, 256);
+  if (!p || p.closed || !list.length) return;
+  dispatch(p, { type: 'report-loading' });
+  ui.perform({ kind: 'load-report', paths: list, compareWith: Array.isArray(compareWith) && compareWith.length ? compareWith : null }, (input) => dispatch(p, input), { self: process.pid });
+}
+
+/** o: the system's dialog for the files of a report (files, or a black box report's folder). A test's run has none. */
+async function askReport(p, compareWith) {
+  if (TEST) return;
+  const title = i18n.within(p.state.lang, () => i18n.tr('Open a trace, logs or a black box report'));
+  // (Windows and Linux open files or folders, not both in one dialog: files there, a folder being given by its
+  // files, by a drop or on the command line.)
+  const properties = process.platform === 'darwin' ? ['openFile', 'openDirectory', 'multiSelections'] : ['openFile', 'multiSelections'];
+  try {
+    const r = await dialog.showOpenDialog(win, { title, properties });
+    if (!r.canceled && r.filePaths && r.filePaths.length) openReports(p, r.filePaths, compareWith);
+  } catch (error) {
+    dispatch(p, { type: 'error', effect: 'report', message: `open: ${error && error.message ? error.message : error}` });
+  }
 }
 
 /** What quitting stops (an unbound run) stopped for a pane whose model has not quit itself. */
@@ -345,6 +374,8 @@ function openPane({ slot = null, from = null, dir = null } = {}) {
   } else {
     dispatch(p, options.pid ? { type: 'open', pid: options.pid } : 'r');
     if (options.pid) ui.perform({ kind: 'list' }, (input) => dispatch(p, input), { self: process.pid });
+    // (The command line's paths: a report over the running trees, which q goes back to.)
+    if (options.reports && options.reports.length) openReports(p, options.reports);
   }
   return p;
 }
@@ -422,6 +453,8 @@ ipcMain.on('input', (_event, msg) => {
   trace(`input ${JSON.stringify(input)} from pane ${msg && msg.pane}`);
   if (input && input.type === 'tiles') return tilesInput({ ...input, pane: input.pane ?? msg.pane });
   const p = panes.get(msg && msg.pane);
+  // (Files dropped on a pane: the page sends their paths.)
+  if (p && input && input.type === 'reports') return openReports(p, input.paths, input.compareWith);
   if (p) dispatch(p, input);
 });
 ipcMain.on('ready', () => {
@@ -446,6 +479,7 @@ const reports = [];
 let held = false;
 function testInput(input) {
   if (input && input.type === 'tiles') tilesInput(input);
+  else if (input && input.type === 'reports') openReports(panes.get(focused), input.paths, input.compareWith);
   else if (panes.has(focused)) apply(panes.get(focused), input);
   return !first.closed;
 }

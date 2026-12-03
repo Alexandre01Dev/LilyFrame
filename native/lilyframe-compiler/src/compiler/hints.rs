@@ -13,10 +13,6 @@ impl Compilation {
     pub(crate) fn pixels(&self, value: Option<&str>) -> Option<i32> {
         pixels(value)
     }
-
-    pub(crate) fn dimension(&self, value: &str) -> Option<String> {
-        dimension(Some(value))
-    }
 }
 
 fn add(hints: &mut Vec<Declaration>, property: &str, value: String) {

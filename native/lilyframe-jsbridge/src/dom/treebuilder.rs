@@ -25,8 +25,6 @@ enum Mode {
     InTableBody,
     InRow,
     InCell,
-    InSelect,
-    InSelectInTable,
     InTemplate,
     AfterBody,
     InFrameset,
@@ -461,14 +459,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn pop_until_element(&mut self, element: Id) {
-        while let Some(id) = self.open.pop() {
-            if id == element {
-                break;
-            }
-        }
-    }
-
     fn generate_implied_end_tags(&mut self, except: &str) {
         while let Some(&id) = self.open.last() {
             if self.html_any(id, &["dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc"]) && self.name(id) != except {
@@ -889,8 +879,6 @@ impl<'a> Builder<'a> {
             Mode::InTableBody => self.in_table_body(token),
             Mode::InRow => self.in_row(token),
             Mode::InCell => self.in_cell(token),
-            Mode::InSelect => self.in_select(token),
-            Mode::InSelectInTable => self.in_select_in_table(token),
             Mode::InTemplate => self.in_template(token),
             Mode::AfterBody => self.after_body(token),
             Mode::InFrameset => self.in_frameset(token),
@@ -1813,94 +1801,6 @@ impl<'a> Builder<'a> {
                 self.process(Token::Tag(t));
             }
             other => self.in_body(other),
-        }
-    }
-
-    fn in_select(&mut self, token: Token) {
-        match token {
-            Token::Character('\0') => {}
-            Token::Character(c) => self.insert_char(c),
-            Token::Comment(text) => self.insert_comment(&text, None),
-            Token::Doctype(_) => {}
-            Token::Tag(ref t) if !t.end && t.name == "html" => self.in_body(token),
-            Token::Tag(t) if !t.end && t.name == "option" => {
-                if self.html(self.current(), "option") {
-                    self.open.pop();
-                }
-                self.insert_html(&t);
-            }
-            Token::Tag(t) if !t.end && t.name == "optgroup" => {
-                if self.html(self.current(), "option") {
-                    self.open.pop();
-                }
-                if self.html(self.current(), "optgroup") {
-                    self.open.pop();
-                }
-                self.insert_html(&t);
-            }
-            Token::Tag(t) if !t.end && t.name == "hr" => {
-                if self.html(self.current(), "option") {
-                    self.open.pop();
-                }
-                if self.html(self.current(), "optgroup") {
-                    self.open.pop();
-                }
-                self.insert_html(&t);
-                self.open.pop();
-            }
-            Token::Tag(t) if t.end && t.name == "optgroup" => {
-                let n = self.open.len();
-                if n >= 2 && self.html(self.open[n - 1], "option") && self.html(self.open[n - 2], "optgroup") {
-                    self.open.pop();
-                }
-                if self.html(self.current(), "optgroup") {
-                    self.open.pop();
-                }
-            }
-            Token::Tag(t) if t.end && t.name == "option" => {
-                if self.html(self.current(), "option") {
-                    self.open.pop();
-                }
-            }
-            Token::Tag(t) if t.end && t.name == "select" => {
-                if !self.in_scope_kind(&["select"], 2) {
-                    return;
-                }
-                self.pop_until(&["select"]);
-                self.reset_mode();
-            }
-            Token::Tag(t) if !t.end && t.name == "select" => {
-                if !self.in_scope_kind(&["select"], 2) {
-                    return;
-                }
-                self.pop_until(&["select"]);
-                self.reset_mode();
-            }
-            Token::Tag(t) if !t.end && matches!(t.name.as_str(), "input" | "keygen" | "textarea") => {
-                if !self.in_scope_kind(&["select"], 2) {
-                    return;
-                }
-                self.pop_until(&["select"]);
-                self.reset_mode();
-                self.process(Token::Tag(t));
-            }
-            Token::Tag(ref t) if matches!(t.name.as_str(), "script" | "template") && (!t.end || t.name == "template") => self.in_head(token),
-            Token::Eof => self.in_body(Token::Eof),
-            _ => {}
-        }
-    }
-
-    fn in_select_in_table(&mut self, token: Token) {
-        match &token {
-            Token::Tag(t) if matches!(t.name.as_str(), "caption" | "table" | "tbody" | "tfoot" | "thead" | "tr" | "td" | "th") => {
-                if t.end && !self.in_scope_kind(&[t.name.as_str()], 1) {
-                    return;
-                }
-                self.pop_until(&["select"]);
-                self.reset_mode();
-                self.process(token);
-            }
-            _ => self.in_select(token),
         }
     }
 
