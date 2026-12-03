@@ -465,11 +465,19 @@ export fun decode(doc: Doc, from: Int, to: Int, max: Int): String {
         } else if (e == "u" && i + 6 <= end && hex4(text, i + 2)) {
             length = 6;
             const high = t.hexOf(t.at(text, i + 2)) * 16 + t.hexOf(t.at(text, i + 3));
-            // A high surrogate goes with the low one that follows it.
+            // A surrogate is half a character: a high one (D800 to DBFF) goes with the low one (DC00 to DFFF) that
+            // follows it, and the pair is decoded together. Half a pair alone is no character: it is written as
+            // the replacement character here, and never handed to std.json, whose runtimes do not agree on it (the
+            // virtual machine fails).
+            var half = high >= 216 && high <= 223;
             if (high >= 216 && high <= 219 && i + 12 <= end && t.at(text, i + 6) == "\\" && t.at(text, i + 7) == "u" && hex4(text, i + 8)) {
-                length = 12;
+                const low = t.hexOf(t.at(text, i + 8)) * 16 + t.hexOf(t.at(text, i + 9));
+                if (low >= 220 && low <= 223) {
+                    length = 12;
+                    half = false;
+                }
             }
-            out = out + unicode(doc, t.slice(text, i, i + length));
+            if (half) { out = out + "�"; } else { out = out + unicode(doc, t.slice(text, i, i + length)); }
         } else {
             out = out + t.slice(text, i, i + 2);
         }

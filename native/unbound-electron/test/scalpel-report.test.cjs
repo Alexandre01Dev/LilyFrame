@@ -300,6 +300,14 @@ test('malformed and hostile JSON leaves a note that says what and where', async 
   const logs = await reportOf('l', '{"level":"error","msg":"a\\ud83d b \\u00e9 \\q","time":1e99}\n{"level":"warn","msg":"\\u12"}\n{"msg":');
   assert.deepEqual(table(logs, 'messages', 'Messages').rows.map((x) => x.cells[1]), ['a\ufffd b é \\q', '\\u12']);
   assert.match(notes(logs).join('|'), /1 lines are not a JSON object \(the first: line 3\): kept as text/);
+  // A byte order mark before the first line (some programs write one) hides neither a JSON line nor a text line.
+  const marked = await reportOf('l', '\ufeff{"level":"error","msg":"first"}\n{"level":"warn","msg":"second"}\n');
+  assert.deepEqual([kinds(marked), notes(marked), table(marked, 'messages', 'Messages').rows.map((x) => x.cells[1])], [['json-logs'], [], ['first', 'second']]);
+  const markedText = await reportOf('l', '\ufeff12:00:00.000 [E] first\n12:00:01.000 [W] second\n');
+  assert.deepEqual([kinds(markedText), table(markedText, 'messages', 'Messages').rows.map((x) => x.cells.slice(1, 4))], [['logs'], [['first', '1', '12:00:00.000'], ['second', '1', '12:00:01.000']]]);
+  // Half a surrogate pair, in every place one can stand, is the replacement character and never a failure.
+  const halves = await reportOf('l', '{"level":"error","msg":"\\ud83d"}\n{"level":"error","msg":"\\ude00 x"}\n{"level":"error","msg":"\\ud83d\\ud83d\\ude00"}\n');
+  assert.deepEqual(table(halves, 'messages', 'Messages').rows.map((x) => x.cells[1]), ['\ufffd', '\ufffd x', '\ufffd\ud83d\ude00']);
 });
 
 test('sizes and counts are bounded: a huge file, a huge count, a huge line', async () => {

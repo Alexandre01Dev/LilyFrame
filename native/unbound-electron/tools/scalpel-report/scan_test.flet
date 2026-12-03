@@ -208,3 +208,106 @@ fun testFaultTexts() {
     s.read(fine, 0, 3);
     eq(s.faultText(fine), "");
 }
+
+fun testEscapesThatOnlyLookLikeOnesAreKeptAsWritten() {
+    // Each of these would make std.json's parse fail if it were handed over as an escape: none is.
+    const text = "[\"\\u12zz\",\"\\uzz12\",\"\\u1z34\",\"\\q1234\",\"\\ud83dXu0041\",\"\\ud83d\\q0041\",\"\\ud83d\\uzz00\",\"\\ud83d\",\"\\u00e9\\u00zz\",\"\\ud83d\\u00e9\",\"\\ude00\",\"\\ud83d\\ud83d\\ude00\",\"\\udbff\\udfff\",\"\\ud7ff\\ue000\"]";
+    const doc = s.open(text);
+    const root = s.read(doc, 0, text.length);
+    eqi(doc.fault[0], s.OK());
+    var c = s.firstOf(doc, root);
+    eq(s.textOf(doc, c, 100), "\\u12zz");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "\\uzz12");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "\\u1z34");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "\\q1234");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "�Xu0041");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "�\\q0041");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "�\\uzz00");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "�");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "é\\u00zz");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "�é");
+    // A low half alone; a high half before a whole pair; the last pair there is; the characters beside the halves.
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "�");
+    c = s.nextOf(doc, c);
+    eq(s.textOf(doc, c, 100), "�😀");
+    c = s.nextOf(doc, c);
+    eqi(s.textOf(doc, c, 100).length, 2);
+    c = s.nextOf(doc, c);
+    eqi(s.textOf(doc, c, 100).length, 2);
+    assert(!s.textOf(doc, c, 100).contains("�"), "D7FF and E000 are characters, not halves");
+}
+
+fun testWhatIsAskedOfNoValueOrTheWrongKindAnswersNothing() {
+    const text = "[\"x\",[1,2],{\"k\":7},5]";
+    const doc = s.open(text);
+    const root = s.read(doc, 0, text.length);
+    const word = s.firstOf(doc, root);
+    const list = s.nextOf(doc, word);
+    const object = s.nextOf(doc, list);
+    const number = s.nextOf(doc, object);
+    eq(s.textOf(doc, list, 100), "");
+    eq(s.textOf(doc, object, 100), "");
+    eq(s.textOf(doc, 0 - 1, 100), "");
+    eq(s.textOf(doc, 999, 100), "");
+    assert(s.isString(doc, word) && !s.isString(doc, number) && !s.isString(doc, 0 - 1), "isString");
+    assert(s.isNumber(doc, number) && !s.isNumber(doc, word) && !s.isNumber(doc, 0 - 1) && !s.isNumber(doc, list), "isNumber");
+    assert(s.isArray(doc, list) && !s.isArray(doc, object), "isArray");
+    eqi(s.nextOf(doc, 0 - 1), 0 - 1);
+    eqi(s.nextOf(doc, 999), 0 - 1);
+    eqi(s.nextOf(doc, number), 0 - 1);
+    eqi(s.firstOf(doc, 0 - 1), 0 - 1);
+    eqi(s.firstOf(doc, 999), 0 - 1);
+    eq(s.nameOf(doc, 0 - 1, 10), "");
+    eq(s.nameOf(doc, 999, 10), "");
+    eq(s.nameOf(doc, root, 10), "");
+    eq(s.nameOf(doc, s.firstOf(doc, object), 10), "k");
+    eqi(s.lineAt(doc, 0 - 1), 0);
+    eqi(s.lineAt(doc, 999), 0);
+    eqi(s.lineAt(doc, number), 1);
+    // A value that is the whole text is value 0: it is a value like another.
+    const alone = s.open("\"only\"");
+    const only = s.read(alone, 0, 6);
+    eqi(only, 0);
+    assert(s.isString(alone, only), "the root can be a string");
+    const figure = s.open("42");
+    assert(s.isNumber(figure, s.read(figure, 0, 2)), "or a number");
+}
+
+fun testAReadPastTheTextStopsAtItsEnd() {
+    const doc = s.open("[1,2]");
+    const root = s.read(doc, 0, 999);
+    eq(show(doc, root), "[1,2]");
+    eqi(doc.fault[0], s.OK());
+    eqi(doc.fault[2], 5);
+    const cut = s.open("[1,2");
+    s.read(cut, 0, 999);
+    eqi(cut.fault[0], s.CUT());
+    eqi(cut.fault[1], 4);
+    const from = s.open("[1,2]");
+    eqi(s.read(from, 0 - 7, 5), 0);
+}
+
+fun testEveryEscapeOfTheBasicPlaneThatIsNotAHalfDecodes() {
+    // The ends of each range around the halves, and the control characters: one character each, on every runtime.
+    for (hex in ["0000", "0001", "001f", "007f", "0080", "d7ff", "e000", "fffd", "fffe", "ffff", "FFFF", "00E9"]) {
+        const text = "\"\\u" + hex + "\"";
+        const doc = s.open(text);
+        const v = s.read(doc, 0, text.length);
+        eqi(s.textOf(doc, v, 10).length, 1);
+    }
+    for (hex in ["d800", "dbff", "dc00", "dfff", "D800", "DFFF"]) {
+        const text = "\"\\u" + hex + "\"";
+        const doc = s.open(text);
+        eq(s.textOf(doc, s.read(doc, 0, text.length), 10), "�");
+    }
+}

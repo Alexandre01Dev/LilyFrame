@@ -2069,7 +2069,7 @@ $ms(l0.v[10],l1,l3);
 return l3;
 }
 function f100(l0,l1,l2,l3){
-let l4,l5,l6,l7,l8,l9,l10,l11,l12,l13,s0;
+let l4,l5,l6,l7,l8,l9,l10,l11,l12,l13,l14,l15,s0;
 l4=l0.v[0];
 l5=l2;
 if(l5>l4.length){
@@ -2145,39 +2145,59 @@ if(s0){
 l11=6;
 l12=$a($m(f33(f26(l4,$a(l7,2))),16),f33(f26(l4,$a(l7,3))));
 if(l12>=216){
-const t5=l12<=219;
+const t5=l12<=223;
 s0=t5;
 }else{
 s0=false;
 }
-if(s0){
-const t6=$a(l7,12)<=l5;
+l13=s0;
+if(l12>=216){
+const t6=l12<=219;
 s0=t6;
 }else{
 s0=false;
 }
 if(s0){
-const t7=f26(l4,$a(l7,6))==="\\";
+const t7=$a(l7,12)<=l5;
 s0=t7;
 }else{
 s0=false;
 }
 if(s0){
-const t8=f26(l4,$a(l7,7))==="u";
+const t8=f26(l4,$a(l7,6))==="\\";
 s0=t8;
 }else{
 s0=false;
 }
 if(s0){
-const t9=f98(l4,$a(l7,8));
+const t9=f26(l4,$a(l7,7))==="u";
 s0=t9;
 }else{
 s0=false;
 }
 if(s0){
-l11=12;
+const t10=f98(l4,$a(l7,8));
+s0=t10;
+}else{
+s0=false;
 }
+L33:if(s0){
+l14=$a($m(f33(f26(l4,$a(l7,8))),16),f33(f26(l4,$a(l7,9))));
+if(l14>=220){
+const t11=l14<=223;
+s0=t11;
+}else{
+s0=false;
+}
+if(!s0)break L33;
+l11=12;
+l13=false;
+}
+if(l13){
+l6=l6+"�";
+}else{
 l6=l6+f99(l0,f27(l4,l7,$a(l7,l11)));
+}
 break L4;
 }
 l6=l6+f27(l4,l7,$a(l7,2));
@@ -2185,11 +2205,11 @@ l6=l6+f27(l4,l7,$a(l7,2));
 l7=$a(l7,l11);
 l8=l7;
 }
-l13=l7;
-if(l13>l5){
-l13=l5;
+l15=l7;
+if(l15>l5){
+l15=l5;
 }
-l6=l6+f27(l4,l8,l13);
+l6=l6+f27(l4,l8,l15);
 if(l9){
 return f27(l6,0,l3)+"…";
 }
@@ -3055,6 +3075,12 @@ s0=true;
 }else{
 const t0=$ss(l0,l3,1)==="\t";
 s0=t0;
+}
+if(s0){
+s0=true;
+}else{
+const t1=$ss(l0,l3,1)==="﻿";
+s0=t1;
 }
 }else{
 s0=false;

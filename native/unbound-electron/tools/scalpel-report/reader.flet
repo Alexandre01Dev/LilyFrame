@@ -94,6 +94,7 @@ export fun addFile(bag: m.Bag, name: String, text: String) {
     bag.files.add(m.FileRead(name: shown, kind: "unknown", size: size, lines: s.lineCount(doc), state: state));
     if (doc.lines.length >= s.MAX_LINES()) { m.note(bag, m.WARN(), "more than " + str(s.MAX_LINES()) + " lines: what is past them is said to be on the last line counted", file, 0); }
     var start = t.skipSpaces(text, 0, size);
+    // (A byte order mark, U+FEFF: the character itself is between the quotes, Froglet having no \u escape.)
     if (t.at(text, start) == "﻿") { start = t.skipSpaces(text, start + 1, size); }
     if (start >= size) {
         setKind(bag, file, "empty");
