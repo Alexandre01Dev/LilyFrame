@@ -1,5 +1,7 @@
 # Seeded fuzzing (cargo-fuzz, nightly) of the readers of untrusted data that lots change: CONSIGNES section 5, class B.
-# Out of every workspace; run from this folder: `cargo +nightly fuzz run <target> seeds/<target> -- -max_len=...`.
+# Out of every workspace. cargo-fuzz wants a project above its folder: run it from ../lilyframe-compiler, as
+# `cargo +nightly fuzz run --fuzz-dir ../lilyframe-fuzz <target> <corpus> -- -max_len=...` (seeds in seeds/; fonts:
+# any TrueType files, e.g. DejaVu, copied into seeds/truetype).
 [package]
 name = "lilyframe-fuzz"
 version = "0.0.0"
