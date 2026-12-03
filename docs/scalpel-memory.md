@@ -109,8 +109,12 @@ is left".
 from about 80 MB to 42 MB with one pane, and to about 60 MB with two. It now hears the keyboard: Windows' virtual keys
 are named as GLFW names them, so the page's shortcuts (n, the arrows, Enter) work. Its limits:
 
-- it has no inspector: F12 says so once and does nothing;
-- the title bar is the system's, not the page's;
+- the inspector is the Direct3D path's (`inspector::Panel`, drawn through the same draw list): F12, Ctrl+Shift+I and
+  Ctrl+Shift+C open it beside the page;
+- a page that draws its own title bar gets a frameless window, as the engine's (`engine_window_chrome.cpp`): the
+  page's buttons and drag regions answer WM_NCHITTEST, the edges resize, the buttons are captured and run as
+  WM_SYSCOMMAND; WM_PRINTCLIENT gives PrintWindow the frame (a frameless window off every monitor has no compositor
+  surface to copy);
 - it rasterises on one thread. A frame that changed is drawn again only where its quads changed
   (`froglight/src/damage.rs`): each quad is marked by what it paints and the pixels it may touch, and the areas of the
   quads one frame has and the other has not are drawn again as rows of 32 px tiles, and only those are shown again
@@ -123,7 +127,11 @@ are named as GLFW names them, so the page's shortcuts (n, the arrows, Enter) wor
   (none in 338 frames of that bench); `FROGLIGHT_CPU_STATS=1` prints each frame's rectangles and time;
 - blurs, masks and blend modes are folded, and dashed borders are drawn solid.
 
-Whether scalpel should use it by default is an open question for the user (Q21 in `lf-wt\QUESTIONS-OUVERTES.md`).
+Scalpel v3's window uses it by default on Windows (the user's answer to Q21, 2026-12-03): `scalpel-ui.cjs:cpuArgs`
+gives FrogLight `--renderer cpu`, for that window alone (the apps scalpel starts keep their renderer), unless
+`FROGLIGHT_RENDERER` is set (`FROGLIGHT_RENDERER=d3d11` brings the device back), and only to a FrogLight that takes the
+argument. The price is CPU time while panes move: 15.1 s instead of 5.8 s over the 56 s bench below (two panes, eleven
+divider drags), the same at rest.
 
 ## What is left, by weight
 
@@ -170,3 +178,57 @@ Other facts:
 - The drag's peak lives inside a frame (a second tree while the compiler restyles, every record at once, page nodes
   made again, arrays doubled), and the heap keeps its commitment afterwards: 10 to 13 MB more.
 - `FROG_MEMORY_MAP_AT` is read by the Direct3D loop only; on the CPU renderer the map is made at exit.
+
+## The sixteen cuts (lot 6, 2026-12-03)
+
+The analysis's cuts, the largest first. Bench: `lot6-cuts.ps1` (scalpel v3, two panes, the window resized to 1430x1270
+at 1 s, eleven divider drags from 20 s), FrogLight's private bytes at 18 s, the run's peak, and its CPU time over
+56 s. One run each; two runs of the same binary differ by up to 5 MB at a moment and 4 MB at the peak.
+
+| run | at 18 s | peak | CPU |
+|---|---|---|---|
+| before, F12 at 15 s (Direct3D 11) | 260.2 | 331.5 | 16.1 s |
+| cut 1, F12 at 15 s | 165.2-167.8 | 194.4-201.1 | 11.0-11.5 s |
+| cut 1, no F12 | 105.9 | 130.6 | 7.7 s |
+| cuts 1 and 3 | 109.3 | 113.4 | 4.6 s |
+| cuts 1, 3, 6, 7, 9, 10, 15 | 110.1 | 111.8 | 5.8 s |
+| all the host cuts (also 8, 11, 14) | 104.0 | 114.3 | 5.9 s |
+| the same on the CPU renderer (cut 2, scalpel's default now) | 53.4 | 69.7 | 15.1 s |
+| the CPU renderer, F12 at 15 s | 103.9 | 119.6 | 19.4 s |
+
+What each cut became:
+
+1. **F12**: fonts kept per view, the device's fit scale in 32nds, Sources by 400 lines: -95 MB at 18 s, -130 MB at
+   the peak with the inspector open.
+2. **The device**: the CPU renderer has the page's title bar and the inspector, and is scalpel v3's default
+   (above): about -55 MB.
+3. **The drag's restyles**: a cover element instead of body classes, the size classes at the drop: -17 MB at the
+   peak, -40 % CPU.
+4. **Gradients**: the engine's staging capped at 1 MB, large images uploaded by bands of rows (engine branch
+   `perf/froglight-memory-cuts`, ee66567): write-combined -1 MB while dragging. Not done: gradients drawn by the
+   shader instead of textures sized to the pane. Scalpel's are at 135 degrees, and a stretched small texture would
+   lose the per-pixel dither Edge has; it is engine work of its own.
+5. **The driver's pool**: dynamic buffers measured no better (patch kept beside the engine bench, not committed). Each
+   DEFAULT, IMMUTABLE or STAGING texture commits about its size of write-combined memory on this AMD driver, kept in
+   its pool once released; MISC_SHARED textures commit none (not followed).
+6. **Heap fragmentation**: froglight.exe already asks for the segment heap (froglight.manifest); `paint_glyphs` keeps
+   its buffers from one text to the next (155-216 MB allocated a minute while dragging).
+7. **The compiler's node array**: a restyling pass's room kept, the array shrunk past twice that.
+8. **A restyle's records**: made one at a time as the page assigns them (`LiveStates::record_of`), not all held.
+9. **Detached Froglet nodes**: 2,000 kept, the tables shrunk after a collection.
+10. **Flex pools**: `Pool::trim` gives back the chunks past an era's room.
+11. **The cascade's per-element cache**: (rule, declaration index), 8 bytes, instead of a cloned `Found` of 72; a
+    cache naming a rule that is no longer there is not served.
+12. **Fat nodes** and 13. **the DOM's second copy**: not done. `page::Node`'s rare fields are public and read across
+    the host, FrogLight and the compiler's twin node; the states' copy of the DOM would have two owners across epochs.
+    Each is a refactor of its own for 1 to 2.5 MB.
+14. **GPOS**: not kept when it has no kerning lookup (three readers: host, compiler, svg). Segoe UI kerns, so it stays
+    for scalpel's main face; one face shared by the readers was not done.
+15. **The budget**: counts atlas pages and both of a layer target's textures (`TEXTURES_PER_TARGET`, 2 until the
+    engine's cut 16 is in the Engine.dll FrogLight loads).
+16. **Layer targets**: drawn bottom-up and sampled as they are, no flipped copy (engine 33f918c, ANGLE's way): 8.5 to
+    4.25 MB per 1024x1024 target; scalpel's layers are small, no change there.
+
+Cuts 6 to 15 are within the noise of this bench one by one; their allocations were measured in the analysis. The WPT
+bench of the Rust host (every domain of the Edge cache, 22,481 pages tried) passes 17,648 pages before the lot
+(3da5e7a6) and after (fb285462): none lost, none won.
