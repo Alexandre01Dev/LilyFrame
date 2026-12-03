@@ -3083,6 +3083,7 @@ mod tests {
         let mut shown: Option<i64> = None;
         let mut taken_out: Option<i64> = None;
         let mut most_out = 0;
+        let mut collections = 0;
         let mut made = 0;
         while made < 3 * DETACHED_KEEP {
             let (_, card, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
@@ -3096,12 +3097,22 @@ mod tests {
                 assert_eq!(ask(&mut w, 55, old, -1, -1, None, None).0, 0);
                 taken_out = Some(old);
             }
-            let out = w.nodes.keys().filter(|&&n| !w.in_page(n)).count();
-            most_out = most_out.max(out);
+            let out = |w: &FrogletWorld| w.nodes.keys().filter(|&&n| !w.in_page(n)).count();
+            most_out = most_out.max(out(&w));
+            let before = w.nodes.len();
             w.collect();
+            if w.nodes.len() < before {
+                // A collection: the oldest let go down to half the bound, the card taken out last kept.
+                collections += 1;
+                let left = out(&w);
+                assert!((DETACHED_KEEP / 2 - CARD..=DETACHED_KEEP / 2).contains(&left), "{left} nodes left out of the page");
+                assert!(w.nodes.contains_key(&taken_out.and_then(node_of).expect("a card")), "the card taken out last let go");
+            }
         }
         assert!(most_out <= DETACHED_KEEP + CARD, "{most_out} nodes out of the page at once, past {DETACHED_KEEP}");
-        assert!(most_out >= DETACHED_KEEP / 2, "{most_out}: the nodes out of the page were let go before the bound");
+        assert!(most_out >= DETACHED_KEEP - 2 * CARD, "{most_out}: the nodes out of the page were let go before the bound");
+        // About one collection for each half of the bound made: not one at every call.
+        assert!((3..=8).contains(&collections), "{collections} collections for {made} nodes made");
         assert!(w.nodes.len() < made, "nothing was let go");
         let id = |h: Option<i64>| h.and_then(node_of).expect("a card");
         assert!(w.in_page(id(shown)), "the card in the page kept");
