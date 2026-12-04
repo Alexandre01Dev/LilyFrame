@@ -179,7 +179,7 @@ fn attributes_in_name_order(line: &str) -> String {
 }
 
 /// The lines of a dump without the templates a .fletx build puts in the page (`<template id="fx-…">` and what they
-/// hold): the clone patterns, not what is shown. A native build's page holds its native entry's (scalpel.native.fletx)
+/// hold) and without its script and link tags: the clone patterns and how the page is served, not what it shows. A native build's page holds its native entry's (scalpel.native.fletx)
 /// and the web build's its own; what is shown from them is compared.
 fn without_fletx_templates<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let mut kept = Vec::new();
@@ -194,6 +194,10 @@ fn without_fletx_templates<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a 
         }
         if line.trim_start().starts_with("<template id=\"fx-") {
             skipping = Some(indent);
+            continue;
+        }
+        // (How each page is served, the web's froglet-page.js or the native host: not what it shows.)
+        if line.trim_start().starts_with("<script ") || line.trim_start().starts_with("<link ") {
             continue;
         }
         kept.push(line);
