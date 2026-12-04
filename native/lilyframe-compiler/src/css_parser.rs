@@ -489,6 +489,76 @@ mod tests {
     }
 
     #[test]
+    fn the_budget_pays_for_what_it_holds_and_refuses_past_its_end() {
+        let mut budget = Budget(10);
+        assert!(budget.take(4));
+        assert!(budget.take(6));
+        assert!(!budget.take(1));
+        assert!(budget.take(0));
+        // A refusal takes nothing.
+        let mut budget = Budget(5);
+        assert!(!budget.take(6));
+        assert!(budget.take(5));
+        assert_eq!(Budget::for_sheet("").0, 4_194_304);
+        assert_eq!(Budget::for_sheet("abcd").0, 4_194_304 + 4 * 16);
+    }
+
+    fn style_lengths(css: &str) -> Vec<usize> {
+        parse_stylesheet(css)
+            .rules
+            .iter()
+            .filter_map(|r| match r {
+                Rule::Style { selectors, .. } => Some(selectors.len()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_nested_list_is_kept_up_to_its_bound() {
+        // ".a" with 8 & a level: 2 * 8^k bytes at level k; 2 * 8^5 = 65,536 is the bound, 2 * 8^6 is past it.
+        let tower = format!(".a{{{}x:y{}", "&&&&&&&&{".repeat(8), "}".repeat(9));
+        assert_eq!(style_lengths(&tower), [2, 16, 128, 1024, 8192, 65536]);
+        assert_eq!(style_lengths(&format!(".abc{{{}{{x:y}}}}", "&".repeat(16384))), [4, 65536]);
+        assert_eq!(style_lengths(&format!(".abc{{{}b{{x:y}}}}", "&".repeat(16384))), [4]);
+        // Under the parent (no &): parent, a space, the selector; a list's items joined by ", ".
+        assert_eq!(nest("a", "b, & c", &mut Budget(100)).as_deref(), Some("a b, a c"));
+        assert_eq!(nest("a, b", "&.c", &mut Budget(100)).as_deref(), Some(":is(a, b).c"));
+        // The length is counted exactly: "a b, a c" is 8 bytes, so a budget of 8 is enough and 7 is not.
+        let mut budget = Budget(8);
+        assert!(nest("a", "b, & c", &mut budget).is_some());
+        assert_eq!(budget.0, 0);
+        assert!(nest("a", "b, & c", &mut Budget(7)).is_none());
+        assert_eq!(ampersands("&[x='&'] \"&\" &"), [0, 13]);
+    }
+
+    #[test]
+    fn copies_of_the_selectors_between_runs_are_paid_until_the_budget_ends() {
+        // Each run of declarations is a rule with its own copy of its selectors, and a nested list is paid when it is
+        // built and again when its rule copies it: ".long" (5), ".long x" built (7) and copied (7) make 19 bytes.
+        let kept = |left: usize| {
+            let mut rules = Vec::new();
+            let mut budget = Budget(left);
+            style_rule(".long", "a:b; x{} c:d; y{} e:f", &mut rules, 0, &mut budget);
+            let selectors: Vec<String> = rules
+                .iter()
+                .filter_map(|r| match r {
+                    Rule::Style { selectors, .. } => Some(selectors.clone()),
+                    _ => None,
+                })
+                .collect();
+            (selectors, budget.0)
+        };
+        // 19: the first run and x; the budget is then spent, and the second run, y and the third are dropped.
+        assert_eq!(kept(19), (vec![".long".to_string(), ".long x".to_string()], 0));
+        // 18: x's list is built (7 of the 13 left) but its copy (7 more) is refused, so x is dropped; the second run
+        // still fits (5 of the 6 left), y and the third run do not.
+        assert_eq!(kept(18), (vec![".long".to_string(), ".long".to_string()], 1));
+        // Enough for all: three runs of ".long" and both nested rules.
+        assert_eq!(kept(100).0, [".long", ".long x", ".long", ".long y", ".long"]);
+    }
+
+    #[test]
     fn strings_and_comments() {
         let d = parse_declarations("background: url(\"a;b\") /* c; */; content: '/*x*/'");
         assert_eq!(d.len(), 2);
