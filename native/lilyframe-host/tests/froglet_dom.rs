@@ -418,7 +418,8 @@ fn build_scalpel_v4(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf,
     }
     let out = site.join(".lily/froglet");
     let status = Command::new(frog)
-        .args(["build", "--lib", &site.join("scalpel.fletx").to_string_lossy(), "--shared", "-o", &out.to_string_lossy(), "--cc"])
+        // (--name: the native entry is scalpel.native.fletx, whose library would be named scalpel_native.)
+        .args(["build", "--lib", &site.join("scalpel.fletx").to_string_lossy(), "--shared", "--name", "scalpel", "-o", &out.to_string_lossy(), "--cc"])
         .arg(cc)
         .status()
         .expect("frog runs");
