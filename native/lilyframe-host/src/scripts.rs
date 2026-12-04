@@ -98,6 +98,11 @@ pub trait JsWorld {
     fn eval(&mut self, _code: &str, _filename: &str) -> Result<(), String> {
         Err("this JS world cannot run a host's script".into())
     }
+    /// Whether the world runs a host's JS at all: a Froglet world does not (its pages reach the main process through
+    /// their own `send`), and is given no preload rather than an error for it.
+    fn runs_host_scripts(&self) -> bool {
+        true
+    }
     /// `lfjs_pending`: whether the world has news for a script of its own (a message of a worker's or of another
     /// world's through a port it shares with it, a worker's request): an iframe's world asks for a turn
     /// (`frames_wake_at`). A world that cannot say has none.
@@ -1381,7 +1386,9 @@ impl Scripts {
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);
-        if let Some((filename, code)) = preload {
+        if let Some((filename, code)) = preload
+            && world.runs_host_scripts()
+        {
             scripts.eval(world, view, code, filename);
         }
         scripts.call(world, view, "__lily_run", "");

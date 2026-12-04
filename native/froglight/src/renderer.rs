@@ -97,6 +97,9 @@ struct Layer {
     color: u32,
 }
 
+/// The engine's textures for one layer target (`LayerTarget::bytes`).
+const TEXTURES_PER_TARGET: usize = 2;
+
 struct LayerTarget {
     fbo: u32,
     color: u32,
@@ -163,9 +166,10 @@ impl LayerTarget {
             .min_by_key(|&k| (targets[k].frame != frame, targets[k].w as i64 * targets[k].h as i64))
     }
 
-    /// Its GPU memory: four bytes a pixel.
+    /// Its GPU memory: four bytes a pixel, in each of the engine's textures for a target (Direct3D 11's backend makes
+    /// two: the one drawn into and the one sampled, its rows flipped for GL's order; `resizeRenderTarget`).
     fn bytes(&self) -> usize {
-        self.w.max(0) as usize * self.h.max(0) as usize * 4
+        self.w.max(0) as usize * self.h.max(0) as usize * 4 * TEXTURES_PER_TARGET
     }
 
     /// Takes out of `targets` those `frame` did not use, and gives them.
@@ -2167,8 +2171,8 @@ mod tests {
         assert_eq!(gone.iter().map(|t| t.fbo).collect::<Vec<_>>(), vec![b, c]);
         assert_eq!(pool.iter().map(|t| t.fbo).collect::<Vec<_>>(), vec![a, d]);
         // 1920 x 1536 after rounding to 64 pixels, four bytes a pixel.
-        assert_eq!(gone[0].bytes(), 1920 * 1536 * 4);
-        assert_eq!(gone[1].bytes(), 320 * 256 * 4);
+        assert_eq!(gone[0].bytes(), 1920 * 1536 * 4 * 2);
+        assert_eq!(gone[1].bytes(), 320 * 256 * 4 * 2);
         // Nothing used since: none of them goes twice, and a pool the frame used whole keeps everything.
         assert!(LayerTarget::unused_in(&mut pool, 3).is_empty());
         assert_eq!(LayerTarget::unused_in(&mut pool, 4).len(), 2);

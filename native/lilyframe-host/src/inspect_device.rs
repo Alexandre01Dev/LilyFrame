@@ -171,8 +171,10 @@ impl Device {
         match self.zoom {
             Some(z) => z,
             None => {
+                // In 32nds, down: the page's text is rasterized at this scale, each scale its own faces and atlas pages,
+                // and a fit followed live through a resize made hundreds (743 faces, F12 open and resized).
                 let fit = (room.0 / self.width).min(room.1 / self.height);
-                if fit.is_finite() && fit > 0.0 { fit.min(1.0) } else { 1.0 }
+                if fit.is_finite() && fit > 0.0 { ((fit.min(1.0) * 32.0).floor() / 32.0).max(1.0 / 32.0) } else { 1.0 }
             }
         }
     }

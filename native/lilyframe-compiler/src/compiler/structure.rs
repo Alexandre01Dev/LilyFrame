@@ -997,6 +997,12 @@ impl Compilation {
             patched = patched.into_iter().filter_map(|n| map[n]).collect();
             remap = Some(map);
         }
+        // A pass that built more than the room left doubled the array, and it stayed that large (a block of 4.6 MB
+        // after Scalpel's first drag): given back to the tree and a pass's room once more than twice that room is spare.
+        let (len, room) = (self.tree.nodes.len(), pass_room(self.tree.nodes.len()));
+        if self.tree.nodes.capacity() > len + 2 * room {
+            self.tree.nodes.shrink_to(len + room);
+        }
         let in_place = st.removed.is_empty()
             && st.adopted.is_empty()
             && remap.is_none()
@@ -1197,12 +1203,17 @@ impl Compilation {
         for (i, &n) in order.iter().enumerate() {
             map[n] = Some(i);
         }
-        let old = std::mem::take(&mut self.tree.nodes);
-        let mut nodes = Vec::with_capacity(order.len() + 1);
+        let mut old = std::mem::take(&mut self.tree.nodes);
+        // With the room a restyling pass builds in, as `compile_dom` reserves it: a tree compacted to its exact size was
+        // copied whole into one twice as large by the next pass.
+        let mut nodes = Vec::with_capacity(order.len() + 1 + pass_room(order.len()));
         for &n in &order {
+            // (The children moved, not copied: each old node is read once.)
+            let mut children = std::mem::take(&mut old[n].children);
+            children.retain_mut(|c| map[*c].map(|m| *c = m).is_some());
             let mut node = old[n].clone();
+            node.children = children;
             node.parent = node.parent.and_then(|p| map[p]);
-            node.children = node.children.iter().filter_map(|&c| map[c]).collect();
             if let Some(field) = node.field.as_deref_mut() {
                 field.leaf = field.leaf.and_then(|l| map[l]);
             }
@@ -1374,4 +1385,10 @@ impl Compilation {
         }
         self.elements_by_id = None;
     }
+}
+
+/// The room kept after a tree's nodes for a restyling pass's (a hover builds a few, dropped once it is patched): as many
+/// as the tree has, from 16 up to 4,096 (`compile_dom`'s reserve; on Windows a block that large is committed whole).
+pub(crate) fn pass_room(nodes: usize) -> usize {
+    nodes.clamp(16, 4096)
 }

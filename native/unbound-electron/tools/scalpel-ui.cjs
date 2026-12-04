@@ -41,6 +41,7 @@ const hw = require('./scalpel-hardware.cjs');
 const proc = require('./scalpel-proc.cjs');
 const i18n = require('./scalpel-i18n.cjs');
 const runSettings = require('./scalpel-run-settings.cjs');
+const sampleHistory = require('./scalpel-history.cjs');
 const { roleOf } = require('./measure-tree.cjs');
 
 const { tr, trn, colon } = i18n;
@@ -789,7 +790,7 @@ function stamp(at) {
 }
 
 // (`except`: the trees listed apart from it, below it, that its sample leaves out: findTrees's. `self`: scalpel's own.)
-const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, vscode: Boolean(t.vscode), ...(t.self ? { self: true } : {}), ...(t.except ? { except: t.except } : {}), sample: null, at: null, gone: false, history: [] });
+const slotOf = (t) => ({ pid: t.pid, kind: t.kind, name: t.name, label: t.label || '', native: t.native ?? null, jsBridge: t.jsBridge ?? null, bundle: t.bundle || null, vscode: Boolean(t.vscode), ...(t.self ? { self: true } : {}), ...(t.except ? { except: t.except } : {}), sample: null, at: null, gone: false, history: sampleHistory.empty() });
 /** A tree opened by its pid, named once sampled: its program's name and its pid ('busy-target.cjs 23120'). */
 function programName(sample, pid) {
   const root = sample.processes.find((p) => p.pid === pid) || sample.processes[0];
@@ -934,8 +935,8 @@ const totalOf = (sample, measure) => sample.processes.reduce((sum, p) => sum + (
 
 // ---- how each measure went: the last samples, drawn as small graphs ----
 
-/** Samples a tree's history keeps: two minutes at auto's default (every 2 s). */
-const HISTORY = 60;
+/** Samples a tree's history keeps in memory: two minutes at auto's default (every 2 s); tools/scalpel-history.cjs. */
+const HISTORY = sampleHistory.CAPACITY;
 
 /** What one sample says of every measure, kept to draw how it went: the tree's totals, each process's (and its role), memory's groups. */
 function pointOf(sample, at) {
@@ -956,7 +957,8 @@ const sumKnown = (values) => (values.some((v) => v !== null && v !== undefined) 
  * A row's values over the history, oldest first, or null for a row that is a piece of something else (a category, a
  * part, a process under a part): only the tree, its roles, its processes and memory's groups have one.
  */
-function seriesOf(history, measure, node) {
+function seriesOf(kept, measure, node) {
+  const history = sampleHistory.points(kept);
   const at = (h, pid) => (h.byPid[pid] ? h.byPid[pid].values[measure] : null);
   if (node.kind === 'tree') return history.map((h) => h.totals[measure]);
   if (node.kind === 'role') {
@@ -988,7 +990,8 @@ function sparkOf(measure, series) {
 }
 
 /** How long a history goes back, said: 'the last 2 min 10 s'. */
-function spanText(history) {
+function spanText(kept) {
+  const history = sampleHistory.points(kept);
   if (history.length < 2) return '';
   const seconds = Math.round((history[history.length - 1].at - history[0].at) / 1000);
   const m = Math.floor(seconds / 60);
@@ -997,9 +1000,9 @@ function spanText(history) {
 
 /** The tree's total of a measure over its history: the graph, how far back it goes, and what to do with too few samples. */
 function trendOf(slot, measure) {
-  const history = slot.history || [];
-  const spark = sparkOf(measure, history.map((h) => h.totals[measure]));
-  return { spark, points: history.length, span: spanText(history), hint: spark ? '' : tr('its graph starts at the second sample: r samples again, a every few seconds') };
+  const history = slot.history || sampleHistory.empty();
+  const spark = sparkOf(measure, sampleHistory.points(history).map((h) => h.totals[measure]));
+  return { spark, points: sampleHistory.size(history), span: spanText(history), hint: spark ? '' : tr('its graph starts at the second sample: r samples again, a every few seconds') };
 }
 
 const HARDWARE_UNITS = { cpu: 'cores busy (1 is one core, 100% in the interface)', cpuP: 'cores busy, on the performance cores', gpu: "share of the GPU's time", vram: 'bytes', energy: "watts, the CPU's (rusage's energy)", disk: 'bytes per second', network: 'bytes per second, on open sockets', threads: 'threads', totals: 'since the process started: seconds, joules, bytes' };
@@ -1541,7 +1544,7 @@ function onSample(s, e) {
   const name = x.kind === 'pid' && x.name === `pid ${x.pid}` ? programName(e.sample, x.pid) || x.name : x.name;
   // (A pick's processes keep the roles they have in their trees.)
   const got = x.roles ? { ...e.sample, processes: e.sample.processes.map((p) => ({ ...p, role: x.roles[p.pid] || p.role })) } : e.sample;
-  return { ...next, [e.slot]: { ...x, name, sample: got, at: e.at, gone: false, history: [...(x.history || []), pointOf(got, e.at)].slice(-HISTORY) } };
+  return { ...next, [e.slot]: { ...x, name, sample: got, at: e.at, gone: false, history: sampleHistory.added(x.history || sampleHistory.empty(), pointOf(got, e.at)) } };
 }
 
 /** `next`, whose trees came in another order, its list's selection still on the tree it was on (in `s`). */
@@ -1631,7 +1634,7 @@ function onEvent(s, e) {
       // (A tree another pane gave to this one (n): shown at once, sampled again on its own, Auto on.)
       const x = e.slot;
       if (!x || x.pid === undefined || x.pid === null) return s;
-      const next = push({ ...s, a: { ...x, gone: false, history: x.history || [] }, b: null, mark: null, auto: true, open: [''] }, { name: 'tree', sel: '' });
+      const next = push({ ...s, a: { ...x, gone: false, history: x.history || sampleHistory.empty() }, b: null, mark: null, auto: true, open: [''] }, { name: 'tree', sel: '' });
       return x.sample ? next : sample(next, 'a');
     }
     case 'toggle': {
@@ -2223,7 +2226,7 @@ function treeView(s) {
       whole: m.key === 'memory' && held.gpu !== null ? hw.format('memory', held.whole) : null,
       selected: m.key === measure,
       measured: measuredIn(a.sample, m.key),
-      spark: sparkOf(m.key, a.history.map((h) => h.totals[m.key])),
+      spark: sparkOf(m.key, sampleHistory.points(a.history).map((h) => h.totals[m.key])),
     })),
     trend: trendOf(a, measure),
     machine: a.sample.hardware ? hw.machineText(a.sample.hardware.machine, a.sample.hardware.gpuBusy) : null,
@@ -2324,7 +2327,7 @@ function processView(s) {
       selected: i === screen.sel,
     })),
     heaps: heapIsolates(heaps, roleOfPid),
-    trend: { spark: sparkOf('memory', s.a.history.map((h) => (h.byPid[p.pid] ? h.byPid[p.pid].values.memory : null))), span: spanText(s.a.history) },
+    trend: { spark: sparkOf('memory', sampleHistory.points(s.a.history).map((h) => (h.byPid[p.pid] ? h.byPid[p.pid].values.memory : null))), span: spanText(s.a.history) },
     hardware: processHardware(p, s.a.sample, s.a.history),
     columns: CATEGORY_ABOUT.map(([key, about]) => ({ key, name: tr(key), about: tr(about) })),
     explain: s.explain,
@@ -2370,11 +2373,11 @@ function gaugeOf(key, p, sample) {
  * What a process takes of the machine beyond memory, a line each: { key, label, text, about, gauge, spark }, the
  * gauge and the graph of its last samples where `sample` and `history` are given.
  */
-function processHardware(p, sample = null, history = []) {
+function processHardware(p, sample = null, history = sampleHistory.empty()) {
   const lines = hardwareLines(p);
   for (const line of lines) {
     line.gauge = sample && line.key !== 'note' && line.key !== 'neural' ? gaugeOf(line.key, p, sample) : null;
-    line.spark = MEASURE_KEYS.includes(line.key) ? sparkOf(line.key, history.map((h) => (h.byPid[p.pid] ? h.byPid[p.pid].values[line.key] : null))) : null;
+    line.spark = MEASURE_KEYS.includes(line.key) ? sparkOf(line.key, sampleHistory.points(history).map((h) => (h.byPid[p.pid] ? h.byPid[p.pid].values[line.key] : null))) : null;
   }
   return lines;
 }
@@ -2511,7 +2514,7 @@ const percentilesOf = (p) => (p && isNum(p.count) && p.count > 0 ? { count: p.co
  * and the footprint scalpel read), when the sample was taken and the slot's history. Every part of the file after
  * `frames` may be missing (an older FrogLight, an older JS bridge): what is not there is null, or an empty list.
  */
-function windowOf(w, p, sampledAt, history = [], froglight = null) {
+function windowOf(w, p, sampledAt, history = sampleHistory.empty(), froglight = null) {
   const i = w.interval || null;
   const stagesMs = i && i.stages_ms ? i.stages_ms : null;
   const stageTotal = stagesMs ? STAGES.reduce((sum, st) => sum + (isNum(stagesMs[st.key]) ? stagesMs[st.key] : 0), 0) : 0;
@@ -2520,7 +2523,7 @@ function windowOf(w, p, sampledAt, history = [], froglight = null) {
   const footprint = p ? p.footprint : w.process && isNum(w.process.footprint) ? w.process.footprint : null;
   const age = isNum(w.at) && isNum(sampledAt) ? Math.max(0, sampledAt - w.at) : null;
   const g = w.gpu || null;
-  const points = history.map((h) => (h.frames && h.frames[w.pid]) || null);
+  const points = sampleHistory.points(history).map((h) => (h.frames && h.frames[w.pid]) || null);
   return {
     pid: w.pid,
     who: `${p ? p.role : tr('window')} ${w.pid}`,
@@ -2588,7 +2591,7 @@ function windowOf(w, p, sampledAt, history = [], froglight = null) {
 /** The windows of a slot's sample, as windowOf gives them. */
 function windowsOf(slot) {
   if (!slot || !slot.sample || !slot.sample.windows) return [];
-  return slot.sample.windows.map((w) => windowOf(w, slot.sample.processes.find((p) => p.pid === w.pid), slot.at, slot.history || [], frogLightAs(slot)));
+  return slot.sample.windows.map((w) => windowOf(w, slot.sample.processes.find((p) => p.pid === w.pid), slot.at, slot.history || sampleHistory.empty(), frogLightAs(slot)));
 }
 
 /** The rows the Frames view's selection moves through: each window's slowest frames, the interval's then all of them. */
@@ -3605,7 +3608,9 @@ function openWindow(options = {}, argv = []) {
   if (icons.length) env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, icons);
   // (scalpel v3, --v3 or SCALPEL_WINDOW_V3=1: its script beside the page, v3/scalpel.flet, is native Froglet, which
   // FrogLight loads only under the user's froglet-native grant; launching scalpel is that grant, for its own window.)
-  if (argv.includes('--v3') || process.env.SCALPEL_WINDOW_V3 === '1') env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, ['--grant', 'froglet-native']);
+  if (argv.includes('--v3') || process.env.SCALPEL_WINDOW_V3 === '1') {
+    env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = withFrogLightArgs(env.UNBOUND_ELECTRON_FROGLIGHT_ARGS, ['--grant', 'froglet-native', ...cpuArgs(froglightPath())]);
+  }
   const windowArgv = [launcher, path.join(__dirname, 'scalpel-window'), ...args];
   if (windowInProcess()) {
     // The launcher as `node <launcher> <app> <args>` would run it: its arguments and environment, then the app's main
@@ -3651,6 +3656,24 @@ function iconArgs(froglight, icons = require('./scalpel-window/make-icon.cjs').I
   }
   if (!binary || !binary.includes('--icon: ') || !binary.includes('--app-id ')) return [];
   return icons.filter((file) => fs.existsSync(file)).flatMap((file) => ['--icon', file]);
+}
+
+/**
+ * FrogLight's arguments for scalpel v3's window to be drawn on the CPU (`--renderer cpu`, cpu.rs), asked with
+ * SCALPEL_RENDERER=cpu: on Windows, unless FROGLIGHT_RENDERER says otherwise, for a FrogLight that takes them (its
+ * refusal names cpu). The window is drawn by Direct3D 11 otherwise (the user's choice, 2026-12-04: Direct3D 11, aiming
+ * at 70 MB); the CPU renderer needs no graphics device, about half its memory (docs/scalpel-memory.md). An argument,
+ * not FROGLIGHT_RENDERER, so the apps scalpel starts keep their own renderer.
+ */
+function cpuArgs(froglight, platform = process.platform, env = process.env) {
+  if (platform !== 'win32' || (env.SCALPEL_RENDERER || '').trim() !== 'cpu' || (env.FROGLIGHT_RENDERER || '').trim()) return [];
+  let binary;
+  try {
+    binary = froglight ? fs.readFileSync(froglight) : null;
+  } catch {
+    binary = null;
+  }
+  return binary && binary.includes('d3d11, d3d12 or cpu') ? ['--renderer', 'cpu'] : [];
 }
 
 /** UNBOUND_ELECTRON_FROGLIGHT_ARGS with `more` after what it says already, as the JSON array form (a path may hold a space). */
@@ -3711,6 +3734,7 @@ module.exports = {
   runTerminal,
   openWindow,
   windowInProcess,
+  cpuArgs,
   windowMissing,
   iconArgs,
   withFrogLightArgs,

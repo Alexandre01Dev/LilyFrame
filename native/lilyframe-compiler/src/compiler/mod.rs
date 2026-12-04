@@ -354,7 +354,7 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
         // As many as the page has, up to 4,096: room never used is never touched, but on Windows a block that large is
         // committed whole, private bytes for as long as the page (4,096 nodes for a page of 60: 2.9 MB of a tool
         // window's 40). A small page's pass that builds more grows a small array.
-        let room = page.tree.nodes.len().clamp(16, 4096);
+        let room = structure::pass_room(page.tree.nodes.len());
         page.tree.nodes.reserve_exact(room);
         // (Values shared by several elements, as the pass's cache gave them, stay shared: interned once, by the copy they
         // share; the copies replaced are held until the end, so that no address is taken again by another.)

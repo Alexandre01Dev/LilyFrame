@@ -30,6 +30,9 @@ mod cpuprof;
 /// FROGLIGHT_RENDERER=cpu: a window drawn on the CPU, without the engine or a graphics device.
 #[cfg(windows)]
 mod cpu;
+/// What the CPU renderer draws again between two frames.
+#[cfg(windows)]
+mod damage;
 mod diff;
 mod electron;
 mod engine;
@@ -404,6 +407,10 @@ struct Args {
     /// The engine backend asked for (engine_request_backend: 0 OpenGL, 1 Vulkan, 2 Metal, 3 Direct3D 12, 4 Direct3D 11);
     /// None: the platform's lightest, Direct3D 11 on Windows and Metal on macOS, where the engine has them.
     renderer: Option<i32>,
+    /// `--renderer cpu`: the window drawn on the CPU (cpu.rs, Windows), as FROGLIGHT_RENDERER=cpu, for this process alone
+    /// (the variable would reach every FrogLight it starts).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    cpu: bool,
     memory_profile: bool,
     /// Images uploaded no larger than they are drawn (--images displayed).
     images_displayed: bool,
@@ -769,6 +776,7 @@ fn parse() -> Result<Args, String> {
         bench: None,
         bench_away: false,
         renderer: None,
+        cpu: false,
         memory_profile: true,
         images_displayed: false,
         layout_width: None,
@@ -1025,14 +1033,16 @@ fn parse() -> Result<Args, String> {
             "--scripts" => a.scripts = value(&mut i)? != "off",
             "--net" => a.net = Some(value(&mut i)?),
             "--renderer" => {
-                a.renderer = Some(match value(&mut i)?.to_ascii_lowercase().as_str() {
-                    "opengl" | "gl" => 0,
-                    "vulkan" => 1,
-                    "metal" | "mtl" => 2,
-                    "d3d12" | "dx12" => 3,
-                    "d3d11" | "dx11" => 4,
-                    other => return Err(format!("--renderer {other}: opengl, vulkan, metal, d3d11 or d3d12")),
-                })
+                let name = value(&mut i)?.to_ascii_lowercase();
+                match name.as_str() {
+                    "cpu" if cfg!(windows) => a.cpu = true,
+                    "opengl" | "gl" => a.renderer = Some(0),
+                    "vulkan" => a.renderer = Some(1),
+                    "metal" | "mtl" => a.renderer = Some(2),
+                    "d3d12" | "dx12" => a.renderer = Some(3),
+                    "d3d11" | "dx11" => a.renderer = Some(4),
+                    other => return Err(format!("--renderer {other}: opengl, vulkan, metal, d3d11, d3d12 or cpu")),
+                }
             }
             "--memory-profile" => a.memory_profile = value(&mut i)? != "off",
             "--images" => a.images_displayed = value(&mut i)? == "displayed",
@@ -1602,7 +1612,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
     cpuprof::start();
     #[cfg(windows)]
-    if cpu::wanted() {
+    if args.cpu || cpu::wanted() {
         return cpu::run(args, bundle);
     }
     trace("start");
@@ -1617,7 +1627,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         bb::set_meta(c"page", bundle);
         bb::set_thread_name(c"main");
     }
-    // A worker on its own thread wakes the loop with its news (outside Windows, through the engine's event wait).
+    // Another thread's news (a worker's, a plugin's, the Electron main process's) wakes the loop: here, its thread.
     crate::js::set_post_empty_event(e.optional.window_post_empty_event);
 
     let mut options =
@@ -2342,6 +2352,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 view.pinch_scale().2
             );
             println!("exit: {presented_frames} frames presented, {unchanged_frames} laid out as the picture on screen and not drawn again");
+            let (peak_ws, peak_private) = sys::peak_memory();
+            println!("exit: peak private {}, peak working set {}", sys::mb(peak_private), sys::mb(peak_ws));
             if let Some(budget) = memory.as_ref() {
                 println!("exit: {}", memory_budget_line(&budget.stats()));
             }
@@ -3596,9 +3608,22 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         }
         // The magnification as it is now (a pinch handled since the scale was set above).
         host.set_scale(scale * view.pinch_raster_scale());
-        // The snapshot and the page both drawn: neither gives back the other's faces.
-        // (So are the views' pages and the window's page, each drawn in this frame.)
-        host.keep_fonts = splash.is_some() || view_pages.as_ref().is_some_and(|v| !v.is_empty()) || inspector.is_open();
+        // The snapshot, the page, the views' pages and the inspector each drawn in this frame: none gives back the others'
+        // faces (each view's are kept under its name, host.rs FontReporter); the views not drawn any more, forgotten.
+        {
+            use host::FontReporter as R;
+            let mut drawn = vec![R::Page];
+            if splash.is_some() {
+                drawn.push(R::Snapshot);
+            }
+            if view_pages.as_ref().is_some_and(|v| !v.is_empty()) {
+                drawn.push(R::ViewPages);
+            }
+            if inspector.is_open() {
+                drawn.push(R::Inspector);
+            }
+            host.font_reporters_drawn(&drawn);
+        }
         // A menu the page set from another thread, put in place on this one (macOS: AppKit's menus are the main thread's).
         lilyframe_host::desktop::apply_pending_menu();
         // FROGLIGHT_TRACE_MENU=1: the menu bar as the system has it, printed each time it changes (checked twice a second).
@@ -3641,6 +3666,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         android::begin_page(&mut list);
+        host.font_reporter = host::FontReporter::Page;
         let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
         #[cfg(any(target_os = "android", target_os = "ios"))]
         android::end_page(&mut list);
@@ -3684,12 +3710,14 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             } else {
                 list.clear();
                 host.begin_frame();
+                host.font_reporter = host::FontReporter::Snapshot;
                 let _ = sp.frame(&mut host, &mut list, bounds, scale);
             }
         }
         // The WebContentsViews' pages over the window's, each at its view's bounds (in the window's points: a window's
         // page zoomed is not followed by them, docs/electron-compat.md).
         if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
+            host.font_reporter = host::FontReporter::ViewPages;
             v.frame(&mut host, &mut list, scale / zoom);
         }
         // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
@@ -3709,7 +3737,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             };
             let site = args.site.as_deref().map(|s| (s, args.page.as_str()));
             let page = inspector::Inspected { view: &mut view, scripts: page_scripts, site, info };
+            host.font_reporter = host::FontReporter::Inspector;
             inspector.frame(&mut host, &mut list, page, scale);
+            host.font_reporter = host::FontReporter::Page;
         }
         if let Some((of, resized)) = snapshot_done {
             println!(

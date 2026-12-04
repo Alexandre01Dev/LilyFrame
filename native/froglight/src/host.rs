@@ -38,13 +38,58 @@ pub struct EngineHost<'a> {
     pub texture_bytes: usize,
     /// The web view module, when the project turned it on: the iframes it shows.
     pub webviews: Option<crate::webview::WebViews>,
-    /// Two views drawn each frame (the start-up snapshot over the page starting under it): no face given back, as each
-    /// view reports only its own and would give back the other's, made again (its glyphs rasterized again) at once.
-    pub keep_fonts: bool,
+    /// Which view draws now (`FontReporter`). Several views may be drawn each frame (the start-up snapshot over the page
+    /// starting under it, the inspector beside the page, an app's WebContentsViews); each reports only its own faces,
+    /// and only when they change, so each report is kept under the view that made it and a face is given back only when
+    /// none of them draws it. (Before, two views kept every face ever drawn: 743 faces, 300 MB, F12 open on Sources.)
+    pub font_reporter: FontReporter,
+    /// The faces each view drawn reported last (`fonts_in_use`'s keys).
+    font_reports: HashMap<FontReporter, std::collections::HashSet<(String, u32)>>,
     /// The faces loaded that the last frames did not draw, since when (`fonts_in_use`).
     unused_since: HashMap<(String, u32), std::time::Instant>,
     /// The faces the engine did not load, each said once (`font`).
     not_loaded: std::collections::HashSet<String>,
+}
+
+/// The pixels of the atlas pages `glyphs` are on, at device scale `s`: each page once, its size the largest a glyph
+/// of it gives (its pixels over its share of the page's texels), at most 16,384 a side.
+fn atlas_pixels<'g>(glyphs: impl Iterator<Item = &'g Glyph>, s: f64) -> f64 {
+    let mut pages: HashMap<u32, (f64, f64)> = HashMap::new();
+    for g in glyphs {
+        if g.width <= 0.0 || g.height <= 0.0 || g.uv.w <= 0.0 || g.uv.h <= 0.0 {
+            continue;
+        }
+        let w = (f64::from(g.width) * s / f64::from(g.uv.w)).round().min(16_384.0);
+        let h = (f64::from(g.height) * s / f64::from(g.uv.h)).round().min(16_384.0);
+        let page = pages.entry(g.texture).or_insert((0.0, 0.0));
+        *page = (page.0.max(w), page.1.max(h));
+    }
+    pages.values().map(|(w, h)| w * h).sum()
+}
+
+/// The faces each view drawn reported last, `reported` now `reporter`'s: their union, the faces to keep
+/// (`EngineHost::faces_kept`).
+fn faces_kept(
+    reports: &mut HashMap<FontReporter, std::collections::HashSet<(String, u32)>>,
+    reporter: FontReporter,
+    reported: std::collections::HashSet<(String, u32)>,
+) -> std::collections::HashSet<(String, u32)> {
+    let entry = reports.entry(reporter).or_default();
+    if reporter == FontReporter::ViewPages {
+        entry.extend(reported);
+    } else {
+        *entry = reported;
+    }
+    reports.values().flatten().cloned().collect()
+}
+
+/// A view that draws with the host's faces in a frame (`EngineHost::font_reporter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontReporter {
+    Page,
+    Snapshot,
+    ViewPages,
+    Inspector,
 }
 
 impl<'a> EngineHost<'a> {
@@ -65,7 +110,8 @@ impl<'a> EngineHost<'a> {
             images,
             texture_bytes: 0,
             webviews: None,
-            keep_fonts: false,
+            font_reporter: FontReporter::Page,
+            font_reports: HashMap::new(),
             unused_since: HashMap::new(),
             not_loaded: std::collections::HashSet::new(),
         }
@@ -406,23 +452,33 @@ impl EngineHost<'_> {
         self.gray_glyphs.retain(|(font, _, _), _| live.contains(font));
     }
 
-    /// An estimate of what the glyphs rasterized hold in the engine's atlases: each one's pixels at the device scale,
-    /// four bytes each (the engine reports no atlas size). For the memory budget.
+    /// What the glyphs rasterized hold in the engine's atlases, for the memory budget: the atlas pages they are on, each
+    /// counted whole once, four bytes a pixel (the engine reports no atlas size: a page's is a glyph's pixels over its
+    /// share of the page's texels); at least the glyphs' own pixels. (The glyphs alone said 0.3 MB of 5.25 MB of pages.)
     pub fn glyph_bytes(&self) -> u64 {
         let s = f64::from(self.scale.max(1.0));
-        let px = |g: &Option<Glyph>| g.map_or(0.0, |g| (f64::from(g.width) * s).ceil() * (f64::from(g.height) * s).ceil());
-        let pixels: f64 = self.glyphs.values().map(px).sum::<f64>()
-            + self.offset_glyphs.values().map(px).sum::<f64>()
-            + self.gray_glyphs.values().map(px).sum::<f64>();
-        (pixels * 4.0) as u64
+        let all = || self.glyphs.values().chain(self.offset_glyphs.values()).chain(self.gray_glyphs.values()).flatten();
+        let px = |g: &Glyph| (f64::from(g.width) * s).ceil() * (f64::from(g.height) * s).ceil();
+        let glyphs: f64 = all().map(px).sum();
+        (atlas_pixels(all(), s).max(glyphs) * 4.0) as u64
+    }
+
+    /// The faces to keep after `reported`, the faces the view drawing now reported: those of every view drawn, as each
+    /// reported them last (kept with one view too: the page's are known when the inspector opens). The WebContentsViews'
+    /// pages report under one name, so theirs add up while they are shown.
+    fn faces_kept(&mut self, reported: std::collections::HashSet<(String, u32)>) -> std::collections::HashSet<(String, u32)> {
+        faces_kept(&mut self.font_reports, self.font_reporter, reported)
+    }
+
+    /// The views drawn in this frame: the reports of the others forgotten (their faces given back ten seconds on, as
+    /// any face no view draws).
+    pub fn font_reporters_drawn(&mut self, drawn: &[FontReporter]) {
+        self.font_reports.retain(|r, _| drawn.contains(r));
     }
 
     /// The memory budget's releaser: the faces the last frames did not draw given back now, without the ten seconds
     /// `fonts_in_use` waits (they are loaded and rasterized again when drawn). Returns the glyph bytes given back.
     pub fn release_unused_faces(&mut self) -> u64 {
-        if self.keep_fonts {
-            return 0;
-        }
         let Some(unload) = self.e.optional.font_unload else { return 0 };
         let before = self.glyph_bytes();
         let gone: Vec<(String, u32)> = self.unused_since.keys().cloned().collect();
@@ -444,13 +500,11 @@ impl EngineHost<'_> {
 
 impl Host for EngineHost<'_> {
     fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
-        if self.keep_fonts {
-            return;
-        }
         let Some(unload) = self.e.optional.font_unload else { return };
         // The keys `font` makes for them.
-        let keep: std::collections::HashSet<(String, u32)> =
+        let reported: std::collections::HashSet<(String, u32)> =
             fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
+        let keep = self.faces_kept(reported);
         // A face given back only after ten seconds without being drawn: one a tooltip or a hover draws now and then was
         // made again each time, its glyphs rasterized again and its atlas page made again.
         let now = std::time::Instant::now();
@@ -874,5 +928,67 @@ mod collection_face_tests {
         }
         lines.sort();
         assert_eq!(lines.iter().map(|l| l.1).collect::<Vec<_>>(), [12, 7, 11], "Plain Cambria, Georgia, Bold Cambria: {lines:?}");
+    }
+}
+
+#[cfg(test)]
+mod atlas_tests {
+    use lilyframe_host::draw::Rect;
+    use lilyframe_host::view::Glyph;
+
+    fn glyph(texture: u32, w: f32, h: f32, uv: Rect) -> Glyph {
+        Glyph { texture, width: w, height: h, bearing_x: 0.0, bearing_y: 0.0, uv }
+    }
+
+    #[test]
+    fn each_atlas_page_is_counted_whole_once() {
+        // Two glyphs on a 1,024 x 512 page, one on a 256 x 256 page, one empty: the pages' pixels, not the glyphs'.
+        let gs = [
+            glyph(1, 8.0, 16.0, Rect::new(0.0, 0.0, 8.0 / 1024.0, 16.0 / 512.0)),
+            glyph(1, 10.0, 12.0, Rect::new(0.5, 0.5, 10.0 / 1024.0, 12.0 / 512.0)),
+            glyph(2, 16.0, 16.0, Rect::new(0.0, 0.0, 16.0 / 256.0, 16.0 / 256.0)),
+            glyph(3, 0.0, 0.0, Rect::new(0.0, 0.0, 0.0, 0.0)),
+        ];
+        assert_eq!(super::atlas_pixels(gs.iter(), 1.0), 1024.0 * 512.0 + 256.0 * 256.0);
+        // At device scale 2 the glyphs' logical pixels are twice as many device pixels: the same pages at twice the size.
+        let gs2 = [glyph(1, 4.0, 8.0, Rect::new(0.0, 0.0, 8.0 / 1024.0, 16.0 / 512.0))];
+        assert_eq!(super::atlas_pixels(gs2.iter(), 2.0), 1024.0 * 512.0);
+    }
+}
+
+#[cfg(test)]
+mod font_report_tests {
+    use std::collections::{HashMap, HashSet};
+
+    use super::{FontReporter as R, faces_kept};
+
+    fn faces(names: &[&str]) -> HashSet<(String, u32)> {
+        names.iter().map(|n| (n.to_string(), 16)).collect()
+    }
+
+    fn sorted(s: HashSet<(String, u32)>) -> Vec<String> {
+        let mut v: Vec<String> = s.into_iter().map(|(n, _)| n).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_face_is_kept_while_any_view_drawn_draws_it() {
+        let mut reports = HashMap::new();
+        assert_eq!(sorted(faces_kept(&mut reports, R::Page, faces(&["page"]))), ["page"]);
+        // The inspector opens and reports its own: the page's, reported before, still kept.
+        assert_eq!(sorted(faces_kept(&mut reports, R::Inspector, faces(&["mono", "ui"]))), ["mono", "page", "ui"]);
+        // The inspector draws other faces: the one it no longer draws is not kept.
+        assert_eq!(sorted(faces_kept(&mut reports, R::Inspector, faces(&["ui"]))), ["page", "ui"]);
+        // The inspector closed: its report forgotten.
+        reports.retain(|r, _| [R::Page].contains(r));
+        assert_eq!(sorted(faces_kept(&mut reports, R::Page, faces(&["page"]))), ["page"]);
+    }
+
+    #[test]
+    fn the_views_pages_reports_add_up() {
+        let mut reports = HashMap::new();
+        faces_kept(&mut reports, R::ViewPages, faces(&["a"]));
+        assert_eq!(sorted(faces_kept(&mut reports, R::ViewPages, faces(&["b"]))), ["a", "b"]);
     }
 }

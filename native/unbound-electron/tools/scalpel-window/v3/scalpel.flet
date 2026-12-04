@@ -638,12 +638,17 @@ fun edge(v: Int, inward: Int): String {
 /// can be is left out, more below 400; lower than 440 the asides go.
 fun place(id: String, style: String, w: Int, h: Int) {
     const z = byId("z" + id);
-    if (drawn.get("z" + id + "-style", "") != style) {
-        drawn.set("z" + id + "-style", style);
-        z.setAttribute("style", style);
+    // (While a divider is dragged the panes follow the pointer, a frame each: no transition, written in the pane's
+    // own style, which each step rewrites anyway; and their size classes wait for the release, so a pane crossing
+    // 820 or 600 px is not restyled whole at each crossing.)
+    var own = style;
+    if (dragging) { own = style + ";transition:none"; }
+    if (drawn.get("z" + id + "-style", "") != own) {
+        drawn.set("z" + id + "-style", own);
+        z.setAttribute("style", own);
     }
     const classes = sizeClasses(w, h);
-    if (drawn.get("z" + id + "-size", "") != classes) {
+    if (!dragging && drawn.get("z" + id + "-size", "") != classes) {
         drawn.set("z" + id + "-size", classes);
         z.classList.toggle("narrow", w < 820);
         z.classList.toggle("compact", w < 600);
@@ -690,8 +695,17 @@ var dragY = 0;
 var dragW = 0;
 var dragH = 0;
 var dragRatio = -1;
+var dragX0 = 0;
+var dragY0 = 0;
+var dragShown = false;
 
-fun dragStart(g: Element) {
+/// The window's cover during a drag (`row`, `column` or `move` for its cursor; "" hides it).
+fun shield(kind: String) {
+    const s = document.getElementById("shield");
+    if (s != null && s.className != kind) { s.className = kind; }
+}
+
+fun dragStart(g: Element, x: Int, y: Int) {
     const b = pieces(attrOf(g, "data-box"), ",");
     if (b.length != 4) { return; }
     dragging = true;
@@ -702,13 +716,21 @@ fun dragStart(g: Element) {
     dragW = digitsOf(b[2]);
     dragH = digitsOf(b[3]);
     dragRatio = -1;
+    dragX0 = x;
+    dragY0 = y;
+    dragShown = false;
     g.classList.add("dragging");
-    document.body.classList.add("dragging");
-    if (dragRow) { document.body.classList.add("drag-row"); } else { document.body.classList.add("drag-column"); }
 }
 
 /// The pointer at (x, y) in the viewport: the split's share there, laid out at once.
 fun dragTo(x: Int, y: Int) {
+    // (The cover once the pointer has really moved: a click or a double-click stays on the divider.)
+    const dx = x - dragX0;
+    const dy = y - dragY0;
+    if (!dragShown && dx * dx + dy * dy >= MOVE_SLOP * MOVE_SLOP) {
+        dragShown = true;
+        if (dragRow) { shield("row"); } else { shield("column"); }
+    }
     var r = 0;
     if (dragRow) {
         if (dragW <= 0) { return; }
@@ -727,9 +749,8 @@ fun dragTo(x: Int, y: Int) {
 
 fun dragEnd() {
     dragging = false;
-    document.body.classList.remove("dragging");
-    document.body.classList.remove("drag-row");
-    document.body.classList.remove("drag-column");
+    dragShown = false;
+    shield("");
     if (dragRatio >= 0) { sendTiles("\"op\":\"resize\",\"path\":" + json.quote(dragPath) + ",\"ratio\":" + trimFixed(dragRatio, 9)); }
     relayout();
 }
@@ -854,7 +875,7 @@ fun moveTo(x: Int, y: Int) {
         if (sw < s) { s = sw; }
         if (sh < s) { s = sh; }
         moveScale = s;
-        document.body.classList.add("moving");
+        shield("move");
         lift(movePane);
     }
     moveAtX = x;
@@ -1050,7 +1071,7 @@ fun moveEnd(cancel: Bool) {
     const started = moveStarted;
     moving = false;
     moveStarted = false;
-    document.body.classList.remove("moving");
+    shield("");
     const d = document.getElementById("drop");
     if (d != null) { d.className = ""; }
     if (!started) { return; }
@@ -1107,7 +1128,7 @@ fun onPointerDown(e: Event) {
     const g = target.closest(".gutter");
     if (g != null) {
         e.preventDefault();
-        dragStart(g);
+        dragStart(g, e.clientX, e.clientY);
     }
 }
 
@@ -2416,18 +2437,23 @@ fun drawTree(pane: String, main: Element, t: Json) {
     }
     const card = byId("z" + pane + "-rows");
     if (changed(key + "/cards", cards)) {
-        // (The cards above the rows: drawn again, the rows kept.)
+        // (The cards above the rows: each made again, then the one shown changed in place to show it, the rows kept. A
+        // sample changes their figures, rarely their shape: the page then changes a few texts, not some 640 nodes.)
         const n = digitsOf(drawn.get(key + "/ncards", "0"));
         const old = main.children;
-        for (i in 0..n) {
-            if (i < old.length) { old[i].remove(); }
+        const fresh = cardsOf(t, memory);
+        if (n == fresh.length && n < old.length) {
+            // (A card whose shape changed, a line more in Frames say, is put whole in place of the one shown.)
+            for (i in 0..n) {
+                if (!morph(old[i], fresh[i])) { old[i].replaceWith(fresh[i]); }
+            }
+        } else {
+            for (i in 0..n) {
+                if (i < old.length) { old[i].remove(); }
+            }
+            for (c in fresh) { main.insertBefore(c, card); }
         }
-        var count = 0;
-        for (c in cardsOf(t, memory)) {
-            main.insertBefore(c, card);
-            count += 1;
-        }
-        drawn.set(key + "/ncards", str(count));
+        drawn.set(key + "/ncards", str(fresh.length));
     }
     const shown = card.children;
     var i = 0;
@@ -2442,6 +2468,39 @@ fun drawTree(pane: String, main: Element, t: Json) {
         }
         i += 1;
     }
+}
+
+/// The attributes this file sets on what it draws (its `setAttribute`s, `hidden`): `morph` makes them the same.
+var MORPHED: List<String> = ["style", "title", "role", "lang", "disabled", "hidden", "d", "aria-checked", "aria-expanded",
+    "data-key", "data-id", "data-pid", "data-pidgo", "data-pick", "data-back", "data-depth", "data-measure", "data-lang",
+    "data-theme", "data-pane", "data-zone", "data-zclose", "data-zgrip", "data-unbound"];
+
+/// `old` changed in place to show what `fresh` shows: its class, the attributes this file sets, the text of its
+/// elements without children, and so on down. False when it cannot be (another element, another number of children, a
+/// control, a text beside children that changed), anywhere down: the caller then puts all of `fresh` in its place, which
+/// this left whole (it takes nothing out of `fresh`).
+fun morph(old: Element, fresh: Element): Bool {
+    if (old.tagName != fresh.tagName) { return false; }
+    const tag = fresh.tagName;
+    if (tag == "INPUT" || tag == "SELECT" || tag == "TEXTAREA" || tag == "OPTION") { return false; }
+    const was = old.children;
+    const now = fresh.children;
+    if (was.length != now.length) { return false; }
+    const text = fresh.textContent;
+    if (old.className != fresh.className) { old.className = fresh.className; }
+    for (name in MORPHED) {
+        if (fresh.hasAttribute(name)) { setAttr(old, name, attrOf(fresh, name)); }
+        else if (old.hasAttribute(name)) { old.removeAttribute(name); }
+    }
+    if (now.length == 0) {
+        if (old.textContent != text) { old.textContent = text; }
+        return true;
+    }
+    for (i in 0..now.length) {
+        if (!morph(was[i], now[i])) { return false; }
+    }
+    // (A text beside the children, as a card's title beside its note: one that changed is not reached above.)
+    return old.textContent == text;
 }
 
 fun countOf(text: String): Int {

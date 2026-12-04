@@ -257,7 +257,10 @@
     }
     view.innerHTML = '<div class="code-host"></div>';
     const host = $('.code-host', view);
-    const { total } = K.codeView(host, r.text, { lang: K.langOf(r.mime, path), max: 3000 });
+    // 400 lines at a time: every line shown is laid out and kept by the inspector's page (scalpel.flet's 2,995 lines
+    // whole took the inspector's window from 91 to over 300 MB with the faces they kept); a line to reveal, and 50 after.
+    const reveal = src.reveal && src.reveal.key === key ? src.reveal.line + 50 : 0;
+    const { total } = K.codeView(host, r.text, { lang: K.langOf(r.mime, path), max: 400, first: reveal });
     status.innerHTML = `<b>${total}</b> line${total === 1 ? '' : 's'}<span class="sep">│</span><b>${K.bytes(r.size)}</b><span class="sep">│</span>${esc(r.mime)}` +
       (r.truncated ? '<span class="sep">│</span><span class="warn-text">only its start is shown</span>' : '');
     if (src.reveal && src.reveal.key === key) {

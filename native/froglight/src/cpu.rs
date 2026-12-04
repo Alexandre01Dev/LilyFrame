@@ -13,18 +13,21 @@
 //! (drawn solid), the halo of mode 3, colour glyphs (emoji), video and canvases on the GPU, web views. Input: the mouse's
 //! buttons, its moves and wheel, and characters typed; scripted steps --click, --move, --wheel-at, --wait and --shot; --capture.
 //!
+//! A frame changed is drawn again only where its quads differ from those its pixels show: the tiles of 32 px they touch
+//! (damage.rs), and only those are shown again. FROGLIGHT_CPU_FULL=1 draws each frame whole.
+//!
 //! A prototype behind a flag: what it measures is in the branch's report (perf/froglight-idle-memory).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, Rect};
+use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, Rect, Shape};
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::session::Input;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
-use lilyframe_host::{Pointer, PointerKind};
+use lilyframe_host::{Pointer, PointerKind, keys};
 
 use crate::{Args, Step, js, sys};
 
@@ -308,30 +311,44 @@ struct Raster<'a> {
     host: &'a CpuHost,
     scale: f32,
     rows: &'static [[u8; 256]; 8],
+    /// Rectangles' cores filled a run of pixels at once (false: pixel by pixel, to check that they are the same).
+    runs: bool,
 }
 
-impl Raster<'_> {
-    fn item(&self, frame: &mut Frame, item: &Item) {
+/// Where a quad lands: what `Raster::item` needs to paint it, and the pixels it may touch.
+struct Cover<'b> {
+    shape: Option<&'b Shape>,
+    tex: Option<&'b Tex>,
+    /// The matrix's inverse (local device pixels from screen ones), its translation in device pixels, the matrix.
+    inverse: Option<([f32; 4], (f32, f32), [f32; 6])>,
+    /// The quad drawn, local device pixels.
+    quad: (f32, f32, f32, f32),
+    /// The item's rectangle, device pixels.
+    rect: (f32, f32, f32, f32),
+    round_clip: Option<((f32, f32), (f32, f32), [f32; 4])>,
+    /// The pixels it may touch: `[x0, y0, x1, y1)`, in the frame, not empty.
+    area: [i32; 4],
+}
+
+impl<'a> Raster<'a> {
+    /// Where the item lands in a frame `w` by `h`, None where it draws nothing (off the frame, cut away, its texture or
+    /// shape gone).
+    fn cover(&self, item: &Item, w: i32, h: i32) -> Option<Cover<'a>> {
         let s = self.scale;
         let kind = item.kind;
         let shape = if kind == ItemKind::Shape { (item.texture as usize).checked_sub(1).and_then(|i| self.list.shapes.get(i)) } else { None };
         if kind == ItemKind::Shape && shape.is_none() {
-            return;
+            return None;
         }
         let tex = match kind {
-            ItemKind::Image | ItemKind::Glyph => match self.host.textures.get(&item.texture) {
-                Some(t) => Some(t),
-                None => return,
-            },
+            ItemKind::Image | ItemKind::Glyph => Some(self.host.textures.get(&item.texture)?),
             ItemKind::Shape => shape.filter(|sh| sh.is_cut() && sh.image != 0).and_then(|sh| self.host.textures.get(&sh.image)),
             ItemKind::Rect | ItemKind::Ring => None,
-            _ => return,
+            _ => return None,
         };
         let sdf = matches!(kind, ItemKind::Rect | ItemKind::Ring | ItemKind::Shape);
         let r = item.rect;
         let (rx0, ry0, rx1, ry1) = (r.x * s, r.y * s, (r.x + r.w) * s, (r.y + r.h) * s);
-        let (cx, cy) = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5);
-        let (hw, hh) = ((rx1 - rx0) * 0.5, (ry1 - ry0) * 0.5);
         // The quad drawn (local device pixels): the item's, a shape's part of it, grown under a matrix for its edges.
         let (mut qx0, mut qy0, mut qx1, mut qy1) = (rx0, ry0, rx1, ry1);
         let matrix = if item.matrix > 0 { self.list.matrices.get(item.matrix as usize - 1).copied() } else { None };
@@ -352,7 +369,7 @@ impl Raster<'_> {
             Some(m) => {
                 let det = m[0] * m[3] - m[1] * m[2];
                 if det.abs() < 1e-12 {
-                    return;
+                    return None;
                 }
                 // (m maps (x, y) to (m0 x + m2 y + m4, m1 x + m3 y + m5): local x = (m3 dx - m2 dy) / det, local
                 // y = (-m1 dx + m0 dy) / det.)
@@ -375,7 +392,7 @@ impl Raster<'_> {
         };
         let mut round_clip = None;
         if item.clip >= 0 {
-            let Some(c) = self.list.clips.get(item.clip as usize) else { return };
+            let c = self.list.clips.get(item.clip as usize)?;
             let left = f64::from((c.x * s).floor());
             let top = f64::from((c.y * s).floor());
             let right = left + f64::from((c.w * s).ceil());
@@ -394,10 +411,56 @@ impl Raster<'_> {
             }
         }
         let (bx0, by0) = (bx0.max(0.0) as i32, by0.max(0.0) as i32);
-        let (bx1, by1) = (bx1.min(frame.w as f32) as i32, by1.min(frame.h as f32) as i32);
+        let (bx1, by1) = (bx1.min(w as f32) as i32, by1.min(h as f32) as i32);
+        if bx1 <= bx0 || by1 <= by0 {
+            return None;
+        }
+        Some(Cover { shape, tex, inverse, quad: (qx0, qy0, qx1, qy1), rect: (rx0, ry0, rx1, ry1), round_clip, area: [bx0, by0, bx1, by1] })
+    }
+
+    /// What the item paints, as a number: its bytes, with its clip's rounded corners, its matrix and its shape in place
+    /// of their indices (a clip pushed before it moves no pixel of it). The clip's rectangle is in the item's area (its
+    /// scissor), not in the number. A texture's number is never given twice (`CpuHost::add`), so its pixels are its
+    /// number; an image or glyph whose texture is gone has no area at all.
+    fn key(&self, item: &Item) -> u64 {
+        let mut plain = *item;
+        plain.clip = -1;
+        plain.matrix = 0;
+        let mut k = crate::damage::Key::new();
+        let shape = if item.kind == ItemKind::Shape { (item.texture as usize).checked_sub(1).and_then(|i| self.list.shapes.get(i)) } else { None };
+        if item.kind == ItemKind::Shape {
+            plain.texture = 0;
+        }
+        k.eat_plain(&plain);
+        if item.clip >= 0
+            && let Some(r) = self.list.clip_rounds.get(item.clip as usize)
+        {
+            k.eat_plain(r);
+        }
+        if item.matrix > 0
+            && let Some(m) = self.list.matrices.get(item.matrix as usize - 1)
+        {
+            k.eat_plain(m);
+        }
+        if let Some(sh) = shape {
+            k.eat_plain(sh);
+        }
+        k.done()
+    }
+
+    /// The item painted, its pixels cut to `scissor` (`[x0, y0, x1, y1)`).
+    fn item(&self, frame: &mut Frame, item: &Item, scissor: [i32; 4]) {
+        let Some(cover) = self.cover(item, frame.w, frame.h) else { return };
+        let [bx0, by0, bx1, by1] = cover.area;
+        let (bx0, by0, bx1, by1) = (bx0.max(scissor[0]), by0.max(scissor[1]), bx1.min(scissor[2]), by1.min(scissor[3]));
         if bx1 <= bx0 || by1 <= by0 {
             return;
         }
+        let Cover { shape, tex, inverse, quad: (qx0, qy0, qx1, qy1), rect: (rx0, ry0, rx1, ry1), round_clip, area: _ } = cover;
+        let s = self.scale;
+        let kind = item.kind;
+        let (cx, cy) = ((rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5);
+        let (hw, hh) = ((rx1 - rx0) * 0.5, (ry1 - ry0) * 0.5);
         let color = unpack(item.rgba);
         let upp = match inverse {
             Some((inv, _, _)) => (inv[0] * inv[0] + inv[1] * inv[1]).sqrt().max(1e-6),
@@ -425,7 +488,36 @@ impl Raster<'_> {
         });
         for py in by0..by1 {
             let row = &mut frame.px[(py * frame.w) as usize..((py + 1) * frame.w) as usize];
-            for px in bx0..bx1 {
+            // A rectangle's core on this row is one run of pixels (its distance from the centre across at most a bound):
+            // found from each end by the core's own test, filled at once; the pixels either side of it, one by one.
+            let (mut run0, mut run1) = (bx1, bx1);
+            if let Some((r, opaque, rgb)) = core.filter(|_| self.runs) {
+                let ay = (py as f32 + 0.5 - cy).abs();
+                let inside = |px: i32| {
+                    let ax = (px as f32 + 0.5 - cx).abs();
+                    (ay <= hh - r - 0.5 && ax <= hw - 0.5) || (ay <= hh - 0.5 && ax <= hw - r - 0.5)
+                };
+                let mut a = bx0;
+                while a < bx1 && !inside(a) {
+                    a += 1;
+                }
+                let mut b = bx1;
+                while b > a && !inside(b - 1) {
+                    b -= 1;
+                }
+                if a < b {
+                    let run = &mut row[a as usize..b as usize];
+                    if opaque {
+                        run.fill(rgb);
+                    } else if color[3] > 0.001 {
+                        for dst in run {
+                            blend(dst, [color[0], color[1], color[2]], color[3]);
+                        }
+                    }
+                    (run0, run1) = (a, b);
+                }
+            }
+            for px in (bx0..run0).chain(run1..bx1) {
                 let (sx, sy) = (px as f32 + 0.5, py as f32 + 0.5);
                 let (lx, ly) = match inverse {
                     None => (sx, sy),
@@ -577,9 +669,51 @@ impl Raster<'_> {
         }
     }
 
-    /// The list drawn over a white frame: layers folded into their items (alpha, colour matrix), a mask's items left out.
+    /// The list drawn into a frame whose pixels show the items marked `before` (None: not known, all of it drawn): the
+    /// tiles where the two differ drawn again (damage.rs). Gives the rectangles drawn and the list's marks.
+    fn redraw(&self, frame: &mut Frame, before: Option<&[crate::damage::Mark]>) -> (Vec<[i32; 4]>, Vec<crate::damage::Mark>) {
+        let items = self.folded();
+        let areas: Vec<Option<[i32; 4]>> = items.iter().map(|i| self.cover(i, frame.w, frame.h).map(|c| c.area)).collect();
+        let marks: Vec<crate::damage::Mark> =
+            items.iter().zip(&areas).filter_map(|(i, a)| a.map(|area| crate::damage::Mark { key: self.key(i), area })).collect();
+        let rects = match before.and_then(|b| crate::damage::changed(b, &marks)) {
+            Some(changed) => crate::damage::tiles(&changed, frame.w, frame.h),
+            None => vec![[0, 0, frame.w, frame.h]],
+        };
+        for r in &rects {
+            self.draw_in(frame, &items, &areas, *r);
+        }
+        (rects, marks)
+    }
+
+    /// The list drawn over a white frame, all of it.
     fn draw(&self, frame: &mut Frame) {
-        frame.px.fill(0x00FF_FFFF);
+        let items = self.folded();
+        let areas: Vec<Option<[i32; 4]>> = items.iter().map(|i| self.cover(i, frame.w, frame.h).map(|c| c.area)).collect();
+        self.draw_in(frame, &items, &areas, [0, 0, frame.w, frame.h]);
+    }
+
+    /// The items drawn again in `rect` (`[x0, y0, x1, y1)`), over white: those whose area (`areas`, by the same index)
+    /// reaches it, cut to it.
+    fn draw_in(&self, frame: &mut Frame, items: &[Item], areas: &[Option<[i32; 4]>], rect: [i32; 4]) {
+        let [x0, y0, x1, y1] = [rect[0].max(0), rect[1].max(0), rect[2].min(frame.w), rect[3].min(frame.h)];
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        for y in y0..y1 {
+            frame.px[(y * frame.w + x0) as usize..(y * frame.w + x1) as usize].fill(0x00FF_FFFF);
+        }
+        let rect = [x0, y0, x1, y1];
+        for (item, area) in items.iter().zip(areas) {
+            if area.is_some_and(|a| crate::damage::overlap(&a, &rect)) {
+                self.item(frame, item, rect);
+            }
+        }
+    }
+
+    /// The items as drawn, in order: layers folded into their items (alpha, colour matrix), a mask's items left out.
+    fn folded(&self) -> Vec<Item> {
+        let mut out = Vec::with_capacity(self.list.items.len());
         let list = self.list;
         let mut fold = 1.0f32;
         let mut filter: Option<ColorMatrix> = None;
@@ -629,12 +763,12 @@ impl Raster<'_> {
                     Some(m) if item.kind != ItemKind::Image => m.apply(item.rgba),
                     _ => item.rgba,
                 };
-                let faded = Item { rgba: if fold < 1.0 { fade(rgba, fold) } else { rgba }, ..*item };
-                self.item(frame, &faded);
+                out.push(Item { rgba: if fold < 1.0 { fade(rgba, fold) } else { rgba }, ..*item });
             } else {
-                self.item(frame, item);
+                out.push(*item);
             }
         }
+        out
     }
 }
 
@@ -693,6 +827,8 @@ mod win {
         pub inc_update: i32,
         pub reserved: [u8; 32],
     }
+    // (GetWindowRect: sys.rs declares it with its own RECT, the same layout.)
+    #[allow(clashing_extern_declarations)]
     #[link(name = "user32")]
     unsafe extern "system" {
         pub fn RegisterClassExW(c: *const WndClassExW) -> u16;
@@ -725,6 +861,23 @@ mod win {
         pub fn AdjustWindowRectExForDpi(r: *mut [i32; 4], style: u32, menu: i32, ex: u32, dpi: u32) -> i32;
         pub fn SetWindowPos(h: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, cy: i32, flags: u32) -> i32;
         pub fn LoadCursorW(i: *mut c_void, name: *const u16) -> *mut c_void;
+        pub fn GetKeyState(vk: i32) -> i16;
+        pub fn ScreenToClient(h: Hwnd, p: *mut [i32; 2]) -> i32;
+        pub fn GetWindowRect(h: Hwnd, r: *mut [i32; 4]) -> i32;
+        pub fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+        pub fn IsZoomed(h: Hwnd) -> i32;
+        pub fn SetCapture(h: Hwnd) -> Hwnd;
+        pub fn ReleaseCapture() -> i32;
+        pub fn GetCapture() -> Hwnd;
+        pub fn PostMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> i32;
+        pub fn TrackMouseEvent(t: *mut TrackMouseEvent) -> i32;
+    }
+    #[repr(C)]
+    pub struct TrackMouseEvent {
+        pub size: u32,
+        pub flags: u32,
+        pub hwnd: Hwnd,
+        pub hover_time: u32,
     }
     #[link(name = "gdi32")]
     unsafe extern "system" {
@@ -749,8 +902,72 @@ mod win {
     }
 }
 
+/// A Windows virtual key as GLFW names it (glfw's win32_init.c `createKeyTables`, which goes by scan code; this goes by
+/// the virtual key, the same on a US layout), or None for one GLFW has no name for.
+fn glfw_key(vk: usize) -> Option<i32> {
+    Some(match vk {
+        0x30..=0x39 | 0x41..=0x5A => vk as i32,
+        0x20 => keys::SPACE,
+        0x0D => keys::ENTER,
+        0x1B => keys::ESCAPE,
+        0x09 => keys::TAB,
+        0x08 => keys::BACKSPACE,
+        0x2D => 260,
+        0x2E => keys::DELETE,
+        0x27 => keys::RIGHT,
+        0x25 => keys::LEFT,
+        0x28 => keys::DOWN,
+        0x26 => keys::UP,
+        0x21 => keys::PAGE_UP,
+        0x22 => keys::PAGE_DOWN,
+        0x24 => keys::HOME,
+        0x23 => keys::END,
+        0x70..=0x87 => 290 + (vk as i32 - 0x70),
+        0x60..=0x69 => 320 + (vk as i32 - 0x60),
+        0xBA => 59,
+        0xBB => 61,
+        0xBC => 44,
+        0xBD => 45,
+        0xBE => 46,
+        0xBF => 47,
+        0xC0 => 96,
+        0xDB => 91,
+        0xDC => 92,
+        0xDD => 93,
+        0xDE => 39,
+        0x10 => 340,
+        0x11 => 341,
+        0x12 => 342,
+        0x5B => 343,
+        0x5C => 347,
+        _ => return None,
+    })
+}
+
+/// The modifiers held now, as GLFW's (Shift, Control, Alt, Super).
+fn held_mods() -> i32 {
+    // SAFETY: GetKeyState reads this thread's keyboard state.
+    let down = |vk: i32| unsafe { win::GetKeyState(vk) } < 0;
+    let mut mods = 0;
+    if down(0x10) {
+        mods |= keys::MOD_SHIFT;
+    }
+    if down(0x11) {
+        mods |= keys::MOD_CONTROL;
+    }
+    if down(0x12) {
+        mods |= keys::MOD_ALT;
+    }
+    if down(0x5B) || down(0x5C) {
+        mods |= keys::MOD_SUPER;
+    }
+    mods
+}
+
 enum Event {
     Pointer(PointerKind, f32, f32, u32, f32),
+    /// A key (GLFW's key, action and modifiers).
+    Key(i32, i32, i32),
     Char(u32),
     Size(i32, i32),
     Dpi(f32),
@@ -769,9 +986,271 @@ fn push(e: Event) {
     EVENTS.with(|q| q.borrow_mut().push(e));
 }
 
+/// The page's title bar as the window's (an app's or an Electron window's Window Controls Overlay), as the engine's
+/// window has it (FrogEngine's engine_window_chrome.cpp, `FrogChromeProc`): the window keeps its styles (snap,
+/// maximise, the system menu) and loses its frame in WM_NCCALCSIZE; WM_NCHITTEST answers the page's regions (its
+/// buttons, its drag regions) and puts the resize edges back; the buttons' presses are taken here (the default handling
+/// would paint Windows 95's over the page's) and run on their release, their hover and pressed states kept for the page
+/// to draw them.
+#[derive(Default)]
+struct Chrome {
+    framed: bool,
+    /// The regions in client pixels and their kinds (`TitleRegion::kind`: 0 no drag, 1 drag, 2 minimise, 3 maximise,
+    /// 4 close).
+    regions: Vec<([f32; 4], u8)>,
+    hovered: u8,
+    pressed: u8,
+    tracking: bool,
+}
+
+thread_local! {
+    static CHROME: RefCell<Chrome> = RefCell::new(Chrome::default());
+}
+
+const HTCLIENT: isize = 1;
+const HTCAPTION: isize = 2;
+const HTMINBUTTON: isize = 8;
+const HTMAXBUTTON: isize = 9;
+const HTCLOSE: isize = 20;
+
+/// What the page's title bar has at a client point: a button's hit, HTCAPTION or HTCLIENT.
+fn title_hit(x: f32, y: f32) -> isize {
+    CHROME.with(|c| {
+        let c = c.borrow();
+        let inside = |r: &[f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+        if let Some((_, k)) = c.regions.iter().find(|(r, k)| *k >= 2 && inside(r)) {
+            return [HTMINBUTTON, HTMAXBUTTON, HTCLOSE][(*k as usize - 2).min(2)];
+        }
+        // The last region over the point says (a no-drag region inside a drag region takes it out).
+        let drag = c.regions.iter().filter(|(r, k)| *k <= 1 && inside(r)).last().is_some_and(|(_, k)| *k == 1);
+        if drag { HTCAPTION } else { HTCLIENT }
+    })
+}
+
+fn button_of(hit: usize) -> u8 {
+    match hit as isize {
+        HTMINBUTTON => 2,
+        HTMAXBUTTON => 3,
+        HTCLOSE => 4,
+        _ => 0,
+    }
+}
+
+fn set_hovered(h: win::Hwnd, kind: u8) {
+    let track = CHROME.with(|c| {
+        let mut c = c.borrow_mut();
+        c.hovered = kind;
+        let track = kind != 0 && !c.tracking;
+        c.tracking = kind != 0;
+        track
+    });
+    if track {
+        // TME_LEAVE | TME_NONCLIENT: WM_NCMOUSELEAVE when the pointer leaves the button.
+        let mut t = win::TrackMouseEvent { size: std::mem::size_of::<win::TrackMouseEvent>() as u32, flags: 0x12, hwnd: h, hover_time: 0 };
+        // SAFETY: a structure that lives through the call, for this thread's window.
+        unsafe { win::TrackMouseEvent(&mut t) };
+    }
+}
+
+/// A button released where it was pressed: what the system's own does (SC_MINIMIZE, SC_MAXIMIZE or SC_RESTORE,
+/// SC_CLOSE through WM_SYSCOMMAND, so its animations come along).
+fn run_button(h: win::Hwnd, kind: u8) {
+    // SAFETY: this thread's window.
+    let command = match kind {
+        2 => 0xF020,
+        4 => 0xF060,
+        _ if unsafe { win::IsZoomed(h) } != 0 => 0xF120,
+        _ => 0xF030,
+    };
+    // SAFETY: a message posted to this thread's window.
+    unsafe { win::PostMessageW(h, 0x0112, command, 0) };
+}
+
+/// The window's messages when the page's title bar is its: Some(answer) for those handled here.
+fn chrome_message(h: win::Hwnd, m: u32, w: usize, l: isize) -> Option<isize> {
+    let (framed, titled, pressed) = CHROME.with(|c| {
+        let c = c.borrow();
+        (c.framed, !c.regions.is_empty(), c.pressed)
+    });
+    if !framed {
+        return None;
+    }
+    let client = |l: isize| ((l & 0xFFFF) as i16 as f32 + 0.5, ((l >> 16) & 0xFFFF) as i16 as f32 + 0.5);
+    match m {
+        // WM_NCCALCSIZE: no frame, maximised or not (the engine measured a maximised window at the work area exactly).
+        0x0083 if w == 1 => Some(0),
+        // WM_NCHITTEST: the page's buttons first (over the top edge, as a system title bar's), then the edges, then its
+        // drag regions.
+        0x0084 => {
+            // SAFETY: the default handling, then plain reads of this thread's window.
+            unsafe {
+                let hit = win::DefWindowProcW(h, m, w, l);
+                if hit != HTCLIENT {
+                    return Some(hit);
+                }
+                let (sx, sy) = ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32);
+                let mut p = [sx, sy];
+                win::ScreenToClient(h, &mut p);
+                let title = title_hit(p[0] as f32 + 0.5, p[1] as f32 + 0.5);
+                if matches!(title, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) || win::IsZoomed(h) != 0 {
+                    return Some(title);
+                }
+                let mut r = [0; 4];
+                win::GetWindowRect(h, &mut r);
+                let dpi = win::GetDpiForWindow(h).max(96);
+                // SM_CXSIZEFRAME, SM_CYSIZEFRAME, each with SM_CXPADDEDBORDER (the invisible grab margin).
+                let pad = win::GetSystemMetricsForDpi(92, dpi);
+                let (bx, by) = (win::GetSystemMetricsForDpi(32, dpi) + pad, win::GetSystemMetricsForDpi(33, dpi) + pad);
+                let (left, right, top, bottom) = (sx < r[0] + bx, sx >= r[2] - bx, sy < r[1] + by, sy >= r[3] - by);
+                Some(match (top, bottom, left, right) {
+                    (true, _, true, _) => 13,
+                    (true, _, _, true) => 14,
+                    (_, true, true, _) => 16,
+                    (_, true, _, true) => 17,
+                    (_, _, true, _) => 10,
+                    (_, _, _, true) => 11,
+                    (true, ..) => 12,
+                    (_, true, ..) => 15,
+                    _ => title,
+                })
+            }
+        }
+        // WM_NCMOUSEMOVE: a button hovered (no system button lit up).
+        0x00A0 if titled => {
+            let kind = button_of(w);
+            set_hovered(h, kind);
+            (kind != 0).then_some(0)
+        }
+        // WM_NCMOUSELEAVE
+        0x02A2 if titled => {
+            set_hovered(h, 0);
+            None
+        }
+        // WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK on a button: captured, so the release comes here wherever it is.
+        0x00A1 | 0x00A3 if titled && button_of(w) != 0 => {
+            CHROME.with(|c| c.borrow_mut().pressed = button_of(w));
+            // SAFETY: this thread's window.
+            unsafe { win::SetCapture(h) };
+            Some(0)
+        }
+        // WM_NCLBUTTONUP
+        0x00A2 if pressed != 0 => {
+            CHROME.with(|c| c.borrow_mut().pressed = 0);
+            // SAFETY: this thread's window and capture.
+            unsafe {
+                if win::GetCapture() == h {
+                    win::ReleaseCapture();
+                }
+            }
+            if button_of(w) == pressed {
+                run_button(h, pressed);
+            }
+            Some(0)
+        }
+        // WM_MOUSEMOVE, WM_LBUTTONUP with a button pressed and captured: the button's, not the page's.
+        0x0200 | 0x0202 if pressed != 0 => {
+            let (x, y) = client(l);
+            let under = button_of(title_hit(x, y) as usize);
+            if m == 0x0200 {
+                set_hovered(h, if under == pressed { pressed } else { 0 });
+            } else {
+                CHROME.with(|c| c.borrow_mut().pressed = 0);
+                // SAFETY: this thread's capture.
+                unsafe { win::ReleaseCapture() };
+                if under == pressed {
+                    run_button(h, pressed);
+                }
+            }
+            Some(0)
+        }
+        // Into the page from a button: no longer hovered (then the page's own move).
+        0x0200 if titled => {
+            if CHROME.with(|c| c.borrow().hovered) != 0 {
+                set_hovered(h, 0);
+            }
+            None
+        }
+        // WM_CAPTURECHANGED
+        0x0215 => {
+            CHROME.with(|c| c.borrow_mut().pressed = 0);
+            None
+        }
+        // WM_NCRBUTTONDOWN, WM_NCRBUTTONUP on a button: nothing (the system menu is the caption's).
+        0x00A4 | 0x00A5 if titled && button_of(w) != 0 => Some(0),
+        _ => None,
+    }
+}
+
+/// The window's frame taken out (once): the page's title bar is the window's from now on, the client area the whole
+/// window of `w` by `h` device pixels.
+fn undecorate(h: win::Hwnd, w: i32, hh: i32) {
+    if CHROME.with(|c| std::mem::replace(&mut c.borrow_mut().framed, true)) {
+        return;
+    }
+    // SAFETY: this thread's window: SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED, at the client's size.
+    unsafe { win::SetWindowPos(h, std::ptr::null_mut(), 0, 0, w, hh, 0x0002 | 0x0004 | 0x0010 | 0x0020) };
+}
+
+/// The frame last shown (SHOWN) into `dc` at its top left; nothing while there is none.
+///
+/// # Safety
+/// `dc` is a device context valid for this call, on this thread.
+unsafe fn blit_shown(dc: *mut std::ffi::c_void) {
+    let (pixels, fw, fh) = SHOWN.with(|f| f.get());
+    if pixels == 0 {
+        return;
+    }
+    let info = win::BitmapInfoHeader {
+        size: 40,
+        width: fw,
+        height: -fh,
+        planes: 1,
+        bit_count: 32,
+        compression: 0,
+        size_image: 0,
+        x_ppm: 0,
+        y_ppm: 0,
+        clr_used: 0,
+        clr_important: 0,
+    };
+    // SAFETY: SHOWN points at the frame's fw * fh pixels, alive until the next resize resets it.
+    unsafe { win::SetDIBitsToDevice(dc, 0, 0, fw as u32, fh as u32, 0, 0, 0, fh as u32, pixels as *const std::ffi::c_void, &info, 0) };
+}
+
+/// Each frame of a window whose page has a title bar: its regions given to the window in client pixels (`scale`
+/// device pixels a CSS pixel), and the buttons' hover and pressed states, the window's maximised and focused ones
+/// given to the page. True when they changed (the frame is drawn again).
+fn sync_chrome(h: win::Hwnd, view: &mut lilyframe_host::view::View, scale: f32) -> bool {
+    let Some(app) = view.app_window.as_ref() else { return false };
+    if app.controls.is_none() {
+        return false;
+    }
+    let regions: Vec<([f32; 4], u8)> = app
+        .title_regions(view)
+        .iter()
+        .map(|r| ([r.rect.x * scale, r.rect.y * scale, r.rect.w * scale, r.rect.h * scale], r.kind))
+        .collect();
+    let (hovered, pressed) = CHROME.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.regions != regions {
+            c.regions = regions;
+        }
+        (c.hovered, c.pressed)
+    });
+    // SAFETY: plain reads of this thread's window.
+    let (maximized, active) = unsafe { (win::IsZoomed(h) != 0, win::GetForegroundWindow() == h) };
+    let Some(app) = view.app_window.as_mut() else { return false };
+    let changed = (app.hovered, app.pressed, app.maximized, app.active) != (hovered, pressed, maximized, active);
+    (app.hovered, app.pressed, app.maximized, app.active) = (hovered, pressed, maximized, active);
+    changed
+}
+
 unsafe extern "system" fn wnd_proc(h: win::Hwnd, m: u32, w: usize, l: isize) -> isize {
     let (x, y) = ((l & 0xFFFF) as i16 as f32, ((l >> 16) & 0xFFFF) as i16 as f32);
     let s = SCALE.with(|c| c.get());
+    if let Some(answer) = chrome_message(h, m, w, l) {
+        return answer;
+    }
     match m {
         0x0010 => {
             push(Event::Close);
@@ -787,27 +1266,16 @@ unsafe extern "system" fn wnd_proc(h: win::Hwnd, m: u32, w: usize, l: isize) -> 
             // SAFETY: the window's own paint, its pixels the frame kept for it.
             unsafe {
                 let dc = win::BeginPaint(h, &mut ps);
-                let (pixels, fw, fh) = SHOWN.with(|f| f.get());
-                if pixels != 0 {
-                    {
-                        let info = win::BitmapInfoHeader {
-                            size: 40,
-                            width: fw,
-                            height: -fh,
-                            planes: 1,
-                            bit_count: 32,
-                            compression: 0,
-                            size_image: 0,
-                            x_ppm: 0,
-                            y_ppm: 0,
-                            clr_used: 0,
-                            clr_important: 0,
-                        };
-                        win::SetDIBitsToDevice(dc, 0, 0, fw as u32, fh as u32, 0, 0, 0, fh as u32, pixels as *const std::ffi::c_void, &info, 0);
-                    }
-                }
+                blit_shown(dc);
                 win::EndPaint(h, &ps);
             }
+            0
+        }
+        // WM_PRINTCLIENT: the frame into the DC given (PrintWindow's, where the compositor has no surface to copy: a
+        // frameless window off every monitor).
+        0x0318 => {
+            // SAFETY: the DC the caller gave for this message.
+            unsafe { blit_shown(w as *mut std::ffi::c_void) };
             0
         }
         0x0200 => {
@@ -827,8 +1295,28 @@ unsafe extern "system" fn wnd_proc(h: win::Hwnd, m: u32, w: usize, l: isize) -> 
             push(Event::Pointer(PointerKind::Scroll, f32::NAN, f32::NAN, 0, -delta));
             0
         }
+        // WM_KEYDOWN, WM_SYSKEYDOWN (a repeat when the key was already down: bit 30), WM_KEYUP, WM_SYSKEYUP. The system's
+        // keys (Alt held, F10) go on to the default handling as well, which keeps Alt+F4 and Alt+Space.
+        0x0100 | 0x0104 | 0x0101 | 0x0105 => {
+            if let Some(key) = glfw_key(w) {
+                let action = if m == 0x0101 || m == 0x0105 {
+                    keys::RELEASE
+                } else if (l >> 30) & 1 == 1 {
+                    keys::REPEAT
+                } else {
+                    keys::PRESS
+                };
+                push(Event::Key(key, action, held_mods()));
+            }
+            // SAFETY: the default handling of a system key.
+            if m == 0x0104 || m == 0x0105 { unsafe { win::DefWindowProcW(h, m, w, l) } } else { 0 }
+        }
+        // WM_CHAR: what a key types. GLFW gives no character below a space nor DEL (Enter, Tab, Backspace, Escape and
+        // Ctrl+letter are keys, above), and neither does this.
         0x0102 => {
-            push(Event::Char(w as u32));
+            if w >= 0x20 && w != 0x7F {
+                push(Event::Char(w as u32));
+            }
             0
         }
         0x02E0 => {
@@ -918,6 +1406,9 @@ struct Times {
     layout_ms: f64,
     raster_ms: f64,
     raster_max: f64,
+    /// Pixels drawn again, and the frames' pixels where they were (what partial redraws saved).
+    drawn_px: u64,
+    frame_px: u64,
     clicks: Vec<f64>,
 }
 
@@ -950,13 +1441,14 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     if let Some(bar) = args.scrollbar.clone() {
         options.scrollbar = bar;
     }
+    let inspector_options = options.clone();
     let mut opened = match &args.site {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
             // An Electron window drawing its own title bar: the page's overlay, as the engine's window gives it on
-            // Windows (a hidden or captured window; a shown one keeps the system's frame, this window not frameless yet).
-            let overlay = args.hidden || args.capture.is_some();
+            // Windows (the window's frame taken out once it is made: `undecorate`).
+            let overlay = true;
             let opened = match &title_bar {
                 Some(bar) => lilyframe_host::open_app_as(site, &args.page, w as f64, h as f64, Some(options), overlay, |_| Some(bar.app_window()))?,
                 None if args.app => lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?,
@@ -1021,7 +1513,9 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     crate::trace("world made");
     let show = !args.hidden && capture.is_none();
     let title = electron_start.as_ref().and_then(|s| s.title.clone()).unwrap_or_else(|| "FrogLight (CPU)".to_owned());
-    let (hwnd, mut scale) = make_window(&title, width, height, show)?;
+    // (A window whose page draws its title bar is shown once its frame is out: `undecorate` below.)
+    let titled = opened.view.app_window.as_ref().is_some_and(|a| a.controls.is_some());
+    let (hwnd, mut scale) = make_window(&title, width, height, show && !titled)?;
     crate::trace("window made");
     let mut host = CpuHost {
         scale,
@@ -1044,6 +1538,14 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     // The client area asked for (make_window sized the frame around it); WM_SIZE says when it changes.
     let (fb_w, fb_h) = (((width as f32 * scale).round() as i32).max(1), ((height as f32 * scale).round() as i32).max(1));
     let mut frame = Frame { w: fb_w, h: fb_h, px: vec![0x00FF_FFFF; (fb_w * fb_h) as usize] };
+    // The page's title bar the window's: its frame taken out, the client area the whole window.
+    if titled {
+        undecorate(hwnd, fb_w, fb_h);
+        if show {
+            // SAFETY: this thread's window.
+            unsafe { win::ShowWindow(hwnd, 1) };
+        }
+    }
     let mut list = DrawList::new();
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
     let mut script_viewport: Option<(f64, f64)> = None;
@@ -1051,21 +1553,41 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let (mut steps_done, mut wait_until, mut pending_shot) = (0usize, Instant::now(), None::<String>);
     let mut shown: Option<u64> = None;
+    // What the frame's pixels show: the marks of the items drawn (damage.rs), at that scale and size; a spare list.
+    let mut drawn_before = Vec::<crate::damage::Mark>::new();
+    let (mut drawn_scale, mut drawn_size) = (None::<f32>, (0, 0));
+    // FROGLIGHT_CPU_FULL=1: each frame drawn whole, as before partial redraws (to compare them).
+    let full_redraw = std::env::var_os("FROGLIGHT_CPU_FULL").is_some();
+    // FROGLIGHT_CPU_CHECK=1: each frame redrawn also drawn whole beside it, and the pixels that differ said.
+    let check_redraw = std::env::var_os("FROGLIGHT_CPU_CHECK").is_some();
+    let (mut checked, mut check_failures) = (0u64, 0u64);
     let mut first_error = None::<String>;
     let mut times = Times::default();
     let mut click_started: Option<Instant> = None;
     let heartbeat_every = Duration::from_millis(500);
-    // FROGLIGHT_CPU_STATS=1: each frame rasterised, its items and time.
+    // FROGLIGHT_CPU_STATS=1: each frame rasterised, when (seconds since the start), its items and time.
     let stats = std::env::var_os("FROGLIGHT_CPU_STATS").is_some();
+    // (With it, why each frame was laid out, counted: the reasons of `want` below, in its order.)
+    let mut why = [0u64; 12];
     // The system's light or dark theme, followed as main.rs follows it.
     let mut theme = lilyframe_host::app_window::ThemeWatch::default();
     // An Electron window's `did-finish-load` and `ready-to-show`, each sent once.
     let (mut loaded_sent, mut ready_sent) = (false, false);
     let mut skipped_ops: Vec<String> = Vec::new();
+    // The inspector (inspector.rs), as main.rs has it: its UI a page of its own beside the window's, in a world granted
+    // nothing; F12 opens it.
+    let inspector_worlds: lilyframe_host::view_pages::PageWorlds = std::rc::Rc::new(|| {
+        js::JsBridge::with_capabilities("").map(|w| (Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>, None))
+    });
+    let mut inspector = crate::inspector::Panel::new(Some(inspector_worlds), inspector_options, args.inspect, capture.is_some());
+    // Where the pointer is, in the window's CSS pixels (the wheel's place).
+    let mut pointer = (0.0f32, 0.0f32);
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
             println!("exit: working set {}, private {}; CPU renderer", sys::mb(ws), sys::mb(private));
+            let (peak_ws, peak_private) = sys::peak_memory();
+            println!("exit: peak private {}, peak working set {}", sys::mb(peak_private), sys::mb(peak_ws));
             let n = times.frames.max(1) as f64;
             let r = times.rasters.max(1) as f64;
             println!(
@@ -1079,6 +1601,20 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 frame.w,
                 frame.h
             );
+            println!(
+                "exit: cpu: {:.1} % of the frames' pixels drawn again ({})",
+                times.drawn_px as f64 * 100.0 / times.frame_px.max(1) as f64,
+                if full_redraw { "FROGLIGHT_CPU_FULL: all of each frame" } else { "the tiles that changed" }
+            );
+            if stats {
+                println!(
+                    "exit: cpu: frames wanted for: capture {}, dirty {}, settle {}, animating {}, view wake {}, script wake {}, io {}, electron {}, step {}, heartbeat {}, no scripts {}, inspector {}",
+                    why[0], why[1], why[2], why[3], why[4], why[5], why[6], why[7], why[8], why[9], why[10], why[11]
+                );
+            }
+            if check_redraw {
+                println!("exit: cpu: {checked} frames redrawn checked against the frame drawn whole, {check_failures} differ");
+            }
             if !times.clicks.is_empty() {
                 let mut c = times.clicks.clone();
                 c.sort_by(f64::total_cmp);
@@ -1109,8 +1645,29 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let events = pump();
         let mut dirty = !events.is_empty();
-        for ev in events {
+        // (After a key the page cancelled, the character it typed is not given: main.rs's `swallow_char`.)
+        let mut swallow_char = false;
+        let mut events = events.into_iter().peekable();
+        while let Some(ev) = events.next() {
             match ev {
+                Event::Key(key, action, mods) => {
+                    // The character the key types, which Windows posts right after it.
+                    let typed = match events.peek() {
+                        Some(&Event::Char(cp)) if action != keys::RELEASE => char::from_u32(cp),
+                        _ => None,
+                    };
+                    // The inspector's keys (F12, Ctrl+Shift+I, Ctrl+Shift+C), or its UI's when it is focused.
+                    if let Some(taken) = inspector.key(&mut host, key, action, mods, typed) {
+                        swallow_char = taken && action != keys::RELEASE;
+                        continue;
+                    }
+                    let taken = crate::script_input(&mut world, &mut scripts, &mut view, Input::Key(key, action, mods, typed, true));
+                    swallow_char = taken && action != keys::RELEASE;
+                    if !taken {
+                        view.key(&mut host, key, action, mods);
+                    }
+                }
+                Event::Char(_) if std::mem::take(&mut swallow_char) => {}
                 // (An Electron window's main process decides: its BrowserWindow's `close` event.)
                 Event::Close if electron_start.is_some() => {
                     lilyframe_host::electron::send_event("{\"ev\":\"close\"}");
@@ -1122,6 +1679,8 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 Event::Size(w, h) if w > 0 && h > 0 && (w, h) != (frame.w, frame.h) => {
                     SHOWN.with(|f| f.set((0, 0, 0)));
+                    // The old pixels given back before the new are made: a resize holds one frame, not two.
+                    frame.px = Vec::new();
                     frame = Frame { w, h, px: vec![0x00FF_FFFF; (w * h) as usize] };
                     shown = None;
                 }
@@ -1131,12 +1690,31 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                     SCALE.with(|c| c.set(s));
                     shown = None;
                 }
+                Event::Char(c) if inspector.text(&mut host, c) => {}
                 Event::Char(c) => {
                     if !crate::script_input(&mut world, &mut scripts, &mut view, Input::Text(c)) {
                         view.text(&mut host, c);
                     }
                 }
+                // Over the inspector's UI: its wheel.
+                Event::Pointer(PointerKind::Scroll, _, _, _, notches) if inspector.wheel(&mut host, pointer, notches, held_mods()) => {}
                 Event::Pointer(kind, x, y, button, notches) => {
+                    let shift = held_mods() & keys::MOD_SHIFT != 0;
+                    // The inspector: its edge, its UI, or the page in pick mode; the page's point where it is drawn.
+                    let (x, y) = if kind == PointerKind::Scroll {
+                        (x, y)
+                    } else {
+                        pointer = (x, y);
+                        let route = inspector.pointer(&mut host, &view, Pointer { kind, x, y, button, notches, shift }, held_mods());
+                        if route.main_left {
+                            crate::script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods()));
+                            view.pointer_left();
+                        }
+                        if route.taken {
+                            continue;
+                        }
+                        inspector.page_point((x, y))
+                    };
                     if kind == PointerKind::Move {
                         crate::script_input(&mut world, &mut scripts, &mut view, Input::Move((x, y), 0));
                         view.pointer(&mut host, Pointer { kind, x, y, button, notches, shift: false });
@@ -1206,6 +1784,10 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
+        // The page's title bar: its regions to the window, the buttons' and the window's states to the page.
+        if sync_chrome(hwnd, &mut view, scale) {
+            dirty = true;
+        }
         // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
         if let Some(dark) = theme.changed() {
             view.set_color_scheme(dark);
@@ -1235,7 +1817,27 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             || woken
             || step_due
             || heartbeat
-            || (world.is_some() && scripts.is_none());
+            || (world.is_some() && scripts.is_none())
+            || inspector.wants_frame(now);
+        if stats && want {
+            let reasons = [
+                capture.is_some(),
+                dirty,
+                settle > 0,
+                view.animating(),
+                view.wake_at().is_some_and(|t| now >= t),
+                script_wake.is_some_and(|t| now >= t),
+                scripts.as_ref().is_some_and(|s| s.io_pending()),
+                electron_start.is_some() && lilyframe_host::electron::pending(),
+                step_due,
+                heartbeat,
+                world.is_some() && scripts.is_none(),
+                inspector.wants_frame(now),
+            ];
+            for (n, r) in why.iter_mut().zip(reasons) {
+                *n += u64::from(r);
+            }
+        }
         if !want {
             if args.trim && !trimmed && now.duration_since(quiet_since) >= Duration::from_secs(2) {
                 trimmed = true;
@@ -1251,7 +1853,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 sys::trim();
             }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
-            let wake = [view.wake_at(), script_wake, step_wake].into_iter().flatten().min();
+            let wake = [view.wake_at(), script_wake, step_wake, inspector.wake_at()].into_iter().flatten().min();
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(max_sleep);
             let until = until.min(max_sleep.saturating_sub(now.duration_since(last_frame)));
             sys::wait_for_input(until.as_millis().clamp(1, 5000) as u32);
@@ -1264,6 +1866,8 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let frame_started = Instant::now();
         let bounds = Rect::new(0.0, 0.0, frame.w as f32 / scale, frame.h as f32 / scale);
+        // The inspector open: the page has what it leaves of the window.
+        let bounds = inspector.split(bounds);
         let frames = view.frames;
         // The scripted steps, as main.rs runs them: one every other frame from the second, each after its wait.
         if frames >= 2
@@ -1365,7 +1969,34 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         list.clear();
         host.images.begin_frame();
-        if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
+        // (The inspector open: each item drawn says which element drew it; device mode: the page at the device's place,
+        // its text rasterized at its scale.)
+        list.track_owners = inspector.is_open() || inspector.serves_agents();
+        let device_scale = inspector.begin_page(&mut list);
+        host.scale = scale * device_scale;
+        let page_drawn = view.frame(&mut host, &mut list, bounds, scale * device_scale);
+        inspector.end_page(&mut list);
+        host.scale = scale;
+        // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
+        {
+            let (_, footprint) = sys::memory();
+            let info = lilyframe_host::inspect::HostInfo {
+                host: "FrogLight (CPU)".into(),
+                title: view.document_title.clone().unwrap_or_default(),
+                url: args.site.as_ref().map_or_else(|| bundle.to_string(), |s| format!("{s}/{}", args.page)),
+                frame_ms: frame_started.elapsed().as_secs_f64() * 1000.0,
+                fps: 0.0,
+                memory_mb: footprint as f64 / 1048576.0,
+            };
+            let page_scripts = match (scripts.as_mut(), world.as_mut()) {
+                (Some(s), Some(w)) => Some((s, w as &mut dyn lilyframe_host::scripts::JsWorld)),
+                _ => None,
+            };
+            let site = args.site.as_deref().map(|s| (s, args.page.as_str()));
+            let page = crate::inspector::Inspected { view: &mut view, scripts: page_scripts, site, info };
+            inspector.frame(&mut host, &mut list, page, scale);
+        }
+        if let Err(err) = page_drawn {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
                 first_error = Some(err.0.clone());
@@ -1383,11 +2014,37 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let picture = crate::picture_key(&list, frame.w, frame.h, scale);
         if shown != Some(picture) || capture.is_some() || pending_shot.is_some() {
-            let raster = Raster { list: &list, host: &host, scale, rows };
-            raster.draw(&mut frame);
+            let raster = Raster { list: &list, host: &host, scale, rows, runs: true };
+            // The items as drawn and where each lands; what changed since the frame's pixels were drawn (all of it for a
+            // new frame, a new scale or FROGLIGHT_CPU_FULL), drawn again tile by tile.
+            let known = shown.is_some() && !full_redraw && drawn_scale == Some(scale) && drawn_size == (frame.w, frame.h);
+            let (rects, marks) = raster.redraw(&mut frame, known.then_some(drawn_before.as_slice()));
+            if check_redraw {
+                let mut whole = Frame { w: frame.w, h: frame.h, px: vec![0; frame.px.len()] };
+                raster.draw(&mut whole);
+                let wrong: Vec<usize> = frame.px.iter().zip(&whole.px).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+                if let Some(&first) = wrong.first() {
+                    let w = frame.w as usize;
+                    eprintln!("cpu: frame {}: {} pixels redrawn differ from the frame drawn whole, the first at {},{}", view.frames, wrong.len(), first % w, first / w);
+                }
+                checked += 1;
+                check_failures += u64::from(!wrong.is_empty());
+            }
+            let drawn: u64 = rects.iter().map(|r| ((r[2] - r[0]).max(0) as u64) * ((r[3] - r[1]).max(0) as u64)).sum();
+            times.drawn_px += drawn;
+            times.frame_px += (frame.w as u64) * (frame.h as u64);
+            drawn_before = marks;
+            (drawn_scale, drawn_size) = (Some(scale), (frame.w, frame.h));
             let ms = layout_done.elapsed().as_secs_f64() * 1000.0;
             if stats {
-                eprintln!("cpu: frame {}: {} items rasterised in {ms:.2} ms (laid out in {:.2} ms)", view.frames, list.items.len(), (layout_done - laid_out).as_secs_f64() * 1000.0);
+                eprintln!(
+                    "cpu: frame {} at {:.3}s: {} items, {} rectangles ({drawn} px) rasterised in {ms:.2} ms (laid out in {:.2} ms)",
+                    view.frames,
+                    started.elapsed().as_secs_f64(),
+                    list.items.len(),
+                    rects.len(),
+                    (layout_done - laid_out).as_secs_f64() * 1000.0
+                );
             }
             times.rasters += 1;
             times.raster_ms += ms;
@@ -1395,14 +2052,30 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             shown = Some(picture);
             if show {
                 SHOWN.with(|f| f.set((frame.px.as_ptr() as usize, frame.w, frame.h)));
-                // SAFETY: this thread's window.
-                unsafe { win::InvalidateRect(hwnd, std::ptr::null(), 0) };
+                // Only what was drawn again: WM_PAINT's DC is cut to it ([left, top, right, bottom], a RECT).
+                for r in &rects {
+                    // SAFETY: this thread's window; r lives through the call.
+                    unsafe { win::InvalidateRect(hwnd, r.as_ptr() as *const std::ffi::c_void, 0) };
+                }
             }
             if let Some(t) = click_started.take() {
                 times.clicks.push(t.elapsed().as_secs_f64() * 1000.0);
             }
             if view.frames <= 2 || view.frames == 10 {
                 crate::trace(&format!("frame {} rasterised", view.frames));
+            }
+        }
+        // (Animating: no present paces this renderer, as a swap chain's paces the GPU ones, and it went round again at
+        // once: about 240 frames a second laid out while Scalpel v3 sat still, 13 of 14 thousand for `animating`, 700 of
+        // them drawn, 14 s of CPU in 56 against 3 on Direct3D 11. A frame that animates takes a display refresh at least,
+        // main.rs's UNCHANGED_FRAME_PACE, waiting for input or what is due meanwhile.)
+        if view.animating() && capture.is_none() {
+            let now = Instant::now();
+            let wake = [view.wake_at(), script_wake, step_wake, inspector.wake_at()].into_iter().flatten().min();
+            let until = crate::UNCHANGED_FRAME_PACE.saturating_sub(now.duration_since(frame_started));
+            let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
+            if until >= Duration::from_millis(1) {
+                sys::wait_for_input(until.as_millis() as u32);
             }
         }
         last_frame = Instant::now();
@@ -1452,12 +2125,120 @@ mod tests {
     fn drawn(list: &DrawList) -> Frame {
         let host = host();
         let mut frame = Frame { w: 16, h: 16, px: vec![0; 256] };
-        Raster { list, host: &host, scale: 1.0, rows: lilyframe_svg::coverage_rows() }.draw(&mut frame);
+        Raster { list, host: &host, scale: 1.0, rows: lilyframe_svg::coverage_rows(), runs: true }.draw(&mut frame);
         frame
     }
 
     fn at(f: &Frame, x: i32, y: i32) -> u32 {
         f.px[(y * f.w + x) as usize]
+    }
+
+    /// Each list in turn drawn into one frame of 96 by 96 by `redraw` (the tiles that changed), and each checked against
+    /// the list drawn whole on a frame of its own; the rectangles each drew again.
+    fn redrawn(lists: &[DrawList]) -> Vec<Vec<[i32; 4]>> {
+        let host = host();
+        let rows = lilyframe_svg::coverage_rows();
+        let mut frame = Frame { w: 96, h: 96, px: vec![0; 96 * 96] };
+        let mut before: Option<Vec<crate::damage::Mark>> = None;
+        let mut drawn = Vec::new();
+        for (n, list) in lists.iter().enumerate() {
+            let raster = Raster { list, host: &host, scale: 1.0, rows, runs: true };
+            let (rects, marks) = raster.redraw(&mut frame, before.as_deref());
+            let mut whole = Frame { w: 96, h: 96, px: vec![0; 96 * 96] };
+            raster.draw(&mut whole);
+            let wrong = frame.px.iter().zip(&whole.px).position(|(a, b)| a != b);
+            assert!(wrong.is_none(), "list {n}: pixel {:?} redrawn differs from the list drawn whole", wrong.map(|i| (i % 96, i / 96)));
+            before = Some(marks);
+            drawn.push(rects);
+        }
+        drawn
+    }
+
+    /// A page of sorts: a background, a clipped panel with a rounded card and a translucent bar over it, a faded layer,
+    /// a turned square; `x` moves the card, `alpha` the layer's opacity, `extra` pushes a clip first (every clip after
+    /// it gets another index).
+    fn page(x: f32, alpha: f32, extra: bool) -> DrawList {
+        let mut list = DrawList::new();
+        if extra {
+            list.push_clip(Rect::new(0.0, 0.0, 1.0, 1.0));
+            list.pop_clip();
+        }
+        list.rect(Rect::new(0.0, 0.0, 96.0, 96.0), 0xEEEE_EEFF, 0.0, None);
+        list.push_clip(Rect::new(4.0, 4.0, 60.0, 50.0));
+        list.rect(Rect::new(x, 10.0, 20.0, 14.0), 0x2040_80FF, 4.0, None);
+        list.rect(Rect::new(0.0, 20.0, 96.0, 6.0), 0xFF00_0080, 0.0, None);
+        list.pop_clip();
+        list.push_layer(alpha);
+        list.rect(Rect::new(70.0, 70.0, 20.0, 20.0), 0x0080_00FF, 3.0, None);
+        list.pop_layer();
+        list.push_matrix([0.0, 1.0, -1.0, 0.0, 50.0, 60.0]);
+        list.rect(Rect::new(2.0, 2.0, 12.0, 4.0), 0x0000_00FF, 0.0, None);
+        list.pop_matrix();
+        list
+    }
+
+    #[test]
+    fn a_frame_redrawn_where_it_changed_is_the_frame_drawn_whole() {
+        let lists = [page(8.0, 1.0, false), page(9.0, 1.0, false), page(9.0, 0.5, false), page(9.0, 0.5, true), page(40.0, 0.5, true)];
+        let drawn = redrawn(&lists);
+        assert_eq!(drawn[0], vec![[0, 0, 96, 96]], "the first frame is drawn whole");
+        // The card moved a pixel: its tile (it stays in the first column of tiles, rows 0) alone.
+        assert_eq!(drawn[1], vec![[0, 0, 32, 32]]);
+        // The layer's opacity: the tiles under its square alone.
+        assert_eq!(drawn[2], vec![[64, 64, 96, 96]]);
+        // A clip pushed before everything: the clips' indices move, not one pixel.
+        assert_eq!(drawn[3], Vec::<[i32; 4]>::new());
+        // The card moved across two columns of tiles.
+        assert_eq!(drawn[4], vec![[0, 0, 64, 32]]);
+    }
+
+    #[test]
+    fn rectangles_filled_a_run_at_a_time_are_the_same_as_pixel_by_pixel() {
+        // Rectangles at fractional places and sizes, square and rounded (a bottom radius of their own too), opaque
+        // and translucent, overlapping, some past the frame's edges; at scale 1 and 1.5.
+        let mut list = DrawList::new();
+        let mut seed = 0x2545_F491u32;
+        let mut next = |n: f32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % 10_000) as f32 / 10_000.0 * n
+        };
+        for i in 0..120 {
+            let rect = Rect::new(next(110.0) - 10.0, next(110.0) - 10.0, 0.3 + next(40.0), 0.3 + next(40.0));
+            let alpha = if i % 3 == 0 { 0x60 + (i as u32 % 0x90) } else { 0xFF };
+            let rgba = ((i as u32 * 0x0003_1F57) << 8) | alpha;
+            let radius = if i % 4 == 0 { 0.0 } else { next(12.0) };
+            let bottom = (i % 5 == 0).then(|| next(8.0));
+            list.rect(rect, rgba, radius, bottom);
+        }
+        let host = host();
+        for scale in [1.0, 1.5] {
+            let (w, h) = ((96.0 * scale) as i32, (96.0 * scale) as i32);
+            let mut fast = Frame { w, h, px: vec![0; (w * h) as usize] };
+            let mut slow = Frame { w, h, px: vec![0; (w * h) as usize] };
+            let rows = lilyframe_svg::coverage_rows();
+            Raster { list: &list, host: &host, scale, rows, runs: true }.draw(&mut fast);
+            Raster { list: &list, host: &host, scale, rows, runs: false }.draw(&mut slow);
+            let wrong = fast.px.iter().zip(&slow.px).position(|(a, b)| a != b);
+            assert!(wrong.is_none(), "scale {scale}: pixel {:?} differs", wrong.map(|i| (i as i32 % w, i as i32 / w)));
+        }
+    }
+
+    #[test]
+    fn a_texture_given_back_is_drawn_again() {
+        let mut host = host();
+        let id = host.add(Tex::Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] });
+        let mut list = DrawList::new();
+        list.image(id, Rect::new(40.0, 40.0, 8.0, 8.0), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
+        let rows = lilyframe_svg::coverage_rows();
+        let mut frame = Frame { w: 96, h: 96, px: vec![0; 96 * 96] };
+        let (_, marks) = Raster { list: &list, host: &host, scale: 1.0, rows, runs: true }.redraw(&mut frame, None);
+        assert_eq!(at(&frame, 44, 44), 0);
+        host.textures.remove(&id);
+        let (rects, _) = Raster { list: &list, host: &host, scale: 1.0, rows, runs: true }.redraw(&mut frame, Some(&marks));
+        assert_eq!(rects, vec![[32, 32, 64, 64]]);
+        assert_eq!(at(&frame, 44, 44), 0x00FF_FFFF, "the image gone, white again");
     }
 
     #[test]
@@ -1527,6 +2308,32 @@ mod tests {
         assert_eq!(at(&f, 2, 7), 0x0000_0000, "on the turned bar");
         assert_eq!(at(&f, 13, 8), 0x0000_0000, "on the turned bar");
         assert_eq!(at(&f, 8, 2), 0x00FF_FFFF, "where the bar was");
+    }
+
+    #[test]
+    fn a_windows_key_is_named_as_glfw_names_it() {
+        // Letters and digits keep their code; the rest by GLFW's table (glfw3.h).
+        assert_eq!(glfw_key(0x4E), Some(78), "N");
+        assert_eq!(glfw_key(0x37), Some(55), "7");
+        assert_eq!(glfw_key(0x7B), Some(301), "F12");
+        assert_eq!(glfw_key(0x70), Some(290), "F1");
+        assert_eq!(glfw_key(0x28), Some(keys::DOWN));
+        assert_eq!(glfw_key(0x26), Some(keys::UP));
+        assert_eq!(glfw_key(0x25), Some(keys::LEFT));
+        assert_eq!(glfw_key(0x27), Some(keys::RIGHT));
+        assert_eq!(glfw_key(0x0D), Some(keys::ENTER));
+        assert_eq!(glfw_key(0x1B), Some(keys::ESCAPE));
+        assert_eq!(glfw_key(0x08), Some(keys::BACKSPACE));
+        assert_eq!(glfw_key(0x2E), Some(keys::DELETE));
+        assert_eq!(glfw_key(0x21), Some(keys::PAGE_UP));
+        assert_eq!(glfw_key(0x22), Some(keys::PAGE_DOWN));
+        assert_eq!(glfw_key(0x24), Some(keys::HOME));
+        assert_eq!(glfw_key(0x23), Some(keys::END));
+        assert_eq!(glfw_key(0xBF), Some(47), "slash");
+        assert_eq!(glfw_key(0x60), Some(320), "keypad 0");
+        assert_eq!(glfw_key(0x10), Some(340), "shift");
+        assert_eq!(glfw_key(0xFF), None);
+        assert_eq!(glfw_key(0x01), None, "a mouse button is not a key");
     }
 
     #[test]

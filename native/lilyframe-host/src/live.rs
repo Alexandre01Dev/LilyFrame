@@ -49,7 +49,8 @@ impl std::fmt::Debug for LiveStates {
 /// or, when it added or took out boxes, the page's new tree (`View::rebase` shows it, as for its scripts' changes).
 #[derive(Debug)]
 pub enum Restyled {
-    Records(Vec<(usize, Vec<u8>)>),
+    /// The patched nodes, (place, node); `LiveStates::record_of` makes each one's record.
+    Records(Vec<(usize, NodeId)>),
     Tree(TreeChange),
     /// Not shown: it gives an element past the core's depth what flattening would lose (the audit's counter-check of
     /// 2026-11-25, M-1); the page is then shown no more (`Page::refusal`).
@@ -60,7 +61,8 @@ pub enum Restyled {
 /// records of the nodes whose content changed), or restructured the tree (`TreeChange`).
 #[derive(Debug)]
 pub enum DomRestructured {
-    InPlace(Vec<(usize, Vec<u8>)>),
+    /// As `Restyled::Records`: (place, node), each record made by `LiveStates::record_of`.
+    InPlace(Vec<(usize, NodeId)>),
     Tree(TreeChange),
 }
 
@@ -121,12 +123,17 @@ impl LiveStates {
         }
     }
 
-    /// The records of the nodes a change patched, by their place.
-    fn records(&self, patched: HashSet<NodeId>) -> Vec<(usize, Vec<u8>)> {
-        let mut out: Vec<(usize, Vec<u8>)> =
-            patched.iter().filter_map(|&n| self.at.place(n).map(|i| (i, record(&self.page.tree, n, &self.at.places)))).collect();
+    /// The nodes a change patched, by their place; their records are made one at a time as the page takes them
+    /// (`record_of`), not all held at once (a restyle of a large page made tens of MB of them).
+    fn records(&self, patched: HashSet<NodeId>) -> Vec<(usize, NodeId)> {
+        let mut out: Vec<(usize, NodeId)> = patched.iter().filter_map(|&n| self.at.place(n).map(|i| (i, n))).collect();
         out.sort_unstable_by_key(|e| e.0);
         out
+    }
+
+    /// A node's record as the page is now (`Restyled::Records`, `DomRestructured::InPlace` name the nodes).
+    pub fn record_of(&self, node: NodeId) -> Vec<u8> {
+        record(&self.page.tree, node, &self.at.places)
     }
 
     /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
