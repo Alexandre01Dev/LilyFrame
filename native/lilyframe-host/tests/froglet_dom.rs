@@ -178,14 +178,37 @@ fn attributes_in_name_order(line: &str) -> String {
     out
 }
 
+/// The lines of a dump without the templates a .fletx build puts in the page (`<template id="fx-…">` and what they
+/// hold): the clone patterns, not what is shown. A native build's page holds its native entry's (scalpel.native.fletx)
+/// and the web build's its own; what is shown from them is compared.
+fn without_fletx_templates<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut kept = Vec::new();
+    let mut skipping: Option<usize> = None;
+    for line in lines {
+        let indent = line.len() - line.trim_start().len();
+        if let Some(depth) = skipping {
+            if indent > depth {
+                continue;
+            }
+            skipping = None;
+        }
+        if line.trim_start().starts_with("<template id=\"fx-") {
+            skipping = Some(indent);
+            continue;
+        }
+        kept.push(line);
+    }
+    kept
+}
+
 /// Runs a page script natively and compares what it printed with the web build's expected.txt, line for line.
 fn same_as_the_web(lib: &Path, prefix: &str, page: &str, steps: &str, expected: &str) {
     let expected = expected.replace("\r\n", "\n");
     let mut world = FrogletWorld::open(lib, prefix).expect("the library loads");
     assert!(world.is_page_script(), "the library exports no page script");
     let out = run(&mut world, page, steps);
-    let got = out.iter().map(|l| attributes_in_name_order(l)).collect::<Vec<_>>().join("\n") + "\n";
-    let expected = expected.lines().map(attributes_in_name_order).collect::<Vec<_>>().join("\n") + "\n";
+    let got = without_fletx_templates(out.iter().map(|l| l.as_str())).iter().map(|l| attributes_in_name_order(l)).collect::<Vec<_>>().join("\n") + "\n";
+    let expected = without_fletx_templates(expected.lines()).iter().map(|l| attributes_in_name_order(l)).collect::<Vec<_>>().join("\n") + "\n";
     if got != expected {
         let (g, e): (Vec<&str>, Vec<&str>) = (got.lines().collect(), expected.lines().collect());
         let at = g.iter().zip(&e).position(|(a, b)| a != b).unwrap_or(g.len().min(e.len()));
