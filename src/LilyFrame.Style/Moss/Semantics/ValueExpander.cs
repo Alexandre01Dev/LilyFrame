@@ -109,8 +109,9 @@ internal sealed class ValueExpander
             }
 
             ImmutableArray<Atom>.Builder atoms = ImmutableArray.CreateBuilder<Atom>();
-            foreach (ValueNode component in sequence.Components)
+            for (int position = 0; position < sequence.Components.Length; position++)
             {
+                ValueNode component = sequence.Components[position];
                 if (component is IdentifierNode identifier && _tokens.ContainsKey(identifier.Name))
                 {
                     AtomList? value = ExpandReference(identifier);
@@ -120,11 +121,27 @@ internal sealed class ValueExpander
                         continue;
                     }
 
+                    if (value.Items.Length != 1 && position == sequence.Components.Length - 1)
+                    {
+                        // A list token that ends an item stands for its items there: the first continues the
+                        // item, the others follow (`font: 11px mono`, `font-family: Inter, mono`).
+                        atoms.AddRange(value.Items[0].Select(atom => Relocate(atom, identifier.Span)));
+                        for (int item = 1; item < value.Items.Length; item++)
+                        {
+                            items.Add(atoms.ToImmutable());
+                            atoms = ImmutableArray.CreateBuilder<Atom>();
+                            atoms.AddRange(value.Items[item].Select(atom => Relocate(atom, identifier.Span)));
+                        }
+
+                        continue;
+                    }
+
                     if (value.Items.Length != 1)
                     {
                         _diagnostics.Report(MossDiagnostics.InvalidValue, identifier.Span,
                             $"token `{identifier.Name}` is a comma-separated list and cannot be part of a larger value",
-                            "use the token as the whole value, or split it into several tokens");
+                            "use the token as the whole value or at the end of an item (`font: 11px mono`), or "
+                            + "split it into several tokens");
                         ok = false;
                         continue;
                     }

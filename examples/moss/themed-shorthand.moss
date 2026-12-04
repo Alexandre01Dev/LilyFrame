@@ -1,0 +1,18 @@
+// A themed token inside a shorthand, beside a longhand of it. `border` reads the themed `line`, so the compiler
+// restates it under @dark; it restates `border-bottom-width` with it, so that the longhand wins over the shorthand
+// in the dark theme as it does in the light one (a rule under a theme weighs more than a plain one).
+// Compiled CSS: themed-shorthand.css.
+tokens {
+    line: #e4e7ec
+}
+
+tokens @dark {
+    line: #2d323c
+}
+
+style key {
+    border: 1px solid line
+    border-bottom-width: 2px
+    radius: 4px
+    padding: 0 4px
+}

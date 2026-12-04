@@ -1112,6 +1112,43 @@ public static class MossResolver
                 AddThemed(declaration, property, value, condition, blocks, context);
             }
         }
+
+        if (own is null && condition.Platform is null && condition.Breakpoint is null)
+        {
+            KeepPartsUnderThemes(condition, declarations, blocks, context);
+        }
+    }
+
+    /// <summary>
+    /// A whole the compiler restated under a theme (<c>border: 1px solid line</c>, <c>line</c> themed) would reset,
+    /// in that theme, the parts written beside it (<c>border-bottom-width: 2px</c>): a rule under a theme weighs more
+    /// than a plain one. The parts of the same condition are restated under the theme with it, so that a part wins
+    /// over its whole in every theme, as it does without one. A theme block the author writes is left as written.
+    /// </summary>
+    private static void KeepPartsUnderThemes(StyleCondition condition,
+        Dictionary<string, ResolvedDeclaration> declarations,
+        Dictionary<StyleCondition, Dictionary<string, ResolvedDeclaration>> blocks, BodyContext context)
+    {
+        foreach (string theme in context.Themes.Keys)
+        {
+            if (!blocks.TryGetValue(condition with { Platform = theme },
+                    out Dictionary<string, ResolvedDeclaration>? themed))
+            {
+                continue;
+            }
+
+            foreach (ResolvedDeclaration whole in themed.Values.Where(item => item.Themed).ToArray())
+            {
+                foreach (ResolvedDeclaration part in declarations.Values
+                             .Where(item => item.Property.Refines.Contains(whole.Property.Name)).ToArray())
+                {
+                    if (!themed.ContainsKey(part.Property.Name))
+                    {
+                        themed[part.Property.Name] = part with { Themed = true };
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>

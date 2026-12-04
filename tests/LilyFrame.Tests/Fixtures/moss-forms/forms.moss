@@ -8,6 +8,7 @@ tokens {
     accent: #3d63dd
     muted: #6a7386
     soft: #f9fafb
+    mono: "SF Mono", Menlo, Monaco, Consolas, monospace
 }
 
 tokens @dark {
@@ -226,6 +227,17 @@ style dot {
         animation: pulse 1s ease-in-out infinite
         @reduced-motion { animation: none }
     }
+}
+
+// A themed token in a shorthand beside a longhand of it, and a list token ending the font shorthand.
+style key {
+    font: 10.5px mono
+    color: muted
+    border: 1px solid line
+    border-bottom-width: 2px
+    radius: 4px
+    padding: 0 4px
+    background: soft
 }
 
 style scroller { width: 120px; height: 40px; overflow: scroll }

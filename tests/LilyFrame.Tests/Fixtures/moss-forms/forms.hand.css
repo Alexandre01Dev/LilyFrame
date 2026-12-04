@@ -2,7 +2,7 @@
    MOSS did not have before, on a small page. tests/browser/moss-forms.mjs compares the two in a browser. */
 :root {
   --ink: #1b2130; --paper: #ffffff; --back: #f5f6f8; --line: #e4e7ec; --accent: #3d63dd; --muted: #6a7386;
-  --soft: #f9fafb;
+  --soft: #f9fafb; --mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
 }
 :root[data-theme="dark"] {
   --ink: #e6e9ef; --paper: #1c1f26; --back: #14161b; --line: #2d323c; --accent: #7b9bff; --muted: #9aa3b5;
@@ -64,6 +64,7 @@ body.slim .pill:not(.live) { display: none; }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
 .busy .dot { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.25; } }
+.key { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--soft); }
 .scroller { width: 120px; height: 40px; overflow: scroll; }
 .tall { height: 200px; width: 300px; }
 @media (prefers-reduced-motion: reduce) {

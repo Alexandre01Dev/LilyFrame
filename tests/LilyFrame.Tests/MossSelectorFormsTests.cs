@@ -571,6 +571,89 @@ public sealed class MossSelectorFormsTests
         Assert.Equal("#eeeeee", sheet.FindStyle("parent")!.ValueText("color", dark));
     }
 
+    [Fact]
+    public void AThemedWholeKeepsThePartsWrittenBesideIt()
+    {
+        // `border` reads a themed token, so the compiler restates it under @dark. A rule under the theme weighs
+        // more than a plain one: without the part restated too, the dark `border` would reset the 2px bottom width
+        // that wins over it in the light theme.
+        const string moss = """
+            tokens { line: #e4e7ec }
+            tokens @dark { line: #2d323c }
+            style key { border: 1px solid line; border-bottom-width: 2px; padding: 0 4px }
+            style before { border-bottom-width: 2px; border: 1px solid line }
+            style parent { border: 1px solid line }
+            style child extends parent { border-bottom-width: 3px }
+            style restated extends key { border-bottom-width: 4px }
+            style plain { border: 1px solid #cccccc; border-bottom-width: 2px }
+            style explicit { border: 1px solid #cccccc; border-bottom-width: 2px; @dark { border: 1px solid #333333 } }
+            """;
+        ResolvedStyleSheet sheet = Compile(moss).Styles;
+        StyleCondition dark = new StyleCondition(null, null, "dark");
+
+        foreach (string name in new[] { "key", "before" })
+        {
+            ResolvedBlock block = sheet.FindStyle(name)!.Get(dark)!;
+            Assert.Equal("1px solid #2d323c", block.Find("border")!.Value.ToCss());
+            Assert.Equal("2px", block.Find("borderBottomWidth")!.Value.ToCss());
+            Assert.True(block.Find("borderBottomWidth")!.Themed);
+            // Only the parts of the themed whole: `padding` is said once.
+            Assert.Equal(2, block.Declarations.Length);
+        }
+
+        // Through `extends` too: the part a child writes beside the whole it inherits, and the part it replaces.
+        Assert.Equal("3px", sheet.FindStyle("child")!.ValueText("borderBottomWidth", dark));
+        Assert.Equal("4px", sheet.FindStyle("restated")!.ValueText("borderBottomWidth", dark));
+        Assert.Null(sheet.FindStyle("parent")!.ValueText("borderBottomWidth", dark));
+        // Nothing themed, nothing restated; and a theme block the author writes is the author's.
+        Assert.Null(sheet.FindStyle("plain")!.Get(dark));
+        Assert.Null(sheet.FindStyle("explicit")!.ValueText("borderBottomWidth", dark));
+
+        // In the CSS the part comes after the whole in both themes, with the same weight inside each.
+        CssEmission emission = AtomicCssEmitter.Emit(Compile(
+            "tokens { line: #e4e7ec }\ntokens @dark { line: #2d323c }\n"
+            + "style key { border-bottom-width: 2px; border: 1px solid line }").Styles);
+        string css = emission.Css;
+        const string scope = ":where(:root)[data-theme=dark] .lf-";
+        int whole = css.IndexOf("{border:1px solid #2d323c;}", StringComparison.Ordinal);
+        int part = css.LastIndexOf("{border-bottom-width:2px;}", StringComparison.Ordinal);
+        Assert.True(whole >= 0 && part > whole, css);
+        Assert.Equal(scope, css.Substring(css.LastIndexOf(scope, whole, StringComparison.Ordinal), scope.Length));
+        Assert.Contains("}" + scope, css[..part]);
+        Assert.Equal(2, css.Split("[data-theme=dark] .lf-").Length - 1);
+    }
+
+    [Fact]
+    public void AListTokenMayEndAValueItem()
+    {
+        // A token that is a comma-separated list stands for its items where it ends an item: its first item
+        // continues the item, the others follow. `font: 11px mono` is the size and the three families.
+        ResolvedStyleSheet sheet = Compile("""
+            tokens { mono: "SF Mono", Menlo, monospace; two: opacity 100ms, color 200ms }
+            style a { font: 600 11px 1.4 mono }
+            style a-literal { font: 600 11px 1.4 "SF Mono", Menlo, monospace }
+            style b { font-family: Inter, mono }
+            style b-literal { font-family: Inter, "SF Mono", Menlo, monospace }
+            style c { font-family: mono }
+            style d { transition: width 50ms, two }
+            style d-literal { transition: width 50ms, opacity 100ms, color 200ms }
+            """).Styles;
+
+        Assert.Equal(sheet.FindStyle("a-literal")!.ValueText("font"), sheet.FindStyle("a")!.ValueText("font"));
+        Assert.Contains("Menlo, monospace", sheet.FindStyle("a")!.ValueText("font"));
+        Assert.Equal(sheet.FindStyle("b-literal")!.ValueText("fontFamily"), sheet.FindStyle("b")!.ValueText("fontFamily"));
+        Assert.StartsWith("Inter, ", sheet.FindStyle("b")!.ValueText("fontFamily"));
+        Assert.Contains("monospace", sheet.FindStyle("c")!.ValueText("fontFamily"));
+        Assert.Equal(sheet.FindStyle("d-literal")!.ValueText("transition"), sheet.FindStyle("d")!.ValueText("transition"));
+        // Elsewhere in an item it has no meaning: still refused, where it stands.
+        MossCompilation wrong = MossCompiler.Compile(
+            "tokens { mono: \"SF Mono\", Menlo }\nstyle s { font: mono 11px }", FILE);
+        LfDiagnostic diagnostic = Assert.Single(wrong.Diagnostics, item => item.IsError);
+        Assert.Equal("LF1102", diagnostic.Code);
+        Assert.Contains("comma-separated list", diagnostic.Message);
+        Assert.Contains("end", diagnostic.Help);
+    }
+
     [Theory]
     [InlineData("tokens { a: 1px } tokens @dark { b: 2px }", "LF1142", "not declared")]
     [InlineData("tokens { a: 1px } tokens @macos { a: 2px }", "LF1142", "`@dark` and `@light`")]

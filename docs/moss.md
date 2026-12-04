@@ -426,7 +426,10 @@ same state, condition or pseudo-element. So each value is stated once per theme,
 the result is still literal atoms (the theme's rules are selected by `data-theme` or, without it, by
 `prefers-color-scheme`, see [Themes](#themes)). A theme block the style writes itself for the same property keeps
 the last word; inside a theme block a token has that theme's value; a child's declaration replaces what its
-parent's themed token said, themed or not. Inside a breakpoint or a platform block a themed token cannot be
+parent's themed token said, themed or not. When the restated declaration is a whole (`border: 1px solid line`), the parts written
+beside it in the same block (`border-bottom-width: 2px`) are restated under the theme with it: a rule under a theme
+weighs more than a plain one, and the part must keep winning over its whole in every theme
+(`examples/moss/themed-shorthand.moss`). Inside a breakpoint or a platform block a themed token cannot be
 followed (`LF1142`): write the theme's value in a theme block. Keyframes and the exported `--lf-*` custom
 properties keep the plain values.
 
@@ -494,7 +497,8 @@ these forms:
 |---|---|
 | `variants.moss`, `extends-variants.moss` | `variant`, `when`, defaults, inheritance, the three layers |
 | `platforms.moss`, `themes.moss`, `reduced-motion.moss` | platform, theme and reduced-motion blocks |
-| `themed-tokens.moss` | `tokens @dark { … }` |
+| `themed-tokens.moss`, `themed-shorthand.moss` | `tokens @dark { … }`; a themed shorthand beside one of its longhands |
+| `list-tokens.moss` | a comma-separated token at the end of an item (`font: 11px mono`) |
 | `structural.moss`, `attributes.moss`, `pseudo-elements.moss` | `:first-child`, `:not-first`, `:focused`, `[hidden]`, `::after`, the scrollbar |
 | `when-not.moss`, `when-in.moss` | negative terms, ancestor terms and their marker classes |
 | `page.moss` | a `page` section |
@@ -509,7 +513,10 @@ The lexer recognizes unitless numbers, lengths (`px`, `%`, `em`, `rem`, `vw`, `v
 angles (`deg`, `rad`, `turn`), hex colours, quoted strings, identifiers and the punctuation needed by MOSS (including `|` between the options of a choice). Length
 properties accept unitless `0` only. Arithmetic is evaluated at build time: addition/subtraction require equal units;
 multiplication/division require a unitless operand (division by zero is an error). Token references are expanded lazily,
-so forward references work; unknown tokens and cycles are diagnosed.
+so forward references work; unknown tokens and cycles are diagnosed. A token whose value is a comma-separated list
+stands for the whole value, or for its items where it **ends** an item: its first item continues the item and the
+others follow (`font: 11px mono` with `mono: "SF Mono", Menlo, monospace`; `font-family: Inter, mono`). Anywhere
+else in an item it is refused (`LF1102`).
 
 Supported typed values include CSS edge/radius shorthands, one/two-value gaps, lengths and `auto`/`none` where the
 registry allows them, colours and `linear-gradient`, borders/outlines, shadow lists, transitions, font families and

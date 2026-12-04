@@ -1,0 +1,16 @@
+// A token that is a comma-separated list stands for its items where it ends an item: its first item continues the
+// item, the others follow. Compiled CSS: list-tokens.css.
+tokens {
+    mono: "SF Mono", Menlo, Monaco, monospace
+    fades: opacity 120ms ease, color 120ms ease
+}
+
+style code {
+    // The size, then the four families.
+    font: 11px mono
+}
+
+style badge {
+    font-family: Inter, mono
+    transition: background 200ms ease, fades
+}
