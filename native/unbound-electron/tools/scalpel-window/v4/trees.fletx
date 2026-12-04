@@ -94,7 +94,7 @@ fun goNodes(pane: Int, it: m.TreeItem): List<Node> {
     if (it.unbound ?? false) {
         const index = it.index;
         out.add(<button class={s.tool(mini: true)} data-unbound={str(index)} title={m.tr("Start it again on unbound-electron, beside itself (experimental)")}
-            onClick={fun(e: Event) { e.stopPropagation(); unbound(pane, index); }}>{m.tr("Unbound")}<span class={s.tag(kind: TagKind.exp, hidden: m.placeOf(pane).tiny)}>{m.tr("exp").toUpper()}</span></button>);
+            onClick={fun(e: Event) { e.stopPropagation(); unbound(pane, index); }}>{m.tr("Unbound")}<span class={s.tag(kind: TagKind.exp, hidden: m.placeOf(pane).tiny)}>{m.tr("exp")}</span></button>);
     }
     return out;
 }

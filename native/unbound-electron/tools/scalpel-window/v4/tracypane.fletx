@@ -32,7 +32,7 @@ fun headNodes(pane: Int): List<Node> {
     const example = t.example;
     if (example != null) {
         const said: m.ReportExample = example;
-        out.add(<div class={s.rexample}><span class={s.rexampleBadge}>{said.label.toUpper()}</span><span>{said.hint}</span></div>);
+        out.add(<div class={s.rexample}><span class={s.rexampleBadge}>{said.label}</span><span>{said.hint}</span></div>);
     }
     var tabs: List<Node> = [];
     for (tab in t.tabs) { tabs.add(<Tab pane={pane} tab={tab}/>); }

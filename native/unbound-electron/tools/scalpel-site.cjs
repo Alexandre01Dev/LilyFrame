@@ -52,11 +52,33 @@ function weigh(folder, prefix = '') {
   return out;
 }
 
+/** A Froglet string literal of a text (Froglet's escapes: backslash, quote, dollar, line breaks, tab). */
+function literal(text) {
+  return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$').replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t')}"`;
+}
+
+/**
+ * The example the site shows before any file is opened (tools/scalpel-report/example, the files the window's example
+ * is read from), as a module the build writes: its names and texts, read by the same reader in the page.
+ */
+function exampleModule(tools) {
+  const folder = path.join(tools, 'scalpel-report', 'example');
+  const names = fs.readdirSync(folder).filter((name) => fs.statSync(path.join(folder, name)).isFile()).sort();
+  const texts = names.map((name) => fs.readFileSync(path.join(folder, name), 'utf8'));
+  return [
+    '/// The example report\'s files (tools/scalpel-report/example), written by tools/scalpel-site.cjs: generated, not a source.',
+    `export fun exampleNames(): List<String> { return [${names.map(literal).join(', ')}]; }`,
+    `export fun exampleTexts(): List<String> { return [${texts.map(literal).join(', ')}]; }`,
+    '',
+  ].join('\n');
+}
+
 function build(output, frog) {
   const tools = __dirname;
   const gathered = fs.mkdtempSync(path.join(os.tmpdir(), 'scalpel-site-'));
   try {
     for (const [name, file] of sources(tools)) fs.copyFileSync(file, path.join(gathered, name));
+    fs.writeFileSync(path.join(gathered, 'site_example.flet'), exampleModule(tools));
     fs.rmSync(output, { recursive: true, force: true });
     fs.mkdirSync(output, { recursive: true });
     const run = spawnSync(frog, ['build', '--target', 'web', gathered, '-o', output], { encoding: 'utf8' });

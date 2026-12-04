@@ -20,7 +20,7 @@ fun ToolButton(pane: Int, t: m.Tool, compact: Bool, tiny: Bool): Node {
     if (t.title != "") { title = t.title; }
     const primary = t.cls == "primary";
     return <button class={s.tool(lit: t.lit, primary: primary, compact: compact, tiny: tiny, hideDisabled: tiny && t.disabled)} data-key={key} title={title} disabled={t.disabled}
-        onClick={fun(e: Event) { if (!t.disabled) { pressIn(pane, key); } }}>{t.label}{if (t.tag != "") <span class={s.tag(kind: TagKind.exp)}>{t.tag.toUpper()}</span>}<kbd class={s.toolKbd(primary: primary, compact: compact)}>{t.shown}</kbd></button>;
+        onClick={fun(e: Event) { if (!t.disabled) { pressIn(pane, key); } }}>{t.label}{if (t.tag != "") <span class={s.tag(kind: TagKind.exp)}>{t.tag}</span>}<kbd class={s.toolKbd(primary: primary, compact: compact)}>{t.shown}</kbd></button>;
 }
 
 fun Stepper(pane: Int, every: String): Node {
@@ -33,7 +33,7 @@ fun Seg(pane: Int, t: m.Tool): Node {
     if (t.pivot == "role") { roleKey = ""; }
     if (t.pivot == "group") { groupKey = ""; }
     return <div class={s.seg}><button class={s.segButton(lit: t.pivot == "role")} data-key={roleKey}
-        onClick={fun(e: Event) { if (roleKey != "") { pressIn(pane, roleKey); } }}>{t.label}</button><button class={s.segButton(lit: t.pivot == "group", next: true)} data-key={groupKey}
+        onClick={fun(e: Event) { if (roleKey != "") { pressIn(pane, roleKey); } }}>{t.label}</button><button class={s.segButton(lit: t.pivot == "group")} data-key={groupKey}
         onClick={fun(e: Event) { if (groupKey != "") { pressIn(pane, groupKey); } }}>{t.byGroup}</button></div>;
 }
 

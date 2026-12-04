@@ -79,8 +79,8 @@ fun glowTint(name: String): GlowTint {
     return GlowTint.none;
 }
 
-fun glowStyle(layer: GlowLayer, inZone: Bool, compact: Bool, slim: Bool): Style {
-    return s.glow(lit: layer.lit, instant: layer.instant, tint: glowTint(layer.tint), zone: inZone, compact: compact, slim: slim);
+fun glowStyle(layer: GlowLayer): Style {
+    return s.glow(lit: layer.lit, instant: layer.instant, tint: glowTint(layer.tint));
 }
 
 // ---- A pane's head: its crumbs (with back), its status (v3's drawHead). ----
@@ -179,9 +179,9 @@ fun zoneTools(pane: Int): List<Node> {
 
 // ---- The bar: the window's title bar too. ----
 
-fun ThemeButton(name: String, label: String, fill: DiscFill): Node {
-    return <button class={s.themeButton(lit: m.theme() == name, next: name != "auto")} data-theme={name}
-        onClick={fun(e: Event) { m.chooseTheme(name); }}><span class={s.disc(lit: m.theme() == name, fill: fill)}></span><span class={s.themeWord(slim: m.slim())}>{m.tr(label)}</span></button>;
+fun ThemeButton(name: String, label: String, fill: DiscShade): Node {
+    return <button class={s.themeButton(lit: m.theme() == name)} data-theme={name}
+        onClick={fun(e: Event) { m.chooseTheme(name); }}><span class={s.disc(shade: fill)}></span><span class={s.themeWord(slim: m.slim())}>{m.tr(label)}</span></button>;
 }
 
 fun LangItem(code: String): Node {
@@ -207,18 +207,18 @@ fun toggleMenu() { m.setMenuOpen(!m.menuOpen()); }
 fun Header(): Node {
     const key = "glow";
     return <header class={s.header(slim: m.slim())}>
-        <div class={glowStyle(glowOf(key).a, false, false, m.slim())} id="glow-a"></div><div class={glowStyle(glowOf(key).b, false, false, m.slim())} id="glow-b"></div>
+        <div class={glowStyle(glowOf(key).a)} id="glow-a"></div><div class={glowStyle(glowOf(key).b)} id="glow-b"></div>
         <div class={s.top(slim: m.slim())}>
             <div class={s.brand(slim: m.slim())}><img class={s.mark} src="../icons/scalpel-64.png" alt=""/>Scalpel</div>
             <div class={s.crumbs(hidden: !m.single(), slim: m.slim())} data-r="crumbs" id="bar-crumbs">{barCrumbs()}</div>
             <div class={s.status(hidden: !m.single())} data-r="status" id="bar-status">{barStatus()}</div>
             <span class={s.topgap(multi: !m.single())}></span>
             <div class={s.splits(thin: m.thin())} id="splits"><button class={s.splitButton} data-split="row" title={m.tr("Split side by side")}
-                onClick={fun(e: Event) { split("row"); }}><svg class={s.splitIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M8 2.7v10.6"/></svg></button><button class={s.splitButton(next: true)} data-split="column" title={m.tr("Split one above the other")}
+                onClick={fun(e: Event) { split("row"); }}><svg class={s.splitIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M8 2.7v10.6"/></svg></button><button class={s.splitButton} data-split="column" title={m.tr("Split one above the other")}
                 onClick={fun(e: Event) { split("column"); }}><svg class={s.splitIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2.2"/><path d="M1.7 8h12.6"/></svg></button></div>
-            <div class={s.themeSeg(slim: m.slim())} id="theme" title={m.tr("The window's theme (d)")}><ThemeButton name="auto" label="Auto" fill={DiscFill.half}/><ThemeButton name="light" label="Light" fill={DiscFill.none}/><ThemeButton name="dark" label="Dark" fill={DiscFill.full}/></div>
-            <div class={s.lang}><button class={s.langButton(open: m.menuOpen())} id="langbtn" aria-haspopup="menu" aria-expanded={m.menuOpen()}
-                title={m.tr("The interface's language (L)")} onClick={fun(e: Event) { toggleMenu(); }}><svg class={s.langIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class={s.langCode} id="langcode">{m.lang().toUpper()}</span><span class={s.caret}>▼</span></button><div class={s.langMenu(open: m.menuOpen())} id="langmenu" role="menu" hidden={!m.menuOpen()}>{langItems()}<div class={s.menuFoot}><kbd class={s.menuKbd}>L</kbd>{m.tr("the next one, from the keyboard")}</div></div></div>
+            <div class={s.themeSeg(slim: m.slim())} id="theme" title={m.tr("The window's theme (d)")}><ThemeButton name="auto" label="Auto" fill={DiscShade.half}/><ThemeButton name="light" label="Light" fill={DiscShade.none}/><ThemeButton name="dark" label="Dark" fill={DiscShade.full}/></div>
+            <div class={s.lang}><button class={s.langButton} id="langbtn" aria-haspopup="menu" aria-expanded={m.menuOpen()}
+                title={m.tr("The interface's language (L)")} onClick={fun(e: Event) { toggleMenu(); }}><svg class={s.langIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c1.8 1.7 2.7 3.8 2.7 6.3S9.8 12.6 8 14.3M8 1.7C6.2 3.4 5.3 5.5 5.3 8s.9 4.6 2.7 6.3"/></svg><span class={s.langCode} id="langcode">{m.lang().toUpper()}</span><span class={s.caret}>▼</span></button><div class={s.langMenu} id="langmenu" role="menu" hidden={!m.menuOpen()}>{langItems()}<div class={s.menuFoot}><kbd class={s.menuKbd}>L</kbd>{m.tr("the next one, from the keyboard")}</div></div></div>
         </div>
         <div class={s.tools(hidden: !m.single(), compact: m.slim())} data-r="tools" id="bar-tools">{barTools()}</div>
     </header>;
@@ -252,11 +252,11 @@ fun Pane(pane: Int): Node {
     paneMade = true;
     if (entering) { setTimeout(fun() { entering = false; }, 300); }
     const glowKey = id + "-glow";
-    const zone = <section class={s.zone(multi: !m.single(), focused: !m.single() && m.focused() == pane, entering: entering)} id={id} data-zone={str(pane)}
+    const zone = <section class={s.zone(multi: !m.single(), focused: !m.single() && m.focused() == pane, entering: entering, compact: m.placeOf(pane).compact)} id={id} data-zone={str(pane)}
         onClick={fun(e: Event) { m.focusPane(pane); }}>
         <div class={s.zin(multi: !m.single())}>
             <div class={s.zhead(multi: !m.single(), compact: m.placeOf(pane).compact)}>
-                <div class={glowStyle(glowOf(glowKey).a, true, m.placeOf(pane).compact, false)} id={glowKey + "-a"}></div><div class={glowStyle(glowOf(glowKey).b, true, m.placeOf(pane).compact, false)} id={glowKey + "-b"}></div>
+                <div class={glowStyle(glowOf(glowKey).a)} id={glowKey + "-a"}></div><div class={glowStyle(glowOf(glowKey).b)} id={glowKey + "-b"}></div>
                 <div class={s.ztop(compact: m.placeOf(pane).compact)}>
                     <button class={s.zgrip} title={m.tr("Drag to move this pane (or ⌃ and drag anywhere in it)")} data-zgrip={str(pane)}><svg class={s.gripIcon} viewBox="0 0 8 14" fill="currentColor"><circle cx="2" cy="2" r="1.25"/><circle cx="6" cy="2" r="1.25"/><circle cx="2" cy="7" r="1.25"/><circle cx="6" cy="7" r="1.25"/><circle cx="2" cy="12" r="1.25"/><circle cx="6" cy="12" r="1.25"/></svg></button>
                     <div class={s.crumbs(zone: true)} data-r="crumbs" id={id + "-crumbs"}>{zoneCrumbs(pane)}</div>
@@ -573,7 +573,6 @@ export fun App(): Node {
 }
 
 export fun start() {
-    addStyle(document.body, s.body);
     document.body.append(Header());
     document.body.append(Tiling());
     document.body.append(Footer());

@@ -67,7 +67,7 @@ export record Tree {
 /// file's name and its line's text.
 export record RefView { file: Int, line: Int, name: String?, text: String? }
 export record ReportExample { label: String, hint: String }
-export record ReportLabels { lines: String }
+export record ReportLabels { lines: String, line: String? }
 export record ReportFile { name: String, kind: String, lines: Int }
 export record ReportNote { level: String, text: String?, file: Int?, line: Int?, name: String? }
 export record ReportStatement { text: String, tone: String, refs: List<RefView> }

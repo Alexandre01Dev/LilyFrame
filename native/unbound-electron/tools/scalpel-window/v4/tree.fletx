@@ -237,11 +237,11 @@ fun bigNodes(t: m.Tree, memory: Bool): List<Node> {
 }
 
 fun legendEntry(key: String, label: String, figure: String, share: String): Node {
-    return <span class={s.legendEntry}><span class={s.sw(hue: swHue(key))}></span>{label}<b class={s.legendFigure}>{figure}</b><span class={s.legendShare}>{share}</span></span>;
+    return <span class={s.legendEntry}><span class={s.sw(hue: swHue(key))}></span>{label}<b class={s.legendFigure}>{figure}</b><i class={s.legendShare}>{share}</i></span>;
 }
 
 fun stackPart(share: Float, key: String, label: String, next: Bool): Node {
-    const part = <div class={s.stackPart(hue: partHue(key), next: next)} title={label}></div>;
+    const part = <div class={s.stackPart(hue: partHue(key))} title={label}></div>;
     part.setAttribute("style", "width:" + fixed(share * 100.0, 3) + "%");
     return part;
 }
@@ -269,19 +269,6 @@ fun stackNodes(t: m.Tree, rows: List<m.Row>, memory: Bool): List<Node> {
     return out;
 }
 
-/// `list` with `v` put at `at`.
-fun insertAt(list: List<Int>, at: Int, v: Int): List<Int> {
-    var out: List<Int> = [];
-    var i = 0;
-    while (i < list.length) {
-        if (i == at) { out.add(v); }
-        out.add(list[i]);
-        i += 1;
-    }
-    if (at >= list.length) { out.add(v); }
-    return out;
-}
-
 fun legendNodes(t: m.Tree, rows: List<m.Row>, memory: Bool): List<Node> {
     if (memory) { return groupLegend(t); }
     var out: List<Node> = [];
@@ -299,13 +286,31 @@ fun legendNodes(t: m.Tree, rows: List<m.Row>, memory: Bool): List<Node> {
 fun groupLegend(t: m.Tree): List<Node> {
     var out: List<Node> = [];
     const groups = groupsOf(t);
+    // (Picked largest first, the first of equal ones first.)
     var order: List<Int> = [];
-    var i = 0;
-    while (i < groups.length) {
-        var at = order.length;
-        while (at > 0 && groups[order[at - 1]].mb < groups[i].mb) { at -= 1; }
-        order = insertAt(order, at, i);
-        i += 1;
+    var taken: List<Bool> = [];
+    for (g in groups) { taken.add(false); }
+    var round = 0;
+    while (round < groups.length) {
+        var best = -1;
+        var j = 0;
+        while (j < groups.length) {
+            if (!taken[j]) {
+                if (best < 0) {
+                    best = j;
+                } else {
+                    // (Read into typed locals first: the web build compares two records' Float fields read
+                    // through a list's index wrongly.)
+                    const here: Float = groups[j].mb;
+                    const top: Float = groups[best].mb;
+                    if (here > top) { best = j; }
+                }
+            }
+            j += 1;
+        }
+        taken[best] = true;
+        order.add(best);
+        round += 1;
     }
     for (k in order) {
         const g = groups[k];
@@ -404,44 +409,19 @@ fun sinceInner(pane: Int): List<Node> {
     return out;
 }
 
-fun tdAt(i: Int): TdAt {
-    const all = [TdAt.a0, TdAt.a1, TdAt.a2, TdAt.a3, TdAt.a4, TdAt.a5, TdAt.a6, TdAt.a7, TdAt.a8, TdAt.a9, TdAt.a10, TdAt.a11];
-    if (i < all.length) { return all[i]; }
-    return TdAt.a11;
-}
-
-fun thAt(i: Int): ThAt {
-    const all = [ThAt.a0, ThAt.a1, ThAt.a2, ThAt.a3, ThAt.a4, ThAt.a5, ThAt.a6, ThAt.a7, ThAt.a8, ThAt.a9, ThAt.a10, ThAt.a11];
-    if (i < all.length) { return all[i]; }
-    return ThAt.a11;
-}
-
 fun tableLine(line: m.TableLine, all: Bool, compact: Bool): Node {
     var cells: List<Node> = [];
     var i = 3;
     for (x in line.values) {
         if (x < 0.5) {
-            cells.add(<td class={s.td(num: true, faint: true, all: all, compact: compact, at: tdAt(i))}>·</td>);
+            cells.add(<td class={s.td(num: true, faint: true, all: all)}>·</td>);
         } else {
-            cells.add(<td class={s.td(num: true, all: all, compact: compact, at: tdAt(i))}>{mb(x)}</td>);
+            cells.add(<td class={s.td(num: true, all: all)}>{mb(x)}</td>);
         }
         i += 1;
     }
-    const row = <tr class={s.tr}><td class={s.td(left: true, all: all, compact: compact)}>{line.role}</td><td class={s.td(num: true, muted: true, all: all, compact: compact, at: TdAt.a1)}>{str(line.count)}</td><td class={s.td(num: true, all: all, compact: compact, at: TdAt.a2)}><b class={s.tdTotal}>{mb(line.total)}</b></td>{cells}</tr>;
+    const row = <tr class={s.tr}><td class={s.td(alignLeft: true, all: all)}>{line.role}</td><td class={s.td(num: true, muted: true, all: all)}>{str(line.count)}</td><td class={s.td(num: true, all: all)}><b class={s.tdTotal}>{mb(line.total)}</b></td>{cells}</tr>;
     return row;
-}
-
-fun colsOf(n: Int): TableBodyCols {
-    if (n <= 3) { return TableBodyCols.c3; }
-    if (n == 4) { return TableBodyCols.c4; }
-    if (n == 5) { return TableBodyCols.c5; }
-    if (n == 6) { return TableBodyCols.c6; }
-    if (n == 7) { return TableBodyCols.c7; }
-    if (n == 8) { return TableBodyCols.c8; }
-    if (n == 9) { return TableBodyCols.c9; }
-    if (n == 10) { return TableBodyCols.c10; }
-    if (n == 11) { return TableBodyCols.c11; }
-    return TableBodyCols.c12;
 }
 
 fun tableInner(pane: Int): List<Node> {
@@ -454,14 +434,14 @@ fun tableInner(pane: Int): List<Node> {
     var heads: List<Node> = [];
     var column = 3;
     for (g in table.groups) {
-        heads.add(<th class={s.th(compact: compact, at: thAt(column))}><i class={s.sw(hue: swHue(g.key), cell: true)}></i>{g.label}</th>);
+        heads.add(<th class={s.th}><span class={s.sw(hue: swHue(g.key))}></span>{g.label}</th>);
         column += 1;
     }
     var lines: List<Node> = [];
     for (r in table.rows) { lines.add(tableLine(r, false, compact)); }
     lines.add(tableLine(table.all, true, compact));
     out.add(<div class={s.cardTitle(compact: compact)}>{m.tr("By role and group")}<span class={s.sub}>MB</span></div>);
-    out.add(<div class={s.tableBody(cols: colsOf(3 + table.groups.length), compact: compact)}><table class={s.table(compact: compact)}><tbody><tr class={s.tr}><th class={s.th(left: true, compact: compact)}>{m.tr("role")}</th><th class={s.th(compact: compact, at: ThAt.a1)}>×</th><th class={s.th(compact: compact, at: ThAt.a2)}>{m.tr("total")}</th>{heads}</tr>{lines}</tbody></table></div>);
+    out.add(<div class={s.cardBody(compact: compact)}><table class={s.table(compact: compact)}><tbody><tr class={s.tr}><th class={s.th(alignLeft: true)}>{m.tr("role")}</th><th class={s.th}>×</th><th class={s.th}>{m.tr("total")}</th>{heads}</tr>{lines}</tbody></table></div>);
     return out;
 }
 
@@ -592,7 +572,7 @@ fun headNodes(pane: Int): List<Node> {
     out.add(<span class={s.numCol(col: col, compact: place.compact)}>{unit}</span>);
     out.add(<span class={s.numCol(col: NumColCol.share, tiny: place.tiny)}>{m.tr("share")}</span>);
     out.add(<span class={s.colBar(narrow: place.narrow, compact: place.compact)}></span>);
-    if (hasTrends(pane)) { out.add(<span class={s.colTrend(narrow: place.narrow, compact: place.compact, right: true)}>{m.tr("how it went")}</span>); }
+    if (hasTrends(pane)) { out.add(<span class={s.colTrend(narrow: place.narrow, compact: place.compact, alignRight: true)}>{m.tr("how it went")}</span>); }
     if (isMarked(pane)) {
         var deltaCol = NumColCol.value;
         if (memory) { deltaCol = NumColCol.delta; }
@@ -692,7 +672,7 @@ fun briefNode(pane: Int, w: m.FrameWindow, first: Bool): Node {
     line.add(<span class={s.legend(flush: true)}>{chips}</span>);
     if (w.spark != null) { line.add(<span class={s.spark(place: SparkPlace.brief)} title={sparkTitle(w.spark)}>{sparkBars(w.spark, 30)}</span>); }
     if (w.stale ?? false) { line.add(<span class={s.stale}>{m.tr1("file {ago} old", "ago", agoText(w.age))}</span>); }
-    return <div class={s.brief(next: !first)}>{line}</div>;
+    return <div class={s.brief}>{line}</div>;
 }
 
 fun framesInner(pane: Int): List<Node> {

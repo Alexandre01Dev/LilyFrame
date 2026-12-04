@@ -5,7 +5,8 @@
 //   PLAYWRIGHT=<a folder holding playwright-core> node tools/scalpel-site-check.cjs <site folder> <out folder>
 //
 // What it does, and writes in <out folder>/check.json:
-// - opens the page and waits for the place to choose files; any console error or failed request fails the check;
+// - opens the page and waits for the place to choose files, under which the example report must be, said to be one;
+//   any console error or failed request fails the check;
 // - chooses a real report's files (tools/scalpel-report/samples/EcoleDemo-…) through the page's file input, and
 //   reads back the pane: its title, its sections, its tables' rows; an empty report fails the check;
 // - the same files dropped on the page must show the same report;
@@ -57,7 +58,11 @@ function readPane() {
     id: section.getAttribute('data-section'),
     text: section.textContent.length,
   }));
-  return { title: pane.querySelector('[data-froglet-drop] + div span').textContent, sections, text: pane.textContent };
+  // (The example, shown before any file, says so first: its banner, then the title.)
+  const head = pane.querySelector('[data-froglet-drop] + div');
+  const example = head.textContent.includes('This is an example');
+  const title = head.children[example ? 1 : 0].querySelector('span').textContent;
+  return { title, example, sections, text: pane.textContent };
 }
 
 async function main(site, out) {
@@ -84,7 +89,7 @@ async function main(site, out) {
     result.before = await page.evaluate(readPane);
 
     await page.setInputFiles('input[data-froglet-files]', files);
-    await page.waitForSelector('main [data-section]', { timeout: 30000 });
+    await page.waitForFunction(() => !document.querySelector('[data-froglet-drop] + div').textContent.includes('This is an example'), null, { timeout: 30000 });
     result.chosen = await page.evaluate(readPane);
     await page.screenshot({ path: path.join(out, 'report.png'), fullPage: true });
 
@@ -105,7 +110,7 @@ async function main(site, out) {
       const place = document.querySelector('[data-froglet-drop]');
       place.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
     }, texts);
-    await second.waitForSelector('main [data-section]', { timeout: 30000 });
+    await second.waitForFunction(() => !document.querySelector('[data-froglet-drop] + div').textContent.includes('This is an example'), null, { timeout: 30000 });
     result.dropped = await second.evaluate(readPane);
     result.form = await second.evaluate(() => document.documentElement.getAttribute('data-form-factor'));
     await second.screenshot({ path: path.join(out, 'report-mobile.png'), fullPage: true });
@@ -116,7 +121,8 @@ async function main(site, out) {
   }
 
   result.weight = result.downloads.reduce((sum, d) => sum + d.bytes, 0);
-  if (result.before !== null) result.problems.push('a report is shown before any file was chosen');
+  if (!result.before || !result.before.example) result.problems.push('the example is not shown, said to be one, before any file was chosen');
+  if (result.chosen && result.chosen.example) result.problems.push('the example is still said after files were chosen');
   if (!result.chosen || result.chosen.sections.length === 0) result.problems.push('the chosen files show no section');
   else if (result.chosen.text.length < 200) result.problems.push('the report shown is nearly empty');
   if (result.chosen && result.dropped && result.chosen.text !== result.dropped.text) result.problems.push('the dropped files do not show the report the chosen files show');

@@ -79,7 +79,7 @@ fun headNodes(pane: Int, r: m.ReportView): List<Node> {
     const example = r.example;
     if (example != null) {
         const said: m.ReportExample = example;
-        out.add(<div class={s.rexample}><span class={s.rexampleBadge}>{said.label.toUpper()}</span><span>{said.hint}</span></div>);
+        out.add(<div class={s.rexample}><span class={s.rexampleBadge}>{said.label}</span><span>{said.hint}</span></div>);
     }
     if (r.subtitle != "") {
         out.add(<div class={s.cardTitle(compact: compact)}><span class={s.rtitle}>{r.title}</span><span class={s.sub}>{r.subtitle}</span></div>);
@@ -87,14 +87,19 @@ fun headNodes(pane: Int, r: m.ReportView): List<Node> {
         out.add(<div class={s.cardTitle(compact: compact)}><span class={s.rtitle}>{r.title}</span></div>);
     }
     var lines = "lines";
+    var line = "line";
     const labels = r.labels;
     if (labels != null) {
         const known: m.ReportLabels = labels;
         lines = known.lines;
+        const one = known.line ?? "";
+        if (one != "") { line = one; }
     }
     var chips: List<Node> = [];
     for (f in r.files) {
-        if (f.lines != 0) {
+        if (f.lines == 1) {
+            chips.add(<span class={s.rfile}><b>{f.name}</b><span class={s.rkind}>{f.kind}</span><span class={s.muted}>{"1 " + line}</span></span>);
+        } else if (f.lines != 0) {
             chips.add(<span class={s.rfile}><b>{f.name}</b><span class={s.rkind}>{f.kind}</span><span class={s.muted}>{str(f.lines) + " " + lines}</span></span>);
         } else {
             chips.add(<span class={s.rfile}><b>{f.name}</b><span class={s.rkind}>{f.kind}</span></span>);
@@ -346,7 +351,7 @@ fun sectionView(files: List<FileInfo>, x: Section): m.ReportSection {
 }
 
 /// The reader's report (its JSON) as the model says it.
-export fun fromReader(text: String): m.ReportView {
+export fun fromReader(text: String, example: m.ReportExample?): m.ReportView {
     const r = json.decode<Report>(text);
     var files: List<m.ReportFile> = [];
     for (f in r.files) { files.add(m.ReportFile(name: f.name, kind: f.kind, lines: f.lines)); }
@@ -357,6 +362,6 @@ export fun fromReader(text: String): m.ReportView {
     }
     var sections: List<m.ReportSection> = [];
     for (x in r.sections) { sections.add(sectionView(r.files, x)); }
-    return m.ReportView(title: r.title, subtitle: r.subtitle, example: null, labels: m.ReportLabels(lines: m.tr("lines")),
+    return m.ReportView(title: r.title, subtitle: r.subtitle, example: example, labels: m.ReportLabels(lines: m.tr("lines"), line: m.tr("line")),
         files: files, notes: notes, sections: sections);
 }

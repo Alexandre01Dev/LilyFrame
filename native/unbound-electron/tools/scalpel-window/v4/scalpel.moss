@@ -1,109 +1,105 @@
-// Scalpel v4's look, in typed MOSS: v3's style sheet (v3/scalpel.css, v1's), element by element. Every element of the
-// window's components (scalpel.fletx, tools.fletx, trees.fletx, tree.fletx, reportpane.fletx) takes one style by
-// name, with its variants as arguments: what v3 says with a class on the element or on an ancestor (`.sel`, `.on`,
-// `.zone.compact …`, `body.multi …`) is a variant here, passed down by the components. The colours are v3's, light
-// and dark: the dark ones are each style's @dark block (the root says the theme in data-theme, or the system does).
-//
-// Where typed MOSS has no form for what v3's sheet says, the same pixels are reached another way, said where it is
-// done:
-// - a border on one side is a shadow: inset along the side, with a pixel of padding where the border took one; or,
-//   for the bar and the footer, outside the box, in a pixel of margin (so the glow does not cover it);
-// - v3 sizes every box with box-sizing: border-box; MOSS boxes are content boxes (but buttons, whose user agent
-//   style is border-box): sizes are written less their padding and border;
-// - `line-height: normal` (what `font:` sets) is written as the pixels it is with this machine's monospace font;
-// - an inline-block is a flex item of a flex container (a pill's dot, a legend's swatch);
-// - `font-weight: 650` and `550` are 700 and 600 (the same face).
-// What cannot be reached is listed in docs/moss-scalpel-gap.md's terms in the components' comments and in the port's
-// report: the scrollbars, `z-index`, `pointer-events`, `user-select`, `color-scheme`, `text-transform`,
-// `font-style`, `white-space` alone, a table's `border-collapse`, `left`/`top` and their transitions, `:hover` of an
-// ancestor (`.keys button.hint:hover kbd`), `prefers-reduced-motion`.
+// Scalpel v4's look, in typed MOSS: v3's style sheet (v3/scalpel.css, v1's), rule for rule. What v3 says of an
+// element by its tag (`body`, `button`, `table`, `th`, the scrollbars) is the page section; every other element of
+// the window's components (scalpel.fletx, tools.fletx, trees.fletx, tree.fletx, reportpane.fletx, tracypane.fletx)
+// takes one style by name, with its variants as arguments. What v3 says with a class on the element (`.sel`, `.on`)
+// is a variant; what it says with a class on an ancestor (`.zone.compact …`, `body.multi …`, `body.slim …`) is a
+// variant too, passed down by the components (the pane's size, the window's), or a `when in …` where an ancestor
+// decides (`.zone.compact td`, `.keys button.hint:hover kbd`). The colours are tokens, stated once per theme. (A
+// `font` shorthand cannot take the families' token, a list: its families are written out where v3 says var(--mono).)
 
 tokens {
-    c.bg: #f5f6f8
-    c.panel: #ffffff
-    c.panel2: #f9fafb
-    c.text: #1b2130
-    c.muted: #6a7386
-    c.faint: #9aa2b2
-    c.line: #e4e7ec
-    c.line2: #eef0f3
-    c.accent: #3d63dd
-    c.accentSoft: #e8eefc
-    c.sel: #dfe7fb
-    c.track: #eef0f4
-    c.up: #c2412d
-    c.down: #1f8a4c
-    c.warnBg: #fff6e0
-    c.warn: #8a5a00
-    c.whole: #a35f00
-    c.gJs: #e08a00
-    c.gDom: #7c4ddb
-    c.gNative: #2f6fe0
-    c.gGraphics: #12a07a
-    c.gCode: #5f6f86
-    c.gFiles: #0f97b5
-    c.gStacks: #d3437d
-    c.gTables: #6a9a12
-    c.gOther: #a0a7b4
-    c.kUnbound: #3d63dd
-    c.kFroglight: #12a07a
-    c.kElectron: #7c4ddb
-    c.kChromium: #c2560f
-    c.kPid: #5f6f86
-    c.kPicked: #b5651d
-    c.ringA: #1aa7ec
-    c.ringB: #0fc48a
-    c.ringOff: #d5dae2
-    c.ringShadow: rgba(16, 22, 36, 0.12)
-    c.gapBg: #e7eaef
+    bg: #f5f6f8
+    panel: #ffffff
+    panel2: #f9fafb
+    text: #1b2130
+    muted: #6a7386
+    faint: #9aa2b2
+    line: #e4e7ec
+    line2: #eef0f3
+    accent: #3d63dd
+    accentSoft: #e8eefc
+    sel: #dfe7fb
+    track: #eef0f4
+    up: #c2412d
+    down: #1f8a4c
+    warnBg: #fff6e0
+    warn: #8a5a00
+    whole: #a35f00
+    gJs: #e08a00
+    gDom: #7c4ddb
+    gNative: #2f6fe0
+    gGraphics: #12a07a
+    gCode: #5f6f86
+    gFiles: #0f97b5
+    gStacks: #d3437d
+    gTables: #6a9a12
+    gOther: #a0a7b4
+    kUnbound: #3d63dd
+    kFroglight: #12a07a
+    kElectron: #7c4ddb
+    kChromium: #c2560f
+    kPid: #5f6f86
+    kPicked: #b5651d
+    sbThumb: #c9ced8
+    sbThumbHover: #a3abba
+    sbThumbActive: #8c95a6
+    ringA: #1aa7ec
+    ringB: #0fc48a
+    ringOff: #d5dae2
+    ringShadow: rgba(16, 22, 36, 0.12)
+    gapBg: #e7eaef
+    badgeInk: #ffffff
+    glowOn: 0.2
+    menuShadow: 0 10px 30px rgba(16, 22, 36, 0.14), 0 1px 3px rgba(16, 22, 36, 0.08)
 
-    d.bg: #14161b
-    d.panel: #1c1f26
-    d.panel2: #20242c
-    d.text: #e6e9ef
-    d.muted: #9aa3b5
-    d.faint: #6d7586
-    d.line: #2d323c
-    d.line2: #262a33
-    d.accent: #7b9bff
-    d.accentSoft: #263255
-    d.sel: #2a3557
-    d.track: #262a33
-    d.up: #ff8a73
-    d.down: #5fd08f
-    d.warnBg: #3a2f14
-    d.warn: #f3c86b
-    d.whole: #f2b13a
-    d.gJs: #f5a524
-    d.gDom: #a585ff
-    d.gNative: #64a0ff
-    d.gGraphics: #3fd0a4
-    d.gCode: #93a3bb
-    d.gFiles: #3cc4e2
-    d.gStacks: #ff74aa
-    d.gTables: #a6d64a
-    d.gOther: #737b8a
-    d.kUnbound: #7b9bff
-    d.kFroglight: #3fd0a4
-    d.kElectron: #a585ff
-    d.kChromium: #f0894a
-    d.kPid: #93a3bb
-    d.kPicked: #e8a15a
-    d.ringA: #33ccff
-    d.ringB: #00ff99
-    d.ringOff: #363b46
-    d.ringShadow: rgba(0, 0, 0, 0.5)
-    d.gapBg: #0d0f13
+    ui: "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+    mono: "SF Mono", Menlo, Monaco, Consolas, monospace
+}
 
-    font.ui: "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
-    font.mono: "SF Mono", Menlo, Monaco, Consolas, monospace
-
-    // (`line-height: normal` of the monospace font at 10, 10.5, 11 and 13 pixels.)
-    mono.lh10: 11px
-    mono.lh105: 12px
-    mono.lh11: 13px
-    mono.lh115: 14px
-    mono.lh13: 15px
+tokens @dark {
+    bg: #14161b
+    panel: #1c1f26
+    panel2: #20242c
+    text: #e6e9ef
+    muted: #9aa3b5
+    faint: #6d7586
+    line: #2d323c
+    line2: #262a33
+    accent: #7b9bff
+    accentSoft: #263255
+    sel: #2a3557
+    track: #262a33
+    up: #ff8a73
+    down: #5fd08f
+    warnBg: #3a2f14
+    warn: #f3c86b
+    whole: #f2b13a
+    gJs: #f5a524
+    gDom: #a585ff
+    gNative: #64a0ff
+    gGraphics: #3fd0a4
+    gCode: #93a3bb
+    gFiles: #3cc4e2
+    gStacks: #ff74aa
+    gTables: #a6d64a
+    gOther: #737b8a
+    kUnbound: #7b9bff
+    kFroglight: #3fd0a4
+    kElectron: #a585ff
+    kChromium: #f0894a
+    kPid: #93a3bb
+    kPicked: #e8a15a
+    sbThumb: #3a404c
+    sbThumbHover: #525a69
+    sbThumbActive: #646d7e
+    ringA: #33ccff
+    ringB: #00ff99
+    ringOff: #363b46
+    ringShadow: rgba(0, 0, 0, 0.5)
+    gapBg: #0d0f13
+    badgeInk: #10131a
+    glowOn: 0.3
+    menuShadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4)
 }
 
 @keyframes pulse { 50% { opacity: 0.25 } }
@@ -112,109 +108,138 @@ tokens {
     to { opacity: 1; transform: scale(1) }
 }
 
-// ---- The page. ----
+// ---- The page: what v3 says of elements by their tag. ----
 
-style body {
-    display: flex
-    direction: column
-    overflow: hidden
-    height: 100vh
-    background: c.bg
-    color: c.text
-    font-family: font.ui
-    font-size: 13px
-    line-height: 1.4
-    @dark {
-        background: d.bg
-        color: d.text
+page {
+    * { box-sizing: border-box }
+    html, body {
+        margin: 0
+        height: 100%
+    }
+    body {
+        background: bg
+        color: text
+        font: 13px 1.4 "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+        display: flex
+        direction: column
+        overflow: hidden
+    }
+    button {
+        font: inherit
+        color: inherit
+        when in header { app-region: no-drag }
+    }
+    input { when in header { app-region: no-drag } }
+    html {
+        color-scheme: light
+        @dark { color-scheme: dark }
+    }
+    // The scrollbars: the same thin bar on every platform, in the theme's colours.
+    ::scrollbar {
+        width: 10px
+        height: 10px
+    }
+    ::scrollbar-track { background: transparent }
+    ::scrollbar-corner { background: transparent }
+    ::scrollbar-thumb {
+        background: sbThumb
+        border: 2px solid transparent
+        radius: 5px
+        background-clip: padding-box
+        :hover {
+            background: sbThumbHover
+            background-clip: padding-box
+        }
+        :active {
+            background: sbThumbActive
+            background-clip: padding-box
+        }
+    }
+    table {
+        border-collapse: collapse
+        width: 100%
+    }
+    th {
+        text-align: right
+        font-weight: 500
+        color: muted
+        font-size: 12px
+        padding: 4px 8px
+        border-bottom: 1px solid line
+        white-space: nowrap
+        when in zone(compact) { padding: 4px 6px }
+    }
+    td {
+        padding: 4px 8px
+        border-bottom: 1px solid line2
+        when in zone(compact) { padding: 4px 6px }
     }
 }
 
-// ---- The bar on top: the window's title bar too. Its line is a shadow in a pixel of margin below it, where the
-// glow does not reach. ----
+// ---- The bar on top: the window's title bar too. A press on it drags the window, but on what is pressed for
+// something else. ----
 
 style header {
-    shrink: 0
+    flex: none
+    background: panel
+    border-bottom: 1px solid line
+    padding: 10px 18px 10px
+    app-region: drag
     position: relative
-    padding: 10px 18px
-    margin: 0 0 1px 0
-    background: c.panel
-    shadow: 0 1px 0 0 c.line
-    @dark {
-        background: d.panel
-        shadow: 0 1px 0 0 d.line
+    z-index: 10
+    variant slim {
+        padding-left: 12px
+        padding-right: 12px
     }
-    variant slim { padding: 10px 12px }
 }
 
-// The glow: where one is, as a gradient behind a bar, over its whole box (v3: left, top, right and bottom 0; here the
-// bar's padding taken back by a margin).
+// The glow: where one is, as a gradient behind a bar. Two layers: the new one fades in over the old.
 style glow {
     position: absolute
-    margin: -10px 0 0 -18px
-    width: 100%
-    height: 100%
+    left: 0
+    top: 0
+    right: 0
+    bottom: 0
+    z-index: 0
+    pointer-events: none
     opacity: 0
     transition: opacity 350ms ease
-    variant lit {
-        opacity: 0.2
-        @dark { opacity: 0.3 }
-    }
-    variant instant { transition: opacity 0ms }
+    variant lit { opacity: glowOn }
+    variant instant { transition: none }
     variant tint: none | accent | warn | unbound | froglight | electron | chromium | pid | picked {
-        accent {
-            background: linear-gradient(100deg, #3d63dd 0%, rgba(61, 99, 221, 0) 62%)
-            @dark { background: linear-gradient(100deg, #7b9bff 0%, rgba(123, 155, 255, 0) 62%) }
-        }
-        warn {
-            background: linear-gradient(100deg, #8a5a00 0%, rgba(138, 90, 0, 0) 62%)
-            @dark { background: linear-gradient(100deg, #f3c86b 0%, rgba(243, 200, 107, 0) 62%) }
-        }
-        unbound {
-            background: linear-gradient(100deg, #3d63dd 0%, rgba(61, 99, 221, 0) 62%)
-            @dark { background: linear-gradient(100deg, #7b9bff 0%, rgba(123, 155, 255, 0) 62%) }
-        }
-        froglight {
-            background: linear-gradient(100deg, #12a07a 0%, rgba(18, 160, 122, 0) 62%)
-            @dark { background: linear-gradient(100deg, #3fd0a4 0%, rgba(63, 208, 164, 0) 62%) }
-        }
-        electron {
-            background: linear-gradient(100deg, #7c4ddb 0%, rgba(124, 77, 219, 0) 62%)
-            @dark { background: linear-gradient(100deg, #a585ff 0%, rgba(165, 133, 255, 0) 62%) }
-        }
-        chromium {
-            background: linear-gradient(100deg, #c2560f 0%, rgba(194, 86, 15, 0) 62%)
-            @dark { background: linear-gradient(100deg, #f0894a 0%, rgba(240, 137, 74, 0) 62%) }
-        }
-        pid {
-            background: linear-gradient(100deg, #5f6f86 0%, rgba(95, 111, 134, 0) 62%)
-            @dark { background: linear-gradient(100deg, #93a3bb 0%, rgba(147, 163, 187, 0) 62%) }
-        }
-        picked {
-            background: linear-gradient(100deg, #b5651d 0%, rgba(181, 101, 29, 0) 62%)
-            @dark { background: linear-gradient(100deg, #e8a15a 0%, rgba(232, 161, 90, 0) 62%) }
-        }
+        accent { background: linear-gradient(100deg, accent 0%, transparent 62%) }
+        warn { background: linear-gradient(100deg, warn 0%, transparent 62%) }
+        unbound { background: linear-gradient(100deg, kUnbound 0%, transparent 62%) }
+        froglight { background: linear-gradient(100deg, kFroglight 0%, transparent 62%) }
+        electron { background: linear-gradient(100deg, kElectron 0%, transparent 62%) }
+        chromium { background: linear-gradient(100deg, kChromium 0%, transparent 62%) }
+        pid { background: linear-gradient(100deg, kPid 0%, transparent 62%) }
+        picked { background: linear-gradient(100deg, kPicked 0%, transparent 62%) }
     }
-    variant zone { margin: -8px 0 0 -12px }
-    variant compact { margin: -7px 0 0 -10px }
-    variant slim { margin: -10px 0 0 -12px }
 }
 
+// (The first row keeps clear of the window's buttons: env(titlebar-area-*) says where they are.)
 style top {
     display: flex
     align: center
     gap: 14px
     min-height: 28px
+    padding-top: 0
+    padding-bottom: 0
+    padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))
+    padding-left: calc(env(titlebar-area-x, 6px) - 6px)
+    position: relative
+    z-index: 2
     variant slim { gap: 8px }
 }
 
 style brand {
-    display: flex
-    align: center
-    gap: 8px
     font-weight: 700
     font-size: 15px
     letter-spacing: -0.01em
+    display: flex
+    align: center
+    gap: 8px
     // (A slim window: the brand its mark, nothing in the bar squeezed but the crumbs.)
     variant slim {
         font-size: 0
@@ -233,16 +258,14 @@ style crumbs {
     display: flex
     align: center
     gap: 6px
+    color: muted
     min-width: 0
-    grow: 1
-    shrink: 1
-    basis: 0
-    ellipsis: true
-    color: c.muted
-    @dark { color: d.muted }
+    flex: 1
+    overflow: hidden
+    white-space: nowrap
     variant hidden { display: none }
-    variant zone { margin: 0 0 0 -6px }
-    variant slim { }
+    variant zone { margin-left: -6px }
+    variant slim { shrink: 1 }
 }
 
 style crumb {
@@ -250,66 +273,51 @@ style crumb {
     radius: 5px
     cursor: pointer
     :hover {
-        background: c.line2
-        color: c.text
+        background: line2
+        color: text
     }
-    @dark {
-        :hover {
-            background: d.line2
-            color: d.text
-        }
-    }
+    when in header { app-region: no-drag }
     variant last {
-        color: c.text
+        color: text
         font-weight: 600
         cursor: default
-        :hover { background: transparent }
-        @dark {
-            color: d.text
-            :hover { background: transparent }
-        }
+        :hover { background: none }
     }
     variant compact { display: none }
+    when last and in header { app-region: drag }
     when last and compact {
-        display: block
+        display: inline
         min-width: 0
-        ellipsis: true
+        overflow: hidden
+        text-overflow: ellipsis
     }
 }
 
 style sep {
-    color: c.faint
-    @dark { color: d.faint }
+    color: faint
     variant compact { display: none }
 }
 
 // Back, before the crumbs wherever there is somewhere to go back to.
 style back {
-    shrink: 0
+    flex: none
     width: 20px
     height: 24px
-    margin: 0 -6px 0 0
+    margin-right: -6px
     padding: 0
-    border: none
+    border: 0
     radius: 6px
-    background: transparent
-    color: c.muted
+    background: none
+    color: muted
     display: flex
     align: center
     justify: center
     cursor: pointer
     :hover {
-        background: c.line2
-        color: c.text
+        background: line2
+        color: text
     }
     :active { transform: translateX(-1px) }
-    @dark {
-        color: d.muted
-        :hover {
-            background: d.line2
-            color: d.text
-        }
-    }
 }
 
 style backIcon {
@@ -321,100 +329,75 @@ style status {
     display: flex
     gap: 6px
     align: center
-    shrink: 0
+    flex: none
     variant hidden { display: none }
 }
 
-// A pill: its dot, an inline-block in v3, is a flex item here, on the baseline, drawn a pixel higher (v3: vertical-align: 1px).
 style pill {
-    display: flex
-    align: baseline
     font-size: 12px
     padding: 2px 9px
     radius: 999px
-    background: c.line2
-    color: c.muted
-    @dark {
-        background: d.line2
-        color: d.muted
-    }
+    background: line2
+    color: muted
+    white-space: nowrap
     variant tone: plain | busy | live | gone | mark {
         busy {
-            background: c.accentSoft
-            color: c.accent
-            @dark {
-                background: d.accentSoft
-                color: d.accent
-            }
+            background: accentSoft
+            color: accent
         }
         live {
-            background: c.accentSoft
-            color: c.accent
-            @dark {
-                background: d.accentSoft
-                color: d.accent
-            }
+            background: accentSoft
+            color: accent
         }
         gone {
-            background: c.up
+            background: up
             color: #ffffff
-            @dark { background: d.up }
         }
         mark {
-            background: c.warnBg
-            color: c.warn
-            @dark {
-                background: d.warnBg
-                color: d.warn
-            }
+            background: warnBg
+            color: warn
         }
     }
     variant compact { }
     variant slim { }
     when tone.plain and compact { display: none }
-    when tone.live and slim { display: none }
     when tone.busy and compact {
         font-size: 0
         padding: 2px 6px
     }
+    when tone.live and slim { display: none }
 }
 
 style dot {
-    shrink: 0
+    display: inline-block
     width: 7px
     height: 7px
     radius: 50%
     background: currentColor
-    margin: 0 5px 0 0
-    transform: translateY(-1px)
+    margin-right: 5px
+    vertical-align: 1px
     variant busy { animation: pulse 1s ease-in-out infinite }
     variant compact { }
-    when busy and compact { margin: 0 }
+    when busy and compact { margin-right: 0 }
 }
 
 style topgap {
     display: none
     variant multi {
         display: block
-        grow: 1
-        shrink: 1
-        basis: 0
+        flex: 1
     }
 }
 
 // Splitting the pane with the keys: side by side or one above the other.
 style splits {
-    shrink: 0
+    flex: none
     display: flex
-    height: 22px
-    border: 1px solid c.line
+    height: 24px
+    border: 1px solid line
     radius: 6px
-    background: c.panel
+    background: panel
     overflow: hidden
-    @dark {
-        border: 1px solid d.line
-        background: d.panel
-    }
     variant thin { display: none }
 }
 
@@ -422,48 +405,36 @@ style splitButton {
     width: 30px
     height: 100%
     padding: 0
-    border: none
-    background: transparent
-    color: c.muted
+    border: 0
+    background: none
+    color: muted
     display: flex
     align: center
     justify: center
     cursor: pointer
+    :not-first { border-left: 1px solid line }
     :hover {
-        background: c.line2
-        color: c.text
-    }
-    @dark {
-        color: d.muted
-        :hover {
-            background: d.line2
-            color: d.text
-        }
-    }
-    variant next {
-        padding: 0 0 0 1px
-        shadow: inset 1px 0 0 c.line
-        @dark { shadow: inset 1px 0 0 d.line }
+        background: line2
+        color: text
     }
 }
 
 style splitIcon {
     width: 15px
     height: 15px
-    shrink: 0
+    flex: none
 }
 
 // The theme: auto, light or dark, each with its disc.
 style themeSeg {
     display: flex
-    height: 22px
-    margin: 0 0 0 6px
-    border: 1px solid c.line
+    border: 1px solid line
     radius: 6px
     overflow: hidden
-    @dark { border: 1px solid d.line }
+    height: 24px
+    margin-left: 6px
     variant slim {
-        margin: 0
+        margin-left: 0
         shrink: 0
     }
 }
@@ -473,79 +444,39 @@ style themeWord {
 }
 
 style themeButton {
+    border: 0
+    background: panel
+    padding: 0 9px
+    cursor: pointer
+    font-size: 12px
+    color: muted
     display: flex
     align: center
     gap: 5px
-    padding: 0 9px
-    border: none
-    background: c.panel
-    color: c.muted
-    cursor: pointer
-    font-family: font.ui
-    font-size: 12px
-    line-height: 1.4
-    font-weight: 400
-    @dark {
-        background: d.panel
-        color: d.muted
-    }
-    variant next {
-        padding: 0 9px 0 10px
-        shadow: inset 1px 0 0 c.line
-        @dark { shadow: inset 1px 0 0 d.line }
-    }
+    :not-first { border-left: 1px solid line }
     variant lit {
-        background: c.accentSoft
-        color: c.accent
+        background: accentSoft
+        color: accent
         font-weight: 600
-        @dark {
-            background: d.accentSoft
-            color: d.accent
-        }
     }
 }
 
-// (A disc's ring and fill are its button's colour, said again: no currentColor in a border or a gradient; the
-// half disc's other half is its button's background.)
 style disc {
-    shrink: 0
-    width: 8px
-    height: 8px
+    width: 10px
+    height: 10px
     radius: 50%
-    border: 1.5px solid c.muted
-    @dark { border: 1.5px solid d.muted }
-    variant lit {
-        border: 1.5px solid c.accent
-        @dark { border: 1.5px solid d.accent }
-    }
-    variant fill: none | half | full {
-        half {
-            background: linear-gradient(90deg, c.muted 50%, c.panel 50%)
-            @dark { background: linear-gradient(90deg, d.muted 50%, d.panel 50%) }
-        }
-        full {
-            background: c.muted
-            @dark { background: d.muted }
-        }
-    }
-    when lit and fill.half {
-        background: linear-gradient(90deg, c.accent 50%, c.accentSoft 50%)
-        @dark { background: linear-gradient(90deg, d.accent 50%, d.accentSoft 50%) }
-    }
-    when lit and fill.full {
-        background: c.accent
-        @dark { background: d.accent }
+    border: 1.5px solid currentColor
+    flex: none
+    variant shade: none | half | full {
+        half { background: linear-gradient(90deg, currentColor 50%, transparent 50%) }
+        full { background: currentColor }
     }
 }
 
-// The language: a button with the current one's code, a menu of them, each in its own words. (The menu is placed
-// under the button by its margin and its container's alignment: no `top` or `right` in MOSS.)
+// The language: a button with the current one's code, a menu of them, each in its own words.
 style lang {
     position: relative
-    shrink: 0
-    display: flex
-    justify: flex-end
-    align: flex-start
+    flex: none
 }
 
 style langButton {
@@ -554,42 +485,26 @@ style langButton {
     align: center
     gap: 5px
     padding: 0 8px 0 7px
-    border: 1px solid c.line
+    border: 1px solid line
     radius: 6px
-    background: c.panel
-    color: c.muted
-    font-family: font.ui
+    background: panel
+    color: muted
     font-size: 12px
-    line-height: 1.4
-    font-weight: 400
     cursor: pointer
     :hover {
-        border: 1px solid c.faint
-        color: c.text
+        border-color: faint
+        color: text
     }
-    @dark {
-        border: 1px solid d.line
-        background: d.panel
-        color: d.muted
-        :hover {
-            border: 1px solid d.faint
-            color: d.text
-        }
-    }
-    variant open {
-        border: 1px solid c.faint
-        color: c.text
-        @dark {
-            border: 1px solid d.faint
-            color: d.text
-        }
+    [aria-expanded=true] {
+        border-color: faint
+        color: text
     }
 }
 
 style langIcon {
     width: 13px
     height: 13px
-    shrink: 0
+    flex: none
 }
 
 style langCode {
@@ -599,27 +514,23 @@ style langCode {
 
 style caret {
     font-size: 8px
-    margin: 0 0 0 1px
-    color: c.faint
-    @dark { color: d.faint }
+    color: faint
+    margin-left: 1px
 }
 
 style langMenu {
-    display: none
     position: absolute
-    margin: 30px 0 0 0
-    min-width: 188px
+    right: 0
+    top: calc(100% + 6px)
+    z-index: 20
+    min-width: 200px
     padding: 5px
-    background: c.panel
-    border: 1px solid c.line
+    background: panel
+    border: 1px solid line
     radius: 9px
-    shadow: 0 10px 30px rgba(16, 22, 36, 0.14), 0 1px 3px rgba(16, 22, 36, 0.08)
-    @dark {
-        background: d.panel
-        border: 1px solid d.line
-        shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4)
-    }
-    variant open { display: block }
+    shadow: menuShadow
+    app-region: no-drag
+    [hidden] { display: none }
 }
 
 style menuItem {
@@ -627,86 +538,59 @@ style menuItem {
     width: 100%
     align: center
     gap: 10px
-    border: none
-    background: transparent
+    border: 0
+    background: none
     padding: 6px 9px
     radius: 6px
     cursor: pointer
     text-align: left
-    font-family: font.ui
-    font-size: 13px
-    line-height: 1.4
-    font-weight: 400
-    color: c.text
     :hover {
-        background: c.line2
+        background: line2
         outline: none
     }
-    :focus {
-        background: c.line2
+    :focused {
+        background: line2
         outline: none
-    }
-    @dark {
-        color: d.text
-        :hover { background: d.line2 }
-        :focus { background: d.line2 }
     }
     variant lit {
-        color: c.accent
+        color: accent
         font-weight: 600
-        @dark { color: d.accent }
     }
 }
 
 style menuCode {
-    font-family: font.mono
-    font-size: 10.5px
-    line-height: mono.lh105
+    font: 10.5px "SF Mono", Menlo, Monaco, Consolas, monospace
+    color: faint
     width: 18px
-    color: c.faint
-    @dark { color: d.faint }
-    variant lit {
-        color: c.accent
-        @dark { color: d.accent }
-    }
+    variant lit { color: accent }
 }
 
 style menuCheck {
-    margin: 0 0 0 auto
+    margin-left: auto
     width: 12px
     text-align: right
 }
 
 style menuFoot {
-    display: block
-    margin: 4px 0 0 0
-    padding: 8px 9px 3px 9px
-    shadow: inset 0 1px 0 c.line2
-    color: c.faint
+    margin: 4px 0 0
+    padding: 7px 9px 3px
+    border-top: 1px solid line2
+    color: faint
     font-size: 11.5px
-    @dark {
-        shadow: inset 0 1px 0 d.line2
-        color: d.faint
-    }
 }
 
 style menuKbd {
-    font-family: font.mono
-    font-size: 10.5px
-    line-height: mono.lh105
-    margin: 0 5px 0 0
-    padding: 0 4px 1px 4px
+    font: 10.5px "SF Mono", Menlo, Monaco, Consolas, monospace
+    color: muted
+    // (v3: border, then border-bottom-width. Longhands here: a themed token in a `border` would restate the
+    // whole under the theme, and its width with it.)
+    border-width: 1px 1px 2px
+    border-style: solid
+    border-color: line
     radius: 4px
-    border: 1px solid c.line
-    shadow: inset 0 -1px 0 c.line
-    background: c.panel2
-    color: c.muted
-    @dark {
-        border: 1px solid d.line
-        shadow: inset 0 -1px 0 d.line
-        background: d.panel2
-        color: d.muted
-    }
+    padding: 0 4px
+    background: panel2
+    margin-right: 5px
 }
 
 // ---- A pane's toolbar. ----
@@ -714,58 +598,40 @@ style menuKbd {
 style tools {
     display: flex
     gap: 5px
-    margin: 9px 0 0 0
+    margin-top: 9px
     wrap: wrap
     align: center
+    position: relative
+    z-index: 1
     variant hidden { display: none }
-    variant zone { margin: 7px 0 0 0 }
+    variant zone { margin-top: 7px }
     variant compact { gap: 4px }
 }
 
 style tool {
+    border: 1px solid line
+    background: panel
+    radius: 6px
+    padding: 3px 8px
+    cursor: pointer
     display: flex
     align: center
     gap: 6px
     height: 26px
-    padding: 3px 8px
-    border: 1px solid c.line
-    radius: 6px
-    background: c.panel
-    color: c.text
-    cursor: pointer
-    font-family: font.ui
-    font-size: 13px
-    line-height: 1.4
-    font-weight: 400
-    :hover { border: 1px solid c.faint }
-    :disabled {
+    :hover { border-color: faint }
+    [disabled] {
         opacity: 0.45
         cursor: default
     }
-    @dark {
-        border: 1px solid d.line
-        background: d.panel
-        color: d.text
-        :hover { border: 1px solid d.faint }
-    }
     variant lit {
-        background: c.accentSoft
-        border: 1px solid c.accent
-        color: c.accent
-        @dark {
-            background: d.accentSoft
-            border: 1px solid d.accent
-            color: d.accent
-        }
+        background: accentSoft
+        border-color: accent
+        color: accent
     }
     variant primary {
-        background: c.accent
-        border: 1px solid c.accent
+        background: accent
+        border-color: accent
         color: #ffffff
-        @dark {
-            background: d.accent
-            border: 1px solid d.accent
-        }
     }
     variant mini {
         height: 22px
@@ -783,41 +649,30 @@ style tool {
     }
     variant hideDisabled { display: none }
     variant explain {
-        margin: 0 0 0 auto
+        margin-left: auto
         alignSelf: center
-        font-weight: 600
     }
-    // (In a card's title, whose weight v3's buttons inherit.)
     variant timeline {
         min-width: 28px
         justify: center
-        font-weight: 600
     }
 }
 
-// A key: its bottom border two pixels (a shadow inside the second).
 style toolKbd {
-    font-family: font.mono
-    font-size: 11px
-    line-height: mono.lh11
-    font-weight: 400
-    padding: 0 4px 1px 4px
+    font: 11px "SF Mono", Menlo, Monaco, Consolas, monospace
+    color: muted
+    // (v3: border, then border-bottom-width. Longhands here: a themed token in a `border` would restate the
+    // whole under the theme, and its width with it.)
+    border-width: 1px 1px 2px
+    border-style: solid
+    border-color: line
     radius: 4px
-    border: 1px solid c.line
-    shadow: inset 0 -1px 0 c.line
-    background: c.panel2
-    color: c.muted
-    @dark {
-        border: 1px solid d.line
-        shadow: inset 0 -1px 0 d.line
-        background: d.panel2
-        color: d.muted
-    }
+    padding: 0 4px
+    background: panel2
     variant primary {
         background: transparent
         color: #ffffff
-        border: 1px solid rgba(255, 255, 255, 0.5)
-        shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.5)
+        border-color: rgba(255, 255, 255, 0.5)
     }
     variant compact { display: none }
 }
@@ -825,60 +680,40 @@ style toolKbd {
 style toolIcon {
     width: 13px
     height: 13px
-    shrink: 0
-    margin: 0 -1px 0 0
+    flex: none
+    margin-right: -1px
 }
 
 style tag {
-    shrink: 0
+    flex: none
     font-size: 10.5px
     font-weight: 600
     padding: 1px 6px
     radius: 999px
-    border: 1px solid c.line
-    color: c.muted
-    @dark {
-        border: 1px solid d.line
-        color: d.muted
-    }
+    border: 1px solid line
+    color: muted
+    white-space: nowrap
     variant kind: plain | native | bridge | self | exp {
         native {
-            border: 1px solid c.kFroglight
-            color: c.kFroglight
-            @dark {
-                border: 1px solid d.kFroglight
-                color: d.kFroglight
-            }
+            border-color: kFroglight
+            color: kFroglight
         }
         bridge {
-            border: 1px solid c.gJs
-            color: c.gJs
-            @dark {
-                border: 1px solid d.gJs
-                color: d.gJs
-            }
+            border-color: gJs
+            color: gJs
         }
         self {
-            border: 1px solid c.accent
-            color: c.accent
-            background: c.accentSoft
-            @dark {
-                border: 1px solid d.accent
-                color: d.accent
-                background: d.accentSoft
-            }
+            border-color: accent
+            color: accent
+            background: accentSoft
         }
         exp {
-            border: 1px solid c.warn
-            color: c.warn
-            background: c.warnBg
+            border-color: warn
+            color: warn
+            background: warnBg
+            text-transform: uppercase
             letter-spacing: 0.04em
             font-size: 9.5px
-            @dark {
-                border: 1px solid d.warn
-                color: d.warn
-                background: d.warnBg
-            }
         }
     }
     variant hidden { display: none }
@@ -887,162 +722,114 @@ style tag {
 style stepper {
     display: flex
     align: center
-    height: 24px
-    border: 1px solid c.line
+    border: 1px solid line
     radius: 6px
-    @dark { border: 1px solid d.line }
+    height: 26px
 }
 
 style stepButton {
-    border: none
-    background: transparent
+    border: 0
+    background: none
     width: 24px
     height: 24px
     cursor: pointer
-    color: c.muted
-    font-family: font.ui
-    font-size: 13px
-    line-height: 1.4
-    font-weight: 400
-    @dark { color: d.muted }
+    color: muted
 }
 
 style stepEvery {
     padding: 0 4px
+    color: muted
     font-size: 12px
-    color: c.muted
-    @dark { color: d.muted }
+    white-space: nowrap
 }
 
 style seg {
     display: flex
-    height: 24px
-    border: 1px solid c.line
+    border: 1px solid line
     radius: 6px
     overflow: hidden
-    @dark { border: 1px solid d.line }
+    height: 26px
 }
 
 style segButton {
-    border: none
+    border: 0
+    background: panel
     padding: 0 10px
-    background: c.panel
-    color: c.text
     cursor: pointer
-    font-family: font.ui
-    font-size: 13px
-    line-height: 1.4
-    font-weight: 400
-    @dark {
-        background: d.panel
-        color: d.text
-    }
-    variant next {
-        padding: 0 10px 0 11px
-        shadow: inset 1px 0 0 c.line
-        @dark { shadow: inset 1px 0 0 d.line }
-    }
+    :not-first { border-left: 1px solid line }
     variant lit {
-        background: c.accentSoft
-        color: c.accent
+        background: accentSoft
+        color: accent
         font-weight: 600
-        @dark {
-            background: d.accentSoft
-            color: d.accent
-        }
     }
 }
 
 style gap {
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     variant compact { display: none }
 }
 
-style muted {
-    color: c.muted
-    @dark { color: d.muted }
-}
+style muted { color: muted }
 
-style faint {
-    color: c.faint
-    @dark { color: d.faint }
-}
+style faint { color: faint }
 
 // ---- The panes: the window shared as a tiling window manager shares a screen; one pane alone fills it unframed. ----
 
 style tiling {
-    display: block
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     min-height: 0
     position: relative
-    background: c.bg
-    @dark { background: d.bg }
-    variant multi {
-        background: c.gapBg
-        @dark { background: d.gapBg }
-    }
+    background: bg
+    variant multi { background: gapBg }
 }
 
 style zone {
     position: absolute
+    left: 0
+    top: 0
+    right: 0
+    bottom: 0
     display: flex
-    transition: width 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), height 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), opacity 200ms ease
-    // (Several panes: each in a ring two pixels wide, the pane's inner box's margin; v3's padding, which a content
-    // box would add to the width the layout gives.)
+    transition: left 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), top 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), width 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), height 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), opacity 200ms ease
     variant multi {
+        right: auto
+        bottom: auto
+        padding: 2px
         radius: 12px
-        background: c.ringOff
-        @dark { background: d.ringOff }
+        background: ringOff
     }
     variant focused { }
     variant entering { animation: zoneIn 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03) both }
+    variant compact { }
     when multi and focused {
-        background: linear-gradient(135deg, c.ringA, c.ringB)
-        shadow: 0 6px 20px c.ringShadow
-        @dark {
-            background: linear-gradient(135deg, d.ringA, d.ringB)
-            shadow: 0 6px 20px d.ringShadow
-        }
+        background: linear-gradient(135deg, ringA, ringB)
+        shadow: 0 6px 20px ringShadow
     }
+    @reduced-motion { transition: none }
 }
 
 style zin {
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     min-width: 0
     min-height: 0
     display: flex
     direction: column
     overflow: hidden
     position: relative
-    background: c.bg
-    @dark { background: d.bg }
-    variant multi {
-        radius: 10px
-        margin: 2px
-    }
+    background: bg
+    variant multi { radius: 10px }
 }
 
 style zhead {
     display: none
     variant multi {
         display: block
-        shrink: 0
+        flex: none
         position: relative
         overflow: hidden
-        background: c.panel
-        margin: 0 0 1px 0
-        shadow: 0 1px 0 0 c.line
+        background: panel
+        border-bottom: 1px solid line
         padding: 8px 10px 8px 12px
-        @dark {
-            background: d.panel
-            shadow: 0 1px 0 0 d.line
-        }
     }
     variant compact { padding: 7px 8px 7px 10px }
 }
@@ -1052,33 +839,28 @@ style ztop {
     align: center
     gap: 10px
     min-height: 24px
+    position: relative
+    z-index: 1
     variant compact { gap: 8px }
 }
 
 style zgrip {
-    shrink: 0
+    flex: none
     width: 16px
     height: 24px
-    margin: 0 -4px
+    margin: 0 -4px 0 -4px
     padding: 0
-    border: none
+    border: 0
     radius: 5px
-    background: transparent
-    color: c.faint
+    background: none
+    color: faint
     display: flex
     align: center
     justify: center
     cursor: grab
     :hover {
-        background: c.line2
-        color: c.text
-    }
-    @dark {
-        color: d.faint
-        :hover {
-            background: d.line2
-            color: d.text
-        }
+        background: line2
+        color: text
     }
 }
 
@@ -1088,29 +870,22 @@ style gripIcon {
 }
 
 style zclose {
-    shrink: 0
+    flex: none
     width: 24px
     height: 24px
-    margin: 0 0 0 -4px
+    margin-left: -4px
     padding: 0
-    border: none
+    border: 0
     radius: 6px
-    background: transparent
-    color: c.faint
+    background: none
+    color: faint
     display: flex
     align: center
     justify: center
     cursor: pointer
     :hover {
-        background: c.line2
-        color: c.text
-    }
-    @dark {
-        color: d.faint
-        :hover {
-            background: d.line2
-            color: d.text
-        }
+        background: line2
+        color: text
     }
 }
 
@@ -1119,252 +894,221 @@ style closeIcon {
     height: 14px
 }
 
-style messageBox {
-    display: block
-}
+style messageBox { }
 
 style message {
-    display: block
-    margin: 12px 18px 0 18px
+    margin: 12px 18px 0
     padding: 7px 12px
     radius: 7px
-    shrink: 0
-    background: c.accentSoft
-    color: c.text
-    @dark {
-        background: d.accentSoft
-        color: d.text
-    }
-    variant zone { margin: 10px 14px 0 14px }
-    variant compact { margin: 8px 10px 0 10px }
+    background: accentSoft
+    color: text
+    flex: none
+    variant zone { margin: 10px 14px 0 }
+    variant compact { margin: 8px 10px 0 }
 }
 
 style main {
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     min-height: 0
     overflow: auto
-    padding: 14px 18px 18px 18px
-    variant multi { padding: 12px 14px 14px 14px }
+    padding: 14px 18px 18px
+    variant multi { padding: 12px 14px 14px }
     variant compact { padding: 10px }
 }
 
+// The dividers: in the gaps, pressed and dragged to share the space again; a handle where the pointer is.
 style gutter {
     position: absolute
-    cursor: ns-resize
-    variant row { cursor: ew-resize }
+    z-index: 5
+    cursor: row-resize
+    ::after {
+        content: ""
+        position: absolute
+        left: 50%
+        top: 50%
+        radius: 3px
+        background: ringA
+        opacity: 0
+        transition: opacity 150ms ease
+        width: 40px
+        height: 4px
+        margin: -2px 0 0 -20px
+    }
+    :hover {
+        ::after { opacity: 1 }
+    }
+    variant row {
+        cursor: col-resize
+        ::after {
+            width: 4px
+            height: 40px
+            margin: -20px 0 0 -2px
+        }
+    }
+    variant dragging {
+        ::after { opacity: 1 }
+    }
 }
 
 // ---- The keys. ----
 
 style footer {
-    shrink: 0
-    margin: 1px 0 0 0
-    shadow: 0 -1px 0 0 c.line
-    background: c.panel
+    flex: none
+    border-top: 1px solid line
+    background: panel
     padding: 7px 18px
-    @dark {
-        shadow: 0 -1px 0 0 d.line
-        background: d.panel
-    }
 }
 
 style keys {
     display: flex
     wrap: wrap
     gap: 2px 4px
-    margin: 0 -7px
+    color: muted
     font-size: 12px
-    color: c.muted
-    @dark { color: d.muted }
+    margin: 0 -7px
 }
 
 // A hint: a button when it is one key, else what it says with a button for each of its keys.
 style hint {
-    display: flex
+    color: faint
+    font-size: 12px
+    display: inline-flex
     align: center
+    white-space: nowrap
     padding: 2px 7px
     radius: 6px
-    font-size: 12px
-    color: c.faint
-    @dark { color: d.faint }
     variant button {
-        font-family: font.ui
-        line-height: 1.4
-        font-weight: 400
-        color: c.muted
-        background: transparent
-        border: none
+        font: 12px 1.4 "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+        color: muted
+        background: none
+        border: 0
         margin: 0
         cursor: pointer
         :hover {
-            background: c.accentSoft
-            color: c.accent
+            background: accentSoft
+            color: accent
         }
         :active { transform: translateY(1px) }
-        @dark {
-            color: d.muted
-            :hover {
-                background: d.accentSoft
-                color: d.accent
-            }
-        }
     }
 }
 
 style hk {
-    display: flex
+    font: 12px 1.4 "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+    color: muted
+    background: none
+    border: 0
+    margin: 0 2px 0 0
+    cursor: pointer
     padding: 1px
     radius: 5px
-    margin: 0 2px 0 0
-    font-family: font.ui
-    font-size: 12px
-    line-height: 1.4
-    font-weight: 400
-    color: c.muted
-    background: transparent
-    border: none
-    cursor: pointer
+    display: inline-flex
     :hover {
-        background: c.accentSoft
-        color: c.accent
+        background: accentSoft
+        color: accent
     }
     :active { transform: translateY(1px) }
-    @dark {
-        color: d.muted
-        :hover {
-            background: d.accentSoft
-            color: d.accent
-        }
-    }
-    variant last { margin: 0 5px 0 0 }
+    variant last { margin-right: 5px }
 }
 
 style keyKbd {
-    font-family: font.mono
-    font-size: 11px
-    line-height: mono.lh11
-    padding: 0 4px 1px 4px
-    margin: 0 2px 0 0
+    font: 11px "SF Mono", Menlo, Monaco, Consolas, monospace
+    color: muted
+    // (v3: border, then border-bottom-width. Longhands here: a themed token in a `border` would restate the
+    // whole under the theme, and its width with it.)
+    border-width: 1px 1px 2px
+    border-style: solid
+    border-color: line
     radius: 4px
-    border: 1px solid c.line
-    shadow: inset 0 -1px 0 c.line
-    background: c.panel2
-    color: c.muted
-    @dark {
-        border: 1px solid d.line
-        shadow: inset 0 -1px 0 d.line
-        background: d.panel2
-        color: d.muted
+    padding: 0 4px
+    background: panel2
+    margin-right: 2px
+    variant last { margin-right: 5px }
+    variant inside { margin-right: 0 }
+    when in hint:hover {
+        color: accent
+        border-color: accent
     }
-    variant last { margin: 0 5px 0 0 }
-    variant inside { margin: 0 }
+    when in hk:hover {
+        color: accent
+        border-color: accent
+    }
 }
 
 // ---- A card, and the running trees. ----
 
 style card {
-    display: block
-    margin: 0 0 12px 0
-    background: c.panel
-    border: 1px solid c.line
+    background: panel
+    border: 1px solid line
     radius: 10px
-    @dark {
-        background: d.panel
-        border: 1px solid d.line
-    }
+    margin-bottom: 12px
 }
 
 style cardTitle {
+    padding: 10px 14px 0
+    font-weight: 600
     display: flex
     align: baseline
     gap: 8px
-    padding: 10px 14px 0 14px
-    font-weight: 600
     variant compact {
-        padding: 9px 10px 0 10px
+        padding: 9px 10px 0
         wrap: wrap
-        gap: 2px 8px
+        row-gap: 2px
     }
 }
 
 style sub {
     font-weight: 400
-    color: c.muted
-    @dark { color: d.muted }
+    color: muted
 }
 
 style cardBody {
-    display: block
-    padding: 10px 14px 12px 14px
-    variant trees { padding: 8px 0 0 0 }
+    padding: 10px 14px 12px
+    variant trees { padding: 8px 0 0 }
     variant compact {
-        padding: 8px 10px 10px 10px
-        overflow: auto
+        padding: 8px 10px 10px
+        overflow-x: auto
     }
 }
 
-style screen {
-    display: block
-}
-
-style list {
-    display: block
-}
+style list { }
 
 style empty {
-    display: block
     padding: 28px
     text-align: center
-    color: c.muted
-    @dark { color: d.muted }
+    color: muted
 }
 
 style item {
     display: flex
     align: center
     gap: 14px
-    padding: 10px 14px 11px 14px
+    padding: 10px 14px
+    border-bottom: 1px solid line2
     cursor: pointer
-    shadow: inset 0 -1px 0 c.line2
-    :hover { background: c.panel2 }
-    @dark {
-        shadow: inset 0 -1px 0 d.line2
-        :hover { background: d.panel2 }
-    }
-    // (Narrow: on two lines, each with an item that grows; the button to start it on unbound-electron, placed
-    // absolutely, is put at the end of the first by the line's justification: no `right` in MOSS.)
+    :hover { background: panel2 }
     variant narrow {
         wrap: wrap
         gap: 3px 10px
-        padding: 8px 12px 9px 12px
-        justify: flex-end
+        padding: 8px 12px
+        position: relative
     }
     variant selected {
-        background: c.sel
-        :hover { background: c.sel }
-        @dark {
-            background: d.sel
-            :hover { background: d.sel }
-        }
+        background: sel
+        :hover { background: sel }
     }
 }
 
 style itemN {
     width: 20px
-    shrink: 0
-    font-family: font.mono
-    font-size: 11px
-    line-height: mono.lh11
+    flex: none
+    font: 11px "SF Mono", Menlo, Monaco, Consolas, monospace
+    color: faint
     text-align: center
-    color: c.faint
-    @dark { color: d.faint }
 }
 
 style kind {
     width: 236px
-    shrink: 0
+    flex: none
     display: flex
     align: center
     gap: 5px
@@ -1373,80 +1117,57 @@ style kind {
 }
 
 style badge {
-    shrink: 0
+    flex: none
     font-size: 11px
     font-weight: 600
     padding: 2px 8px
     radius: 999px
-    color: #ffffff
-    background: c.kPid
-    @dark {
-        color: #10131a
-        background: d.kPid
-    }
+    color: badgeInk
+    white-space: nowrap
+    background: kPid
     variant kind: pid | electron | froglight | unbound | chromium | picked {
-        electron {
-            background: c.kElectron
-            @dark { background: d.kElectron }
-        }
-        froglight {
-            background: c.kFroglight
-            @dark { background: d.kFroglight }
-        }
-        unbound {
-            background: c.kUnbound
-            @dark { background: d.kUnbound }
-        }
-        chromium {
-            background: c.kChromium
-            @dark { background: d.kChromium }
-        }
-        picked {
-            background: c.kPicked
-            @dark { background: d.kPicked }
-        }
+        electron { background: kElectron }
+        froglight { background: kFroglight }
+        unbound { background: kUnbound }
+        chromium { background: kChromium }
+        picked { background: kPicked }
     }
 }
 
 style itemName {
     font-weight: 600
     min-width: 150px
-    variant self {
-        color: c.muted
-        @dark { color: d.muted }
-    }
+    variant self { color: muted }
     variant narrow {
-        grow: 1
-        shrink: 1
-        basis: 0
+        flex: 1 1 0
         min-width: 0
-        ellipsis: true
+        overflow: hidden
+        text-overflow: ellipsis
+        white-space: nowrap
     }
-    variant go { margin: 0 112px 0 0 }
-    variant tinyGo { margin: 0 76px 0 0 }
+    variant go { margin-right: 112px }
+    variant tinyGo { margin-right: 76px }
 }
 
 style br {
     display: none
     variant narrow {
         display: block
-        grow: 0
-        shrink: 0
-        basis: 100%
+        flex: 0 0 100%
         height: 0
     }
 }
 
 style itemLabel {
-    grow: 1
-    shrink: 1
-    basis: 0
+    color: muted
+    flex: 1
     min-width: 0
-    ellipsis: true
-    color: c.muted
-    @dark { color: d.muted }
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
     variant narrow {
-        margin: 0 0 0 30px
+        flex: 1 1 0
+        margin-left: 30px
         font-size: 12px
     }
     variant hidden { display: none }
@@ -1454,51 +1175,54 @@ style itemLabel {
 
 style procs {
     width: 110px
-    shrink: 0
+    flex: none
     text-align: right
-    color: c.muted
-    @dark { color: d.muted }
+    color: muted
     variant narrow {
         width: auto
         font-size: 12px
     }
     variant tiny {
-        grow: 1
-        shrink: 1
-        basis: 0
-        margin: 0 0 0 30px
+        flex: 1 1 0
+        margin-left: 30px
         text-align: left
     }
 }
 
 style procsNum {
-    font-family: font.mono
+    font-family: mono
     font-size: 12px
+    text-align: right
+    white-space: nowrap
+    width: auto
     font-weight: 600
-    margin: 0 3px 0 0
-    color: c.text
-    @dark { color: d.text }
+    color: text
+    margin-right: 3px
 }
 
 style cpu {
-    width: 64px
-    shrink: 0
-    font-family: font.mono
+    font-family: mono
     font-size: 12px
     text-align: right
-    color: c.muted
-    @dark { color: d.muted }
-    variant narrow { width: auto }
+    white-space: nowrap
+    width: 64px
+    flex: none
+    color: muted
+    variant narrow {
+        width: auto
+        font-size: 12px
+    }
 }
 
 style mem {
-    width: 140px
-    shrink: 0
-    display: flex
-    align: baseline
-    font-family: font.mono
+    font-family: mono
     font-size: 12px
     text-align: right
+    width: 140px
+    flex: none
+    display: flex
+    align: baseline
+    white-space: nowrap
     variant narrow { width: auto }
 }
 
@@ -1509,29 +1233,27 @@ style memValue {
 }
 
 style rss {
-    margin: 0 0 0 5px
+    margin-left: 5px
+    color: faint
     font-size: 11px
-    color: c.faint
-    @dark { color: d.faint }
 }
 
 style memWhole {
-    margin: 0 0 0 5px
+    margin-left: 5px
+    color: whole
     font-weight: 500
-    color: c.whole
-    @dark { color: d.whole }
 }
 
 style go {
-    shrink: 0
+    flex: none
     width: 124px
     display: flex
     justify: flex-end
     variant narrow {
         position: absolute
-        alignSelf: flex-start
+        right: 12px
+        top: 6px
         width: auto
-        margin: -2px 0 0 0
     }
 }
 
@@ -1547,22 +1269,15 @@ style pidRow {
 }
 
 style pidInput {
-    font-family: font.mono
-    font-size: 13px
-    width: 120px
+    font: 13px "SF Mono", Menlo, Monaco, Consolas, monospace
+    width: 140px
     padding: 5px 9px
     radius: 6px
-    border: 1px solid c.line
-    background: c.panel2
-    color: c.text
+    border: 1px solid line
+    background: panel2
+    color: text
     outline: none
-    :focus { border: 1px solid c.accent }
-    @dark {
-        border: 1px solid d.line
-        background: d.panel2
-        color: d.text
-        :focus { border: 1px solid d.accent }
-    }
+    :focused { border-color: accent }
 }
 
 // ---- A tree: the measures, what the measure is, the summary. ----
@@ -1571,98 +1286,77 @@ style measures {
     display: flex
     gap: 6px
     wrap: wrap
-    margin: 0 0 12px 0
+    margin-bottom: 12px
     variant compact { gap: 5px }
 }
 
 style measure {
-    display: block
-    grow: 1
-    shrink: 1
-    basis: 0
-    min-width: 92px
-    padding: 5px 11px 6px 11px
-    border: 1px solid c.line
+    flex: 1 1 0
+    border: 1px solid line
+    background: panel
     radius: 8px
-    background: c.panel
-    color: c.text
+    padding: 5px 11px 6px
     cursor: pointer
     text-align: left
-    font-family: font.ui
-    font-size: 13px
-    line-height: 1.4
-    font-weight: 400
-    :hover { border: 1px solid c.faint }
-    @dark {
-        border: 1px solid d.line
-        background: d.panel
-        color: d.text
-        :hover { border: 1px solid d.faint }
-    }
+    min-width: 92px
+    :hover { border-color: faint }
     variant lit {
-        background: c.accentSoft
-        border: 1px solid c.accent
-        @dark {
-            background: d.accentSoft
-            border: 1px solid d.accent
-        }
+        background: accentSoft
+        border-color: accent
     }
     variant withWhole { grow: 1.6 }
     variant compact {
         min-width: 84px
-        padding: 4px 9px 5px 9px
+        padding: 4px 9px 5px
     }
     variant tiny {
         min-width: 72px
-        padding: 4px 8px 5px 8px
+        padding: 4px 8px 5px
     }
 }
 
 style ml {
     display: block
     font-size: 11.5px
-    color: c.muted
-    @dark { color: d.muted }
+    color: muted
     variant lit {
-        color: c.accent
+        color: accent
         font-weight: 600
-        @dark { color: d.accent }
     }
-    variant tiny { ellipsis: true }
+    variant tiny {
+        white-space: nowrap
+        overflow: hidden
+        text-overflow: ellipsis
+    }
 }
 
 style mv {
     display: block
-    margin: 1px 0 0 0
-    font-family: font.mono
-    font-size: 13px
-    line-height: mono.lh13
-    font-weight: 600
+    font: 600 13px "SF Mono", Menlo, Monaco, Consolas, monospace
+    margin-top: 1px
     variant off {
-        color: c.faint
+        color: faint
         font-weight: 400
-        @dark { color: d.faint }
     }
-    variant withWhole {
-        display: flex
-        wrap: wrap
-        align: baseline
+    variant withWhole { }
+}
+
+style nw {
+    when in mv(withWhole) {
+        display: inline-block
+        white-space: nowrap
     }
 }
 
-// (v3: inline-blocks that do not wrap; flex items here, not shrunk.)
-style nw { shrink: 0 }
-
-// (On a line of its own, an inline-block of v3's line box, which the monospace font's strut makes a pixel taller.)
 style mvWhole {
-    shrink: 0
-    padding: 1px 0 0 0
-    margin: 0 0 0 4px
-    font-size: 11.5px
-    line-height: mono.lh115
+    color: whole
     font-weight: 500
-    color: c.whole
-    @dark { color: d.whole }
+    font-size: 11.5px
+    margin-left: 4px
+    when in mv(withWhole) {
+        display: inline-block
+        white-space: nowrap
+    }
 }
 
 // Small graphs: the last samples, a bar each, the newest on the right.
@@ -1673,107 +1367,66 @@ style spark {
     gap: 1px
     height: 16px
     variant place: row | measure | trend | brief {
-        brief {
-            width: 140px
-            height: 18px
-            color: c.accent
-            @dark { color: d.accent }
-        }
         measure {
             height: 14px
-            margin: 5px 0 0 0
-            color: c.faint
-            @dark { color: d.faint }
+            margin-top: 5px
+            color: faint
         }
         trend {
             height: 52px
-            color: c.accent
-            @dark { color: d.accent }
+            color: accent
+        }
+        brief {
+            width: 140px
+            height: 18px
+            color: accent
         }
     }
-    variant lit {
-        color: c.accent
-        @dark { color: d.accent }
-    }
+    variant lit { color: accent }
     variant hidden { display: none }
-    variant hue: accent | native | js | dom | graphics | files | stacks | tables | code | other {
-        accent {
-            color: c.accent
-            @dark { color: d.accent }
-        }
-        native {
-            color: c.gNative
-            @dark { color: d.gNative }
-        }
-        js {
-            color: c.gJs
-            @dark { color: d.gJs }
-        }
-        dom {
-            color: c.gDom
-            @dark { color: d.gDom }
-        }
-        graphics {
-            color: c.gGraphics
-            @dark { color: d.gGraphics }
-        }
-        files {
-            color: c.gFiles
-            @dark { color: d.gFiles }
-        }
-        stacks {
-            color: c.gStacks
-            @dark { color: d.gStacks }
-        }
-        tables {
-            color: c.gTables
-            @dark { color: d.gTables }
-        }
-        code {
-            color: c.gCode
-            @dark { color: d.gCode }
-        }
-        other {
-            color: c.gOther
-            @dark { color: d.gOther }
-        }
+    variant hue: none | accent | native | js | dom | graphics | files | stacks | tables | code | other {
+        accent { color: accent }
+        native { color: gNative }
+        js { color: gJs }
+        dom { color: gDom }
+        graphics { color: gGraphics }
+        files { color: gFiles }
+        stacks { color: gStacks }
+        tables { color: gTables }
+        code { color: gCode }
+        other { color: gOther }
     }
 }
 
 style bar {
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1 1 0
     min-width: 1px
     background: currentColor
     opacity: 0.45
     radius: 1px 1px 0 0
+    :last-child { opacity: 1 }
     variant kind: bar | e | n {
         e {
-            background: c.line
+            background: line
             opacity: 1
             height: 2px
             radius: 0
-            @dark { background: d.line }
         }
-        n { background: transparent }
+        n { background: none }
     }
     variant last { opacity: 1 }
 }
 
 style about {
-    display: block
-    margin: -4px 2px 12px 2px
+    color: muted
+    margin: -4px 2px 12px
     max-width: 900px
-    color: c.muted
-    @dark { color: d.muted }
     variant hidden { display: none }
 }
 
 style aboutLabel {
+    color: text
     font-weight: 600
-    color: c.text
-    @dark { color: d.text }
 }
 
 style summary {
@@ -1794,18 +1447,14 @@ style summary {
 }
 
 style total {
-    display: block
-    shrink: 0
+    flex: none
     min-width: 150px
     variant narrow { min-width: 0 }
 }
 
-// The total: its figure, its unit and its whole on one line, as inline boxes on a baseline.
 style big {
-    display: flex
-    align: baseline
     font-size: 30px
-    font-weight: 700
+    font-weight: 650
     letter-spacing: -0.02em
     line-height: 1.1
     variant compact { font-size: 26px }
@@ -1814,39 +1463,32 @@ style big {
 style bigUnit {
     font-size: 14px
     font-weight: 500
-    margin: 0 0 0 3px
-    color: c.muted
-    @dark { color: d.muted }
+    color: muted
+    margin-left: 3px
 }
 
 style bigWhole {
+    color: whole
     font-size: 0.5em
     font-weight: 600
     letter-spacing: 0
-    margin: 0 0 0 7px
-    color: c.whole
-    @dark { color: d.whole }
+    margin-left: 7px
 }
 
 style what {
-    display: block
-    margin: 3px 0 0 0
-    color: c.muted
-    @dark { color: d.muted }
+    color: muted
+    margin-top: 3px
 }
 
 style whatTags {
+    margin-top: 5px
     display: flex
     gap: 5px
     wrap: wrap
-    margin: 5px 0 0 0
 }
 
 style stackWrap {
-    display: block
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     min-width: 0
     variant compact { width: 100% }
 }
@@ -1856,55 +1498,23 @@ style stack {
     height: 16px
     radius: 5px
     overflow: hidden
-    background: c.track
-    @dark { background: d.track }
+    background: track
 }
 
 style stackPart {
     height: 100%
-    background: c.accent
-    @dark { background: d.accent }
+    background: accent
+    :not-first { border-left: 1px solid panel }
     variant hue: accent | native | js | dom | graphics | files | stacks | tables | code | other {
-        native {
-            background: c.gNative
-            @dark { background: d.gNative }
-        }
-        js {
-            background: c.gJs
-            @dark { background: d.gJs }
-        }
-        dom {
-            background: c.gDom
-            @dark { background: d.gDom }
-        }
-        graphics {
-            background: c.gGraphics
-            @dark { background: d.gGraphics }
-        }
-        files {
-            background: c.gFiles
-            @dark { background: d.gFiles }
-        }
-        stacks {
-            background: c.gStacks
-            @dark { background: d.gStacks }
-        }
-        tables {
-            background: c.gTables
-            @dark { background: d.gTables }
-        }
-        code {
-            background: c.gCode
-            @dark { background: d.gCode }
-        }
-        other {
-            background: c.gOther
-            @dark { background: d.gOther }
-        }
-    }
-    variant next {
-        shadow: inset 1px 0 0 c.panel
-        @dark { shadow: inset 1px 0 0 d.panel }
+        native { background: gNative }
+        js { background: gJs }
+        dom { background: gDom }
+        graphics { background: gGraphics }
+        files { background: gFiles }
+        stacks { background: gStacks }
+        tables { background: gTables }
+        code { background: gCode }
+        other { background: gOther }
     }
 }
 
@@ -1912,162 +1522,105 @@ style legend {
     display: flex
     wrap: wrap
     gap: 4px 16px
-    margin: 9px 0 0 0
+    margin-top: 9px
     variant flush { margin: 0 }
 }
 
-// (v3: white-space: nowrap. A flex item not shrunk keeps its line whole.)
-style legendEntry {
-    display: flex
-    align: baseline
-    shrink: 0
-}
+style legendEntry { white-space: nowrap }
 
-// A swatch: a flex item on its entry's baseline (v3: an inline-block); in a table's head, an inline box of no
-// font, its padding its size.
 style sw {
-    shrink: 0
+    display: inline-block
     width: 9px
     height: 9px
     radius: 2px
-    margin: 0 6px 0 0
-    background: c.accent
-    @dark { background: d.accent }
+    margin-right: 6px
+    vertical-align: 0
+    background: accent
     variant hue: accent | native | js | dom | graphics | files | stacks | tables | code | other {
-        native {
-            background: c.gNative
-            @dark { background: d.gNative }
-        }
-        js {
-            background: c.gJs
-            @dark { background: d.gJs }
-        }
-        dom {
-            background: c.gDom
-            @dark { background: d.gDom }
-        }
-        graphics {
-            background: c.gGraphics
-            @dark { background: d.gGraphics }
-        }
-        files {
-            background: c.gFiles
-            @dark { background: d.gFiles }
-        }
-        stacks {
-            background: c.gStacks
-            @dark { background: d.gStacks }
-        }
-        tables {
-            background: c.gTables
-            @dark { background: d.gTables }
-        }
-        code {
-            background: c.gCode
-            @dark { background: d.gCode }
-        }
-        other {
-            background: c.gOther
-            @dark { background: d.gOther }
-        }
-    }
-    variant cell {
-        font-size: 0
-        width: auto
-        height: auto
-        padding: 9px 4.5px 0 4.5px
+        native { background: gNative }
+        js { background: gJs }
+        dom { background: gDom }
+        graphics { background: gGraphics }
+        files { background: gFiles }
+        stacks { background: gStacks }
+        tables { background: gTables }
+        code { background: gCode }
+        other { background: gOther }
     }
 }
 
 style legendFigure {
-    font-family: font.mono
-    font-size: 12px
     font-weight: 600
-    margin: 0 0 0 4px
+    font-family: mono
+    font-size: 12px
+    margin-left: 4px
 }
 
 style legendShare {
-    font-family: font.mono
+    font-style: normal
+    color: faint
+    font-family: mono
     font-size: 11px
-    margin: 0 0 0 4px
-    color: c.faint
-    @dark { color: d.faint }
+    margin-left: 4px
 }
 
 style machine {
-    display: block
-    margin: 6px 0 0 0
+    color: muted
     font-size: 12px
-    color: c.muted
-    @dark { color: d.muted }
+    margin-top: 6px
 }
 
 style trendcol {
-    shrink: 0
-    width: 241px
+    flex: none
+    width: 260px
     alignSelf: stretch
     display: flex
     direction: column
     justify: flex-end
-    padding: 0 0 0 19px
-    shadow: inset 1px 0 0 c.line2
-    @dark { shadow: inset 1px 0 0 d.line2 }
+    border-left: 1px solid line2
+    padding-left: 18px
     variant narrow {
-        grow: 1
-        shrink: 1
-        basis: 100%
+        flex: 1 1 100%
         width: auto
-        padding: 11px 0 0 0
-        shadow: inset 0 1px 0 c.line2
-        @dark { shadow: inset 0 1px 0 d.line2 }
+        border-left: 0
+        padding-left: 0
+        border-top: 1px solid line2
+        padding-top: 10px
     }
 }
 
 style trendHead {
+    color: muted
+    font-size: 12px
+    margin-bottom: 6px
     display: flex
     justify: space-between
     gap: 8px
-    margin: 0 0 6px 0
-    font-size: 12px
-    color: c.muted
-    @dark { color: d.muted }
 }
 
 style trendLast {
-    font-family: font.mono
-    font-size: 12px
-    font-weight: 600
-    line-height: mono.lh11
-    color: c.text
-    @dark { color: d.text }
+    color: text
+    font: 600 12px "SF Mono", Menlo, Monaco, Consolas, monospace
 }
 
 style trendWait {
-    display: block
+    color: faint
     font-size: 12px
-    color: c.faint
-    @dark { color: d.faint }
 }
 
 style trendAxis {
     display: flex
     justify: space-between
     gap: 8px
-    margin: 4px 0 0 0
+    color: faint
     font-size: 11px
-    color: c.faint
-    @dark { color: d.faint }
+    margin-top: 4px
+    white-space: nowrap
 }
 
 style delta {
-    variant up {
-        color: c.up
-        @dark { color: d.up }
-    }
-    variant down {
-        color: c.down
-        @dark { color: d.down }
-    }
+    variant up { color: up }
+    variant down { color: down }
 }
 
 // The frames: a line a window.
@@ -2076,80 +1629,35 @@ style brief {
     gap: 6px 16px
     align: center
     wrap: wrap
-    variant next {
-        margin: 8px 0 0 0
-        padding: 9px 0 0 0
-        shadow: inset 0 1px 0 c.line2
-        @dark { shadow: inset 0 1px 0 d.line2 }
+    :not-first {
+        margin-top: 8px
+        padding-top: 8px
+        border-top: 1px solid line2
     }
 }
 
 style who { font-weight: 600 }
 
 style stale {
-    padding: 1px 7px
+    color: warn
+    background: warnBg
     radius: 5px
+    padding: 1px 7px
     font-size: 12px
-    background: c.warnBg
-    color: c.warn
-    @dark {
-        background: d.warnBg
-        color: d.warn
-    }
 }
 
 style sinceTotal {
-    font-family: font.mono
-    font-size: 12px
     font-weight: 600
+    font-family: mono
+    font-size: 12px
+    margin-left: 0
 }
 
-// ---- Tables. ----
-
-// A table's cells are separated by the user agent's 2 pixels (no border-collapse in MOSS): the table is drawn two
-// pixels out on each side, and wider by its spacings (its body is given back the width they take, 2 pixels a column
-// and one more, by its right margin, by the table's columns), so that its columns are as wide as v3's; each cell is
-// then drawn over the spacings before it (th and td, variant at), and its lines join.
-style tableBody {
-    display: block
-    padding: 10px 0 12px 14px
-    margin: 0 4px 0 -2px
-    variant cols: c3 | c4 | default c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 {
-        c3 { margin: 0 8px 0 -2px }
-        c4 { margin: 0 6px 0 -2px }
-        c6 { margin: 0 2px 0 -2px }
-        c7 { margin: 0 0 0 -2px }
-        c8 { margin: 0 -2px 0 -2px }
-        c9 { margin: 0 -4px 0 -2px }
-        c10 { margin: 0 -6px 0 -2px }
-        c11 { margin: 0 -8px 0 -2px }
-        c12 { margin: 0 -10px 0 -2px }
-    }
-    // (Compact: the table as wide as its content, scrolled in its card (v3: width: max-content, min-width: 100%);
-    // here as a flex item of its body, which is as wide as its content when it is not shrunk.)
-    variant compact {
-        display: flex
-        padding: 8px 0 10px 10px
-        overflow: auto
-    }
-    when compact and cols.c3 { margin: 0 4px 0 -2px }
-    when compact and cols.c4 { margin: 0 2px 0 -2px }
-    when compact and cols.c5 { margin: 0 0 0 -2px }
-    when compact and cols.c6 { margin: 0 -2px 0 -2px }
-    when compact and cols.c7 { margin: 0 -4px 0 -2px }
-    when compact and cols.c8 { margin: 0 -6px 0 -2px }
-    when compact and cols.c9 { margin: 0 -8px 0 -2px }
-    when compact and cols.c10 { margin: 0 -10px 0 -2px }
-    when compact and cols.c11 { margin: 0 -12px 0 -2px }
-    when compact and cols.c12 { margin: 0 -14px 0 -2px }
-}
+// ---- Tables (the page section has table, th and td). ----
 
 style table {
-    width: 100%
-    margin: -2px 0
     variant compact {
-        width: auto
-        shrink: 0
+        width: max-content
         min-width: 100%
     }
 }
@@ -2157,73 +1665,24 @@ style table {
 style tr { }
 
 style th {
-    text-align: right
-    font-weight: 500
-    font-size: 12px
-    padding: 4px 8px 5px 8px
-    shadow: inset 0 -1px 0 c.line
-    color: c.muted
-    @dark {
-        shadow: inset 0 -1px 0 d.line
-        color: d.muted
-    }
-    variant left { text-align: left }
-    variant compact { padding: 4px 6px 5px 6px }
-    // (The n-th column drawn 2n pixels to the left: on the next one's spacing, where v3's collapsed table has it.)
-    variant at: a0 | a1 | a2 | a3 | a4 | a5 | a6 | a7 | a8 | a9 | a10 | a11 {
-        a1 { transform: translateX(-2px) }
-        a2 { transform: translateX(-4px) }
-        a3 { transform: translateX(-6px) }
-        a4 { transform: translateX(-8px) }
-        a5 { transform: translateX(-10px) }
-        a6 { transform: translateX(-12px) }
-        a7 { transform: translateX(-14px) }
-        a8 { transform: translateX(-16px) }
-        a9 { transform: translateX(-18px) }
-        a10 { transform: translateX(-20px) }
-        a11 { transform: translateX(-22px) }
-    }
+    variant alignLeft { text-align: left }
 }
 
 style td {
-    padding: 2px 8px 5px 8px
-    shadow: inset 0 -1px 0 c.line2
-    @dark { shadow: inset 0 -1px 0 d.line2 }
-    variant left { text-align: left }
+    variant alignLeft { text-align: left }
     variant num {
-        font-family: font.mono
+        font-family: mono
         font-size: 12px
         text-align: right
+        white-space: nowrap
     }
-    variant muted {
-        color: c.muted
-        @dark { color: d.muted }
-    }
-    variant faint {
-        color: c.faint
-        @dark { color: d.faint }
-    }
+    variant muted { color: muted }
+    variant faint { color: faint }
     variant all {
         font-weight: 600
-        padding: 2px 8px 4px 8px
-        shadow: none
+        border-bottom: 0
+        border-top: 1px solid line
     }
-    variant compact { padding: 2px 6px 5px 6px }
-    // (The n-th column drawn 2n pixels to the left: on the next one's spacing, where v3's collapsed table has it.)
-    variant at: a0 | a1 | a2 | a3 | a4 | a5 | a6 | a7 | a8 | a9 | a10 | a11 {
-        a1 { transform: translateX(-2px) }
-        a2 { transform: translateX(-4px) }
-        a3 { transform: translateX(-6px) }
-        a4 { transform: translateX(-8px) }
-        a5 { transform: translateX(-10px) }
-        a6 { transform: translateX(-12px) }
-        a7 { transform: translateX(-14px) }
-        a8 { transform: translateX(-16px) }
-        a9 { transform: translateX(-18px) }
-        a10 { transform: translateX(-20px) }
-        a11 { transform: translateX(-22px) }
-    }
-    when all and compact { padding: 2px 6px 4px 6px }
 }
 
 style tdTotal { font-weight: 700 }
@@ -2234,28 +1693,24 @@ style treeHead {
     display: flex
     align: center
     gap: 10px
-    height: 29px
-    padding: 0 14px 1px 14px
+    padding: 0 14px
+    color: muted
     font-size: 12px
-    shadow: inset 0 -1px 0 c.line
-    color: c.muted
-    @dark {
-        shadow: inset 0 -1px 0 d.line
-        color: d.muted
-    }
+    height: 30px
+    border-bottom: 1px solid line
     variant compact {
         gap: 8px
-        padding: 0 10px 1px 10px
+        padding: 0 10px
     }
 }
 
 style headWhat {
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     variant narrow {
         min-width: 0
-        ellipsis: true
+        overflow: hidden
+        text-overflow: ellipsis
+        white-space: nowrap
     }
 }
 
@@ -2263,167 +1718,122 @@ style row {
     display: flex
     align: center
     gap: 10px
-    height: 25px
-    padding: 0 14px 1px 14px
+    padding: 0 14px
+    height: 26px
     cursor: pointer
-    shadow: inset 0 -1px 0 c.line2
-    :hover { background: c.panel2 }
-    @dark {
-        shadow: inset 0 -1px 0 d.line2
-        :hover { background: d.panel2 }
-    }
+    border-bottom: 1px solid line2
+    :hover { background: panel2 }
     variant compact {
         gap: 8px
-        padding: 0 10px 1px 10px
+        padding: 0 10px
     }
     variant selected {
-        background: c.sel
-        :hover { background: c.sel }
-        @dark {
-            background: d.sel
-            :hover { background: d.sel }
-        }
+        background: sel
+        :hover { background: sel }
     }
 }
 
 style rowWhat {
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     min-width: 0
     display: flex
     align: center
-    ellipsis: true
+    white-space: nowrap
+    overflow: hidden
 }
 
 style twisty {
     width: 18px
-    shrink: 0
+    flex: none
+    color: muted
     font-size: 13px
     text-align: center
-    color: c.muted
-    @dark { color: d.muted }
 }
 
 style rowKey {
-    font-family: font.mono
-    font-size: 10px
-    line-height: mono.lh10
-    padding: 0 3px
-    margin: 0 6px 0 0
+    font: 10px "SF Mono", Menlo, Monaco, Consolas, monospace
+    color: faint
+    border: 1px solid line
     radius: 3px
-    border: 1px solid c.line
-    color: c.faint
-    @dark {
-        border: 1px solid d.line
-        color: d.faint
-    }
+    padding: 0 3px
+    margin-right: 6px
 }
 
 style rowLabel {
-    ellipsis: true
+    overflow: hidden
+    text-overflow: ellipsis
     variant weight: plain | bold | group {
         bold { font-weight: 600 }
-        group { font-weight: 600 }
+        group { font-weight: 550 }
     }
 }
 
 style note {
-    margin: 0 0 0 8px
+    color: faint
+    margin-left: 8px
     font-size: 12px
-    ellipsis: true
-    color: c.faint
-    @dark { color: d.faint }
+    overflow: hidden
+    text-overflow: ellipsis
 }
 
 style numCol {
-    shrink: 0
-    font-family: font.mono
+    font-family: mono
     font-size: 12px
     text-align: right
+    white-space: nowrap
+    flex: none
     variant col: mb | value | share | delta {
         mb { width: 74px }
         value { width: 92px }
         share {
             width: 54px
-            color: c.muted
-            @dark { color: d.muted }
+            color: muted
         }
         delta { width: 70px }
     }
     variant compact { }
-    variant tiny { display: none }
+    variant tiny { }
     when col.mb and compact { width: 58px }
+    when col.share and tiny { display: none }
 }
 
 style colBar {
     width: 190px
-    shrink: 0
+    flex: none
     variant narrow { width: 84px }
     variant compact { display: none }
 }
 
 style colTrend {
     width: 96px
-    shrink: 0
-    variant right { text-align: right }
+    flex: none
+    variant alignRight { text-align: right }
     variant narrow { width: 60px }
     variant compact { display: none }
 }
 
 style track {
-    display: block
     height: 8px
     radius: 4px
+    background: track
     overflow: hidden
-    background: c.track
-    @dark { background: d.track }
 }
 
 style fill {
-    display: block
     height: 100%
-    min-width: 1px
     radius: 4px
-    background: c.accent
-    @dark { background: d.accent }
+    background: accent
+    min-width: 1px
     variant hue: accent | native | js | dom | graphics | files | stacks | tables | code | other {
-        native {
-            background: c.gNative
-            @dark { background: d.gNative }
-        }
-        js {
-            background: c.gJs
-            @dark { background: d.gJs }
-        }
-        dom {
-            background: c.gDom
-            @dark { background: d.gDom }
-        }
-        graphics {
-            background: c.gGraphics
-            @dark { background: d.gGraphics }
-        }
-        files {
-            background: c.gFiles
-            @dark { background: d.gFiles }
-        }
-        stacks {
-            background: c.gStacks
-            @dark { background: d.gStacks }
-        }
-        tables {
-            background: c.gTables
-            @dark { background: d.gTables }
-        }
-        code {
-            background: c.gCode
-            @dark { background: d.gCode }
-        }
-        other {
-            background: c.gOther
-            @dark { background: d.gOther }
-        }
+        native { background: gNative }
+        js { background: gJs }
+        dom { background: gDom }
+        graphics { background: gGraphics }
+        files { background: gFiles }
+        stacks { background: gStacks }
+        tables { background: gTables }
+        code { background: gCode }
+        other { background: gOther }
     }
 }
 
@@ -2433,39 +1843,34 @@ style rexample {
     display: flex
     align: baseline
     gap: 10px
-    padding: 9px 14px 10px 14px
-    shadow: inset 0 -1px 0 c.line
+    padding: 9px 14px
+    border-bottom: 1px solid line
     radius: 10px 10px 0 0
-    background: c.warnBg
-    color: c.warn
-    @dark {
-        shadow: inset 0 -1px 0 d.line
-        background: d.warnBg
-        color: d.warn
-    }
+    background: warnBg
+    color: warn
 }
 
 style rexampleBadge {
-    shrink: 0
+    flex: none
     font-size: 11px
     font-weight: 700
+    text-transform: uppercase
     letter-spacing: 0.06em
     padding: 2px 8px
     radius: 999px
-    border: 1px solid c.warn
-    @dark { border: 1px solid d.warn }
+    border: 1px solid warn
 }
 
 style rtitle { font-size: 15px }
 
 style rfiles {
+    padding: 10px 14px 12px
     display: flex
     wrap: wrap
     gap: 6px 8px
-    padding: 10px 14px 12px 14px
     variant compact {
-        padding: 8px 10px 10px 10px
-        overflow: auto
+        padding: 8px 10px 10px
+        overflow-x: auto
     }
 }
 
@@ -2474,27 +1879,19 @@ style rfile {
     align: baseline
     gap: 6px
     padding: 3px 9px
-    border: 1px solid c.line
+    border: 1px solid line
     radius: 999px
-    background: c.panel2
+    background: panel2
     font-size: 12px
-    @dark {
-        border: 1px solid d.line
-        background: d.panel2
-    }
 }
 
-style rkind {
-    color: c.accent
-    @dark { color: d.accent }
-}
+style rkind { color: accent }
 
 style rnotes {
-    display: block
-    padding: 0 14px 12px 14px
+    padding: 0 14px 12px
     variant compact {
-        padding: 8px 10px 10px 10px
-        overflow: auto
+        padding: 8px 10px 10px
+        overflow-x: auto
     }
 }
 
@@ -2508,57 +1905,34 @@ style rst {
 }
 
 style rdot {
-    shrink: 0
+    flex: none
     width: 7px
     height: 7px
     radius: 50%
+    background: line
     alignSelf: center
-    background: c.line
-    @dark { background: d.line }
     variant tone: none | info | debug | warning | error {
-        info {
-            background: c.accent
-            @dark { background: d.accent }
-        }
-        warning {
-            background: c.warn
-            @dark { background: d.warn }
-        }
-        error {
-            background: c.up
-            @dark { background: d.up }
-        }
+        info { background: accent }
+        warning { background: warn }
+        error { background: up }
     }
 }
 
 style rtext {
-    grow: 1
-    basis: 0
+    flex: 1
     min-width: 0
-    variant tone: info | debug | warning | error {
-        debug {
-            color: c.muted
-            @dark { color: d.muted }
-        }
-        error {
-            color: c.up
-            font-weight: 600
-            @dark { color: d.up }
-        }
-    }
+    variant tone: info | debug | warning | error { }
     variant note { }
-    when note and tone.debug {
-        color: c.text
-        @dark { color: d.text }
+    when tone.error {
+        color: up
+        font-weight: 600
     }
-    when note and tone.warning {
-        color: c.warn
-        @dark { color: d.warn }
-    }
+    when tone.debug and not note { color: muted }
+    when tone.warning and note { color: warn }
 }
 
 style rrefs {
-    shrink: 0
+    flex: none
     display: flex
     align: center
     gap: 4px
@@ -2580,54 +1954,42 @@ style rrefs {
 }
 
 style rref {
-    font-family: font.mono
+    font-family: mono
     font-size: 11px
-    line-height: 1.4
-    font-weight: 400
     padding: 1px 6px
-    border: 1px solid c.line
+    border: 1px solid line
     radius: 5px
-    background: c.panel2
-    color: c.muted
+    background: panel2
+    color: muted
     cursor: pointer
-    // (v3: white-space: nowrap. Not shrunk, a flex item keeps its line whole, and overflows as v3's does.)
-    shrink: 0
+    white-space: nowrap
     :hover {
-        color: c.accent
-        border: 1px solid c.accent
-    }
-    @dark {
-        border: 1px solid d.line
-        background: d.panel2
-        color: d.muted
-        :hover {
-            color: d.accent
-            border: 1px solid d.accent
-        }
+        color: accent
+        border-color: accent
     }
 }
 
 style rmore {
     font-size: 11px
-    color: c.faint
-    @dark { color: d.faint }
+    color: faint
 }
 
 style rseries {
     display: flex
     align: center
     gap: 12px
-    padding: 7px 0 6px 0
-    shadow: inset 0 1px 0 c.line2
-    @dark { shadow: inset 0 1px 0 d.line2 }
+    padding: 6px 0
+    border-top: 1px solid line2
 }
 
 style rname {
-    font-family: font.mono
+    font-family: mono
     font-size: 12px
     width: 150px
-    shrink: 0
-    ellipsis: true
+    flex: none
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
 }
 
 style rspark {
@@ -2635,133 +1997,107 @@ style rspark {
     align: flex-end
     gap: 1px
     height: 26px
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     min-width: 60px
 }
 
 style rbar {
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     min-height: 2px
     radius: 1px
-    background: c.accent
-    @dark { background: d.accent }
+    background: accent
 }
 
 style num {
-    font-family: font.mono
+    font-family: mono
     font-size: 12px
     text-align: right
-    variant change {
-        color: c.up
-        @dark { color: d.up }
-    }
+    white-space: nowrap
+    variant change { color: up }
 }
 
 style rhigh {
+    color: muted
     font-size: 12px
-    color: c.muted
-    @dark { color: d.muted }
+    white-space: nowrap
     variant compact { display: none }
 }
 
 style rtable {
-    display: block
-    margin: 12px 0 0 0
-    padding: 9px 0 0 0
-    shadow: inset 0 1px 0 c.line2
-    @dark { shadow: inset 0 1px 0 d.line2 }
+    margin-top: 12px
+    border-top: 1px solid line2
+    padding-top: 8px
 }
 
 style rtableTitle {
-    display: block
     font-weight: 600
-    margin: 0 0 4px 0
+    margin-bottom: 4px
 }
 
 style rrow {
     display: flex
     align: baseline
     gap: 12px
-    padding: 4px 0 5px 0
-    shadow: inset 0 -1px 0 c.line2
-    @dark { shadow: inset 0 -1px 0 d.line2 }
+    padding: 4px 0
+    border-bottom: 1px solid line2
     variant head {
+        color: muted
         font-size: 12px
-        color: c.muted
-        @dark { color: d.muted }
     }
 }
 
 style rcell {
     min-width: 0
+    overflow-wrap: anywhere
     variant kind: wide | short | num {
-        wide {
-            grow: 1
-            shrink: 1
-            basis: 0
-        }
+        wide { flex: 1 1 0 }
         short {
-            shrink: 0
+            flex: none
             width: 104px
-            ellipsis: true
+            white-space: nowrap
+            overflow: hidden
+            text-overflow: ellipsis
         }
         num {
-            shrink: 0
+            flex: none
             width: 112px
-            font-family: font.mono
+            font-family: mono
             font-size: 12px
             text-align: right
+            white-space: nowrap
         }
     }
     variant tone: info | warning | error { }
     variant first { }
-    when tone.warning and first {
-        color: c.warn
-        @dark { color: d.warn }
-    }
+    when tone.warning and first { color: warn }
     when tone.error and first {
-        color: c.up
+        color: up
         font-weight: 600
-        @dark { color: d.up }
     }
 }
 
 style rcolBar {
     width: 96px
-    shrink: 0
+    flex: none
     alignSelf: center
     variant compact { display: none }
 }
 
 style reportFill {
-    display: block
     height: 100%
-    min-width: 1px
     radius: 4px
-    background: c.accent
-    @dark { background: d.accent }
+    background: accent
+    min-width: 1px
     variant tone: info | warning | error {
-        warning {
-            background: c.warn
-            @dark { background: d.warn }
-        }
-        error {
-            background: c.up
-            @dark { background: d.up }
-        }
+        warning { background: warn }
+        error { background: up }
     }
 }
 
 style rmoreRows {
-    display: block
-    padding: 6px 0 0 0
+    padding: 6px 0 0
     font-size: 12px
-    color: c.muted
-    @dark { color: d.muted }
+    color: muted
 }
 
 // ---- A Tracy capture (tracypane.fletx): its views as tabs, its time line. ----
@@ -2774,58 +2110,36 @@ style tracyTabs {
 }
 
 style tracyTab {
-    display: flex
+    display: inline-flex
     align: center
     gap: 6px
     padding: 5px 10px
-    border: 1px solid rgba(0, 0, 0, 0)
+    border: 1px solid transparent
     radius: 7px
-    background: transparent
-    color: c.muted
-    font-family: font.ui
-    font-size: 13px
-    line-height: 1.4
-    font-weight: 400
+    background: none
+    color: muted
+    font: inherit
     cursor: pointer
     :hover {
-        background: c.accentSoft
-        color: c.accent
-    }
-    @dark {
-        color: d.muted
-        :hover {
-            background: d.accentSoft
-            color: d.accent
-        }
+        background: accentSoft
+        color: accent
     }
     variant lit {
-        border: 1px solid c.line
-        background: c.panel2
-        color: c.text
+        border-color: line
+        background: panel2
+        color: text
         font-weight: 600
-        @dark {
-            border: 1px solid d.line
-            background: d.panel2
-            color: d.text
-        }
     }
-    variant empty {
-        color: c.faint
-        @dark { color: d.faint }
-    }
+    variant empty { color: faint }
 }
 
 style tracyKbd {
-    font-family: font.mono
+    font-family: mono
     font-size: 10px
     padding: 0 4px
-    border: 1px solid c.line
+    border: 1px solid line
     radius: 4px
-    color: c.faint
-    @dark {
-        border: 1px solid d.line
-        color: d.faint
-    }
+    color: faint
 }
 
 // (A note's tone colours its words in v3 only when they are in their own element: here they are not, as there.)
@@ -2833,19 +2147,19 @@ style tracyNote {
     display: flex
     align: baseline
     gap: 8px
-    padding: 4px 14px 8px 14px
+    padding: 4px 14px 8px
     variant tone: info | warning | error { }
 }
 
 style tlKeys {
-    margin: 0 0 0 auto
+    margin-left: auto
     display: flex
     gap: 4px
 }
 
+// (v3's `.tl-body { padding-top: 6px }` weighs less than its `.card .body`: the body's 10 pixels stay.)
 style tlBody {
-    display: block
-    padding: 10px 14px 12px 14px
+    padding: 10px 14px 12px
     overflow: hidden
 }
 
@@ -2853,115 +2167,88 @@ style tlLine {
     display: flex
     align: stretch
     height: 18px
-    margin: 0 0 2px 0
+    margin-bottom: 2px
     variant kind: row | thread | ruler | frames {
-        thread { margin: 8px 0 2px 0 }
+        thread { margin-top: 8px }
         ruler { height: 16px }
         frames { height: 34px }
     }
 }
 
 style tlLabel {
-    shrink: 0
-    width: 116px
-    padding: 0 8px 0 0
+    flex: none
+    width: 124px
+    padding-right: 8px
     font-size: 12px
-    ellipsis: true
+    color: muted
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: ellipsis
     alignSelf: center
-    color: c.muted
-    @dark { color: d.muted }
-    variant narrow { width: 68px }
+    variant narrow { width: 76px }
 }
 
 style tlTrack {
-    display: flex
     position: relative
-    grow: 1
-    shrink: 1
-    basis: 0
+    flex: 1
     min-width: 0
+    background: panel2
     radius: 3px
     overflow: hidden
-    background: c.panel2
-    @dark { background: d.panel2 }
     variant ruler {
-        background: transparent
+        background: none
         overflow: visible
     }
 }
 
 style tlTick {
     position: absolute
-    font-family: font.mono
+    top: 0
+    font-family: mono
     font-size: 10px
-    padding: 0 0 0 4px
-    shadow: inset 1px 0 0 c.line
-    color: c.faint
-    @dark {
-        shadow: inset 1px 0 0 d.line
-        color: d.faint
-    }
+    color: faint
+    border-left: 1px solid line
+    padding-left: 3px
+    white-space: nowrap
 }
 
 style tlFrame {
     position: absolute
-    alignSelf: flex-end
+    bottom: 0
     width: 3px
     min-height: 2px
     padding: 0
-    border: none
+    border: 0
     radius: 1px
-    background: c.gCode
+    background: gCode
     cursor: pointer
-    @dark { background: d.gCode }
-    variant slow {
-        background: c.up
-        @dark { background: d.up }
-    }
+    variant slow { background: up }
 }
 
-// A block: its line on the right a shadow, in a pixel more of padding (a button's box is its border box, as v3's).
 style tlBlock {
     position: absolute
-    height: 100%
-    min-width: 0
-    padding: 0 5px 0 4px
-    border: none
-    shadow: inset -1px 0 0 c.panel
+    top: 0
+    bottom: 0
+    min-width: 2px
+    padding: 0 4px
+    border: 0
+    border-right: 1px solid panel
     radius: 2px
-    background: c.accent
+    background: accent
     color: #ffffff
-    font-family: font.ui
-    font-size: 11px
-    line-height: 18px
-    font-weight: 400
+    font: 11px 18px "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
     text-align: left
+    white-space: nowrap
     overflow: hidden
+    text-overflow: clip
     cursor: pointer
-    :hover { outline: 2px solid c.text offset -2px }
-    @dark {
-        shadow: inset -1px 0 0 d.panel
-        background: d.accent
-        :hover { outline: 2px solid d.text offset -2px }
-    }
+    :hover { outline: 2px solid text offset -2px }
     variant kind: zone | many | lockWait | lockHold {
-        many {
-            background: c.gOther
-            @dark { background: d.gOther }
-        }
-        lockWait {
-            background: c.up
-            @dark { background: d.up }
-        }
-        lockHold {
-            background: c.warn
-            @dark { background: d.warn }
-        }
+        many { background: gOther }
+        lockWait { background: up }
+        lockHold { background: warn }
     }
-    variant picked {
-        outline: 2px solid c.text offset -2px
-        @dark { outline: 2px solid d.text offset -2px }
-    }
+    variant picked { outline: 2px solid text offset -2px }
 }
 
 // ---- Choosing or dropping files (the site: source.web.fletx). ----
@@ -2972,21 +2259,14 @@ style drop {
     align: center
     gap: 10px
     padding: 28px 14px
-    margin: 0 0 12px 0
+    margin-bottom: 12px
     radius: 10px
-    border: 1px dashed c.line
-    background: c.panel2
-    color: c.muted
-    @dark {
-        border: 1px dashed d.line
-        background: d.panel2
-        color: d.muted
-    }
+    border: 1px dashed line
+    background: panel2
+    color: muted
 }
 
 style pick {
-    font-family: font.ui
-    font-size: 13px
-    color: c.text
-    @dark { color: d.text }
+    font: 13px "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+    color: text
 }
