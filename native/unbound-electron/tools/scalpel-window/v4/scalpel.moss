@@ -1024,7 +1024,7 @@ style keyKbd {
     margin-right: 2px
     variant last { margin-right: 5px }
     variant inside { margin-right: 0 }
-    when in hint:hover {
+    when in hint(button):hover {
         color: accent
         border-color: accent
     }
