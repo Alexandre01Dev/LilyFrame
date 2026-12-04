@@ -39,3 +39,10 @@ path = "fuzz_targets/truetype_host.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "css_nesting"
+path = "fuzz_targets/css_nesting.rs"
+test = false
+doc = false
+bench = false
