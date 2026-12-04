@@ -4,8 +4,7 @@
 // takes one style by name, with its variants as arguments. What v3 says with a class on the element (`.sel`, `.on`)
 // is a variant; what it says with a class on an ancestor (`.zone.compact …`, `body.multi …`, `body.slim …`) is a
 // variant too, passed down by the components (the pane's size, the window's), or a `when in …` where an ancestor
-// decides (`.zone.compact td`, `.keys button.hint:hover kbd`). The colours are tokens, stated once per theme. (A
-// `font` shorthand cannot take the families' token, a list: its families are written out where v3 says var(--mono).)
+// decides (`.zone.compact td`, `.keys button.hint:hover kbd`). The colours are tokens, stated once per theme.
 
 tokens {
     bg: #f5f6f8
@@ -119,7 +118,7 @@ page {
     body {
         background: bg
         color: text
-        font: 13px 1.4 "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+        font: 13px 1.4 ui
         display: flex
         direction: column
         overflow: hidden
@@ -559,7 +558,7 @@ style menuItem {
 }
 
 style menuCode {
-    font: 10.5px "SF Mono", Menlo, Monaco, Consolas, monospace
+    font: 10.5px mono
     color: faint
     width: 18px
     variant lit { color: accent }
@@ -580,13 +579,10 @@ style menuFoot {
 }
 
 style menuKbd {
-    font: 10.5px "SF Mono", Menlo, Monaco, Consolas, monospace
+    font: 10.5px mono
     color: muted
-    // (v3: border, then border-bottom-width. Longhands here: a themed token in a `border` would restate the
-    // whole under the theme, and its width with it.)
-    border-width: 1px 1px 2px
-    border-style: solid
-    border-color: line
+    border: 1px solid line
+    border-bottom-width: 2px
     radius: 4px
     padding: 0 4px
     background: panel2
@@ -659,13 +655,10 @@ style tool {
 }
 
 style toolKbd {
-    font: 11px "SF Mono", Menlo, Monaco, Consolas, monospace
+    font: 11px mono
     color: muted
-    // (v3: border, then border-bottom-width. Longhands here: a themed token in a `border` would restate the
-    // whole under the theme, and its width with it.)
-    border-width: 1px 1px 2px
-    border-style: solid
-    border-color: line
+    border: 1px solid line
+    border-bottom-width: 2px
     radius: 4px
     padding: 0 4px
     background: panel2
@@ -978,7 +971,7 @@ style hint {
     padding: 2px 7px
     radius: 6px
     variant button {
-        font: 12px 1.4 "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+        font: 12px 1.4 ui
         color: muted
         background: none
         border: 0
@@ -993,7 +986,7 @@ style hint {
 }
 
 style hk {
-    font: 12px 1.4 "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+    font: 12px 1.4 ui
     color: muted
     background: none
     border: 0
@@ -1011,13 +1004,10 @@ style hk {
 }
 
 style keyKbd {
-    font: 11px "SF Mono", Menlo, Monaco, Consolas, monospace
+    font: 11px mono
     color: muted
-    // (v3: border, then border-bottom-width. Longhands here: a themed token in a `border` would restate the
-    // whole under the theme, and its width with it.)
-    border-width: 1px 1px 2px
-    border-style: solid
-    border-color: line
+    border: 1px solid line
+    border-bottom-width: 2px
     radius: 4px
     padding: 0 4px
     background: panel2
@@ -1101,7 +1091,7 @@ style item {
 style itemN {
     width: 20px
     flex: none
-    font: 11px "SF Mono", Menlo, Monaco, Consolas, monospace
+    font: 11px mono
     color: faint
     text-align: center
 }
@@ -1269,7 +1259,7 @@ style pidRow {
 }
 
 style pidInput {
-    font: 13px "SF Mono", Menlo, Monaco, Consolas, monospace
+    font: 13px mono
     width: 140px
     padding: 5px 9px
     radius: 6px
@@ -1332,7 +1322,7 @@ style ml {
 
 style mv {
     display: block
-    font: 600 13px "SF Mono", Menlo, Monaco, Consolas, monospace
+    font: 600 13px mono
     margin-top: 1px
     variant off {
         color: faint
@@ -1600,7 +1590,7 @@ style trendHead {
 
 style trendLast {
     color: text
-    font: 600 12px "SF Mono", Menlo, Monaco, Consolas, monospace
+    font: 600 12px mono
 }
 
 style trendWait {
@@ -1751,7 +1741,7 @@ style twisty {
 }
 
 style rowKey {
-    font: 10px "SF Mono", Menlo, Monaco, Consolas, monospace
+    font: 10px mono
     color: faint
     border: 1px solid line
     radius: 3px
@@ -2236,7 +2226,7 @@ style tlBlock {
     radius: 2px
     background: accent
     color: #ffffff
-    font: 11px 18px "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+    font: 11px 18px ui
     text-align: left
     white-space: nowrap
     overflow: hidden
@@ -2267,6 +2257,6 @@ style drop {
 }
 
 style pick {
-    font: 13px "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+    font: 13px ui
     color: text
 }
