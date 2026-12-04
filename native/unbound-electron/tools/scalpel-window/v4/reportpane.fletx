@@ -140,9 +140,8 @@ fun statementNode(pane: Int, st: m.ReportStatement): Node {
 
 fun seriesNode(pane: Int, x: m.ReportSeries): Node {
     var bars: List<Node> = [];
-    var heights: List<Int> = [];
-    const spark = x.spark;
-    if (spark != null) { heights = spark; }
+    const noneHeights: List<Int> = [];
+    const heights: List<Int> = x.spark;
     for (h in heights) {
         const bar = <span class={s.rbar}></span>;
         bar.setAttribute("style", "height: " + str(h) + "%;");
@@ -180,10 +179,9 @@ fun fillTone(t: String): ReportFillTone {
 
 fun tableNode(pane: Int, t: m.ReportTable): Node {
     const place = m.placeOf(pane);
-    var kinds: List<String> = [];
-    const someKinds = t.kinds;
-    if (someKinds != null) { kinds = someKinds; }
-    const bars = t.bars ?? false;
+    const noneKinds: List<String> = [];
+    const kinds: List<String> = t.kinds;
+    const bars = t.bars;
     var head: List<Node> = [];
     var i = 0;
     while (i < t.columns.length) {
@@ -352,7 +350,10 @@ fun sectionView(files: List<FileInfo>, x: Section): m.ReportSection {
 
 /// The reader's report (its JSON) as the model says it.
 export fun fromReader(text: String, example: m.ReportExample?): m.ReportView {
-    const r = json.decode<Report>(text);
+    return fromRead(json.decode<Report>(text), example);
+}
+
+fun fromRead(r: Report, example: m.ReportExample?): m.ReportView {
     var files: List<m.ReportFile> = [];
     for (f in r.files) { files.add(m.ReportFile(name: f.name, kind: f.kind, lines: f.lines)); }
     var notes: List<m.ReportNote> = [];

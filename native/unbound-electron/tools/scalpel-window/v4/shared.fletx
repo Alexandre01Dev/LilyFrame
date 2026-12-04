@@ -14,7 +14,7 @@ include std.json as json;
 export record Status { busy: Bool, at: String?, auto: Bool, every: Int, mark: String?, gone: Bool }
 
 export record TreeItem {
-    index: Int, n: Int, kind: String, kindLabel: String, tags: List<String>?, native: Bool?, self: Bool?,
+    index: Int, n: Int, kind: String, kindLabel: String, tags: List<String>, native: Bool?, self: Bool?,
     unbound: Bool?, pid: Int, name: String, label: String, processes: Int, rss: Float, ram: Float?, total: Float?,
     cpu: Float?, selected: Bool
 }
@@ -55,12 +55,16 @@ export record Row {
     selected: Bool, shortcut: Int?
 }
 
+/// A tree being sampled: its name alone (the model sends no more).
+export record TreeLoading { name: String, loading: Bool? }
+
+/// A tree sampled. (Its lists are always sent: the C backend reads no optional list.)
 export record Tree {
-    name: String, kind: String?, kindLabel: String?, tags: List<String>?, label: String?, unbound: Bool?,
+    name: String, kind: String?, kindLabel: String?, tags: List<String>, label: String?, unbound: Bool?,
     gone: Bool?, loading: Bool?, pivot: String?, measure: String?, unit: String?, about: String?, measured: Bool?,
-    measures: List<Measure>?, trend: Trend?, machine: String?, totalText: String?, ram: Float?, whole: Float?,
-    processes: Int?, groups: List<Group>?, tables: Bool?, table: RoleTable?, heaps: Int?, windows: List<FrameWindow>?,
-    framesOffered: Bool?, picked: Picked?, rows: List<Row>?, since: Since?
+    measures: List<Measure>, trend: Trend?, machine: String?, totalText: String?, ram: Float?, whole: Float?,
+    processes: Int?, groups: List<Group>, tables: Bool?, table: RoleTable?, heaps: Int?, windows: List<FrameWindow>,
+    framesOffered: Bool?, picked: Picked?, rows: List<Row>, since: Since?
 }
 
 /// A report, as the model says it (scalpel-ui.cjs, reportScreen): the reader's, each place it comes from with its
@@ -73,10 +77,10 @@ export record ReportNote { level: String, text: String?, file: Int?, line: Int?,
 export record ReportStatement { text: String, tone: String, refs: List<RefView> }
 export record ReportRow { cells: List<String>, share: Int, tone: String, depth: Int, refs: List<RefView> }
 export record ReportTable {
-    title: String, columns: List<String>, kinds: List<String>?, bars: Bool?, more: String?, rows: List<ReportRow>
+    title: String, columns: List<String>, kinds: List<String>, bars: Bool, more: String?, rows: List<ReportRow>
 }
 export record ReportSeries {
-    name: String, first: String, highest: String, last: String, change: String, spark: List<Int>?, refs: List<RefView>
+    name: String, first: String, highest: String, last: String, change: String, spark: List<Int>, refs: List<RefView>
 }
 export record ReportSection {
     id: String, title: String, statements: List<ReportStatement>, tables: List<ReportTable>, series: List<ReportSeries>
@@ -101,12 +105,12 @@ export record Timeline {
     rows: List<TimelineRow>, blocks: List<Block>
 }
 export record TracyView {
-    example: ReportExample?, tabs: List<TracyTab>, notes: List<TracyNote>?, timeline: Timeline?, report: ReportView?
+    example: ReportExample?, tabs: List<TracyTab>, notes: List<TracyNote>, timeline: Timeline?, report: ReportView?
 }
 
 export record View {
     screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
-    tint: List<String>?, trees: Trees?, tree: Tree?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
+    tint: List<String>, trees: Trees?, tree: Json?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
     unbound: Json?, report: ReportView?, tracy: TracyView?
 }
 
@@ -187,46 +191,82 @@ export fun headOf(pane: Int): Head {
     const noCrumbs: List<String> = [];
     const noPills: List<Pill> = [];
     const none = Head(crumbs: noCrumbs, pills: noPills, message: "");
-    return heads().get(at(pane), none);
+    const key = at(pane);
+    if (heads().containsKey(key)) { return heads()[key]; }
+    return none;
 }
 
 export fun toolsOf(pane: Int): List<Tool> {
     const none: List<Tool> = [];
-    return tools().get(at(pane), none);
+    const key = at(pane);
+    if (tools().containsKey(key)) { return tools()[key]; }
+    return none;
 }
 
 export fun keysOf(pane: Int): List<List<String>> {
     const none: List<List<String>> = [];
-    return keys().get(at(pane), none);
+    const key = at(pane);
+    if (keys().containsKey(key)) { return keys()[key]; }
+    return none;
 }
 
 export fun tintOf(pane: Int): List<String> {
     const none: List<String> = [];
-    return tints().get(at(pane), none);
+    const key = at(pane);
+    if (tints().containsKey(key)) { return tints()[key]; }
+    return none;
 }
 
 export fun treesHeadOf(pane: Int): TreesHead {
     const none = TreesHead(listed: false, forCompare: "", typing: "", cpu: false, promptSelected: false, count: 0);
-    return treesHeads().get(at(pane), none);
+    const key = at(pane);
+    if (treesHeads().containsKey(key)) { return treesHeads()[key]; }
+    return none;
 }
 
 export fun itemsOf(pane: Int): List<TreeItem> {
     const none: List<TreeItem> = [];
-    return items().get(at(pane), none);
+    const key = at(pane);
+    if (items().containsKey(key)) { return items()[key]; }
+    return none;
+}
+
+/// A tree with nothing but its name, being sampled.
+fun loadingTree(name: String): Tree {
+    const noTags: List<String> = [];
+    const noMeasures: List<Measure> = [];
+    const noGroups: List<Group> = [];
+    const noWindows: List<FrameWindow> = [];
+    const noRows: List<Row> = [];
+    return Tree(name: name, kind: null, kindLabel: null, tags: noTags, label: null, unbound: null, gone: null,
+        loading: true, pivot: null, measure: null, unit: null, about: null, measured: null, measures: noMeasures,
+        trend: null, machine: null, totalText: null, ram: null, whole: null, processes: null, groups: noGroups,
+        tables: null, table: null, heaps: null, windows: noWindows, framesOffered: null, picked: null, rows: noRows,
+        since: null);
+}
+
+/// A view's tree: the one sampled, or one being sampled (whose view has its name alone).
+fun treeOf(v: View): Tree? {
+    const j = v.tree;
+    if (j == null) { return null; }
+    const found: Json = j;
+    const head = json.decode<TreeLoading>(found);
+    if (head.loading ?? false) { return loadingTree(head.name); }
+    return json.decode<Tree>(found);
 }
 
 export fun cardsOf(pane: Int): Tree {
-    const none = Tree(name: "", kind: null, kindLabel: null, tags: null, label: null, unbound: null, gone: null,
-        loading: true, pivot: null, measure: null, unit: null, about: null, measured: null, measures: null,
-        trend: null, machine: null, totalText: null, ram: null, whole: null, processes: null, groups: null,
-        tables: null, table: null, heaps: null, windows: null, framesOffered: null, picked: null, rows: null,
-        since: null);
-    return cards().get(at(pane), none);
+    const none = loadingTree("");
+    const key = at(pane);
+    if (cards().containsKey(key)) { return cards()[key]; }
+    return none;
 }
 
 export fun rowsOf(pane: Int): List<Row> {
     const none: List<Row> = [];
-    return rows().get(at(pane), none);
+    const key = at(pane);
+    if (rows().containsKey(key)) { return rows()[key]; }
+    return none;
 }
 
 export fun reportOf(pane: Int): ReportView {
@@ -235,19 +275,26 @@ export fun reportOf(pane: Int): ReportView {
     const noSections: List<ReportSection> = [];
     const none = ReportView(title: "", subtitle: "", example: null, labels: null, files: noFiles, notes: noNotes,
         sections: noSections);
-    return reports().get(at(pane), none);
+    const key = at(pane);
+    if (reports().containsKey(key)) { return reports()[key]; }
+    return none;
 }
 
 export fun tracyOf(pane: Int): TracyView {
     const noTabs: List<TracyTab> = [];
-    const none = TracyView(example: null, tabs: noTabs, notes: null, timeline: null, report: null);
-    return tracies().get(at(pane), none);
+    const noNotes: List<TracyNote> = [];
+    const none = TracyView(example: null, tabs: noTabs, notes: noNotes, timeline: null, report: null);
+    const key = at(pane);
+    if (tracies().containsKey(key)) { return tracies()[key]; }
+    return none;
 }
 
 export fun placeOf(pane: Int): Place {
     const none = Place(left: "0px", top: "0px", width: "100%", height: "100%", narrow: false, compact: false,
         tiny: false, short: false);
-    return places().get(at(pane), none);
+    const key = at(pane);
+    if (places().containsKey(key)) { return places()[key]; }
+    return none;
 }
 
 // ---- The window's words, in the model's language (v1's tr and trn over the dictionary main.cjs sends). ----
@@ -402,14 +449,12 @@ fun toolsFrom(v: View): List<Tool> {
         }
         if (st.mark != null) { tool(t, "u", tr("Unmark"), false, false); }
     }
-    const oneTree = v.tree;
+    const oneTree = treeOf(v);
     if (screen == "tree" && oneTree != null) {
         const tree: Tree = oneTree;
         if (!(tree.loading ?? false)) {
             var selOk = false;
-            var treeRows: List<Row> = [];
-            const someRows = tree.rows;
-            if (someRows != null) { treeRows = someRows; }
+            const treeRows: List<Row> = tree.rows;
             for (r in treeRows) {
                 if (r.selected) { selOk = (r.pid ?? 0) != 0 || r.kind == "role"; }
             }
@@ -460,10 +505,15 @@ fun yes(b: Bool): String {
     return "0";
 }
 
+/// A tree's FrogLight windows (none when it says none).
+export fun windowsOf(t: Tree): List<FrameWindow> {
+    return t.windows;
+}
+
 /// What a view's screen is made of (shapeOf).
 fun shapeFrom(v: View): String {
     if (v.screen == "report" || v.screen == "tracy") { return v.screen + " " + str(reportMade); }
-    const one = v.tree;
+    const one = treeOf(v);
     if (v.screen != "tree" || one == null) { return v.screen; }
     const t: Tree = one;
     if (t.loading ?? false) { return "tree loading"; }
@@ -474,12 +524,7 @@ fun shapeFrom(v: View): String {
         const p: Picked = picked;
         short = p.read < p.asked;
     }
-    var framed = false;
-    const windows = t.windows;
-    if (windows != null) {
-        const all: List<FrameWindow> = windows;
-        framed = all.length > 0;
-    }
+    const framed = windowsOf(t).length > 0;
     return "tree " + yes(framed) + yes(t.about != null) + yes(memory && t.since != null) + yes(memory && (t.tables ?? false) && t.table != null) + yes(t.gone ?? false) + yes(short);
 }
 
@@ -487,28 +532,28 @@ fun putHead(pane: String, v: Head) {
     const noCrumbs: List<String> = [];
     const noPills: List<Pill> = [];
     const none = Head(crumbs: noCrumbs, pills: noPills, message: "");
-    if (heads().containsKey(pane) && str(heads().get(pane, none)) == str(v)) { return; }
+    if (heads().containsKey(pane) && str(heads()[pane]) == str(v)) { return; }
     heads()[pane] = v;
     touchHeads();
 }
 
 fun putTools(pane: String, v: List<Tool>) {
     const none: List<Tool> = [];
-    if (tools().containsKey(pane) && str(tools().get(pane, none)) == str(v)) { return; }
+    if (tools().containsKey(pane) && str(tools()[pane]) == str(v)) { return; }
     tools()[pane] = v;
     touchTools();
 }
 
 fun putKeys(pane: String, v: List<List<String>>) {
     const none: List<List<String>> = [];
-    if (keys().containsKey(pane) && str(keys().get(pane, none)) == str(v)) { return; }
+    if (keys().containsKey(pane) && str(keys()[pane]) == str(v)) { return; }
     keys()[pane] = v;
     touchKeys();
 }
 
 fun putTint(pane: String, v: List<String>) {
     const none: List<String> = [];
-    if (tints().containsKey(pane) && str(tints().get(pane, none)) == str(v)) { return; }
+    if (tints().containsKey(pane) && str(tints()[pane]) == str(v)) { return; }
     tints()[pane] = v;
     touchTints();
 }
@@ -521,7 +566,7 @@ fun putTreesHead(pane: String, v: TreesHead) {
 
 fun putItems(pane: String, v: List<TreeItem>) {
     const none: List<TreeItem> = [];
-    if (items().containsKey(pane) && str(items().get(pane, none)) == str(v)) { return; }
+    if (items().containsKey(pane) && str(items()[pane]) == str(v)) { return; }
     items()[pane] = v;
     touchItems();
 }
@@ -560,7 +605,7 @@ var reportMade = 0;
 
 fun putRows(pane: String, v: List<Row>) {
     const none: List<Row> = [];
-    if (rows().containsKey(pane) && str(rows().get(pane, none)) == str(v)) { return; }
+    if (rows().containsKey(pane) && str(rows()[pane]) == str(v)) { return; }
     rows()[pane] = v;
     touchRows();
 }
@@ -586,10 +631,9 @@ fun putTrees(pane: String, trees: Trees) {
 }
 
 fun putTree(pane: String, tree: Tree) {
-    var treeRows: List<Row> = [];
-    const someRows = tree.rows;
-    if (someRows != null) { treeRows = someRows; }
-    putCards(pane, tree with { rows: null });
+    const treeRows: List<Row> = tree.rows;
+    const noRows: List<Row> = [];
+    putCards(pane, tree with { rows: noRows });
     putRows(pane, treeRows);
 }
 
@@ -610,13 +654,11 @@ export fun applyView(text: String) {
     putHead(pane, headFrom(v));
     putTools(pane, toolsFrom(v));
     putKeys(pane, v.keys);
-    var tint: List<String> = [];
-    const someTint = v.tint;
-    if (someTint != null) { tint = someTint; }
+    const tint: List<String> = v.tint;
     putTint(pane, tint);
     const t = v.trees;
     if (t != null) { putTrees(pane, t); }
-    const one = v.tree;
+    const one = treeOf(v);
     if (one != null) { putTree(pane, one); }
     const r = v.report;
     if (r != null) { putReport(message.pane, r); }

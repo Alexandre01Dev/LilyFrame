@@ -26,6 +26,12 @@ fun noteTone(level: String): TracyNoteTone {
     return TracyNoteTone.info;
 }
 
+fun notesOf(t: m.TracyView): List<m.TracyNote> {
+    const none: List<m.TracyNote> = [];
+    const all: List<m.TracyNote> = t.notes;
+    return all;
+}
+
 fun headNodes(pane: Int): List<Node> {
     var out: List<Node> = [];
     const t = m.tracyOf(pane);
@@ -37,11 +43,7 @@ fun headNodes(pane: Int): List<Node> {
     var tabs: List<Node> = [];
     for (tab in t.tabs) { tabs.add(<Tab pane={pane} tab={tab}/>); }
     out.add(<div class={s.tracyTabs}>{tabs}</div>);
-    const notes = t.notes;
-    if (notes != null) {
-        const all: List<m.TracyNote> = notes;
-        for (n in all) { out.add(<div class={s.tracyNote(tone: noteTone(n.level))}>{n.text}</div>); }
-    }
+    for (n in notesOf(t)) { out.add(<div class={s.tracyNote(tone: noteTone(n.level))}>{n.text}</div>); }
     return out;
 }
 
@@ -130,5 +132,8 @@ export fun tracyNodes(pane: Int, out: List<Node>) {
     out.add(<TabsCard pane={pane}/>);
     if (t.timeline != null) { out.add(<TimelineCard pane={pane}/>); }
     const r = t.report;
-    if (r != null) { sectionCards(pane, r, out); }
+    if (r != null) {
+        const found: m.ReportView = r;
+        sectionCards(pane, found, out);
+    }
 }

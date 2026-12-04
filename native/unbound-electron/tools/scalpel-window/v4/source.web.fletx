@@ -84,7 +84,7 @@ fun readKept() {
 export fun startSource() {
     // (One pane, the report's, as the main process would say it.)
     m.applyTiles("{\"tree\":{\"pane\":1},\"focused\":1,\"panes\":[1]}");
-    m.applyView("{\"pane\":1,\"seq\":1,\"view\":{\"screen\":\"report\",\"lang\":\"en\",\"crumbs\":[\"Scalpel\"],\"status\":{\"busy\":false,\"at\":null,\"auto\":false,\"every\":5,\"mark\":null,\"gone\":false},\"message\":null,\"keys\":[]}}");
+    m.applyView("{\"pane\":1,\"seq\":1,\"view\":{\"screen\":\"report\",\"lang\":\"en\",\"crumbs\":[\"Scalpel\"],\"status\":{\"busy\":false,\"at\":null,\"auto\":false,\"every\":5,\"mark\":null,\"gone\":false},\"message\":null,\"keys\":[],\"tint\":[\"accent\"]}}");
     // (The example, until the first file: said to be one.)
     const said = m.ReportExample(label: m.tr("Example"), hint: m.tr("This is an example, not your data. Drop a trace, logs or a black box report here, or choose them."));
     m.showReport(1, report.fromReader(reader.read(example.exampleNames(), example.exampleTexts()), said));

@@ -38,7 +38,7 @@ fun kindNodes(pane: Int, it: m.TreeItem): List<Node> {
     var out: List<Node> = [];
     out.add(<span class={s.badge(kind: badgeKind(itemKind(it)))}>{it.kindLabel}</span>);
     const none: List<String> = [];
-    tagNodes(it.tags ?? none, m.placeOf(pane).tiny, out);
+    tagNodes(it.tags, m.placeOf(pane).tiny, out);
     return out;
 }
 

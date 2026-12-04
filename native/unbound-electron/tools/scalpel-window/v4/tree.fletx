@@ -81,32 +81,50 @@ fun badgeKind(kind: String): BadgeKind {
 
 /// A graph's slots, filled from the right: `e` empty, `n` not measured, else the bar's height.
 fun sparkSlots(sp: m.Spark?, slots: Int): List<String> {
+    if (sp == null) { return emptySlots(slots); }
+    return slotsOf(sp, slots);
+}
+
+fun emptySlots(slots: Int): List<String> {
     var out: List<String> = [];
-    var heights: List<Float?> = [];
-    if (sp != null) {
-        const known: m.Spark = sp;
-        heights = known.heights;
-    }
-    var from = heights.length - slots;
-    if (from < 0) { from = 0; }
-    const shown = heights.length - from;
     var i = 0;
-    while (i < slots - shown) {
+    while (i < slots) {
         out.add("e");
         i += 1;
     }
-    i = from;
-    while (i < heights.length) {
-        const h = heights[i];
-        if (h == null) {
-            out.add("n");
-        } else {
-            var v: Float = h;
-            v = v * 100.0;
-            if (v < 6.0) { v = 6.0; }
-            out.add(v.toFixed(1) + "%");
-        }
+    return out;
+}
+
+/// A bar's height, at least 6 %. (Apart: the C backend calls no method on a number read from a list of optional
+/// numbers.)
+fun heightOf(share: Float): String {
+    var v = share * 100.0;
+    if (v < 6.0) { v = 6.0; }
+    return v.toFixed(1) + "%";
+}
+
+fun slotsOf(sp: m.Spark, slots: Int): List<String> {
+    var out: List<String> = [];
+    const count = sp.heights.length;
+    var from = count - slots;
+    if (from < 0) { from = 0; }
+    var i = 0;
+    while (i < slots - (count - from)) {
+        out.add("e");
         i += 1;
+    }
+    // (Read in a for: the C backend indexes no list of optional numbers.)
+    var at = 0;
+    for (h in sp.heights) {
+        if (at >= from) {
+            if (h == null) {
+                out.add("n");
+            } else {
+                const v: Float = h;
+                out.add(heightOf(v));
+            }
+        }
+        at += 1;
     }
     return out;
 }
@@ -177,9 +195,8 @@ fun MeasureButton(pane: Int, x: m.Measure): Node {
 }
 
 fun measures(pane: Int): List<m.Measure> {
-    var out: List<m.Measure> = [];
-    const some = m.cardsOf(pane).measures;
-    if (some != null) { out = some; }
+    const noneOut: List<m.Measure> = [];
+    const out: List<m.Measure> = m.cardsOf(pane).measures;
     return out;
 }
 
@@ -201,9 +218,8 @@ fun whatText(t: m.Tree, memory: Bool): String {
 
 fun whatNodes(t: m.Tree, tiny: Bool): List<Node> {
     var out: List<Node> = [];
-    var tags: List<String> = [];
-    const some = t.tags;
-    if (some != null) { tags = some; }
+    const noneTags: List<String> = [];
+    const tags: List<String> = t.tags;
     if (tags.length > 0) {
         var kind = t.kind ?? "";
         var plain = true;
@@ -247,9 +263,8 @@ fun stackPart(share: Float, key: String, label: String, next: Bool): Node {
 }
 
 fun groupsOf(t: m.Tree): List<m.Group> {
-    var out: List<m.Group> = [];
-    const some = t.groups;
-    if (some != null) { out = some; }
+    const noneOut: List<m.Group> = [];
+    const out: List<m.Group> = t.groups;
     return out;
 }
 
@@ -677,9 +692,8 @@ fun briefNode(pane: Int, w: m.FrameWindow, first: Bool): Node {
 
 fun framesInner(pane: Int): List<Node> {
     var out: List<Node> = [];
-    var windows: List<m.FrameWindow> = [];
-    const some = m.cardsOf(pane).windows;
-    if (some != null) { windows = some; }
+    const noneWindows: List<m.FrameWindow> = [];
+    const windows: List<m.FrameWindow> = m.cardsOf(pane).windows;
     var sub = m.tr("what its FrogLight windows say they draw, over the last two seconds");
     if (windows.length == 1) { sub = m.tr("what its FrogLight window says it draws, over the last two seconds"); }
     const compact = m.placeOf(pane).compact;
@@ -713,11 +727,7 @@ export fun treeNodes(pane: Int, out: List<Node>) {
     const memory = (t.measure ?? "") == "memory";
     if (memory && t.since != null) { out.add(<SinceCard pane={pane}/>); }
     if (memory && (t.tables ?? false) && t.table != null) { out.add(<TableCard pane={pane}/>); }
-    const windows = t.windows;
-    if (windows != null) {
-        const all: List<m.FrameWindow> = windows;
-        if (all.length > 0) { out.add(<FramesCard pane={pane}/>); }
-    }
+    if (m.windowsOf(t).length > 0) { out.add(<FramesCard pane={pane}/>); }
     out.add(<RowsCard pane={pane}/>);
     if (t.gone ?? false) { out.add(emptyCard(m.tr("This tree is gone: its last sample is shown."))); }
     const found = t.picked;
