@@ -52,15 +52,15 @@ export fun VRAM(): List<String> {
 export fun isVram(category: String): Bool { return VRAM().contains(category); }
 
 /// A footprint category of a process: its name and its dirty bytes (footprint's own, parseFootprint's).
-export record Category { category: String, dirty: Int }
+export record GpuPart { category: String, dirty: Int }
 
 /// A process's GPU memory: its bytes, and the categories they are in.
-export record GpuMemory { bytes: Int, parts: List<Category> }
+export record GpuMemory { bytes: Int, parts: List<GpuPart> }
 
 /// A process's GPU memory, in bytes: its footprint's GPU categories, each one that holds some. This reads nothing of
 /// the system: it is the footprint's categories, already read, filtered.
-export fun gpuMemoryOf(categories: List<Category>): GpuMemory {
-    const parts: List<Category> = [];
+export fun gpuMemoryOf(categories: List<GpuPart>): GpuMemory {
+    const parts: List<GpuPart> = [];
     var bytes = 0;
     for (c in categories) {
         if (c.dirty > 0 && isVram(c.category)) {

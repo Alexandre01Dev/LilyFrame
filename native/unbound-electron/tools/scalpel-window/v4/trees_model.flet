@@ -503,7 +503,7 @@ export fun withCpu(trees: List<TreeInfo>, cpu: List<PidValue>): List<TreeInfo> {
 }
 
 /// A row of the table: v1's parse of a ps line.
-record Row { pid: Int, ppid: Int, rss: Int, command: String }
+record PsRow { pid: Int, ppid: Int, rss: Int, command: String }
 
 /// A pid's children's rows (their places), in the table's order.
 fun childrenOf(pid: Int, first: Map<Int, Int>, next: List<Int>): List<Int> {
@@ -518,7 +518,7 @@ fun childrenOf(pid: Int, first: Map<Int, Int>, next: List<Int>): List<Int> {
 
 /// Where scalpel's own tree starts, its main process `self` given: the `node tools/scalpel.cjs` that started it,
 /// shells between them skipped, else `self` itself.
-fun selfRootOf(rows: List<Row>, at: Map<Int, Int>, self: Int): Int {
+fun selfRootOf(rows: List<PsRow>, at: Map<Int, Int>, self: Int): Int {
     var root = self;
     var seen: Map<Int, Bool> = {};
     seen[self] = true;
@@ -550,7 +550,7 @@ fun namesScalpel(command: String): Bool {
 
 /// An executable's bundle has helpers of its own below `pid` (a child whose command has --type= and starts with
 /// the bundle and a slash).
-fun hasHelpers(rows: List<Row>, children: List<Int>, bundle: String): Bool {
+fun hasHelpers(rows: List<PsRow>, children: List<Int>, bundle: String): Bool {
     for (i in children) {
         const c = rows[i];
         if (c.command.contains("--type=") && c.command.startsWith(bundle + "/")) { return true; }
@@ -559,7 +559,7 @@ fun hasHelpers(rows: List<Row>, children: List<Int>, bundle: String): Bool {
 }
 
 /// A process's kind of tree, null when it starts none.
-fun kindOf(r: Row, rows: List<Row>, first: Map<Int, Int>, next: List<Int>, electron: List<String>): String? {
+fun kindOf(r: PsRow, rows: List<PsRow>, first: Map<Int, Int>, next: List<Int>, electron: List<String>): String? {
     if (r.command.contains("utility-child.cjs")) { return null; }
     var i = r.command.indexOf("unbound-electron.js");
     while (i >= 0) {
@@ -607,10 +607,10 @@ fun sign(n: Int): Int {
 /// unbound's first, then FrogLight's, Electron's, Chromium's, the biggest first. `electron`: the bundles known to be
 /// Electron's (see the file's head).
 export fun findTrees(table: List<Process>, self: Int, electron: List<String>): List<TreeInfo> {
-    var rows: List<Row> = [];
+    var rows: List<PsRow> = [];
     for (p in table) {
         const command = jsTrim(p.command);
-        if (command != "") { rows.add(Row(pid: p.pid, ppid: p.ppid, rss: p.rss ?? 0, command: command)); }
+        if (command != "") { rows.add(PsRow(pid: p.pid, ppid: p.ppid, rss: p.rss ?? 0, command: command)); }
     }
     // (Rows by their place: `at` a pid's row, `first` a pid's first child's and `next` each row's next sibling's,
     // -1 for none, in the table's order. Ints only: the C backend keeps no map of lists.)
@@ -693,7 +693,7 @@ export fun findTrees(table: List<Process>, self: Int, electron: List<String>): L
         const command = rows[at[pid]].command;
         const mine = pid == selfRoot;
         // (A tree's processes stop at another tree listed: the roots met are the ones its sample leaves out.)
-        var all: List<Row> = [];
+        var all: List<PsRow> = [];
         var cut: List<Int> = [];
         var seen: Map<Int, Bool> = {};
         // (A stack, its top at `top`: an Int each, which the native backend keys a map with.)

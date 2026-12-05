@@ -997,20 +997,20 @@ fun testMeasuresAreScalpelsTabsInOrder() {
 }
 
 fun testGpuMemoryIsTheFootprintsGpuCategories() {
-    const cs: List<hw.Category> = [
-        hw.Category(category: "Owned physical footprint (unmapped) (graphics)", dirty: 3145728),
-        hw.Category(category: "IOAccelerator", dirty: 1048576),
-        hw.Category(category: "IOAccelerator (graphics)", dirty: 524288),
-        hw.Category(category: "IOSurface", dirty: 0),
-        hw.Category(category: "GPU dedicated memory", dirty: 4096),
-        hw.Category(category: "GPU shared memory", dirty: -5),
-        hw.Category(category: "graphics (GPU driver)", dirty: 7),
-        hw.Category(category: "MALLOC_SMALL", dirty: 99999),
-        hw.Category(category: "IOSurface ", dirty: 1),
-        hw.Category(category: "iosurface", dirty: 1),
-        hw.Category(category: "IOAccelerator (graphics) ", dirty: 1),
-        hw.Category(category: "", dirty: 1),
-        hw.Category(category: "IOSurface", dirty: 2048)
+    const cs: List<hw.GpuPart> = [
+        hw.GpuPart(category: "Owned physical footprint (unmapped) (graphics)", dirty: 3145728),
+        hw.GpuPart(category: "IOAccelerator", dirty: 1048576),
+        hw.GpuPart(category: "IOAccelerator (graphics)", dirty: 524288),
+        hw.GpuPart(category: "IOSurface", dirty: 0),
+        hw.GpuPart(category: "GPU dedicated memory", dirty: 4096),
+        hw.GpuPart(category: "GPU shared memory", dirty: -5),
+        hw.GpuPart(category: "graphics (GPU driver)", dirty: 7),
+        hw.GpuPart(category: "MALLOC_SMALL", dirty: 99999),
+        hw.GpuPart(category: "IOSurface ", dirty: 1),
+        hw.GpuPart(category: "iosurface", dirty: 1),
+        hw.GpuPart(category: "IOAccelerator (graphics) ", dirty: 1),
+        hw.GpuPart(category: "", dirty: 1),
+        hw.GpuPart(category: "IOSurface", dirty: 2048)
     ];
     const g = hw.gpuMemoryOf(cs);
     eqi(g.bytes, 4724743);
@@ -1040,7 +1040,7 @@ fun testGpuMemoryIsTheFootprintsGpuCategories() {
     assert(hw.isVram("IOAccelerator (graphics) ") == false, "isVram IOAccelerator (graphics) ");
     assert(hw.isVram("") == false, "isVram ");
     assert(hw.isVram("IOSurface") == true, "isVram IOSurface");
-    const nothing: List<hw.Category> = [];
+    const nothing: List<hw.GpuPart> = [];
     eqi(hw.gpuMemoryOf(nothing).bytes, 0);
     eqi(hw.gpuMemoryOf(nothing).parts.length, 0);
 }
