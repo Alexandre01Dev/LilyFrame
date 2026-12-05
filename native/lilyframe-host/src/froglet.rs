@@ -2028,6 +2028,11 @@ mod tests {
         }
     }
 
+    /// Takes away a link `folder_link` made: a junction is a folder to Windows, a symbolic link a file to Unix.
+    fn remove_folder_link(link: &Path) -> std::io::Result<()> {
+        if cfg!(windows) { std::fs::remove_dir(link) } else { std::fs::remove_file(link) }
+    }
+
     #[test]
     fn a_url_attribute_takes_no_script_address() {
         for bad in [
@@ -2769,7 +2774,7 @@ mod tests {
         let e = locate(&site, &logic()).unwrap_err();
         assert!(e.contains("outside the site"), "{e}");
         // `.lily/froglet` a link inside the site: still the site's own.
-        std::fs::remove_dir(&link).unwrap();
+        remove_folder_link(&link).unwrap();
         std::fs::create_dir_all(site.join("build").join("froglet")).unwrap();
         std::fs::write(site.join("build").join("froglet").join("logic").with_extension(&ext), b"inside").unwrap();
         std::fs::create_dir_all(&link).unwrap();
@@ -2777,7 +2782,7 @@ mod tests {
         if folder_link(&inner, &site.join("build").join("froglet")) {
             let e = locate(&site, &logic()).unwrap_err();
             assert!(e.contains("outside the site's .lily/froglet"), "{e}");
-            std::fs::remove_dir(&inner).unwrap();
+            remove_folder_link(&inner).unwrap();
         }
         let _ = std::fs::remove_dir_all(&root);
     }

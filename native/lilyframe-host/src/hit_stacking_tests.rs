@@ -16,10 +16,11 @@ fn fonts() -> bool {
 /// drawn. The targets are links (block boxes), for `hit_at`, which finds what reacts to the pointer only.
 fn open(tag: &str, body: &str) -> crate::Opened {
     let page = format!(
-        "<!doctype html><html><head><style>body {{ font: 16px Arial; margin: 0 }} #block {{ position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: -1; background: rgba(0,0,255,0.5) }} .item {{ height: 24px }} a {{ display: block; color: black }}</style></head><body>{body}</body></html>"
+        "<!doctype html><html><head><style>body {{ font: 16px lf-test; margin: 0 }} #block {{ position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: -1; background: rgba(0,0,255,0.5) }} .item {{ height: 24px }} a {{ display: block; color: black }}</style></head><body>{body}</body></html>"
     );
     let dir = std::env::temp_dir().join(format!("lf-hit-stacking-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    let page = page.replacen("<head>", &format!("<head>{}", crate::test_host::site_font(&dir)), 1);
     std::fs::write(dir.join("index.html"), page).unwrap();
     let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
     let mut list = DrawList::new();
