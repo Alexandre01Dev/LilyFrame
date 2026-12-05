@@ -2032,7 +2032,7 @@ function dropSide(rect, x, y) {
   const fy = (y - t) / h;
   if (fx > MOVE_MIDDLE && fx < 1 - MOVE_MIDDLE && fy > MOVE_MIDDLE && fy < 1 - MOVE_MIDDLE) return 'center';
   const edges = [['left', fx], ['right', 1 - fx], ['top', fy], ['bottom', 1 - fy]];
-  return edges.reduce((a, b) => (b[1] < a[1] ? b : a))[0];
+  return edges.reduce((a, b) => (b[1] < a[1] ? b : a), edges[0])[0];
 }
 function dropBox(rect, side) {
   const [l, t, w, h] = rect;
@@ -2792,7 +2792,7 @@ window.scalpel.onTest &&
       const main = b && b.closest('main[data-r="main"]');
       if (b && main) {
         b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, buttons: 1 }));
-        main.innerHTML = main.innerHTML;
+        main.innerHTML = main.innerHTML; // NOSONAR: the pane's markup parsed again into new nodes, a redraw under the pressed button
         const twin = document.querySelector(what.pressRedrawn);
         if (twin && twin !== b) twin.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, buttons: 0 }));
       }

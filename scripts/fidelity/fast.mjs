@@ -155,7 +155,7 @@ for (const p of pages) {
 shots.sort((a, b) => b.cost - a.cost);
 const plans = Array.from({ length: Math.min(workers, shots.length) }, () => ({ lines: [], cost: 0 }));
 for (const s of shots) {
-  const lightest = plans.reduce((a, b) => (b.cost < a.cost ? b : a));
+  const lightest = plans.reduce((a, b) => (b.cost < a.cost ? b : a), plans[0]);
   lightest.lines.push(s.line);
   lightest.cost += s.cost;
 }

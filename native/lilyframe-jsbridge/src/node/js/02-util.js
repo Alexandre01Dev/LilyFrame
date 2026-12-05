@@ -389,7 +389,7 @@
       isDeepStrictEqual: (a, b) => isDeepEqual(a, b, true),
       TextEncoder, TextDecoder,
       toUSVString: (s) => String(s).toWellFormed ? String(s).toWellFormed() : String(s),
-      stripVTControlCharacters: (s) => String(s).replace(/[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d\/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d\/#&.:=?%@~_]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g, ''),
+      stripVTControlCharacters: (s) => String(s).replace(/[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d\/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d\/#&.:=?%@~_]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g, ''), // NOSONAR: ESC, CSI and BEL are what the pattern (Node's) matches
       styleText: (fmt, text) => String(text),
       getSystemErrorName: (errno) => errnoNames[-errno] || `Unknown system error ${errno}`,
       getSystemErrorMap: () => new Map(Object.entries(info.errno).map(([k, v]) => [-v, [k, k]])),

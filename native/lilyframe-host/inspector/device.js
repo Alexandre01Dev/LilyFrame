@@ -96,7 +96,7 @@
     $('#device-menu').innerHTML = html;
     let zooms = row('data-zoom="fit"', state.zoom === 'fit' ? CHECK : '', 'Fit to window', pct(state.scale), state.zoom === 'fit');
     zooms += '<div class="sep"></div>';
-    for (const z of ZOOMS) zooms += row(`data-zoom="${z}"`, state.zoom === z ? CHECK : '', pct(z), '', state.zoom === z);
+    for (const z of ZOOMS) zooms += row(`data-zoom="${z}"`, state.zoom === z ? CHECK : '', pct(z), '', state.zoom === z); // NOSONAR: state.zoom is 'fit' or a number (device.set's answer), not always a string
     $('#zoom-menu').innerHTML = zooms;
   }
 

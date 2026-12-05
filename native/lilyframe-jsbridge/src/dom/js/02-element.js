@@ -194,7 +194,7 @@
       const parent = N.parent(id);
       if (!parent) return;
       let viable = N.prev(id);
-      const set = new Set(nodes.map(idOf).filter((x) => x !== undefined));
+      const set = new Set(nodes.map((n) => idOf(n)).filter((x) => x !== undefined));
       while (viable && set.has(viable)) viable = N.prev(viable);
       const node = convertNodes(nodes, docOf(id));
       preInsert(node, parent, viable ? N.next(viable) : N.first(parent));
@@ -204,7 +204,7 @@
       const parent = N.parent(id);
       if (!parent) return;
       let viable = N.next(id);
-      const set = new Set(nodes.map(idOf).filter((x) => x !== undefined));
+      const set = new Set(nodes.map((n) => idOf(n)).filter((x) => x !== undefined));
       while (viable && set.has(viable)) viable = N.next(viable);
       preInsert(convertNodes(nodes, docOf(id)), parent, viable);
     }
@@ -213,7 +213,7 @@
       const parent = N.parent(id);
       if (!parent) return;
       let viable = N.next(id);
-      const set = new Set(nodes.map(idOf).filter((x) => x !== undefined));
+      const set = new Set(nodes.map((n) => idOf(n)).filter((x) => x !== undefined));
       while (viable && set.has(viable)) viable = N.next(viable);
       const node = convertNodes(nodes, docOf(id));
       if (N.parent(id) === parent) replaceChildId(id, node, parent);

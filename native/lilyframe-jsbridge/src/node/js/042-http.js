@@ -1486,11 +1486,11 @@
         if (this.requests[name] && this.requests[name].length) {
           req = this.requests[name][0];
         } else {
-          for (const prop of Object.keys(this.requests)) {
-            if (this.sockets[prop] && this.sockets[prop].length) break;
+          // (The first origin waiting only, as Node's agent looks: unless it is at its sockets already.)
+          const prop = Object.keys(this.requests)[0];
+          if (prop !== undefined && !(this.sockets[prop] && this.sockets[prop].length)) {
             req = this.requests[prop][0];
             options = req[kRequestOptions];
-            break;
           }
         }
         if (req && options) {

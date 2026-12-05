@@ -401,7 +401,7 @@
       createInterface: (...a) => {
         const i = new Interface(...a);
         const q = i.question.bind(i);
-        i.question = (query) => new Promise((resolve) => q(query, resolve));
+        i.question = (query) => new Promise((resolve) => q(query, resolve)); // NOSONAR: readline/promises' question returns a promise, as Node's
         return i;
       },
     };

@@ -14,7 +14,7 @@ show('utf8 cut', () => addon.utf8('aaaaaé', 7));
 show('utf8 cut inside', () => addon.utf8('aaaaaé', 6));
 show('utf8 zero', () => addon.utf8('abc', 0));
 show('utf8 bad', () => addon.utf8(12, 8));
-console.log('kinds', [undefined, null, true, 1, 's', Symbol('x'), {}, () => {}, 10n].map(addon.kind).join(','));
+console.log('kinds', [undefined, null, true, 1, 's', Symbol('x'), {}, () => {}, 10n].map((v) => addon.kind(v)).join(','));
 show('numbers 3.7', () => addon.numbers(3.7));
 show('numbers -1', () => addon.numbers(-1));
 show('numbers 2^32+5', () => addon.numbers(2 ** 32 + 5));

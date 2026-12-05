@@ -1609,7 +1609,7 @@
     };
     c.prototype.assignedElements = function (options) { return this.assignedNodes(options).filter((n) => n.nodeType === 1); };
     c.prototype.assign = function (...nodes) {
-      manualAssigned.set(this[ID], nodes.map(idOf));
+      manualAssigned.set(this[ID], nodes.map((n) => idOf(n)));
       manualPins.set(this, nodes);
       slotsChanged(N.root(this[ID]));
     };

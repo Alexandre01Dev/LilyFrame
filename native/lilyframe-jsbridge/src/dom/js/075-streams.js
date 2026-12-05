@@ -722,7 +722,9 @@
         });
       };
       const cancel = (reason) => {
-        try { return iterator.return(reason); } catch (e) { return Promise.reject(e); }
+        let result;
+        try { result = iterator.return(reason); } catch (e) { return Promise.reject(e); }
+        return result;
       };
       stream = createReadable(() => undefined, pull, cancel, 0);
       return stream;
