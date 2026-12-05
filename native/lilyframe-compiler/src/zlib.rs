@@ -1,5 +1,6 @@
 //! zlib (RFC 1950) streams, standard library only: written in stored DEFLATE blocks (a bundle's media deltas), and
-//! read back whatever their blocks (the C# writes them compressed). The same decoder as FrogLight's.
+//! read back whatever their blocks (the C# writes them compressed). FrogLight decodes with it too (lilyframe-host's
+//! `inflate`, which reserves what it is told and sets no bound: `inflate_reserving`).
 
 /// `data` as a zlib stream of stored blocks (no compression; any zlib reader reads it).
 pub fn pack_stored(data: &[u8]) -> Vec<u8> {
@@ -120,7 +121,12 @@ const DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7,
 /// Decodes a raw DEFLATE stream of at most `limit` bytes (Err past it: a stream of 194 KB inflated 200 MB before it was
 /// refused, audit of 2026-11-25 M11); at most 64 MiB reserved up front, whatever the limit.
 pub fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, InflateError> {
-    let mut out = Vec::with_capacity(limit.min(64 << 20));
+    inflate_reserving(data, limit.min(64 << 20), limit)
+}
+
+/// `inflate`, with `reserve` bytes reserved up front.
+pub fn inflate_reserving(data: &[u8], reserve: usize, limit: usize) -> Result<Vec<u8>, InflateError> {
+    let mut out = Vec::with_capacity(reserve);
     let mut bits = Bits::new(data);
     loop {
         let last = bits.take(1)?;
@@ -237,6 +243,11 @@ fn block(bits: &mut Bits, out: &mut Vec<u8>, literal: &Huffman, distance: &Huffm
 
 /// Decodes a zlib stream (a 2-byte header, DEFLATE, an Adler-32 that is checked) of at most `limit` bytes (`inflate`).
 pub fn zlib(data: &[u8], limit: usize) -> Result<Vec<u8>, InflateError> {
+    zlib_reserving(data, limit.min(64 << 20), limit)
+}
+
+/// `zlib`, with `reserve` bytes reserved up front (`inflate_reserving`).
+pub fn zlib_reserving(data: &[u8], reserve: usize, limit: usize) -> Result<Vec<u8>, InflateError> {
     if data.len() < 6 {
         return Err(InflateError("truncated zlib stream"));
     }
@@ -244,7 +255,7 @@ pub fn zlib(data: &[u8], limit: usize) -> Result<Vec<u8>, InflateError> {
     if cmf & 0x0F != 8 || ((cmf as u16) << 8 | flg as u16) % 31 != 0 || flg & 0x20 != 0 {
         return Err(InflateError("not a zlib stream"));
     }
-    let out = inflate(&data[2..], limit)?;
+    let out = inflate_reserving(&data[2..], reserve, limit)?;
     let expected = u32::from_be_bytes(data[data.len() - 4..].try_into().unwrap());
     if adler32(&out) != expected {
         return Err(InflateError("Adler-32 mismatch"));
