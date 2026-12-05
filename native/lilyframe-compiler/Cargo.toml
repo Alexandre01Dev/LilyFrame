@@ -9,6 +9,8 @@ description = "LilyFrame's HTML/CSS compiler in Rust, ported from the FrogEngine
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+# The TrueType reader, shared with the host and the SVG engine: no dependency of its own.
+lilyframe_truetype = { path = "../lilyframe-truetype" }
 
 [profile.release]
 panic = "unwind"

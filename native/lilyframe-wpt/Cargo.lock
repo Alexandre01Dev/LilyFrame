@@ -37,6 +37,9 @@ dependencies = [
 [[package]]
 name = "lilyframe_compiler"
 version = "0.1.0"
+dependencies = [
+ "lilyframe_truetype",
+]
 
 [[package]]
 name = "lilyframe_host"
@@ -45,11 +48,19 @@ dependencies = [
  "frog-memory",
  "lilyframe_compiler",
  "lilyframe_svg",
+ "lilyframe_truetype",
  "lilyframe_ui",
 ]
 
 [[package]]
 name = "lilyframe_svg"
+version = "0.1.0"
+dependencies = [
+ "lilyframe_truetype",
+]
+
+[[package]]
+name = "lilyframe_truetype"
 version = "0.1.0"
 
 [[package]]
