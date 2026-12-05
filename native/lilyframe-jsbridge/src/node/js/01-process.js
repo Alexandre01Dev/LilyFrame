@@ -35,7 +35,7 @@
       const onError = (e) => {
         if (waiting.length) waiting.shift().reject(e);
         else error = e;
-        iterator.return();
+        void iterator.return(); // (Always fulfilled: the listeners are removed before it returns.)
       };
       emitter.on(event, listener);
       if (event !== 'error') emitter.on('error', onError);

@@ -31,7 +31,7 @@ const server = http.createServer((req, res) => {
     body().then((b) => {
       res.setHeader('Content-Type', 'application/json');
       res.end(mask(JSON.stringify({ method: req.method, type: req.headers['content-type'], length: req.headers['content-length'], te: req.headers['transfer-encoding'], body: b.toString('latin1') })));
-    });
+    }).catch((e) => res.destroy(e));
   } else if (route === 'chunked') {
     res.write('a,');
     res.write('b,');
@@ -57,7 +57,7 @@ const server = http.createServer((req, res) => {
     body().then(() => {
       res.writeHead(n, { Location: u.searchParams.get('to') });
       res.end();
-    });
+    }).catch((e) => res.destroy(e));
   } else if (route === 'loop') {
     res.writeHead(302, { Location: `/loop?n=${(+u.searchParams.get('n') || 0) + 1}` });
     res.end();

@@ -1078,7 +1078,7 @@
               r[kState].body = { stream: messageStream(res, fetchState), source: null, length: null, bytes: null };
             }
             deliver(r);
-          });
+          }).catch((e) => fail(networkError(e)));
         };
         step();
       });

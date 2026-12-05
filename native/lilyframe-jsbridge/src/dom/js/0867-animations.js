@@ -13,7 +13,7 @@
   const NativePromise = Promise;
   const promiseThen = Promise.prototype.then;
   const enqueueMicrotask = G.queueMicrotask;
-  const markHandled = (p) => { Reflect.apply(promiseThen, p, [undefined, () => {}]); return p; };
+  const markHandled = (p) => { void Reflect.apply(promiseThen, p, [undefined, () => {}]); return p; };
   // A promise with its settling functions (WA's "current ready promise", "current finished promise").
   function newPromise() {
     const d = { promise: null, resolve: null, reject: null, settled: false };

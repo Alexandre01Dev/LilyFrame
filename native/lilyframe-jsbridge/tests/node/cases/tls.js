@@ -213,4 +213,4 @@ function talk(port, options, say = 'hello') {
   const out = {};
   tls.convertALPNProtocols(['h2', 'http/1.1'], out);
   console.log('convertALPNProtocols', JSON.stringify([...out.ALPNProtocols]));
-})();
+})().catch((e) => { console.error(e); process.exitCode = 1; });

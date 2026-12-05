@@ -83,7 +83,7 @@
               }
             } catch (e) { this.destroy(e); } finally { reading = false; }
           };
-          next();
+          next().catch((e) => this.destroy(e));
         },
         destroy(err, cb) {
           Promise.resolve(typeof it.return === 'function' ? it.return() : undefined).then(() => cb(err), cb);

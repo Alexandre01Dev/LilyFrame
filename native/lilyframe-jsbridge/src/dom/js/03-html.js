@@ -1479,6 +1479,8 @@
     if (href !== '' && doc === N.main() && netRoute(href)) {
       fetchRemoteImage(raw, href).then((rec) => {
         queueTask(() => settle(rec ? rememberImage(rec) : null));
+      }, () => {
+        queueTask(() => settle(null));
       });
       return;
     }

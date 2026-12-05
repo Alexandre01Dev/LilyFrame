@@ -2170,6 +2170,24 @@ fn the_clipboard_is_read_during_the_users_paste_or_with_the_capability_and_a_ges
     assert_eq!(w.host.clipboard_reads, 2);
 }
 
+/// DataTransferItem.getAsString calls its callback later; an exception the callback throws is reported as the window's
+/// error, as a browser reports a task's, not left as a promise nobody handles.
+#[test]
+fn an_exception_in_the_callback_of_get_as_string_is_the_windows_error() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "1000");
+    w.eval(
+        "var told = [], got = ''; addEventListener('error', (e) => told.push(e.message)); \
+         addEventListener('unhandledrejection', () => told.push('unhandled rejection')); \
+         document.addEventListener('paste', (e) => e.clipboardData.items[0].getAsString((s) => { got = s; throw new Error('boom'); }));",
+    );
+    w.call("__lily_event", r#"{"target":"active","type":"keydown","class":"keyboard","init":{"key":"v","ctrlKey":true}}"#);
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("got + '|' + told.join()"), "secret|Uncaught Error: boom");
+}
+
 /// G1 of the window chrome's counter-audit (2026-11-25): a page cannot make the user's gesture itself. `__lily_event` is
 /// the host's (no global of that name), and the events a script makes or dispatches are untrusted: none gives the
 /// activation a clipboard read needs, even with `clipboard-read` granted; the bridge's native check refuses it too.

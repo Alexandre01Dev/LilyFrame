@@ -24,7 +24,7 @@
     else c.reject(v);
   }
   const handled = (p) => { p.then(undefined, () => {}); return p; };
-  const microtask = (fn) => { Promise.resolve().then(fn); };
+  const microtask = (fn) => { Promise.resolve().then(fn); }; // NOSONAR: also the node runtime's (src/node/mod.rs), which has no reportException: a step's exception is left to each host's unhandled-rejection report
   const rejectedHandled = (e) => handled(Promise.reject(e));
   function promiseCall(fn, thisArg, ...args) {
     try {
@@ -476,7 +476,7 @@
             if (!canceled1) controllerEnqueue(slots.get(branch1).controller, chunk);
             if (!canceled2) controllerEnqueue(slots.get(branch2).controller, chunk);
             reading = false;
-            if (readAgain) pull();
+            if (readAgain) void pull(); // (Its promise is always fulfilled: the standard drops it too.)
           });
         },
         close: () => {
