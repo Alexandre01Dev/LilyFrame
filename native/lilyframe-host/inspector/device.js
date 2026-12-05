@@ -123,13 +123,13 @@
     const b = e.target.closest('button[data-device]');
     if (!b) return;
     openMenu(null);
-    set({ device: b.dataset.device });
+    void set({ device: b.dataset.device });
   });
   $('#zoom-menu').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-zoom]');
     if (!b) return;
     openMenu(null);
-    set({ zoom: b.dataset.zoom === 'fit' ? 'fit' : Number(b.dataset.zoom) });
+    void set({ zoom: b.dataset.zoom === 'fit' ? 'fit' : Number(b.dataset.zoom) });
   });
   // A press under the bar (over the page, while a menu is open) closes the menu, and is not the page's.
   document.addEventListener('mousedown', (e) => {
@@ -149,7 +149,7 @@
       input.classList.remove('bad');
       if (Math.round(v) !== Math.round(state[key])) {
         $('.dims').classList.remove('flash');
-        set({ [key]: Math.round(v) }).then(() => $('.dims').classList.add('flash'));
+        set({ [key]: Math.round(v) }).then(() => $('.dims').classList.add('flash')).catch((e) => console.error(e.message));
       }
     };
     input.addEventListener('keydown', (e) => {

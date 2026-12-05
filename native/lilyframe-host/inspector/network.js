@@ -300,7 +300,7 @@
       case 'headers': pane.innerHTML = headers(r); break;
       case 'payload': payload(pane, r); break;
       case 'timing': pane.innerHTML = timing(r); break;
-      default: body(pane, r);
+      default: body(pane, r).catch(I.fail);
     }
   }
 
@@ -547,7 +547,7 @@
   document.addEventListener('keydown', (e) => {
     if (!visible()) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && !e.shiftKey && (e.key === 'e' || e.key === 'E') && net.scripts) { e.preventDefault(); record(!net.recording); }
+    if (mod && !e.shiftKey && (e.key === 'e' || e.key === 'E') && net.scripts) { e.preventDefault(); record(!net.recording).catch(I.fail); }
     else if (e.key === 'Escape' && net.selected && !(e.target && e.target.tagName === 'INPUT')) select(null);
     else if (mod && !e.shiftKey && (e.key === 'f' || e.key === 'F')) {
       // Cmd+F filters the requests here, as DevTools does in its Network panel (the Elements' search otherwise).
@@ -566,6 +566,6 @@
 
   I.on('hello', () => {
     if (I.prefs.netTab) net.tab = I.prefs.netTab;
-    if (I.has('network')) poll();
+    if (I.has('network')) poll().catch(I.fail);
   });
 })();
