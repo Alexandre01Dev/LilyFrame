@@ -71,6 +71,7 @@ unsafe extern "system" {
     fn PdhAddEnglishCounterW(query: isize, path: *const u16, user: usize, counter: *mut isize) -> u32;
     fn PdhCollectQueryData(query: isize) -> u32;
     fn PdhGetRawCounterArrayW(counter: isize, size: *mut u32, count: *mut u32, items: *mut PdhRawItem) -> u32;
+    fn PdhCloseQuery(query: isize) -> u32;
 }
 
 #[link(name = "setupapi")]
@@ -167,6 +168,13 @@ struct Counter {
     counter: isize,
 }
 
+impl Drop for Counter {
+    fn drop(&mut self) {
+        // SAFETY: the query PdhOpenQueryW made, closed once (its counter with it).
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
 impl Counter {
     fn new(path: &str) -> Option<Counter> {
         let mut query = 0isize;
@@ -177,6 +185,7 @@ impl Counter {
                 return None;
             }
             if PdhAddEnglishCounterW(query, wide(path).as_ptr(), 0, &mut counter) != 0 {
+                PdhCloseQuery(query);
                 return None;
             }
         }

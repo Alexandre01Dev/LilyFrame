@@ -44,6 +44,10 @@ pub const MAX_SETTING: usize = 64 << 10;
 pub const STATS_FILES: usize = 256;
 /// The most stats folders kept as named by `environments` answers.
 pub const STATS_FOLDERS: usize = 64;
+/// The longest stats folder's path.
+pub const MAX_FOLDER_PATH: usize = 4096;
+/// The most settings a page keeps.
+pub const MAX_SETTINGS: usize = 64;
 /// The largest file of /proc read (a process's smaps: a few MB for the largest).
 pub const MAX_PROC_FILE: u64 = 64 << 20;
 /// The largest stats file read.
@@ -66,13 +70,65 @@ pub struct SystemAccess {
     table: Vec<Row>,
     /// The stats folders `stats` may read: those this process's own environment names, and those an `environments`
     /// answer named (the values of [`ENVIRONMENT`]'s variables). No other folder, whatever the page asks.
-    folders: HashSet<String>,
+    folders: StatsFolders,
+}
+
+/// The stats folders `stats` may read: this process's own, and the last [`STATS_FOLDERS`] an `environments` answer
+/// named (the oldest named forgotten first), each an absolute path without `..`.
+#[derive(Default)]
+pub struct StatsFolders {
+    own: Vec<String>,
+    named: std::collections::VecDeque<String>,
+}
+
+impl StatsFolders {
+    /// Whether `folder` may be read.
+    pub fn allows(&self, folder: &str) -> bool {
+        self.own.iter().any(|f| f == folder) || self.named.iter().any(|f| f == folder)
+    }
+
+    /// `folder`, named by a process's environment, now readable (the latest named, kept the longest); a path that no
+    /// stats folder can be is not kept.
+    pub fn name(&mut self, folder: &str) {
+        if !is_folder_path(folder) || self.own.iter().any(|f| f == folder) {
+            return;
+        }
+        self.named.retain(|f| f != folder);
+        self.named.push_back(folder.to_string());
+        while self.named.len() > STATS_FOLDERS {
+            self.named.pop_front();
+        }
+    }
+}
+
+/// The settings folder's name of the library `library` of the site at `site`: `<library>-<16 hex digits>`, the digits
+/// FNV-1a's of the site's real path (links resolved; the path as given when it cannot be).
+pub fn settings_folder(library: &str, site: &Path) -> String {
+    let real = std::fs::canonicalize(site).unwrap_or_else(|_| site.to_path_buf());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in real.as_os_str().as_encoded_bytes() {
+        hash = (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{library}-{hash:016x}")
+}
+
+/// An absolute path without `..` nor NUL, [`MAX_FOLDER_PATH`] bytes at most.
+fn is_folder_path(folder: &str) -> bool {
+    let path = Path::new(folder);
+    !folder.is_empty()
+        && folder.len() <= MAX_FOLDER_PATH
+        && path.is_absolute()
+        && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        && !folder.contains('\0')
 }
 
 impl SystemAccess {
-    /// std.system for the library `library` (its settings in LilyFrame's data folder, `froglet/<library>`).
-    pub fn for_library(library: &str) -> SystemAccess {
-        let settings = crate::approvals::data_folder().filter(|_| is_name(library, 64)).map(|d| d.join("froglet").join(library));
+    /// std.system for the library `library` of the site at `site` (its settings in LilyFrame's data folder,
+    /// `froglet/<library>-<the site's key>`: two sites' libraries of one name never share their settings).
+    pub fn for_site(library: &str, site: &Path) -> SystemAccess {
+        let settings = crate::approvals::data_folder()
+            .filter(|_| is_name(library, 64))
+            .map(|d| d.join("froglet").join(settings_folder(library, site)));
         SystemAccess::with(settings, PathBuf::from("/proc"))
     }
 
@@ -85,7 +141,10 @@ impl SystemAccess {
             windows: super::process_windows::State::including_self(),
             #[cfg(windows)]
             table: Vec::new(),
-            folders: ENVIRONMENT.iter().filter_map(|v| std::env::var(v).ok()).filter(|f| !f.is_empty()).collect(),
+            folders: StatsFolders {
+                own: ENVIRONMENT.iter().filter_map(|v| std::env::var(v).ok()).filter(|f| is_folder_path(f)).collect(),
+                named: Default::default(),
+            },
         }
     }
 }
@@ -137,31 +196,24 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
                 quote(&r.executable),
                 quote(&r.command)
             );
-        }),
+        })?,
         "environments" => {
             let mut found = Vec::new();
             for pid in pids(argument)? {
                 found.extend(environment(access, pid).into_iter().map(|(name, value)| (pid, name, value)));
             }
             for (_, _, folder) in &found {
-                if access.folders.len() < STATS_FOLDERS {
-                    access.folders.insert(folder.clone());
-                }
+                access.folders.name(folder);
             }
             list(found, |out, (pid, name, value)| {
                 let _ = write!(out, "{{\"pid\":{pid},\"name\":{},\"value\":{}}}", quote(&name), quote(&value));
-            })
+            })?
         }
         "footprints" => {
-            let mut found = Vec::new();
-            for pid in pids(argument)? {
-                if let Some((name, categories)) = footprint(access, pid) {
-                    found.push((pid, name, categories));
-                }
-            }
+            let found = footprints(access, &pids(argument)?);
             list(found, |out, (pid, name, categories)| {
                 let _ = write!(out, "{{\"pid\":{pid},\"name\":{},\"categories\":", quote(&name));
-                out.push_str(&list(categories, |out, c| {
+                out.push_str(&list(categories.into_iter().take(64), |out, c| {
                     let _ = write!(
                         out,
                         "{{\"category\":{},\"dirty\":{},\"clean\":{},\"regions\":{}}}",
@@ -170,16 +222,16 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
                         c.clean,
                         c.regions
                     );
-                }));
+                }).unwrap_or_else(|_| "[]".into()));
                 out.push('}');
-            })
+            })?
         }
         "memory" => {
             let (all, gpu) = argument.split_once(';').unwrap_or((argument, ""));
             let (all, gpu) = (pids(all)?, pids(gpu)?);
             list(memory(access, &all, &gpu), |out, (pid, footprint, gpu)| {
                 let _ = write!(out, "{{\"pid\":{pid},\"footprint\":{footprint},\"gpu\":{}}}", number(gpu));
-            })
+            })?
         }
         "counters" => list(counters(access, &pids(argument)?), |out, (pid, c)| {
             let _ = write!(
@@ -191,10 +243,10 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
                 number(c[3]),
                 number(c[4])
             );
-        }),
+        })?,
         "bridge" => list(bridge(access, &pids(argument)?), |out, (pid, path)| {
             let _ = write!(out, "{{\"pid\":{pid},\"path\":{}}}", quote(&path));
-        }),
+        })?,
         "machine" => {
             let (mut cpu, mut cores, mut bytes, mut gpus) = ("null".to_string(), -1i64, -1i64, Vec::new());
             for (key, value) in machine(access) {
@@ -209,11 +261,11 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
                 "{{\"cpu\":{cpu},\"cores\":{},\"memory\":{},\"gpus\":{}}}",
                 number(cores),
                 number(bytes),
-                list(gpus, |out, name| out.push_str(&quote(&name)))
+                list(gpus, |out, name| out.push_str(&quote(&name)))?
             )
         }
         "stats" => {
-            if !access.folders.contains(argument) {
+            if !access.folders.allows(argument) {
                 return Err("std.system: stats reads only a folder a process's environment named (ask environments first)".into());
             }
             stats(argument)?
@@ -248,6 +300,10 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
             let (folder, file) = setting(access, name)?;
             std::fs::create_dir_all(&folder).map_err(|e| format!("std.system: the settings folder cannot be made: {e}"))?;
             let open = super::process_files::Folder::open(&folder).ok_or("std.system: the settings folder is not a plain folder")?;
+            let kept = open.names(&folder, is_setting_file);
+            if kept.len() >= MAX_SETTINGS && !kept.contains(&file) {
+                return Err(format!("std.system: a page keeps {MAX_SETTINGS} settings at most"));
+            }
             // (Written beside, then renamed: a setting is never left half written, never written through a link.)
             open.write(&file, &format!(".{name}.partial"), text.as_bytes()).map_err(|e| format!("std.system: the setting '{name}' cannot be written: {e}"))?;
             "true".to_string()
@@ -260,17 +316,24 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
     Ok(answer)
 }
 
-/// A JSON array of `items`, each written by `write`.
-fn list<T>(items: impl IntoIterator<Item = T>, mut write: impl FnMut(&mut String, T)) -> String {
+/// A JSON array of `items`, each written by `write`; refused as soon as it is larger than [`MAX_ANSWER`] bytes.
+fn list<T>(items: impl IntoIterator<Item = T>, mut write: impl FnMut(&mut String, T)) -> Result<String, String> {
     let mut out = String::from("[");
     for (i, item) in items.into_iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         write(&mut out, item);
+        if out.len() > MAX_ANSWER {
+            return Err(too_large());
+        }
     }
     out.push(']');
-    out
+    Ok(out)
+}
+
+fn too_large() -> String {
+    format!("std.system: the answer is larger than {MAX_ANSWER} bytes")
 }
 
 /// A figure, or null where it was not read (the readers say -1).
@@ -298,11 +361,22 @@ fn is_name(name: &str, max: usize) -> bool {
 /// The file of the setting `name`: refused for a name that is not one, or without a settings folder.
 /// A setting's folder and its file's name there.
 fn setting(access: &SystemAccess, name: &str) -> Result<(PathBuf, String), String> {
-    if !is_name(name, 32) || name.contains('_') {
+    if !is_name(name, 32) || name.contains('_') || reserved(name) {
         return Err(format!("std.system: '{}' is no setting's name (1 to 32 of a-z, 0-9 and -)", said(&name.chars().take(40).collect::<String>())));
     }
     let folder = access.settings.as_ref().ok_or("std.system: this host keeps no settings")?;
     Ok((folder.clone(), format!("{name}.json")))
+}
+
+/// A name Windows keeps for a device (`con`, `nul`, `com1`…: `con.json` would be the console), refused everywhere.
+fn reserved(name: &str) -> bool {
+    matches!(name, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|p| name.strip_prefix(p).is_some_and(|d| d.len() == 1 && d.as_bytes()[0].is_ascii_digit()))
+}
+
+/// A setting's file (`<name>.json`, a partial one left out).
+fn is_setting_file(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|n| is_name(n, 32))
 }
 
 /// A list of pids: decimal numbers separated by commas, each from 1 to 2^31 - 1, at most [`MAX_PIDS`], none twice
@@ -336,7 +410,7 @@ pub fn pids(text: &str) -> Result<Vec<u32>, String> {
 /// are left out. The folder: an absolute path, no `..`, that is a folder (links resolved).
 pub fn stats(folder: &str) -> Result<String, String> {
     let path = Path::new(folder);
-    if folder.is_empty() || !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) || folder.contains('\0') {
+    if !is_folder_path(folder) {
         return Err("std.system: a stats folder is an absolute path without '..'".into());
     }
     // (Windows: a drive's path only, `C:\...`: no share (`\\server`, `//server`), no device or verbatim path (`\\.\`,
@@ -351,22 +425,24 @@ pub fn stats(folder: &str) -> Result<String, String> {
     }
     // (The folder opened without following a link; each file through it, without following one, bounded.)
     let Some(open) = super::process_files::Folder::open(path) else { return Ok("{}".into()) };
-    let mut names: Vec<String> = open.names(path).into_iter().filter(|n| is_stats_file(n)).collect();
+    let mut names = open.names(path, is_stats_file);
     names.sort();
     names.truncate(STATS_FILES);
     let mut out = String::from("{");
     for name in names {
         let super::process_files::Found::Data(bytes) = open.read(&name, MAX_STATS_FILE as u64) else { continue };
         let Ok(text) = String::from_utf8(bytes) else { continue };
-        if crate::json::parse(&text).is_none() {
-            continue;
-        }
+        // (Written again from what was parsed: the answer is JSON whatever the file held.)
+        let Some(value) = crate::json::parse(&text) else { continue };
         if out.len() > 1 {
             out.push(',');
         }
         out.push_str(&crate::json::quote(&name));
         out.push(':');
-        out.push_str(text.trim());
+        out.push_str(&crate::json::stringify(&value));
+        if out.len() > MAX_ANSWER {
+            return Err(too_large());
+        }
     }
     out.push('}');
     Ok(out)
@@ -518,33 +594,39 @@ fn environment(access: &SystemAccess, pid: u32) -> Vec<(String, String)> {
     }
 }
 
-fn footprint(access: &mut SystemAccess, pid: u32) -> Option<(String, Vec<Category>)> {
+/// Each process's footprint (a process gone is left out). Windows: the table and the GPU's counters read once for
+/// all the pids.
+fn footprints(access: &mut SystemAccess, pids: &[u32]) -> Vec<(u32, String, Vec<Category>)> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        linux::footprint(&access.proc_root, pid)
+        pids.iter().filter_map(|&pid| linux::footprint(&access.proc_root, pid).map(|(n, c)| (pid, n, c))).collect()
     }
     #[cfg(windows)]
     {
-        if !access.table.iter().any(|r| r.pid == pid) {
+        if pids.iter().any(|pid| !access.table.iter().any(|r| r.pid == *pid)) {
             let _ = processes(access);
         }
-        let r = access.table.iter().find(|r| r.pid == pid)?.clone();
-        let gpu = windows_gpu(access);
-        let mut categories = vec![Category { category: "private memory".into(), dirty: r.private.max(0), clean: 0, regions: 0 }];
-        if let Some(&(dedicated, shared)) = gpu.get(&pid) {
-            with_gpu(&mut categories, dedicated, shared);
+        let gpu = if pids.is_empty() { HashMap::new() } else { windows_gpu(access) };
+        let mut out = Vec::new();
+        for &pid in pids {
+            let Some(r) = access.table.iter().find(|r| r.pid == pid) else { continue };
+            let mut categories = vec![Category { category: "private memory".into(), dirty: r.private.max(0), clean: 0, regions: 0 }];
+            if let Some(&(dedicated, shared)) = gpu.get(&pid) {
+                with_gpu(&mut categories, dedicated, shared);
+            }
+            out.push((pid, r.name.clone(), categories));
         }
-        Some((r.name, categories))
+        out
     }
     #[cfg(target_os = "macos")]
     {
         let _ = access;
-        macos::footprint(pid)
+        pids.iter().filter_map(|&pid| macos::footprint(pid).map(|(n, c)| (pid, n, c))).collect()
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", windows, target_os = "macos")))]
     {
-        let _ = (access, pid);
-        None
+        let _ = (access, pids);
+        Vec::new()
     }
 }
 
@@ -732,6 +814,9 @@ pub mod linux {
     use std::collections::{BTreeMap, HashSet};
     use std::path::Path;
 
+    /// The most of a process's environment read (Linux's ARG_MAX for arguments and environment together).
+    const MAX_ENVIRON: usize = 2 << 20;
+
     /// The kernel's clock ticks per second (USER_HZ: 100 wherever Linux runs for a desktop).
     const TICKS: i64 = 100;
 
@@ -810,14 +895,31 @@ pub mod linux {
     }
 
     /// The variables of [`super::ENVIRONMENT`] in a process's environment (its owner's, or root's to read).
+    /// (Read into one buffer that never grows, then cleared: the rest of the environment is not left in memory.)
     pub fn environment(root: &Path, pid: u32) -> Vec<(String, String)> {
-        let text = read(root, &[&pid.to_string(), "environ"]).unwrap_or_default();
-        let mut out = Vec::new();
-        for entry in text.split('\0') {
-            let Some((name, value)) = entry.split_once('=') else { continue };
-            if super::ENVIRONMENT.contains(&name) && !out.iter().any(|(n, _): &(String, String)| n == name) {
-                out.push((name.to_string(), value.to_string()));
+        use std::io::Read as _;
+        let mut buffer = vec![0u8; MAX_ENVIRON];
+        let mut filled = 0;
+        if let Ok(mut file) = std::fs::File::open(root.join(pid.to_string()).join("environ")) {
+            while filled < buffer.len() {
+                match file.read(&mut buffer[filled..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => filled += n,
+                }
             }
+        }
+        let mut out = Vec::new();
+        for entry in buffer[..filled].split(|&b| b == 0) {
+            let Some(at) = entry.iter().position(|&b| b == b'=') else { continue };
+            let (name, value) = (&entry[..at], &entry[at + 1..]);
+            let Some(&known) = super::ENVIRONMENT.iter().find(|v| v.as_bytes() == name) else { continue };
+            if !out.iter().any(|(n, _): &(String, String)| n == known) {
+                out.push((known.to_string(), String::from_utf8_lossy(value).into_owned()));
+            }
+        }
+        for b in &mut buffer[..filled] {
+            // SAFETY: a byte of the buffer, written so that the clearing is not optimised away.
+            unsafe { std::ptr::write_volatile(b, 0) };
         }
         out
     }
@@ -1564,8 +1666,9 @@ Private_Dirty:         8 kB
         put(&dir, "100-big.json", "{}");
         std::fs::write(dir.join("101-1.json"), format!("{{\"x\":\"{}\"}}", "a".repeat(MAX_STATS_FILE))).unwrap();
         std::fs::create_dir_all(dir.join("102-1.json")).unwrap();
+        put(&dir, "103-1.json", "{ \"spaced\" : [ 1 , 2 ] }  ");
         let got = stats(&dir.to_string_lossy()).unwrap();
-        assert_eq!(got, r#"{"100-1.json":{"heap":{"used":1}},"100-window.json":{"what":"froglight"}}"#);
+        assert_eq!(got, r#"{"100-1.json":{"heap":{"used":1}},"100-window.json":{"what":"froglight"},"103-1.json":{"spaced":[1,2]}}"#, "written again as JSON");
         assert!(crate::json::parse(&got).is_some());
         // (Relative, with .., or empty: refused; a folder that is not there: nothing.)
         for bad in ["", "relative/x", "/tmp/../etc"] {
@@ -1587,8 +1690,54 @@ Private_Dirty:         8 kB
         }
         let got = stats(&many.to_string_lossy()).unwrap();
         assert_eq!(got.matches("-1.json").count(), STATS_FILES);
+        // (An answer larger than MAX_ANSWER: refused, not cut.)
+        let large = scratch("stats-large");
+        let each = MAX_STATS_FILE - 64;
+        for i in 0..MAX_ANSWER / each + 2 {
+            std::fs::write(large.join(format!("{}-1.json", 2000 + i)), format!("[\"{}\"]", "a".repeat(each))).unwrap();
+        }
+        let e = stats(&large.to_string_lossy()).unwrap_err();
+        assert!(e.contains("larger than"), "{e}");
+        let _ = std::fs::remove_dir_all(large);
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(many);
+    }
+
+    #[test]
+    fn settings_are_kept_by_site() {
+        let a = scratch("site-a");
+        let b = scratch("site-b");
+        let (fa, fb) = (settings_folder("scalpel", &a), settings_folder("scalpel", &b));
+        assert_ne!(fa, fb, "two sites, two folders");
+        assert_eq!(fa, settings_folder("scalpel", &a.join(".")), "one site, one folder");
+        assert!(fa.starts_with("scalpel-") && fa.len() == "scalpel-".len() + 16, "{fa}");
+        assert!(fa["scalpel-".len()..].bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(settings_folder("other", &a)[..6], fa[..6]);
+        let _ = (std::fs::remove_dir_all(a), std::fs::remove_dir_all(b));
+    }
+
+    #[test]
+    fn the_stats_folders_named_are_the_last_ones_and_paths() {
+        let mut f = StatsFolders { own: vec!["/own".into()], named: Default::default() };
+        for bad in ["", "relative", "/a/../b", "/a\0b"] {
+            f.name(bad);
+            assert!(!f.allows(bad), "{bad:?}");
+        }
+        f.name(&format!("/{}", "a".repeat(MAX_FOLDER_PATH)));
+        assert!(f.named.is_empty(), "too long a path");
+        for i in 0..STATS_FOLDERS + 6 {
+            f.name(&format!("/s/{i}"));
+        }
+        assert_eq!(f.named.len(), STATS_FOLDERS);
+        assert!(!f.allows("/s/0") && !f.allows("/s/5"), "the oldest forgotten");
+        assert!(f.allows("/s/6") && f.allows(&format!("/s/{}", STATS_FOLDERS + 5)));
+        assert!(f.allows("/own"));
+        f.name("/s/6");
+        f.name("/s/new");
+        assert!(f.allows("/s/6"), "named again: kept the longest");
+        assert!(!f.allows("/s/7"));
+        f.name("/own");
+        assert_eq!(f.named.len(), STATS_FOLDERS, "its own folder is not named again");
     }
 
     /// A stats folder is read only when a process's environment named it (or this process's own): never one the page
@@ -1669,6 +1818,24 @@ Private_Dirty:         8 kB
         assert_eq!(operate(&mut access, "settings.put", &format!("big\n{}", "x".repeat(MAX_SETTING))).unwrap(), "true");
         std::fs::write(folder.join("app").join("huge.json"), "x".repeat(MAX_SETTING + 1)).unwrap();
         assert!(operate(&mut access, "settings.get", "huge").is_err());
+        // (Windows' device names: refused everywhere.)
+        for device in ["con", "prn", "aux", "nul", "com1", "lpt9", "com0"] {
+            assert!(operate(&mut access, "settings.put", &format!("{device}\nx")).is_err(), "{device} written");
+            assert!(operate(&mut access, "settings.get", device).is_err(), "{device} read");
+        }
+        for fine in ["console", "com10", "lpt", "nuls"] {
+            assert_eq!(operate(&mut access, "settings.put", &format!("{fine}\nx")).unwrap(), "true", "{fine}");
+        }
+        // (MAX_SETTINGS settings at most: a new one past them refused, one kept still written.)
+        let mut i = 0;
+        while std::fs::read_dir(folder.join("app")).unwrap().filter(|e| is_setting_file(&e.as_ref().unwrap().file_name().to_string_lossy())).count() < MAX_SETTINGS {
+            operate(&mut access, "settings.put", &format!("s{i}\nx")).unwrap();
+            i += 1;
+        }
+        let e = operate(&mut access, "settings.put", "one-more\nx").unwrap_err();
+        assert!(e.contains("settings at most"), "{e}");
+        assert_eq!(operate(&mut access, "settings.put", "theme\nlight").unwrap(), "true");
+        assert_eq!(operate(&mut access, "settings.get", "theme").unwrap(), "light");
         let mut none = SystemAccess::with(None, scratch("settings-none"));
         assert!(operate(&mut none, "settings.get", "theme").is_err());
         let _ = std::fs::remove_dir_all(folder);

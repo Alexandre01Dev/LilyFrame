@@ -540,12 +540,12 @@ fn froglet_world(
     match lilyframe_host::froglet::FrogletWorld::open(&path, &script.prefix) {
         Ok(mut world) => {
             // std.system (op 190): what runs on this computer, read only, for the page that was granted `system`. Its
-            // settings live in the data folder under the library's own name. Granted after the top-level code ran: a
-            // page asks from its start or its handlers.
+            // settings live in the data folder under the library's own name and its site's key. Granted after the
+            // top-level code ran: a page asks from its start or its handlers.
             if grants.system && !app {
                 eprintln!("froglight: `system` is for an app (--app), not a site's page: the page does not read the machine");
             } else if grants.system {
-                world.grant_system(&script.prefix);
+                world.grant_system(&script.prefix, std::path::Path::new(site));
                 eprintln!("froglet: the page may read the processes running on this computer (--grant system)");
             }
             let stats = world.stats();

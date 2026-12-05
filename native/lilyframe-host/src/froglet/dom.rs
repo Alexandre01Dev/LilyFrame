@@ -75,6 +75,8 @@ pub const WINDOW: i64 = DOCUMENT + 1;
 pub const MAX_DOM_NODES: usize = 500_000;
 /// The most work one call into the logic may ask of the page: nodes visited, selector steps.
 pub const MAX_DOM_WORK: u64 = 20_000_000;
+/// The work one std.system call (operation 190) counts, besides its answer's length: [`MAX_DOM_WORK`] / 200.
+pub const SYSTEM_CALL_WORK: u64 = MAX_DOM_WORK / 200;
 /// The most timers at once (the web build's bound).
 pub const MAX_DOM_TIMERS: usize = 4096;
 /// The most listeners added at once, all targets together.
@@ -1492,11 +1494,18 @@ impl FrogletWorld {
             // std.system (froglet/process.rs): what a page granted `system` reads of the machine, read-only; refused,
             // with the reason, without the grant or for an argument that is not one.
             190 => {
-                let Some(access) = self.system.as_mut() else {
+                if self.system.is_none() {
                     return refuse("std.system: this page is not granted `system` (FrogLight's --grant system).");
-                };
+                }
+                // (Reading the machine costs the host far more than a page's step: SYSTEM_CALL_WORK steps a call, and
+                // its answer's length, so that one turn makes a few hundred calls at most.)
+                self.spend(SYSTEM_CALL_WORK)?;
+                let Some(access) = self.system.as_mut() else { unreachable!("std.system was granted just above") };
                 match super::process::operate(access, &t1, &t2) {
-                    Ok(text) => Answer::Text(Some(text)),
+                    Ok(text) => {
+                        self.spend(text.len() as u64 / 64)?;
+                        Answer::Text(Some(text))
+                    }
                     Err(why) => return refuse(why),
                 }
             }

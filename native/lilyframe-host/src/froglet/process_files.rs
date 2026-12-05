@@ -1,20 +1,33 @@
 //! The files std.system reads and writes besides /proc: a stats folder's heap and window files, and the page's own
-//! settings in LilyFrame's data folder. Class A: a folder is opened without following a link (its last component; the
-//! folders above it are the system's), each file is opened relative to that open folder (`openat`, Windows: through a
-//! handle that does not follow a reparse point), without following a link, and read only when it is a plain file of
-//! at most the size its caller gives. A setting is written beside, under a name of its own, then renamed in the same
-//! open folder: never half written, never through a link.
+//! settings in LilyFrame's data folder. Class A:
+//!
+//! - Unix: a folder is opened one component at a time from `/`, each relative to the one above (`openat`,
+//!   `O_NOFOLLOW`). A link on the way is followed only when the system or this user owns it, in a folder only they can
+//!   change (macOS' `/var` and `/tmp`, a home reached through a link of one's own), 40 at most; never in the last
+//!   component. Each file is then opened relative to that open folder, without following a link.
+//! - Windows: the folder is held open (not a reparse point, and not shared for deletion: it cannot be renamed while
+//!   held), each file is opened under the folder's final path without following a reparse point, and read only when
+//!   its own final path is directly in the folder's.
+//!
+//! A file is read only when it is a plain file of at most the size its caller gives. A setting is written beside,
+//! under a name of its own, then renamed in the same folder: never half written, never through a link.
 
 use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
 
+/// The most entries of a folder looked at (its names kept only when they are wanted).
+pub const MAX_ENTRIES: usize = 1 << 16;
+
 /// An open folder that is no link.
 pub struct Folder {
     #[cfg(unix)]
     fd: File,
-    #[cfg(not(unix))]
-    path: std::path::PathBuf,
+    #[cfg(windows)]
+    handle: File,
+    /// The folder's final path (Windows: `\\?\C:\…`, reparse points resolved), the files' paths start from.
+    #[cfg(windows)]
+    real: std::path::PathBuf,
 }
 
 /// What a read found.
@@ -44,16 +57,128 @@ fn plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
+/// The names a listing gives, `keep`'s only, [`MAX_ENTRIES`] entries looked at at most.
+fn kept(listed: std::io::Result<std::fs::ReadDir>, keep: fn(&str) -> bool) -> Vec<String> {
+    let Ok(entries) = listed else { return Vec::new() };
+    entries
+        .take(MAX_ENTRIES)
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| keep(n))
+        .collect()
+}
+
+/// The longest path walked to a folder, links' targets included.
+#[cfg(unix)]
+const MAX_PATH: usize = 4096;
+/// The most links followed on the way to a folder.
+#[cfg(unix)]
+const MAX_LINKS: usize = 40;
+
+/// `path` as its names from `/`: `.` dropped, `..` taking the name before it away (never above `/`). None for a
+/// relative path or one too long.
+#[cfg(unix)]
+fn names_from_root(path: &Path) -> Option<Vec<std::ffi::OsString>> {
+    use std::path::Component;
+    if !path.is_absolute() || path.as_os_str().len() > MAX_PATH {
+        return None;
+    }
+    let mut out = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => out.push(name.to_os_string()),
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+#[cfg(unix)]
+fn c_name(name: &std::ffi::OsStr) -> Option<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt as _;
+    std::ffi::CString::new(name.as_bytes()).ok()
+}
+
+#[cfg(unix)]
+fn stat_at(fd: i32, name: &std::ffi::CStr, flags: i32) -> Option<libc::stat> {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: an open descriptor, a NUL-terminated name, a stat to fill.
+    (unsafe { libc::fstatat(fd, name.as_ptr(), st.as_mut_ptr(), flags) } == 0).then(|| unsafe { st.assume_init() })
+}
+
+/// The target of the link `name` in the open folder `parent`, when the link can be trusted: the system (root) or this
+/// process's user owns it, and the folder it is in is theirs and no one else may change it (or it is sticky: then only
+/// the link's owner may). None for any other link, and for what is not a link.
+#[cfg(unix)]
+fn trusted_link(parent: i32, name: &std::ffi::CStr) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt as _;
+    // SAFETY: no argument.
+    let me = unsafe { libc::geteuid() };
+    let ours = |uid: libc::uid_t| uid == 0 || uid == me;
+    let link = stat_at(parent, name, libc::AT_SYMLINK_NOFOLLOW)?;
+    let folder = stat_at(parent, c".", 0)?;
+    let others_write = folder.st_mode as u32 & 0o022 != 0;
+    let sticky = folder.st_mode as u32 & libc::S_ISVTX as u32 != 0;
+    if link.st_mode & libc::S_IFMT != libc::S_IFLNK || !ours(link.st_uid) || !ours(folder.st_uid) || (others_write && !sticky) {
+        return None;
+    }
+    let mut buffer = vec![0u8; MAX_PATH + 1];
+    // SAFETY: an open descriptor, a NUL-terminated name, a buffer of its length.
+    let n = unsafe { libc::readlinkat(parent, name.as_ptr(), buffer.as_mut_ptr().cast(), buffer.len()) };
+    if n <= 0 || n as usize > MAX_PATH {
+        return None;
+    }
+    buffer.truncate(n as usize);
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(buffer)))
+}
+
+#[cfg(unix)]
+fn open_at(parent: i32, name: &std::ffi::CStr, flags: i32) -> Result<File, std::io::Error> {
+    use std::os::unix::io::FromRawFd as _;
+    // SAFETY: an open descriptor and a NUL-terminated name; the descriptor made is owned by the File.
+    let fd = unsafe { libc::openat(parent, name.as_ptr(), flags | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+    if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { File::from_raw_fd(fd) }) }
+}
+
 #[cfg(unix)]
 impl Folder {
-    /// The folder at `path`, opened when it is a folder and not a link.
+    /// The folder at `path`, an absolute path, walked from `/` one folder at a time without following a link but a
+    /// trusted one ([`trusted_link`]) before the last name. None when it is not a folder, or a link is on the way.
     pub fn open(path: &Path) -> Option<Folder> {
-        use std::os::unix::ffi::OsStrExt as _;
-        use std::os::unix::io::FromRawFd as _;
-        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-        // SAFETY: a NUL-terminated path; the descriptor is owned by the File.
-        let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-        (fd >= 0).then(|| Folder { fd: unsafe { File::from_raw_fd(fd) } })
+        use std::os::unix::io::AsRawFd as _;
+        let mut pending = names_from_root(path)?;
+        let mut links = 0;
+        'walk: loop {
+            let mut fd = open_at(libc::AT_FDCWD, c"/", libc::O_RDONLY | libc::O_DIRECTORY).ok()?;
+            let mut walked = std::path::PathBuf::from("/");
+            for (i, name) in pending.iter().enumerate() {
+                let c = c_name(name)?;
+                match open_at(fd.as_raw_fd(), &c, libc::O_RDONLY | libc::O_DIRECTORY) {
+                    Ok(next) => {
+                        fd = next;
+                        walked.push(name);
+                    }
+                    Err(_) => {
+                        // (The last name is never a link's; one on the way is followed when trusted, from `/` again.)
+                        links += 1;
+                        if i + 1 == pending.len() || links > MAX_LINKS {
+                            return None;
+                        }
+                        let target = trusted_link(fd.as_raw_fd(), &c)?;
+                        let mut next = if target.is_absolute() { target } else { walked.join(target) };
+                        for rest in &pending[i + 1..] {
+                            next.push(rest);
+                        }
+                        pending = names_from_root(&next)?;
+                        continue 'walk;
+                    }
+                }
+            }
+            return Some(Folder { fd });
+        }
     }
 
     fn raw(&self) -> i32 {
@@ -63,37 +188,32 @@ impl Folder {
 
     /// A file of the folder, `max` bytes at most.
     pub fn read(&self, name: &str, max: u64) -> Found {
-        use std::os::unix::io::FromRawFd as _;
         let Some(c) = plain_name(name).then(|| std::ffi::CString::new(name).ok()).flatten() else { return Found::Refused };
-        // SAFETY: an open folder's descriptor and a NUL-terminated name; the file's descriptor owned by the File.
-        let fd = unsafe { libc::openat(self.raw(), c.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
-        if fd < 0 {
-            let e = std::io::Error::last_os_error();
-            return if e.kind() == std::io::ErrorKind::NotFound { Found::Missing } else { Found::Refused };
-        }
-        let file = unsafe { File::from_raw_fd(fd) };
+        let file = match open_at(self.raw(), &c, libc::O_RDONLY | libc::O_NONBLOCK) {
+            Ok(file) => file,
+            Err(e) => return if e.kind() == std::io::ErrorKind::NotFound { Found::Missing } else { Found::Refused },
+        };
         match file.metadata() {
             Ok(m) if m.is_file() && m.len() <= max => bounded(file, max).map_or(Found::Refused, Found::Data),
             _ => Found::Refused,
         }
     }
 
-    /// The names of the folder's entries (read through the open folder on Linux; by its path elsewhere, every file
-    /// then still opened through the open folder).
-    pub fn names(&self, path: &Path) -> Vec<String> {
+    /// The names of the folder's entries that `keep` keeps ([`MAX_ENTRIES`] looked at at most): read through the open
+    /// folder on Linux; by its path elsewhere, every file then still opened through the open folder.
+    pub fn names(&self, path: &Path, keep: fn(&str) -> bool) -> Vec<String> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let listed = std::fs::read_dir(format!("/proc/self/fd/{}", self.raw()));
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let listed = std::fs::read_dir(path);
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let _ = path;
-        listed.map(|entries| entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect()).unwrap_or_default()
+        kept(listed, keep)
     }
 
     /// Puts `bytes` in the folder as `name`, whole: written under `partial` (made new, not through a link), then renamed.
     pub fn write(&self, name: &str, partial: &str, bytes: &[u8]) -> Result<(), String> {
         use std::io::Write as _;
-        use std::os::unix::io::FromRawFd as _;
         let (Some(n), Some(p)) = (
             plain_name(name).then(|| std::ffi::CString::new(name).ok()).flatten(),
             plain_name(partial).then(|| std::ffi::CString::new(partial).ok()).flatten(),
@@ -110,7 +230,8 @@ impl Folder {
         if fd < 0 {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        let mut file = unsafe { File::from_raw_fd(fd) };
+        // SAFETY: the descriptor just made, owned by the File.
+        let mut file = unsafe { <File as std::os::unix::io::FromRawFd>::from_raw_fd(fd) };
         file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
         drop(file);
         // SAFETY: both names in the same open folder.
@@ -123,48 +244,131 @@ impl Folder {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod windows {
+    use std::os::windows::io::AsRawHandle as _;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(file: *mut std::ffi::c_void, path: *mut u16, length: u32, flags: u32) -> u32;
+    }
+
+    pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    pub const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    pub const FILE_SHARE_READ: u32 = 1;
+    pub const FILE_SHARE_WRITE: u32 = 2;
+    pub const FILE_LIST_DIRECTORY: u32 = 1;
+    pub const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    pub const SYNCHRONIZE: u32 = 0x0010_0000;
+
+    /// What `file` is, by its final path (`\\?\C:\…`: links, junctions and mounted folders resolved).
+    pub fn final_path(file: &std::fs::File) -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt as _;
+        let mut buffer = vec![0u16; 1024];
+        loop {
+            // SAFETY: an open handle and a buffer of its length (FILE_NAME_NORMALIZED | VOLUME_NAME_DOS).
+            let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
+            if n == 0 || n > 32_768 {
+                return None;
+            }
+            if n < buffer.len() {
+                buffer.truncate(n);
+                return Some(std::ffi::OsString::from_wide(&buffer).into());
+            }
+            buffer.resize(n + 1, 0);
+        }
+    }
+
+    /// Whether two final paths are the same (Windows' names are said in any case).
+    pub fn same(a: &std::path::Path, b: &std::path::Path) -> bool {
+        a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+    }
+
+    pub fn reparse(m: &std::fs::Metadata) -> bool {
+        use std::os::windows::fs::MetadataExt as _;
+        m.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+}
+
+#[cfg(windows)]
 impl Folder {
-    /// The folder at `path`, when it is a folder and not a reparse point (a link, a junction).
+    /// The folder at `path`, held open when it is a folder and not a reparse point (a link, a junction). Held without
+    /// sharing its deletion: it is not renamed, nor swapped for a junction, while held.
     pub fn open(path: &Path) -> Option<Folder> {
-        let m = std::fs::symlink_metadata(path).ok()?;
-        (m.is_dir() && !reparse(&m)).then(|| Folder { path: path.to_path_buf() })
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows::*;
+        let handle = std::fs::OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        let m = handle.metadata().ok()?;
+        if !m.is_dir() || reparse(&m) {
+            return None;
+        }
+        let real = final_path(&handle)?;
+        Some(Folder { handle, real })
+    }
+
+    /// Whether the open `file` is directly in this folder, by both their final paths.
+    fn holds(&self, file: &File) -> bool {
+        let _ = &self.handle;
+        windows::final_path(file).is_some_and(|p| p.parent().is_some_and(|parent| windows::same(parent, &self.real)))
     }
 
     /// A file of the folder, `max` bytes at most, opened without following a reparse point.
     pub fn read(&self, name: &str, max: u64) -> Found {
-        if !plain_name(name) {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        if !plain_name(name) || name.contains(':') {
             return Found::Refused;
         }
-        match open_no_follow(&self.path.join(name)) {
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(windows::FILE_SHARE_READ | windows::FILE_SHARE_WRITE)
+            .custom_flags(windows::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.real.join(name));
+        match opened {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Missing,
             Err(_) => Found::Refused,
             Ok(file) => match file.metadata() {
-                Ok(m) if m.is_file() && !reparse(&m) && m.len() <= max => bounded(file, max).map_or(Found::Refused, Found::Data),
+                Ok(m) if m.is_file() && !windows::reparse(&m) && m.len() <= max && self.holds(&file) => {
+                    bounded(file, max).map_or(Found::Refused, Found::Data)
+                }
                 _ => Found::Refused,
             },
         }
     }
 
-    pub fn names(&self, _path: &Path) -> Vec<String> {
-        std::fs::read_dir(&self.path)
-            .map(|entries| entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
-            .unwrap_or_default()
+    /// The names of the folder's entries that `keep` keeps ([`MAX_ENTRIES`] looked at at most).
+    pub fn names(&self, _path: &Path, keep: fn(&str) -> bool) -> Vec<String> {
+        kept(std::fs::read_dir(&self.real), keep)
     }
 
-    /// Puts `bytes` in the folder as `name`, whole: written under `partial` (made new), then renamed over it.
+    /// Puts `bytes` in the folder as `name`, whole: written under `partial` (made new, not through a reparse point,
+    /// checked to be in the folder), then renamed over it.
     pub fn write(&self, name: &str, partial: &str, bytes: &[u8]) -> Result<(), String> {
         use std::io::Write as _;
-        if !plain_name(name) || !plain_name(partial) {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        if !plain_name(name) || !plain_name(partial) || name.contains(':') || partial.contains(':') {
             return Err("not a file's name".into());
         }
-        let target = self.path.join(name);
-        if std::fs::symlink_metadata(&target).is_ok_and(|m| reparse(&m) || !m.is_file()) {
+        let target = self.real.join(name);
+        if std::fs::symlink_metadata(&target).is_ok_and(|m| windows::reparse(&m) || !m.is_file()) {
             return Err("the setting's file is a link or not a file".into());
         }
-        let p = self.path.join(partial);
+        let p = self.real.join(partial);
         let _ = std::fs::remove_file(&p);
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&p).map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(windows::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&p)
+            .map_err(|e| e.to_string())?;
+        if !self.holds(&file) {
+            drop(file);
+            return Err("the setting's file is not in its folder".into());
+        }
         file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
         drop(file);
         std::fs::rename(&p, &target).map_err(|e| {
@@ -174,26 +378,24 @@ impl Folder {
     }
 }
 
-#[cfg(windows)]
-fn reparse(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-    m.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
-}
+/// Elsewhere (neither Unix nor Windows): no folder is opened.
+#[cfg(not(any(unix, windows)))]
+impl Folder {
+    pub fn open(_path: &Path) -> Option<Folder> {
+        None
+    }
 
-#[cfg(all(not(unix), not(windows)))]
-fn reparse(m: &std::fs::Metadata) -> bool {
-    m.file_type().is_symlink()
-}
+    pub fn read(&self, _name: &str, _max: u64) -> Found {
+        Found::Refused
+    }
 
-#[cfg(windows)]
-fn open_no_follow(path: &Path) -> std::io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    std::fs::OpenOptions::new().read(true).custom_flags(0x0020_0000 /* FILE_FLAG_OPEN_REPARSE_POINT */).open(path)
-}
+    pub fn names(&self, _path: &Path, _keep: fn(&str) -> bool) -> Vec<String> {
+        Vec::new()
+    }
 
-#[cfg(all(not(unix), not(windows)))]
-fn open_no_follow(path: &Path) -> std::io::Result<File> {
-    File::open(path)
+    pub fn write(&self, _name: &str, _partial: &str, _bytes: &[u8]) -> Result<(), String> {
+        Err("no settings on this system".into())
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -226,9 +428,10 @@ mod tests {
         for bad in ["../x", "a/b", ".", "..", "", "a\0b"] {
             assert_eq!(folder.read(bad, 100), Found::Refused, "{bad:?}");
         }
-        let mut names = folder.names(&dir);
+        let mut names = folder.names(&dir, |_| true);
         names.sort();
         assert_eq!(names, ["1-1.json", "2-1.json", "3-1.json", "4-1.json"]);
+        assert_eq!(folder.names(&dir, |n| n.starts_with('3')), ["3-1.json"], "only the names kept");
         // The folder itself a link: not opened.
         let link = std::env::temp_dir().join(format!("lfh-files-link-{}", std::process::id()));
         let _ = std::fs::remove_file(&link);
@@ -238,6 +441,52 @@ mod tests {
         let _ = std::fs::remove_file(&link);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_link_on_the_way_is_followed_only_when_no_one_else_may_change_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = scratch("walk");
+        std::fs::create_dir_all(base.join("real/stats")).unwrap();
+        std::fs::write(base.join("real/stats/1-1.json"), "{}").unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A link of this user's, in a folder only this user writes: followed (relative and absolute targets).
+        std::os::unix::fs::symlink("real", base.join("mine")).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("mine-absolute")).unwrap();
+        let through = Folder::open(&base.join("mine/stats")).expect("a trusted link on the way");
+        assert_eq!(through.read("1-1.json", 10), Found::Data(b"{}".to_vec()));
+        assert!(Folder::open(&base.join("mine-absolute/stats")).is_some());
+        assert!(Folder::open(&base.join("mine/../real/stats")).is_some(), "`..` taken lexically");
+        // The last name a link: never.
+        std::os::unix::fs::symlink("real/stats", base.join("last")).unwrap();
+        assert!(Folder::open(&base.join("last")).is_none());
+        // The same link in a folder anyone may change (no sticky bit): not followed.
+        let open = base.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), open.join("link")).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(Folder::open(&open.join("link/stats")).is_none(), "a link others could swap");
+        // Sticky: only the link's owner may change it, so it is followed.
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(Folder::open(&open.join("link/stats")).is_some());
+        // A loop of links ends.
+        std::os::unix::fs::symlink("loop-b", base.join("loop-a")).unwrap();
+        std::os::unix::fs::symlink("loop-a", base.join("loop-b")).unwrap();
+        assert!(Folder::open(&base.join("loop-a/x")).is_none());
+        // Not absolute, or missing: no folder.
+        assert!(Folder::open(Path::new("relative/stats")).is_none());
+        assert!(Folder::open(&base.join("missing/stats")).is_none());
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn names_from_root_are_lexical() {
+        let names = |p: &str| names_from_root(Path::new(p)).map(|v| v.iter().map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>());
+        assert_eq!(names("/a/./b/../c"), Some(vec!["a".to_string(), "c".to_string()]));
+        assert_eq!(names("/../a"), Some(vec!["a".to_string()]), "never above /");
+        assert_eq!(names("a/b"), None);
+        assert_eq!(names(&format!("/{}", "a".repeat(MAX_PATH))), None, "too long");
     }
 
     #[test]

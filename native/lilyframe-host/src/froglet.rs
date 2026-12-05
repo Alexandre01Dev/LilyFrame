@@ -839,9 +839,9 @@ pub struct FrogletWorld {
 impl FrogletWorld {
     /// Grants the page std.system (FrogLight's `--grant system`): its logic reads the machine's processes and their
     /// memory, read-only (`froglet/process.rs`), and keeps its settings in LilyFrame's data folder, under the library's
-    /// name. Never granted by default.
-    pub fn grant_system(&mut self, library: &str) {
-        self.system = Some(process::SystemAccess::for_library(library));
+    /// name and its site's key. Never granted by default.
+    pub fn grant_system(&mut self, library: &str, site: &std::path::Path) {
+        self.system = Some(process::SystemAccess::for_site(library, site));
     }
 
     /// Grants std.system with the access given (a test's settings folder and copy of /proc).
