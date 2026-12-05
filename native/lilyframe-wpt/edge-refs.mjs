@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
+import { systemCommand } from '../../scripts/fidelity/system-command.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf('--' + name); return i < 0 ? fallback : args[i + 1]; };
@@ -114,7 +115,7 @@ for (const item of list) {
 }
 console.log(`${list.length} pages, ${list.length - todo.length} already in the cache, ${todo.length} to take with ${JOBS} Edge processes.`);
 const version = (() => { try { return fs.readdirSync(path.dirname(EDGE)).find(d => /^\d+\.\d+\.\d+\.\d+$/.test(d)) || ''; } catch { return ''; } })();
-let wptCommit = ''; try { wptCommit = execFileSync('git', ['-C', WPT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { }
+let wptCommit = ''; try { wptCommit = execFileSync(systemCommand('git'), ['-C', WPT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { }
 fs.writeFileSync(path.join(CACHE, 'INFO.json'), JSON.stringify({ browser: EDGE, version, wpt: wptCommit, ahem: ahemFrom, viewport: 1000, colorScheme: 'light', taken: new Date().toISOString() }, null, 1));
 
 let next = 0, done = 0, errors = 0;
@@ -171,7 +172,7 @@ async function job(n) {
 if (todo.length > 0) await Promise.all(Array.from({ length: Math.min(JOBS, todo.length) }, (_, n) => sleep(n * 4000).then(() => job(n)).catch(e => console.error(`  Edge process ${n}: ${e.message || e}`))));
 server.close();
 // Edge's children of the profiles of this run, should one have outlived its browser.
-try { execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*.profile-${process.pid}-*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`]); } catch { }
+try { execFileSync(systemCommand('powershell'), ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*.profile-${process.pid}-*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`]); } catch { }
 for (const d of fs.readdirSync(CACHE).filter(d => d.startsWith('.profile-' + process.pid + '-'))) { try { fs.rmSync(path.join(CACHE, d), { recursive: true, force: true }); } catch { } }
 console.log(`${done} pages taken (${errors} errors) in ${((Date.now() - started) / 1000).toFixed(0)} s. Edge ${version}, WPT ${wptCommit.slice(0, 8)}, Ahem from ${ahemFrom}.`);
 process.exit(0);

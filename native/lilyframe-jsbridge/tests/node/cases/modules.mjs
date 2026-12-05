@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 console.log(def, kind, sub(), require('pkg').kind, typeof readFileSync, typeof fs.statSync, import.meta.url.startsWith('file:'), import.meta.dirname === process.cwd());
 const data = await import('data:text/javascript;base64,' + Buffer.from('export const v = 41 + 1;').toString('base64'));
 console.log('data', data.v);
-console.log('execSync', execSync('echo hi').toString().trim());
+console.log('execSync', execSync('/bin/echo hi').toString().trim());
 const { stdout } = await promisify(execFile)('/bin/echo', ['a', 'b']);
 console.log('execFile', stdout.trim());
 await new Promise((resolve) => {

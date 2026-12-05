@@ -11,13 +11,19 @@ const { EventEmitter } = require('node:events');
 const { Readable } = require('node:stream');
 const { spawn, spawnSync } = require('node:child_process');
 const { pathToFileURL, fileURLToPath } = require('node:url');
+const { systemCommand } = require('../system-command.cjs');
 
 const MAC = process.platform === 'darwin';
 const WIN = process.platform === 'win32';
 
+/** A command's absolute path: `cmd` when it is one, else the system's command of that name (never through PATH), or null. */
+const commandPath = (cmd) => (path.isAbsolute(cmd) ? cmd : systemCommand(cmd));
+
 function run(cmd, args, input) {
+  const file = commandPath(cmd);
+  if (!file) return null;
   try {
-    const r = spawnSync(cmd, args, { encoding: 'utf8', input, timeout: 5000 });
+    const r = spawnSync(file, args, { encoding: 'utf8', input, timeout: 5000 });
     return r.status === 0 ? r.stdout : null;
   } catch {
     return null;
@@ -118,7 +124,9 @@ const screen = Object.assign(new EventEmitter(), {
 function openWithSystem(target) {
   return new Promise((resolve, reject) => {
     const [cmd, args] = MAC ? ['/usr/bin/open', [target]] : WIN ? ['cmd.exe', ['/c', 'start', '""', target]] : ['xdg-open', [target]];
-    const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
+    const file = commandPath(cmd);
+    if (!file) return reject(new Error(`${cmd} not found`));
+    const child = spawn(file, args, { stdio: 'ignore', detached: true });
     child.on('error', reject);
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} exited with ${code}`))));
     child.unref();
@@ -145,7 +153,10 @@ const shell = {
   },
   showItemInFolder(p) {
     if (MAC) spawn('/usr/bin/open', ['-R', String(p)], { stdio: 'ignore', detached: true }).unref();
-    else if (WIN) spawn('explorer.exe', [`/select,${p}`], { stdio: 'ignore', detached: true }).unref();
+    else if (WIN) {
+      const explorer = systemCommand('explorer.exe');
+      if (explorer) spawn(explorer, [`/select,${p}`], { stdio: 'ignore', detached: true }).unref();
+    }
     else openWithSystem(path.dirname(String(p))).catch(() => {});
   },
   async trashItem(p) {
@@ -180,7 +191,7 @@ function systemDark() {
   if (process.env.UNBOUND_ELECTRON_DARK !== undefined) return process.env.UNBOUND_ELECTRON_DARK === '1';
   if (MAC) return (run('/usr/bin/defaults', ['read', '-g', 'AppleInterfaceStyle']) || '').trim() === 'Dark';
   if (WIN) {
-    const out = run('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'AppsUseLightTheme']) || '';
+    const out = run('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'AppsUseLightTheme']) || '';
     return /0x0\b/.test(out);
   }
   const out = run('gsettings', ['get', 'org.gnome.desktop.interface', 'color-scheme']) || '';

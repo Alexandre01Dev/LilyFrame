@@ -29,6 +29,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { systemCommand, commandDirs } = require('../lib/system-command.cjs');
 
 const supported = process.platform === 'win32' || process.platform === 'linux';
 
@@ -128,7 +129,9 @@ class Reader {
       child = spawn(native, ['--scalpel-proc'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     } else {
       const encoded = Buffer.from(PS_LOOP, 'utf16le').toString('base64');
-      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+      // (Never through PATH: Windows' own PowerShell, its usual place when not found, which then fails as a missing one.)
+      const powershell = systemCommand('powershell.exe') || path.win32.join(commandDirs('win32')[1], 'powershell.exe');
+      child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     }
     this.child = child;
     this.childNative = Boolean(native);

@@ -330,7 +330,7 @@ function size(folder) {
 
 /** A Node built from `source` by tools/build-node.sh into `out` (not again when it already was there): its path. */
 function buildNode(source, out) {
-  execFileSync('sh', [path.join(__dirname, 'build-node.sh'), '--source', source, '--out', out], { stdio: ['ignore', 2, 2] });
+  execFileSync('/bin/sh', [path.join(__dirname, 'build-node.sh'), '--source', source, '--out', out], { stdio: ['ignore', 2, 2] });
   const node = path.join(out, 'node');
   if (!fs.existsSync(node)) throw new Error(`tools/build-node.sh made no ${node}`);
   return node;

@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
+import { systemCommand } from './system-command.mjs';
 const [S, R, ...names] = process.argv.slice(2);
-const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const PROFILE = path.join(S, 'lily-probe-profile-walkdiff');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.mp4': 'video/mp4' };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -69,7 +70,7 @@ for (const name of names) {
 fs.writeFileSync(path.join(R, 'report', process.env.BENCH_OUT || 'corpus', 'walkdiff.json'), JSON.stringify(report, null, 1));
 try { await cdp.send('Browser.close'); } catch { }
 await sleep(1500);
-try { execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*lily-probe-profile-walkdiff*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`]); } catch { }
+try { execFileSync(systemCommand('powershell'), ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*lily-probe-profile-walkdiff*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`]); } catch { }
 await sleep(500);
 fs.rmSync(PROFILE, { recursive: true, force: true });
 if (edge.exitCode === null) edge.kill();
