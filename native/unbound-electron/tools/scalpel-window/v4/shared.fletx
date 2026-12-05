@@ -642,13 +642,14 @@ fun placeNode(node: TileNode, path: String, x: Float, y: Float, bw: Float, bh: F
     }
 }
 
-var lastTiles: Tiles? = null;
+/// The last panes' tree (none before the first; a list: the C backend keeps no optional record in a global well).
+var lastTiles: List<Tiles> = [];
 
 export fun applyTiles(text: String) { showTiles(decodeTiles(text)); }
 
 /// The panes' tree as a record (natively, the page's own: source.native.fletx).
 export fun showTiles(tiles: Tiles) {
-    lastTiles = tiles;
+    lastTiles = [tiles];
     setFocused(tiles.focused);
     if (str(tiles.panes) != str(panes())) { setPanes(tiles.panes); }
     layout();
@@ -657,9 +658,8 @@ export fun showTiles(tiles: Tiles) {
 /// The panes laid out again from the last tree (the panes changed, the window resized). The tiling's size is the
 /// window's less its bar and its footer: the bar has no toolbar when there are several panes.
 export fun layout() {
-    const last = lastTiles;
-    if (last == null) { return; }
-    const tiles: Tiles = last;
+    if (lastTiles.length == 0) { return; }
+    const tiles = lastTiles[0];
     const multi = tiles.panes.length > 1;
     const w = Float(window.innerWidth);
     // (The window's own width: its bar laid out tighter when narrow, whatever its panes.)
