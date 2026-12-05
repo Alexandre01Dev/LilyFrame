@@ -244,13 +244,26 @@ pub struct State {
     known: HashMap<(u32, i64), (String, String)>,
     dedicated: Option<Option<Counter>>,
     shared: Option<Option<Counter>>,
+    committed: Option<Option<Counter>>,
+    adapter_dedicated: Option<Option<Counter>>,
+    adapter_shared: Option<Option<Counter>>,
     engines: Option<Option<Counter>>,
     table: Vec<u64>,
 }
 
 impl Default for State {
     fn default() -> State {
-        State { exclude_self: true, known: HashMap::new(), dedicated: None, shared: None, engines: None, table: Vec::new() }
+        State {
+            exclude_self: true,
+            known: HashMap::new(),
+            dedicated: None,
+            shared: None,
+            committed: None,
+            adapter_dedicated: None,
+            adapter_shared: None,
+            engines: None,
+            table: Vec::new(),
+        }
     }
 }
 
@@ -360,6 +373,48 @@ impl State {
             if let Some(pid) = instance_pid(&name) {
                 let _ = writeln!(out, "{pid} {} {}", dedicated.max(0), shared.max(0));
             }
+        }
+    }
+
+    /// std.system's GPU memory, a line each: `<pid> <dedicated> <shared> <committed>` for a process (summed over its
+    /// adapters), then `adapter <dedicated> <shared>` for every adapter together. A process's Dedicated and Shared
+    /// Usage count every allocation it references, other processes' shared ones and one opened many times included,
+    /// so they can pass the adapter's whole memory; its Total Committed is what it allocated itself.
+    pub fn gpu_memory(&mut self, out: &mut String) {
+        let mut by_pid: HashMap<u32, [i64; 3]> = HashMap::new();
+        let paths = [
+            (r"\GPU Process Memory(*)\Dedicated Usage", 0usize),
+            (r"\GPU Process Memory(*)\Shared Usage", 1),
+            (r"\GPU Process Memory(*)\Total Committed", 2),
+        ];
+        for (path, column) in paths {
+            let slot = match column {
+                0 => &mut self.dedicated,
+                1 => &mut self.shared,
+                _ => &mut self.committed,
+            };
+            if let Some(c) = slot.get_or_insert_with(|| Counter::new(path)) {
+                c.read(&mut |name, v| {
+                    if let Some(pid) = instance_pid(&String::from_utf16_lossy(name)) {
+                        by_pid.entry(pid).or_default()[column] += v.max(0);
+                    }
+                });
+            }
+        }
+        let mut pids: Vec<_> = by_pid.into_iter().collect();
+        pids.sort_unstable_by_key(|(pid, _)| *pid);
+        for (pid, [dedicated, shared, committed]) in pids {
+            let _ = writeln!(out, "{pid} {dedicated} {shared} {committed}");
+        }
+        let mut adapter = [-1i64; 2];
+        for (i, slot) in [&mut self.adapter_dedicated, &mut self.adapter_shared].into_iter().enumerate() {
+            let path = if i == 0 { r"\GPU Adapter Memory(*)\Dedicated Usage" } else { r"\GPU Adapter Memory(*)\Shared Usage" };
+            if let Some(c) = slot.get_or_insert_with(|| Counter::new(path)) {
+                c.read(&mut |_, v| adapter[i] = adapter[i].max(0) + v.max(0));
+            }
+        }
+        if adapter[0] >= 0 || adapter[1] >= 0 {
+            let _ = writeln!(out, "adapter {} {}", adapter[0].max(0), adapter[1].max(0));
         }
     }
 

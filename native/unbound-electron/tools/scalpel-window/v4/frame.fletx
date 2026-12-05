@@ -317,6 +317,13 @@ var dragRatio = -1.0;
 var movePane = 0;
 var moveTarget = 0;
 var moveSide = "";
+// (Where the press was, and whether the pointer went MOVE_SLOP pixels from it since: a press on the grip without a
+// move carries nothing, as v3's.)
+var moveX0 = 0;
+var moveY0 = 0;
+var moveStarted = false;
+
+fun MOVE_SLOP(): Int { return 4; }
 
 fun tilingElement(): Element? { return document.getElementById("tiling"); }
 
@@ -421,12 +428,29 @@ fun showDrop(zone: Element?, side: String) {
     drop.removeAttribute("hidden");
 }
 
-fun moveTo(target: Element?, x: Int, y: Int) {
-    var zone: Element? = null;
-    if (target != null) {
-        const t: Element = target;
-        zone = t.closest("[data-zone]");
+/// The pane under a point of the window, from the panes' boxes (v3's moveTo, from its rectangles): not from the
+/// pointermove's target, which FrogLight gave as another element than the pane under the pointer while a pane was
+/// carried, so that nothing was ever dropped there.
+fun zoneAt(x: Int, y: Int): Element? {
+    const t = document.getElementById("tiling");
+    if (t == null) { return null; }
+    const tiling: Element = t;
+    for (z in document.querySelectorAll("[data-zone]")) {
+        const left = tiling.offsetLeft + z.offsetLeft;
+        const top = tiling.offsetTop + z.offsetTop;
+        if (x >= left && x < left + z.offsetWidth && y >= top && y < top + z.offsetHeight) { return z; }
     }
+    return null;
+}
+
+fun moveTo(x: Int, y: Int) {
+    if (!moveStarted) {
+        const dx = x - moveX0;
+        const dy = y - moveY0;
+        if (dx * dx + dy * dy < MOVE_SLOP() * MOVE_SLOP()) { return; }
+        moveStarted = true;
+    }
+    const zone = zoneAt(x, y);
     if (zone == null) {
         moveTarget = 0;
         showDrop(null, "");
@@ -451,6 +475,7 @@ fun moveEnd(cancel: Bool) {
     movePane = 0;
     moveTarget = 0;
     moveSide = "";
+    moveStarted = false;
     showDrop(null, "");
 }
 
@@ -464,6 +489,9 @@ fun onPointerDown(e: Event) {
             e.preventDefault();
             const zone: Element = z;
             movePane = m.digitsOf(zone.getAttribute("data-zone") ?? "");
+            moveX0 = e.clientX;
+            moveY0 = e.clientY;
+            moveStarted = false;
             m.focusPane(movePane);
             return;
         }
@@ -477,7 +505,7 @@ fun onPointerDown(e: Event) {
 
 fun onPointerMove(e: Event) {
     if (movePane != 0) {
-        moveTo(e.target, e.clientX, e.clientY);
+        moveTo(e.clientX, e.clientY);
     } else if (dragPath != "") {
         dragTo(e.clientX, e.clientY);
     }

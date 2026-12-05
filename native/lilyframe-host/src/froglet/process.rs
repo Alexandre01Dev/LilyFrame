@@ -626,13 +626,13 @@ fn footprints(access: &mut SystemAccess, pids: &[u32]) -> Vec<(u32, String, Vec<
         if pids.iter().any(|pid| !access.table.iter().any(|r| r.pid == *pid)) {
             let _ = processes(access);
         }
-        let gpu = if pids.is_empty() { HashMap::new() } else { windows_gpu(access) };
+        let (gpu, adapter) = if pids.is_empty() { (HashMap::new(), -1) } else { windows_gpu(access) };
         let mut out = Vec::new();
         for &pid in pids {
             let Some(r) = access.table.iter().find(|r| r.pid == pid) else { continue };
             let mut categories = vec![Category { category: "private memory".into(), dirty: r.private.max(0), clean: 0, regions: 0 }];
-            if let Some(&(dedicated, shared)) = gpu.get(&pid) {
-                with_gpu(&mut categories, dedicated, shared);
+            if let Some(&figures) = gpu.get(&pid) {
+                with_windows_gpu(&mut categories, figures, adapter);
             }
             out.push((pid, r.name.clone(), categories));
         }
@@ -662,19 +662,60 @@ fn with_gpu(categories: &mut Vec<Category>, dedicated: i64, shared: i64) {
     categories.sort_by(|a, b| b.dirty.cmp(&a.dirty));
 }
 
-#[cfg(windows)]
-fn windows_gpu(access: &mut SystemAccess) -> HashMap<u32, (i64, i64)> {
-    let mut text = String::new();
-    access.windows.gpu(&mut text);
-    let mut out: HashMap<u32, (i64, i64)> = HashMap::new();
+/// Windows' GPU memory as categories of a footprint: what the process committed on the GPU (Total Committed, its own
+/// allocations: counted), then what it references there, dedicated and shared (Dedicated and Shared Usage), as detail
+/// only: clean, so not counted, since they include other processes' shared allocations and one allocation opened many
+/// times, and can pass the adapter's whole memory. Each is capped at the adapters' usage (`adapter`, dedicated and
+/// shared together; -1 when not read), its category saying so when it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn with_windows_gpu(categories: &mut Vec<Category>, (dedicated, shared, committed): (i64, i64, i64), adapter: i64) {
+    if committed > 0 {
+        categories.push(Category { category: "GPU memory (committed)".into(), dirty: committed, clean: 0, regions: 0 });
+    }
+    for (name, bytes) in [("GPU dedicated memory referenced", dedicated), ("GPU shared memory referenced", shared)] {
+        if bytes <= 0 {
+            continue;
+        }
+        let (bytes, category) = if adapter >= 0 && bytes > adapter {
+            (adapter, format!("{name} (capped at the adapters' usage)"))
+        } else {
+            (bytes, name.to_string())
+        };
+        categories.push(Category { category, dirty: 0, clean: bytes, regions: 0 });
+    }
+    categories.sort_by(|a, b| b.dirty.cmp(&a.dirty).then(b.clean.cmp(&a.clean)));
+}
+
+/// process_windows' `gpu_memory` lines: each process's (dedicated, shared, committed) bytes, and the adapters' usage
+/// together (dedicated and shared; -1 when the counters said nothing).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn gpu_memory_of(text: &str) -> (std::collections::HashMap<u32, (i64, i64, i64)>, i64) {
+    let mut out: std::collections::HashMap<u32, (i64, i64, i64)> = std::collections::HashMap::new();
+    let mut adapter = -1i64;
     for line in text.lines() {
         let mut w = line.split_whitespace();
-        let (Some(pid), Some(d), Some(s)) = (w.next().and_then(|v| v.parse::<u32>().ok()), w.next().and_then(|v| v.parse::<i64>().ok()), w.next().and_then(|v| v.parse::<i64>().ok())) else { continue };
+        let first = w.next().unwrap_or("");
+        let numbers: Vec<i64> = w.map(|v| v.parse::<i64>().unwrap_or(0).max(0)).collect();
+        if first == "adapter" {
+            if numbers.len() >= 2 {
+                adapter = adapter.max(0) + numbers[0] + numbers[1];
+            }
+            continue;
+        }
+        let (Ok(pid), [d, s, c, ..]) = (first.parse::<u32>(), numbers.as_slice()) else { continue };
         let e = out.entry(pid).or_default();
-        e.0 += d.max(0);
-        e.1 += s.max(0);
+        e.0 += d;
+        e.1 += s;
+        e.2 += c;
     }
-    out
+    (out, adapter)
+}
+
+#[cfg(windows)]
+fn windows_gpu(access: &mut SystemAccess) -> (HashMap<u32, (i64, i64, i64)>, i64) {
+    let mut text = String::new();
+    access.windows.gpu_memory(&mut text);
+    gpu_memory_of(&text)
 }
 
 /// Each process's footprint for the list, and the GPU's part of it for `gpu`'s (-1 for the others): Linux's
@@ -689,13 +730,15 @@ fn memory(access: &mut SystemAccess, all: &[u32], gpu: &[u32]) -> Vec<(u32, i64,
     #[cfg(windows)]
     {
         let _ = processes(access);
-        let by_gpu = windows_gpu(access);
+        let (by_gpu, _) = windows_gpu(access);
         let wanted: HashSet<u32> = gpu.iter().copied().collect();
         let mut out = Vec::new();
         for &pid in all {
             let Some(r) = access.table.iter().find(|r| r.pid == pid) else { continue };
-            let (d, s) = by_gpu.get(&pid).copied().unwrap_or((0, 0));
-            out.push((pid, r.private.max(0) + d + s, if wanted.contains(&pid) { d + s } else { -1 }, r.private_ws));
+            // (What it committed on the GPU, its own allocations: not Dedicated + Shared Usage, which count what it
+            // references, others' included, and can pass the adapter's memory: with_windows_gpu.)
+            let (_, _, committed) = by_gpu.get(&pid).copied().unwrap_or((0, 0, 0));
+            out.push((pid, r.private.max(0) + committed, if wanted.contains(&pid) { committed } else { -1 }, r.private_ws));
         }
         out
     }
@@ -1926,6 +1969,33 @@ Private_Dirty:         8 kB
         let answer = operate(&mut access, "clock", "").unwrap();
         assert!(answer.starts_with(r#"{"epochMs":"#) && answer.contains(r#","offsetMinutes":"#), "{answer}");
         assert!(crate::json::parse(&answer).is_some());
+    }
+
+    #[test]
+    fn windows_gpu_counts_what_a_process_committed_and_caps_what_it_references() {
+        // (Voicemod on the PC: 34 GB of Dedicated Usage referenced on a 16 GB card, 210 MB committed.)
+        let mb = 1024 * 1024;
+        let text = format!("40488 {} {} {}\n7 {} 0 {}\n7 0 0 {}\nadapter {} {}\nnot a line\n", 34_207 * mb, 29 * mb, 210 * mb, 5 * mb, 3 * mb, mb, 15_566 * mb, 100 * mb);
+        let (by_pid, adapter) = super::gpu_memory_of(&text);
+        assert_eq!(adapter, 15_666 * mb);
+        assert_eq!(by_pid[&40488], (34_207 * mb, 29 * mb, 210 * mb));
+        assert_eq!(by_pid[&7], (5 * mb, 0, 4 * mb), "a pid on two adapters, summed");
+        let mut categories = vec![Category { category: "private memory".into(), dirty: 971 * mb, clean: 0, regions: 0 }];
+        super::with_windows_gpu(&mut categories, by_pid[&40488], adapter);
+        let names: Vec<(&str, i64, i64)> = categories.iter().map(|c| (c.category.as_str(), c.dirty, c.clean)).collect();
+        assert_eq!(names, vec![
+            ("private memory", 971 * mb, 0),
+            ("GPU memory (committed)", 210 * mb, 0),
+            ("GPU dedicated memory referenced (capped at the adapters' usage)", 0, 15_666 * mb),
+            ("GPU shared memory referenced", 0, 29 * mb),
+        ]);
+        // (What the footprint counts, its dirty bytes: the process's own, 971 + 210 MB, not 35 GB.)
+        assert_eq!(categories.iter().map(|c| c.dirty).sum::<i64>(), 1181 * mb);
+        // (Without the adapters' counters, nothing is capped.)
+        let mut uncapped = Vec::new();
+        super::with_windows_gpu(&mut uncapped, (2 * mb, 0, 0), -1);
+        assert_eq!(uncapped[0].category, "GPU dedicated memory referenced");
+        assert_eq!(super::gpu_memory_of("").1, -1);
     }
 
     #[test]

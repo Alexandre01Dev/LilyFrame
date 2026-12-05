@@ -57,9 +57,12 @@ export fun labelOn(key: String, label: String, system: String): String {
 /// What a measure is on the system its figures come from (Options' `system`: "windows", "linux"; "" or another,
 /// macOS's words, the measures' own): std.system's memory is each system's own charge.
 export fun aboutOn(key: String, about: String, system: String): String {
+    if (key == "vram" && system == "windows") {
+        return "GPU memory each process committed, in MB: what it allocated itself (Total Committed). Not Task Manager's Dedicated and Shared GPU memory columns, which count every allocation a process references, other processes' shared ones and one opened many times included, so that one process can pass the card's whole memory: Scalpel shows them only in a process's detail, capped at what the adapters use.";
+    }
     if (key != "memory") { return about; }
     if (system == "windows") {
-        return "Commit charge, in MB: each process's private bytes (what Windows has promised it, in RAM or in the page file) plus the GPU memory it holds. More than In RAM now (Task Manager's Memory column), which counts only the private pages in RAM at this instant.";
+        return "Commit charge, in MB: each process's private bytes (what Windows has promised it, in RAM or in the page file) plus the GPU memory it committed. More than In RAM now (Task Manager's Memory column), which counts only the private pages in RAM at this instant.";
     }
     if (system == "linux") {
         return "Private memory, in MB: the pages each process wrote (private dirty, by smaps) plus its swap, and the GPU memory its DRM clients hold. Not RSS, which counts the pages it shares too.";
@@ -75,7 +78,7 @@ export fun aboutOn(key: String, about: String, system: String): String {
 export fun VRAM(): List<String> {
     const all: List<String> = [
         "Owned physical footprint (unmapped) (graphics)", "IOAccelerator", "IOAccelerator (graphics)", "IOSurface",
-        "GPU dedicated memory", "GPU shared memory", "graphics (GPU driver)"
+        "GPU dedicated memory", "GPU shared memory", "graphics (GPU driver)", "GPU memory (committed)"
     ];
     return all;
 }

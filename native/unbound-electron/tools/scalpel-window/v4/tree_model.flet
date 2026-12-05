@@ -49,7 +49,9 @@ export fun groupOf(category: String): String {
     for (word in graphics) {
         if (c.contains(word)) { return "graphics"; }
     }
-    if (c.startsWith("CG ") || c == "GPU dedicated memory" || c == "GPU shared memory") { return "graphics"; }
+    if (c.startsWith("CG ") || c == "GPU dedicated memory" || c == "GPU shared memory" || c == "GPU memory (committed)") { return "graphics"; }
+    // (Windows' GPU memory a process references, others' shared allocations included: clean, so never counted.)
+    if (c.startsWith("GPU dedicated memory referenced") || c.startsWith("GPU shared memory referenced")) { return "graphics"; }
     if (c.startsWith("__") || c.contains("dyld") || c == "OS Alloc Once" || c == "Kernel Alloc Once" || c == "library data") {
         return "code";
     }

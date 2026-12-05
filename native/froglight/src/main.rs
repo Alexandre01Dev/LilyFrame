@@ -3137,7 +3137,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
-            || remote_ui.as_ref().is_some_and(|r| r.pending());
+            || remote_ui.as_ref().is_some_and(|r| r.pending())
+            // (The window's buttons hovered, pressed or left: drawn at once, not on the next heartbeat.)
+            || app_chrome.buttons_changed(e, window, &view);
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)

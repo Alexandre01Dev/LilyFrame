@@ -6,6 +6,7 @@
 include model as m;
 include trees_model as tm;
 include tree_model as tt;
+include hardware as hw;
 include history as sh;
 // (Records by their names: the C backend has no `alias.Record?`.)
 import model.{Model, Slot, Options};
@@ -5372,4 +5373,22 @@ fun testWindowsOpensOnInRamNow() {
     var mac = m.initial(opts("en", 1796310000000));
     mac = m.addPane(mac, null);
     eqS(m.paneOf(mac, 1).measure, "memory");
+}
+
+/// Windows' GPU memory: what a process committed counts (Total Committed); what it references (Dedicated and Shared
+/// Usage, which a process leaking shared handles took past the card's memory: Voicemod's 34 GB on a 16 GB card) is
+/// clean detail, never counted, already capped by std.system.
+fun testWindowsGpuMemoryIsWhatAProcessCommitted() {
+    const mb = 1048576;
+    const groups: List<Int> = [0, 0, 0, 210 * mb, 0, 0, 0, 0, 971 * mb];
+    const p = SampleProcess(pid: 40488, role: "main", label: "voicemod", footprint: 1181 * mb, groups: gm(groups), categories: [
+        Category(category: "private memory", dirty: 971 * mb, clean: 0, regions: 0),
+        Category(category: "GPU memory (committed)", dirty: 210 * mb, clean: 0, regions: 0),
+        Category(category: "GPU dedicated memory referenced (capped at the adapters' usage)", dirty: 0, clean: 15666 * mb, regions: 0),
+        Category(category: "GPU shared memory referenced", dirty: 0, clean: 29 * mb, regions: 0)
+    ], hardware: null, ram: null);
+    eqF(tt.valueOf("vram", p), Float(210 * mb));
+    eqF(tt.valueOf("memory", p), Float(1181 * mb));
+    assert(hw.aboutOn("vram", "x", "windows").contains("Total Committed"), "says what it counts");
+    eqS(hw.aboutOn("vram", "x", ""), "x");
 }
