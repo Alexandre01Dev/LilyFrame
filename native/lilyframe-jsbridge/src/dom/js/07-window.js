@@ -138,7 +138,7 @@
   let portPoll = () => {};
   let portsPending = () => false;
   // When the host should come back for its workers' messages, when nothing wakes it (0865-workers.js).
-  let workersDue = () => Infinity;
+  let workersDue = (_now) => Infinity;
   let sendNative = null, closeNative = null;
   function nextDue() {
     let due = tasks.length || portsPending() ? clock : Infinity;

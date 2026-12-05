@@ -8,7 +8,7 @@
 
   // An animation's record to the host ({o:'anim', k:'set'|'state'|'cancel', …}), and the node id of the element it
   // targets for a `set` (0 otherwise): false when the element is not in this realm's document yet (sent later).
-  let hostAnimation = () => false;
+  let hostAnimation = (_id, _record) => false;
 
   const NativePromise = Promise;
   const promiseThen = Promise.prototype.then;

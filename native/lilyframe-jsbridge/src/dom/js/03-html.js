@@ -477,7 +477,7 @@
 
   // ---- HTMLElement. ----
 
-  let constructCustom = () => { throw new TypeError('Illegal constructor'); };
+  let constructCustom = (_self, _newTarget) => { throw new TypeError('Illegal constructor'); };
   class HTMLElement extends Element {
     constructor() {
       allowConstruct++;
@@ -740,7 +740,7 @@
     if (!['button', 'input', 'select', 'textarea', 'fieldset', 'optgroup', 'option'].includes(local) && !formAssociatedCustom(id)) return false;
     return N.matches(id, ':disabled') === true;
   }
-  let formAssociatedCustom = () => false;
+  let formAssociatedCustom = (_id) => false;
   const INPUT_TYPES = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local',
     'number', 'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   const inputType = (id) => {
@@ -1079,7 +1079,7 @@
     // A style element a streaming parse has open has no sheet yet.
     Object.defineProperty(c.prototype, 'sheet', { get() { return streamOpenStyles.has(this[ID]) ? null : sheetOf(this[ID]); }, configurable: true });
   });
-  let sheetOf = () => null;
+  let sheetOf = (_id) => null;
   const streamOpenStyles = new Set();
   iface('HTMLBodyElement', 'body', (c) => reflect(c, 'text link vLink:s:vlink aLink:s:alink bgColor:s:bgcolor background'));
   iface('HTMLHeadingElement', 'h1 h2 h3 h4 h5 h6', (c) => reflect(c, 'align'));
@@ -2304,12 +2304,12 @@
   }
 
   // The prototype a node's wrapper gets.
-  let customPrototype = () => null;
+  let customPrototype = (_id) => null;
   function elementPrototype(id) {
     switch (N.ns(id)) {
       case 1: {
         const local = N.string(id, 0);
-        const custom = customPrototype(id, local);
+        const custom = customPrototype(id);
         if (custom) return custom;
         const known = HTML_INTERFACES[local];
         if (known) return known.prototype;

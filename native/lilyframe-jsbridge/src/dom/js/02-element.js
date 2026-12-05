@@ -597,7 +597,7 @@
   const scriptless = (doc) => doc !== 0 && doc !== undefined && scriptlessDocuments.has(doc);
   // The scripting flag of a parse into doc: on only for a document with a browsing context (the page's, a frame's),
   // that may run scripts.
-  let isFrameDocument = () => false;
+  let isFrameDocument = (_doc) => false;
   const noScripting = (doc) => (!scriptless(doc) && (doc === N.main() || isFrameDocument(doc)) ? 0 : 1);
   // The HTML fragment parsing algorithm (native), its scripts marked already started so they do not run.
   function parseHtmlFragment(context, html) {
@@ -815,7 +815,7 @@
     get styleSheets() { return []; }
     getElementById(id) { return DocumentFragment.prototype.getElementById.call(this, id); }
   }
-  let retargetedActive = () => null;
+  let retargetedActive = (_root) => null;
   let adoptedSheetsChanged = () => {};
 
   // Slots (named assignment; manual assignment through slot.assign()).

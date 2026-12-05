@@ -113,7 +113,7 @@
     G[name] = cls;
     return cls;
   }
-  let isFrameWindow = () => false;
+  let isFrameWindow = (_value) => false;
   function convertNumber(v, key) {
     const n = Number(v);
     if (['detail', 'button', 'buttons', 'location', 'charCode', 'keyCode', 'which', 'pointerId', 'deltaMode', 'lineno', 'colno', 'twist', 'tiltX', 'tiltY'].includes(key)) return n | 0;
