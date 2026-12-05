@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const corpus = process.argv[2];
 const entities = JSON.parse(readFileSync(join(corpus, 'whatwg', 'entities.json'), 'utf8'));
-const names = Object.keys(entities).map((n) => n.slice(1)).sort();
+const names = Object.keys(entities).map((n) => n.slice(1)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const escape = (s) => [...s].map((c) => `\\u{${c.codePointAt(0).toString(16)}}`).join('');
 const lines = names.map((n) => `    ("${n}", "${escape(entities['&' + n].characters)}"),`);
 const out = `// The HTML named character references, from WHATWG's entities.json (html.spec.whatwg.org/entities.json; the HTML

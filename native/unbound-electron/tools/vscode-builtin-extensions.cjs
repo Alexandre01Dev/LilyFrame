@@ -161,7 +161,7 @@ async function build(vsc, root, { node = process.execPath, jobs = 4, log = () =>
   else if (stat) fs.renameSync(target, old);
   fs.renameSync(fresh, target);
   fs.rmSync(old, { recursive: true, force: true });
-  for (const list of [result.bundled, result.linked, result.skipped]) list.sort();
+  for (const list of [result.bundled, result.linked, result.skipped]) list.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return result;
 }
 

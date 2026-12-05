@@ -1,60 +1,9 @@
 //! Numbers as .NET reads and writes them with the invariant culture, so the port reads values and writes strings
 //! exactly as the C# compiler does.
 
-/// `double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture)`: white space around, a sign, digits with
-/// one decimal point, an exponent; `Infinity`, `-Infinity`, `NaN` and `∞` as .NET spells them.
-pub fn parse_double(s: &str) -> Option<f64> {
-    let t = s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r'));
-    if t.is_empty() {
-        return None;
-    }
-    let b = t.as_bytes();
-    let (sign, body) = match b[0] {
-        b'+' => (1.0, &t[1..]),
-        b'-' => (-1.0, &t[1..]),
-        _ => (1.0, t),
-    };
-    match body {
-        "Infinity" | "∞" => return Some(sign * f64::INFINITY),
-        "NaN" => return Some(f64::NAN),
-        _ => {}
-    }
-    let bb = body.as_bytes();
-    let mut i = 0;
-    let mut digits = 0;
-    while i < bb.len() && bb[i].is_ascii_digit() {
-        i += 1;
-        digits += 1;
-    }
-    if i < bb.len() && bb[i] == b'.' {
-        i += 1;
-        while i < bb.len() && bb[i].is_ascii_digit() {
-            i += 1;
-            digits += 1;
-        }
-    }
-    if digits == 0 {
-        return None;
-    }
-    if i < bb.len() && (bb[i] == b'e' || bb[i] == b'E') {
-        let mut k = i + 1;
-        if k < bb.len() && (bb[k] == b'+' || bb[k] == b'-') {
-            k += 1;
-        }
-        let e = k;
-        while k < bb.len() && bb[k].is_ascii_digit() {
-            k += 1;
-        }
-        if k == e {
-            return None;
-        }
-        i = k;
-    }
-    if i != bb.len() {
-        return None;
-    }
-    body.parse::<f64>().ok().map(|v| sign * v)
-}
+/// `double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture)`: the reader the CSS colours read their
+/// numbers with (native/lilyframe-css-color).
+pub use lilyframe_css_color::parse_double;
 
 /// `int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture)`.
 pub fn parse_int(s: &str) -> Option<i32> {

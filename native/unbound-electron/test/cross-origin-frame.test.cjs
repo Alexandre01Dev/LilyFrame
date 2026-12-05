@@ -13,44 +13,11 @@
 // local servers are used.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const path = require('node:path');
-const { spawn } = require('node:child_process');
-const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
-
-const ROOT = path.join(__dirname, '..');
-
-const built = (() => {
-  try {
-    return !!(froglightPath() && enginePath() && bridgePath());
-  } catch {
-    return false;
-  }
-})();
+const { appReport, built } = require('./helpers.cjs');
 
 /** The fixture app's `FRAMES` report; `env` added to its environment. */
-async function framesReport(env) {
-  const app = path.join(__dirname, 'fixtures', 'cross-origin-frame');
-  const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), app], {
-    env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '["--hidden"]', ...env },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let out = '';
-  let err = '';
-  child.stdout.on('data', (d) => (out += d));
-  child.stderr.on('data', (d) => (err += d));
-  const code = await new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve('timeout');
-    }, 80000);
-    child.on('exit', (c) => {
-      clearTimeout(timer);
-      resolve(c);
-    });
-  });
-  const line = out.split('\n').find((l) => l.startsWith('FRAMES '));
-  assert.ok(line, `no report (exit ${code})\n${out}\n${err.slice(-4000)}`);
-  return JSON.parse(line.slice('FRAMES '.length));
+function framesReport(env) {
+  return appReport('cross-origin-frame', 'FRAMES', env);
 }
 
 function assertFrames(report) {

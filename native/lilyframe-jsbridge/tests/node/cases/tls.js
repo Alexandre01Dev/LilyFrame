@@ -150,7 +150,7 @@ function talk(port, options, say = 'hello') {
       c.on('close', () => {
         ended.push('client close');
         setTimeout(() => {
-          console.log('events', JSON.stringify(ended.sort()), 'raw destroyed', raw.destroyed);
+          console.log('events', JSON.stringify(ended.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))), 'raw destroyed', raw.destroyed);
           resolve();
         }, 50);
       });
@@ -213,4 +213,4 @@ function talk(port, options, say = 'hello') {
   const out = {};
   tls.convertALPNProtocols(['h2', 'http/1.1'], out);
   console.log('convertALPNProtocols', JSON.stringify([...out.ALPNProtocols]));
-})();
+})().catch((e) => { console.error(e); process.exitCode = 1; });

@@ -7,20 +7,9 @@ use super::*;
 use crate::flex::Position;
 use crate::retained::{PaintCommand, ScrollState};
 
-fn length(value: Option<f64>) -> Length {
-    value.map_or(Length::Auto, Length::Points)
-}
-
-/// A block of the given content size (`None`: automatic).
+/// A block of the given content size (`None`: automatic), inked.
 fn block(width: Option<f64>, height: Option<f64>) -> Style {
-    let mut style = sized(0.0, 0.0);
-    style.layout.display = Display::Block;
-    style.layout.position = Position::Static;
-    style.layout.box_sizing = BoxSizing::ContentBox;
-    style.layout.shrink = 1.0;
-    style.layout.align_items = Align::Normal;
-    style.layout.width = length(width);
-    style.layout.height = length(height);
+    let mut style = block_of(width, height);
     style.rgba = INK;
     style
 }

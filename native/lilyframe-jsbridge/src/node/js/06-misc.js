@@ -83,7 +83,7 @@
               }
             } catch (e) { this.destroy(e); } finally { reading = false; }
           };
-          next();
+          next().catch((e) => this.destroy(e));
         },
         destroy(err, cb) {
           Promise.resolve(typeof it.return === 'function' ? it.return() : undefined).then(() => cb(err), cb);
@@ -401,7 +401,7 @@
       createInterface: (...a) => {
         const i = new Interface(...a);
         const q = i.question.bind(i);
-        i.question = (query) => new Promise((resolve) => q(query, resolve));
+        i.question = (query) => new Promise((resolve) => q(query, resolve)); // NOSONAR: readline/promises' question returns a promise, as Node's
         return i;
       },
     };

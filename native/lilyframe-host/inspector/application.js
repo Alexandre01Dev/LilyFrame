@@ -97,7 +97,7 @@
       renderSide();
       return;
     }
-    go(at);
+    go(at).catch(I.fail);
   });
 
   async function go(at) {
@@ -132,7 +132,7 @@
     let u;
     try { u = await rpc('storage.usage'); } catch (e) { main.innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
     app.usage = u;
-    if (app.databases === null && u.indexedDB) loadDatabases();
+    if (app.databases === null && u.indexedDB) loadDatabases().catch(I.fail);
     const parts = [['local', '#f2c65c'], ['session', '#6fd3f5'], ['cookies', '#ffb27a']];
     const total = parts.reduce((n, [k]) => n + ((u.usage[k] && u.usage[k].bytes) || 0), 0);
     const bar = total ? parts.map(([k, c]) => {
@@ -167,7 +167,7 @@
       app.databases = null;
       I.toast('Site data cleared');
       await loadDatabases();
-      overview();
+      await overview();
     } catch (e) { I.fail(e); }
   }
 
@@ -216,7 +216,7 @@
       $('#app-add').addEventListener('click', () => addEntry(kind));
       $('#app-del').addEventListener('click', () => removeEntry(kind, app.selected));
       K.armed($('#app-clear'), async () => {
-        try { await rpc('storage.clear', { kind }); area(kind); } catch (e) { I.fail(e); }
+        try { await rpc('storage.clear', { kind }); await area(kind); } catch (e) { I.fail(e); }
       });
       const grid = $('#app-grid');
       grid.addEventListener('click', (e) => {
@@ -233,7 +233,7 @@
       });
       grid.addEventListener('keydown', (e) => {
         if (e.target.closest('input')) return;
-        if ((e.key === 'Delete' || e.key === 'Backspace') && app.selected !== null) { e.preventDefault(); removeEntry(kind, app.selected); }
+        if ((e.key === 'Delete' || e.key === 'Backspace') && app.selected !== null) { e.preventDefault(); removeEntry(kind, app.selected).catch(I.fail); }
         else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
           const list = visibleItems();
@@ -310,16 +310,16 @@
           else await rpc('storage.set', { kind, key: item.key, value: v });
           app.selected = which === 'key' ? v : item.key;
         } catch (e) { I.fail(e); }
-        area(kind);
+        await area(kind);
       } else renderItems();
     };
     input.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-      if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+      if (e.key === 'Enter') { e.preventDefault(); finish(true).catch(I.fail); }
+      if (e.key === 'Escape') { e.preventDefault(); finish(false).catch(I.fail); }
       if (e.key === 'Tab' && which === 'key') {
         e.preventDefault();
-        finish(true);
+        finish(true).catch(I.fail);
       }
     });
     input.addEventListener('blur', () => finish(true));
@@ -345,7 +345,7 @@
       await rpc('storage.remove', { kind, key });
       const next = list[at + 1] || list[at - 1];
       app.selected = next ? next.key : null;
-      area(kind);
+      await area(kind);
     } catch (e) { I.fail(e); }
   }
 
@@ -384,7 +384,7 @@
         await idb({ action: 'delete', db: name });
         I.toast(`${name} deleted`);
         await loadDatabases();
-        go('idb');
+        await go('idb');
       } catch (e) { I.fail(e); }
     });
   }
@@ -414,11 +414,11 @@
         <div class="app-preview" id="app-preview"></div>`;
       K.splitter($('#app-hsplit'), $('#app-preview'), { axis: 'y', min: 60, max: 0.7, invert: true, pref: 'appPreview' });
       $('#idb-refresh').addEventListener('click', () => entries(db, store));
-      $('#idb-prev').addEventListener('click', () => { app.page.offset = Math.max(0, app.page.offset - app.page.limit); entries(db, store); });
-      $('#idb-next').addEventListener('click', () => { app.page.offset += app.page.limit; entries(db, store); });
+      $('#idb-prev').addEventListener('click', () => { app.page.offset = Math.max(0, app.page.offset - app.page.limit); entries(db, store).catch(I.fail); });
+      $('#idb-next').addEventListener('click', () => { app.page.offset += app.page.limit; entries(db, store).catch(I.fail); });
       $('#idb-del').addEventListener('click', () => deleteEntry(db, store));
       K.armed($('#idb-clear'), async () => {
-        try { await idb({ action: 'clear', db, store }); app.page.offset = 0; entries(db, store); loadDatabases(); } catch (e) { I.fail(e); }
+        try { await idb({ action: 'clear', db, store }); app.page.offset = 0; await Promise.all([entries(db, store), loadDatabases()]); } catch (e) { I.fail(e); }
       });
       const grid = $('#idb-grid');
       grid.addEventListener('click', (e) => {
@@ -428,7 +428,7 @@
         renderEntries();
       });
       grid.addEventListener('keydown', (e) => {
-        if ((e.key === 'Delete' || e.key === 'Backspace') && app.selected !== null) { e.preventDefault(); deleteEntry(db, store); }
+        if ((e.key === 'Delete' || e.key === 'Backspace') && app.selected !== null) { e.preventDefault(); deleteEntry(db, store).catch(I.fail); }
         else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
           const n = app.page.rows.length;
@@ -478,20 +478,19 @@
     if (!r) return;
     try {
       await idb({ action: 'deleteEntry', db, store, key: r.primaryKey });
-      entries(db, store);
-      loadDatabases();
+      await Promise.all([entries(db, store), loadDatabases()]);
     } catch (e) { I.fail(e); }
   }
 
   I.on('view', ({ view }) => {
     if (view !== 'application') return;
     renderSide();
-    show();
+    show().catch(I.fail);
   });
 
   I.on('hello', () => {
     if (!I.has('storage')) return;
     if (typeof I.prefs.appAt === 'string') app.at = I.prefs.appAt;
-    if (I.view === 'application') { renderSide(); show(); }
+    if (I.view === 'application') { renderSide(); show().catch(I.fail); }
   });
 })();

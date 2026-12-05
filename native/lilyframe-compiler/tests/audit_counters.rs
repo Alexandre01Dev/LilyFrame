@@ -4,46 +4,20 @@
 //! whole (as the host does) and the run goes on from that page. After each step the records must match a fresh
 //! compile of the same DOM in the same states.
 
-use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
-use lilyframe_compiler::html::{self, Dom, Element, ElementId, DOCUMENT};
-use lilyframe_compiler::record::record;
-use std::collections::HashMap;
+use lilyframe_compiler::compiler::{compile_dom, CompiledPage, DomChanges};
+use lilyframe_compiler::html::{self, ElementId, DOCUMENT};
+
+#[path = "support/in_place.rs"]
+mod in_place;
+use in_place::{element, id, options, records};
 
 const WHY: &str = "a counter's value shown for the first time";
-
-fn options() -> CompileOptions {
-    CompileOptions { color_scheme_dark: Some(false), ..lilyframe_compiler::site::desktop_options(800.0, 600.0) }
-}
-
-fn records(page: &CompiledPage) -> Vec<Vec<u8>> {
-    let root = page.root.expect("compiled");
-    let order = page.tree.descendants_and_self(root);
-    let index: HashMap<_, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-    order.iter().map(|&n| record(&page.tree, n, &index)).collect()
-}
 
 fn page_of(css: &str, body: &str) -> CompiledPage {
     let text = format!("<!doctype html><html><head><style>p:hover {{ color: red }} {css}</style></head><body>{body}</body></html>");
     let page = compile_dom(html::parse_with(&text, false, true), options());
     assert!(page.has_states());
     page
-}
-
-fn id(dom: &Dom, name: &str) -> ElementId {
-    dom.find_by_id(DOCUMENT, name).unwrap_or_else(|| panic!("#{name}"))
-}
-
-fn element(dom: &mut Dom, tag: &str, attrs: &[(&str, &str)], text: Option<&str>) -> ElementId {
-    let mut e = Element::new(tag);
-    for (k, v) in attrs {
-        e.set_attr(k, v.to_string());
-    }
-    let e = dom.create(e);
-    if let Some(t) = text {
-        let t = dom.create(Element { tag: "#text".into(), text: Some(t.into()), ..Default::default() });
-        dom.add(e, t);
-    }
-    e
 }
 
 fn parents(list: &[ElementId]) -> DomChanges {

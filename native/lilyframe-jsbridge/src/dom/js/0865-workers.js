@@ -726,7 +726,7 @@
           }
         });
         for (const type of ['message', 'messageerror']) {
-          Object.defineProperty(G, 'on' + type, { get: () => handlerOf(scope, type), set: (v) => setHandler(scope, type, v), configurable: true });
+          Object.defineProperty(G, 'on' + type, { get: () => handlerOf(scope, type), set: (v) => { setHandler(scope, type, v); }, configurable: true });
         }
         // Its uncaught errors are told to its Worker too (an error event there) once its own error event is dispatched,
         // unless a handler of its canceled it (05-events.js's reportException, as Blink's

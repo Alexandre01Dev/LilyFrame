@@ -8,7 +8,7 @@ let changed = () => {};
 ipcRenderer.on('port', (event, name) => {
   const [port] = event.ports;
   if (name === 'page') {
-    window.postMessage({ unprompted: 'port' }, '*', [port]);
+    window.postMessage({ unprompted: 'port' }, '/', [port]);
     return;
   }
   port.onmessage = (e) => {

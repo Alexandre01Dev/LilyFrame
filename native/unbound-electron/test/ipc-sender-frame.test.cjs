@@ -8,18 +8,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { probe } = require('./helpers.cjs');
 
-const REGISTER = path.join(__dirname, '..', 'lib', 'register.cjs');
 const CODEC = path.join(__dirname, '..', 'lib', 'codec.cjs');
-
-/** `body` run in a main process of its own (no window is loaded, so no FrogLight starts). */
-function probe(body) {
-  const script = `require(${JSON.stringify(REGISTER)}).register({ kind: 'main' });
-process.emitWarning = () => {};
-(async () => { ${body} })().then((out) => { process.stdout.write(JSON.stringify(out)); process.exit(0); }, (e) => { process.stdout.write(JSON.stringify({ error: String(e && e.stack || e) })); process.exit(0); });`;
-  return JSON.parse(execFileSync(process.execPath, ['--input-type=commonjs', '-e', script], { encoding: 'utf8', timeout: 20000 }));
-}
 
 test('an IPC event’s frame id names its sender frame, in webFrameMain.fromId too, for every page and not only the first', () => {
   const out = probe(`

@@ -1409,7 +1409,7 @@
     const previous = connectedSteps;
     connectedSteps = (id) => {
       previous(id);
-      if (parsing && N.hostId(id) !== N.hostId(id)) parseInsertedByScript.push(id);
+      if (parsing && Number.isNaN(N.hostId(id))) parseInsertedByScript.push(id);
     };
   }
   documentWrite = (doc, text) => {
@@ -1634,7 +1634,7 @@
       get items() {
         const list = [...items].map(([type, value]) => ({
           kind: 'string', type,
-          getAsString(callback) { if (typeof callback === 'function') Promise.resolve().then(() => callback(value)); },
+          getAsString(callback) { if (typeof callback === 'function') Promise.resolve().then(() => callback(value)).catch(reportException); },
           getAsFile() { return null; },
           webkitGetAsEntry() { return null; },
         }));

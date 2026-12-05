@@ -19,4 +19,7 @@ import('electron').then((ns) => {
 }).then((ns) => {
   out.esmSubpath = ns.default === electron;
   process.stdout.write(JSON.stringify(out));
+}).catch((e) => {
+  out.error = e.message;
+  process.stdout.write(JSON.stringify(out));
 });

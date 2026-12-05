@@ -3,69 +3,15 @@
 //! (`View::adopt`, `View::adopted`) follows its nodes to their new places (`View::rebase`). Needs Windows' fonts.
 
 use lilyframe_host::draw::{DrawList, Rect};
-use lilyframe_host::json::{self, Json};
-use lilyframe_host::scrollbar::Textures;
-use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
+use lilyframe_host::json;
+use lilyframe_host::view::ViewOptions;
 
-#[derive(Default)]
-struct FakeHost;
-
-impl Textures for FakeHost {
-    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
-        make();
-        1
-    }
-}
-
-impl Host for FakeHost {
-    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
-        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
-    }
-    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
-        None
-    }
-    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
-        None
-    }
-    fn has_image(&self, _: &str) -> bool {
-        false
-    }
-    fn is_svg(&self, _: &str) -> bool {
-        false
-    }
-    fn clipboard_set(&mut self, _: &str) {}
-    fn clipboard_get(&mut self) -> Option<String> {
-        None
-    }
-}
-
-/// A world that answers as the JS bridge would: its mutation records are the ones given, one batch per call.
-struct FakeWorld {
-    batches: Vec<String>,
-}
-
-impl lilyframe_host::scripts::JsWorld for FakeWorld {
-    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
-        Ok(if name == "__lily_mutations" { self.batches.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
-    }
-    fn run_jobs(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-    fn load_bytecode(&mut self, _: &[u8]) -> bool {
-        true
-    }
-}
-
-/// The JS id of the element with this id attribute in the DOM the scripts were given.
-fn js_id(tree: &Json, id: &str) -> i32 {
-    fn walk(n: &Json, id: &str) -> Option<i32> {
-        if n.get("a").and_then(|a| a.get("id")).and_then(Json::str) == Some(id) {
-            return n.get("i").and_then(Json::int).map(|v| v as i32);
-        }
-        n.get("c").map(Json::array).unwrap_or(&[]).iter().find_map(|c| walk(c, id))
-    }
-    walk(tree, id).unwrap_or_else(|| panic!("#{id}"))
-}
+#[path = "support/fake_host.rs"]
+mod fake_host;
+use fake_host::FakeHost;
+#[path = "support/mutation_world.rs"]
+mod mutation_world;
+use mutation_world::{FakeWorld, js_id};
 
 fn draw(view: &mut lilyframe_host::view::View) -> Vec<lilyframe_host::draw::Item> {
     let mut list = DrawList::new();

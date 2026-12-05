@@ -5,6 +5,6 @@ console.log(path.join('/a', 'b', '../c'), fs.existsSync(__filename), os.homedir(
 setTimeout(() => console.log('timer'), 10);
 setImmediate(() => console.log('immediate'));
 process.nextTick(() => console.log('tick'));
-Promise.resolve().then(() => console.log('micro'));
+Promise.resolve().then(() => console.log('micro')).catch((e) => console.error(e));
 fs.readFile(__filename, 'utf8', (e, t) => console.log('readFile', e, t.length > 10));
 console.log(util.format('%s=%d %j', 'x', 42, { y: 1 }), Buffer.from('héllo').toString('base64'));

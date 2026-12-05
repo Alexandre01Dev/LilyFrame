@@ -19,6 +19,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { makeExecutable } = require('../lib/file-mode.cjs');
 
 const PROFILES = ['en', 'lean'];
 /** The trees under the data's root, each with its own locales and res_index. */
@@ -273,7 +274,7 @@ function slim(options) {
     const out = path.join(scratch, 'out.dylib');
     link(dat, symbol, id, out, scratch);
     fs.copyFileSync(out, options.out);
-    fs.chmodSync(options.out, 0o755);
+    makeExecutable(options.out);
     if (options.keep) fs.writeFileSync(options.keep, `${kept.join('\n')}\n`);
     return { items: items.length, kept: kept.length, before: fs.statSync(options.in).size, after: fs.statSync(options.out).size, data: fs.statSync(dat).size };
   } finally {

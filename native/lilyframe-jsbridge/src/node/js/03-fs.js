@@ -247,7 +247,7 @@
       if (o.force !== false || !lf.fs('exists', dest)) lf.fs('copyFile', src, dest, 0);
     }
   }
-  const timeOf = (t) => (t instanceof Date ? t.getTime() / 1000 : typeof t === 'string' ? Number(t) : Number(t));
+  const timeOf = (t) => (t instanceof Date ? t.getTime() / 1000 : Number(t));
   function realpathSync(p, o) {
     const r = lf.fs('realpath', toPath(p));
     return encodingOf(o, 'utf8') === 'buffer' ? Buffer.from(r) : r;

@@ -113,7 +113,7 @@
     G[name] = cls;
     return cls;
   }
-  let isFrameWindow = () => false;
+  let isFrameWindow = (_value) => false;
   function convertNumber(v, key) {
     const n = Number(v);
     if (['detail', 'button', 'buttons', 'location', 'charCode', 'keyCode', 'which', 'pointerId', 'deltaMode', 'lineno', 'colno', 'twist', 'tiltX', 'tiltY'].includes(key)) return n | 0;
@@ -689,9 +689,9 @@
     if (scriptless(doc)) return null;
     const args = target === G && type === 'error' ? 'event, source, lineno, colno, error' : N.ns(id ?? 0) === 2 ? 'evt' : 'event';
     try {
-      const factory = Function('__document', '__form', '__element',
+      const factory = Function('__document', '__form', '__element', // NOSONAR: HTML's inline event handler (on<type> attribute) is the page's own script, compiled as the standard says
         `with (__document) { with (__form) { with (__element) { return function on${type}(${args}) {\n${body}\n}; } } }`);
-      return factory(wrap(doc) || {}, form ? wrap(form) : {}, id !== undefined && N.kind(id) === 1 ? wrap(id) : {});
+      return factory(wrap(doc) || {}, form ? wrap(form) : {}, id !== undefined && N.kind(id) === 1 ? wrap(id) : {}); // NOSONAR: builds the page's handler function (its scopes), it does not run it
     } catch (e) {
       reportException(e);
       return null;

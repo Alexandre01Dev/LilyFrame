@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { makeExecutable } = require('./file-mode.cjs');
 
 const REPO = path.resolve(__dirname, '..', '..', '..');
 /** unbound-electron's own folder: the package's root once installed (`.frog/packages/unbound_electron`). */
@@ -72,7 +73,7 @@ function executable(file) {
   try {
     fs.accessSync(file, fs.constants.X_OK);
   } catch {
-    fs.chmodSync(file, 0o755);
+    makeExecutable(file);
   }
   return file;
 }

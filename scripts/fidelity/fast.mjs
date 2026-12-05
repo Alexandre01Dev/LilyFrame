@@ -155,7 +155,7 @@ for (const p of pages) {
 shots.sort((a, b) => b.cost - a.cost);
 const plans = Array.from({ length: Math.min(workers, shots.length) }, () => ({ lines: [], cost: 0 }));
 for (const s of shots) {
-  const lightest = plans.reduce((a, b) => (b.cost < a.cost ? b : a));
+  const lightest = plans.reduce((a, b) => (b.cost < a.cost ? b : a), plans[0]);
   lightest.lines.push(s.line);
   lightest.cost += s.cost;
 }
@@ -202,7 +202,7 @@ for (const [key, list] of Object.entries(results)) {
 if (flag('--boxes')) fs.writeFileSync(flag('--boxes'), JSON.stringify(boxes, null, 1));
 const out = flag('--out');
 if (out) fs.writeFileSync(out, JSON.stringify(table, null, 1));
-const keys = Object.keys(table).sort();
+const keys = Object.keys(table).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 for (const suite of config.suites) {
   const ks = keys.filter((k) => k.startsWith(suite.name + '/'));
   if (!ks.length) continue;

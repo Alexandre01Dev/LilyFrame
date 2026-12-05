@@ -243,8 +243,7 @@
       return wrap(createElementFor(doc, ns, localName, is, true));
     }
     createElementNS(namespace, qualifiedName, options) {
-      const { namespace: ns, prefix, local } = validateAndExtract(namespace, qualifiedName, true);
-      void prefix, local;
+      const { namespace: ns } = validateAndExtract(namespace, qualifiedName, true);
       const is = typeof options === 'string' ? options : options && options.is !== undefined ? String(options.is) : null;
       return wrap(createElementFor(this[ID], ns ?? '', String(qualifiedName), is));
     }
@@ -266,7 +265,7 @@
       return wrap(N.createText(this[ID], 7, data, target));
     }
     importNode(node, options) {
-      const deep = typeof options === 'boolean' ? options : !!(options && options.deep !== undefined ? options.deep : options === undefined ? false : false);
+      const deep = typeof options === 'boolean' ? options : !!(options && options.deep !== undefined ? options.deep : false);
       if (node instanceof Attr) {
         const s = attrState.get(node);
         return makeAttr(0, s.ns, s.prefix, s.local, node.value, this[ID]);
@@ -471,7 +470,7 @@
     return cachedCollection(doc, '\u0004all', () => liveList(HTMLCollection.prototype, () => N.elements(doc, 0, '')));
   }
   // document.write while the page is read: the markup goes in after the running script; later, it replaces nothing.
-  let documentWrite = (doc, text) => { void doc, text; };
+  let documentWrite = (_doc, _text) => {}; // (09-host.js gives it its body.)
   const fontFaceSet = {
     ready: Promise.resolve(), status: 'loaded', size: 0, check: () => true, load: () => Promise.resolve([]), add() {}, delete() {}, clear() {},
     forEach() {}, has: () => false, addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {},

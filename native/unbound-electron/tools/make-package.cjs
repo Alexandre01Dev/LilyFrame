@@ -38,6 +38,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { froglightPath, enginePath, bridgePath, platform, filesFor } = require('../lib/froglight.cjs');
+const { makeExecutable } = require('../lib/file-mode.cjs');
 const slimIcu = require('./slim-icu.cjs');
 const { bridgeProblem, bridgeStampCheck } = require('../lib/bridge-check.cjs');
 
@@ -99,7 +100,7 @@ function copyRuntime(out, version) {
   fs.mkdirSync(path.join(out, 'cli'));
   for (const name of LAUNCHERS) {
     fs.copyFileSync(path.join(ROOT, 'bin', name), path.join(out, 'cli', name));
-    fs.chmodSync(path.join(out, 'cli', name), 0o755);
+    makeExecutable(path.join(out, 'cli', name));
   }
   fs.copyFileSync(path.join(ROOT, 'package', 'README.md'), path.join(out, 'README.md'));
   if (fs.existsSync(path.join(REPO, 'LICENSE'))) fs.copyFileSync(path.join(REPO, 'LICENSE'), path.join(out, 'LICENSE'));
@@ -185,7 +186,7 @@ function bundleMacLibraries(folder, sources) {
         const from = resolveDep(dep, sources.get(file));
         if (!from) throw new Error(`${path.basename(file)} links ${dep}, which is not on this machine`);
         fs.copyFileSync(from, target);
-        fs.chmodSync(target, 0o755);
+        makeExecutable(target);
         sources.set(target, from);
         run('install_name_tool', ['-id', wanted, target]);
         changed.add(target);
@@ -263,7 +264,7 @@ function addPlatform(out, rid, given, { bundle = false, strip = false, icu = 'fu
     if (!fs.existsSync(from)) throw new Error(`${rid}: ${kind} ${from} does not exist`);
     const to = path.join(folder, names[kind] || path.basename(from));
     fs.copyFileSync(from, to);
-    fs.chmodSync(to, 0o755);
+    makeExecutable(to);
     sources.set(to, fs.realpathSync(from));
   }
   if (!fs.existsSync(path.join(folder, names.froglight))) throw new Error(`${rid}: no FrogLight (${names.froglight})`);

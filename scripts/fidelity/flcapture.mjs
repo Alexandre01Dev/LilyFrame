@@ -23,7 +23,7 @@ for (const name of pages) {
   const scrolls = fs.existsSync(path.join(dir, 'scrolls.txt')) ? fs.readFileSync(path.join(dir, 'scrolls.txt'), 'utf8').split(/\r?\n/).filter(Boolean).map(Number) : [0];
   const note = '';
   const shots = [];
-  for (let i = 0; i < scrolls.length && !note; i++) {
+  for (let i = 0; i < scrolls.length; i++) {
     const bmp = path.join(dir, `${TAG}-${i}.bmp`);
     const args = host === 'fl' ? ['--site', site, '--scripts', 'off', '--size', '1000x1000', '--color-scheme', 'light', '--capture', bmp] : ['--site', site, '--size', '1000x1000', '--color-scheme', 'light', '--hidden', '--capture', bmp];
     if (scrolls[i] > 0) args.push('--scroll', String(scrolls[i]));

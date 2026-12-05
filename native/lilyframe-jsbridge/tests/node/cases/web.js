@@ -24,4 +24,4 @@
     ws.addEventListener('close', (e) => { console.log('close', e.code, e.wasClean, ws.readyState); resolve(); });
   });
   try { new WebSocket('ftp://x'); } catch (e) { console.log('bad url', e.name); }
-})();
+})().catch((e) => { console.error(e); process.exitCode = 1; });

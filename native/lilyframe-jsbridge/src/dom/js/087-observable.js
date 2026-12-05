@@ -477,7 +477,7 @@
       } catch (e) {
         p = Promise.reject(e);
       }
-      p.then((result) => {
+      p.then((result) => { // NOSONAR: the rejection is left unhandled on purpose (the comment above): the page sees it
         if (result === null || (typeof result !== 'object' && typeof result !== 'function')) throw new TypeError('The iterator result is not an object.');
       });
     });

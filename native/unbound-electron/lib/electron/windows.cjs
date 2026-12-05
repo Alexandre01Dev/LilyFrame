@@ -422,7 +422,7 @@ class WebContents extends EventEmitter {
     this.executeJavaScript('getSelection().removeAllRanges()').catch(() => {});
   }
   replace(text) {
-    this.insertText(text);
+    this.insertText(text).catch((e) => process.stderr.write(`unbound-electron: webContents ${this.id}: replace: ${e.message}\n`));
   }
   insertText(text) {
     return this.executeJavaScript(`document.execCommand('insertText', false, ${JSON.stringify(String(text))})`).then(() => undefined);
@@ -1249,7 +1249,7 @@ class BrowserWindow extends EventEmitter {
         answer('1');
         break;
       case 'frame-load':
-        this._frameLoad(msg, answer);
+        this._frameLoad(msg, answer).catch((e) => answer(JSON.stringify({ error: e.message })));
         break;
       case 'navigate':
         answer('1');
