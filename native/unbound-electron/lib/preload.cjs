@@ -17,7 +17,7 @@ const RUNTIME = `${unboundCodec.toString()}\n${unboundElectronRenderer.toString(
 /** Whether `text` parses as the body of a preload's function (the error if not). */
 function preloadSyntaxError(text, filename) {
   try {
-    new vm.Script(`(function (require, process, module, exports, __filename, __dirname, global, setImmediate, clearImmediate) {\n${text}\n})`, { filename });
+    new vm.Script(`(function (require, process, module, exports, __filename, __dirname, global, setImmediate, clearImmediate) {\n${text}\n})`, { filename }); // NOSONAR: compiled to find a syntax error in the app's preload, never run here
     return null;
   } catch (e) {
     return e;
