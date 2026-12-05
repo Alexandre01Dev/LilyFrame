@@ -10,6 +10,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/build}
 openssl=${OPENSSL:-$(command -v openssl)}
 mkdir -p "$out"
+# A UTC time n days back, as openssl's -not_before/-not_after take it: BSD date (macOS) or GNU date (Linux).
+days_ago() { date -u -v-"$1"d +%Y%m%d%H%M%SZ 2>/dev/null || date -u -d "$1 days ago" +%Y%m%d%H%M%SZ; }
 cd "$out"
 q() { "$openssl" "$@" >/dev/null 2>&1; }
 leaf_ext() {
@@ -34,7 +36,7 @@ sign() { # name, key options, subject, eku, san, [days]
   if [ "$days" -lt 0 ]; then
     # Expired: valid for a day, a week ago (x509 -days takes no negative; -not_before/-not_after where there).
     q x509 -req -in "$name.csr" -CA ca.pem -CAkey ca-key.pem -CAcreateserial -out "$name.pem" -extfile "$name.ext" \
-      -not_before "$(date -u -v-8d +%Y%m%d%H%M%SZ)" -not_after "$(date -u -v-7d +%Y%m%d%H%M%SZ)"
+      -not_before "$(days_ago 8)" -not_after "$(days_ago 7)"
   else
     q x509 -req -in "$name.csr" -CA ca.pem -CAkey ca-key.pem -CAcreateserial -out "$name.pem" -days "$days" -extfile "$name.ext"
   fi
