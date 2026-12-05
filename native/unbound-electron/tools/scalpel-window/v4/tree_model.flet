@@ -170,7 +170,7 @@ fun ranks(texts: List<String>): List<Int> {
 
 /// Nodes the biggest first, by label for a tie (v1's byBytes and byValue: `b.value - a.value || (a.label < b.label ?
 /// -1 : 1)`).
-fun byValue(nodes: List<Node>): List<Node> {
+fun byValue(nodes: List<TreeNode>): List<TreeNode> {
     if (nodes.length < 2) { return nodes; }
     var labels: List<String> = [];
     for (n in nodes) { labels.add(n.label); }
@@ -184,7 +184,7 @@ fun byValue(nodes: List<Node>): List<Node> {
         if (rank[a] != rank[b]) { return rank[a] - rank[b]; }
         return a - b;
     });
-    var out: List<Node> = [];
+    var out: List<TreeNode> = [];
     for (k in order) { out.add(nodes[k]); }
     return out;
 }
@@ -194,18 +194,18 @@ fun byValue(nodes: List<Node>): List<Node> {
 /// A node of a tree: its id (its path, so that it keeps it from one sample to the next), its label, its note ("" for
 /// none), its kind (tree, role, process, group, category, isolate, space, beyond, part), its group ("" for none), its
 /// process (0 for none), its bytes (memory's) and its value (the measure's), its children the biggest first.
-export record Node {
+export record TreeNode {
     id: String, label: String, note: String, kind: String, group: String, pid: Int, bytes: Int, value: Float,
-    children: List<Node>
+    children: List<TreeNode>
 }
 
-fun node(id: String, label: String, note: String, kind: String, group: String, pid: Int, bytes: Int, children: List<Node>): Node {
-    return Node(id: id, label: label, note: note, kind: kind, group: group, pid: pid, bytes: bytes, value: Float(bytes),
+fun node(id: String, label: String, note: String, kind: String, group: String, pid: Int, bytes: Int, children: List<TreeNode>): TreeNode {
+    return TreeNode(id: id, label: label, note: note, kind: kind, group: group, pid: pid, bytes: bytes, value: Float(bytes),
         children: children);
 }
 
-fun noNodes(): List<Node> {
-    const none: List<Node> = [];
+fun noNodes(): List<TreeNode> {
+    const none: List<TreeNode> = [];
     return none;
 }
 
@@ -249,12 +249,12 @@ fun live(bytes: Int, dict: Map<String, String>): String {
 }
 
 /// The isolates' heaps under a process's V8 pages: each isolate, its spaces, and the V8 pages no heap holds.
-fun isolateNodes(base: String, heaps: List<HeapStats>, bytes: Int, dict: Map<String, String>): List<Node> {
-    var nodes: List<Node> = [];
+fun isolateNodes(base: String, heaps: List<HeapStats>, bytes: Int, dict: Map<String, String>): List<TreeNode> {
+    var nodes: List<TreeNode> = [];
     var held = 0;
     for (h in heaps) {
         const id = base + "/i:" + threadText(h);
-        var spaces: List<Node> = [];
+        var spaces: List<TreeNode> = [];
         for (s in h.spaces) {
             if (s.physical > 0) {
                 spaces.add(node(id + "/s:" + s.name, spaceName(s.name), live(s.used, dict), "space", "js", h.pid, s.physical, noNodes()));
@@ -278,8 +278,8 @@ fun heapsOf(heaps: List<HeapStats>, pid: Int): List<HeapStats> {
     return out;
 }
 
-fun categoryNodes(base: String, p: SampleProcess, key: String, heaps: List<HeapStats>, dict: Map<String, String>): List<Node> {
-    var out: List<Node> = [];
+fun categoryNodes(base: String, p: SampleProcess, key: String, heaps: List<HeapStats>, dict: Map<String, String>): List<TreeNode> {
+    var out: List<TreeNode> = [];
     for (c in p.categories) {
         if (c.dirty > 0 && groupOf(c.category) == key) {
             const id = base + "/c:" + c.category;
@@ -297,9 +297,9 @@ export fun labelOf(p: SampleProcess, froglight: String): String {
     return p.label;
 }
 
-fun processNode(base: String, p: SampleProcess, heaps: List<HeapStats>, label: String, dict: Map<String, String>): Node {
+fun processNode(base: String, p: SampleProcess, heaps: List<HeapStats>, label: String, dict: Map<String, String>): TreeNode {
     const id = base + "/p:" + str(p.pid);
-    var groups: List<Node> = [];
+    var groups: List<TreeNode> = [];
     for (g in GROUPS()) {
         const bytes = p.groups.get(g.key, 0);
         if (bytes > 0) {
@@ -335,13 +335,13 @@ record CategoryHolders { category: String, holders: List<Holder> }
 /// processes, each process's groups, their categories, and the V8 pages' isolates and spaces. 'group': the tree, its
 /// groups, their categories, the processes holding each. `froglight`: what FrogLight's processes are called
 /// (frogLightAs; "" for their command's name). Another measure than memory: measureTree.
-export fun buildTree(sample: Sample, pivot: String, name: String, froglight: String, measure: String, dict: Map<String, String>): Node {
+export fun buildTree(sample: Sample, pivot: String, name: String, froglight: String, measure: String, dict: Map<String, String>): TreeNode {
     if (measure != "memory") { return measureTree(sample, measure, pivot, name, froglight, dict); }
     const processes = sample.processes;
     const heaps = sample.heaps;
     var total = 0;
     for (p in processes) { total += p.footprint; }
-    var children: List<Node> = [];
+    var children: List<TreeNode> = [];
     if (pivot == "group") {
         for (g in GROUPS()) {
             var categories: List<CategoryHolders> = [];
@@ -359,11 +359,11 @@ export fun buildTree(sample: Sample, pivot: String, name: String, froglight: Str
             }
             if (categories.length == 0) { continue; }
             const gid = "g:" + g.key;
-            var kids: List<Node> = [];
+            var kids: List<TreeNode> = [];
             var sum = 0;
             for (ch in categories) {
                 const cid = gid + "/c:" + ch.category;
-                var holders: List<Node> = [];
+                var holders: List<TreeNode> = [];
                 var bytes = 0;
                 for (h in ch.holders) {
                     const hid = cid + "/p:" + str(h.p.pid);
@@ -382,7 +382,7 @@ export fun buildTree(sample: Sample, pivot: String, name: String, froglight: Str
             const rid = "r:" + r.role;
             var note = "";
             if (r.processes.length > 1) { note = tr1(dict, "{n} processes", "n", str(r.processes.length)); }
-            var kids: List<Node> = [];
+            var kids: List<TreeNode> = [];
             var bytes = 0;
             for (p in r.processes) {
                 kids.add(processNode(rid, p, heaps, str(p.pid) + " " + labelOf(p, froglight), dict));
@@ -628,8 +628,8 @@ export fun rootNote(sample: Sample, measure: String, total: Float, dict: Map<Str
     return n;
 }
 
-fun partNode(id: String, label: String, note: String, kind: String, pid: Int, value: Float, children: List<Node>): Node {
-    return Node(id: id, label: label, note: note, kind: kind, group: "", pid: pid, bytes: 0, value: value, children: children);
+fun partNode(id: String, label: String, note: String, kind: String, pid: Int, value: Float, children: List<TreeNode>): TreeNode {
+    return TreeNode(id: id, label: label, note: note, kind: kind, group: "", pid: pid, bytes: 0, value: value, children: children);
 }
 
 record PartHolder { p: SampleProcess, value: Float }
@@ -638,11 +638,11 @@ record PartHolders { key: String, label: String, holders: List<PartHolder> }
 /// The tree sized by `measure`: by role, the tree, its roles, their processes and each one's parts; by part (pivot
 /// 'group'), the parts first and the processes in each, or the processes alone for a measure in one part. The ids are
 /// the memory tree's, so that what is open stays open from one to another.
-export fun measureTree(sample: Sample, measure: String, pivot: String, name: String, froglight: String, dict: Map<String, String>): Node {
+export fun measureTree(sample: Sample, measure: String, pivot: String, name: String, froglight: String, dict: Map<String, String>): TreeNode {
     const processes = sample.processes;
     var total = 0.0;
     for (p in processes) { total = total + (valueOf(measure, p) ?? 0.0); }
-    var children: List<Node> = [];
+    var children: List<TreeNode> = [];
     if (pivot == "group") {
         var byPart: List<PartHolders> = [];
         var at: Map<String, Int> = {};
@@ -661,7 +661,7 @@ export fun measureTree(sample: Sample, measure: String, pivot: String, name: Str
         }
         for (part in byPart) {
             const id = "x:" + part.key;
-            var kids: List<Node> = [];
+            var kids: List<TreeNode> = [];
             var sum = 0.0;
             for (h in part.holders) {
                 kids.add(holderNode(id, h.p, h.value, measure, froglight, dict));
@@ -674,7 +674,7 @@ export fun measureTree(sample: Sample, measure: String, pivot: String, name: Str
         } else {
             var some = false;
             var sum = 0.0;
-            var kids: List<Node> = [];
+            var kids: List<TreeNode> = [];
             for (p in whole) {
                 const v = valueOf(measure, p) ?? 0.0;
                 sum = sum + v;
@@ -690,12 +690,12 @@ export fun measureTree(sample: Sample, measure: String, pivot: String, name: Str
             const rid = "r:" + r.role;
             var note = "";
             if (r.processes.length > 1) { note = tr1(dict, "{n} processes", "n", str(r.processes.length)); }
-            var kids: List<Node> = [];
+            var kids: List<TreeNode> = [];
             var sum = 0.0;
             for (p in r.processes) {
                 const v = valueOf(measure, p) ?? 0.0;
                 const pid = rid + "/p:" + str(p.pid);
-                var parts: List<Node> = [];
+                var parts: List<TreeNode> = [];
                 for (x in partsOf(measure, p, dict)) {
                     if (x.value > 0.0) { parts.add(partNode(pid + "/x:" + x.key, x.label, "", "part", p.pid, x.value, noNodes())); }
                 }
@@ -708,7 +708,7 @@ export fun measureTree(sample: Sample, measure: String, pivot: String, name: Str
     return partNode("", name, rootNote(sample, measure, total, dict), "tree", 0, total, byValue(children));
 }
 
-fun holderNode(base: String, p: SampleProcess, value: Float, measure: String, froglight: String, dict: Map<String, String>): Node {
+fun holderNode(base: String, p: SampleProcess, value: Float, measure: String, froglight: String, dict: Map<String, String>): TreeNode {
     return partNode(base + "/p:" + str(p.pid), p.role + " · " + str(p.pid) + " " + labelOf(p, froglight), noteOf(measure, p, dict), "process", p.pid, value, noNodes());
 }
 
@@ -716,9 +716,9 @@ fun holderNode(base: String, p: SampleProcess, value: Float, measure: String, fr
 
 /// A row of a tree as shown: its node, its depth, whether it is open, its parent's id (`hasParent` false for the
 /// root, v1's null).
-export record FlatRow { node: Node, depth: Int, open: Bool, parent: String, hasParent: Bool }
+export record FlatRow { node: TreeNode, depth: Int, open: Bool, parent: String, hasParent: Bool }
 
-fun walk(n: Node, depth: Int, parent: String, hasParent: Bool, open: Map<String, Bool>, rows: List<FlatRow>) {
+fun walk(n: TreeNode, depth: Int, parent: String, hasParent: Bool, open: Map<String, Bool>, rows: List<FlatRow>) {
     const opened = n.children.length > 0 && open.containsKey(n.id);
     rows.add(FlatRow(node: n, depth: depth, open: opened, parent: parent, hasParent: hasParent));
     if (opened) {
@@ -727,7 +727,7 @@ fun walk(n: Node, depth: Int, parent: String, hasParent: Bool, open: Map<String,
 }
 
 /// The rows a tree shows with these nodes open: depth first, a closed node's children left out.
-export fun flatten(root: Node, open: List<String>): List<FlatRow> {
+export fun flatten(root: TreeNode, open: List<String>): List<FlatRow> {
     var isOpen: Map<String, Bool> = {};
     for (id in open) { isOpen[id] = true; }
     var rows: List<FlatRow> = [];
@@ -735,7 +735,7 @@ export fun flatten(root: Node, open: List<String>): List<FlatRow> {
     return rows;
 }
 
-fun collectBytes(n: Node, out: Map<String, Float>, bytes: Bool) {
+fun collectBytes(n: TreeNode, out: Map<String, Float>, bytes: Bool) {
     if (bytes) {
         out[n.id] = Float(n.bytes);
     } else {
@@ -745,21 +745,21 @@ fun collectBytes(n: Node, out: Map<String, Float>, bytes: Bool) {
 }
 
 /// Every node's bytes by id, for the difference against a mark.
-export fun bytesById(root: Node): Map<String, Float> {
+export fun bytesById(root: TreeNode): Map<String, Float> {
     var out: Map<String, Float> = {};
     collectBytes(root, out, true);
     return out;
 }
 
 /// Every node's value by id (its measure's), for the difference against a mark.
-export fun valuesById(root: Node): Map<String, Float> {
+export fun valuesById(root: TreeNode): Map<String, Float> {
     var out: Map<String, Float> = {};
     collectBytes(root, out, false);
     return out;
 }
 
 /// A node opened, and the only child of each opened node after it (a role with one process opens to its groups).
-export fun opened(open: List<String>, n: Node): List<String> {
+export fun opened(open: List<String>, n: TreeNode): List<String> {
     var next: List<String> = [];
     for (id in open) {
         if (!next.contains(id)) { next.add(id); }
@@ -778,7 +778,7 @@ export fun opened(open: List<String>, n: Node): List<String> {
     return next;
 }
 
-export fun closed(open: List<String>, n: Node): List<String> {
+export fun closed(open: List<String>, n: TreeNode): List<String> {
     var next: List<String> = [];
     for (id in open) {
         if (id != n.id) { next.add(id); }
@@ -786,7 +786,7 @@ export fun closed(open: List<String>, n: Node): List<String> {
     return next;
 }
 
-fun openBelow(n: Node, next: List<String>, seen: Map<String, Bool>) {
+fun openBelow(n: TreeNode, next: List<String>, seen: Map<String, Bool>) {
     if (n.children.length > 0 && !seen.containsKey(n.id)) {
         seen[n.id] = true;
         next.add(n.id);
@@ -795,7 +795,7 @@ fun openBelow(n: Node, next: List<String>, seen: Map<String, Bool>) {
 }
 
 /// A node and everything below it opened.
-export fun openedAll(open: List<String>, n: Node): List<String> {
+export fun openedAll(open: List<String>, n: TreeNode): List<String> {
     var next: List<String> = [];
     var seen: Map<String, Bool> = {};
     for (id in open) {
@@ -924,7 +924,7 @@ fun processLine(id: String): Bool {
 
 /// A row's values over the history, oldest first, or none (an empty list: v1's null) for a row that is a piece of something else (a category, a
 /// part, a process under a part): only the tree, its roles, its processes and memory's groups have one.
-export fun seriesOf(kept: History, measure: String, n: Node): List<Float?> {
+export fun seriesOf(kept: History, measure: String, n: TreeNode): List<Float?> {
     const history = sh.points(kept);
     var out: List<Float?> = [];
     if (n.kind == "tree") {

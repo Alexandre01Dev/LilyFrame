@@ -27,7 +27,7 @@
 import sample.{Sample, SampleProcess, WindowInterval};
 // (Records by their names: the C backend has no `alias.Record?`, only an imported `Record?`.)
 import trees_model.{TreeInfo, Memory, MemoryState, TreeMemory};
-import tree_model.{Node, FlatRow, Summary};
+import tree_model.{TreeNode, FlatRow, Summary};
 import history.{History};
 import hardware.{SampleHardware};
 include trees_model as tm;
@@ -561,7 +561,7 @@ fun treesKey(s: Pane, c: Ctx, key: String): Pane {
 }
 
 /// The tree a pane's slot a shows, null before its first sample.
-fun treeOf(s: Pane, c: Ctx): Node? {
+fun treeOf(s: Pane, c: Ctx): TreeNode? {
     const found = s.a;
     if (found == null) { return null; }
     const a: Slot = found;
@@ -580,7 +580,7 @@ fun treeKey(s: Pane, c: Ctx, key: String): Pane {
     if (isBack(key)) { return pop(s); }
     const found = treeOf(s, c);
     if (found == null) { return orSelf(actionKey(s, c, key), s); }
-    const root: Node = found;
+    const root: TreeNode = found;
     const rows = tt.flatten(root, s.open);
     var i = 0;
     for (k in 0..rows.length) {
@@ -975,7 +975,7 @@ fun onEvent(s: Pane, c: Ctx, e: Input): Pane {
         if (here(s).name != "tree") { return s; }
         const found = treeOf(s, c);
         if (found == null) { return s; }
-        const root: Node = found;
+        const root: TreeNode = found;
         for (row in tt.flatten(root, s.open)) {
             if (row.node.id == e.id) {
                 const next = patchHere(s, here(s) with { node: e.id });

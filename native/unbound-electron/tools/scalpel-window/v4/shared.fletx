@@ -532,14 +532,19 @@ var viewTexts: Map<String, String> = {};
 
 export fun applyView(text: String) {
     const message = decodeViewMessage(text);
-    const pane = at(message.pane);
-    viewTexts[pane] = text;
+    viewTexts[at(message.pane)] = text;
     // (A view come before the panes' tree: its pane alone until the tree comes.)
     if (panes().length == 0) {
+        const pane = at(message.pane);
         applyTiles("{\"tree\":{\"pane\":" + pane + "},\"focused\":" + pane + ",\"panes\":[" + pane + "]}");
     }
-    if (!panes().contains(message.pane)) { return; }
-    const v = message.view;
+    showView(message.pane, message.view, treeOf(message.view));
+}
+
+/// A pane's view as records (natively, the page's own model's: source.native.fletx), its tree beside it.
+export fun showView(paneId: Int, v: View, one: Tree?) {
+    if (!panes().contains(paneId)) { return; }
+    const pane = at(paneId);
     putScreen(pane, v.screen);
     putHead(pane, headFrom(v));
     putTools(pane, toolsFrom(v));
@@ -548,12 +553,14 @@ export fun applyView(text: String) {
     putTint(pane, tint);
     const t = v.trees;
     if (t != null) { putTrees(pane, t); }
-    const one = treeOf(v);
-    if (one != null) { putTree(pane, one); }
+    if (one != null) {
+        const known: Tree = one;
+        putTree(pane, known);
+    }
     const r = v.report;
-    if (r != null) { putReport(message.pane, r); }
+    if (r != null) { putReport(paneId, r); }
     const capture = v.tracy;
-    if (capture != null) { putTracy(message.pane, capture); }
+    if (capture != null) { putTracy(paneId, capture); }
     putShape(pane, shapeFrom(v));
 }
 
@@ -635,11 +642,13 @@ fun placeNode(node: TileNode, path: String, x: Float, y: Float, bw: Float, bh: F
     }
 }
 
-var lastTiles = "";
+var lastTiles: Tiles? = null;
 
-export fun applyTiles(text: String) {
-    lastTiles = text;
-    const tiles = decodeTiles(text);
+export fun applyTiles(text: String) { showTiles(decodeTiles(text)); }
+
+/// The panes' tree as a record (natively, the page's own: source.native.fletx).
+export fun showTiles(tiles: Tiles) {
+    lastTiles = tiles;
     setFocused(tiles.focused);
     if (str(tiles.panes) != str(panes())) { setPanes(tiles.panes); }
     layout();
@@ -648,8 +657,9 @@ export fun applyTiles(text: String) {
 /// The panes laid out again from the last tree (the panes changed, the window resized). The tiling's size is the
 /// window's less its bar and its footer: the bar has no toolbar when there are several panes.
 export fun layout() {
-    if (lastTiles == "") { return; }
-    const tiles = decodeTiles(lastTiles);
+    const last = lastTiles;
+    if (last == null) { return; }
+    const tiles: Tiles = last;
     const multi = tiles.panes.length > 1;
     const w = Float(window.innerWidth);
     // (The window's own width: its bar laid out tighter when narrow, whatever its panes.)
@@ -680,23 +690,29 @@ export fun layout() {
     if (str(guts) != str(gutters())) { setGutters(guts); }
 }
 
-export fun applyTheme(text: String) {
-    const t = decodeTheme(text);
+export fun applyTheme(text: String) { showTheme(decodeTheme(text)); }
+
+export fun showTheme(t: Theme) {
     setTheme(t.theme);
     setSystemTheme(t.system);
 }
 
 export fun applyLang(text: String) {
     const l = decodeLang(text);
-    setLang(l.lang);
-    setLangs(l.langs);
-    setLangNames(l.names);
-    setWords(l.dict);
+    showLang(l);
     // (The panes' views said again in the language: their pills and tools are words of the window's.)
     for (p in panes()) {
         const text = viewTexts.get(at(p), "");
         if (text != "") { applyView(text); }
     }
+}
+
+/// The window's language as a record: natively the page's own model says its panes again itself.
+export fun showLang(l: Lang) {
+    setLang(l.lang);
+    setLangs(l.langs);
+    setLangNames(l.names);
+    setWords(l.dict);
 }
 
 /// The theme the page shows: the one chosen, or the system's.
@@ -707,10 +723,28 @@ export fun shownTheme(): String {
 
 // ---- What the window sends back. ----
 
+/// Natively, with no main process: the page's own model answers what the window sends (source.native.fletx calls
+/// answerLocally at start). Otherwise the main process does, through `send`.
+var local = false;
+var localSend: fun(String, String): Void = fun(channel: String, payload: String): Void {};
+
+export fun answerLocally(handler: fun(String, String): Void) {
+    local = true;
+    localSend = handler;
+}
+
+fun post(channel: String, payload: String) {
+    if (local) {
+        localSend(channel, payload);
+    } else {
+        send(channel, payload);
+    }
+}
+
 /// An input to a pane's model: a JSON value (a key's name as a JSON string, or an object).
 export fun sendTo(pane: Int, input: String) {
     if (pane == 0) { return; }
-    send("input", "{\"pane\":" + str(pane) + ",\"input\":" + input + "}");
+    post("input", "{\"pane\":" + str(pane) + ",\"input\":" + input + "}");
 }
 
 export fun sendInput(input: String) { sendTo(focused(), input); }
@@ -728,7 +762,7 @@ export fun focusPane(pane: Int) {
 
 export fun chooseTheme(name: String) {
     setTheme(name);
-    send("theme", json.quote(name));
+    post("theme", json.quote(name));
 }
 
 export fun nextTheme() {

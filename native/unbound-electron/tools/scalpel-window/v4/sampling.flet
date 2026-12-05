@@ -990,6 +990,18 @@ fun pidsOf(list: List<s.Described>): List<Int> {
     return out;
 }
 
+/// Every process running now, through std.system, as sample.flet's records (the list of trees reads them too).
+export fun processesNow(): List<s.Process> {
+    const processes: List<s.Process> = [];
+    for (p in system.processes()) {
+        processes.add(s.Process(
+            pid: p.pid, ppid: p.ppid, started: p.started, cpuNs: p.cpuNs, rss: p.rss, privateBytes: p.privateBytes,
+            threads: p.threads, name: p.name, executable: p.executable, command: p.command
+        ));
+    }
+    return processes;
+}
+
 /// One sample, read now through std.system (the one function here that reads the machine): the tree below `pid`
 /// (without the trees of `except`; with this program's own process, std.system's `pid()`, whenever it is below
 /// `pid`: see `tree`), or, when `picks` is given, those processes wherever they are (a hand-picked set,
@@ -1002,13 +1014,7 @@ fun pidsOf(list: List<s.Described>): List<Int> {
 /// environments (which name the module a VS Code utility runs, should std.system answer it). The hardware (v1's
 /// `hardware: true`) is the caller's, as it needs a wait between two reads: `attach`.
 export fun collect(pid: Int, picks: List<Int>?, except: List<Int>, heapFolders: List<String>?): s.Sample {
-    const processes: List<s.Process> = [];
-    for (p in system.processes()) {
-        processes.add(s.Process(
-            pid: p.pid, ppid: p.ppid, started: p.started, cpuNs: p.cpuNs, rss: p.rss, privateBytes: p.privateBytes,
-            threads: p.threads, name: p.name, executable: p.executable, command: p.command
-        ));
-    }
+    const processes = processesNow();
     const own = system.pid();
     const none: List<s.Variable> = [];
     var list: List<s.Described> = [];

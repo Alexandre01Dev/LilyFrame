@@ -432,7 +432,7 @@ fn shared_library(out: &Path, name: &str) -> PathBuf {
 }
 
 /// Scalpel v4's sources (native/unbound-electron/tools/scalpel-window/v4: components in .fletx, the look in
-/// scalpel.moss, no HTML and no CSS file) copied to `site` and built there: the build writes the page (scalpel.html)
+/// scalpel.moss, no HTML and no CSS file; its froglet.fletproj, which requests `system`) copied to `site` and built there: the build writes the page (scalpel.html)
 /// and the style sheet beside the entry, and the library under `site/.lily/froglet`. Answers the library and the page.
 fn build_scalpel_v4(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf, String) {
     let v4 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v4");
@@ -442,7 +442,7 @@ fn build_scalpel_v4(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf,
         let name = entry.file_name();
         let text = name.to_string_lossy();
         // (Only the sources: a page or a style sheet a previous build left beside them is not one.)
-        if text.ends_with(".fletx") || text.ends_with(".flet") || text.ends_with(".moss") {
+        if text.ends_with(".fletx") || text.ends_with(".flet") || text.ends_with(".moss") || text == "froglet.fletproj" {
             std::fs::copy(entry.path(), site.join(&name)).unwrap();
         }
     }
@@ -478,6 +478,53 @@ fn scalpel_v4_leaves_the_same_tree_natively_as_on_the_web() {
     let dir = case("scalpel-v4");
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
     same_as_the_web(&lib, "scalpel", &page, &read("steps.json"), &read("expected.txt"));
+}
+
+/// Scalpel v4 alone, as FrogLight runs it with `--app --grant froglet-native --grant system`: no main process, no Node.
+/// The page runs Scalpel's model itself (model.flet) and reads this machine through std.system: the running trees are
+/// listed (this test's own process among them, Scalpel's own tree), the first opens on Enter and is sampled, the clock
+/// ticks. Its settings go to a scratch folder. Prints how long each step took. Needs FROG_CLI (and FROG_CC).
+#[test]
+fn scalpel_v4_runs_alone_on_std_system() {
+    let Some(frog) = std::env::var_os("FROG_CLI") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let site = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v4-alone", std::process::id()));
+    let cc = PathBuf::from(std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
+    let (lib, page) = build_scalpel_v4(&frog, &site, &cc);
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut world = FrogletWorld::open(&lib, "scalpel").expect("the library loads");
+    let settings = site.join("settings");
+    world.grant_system_with(lilyframe_host::froglet::process::SystemAccess::with(Some(settings.clone()), PathBuf::from("/proc")));
+    let started = std::time::Instant::now();
+    let steps = r#"[{"advance": 1500}, {"dump": true}]"#;
+    let listed = run(&mut world, &page, steps);
+    let first = started.elapsed();
+    let failed = |l: &&String| l.starts_with("error") || l.contains("console.error") || l.contains("FLET");
+    assert!(!listed.iter().any(|l| failed(&l)), "the page failed: {}", listed.iter().filter(failed).take(5).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(!listed.iter().any(|l| l.contains("message ready")), "the page waited for a main process: it was not given std.system");
+    let items = listed.iter().filter(|l| l.contains("data-pick=")).count();
+    assert!(items > 0, "no running tree is listed:\n{}", listed.iter().rev().take(40).cloned().collect::<Vec<_>>().join("\n"));
+    // (Enter opens the selected tree; its sample is read on the next turn, the clock then ticks.)
+    let mut now = 1500.0;
+    let mut out = Vec::new();
+    let mut seen = world.transcript().len();
+    let mut take = |world: &FrogletWorld, out: &mut Vec<String>| {
+        let lines = world.transcript();
+        out.extend(lines[seen..].iter().cloned());
+        seen = lines.len();
+    };
+    let opened = std::time::Instant::now();
+    for step in json::parse(r#"[{"event": "keydown", "target": "body", "init": {"key": "Enter"}}, {"advance": 2500}, {"dump": true}]"#).unwrap().array() {
+        apply(&mut world, step, &mut now, &mut out, &mut take);
+    }
+    let sampled = opened.elapsed();
+    assert!(!out.iter().any(|l| failed(&l)), "the tree failed: {}", out.iter().filter(failed).take(5).cloned().collect::<Vec<_>>().join("\n"));
+    let rows = out.iter().filter(|l| l.contains("data-id=")).count();
+    assert!(rows > 0, "no tree is shown:\n{}", out.iter().rev().take(60).cloned().collect::<Vec<_>>().join("\n"));
+    eprintln!("scalpel v4 alone: {items} running trees listed in {first:?} (build excluded), a tree of {rows} rows opened and sampled in {sampled:?}; {:?}", world.dom_counts());
+    let _ = std::fs::remove_dir_all(&site);
 }
 
 /// What scalpel v3 (a page, a style sheet and a script written by hand) and scalpel v4 (components) cost in this
