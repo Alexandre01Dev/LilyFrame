@@ -180,23 +180,7 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
     let answer = match verb {
         "available" => "true".to_string(),
         "self" => std::process::id().to_string(),
-        "processes" => list(processes(access)?, |out, r| {
-            let started = if r.started_ms > 0 { r.started_ms } else { -1 };
-            let _ = write!(
-                out,
-                "{{\"pid\":{},\"ppid\":{},\"started\":{},\"cpuNs\":{},\"rss\":{},\"privateBytes\":{},\"threads\":{},\"name\":{},\"executable\":{},\"command\":{}}}",
-                r.pid,
-                r.ppid,
-                number(started),
-                number(r.cpu_ns),
-                number(r.rss),
-                number(r.private),
-                number(r.threads),
-                quote(&r.name),
-                quote(&r.executable),
-                quote(&r.command)
-            );
-        })?,
+        "processes" => list(processes(access)?, |out, r| row_json(out, &r))?,
         "environments" => {
             let mut found = Vec::new();
             for pid in pids(argument)? {
@@ -247,23 +231,7 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
         "bridge" => list(bridge(access, &pids(argument)?), |out, (pid, path)| {
             let _ = write!(out, "{{\"pid\":{pid},\"path\":{}}}", quote(&path));
         })?,
-        "machine" => {
-            let (mut cpu, mut cores, mut bytes, mut gpus) = ("null".to_string(), -1i64, -1i64, Vec::new());
-            for (key, value) in machine(access) {
-                match key.as_str() {
-                    "cpu" => cpu = quote(&value),
-                    "cores" => cores = value.parse().unwrap_or(-1),
-                    "memory" => bytes = value.parse().unwrap_or(-1),
-                    _ => gpus.push(value),
-                }
-            }
-            format!(
-                "{{\"cpu\":{cpu},\"cores\":{},\"memory\":{},\"gpus\":{}}}",
-                number(cores),
-                number(bytes),
-                list(gpus, |out, name| out.push_str(&quote(&name)))?
-            )
-        }
+        "machine" => machine_json(machine(access))?,
         "stats" => {
             if !access.folders.allows(argument) {
                 return Err("std.system: stats reads only a folder a process's environment named (ask environments first)".into());
@@ -310,10 +278,53 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
         }
         other => return Err(format!("std.system: no verb '{}'", said(&other.chars().take(32).collect::<String>()))),
     };
-    if answer.len() > MAX_ANSWER {
+    within_bound(verb, answer)
+}
+
+/// An answer, refused when larger than [`MAX_ANSWER`] bytes (every verb's, whatever built it).
+fn within_bound(verb: &str, answer: String) -> Result<String, String> {
+    if too_big(answer.len()) {
         return Err(format!("std.system: the answer to '{verb}' is larger than {MAX_ANSWER} bytes"));
     }
     Ok(answer)
+}
+
+/// A process of the table as JSON (`started` null when unknown).
+fn row_json(out: &mut String, r: &Row) {
+    let started = if r.started_ms > 0 { r.started_ms } else { -1 };
+    let _ = write!(
+        out,
+        "{{\"pid\":{},\"ppid\":{},\"started\":{},\"cpuNs\":{},\"rss\":{},\"privateBytes\":{},\"threads\":{},\"name\":{},\"executable\":{},\"command\":{}}}",
+        r.pid,
+        r.ppid,
+        number(started),
+        number(r.cpu_ns),
+        number(r.rss),
+        number(r.private),
+        number(r.threads),
+        quote(&r.name),
+        quote(&r.executable),
+        quote(&r.command)
+    );
+}
+
+/// The machine's figures as JSON: what was not read is null.
+fn machine_json(items: Vec<(String, String)>) -> Result<String, String> {
+    let (mut cpu, mut cores, mut bytes, mut gpus) = ("null".to_string(), -1i64, -1i64, Vec::new());
+    for (key, value) in items {
+        match key.as_str() {
+            "cpu" => cpu = quote(&value),
+            "cores" => cores = value.parse().unwrap_or(-1),
+            "memory" => bytes = value.parse().unwrap_or(-1),
+            _ => gpus.push(value),
+        }
+    }
+    Ok(format!(
+        "{{\"cpu\":{cpu},\"cores\":{},\"memory\":{},\"gpus\":{}}}",
+        number(cores),
+        number(bytes),
+        list(gpus, |out, name| out.push_str(&quote(&name)))?
+    ))
 }
 
 /// A JSON array of `items`, each written by `write`; refused as soon as it is larger than [`MAX_ANSWER`] bytes.
@@ -324,12 +335,17 @@ fn list<T>(items: impl IntoIterator<Item = T>, mut write: impl FnMut(&mut String
             out.push(',');
         }
         write(&mut out, item);
-        if out.len() > MAX_ANSWER {
+        if too_big(out.len()) {
             return Err(too_large());
         }
     }
     out.push(']');
     Ok(out)
+}
+
+/// Whether an answer of `bytes` is past [`MAX_ANSWER`] (the one test of the bound, for every verb).
+fn too_big(bytes: usize) -> bool {
+    bytes > MAX_ANSWER
 }
 
 fn too_large() -> String {
@@ -440,7 +456,7 @@ pub fn stats(folder: &str) -> Result<String, String> {
         out.push_str(&crate::json::quote(&name));
         out.push(':');
         out.push_str(&crate::json::stringify(&value));
-        if out.len() > MAX_ANSWER {
+        if too_big(out.len()) {
             return Err(too_large());
         }
     }
@@ -901,11 +917,9 @@ pub mod linux {
         let mut buffer = vec![0u8; MAX_ENVIRON];
         let mut filled = 0;
         if let Ok(mut file) = std::fs::File::open(root.join(pid.to_string()).join("environ")) {
-            while filled < buffer.len() {
-                match file.read(&mut buffer[filled..]) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => filled += n,
-                }
+            // (A full buffer reads as 0 bytes, which ends the loop: an environment larger is cut at MAX_ENVIRON.)
+            while let Ok(n @ 1..) = file.read(&mut buffer[filled..]) {
+                filled += n;
             }
         }
         let mut out = Vec::new();
@@ -1414,6 +1428,15 @@ pub const VERBS: [&str; 14] = [
 mod tests {
     use super::*;
 
+    #[test]
+    #[cfg(windows)]
+    fn a_stats_folder_is_on_this_machines_disks() {
+        assert!(stats(r"\\server\share\stats").unwrap_err().contains("this machine's disks"));
+        assert!(stats(r"\\?\C:\stats").is_err());
+        assert!(stats(r"C:\stats:stream").unwrap_err().contains("this machine's disks"));
+        assert_eq!(stats(r"C:\no\such\stats\folder").unwrap(), "{}", "a drive's path");
+    }
+
     /// A copy of /proc under a scratch folder, for the readers.
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lfh-system-{name}-{}", std::process::id()));
@@ -1704,6 +1727,45 @@ Private_Dirty:         8 kB
     }
 
     #[test]
+    fn answers_are_bounded_to_the_byte() {
+        let push = |out: &mut String, s: String| out.push_str(&s);
+        assert!(list(["x".repeat(MAX_ANSWER - 1)], push).is_ok(), "MAX_ANSWER bytes before the bracket");
+        assert!(list(["x".repeat(MAX_ANSWER)], push).is_err());
+        assert!(list(["x".repeat(MAX_ANSWER / 2), "y".repeat(MAX_ANSWER / 2)], push).is_err(), "refused as it grows");
+        assert_eq!(within_bound("v", "x".repeat(MAX_ANSWER)).unwrap().len(), MAX_ANSWER);
+        let e = within_bound("v", "x".repeat(MAX_ANSWER + 1)).unwrap_err();
+        assert!(e.contains("'v'") && e.contains("larger than"), "{e}");
+        assert!(is_setting_file("theme.json") && is_setting_file("a-1.json"));
+        for not in [".theme.partial", "notes.txt", "Theme.json", "theme.json.bak", ".json", "1x.json"] {
+            assert!(!is_setting_file(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn rows_and_the_machine_say_null_for_what_was_not_read() {
+        let row = |started_ms| Row {
+            pid: 7, ppid: 1, started_ms, cpu_ns: -1, rss: 4096, private: -1, threads: 2, name: "n".into(), executable: "/x".into(), command: "x a".into(),
+        };
+        let json = |r: Row| {
+            let mut out = String::new();
+            row_json(&mut out, &r);
+            out
+        };
+        assert_eq!(
+            json(row(0)),
+            r#"{"pid":7,"ppid":1,"started":null,"cpuNs":null,"rss":4096,"privateBytes":null,"threads":2,"name":"n","executable":"/x","command":"x a"}"#
+        );
+        assert!(json(row(-5)).contains(r#""started":null"#));
+        assert!(json(row(1)).contains(r#""started":1,"#));
+        assert!(json(row(1_700_000_000_000)).contains(r#""started":1700000000000,"#));
+        assert_eq!(machine_json(Vec::new()).unwrap(), r#"{"cpu":null,"cores":null,"memory":null,"gpus":[]}"#);
+        assert_eq!(
+            machine_json(vec![("cpu".into(), "C \"1\"".into()), ("cores".into(), "8".into()), ("memory".into(), "x".into()), ("gpu".into(), "G".into()), ("gpu".into(), "H".into())]).unwrap(),
+            r#"{"cpu":"C \"1\"","cores":8,"memory":null,"gpus":["G","H"]}"#
+        );
+    }
+
+    #[test]
     fn settings_are_kept_by_site() {
         let a = scratch("site-a");
         let b = scratch("site-b");
@@ -1713,6 +1775,8 @@ Private_Dirty:         8 kB
         assert!(fa.starts_with("scalpel-") && fa.len() == "scalpel-".len() + 16, "{fa}");
         assert!(fa["scalpel-".len()..].bytes().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(settings_folder("other", &a)[..6], fa[..6]);
+        // (FNV-1a, 64 bits, of the path as given when it is not there.)
+        assert_eq!(settings_folder("scalpel", Path::new("/no/such/site/of/scalpel")), "scalpel-3ddafc259155f388");
         let _ = (std::fs::remove_dir_all(a), std::fs::remove_dir_all(b));
     }
 
