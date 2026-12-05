@@ -57,6 +57,14 @@ fun memNodes(it: mv.TreeItem, narrow: Bool): List<Node> {
         out.add(<span class={s.memValue(narrow: narrow)}>{mb(it.rss) + " MB"}</span>);
         out.add(<span class={s.rss}>RSS</span>);
     } else {
+        const inRam = it.inRam;
+        if (inRam != null) {
+            // (Windows: what is in RAM now first, as Task Manager's Memory column; the commit charge after it.)
+            const now: Float = inRam;
+            out.add(<span class={s.memValue(narrow: narrow)} title={m.tr("In RAM now: the private working set, Task Manager's Memory column")}>{mb(now) + " MB"}</span>);
+            out.add(<span class={s.memWhole} title={m.tr("Committed: the commit charge, what Windows has promised these processes, in RAM or in the page file, with GPU memory")}>{"(" + m.tr("committed") + " " + mb(it.total ?? 0.0) + ")"}</span>);
+            return out;
+        }
         const value: Float = ram;
         out.add(<span class={s.memValue(narrow: narrow)}>{mb(value) + " MB"}</span>);
         out.add(<span class={s.memWhole} title={m.tr("With GPU memory")}>{"(" + mb(it.total ?? 0.0) + ")"}</span>);

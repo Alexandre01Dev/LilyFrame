@@ -438,7 +438,8 @@ export fun rowsOf(processes: List<s.Process>): List<s.Process> {
         if (command != "") {
             out.add(s.Process(
                 pid: p.pid, ppid: p.ppid, started: p.started, cpuNs: p.cpuNs, rss: p.rss, privateBytes: p.privateBytes,
-                threads: p.threads, name: p.name, executable: p.executable, command: command
+                threads: p.threads, name: p.name, executable: p.executable, command: command,
+                privateWorkingSet: p.privateWorkingSet
             ));
         }
     }
@@ -949,7 +950,7 @@ export fun dissect(list: List<s.Described>, footprints: List<s.Footprint>, heaps
             const f = footprints[at[p.pid]];
             processes.add(s.SampleProcess(
                 pid: p.pid, role: p.role, label: p.label, footprint: footprintOf(f.categories), groups: groupBytes(f.categories),
-                categories: f.categories, hardware: null
+                categories: f.categories, hardware: null, ram: null
             ));
             pids[p.pid] = true;
         }
@@ -977,7 +978,7 @@ export fun attach(sample: s.Sample, rates: hw.Rates, machine: hw.MachineInfo?): 
     for (p in sample.processes) {
         processes.add(s.SampleProcess(
             pid: p.pid, role: p.role, label: p.label, footprint: p.footprint, groups: p.groups, categories: p.categories,
-            hardware: hw.hardwareOf(rates, p.pid)
+            hardware: hw.hardwareOf(rates, p.pid), ram: p.ram
         ));
     }
     return s.Sample(processes: processes, heaps: sample.heaps, windows: sample.windows, hardware: hw.sampleHardware(rates, machine));
@@ -1002,7 +1003,8 @@ export fun processesNow(): List<s.Process> {
         }
         processes.add(s.Process(
             pid: p.pid, ppid: p.ppid, started: p.started, cpuNs: p.cpuNs, rss: p.rss, privateBytes: p.privateBytes,
-            threads: p.threads, name: p.name, executable: p.executable, command: command
+            threads: p.threads, name: p.name, executable: p.executable, command: command,
+            privateWorkingSet: p.privateWorkingSet
         ));
     }
     return processes;
@@ -1117,5 +1119,26 @@ export fun collect(pid: Int, picks: List<Int>?, except: List<Int>, heapFolders: 
             // (Nothing from a folder that cannot be read, as v1's readHeaps and readWindows.)
         }
     }
-    return dissect(list, footprints, heaps, windows);
+    return withRam(dissect(list, footprints, heaps, windows), processes);
+}
+
+/// A sample with each process's private working set (what of it is in RAM now) from the table `processes`, where the
+/// system says it (Windows).
+export fun withRam(sample: s.Sample, processes: List<s.Process>): s.Sample {
+    const ram: Map<Int, Int> = {};
+    for (p in processes) {
+        const ws = p.privateWorkingSet;
+        if (ws != null) {
+            const bytes: Int = ws;
+            ram[p.pid] = bytes;
+        }
+    }
+    if (ram.length == 0) { return sample; }
+    const out: List<s.SampleProcess> = [];
+    for (p in sample.processes) {
+        var known: Int? = null;
+        if (ram.containsKey(p.pid)) { known = ram[p.pid]; }
+        out.add(p with { ram: known });
+    }
+    return sample with { processes: out };
 }

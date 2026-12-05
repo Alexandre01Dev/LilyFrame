@@ -24,10 +24,11 @@ import hardware.{Hardware, SampleHardware};
 // ---- What the machine says (std.system's records, mirrored). ----
 
 /// A process of the machine's table (std.system's `Process`): its pid, its parent's, when it started (ms since 1970),
-/// the CPU time it used, its resident and private bytes, its threads, its name, its executable and its command line.
+/// the CPU time it used, its resident and private bytes, its threads, its name, its executable, its command line, and
+/// on Windows its private working set (its private pages in RAM now; null elsewhere).
 export record Process {
     pid: Int, ppid: Int, started: Int?, cpuNs: Int?, rss: Int?, privateBytes: Int?, threads: Int?,
-    name: String, executable: String, command: String
+    name: String, executable: String, command: String, privateWorkingSet: Int?
 }
 
 /// A variable of a process's environment (std.system's `Variable`): std.system answers only
@@ -147,10 +148,11 @@ export record GroupDef { key: String, label: String }
 /// A process of a sample (scalpel.cjs's `dissect`): its pid, role and label, its footprint (bytes), its footprint by
 /// group (every group's key, 0 where it holds nothing; sampling.flet's GROUPS), its categories, and what it took of the
 /// machine beyond memory between two reads (scalpel-hardware.cjs's `attach`; null when the sample was not asked for it,
-/// or the later read did not have the process).
+/// or the later read did not have the process), and what of it is in RAM now (Windows' private working set, in bytes;
+/// null where the system does not say it).
 export record SampleProcess {
     pid: Int, role: String, label: String, footprint: Int, groups: Map<String, Int>, categories: List<Category>,
-    hardware: Hardware?
+    hardware: Hardware?, ram: Int?
 }
 
 /// One sample of a tree: its processes (those whose footprint was read), the heaps of their isolates, their FrogLight

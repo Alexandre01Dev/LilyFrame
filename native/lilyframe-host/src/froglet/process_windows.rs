@@ -261,7 +261,7 @@ impl State {
     }
 
     /// The table now, a line a process, tab-separated: pid, parent, creation FILETIME, CPU time (user and kernel,
-    /// 100 ns), working set, private bytes, threads, name, executable's path, command line.
+    /// 100 ns), working set, private bytes, private working set, threads, name, executable's path, command line.
     pub fn processes(&mut self, out: &mut String) {
         if self.table.is_empty() {
             self.table = vec![0; 1 << 17];
@@ -291,7 +291,7 @@ impl State {
                 break;
             }
             // SAFETY: SYSTEM_PROCESS_INFORMATION's fields at their x64 offsets, inside the entry the system wrote.
-            let (next, threads, created, user, kernel, name, pid, ppid, ws, private) = unsafe {
+            let (next, threads, private_ws, created, user, kernel, name, pid, ppid, ws, private) = unsafe {
                 let p = base.add(at);
                 let rd32 = |o: usize| (p.add(o) as *const u32).read_unaligned();
                 let rd64 = |o: usize| (p.add(o) as *const i64).read_unaligned();
@@ -303,7 +303,8 @@ impl State {
                 } else {
                     std::slice::from_raw_parts(name_ptr, name_len).to_vec()
                 };
-                (rd32(0), rd32(4), rd64(32), rd64(40), rd64(48), name, rdsz(80) as u32, rdsz(88) as u32, rdsz(144), rdsz(200))
+                // (WorkingSetPrivateSize at 8, since Windows Vista: the private pages in RAM now.)
+                (rd32(0), rd32(4), rd64(8), rd64(32), rd64(40), rd64(48), name, rdsz(80) as u32, rdsz(88) as u32, rdsz(144), rdsz(200))
             };
             if !self.exclude_self || (pid != me && ppid != me) {
                 let key = (pid, created);
@@ -322,8 +323,9 @@ impl State {
                 let cpu = (user.max(0) as u64) + (kernel.max(0) as u64);
                 let _ = writeln!(
                     out,
-                    "{pid}\t{ppid}\t{}\t{cpu}\t{ws}\t{private}\t{threads}\t{name}\t{}\t{}",
+                    "{pid}\t{ppid}\t{}\t{cpu}\t{ws}\t{private}\t{}\t{threads}\t{name}\t{}\t{}",
                     created.max(0),
+                    private_ws.max(-1),
                     identity.0,
                     identity.1
                 );

@@ -79,10 +79,10 @@ fun testNextLangGoesRoundInLangsOrder() {
 fun testDictionaryHasEveryRowAndNoneForEnglish() {
     eqi(i.dictionary("en").length, 0);
     eqi(i.dictionary("xx").length, 0);
-    eqi(i.dictionary("fr").length, 610);
-    eqi(i.dictionary("es").length, 610);
-    eqi(i.dictionary("de").length, 610);
-    eqi(i.dictionary("pt").length, 610);
+    eqi(i.dictionary("fr").length, 618);
+    eqi(i.dictionary("es").length, 618);
+    eqi(i.dictionary("de").length, 618);
+    eqi(i.dictionary("pt").length, 618);
     eq(i.dictionary("de")["Dark"], "Dunkel");
     eq(i.dictionary("pt")["/ types one: a name, a role, an app or a pid"], "/ digita um: um nome, um papel, um app ou um pid");
     eq(i.dictionary("es")["Bytes received and sent per second on each process's sockets that are open now."],

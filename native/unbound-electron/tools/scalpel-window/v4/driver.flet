@@ -113,7 +113,7 @@ fun perform(e: Effect) {
             dispatch(e.pane, md.treesInput(tm.findTrees(sl.processesNow(), system.pid(), noElectron)));
         } else if (e.kind == "memory") {
             var memory: List<Memory> = [];
-            for (x in system.memory(e.pids, e.gpu)) { memory.add(Memory(pid: x.pid, footprint: x.footprint, gpu: x.gpu)); }
+            for (x in system.memory(e.pids, e.gpu)) { memory.add(Memory(pid: x.pid, footprint: x.footprint, gpu: x.gpu, resident: x.resident)); }
             dispatch(e.pane, md.memoryInput(memory));
         } else if (e.kind == "sample") {
             const sample = sl.collect(e.pid, null, e.except, null);

@@ -160,6 +160,8 @@ pub struct Row {
     pub rss: i64,
     /// Private bytes (Windows); -1 where not read.
     pub private: i64,
+    /// The private working set (Windows: the private pages in RAM now, Task Manager's Memory column); -1 where not read.
+    pub private_ws: i64,
     pub threads: i64,
     pub name: String,
     pub executable: String,
@@ -213,8 +215,8 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
         "memory" => {
             let (all, gpu) = argument.split_once(';').unwrap_or((argument, ""));
             let (all, gpu) = (pids(all)?, pids(gpu)?);
-            list(memory(access, &all, &gpu), |out, (pid, footprint, gpu)| {
-                let _ = write!(out, "{{\"pid\":{pid},\"footprint\":{footprint},\"gpu\":{}}}", number(gpu));
+            list(memory(access, &all, &gpu), |out, (pid, footprint, gpu, resident)| {
+                let _ = write!(out, "{{\"pid\":{pid},\"footprint\":{footprint},\"gpu\":{},\"resident\":{}}}", number(gpu), number(resident));
             })?
         }
         "counters" => list(counters(access, &pids(argument)?), |out, (pid, c)| {
@@ -294,13 +296,14 @@ fn row_json(out: &mut String, r: &Row) {
     let started = if r.started_ms > 0 { r.started_ms } else { -1 };
     let _ = write!(
         out,
-        "{{\"pid\":{},\"ppid\":{},\"started\":{},\"cpuNs\":{},\"rss\":{},\"privateBytes\":{},\"threads\":{},\"name\":{},\"executable\":{},\"command\":{}}}",
+        "{{\"pid\":{},\"ppid\":{},\"started\":{},\"cpuNs\":{},\"rss\":{},\"privateBytes\":{},\"privateWorkingSet\":{},\"threads\":{},\"name\":{},\"executable\":{},\"command\":{}}}",
         r.pid,
         r.ppid,
         number(started),
         number(r.cpu_ns),
         number(r.rss),
         number(r.private),
+        number(r.private_ws),
         number(r.threads),
         quote(&r.name),
         quote(&r.executable),
@@ -566,8 +569,8 @@ fn windows_rows(text: &str) -> Vec<Row> {
     const EPOCH_DIFF_MS: i64 = 11_644_473_600_000;
     let mut rows = Vec::new();
     for line in text.lines() {
-        let f: Vec<&str> = line.splitn(10, '\t').collect();
-        if f.len() != 10 {
+        let f: Vec<&str> = line.splitn(11, '\t').collect();
+        if f.len() != 11 {
             continue;
         }
         let n = |i: usize| f[i].trim().parse::<i64>().ok();
@@ -580,10 +583,11 @@ fn windows_rows(text: &str) -> Vec<Row> {
             cpu_ns: n(3).unwrap_or(0).saturating_mul(100),
             rss: n(4).unwrap_or(0),
             private: n(5).unwrap_or(-1),
-            threads: n(6).unwrap_or(0),
-            name: f[7].to_string(),
-            executable: f[8].to_string(),
-            command: f[9].to_string(),
+            private_ws: n(6).unwrap_or(-1),
+            threads: n(7).unwrap_or(0),
+            name: f[8].to_string(),
+            executable: f[9].to_string(),
+            command: f[10].to_string(),
         });
     }
     rows.sort_by_key(|r| r.pid);
@@ -675,11 +679,12 @@ fn windows_gpu(access: &mut SystemAccess) -> HashMap<u32, (i64, i64)> {
 
 /// Each process's footprint for the list, and the GPU's part of it for `gpu`'s (-1 for the others): Linux's
 /// smaps_rollup (its private dirty pages and swap) and the DRM clients' dedicated memory; Windows' private bytes and
-/// the GPU's memory. A process gone is left out.
-fn memory(access: &mut SystemAccess, all: &[u32], gpu: &[u32]) -> Vec<(u32, i64, i64)> {
+/// the GPU's memory. Then what of it is in RAM now where the system says (Windows: the private working set, Task
+/// Manager's Memory column; -1 elsewhere). A process gone is left out.
+fn memory(access: &mut SystemAccess, all: &[u32], gpu: &[u32]) -> Vec<(u32, i64, i64, i64)> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        linux::memory(&access.proc_root, all, gpu)
+        linux::memory(&access.proc_root, all, gpu).into_iter().map(|(p, f, g)| (p, f, g, -1)).collect()
     }
     #[cfg(windows)]
     {
@@ -690,14 +695,14 @@ fn memory(access: &mut SystemAccess, all: &[u32], gpu: &[u32]) -> Vec<(u32, i64,
         for &pid in all {
             let Some(r) = access.table.iter().find(|r| r.pid == pid) else { continue };
             let (d, s) = by_gpu.get(&pid).copied().unwrap_or((0, 0));
-            out.push((pid, r.private.max(0) + d + s, if wanted.contains(&pid) { d + s } else { -1 }));
+            out.push((pid, r.private.max(0) + d + s, if wanted.contains(&pid) { d + s } else { -1 }, r.private_ws));
         }
         out
     }
     #[cfg(target_os = "macos")]
     {
         let _ = (access, gpu);
-        macos::memory(all)
+        macos::memory(all).into_iter().map(|(p, f, g)| (p, f, g, -1)).collect()
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", windows, target_os = "macos")))]
     {
@@ -900,6 +905,7 @@ pub mod linux {
                 cpu_ns: (num(11).unwrap_or(0) + num(12).unwrap_or(0)).saturating_mul(1_000_000_000 / TICKS),
                 rss: kb(&status, "VmRSS").unwrap_or(0) * 1024,
                 private: -1,
+                private_ws: -1,
                 threads: kb(&status, "Threads").unwrap_or(0),
                 name,
                 executable,
@@ -1380,6 +1386,7 @@ mod macos {
                 cpu_ns: ns(info.ptinfo.pti_total_user.saturating_add(info.ptinfo.pti_total_system)),
                 rss: info.ptinfo.pti_resident_size.min(i64::MAX as u64) as i64,
                 private: rusage(pid).map_or(-1, |u| u.ri_phys_footprint.min(i64::MAX as u64) as i64),
+                private_ws: -1,
                 threads: info.ptinfo.pti_threadnum.max(0) as i64,
                 name,
                 executable,
@@ -1624,11 +1631,11 @@ Private_Dirty:         8 kB
         // (Without the GPU's part asked, null; with it, added.)
         assert_eq!(
             operate(&mut access, "memory", "100,555").unwrap(),
-            format!(r#"[{{"pid":100,"footprint":{},"gpu":null}}]"#, 1020 * 1024)
+            format!(r#"[{{"pid":100,"footprint":{},"gpu":null,"resident":null}}]"#, 1020 * 1024)
         );
         assert_eq!(
             operate(&mut access, "memory", "100;100").unwrap(),
-            format!(r#"[{{"pid":100,"footprint":{},"gpu":4096}}]"#, 1020 * 1024 + 4096)
+            format!(r#"[{{"pid":100,"footprint":{},"gpu":4096,"resident":null}}]"#, 1020 * 1024 + 4096)
         );
         assert_eq!(
             operate(&mut access, "counters", "100").unwrap(),
@@ -1744,7 +1751,7 @@ Private_Dirty:         8 kB
     #[test]
     fn rows_and_the_machine_say_null_for_what_was_not_read() {
         let row = |started_ms| Row {
-            pid: 7, ppid: 1, started_ms, cpu_ns: -1, rss: 4096, private: -1, threads: 2, name: "n".into(), executable: "/x".into(), command: "x a".into(),
+            pid: 7, ppid: 1, started_ms, cpu_ns: -1, rss: 4096, private: -1, private_ws: -1, threads: 2, name: "n".into(), executable: "/x".into(), command: "x a".into(),
         };
         let json = |r: Row| {
             let mut out = String::new();
@@ -1753,7 +1760,7 @@ Private_Dirty:         8 kB
         };
         assert_eq!(
             json(row(0)),
-            r#"{"pid":7,"ppid":1,"started":null,"cpuNs":null,"rss":4096,"privateBytes":null,"threads":2,"name":"n","executable":"/x","command":"x a"}"#
+            r#"{"pid":7,"ppid":1,"started":null,"cpuNs":null,"rss":4096,"privateBytes":null,"privateWorkingSet":null,"threads":2,"name":"n","executable":"/x","command":"x a"}"#
         );
         assert!(json(row(-5)).contains(r#""started":null"#));
         assert!(json(row(1)).contains(r#""started":1,"#));
@@ -1924,12 +1931,16 @@ Private_Dirty:         8 kB
     #[test]
     fn windows_rows_take_filetime_and_100_ns() {
         // (2020-01-01T00:00:00Z as a FILETIME; 1 s of CPU in 100 ns.)
-        let text = "4\t0\t132223104000000000\t10000000\t4096\t8192\t2\tSystem\t\t\nbad line\n9\t4\t0\tx\t0\t0\t0\tn\te\tc\twith\ttabs\n";
+        let text = "4\t0\t132223104000000000\t10000000\t4096\t8192\t1024\t2\tSystem\t\t\nbad line\n9\t4\t0\tx\t0\t0\tx\t0\tn\te\tc\twith\ttabs\n";
         let rows = windows_rows(text);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].started_ms, 1_577_836_800_000);
         assert_eq!(rows[0].cpu_ns, 1_000_000_000);
         assert_eq!(rows[0].private, 8192);
+        assert_eq!(rows[0].private_ws, 1024);
+        assert_eq!(rows[0].threads, 2);
+        assert_eq!(rows[0].name, "System");
+        assert_eq!(rows[1].private_ws, -1, "a column that is no number is not read");
         assert_eq!(rows[1].started_ms, 0);
         assert_eq!(rows[1].command, "c\twith\ttabs");
     }
@@ -1960,6 +1971,14 @@ Private_Dirty:         8 kB
         assert!(crate::json::parse(&table).is_some(), "the table is JSON");
         let mem = operate(&mut access, "memory", &me).unwrap();
         assert!(mem.starts_with(&format!(r#"[{{"pid":{me},"footprint":"#)) && !mem.contains(r#""footprint":0,"#), "{mem}");
+        // (Windows: this process's private working set, in RAM now, in its row and in its memory; macOS says none.)
+        #[cfg(windows)]
+        {
+            assert!(!mem.contains(r#""resident":null"#) && !mem.contains(r#""resident":0}"#), "{mem}");
+            let at = table.find(&format!(r#"{{"pid":{me},"#)).unwrap();
+            let row = &table[at..at + table[at..].find('}').unwrap()];
+            assert!(row.contains(r#""privateWorkingSet":"#) && !row.contains(r#""privateWorkingSet":null"#), "{row}");
+        }
         let f = operate(&mut access, "footprints", &me).unwrap();
         assert!(f.contains(r#""category":"#), "{f}");
         let c = operate(&mut access, "counters", &me).unwrap();
