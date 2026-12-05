@@ -2058,7 +2058,7 @@
       const granularity = getOption(options, 'granularity', ['grapheme', 'word', 'sentence'], 'grapheme');
       segmenterState.set(this, { locale, granularity });
     }
-    const EXTEND = /^[\p{M}\u200c\u200d\u{1f3fb}-\u{1f3ff}\u{e0020}-\u{e007f}]$/u;
+    const EXTEND = /^(?:[\p{M}\u{1f3fb}-\u{1f3ff}\u{e0020}-\u{e007f}]|\u200c|\u200d)$/u; // ZWNJ and ZWJ as alternatives, each alone
     const isRegional = (cp) => cp >= 0x1f1e6 && cp <= 0x1f1ff;
     const VIRAMA = /^[्্੍્୍்్್്්္្]$/u;
     const hangul = (cp) => cp >= 0x1100 && cp <= 0x115f || cp >= 0xa960 && cp <= 0xa97c ? 'L' : cp >= 0x1160 && cp <= 0x11a7 || cp >= 0xd7b0 && cp <= 0xd7c6 ? 'V'

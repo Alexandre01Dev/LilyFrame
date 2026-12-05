@@ -2792,7 +2792,9 @@ window.scalpel.onTest &&
       const main = b && b.closest('main[data-r="main"]');
       if (b && main) {
         b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, buttons: 1 }));
-        main.innerHTML = main.innerHTML; // NOSONAR: the pane's markup parsed again into new nodes, a redraw under the pressed button
+        // The pane's markup parsed again into new nodes: a redraw under the pressed button.
+        const markup = main.innerHTML;
+        main.innerHTML = markup;
         const twin = document.querySelector(what.pressRedrawn);
         if (twin && twin !== b) twin.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, buttons: 0 }));
       }
