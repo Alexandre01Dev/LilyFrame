@@ -20,6 +20,7 @@ The flow of a page: `lilyframe-compiler` turns HTML and CSS into nodes; `lilyfra
 | `native/lilyframe-jsbridge` | JavaScript: quickjs-ng by default, V8 as an option; the emulated DOM, Node, network, crypto, IndexedDB | `lfjs_*` ([`lilyframe_jsbridge.h`](native/lilyframe-jsbridge/include/lilyframe_jsbridge.h)) |
 | `native/lilyframe-svg` | SVG to RGBA | through `lilyframe-ui` |
 | `native/lilyframe-truetype` | The TrueType reader (advances, line metrics, kerning) the compiler, the host and the SVG engine share | none (a library) |
+| `native/lilyframe-css-color` | The CSS colour reader (CSS Color 4 and 5, named and system colours) the compiler and the SVG engine share | none (a library) |
 | `native/lilyframe-webview` | The platform's web view, off screen | `lfwv_*` ([`lilyframe_webview.h`](native/lilyframe-webview/include/lilyframe_webview.h)) |
 | `native/lilyframe-cronet` | Chromium's network stack, loaded at run time | see [docs/cronet.md](docs/cronet.md) |
 | `native/froglight` | The Rust application: a page in a FrogEngine window | none (an executable) |

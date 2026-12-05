@@ -6,8 +6,13 @@ version = 4
 name = "lilyframe_compiler"
 version = "0.1.0"
 dependencies = [
+ "lilyframe_css_color",
  "lilyframe_truetype",
 ]
+
+[[package]]
+name = "lilyframe_css_color"
+version = "0.1.0"
 
 [[package]]
 name = "lilyframe_truetype"
