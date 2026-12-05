@@ -361,6 +361,10 @@ macro_rules! engine {
                         ) {
                             bb::install(bb::Exports { enabled, category, begin, end, complete, instant, counter, log, set_meta, set_thread_name, report });
                         }
+                        // The project's `blackbox` line (phase 2 engines; an older one has no frog_trace_configure).
+                        if let Some(configure) = sym!("frog_trace_configure", bb::ConfigureFn) {
+                            bb::install_configure(configure);
+                        }
                     }
                     let engine = Engine {
                         optional,
