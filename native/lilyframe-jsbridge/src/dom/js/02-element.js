@@ -741,7 +741,8 @@
     'nav', 'p', 'section', 'span']);
   const RESERVED_CUSTOM = new Set(['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format',
     'font-face-name', 'missing-glyph']);
-  const PCEN = /^[a-z][\-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌-‍‿-⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF]*-[\-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌-‍‿-⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF]*$/;
+  // (The hyphen it must have is the first one: the class before it has none, so a name is read one way only.)
+  const PCEN = /^[a-z][.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌-‍‿-⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF]*-[\-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌-‍‿-⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF]*$/;
   const validCustomElementName = (name) => PCEN.test(name) && !RESERVED_CUSTOM.has(name);
   function attachShadow(host, init) {
     if (N.ns(host) !== 1) throw fail('NotSupportedError', 'This element does not support attachShadow.');

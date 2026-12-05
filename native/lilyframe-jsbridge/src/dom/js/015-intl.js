@@ -442,7 +442,7 @@
       let digits = int + (dot < 0 ? '' : s.slice(dot + 1)), point = int.length + exp;
       let lead = 0;
       while (lead < digits.length && digits[lead] === '0') lead++;
-      digits = digits.slice(lead).replace(/0+$/, '');
+      digits = stripEnd(digits.slice(lead), /0/);
       point -= lead;
       return digits ? { digits, point } : { digits: '', point: 1 };
     }
@@ -482,7 +482,7 @@
         }
         digits = a.join('');
       }
-      digits = digits.replace(/0+$/, '');
+      digits = stripEnd(digits, /0/);
       return digits ? { digits, point } : { digits: '', point: 1 };
     }
     // Rounds to a multiple of `increment` units of the `places`th fraction digit (roundingIncrement: 5 at two places
@@ -796,11 +796,15 @@
         }
         const at = pattern.indexOf('#');
         const unitParts = (text) => {
-          const m = /^(\s*)(.*?)(\s*)$/.exec(text);
+          // (Its spaces around, literals: trimStart and trimEnd strip what \s matches.)
+          const rest = text.trimStart();
+          const lead = text.slice(0, text.length - rest.length);
+          const unitName = rest.trimEnd();
+          const trail = rest.slice(unitName.length);
           const out = [];
-          if (m[1]) out.push({ type: 'literal', value: m[1] });
-          if (m[2]) out.push({ type: 'unit', value: m[2] });
-          if (m[3]) out.push({ type: 'literal', value: m[3] });
+          if (lead) out.push({ type: 'literal', value: lead });
+          if (unitName) out.push({ type: 'unit', value: unitName });
+          if (trail) out.push({ type: 'literal', value: trail });
           return out;
         };
         // ICU's percent unit is the percent pattern's (a middle layer), the other units are names around it.
@@ -851,7 +855,7 @@
     }
     // A value to format (ToIntlMathematicalValue): a BigInt as it is, a decimal string exactly (past a Number's
     // range, as V8 has it: '1e400' is ∞, '-1e-400' is -0), anything else as a Number.
-    const DECIMAL_LITERAL = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+    const DECIMAL_LITERAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
     function toIntlNumber(x) {
       if (x !== null && (typeof x === 'object' || typeof x === 'function')) x = toNumericPrimitive(x);
       if (typeof x === 'bigint') return x;
@@ -2130,7 +2134,8 @@
     }
     function sentenceBreaks(str) {
       const breaks = [0];
-      const re = /[.!?。！？]+['"’”)\]]*\s+|\n+/gu;
+      // (A run of terminators is tried from its first one only: from each of the others the same match fails again.)
+      const re = /(?<![.!?。！？])[.!?。！？]+['"’”)\]]*\s+|\n+/gu;
       let m;
       while ((m = re.exec(str))) {
         const end = m.index + m[0].length;

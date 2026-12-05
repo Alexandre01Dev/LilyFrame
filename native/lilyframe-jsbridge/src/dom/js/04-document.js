@@ -95,7 +95,7 @@
   for (const [name, labels] of Object.entries(ENCODINGS)) for (const label of labels.split(' ')) encodingOfLabel.set(label, name);
   // The Encoding Standard's "get an encoding": the label without ASCII whitespace around it, in ASCII lowercase.
   const getEncoding = (label) =>
-    encodingOfLabel.get(String(label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '').replace(/[A-Z]+/g, (c) => c.toLowerCase())) ?? null;
+    encodingOfLabel.get(stripEnds(String(label), /[\t\n\f\r ]/).replace(/[A-Z]+/g, (c) => c.toLowerCase())) ?? null;
   const SPACE = /[\t\n\f\r ]/;
   const lowerAscii = (c) => (c >= 'A' && c <= 'Z' ? c.toLowerCase() : c);
   // HTML's "algorithm for extracting a character encoding from a meta element" (a content attribute's charset=).
@@ -573,10 +573,10 @@
           if (end < 0) error('Unterminated processing instruction.');
           const body = text.slice(i + 2, end);
           i = end + 2;
-          const m = /^([^\s?]+)\s*([\s\S]*)$/.exec(body);
-          if (!m) error('Bad processing instruction.');
-          if (m[1].toLowerCase() === 'xml') continue;
-          N.insert(top().id, N.createText(doc, 7, m[2], m[1]), 0);
+          const target = /^[^\s?]+/.exec(body)?.[0];
+          if (!target) error('Bad processing instruction.');
+          if (target.toLowerCase() === 'xml') continue;
+          N.insert(top().id, N.createText(doc, 7, body.slice(target.length).trimStart(), target), 0);
         } else if (text.startsWith('<!--', i)) {
           const end = text.indexOf('-->', i + 4);
           if (end < 0) error('Unterminated comment.');

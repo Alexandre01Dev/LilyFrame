@@ -219,7 +219,7 @@
     const R = G.Response;
     if (typeof R !== 'function' || !(response instanceof R)) throw new TypeErrorC(`${caller}: Argument 0 must be provided and must be a Response`);
     const type = response.headers.get('content-type');
-    if (type === null || type.replace(/^[\t ]+|[\t ]+$/g, '').toLowerCase() !== 'application/wasm') {
+    if (type === null || !/^[\t ]*application\/wasm[\t ]*$/i.test(type)) {
       throw new TypeErrorC(`${caller}: Incorrect response MIME type. Expected 'application/wasm'.`);
     }
     if (response.type !== 'basic' && response.type !== 'cors' && response.type !== 'default') {

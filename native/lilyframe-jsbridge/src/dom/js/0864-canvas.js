@@ -518,7 +518,8 @@
     isPointInStroke() { return false; },
     fillText() {}, strokeText() {},
     measureText(text) {
-      const m = /(\d+(?:\.\d+)?)px/.exec(ctxSlots(this).state.font);
+      // (From the first digit of a run only: from the others the same match fails again.)
+      const m = /(?<!\d)(\d+(?:\.\d+)?)px/.exec(ctxSlots(this).state.font);
       const size = m ? +m[1] : 10;
       const t = new TextMetrics();
       const width = String(text).length * size * 0.55;

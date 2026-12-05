@@ -275,7 +275,7 @@
       // Bare numeric literals must end in '.' (46) or '0'..'9' (48..57); values like '440px', '100%', 'none' skip regex.
       if (last !== 46 && (last < 48 || last > 57)) return value;
     }
-    if (/^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(value)) {
+    if (/^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(value)) {
       if (UNITLESS.has(name)) return String(Number(value));
       return Number(value) === 0 ? '0px' : null;
     }
@@ -647,7 +647,8 @@
       }
     };
     walk(id);
-    return out.replace(/ *\n */g, '\n').replace(/^\n+|\n+$/g, '').replace(/^ +| +$/g, '');
+    // Each line without the spaces around it, then no line break at either end.
+    return stripEnds(out.split('\n').map((line) => stripEnds(line, / /)).join('\n'), /\n/);
   }
   function textWithBreaks(parent, text) {
     const doc = N.owner(parent);
@@ -760,11 +761,11 @@
       case 'text': case 'search': case 'tel': case 'password': return v.replace(/[\r\n]/g, '');
       case 'url': return v.replace(/[\r\n]/g, '').trim();
       case 'email': return v.replace(/[\r\n]/g, '').split(',').map((s) => s.trim()).join(',');
-      case 'number': return /^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
+      case 'number': return /^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
       case 'range': {
         const min = Number.parseFloat(getA(0, 'min') ?? '0');
         void min;
-        return /^-?(\d+\.?\d*|\.\d+)$/.test(v) ? v : '50';
+        return /^-?(\d+(?:\.\d*)?|\.\d+)$/.test(v) ? v : '50';
       }
       case 'color': return /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : '#000000';
       case 'date': return /^\d{4,}-\d\d-\d\d$/.test(v) ? v : '';
@@ -1406,7 +1407,7 @@
       let url = text.slice(i, j);
       let descriptor = '';
       if (url.endsWith(',')) {
-        url = url.replace(/,+$/, '');
+        url = stripEnd(url, /,/);
         i = j;
       } else {
         let k = j;
@@ -1416,7 +1417,7 @@
       }
       let m;
       if ((m = /^(\d+)w$/.exec(descriptor))) found.push({ url, w: +m[1] });
-      else if ((m = /^(\d*\.?\d+(?:e[+-]?\d+)?)x$/i.exec(descriptor))) found.push({ url, d: +m[1] });
+      else if ((m = /^((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)x$/i.exec(descriptor))) found.push({ url, d: +m[1] });
       else if (descriptor === '') found.push({ url, d: 1 });
     }
     const ratio = +G.devicePixelRatio || 1;

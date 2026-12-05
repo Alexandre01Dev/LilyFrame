@@ -190,7 +190,7 @@
                   if (this.headerBytes > this.maxHeaderSize) throw parseError('HPE_HEADER_OVERFLOW', 'Header overflow');
                   const c = line.indexOf(':');
                   if (c <= 0 || !TOKEN.test(line.slice(0, c))) throw parseError('HPE_INVALID_HEADER_TOKEN', 'Invalid header token');
-                  this.trailers.push(line.slice(0, c), line.slice(c + 1).replace(/^[ \t]+|[ \t]+$/g, ''));
+                  this.trailers.push(line.slice(0, c), stripEnds(line.slice(c + 1), /[ \t]/));
                 }
                 break;
               }
@@ -278,7 +278,7 @@
           if (c <= 0) throw parseError('HPE_INVALID_HEADER_TOKEN', 'Invalid header token');
           const name = line.slice(0, c);
           if (!TOKEN.test(name)) throw parseError('HPE_INVALID_HEADER_TOKEN', 'Invalid header token');
-          const value = line.slice(c + 1).replace(/^[ \t]+|[ \t]+$/g, '');
+          const value = stripEnds(line.slice(c + 1), /[ \t]/);
           if (/[\x00-\x08\x0a-\x1f\x7f]/.test(value)) throw parseError('HPE_INVALID_HEADER_TOKEN', 'Invalid header value char');
           raw.push(name, value);
           switch (name.length) {
