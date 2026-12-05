@@ -2011,7 +2011,7 @@
     __lily_menu(text) { deliverMenu(text); return ''; },
     // A message from the page around this world's iframe (its `contentWindow.postMessage`, through the host): the
     // origin of the page that sent it (the host's word, never the message's), then the message (frameMessage's text).
-    __lily_message(text) {
+    __lily_message(text) { // NOSONAR: an entry point: the engine reads its answer as a string, empty here
       if (!frameWorld) return '';
       const nl = S.apply(S.indexOf, text, ['\n']);
       if (nl < 0) return '';
@@ -2020,7 +2020,7 @@
     },
     // A message one of this page's iframes posted (`parent.postMessage` in its world): the iframe element's host id,
     // the origin of its page (the host's word), then the message; its source is the iframe's contentWindow.
-    __lily_frame_message(text) {
+    __lily_frame_message(text) { // NOSONAR: an entry point: the engine reads its answer as a string, empty here
       const nl = S.apply(S.indexOf, text, ['\n']);
       const nl2 = nl < 0 ? -1 : S.apply(S.indexOf, text, ['\n', nl + 1]);
       if (nl2 < 0) return '';
