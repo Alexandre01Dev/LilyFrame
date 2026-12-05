@@ -122,6 +122,9 @@ pub struct Optional {
     pub engine_prepare_context: Option<unsafe extern "C" fn() -> i32>,
     pub engine_backend_kind: Option<unsafe extern "C" fn() -> i32>,
     pub engine_trim_working_set: Option<unsafe extern "C" fn()>,
+    /// The GPU memory the driver and the backend keep for the process handed back (FrogEngine-CPP engine.h,
+    /// engine_trim_gpu_memory): 1 given back, 0 nothing to do on this backend, -1 no such window.
+    pub engine_trim_gpu_memory: Option<unsafe extern "C" fn(i32) -> i32>,
     /// A face at a fractional pixel size (FrogEngine-CPP lf-ui-d3d 142c1a8 on).
     pub font_load_px: Option<unsafe extern "C" fn(*const c_char, f32, i32) -> i32>,
     /// Whether the engine draws a font corrected (FROG_TEXT_RENDERING=edge): 1, 0, -1 for no such font.
@@ -250,6 +253,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         engine_trim_working_set: find(b"engine_trim_working_set\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
+                        engine_trim_gpu_memory: find(b"engine_trim_gpu_memory\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> i32>(p)),
                         font_load_px: find(b"font_load_px\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char, f32, i32) -> i32>(p)),
                         font_is_corrected: find(b"font_is_corrected\0")
