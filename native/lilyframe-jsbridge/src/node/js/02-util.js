@@ -333,7 +333,7 @@
   }
 
   function isDeepEqual(a, b, strict, memo) {
-    if (strict ? Object.is(a, b) : a == b || (a !== a && b !== b)) return true;
+    if (strict ? Object.is(a, b) : a == b || (Number.isNaN(a) && Number.isNaN(b))) return true;
     if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
     if (strict && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
     const ta = objectToString(a);
@@ -517,9 +517,9 @@
         ok: assert,
         fail: (message = 'Failed') => raise(message, undefined, undefined, 'fail', message),
         equal: strict ? (a, b, m) => { if (!Object.is(a, b)) raise(m, a, b, 'strictEqual', `Expected values to be strictly equal:\n\n${inspect(a)} !== ${inspect(b)}\n`); }
-          : (a, b, m) => { if (!(a == b || (a !== a && b !== b))) raise(m, a, b, '==', `${inspect(a)} == ${inspect(b)}`); },
+          : (a, b, m) => { if (!(a == b || (Number.isNaN(a) && Number.isNaN(b)))) raise(m, a, b, '==', `${inspect(a)} == ${inspect(b)}`); },
         notEqual: strict ? (a, b, m) => { if (Object.is(a, b)) raise(m, a, b, 'notStrictEqual', `Expected "actual" to be strictly unequal to: ${inspect(b)}`); }
-          : (a, b, m) => { if (a == b || (a !== a && b !== b)) raise(m, a, b, '!=', `${inspect(a)} != ${inspect(b)}`); },
+          : (a, b, m) => { if (a == b || (Number.isNaN(a) && Number.isNaN(b))) raise(m, a, b, '!=', `${inspect(a)} != ${inspect(b)}`); },
         strictEqual: (a, b, m) => { if (!Object.is(a, b)) raise(m, a, b, 'strictEqual', `Expected values to be strictly equal:\n\n${inspect(a)} !== ${inspect(b)}\n`); },
         notStrictEqual: (a, b, m) => { if (Object.is(a, b)) raise(m, a, b, 'notStrictEqual', `Expected "actual" to be strictly unequal to: ${inspect(b)}`); },
         deepEqual: (a, b, m) => { if (!isDeepEqual(a, b, strict)) raise(m, a, b, strict ? 'deepStrictEqual' : 'deepEqual', `Expected values to be ${strict ? 'strictly ' : 'loosely '}deep-equal:\n\n${inspect(a)}\n\nshould equal\n\n${inspect(b)}`); },

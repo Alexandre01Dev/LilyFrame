@@ -102,7 +102,7 @@
       if (type === 'boolean') return v ? 'true' : 'false';
       if (type === 'string') return hostStringify(v);
       if (type === 'number') {
-        if (v !== v) return '{"n":"NaN"}';
+        if (numberIsNaN(v)) return '{"n":"NaN"}';
         if (v === Infinity) return '{"n":"Infinity"}';
         if (v === -Infinity) return '{"n":"-Infinity"}';
         if (v === 0 && 1 / v < 0) return '{"n":"-0"}';

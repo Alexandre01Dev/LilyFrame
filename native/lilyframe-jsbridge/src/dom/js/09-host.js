@@ -102,7 +102,7 @@
   }
   hostProperty = (id, name, value) => {
     const h = N.hostId(id);
-    if (h !== h || inDocument(id) !== mainDocument) return;
+    if (numberIsNaN(h) || inDocument(id) !== mainDocument) return;
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'prop', i: h, n: name, v: value }));
   };
@@ -119,7 +119,7 @@
     for (const { element, px, w, h: height } of takeCanvases()) {
       const id = idOf(element);
       const h = id ? N.hostId(id) : Number.NaN;
-      if (h !== h || !px || !w || !height || inDocument(id) !== mainDocument) continue;
+      if (numberIsNaN(h) || !px || !w || !height || inDocument(id) !== mainDocument) continue;
       if (canvasBytes) {
         if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') continue;
         canvasBytes = false;
@@ -157,7 +157,7 @@
   // (Its own record: a selection moved restyles nothing.)
   hostSelection = (id, start, end) => {
     const h = N.hostId(id);
-    if (h !== h || inDocument(id) !== mainDocument) return;
+    if (numberIsNaN(h) || inDocument(id) !== mainDocument) return;
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'sel', i: h, s: start, e: end }));
   };
@@ -165,7 +165,7 @@
     if (inDocument(id) !== mainDocument) return;
     flushNative();
     const h = N.hostId(id);
-    if (h !== h) return;
+    if (numberIsNaN(h)) return;
     hostRecords.push(JSON.stringify({ o: 'img', i: h }));
   };
   // A script animation's record (0867-animations.js): `set` names its target element (false while that is not in the
@@ -174,7 +174,7 @@
     if (id) {
       if (inDocument(id) !== mainDocument) return false;
       const h = N.hostId(id);
-      if (h !== h) return false;
+      if (numberIsNaN(h)) return false;
       record.i = h;
     }
     flushNative();
@@ -1402,7 +1402,7 @@
       const fix = [];
       for (let c = N.last(parent); c; c = N.prev(c)) {
         const h = N.hostId(c);
-        if (h === h) pageNodeAfter = true;
+        if (!numberIsNaN(h)) pageNodeAfter = true;
         else if (pageNodeAfter && marked.has(c)) fix.push(c);
       }
       for (let k = fix.length - 1; k >= 0; k--) {

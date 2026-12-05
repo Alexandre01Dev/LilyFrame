@@ -51,7 +51,7 @@
     const p = N.parent(id);
     if (!p || N.kind(p) !== 1) return null;
     const h = N.hostId(p);
-    if (h !== h) return null;
+    if (numberIsNaN(h)) return null;
     let before = 0;
     const walk = (n) => {
       for (let c = N.first(n); c; c = N.next(c)) {

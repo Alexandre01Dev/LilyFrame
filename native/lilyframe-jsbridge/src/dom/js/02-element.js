@@ -495,7 +495,7 @@
     const s = { left: left === undefined ? was.left : Math.max(0, finite(left)), top: top === undefined ? was.top : Math.max(0, finite(top)) };
     // The host scrolls the box and answers where it is (clamped to how far it scrolls).
     const h = N.hostId(id);
-    const r = h === h ? hostJson('scroll', JSON.stringify([h, s.left, s.top])) : undefined;
+    const r = numberIsNaN(h) ? undefined : hostJson('scroll', JSON.stringify([h, s.left, s.top]));
     if (Array.isArray(r)) [s.left, s.top] = r;
     boxScrolledTo(id, s.left, s.top, was, true);
   }
@@ -633,7 +633,7 @@
   }
   function layoutOf(id) {
     const h = N.hostId(id);
-    if (h !== h) return null;
+    if (numberIsNaN(h)) return null;
     forceLayout();
     const canCache = layoutCacheOn && shadowIncludingRoot(id) === N.main();
     if (canCache) {
@@ -674,7 +674,7 @@
   }
   function boxOf(id) {
     const h = N.hostId(id);
-    if (h !== h) return new DOMRect(0, 0, 0, 0);
+    if (numberIsNaN(h)) return new DOMRect(0, 0, 0, 0);
     forceLayout();
     const canCache = layoutCacheOn && shadowIncludingRoot(id) === N.main();
     if (canCache) {

@@ -349,7 +349,7 @@
       if (l !== undefined) return l;
       l = null;
       const h = N.hostId(id);
-      if (h === h) {
+      if (!numberIsNaN(h)) {
         forceLayout();
         const r = hostJson('layout', String(h));
         if (Array.isArray(r)) {

@@ -398,7 +398,7 @@
         const overflow = ['overflow', 'overflow-x', 'overflow-y'].filter((p) => !own.some((d) => d[0] === p));
         if (overflow.length) {
           const h = N.hostId(id);
-          const kind = h === h ? hostJson('overflow', String(h)) : undefined;
+          const kind = numberIsNaN(h) ? undefined : hostJson('overflow', String(h));
           const l = typeof kind === 'number' ? null : layoutOf(id);
           const laid = typeof kind === 'number' ? ['visible', 'hidden', 'scroll', 'auto', 'clip'][kind] ?? 'visible' : l && l.flags & 1 ? 'auto' : 'visible';
           const ownValue = (p) => own.find((d) => d[0] === p)?.[1];
@@ -707,7 +707,7 @@
       N.setState(id, STATE_FOCUS, true);
       if (N.ns(id) === 1 && ['input', 'textarea', 'select'].includes(N.string(id, 0))) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
-      if (h === h) hostCall('focus', String(h));
+      if (!numberIsNaN(h)) hostCall('focus', String(h));
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
     }

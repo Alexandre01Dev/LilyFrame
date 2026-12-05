@@ -105,7 +105,7 @@
     // frameMessage), a task of the frame's page, which the host gives it only when its origin is the target's.
     if (!frameScripts) {
       const h = N.hostId(iframe);
-      if (h === h) {
+      if (!numberIsNaN(h)) {
         const m = frameMessage(message, target.transfer);
         let answer;
         try { answer = hostCall('frame.post', h + '\n' + target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }
