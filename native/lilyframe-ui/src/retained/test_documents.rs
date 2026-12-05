@@ -1,5 +1,6 @@
-//! Test-only builders of small documents of text (the accessibility and tree walks' tests): a font of 8 px glyphs, boxes
-//! of a fixed size, labels and text leaves appended to a batch's text, and the document a batch of inserts builds.
+//! Test-only builders of small documents (the accessibility, tree walks', focus, input and layout tests): a font of 8 px
+//! glyphs, boxes of a fixed size, labels and text leaves appended to a batch's text, and the document a batch of inserts
+//! builds, with that font and text or of boxes alone.
 
 use std::sync::Arc;
 
@@ -95,6 +96,19 @@ pub(crate) fn build(operations: &[Mutation], text: &str) -> (UiDocument, Vec<Nod
     document.add_font(font()).unwrap();
     let ids = document
         .apply_batch_text(0, operations, text, None)
+        .unwrap()
+        .inserted_ids
+        .into_iter()
+        .map(Option::unwrap)
+        .collect();
+    (document, ids)
+}
+
+/// The document a batch of inserts builds, of boxes alone (no font, no text): it and the inserted nodes' identifiers.
+pub(crate) fn build_boxes(operations: &[Mutation]) -> (UiDocument, Vec<NodeId>) {
+    let mut document = UiDocument::new().unwrap();
+    let ids = document
+        .apply_batch(0, operations)
         .unwrap()
         .inserted_ids
         .into_iter()
