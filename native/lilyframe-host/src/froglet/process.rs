@@ -339,9 +339,15 @@ pub fn stats(folder: &str) -> Result<String, String> {
     if folder.is_empty() || !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) || folder.contains('\0') {
         return Err("std.system: a stats folder is an absolute path without '..'".into());
     }
+    // (Windows: a drive's path only, `C:\...`: no share (`\\server`, `//server`), no device or verbatim path (`\\.\`,
+    // `\\?\`), no stream after a name (`x:stream`).)
     #[cfg(windows)]
-    if folder.starts_with(r"\\") {
-        return Err("std.system: a stats folder is on this machine's disks (no share, no device path)".into());
+    {
+        use std::path::{Component, Prefix};
+        let on_a_drive = matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)));
+        if !on_a_drive || folder.get(2..).is_some_and(|rest| rest.contains(':')) {
+            return Err("std.system: a stats folder is on this machine's disks (no share, no device path)".into());
+        }
     }
     // (The folder opened without following a link; each file through it, without following one, bounded.)
     let Some(open) = super::process_files::Folder::open(path) else { return Ok("{}".into()) };
@@ -1407,6 +1413,7 @@ Private_Dirty:         8 kB
         assert_eq!(linux::drm(&["drm-client-id:\tx\ndrm-total-vram:\t5\n".into()]), (0, 0, None));
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn fake_proc(name: &str) -> PathBuf {
         let root = scratch(name);
         put(&root, "stat", "cpu  1 2 3\nbtime 1700000000\n");
@@ -1431,6 +1438,7 @@ Private_Dirty:         8 kB
         root
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn the_table_reads_proc_as_scalpel_proc_did() {
         let root = fake_proc("table");
@@ -1458,6 +1466,7 @@ Private_Dirty:         8 kB
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn only_scalpels_two_variables_of_another_environment_are_answered() {
         let root = fake_proc("env");
@@ -1471,6 +1480,7 @@ Private_Dirty:         8 kB
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn footprints_memory_counters_and_the_bridge_of_a_process() {
         let root = fake_proc("figures");
@@ -1561,7 +1571,14 @@ Private_Dirty:         8 kB
         for bad in ["", "relative/x", "/tmp/../etc"] {
             assert!(stats(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(stats("/no/such/folder/here").unwrap(), "{}");
+        let above = format!("{}{}..{}x", dir.to_string_lossy(), std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR);
+        assert!(stats(&above).is_err(), "{above}");
+        #[cfg(windows)]
+        for bad in [r"\\server\share\stats", r"\\?\C:\stats", r"\\.\C:\stats", "//server/share/stats", r"C:stats", r"C:\stats\x:stream", r"\stats"] {
+            assert!(stats(bad).is_err(), "{bad:?}");
+        }
+        let missing = dir.join("no").join("such").join("folder");
+        assert_eq!(stats(&missing.to_string_lossy()).unwrap(), "{}");
         assert_eq!(stats(&dir.join("100-1.json").to_string_lossy()).unwrap(), "{}");
         // (At most STATS_FILES files.)
         let many = scratch("stats-many");
@@ -1576,6 +1593,7 @@ Private_Dirty:         8 kB
 
     /// A stats folder is read only when a process's environment named it (or this process's own): never one the page
     /// names by itself, `/etc` or a home folder.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn stats_reads_only_a_folder_an_environment_named() {
         let root = fake_proc("stats-named");
