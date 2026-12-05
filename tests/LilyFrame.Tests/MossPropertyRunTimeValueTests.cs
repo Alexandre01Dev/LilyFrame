@@ -262,7 +262,7 @@ public sealed partial class MossPropertyRunTimeValueTests
             }
         }
 
-        Assert.Equal(new[] { "ellipsis" }, PropertyRegistry.All
+        Assert.Equal(new[] { "ellipsis", "lineClamp" }, PropertyRegistry.All
             .Where(property => property.RunTimeValues == RunTimeValueSupport.None).Select(property => property.Name));
         Assert.Equal(new[] { "animation" }, PropertyRegistry.All
             .Where(property => property.RunTimeValues == RunTimeValueSupport.CssWideKeywordsOnly)

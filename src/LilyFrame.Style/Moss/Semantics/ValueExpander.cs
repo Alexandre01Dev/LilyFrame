@@ -22,7 +22,7 @@ internal sealed class ValueExpander
 {
     /// <summary>Functions kept as <see cref="FunctionAtom"/> for property parsers.</summary>
     public static readonly ImmutableArray<string> VALUE_FUNCTIONS = ImmutableArray.Create(
-        "linear-gradient", "cubic-bezier", "steps", "repeat", "minmax",
+        "linear-gradient", "cubic-bezier", "steps", "repeat", "minmax", "rect",
         "translate", "translateX", "translateY", "rotate", "scale", "scaleX", "scaleY", "skew", "skewX", "skewY",
         "blur", "brightness", "contrast", "saturate", "grayscale", "invert", "sepia", "hue-rotate");
 

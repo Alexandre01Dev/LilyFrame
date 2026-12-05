@@ -14,9 +14,9 @@ public sealed class MossExamplesTests
     /// <summary>The examples, one per form of the language added with variants and after.</summary>
     private static readonly string[] EXAMPLES =
     {
-        "attributes", "extends-variants", "list-tokens", "page", "platforms", "properties", "pseudo-elements",
-        "reduced-motion", "run-time-values", "structural", "themed-shorthand", "themed-tokens", "themes", "variants",
-        "when-in", "when-not",
+        "attributes", "extends-variants", "list-tokens", "page", "platforms", "print", "properties",
+        "pseudo-elements", "reduced-motion", "run-time-values", "structural", "themed-shorthand", "themed-tokens",
+        "themes", "variants", "when-in", "when-not",
     };
 
     private static string Directory => Path.GetFullPath(Path.Combine(MossLayoutParityTests.FixtureSourceDirectory(),

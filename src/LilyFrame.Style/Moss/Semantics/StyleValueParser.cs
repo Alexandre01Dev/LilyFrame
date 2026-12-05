@@ -61,8 +61,9 @@ internal static class StyleValueParser
             diagnostics.Report(MossDiagnostics.InvalidValue, atoms.Span,
                 $"`{property.MossName}` cannot take the run-time value `{atoms.Text}`",
                 property.RunTimeValues == RunTimeValueSupport.None
-                    ? $"`{property.MossName}` is not one CSS declaration, so no CSS value can stand for it; use " +
-                      "the CSS properties it sets (`white-space`, `text-overflow`, `overflow`) for a run-time value"
+                    ? $"`{property.MossName}` is not one CSS declaration, so no CSS value can stand for it; write " +
+                      "a value known at build time, or put the run-time value on the CSS properties it sets " +
+                      "(`white-space`, `text-overflow`, `overflow` for `ellipsis`)"
                     : $"`{property.MossName}` names keyframes the build renames, so it must be readable at build " +
                       "time; only `inherit`, `initial` and `unset` are passed through");
             return null;
@@ -273,6 +274,9 @@ internal static class StyleValueParser
             StyleValueKind.Font => ParseFont(atoms, diagnostics),
             StyleValueKind.KeywordSet => ParseKeywordSet(property, atoms, diagnostics),
             StyleValueKind.StringOrKeyword => ParseStringOrKeyword(property, atoms, diagnostics),
+            StyleValueKind.PositiveInteger => ParsePositiveInteger(property, atoms, diagnostics),
+            StyleValueKind.PercentageOrKeyword => ParsePercentageOrKeyword(property, atoms, diagnostics),
+            StyleValueKind.ClipRect => ParseClipRect(property, atoms, diagnostics),
             _ => throw new InvalidOperationException($"No parser for {property.ValueKind}.")
         };
     }
@@ -1456,6 +1460,98 @@ internal static class StyleValueParser
             _ => WrongType(diagnostics, atom.Span, property, atom.Text,
                 "use a quoted string or one of: " + string.Join(", ", property.Keywords)),
         };
+    }
+
+    private static StyleValue? ParsePositiveInteger(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        return atom switch
+        {
+            KeywordAtom keyword when property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal) =>
+                new KeywordValue(keyword.Keyword),
+            NumberAtom { Unit: "", Value: >= 1 } number when number.Value == Math.Floor(number.Value)
+                && number.Value <= int.MaxValue => new NumberValue(number.Value),
+            _ => WrongType(diagnostics, atom.Span, property, atom.Text,
+                "use a whole number from 1, or " + string.Join(", ", property.Keywords)),
+        };
+    }
+
+    private static StyleValue? ParsePercentageOrKeyword(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        return atom switch
+        {
+            KeywordAtom keyword when property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal) =>
+                new KeywordValue(keyword.Keyword),
+            NumberAtom { Unit: "%", Value: >= 0 } number => new LengthValue(new Length(number.Value,
+                LengthUnit.Percent)),
+            _ => WrongType(diagnostics, atom.Span, property, atom.Text,
+                "use a percentage that is not negative, or one of: " + string.Join(", ", property.Keywords)),
+        };
+    }
+
+    /// <summary>
+    /// <c>auto</c>, or <c>rect(top right bottom left)</c>: four lengths, space-separated as hand-written sheets
+    /// write it (<c>rect(0 0 0 0)</c>) or comma-separated, emitted space-separated. CSS takes no percentage there;
+    /// a side may be negative.
+    /// </summary>
+    private static StyleValue? ParseClipRect(PropertyDefinition property, AtomList value, DiagnosticBag diagnostics)
+    {
+        const string HELP = "write `auto` or `rect(top right bottom left)` with four lengths, such as `rect(0 0 0 0)`";
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        if (atom is KeywordAtom { Keyword: "auto" })
+        {
+            return new KeywordValue("auto");
+        }
+
+        if (atom is not FunctionAtom { Name: "rect" } rect)
+        {
+            return WrongType(diagnostics, atom.Span, property, atom.Text, HELP);
+        }
+
+        Atom[] sides = rect.Arguments.Length == 1
+            ? rect.Arguments[0].ToArray()
+            : rect.Arguments.All(argument => argument.Length == 1)
+                ? rect.Arguments.Select(argument => argument[0]).ToArray()
+                : Array.Empty<Atom>();
+        if (sides.Length != 4)
+        {
+            return WrongType(diagnostics, rect.Span, property, rect.Text, HELP);
+        }
+
+        List<string> lengths = new List<string>(4);
+        foreach (Atom side in sides)
+        {
+            Length? length = ReadLength(side, diagnostics);
+            if (length is null)
+            {
+                return null;
+            }
+
+            if (Problem(length.Value, negative: true, percent: false) is { } problem)
+            {
+                return WrongType(diagnostics, side.Span, property, side.Text,
+                    $"a browser would drop this declaration: {problem}");
+            }
+
+            lengths.Add(length.Value.ToCss());
+        }
+
+        return new CssTextValue($"rect({string.Join(" ", lengths)})");
     }
 
     private static Length? ReadLength(Atom atom, DiagnosticBag diagnostics, bool allowAuto = false)

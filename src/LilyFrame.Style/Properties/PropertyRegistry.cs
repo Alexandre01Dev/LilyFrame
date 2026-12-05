@@ -200,11 +200,17 @@ public static class PropertyRegistry
             keywords: new[] { "border-box", "padding-box", "content-box", "text" }),
         Web("boxSizing", StyleValueKind.Keyword, Css("box-sizing"), "Whether width and height include padding " +
             "and border.", keywords: new[] { "content-box", "border-box" }),
-        // After `overflow` and `ellipsis`, whose CSS they refine.
+        // A compound like `ellipsis`: after `display` and `overflow`, so that in one block its CSS wins over theirs.
+        Web("lineClamp", StyleValueKind.PositiveInteger, EmitLineClamp,
+            "Cut a block of text after a number of lines, with an ellipsis, or none. Stands for " +
+            "`display: -webkit-box`, `-webkit-box-orient: vertical`, `-webkit-line-clamp` and `overflow: hidden`; " +
+            "`none` for `-webkit-line-clamp: none` alone.", keywords: new[] { "none" })
+            with { RunTimeValues = RunTimeValueSupport.None },
+        // After `overflow`, `ellipsis` and `line-clamp`, whose CSS they refine.
         Web("overflowX", StyleValueKind.Keyword, Css("overflow-x"), "Horizontal overflow handling.",
-            refines: Parts("overflow", "ellipsis"), keywords: OVERFLOW),
+            refines: Parts("overflow", "ellipsis", "lineClamp"), keywords: OVERFLOW),
         Web("overflowY", StyleValueKind.Keyword, Css("overflow-y"), "Vertical overflow handling.",
-            refines: Parts("overflow", "ellipsis"), keywords: OVERFLOW),
+            refines: Parts("overflow", "ellipsis", "lineClamp"), keywords: OVERFLOW),
         Web("whiteSpace", StyleValueKind.Keyword, Css("white-space"), "White space collapsing and line wrapping.",
             refines: Parts("ellipsis"),
             keywords: new[] { "normal", "nowrap", "pre", "pre-wrap", "pre-line", "break-spaces" })
@@ -271,7 +277,36 @@ public static class PropertyRegistry
             }) with { InheritedInCss = true },
         Web("content", StyleValueKind.StringOrKeyword, Css("content"),
             "Generated content of a pseudo-element: a string, none, or normal.",
-            keywords: new[] { "none", "normal" })));
+            keywords: new[] { "none", "normal" }),
+        Web("listStyle", StyleValueKind.Keyword, Css("list-style"),
+            "List markers: one keyword, the marker's type (none, disc, circle, square, decimal) or its position " +
+            "(inside, outside); the shorthand's other parts take their initial values.",
+            keywords: new[] { "none", "disc", "circle", "square", "decimal", "inside", "outside" })
+            with { InheritedInCss = true },
+        // The decoration shorthand, then its colour, which refines it.
+        Web("textDecoration", StyleValueKind.Keyword, Css("text-decoration"),
+            "Lines drawn on the text: none, underline, line-through or overline.",
+            keywords: new[] { "none", "underline", "line-through", "overline" }),
+        Web("textDecorationColor", StyleValueKind.Color, Css("text-decoration-color"),
+            "Colour of the text's decoration lines.", transition: "text-decoration-color",
+            refines: Parts("textDecoration")),
+        Web("textUnderlineOffset", StyleValueKind.LengthOrAuto, Css("text-underline-offset"),
+            "Distance of an underline from its usual place: a length, or auto.",
+            transition: "text-underline-offset") with { NegativeLengths = true, InheritedInCss = true },
+        Web("clip", StyleValueKind.ClipRect, Css("clip"),
+            "The visible part of an absolutely positioned box: auto, or rect(top right bottom left) with four " +
+            "lengths, space-separated (`rect(0 0 0 0)` hides it while it stays readable to assistive technology)."),
+        Web("order", StyleValueKind.Integer, Css("order"),
+            "Position of a flex or grid item among its siblings: a whole number, negative allowed."),
+        Web("textSizeAdjust", StyleValueKind.PercentageOrKeyword, Prefixed("text-size-adjust"),
+            "Whether mobile browsers enlarge the text: auto, none, or a percentage.",
+            keywords: new[] { "auto", "none" }) with { InheritedInCss = true },
+        Web("fontSmoothing", StyleValueKind.Keyword, Css("-webkit-font-smoothing"),
+            "Glyph antialiasing on macOS (emitted as `-webkit-font-smoothing` only).",
+            keywords: new[] { "auto", "none", "antialiased", "subpixel-antialiased" })
+            with { InheritedInCss = true },
+        Web("scrollPaddingTop", StyleValueKind.LengthOrAuto, Css("scroll-padding-top"),
+            "Space kept at the top of a scroll container when it scrolls an element into view: a length, or auto.")));
 
     private static readonly ImmutableDictionary<string, PropertyDefinition> BY_NAME =
         ALL.ToImmutableDictionary(p => p.Name, StringComparer.Ordinal);
@@ -433,6 +468,24 @@ public static class PropertyRegistry
                 new CssDeclaration("text-overflow", "clip"),
                 new CssDeclaration("white-space", "normal"));
     }
+
+    /// <summary>
+    /// <c>line-clamp: N</c> is the prefixed multi-line clamp every engine implements: a vertical
+    /// <c>-webkit-box</c> cut after N lines, with its overflow hidden. <c>none</c> lifts the clamp alone and leaves
+    /// display and overflow to the other declarations.
+    /// </summary>
+    private static ImmutableArray<CssDeclaration> EmitLineClamp(StyleValue value, CssEmitContext context) =>
+        value switch
+        {
+            NumberValue lines => ImmutableArray.Create(
+                new CssDeclaration("display", "-webkit-box"),
+                new CssDeclaration("-webkit-box-orient", "vertical"),
+                new CssDeclaration("-webkit-line-clamp", lines.ToCss()),
+                new CssDeclaration("overflow", "hidden")),
+            KeywordValue keyword => ImmutableArray.Create(new CssDeclaration("-webkit-line-clamp", keyword.Keyword)),
+            // The grammar gives a number or `none` only (RunTimeValueSupport.None); anything else has no CSS here.
+            _ => ImmutableArray<CssDeclaration>.Empty,
+        };
 
     private static ImmutableArray<CssDeclaration> EmitOutline(StyleValue value, CssEmitContext context)
     {

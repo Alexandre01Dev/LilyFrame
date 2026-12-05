@@ -119,7 +119,7 @@ public sealed class MossPlatformTests
         Assert.Equal(new[]
         {
             "windows", "macos", "linux", "android", "ios", "windows10", "windows11", "mobile", "tablet", "desktop",
-            "web", "native", "light", "dark", "reduced-motion",
+            "web", "native", "light", "dark", "reduced-motion", "print",
         }, MossPlatforms.Names);
         Assert.True(MossPlatforms.IsTheme("dark"));
         Assert.False(MossPlatforms.IsTheme("native"));

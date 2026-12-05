@@ -1,0 +1,30 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;
+@layer lf-elements{
+@media print{
+:root body{margin:0;}
+}
+}
+@layer lf-base{
+.lf-18d66e8e6654{height:40px;}
+.lf-c61713781539{background:#f5f6f8;}
+.lf-fe14a6021ae6{color:#1b2130;}
+:where(:root)[data-theme=dark] .lf-c8e3df95ee69{color:#e6e9ef;}
+@media (prefers-color-scheme:dark){
+:where(:root):not([data-theme]) .lf-c8e3df95ee69{color:#e6e9ef;}
+}
+@media print{
+:root .lf-2b1d9209d852{display:none;}
+}
+@media print{
+:root .lf-5acb992a7993{background:#ffffff;}
+}
+@media print{
+:root .lf-dee8604ca0ea{color:#000000;}
+}
+}
+@layer lf-variants.v0{
+.lf-d7c5c061b00d{border:1px solid #e4e7ec;}
+@media print{
+:root .lf-909e26c636da{border:0;}
+}
+}

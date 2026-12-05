@@ -136,6 +136,16 @@ public sealed class MossNativeConsistencyTests
             ("appRegion", "drag", "LF1201"),
             ("colorScheme", "light dark", "LF1201"),
             ("content", "\"\"", "LF1201"),
+            ("lineClamp", "2", "LF1201"),
+            ("listStyle", "none", "LF1201"),
+            ("textDecoration", "underline", "LF1201"),
+            ("textDecorationColor", "#3d63dd", "LF1201"),
+            ("textUnderlineOffset", "2px", "LF1201"),
+            ("clip", "rect(0 0 0 0)", "LF1201"),
+            ("order", "-1", "LF1201"),
+            ("textSizeAdjust", "100%", "LF1201"),
+            ("fontSmoothing", "antialiased", "LF1201"),
+            ("scrollPaddingTop", "48px", "LF1201"),
             // Keywords of native-supported properties the native renderer does not have yet.
             ("display", "inline-block", "LF1204"),
             ("display", "inline-flex", "LF1204"),
@@ -424,7 +434,8 @@ public sealed class MossNativeConsistencyTests
         "font-weight", "letter-spacing", "line-height", "list-style", "quotes", "text-align", "text-indent",
         "text-transform", "visibility", "white-space", "word-spacing", "word-break", "overflow-wrap", "hyphens",
         "tab-size", "text-shadow", "caret-color", "accent-color", "pointer-events", "font-variant-numeric",
-        "color-scheme", "border-collapse",
+        "color-scheme", "border-collapse", "text-underline-offset", "text-size-adjust", "-webkit-text-size-adjust",
+        "-webkit-font-smoothing",
     };
 
     [Fact]

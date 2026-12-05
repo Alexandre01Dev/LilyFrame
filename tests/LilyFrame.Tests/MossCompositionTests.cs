@@ -297,6 +297,9 @@ public sealed class MossCompositionTests
                 overflowX: auto; overflowY: hidden; whiteSpace: nowrap; textOverflow: clip
                 textTransform: none; fontStyle: normal; fontVariantNumeric: tabular-nums; wordBreak: normal
                 overflowWrap: normal; verticalAlign: baseline; outlineOffset: 1px
+                lineClamp: none; listStyle: none; textDecoration: underline; textDecorationColor: #000
+                textUnderlineOffset: auto; clip: auto; order: 1; textSizeAdjust: 100%; fontSmoothing: auto
+                scrollPaddingTop: 0
                 top: 0; right: 0; bottom: 0; left: 0; zIndex: 1; transformOrigin: 0 0
                 pointerEvents: auto; userSelect: none; appRegion: drag; colorScheme: light; content: ""
             }

@@ -150,6 +150,9 @@ public sealed class MossPipelineTests
             "overflowY", "whiteSpace", "textOverflow", "textTransform", "fontStyle", "fontVariantNumeric",
             "wordBreak", "overflowWrap", "verticalAlign", "outlineOffset", "top", "right", "bottom", "left",
             "zIndex", "transformOrigin", "pointerEvents", "userSelect", "appRegion", "colorScheme", "content",
+            // Added to port a hand-written sheet (list markers, decorations, clamps, print).
+            "lineClamp", "listStyle", "textDecoration", "textDecorationColor", "textUnderlineOffset", "clip", "order",
+            "textSizeAdjust", "fontSmoothing", "scrollPaddingTop",
         };
 
         Assert.All(planned, name => Assert.NotNull(PropertyRegistry.Find(name)));

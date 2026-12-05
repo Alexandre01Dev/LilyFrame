@@ -106,6 +106,35 @@ public sealed partial class MossPropertyRegistryTests
     [InlineData("content: \"a \\\"b\\\" → c\"", "content:\"a \\\"b\\\" → c\";")]
     [InlineData("content: none", "content:none;")]
     [InlineData("border-collapse: separate", "border-collapse:separate;")]
+    // Lists, decorations, clamps and the mobile and macOS text settings. The atoms of one property are sorted by
+    // their CSS name (a composition keeps the order the property emits them in).
+    [InlineData("list-style: none", "list-style:none;")]
+    [InlineData("list-style: square", "list-style:square;")]
+    [InlineData("listStyle: inside", "list-style:inside;")]
+    [InlineData("text-decoration: none", "text-decoration:none;")]
+    [InlineData("text-decoration: line-through", "text-decoration:line-through;")]
+    [InlineData("text-decoration-color: #3d63dd", "text-decoration-color:#3d63dd;")]
+    [InlineData("text-decoration-color: currentColor", "text-decoration-color:currentColor;")]
+    [InlineData("text-underline-offset: 2px", "text-underline-offset:2px;")]
+    [InlineData("text-underline-offset: -0.1em", "text-underline-offset:-0.1em;")]
+    [InlineData("text-underline-offset: auto", "text-underline-offset:auto;")]
+    [InlineData("clip: rect(0 0 0 0)", "clip:rect(0 0 0 0);")]
+    [InlineData("clip: rect(1px, 20px, 10px, -2px)", "clip:rect(1px 20px 10px -2px);")]
+    [InlineData("clip: auto", "clip:auto;")]
+    [InlineData("line-clamp: 2",
+        "-webkit-box-orient:vertical;-webkit-line-clamp:2;display:-webkit-box;overflow:hidden;")]
+    [InlineData("lineClamp: none", "-webkit-line-clamp:none;")]
+    [InlineData("order: 3", "order:3;")]
+    [InlineData("order: -1", "order:-1;")]
+    [InlineData("order: 0", "order:0;")]
+    [InlineData("text-size-adjust: 100%", "-webkit-text-size-adjust:100%;text-size-adjust:100%;")]
+    [InlineData("text-size-adjust: none", "-webkit-text-size-adjust:none;text-size-adjust:none;")]
+    [InlineData("textSizeAdjust: auto", "-webkit-text-size-adjust:auto;text-size-adjust:auto;")]
+    [InlineData("font-smoothing: antialiased", "-webkit-font-smoothing:antialiased;")]
+    [InlineData("fontSmoothing: subpixel-antialiased", "-webkit-font-smoothing:subpixel-antialiased;")]
+    [InlineData("scroll-padding-top: 48px", "scroll-padding-top:48px;")]
+    [InlineData("scroll-padding-top: 10%", "scroll-padding-top:10%;")]
+    [InlineData("scrollPaddingTop: auto", "scroll-padding-top:auto;")]
     // Values added to the existing properties.
     [InlineData("border: 0", "border:0;")]
     [InlineData("border: 0px", "border:0;")]
@@ -176,7 +205,7 @@ public sealed partial class MossPropertyRegistryTests
     }
 
     [Fact]
-    public void ThereAreFortyEightNewPropertiesAndTheOldOnesKeepTheirOrder()
+    public void ThereAreFiftyEightNewPropertiesAndTheOldOnesKeepTheirOrder()
     {
         string[] before =
         {
@@ -191,8 +220,8 @@ public sealed partial class MossPropertyRegistryTests
         // CSS of an existing sheet does not change.
         Assert.Equal(before,
             PropertyRegistry.All.Select(property => property.Name).Where(name => before.Contains(name)));
-        Assert.Equal(48, Added().Length);
-        Assert.Equal(before.Length + 48, PropertyRegistry.All.Length);
+        Assert.Equal(58, Added().Length);
+        Assert.Equal(before.Length + 58, PropertyRegistry.All.Length);
     }
 
     [Theory]
@@ -275,6 +304,40 @@ public sealed partial class MossPropertyRegistryTests
     [InlineData("transition: none 1s")]
     [InlineData("transition: z-order 1s")]
     [InlineData("shadow: 0 0 4px red")]
+    [InlineData("list-style: lower-roman")]
+    [InlineData("list-style: none inside")]
+    [InlineData("text-decoration: blink")]
+    [InlineData("text-decoration: underline red")]
+    [InlineData("text-decoration-color: 2px")]
+    [InlineData("text-decoration-color: underline")]
+    [InlineData("text-underline-offset: none")]
+    [InlineData("text-underline-offset: 1fr")]
+    [InlineData("clip: none")]
+    [InlineData("clip: rect(0 0 0)")]
+    [InlineData("clip: rect(0 0 0 0 0)")]
+    [InlineData("clip: rect(0 10% 0 0)")]
+    [InlineData("clip: rect(0 1fr 0 0)")]
+    [InlineData("clip: rect(0 auto 0 0)")]
+    [InlineData("clip: rect(0 0, 0 0)")]
+    [InlineData("clip: 0")]
+    [InlineData("line-clamp: 0")]
+    [InlineData("line-clamp: -1")]
+    [InlineData("line-clamp: 1.5")]
+    [InlineData("line-clamp: 2px")]
+    [InlineData("line-clamp: auto")]
+    [InlineData("line-clamp: var(lines)")]
+    [InlineData("line-clamp: inherit")]
+    [InlineData("order: 1.5")]
+    [InlineData("order: auto")]
+    [InlineData("order: 1px")]
+    [InlineData("text-size-adjust: 1.2")]
+    [InlineData("text-size-adjust: -10%")]
+    [InlineData("text-size-adjust: 12px")]
+    [InlineData("text-size-adjust: normal")]
+    [InlineData("font-smoothing: grayscale")]
+    [InlineData("font-smoothing: subpixel")]
+    [InlineData("scroll-padding-top: -4px")]
+    [InlineData("scroll-padding-top: none")]
     public void RejectedFormsAreInvalidValues(string declaration)
     {
         MossCompilation compilation = MossCompiler.Compile("style t { " + declaration + " }");
@@ -314,6 +377,50 @@ public sealed partial class MossPropertyRegistryTests
         Assert.Equal("border:0;", Emit("style t { border: 0 }"));
         Assert.Equal("border:none;", Emit("style t { border: none }"));
         Assert.Equal("border:0;border-style:dashed;", Emit("style t { border-style: dashed; border: 0 }"));
+    }
+
+    [Fact]
+    public void LineClampIsACompoundThatWinsOverDisplayAndOverflowAndOverlapsThemInAComposition()
+    {
+        // In one block its atoms come after `display` and `overflow`, as `ellipsis`'s after `overflow`.
+        Assert.Equal("display:flex;overflow:auto;-webkit-box-orient:vertical;-webkit-line-clamp:2;" +
+            "display:-webkit-box;overflow:hidden;", Emit("style t { line-clamp: 2; overflow: auto; display: flex }"));
+
+        // A composition keeps the order the property emits its declarations in.
+        MossComposition alone = MossStyleComposer.Compose(MossCompiler.Compile("style t { line-clamp: 3 }"),
+            new[] { "t" });
+        Assert.True(alone.IsSuccess, string.Join("\n", alone.Diagnostics));
+        Assert.Contains("{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;}",
+            alone.Css, StringComparison.Ordinal);
+
+        // Its write set holds display and overflow: beside either, from the same style or another, it is LF1122.
+        MossCompilation compilation = MossCompiler.Compile("style a { display: flex } style b { line-clamp: 2 } " +
+            "style c { overflow: auto; line-clamp: 2 } style d { display: flex; line-clamp: none } " +
+            "style e { line-clamp: 2; overflow-y: auto }");
+        Assert.Contains(MossStyleComposer.Compose(compilation, new[] { "a", "b" }).Diagnostics,
+            diagnostic => diagnostic.Code == "LF1122");
+        Assert.Contains(MossStyleComposer.Compose(compilation, new[] { "c" }).Diagnostics,
+            diagnostic => diagnostic.Code == "LF1122");
+        // `none` writes the clamp alone; `overflow-y` is a part of it, written beside it.
+        Assert.True(MossStyleComposer.Compose(compilation, new[] { "d" }).IsSuccess);
+        Assert.True(MossStyleComposer.Compose(compilation, new[] { "e" }).IsSuccess);
+    }
+
+    [Fact]
+    public void TextDecorationColorFollowsAThemedTokenAsColourDoes()
+    {
+        CssEmission emission = AtomicCssEmitter.Emit(MossCompiler.Compile("""
+            tokens { accent: #3d63dd }
+            tokens @dark { accent: #7b9bff }
+            style link { text-decoration: underline; text-decoration-color: accent; color: accent }
+            """).Styles);
+        Assert.True(emission.IsSuccess, string.Join("\n", emission.Diagnostics));
+
+        Assert.Matches(@"\.lf-[0-9a-f]+\{text-decoration-color:#3d63dd;\}", emission.Css);
+        Assert.Matches(@":where\(:root\)\[data-theme=dark\] \.lf-[0-9a-f]+\{text-decoration-color:#7b9bff;\}",
+            emission.Css);
+        Assert.Matches(@"@media \(prefers-color-scheme:dark\)\{:where\(:root\):not\(\[data-theme\]\) " +
+            @"\.lf-[0-9a-f]+\{text-decoration-color:#7b9bff;\}\}", emission.Css);
     }
 
     public static TheoryData<string, string> Refinements()
@@ -394,11 +501,15 @@ public sealed partial class MossPropertyRegistryTests
         MossNativeConsistencyTests.SAMPLES.SelectMany(pair => pair.Value.Select(value => (pair.Key, value)))
             .Concat(MossNativeConsistencyTests.NATIVE_REJECTED.Select(item => (item.Property, item.Value)));
 
-    /// <summary>A sample declaration of a registry property: its first sample that takes no other property.</summary>
+    /// <summary>A sample declaration of a registry property: its first sample that takes no other property
+    /// (`ellipsis: true` writes `overflow`, `line-clamp: 2` writes `display` and `overflow`).</summary>
     private static string Sample(string property) =>
-        PropertyRegistry.Find(property)!.MossName + ": " + (property == "ellipsis"
-            ? "false"
-            : AllSamples().First(sample => sample.Property == property).Value);
+        PropertyRegistry.Find(property)!.MossName + ": " + property switch
+        {
+            "ellipsis" => "false",
+            "lineClamp" => "none",
+            _ => AllSamples().First(sample => sample.Property == property).Value,
+        };
 
     private static string Emit(string moss)
     {

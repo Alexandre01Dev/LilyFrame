@@ -27,39 +27,53 @@ public static class MossPlatforms
     public const string VERSION_ATTRIBUTE = "data-platform-version";
 
     /// <summary>
-    /// The platform names, in their cascade order: systems, then generations, then form factors, then targets. Of
-    /// two blocks that apply together and set the same property, the later name's wins.
+    /// The platform names, in their cascade order: systems, then generations, then form factors, then targets, then
+    /// the themes, reduced motion and print. Of two blocks that apply together and set the same property, the later
+    /// name's wins.
     /// </summary>
     public static IReadOnlyList<string> Names { get; } =
     [
         "windows", "macos", "linux", "android", "ios", "windows10", "windows11", "mobile", "tablet", "desktop",
-        "web", "native", "light", "dark", "reduced-motion",
+        "web", "native", "light", "dark", "reduced-motion", "print",
     ];
 
     /// <summary>
     /// The block for people who asked their system for less motion (<c>@reduced-motion { transition: none }</c>).
-    /// It is a block of the platforms' kind and the last of them: it wins over every other. In CSS it is the media
-    /// query <c>prefers-reduced-motion: reduce</c>; natively it applies when the host names it.
+    /// It is a block of the platforms' kind, after the themes: it wins over every block but <see cref="PRINT"/>. In
+    /// CSS it is the media query <c>prefers-reduced-motion: reduce</c>; natively it applies when the host names it.
     /// </summary>
     public const string REDUCED_MOTION = "reduced-motion";
 
     /// <summary>
+    /// The block for printing (<c>@print { display: none }</c>). It is a block of the platforms' kind and the last of
+    /// them: it wins over every other. In CSS it is the media query <c>print</c>; natively it never applies, whatever
+    /// the host names: a native view is a screen (<see cref="ActiveNames"/>).
+    /// </summary>
+    public const string PRINT = "print";
+
+    /// <summary>
     /// The forms a block's rules take in CSS: for each, the media query it is under (or null) and the selector it
     /// is scoped under, ending with the descendant combinator. A platform has one; a theme two (the root that chose
-    /// it, and under the system's preference the root that chose none); reduced motion one, under its media query.
+    /// it, and under the system's preference the root that chose none); reduced motion and print one each, under
+    /// their media query.
     /// </summary>
     /// <example>
     /// <c>WebForms("macos")</c> is <c>(null, "[data-platform=macos] ")</c>; <c>WebForms("dark")</c> is
     /// <c>(null, ":where(:root)[data-theme=dark] ")</c> and
     /// <c>("(prefers-color-scheme:dark)", ":where(:root):not([data-theme]) ")</c>; <c>WebForms("reduced-motion")</c>
-    /// is <c>("(prefers-reduced-motion:reduce)", ":root ")</c>. See examples/moss/platforms.moss, themes.moss and
-    /// reduced-motion.moss.
+    /// is <c>("(prefers-reduced-motion:reduce)", ":root ")</c>; <c>WebForms("print")</c> is
+    /// <c>("print", ":root ")</c>. See examples/moss/platforms.moss, themes.moss, reduced-motion.moss and print.moss.
     /// </example>
     public static IReadOnlyList<(string? Media, string Selector)> WebForms(string name)
     {
         if (name == REDUCED_MOTION)
         {
             return [("(prefers-reduced-motion:reduce)", ":root ")];
+        }
+
+        if (name == PRINT)
+        {
+            return [("print", ":root ")];
         }
 
         return IsTheme(name)
@@ -88,10 +102,11 @@ public static class MossPlatforms
     /// <summary>
     /// The names that apply natively for <paramref name="platform"/>: its own, and <c>light</c> when it names no
     /// theme (the native resolver has no system colour scheme of its own; the host says <c>dark</c> to get it).
+    /// Never <c>print</c>: a native view is a screen.
     /// </summary>
     public static IReadOnlyList<string> ActiveNames(string platform)
     {
-        List<string> active = Names.Where(name => Matches(name, platform)).ToList();
+        List<string> active = Names.Where(name => name != PRINT && Matches(name, platform)).ToList();
         if (!active.Any(IsTheme))
         {
             active.Insert(active.Count, "light");
@@ -146,7 +161,7 @@ public static class MossPlatforms
         "mobile" or "tablet" or "desktop" => $"[{FORM_FACTOR_ATTRIBUTE}={name}] ",
         "windows10" or "windows11" => $"[{VERSION_ATTRIBUTE}={name}] ",
         "light" or "dark" => $":where(:root)[{THEME_ATTRIBUTE}={name}] ",
-        REDUCED_MOTION => ":root ",
+        REDUCED_MOTION or PRINT => ":root ",
         _ => $"[{PLATFORM_ATTRIBUTE}={name}] ",
     };
 }

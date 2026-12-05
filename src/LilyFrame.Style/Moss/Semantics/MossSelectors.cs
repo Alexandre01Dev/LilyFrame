@@ -49,6 +49,7 @@ public static class MossSelectors
             ["placeholder"] = "::placeholder",
             ["selection"] = "::selection",
             ["marker"] = "::marker",
+            ["details-marker"] = "::-webkit-details-marker",
             ["scrollbar"] = "::-webkit-scrollbar",
             ["scrollbar-thumb"] = "::-webkit-scrollbar-thumb",
             ["scrollbar-track"] = "::-webkit-scrollbar-track",

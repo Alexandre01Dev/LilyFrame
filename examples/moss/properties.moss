@@ -36,3 +36,34 @@ style cell {
     overflow-x: auto
     text-overflow: ellipsis
 }
+
+// Lists, decorations, clamps, and the text settings of mobile browsers and macOS.
+style root {
+    text-size-adjust: 100%
+    font-smoothing: antialiased
+    scroll-padding-top: 48px
+}
+
+style menu {
+    list-style: none
+}
+
+style link {
+    text-decoration: underline
+    text-decoration-color: #3d63dd
+    text-underline-offset: 2px
+}
+
+style summary {
+    line-clamp: 2
+    order: -1
+}
+
+// Hidden on screen, still read by assistive technology.
+style visually-hidden {
+    position: absolute
+    width: 1px
+    height: 1px
+    overflow: hidden
+    clip: rect(0 0 0 0)
+}

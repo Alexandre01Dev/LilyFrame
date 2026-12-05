@@ -122,7 +122,8 @@ Precedence is the web's on both targets: a platform's base comes after the break
 ties with (a `:hover` wins over `@macos`), and a platform's states win over both. When two platform blocks apply
 together and set the same property (`@android` and `@mobile`), the later name in this order wins: `windows`, `macos`,
 `linux`, `android`, `ios`, `windows10`, `windows11`, `mobile`, `tablet`, `desktop`, `web`, `native`
-(`MossPlatforms.Names`, which ends with the two themes): a form factor over a system, a target over both.
+(`MossPlatforms.Names`, which ends with the two themes, `reduced-motion` and `print`): a form factor over a
+system, a target over both.
 
 ### Themes
 
@@ -156,7 +157,7 @@ what a platform rule weighs (a class and an attribute), which gives themes the p
 declarations win over the same part's plain declarations and over its breakpoints; a plain state (`:hover`) wins
 over a theme's base, and the theme's own states win over both, so a colour that must change under the pointer in
 the dark theme is restated in `@dark { :hover { … } }`. Between a theme block and a platform block that set the same
-property the **theme wins**: `light` and `dark` are the last two names of `MossPlatforms.Names`. This is a fixed
+property the **theme wins**: `light` and `dark` come after every platform in `MossPlatforms.Names`. This is a fixed
 order, not the order of the blocks in the style: atoms are shared between styles, and one sheet cannot follow two
 styles that write the two blocks in opposite orders.
 
@@ -335,9 +336,10 @@ style field { ::placeholder { color: #9aa2b2 } }
 style list  { ::scrollbar { width: 10px } ::scrollbar-thumb { background: #c9ced8; :hover { background: #a3abba } } }
 ```
 
-`::before`, `::after`, `::placeholder`, `::selection`, `::marker`, and the scrollbar's parts `::scrollbar`,
-`::scrollbar-thumb`, `::scrollbar-track`, `::scrollbar-corner`, `::scrollbar-button` (emitted as
-`::-webkit-scrollbar…`). `content` is a property (a string). A state goes **outside** a pseudo-element; only the
+`::before`, `::after`, `::placeholder`, `::selection`, `::marker`, `::details-marker` (a `<summary>`'s triangle
+in WebKit and Blink, emitted as `::-webkit-details-marker`; write it beside `::marker`, which the others use), and
+the scrollbar's parts `::scrollbar`, `::scrollbar-thumb`, `::scrollbar-track`, `::scrollbar-corner`,
+`::scrollbar-button` (emitted as `::-webkit-scrollbar…`). `content` is a property (a string). A state goes **outside** a pseudo-element; only the
 scrollbar's parts take a state of their own, written inside. The atoms of a pseudo-element are classes of the
 element like any other.
 
@@ -435,9 +437,28 @@ properties keep the plain values.
 
 ### Reduced motion
 
-`@reduced-motion { transition: none }` is a block of the platforms' kind, the last of them (it wins over every
-platform and theme block). It is emitted under `@media (prefers-reduced-motion:reduce)`; natively it applies when
-the host puts `reduced-motion` among the names of `NativeViewport.Platform`.
+`@reduced-motion { transition: none }` is a block of the platforms' kind, after the themes (it wins over every
+platform and theme block; only `@print` comes after it). It is emitted under
+`@media (prefers-reduced-motion:reduce)`; natively it applies when the host puts `reduced-motion` among the names of
+`NativeViewport.Platform`.
+
+### Print
+
+```moss
+style toolbar { @print { display: none } }
+style article { background: #f5f6f8; @print { background: #ffffff; color: #000000 } }
+page { body { @print { margin: 0 } } }
+```
+
+`@print { … }` is a block of the same kind as `@reduced-motion`: declarations and states, directly inside a style,
+a variant, an option, a `when` or a page rule, in the layer of the part it belongs to. It is the last of the blocks
+of its kind, so it wins over every platform, theme and reduced-motion block; like them, its base comes before the
+states it ties with (a `:hover` still wins over it; restate it in `@print { :hover { … } }`). It is emitted under
+`@media print`, as `@media print{:root .lf-…{display:none;}}` (`:root` gives the rule the weight of every other
+block of its kind). The name is reserved: no breakpoint may be called `print` (LF1113).
+
+**Natively it never applies**, whatever the host puts in `NativeViewport.Platform`: a native view is a screen, and
+`MossPlatforms.ActiveNames` never returns `print`. Printing from a native host is not supported by this block.
 
 ### Run-time values
 
@@ -451,7 +472,8 @@ A value can be left to the browser:
 - the CSS-wide keywords `inherit`, `initial`, `unset` as a whole value.
 
 Such a value skips the property's grammar and is emitted as written (tokens substituted). It works on every
-property with a single CSS declaration; `ellipsis` refuses it and `animation` takes the keywords only.
+property with a single CSS declaration; `ellipsis` and `line-clamp` refuse it and `animation` takes the keywords
+only.
 
 ### Properties
 
@@ -473,6 +495,28 @@ natively (`LF1201`). Their MOSS name is the CSS name (camelCase works too).
   contents`, any whole `font-weight` from 1 to 1000, the full list of cursors, `max-content | min-content |
   fit-content` for sizes.
 
+Added since, also Tier 2 (`examples/moss/properties.moss`):
+
+| Property | Accepts | Emits |
+|---|---|---|
+| `list-style` | one keyword: `none`, `disc`, `circle`, `square`, `decimal`, `inside`, `outside` | `list-style:V` (the shorthand's other parts take their initial values) |
+| `text-decoration` | `none`, `underline`, `line-through`, `overline` | `text-decoration:V` |
+| `text-decoration-color` | a colour (themed tokens are followed, as on `color`); a part of `text-decoration`, so it wins beside it | `text-decoration-color:V` |
+| `text-underline-offset` | a length (negative allowed) or `auto` | `text-underline-offset:V` |
+| `clip` | `auto`, or `rect(top right bottom left)`: four lengths, no percentage, space- or comma-separated | `clip:rect(0 0 0 0)` (always space-separated; a zero stays `0`) |
+| `line-clamp` | a whole number from 1, or `none`; no run-time value | `N`: `display:-webkit-box`, `-webkit-box-orient:vertical`, `-webkit-line-clamp:N`, `overflow:hidden`; `none`: `-webkit-line-clamp:none` |
+| `order` | a whole number, negative allowed | `order:V` |
+| `text-size-adjust` | `auto`, `none`, or a percentage that is not negative | `-webkit-text-size-adjust:V;text-size-adjust:V` |
+| `font-smoothing` | `auto`, `none`, `antialiased`, `subpixel-antialiased` | `-webkit-font-smoothing:V` only |
+| `scroll-padding-top` | a length that is not negative, or `auto` | `scroll-padding-top:V` |
+
+`line-clamp` is a compound like `ellipsis`: it comes after `display` and `overflow` in the registry, so beside them
+in one block its CSS wins; `overflow-x` and `overflow-y` are parts of it. Its write set holds `display` and
+`overflow`, so beside either in a checked composition it is `LF1122` (`line-clamp: none` writes the clamp alone).
+In the atomic CSS the four declarations are four classes, sorted by CSS name; a composition keeps the order above.
+`list-style`, `text-underline-offset`, `text-size-adjust` and `font-smoothing` inherit in CSS
+(`PropertyDefinition.InheritedInCss`); the browser applies that inheritance.
+
 ### Natively
 
 The native resolver has one style per node and no document to evaluate selectors on. It does not throw on any of
@@ -482,6 +526,7 @@ these forms:
 |---|---|
 | `:focused` | approximated: the same as `:focus` (there is one focus) |
 | Themed tokens, `@dark`, `@light`, `@reduced-motion` | honoured when the host names the theme or `reduced-motion`; light otherwise |
+| `@print` | never applies, even when the host names `print` (a native view is a screen) |
 | Structural and attribute conditions, pseudo-elements, `when in …` | reported, `LF1207`; `ActiveDeclarations` leaves those blocks out |
 | `page` rules | reported, `LF1207` |
 | `when not …` | honoured (it is decided from the variants' values) |
@@ -496,13 +541,13 @@ these forms:
 | Example | Shows |
 |---|---|
 | `variants.moss`, `extends-variants.moss` | `variant`, `when`, defaults, inheritance, the three layers |
-| `platforms.moss`, `themes.moss`, `reduced-motion.moss` | platform, theme and reduced-motion blocks |
+| `platforms.moss`, `themes.moss`, `reduced-motion.moss`, `print.moss` | platform, theme, reduced-motion and print blocks |
 | `themed-tokens.moss`, `themed-shorthand.moss` | `tokens @dark { … }`; a themed shorthand beside one of its longhands |
 | `list-tokens.moss` | a comma-separated token at the end of an item (`font: 11px mono`) |
 | `structural.moss`, `attributes.moss`, `pseudo-elements.moss` | `:first-child`, `:not-first`, `:focused`, `[hidden]`, `::after`, the scrollbar |
 | `when-not.moss`, `when-in.moss` | negative terms, ancestor terms and their marker classes |
 | `page.moss` | a `page` section |
-| `run-time-values.moss`, `properties.moss` | `var()`, `env()`, `calc()`, `inherit`; `flex`, `font`, per-side and positioning properties |
+| `run-time-values.moss`, `properties.moss` | `var()`, `env()`, `calc()`, `inherit`; `flex`, `font`, per-side and positioning properties, lists, decorations, `line-clamp`, `clip` |
 
 `tests/LilyFrame.Tests/Fixtures/moss-forms` is a larger one: a page, a hand-written sheet and the MOSS that replaces
 it, compared in a browser by `tests/browser/moss-forms.mjs`.
@@ -522,7 +567,8 @@ Supported typed values include CSS edge/radius shorthands, one/two-value gaps, l
 registry allows them, colours and `linear-gradient`, borders/outlines, shadow lists, transitions, font families and
 weights, line-height, opacity, transforms/filters, animation shorthands, and grid-column track lists. Colour functions
 `rgb`, `rgba`, `hsl`, and `hsla` are evaluated to canonical colours. Value functions are limited to the registry-backed
-forms: `linear-gradient`, `cubic-bezier`, `steps`, transform/filter functions, `repeat`, and `minmax`.
+forms: `linear-gradient`, `cubic-bezier`, `steps`, transform/filter functions, `repeat`, `minmax`, and `rect`
+(`clip`).
 
 `breakpoints {}` widths must be non-negative, strictly increasing pixel widths; each named breakpoint covers its width
 up to the next declaration. `extends` and token references are cycle-checked. Animations must refer to a declared

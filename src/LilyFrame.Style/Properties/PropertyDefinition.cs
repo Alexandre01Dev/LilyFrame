@@ -115,6 +115,17 @@ public enum StyleValueKind
 
     /// <summary>A string, or one keyword from <see cref="PropertyDefinition.Keywords"/> (<c>content</c>).</summary>
     StringOrKeyword,
+
+    /// <summary>A whole number from 1, or one keyword from <see cref="PropertyDefinition.Keywords"/>
+    /// (<c>line-clamp</c>).</summary>
+    PositiveInteger,
+
+    /// <summary>A percentage that is not negative, or one keyword from <see cref="PropertyDefinition.Keywords"/>
+    /// (<c>text-size-adjust</c>).</summary>
+    PercentageOrKeyword,
+
+    /// <summary><c>auto</c>, or <c>rect(top right bottom left)</c> with four lengths (<c>clip</c>).</summary>
+    ClipRect,
 }
 
 /// <summary>
@@ -133,8 +144,8 @@ public enum RunTimeValueSupport
     /// <c>animation</c>), so a value the build cannot read cannot be emitted.</summary>
     CssWideKeywordsOnly,
 
-    /// <summary>None: the MOSS value is not a CSS value (<c>ellipsis: true</c> stands for three declarations).
-    /// </summary>
+    /// <summary>None: the MOSS value is not a CSS value (<c>ellipsis: true</c> stands for three declarations,
+    /// <c>line-clamp: 2</c> for four).</summary>
     None,
 }
 

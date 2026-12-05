@@ -59,7 +59,11 @@ public sealed class MossPropertyNativeTests
             if (code == "LF1201")
             {
                 data.Add(property, value);
-                data.Add(property, "inherit");
+                // A compound (`line-clamp`) takes no run-time value at all (LF1102 at build time).
+                if (PropertyRegistry.Find(property)!.RunTimeValues != RunTimeValueSupport.None)
+                {
+                    data.Add(property, "inherit");
+                }
             }
         }
 

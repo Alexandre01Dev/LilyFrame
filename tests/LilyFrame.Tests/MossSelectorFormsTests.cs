@@ -179,8 +179,31 @@ public sealed class MossSelectorFormsTests
         Assert.Contains("::-webkit-scrollbar-corner{background:transparent;}", css);
     }
 
+    [Fact]
+    public void TheDetailsMarkerIsTheWebkitPseudoElement()
+    {
+        string css = Emit("""
+            style summary {
+                list-style: none
+                ::marker { content: "" }
+                ::details-marker { display: none }
+                :hover { ::details-marker { opacity: 0.5 } }
+            }
+            page { summary { ::details-marker { display: none } } }
+            """).Css;
+
+        Assert.Contains("::-webkit-details-marker{display:none;}", css);
+        Assert.Contains(":hover::-webkit-details-marker{opacity:0.5;}", css);
+        Assert.Contains("summary::-webkit-details-marker{display:none;}", css);
+        Assert.Equal("::-webkit-details-marker", MossSelectors.Elements["details-marker"]);
+        // Like `::marker`, it takes no state of its own: the state is the element's, written outside.
+        Assert.Contains("LF1013", Errors("style s { ::details-marker { :hover { opacity: 1 } } }"));
+    }
+
     [Theory]
     [InlineData("style s { ::after { :hover { opacity: 1 } } }", "LF1013")]
+    [InlineData("style s { ::details-markers { display: none } }", "LF1143")]
+    [InlineData("style s { ::-webkit-details-marker { display: none } }", "LF1010")]
     [InlineData("style s { ::after { ::before { opacity: 1 } } }", "LF1013")]
     [InlineData("style s { ::scrollbar-thumb { :hover { :active { opacity: 1 } } } }", "LF1013")]
     [InlineData("style s { ::afte { opacity: 1 } }", "LF1143")]
@@ -699,7 +722,7 @@ public sealed class MossSelectorFormsTests
         Assert.Contains("@media (prefers-reduced-motion:reduce){:root .lf-", css);
         Assert.Contains("{transition:none;}}", css);
         Assert.DoesNotContain("[data-platform=reduced-motion]", css);
-        Assert.Equal("reduced-motion", MossPlatforms.Names[^1]);
+        Assert.Equal("reduced-motion", MossPlatforms.Names[^2]);
         // Natively when the host names it, and then over the state's value.
         string Transition(string platform, NativeStates states) => NativeStyleResolver.ActiveDeclarations(
             compilation.Styles, compilation.Styles.FindStyle("s")!, 800, states, platform)
@@ -708,6 +731,78 @@ public sealed class MossSelectorFormsTests
         Assert.Equal("none", Transition("macos reduced-motion native", NativeStates.None));
         Assert.Contains(MossCompiler.Compile("breakpoints { compact: 0px; reduced-motion: 9px }").Diagnostics,
             diagnostic => diagnostic.Code == "LF1113");
+    }
+
+    [Fact]
+    public void PrintIsTheLastBlockUnderItsMediaQueryAndNeverAppliesNatively()
+    {
+        MossCompilation compilation = Compile("""
+            style s {
+                opacity: 0.5
+                @print { opacity: 1; display: none }
+                :hover { opacity: 0.8 }
+                @reduced-motion { opacity: 0.9 }
+            }
+            """);
+        string css = AtomicCssEmitter.Emit(compilation.Styles).Css;
+
+        Assert.Matches(@"@media print\{:root \.lf-[0-9a-f]+\{display:none;\}\}", css);
+        Assert.Matches(@"@media print\{:root \.lf-[0-9a-f]+\{opacity:1;\}\}", css);
+        Assert.DoesNotContain("[data-platform=print]", css);
+        // The last of the blocks: written before reduced motion in the source, emitted after it. Like every block of
+        // its kind, its base comes before the states it ties with (a `:hover` wins over it).
+        Assert.Equal("print", MossPlatforms.Names[^1]);
+        Assert.True(css.IndexOf("@media print{", StringComparison.Ordinal)
+            > css.IndexOf("@media (prefers-reduced-motion:reduce){", StringComparison.Ordinal));
+        Assert.True(css.IndexOf("@media print{", StringComparison.Ordinal)
+            < css.IndexOf(":hover{opacity:0.8;}", StringComparison.Ordinal));
+        Assert.Equal(new (string?, string)[] { ("print", ":root ") }, MossPlatforms.WebForms("print"));
+        // Natively never, even when a host names it: a native view is a screen.
+        string Opacity(string platform) => NativeStyleResolver.ActiveDeclarations(compilation.Styles,
+                compilation.Styles.FindStyle("s")!, 800, NativeStates.None, platform)
+            .Last(declaration => declaration.Property.Name == "opacity").Value.ToCss();
+        Assert.Equal("0.5", Opacity("macos native"));
+        Assert.Equal("0.5", Opacity("macos print native"));
+        Assert.Equal("0.9", Opacity("macos reduced-motion print native"));
+        Assert.DoesNotContain("print", MossPlatforms.ActiveNames("windows print native"));
+        // Reserved like the platforms' names.
+        Assert.Contains(MossCompiler.Compile("breakpoints { compact: 0px; print: 9px }").Diagnostics,
+            diagnostic => diagnostic.Code == "LF1113");
+    }
+
+    [Fact]
+    public void PrintGoesWhereReducedMotionGoes()
+    {
+        CssEmission emission = Emit("""
+            style toolbar { variant open { } }
+            style s {
+                variant compact { @print { display: none } }
+                variant size: small | large { large { @print { padding: 0 } } }
+                when compact { @print { margin: 0 } }
+                when in toolbar(open) { @print { opacity: 0 } }
+                @print { :hover { color: #000000 } ::after { content: none } }
+            }
+            page { body { @print { background: #ffffff } } }
+            """);
+        string css = emission.Css;
+
+        Assert.Contains("@layer lf-elements{", css);
+        Assert.Contains("@media print{:root body{background:#ffffff;}}", css);
+        Assert.Matches(@"@media print\{:root \.lf-[0-9a-f]+:hover\{color:#000000;\}\}", css);
+        Assert.Matches(@"@media print\{:root \.lf-[0-9a-f]+::after\{content:none;\}\}", css);
+        Assert.Matches(@"@media print\{:root \.lfm-toolbar-[0-9a-f]+\.lfm-toolbar-open-[0-9a-f]+ " +
+            @"\.lf-[0-9a-f]+\{opacity:0;\}\}", css);
+        foreach (string declaration in new[] { "display:none;", "padding:0;", "margin:0;" })
+        {
+            Assert.Matches(@"@media print\{:root \.lf-[0-9a-f]+\{" + declaration + @"\}\}", css);
+        }
+
+        // Like the other blocks of its kind, it does not go inside a state or a breakpoint.
+        Assert.Equal(Errors("style s { :hover { @macos { opacity: 1 } } }"),
+            Errors("style s { :hover { @print { opacity: 1 } } }"));
+        Assert.NotEmpty(Errors("style s { :hover { @print { opacity: 1 } } }"));
+        Assert.Equal(Errors("style s { @medium { @macos { opacity: 1 } } }"),
+            Errors("style s { @medium { @print { opacity: 1 } } }"));
     }
 
     [Fact]

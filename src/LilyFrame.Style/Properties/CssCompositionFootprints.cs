@@ -26,7 +26,9 @@ internal static class CssCompositionFootprints
             "border-bottom-width", "border-left-width", "border-collapse", "background-clip", "box-sizing",
             "overflow-x", "overflow-y", "text-transform", "font-style", "font-variant-numeric", "word-break",
             "overflow-wrap", "vertical-align", "top", "right", "bottom", "left", "z-index", "transform-origin",
-            "pointer-events", "user-select", "app-region", "color-scheme", "content",
+            "pointer-events", "user-select", "app-region", "color-scheme", "content", "-webkit-box-orient",
+            "-webkit-line-clamp", "text-decoration-color", "text-underline-offset", "clip", "order",
+            "text-size-adjust", "-webkit-font-smoothing", "scroll-padding-top",
         };
         foreach (string property in longhands)
         {
@@ -36,6 +38,7 @@ internal static class CssCompositionFootprints
         effects.Add("-webkit-backdrop-filter", effects["backdrop-filter"]);
         effects.Add("-webkit-user-select", effects["user-select"]);
         effects.Add("-webkit-app-region", effects["app-region"]);
+        effects.Add("-webkit-text-size-adjust", effects["text-size-adjust"]);
         Add("flex", "flex-grow", "flex-shrink", "flex-basis");
         // The font shorthand also resets the font properties it cannot set (CSS Fonts 4 §4.3).
         Add("font", "font-style", "font-variant-ligatures", "font-variant-caps", "font-variant-alternates",
@@ -66,6 +69,9 @@ internal static class CssCompositionFootprints
         Add("border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius",
             "border-bottom-left-radius");
         Add("outline", "outline-width", "outline-style", "outline-color");
+        Add("list-style", "list-style-type", "list-style-position", "list-style-image");
+        Add("text-decoration", "text-decoration-line", "text-decoration-style", "text-decoration-color",
+            "text-decoration-thickness");
         Add("transition", "transition-property", "transition-duration", "transition-timing-function",
             "transition-delay", "transition-behavior");
         Add("animation", "animation-name", "animation-duration", "animation-timing-function", "animation-delay",
