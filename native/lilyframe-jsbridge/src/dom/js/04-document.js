@@ -265,7 +265,7 @@
       return wrap(N.createText(this[ID], 7, data, target));
     }
     importNode(node, options) {
-      const deep = typeof options === 'boolean' ? options : !!(options && options.deep !== undefined ? options.deep : options === undefined ? false : false);
+      const deep = typeof options === 'boolean' ? options : !!(options && options.deep !== undefined ? options.deep : false);
       if (node instanceof Attr) {
         const s = attrState.get(node);
         return makeAttr(0, s.ns, s.prefix, s.local, node.value, this[ID]);

@@ -1046,7 +1046,7 @@
         else if (b >= 0xe0 && b <= 0xef) { need = 2; cp = b & 0xf; if (b === 0xe0) lower = 0xa0; if (b === 0xed) upper = 0x9f; }
         else if (b >= 0xf0 && b <= 0xf4) { need = 3; cp = b & 0x7; if (b === 0xf0) lower = 0x90; if (b === 0xf4) upper = 0x8f; }
         else { bad(); i++; continue; }
-        if (i + need >= bytes.length + (stream ? 0 : 0) && i + need > bytes.length - 1 && stream && bytes.length - i <= need) {
+        if (i + need >= bytes.length && i + need > bytes.length - 1 && stream && bytes.length - i <= need) {
           let ok = true;
           for (let k = 1; i + k < bytes.length; k++) { const c = bytes[i + k]; if (c < (k === 1 ? lower : 0x80) || c > (k === 1 ? upper : 0xbf)) ok = false; }
           if (ok && i + need >= bytes.length) { this._pending = [...bytes.slice(i)]; return out; }

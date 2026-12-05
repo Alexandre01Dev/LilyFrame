@@ -778,7 +778,7 @@
         if (!process.noProcessWarnings) lf.print(2, `(node:${info.pid}) ${code ? `[${code}] ` : ''}${w.name}: ${w.message}\n`);
       });
     },
-    umask: (mask) => (mask === undefined ? info.umask : info.umask),
+    umask: (_mask) => info.umask, // (A mask given is not applied: the one read at start-up is kept.)
     getuid: () => info.uid,
     getgid: () => info.gid,
     geteuid: () => info.euid,
