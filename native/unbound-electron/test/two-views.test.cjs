@@ -10,29 +10,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
+const { built, bmpPixel, hex } = require('./helpers.cjs');
 
 const ROOT = path.join(__dirname, '..');
-
-const built = (() => {
-  try {
-    return !!(froglightPath() && enginePath() && bridgePath());
-  } catch {
-    return false;
-  }
-})();
-
-/** A BMP's pixel at (x, y) from its top-left corner, as [r, g, b] (24 or 32 bits a pixel, either row order). */
-function bmpPixel(bytes, x, y) {
-  const start = bytes.readUInt32LE(10);
-  const width = bytes.readInt32LE(18);
-  const height = bytes.readInt32LE(22);
-  const bpp = bytes.readUInt16LE(28);
-  const stride = Math.ceil((width * bpp) / 32) * 4;
-  const row = height > 0 ? height - 1 - y : y;
-  const at = start + row * stride + x * (bpp / 8);
-  return [bytes[at + 2], bytes[at + 1], bytes[at]];
-}
 
 /**
  * Whether a BMP file is whole: as long as the rows its header announces. FrogLight's `--shot` writes the file in place,
@@ -59,8 +39,6 @@ function bmpComplete(file) {
 
 /** Whether two colours are the same but for a little blending. */
 const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 6);
-const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-
 test('two WebContentsViews drawn side by side in their window, each pressed at its own point, each with its own IPC', { skip: !built && 'FrogLight is not built' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'two-views-test-'));
   const shot = path.join(dir, 'window.bmp');

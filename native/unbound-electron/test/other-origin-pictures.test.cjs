@@ -13,33 +13,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
+const { built, bmpPixel, hex } = require('./helpers.cjs');
 
 const ROOT = path.join(__dirname, '..');
 
-const built = (() => {
-  try {
-    return !!(froglightPath() && enginePath() && bridgePath());
-  } catch {
-    return false;
-  }
-})();
 const skip = process.platform !== 'darwin' ? 'macOS only' : !built && 'FrogLight, the engine or the JS bridge is not built';
 
-/** A BMP's pixel at (x, y) from its top-left corner, as [r, g, b] (24 or 32 bits a pixel, either row order). */
-function bmpPixel(bytes, x, y) {
-  const start = bytes.readUInt32LE(10);
-  const width = bytes.readInt32LE(18);
-  const height = bytes.readInt32LE(22);
-  const bpp = bytes.readUInt16LE(28);
-  const stride = Math.ceil((width * bpp) / 32) * 4;
-  const row = height > 0 ? height - 1 - y : y;
-  const at = start + row * stride + x * (bpp / 8);
-  return [bytes[at + 2], bytes[at + 1], bytes[at]];
-}
 const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 12);
-const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-
 // Each box's picture's colour, and its centre's x in the window's points (the frame's row at y = 60, the page's at 190).
 const BOXES = [
   ['tile (a background a script sets)', 60, '#dc2626'],
