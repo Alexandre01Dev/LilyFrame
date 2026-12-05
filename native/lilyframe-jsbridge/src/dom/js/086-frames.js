@@ -1,5 +1,8 @@
   // ---- Iframes: a connected iframe has a document of its own in this world (its src read from the site, its srcdoc,
   // or about:blank), a load event, contentDocument and a contentWindow. Its scripts do not run (one global here). ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global isFrameDocument:writable, connectedSteps:writable, disconnectedSteps:writable, attributeSteps:writable */
+  /* global isFrameWindow:writable */
 
   const frames = new Map(); // iframe id -> { doc, window, realm }
   isFrameDocument = (doc) => frameWindowOf.has(doc);
@@ -102,7 +105,7 @@
     // frameMessage), a task of the frame's page, which the host gives it only when its origin is the target's.
     if (!frameScripts) {
       const h = N.hostId(iframe);
-      if (h === h) {
+      if (!numberIsNaN(h)) {
         const m = frameMessage(message, target.transfer);
         let answer;
         try { answer = hostCall('frame.post', h + '\n' + target.origin + '\n' + m.text); } catch (e) { m.carried(undefined); throw e; }

@@ -28,3 +28,11 @@ libc = "0.2"
 
 [profile.release]
 panic = "unwind"
+
+# cargo-mutants only (`.cargo/mutants.toml` selects it): the test profile, incremental, without debug info.
+# debug-assertions and overflow-checks stay those of `test`, so a mutant behaves as it does under `cargo test`.
+# The incremental build takes effect only if CARGO_INCREMENTAL is not 0 in the environment (see .cargo/mutants.toml).
+[profile.mutants]
+inherits = "test"
+debug = 0
+incremental = true

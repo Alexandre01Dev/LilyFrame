@@ -1,5 +1,13 @@
   // ---- The page's globals, and the host's protocol (__lily_load, __lily_run, __lily_event, __lily_pump, __lily_next,
   // __lily_mutations, __lily_viewport, __lily_scrolled, __lily_relaid). ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global hostProperty:writable, layoutCacheOn:writable, forceLayout:writable, hostSelection:writable */
+  /* global hostImageReady:writable, hostAnimation:writable, allowConstruct:writable, frameName:writable */
+  /* global currentScript:writable, connectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
+  /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
+  /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
+  /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, readyState:writable, clock:writable */
+  /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable */
 
   const mainDocument = N.main();
   shared.realms.set(mainDocument, makeWrapper);
@@ -94,7 +102,7 @@
   }
   hostProperty = (id, name, value) => {
     const h = N.hostId(id);
-    if (h !== h || inDocument(id) !== mainDocument) return;
+    if (numberIsNaN(h) || inDocument(id) !== mainDocument) return;
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'prop', i: h, n: name, v: value }));
   };
@@ -110,8 +118,8 @@
     if (!canvasesShown) { takeCanvases(); return; }
     for (const { element, px, w, h: height } of takeCanvases()) {
       const id = idOf(element);
-      const h = id ? N.hostId(id) : NaN;
-      if (h !== h || !px || !w || !height || inDocument(id) !== mainDocument) continue;
+      const h = id ? N.hostId(id) : Number.NaN;
+      if (numberIsNaN(h) || !px || !w || !height || inDocument(id) !== mainDocument) continue;
       if (canvasBytes) {
         if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') continue;
         canvasBytes = false;
@@ -149,7 +157,7 @@
   // (Its own record: a selection moved restyles nothing.)
   hostSelection = (id, start, end) => {
     const h = N.hostId(id);
-    if (h !== h || inDocument(id) !== mainDocument) return;
+    if (numberIsNaN(h) || inDocument(id) !== mainDocument) return;
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'sel', i: h, s: start, e: end }));
   };
@@ -157,7 +165,7 @@
     if (inDocument(id) !== mainDocument) return;
     flushNative();
     const h = N.hostId(id);
-    if (h !== h) return;
+    if (numberIsNaN(h)) return;
     hostRecords.push(JSON.stringify({ o: 'img', i: h }));
   };
   // A script animation's record (0867-animations.js): `set` names its target element (false while that is not in the
@@ -166,7 +174,7 @@
     if (id) {
       if (inDocument(id) !== mainDocument) return false;
       const h = N.hostId(id);
-      if (h !== h) return false;
+      if (numberIsNaN(h)) return false;
       record.i = h;
     }
     flushNative();
@@ -1394,7 +1402,7 @@
       const fix = [];
       for (let c = N.last(parent); c; c = N.prev(c)) {
         const h = N.hostId(c);
-        if (h === h) pageNodeAfter = true;
+        if (!numberIsNaN(h)) pageNodeAfter = true;
         else if (pageNodeAfter && marked.has(c)) fix.push(c);
       }
       for (let k = fix.length - 1; k >= 0; k--) {
@@ -2003,7 +2011,7 @@
     __lily_menu(text) { deliverMenu(text); return ''; },
     // A message from the page around this world's iframe (its `contentWindow.postMessage`, through the host): the
     // origin of the page that sent it (the host's word, never the message's), then the message (frameMessage's text).
-    __lily_message(text) {
+    __lily_message(text) { // NOSONAR: an entry point: the engine reads its answer as a string, empty here
       if (!frameWorld) return '';
       const nl = S.apply(S.indexOf, text, ['\n']);
       if (nl < 0) return '';
@@ -2012,7 +2020,7 @@
     },
     // A message one of this page's iframes posted (`parent.postMessage` in its world): the iframe element's host id,
     // the origin of its page (the host's word), then the message; its source is the iframe's contentWindow.
-    __lily_frame_message(text) {
+    __lily_frame_message(text) { // NOSONAR: an entry point: the engine reads its answer as a string, empty here
       const nl = S.apply(S.indexOf, text, ['\n']);
       const nl2 = nl < 0 ? -1 : S.apply(S.indexOf, text, ['\n', nl + 1]);
       if (nl2 < 0) return '';

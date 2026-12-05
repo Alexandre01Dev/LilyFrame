@@ -1291,7 +1291,8 @@ mod tests {
         const ID: u64 = 9301;
         let dir = std::env::temp_dir().join(format!("lilyframe-host-view-page-link-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("index.html"), "<!doctype html><body style=margin:0>").unwrap();
+        let page = format!("<!doctype html><head>{}</head><body style=margin:0>", crate::test_host::site_font(&dir));
+        std::fs::write(dir.join("index.html"), page).unwrap();
         let (window_side, mut main) = UnixStream::pair().unwrap();
         let (told, heard) = std::sync::mpsc::channel();
         let main_side = std::thread::spawn(move || {

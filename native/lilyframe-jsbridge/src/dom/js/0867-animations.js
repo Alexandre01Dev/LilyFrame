@@ -5,6 +5,8 @@
   // then run by the host's runner with the CSS animations (lilyframe-host's motion.rs), at the time state this file
   // keeps (start time, hold time, rate). The timing model (§4.8) is here too, for getComputedTiming and the finished
   // state; the interpolation is the host's alone. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global renderingWanted:writable, frameDue:writable */
 
   // An animation's record to the host ({o:'anim', k:'set'|'state'|'cancel', …}), and the node id of the element it
   // targets for a `set` (0 otherwise): false when the element is not in this realm's document yet (sent later).
@@ -26,8 +28,8 @@
   // ---- Easing functions (CSS Easing 1 and 2), parsed, serialized and evaluated as Chromium does
   // (timing_function.cc). The before flag (§3.1.1) is the steps'. ----
 
-  const CSS_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-  const cssNumber = (s) => (CSS_NUMBER.test(s) ? +s : NaN);
+  const CSS_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+  const cssNumber = (s) => (CSS_NUMBER.test(s) ? +s : Number.NaN);
   // WTF::String::Number: six significant digits, no trailing zeros.
   const numberText = (n) => String(+(+n).toPrecision(6));
   function cubicBezier(x1, y1, x2, y2) {
@@ -82,12 +84,12 @@
       for (const p of parts) {
         if (p.endsWith('%')) {
           const v = cssNumber(p.slice(0, -1));
-          if (v !== v) return null;
+          if (numberIsNaN(v)) return null;
           xs.push(v / 100);
         } else {
           if (y !== null) return null;
           y = cssNumber(p);
-          if (y !== y) return null;
+          if (numberIsNaN(y)) return null;
         }
       }
       if (y === null || xs.length > 2) return null;
@@ -141,7 +143,7 @@
     if (m[1] === 'cubic-bezier') {
       if (args.length !== 4) return null;
       const v = args.map(cssNumber);
-      if (v.some((x) => x !== x) || v[0] < 0 || v[0] > 1 || v[2] < 0 || v[2] > 1) return null;
+      if (v.some((x) => numberIsNaN(x)) || v[0] < 0 || v[0] > 1 || v[2] < 0 || v[2] > 1) return null;
       return Object.freeze({ text: `cubic-bezier(${v.map(numberText).join(', ')})`, at: cubicBezier(v[0], v[1], v[2], v[3]) });
     }
     if (m[1] === 'steps') {
@@ -212,7 +214,7 @@
     if (input.iterations !== undefined && (input.iterations < 0 || Number.isNaN(input.iterations))) throw new TypeError(ctx + 'iterationCount must be non-negative.');
     if (input.duration !== undefined) {
       const d = input.duration;
-      if (typeof d === 'string' ? d !== 'auto' : d < 0 || d !== d) throw new TypeError(ctx + 'duration must be non-negative or auto.');
+      if (typeof d === 'string' ? d !== 'auto' : d < 0 || numberIsNaN(d)) throw new TypeError(ctx + 'duration must be non-negative or auto.');
     }
     let easing;
     if (input.easing !== undefined) {

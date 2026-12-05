@@ -1,0 +1,17 @@
+# cargo-mutants settings for lilyframe_host (read from here when cargo mutants runs in this folder).
+#
+# Each mutant rebuilds the lilyframe_host test binary (~71k lines). Without incremental compilation that is a full
+# rebuild of the crate, ~20 s; with it, ~4 s. The mutants profile (Cargo.toml) is the test profile, incremental,
+# without debug info.
+#
+# RUN WITH CARGO_INCREMENTAL=1 (and no sccache): the agents' environment sets CARGO_INCREMENTAL=0 for sccache, and
+# that variable overrides the profile. For example:
+#
+#   CARGO_INCREMENTAL=1 RUSTC_WRAPPER= cargo mutants -f src/froglet/process.rs --cargo-arg=--lib -- -- froglet::
+#
+# Measured on 2026-12-05 (19 mutants of src/froglet/process.rs, --jobs 2, agents VM): build per mutant, median,
+# 19.6 s -> 3.8 s; build + test, mean, 28.8 s -> 11.5 s; outcomes identical (16 caught, 1 missed, 2 timeouts).
+# Not kept: --jobs 4 (no gain on the shared VM, the tests use the cores), another linker (rust-lld is already the
+# default), nextest (one 8 s test sets the time). The test filter is the next cost: `-- froglet::` runs the DOM's
+# 5-8 s tests for every mutant.
+profile = "mutants"

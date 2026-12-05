@@ -97,7 +97,7 @@ function report(seen) {
 
 // Both servers: their page, and the slow answers.
 const serve = (own) => (req, res) => {
-  const url = new URL(req.url, 'http://x');
+  const url = new URL(req.url, 'http://x'); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   const send = (type, body) => {
     res.writeHead(200, { 'content-type': type });
     res.end(body);

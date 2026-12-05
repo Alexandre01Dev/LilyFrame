@@ -1,4 +1,6 @@
   // ---- Events: Event and its interfaces, listeners, the DOM Standard's dispatch, event handlers, AbortController. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global allowConstruct:writable */
 
   const eventState = shared.eventState || (shared.eventState = new WeakMap());
   const eventTrusted = shared.eventTrusted || (shared.eventTrusted = new WeakSet());

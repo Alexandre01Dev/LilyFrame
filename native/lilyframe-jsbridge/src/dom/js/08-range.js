@@ -1,4 +1,7 @@
   // ---- Ranges: AbstractRange, StaticRange, Range (live: their boundaries follow the tree's changes). ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global adoptedSteps:writable, rangesInserted:writable, rangesRemoving:writable, rangesReplaceData:writable */
+  /* global rangesSplit:writable, rangesMerging:writable, rangesLive:writable */
 
   const rangeState = new WeakMap(); // range -> { sn, so, en, eo } (node ids, offsets), ref and doc for the index
   // Live ranges by the document of their boundaries (a range's two boundaries share a root): a change in one document
@@ -48,7 +51,7 @@
     const p = N.parent(id);
     if (!p || N.kind(p) !== 1) return null;
     const h = N.hostId(p);
-    if (h !== h) return null;
+    if (numberIsNaN(h)) return null;
     let before = 0;
     const walk = (n) => {
       for (let c = N.first(n); c; c = N.next(c)) {

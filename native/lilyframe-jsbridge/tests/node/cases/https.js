@@ -28,7 +28,7 @@ const server = https.createServer({ key: read('localhost-key.pem'), cert: read('
   }
 });
 server.on('upgrade', (req, socket, head) => {
-  const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64'); // NOSONAR: RFC 6455's Sec-WebSocket-Accept is SHA-1 by definition
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   socket.on('data', (d) => socket.write(Buffer.concat([Buffer.from('echo:'), d])));
   socket.on('end', () => socket.end());
@@ -79,7 +79,7 @@ server.listen(0, '127.0.0.1', async () => {
     const key = crypto.randomBytes(16).toString('base64');
     const req = https.request({ host: 'localhost', port, ca, path: '/ws', headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13' } });
     req.on('upgrade', (res, socket) => {
-      const want = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      const want = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64'); // NOSONAR: RFC 6455's Sec-WebSocket-Accept is SHA-1 by definition
       console.log('upgrade', res.statusCode, 'accept ok', res.headers['sec-websocket-accept'] === want, 'encrypted', socket.encrypted);
       socket.once('data', (d) => {
         console.log('echoed', JSON.stringify(String(d)));

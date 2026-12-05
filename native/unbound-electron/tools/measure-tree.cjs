@@ -125,7 +125,7 @@ function picked(table, pids, environments = '') {
 function rowsOf(table) {
   return table
     .split('\n')
-    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
+    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\S.*)$/))
     .filter(Boolean)
     .map(([, p, pp, command]) => ({ pid: Number(p), ppid: Number(pp), command }));
 }

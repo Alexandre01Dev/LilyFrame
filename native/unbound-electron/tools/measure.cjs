@@ -39,7 +39,7 @@ const run = (file, args) => {
 
 /** Every process below `pid`, with its command line. */
 function descendants(pid) {
-  const table = run('/bin/ps', ['-axo', 'pid=,ppid=,command=']).split('\n').map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean);
+  const table = run('/bin/ps', ['-axo', 'pid=,ppid=,command=']).split('\n').map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\S.*)$/)).filter(Boolean);
   const found = [];
   const queue = [String(pid)];
   while (queue.length) {

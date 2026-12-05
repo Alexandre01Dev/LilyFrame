@@ -30,7 +30,7 @@
   });
 
   Object.defineProperty(globalThis, '__lilyInspectorReceive', {
-    value: (text) => {
+    value: (text) => { // NOSONAR: the host reads the call's answer as a string; this one has nothing to say
       let list;
       try { list = JSON.parse(text); } catch (e) { return ''; }
       for (const m of Array.isArray(list) ? list : [list]) {

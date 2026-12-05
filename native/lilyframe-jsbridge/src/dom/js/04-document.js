@@ -1,4 +1,6 @@
   // ---- Documents: Document, HTMLDocument, XMLDocument, DOMImplementation, DOMParser, XMLSerializer, traversal. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global allowConstruct:writable, iteratorsRemoving:writable */
 
   const documentURL = (doc) => documents.get(doc)?.url ?? 'about:blank';
   function documentBaseURL(doc) {
@@ -93,7 +95,7 @@
   for (const [name, labels] of Object.entries(ENCODINGS)) for (const label of labels.split(' ')) encodingOfLabel.set(label, name);
   // The Encoding Standard's "get an encoding": the label without ASCII whitespace around it, in ASCII lowercase.
   const getEncoding = (label) =>
-    encodingOfLabel.get(String(label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '').replace(/[A-Z]+/g, (c) => c.toLowerCase())) ?? null;
+    encodingOfLabel.get(stripEnds(String(label), /[\t\n\f\r ]/).replace(/[A-Z]+/g, (c) => c.toLowerCase())) ?? null;
   const SPACE = /[\t\n\f\r ]/;
   const lowerAscii = (c) => (c >= 'A' && c <= 'Z' ? c.toLowerCase() : c);
   // HTML's "algorithm for extracting a character encoding from a meta element" (a content attribute's charset=).
@@ -556,7 +558,7 @@
     const n = text.length;
     const error = (message) => { throw new SyntaxError(message); };
     const decode = (s) => s.replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z_][\w.-]*);/g, (m, e) => {
-      if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+      if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' ? Number.parseInt(e.slice(2), 16) : Number.parseInt(e.slice(1), 10));
       if (e in XML_ENTITIES) return XML_ENTITIES[e];
       error(`Undefined entity '${e}'.`);
       return m;
@@ -571,10 +573,10 @@
           if (end < 0) error('Unterminated processing instruction.');
           const body = text.slice(i + 2, end);
           i = end + 2;
-          const m = /^([^\s?]+)\s*([\s\S]*)$/.exec(body);
-          if (!m) error('Bad processing instruction.');
-          if (m[1].toLowerCase() === 'xml') continue;
-          N.insert(top().id, N.createText(doc, 7, m[2], m[1]), 0);
+          const target = /^[^\s?]+/.exec(body)?.[0];
+          if (!target) error('Bad processing instruction.');
+          if (target.toLowerCase() === 'xml') continue;
+          N.insert(top().id, N.createText(doc, 7, body.slice(target.length).trimStart(), target), 0);
         } else if (text.startsWith('<!--', i)) {
           const end = text.indexOf('-->', i + 4);
           if (end < 0) error('Unterminated comment.');
@@ -666,7 +668,7 @@
       if (!(e instanceof SyntaxError)) throw e;
       const keep = e.message === 'No root element.';
       if (!keep) for (const c of childIds(doc)) N.remove(c);
-      const pe = N.createElement(doc, 'http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror');
+      const pe = N.createElement(doc, 'http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror'); // NOSONAR: a namespace name (Gecko's parsererror), never fetched
       N.insert(pe, N.createText(doc, 3, 'XML Parsing Error: ' + e.message), 0);
       N.insert(doc, pe, 0);
     }

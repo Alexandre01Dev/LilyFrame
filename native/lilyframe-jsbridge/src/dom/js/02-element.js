@@ -1,4 +1,6 @@
   // ---- Element: names, attributes (the DOM Standard's change, append, remove and replace), queries, HTML. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global assignedSlotOf:writable */
 
   // (Cached: tagName and createElement ask for the same few names all the time.)
   const UPPER = new Map();
@@ -493,7 +495,7 @@
     const s = { left: left === undefined ? was.left : Math.max(0, finite(left)), top: top === undefined ? was.top : Math.max(0, finite(top)) };
     // The host scrolls the box and answers where it is (clamped to how far it scrolls).
     const h = N.hostId(id);
-    const r = h === h ? hostJson('scroll', JSON.stringify([h, s.left, s.top])) : undefined;
+    const r = numberIsNaN(h) ? undefined : hostJson('scroll', JSON.stringify([h, s.left, s.top]));
     if (Array.isArray(r)) [s.left, s.top] = r;
     boxScrolledTo(id, s.left, s.top, was, true);
   }
@@ -631,7 +633,7 @@
   }
   function layoutOf(id) {
     const h = N.hostId(id);
-    if (h !== h) return null;
+    if (numberIsNaN(h)) return null;
     forceLayout();
     const canCache = layoutCacheOn && shadowIncludingRoot(id) === N.main();
     if (canCache) {
@@ -672,7 +674,7 @@
   }
   function boxOf(id) {
     const h = N.hostId(id);
-    if (h !== h) return new DOMRect(0, 0, 0, 0);
+    if (numberIsNaN(h)) return new DOMRect(0, 0, 0, 0);
     forceLayout();
     const canCache = layoutCacheOn && shadowIncludingRoot(id) === N.main();
     if (canCache) {
@@ -739,7 +741,8 @@
     'nav', 'p', 'section', 'span']);
   const RESERVED_CUSTOM = new Set(['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format',
     'font-face-name', 'missing-glyph']);
-  const PCEN = /^[a-z][\-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌-‍‿-⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF]*-[\-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌-‍‿-⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF]*$/;
+  // (The hyphen it must have is the first one: the class before it has none, so a name is read one way only.)
+  const PCEN = /^[a-z][.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌-‍‿-⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF]*-[\-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌-‍‿-⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\uD800-\uDFFF]*$/;
   const validCustomElementName = (name) => PCEN.test(name) && !RESERVED_CUSTOM.has(name);
   function attachShadow(host, init) {
     if (N.ns(host) !== 1) throw fail('NotSupportedError', 'This element does not support attachShadow.');

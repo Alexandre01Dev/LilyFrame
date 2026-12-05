@@ -6,7 +6,14 @@
   const isIPv6 = (s) => {
     s = String(s);
     if (!s.includes(':')) return false;
-    try { return new URL(`http://[${s.replace(/%.*$/, '')}]/`).hostname.length > 0; } catch { return false; }
+    // A zone index (`%eth0`) is none of the URL's host: cut. (With a line break after it, no address: the % stays and
+    // fails the host, as the regex /%.*$/ cut it.)
+    const zone = s.indexOf('%');
+    if (zone >= 0) {
+      if (/[\n\r\u2028\u2029]/.test(s.slice(zone))) return false;
+      s = s.slice(0, zone);
+    }
+    try { return new URL(`http://[${s}]/`).hostname.length > 0; } catch { return false; }
   };
   const isIP = (s) => (isIPv4(s) ? 4 : isIPv6(s) ? 6 : 0);
 

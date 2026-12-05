@@ -409,7 +409,7 @@
     const t = typeof v;
     if (t === 'string') return JSON.stringify(v.length > 400 ? v.slice(0, 400) + '…' : v);
     if (t === 'number' || t === 'boolean' || t === 'bigint') return String(v);
-    if (v instanceof Date) return isNaN(v) ? 'Invalid Date' : v.toISOString();
+    if (v instanceof Date) return Number.isNaN(v.getTime()) ? 'Invalid Date' : v.toISOString();
     if (v instanceof ArrayBuffer) return 'ArrayBuffer(' + v.byteLength + ')';
     if (ArrayBuffer.isView(v)) return (v.constructor && v.constructor.name || 'View') + '(' + (v.length ?? v.byteLength) + ')';
     if (G.Blob && v instanceof G.Blob) return (G.File && v instanceof G.File ? 'File ' + JSON.stringify(v.name) + ' ' : 'Blob ') + v.size + ' bytes';

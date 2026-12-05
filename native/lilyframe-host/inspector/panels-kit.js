@@ -23,7 +23,7 @@
   // A wall-clock time with its milliseconds, as DevTools stamps a socket's messages.
   function clock(wall) {
     const d = new Date(wall);
-    if (isNaN(d.getTime())) return '';
+    if (Number.isNaN(d.getTime())) return '';
     const p = (v, w) => String(v).padStart(w || 2, '0');
     return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
   }
@@ -77,7 +77,7 @@
     const out = [];
     let re;
     if (lang === 'js') re = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|`(?:[^`\\]|\\[\s\S])*`?)|(\b0[xX][\da-fA-F]+\b|\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|([A-Za-z_$][\w$]*)/g;
-    else if (lang === 'css') re = /(\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?)|(#[\da-fA-F]{3,8}\b|-?\b\d*\.?\d+(?:px|em|rem|%|s|ms|vh|vw|deg|fr|ch|ex|pt)?\b)|(@[\w-]+|--?[A-Za-z_][\w-]*(?=\s*:)|\b[a-z-]+(?=\s*:[^:{};]*[;}]))/g;
+    else if (lang === 'css') re = /(\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?)|(#[\da-fA-F]{3,8}\b|-?\b(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|%|s|ms|vh|vw|deg|fr|ch|ex|pt)?\b)|(@[\w-]+|--?[A-Za-z_][\w-]*(?=\s*:)|\b[a-z-]+(?=\s*:[^:{};]*[;}]))/g;
     else if (lang === 'html') re = /(<!--[\s\S]*?(?:-->|$))|(<\/?[A-Za-z][\w:-]*|\/?>)|(\s[A-Za-z_:][\w:.-]*(?==))|("[^"]*"|'[^']*')/g;
     else if (lang === 'json') re = /("(?:[^"\\\n]|\\.)*"(?=\s*:))|("(?:[^"\\\n]|\\.)*"?)|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(\btrue\b|\bfalse\b|\bnull\b)/g;
     else return [['', text]];

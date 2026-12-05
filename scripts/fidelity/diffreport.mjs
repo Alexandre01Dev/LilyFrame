@@ -26,7 +26,7 @@ const C = 16, gw = Math.ceil(W / C), gh = Math.ceil(H / C), cell = new Int32Arra
 let same = 0, w8 = 0, w32 = 0, sum = 0;
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
   const d = dmax(x, y); same += d === 0; w8 += d <= 8; w32 += d <= 32; sum += d;
-  if (d > thr) cell[((y / C) | 0) * gw + ((x / C) | 0)]++;
+  if (d > thr) cell[Math.trunc(y / C) * gw + Math.trunc(x / C)]++;
 }
 // Regions: cells that touch (8 neighbours).
 const seen = new Uint8Array(gw * gh), regions = [];
@@ -34,7 +34,7 @@ for (let s = 0; s < cell.length; s++) {
   if (!cell[s] || seen[s]) continue;
   const stack = [s]; seen[s] = 1; const cells = [];
   while (stack.length) {
-    const c = stack.pop(); cells.push(c); const cx = c % gw, cy = (c / gw) | 0;
+    const c = stack.pop(); cells.push(c); const cx = c % gw, cy = Math.trunc(c / gw);
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
       const nx = cx + dx, ny = cy + dy; if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
       const n = ny * gw + nx; if (cell[n] && !seen[n]) { seen[n] = 1; stack.push(n); }
@@ -42,7 +42,7 @@ for (let s = 0; s < cell.length; s++) {
   }
   let x0 = W, y0 = H, x1 = -1, y1 = -1, px = 0, worst = 0; const ma = [0, 0, 0], mb = [0, 0, 0];
   for (const c of cells) {
-    const cx = (c % gw) * C, cy = ((c / gw) | 0) * C;
+    const cx = (c % gw) * C, cy = Math.trunc(c / gw) * C;
     for (let y = cy; y < Math.min(cy + C, H); y++) for (let x = cx; x < Math.min(cx + C, W); x++) {
       const d = dmax(x, y); if (d <= thr) continue;
       px++; if (d > worst) worst = d; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;

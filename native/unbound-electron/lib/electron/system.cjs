@@ -228,8 +228,8 @@ const systemPreferences = Object.assign(new EventEmitter(), {
     if (out === null) return type === 'boolean' ? false : type === 'integer' || type === 'float' || type === 'double' ? 0 : type === 'array' ? [] : type === 'dictionary' ? {} : '';
     const t = out.trim();
     if (type === 'boolean') return t === '1' || t === 'true';
-    if (type === 'integer') return parseInt(t, 10) || 0;
-    if (type === 'float' || type === 'double') return parseFloat(t) || 0;
+    if (type === 'integer') return Number.parseInt(t, 10) || 0;
+    if (type === 'float' || type === 'double') return Number.parseFloat(t) || 0;
     return t;
   },
   setUserDefault() {},

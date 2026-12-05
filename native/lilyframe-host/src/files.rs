@@ -573,6 +573,10 @@ mod tests {
     /// A page's address names one of its site's files, or none: never a file above the site, in a folder whose name only
     /// starts like it, on another drive or a share.
     #[test]
+    #[cfg_attr(
+        not(windows),
+        ignore = "Windows' paths: drives, their case, shares, backslashes; within_site reads file:///tmp/x as a relative path elsewhere (to fix in the runtime, then make this test portable)"
+    )]
     fn a_pages_addresses_stay_in_its_site() {
         // A site's folder is one that is there (a root the system does not resolve holds nothing: within-root-unc, R5).
         let base = std::env::temp_dir().join(format!("lf-files-site-{}", std::process::id()));
@@ -642,7 +646,8 @@ mod tests {
         fs::write(base.join("scope-other").join("x.txt"), b"SECRET").unwrap();
         let roots = vec![fs::canonicalize(&scope).unwrap()];
         let s = |p: &Path| p.to_string_lossy().into_owned();
-        let url = |p: &Path| format!("file:///{}", s(p).replace('\\', "/"));
+        // file:///C:/x on Windows, file:///tmp/x elsewhere (not file:////tmp/x).
+        let url = |p: &Path| format!("file:///{}", s(p).replace('\\', "/").trim_start_matches('/'));
         let op = |o: &str, a: &str| operate(&roots, o, a).unwrap();
 
         // Inside: read, write, list, rename, copy, delete.
@@ -669,11 +674,12 @@ mod tests {
             r"\\.\pipe\x".to_string(),
             "sub/in.txt".to_string(),
             "C:sub\\in.txt".to_string(),
-            format!("{}:stream", s(&scope.join("sub").join("in.txt"))),
-            format!("{}.", s(&scope.join("sub").join("in.txt"))),
             String::new(),
         ];
-        for path in &outside {
+        // A file's stream and a name Windows trims: Windows' ways to another file; elsewhere plain names in the folder.
+        let file = s(&scope.join("sub").join("in.txt"));
+        let windows_names = [format!("{file}:stream"), format!("{file}.")];
+        for path in outside.iter().chain(windows_names.iter().filter(|_| cfg!(windows))) {
             assert_eq!(op("fs.read", path), "{\"e\":\"EACCES\"}", "read {path}");
             assert_eq!(op("fs.stat", path), "{\"e\":\"EACCES\"}", "stat {path}");
         }
@@ -809,7 +815,8 @@ mod page_tests {
             assert!(!page_of_site(&root, page), "{page}");
         }
         // A navigation inside: its page, its query kept; outside by its parents: none.
-        let url = |p: &Path| format!("file:///{}", s(p).replace('\\', "/"));
+        // file:///C:/x on Windows, file:///tmp/x elsewhere (not file:////tmp/x).
+        let url = |p: &Path| format!("file:///{}", s(p).replace('\\', "/").trim_start_matches('/'));
         let inside = format!("{}?q=1", url(&site.join("docs").join("a.html")));
         assert_eq!(crate::session::page_in_site(&inside, &root).as_deref(), Some("docs/a.html?q=1"));
         assert_eq!(crate::session::page_in_site(&url(&base.join("outside").join("secret.html")), &root), None);

@@ -1,6 +1,6 @@
 //! The inspector's host side (docs/inspector.md): its protocol answered for a page compiled in the process, its
 //! changes and their undoing, what painted a pixel, pick mode and the overlay. The pages have no text, so the tests run
-//! with any fonts.
+//! with any fonts; each site carries one (`test_host::site_font`), for the frame needs a default face on every system.
 
 use super::*;
 use crate::draw::{DrawList, Rect};
@@ -22,15 +22,17 @@ struct Opened {
     opened: crate::Opened,
     list: DrawList,
     inspector: Inspector,
+    /// Last, so that it goes after the page.
+    _site: crate::test_host::TempSite,
 }
 
 fn open(tag: &str) -> Opened {
     let dir = std::env::temp_dir().join(format!("lf-inspect-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let page = PAGE.replacen("<head>", &format!("<head>{}", crate::test_host::site_font(&dir)), 1);
+    std::fs::write(dir.join("index.html"), page).unwrap();
     let opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
-    let mut o = Opened { opened, list: DrawList::new(), inspector: Inspector::new() };
+    let mut o = Opened { opened, list: DrawList::new(), inspector: Inspector::new(), _site: crate::test_host::TempSite(dir) };
     o.frame();
     o
 }
@@ -422,23 +424,23 @@ fn agents_are_counted_can_open_the_inspector_and_their_selection_is_announced() 
 
 /// The test page as a bundle with no DOM (its picture only, as FrogLight's start-up snapshot writes it): a page the core
 /// provider answers for, as it does for any document lilyframe-ui lays out without a DOM.
-fn open_core(tag: &str) -> (crate::Opened, DrawList) {
+fn open_core(tag: &str) -> (crate::Opened, DrawList, crate::test_host::TempSite) {
     let dir = std::env::temp_dir().join(format!("lf-inspect-core-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let page = PAGE.replacen("<head>", &format!("<head>{}", crate::test_host::site_font(&dir)), 1);
+    std::fs::write(dir.join("index.html"), page).unwrap();
     let mut live = crate::live::LiveSite::open(&dir.to_string_lossy(), "index.html", 400.0, 300.0).unwrap();
     let bytes = live.compile().unwrap().write_page();
-    std::fs::remove_dir_all(&dir).ok();
     let mut opened = crate::open_bundle(crate::bundle::Bundle::parse(&bytes).unwrap(), Some(ViewOptions::default())).unwrap();
     let mut list = DrawList::new();
     list.track_owners = true;
     opened.view.frame(&mut FakeHost, &mut list, WINDOW, 1.0).expect("a frame");
-    (opened, list)
+    (opened, list, crate::test_host::TempSite(dir))
 }
 
 #[test]
 fn a_page_without_a_dom_is_inspected_through_its_core_nodes() {
-    let (mut opened, mut list) = open_core("nodes");
+    let (mut opened, mut list, _site) = open_core("nodes");
     assert!(opened.live.is_none() && opened.view.page.live().is_none(), "no DOM");
     let mut inspector = Inspector::new();
     let ask = |inspector: &mut Inspector, opened: &mut crate::Opened, list: &DrawList, request: &str| -> Json {
