@@ -13,7 +13,7 @@
 //! | `self` | | this process's pid |
 //! | `processes` | | `[{pid, ppid, started, cpuNs, rss, privateBytes, threads, name, executable, command}]` (`started` ms since 1970) |
 //! | `environments` | pids | `[{pid, name, value}]`, for the two variables Scalpel reads only ([`ENVIRONMENT`]) |
-//! | `footprints` | pids | `[{pid, name, categories: [{category, dirty, clean, regions}]}]` (smaps; Windows: private bytes and GPU) |
+//! | `footprints` | pids | `[{pid, name, categories: [{category, dirty, clean, regions}]}]` (smaps; Windows: private bytes and GPU; macOS: the physical footprint) |
 //! | `memory` | pids`;`gpu pids | `[{pid, footprint, gpu}]` (`gpu` null for a pid not in the second list) |
 //! | `counters` | pids | `[{pid, cpuNs, threads, diskRead, diskWritten, gpuNs}]` |
 //! | `bridge` | pids | `[{pid, path}]`: the JS bridge a process maps (Linux; none elsewhere: Windows lists modules only for a handle that may read memory) |
@@ -499,10 +499,14 @@ fn environment(access: &SystemAccess, pid: u32) -> Vec<(String, String)> {
     {
         linux::environment(&access.proc_root, pid)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(target_os = "macos")]
     {
-        // (Windows gives no other process's environment without reading its memory; macOS's ps -E would, for the
-        // user's own: not read here yet.)
+        let _ = access;
+        macos::environment(pid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        // (Windows gives no other process's environment without reading its memory.)
         let _ = (access, pid);
         Vec::new()
     }
@@ -620,7 +624,12 @@ fn counters(access: &mut SystemAccess, pids: &[u32]) -> Vec<(u32, [i64; 5])> {
             .filter_map(|&pid| access.table.iter().find(|r| r.pid == pid).map(|r| (pid, [r.cpu_ns, r.threads, -1, -1, gpu.get(&pid).copied().unwrap_or(-1)])))
             .collect()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = access;
+        macos::counters(pids)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows, target_os = "macos")))]
     {
         let _ = (access, pids);
         Vec::new()
@@ -1105,81 +1114,186 @@ pub mod linux {
     }
 }
 
-// ---- macOS: ps and footprint (fixed programs, the pids their only arguments) ----
+/// macOS's KERN_PROCARGS2 buffer (argc, the executable's path and its padding, the arguments, the environment): the
+/// arguments joined by spaces, and of the environment only [`ENVIRONMENT`]'s variables.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn procargs(buffer: &[u8]) -> Option<(String, Vec<(String, String)>)> {
+    let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?).max(0) as usize;
+    let mut rest = buffer.get(4..)?;
+    // The executable's path, then the NULs that align what follows.
+    let end = rest.iter().position(|&b| b == 0)?;
+    rest = &rest[end..];
+    let start = rest.iter().position(|&b| b != 0).unwrap_or(rest.len());
+    rest = &rest[start..];
+    let mut words = rest.split(|&b| b == 0);
+    let arguments: Vec<String> = words.by_ref().take(argc).map(|w| String::from_utf8_lossy(w).into_owned()).collect();
+    let mut environment: Vec<(String, String)> = Vec::new();
+    for word in words {
+        if word.is_empty() {
+            break;
+        }
+        let Some(at) = word.iter().position(|&b| b == b'=') else { continue };
+        let Ok(name) = std::str::from_utf8(&word[..at]) else { continue };
+        if ENVIRONMENT.contains(&name) && !environment.iter().any(|(n, _)| n == name) {
+            environment.push((name.to_string(), String::from_utf8_lossy(&word[at + 1..]).into_owned()));
+        }
+    }
+    Some((arguments.join(" "), environment))
+}
 
+// ---- macOS: libproc (no program launched, no task port taken) ----
+
+/// macOS through libproc and sysctl only: `proc_listallpids`, `proc_pidinfo(PROC_PIDTASKALLINFO)`, `proc_pidpath`,
+/// `proc_pid_rusage(RUSAGE_INFO_V4)` and `KERN_PROCARGS2` (a process's arguments, and of its environment only
+/// [`ENVIRONMENT`]'s variables, the buffer cleared once read). No program is launched and no task port is asked for
+/// (one would give control of the process): a footprint is the kernel's physical footprint, one category.
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{Category, Row};
-    use std::process::Command;
+    use std::ffi::c_void;
 
-    fn run(program: &str, args: &[String]) -> Option<String> {
-        let out = Command::new(program).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
-        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    /// The most pids read at once.
+    const MAX_PIDS: usize = 1 << 16;
+    /// The largest arguments buffer read (KERN_ARGMAX is 1 MiB on macOS).
+    const MAX_ARGS: usize = 1 << 20;
+
+    /// Mach absolute time units as ns (1:1 on Intel, 125/3 on Apple silicon).
+    fn ns(ticks: u64) -> i64 {
+        // (Declared here: libc's is deprecated for the mach2 crate, a dependency for one call.)
+        #[repr(C)]
+        struct Timebase {
+            numer: u32,
+            denom: u32,
+        }
+        unsafe extern "C" {
+            fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
+        }
+        let mut base = Timebase { numer: 0, denom: 0 };
+        // SAFETY: mach_timebase_info fills the struct it is given.
+        if unsafe { mach_timebase_info(&mut base) } != 0 || base.denom == 0 {
+            return ticks.min(i64::MAX as u64) as i64;
+        }
+        ((ticks as u128 * base.numer as u128) / base.denom as u128).min(i64::MAX as u128) as i64
+    }
+
+    fn text(chars: &[libc::c_char]) -> String {
+        let bytes: Vec<u8> = chars.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn pids() -> Vec<u32> {
+        // SAFETY: a null buffer asks how many pids there are.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        if count <= 0 {
+            return Vec::new();
+        }
+        let mut all = vec![0 as libc::c_int; (count as usize + 64).min(MAX_PIDS)];
+        let bytes = (all.len() * std::mem::size_of::<libc::c_int>()) as libc::c_int;
+        // SAFETY: the buffer holds `bytes` bytes.
+        let n = unsafe { libc::proc_listallpids(all.as_mut_ptr() as *mut c_void, bytes) };
+        all.truncate(n.max(0) as usize);
+        all.into_iter().filter(|&p| p > 0).map(|p| p as u32).collect()
+    }
+
+    fn task_info(pid: u32) -> Option<libc::proc_taskallinfo> {
+        // SAFETY: proc_taskallinfo is plain data; zeroes are a valid value.
+        let mut info: libc::proc_taskallinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_taskallinfo>() as libc::c_int;
+        // SAFETY: the buffer is one proc_taskallinfo of `size` bytes.
+        let n = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTASKALLINFO, 0, &mut info as *mut _ as *mut c_void, size) };
+        (n == size).then_some(info)
+    }
+
+    pub fn rusage(pid: u32) -> Option<libc::rusage_info_v4> {
+        // SAFETY: rusage_info_v4 is plain data; zeroes are a valid value.
+        let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+        // SAFETY: the flavor RUSAGE_INFO_V4 fills one rusage_info_v4.
+        let r = unsafe { libc::proc_pid_rusage(pid as libc::c_int, libc::RUSAGE_INFO_V4, &mut usage as *mut _ as *mut libc::rusage_info_t) };
+        (r == 0).then_some(usage)
+    }
+
+    fn path(pid: u32) -> String {
+        let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the buffer holds PROC_PIDPATHINFO_MAXSIZE bytes.
+        let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buffer.as_mut_ptr() as *mut c_void, buffer.len() as u32) };
+        buffer.truncate(n.max(0) as usize);
+        String::from_utf8_lossy(&buffer).into_owned()
+    }
+
+    /// KERN_PROCARGS2's buffer: argc, the executable's path, its arguments, then its environment. Its arguments
+    /// joined by spaces, and of its environment only [`super::ENVIRONMENT`]'s; the buffer is cleared before it goes.
+    pub fn arguments(pid: u32) -> Option<(String, Vec<(String, String)>)> {
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+        let mut size: libc::size_t = MAX_ARGS;
+        let mut buffer = vec![0u8; MAX_ARGS];
+        // SAFETY: the buffer holds `size` bytes; sysctl writes at most that and says how many.
+        let r = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buffer.as_mut_ptr() as *mut c_void, &mut size, std::ptr::null_mut(), 0) };
+        let answer = (r == 0 && size >= 4).then(|| super::procargs(&buffer[..size.min(MAX_ARGS)]));
+        for byte in buffer.iter_mut() {
+            // SAFETY: a write to a byte of the buffer; volatile so that it is not left out.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        answer.flatten()
     }
 
     pub fn processes() -> Result<Vec<Row>, String> {
-        let text = run("/bin/ps", &["-axww".into(), "-o".into(), "pid=,ppid=,rss=,time=,comm=,command=".into()]).ok_or("std.system: ps did not run")?;
+        let all = pids();
+        if all.is_empty() {
+            return Err("std.system: libproc listed no process".into());
+        }
         let mut rows = Vec::new();
-        for line in text.lines() {
-            let mut w = line.split_whitespace();
-            let (Some(pid), Some(ppid), Some(rss)) = (w.next().and_then(|v| v.parse::<u32>().ok()), w.next().and_then(|v| v.parse::<u32>().ok()), w.next().and_then(|v| v.parse::<i64>().ok())) else { continue };
-            let time = w.next().unwrap_or("0:00.00");
-            let comm = w.next().unwrap_or("");
-            let command: Vec<&str> = w.collect();
+        for pid in all {
+            let Some(info) = task_info(pid) else { continue };
+            let executable = path(pid);
+            let name = match text(&info.pbsd.pbi_name) {
+                n if !n.is_empty() => n,
+                _ => text(&info.pbsd.pbi_comm),
+            };
+            let command = arguments(pid).map(|(a, _)| a).filter(|a| !a.is_empty()).unwrap_or_else(|| executable.clone());
+            let started = (info.pbsd.pbi_start_tvsec as i64).saturating_mul(1000) + info.pbsd.pbi_start_tvusec as i64 / 1000;
             rows.push(Row {
                 pid,
-                ppid,
-                started_ms: 0,
-                cpu_ns: cpu_ns(time),
-                rss: rss * 1024,
-                private: -1,
-                threads: 0,
-                name: comm.rsplit('/').next().unwrap_or(comm).to_string(),
-                executable: comm.to_string(),
-                command: command.join(" "),
+                ppid: info.pbsd.pbi_ppid,
+                started_ms: started,
+                cpu_ns: ns(info.ptinfo.pti_total_user.saturating_add(info.ptinfo.pti_total_system)),
+                rss: info.ptinfo.pti_resident_size.min(i64::MAX as u64) as i64,
+                private: rusage(pid).map_or(-1, |u| u.ri_phys_footprint.min(i64::MAX as u64) as i64),
+                threads: info.ptinfo.pti_threadnum.max(0) as i64,
+                name,
+                executable,
+                command,
             });
         }
         Ok(rows)
     }
 
-    /// ps's `[[dd-]hh:]mm:ss.cc` as ns.
-    fn cpu_ns(time: &str) -> i64 {
-        let (days, rest) = time.split_once('-').map_or((0, time), |(d, r)| (d.parse::<i64>().unwrap_or(0), r));
-        let mut seconds = 0f64;
-        for part in rest.split(':') {
-            seconds = seconds * 60.0 + part.parse::<f64>().unwrap_or(0.0);
-        }
-        ((days as f64 * 86_400.0 + seconds) * 1e9) as i64
+    pub fn environment(pid: u32) -> Vec<(String, String)> {
+        arguments(pid).map(|(_, e)| e).unwrap_or_default()
     }
 
-    /// footprint's categories of a process (`/usr/bin/footprint -f bytes -p <pid>`): its table's rows.
+    /// The kernel's physical footprint of a process, as one category.
     pub fn footprint(pid: u32) -> Option<(String, Vec<Category>)> {
-        let text = run("/usr/bin/footprint", &["-f".into(), "bytes".into(), "-p".into(), pid.to_string()])?;
-        let mut name = String::new();
-        let mut out = Vec::new();
-        for line in text.lines() {
-            let t = line.trim();
-            if name.is_empty() && t.contains(" [") && t.ends_with(']') {
-                name = t.split(" [").next().unwrap_or("").to_string();
-                continue;
-            }
-            let w: Vec<&str> = t.split_whitespace().collect();
-            if w.len() < 5 {
-                continue;
-            }
-            let (Some(dirty), Some(clean), Some(_), Some(regions)) = (w[0].parse::<i64>().ok(), w[1].parse::<i64>().ok(), w[2].parse::<i64>().ok(), w[3].parse::<i64>().ok()) else { continue };
-            let category = w[4..].join(" ");
-            if category == "TOTAL" || dirty <= 0 {
-                continue;
-            }
-            out.push(Category { category, dirty, clean, regions });
-        }
-        out.sort_by(|a, b| b.dirty.cmp(&a.dirty));
-        (!out.is_empty()).then_some((name, out))
+        let usage = rusage(pid)?;
+        let name = task_info(pid).map(|i| text(&i.pbsd.pbi_name)).unwrap_or_default();
+        let dirty = usage.ri_phys_footprint.min(i64::MAX as u64) as i64;
+        Some((name, vec![Category { category: "physical footprint".into(), dirty, clean: 0, regions: 0 }]))
     }
 
     pub fn memory(all: &[u32]) -> Vec<(u32, i64, i64)> {
-        all.iter().filter_map(|&pid| footprint(pid).map(|(_, c)| (pid, c.iter().map(|c| c.dirty).sum(), -1))).collect()
+        all.iter().filter_map(|&pid| rusage(pid).map(|u| (pid, u.ri_phys_footprint.min(i64::MAX as u64) as i64, -1))).collect()
+    }
+
+    /// CPU ns, threads, disk read and written (-1 for the GPU: not read).
+    pub fn counters(pids: &[u32]) -> Vec<(u32, [i64; 5])> {
+        pids.iter()
+            .filter_map(|&pid| {
+                let usage = rusage(pid)?;
+                let threads = task_info(pid).map_or(-1, |i| i.ptinfo.pti_threadnum.max(0) as i64);
+                let cpu = ns(usage.ri_user_time.saturating_add(usage.ri_system_time));
+                let big = |v: u64| v.min(i64::MAX as u64) as i64;
+                Some((pid, [cpu, threads, big(usage.ri_diskio_bytesread), big(usage.ri_diskio_byteswritten), -1]))
+            })
+            .collect()
     }
 }
 
@@ -1480,6 +1594,31 @@ Private_Dirty:         8 kB
 
     /// Windows: std.system opens a process for PROCESS_QUERY_LIMITED_INFORMATION only, never a right that reads or
     /// changes its memory or its state (checked in the source, which this machine may not compile).
+    #[test]
+    fn macos_arguments_keep_only_the_two_variables() {
+        let mut buffer = 3i32.to_ne_bytes().to_vec();
+        buffer.extend_from_slice(b"/Applications/X.app/x\0\0\0\0x\0--type=renderer\0--lang=fr\0");
+        buffer.extend_from_slice(b"HOME=/Users/me\0SECRET=1\0FROGLIGHT_STATS=/tmp/s\0FROGLIGHT_STATS=/tmp/t\0\0junk=1\0");
+        let (arguments, environment) = procargs(&buffer).unwrap();
+        assert_eq!(arguments, "x --type=renderer --lang=fr");
+        assert_eq!(environment, vec![("FROGLIGHT_STATS".to_string(), "/tmp/s".to_string())]);
+        assert!(procargs(&[1, 0]).is_none());
+        assert_eq!(procargs(&5i32.to_ne_bytes()), None);
+        // (Fewer arguments than argc says: those there are, and no environment.)
+        let mut short = 4i32.to_ne_bytes().to_vec();
+        short.extend_from_slice(b"/x\0x\0");
+        assert_eq!(procargs(&short).unwrap().0, "x ");
+    }
+
+    #[test]
+    fn macos_launches_no_program_and_takes_no_task_port() {
+        let source = include_str!("process.rs");
+        let macos = &source[source.find("mod macos {").unwrap()..source.find("/// The verbs' names").unwrap()];
+        for forbidden in ["Command", "task_for_pid", "mach_vm_", "/bin/", "/usr/bin/", "std::env", "posix_spawn", "execv"] {
+            assert!(!macos.contains(forbidden), "{forbidden}");
+        }
+    }
+
     #[test]
     fn windows_asks_for_no_right_beyond_limited_query() {
         let source = include_str!("process_windows.rs");
