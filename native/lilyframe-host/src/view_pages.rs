@@ -1279,36 +1279,7 @@ mod tests {
         assert_eq!(views[1].background, 0);
     }
 
-    struct NoHost;
-
-    impl crate::scrollbar::Textures for NoHost {
-        fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
-            make();
-            1
-        }
-    }
-
-    impl Host for NoHost {
-        fn glyph(&mut self, _: &str, _: f32, _: u32) -> Option<crate::view::Glyph> {
-            None
-        }
-        fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<crate::view::ImageTexture> {
-            None
-        }
-        fn image_size(&self, _: &str) -> Option<(u32, u32)> {
-            None
-        }
-        fn has_image(&self, _: &str) -> bool {
-            false
-        }
-        fn is_svg(&self, _: &str) -> bool {
-            false
-        }
-        fn clipboard_set(&mut self, _: &str) {}
-        fn clipboard_get(&mut self) -> Option<String> {
-            None
-        }
-    }
+    use crate::test_host::Glyphless as NoHost;
 
     /// A view's page speaks on its own link: it says it loaded there, the main process's `focus` for its contents
     /// (`webContents.focus()`) gives it the keys and it says so there, and its link closes when the window drops it.

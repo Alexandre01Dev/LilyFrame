@@ -88,6 +88,8 @@ colour), and writes `mask.png` and `region-<n>.png` to open. Say in the journal 
 offset in px), with the overlays' folder. The same tools are the `image-diff` skill.
 
 `walkdiff.mjs` finds where the compiler's elements and Edge's walk part when the bench says « documents differ ».
+`edgeref.mjs`, `edgeboxes.mjs` and `walkdiff.mjs` drive Edge through `edge.mjs` (its path, the pages served as the
+bench serves them, the DevTools protocol).
 `runs/<date>.json` names the commits measured and the causes found by looking at the pictures; keep one per run.
 
 ### Proving a page's loss on the shadows alone

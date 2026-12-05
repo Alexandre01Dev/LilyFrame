@@ -486,19 +486,7 @@ fn crypto_subtle_is_there_only_in_a_secure_context() {
 /// own: a recursion come back ends that process, failing this test only.
 #[test]
 fn nested_blob_addresses_are_refused_without_recursion() {
-    let exe = std::env::current_exe().unwrap();
-    let out = std::process::Command::new(exe)
-        .args(["--exact", "crypto::tests::nested_blob_addresses_in_a_child", "--ignored", "--nocapture", "--test-threads=1"])
-        .env("LFJS_NESTED_BLOB_CHILD", "1")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && text.contains("1 passed"),
-        "the child process: {:?}\n{text}\n{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::tests::passes_in_a_child("crypto::tests::nested_blob_addresses_in_a_child", "LFJS_NESTED_BLOB_CHILD");
 }
 
 /// `nested_blob_addresses_are_refused_without_recursion`'s body, in the child process it starts (alone, it does nothing).

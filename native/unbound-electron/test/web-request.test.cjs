@@ -7,20 +7,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { probe } = require('./helpers.cjs');
 
 const ROOT = path.join(__dirname, '..');
-const REGISTER = path.join(ROOT, 'lib', 'register.cjs');
 const PROTOCOL = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'protocol.cjs'));
 const WINDOWS = JSON.stringify(path.join(ROOT, 'lib', 'electron', 'windows.cjs'));
-
-/** `body` run in a main process of its own (no window is loaded, so no FrogLight starts). */
-function probe(body) {
-  const script = `require(${JSON.stringify(REGISTER)}).register({ kind: 'main' });
-process.emitWarning = () => {};
-(async () => { ${body} })().then((out) => { process.stdout.write(JSON.stringify(out)); process.exit(0); }, (e) => { process.stdout.write(JSON.stringify({ error: String(e && e.stack || e) })); process.exit(0); });`;
-  return JSON.parse(execFileSync(process.execPath, ['--input-type=commonjs', '-e', script], { encoding: 'utf8', timeout: 20000 }));
-}
 
 test("Chromium's match patterns: a scheme's, `*` for the web's schemes, a host's subdomains, a path's glob", () => {
   const { matchesPattern } = require(path.join(ROOT, 'lib', 'electron', 'protocol.cjs'));

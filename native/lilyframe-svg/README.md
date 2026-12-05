@@ -13,8 +13,9 @@ So a bundle's SVG rasters (written by LilyFrameDesktop) and the pictures FrogLig
 code; `cargo run --release --example svg_check -- page.lfb` in `native/lilyframe-host` checks it.
 
 Why here: the C# host loads only `lilyframe_ui.dll`, not `lilyframe_host`, so the engine sits in a crate both link,
-with no dependency at all (its colour parser, `color.rs`, is the HTML/CSS compiler's, copied: see its header). The
-crate is `rlib` only; the core is the one native library a host loads.
+with no dependency but two small crates of LilyFrame's own that the HTML/CSS compiler reads with too: the CSS colour
+reader (`native/lilyframe-css-color`, `color.rs`) and the TrueType reader (`native/lilyframe-truetype`,
+`truetype.rs`). The crate is `rlib` only; the core is the one native library a host loads.
 
 ## API
 

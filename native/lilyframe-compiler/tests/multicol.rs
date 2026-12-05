@@ -3,8 +3,12 @@
 //! browser drops, values out of the core's domain bounded, the bundle's MULTICOL record, restyles equal to fresh
 //! compiles.
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
-use lilyframe_compiler::node::{Node, NodeId};
+use lilyframe_compiler::node::NodeId;
 use lilyframe_compiler::ui::*;
+
+#[path = "support/nodes.rs"]
+mod nodes;
+use nodes::{named, node};
 
 fn options(width: f64) -> CompileOptions {
     CompileOptions { viewport_width: width, viewport_height: 600.0, states: true, best_effort: true, ..CompileOptions::default() }
@@ -16,14 +20,6 @@ fn html(css: &str, body: &str) -> String {
 
 fn page(css: &str, body: &str) -> CompiledPage {
     compile(&html(css, body), options(800.0))
-}
-
-fn named(p: &CompiledPage, name: &str) -> NodeId {
-    p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no {name}"))
-}
-
-fn node<'a>(p: &'a CompiledPage, name: &str) -> &'a Node {
-    &p.tree[named(p, name)]
 }
 
 fn multicol(p: &CompiledPage, name: &str) -> UiMulticol {

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::flex::{Align, EdgeLengths, Edges, FlexDirection, FlexWrap, JustifyContent, Length};
+use crate::retained::test_documents::insert;
 use crate::text::{Font, FontMetrics, TextStyle};
 
 const RUNS: usize = 7;
@@ -25,14 +26,6 @@ fn boxed(layout: flex::Style) -> Style {
     Style {
         layout,
         ..Style::default()
-    }
-}
-
-fn insert(parent: Option<usize>, style: Style) -> Mutation {
-    Mutation::Insert {
-        parent: parent.map(NodeRef::Inserted),
-        before: None,
-        style,
     }
 }
 

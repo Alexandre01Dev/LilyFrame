@@ -3,21 +3,8 @@
 use super::super::{Corners, Mutation, NodeRef, Style, StylePatch, fields};
 use super::*;
 use crate::flex::tests::Seeded;
-use crate::flex::{self, Align, BoxSizing, Edges, FlexDirection, Length};
-
-fn sized(width: f64, height: f64) -> Style {
-    Style {
-        layout: flex::Style {
-            width: Length::Points(width),
-            height: Length::Points(height),
-            shrink: 0.0,
-            box_sizing: BoxSizing::BorderBox,
-            align_items: Align::FlexStart,
-            ..flex::Style::DEFAULT
-        },
-        ..Style::default()
-    }
-}
+use crate::flex::{self, Edges, FlexDirection, Length};
+use crate::retained::test_documents::{build_boxes as build, insert, sized};
 
 fn corners(radius: f64) -> Corners {
     Corners {
@@ -26,26 +13,6 @@ fn corners(radius: f64) -> Corners {
         bottom_right: radius,
         bottom_left: radius,
     }
-}
-
-fn insert(parent: Option<usize>, style: Style) -> Mutation {
-    Mutation::Insert {
-        parent: parent.map(NodeRef::Inserted),
-        before: None,
-        style,
-    }
-}
-
-fn build(operations: &[Mutation]) -> (UiDocument, Vec<NodeId>) {
-    let mut document = UiDocument::new().unwrap();
-    let ids = document
-        .apply_batch(0, operations)
-        .unwrap()
-        .inserted_ids
-        .into_iter()
-        .map(Option::unwrap)
-        .collect();
-    (document, ids)
 }
 
 fn input(action: PointerAction, button: u32, x: f64, y: f64) -> PointerInput {

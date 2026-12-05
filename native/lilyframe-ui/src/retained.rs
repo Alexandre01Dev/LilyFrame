@@ -4284,4 +4284,6 @@ mod measured_tests;
 #[cfg(test)]
 pub(crate) mod test_styles;
 #[cfg(test)]
+pub(crate) mod test_documents;
+#[cfg(test)]
 mod tests;

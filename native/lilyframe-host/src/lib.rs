@@ -67,6 +67,8 @@ pub mod view_pages;
 pub mod shadow;
 pub mod style;
 pub mod svg;
+#[cfg(test)]
+mod test_host;
 pub mod text_lines;
 pub mod trace;
 pub mod truetype;

@@ -5,8 +5,10 @@
 
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges};
 use lilyframe_compiler::html::{self, Dom, Element, ElementId, DOCUMENT};
-use lilyframe_compiler::record::record;
-use std::collections::HashMap;
+
+#[path = "support/in_place.rs"]
+mod in_place;
+use in_place::{element, id, options, records};
 
 const CSS: &str = "<style>
 p:hover { color: red }
@@ -44,41 +46,11 @@ div:empty { height: 7px; background: navy }
 .card:has(.flag) .leaf2::after { content: '*' }
 </style>";
 
-/// As FrogLight compiles a page (best effort: what the compiler cannot do yet is approximated, the page still shown).
-fn options() -> CompileOptions {
-    CompileOptions { color_scheme_dark: Some(false), ..lilyframe_compiler::site::desktop_options(800.0, 600.0) }
-}
-
-fn records(page: &CompiledPage) -> Vec<Vec<u8>> {
-    let root = page.root.expect("compiled");
-    let order = page.tree.descendants_and_self(root);
-    let index: HashMap<_, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-    order.iter().map(|&n| record(&page.tree, n, &index)).collect()
-}
-
 fn page_of(body: &str) -> CompiledPage {
     let text = format!("<!doctype html><html><head>{CSS}<meta id=m name=x content=y></head><body>{body}</body></html>");
     let page = compile_dom(html::parse_with(&text, false, true), options());
     assert!(page.has_states(), "the page keeps its compilation (a :hover rule)");
     page
-}
-
-fn id(dom: &Dom, name: &str) -> ElementId {
-    dom.find_by_id(DOCUMENT, name).unwrap_or_else(|| panic!("#{name}"))
-}
-
-/// A new element (with a text in it, when given) in the DOM, not yet in the tree.
-fn element(dom: &mut Dom, tag: &str, attrs: &[(&str, &str)], text: Option<&str>) -> ElementId {
-    let mut e = Element::new(tag);
-    for (k, v) in attrs {
-        e.set_attr(k, v.to_string());
-    }
-    let e = dom.create(e);
-    if let Some(t) = text {
-        let t = dom.create(Element { tag: "#text".into(), text: Some(t.into()), ..Default::default() });
-        dom.add(e, t);
-    }
-    e
 }
 
 /// The page compiled, `change` made to its DOM (it says what changed), compiled in place; the same DOM compiled

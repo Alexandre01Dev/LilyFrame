@@ -43,6 +43,14 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "lilyframe_compiler"
 version = "0.1.0"
+dependencies = [
+ "lilyframe_css_color",
+ "lilyframe_truetype",
+]
+
+[[package]]
+name = "lilyframe_css_color"
+version = "0.1.0"
 
 [[package]]
 name = "lilyframe_host"
@@ -52,11 +60,20 @@ dependencies = [
  "libc",
  "lilyframe_compiler",
  "lilyframe_svg",
+ "lilyframe_truetype",
  "lilyframe_ui",
 ]
 
 [[package]]
 name = "lilyframe_svg"
+version = "0.1.0"
+dependencies = [
+ "lilyframe_css_color",
+ "lilyframe_truetype",
+]
+
+[[package]]
+name = "lilyframe_truetype"
 version = "0.1.0"
 
 [[package]]

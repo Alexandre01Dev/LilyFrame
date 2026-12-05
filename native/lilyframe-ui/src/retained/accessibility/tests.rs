@@ -1,104 +1,11 @@
-use std::sync::Arc;
-
 use super::*;
+use crate::flex;
 use crate::flex::tests::Seeded;
-use crate::flex::{self, Align, BoxSizing, Length};
+use crate::retained::test_documents::{build, insert, label, sized, with_role, words};
 use crate::retained::{
-    KeyAction, KeyInput, Label, Mutation, NodeRef, RetainedError, StylePatch, Text, semantic_fields,
+    KeyAction, KeyInput, Label, Mutation, NodeRef, RetainedError, StylePatch, semantic_fields,
 };
 use crate::test_alloc::allocations;
-use crate::text::{Font, FontMetrics, TextStyle};
-
-fn font() -> Arc<Font> {
-    let glyphs: Vec<(u32, f64)> = (32u32..127).map(|c| (c, 8.0)).collect();
-    let metrics = FontMetrics {
-        pixel_size: 16.0,
-        ascent: 12.0,
-        descent: -4.0,
-        line_gap: 2.0,
-        missing_advance: 0.0,
-    };
-    Arc::new(Font::new(metrics, &glyphs).unwrap())
-}
-
-fn sized(width: f64, height: f64) -> Style {
-    Style {
-        layout: flex::Style {
-            width: Length::Points(width),
-            height: Length::Points(height),
-            shrink: 0.0,
-            box_sizing: BoxSizing::BorderBox,
-            align_items: Align::FlexStart,
-            ..flex::Style::DEFAULT
-        },
-        ..Style::default()
-    }
-}
-
-fn with_role(role: Role) -> Style {
-    Style {
-        role,
-        ..sized(80.0, 20.0)
-    }
-}
-
-/// Appends `string` to the batch's text and returns its label.
-fn label(text: &mut String, string: &str) -> Option<Label> {
-    let start = text.len() as u32;
-    text.push_str(string);
-    Some(Label {
-        start,
-        length: string.len() as u32,
-    })
-}
-
-/// A text leaf of `string`.
-fn words(text: &mut String, string: &str) -> Style {
-    let start = text.len() as u32;
-    text.push_str(string);
-    Style {
-        text: Some(Text {
-            font: 1,
-            style: TextStyle {
-                font_size: 16.0,
-                line_height: crate::text::LineHeight::Normal,
-                letter_spacing: 0.0,
-                word_spacing: 0.0,
-                indent: crate::text::TextIndent::NONE,
-                kerning: crate::text::FontKerning::Auto,
-                wrap: crate::text::TextWrap::NORMAL,
-                bidi: crate::text::UnicodeBidi::Normal,
-                white_space: crate::text::WhiteSpace::Normal,
-                align: crate::text::TextAlign::Start,
-                align_last: Default::default(),
-            },
-            start,
-            length: string.len() as u32,
-        }),
-        ..Style::default()
-    }
-}
-
-fn insert(parent: Option<usize>, style: Style) -> Mutation {
-    Mutation::Insert {
-        parent: parent.map(NodeRef::Inserted),
-        before: None,
-        style,
-    }
-}
-
-fn build(operations: &[Mutation], text: &str) -> (UiDocument, Vec<NodeId>) {
-    let mut document = UiDocument::new().unwrap();
-    document.add_font(font()).unwrap();
-    let ids = document
-        .apply_batch_text(0, operations, text, None)
-        .unwrap()
-        .inserted_ids
-        .into_iter()
-        .map(Option::unwrap)
-        .collect();
-    (document, ids)
-}
 
 fn keys(action: KeyAction) -> KeyInput {
     KeyInput {

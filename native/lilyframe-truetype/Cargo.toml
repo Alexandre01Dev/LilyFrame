@@ -1,0 +1,11 @@
+[package]
+name = "lilyframe_truetype"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "LilyFrame's TrueType reader: a font's advances, line metrics, character map and kerning as a browser lays text out with them, shared by the HTML/CSS compiler, the host and the SVG engine. No dependency."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]

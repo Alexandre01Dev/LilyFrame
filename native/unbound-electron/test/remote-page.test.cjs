@@ -15,8 +15,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn, execFileSync } = require('node:child_process');
-const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
+const { execFileSync } = require('node:child_process');
+const { appReport, built } = require('./helpers.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const REGISTER = path.join(ROOT, 'lib', 'register.cjs');
@@ -536,38 +536,9 @@ test("an iframe of a page from the web is a subframe as Electron has it: its eve
 
 // ---- The live test: a page from the web in a FrogLight window ----
 
-const built = (() => {
-  try {
-    return !!(froglightPath() && enginePath() && bridgePath());
-  } catch {
-    return false;
-  }
-})();
-
 /** The fixture app's `REMOTE` report, its page in the window or (`view`) in a WebContentsView of it. */
-async function remotePageReport(view) {
-  const app = path.join(__dirname, 'fixtures', 'remote-page');
-  const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), app], {
-    env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: '["--hidden"]', REMOTE_PAGE_VIEW: view ? '1' : '' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let out = '';
-  let err = '';
-  child.stdout.on('data', (d) => (out += d));
-  child.stderr.on('data', (d) => (err += d));
-  const code = await new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve('timeout');
-    }, 80000);
-    child.on('exit', (c) => {
-      clearTimeout(timer);
-      resolve(c);
-    });
-  });
-  const line = out.split('\n').find((l) => l.startsWith('REMOTE '));
-  assert.ok(line, `no report (exit ${code})\n${out}\n${err.slice(-4000)}`);
-  return JSON.parse(line.slice('REMOTE '.length));
+function remotePageReport(view) {
+  return appReport('remote-page', 'REMOTE', { REMOTE_PAGE_VIEW: view ? '1' : '' });
 }
 
 /** What the fixture's page saw, as Chromium would have shown it. */

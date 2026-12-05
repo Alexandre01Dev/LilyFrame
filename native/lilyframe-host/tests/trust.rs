@@ -11,40 +11,11 @@ use std::rc::Rc;
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::grants::Grants;
 use lilyframe_host::scripts::{JsWorld, KeyInput, REALM_FRAME, REALM_PAGE, REALM_UNKNOWN, REALM_WORKER, Scripts, clipboard_permitted, host_op, host_op_in, with_calling_realm};
-use lilyframe_host::scrollbar::Textures;
-use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
+use lilyframe_host::view::ViewOptions;
 
-#[derive(Default)]
-struct FakeHost;
-
-impl Textures for FakeHost {
-    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
-        make();
-        1
-    }
-}
-
-impl Host for FakeHost {
-    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
-        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
-    }
-    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
-        None
-    }
-    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
-        None
-    }
-    fn has_image(&self, _: &str) -> bool {
-        false
-    }
-    fn is_svg(&self, _: &str) -> bool {
-        false
-    }
-    fn clipboard_set(&mut self, _: &str) {}
-    fn clipboard_get(&mut self) -> Option<String> {
-        None
-    }
-}
+#[path = "support/fake_host.rs"]
+mod fake_host;
+use fake_host::FakeHost;
 
 /// What a page's script would ask of the host, asked by this world when the host calls it: each `(op, arg)` of
 /// `probes` asked during `__lily_run` (the page's first scripts), and during each `__lily_event` whether the clipboard

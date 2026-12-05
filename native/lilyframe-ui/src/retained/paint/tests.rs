@@ -7,6 +7,7 @@ use crate::flex::{
     self, Align, BoxSizing, Constraints, EdgeLengths, FlexDirection, FlexWrap, Length,
     MeasureRequest,
 };
+use crate::retained::test_documents::{insert, sized};
 use crate::retained::{Measurer, Mutation, NodeRef, RetainedError, StylePatch, Text, fields};
 use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
@@ -48,20 +49,6 @@ const SET: TextStyle = TextStyle {
 
 const INK: u32 = 0x0000_00ff;
 
-fn sized(width: f64, height: f64) -> Style {
-    Style {
-        layout: flex::Style {
-            width: Length::Points(width),
-            height: Length::Points(height),
-            shrink: 0.0,
-            box_sizing: BoxSizing::BorderBox,
-            align_items: Align::FlexStart,
-            ..flex::Style::DEFAULT
-        },
-        ..Style::default()
-    }
-}
-
 fn edges(value: f64) -> Edges {
     Edges {
         left: value,
@@ -102,14 +89,6 @@ fn text_leaf(style: Style, font: u32, text: &mut String, string: &str) -> Style 
         }),
         text_rgba: INK,
         ..style
-    }
-}
-
-fn insert(parent: Option<usize>, style: Style) -> Mutation {
-    Mutation::Insert {
-        parent: parent.map(NodeRef::Inserted),
-        before: None,
-        style,
     }
 }
 
@@ -4380,6 +4359,40 @@ fn rects_of(document: &UiDocument, ids: &[NodeId]) -> Vec<(f64, f64, f64, f64)> 
         .collect()
 }
 
+/// A length in points, `auto` for none.
+fn length(value: Option<f64>) -> Length {
+    value.map_or(Length::Auto, Length::Points)
+}
+
+/// A block box of that content size (`auto` where none), static, content-box, shrinking, its items aligned as normal:
+/// the box the layout tests compare with Edge build their pages of.
+fn block_of(width: Option<f64>, height: Option<f64>) -> Style {
+    let mut style = sized(0.0, 0.0);
+    style.layout.display = crate::flex::Display::Block;
+    style.layout.position = crate::flex::Position::Static;
+    style.layout.box_sizing = BoxSizing::ContentBox;
+    style.layout.shrink = 1.0;
+    style.layout.align_items = Align::Normal;
+    style.layout.width = length(width);
+    style.layout.height = length(height);
+    style
+}
+
+/// Nodes as (parent index in the list, style) in a block of 1000 by 600, the first the box measured from: their rects
+/// (x, y, width, height), as Edge gives them.
+fn lay_out(nodes: &[(Option<usize>, Style)]) -> Vec<[f64; 4]> {
+    let (mut document, _) = document();
+    let mut operations = vec![insert(None, block_of(Some(1000.0), Some(600.0)))];
+    for &(parent, style) in nodes {
+        operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+    }
+    let ids = apply(&mut document, &operations, "");
+    rects_of(&document, &ids)[1..]
+        .iter()
+        .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+        .collect()
+}
+
 /// `grid-template-columns: 1fr 4fr 1fr` in 620 with gaps of 10 and 5 (the cheatsheet's wide layout): columns 100,
 /// 400 and 100; an item across the three columns on the first row, the others auto-placed in the second.
 #[test]
@@ -7781,18 +7794,6 @@ fn writing_modes_lay_out_as_edge_does() {
         WritingMode::VerticalLr,
         WritingMode::HorizontalTb,
     );
-    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
-    let block = |width: Option<f64>, height: Option<f64>| {
-        let mut style = sized(0.0, 0.0);
-        style.layout.display = Display::Block;
-        style.layout.position = Position::Static;
-        style.layout.box_sizing = BoxSizing::ContentBox;
-        style.layout.shrink = 1.0;
-        style.layout.align_items = Align::Normal;
-        style.layout.width = length(width);
-        style.layout.height = length(height);
-        style
-    };
     let mode = |mut style: Style, mode: WritingMode| {
         style.layout.writing_mode = mode;
         style
@@ -7819,48 +7820,35 @@ fn writing_modes_lay_out_as_edge_does() {
         style.layout.position = Position::Relative;
         style
     };
-    // Nodes as (parent index in the list, style), the first the box measured from; rects as Edge gives them.
-    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
-        let (mut document, _) = document();
-        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
-        for &(parent, style) in nodes {
-            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
-        }
-        let ids = apply(&mut document, &operations, "");
-        rects_of(&document, &ids)[1..]
-            .iter()
-            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
-            .collect()
-    };
     let c = Some(0);
-    let mut percent = block(None, None);
+    let mut percent = block_of(None, None);
     percent.layout.width = Length::Percent(10.0);
     percent.layout.height = Length::Percent(50.0);
     percent.layout.margin.top = Length::Percent(10.0);
     percent.layout.padding.left = Length::Percent(5.0);
-    let mut padded = mode(block(Some(300.0), Some(200.0)), rl);
+    let mut padded = mode(block_of(Some(300.0), Some(200.0)), rl);
     padded.layout.padding = points([1.0, 2.0, 3.0, 4.0]);
-    let mut wrap = flex(mode(block(Some(300.0), Some(100.0)), rl));
+    let mut wrap = flex(mode(block_of(Some(300.0), Some(100.0)), rl));
     wrap.layout.wrap = crate::flex::FlexWrap::Wrap;
-    let mut column = flex(mode(block(Some(300.0), Some(100.0)), lr));
+    let mut column = flex(mode(block_of(Some(300.0), Some(100.0)), lr));
     column.layout.direction = crate::flex::FlexDirection::Column;
-    let mut grows = mode(block(Some(50.0), None), lr);
+    let mut grows = mode(block_of(Some(50.0), None), lr);
     grows.layout.grow = 1.0;
-    let mut grows_down = mode(block(None, Some(50.0)), lr);
+    let mut grows_down = mode(block_of(None, Some(50.0)), lr);
     grows_down.layout.grow = 1.0;
-    let mut inset = absolute(mode(block(Some(50.0), Some(60.0)), lr));
+    let mut inset = absolute(mode(block_of(Some(50.0), Some(60.0)), lr));
     inset.layout.inset = EdgeLengths {
         right: Length::Points(10.0),
         bottom: Length::Points(20.0),
         ..EdgeLengths::AUTO
     };
-    let mut across = absolute(mode(block(None, Some(10.0)), lr));
+    let mut across = absolute(mode(block_of(None, Some(10.0)), lr));
     across.layout.inset = EdgeLengths {
         left: Length::Points(0.0),
         right: Length::Points(0.0),
         ..EdgeLengths::AUTO
     };
-    let mut placed = absolute(mode(block(Some(50.0), Some(60.0)), rl));
+    let mut placed = absolute(mode(block_of(Some(50.0), Some(60.0)), rl));
     placed.layout.inset = EdgeLengths {
         top: Length::Points(10.0),
         left: Length::Points(20.0),
@@ -7883,18 +7871,18 @@ fn writing_modes_lay_out_as_edge_does() {
         };
         style
     };
-    let mut shifted = relative(block(Some(100.0), Some(100.0)));
+    let mut shifted = relative(block_of(Some(100.0), Some(100.0)));
     shifted.layout.inset = EdgeLengths {
         left: Length::Points(15.0),
         ..EdgeLengths::AUTO
     };
     // Inline replaced content the host measures 15 wide and 13 tall.
-    let mut image = mode(block(None, None), lr);
+    let mut image = mode(block_of(None, None), lr);
     image.content = Some(7);
     image.layout.inline = true;
-    let mut half = mode(block(Some(20.0), None), rl);
+    let mut half = mode(block_of(Some(20.0), None), rl);
     half.layout.height = Length::Percent(50.0);
-    let mut shrink_root = mode(block(None, Some(200.0)), rl);
+    let mut shrink_root = mode(block_of(None, Some(200.0)), rl);
     shrink_root.layout.display = Display::FlowRoot;
     shrink_root.layout.inline = true;
     type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
@@ -7902,15 +7890,15 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "vertical-rl blocks",
             vec![
-                (None, mode(block(Some(300.0), Some(200.0)), rl)),
+                (None, mode(block_of(Some(300.0), Some(200.0)), rl)),
                 (
                     c,
                     margins(
-                        mode(block(Some(50.0), Some(100.0)), rl),
+                        mode(block_of(Some(50.0), Some(100.0)), rl),
                         [0.0, 10.0, 0.0, 0.0],
                     ),
                 ),
-                (c, mode(block(Some(30.0), None), rl)),
+                (c, mode(block_of(Some(30.0), None), rl)),
                 (c, margins(half, [5.0, 0.0, 0.0, 0.0])),
             ],
             vec![
@@ -7923,15 +7911,15 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "vertical-lr blocks",
             vec![
-                (None, mode(block(Some(300.0), Some(200.0)), lr)),
+                (None, mode(block_of(Some(300.0), Some(200.0)), lr)),
                 (
                     c,
                     margins(
-                        mode(block(Some(50.0), Some(100.0)), lr),
+                        mode(block_of(Some(50.0), Some(100.0)), lr),
                         [0.0, 0.0, 0.0, 10.0],
                     ),
                 ),
-                (c, mode(block(Some(30.0), None), lr)),
+                (c, mode(block_of(Some(30.0), None), lr)),
             ],
             vec![
                 [0.0, 0.0, 300.0, 200.0],
@@ -7943,8 +7931,8 @@ fn writing_modes_lay_out_as_edge_does() {
             "vertical-rl inline-block sized by its content",
             vec![
                 (None, shrink_root),
-                (c, mode(block(Some(50.0), Some(100.0)), rl)),
-                (c, mode(block(Some(30.0), None), rl)),
+                (c, mode(block_of(Some(50.0), Some(100.0)), rl)),
+                (c, mode(block_of(Some(30.0), None), rl)),
             ],
             vec![
                 [0.0, 0.0, 80.0, 200.0],
@@ -7955,11 +7943,11 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "orthogonal child in a horizontal block",
             vec![
-                (None, block(Some(300.0), None)),
-                (c, mode(block(None, Some(100.0)), rl)),
-                (Some(1), mode(block(Some(40.0), None), rl)),
-                (Some(1), mode(block(Some(20.0), None), rl)),
-                (c, block(None, Some(10.0))),
+                (None, block_of(Some(300.0), None)),
+                (c, mode(block_of(None, Some(100.0)), rl)),
+                (Some(1), mode(block_of(Some(40.0), None), rl)),
+                (Some(1), mode(block_of(Some(20.0), None), rl)),
+                (c, block_of(None, Some(10.0))),
             ],
             vec![
                 [0.0, 0.0, 300.0, 110.0],
@@ -7972,9 +7960,9 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "vertical-lr flex row",
             vec![
-                (None, flex(mode(block(Some(100.0), Some(200.0)), lr))),
+                (None, flex(mode(block_of(Some(100.0), Some(200.0)), lr))),
                 (c, grows_down),
-                (c, mode(block(None, Some(30.0)), lr)),
+                (c, mode(block_of(None, Some(30.0)), lr)),
             ],
             vec![
                 [0.0, 0.0, 100.0, 200.0],
@@ -7985,14 +7973,14 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "vertical-rl margins collapse",
             vec![
-                (None, mode(block(Some(300.0), Some(200.0)), rl)),
+                (None, mode(block_of(Some(300.0), Some(200.0)), rl)),
                 (
                     c,
-                    margins(mode(block(Some(50.0), None), rl), [0.0, 0.0, 0.0, 20.0]),
+                    margins(mode(block_of(Some(50.0), None), rl), [0.0, 0.0, 0.0, 20.0]),
                 ),
                 (
                     c,
-                    margins(mode(block(Some(50.0), None), rl), [0.0, 30.0, 0.0, 0.0]),
+                    margins(mode(block_of(Some(50.0), None), rl), [0.0, 30.0, 0.0, 0.0]),
                 ),
             ],
             vec![
@@ -8004,8 +7992,8 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "vertical-rl absolute boxes",
             vec![
-                (None, relative(mode(block(Some(300.0), Some(200.0)), rl))),
-                (c, absolute(mode(block(Some(50.0), Some(60.0)), rl))),
+                (None, relative(mode(block_of(Some(300.0), Some(200.0)), rl))),
+                (c, absolute(mode(block_of(Some(50.0), Some(60.0)), rl))),
                 (c, placed),
             ],
             vec![
@@ -8017,9 +8005,9 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "orthogonal box fits its content",
             vec![
-                (None, block(Some(300.0), None)),
-                (c, mode(block(None, None), rl)),
-                (Some(1), mode(block(Some(40.0), Some(50.0)), rl)),
+                (None, block_of(Some(300.0), None)),
+                (c, mode(block_of(None, None), rl)),
+                (Some(1), mode(block_of(Some(40.0), Some(50.0)), rl)),
             ],
             vec![
                 [0.0, 0.0, 300.0, 50.0],
@@ -8030,9 +8018,9 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "orthogonal box wider than the viewport",
             vec![
-                (None, block(Some(300.0), None)),
-                (c, mode(block(None, None), rl)),
-                (Some(1), mode(block(Some(40.0), Some(2000.0)), rl)),
+                (None, block_of(Some(300.0), None)),
+                (c, mode(block_of(None, None), rl)),
+                (Some(1), mode(block_of(Some(40.0), Some(2000.0)), rl)),
             ],
             vec![
                 [0.0, 0.0, 300.0, 2000.0],
@@ -8043,9 +8031,9 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "orthogonal box in a definite height",
             vec![
-                (None, block(Some(300.0), Some(200.0))),
-                (c, mode(block(None, None), rl)),
-                (Some(1), mode(block(Some(40.0), Some(50.0)), rl)),
+                (None, block_of(Some(300.0), Some(200.0))),
+                (c, mode(block_of(None, None), rl)),
+                (Some(1), mode(block_of(Some(40.0), Some(50.0)), rl)),
             ],
             vec![
                 [0.0, 0.0, 300.0, 200.0],
@@ -8056,14 +8044,14 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "horizontal boxes in vertical-rl",
             vec![
-                (None, mode(block(Some(300.0), Some(200.0)), rl)),
-                (c, mode(block(None, None), tb)),
-                (Some(1), block(Some(50.0), Some(20.0))),
+                (None, mode(block_of(Some(300.0), Some(200.0)), rl)),
+                (c, mode(block_of(None, None), tb)),
+                (Some(1), block_of(Some(50.0), Some(20.0))),
                 (
                     c,
-                    margins(mode(block(None, None), tb), [5.0, 6.0, 7.0, 8.0]),
+                    margins(mode(block_of(None, None), tb), [5.0, 6.0, 7.0, 8.0]),
                 ),
-                (Some(3), block(Some(500.0), Some(20.0))),
+                (Some(3), block_of(Some(500.0), Some(20.0))),
             ],
             vec![
                 [0.0, 0.0, 300.0, 200.0],
@@ -8078,7 +8066,7 @@ fn writing_modes_lay_out_as_edge_does() {
             vec![
                 (None, column),
                 (c, grows),
-                (c, mode(block(Some(30.0), None), lr)),
+                (c, mode(block_of(Some(30.0), None), lr)),
             ],
             vec![
                 [0.0, 0.0, 300.0, 100.0],
@@ -8090,9 +8078,9 @@ fn writing_modes_lay_out_as_edge_does() {
             "wrapping flex row in vertical-rl",
             vec![
                 (None, wrap),
-                (c, mode(block(Some(20.0), Some(60.0)), rl)),
-                (c, mode(block(Some(30.0), Some(60.0)), rl)),
-                (c, mode(block(None, Some(30.0)), rl)),
+                (c, mode(block_of(Some(20.0), Some(60.0)), rl)),
+                (c, mode(block_of(Some(30.0), Some(60.0)), rl)),
+                (c, mode(block_of(None, Some(30.0)), rl)),
             ],
             vec![
                 [0.0, 0.0, 300.0, 100.0],
@@ -8104,10 +8092,10 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "orthogonal flex item",
             vec![
-                (None, flex(block(Some(300.0), Some(100.0)))),
-                (c, mode(block(None, None), rl)),
-                (Some(1), mode(block(Some(40.0), Some(30.0)), rl)),
-                (c, block(Some(20.0), None)),
+                (None, flex(block_of(Some(300.0), Some(100.0)))),
+                (c, mode(block_of(None, None), rl)),
+                (Some(1), mode(block_of(Some(40.0), Some(30.0)), rl)),
+                (c, block_of(Some(20.0), None)),
             ],
             vec![
                 [0.0, 0.0, 300.0, 100.0],
@@ -8124,12 +8112,12 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "an orthogonal box's percentage padding, against its containing block's inline size",
             vec![
-                (None, mode(block(Some(101.0), None), rl)),
+                (None, mode(block_of(Some(101.0), None), rl)),
                 (
                     c,
-                    flex(mode(edged(block(None, None), [0.0, 5.0, 0.0, 0.0]), rl)),
+                    flex(mode(edged(block_of(None, None), [0.0, 5.0, 0.0, 0.0]), rl)),
                 ),
-                (Some(1), edged(block(None, None), [0.0, 10.0, 0.0, 0.0])),
+                (Some(1), edged(block_of(None, None), [0.0, 10.0, 0.0, 0.0])),
                 (Some(2), shifted),
             ],
             vec![
@@ -8142,7 +8130,7 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "an image keeps its natural size in vertical-lr",
             vec![
-                (None, mode(block(Some(300.0), Some(200.0)), lr)),
+                (None, mode(block_of(Some(300.0), Some(200.0)), lr)),
                 (c, image),
             ],
             vec![[0.0, 0.0, 300.0, 200.0], [0.0, 0.0, 15.0, 13.0]],
@@ -8150,7 +8138,7 @@ fn writing_modes_lay_out_as_edge_does() {
         (
             "vertical-lr absolute insets",
             vec![
-                (None, relative(mode(block(Some(300.0), Some(200.0)), lr))),
+                (None, relative(mode(block_of(Some(300.0), Some(200.0)), lr))),
                 (c, inset),
                 (c, across),
             ],
@@ -8283,19 +8271,7 @@ fn a_viewport_takes_its_root_elements_writing_mode() {
 /// `available-size-001`, `two-levels-of-orthogonal-flows-percentage`).
 #[test]
 fn an_orthogonal_box_fits_the_room_edge_gives_it() {
-    use crate::flex::{Position, WritingMode};
-    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
-    let block = |width: Option<f64>, height: Option<f64>| {
-        let mut style = sized(0.0, 0.0);
-        style.layout.display = Display::Block;
-        style.layout.position = Position::Static;
-        style.layout.box_sizing = BoxSizing::ContentBox;
-        style.layout.shrink = 1.0;
-        style.layout.align_items = Align::Normal;
-        style.layout.width = length(width);
-        style.layout.height = length(height);
-        style
-    };
+    use crate::flex::WritingMode;
     let mode = |mut style: Style, mode: WritingMode| {
         style.layout.writing_mode = mode;
         style
@@ -8303,66 +8279,57 @@ fn an_orthogonal_box_fits_the_room_edge_gives_it() {
     let lr = WritingMode::VerticalLr;
     // A word of a vertical line: 10 across, `length` along.
     let word = |length: f64| {
-        let mut style = mode(block(Some(10.0), Some(length)), lr);
+        let mut style = mode(block_of(Some(10.0), Some(length)), lr);
         style.layout.display = Display::FlowRoot;
         style.layout.inline = true;
         style
-    };
-    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
-        let (mut document, _) = document();
-        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
-        for &(parent, style) in nodes {
-            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
-        }
-        let ids = apply(&mut document, &operations, "");
-        rects_of(&document, &ids)[1..]
-            .iter()
-            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
-            .collect()
     };
     let c = Some(0);
     let words = |count: usize, length: f64| -> Vec<(Option<usize>, Style)> {
         (0..count).map(|_| (Some(1), word(length))).collect()
     };
     // Five words of 200 in an auto height: the root's 600 holds three a line.
-    let mut nodes = vec![(None, block(Some(300.0), None)), (c, mode(block(None, None), lr))];
+    let mut nodes = vec![
+        (None, block_of(Some(300.0), None)),
+        (c, mode(block_of(None, None), lr)),
+    ];
     nodes.extend(words(5, 200.0));
     let rects = lay_out(&nodes);
     assert_eq!(rects[1][3], 600.0, "the initial containing block's height: {rects:?}");
     assert_eq!(rects[5][1], 0.0, "the fourth word starts a line: {rects:?}");
     // Margins of 10% of the containing block's width (500) leave 100 of its 200.
-    let mut margined = mode(block(None, None), lr);
+    let mut margined = mode(block_of(None, None), lr);
     margined.layout.margin = EdgeLengths {
         left: Length::Percent(10.0),
         top: Length::Percent(10.0),
         right: Length::Percent(10.0),
         bottom: Length::Percent(10.0),
     };
-    let mut nodes = vec![(None, block(Some(500.0), Some(200.0))), (c, margined)];
+    let mut nodes = vec![(None, block_of(Some(500.0), Some(200.0))), (c, margined)];
     nodes.extend(words(3, 60.0));
     let rects = lay_out(&nodes);
     assert_eq!(rects[1][..2], [50.0, 50.0], "{rects:?}");
     assert_eq!(rects[1][3], 100.0, "200 less the margins: {rects:?}");
     // A percentage inline size in an auto height resolves against the root's.
-    let mut half = mode(block(None, None), lr);
+    let mut half = mode(block_of(None, None), lr);
     half.layout.height = Length::Percent(50.0);
-    let mut nodes = vec![(None, block(Some(300.0), None)), (c, half)];
+    let mut nodes = vec![(None, block_of(Some(300.0), None)), (c, half)];
     nodes.extend(words(5, 200.0));
     let rects = lay_out(&nodes);
     assert_eq!(rects[1][3], 300.0, "{rects:?}");
     // The parent's fixed maximum height bounds the fallback.
-    let mut capped = block(Some(300.0), None);
+    let mut capped = block_of(Some(300.0), None);
     capped.layout.max_height = Length::Points(400.0);
-    let mut nodes = vec![(None, capped), (c, mode(block(None, None), lr))];
+    let mut nodes = vec![(None, capped), (c, mode(block_of(None, None), lr))];
     nodes.extend(words(5, 200.0));
     let rects = lay_out(&nodes);
     assert_eq!(rects[1][3], 400.0, "{rects:?}");
     // Two levels: a horizontal box in a vertical one of an auto block size takes half the root's width.
-    let mut inner = block(None, Some(20.0));
+    let mut inner = block_of(None, Some(20.0));
     inner.layout.width = Length::Percent(50.0);
     let rects = lay_out(&[
-        (None, block(None, None)),
-        (c, mode(block(None, None), WritingMode::VerticalRl)),
+        (None, block_of(None, None)),
+        (c, mode(block_of(None, None), WritingMode::VerticalRl)),
         (Some(1), inner),
     ]);
     assert_eq!(rects[2][2..], [500.0, 20.0], "{rects:?}");
@@ -8370,42 +8337,42 @@ fn an_orthogonal_box_fits_the_room_edge_gives_it() {
     // A scrolling root: the page overflows downwards, and the vertical scrollbar it gets takes nothing of the
     // height the orthogonal box falls back on (WPT `sizing-orthog-vlr-in-htb-001`: 1000 high in a 1000 high window).
     let (mut document, _) = document();
-    let mut page = block(Some(1000.0), Some(600.0));
+    let mut page = block_of(Some(1000.0), Some(600.0));
     page.layout.overflow = Overflow::Auto;
     page.layout.scrollbar_width = 15.0;
-    let mut body = block(None, None);
+    let mut body = block_of(None, None);
     body.layout.margin.top = Length::Points(100.0);
     let mut operations = vec![
         insert(None, page),
         insert(Some(0), body),
-        insert(Some(1), mode(block(None, None), lr)),
+        insert(Some(1), mode(block_of(None, None), lr)),
     ];
     operations.extend((0..5).map(|_| insert(Some(2), word(200.0))));
     let ids = apply(&mut document, &operations, "");
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[1].2, rects[2].3), (985.0, 600.0), "{rects:?}");
     // A float around such a box is as wide as the two lines the root's 600 give it.
-    let mut float = block(None, None);
+    let mut float = block_of(None, None);
     float.layout.float = crate::flex::Float::Left;
-    let mut nodes = vec![(None, float), (c, mode(block(None, None), lr))];
+    let mut nodes = vec![(None, float), (c, mode(block_of(None, None), lr))];
     nodes.extend(words(5, 200.0));
     let rects = lay_out(&nodes);
     assert_eq!((rects[0][2], rects[1][3]), (rects[1][2], 600.0), "{rects:?}");
     // An inline-block's baseline is its last line's, not the bottom margin edge of an orthogonal scroll container
     // after it (WPT `baseline-with-orthogonal-flow-001`): the word beside it sits on that line.
     let horizontal_word = || {
-        let mut style = block(Some(10.0), Some(10.0));
+        let mut style = block_of(Some(10.0), Some(10.0));
         style.layout.display = Display::FlowRoot;
         style.layout.inline = true;
         style
     };
-    let mut inline_block = block(None, None);
+    let mut inline_block = block_of(None, None);
     inline_block.layout.display = Display::FlowRoot;
     inline_block.layout.inline = true;
-    let mut clipped = mode(block(Some(18.0), Some(24.0)), WritingMode::VerticalRl);
+    let mut clipped = mode(block_of(Some(18.0), Some(24.0)), WritingMode::VerticalRl);
     clipped.layout.overflow = Overflow::Hidden;
     let rects = lay_out(&[
-        (None, block(Some(300.0), None)),
+        (None, block_of(Some(300.0), None)),
         (c, inline_block),
         (Some(1), horizontal_word()),
         (Some(1), clipped),
@@ -8964,18 +8931,6 @@ fn stretch_limits_fill_a_definite_containing_block() {
 #[test]
 fn rtl_lays_out_as_edge_does() {
     use crate::flex::{Direction, Float, Position, WritingMode};
-    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
-    let block = |width: Option<f64>, height: Option<f64>| {
-        let mut style = sized(0.0, 0.0);
-        style.layout.display = Display::Block;
-        style.layout.position = Position::Static;
-        style.layout.box_sizing = BoxSizing::ContentBox;
-        style.layout.shrink = 1.0;
-        style.layout.align_items = Align::Normal;
-        style.layout.width = length(width);
-        style.layout.height = length(height);
-        style
-    };
     let rtl = |mut style: Style| {
         style.layout.text_direction = Direction::Rtl;
         style
@@ -8989,25 +8944,13 @@ fn rtl_lays_out_as_edge_does() {
         };
         rtl(style)
     };
-    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
-        let (mut document, _) = document();
-        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
-        for &(parent, style) in nodes {
-            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
-        }
-        let ids = apply(&mut document, &operations, "");
-        rects_of(&document, &ids)[1..]
-            .iter()
-            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
-            .collect()
-    };
     let c = Some(0);
     let points = Length::Points;
-    let mut flex = rtl(block(Some(300.0), Some(50.0)));
+    let mut flex = rtl(block_of(Some(300.0), Some(50.0)));
     flex.layout.display = Display::Flex;
     let mut end = flex;
     end.layout.justify_content = crate::flex::JustifyContent::FlexEnd;
-    let mut relative = rtl(block(Some(300.0), Some(100.0)));
+    let mut relative = rtl(block_of(Some(300.0), Some(100.0)));
     relative.layout.position = Position::Relative;
     relative.layout.padding = EdgeLengths {
         left: points(5.0),
@@ -9016,7 +8959,7 @@ fn rtl_lays_out_as_edge_does() {
         bottom: points(0.0),
     };
     let absolute = |left: Option<f64>, right: Option<f64>, width: Option<f64>| {
-        let mut style = rtl(block(width, Some(20.0)));
+        let mut style = rtl(block_of(width, Some(20.0)));
         style.layout.position = Position::Absolute;
         style.layout.inset = EdgeLengths {
             left: length(left),
@@ -9026,42 +8969,45 @@ fn rtl_lays_out_as_edge_does() {
         style
     };
     let inline_block = |width: f64| {
-        let mut style = rtl(block(Some(width), Some(10.0)));
+        let mut style = rtl(block_of(Some(width), Some(10.0)));
         style.layout.display = Display::FlowRoot;
         style.layout.inline = true;
         style
     };
     let float = |side: Float, width: f64| {
-        let mut style = rtl(block(Some(width), Some(20.0)));
+        let mut style = rtl(block_of(Some(width), Some(20.0)));
         style.layout.float = side;
         style
     };
-    let mut flow_root = rtl(block(None, Some(10.0)));
+    let mut flow_root = rtl(block_of(None, Some(10.0)));
     flow_root.layout.display = Display::FlowRoot;
-    let mut ltr = block(None, None);
+    let mut ltr = block_of(None, None);
     ltr.layout.margin.top = points(10.0);
-    let mut inner = block(Some(100.0), Some(10.0));
+    let mut inner = block_of(Some(100.0), Some(10.0));
     inner.layout.margin.top = points(20.0);
     let vertical = |mut style: Style| {
         style.layout.writing_mode = WritingMode::VerticalRl;
         rtl(style)
     };
-    let mut lower = vertical(block(Some(30.0), Some(20.0)));
+    let mut lower = vertical(block_of(Some(30.0), Some(20.0)));
     lower.layout.margin.bottom = points(10.0);
     type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
     let cases: Vec<Case> = vec![
         (
             "blocks",
             vec![
-                (None, rtl(block(Some(300.0), None))),
+                (None, rtl(block_of(Some(300.0), None))),
                 (
                     c,
-                    margin(block(Some(100.0), Some(10.0)), points(0.0), 0.0, 20.0),
+                    margin(block_of(Some(100.0), Some(10.0)), points(0.0), 0.0, 20.0),
                 ),
-                (c, margin(block(None, Some(10.0)), points(30.0), 0.0, 0.0)),
                 (
                     c,
-                    margin(block(Some(50.0), Some(10.0)), Length::Auto, 0.0, 0.0),
+                    margin(block_of(None, Some(10.0)), points(30.0), 0.0, 0.0),
+                ),
+                (
+                    c,
+                    margin(block_of(Some(50.0), Some(10.0)), Length::Auto, 0.0, 0.0),
                 ),
             ],
             vec![
@@ -9075,8 +9021,11 @@ fn rtl_lays_out_as_edge_does() {
             "flex row",
             vec![
                 (None, flex),
-                (c, rtl(block(Some(100.0), None))),
-                (c, margin(block(Some(50.0), None), points(10.0), 0.0, 0.0)),
+                (c, rtl(block_of(Some(100.0), None))),
+                (
+                    c,
+                    margin(block_of(Some(50.0), None), points(10.0), 0.0, 0.0),
+                ),
             ],
             vec![
                 [0.0, 0.0, 300.0, 50.0],
@@ -9086,7 +9035,7 @@ fn rtl_lays_out_as_edge_does() {
         ),
         (
             "flex-end",
-            vec![(None, end), (c, rtl(block(Some(100.0), None)))],
+            vec![(None, end), (c, rtl(block_of(Some(100.0), None)))],
             vec![[0.0, 0.0, 300.0, 50.0], [0.0, 0.0, 100.0, 50.0]],
         ),
         (
@@ -9107,7 +9056,7 @@ fn rtl_lays_out_as_edge_does() {
         (
             "inline-blocks",
             vec![
-                (None, rtl(block(Some(300.0), None))),
+                (None, rtl(block_of(Some(300.0), None))),
                 (c, inline_block(100.0)),
                 (c, inline_block(150.0)),
                 (c, inline_block(100.0)),
@@ -9122,7 +9071,7 @@ fn rtl_lays_out_as_edge_does() {
         (
             "floats",
             vec![
-                (None, rtl(block(Some(300.0), None))),
+                (None, rtl(block_of(Some(300.0), None))),
                 (c, float(Float::Left, 50.0)),
                 (c, float(Float::Right, 60.0)),
                 (c, flow_root),
@@ -9137,7 +9086,7 @@ fn rtl_lays_out_as_edge_does() {
         (
             "margins collapse through a box in another direction",
             vec![
-                (None, rtl(block(Some(300.0), None))),
+                (None, rtl(block_of(Some(300.0), None))),
                 (c, ltr),
                 (Some(1), inner),
             ],
@@ -9150,8 +9099,8 @@ fn rtl_lays_out_as_edge_does() {
         (
             "vertical-rl",
             vec![
-                (None, vertical(block(Some(300.0), Some(200.0)))),
-                (c, vertical(block(Some(50.0), Some(100.0)))),
+                (None, vertical(block_of(Some(300.0), Some(200.0)))),
+                (c, vertical(block_of(Some(50.0), Some(100.0)))),
                 (c, lower),
             ],
             vec![
@@ -9288,38 +9237,14 @@ fn last_baseline_alignment_lays_out_as_edge_does() {
 /// contains the inline axis only. A block's width still fills its line.
 #[test]
 fn size_containment_lays_out_as_edge_does() {
-    use crate::flex::{Float, Position, contain};
-    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
-    let block = |width: Option<f64>, height: Option<f64>| {
-        let mut style = sized(0.0, 0.0);
-        style.layout.display = Display::Block;
-        style.layout.position = Position::Static;
-        style.layout.box_sizing = BoxSizing::ContentBox;
-        style.layout.shrink = 1.0;
-        style.layout.align_items = Align::Normal;
-        style.layout.width = length(width);
-        style.layout.height = length(height);
-        style
-    };
+    use crate::flex::{Float, contain};
     let contained = |mut style: Style, bits: u8| {
         style.layout.contain = bits;
         style
     };
-    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
-        let (mut document, _) = document();
-        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
-        for &(parent, style) in nodes {
-            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
-        }
-        let ids = apply(&mut document, &operations, "");
-        rects_of(&document, &ids)[1..]
-            .iter()
-            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
-            .collect()
-    };
     let c = Some(0);
-    let kid = block(Some(80.0), Some(40.0));
-    let mut padded = contained(block(None, None), contain::SIZE);
+    let kid = block_of(Some(80.0), Some(40.0));
+    let mut padded = contained(block_of(None, None), contain::SIZE);
     padded.layout.padding = EdgeLengths {
         left: Length::Points(5.0),
         top: Length::Points(5.0),
@@ -9327,7 +9252,7 @@ fn size_containment_lays_out_as_edge_does() {
         bottom: Length::Points(5.0),
     };
     padded.layout.border = edges(2.0);
-    let mut inline_block = contained(block(None, None), contain::SIZE);
+    let mut inline_block = contained(block_of(None, None), contain::SIZE);
     inline_block.layout.display = Display::FlowRoot;
     inline_block.layout.inline = true;
     inline_block.layout.padding = EdgeLengths {
@@ -9338,13 +9263,13 @@ fn size_containment_lays_out_as_edge_does() {
     };
     let mut inline_only = inline_block;
     inline_only.layout.contain = contain::INLINE_SIZE;
-    let mut float = contained(block(None, None), contain::SIZE);
+    let mut float = contained(block_of(None, None), contain::SIZE);
     float.layout.float = Float::Left;
     float.layout.contain_intrinsic_width = Length::Points(100.0);
     float.layout.contain_intrinsic_height = Length::Points(60.0);
-    let mut flex = contained(block(None, None), contain::SIZE);
+    let mut flex = contained(block_of(None, None), contain::SIZE);
     flex.layout.display = Display::Flex;
-    let mut row = block(Some(300.0), None);
+    let mut row = block_of(Some(300.0), None);
     row.layout.display = Display::Flex;
     row.layout.align_items = Align::FlexStart;
     type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
@@ -9352,7 +9277,7 @@ fn size_containment_lays_out_as_edge_does() {
         (
             "a block",
             vec![
-                (None, block(Some(300.0), None)),
+                (None, block_of(Some(300.0), None)),
                 (c, padded),
                 (Some(1), kid),
             ],
@@ -9365,7 +9290,7 @@ fn size_containment_lays_out_as_edge_does() {
         (
             "an inline-block",
             vec![
-                (None, block(Some(300.0), None)),
+                (None, block_of(Some(300.0), None)),
                 (c, inline_block),
                 (Some(1), kid),
             ],
@@ -9378,7 +9303,7 @@ fn size_containment_lays_out_as_edge_does() {
         (
             "an inline-block, inline-size",
             vec![
-                (None, block(Some(300.0), None)),
+                (None, block_of(Some(300.0), None)),
                 (c, inline_only),
                 (Some(1), kid),
             ],
@@ -9390,7 +9315,11 @@ fn size_containment_lays_out_as_edge_does() {
         ),
         (
             "a float with contain-intrinsic-size",
-            vec![(None, block(Some(300.0), None)), (c, float), (Some(1), kid)],
+            vec![
+                (None, block_of(Some(300.0), None)),
+                (c, float),
+                (Some(1), kid),
+            ],
             vec![
                 [0.0, 0.0, 300.0, 0.0],
                 [0.0, 0.0, 100.0, 60.0],
@@ -9399,7 +9328,11 @@ fn size_containment_lays_out_as_edge_does() {
         ),
         (
             "a flex container",
-            vec![(None, block(Some(300.0), None)), (c, flex), (Some(1), kid)],
+            vec![
+                (None, block_of(Some(300.0), None)),
+                (c, flex),
+                (Some(1), kid),
+            ],
             vec![
                 [0.0, 0.0, 300.0, 0.0],
                 [0.0, 0.0, 300.0, 0.0],
@@ -9410,9 +9343,9 @@ fn size_containment_lays_out_as_edge_does() {
             "a flex item",
             vec![
                 (None, row),
-                (c, contained(block(None, None), contain::SIZE)),
+                (c, contained(block_of(None, None), contain::SIZE)),
                 (Some(1), kid),
-                (c, block(Some(10.0), Some(10.0))),
+                (c, block_of(Some(10.0), Some(10.0))),
             ],
             vec![
                 [0.0, 0.0, 300.0, 10.0],
@@ -9424,8 +9357,8 @@ fn size_containment_lays_out_as_edge_does() {
         (
             "a block, inline-size",
             vec![
-                (None, block(Some(300.0), None)),
-                (c, contained(block(None, None), contain::INLINE_SIZE)),
+                (None, block_of(Some(300.0), None)),
+                (c, contained(block_of(None, None), contain::INLINE_SIZE)),
                 (Some(1), kid),
             ],
             vec![
@@ -9451,26 +9384,14 @@ fn size_containment_lays_out_as_edge_does() {
 #[test]
 fn sticky_boxes_lay_out_as_edge_does() {
     use crate::flex::Position;
-    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
-    let block = |width: Option<f64>, height: Option<f64>| {
-        let mut style = sized(0.0, 0.0);
-        style.layout.display = Display::Block;
-        style.layout.position = Position::Static;
-        style.layout.box_sizing = BoxSizing::ContentBox;
-        style.layout.shrink = 1.0;
-        style.layout.align_items = Align::Normal;
-        style.layout.width = length(width);
-        style.layout.height = length(height);
-        style
-    };
     let scroller = |width: f64, height: f64| {
-        let mut style = block(Some(width), Some(height));
+        let mut style = block_of(Some(width), Some(height));
         style.layout.overflow = Overflow::Auto;
         style.layout.scrollbar_width = 15.0;
         style
     };
     let sticky = |width: Option<f64>, top: Option<f64>, bottom: Option<f64>, left: Option<f64>| {
-        let mut style = block(width, Some(10.0));
+        let mut style = block_of(width, Some(10.0));
         style.layout.position = Position::Sticky;
         style.layout.inset = EdgeLengths {
             left: length(left),
@@ -9479,18 +9400,6 @@ fn sticky_boxes_lay_out_as_edge_does() {
             bottom: length(bottom),
         };
         style
-    };
-    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
-        let (mut document, _) = document();
-        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
-        for &(parent, style) in nodes {
-            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
-        }
-        let ids = apply(&mut document, &operations, "");
-        rects_of(&document, &ids)[1..]
-            .iter()
-            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
-            .collect()
     };
     let c = Some(0);
     let mut padded = scroller(200.0, 100.0);
@@ -9501,7 +9410,7 @@ fn sticky_boxes_lay_out_as_edge_does() {
         right: Length::Points(3.0),
         bottom: Length::Points(3.0),
     };
-    let mut row = block(Some(600.0), Some(50.0));
+    let mut row = block_of(Some(600.0), Some(50.0));
     row.layout.display = Display::Flex;
     row.layout.align_items = Align::FlexStart;
     let mut margined = sticky(None, Some(20.0), None, None);
@@ -9518,7 +9427,7 @@ fn sticky_boxes_lay_out_as_edge_does() {
             "right with an automatic left margin",
             vec![
                 (None, scroller(200.0, 100.0)),
-                (c, block(Some(600.0), Some(50.0))),
+                (c, block_of(Some(600.0), Some(50.0))),
                 (Some(1), pushed),
             ],
             vec![
@@ -9531,7 +9440,7 @@ fn sticky_boxes_lay_out_as_edge_does() {
             "top in a scroller with padding",
             vec![
                 (None, padded),
-                (c, block(None, Some(300.0))),
+                (c, block_of(None, Some(300.0))),
                 (Some(1), sticky(None, Some(20.0), None, None)),
             ],
             vec![
@@ -9544,9 +9453,9 @@ fn sticky_boxes_lay_out_as_edge_does() {
             "top within its containing block",
             vec![
                 (None, scroller(200.0, 100.0)),
-                (c, block(None, Some(25.0))),
+                (c, block_of(None, Some(25.0))),
                 (Some(1), sticky(None, Some(20.0), None, None)),
-                (c, block(None, Some(300.0))),
+                (c, block_of(None, Some(300.0))),
             ],
             vec![
                 [0.0, 0.0, 200.0, 100.0],
@@ -9559,8 +9468,8 @@ fn sticky_boxes_lay_out_as_edge_does() {
             "bottom",
             vec![
                 (None, scroller(200.0, 100.0)),
-                (c, block(None, Some(300.0))),
-                (Some(1), block(None, Some(150.0))),
+                (c, block_of(None, Some(300.0))),
+                (Some(1), block_of(None, Some(150.0))),
                 (Some(1), sticky(None, None, Some(10.0), None)),
             ],
             vec![
@@ -9586,7 +9495,7 @@ fn sticky_boxes_lay_out_as_edge_does() {
         (
             "top without a scroll container",
             vec![
-                (None, block(None, Some(300.0))),
+                (None, block_of(None, Some(300.0))),
                 (c, sticky(None, Some(40.0), None, None)),
             ],
             vec![[0.0, 0.0, 1000.0, 300.0], [0.0, 40.0, 1000.0, 10.0]],
@@ -9595,7 +9504,7 @@ fn sticky_boxes_lay_out_as_edge_does() {
             "a margin on the sticky box",
             vec![
                 (None, scroller(200.0, 100.0)),
-                (c, block(None, Some(300.0))),
+                (c, block_of(None, Some(300.0))),
                 (Some(1), margined),
             ],
             vec![
@@ -18996,47 +18905,23 @@ mod overflow_axes;
 /// `flex-minimum-height-flex-items-025`, `percentage-heights-003`).
 #[test]
 fn a_perpendicular_column_item_takes_its_own_intrinsic_inline_size() {
-    use crate::flex::{Position, WritingMode};
-    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
-    let block = |width: Option<f64>, height: Option<f64>| {
-        let mut style = sized(0.0, 0.0);
-        style.layout.display = Display::Block;
-        style.layout.position = Position::Static;
-        style.layout.box_sizing = BoxSizing::ContentBox;
-        style.layout.shrink = 1.0;
-        style.layout.align_items = Align::Normal;
-        style.layout.width = length(width);
-        style.layout.height = length(height);
-        style
-    };
+    use crate::flex::WritingMode;
     let vertical = |mut style: Style| {
         style.layout.writing_mode = WritingMode::VerticalRl;
         style
     };
     let column = |width: Option<f64>| {
-        let mut style = block(width, None);
+        let mut style = block_of(width, None);
         style.layout.display = Display::Flex;
         style.layout.direction = FlexDirection::Column;
         style.layout.align_items = Align::Stretch;
         style
     };
-    let mut full = block(None, None);
+    let mut full = block_of(None, None);
     full.layout.height = Length::Percent(100.0);
     let full = vertical(full);
-    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
-        let (mut document, _) = document();
-        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
-        for &(parent, style) in nodes {
-            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
-        }
-        let ids = apply(&mut document, &operations, "");
-        rects_of(&document, &ids)[1..]
-            .iter()
-            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
-            .collect()
-    };
     // `flex-basis: 100px; height: 200px` around `height: 100%`: the item's height does not raise its minimum.
-    let mut item = vertical(block(Some(100.0), Some(200.0)));
+    let mut item = vertical(block_of(Some(100.0), Some(200.0)));
     item.layout.basis = Length::Points(100.0);
     let rects = lay_out(&[(None, column(Some(100.0))), (Some(0), item), (Some(1), full)]);
     assert_eq!(rects[1][3], 100.0, "the item flexed to its basis: {rects:?}");
@@ -19044,10 +18929,10 @@ fn a_perpendicular_column_item_takes_its_own_intrinsic_inline_size() {
     // An indefinite column at least 100 high: the item's base size is its content's (none), then it grows to 100.
     let mut container = column(None);
     container.layout.min_height = Length::Percent(100.0);
-    let mut item = vertical(block(None, None));
+    let mut item = vertical(block_of(None, None));
     item.layout.grow = 1.0;
     let rects = lay_out(&[
-        (None, block(None, Some(100.0))),
+        (None, block_of(None, Some(100.0))),
         (Some(0), container),
         (Some(1), item),
         (Some(2), full),
