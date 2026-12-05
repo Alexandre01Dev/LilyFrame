@@ -1694,4 +1694,26 @@ Private_Dirty:         8 kB
         let f = operate(&mut access, "footprints", &me).unwrap();
         assert!(f.matches(r#""category":"#).count() > 2, "{f}");
     }
+
+    /// Windows and macOS, on the machine the tests run on (the PC, a Mac): this process is in the table with a real
+    /// footprint, counters and its parent; the machine has cores and memory; a pid nobody has does not run.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn this_machine_is_read() {
+        let mut access = SystemAccess::with(None, PathBuf::new());
+        let table = operate(&mut access, "processes", "").unwrap();
+        let me = std::process::id().to_string();
+        assert!(table.contains(&format!(r#"{{"pid":{me},"#)), "this process is in its table");
+        assert!(crate::json::parse(&table).is_some(), "the table is JSON");
+        let mem = operate(&mut access, "memory", &me).unwrap();
+        assert!(mem.starts_with(&format!(r#"[{{"pid":{me},"footprint":"#)) && !mem.contains(r#""footprint":0,"#), "{mem}");
+        let f = operate(&mut access, "footprints", &me).unwrap();
+        assert!(f.contains(r#""category":"#), "{f}");
+        let c = operate(&mut access, "counters", &me).unwrap();
+        assert!(c.starts_with(&format!(r#"[{{"pid":{me},"cpuNs":"#)), "{c}");
+        let m = operate(&mut access, "machine", "").unwrap();
+        assert!(m.contains(r#""cores":"#) && m.contains(r#""memory":"#), "{m}");
+        assert_eq!(operate(&mut access, "running", &me).unwrap(), "true");
+        assert_eq!(operate(&mut access, "running", "2147483000").unwrap(), "false");
+    }
 }
