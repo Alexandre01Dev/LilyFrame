@@ -1,0 +1,382 @@
+/// What a tree's processes take of the machine beyond their memory, for Scalpel v4: the measures its tabs show, how each
+/// one's values are said, the rates between two reads of the processes' counters, and the machine said in a line. A port
+/// of tools/scalpel-hardware.cjs's pure part, with the same names and the same text.
+///
+/// The machine is no longer read here: Scalpel v4 reads it through `std.system` (`system.counters(pids)`,
+/// `system.machine()`, `system.clock()`), which needs a host grant, so this file does not include it. It declares
+/// records with the same fields as std.system's (`Counters`, `Machine`) so that the model passes them through as they
+/// come, and small functions turn them into what `rates`, `sampleHardware` and `machineText` take (`readingOf`,
+/// `machineOf`). What std.system does not read (the performance cores, wakeups, instructions and cycles, energy, the
+/// Neural Engine, the network, the GPU's own state) is null, or nothing, as scalpel-hardware.cjs gives it off a Mac.
+///
+/// The figures take a missing value (`Float?`) as v1's take null, so this file compiles natively as part of a program
+/// that includes it, but does not build alone as a C library: the C ABI has no nullable parameter yet (FLETC1515).
+
+/// A mebibyte, in bytes.
+export fun MIB(): Float { return 1048576.0; }
+
+// ---- The measures. ----
+
+/// A measure scalpel can size its tree by: its key, its tab's label, its unit, and what it is, in a sentence.
+export record MeasureDef { key: String, label: String, unit: String, about: String }
+
+/// What scalpel can size its tree by, in the order its tabs show them.
+export fun MEASURES(): List<MeasureDef> {
+    const all: List<MeasureDef> = [
+        MeasureDef(key: "memory", label: "Memory", unit: "MB", about: "Physical footprint, in MB: the memory macOS charges each process, what it wrote (dirty) plus what was compressed or swapped. Activity Monitor's Memory column."),
+        MeasureDef(key: "cpu", label: "CPU", unit: "% CPU", about: "How busy each process kept the CPU over the last second. 100% is one core fully busy, so a tree with several cores busy passes 100%."),
+        MeasureDef(key: "gpu", label: "GPU", unit: "% GPU", about: "The share of the GPU's time each process used over the last second, out of the whole GPU."),
+        MeasureDef(key: "vram", label: "GPU memory", unit: "MB", about: "Memory held for the GPU, in MB: textures, buffers and surfaces. On Apple silicon it is the same RAM, already counted in Memory."),
+        MeasureDef(key: "energy", label: "Energy", unit: "W", about: "The power each process's CPU work drew over the last second, in watts, as macOS estimates it. The GPU and the screen are not in it."),
+        MeasureDef(key: "disk", label: "Disk", unit: "per s", about: "Bytes read from and written to storage per second, over the last second: real disk work, not reads the cache answered."),
+        MeasureDef(key: "network", label: "Network", unit: "per s", about: "Bytes received and sent per second on each process's sockets that are open now."),
+        MeasureDef(key: "threads", label: "Threads", unit: "threads", about: "How many threads each process has: a count, not a load. Running: how many were on a core at that instant.")
+    ];
+    return all;
+}
+
+// ---- GPU memory, from a process's footprint. ----
+
+/// footprint's categories that are the GPU's memory: what the GPU driver maps, what a process owns unmapped,
+/// IOSurfaces. (scalpel-hardware.cjs writes them as a regular expression matching the whole name; here they are the
+/// names themselves, both spellings of IOAccelerator's included.)
+export fun VRAM(): List<String> {
+    const all: List<String> = [
+        "Owned physical footprint (unmapped) (graphics)", "IOAccelerator", "IOAccelerator (graphics)", "IOSurface",
+        "GPU dedicated memory", "GPU shared memory", "graphics (GPU driver)"
+    ];
+    return all;
+}
+
+/// Whether a footprint category is one of the GPU's (VRAM's).
+export fun isVram(category: String): Bool { return VRAM().contains(category); }
+
+/// A footprint category of a process: its name and its dirty bytes (footprint's own, parseFootprint's).
+export record Category { category: String, dirty: Int }
+
+/// A process's GPU memory: its bytes, and the categories they are in.
+export record GpuMemory { bytes: Int, parts: List<Category> }
+
+/// A process's GPU memory, in bytes: its footprint's GPU categories, each one that holds some. This reads nothing of
+/// the system: it is the footprint's categories, already read, filtered.
+export fun gpuMemoryOf(categories: List<Category>): GpuMemory {
+    const parts: List<Category> = [];
+    var bytes = 0;
+    for (c in categories) {
+        if (c.dirty > 0 && isVram(c.category)) {
+            parts.add(c);
+            bytes += c.dirty;
+        }
+    }
+    return GpuMemory(bytes: bytes, parts: parts);
+}
+
+// ---- What std.system reads, and what rates take. ----
+
+/// A process's counters as std.system's `system.counters(pids)` gives them (its record's fields, declared here so that
+/// this file needs no grant): CPU time and GPU time in nanoseconds, threads, disk bytes read and written so far, null
+/// where they could not be read.
+export record Counters { pid: Int, cpuNs: Int?, threads: Int?, diskRead: Int?, diskWritten: Int?, gpuNs: Int? }
+
+/// The machine as std.system's `system.machine()` gives it (its record's fields): the CPU's name, its logical cores,
+/// its memory in bytes, its GPUs' names.
+export record Machine { cpu: String?, cores: Int?, memory: Int?, gpus: List<String> }
+
+/// One read of the processes' counters (scalpel-hardware.cjs's `read`): when it was made (ms since the epoch,
+/// std.system's `clock().epochMs`), each process's counters, and the GPU's own state (how busy it is, a share, and the
+/// memory it has in use, in bytes, every app's), null where it was not read.
+export record Reading { at: Int, counters: List<Counters>, gpuBusy: Float?, gpuInUse: Float? }
+
+/// A read made at `at` (ms since the epoch) of these counters (std.system's): std.system does not read the GPU's own
+/// state, so it is null.
+export fun readingOf(at: Int, counters: List<Counters>): Reading {
+    return Reading(at: at, counters: counters, gpuBusy: null, gpuInUse: null);
+}
+
+/// The machine as machineText says it (scalpel-hardware.cjs's `machine`): its CPU and cores (of each kind, when
+/// known), its memory in bytes, its GPU and the GPU's cores.
+export record MachineInfo {
+    cpu: String?, cores: Int?, performance: Int?, efficiency: Int?, memory: Int?, gpu: String?, gpuCores: Int?
+}
+
+/// The machine std.system read, as machineText takes it: its GPUs' names joined by " + " (as scalpel-proc.cjs joins
+/// them off a Mac), null when it has none; std.system does not tell the kinds of cores or the GPU's cores, so they are
+/// null.
+export fun machineOf(m: Machine): MachineInfo {
+    var gpu: String? = null;
+    if (m.gpus.length > 0) {
+        var names = "";
+        for (i in 0..m.gpus.length) {
+            if (i > 0) { names = names + " + "; }
+            names = names + m.gpus[i];
+        }
+        gpu = names;
+    }
+    return MachineInfo(cpu: m.cpu, cores: m.cores, performance: null, efficiency: null, memory: m.memory, gpu: gpu, gpuCores: null);
+}
+
+// ---- Rates. ----
+
+/// What a process took so far: CPU and GPU time and energy in seconds and joules, disk and network bytes.
+export record Totals {
+    cpu: Float?, gpu: Float, energy: Float?, diskRead: Int?, diskWrite: Int?, netIn: Int, netOut: Int
+}
+
+/// What a process took between two reads (scalpel-hardware.cjs's `rates`, a process's): its pid, CPU in cores busy
+/// (on the performance cores too), its threads and the running ones, wakeups a second, instructions per cycle, the
+/// GPU's share, energy in watts, disk and network bytes a second, its Neural Engine memory, and its totals so far. Null
+/// where it was not read; std.system reads no performance cores, wakeups, instructions, energy, running threads, Neural
+/// Engine or network, so those are null (the network 0, as scalpel-hardware.cjs gives a process with no socket).
+export record Hardware {
+    pid: Int, cpu: Float?, cpuP: Float?, threads: Int?, running: Int?, wakeups: Float?, ipc: Float?, gpu: Float,
+    energy: Float?, energyP: Float?, diskRead: Float?, diskWrite: Float?, netIn: Float, netOut: Float, neural: Int?,
+    totals: Totals
+}
+
+/// What every process took between two reads: the seconds between them, each process's (in the later read's order,
+/// a pid once: scalpel-hardware.cjs's `byPid`, a list here because the native backend keeps no map of records in a
+/// record; `hardwareOf` finds a pid's), and the GPU's state at the later read.
+export record Rates { seconds: Float, byPid: List<Hardware>, gpuBusy: Float?, gpuInUse: Float? }
+
+/// A counter's growth a second, between two reads `seconds` apart: null when either read lacks it, nothing when it went
+/// back (a GPU client or a socket closed meanwhile).
+fun per(a: Int?, b: Int?, seconds: Float): Float? {
+    if (a == null || b == null) { return null; }
+    const was: Int = a;
+    const now: Int = b;
+    var grew = now - was;
+    if (grew < 0) { grew = 0; }
+    return Float(grew) / seconds;
+}
+
+/// A rate divided by `by` (nanoseconds a second to seconds a second, nanojoules to watts), null staying null.
+fun scaled(v: Float?, by: Float): Float? {
+    if (v == null) { return null; }
+    const known: Float = v;
+    return known / by;
+}
+
+/// A count of nanoseconds in seconds, null staying null.
+fun secondsOf(ns: Int?): Float? {
+    if (ns == null) { return null; }
+    const known: Int = ns;
+    return Float(known) / 1000000000.0;
+}
+
+/// What each process took between two reads: per second (or per core-second, or per GPU-second), with its totals so
+/// far and what it holds now. A counter that went back counts as nothing; a process the earlier read did not have
+/// has no rates (null) but its totals; a process with no GPU time used none of the GPU. A pid read twice in the later
+/// read keeps its first place and its last counters, as a JavaScript Map would.
+export fun rates(before: Reading, after: Reading): Rates {
+    var seconds = Float(after.at - before.at) / 1000.0;
+    if (seconds < 0.001) { seconds = 0.001; }
+    // (The earlier read's counters by pid: its last read of a pid, as parseCounters' Map keeps it.)
+    const earlier: Map<Int, Counters> = {};
+    for (c in before.counters) { earlier.set(c.pid, c); }
+    const byPid: List<Hardware> = [];
+    const placeOf: Map<Int, Int> = {};
+    for (c in after.counters) {
+        var cpuA: Int? = null;
+        var readA: Int? = null;
+        var writtenA: Int? = null;
+        var gpuA: Int = 0;
+        if (earlier.containsKey(c.pid)) {
+            const b: Counters = earlier[c.pid];
+            cpuA = b.cpuNs;
+            readA = b.diskRead;
+            writtenA = b.diskWritten;
+            const gpuWas = b.gpuNs;
+            if (gpuWas != null) { gpuA = gpuWas; }
+        }
+        var gpuB: Int = 0;
+        const gpuNow = c.gpuNs;
+        if (gpuNow != null) { gpuB = gpuNow; }
+        var gpu = 0.0;
+        const gpuRate = per(gpuA, gpuB, seconds);
+        if (gpuRate != null) { gpu = gpuRate / 1000000000.0; }
+        var gpuTotal = 0.0;
+        if (gpuNow != null) { gpuTotal = Float(gpuB) / 1000000000.0; }
+        const totals = Totals(
+            cpu: secondsOf(c.cpuNs), gpu: gpuTotal, energy: null, diskRead: c.diskRead, diskWrite: c.diskWritten,
+            netIn: 0, netOut: 0
+        );
+        const h = Hardware(
+            pid: c.pid, cpu: scaled(per(cpuA, c.cpuNs, seconds), 1000000000.0), cpuP: null, threads: c.threads,
+            running: null, wakeups: null, ipc: null, gpu: gpu, energy: null, energyP: null,
+            diskRead: per(readA, c.diskRead, seconds), diskWrite: per(writtenA, c.diskWritten, seconds), netIn: 0.0,
+            netOut: 0.0, neural: null, totals: totals
+        );
+        if (placeOf.containsKey(c.pid)) {
+            byPid[placeOf[c.pid]] = h;
+        } else {
+            placeOf.set(c.pid, byPid.length);
+            byPid.add(h);
+        }
+    }
+    return Rates(seconds: seconds, byPid: byPid, gpuBusy: after.gpuBusy, gpuInUse: after.gpuInUse);
+}
+
+// ---- Attaching rates to a sample. ----
+
+/// A sample's own hardware figures (what scalpel-hardware.cjs's `attach` sets as `sample.hardware`): the seconds its
+/// rates span, the GPU's state, the machine.
+export record SampleHardware { seconds: Float, gpuBusy: Float?, gpuInUse: Float?, machine: MachineInfo? }
+
+/// How long to wait, in ms, before the read that ends a sample's rates, made at `now` (ms since the epoch), so that it
+/// comes `least` ms after `before` at least: 0 when that time has passed. (`attach`'s pause; the wait itself, and the
+/// reads, are the caller's.)
+export fun leftToWait(before: Reading, now: Int, least: Int = 1000): Int {
+    const left = before.at + least - now;
+    if (left > 0) { return left; }
+    return 0;
+}
+
+/// A process's hardware in a sample (what `attach` sets as each process's `hardware`): its rates, or null when the
+/// later read did not have it.
+export fun hardwareOf(r: Rates, pid: Int): Hardware? {
+    for (h in r.byPid) {
+        if (h.pid == pid) { return h; }
+    }
+    return null;
+}
+
+/// A sample's own hardware figures (what `attach` sets as the sample's `hardware`), from its rates and the machine.
+export fun sampleHardware(r: Rates, machine: MachineInfo?): SampleHardware {
+    return SampleHardware(seconds: r.seconds, gpuBusy: r.gpuBusy, gpuInUse: r.gpuInUse, machine: machine);
+}
+
+// ---- Said. ----
+
+/// The greatest whole number not above `v` (Int truncates toward zero).
+fun floorOf(v: Float): Int {
+    const t = Int(v);
+    if (Float(t) > v) { return t - 1; }
+    return t;
+}
+
+/// `v` rounded as JavaScript's Math.round rounds it: halves up, toward positive infinity (-2.5 is -2).
+export fun jsRound(v: Float): Int { return floorOf(v + 0.5); }
+
+/// Whether `v` is NaN: the one number neither below zero nor at or above it.
+fun isNaN(v: Float): Bool { return !(v < 0.0) && !(v >= 0.0); }
+
+/// A number as JavaScript's String writes it, for a whole number or a plain decimal one (str writes .NET's form,
+/// which differs only for exponents and whole Floats).
+fun jsNumber(v: Float): String {
+    const t = Int(v);
+    if (Float(t) == v) { return str(t); }
+    return str(v);
+}
+
+/// A rate in bytes per second, said.
+export fun perSecond(v: Float?): String {
+    if (v == null) { return "–"; }
+    const known: Float = v;
+    if (known >= MIB()) { return (known / MIB()).toFixed(1) + " MB/s"; }
+    if (known >= 1024.0) { return (known / 1024.0).toFixed(1) + " KB/s"; }
+    return str(jsRound(known)) + " B/s";
+}
+
+/// Bytes, said: KB, MB, GB past a thousand and twenty-four MB.
+export fun bytesText(v: Float?): String {
+    if (v == null) { return "–"; }
+    const known: Float = v;
+    if (known >= 1024.0 * MIB()) { return (known / 1024.0 / MIB()).toFixed(2) + " GB"; }
+    if (known >= MIB()) { return (known / MIB()).toFixed(1) + " MB"; }
+    return (known / 1024.0).toFixed(0) + " KB";
+}
+
+/// A measure's value said in its unit: MB, a percentage (of one core, of the GPU), watts, bytes per second, a count.
+export fun format(measure: String, v: Float?): String {
+    if (v == null) { return "–"; }
+    const known: Float = v;
+    if (isNaN(known)) { return "–"; }
+    if (measure == "memory" || measure == "vram") { return (known / MIB()).toFixed(1); }
+    if (measure == "cpu" || measure == "gpu") { return (known * 100.0).toFixed(1) + "%"; }
+    if (measure == "energy") {
+        if (known >= 1.0) { return known.toFixed(2) + " W"; }
+        return str(jsRound(known * 1000.0)) + " mW";
+    }
+    if (measure == "disk" || measure == "network") { return perSecond(known); }
+    if (measure == "threads") { return str(jsRound(known)); }
+    return jsNumber(known);
+}
+
+/// Below what a measure's difference is not worth saying: a twentieth of a MB, a twentieth of a percent, half a byte
+/// or a thread; nothing for a measure scalpel does not know.
+fun smallOf(measure: String): Float {
+    if (measure == "memory" || measure == "vram") { return 0.05 * MIB(); }
+    if (measure == "cpu" || measure == "gpu" || measure == "energy") { return 0.0005; }
+    if (measure == "disk" || measure == "network" || measure == "threads") { return 0.5; }
+    return 0.0;
+}
+
+/// The difference of two values of a measure, said with its sign ('·' when it is nothing worth saying).
+export fun formatDelta(measure: String, d: Float?): String {
+    if (d == null) { return "·"; }
+    const known: Float = d;
+    if (isNaN(known)) { return "·"; }
+    var size = known;
+    if (size < 0.0) { size = 0.0 - size; }
+    if (size < smallOf(measure)) { return "·"; }
+    var sign = "−";
+    if (known > 0.0) { sign = "+"; }
+    return sign + format(measure, size);
+}
+
+/// An English text in the language whose translations `words` holds (English text to translated text, none for
+/// English), as scalpel-i18n.cjs's tr says it: the English where it has no translation.
+fun said(words: Map<String, String>, text: String): String {
+    if (words.containsKey(text)) { return words[text]; }
+    return text;
+}
+
+/// A text's `{name}` placeholder filled with a value.
+fun filled(text: String, name: String, value: String): String { return text.replace("{" + name + "}", value); }
+
+/// The machine, said in a line: its CPU, its cores (of each kind when known), its GPU (how busy it is now, when
+/// known), its memory in GB. `words` are the interface language's translations (scalpel-i18n.cjs's dictionary of
+/// the language: empty for English); an absent machine says nothing.
+export fun machineText(m: MachineInfo?, gpuBusy: Float?, words: Map<String, String>): String {
+    if (m == null) { return ""; }
+    const known: MachineInfo = m;
+    const parts: List<String> = [];
+    const cpu = known.cpu;
+    if (cpu != null && cpu != "") {
+        const name: String = cpu;
+        parts.add(name);
+    }
+    const cores = known.cores;
+    if (cores != null && cores != 0) {
+        var text = filled(said(words, "{n} cores"), "n", str(cores));
+        const p = known.performance;
+        const e = known.efficiency;
+        if (p != null && p != 0 && e != null && e != 0) {
+            const kinds = filled(filled(said(words, "{p} performance, {e} efficiency"), "p", str(p)), "e", str(e));
+            text = text + " (" + kinds + ")";
+        }
+        parts.add(text);
+    }
+    const gpu = known.gpu;
+    if (gpu != null && gpu != "") {
+        var text = "GPU";
+        const gpuCores = known.gpuCores;
+        if (gpuCores != null && gpuCores != 0) { text = filled(said(words, "{n}-core GPU"), "n", str(gpuCores)); }
+        if (gpuBusy != null) {
+            const busy: Float = gpuBusy;
+            text = text + ", " + filled(said(words, "{pct}% busy now (every app)"), "pct", str(jsRound(busy * 100.0)));
+        }
+        parts.add(text);
+    }
+    const memory = known.memory;
+    if (memory != null && memory != 0) {
+        const gb = jsRound(Float(memory) / 1024.0 / MIB());
+        parts.add(filled(said(words, "{n} GB of memory"), "n", str(gb)));
+    }
+    var line = "";
+    for (i in 0..parts.length) {
+        if (i > 0) { line = line + " · "; }
+        line = line + parts[i];
+    }
+    return line;
+}

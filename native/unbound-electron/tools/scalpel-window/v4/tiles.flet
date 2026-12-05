@@ -1,0 +1,380 @@
+/// How Scalpel v4's window is shared between its panes (tools/scalpel-tiles.cjs, ported), as a tiling window manager
+/// (i3) shares a screen: a tree whose leaves are panes (`pane` set) and whose splits share their space in two, side by
+/// side (`dir` "row") or one above the other (`dir` "column"), the first child `a` given `ratio` of it. Splitting a
+/// pane puts the new one after it, half each; closing one gives its space to what was beside it; dragging one onto
+/// another puts it on that side of it, or swaps the two. A split's path is the way down to it from the top, one letter
+/// a node: "a" its first child, "b" its second ("" the top). Every function is pure: it returns a new tree and leaves
+/// the one it was given as it was. Nothing here draws: the page lays the tree out (shared.fletx), the main process
+/// keeps it.
+import shared.{TileNode};
+
+/// A pane's place in the window, as shares of it (0 to 1 both ways): its left, its top, its width and its height.
+export record Rect { pane: Int, x: Float, y: Float, w: Float, h: Float }
+
+// (A split never gives a child less than MIN of its space, nor more than MAX.)
+const MIN = 0.12;
+const MAX = 0.88;
+// (Two edges closer than this are the same edge: the shares are sums of products, not exact.)
+const E = 0.000000001;
+
+/// The least share a split gives either child (the JavaScript module's MIN).
+export fun minRatio(): Float { return MIN; }
+
+/// The most share a split gives either child (the JavaScript module's MAX, 1 - MIN).
+export fun maxRatio(): Float { return MAX; }
+
+/// A ratio kept between MIN and MAX; one that is missing or not a finite number is a half.
+fun clampRatio(r: Float?): Float {
+    if (r == null) { return 0.5; }
+    const v: Float = r;
+    // (A finite number less itself is zero; NaN and the infinities give NaN.)
+    if (v - v != 0.0) { return 0.5; }
+    if (v < MIN) { return MIN; }
+    if (v > MAX) { return MAX; }
+    return v;
+}
+
+fun absOf(v: Float): Float {
+    if (v < 0.0) { return -v; }
+    return v;
+}
+
+/// A tree of one pane.
+export fun leaf(id: Int): TileNode { return TileNode(pane: id, dir: null, ratio: null, a: null, b: null); }
+
+/// Whether `node` is a pane rather than a split (false for no node).
+export fun isLeaf(node: TileNode?): Bool {
+    if (node == null) { return false; }
+    const n: TileNode = node;
+    return n.pane != null;
+}
+
+fun splitOf(dir: String, ratio: Float, a: TileNode?, b: TileNode?): TileNode {
+    return TileNode(pane: null, dir: dir, ratio: ratio, a: a, b: b);
+}
+
+fun collect(node: TileNode?, out: List<Int>) {
+    if (node == null) { return; }
+    const n: TileNode = node;
+    const someId = n.pane;
+    if (someId != null) {
+        const id: Int = someId;
+        out.add(id);
+        return;
+    }
+    collect(n.a, out);
+    collect(n.b, out);
+}
+
+/// The panes, in the order the tree has them: left to right, top to bottom.
+export fun ids(node: TileNode?): List<Int> {
+    var out: List<Int> = [];
+    collect(node, out);
+    return out;
+}
+
+/// Whether `id`'s pane is in the tree.
+export fun has(node: TileNode?, id: Int): Bool { return ids(node).contains(id); }
+
+/// `id`'s pane split in two along `dir` ("column", else "row"): it keeps the first half, `newId` the second (the
+/// first with `before`). A tree of `newId` alone when there is no tree; the tree as it was when `id` is not in it.
+export fun split(node: TileNode?, id: Int, newId: Int, dir: String, before: Bool = false): TileNode {
+    if (node == null) { return leaf(newId); }
+    const n: TileNode = node;
+    const someId = n.pane;
+    if (someId != null) {
+        const pane: Int = someId;
+        if (pane != id) { return n; }
+        var way = "row";
+        if (dir == "column") { way = "column"; }
+        if (before) { return splitOf(way, 0.5, leaf(newId), n); }
+        return splitOf(way, 0.5, n, leaf(newId));
+    }
+    // (Only the first pane of that id is split: the second child is looked at when the first does not have it. A
+    // missing first child would be given `newId`, as the JavaScript module gives it.)
+    const first = n.a;
+    if (first == null || has(first, id)) { return n with { a: split(first, id, newId, dir, before) }; }
+    const second = n.b;
+    if (second != null && !has(second, id)) { return n; }
+    return n with { b: split(second, id, newId, dir, before) };
+}
+
+/// The tree without `id`'s pane: what was beside it takes its place. null once the last is gone.
+export fun remove(node: TileNode?, id: Int): TileNode? {
+    if (node == null) { return null; }
+    const n: TileNode = node;
+    const someId = n.pane;
+    if (someId != null) {
+        const pane: Int = someId;
+        if (pane == id) { return null; }
+        return n;
+    }
+    const a = remove(n.a, id);
+    const b = remove(n.b, id);
+    if (a == null) { return b; }
+    if (b == null) { return a; }
+    return n with { a: a, b: b };
+}
+
+/// The split at `path` ("a" and "b" letters from the top), or null when there is none there.
+export fun at(node: TileNode?, path: String): TileNode? {
+    var cur = node;
+    for (i in 0..path.length) {
+        if (cur == null) { return null; }
+        const n: TileNode = cur;
+        if (n.pane != null) { return null; }
+        if (path.substring(i, 1) == "a") { cur = n.a; } else { cur = n.b; }
+    }
+    if (cur == null) { return null; }
+    const found: TileNode = cur;
+    if (found.pane != null) { return null; }
+    return found;
+}
+
+/// The split at `path` given `ratio` to its first child (kept between MIN and MAX). The tree as it was when the path
+/// ends on a pane.
+export fun resize(node: TileNode?, path: String, ratio: Float): TileNode? {
+    if (node == null) { return null; }
+    const n: TileNode = node;
+    if (n.pane != null) { return n; }
+    if (path == "") { return n with { ratio: clampRatio(ratio) }; }
+    const rest = path.substring(1, path.length - 1);
+    if (path.substring(0, 1) == "a") { return n with { a: resize(n.a, rest, ratio) }; }
+    return n with { b: resize(n.b, rest, ratio) };
+}
+
+fun place(node: TileNode?, x: Float, y: Float, w: Float, h: Float, out: List<Rect>) {
+    if (node == null) { return; }
+    const n: TileNode = node;
+    const someId = n.pane;
+    if (someId != null) {
+        const id: Int = someId;
+        out.add(Rect(pane: id, x: x, y: y, w: w, h: h));
+        return;
+    }
+    // (A split without a ratio is laid out at a half; one that is not a row is a column, as the page does.)
+    var r = 0.5;
+    const someRatio = n.ratio;
+    if (someRatio != null) { r = someRatio; }
+    var row = false;
+    const someDir = n.dir;
+    if (someDir != null) { row = someDir == "row"; }
+    if (row) {
+        place(n.a, x, y, w * r, h, out);
+        place(n.b, x + w * r, y, w * (1.0 - r), h, out);
+    } else {
+        place(n.a, x, y, w, h * r, out);
+        place(n.b, x, y + h * r, w, h * (1.0 - r), out);
+    }
+}
+
+/// Each pane's place in the box at `x`, `y` sized `w` by `h` (the whole window, 0 to 1 both ways, when not given),
+/// in the order the tree has them.
+export fun rectList(node: TileNode?, x: Float = 0.0, y: Float = 0.0, w: Float = 1.0, h: Float = 1.0): List<Rect> {
+    var out: List<Rect> = [];
+    place(node, x, y, w, h, out);
+    return out;
+}
+
+/// Each pane's place in the box (the whole window when not given), by id: the JavaScript module's `rects`.
+export fun rects(node: TileNode?, x: Float = 0.0, y: Float = 0.0, w: Float = 1.0, h: Float = 1.0): Map<Int, Rect> {
+    var out: Map<Int, Rect> = {};
+    for (r in rectList(node, x, y, w, h)) { out[r.pane] = r; }
+    return out;
+}
+
+/// `id`'s pane's place in the window, or null when it is not in the tree.
+export fun rectOf(node: TileNode?, id: Int): Rect? {
+    for (r in rectList(node)) {
+        if (r.pane == id) { return r; }
+    }
+    return null;
+}
+
+/// The way a pane `w` by `h` (pixels) is best split: side by side when it is wider than tall, as i3's autotiling.
+export fun splitFor(w: Float, h: Float): String {
+    if (w >= h) { return "row"; }
+    return "column";
+}
+
+/// The direction a split runs along to move toward `direction`: "row" for left and right, "column" for up and down,
+/// null for anything else.
+fun axisOf(direction: String): String? {
+    if (direction == "left" || direction == "right") { return "row"; }
+    if (direction == "up" || direction == "down") { return "column"; }
+    return null;
+}
+
+/// The pane beside `id` toward `direction` (left, right, up or down): of the ones whose edge faces it there and that
+/// run along it, the nearest, then the one most along it. null at the window's edge.
+export fun neighbor(node: TileNode?, id: Int, direction: String): Int? {
+    if (axisOf(direction) == null) { return null; }
+    const all = rectList(node);
+    const someFrom = rectOf(node, id);
+    if (someFrom == null) { return null; }
+    const from: Rect = someFrom;
+    var found = false;
+    var bestId = 0;
+    var bestGap = 0.0;
+    var bestOverlap = 0.0;
+    for (r in all) {
+        if (r.pane == id) { continue; }
+        var gap = 0.0;
+        var overlap = 0.0;
+        if (direction == "left" || direction == "right") {
+            if (direction == "right") { gap = r.x - (from.x + from.w); } else { gap = from.x - (r.x + r.w); }
+            overlap = min(from.y + from.h, r.y + r.h) - max(from.y, r.y);
+        } else {
+            if (direction == "down") { gap = r.y - (from.y + from.h); } else { gap = from.y - (r.y + r.h); }
+            overlap = min(from.x + from.w, r.x + r.w) - max(from.x, r.x);
+        }
+        if (gap < -E || overlap <= E) { continue; }
+        if (!found || gap < bestGap - E || (absOf(gap - bestGap) <= E && overlap > bestOverlap)) {
+            found = true;
+            bestId = r.pane;
+            bestGap = gap;
+            bestOverlap = overlap;
+        }
+    }
+    if (!found) { return null; }
+    return bestId;
+}
+
+/// The path to the leaf of `id`, as letters from the top ("" when the tree is that pane), or null when it is not in
+/// the tree.
+export fun pathOf(node: TileNode?, id: Int, path: String = ""): String? {
+    if (node == null) { return null; }
+    const n: TileNode = node;
+    const someId = n.pane;
+    if (someId != null) {
+        const pane: Int = someId;
+        if (pane == id) { return path; }
+        return null;
+    }
+    const inA = pathOf(n.a, id, path + "a");
+    if (inA != null) { return inA; }
+    return pathOf(n.b, id, path + "b");
+}
+
+/// The divider beside `id`'s pane moved toward `direction` by `step` (of its split's space): the one on that side of
+/// the pane, else the one on the other side (the pane then shrinks). The tree as it was when there is none that way.
+export fun nudge(node: TileNode?, id: Int, direction: String, step: Float = 0.05): TileNode? {
+    const somePath = pathOf(node, id);
+    const someAxis = axisOf(direction);
+    if (somePath == null || someAxis == null) { return node; }
+    const path: String = somePath;
+    const axis: String = someAxis;
+    const forward = direction == "right" || direction == "down";
+    // (From the nearest split up: the pane in the first child of a split along the axis has the divider on its far
+    // side. The first whose divider is on the side asked is taken, else the nearest along the axis.)
+    var nearestFound = false;
+    var nearestPath = "";
+    var nearestRatio = 0.5;
+    var i = path.length - 1;
+    while (i >= 0) {
+        const splitPath = path.substring(0, i);
+        const someSplit = at(node, splitPath);
+        if (someSplit != null) {
+            const s: TileNode = someSplit;
+            const someDir = s.dir;
+            if (someDir != null && someDir == axis) {
+                const inFirst = path.substring(i, 1) == "a";
+                var r = 0.5;
+                const someRatio = s.ratio;
+                if (someRatio != null) { r = someRatio; }
+                if (inFirst == forward) {
+                    if (forward) { return resize(node, splitPath, r + step); }
+                    return resize(node, splitPath, r - step);
+                }
+                if (!nearestFound) {
+                    nearestFound = true;
+                    nearestPath = splitPath;
+                    nearestRatio = r;
+                }
+            }
+        }
+        i = i - 1;
+    }
+    if (!nearestFound) { return node; }
+    if (forward) { return resize(node, nearestPath, nearestRatio + step); }
+    return resize(node, nearestPath, nearestRatio - step);
+}
+
+/// The tree with panes `a` and `b` in each other's place, the splits as they were.
+export fun swap(node: TileNode?, a: Int, b: Int): TileNode? {
+    if (node == null) { return null; }
+    const n: TileNode = node;
+    const someId = n.pane;
+    if (someId != null) {
+        const pane: Int = someId;
+        if (pane == a) { return leaf(b); }
+        if (pane == b) { return leaf(a); }
+        return n;
+    }
+    return n with { a: swap(n.a, a, b), b: swap(n.b, a, b) };
+}
+
+/// `id`'s pane taken to `target`'s (a pane dragged onto another): on `side` of it (left, right, top or bottom), the
+/// target split in two there, half each, what was beside `id` taking its old place; "center", the two swapped. The
+/// tree as it was for a pane onto itself, an unknown one, or an unknown side.
+export fun move(node: TileNode?, id: Int, target: Int, side: String): TileNode? {
+    const known = ids(node);
+    if (id == target || !known.contains(id) || !known.contains(target)) { return node; }
+    if (side == "center") { return swap(node, id, target); }
+    if (side == "left") { return split(remove(node, id), target, id, "row", true); }
+    if (side == "right") { return split(remove(node, id), target, id, "row", false); }
+    if (side == "top") { return split(remove(node, id), target, id, "column", true); }
+    if (side == "bottom") { return split(remove(node, id), target, id, "column", false); }
+    return node;
+}
+
+// (`restrict` says whether only the panes in `known` are kept: an optional List cannot be narrowed natively yet.)
+fun sound(node: TileNode?, restrict: Bool, known: List<Int>, seen: List<Int>): TileNode? {
+    if (node == null) { return null; }
+    const n: TileNode = node;
+    const someId = n.pane;
+    if (someId != null) {
+        const id: Int = someId;
+        if (restrict && !known.contains(id)) { return null; }
+        if (seen.contains(id)) { return null; }
+        seen.add(id);
+        return leaf(id);
+    }
+    const a = sound(n.a, restrict, known, seen);
+    const b = sound(n.b, restrict, known, seen);
+    if (a == null) { return b; }
+    if (b == null) { return a; }
+    var dir = "row";
+    const someDir = n.dir;
+    if (someDir != null && someDir == "column") { dir = "column"; }
+    return splitOf(dir, clampRatio(n.ratio), a, b);
+}
+
+/// A tree read from anywhere made sound: panes once each, splits with both children (one with a single child is that
+/// child), ratios in range, directions "row" or "column".
+export fun normalize(node: TileNode?): TileNode? {
+    var known: List<Int> = [];
+    var seen: List<Int> = [];
+    return sound(node, false, known, seen);
+}
+
+/// The tree made sound as `normalize` makes it, keeping only the `known` panes (the JavaScript module's
+/// `normalize(node, known)`).
+export fun normalizeKnown(node: TileNode?, known: List<Int>): TileNode? {
+    var seen: List<Int> = [];
+    return sound(node, true, known, seen);
+}
+
+/// The tree's shape, its ratios left out ("row(1,column(2,3))"): the page builds the panes' boxes again only when
+/// this changes. "" for no tree.
+export fun shape(node: TileNode?): String {
+    if (node == null) { return ""; }
+    const n: TileNode = node;
+    const someId = n.pane;
+    if (someId != null) {
+        const id: Int = someId;
+        return str(id);
+    }
+    const dir = n.dir ?? "row";
+    return "${dir}(${shape(n.a)},${shape(n.b)})";
+}
