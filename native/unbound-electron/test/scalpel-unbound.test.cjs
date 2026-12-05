@@ -1064,3 +1064,22 @@ test('live: the LilyFrame window offers the option on a running fake Electron ap
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the unbound effect: a start that throws is said as the effect's error", async () => {
+  const start = unbound.start;
+  unbound.start = async () => {
+    throw new Error('no room for the run');
+  };
+  let timer;
+  try {
+    // (A timer keeps the loop alive: an error never said fails here rather than ending the run quietly.)
+    const said = await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('nothing was said')), 2000);
+      ui.perform({ kind: 'unbound', id: 9, pid: 1, bundle: '/nowhere/Fake.app' }, resolve);
+    });
+    assert.deepEqual(said, { type: 'error', effect: 'unbound', message: 'unbound: no room for the run' });
+  } finally {
+    clearTimeout(timer);
+    unbound.start = start;
+  }
+});

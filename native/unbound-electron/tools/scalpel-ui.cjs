@@ -3422,7 +3422,7 @@ function perform(effect, dispatch, { self = 0, cwd = process.cwd(), write = null
       });
       break;
     case 'unbound':
-      require('./scalpel-unbound.cjs').start(effect, dispatch);
+      require('./scalpel-unbound.cjs').start(effect, dispatch).catch(failed('unbound'));
       break;
     case 'unbound-stop':
       require('./scalpel-unbound.cjs').stop(effect.id);

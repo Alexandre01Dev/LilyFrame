@@ -229,7 +229,7 @@ function apply(p, input) {
   const to = (next) => dispatch(p, next);
   for (const e of effects) {
     if (e.kind === 'pane') openPane({ slot: e.slot, from: p });
-    else if (e.kind === 'open-report') askReport(p, e.compareWith);
+    else if (e.kind === 'open-report') askReport(p, e.compareWith).catch((error) => dispatch(p, { type: 'error', effect: 'report', message: `open: ${error && error.message ? error.message : error}` }));
     else if (e.kind === 'load-report' || e.kind === 'tracy-window') ui.perform(e, to, { self: process.pid });
     else if (e.kind === 'run-settings') saveRunSettings(e.all);
     else if (e.kind === 'copy') copy(e.text, to);
