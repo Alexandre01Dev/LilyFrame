@@ -1782,25 +1782,29 @@ Private_Dirty:         8 kB
 
     #[test]
     fn the_stats_folders_named_are_the_last_ones_and_paths() {
-        let mut f = StatsFolders { own: vec!["/own".into()], named: Default::default() };
-        for bad in ["", "relative", "/a/../b", "/a\0b"] {
-            f.name(bad);
-            assert!(!f.allows(bad), "{bad:?}");
+        // (An absolute path on this system: `/…` on Unix, `C:\…` on Windows.)
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let p = |rest: &str| format!("{root}{}", rest.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let own = p("/own");
+        let mut f = StatsFolders { own: vec![own.clone()], named: Default::default() };
+        for bad in ["".to_string(), "relative".to_string(), p("/a/../b"), p("/a\0b")] {
+            f.name(&bad);
+            assert!(!f.allows(&bad), "{bad:?}");
         }
-        f.name(&format!("/{}", "a".repeat(MAX_FOLDER_PATH)));
+        f.name(&p(&format!("/{}", "a".repeat(MAX_FOLDER_PATH))));
         assert!(f.named.is_empty(), "too long a path");
         for i in 0..STATS_FOLDERS + 6 {
-            f.name(&format!("/s/{i}"));
+            f.name(&p(&format!("/s/{i}")));
         }
         assert_eq!(f.named.len(), STATS_FOLDERS);
-        assert!(!f.allows("/s/0") && !f.allows("/s/5"), "the oldest forgotten");
-        assert!(f.allows("/s/6") && f.allows(&format!("/s/{}", STATS_FOLDERS + 5)));
-        assert!(f.allows("/own"));
-        f.name("/s/6");
-        f.name("/s/new");
-        assert!(f.allows("/s/6"), "named again: kept the longest");
-        assert!(!f.allows("/s/7"));
-        f.name("/own");
+        assert!(!f.allows(&p("/s/0")) && !f.allows(&p("/s/5")), "the oldest forgotten");
+        assert!(f.allows(&p("/s/6")) && f.allows(&p(&format!("/s/{}", STATS_FOLDERS + 5))));
+        assert!(f.allows(&own));
+        f.name(&p("/s/6"));
+        f.name(&p("/s/new"));
+        assert!(f.allows(&p("/s/6")), "named again: kept the longest");
+        assert!(!f.allows(&p("/s/7")));
+        f.name(&own);
         assert_eq!(f.named.len(), STATS_FOLDERS, "its own folder is not named again");
     }
 
