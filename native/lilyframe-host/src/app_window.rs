@@ -514,14 +514,22 @@ impl AppWindow {
             .collect()
     }
 
-    /// The title bar's colour: the app's (an Electron overlay's), else the page's theme colour, else the manifest's, else
-    /// the frame of the system's theme.
+    /// What is under the overlay when the app's colour lets it show: the page's theme colour, else the manifest's, else
+    /// the frame of the system's theme (opaque, as Chromium takes a theme colour).
+    fn ground_rgba(&self) -> u32 {
+        self.theme_color.or(self.manifest.theme_color).map_or(if self.dark { DARK_FRAME } else { LIGHT_FRAME }, |c| c | 0xFF)
+    }
+
+    /// The overlay's own colour under the buttons: the app's as it gives it, its alpha kept (Electron's titleBarOverlay
+    /// `color`, `#00000000` for none: the page shows through), else the ground (`ground_rgba`, opaque: Chromium's band).
+    pub fn overlay_rgba(&self) -> u32 {
+        self.options.and_then(|o| o.color).unwrap_or_else(|| self.ground_rgba())
+    }
+
+    /// The title bar's colour as it is seen, opaque: the overlay's over the ground (the app's colour, else the page's
+    /// theme colour, else the manifest's, else the frame of the system's theme).
     pub fn frame_rgba(&self) -> u32 {
-        self.options
-            .and_then(|o| o.color)
-            .or(self.theme_color)
-            .or(self.manifest.theme_color)
-            .map_or(if self.dark { DARK_FRAME } else { LIGHT_FRAME }, |c| c | 0xFF)
+        over(self.overlay_rgba(), self.ground_rgba())
     }
 
     /// The window's title bar regions: the page's (`View::app_regions`), then the buttons over them.
@@ -540,11 +548,16 @@ impl AppWindow {
     pub fn draw(&self, list: &mut DrawList, width: f32) {
         let buttons = self.buttons(width);
         let Some(first) = buttons.first() else { return };
-        let frame = self.frame_rgba();
-        let symbol = self.options.and_then(|o| o.symbol_color).map_or_else(|| contrasting(frame), |c| c | 0xFF);
-        // The overlay's ground: the title bar's colour under all three buttons.
-        let all = Rect::new(first.1.x, 0.0, width - first.1.x, first.1.h);
-        list.rect(all, frame, 0.0, None);
+        // The symbols: the app's colour, else the ink that stands out on what is seen there (through a transparent
+        // overlay, the page's theme colour, which follows its theme, rather than the overlay's own colour).
+        let symbol = self.options.and_then(|o| o.symbol_color).map_or_else(|| contrasting(self.frame_rgba()), |c| c | 0xFF);
+        // The overlay's ground under all three buttons: none where the app's colour is transparent, blended where it is
+        // partly so (the hovered and pressed grounds stay as they are).
+        let ground = self.overlay_rgba();
+        if ground & 0xFF != 0 {
+            let all = Rect::new(first.1.x, 0.0, width - first.1.x, first.1.h);
+            list.rect(all, ground, 0.0, None);
+        }
         for (kind, r) in buttons {
             let hot = self.hovered == kind;
             let down = self.pressed == kind && hot;
@@ -574,6 +587,16 @@ fn contrasting(rgba: u32) -> u32 {
     };
     let luminance = 0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8);
     if luminance > 0.179_129 { 0x0000_00FF } else { 0xFFFF_FFFF }
+}
+
+/// `top` (straight 0xRRGGBBAA, any alpha) over the opaque `under`: opaque.
+fn over(top: u32, under: u32) -> u32 {
+    let a = top & 0xFF;
+    let channel = |shift: u32| {
+        let (t, u) = ((top >> shift) & 0xFF, (under >> shift) & 0xFF);
+        ((t * a + u * (255 - a) + 127) / 255) << shift
+    };
+    channel(24) | channel(16) | channel(8) | 0xFF
 }
 
 fn with_alpha(rgba: u32, alpha: u32) -> u32 {
@@ -912,6 +935,54 @@ mod tests {
         w.draw(&mut list, 800.0);
         assert!(!list.items.is_empty());
         assert_eq!((css_color("rgb(255, 0, 0)"), css_color("nonsense")), (Some(0xFF00_00FF), None));
+    }
+
+    /// The app's overlay colour with its alpha (Electron's titleBarOverlay `color`): transparent, nothing is drawn under
+    /// the buttons and the page shows through, their symbols standing out on the page's theme colour as it changes;
+    /// partly transparent, blended; without one, Chromium's opaque band. The red close and the buttons' places stay.
+    #[test]
+    fn a_transparent_overlay_lets_the_page_show_under_the_buttons() {
+        let mut w = AppWindow::new(AppManifest { display_override: vec!["window-controls-overlay".into()], ..Default::default() });
+        w.controls = Some(Controls { button_width: 46.0, height: 29.0, left: 0.0, right: 138.0, drawn: true });
+        w.dark = true;
+        let band = Rect::new(662.0, 0.0, 138.0, 29.0);
+        let drawn = |w: &AppWindow| {
+            let mut list = DrawList::new();
+            w.draw(&mut list, 800.0);
+            let rects = |keep: &dyn Fn(Rect) -> bool| list.items.iter().filter(|i| matches!(i.kind, crate::draw::ItemKind::Rect) && keep(i.rect)).map(|i| i.rgba).collect::<Vec<_>>();
+            // The band under all three, the minimise bar (the symbols' ink), the grounds of the close button.
+            (rects(&|r| r == band), rects(&|r| r.w == 10.0 && r.h == 1.0)[0], rects(&|r| r == Rect::new(754.0, 0.0, 46.0, 29.0)))
+        };
+        // The default: the system's frame, then the page's theme colour, opaque.
+        assert_eq!(drawn(&w).0, [DARK_FRAME]);
+        w.theme_color = Some(0x1C1F_2600);
+        assert_eq!(drawn(&w).0, [0x1C1F_26FF], "a theme colour is opaque");
+        let places = w.buttons(800.0);
+
+        // Transparent: no band; white symbols on the dark theme, black on the light one.
+        w.options = Some(TitleBarOptions { page_overlay: true, system_buttons: true, color: css_color("#00000000"), ..Default::default() });
+        assert_eq!(drawn(&w), (vec![], 0xFFFF_FFFF, vec![]));
+        assert_eq!(w.frame_rgba(), 0x1C1F_26FF, "what is seen there: the page's theme colour");
+        w.theme_color = Some(0xFFFF_FFFF);
+        assert_eq!(drawn(&w), (vec![], 0x0000_00FF, vec![]));
+        w.hovered = CLOSE;
+        assert_eq!(drawn(&w).2, [0xC42B_1CFF], "the close button still red under the pointer");
+        w.hovered = MINIMIZE;
+        assert_eq!(drawn(&w).0, [], "a hovered button's own ground only");
+        w.hovered = 0;
+        assert_eq!(w.buttons(800.0), places, "the buttons (and the regions hit-tested) where they were");
+        assert_eq!(w.display_mode(), "window-controls-overlay");
+
+        // Partly transparent: drawn as given, seen blended over the theme colour.
+        w.options = Some(TitleBarOptions { page_overlay: true, system_buttons: true, color: css_color("#00000080"), ..Default::default() });
+        assert_eq!(drawn(&w).0, [0x0000_0080]);
+        assert_eq!(w.frame_rgba(), 0x7F7F_7FFF);
+        // The app's symbol colour over the contrasting ink.
+        w.options = Some(TitleBarOptions { symbol_color: css_color("#8b919c"), ..w.options.unwrap() });
+        assert_eq!(drawn(&w).1, 0x8B91_9CFF);
+        // Opaque, as before: the app's colour.
+        w.options = Some(TitleBarOptions { page_overlay: true, system_buttons: true, color: css_color("#1f1f1f"), ..Default::default() });
+        assert_eq!((drawn(&w).0, w.frame_rgba()), (vec![0x1F1F_1FFF], 0x1F1F_1FFF));
     }
 
     /// Without a theme colour, the frame is the system theme's (not a white frame beside a dark page until its scripts
