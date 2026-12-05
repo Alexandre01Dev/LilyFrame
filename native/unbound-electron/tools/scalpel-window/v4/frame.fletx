@@ -770,13 +770,46 @@ fun title(): String {
     return "Scalpel — " + last;
 }
 
+/// The theme shown: `light` or `dark` on the root, or none (Auto where the system's scheme is not told: the style
+/// sheet follows it). The window's button band takes the same colour (main.cjs's barColors) from the page's
+/// <meta name="theme-color">, one per scheme while Auto follows the system.
+fun showTheme(shown: String) {
+    if (shown == "") {
+        document.documentElement.removeAttribute("data-theme");
+    } else {
+        document.documentElement.setAttribute("data-theme", shown);
+    }
+    showBarColour(shown);
+}
+
+/// The button band's colour: the page declares two <meta name="theme-color"> (a page script may not make one), the
+/// first for light, the second for dark. While Auto follows the system each answers its scheme; else both say the
+/// theme's colour.
+fun showBarColour(shown: String) {
+    const metas = document.querySelectorAll("meta[name=\"theme-color\"]");
+    if (metas.length < 2) { return; }
+    if (shown == "") {
+        metas[0].setAttribute("media", "(prefers-color-scheme: light)");
+        metas[0].setAttribute("content", "#ffffff");
+        metas[1].setAttribute("media", "(prefers-color-scheme: dark)");
+        metas[1].setAttribute("content", "#1c1f26");
+        return;
+    }
+    var colour = "#ffffff";
+    if (shown == "dark") { colour = "#1c1f26"; }
+    for (meta in metas) {
+        meta.removeAttribute("media");
+        meta.setAttribute("content", colour);
+    }
+}
+
 /// The window: its bar, its panes, its footer, appended to the page's body; the page's own keys and clicks; the
 /// source started.
 export fun startWindow() {
     document.body.append(Header());
     document.body.append(Tiling());
     document.body.append(Footer());
-    effect { document.documentElement.setAttribute("data-theme", m.shownTheme()); }
+    effect { showTheme(m.shownTheme()); }
     effect { document.documentElement.setAttribute("lang", m.lang()); }
     effect { document.title = title(); }
     document.addEventListener("keydown", onKey);

@@ -329,7 +329,9 @@ export fun drive(view: fun(Int, View, Tree?): Void, tiles: fun(Tiles): Void, lan
     } catch (error: Error) {
         // (No settings kept: the defaults.)
     }
-    drawTheme(Theme(theme: shown, system: "light"));
+    // (system "": the page does not know the system's scheme; with no data-theme its style sheet follows it, as
+    // the host compiles the page for the system's scheme.)
+    drawTheme(Theme(theme: shown, system: ""));
     held = md.initial(md.options(language, offsetMinutes) with { now: nowMs(), system: systemName() });
     showLang();
     openPane(0, null);

@@ -5,6 +5,8 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body>
@@ -657,6 +659,8 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — Claude 6312"
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body>
@@ -1798,6 +1802,8 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
@@ -3353,6 +3359,8 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
@@ -4909,6 +4917,8 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
@@ -6465,6 +6475,8 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
@@ -8026,6 +8038,8 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
@@ -9586,6 +9600,8 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
@@ -11148,6 +11164,8 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — Claude 6312"
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
