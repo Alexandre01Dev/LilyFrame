@@ -89,7 +89,10 @@
       get: value.get,
       set(v) {
         const id = this[ID];
-        if (!opaqueOf.has(id) || opaqueBusy) return value.set.call(this, v);
+        if (!opaqueOf.has(id) || opaqueBusy) {
+          value.set.call(this, v);
+          return;
+        }
         opaqueCatchUp(id);
         const before = opaqueValue(id);
         value.set.call(this, v);
