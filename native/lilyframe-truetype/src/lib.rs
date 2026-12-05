@@ -1062,6 +1062,31 @@ mod tests {
         assert!(TrueType::parse(&single).is_some_and(|font| font.units_per_em == 2048));
     }
 
+    /// A measure whose files are at most 100 bytes.
+    enum Small {}
+
+    impl Measure for Small {
+        const MAX_FILE: Option<u64> = Some(100);
+    }
+
+    /// `load` asks a file's length before reading it: a file past the measure's `MAX_FILE` is not loaded (the host's
+    /// 256 MB, its own test on Windows), the same file is with no cap, and a collection's face is named by its index.
+    #[test]
+    fn a_file_past_the_measures_cap_is_not_loaded() {
+        let bytes = letters_bytes(Vec::new());
+        assert!(bytes.len() > 100);
+        let dir = std::env::temp_dir().join(format!("lilyframe-truetype-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("letters.ttf");
+        std::fs::write(&file, &bytes).unwrap();
+        let name = file.to_string_lossy().into_owned();
+        let capped = (super::TrueType::<Small>::load(&name).is_none(), super::TrueType::<Small>::load(&format!("{name}#0")).is_none());
+        let loaded = super::TrueType::<Fractional>::load(&name).is_some();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(capped, (true, true), "a file past the cap loaded");
+        assert!(loaded, "the same file without a cap");
+    }
+
     /// The sizes of 1 to 40 px a font of these tables is measured at in whole pixels.
     fn classic_sizes(more: Vec<(&'static [u8; 4], Vec<u8>)>) -> Vec<u32> {
         let font = letters_font(more);
