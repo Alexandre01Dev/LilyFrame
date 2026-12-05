@@ -210,7 +210,7 @@ export fun Header(): Node {
     return <header class={s.header(slim: m.slim())}>
         <div class={glowStyle(glowOf(key).a)} id="glow-a"></div><div class={glowStyle(glowOf(key).b)} id="glow-b"></div>
         <div class={s.top(slim: m.slim())}>
-            <div class={s.brand(slim: m.slim())}><img class={s.mark} src="../icons/scalpel-64.png" alt=""/>Scalpel</div>
+            <div class={s.brand(slim: m.slim())}><img class={s.mark} src="icons/scalpel-64.png" alt=""/>Scalpel</div>
             <div class={s.crumbs(hidden: !m.single(), slim: m.slim())} data-r="crumbs" id="bar-crumbs">{barCrumbs()}</div>
             <div class={s.status(hidden: !m.single())} data-r="status" id="bar-status">{barStatus()}</div>
             <span class={s.topgap(multi: !m.single())}></span>

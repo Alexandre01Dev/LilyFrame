@@ -1486,3 +1486,14 @@ fun testAProcessWithNoCommandLineIsSaidByItsExecutableOrItsName() {
     // (What runs below them is in their tree.)
     eqs(saidList(sl.tree(rows, 2, noVariables(), noInts(), 0)), "2 1 main|C:\\Windows\\System32\\svchost.exe\n3 2 [System]|[System]\n5 3 child|child");
 }
+
+/// Windows' command lines said as ps says one (scalpel-proc.cjs's windowsCommand, its tests' cases), so that a
+/// Chromium's, an Electron app's or VS Code's tree is told from its commands on Windows as elsewhere.
+fun testWindowsCommandsAreSaidAsPsSaysThem() {
+    eqs(sl.windowsCommand("\"C:\\Users\\a\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe\" --type=renderer --lang=fr", "", ""), "C:/Users/a/AppData/Local/Discord/app-1.0.9/Discord --type=renderer --lang=fr");
+    eqs(sl.windowsCommand("C:\\tools\\froglight.exe --site \"C:\\sites\\my site\" --page index.html", "", ""), "C:/tools/froglight --site C:/sites/my site --page index.html");
+    eqs(sl.windowsCommand("\\\\?\\C:\\Windows\\system32\\conhost.exe 0x4", "", ""), "C:/Windows/system32/conhost 0x4");
+    eqs(sl.windowsCommand("", "C:\\Program Files\\App\\App.exe", "App.exe"), "C:/Program Files/App/App");
+    eqs(sl.windowsCommand("", "", "System"), "System");
+    eqs(sl.windowsCommand("\"C:\\Program Files\\Microsoft VS Code\\Code.EXE\"  --type=utility", "", ""), "C:/Program Files/Microsoft VS Code/Code --type=utility");
+}

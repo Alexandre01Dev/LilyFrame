@@ -134,7 +134,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -458,7 +458,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3 lf-2e1568d1219e lf-506166ec0a71 lf-2750f2f0b73f lf-07c1a1c28e53 lf-b32fa8a704ec">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7">
           <span data-fx="" class="lf-298a4c55e51f lf-88a08215f099 lf-80deb52b0612 lf-e949b80de648 lf-08d5df30847f lf-e00800607b62 lf-53caa3338108 lf-8d189135410a lf-ba09be5b1d8f lf-8c7d7c0ac547 lf-09ac545e7989 lf-cb5924e7c1ab lf-ea67516b5742 lf-b0a37c891189 lf-52277fc31d5b lf-2f2d03cd3a0f" data-depth="0">
@@ -1148,7 +1148,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -1472,7 +1472,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3 lf-07c1a1c28e53 lf-b32fa8a704ec">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7">
           <button data-fx="" class="lf-6ee4d30a7f80 lf-b2a0c1482dbe lf-e7ac3c031ec3 lf-4d8916795966 lf-cbd2770f2f07 lf-f62d4ff3dfab lf-56d47dd35030 lf-ed809635b6e5 lf-157dbf6b9bd6 lf-4429b81a95fe lf-80deb52b0612 lf-6d5fa74beeac lf-59f5c0d4b1b6 lf-e949b80de648 lf-08d5df30847f lf-82843964573b lf-cf04e65495c7 lf-e00800607b62 lf-53caa3338108" data-back="0" title="Back to running trees (q)">
@@ -2625,7 +2625,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -2949,7 +2949,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7 lf-1c17195e44b6">
         <div data-fx="" data-r="status" id="bar-status" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-cbd2770f2f07 lf-1c17195e44b6">
@@ -4550,7 +4550,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -4874,7 +4874,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7 lf-1c17195e44b6">
         <div data-fx="" data-r="status" id="bar-status" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-cbd2770f2f07 lf-1c17195e44b6">
@@ -6475,7 +6475,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -6799,7 +6799,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7 lf-1c17195e44b6">
         <div data-fx="" data-r="status" id="bar-status" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-cbd2770f2f07 lf-1c17195e44b6">
@@ -8400,7 +8400,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -8724,7 +8724,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7 lf-1c17195e44b6">
         <div data-fx="" data-r="status" id="bar-status" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-cbd2770f2f07 lf-1c17195e44b6">
@@ -10325,7 +10325,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -10649,7 +10649,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7 lf-1c17195e44b6">
         <div data-fx="" data-r="status" id="bar-status" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-cbd2770f2f07 lf-1c17195e44b6">
@@ -12250,7 +12250,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -12574,7 +12574,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7 lf-1c17195e44b6">
         <div data-fx="" data-r="status" id="bar-status" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-cbd2770f2f07 lf-1c17195e44b6">
@@ -14176,7 +14176,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -14500,7 +14500,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7 lf-1c17195e44b6">
         <div data-fx="" data-r="status" id="bar-status" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-cbd2770f2f07 lf-1c17195e44b6">
@@ -16102,7 +16102,7 @@ dump:
           <div data-fx="" id="glow-b">
           <div data-fx="">
             <div data-fx="">
-              <img data-fx="" src="../icons/scalpel-64.png" alt="">
+              <img data-fx="" src="icons/scalpel-64.png" alt="">
               "Scalpel"
             <div data-fx="" data-r="crumbs" id="bar-crumbs">
             <div data-fx="" data-r="status" id="bar-status">
@@ -16426,7 +16426,7 @@ dump:
       <div data-fx="" id="glow-b" class="lf-2bc6f3f8695b lf-48f5b38d7d56 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-122d8f9ccb5f lf-f8fc0c9653d1 lf-925528636e5a lf-2f498509a0b3">
       <div data-fx="" class="lf-6ee4d30a7f80 lf-b79c5775ce91 lf-4d8916795966 lf-7daf1f708c9a lf-a7e14b1b653f lf-de60b959dab4 lf-aab912552557 lf-75b3b2242abb lf-64f1a274e671 lf-7d5c488cb50b">
         <div data-fx="" class="lf-6ee4d30a7f80 lf-7fda771158bb lf-4d8916795966 lf-434af2f652f4 lf-8a1c29b6ae99 lf-6fee11fd5cab">
-          <img data-fx="" src="../icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
+          <img data-fx="" src="icons/scalpel-64.png" alt="" class="lf-54384bc098d0 lf-23829e71a9a5 lf-56d47dd35030">
           "Scalpel"
         <div data-fx="" data-r="crumbs" id="bar-crumbs" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-6d5fa74beeac lf-9a3ed13a30c9 lf-cf04e65495c7 lf-1c17195e44b6">
         <div data-fx="" data-r="status" id="bar-status" class="lf-6ee4d30a7f80 lf-6474d0480384 lf-4d8916795966 lf-cbd2770f2f07 lf-1c17195e44b6">

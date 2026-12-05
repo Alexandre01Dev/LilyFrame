@@ -13,7 +13,7 @@ dump:
       <div class="glow on instant" id="glow-b" style="background: linear-gradient(100deg, var(--accent) 0%, transparent 62%)">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
           <span class="crumb last" data-depth="0">
@@ -664,7 +664,7 @@ dump:
       <div class="glow" id="glow-b" style="background: linear-gradient(100deg, var(--accent) 0%, transparent 62%)">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
           <button class="back" data-back="0" title="Back to running trees (q)">
@@ -1804,7 +1804,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -3358,7 +3358,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -4913,7 +4913,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -6468,7 +6468,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -8028,7 +8028,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -9587,7 +9587,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -11148,7 +11148,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
