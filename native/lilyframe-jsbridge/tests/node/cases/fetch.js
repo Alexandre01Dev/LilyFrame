@@ -15,7 +15,7 @@ let port = 0;
 const mask = (s) => String(s).split(String(port)).join('<port>').replace(/----formdata-undici-0\d{11}/g, '<boundary>');
 
 const server = http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://x');
+  const u = new URL(req.url, 'http://x'); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   const body = () => new Promise((resolve) => {
     const parts = [];
     req.on('data', (c) => parts.push(c));
@@ -345,7 +345,7 @@ server.listen(0, '127.0.0.1', async () => {
     const multipart = await new Response(form).formData();
     console.log('multipart back', JSON.stringify([...multipart].map(([k, v]) => [k, typeof v === 'string' ? v : `${v.constructor.name} ${v.name} ${v.type} ${v.size}`])));
     console.log('null body', await new Response(null).text(), new Response().body, new Response('').body instanceof ReadableStream);
-    for (const bad of [() => new Response('x', { status: 204 }), () => new Response(null, { status: 99 }), () => Response.redirect('http://a/', 200), () => new Response(null, { statusText: 'a\nb' }), () => Response.redirect('/rel')]) {
+    for (const bad of [() => new Response('x', { status: 204 }), () => new Response(null, { status: 99 }), () => Response.redirect('https://a/', 200), () => new Response(null, { statusText: 'a\nb' }), () => Response.redirect('/rel')]) {
       try { bad(); console.log('accepted'); } catch (x) { console.log(x.name, x.message); }
     }
   }

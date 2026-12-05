@@ -599,7 +599,7 @@
       freemem: () => lf.freemem(),
       loadavg: () => lf.loadavg(),
       uptime: () => lf.uptime(),
-      networkInterfaces: () => ({ lo0: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }] }),
+      networkInterfaces: () => ({ lo0: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }] }), // NOSONAR: the loopback interface's netmask (127/8), reported, not connected to
       endianness: () => 'LE',
       getPriority: () => 0,
       setPriority: () => {},
@@ -733,7 +733,7 @@
     fileURLToPath, pathToFileURL,
     parse: urlParse, format: urlFormat, resolve: urlResolve,
     resolveObject: (from, to) => urlParse(urlResolve(from, to)),
-    domainToASCII: (d) => { try { return new URL('http://' + d).hostname; } catch { return ''; } },
+    domainToASCII: (d) => { try { return new URL('https://' + d).hostname; } catch { return ''; } },
     domainToUnicode: (d) => String(d),
     urlToHttpOptions: (u) => ({
       protocol: u.protocol, hostname: u.hostname.startsWith('[') ? u.hostname.slice(1, -1) : u.hostname, hash: u.hash, search: u.search,

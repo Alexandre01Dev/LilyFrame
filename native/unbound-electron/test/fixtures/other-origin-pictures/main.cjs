@@ -90,7 +90,7 @@ function maybeReport() {
 }
 
 const pages = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
+  const url = new URL(req.url, 'http://x'); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   const send = (body) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(body);
@@ -105,7 +105,7 @@ ${ROW(pictures, '(s) => window.unboundTest.report(s)')}
   res.end();
 });
 const pictureServer = http.createServer((req, res) => {
-  const name = new URL(req.url, 'http://x').pathname;
+  const name = new URL(req.url, 'http://x').pathname; // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   asked.push(name);
   const picture = PICTURES[name];
   if (!picture) {

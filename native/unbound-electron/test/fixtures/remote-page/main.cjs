@@ -93,7 +93,7 @@ async function report(seen) {
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
+  const url = new URL(req.url, 'http://x'); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   const send = (type, body) => {
     res.writeHead(200, { 'content-type': type });
     res.end(body);

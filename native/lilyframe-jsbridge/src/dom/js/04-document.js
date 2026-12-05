@@ -668,7 +668,7 @@
       if (!(e instanceof SyntaxError)) throw e;
       const keep = e.message === 'No root element.';
       if (!keep) for (const c of childIds(doc)) N.remove(c);
-      const pe = N.createElement(doc, 'http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror');
+      const pe = N.createElement(doc, 'http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror'); // NOSONAR: a namespace name (Gecko's parsererror), never fetched
       N.insert(pe, N.createText(doc, 3, 'XML Parsing Error: ' + e.message), 0);
       N.insert(doc, pe, 0);
     }
