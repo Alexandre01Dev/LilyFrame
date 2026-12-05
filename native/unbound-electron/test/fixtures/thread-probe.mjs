@@ -26,7 +26,7 @@ process.parentPort.on('message', (e) => {
     if (e.data.first) port.postMessage({ hello: e.data.name });
   } else if (ask === 'oom') {
     const keep = [];
-    for (;;) keep.push(new Array(1e5).fill(keep.length));
+    for (;;) keep.push(new Array(1e5).fill(keep.length)); // NOSONAR: allocates until the heap limit ends the thread (the oom probe)
   } else if (ask === 'exit') {
     process.exit(e.data.code);
   }

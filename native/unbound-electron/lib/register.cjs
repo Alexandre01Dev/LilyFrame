@@ -130,8 +130,9 @@ function patchProcess(kind) {
     }
   });
   define('crash', () => process.abort());
+  // (The main thread stops for good, as Electron's does (sleeping, not spinning): it waits on a value nothing changes.)
   define('hang', () => {
-    for (;;);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
   });
   if (process.env.UNBOUND_ELECTRON_MARK_VERSIONS !== '0') {
     try {
