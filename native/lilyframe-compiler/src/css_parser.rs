@@ -564,6 +564,110 @@ mod tests {
         assert_eq!(kept(100).0, [".long", ".long x", ".long", ".long y", ".long"]);
     }
 
+    fn decl(property: &str, value: &str) -> Declaration {
+        Declaration { property: property.to_string(), value: value.to_string(), important: false }
+    }
+
+    fn style(selectors: &str, declarations: &[(&str, &str)]) -> Rule {
+        Rule::Style { selectors: selectors.to_string(), declarations: declarations.iter().map(|(p, v)| decl(p, v)).collect() }
+    }
+
+    fn at(name: &str, prelude: &str) -> Rule {
+        Rule::At { name: name.to_string(), prelude: prelude.to_string() }
+    }
+
+    fn block(name: &str, prelude: &str, rules: Vec<Rule>) -> Rule {
+        Rule::Block { name: name.to_string(), prelude: prelude.to_string(), rules }
+    }
+
+    fn rules(css: &str) -> Vec<Rule> {
+        parse_stylesheet(css).rules
+    }
+
+    #[test]
+    fn an_at_rule_name_is_letters_digits_hyphens_and_underscores_in_lower_case() {
+        assert_eq!(rules("@font-face { font-family: f }"), [Rule::FontFace { declarations: vec![decl("font-family", "f")] }]);
+        assert_eq!(rules("@-webkit-keyframes k { to { a: b } }"), [block("-webkit-keyframes", "k", vec![style("to", &[("a", "b")])])]);
+        assert_eq!(rules("@x_9-y z;"), [at("x_9-y", "z")]);
+        assert_eq!(rules("@MEDIA (x) { p { q: r } }"), [block("media", "(x)", vec![style("p", &[("q", "r")])])]);
+    }
+
+    #[test]
+    fn an_at_rule_statement_ends_at_its_semicolon_its_block_s_end_or_the_sheet_s_end() {
+        assert_eq!(rules("@import url(a.css); a { b: c }"), [at("import", "url(a.css)"), style("a", &[("b", "c")])]);
+        // Cut short by the end of its block: the block still ends there.
+        assert_eq!(
+            rules("@media (x) { @import y } a { b: c }"),
+            [block("media", "(x)", vec![at("import", "y")]), style("a", &[("b", "c")])]
+        );
+        // Cut short by the end of the sheet, with or without a prelude.
+        assert_eq!(rules("@import x"), [at("import", "x")]);
+        assert_eq!(rules("a { b: c } @charset"), [style("a", &[("b", "c")]), at("charset", "")]);
+    }
+
+    #[test]
+    fn grouping_rules_and_keyframes_hold_rules_and_other_blocks_keep_their_name_and_prelude() {
+        assert_eq!(
+            rules("@keyframes k { from { a: b } 50% { a: c } } p { q: r }"),
+            [block("keyframes", "k", vec![style("from", &[("a", "b")]), style("50%", &[("a", "c")])]), style("p", &[("q", "r")])]
+        );
+        assert_eq!(rules("@page :first { margin: 0 } a { b: c }"), [at("page", ":first"), style("a", &[("b", "c")])]);
+        assert_eq!(
+            rules("@counter-style thumbs { system: cyclic; symbols: x } a { b: c }"),
+            [
+                Rule::CounterStyle { name: "thumbs".to_string(), descriptors: vec![decl("system", "cyclic"), decl("symbols", "x")] },
+                style("a", &[("b", "c")])
+            ]
+        );
+        assert_eq!(
+            rules("@font-face { font-family: f; src: url(f.woff) } a { b: c }"),
+            [Rule::FontFace { declarations: vec![decl("font-family", "f"), decl("src", "url(f.woff)")] }, style("a", &[("b", "c")])]
+        );
+    }
+
+    #[test]
+    fn a_block_ends_at_its_brace_even_inside_parentheses_or_at_the_end_of_the_sheet() {
+        // block_end ignores parentheses, so the `}` after `f(x` closes the block; the body stops before it.
+        let font_face = |value: &str| Rule::FontFace { declarations: vec![decl("font-family", value)] };
+        let counter_style = |value: &str| Rule::CounterStyle { name: "c".to_string(), descriptors: vec![decl("system", value)] };
+        assert_eq!(rules("@font-face { font-family: f(x }"), [font_face("f(x")]);
+        assert_eq!(rules("@font-face { font-family: x"), [font_face("x")]);
+        assert_eq!(rules("@counter-style c { system: f(x }"), [counter_style("f(x")]);
+        assert_eq!(rules("@counter-style c { system: x"), [counter_style("x")]);
+        assert_eq!(rules("a { b: f(x }"), [style("a", &[("b", "f(x")])]);
+        assert_eq!(rules("a { b: c"), [style("a", &[("b", "c")])]);
+    }
+
+    #[test]
+    fn a_prelude_without_a_block_a_stray_brace_or_a_rule_without_selectors_does_not_stop_the_sheet() {
+        assert!(rules("a").is_empty());
+        // A prelude ending in a two-byte space before a stray `}`.
+        assert!(rules("a\u{a0}}").is_empty());
+        assert_eq!(rules("} a { b: c }"), [style("a", &[("b", "c")])]);
+        // In a block, a prelude without a block ends at the block's end.
+        assert_eq!(rules("@media (x) { a } b { c: d }"), [block("media", "(x)", vec![]), style("b", &[("c", "d")])]);
+        // A rule without selectors at the start of the sheet.
+        assert_eq!(rules("{ a: b } c { d: e }").last(), Some(&style("c", &[("d", "e")])));
+    }
+
+    #[test]
+    fn grouping_rules_nest_up_to_max_nesting() {
+        // How many grouping rules are kept one in another, and what the innermost holds: 63 @media hold their style
+        // rule; in 64, the innermost is dropped whole.
+        fn innermost(css: &str) -> (usize, Vec<Rule>) {
+            let mut levels = 0;
+            let mut rules = parse_stylesheet(css).rules;
+            while let [Rule::Block { rules: inner, .. }] = rules.as_slice() {
+                levels += 1;
+                rules = inner.clone();
+            }
+            (levels, rules)
+        }
+        let nested = |n: usize| format!("{}p {{ q: r }}{}", "@media a { ".repeat(n), "}".repeat(n));
+        assert_eq!(innermost(&nested(MAX_NESTING - 1)), (MAX_NESTING - 1, vec![style("p", &[("q", "r")])]));
+        assert_eq!(innermost(&nested(MAX_NESTING)), (MAX_NESTING - 1, vec![]));
+    }
+
     #[test]
     fn strings_and_comments() {
         let d = parse_declarations("background: url(\"a;b\") /* c; */; content: '/*x*/'");
