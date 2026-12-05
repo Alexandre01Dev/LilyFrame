@@ -85,7 +85,7 @@ export record Pane {
 /// (std.system's clock), auto's interval in seconds, whether a tree can go to a pane of its own (n), and the file `s`
 /// saves to ("" for a name of its own: the tree's and the sample's time).
 export record Options {
-    lang: String, now: Int, offsetMinutes: Int, every: Int, panes: Bool, json: String
+    lang: String, now: Int, offsetMinutes: Int, every: Int, panes: Bool, json: String, system: String
 }
 
 /// A language's dictionary, built once.
@@ -1036,7 +1036,7 @@ fun onEvent(s: Pane, c: Ctx, e: Input): Pane {
 /// A window's options: its language and the local time's offset (std.system's clock), the rest v1's defaults (auto
 /// every 5 s, panes on, no --json file).
 export fun options(lang: String, offsetMinutes: Int): Options {
-    return Options(lang: lang, now: 0, offsetMinutes: offsetMinutes, every: 5, panes: true, json: "");
+    return Options(lang: lang, now: 0, offsetMinutes: offsetMinutes, every: 5, panes: true, json: "", system: "");
 }
 
 /// The window's model, with no pane yet (addPane adds the first).
@@ -1618,7 +1618,7 @@ fun treeOfPane(s: Pane, c: Ctx): Tree {
     }
     return Tree(name: a.name, kind: a.tree.kind, kindLabel: tm.kindText(a.tree, dict), tags: tm.tagsOf(a.tree),
         label: a.tree.label, unbound: unboundOffered(a.tree), gone: a.gone, loading: null, pivot: s.pivot,
-        measure: measure, unit: tt.unitText(measure, dict), about: tr(c, tt.measureOf(measure).about),
+        measure: measure, unit: tt.unitText(measure, dict), about: tr(c, hw.aboutOn(measure, tt.measureOf(measure).about, c.options.system)),
         measured: tt.measuredIn(sample, measure), measures: measures,
         trend: Trend(spark: trend.spark, points: trend.points, span: trend.span, hint: trend.hint), machine: machine,
         totalText: hw.format(measure, root.value), ram: tt.MB(Float(held.ram)), whole: whole,

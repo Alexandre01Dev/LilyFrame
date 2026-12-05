@@ -981,6 +981,7 @@ dump:
         #content
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">
@@ -2443,6 +2444,7 @@ dump:
         #content
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">
@@ -4369,6 +4371,7 @@ dump:
       <div data-fx="" class="lf-2ac960d8caad lf-7098897f9a64 lf-014e9741ca6c lf-9ee3fc5b33a2 lf-6a202d743717 lf-f01fac16e702 lf-5281ec556955 lf-a7b342819d49 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-136a4662bbdc lf-34483cc5db54 lf-76cd796dba01 lf-628e6e76ed4d lf-12b4a943dcfd" id="gutter-" data-path="" data-box="8,8,1264,698" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:633px;top:8px;width:14px;height:698px">
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">
@@ -6294,6 +6297,7 @@ dump:
       <div data-fx="" class="lf-2ac960d8caad lf-7098897f9a64 lf-014e9741ca6c lf-9ee3fc5b33a2 lf-6a202d743717 lf-f01fac16e702 lf-5281ec556955 lf-a7b342819d49 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-136a4662bbdc lf-34483cc5db54 lf-76cd796dba01 lf-628e6e76ed4d lf-12b4a943dcfd" id="gutter-" data-path="" data-box="8,8,1264,698" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:633px;top:8px;width:14px;height:698px">
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">
@@ -8219,6 +8223,7 @@ dump:
       <div data-fx="" class="lf-2ac960d8caad lf-7098897f9a64 lf-014e9741ca6c lf-9ee3fc5b33a2 lf-6a202d743717 lf-f01fac16e702 lf-5281ec556955 lf-a7b342819d49 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-136a4662bbdc lf-34483cc5db54 lf-76cd796dba01 lf-628e6e76ed4d lf-12b4a943dcfd" id="gutter-" data-path="" data-box="8,8,1264,698" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:633px;top:8px;width:14px;height:698px">
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">
@@ -10144,6 +10149,7 @@ dump:
       <div data-fx="" class="lf-2ac960d8caad lf-7098897f9a64 lf-014e9741ca6c lf-9ee3fc5b33a2 lf-6a202d743717 lf-f01fac16e702 lf-5281ec556955 lf-a7b342819d49 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-136a4662bbdc lf-34483cc5db54 lf-76cd796dba01 lf-628e6e76ed4d lf-12b4a943dcfd" id="gutter-" data-path="" data-box="8,8,1264,698" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:393px;top:8px;width:14px;height:698px">
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">
@@ -12069,6 +12075,7 @@ dump:
       <div data-fx="" class="lf-2ac960d8caad lf-7098897f9a64 lf-014e9741ca6c lf-9ee3fc5b33a2 lf-6a202d743717 lf-f01fac16e702 lf-5281ec556955 lf-a7b342819d49 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-136a4662bbdc lf-34483cc5db54 lf-76cd796dba01 lf-628e6e76ed4d lf-12b4a943dcfd" id="gutter-" data-path="" data-box="8,8,1264,698" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:393px;top:8px;width:14px;height:698px">
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">
@@ -13994,6 +14001,7 @@ dump:
       <div data-fx="" class="lf-2ac960d8caad lf-7098897f9a64 lf-014e9741ca6c lf-9ee3fc5b33a2 lf-6a202d743717 lf-f01fac16e702 lf-5281ec556955 lf-a7b342819d49 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-136a4662bbdc" id="gutter-" data-path="" data-box="8,8,1264,698" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:350px;width:1264px;height:14px">
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">
@@ -15920,6 +15928,7 @@ dump:
       <div data-fx="" class="lf-2ac960d8caad lf-7098897f9a64 lf-014e9741ca6c lf-9ee3fc5b33a2 lf-6a202d743717 lf-f01fac16e702 lf-5281ec556955 lf-a7b342819d49 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-136a4662bbdc" id="gutter-" data-path="" data-box="8,8,1264,698" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:350px;width:1264px;height:14px">
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">
@@ -17846,6 +17855,7 @@ dump:
       <div data-fx="" class="lf-2ac960d8caad lf-7098897f9a64 lf-014e9741ca6c lf-9ee3fc5b33a2 lf-6a202d743717 lf-f01fac16e702 lf-5281ec556955 lf-a7b342819d49 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-136a4662bbdc" id="gutter-" data-path="" data-box="8,8,1264,698" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:350px;width:1264px;height:14px">
       <template data-fx="">
         #content
+      <div class="lf-b85cc286c2c2 lf-75125600bcad lf-33316ad36666 lf-d4de1c55a5ab lf-7098897f9a64 lf-6af62b334adf lf-2f498509a0b3 lf-d1eedfb417d0 lf-56ad7dd37f0b" data-fx="" hidden="true" id="drop">
     <footer data-fx="" class="lf-96a97e665245 lf-cbd2770f2f07 lf-40b73ff98d11 lf-a55d739d3203 lf-e9dfa5d9c324 lf-a62397073e6c">
       <div data-fx="" id="keys" class="lf-6ee4d30a7f80 lf-2a3d9da83849 lf-e3f257203787 lf-3897dc3ed34b lf-54d7faf76ff2 lf-6d5fa74beeac lf-cf04e65495c7">
         <span data-fx="" class="lfm-hint-312e88 lf-c86a461b0ee4 lf-58893dd17f77 lf-4d8916795966 lf-4429b81a95fe lf-54d7faf76ff2 lf-8ce5a37610a6 lf-9a3ed13a30c9 lf-be5da3a9b128">

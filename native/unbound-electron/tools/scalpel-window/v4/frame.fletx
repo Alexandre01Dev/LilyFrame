@@ -1,6 +1,7 @@
 /// Scalpel v4's window (scalpel.fletx is its entry): the page is v3's (v3/scalpel.html and scalpel.flet), element for
 /// element: the bar (brand, crumbs, status, split buttons, theme, language and its menu, the toolbar), the panes side
-/// by side (each its own head when there are several), and the footer's keys. Not yet: dragging a pane or a divider.
+/// by side (each its own head when there are several), and the footer's keys; a pane carried by its grip (or with ⌃)
+/// onto another, a divider dragged or double-clicked (v3's, without its animations).
 include std.dom;
 include std.json as json;
 include std.ui;
@@ -291,15 +292,215 @@ fun gutterNodes(): List<Node> {
     var out: List<Node> = [];
     for (g in m.gutters()) {
         const made = <div class={s.gutter(row: g.row)} id={"gutter-" + g.path} data-path={g.path} data-box={g.box}
-            title={m.tr("drag to resize, double-click to share evenly")}></div>;
+            data-row={yesNo(g.row)} title={m.tr("drag to resize, double-click to share evenly")}></div>;
         made.setAttribute("style", g.style);
         out.add(made);
     }
     return out;
 }
 
+fun yesNo(b: Bool): String {
+    if (b) { return "1"; }
+    return "0";
+}
+
+// ---- Dragging: a divider (its split's share), or a pane carried onto another (v3's dragStart/dragTo/dragEnd and
+// moveStart/moveTo/moveEnd, without the lift, the landing and the chip). Each step is the source's (`resize`,
+// `place`), which lays the panes out again. ----
+
+/// A divider dragged: its split's path and direction, its split's box in the tiling (x, y, w, h), the share sent last.
+var dragPath = "";
+var dragRow = true;
+var dragBox: List<Int> = [];
+var dragRatio = -1.0;
+/// A pane carried: it, the pane under the pointer and the side of it (center: the two swapped).
+var movePane = 0;
+var moveTarget = 0;
+var moveSide = "";
+
+fun tilingElement(): Element? { return document.getElementById("tiling"); }
+
+/// A share as the source reads it: 0.1 to 0.9, three digits.
+fun shareText(r: Float): String { return str(Float(Int(r * 1000.0 + 0.5)) / 1000.0); }
+
+fun dragStart(g: Element) {
+    const b = pieces(g.getAttribute("data-box") ?? "", ",");
+    if (b.length != 4) { return; }
+    var box: List<Int> = [];
+    for (part in b) { box.add(m.digitsOf(part)); }
+    dragBox = box;
+    dragPath = g.getAttribute("data-path") ?? "";
+    dragRow = g.getAttribute("data-row") == "1";
+    dragRatio = -1.0;
+    addStyle(g, s.gutterDragging);
+}
+
+/// The pointer at (x, y) in the viewport: the split's share there, sent when it moved a step.
+fun dragTo(x: Int, y: Int) {
+    const t = tilingElement();
+    if (t == null || dragBox.length != 4) { return; }
+    const tiling: Element = t;
+    var r = 0.5;
+    if (dragRow) {
+        if (dragBox[2] <= 0) { return; }
+        r = Float(x - tiling.offsetLeft - dragBox[0]) / Float(dragBox[2]);
+    } else {
+        if (dragBox[3] <= 0) { return; }
+        r = Float(y - tiling.offsetTop - dragBox[1]) / Float(dragBox[3]);
+    }
+    if (r < 0.1) { r = 0.1; }
+    if (r > 0.9) { r = 0.9; }
+    if (dragRatio >= 0.0 && (r - dragRatio) * (r - dragRatio) < 0.000004) { return; }
+    dragRatio = r;
+    m.sendTiles("\"op\":\"resize\",\"path\":" + json.quote(dragPath) + ",\"ratio\":" + shareText(r));
+}
+
+fun dragEnd() {
+    const g = document.getElementById("gutter-" + dragPath);
+    if (g != null) { removeStyle(g, s.gutterDragging); }
+    dragPath = "";
+    const none: List<Int> = [];
+    dragBox = none;
+}
+
+/// A divider double-clicked: its split shared evenly.
+fun onDoubleClick(e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    const g = target.closest("[data-path]");
+    if (g == null) { return; }
+    const gutter: Element = g;
+    m.sendTiles("\"op\":\"resize\",\"path\":" + json.quote(gutter.getAttribute("data-path") ?? "") + ",\"ratio\":0.5");
+}
+
+/// The side of `zone` the point (x, y) of the viewport is on: its middle (the two swapped), else the nearest edge.
+fun dropSide(zone: Element, x: Int, y: Int): String {
+    const t = tilingElement();
+    if (t == null || zone.offsetWidth <= 0 || zone.offsetHeight <= 0) { return "center"; }
+    const tiling: Element = t;
+    const fx = Float(x - tiling.offsetLeft - zone.offsetLeft) / Float(zone.offsetWidth);
+    const fy = Float(y - tiling.offsetTop - zone.offsetTop) / Float(zone.offsetHeight);
+    if (fx > 0.3 && fx < 0.7 && fy > 0.3 && fy < 0.7) { return "center"; }
+    var side = "left";
+    var best = fx;
+    if (1.0 - fx < best) {
+        side = "right";
+        best = 1.0 - fx;
+    }
+    if (fy < best) {
+        side = "top";
+        best = fy;
+    }
+    if (1.0 - fy < best) { side = "bottom"; }
+    return side;
+}
+
+/// Where a pane let go would land: the pane under the pointer, all of it (center) or its half on that side.
+fun showDrop(zone: Element?, side: String) {
+    const d = document.getElementById("drop");
+    if (d == null) { return; }
+    const drop: Element = d;
+    if (zone == null) {
+        drop.setAttribute("hidden", "");
+        return;
+    }
+    const z: Element = zone;
+    var l = z.offsetLeft;
+    var t = z.offsetTop;
+    var w = z.offsetWidth;
+    var h = z.offsetHeight;
+    if (side == "left" || side == "right") {
+        if (side == "right") { l = l + w / 2; }
+        w = w / 2;
+    }
+    if (side == "top" || side == "bottom") {
+        if (side == "bottom") { t = t + h / 2; }
+        h = h / 2;
+    }
+    drop.setAttribute("style", "left:" + str(l + 6) + "px;top:" + str(t + 6) + "px;width:" + str(w - 12) + "px;height:" + str(h - 12) + "px");
+    drop.removeAttribute("hidden");
+}
+
+fun moveTo(target: Element?, x: Int, y: Int) {
+    var zone: Element? = null;
+    if (target != null) {
+        const t: Element = target;
+        zone = t.closest("[data-zone]");
+    }
+    if (zone == null) {
+        moveTarget = 0;
+        showDrop(null, "");
+        return;
+    }
+    const z: Element = zone;
+    const pane = m.digitsOf(z.getAttribute("data-zone") ?? "");
+    if (pane == movePane) {
+        moveTarget = 0;
+        showDrop(null, "");
+        return;
+    }
+    moveTarget = pane;
+    moveSide = dropSide(z, x, y);
+    showDrop(z, moveSide);
+}
+
+fun moveEnd(cancel: Bool) {
+    if (!cancel && moveTarget != 0 && moveSide != "") {
+        m.sendTiles("\"op\":\"place\",\"pane\":" + str(movePane) + ",\"target\":" + str(moveTarget) + ",\"side\":" + json.quote(moveSide));
+    }
+    movePane = 0;
+    moveTarget = 0;
+    moveSide = "";
+    showDrop(null, "");
+}
+
+fun onPointerDown(e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    if (e.button == 0 && !m.single()) {
+        const grip = target.closest("[data-zgrip]");
+        const z = target.closest("[data-zone]");
+        if (z != null && (grip != null || (e.ctrlKey && target.closest("input, textarea") == null))) {
+            e.preventDefault();
+            const zone: Element = z;
+            movePane = m.digitsOf(zone.getAttribute("data-zone") ?? "");
+            m.focusPane(movePane);
+            return;
+        }
+    }
+    const g = target.closest("[data-path]");
+    if (g != null && e.button == 0) {
+        e.preventDefault();
+        dragStart(g);
+    }
+}
+
+fun onPointerMove(e: Event) {
+    if (movePane != 0) {
+        moveTo(e.target, e.clientX, e.clientY);
+    } else if (dragPath != "") {
+        dragTo(e.clientX, e.clientY);
+    }
+}
+
+fun onPointerUp(e: Event) {
+    if (movePane != 0) {
+        moveEnd(false);
+    } else if (dragPath != "") {
+        dragEnd();
+    }
+}
+
+fun onPointerCancel(e: Event) {
+    if (movePane != 0) {
+        moveEnd(true);
+    } else if (dragPath != "") {
+        dragEnd();
+    }
+}
+
 export fun Tiling(): Node {
-    return <div class={s.tiling(multi: !m.single())} id="tiling">{for (p in m.panes()) key(str(p)) <Pane pane={p}/>}{gutterNodes()}</div>;
+    return <div class={s.tiling(multi: !m.single())} id="tiling">{for (p in m.panes()) key(str(p)) <Pane pane={p}/>}{gutterNodes()}<div class={s.paneDrop} id="drop" hidden="true"></div></div>;
 }
 
 // ---- The footer: the keys of the pane that has them (v3's drawFoot and hint), the window's own when there are
@@ -580,6 +781,11 @@ export fun startWindow() {
     effect { document.title = title(); }
     document.addEventListener("keydown", onKey);
     document.addEventListener("click", onClick);
+    document.addEventListener("dblclick", onDoubleClick);
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("pointermove", onPointerMove);
+    document.addEventListener("pointerup", onPointerUp);
+    document.addEventListener("pointercancel", onPointerCancel);
     window.addEventListener("resize", fun(e: Event) { m.layout(); });
     startSource();
 }

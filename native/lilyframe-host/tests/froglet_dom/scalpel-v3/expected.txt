@@ -5,7 +5,7 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body>
     <header>
@@ -526,6 +526,7 @@ dump:
           <kbd>
             "q"
           "quit"
+    <div id="shield">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -656,7 +657,7 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — Claude 6312"
-    <link rel="manifest" href="../manifest.json">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body>
     <header>
@@ -1667,6 +1668,7 @@ dump:
           <kbd>
             "q"
           "back"
+    <div id="shield">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -1796,7 +1798,7 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -3222,6 +3224,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -3350,9 +3353,9 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
-  <body class="multi dragging drag-row">
+  <body class="multi">
     <header>
       <div class="glow" id="glow-a" style="">
       <div class="glow" id="glow-b" style="">
@@ -3427,7 +3430,7 @@ dump:
               "la suivante, au clavier"
       <div class="tools" data-r="tools" id="bar-tools">
     <div id="tiling">
-      <section class="zone narrow compact tiny" id="z1" data-zone="1" style="left:calc(8px + 0% - 0px);top:calc(8px + 0% - 0px);width:calc(31.01266% - 8.96203px);height:calc(100% - 16px)">
+      <section class="zone narrow" id="z1" data-zone="1" style="left:calc(8px + 0% - 0px);top:calc(8px + 0% - 0px);width:calc(31.01266% - 8.96203px);height:calc(100% - 16px);transition:none">
         <div class="zin">
           <div class="zhead">
             <div class="glow" id="z1-glow-a" style="">
@@ -4315,7 +4318,7 @@ dump:
                 <span class="col-bar">
                   <div class="track">
                     <div class="fill" style="width:0.01%;background:var(--accent)">
-      <section class="zone entering focused" id="z2" data-zone="2" style="left:calc(12px + 31.01266% - 4.96203px);top:calc(8px + 0% - 0px);width:calc(68.98734% - 15.03797px);height:calc(100% - 16px)">
+      <section class="zone entering narrow focused" id="z2" data-zone="2" style="left:calc(12px + 31.01266% - 4.96203px);top:calc(8px + 0% - 0px);width:calc(68.98734% - 15.03797px);height:calc(100% - 16px);transition:none">
         <div class="zin">
           <div class="zhead">
             <div class="glow" id="z2-glow-a" style="">
@@ -4776,6 +4779,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="row">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -4905,7 +4909,7 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -6331,6 +6335,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -6460,9 +6465,9 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
-  <body class="multi moving">
+  <body class="multi">
     <header>
       <div class="glow" id="glow-a" style="">
       <div class="glow" id="glow-b" style="">
@@ -7891,6 +7896,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="move">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -8020,7 +8026,7 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -9451,6 +9457,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -9579,7 +9586,7 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -11010,6 +11017,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -11140,7 +11148,7 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — Claude 6312"
-    <link rel="manifest" href="../manifest.json">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -12587,6 +12595,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="">
     <template id="t-zone">
       #content
         <section class="zone">

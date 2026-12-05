@@ -35,6 +35,19 @@ export fun MEASURES(): List<MeasureDef> {
     return all;
 }
 
+/// What a measure is on the system its figures come from (Options' `system`: "windows", "linux"; "" or another,
+/// macOS's words, the measures' own): std.system's memory is each system's own charge.
+export fun aboutOn(key: String, about: String, system: String): String {
+    if (key != "memory") { return about; }
+    if (system == "windows") {
+        return "Commit charge, in MB: each process's private bytes (what Windows has promised it, in RAM or in the page file) plus the GPU memory it holds. Not Task Manager's Memory column, which is the private working set: only its private pages in RAM now, so less.";
+    }
+    if (system == "linux") {
+        return "Private memory, in MB: the pages each process wrote (private dirty, by smaps) plus its swap, and the GPU memory its DRM clients hold. Not RSS, which counts the pages it shares too.";
+    }
+    return about;
+}
+
 // ---- GPU memory, from a process's footprint. ----
 
 /// footprint's categories that are the GPU's memory: what the GPU driver maps, what a process owns unmapped,

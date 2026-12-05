@@ -215,7 +215,7 @@ fun ti(pid: Int, kind: String, name: String, label: String, processes: Int, rss:
 fun mem(pid: Int, footprint: Int, gpu: Int?): Memory { return Memory(pid: pid, footprint: footprint, gpu: gpu); }
 
 fun opts(lang: String, now: Int): Options {
-    return Options(lang: lang, now: now, offsetMinutes: 0, every: 5, panes: true, json: "");
+    return Options(lang: lang, now: now, offsetMinutes: 0, every: 5, panes: true, json: "", system: "");
 }
 
 fun noTrees(): List<TreeInfo> {

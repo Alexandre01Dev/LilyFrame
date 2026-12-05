@@ -117,6 +117,27 @@ export record Tiles { tree: TileNode?, shape: String?, focused: Int, panes: List
 export record Theme { theme: String, system: String }
 export record Lang { lang: String, langs: List<String>, names: Map<String, String>, dict: Map<String, String> }
 
+/// A pane's view as main.cjs sent it to v3's page: the View with its tree in it (v4 draws the two apart).
+export record ViewOut {
+    screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
+    tint: List<String>, trees: Trees?, tree: Tree?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
+    unbound: Json?, report: ReportView?, tracy: TracyView?
+}
+
+export record ViewOutMessage { pane: Int, seq: Int, view: ViewOut }
+
+// ---- Written as JSON (driver.flet's views for v3's page, which reads them as main.cjs sent them). ----
+
+export fun encodeView(pane: Int, seq: Int, v: View, tree: Tree?): String {
+    const out = ViewOut(screen: v.screen, lang: v.lang, crumbs: v.crumbs, status: v.status, message: v.message,
+        keys: v.keys, tint: v.tint, trees: v.trees, tree: tree, saved: v.saved, compare: v.compare, split: v.split,
+        pick: v.pick, unbound: v.unbound, report: v.report, tracy: v.tracy);
+    return json.encode<ViewOutMessage>(ViewOutMessage(pane: pane, seq: seq, view: out));
+}
+export fun encodeTiles(t: Tiles): String { return json.encode<Tiles>(t); }
+export fun encodeTheme(t: Theme): String { return json.encode<Theme>(t); }
+export fun encodeLang(l: Lang): String { return json.encode<Lang>(l); }
+
 // ---- Read from JSON (shared.fletx's applyView, applyTiles, applyTheme, applyLang). ----
 
 export fun decodeViewMessage(text: String): ViewMessage { return json.decode<ViewMessage>(text); }

@@ -1,26 +1,16 @@
 /// Scalpel v4, where what the window shows comes from, natively in FrogLight with no Node: the page runs Scalpel's
-/// model itself (model.flet, shared with v3) and reads the machine through std.system, which FrogLight answers for an
-/// app launched with `--app --grant froglet-native --grant system`. This file is what main.cjs was: the panes and
-/// their tiling, the effects the model asks for (list the trees, read their memory, sample a tree, open a pane), the
-/// clock's tick each second, the language and the theme kept as settings. The page's inputs come here through
-/// shared.fletx's answerLocally instead of a main process; views go to the page as records, never as JSON.
+/// main process itself (driver.flet, shared with v3: the model, the panes, the effects through std.system, the
+/// settings), for an app launched with `--app --grant froglet-native --grant system`. The page's inputs go to the
+/// driver through shared.fletx's answerLocally instead of a main process; views come to the page as records, never
+/// as JSON.
 ///
 /// source.fletx is the same place for a page driven by a main process (the Electron window, v1's model in Node), and
 /// source.web.fletx a browser's (no process, the person's files read in the page).
 include std.dom;
-include std.json as json;
-include std.system as system;
 include "scalpel.moss" as s;
 include shared as m;
-include model as md;
-include trees_model as tm;
-include sampling as sl;
-include tiles as tl;
-include i18n as i18n;
-import model.{Effect, Input, Slot};
-import tiles.{Rect};
-import trees_model.{Memory};
-import view.{TileNode, Tiles, Theme, Lang};
+include driver as d;
+import view.{View, Tree, Tiles, Theme, Lang};
 import trees.{TreesScreen};
 import tree.{treeNodes};
 import reportpane.{reportNodes};
@@ -49,275 +39,12 @@ export fun screenNodes(pane: Int): List<Node> {
     return out;
 }
 
-// ---- The window's state: the model, the panes' tiling, what is left to do. ----
 
-var model = md.initial(md.options("en", 0));
-var layout: TileNode? = null;
-var focused = 0;
-/// The effects asked for and not run yet: run after the page has drawn what asked for them.
-var queue: List<Effect> = [];
-var draining = false;
-var offsetMinutes = 0;
-
-/// Now, in ms since 1970.
-fun nowMs(): Int { return system.clock().epochMs; }
-
-/// The size of the window's tiling, in pixels (its bar and footer left out, roughly: only how n splits a pane).
-fun sizeOf(pane: Int): List<Float> {
-    const w = Float(window.innerWidth);
-    const h = Float(window.innerHeight) - 120.0;
-    const r = tl.rectOf(layout, pane);
-    if (r == null) {
-        const whole: List<Float> = [w, h];
-        return whole;
-    }
-    const known: Rect = r;
-    const part: List<Float> = [known.w * w, known.h * h];
-    return part;
-}
-
-fun showTiles() {
-    const ids = tl.ids(layout);
-    if (!ids.contains(focused) && ids.length > 0) { focused = ids[0]; }
-    m.showTiles(Tiles(tree: layout, shape: tl.shape(layout), focused: focused, panes: ids));
-}
-
-/// Every pane's view drawn (the page draws only what changed).
-fun showPanes() {
-    for (id in md.paneIds(model)) {
-        if (tl.has(layout, id)) { m.showView(id, md.view(model, id), md.treeView(model, id)); }
-    }
-}
-
-fun showLang() {
-    m.showLang(Lang(lang: model.lang, langs: i18n.LANGS(), names: i18n.NAMES(), dict: model.dict));
-}
-
-/// What an update asked for, queued; the page drawn now; the queue run once it has been.
-fun took(next: md.Model) {
-    const lang = model.lang;
-    model = next;
-    for (e in next.effects) { queue.add(e); }
-    if (model.lang != lang) {
-        showLang();
-        system.keep("lang", model.lang);
-    }
-    showPanes();
-    if (queue.length > 0 && !draining) {
-        draining = true;
-        setTimeout(fun() { drain(); }, 0);
-    }
-}
-
-fun dispatch(pane: Int, input: Input) { took(md.update(model, pane, input)); }
-
-/// The queued effects run, each answer given to its pane (which may ask for more, run in turn: at most 256 at once).
-fun drain() {
-    var done = 0;
-    while (queue.length > 0 && done < 256) {
-        const e = queue[0];
-        var rest: List<Effect> = [];
-        for (i in 1..queue.length) { rest.add(queue[i]); }
-        queue = rest;
-        perform(e);
-        done = done + 1;
-    }
-    draining = false;
-}
-
-/// An effect run through std.system (main.cjs's apply and scalpel-ui's perform, for what v4 has ported).
-fun perform(e: Effect) {
-    try {
-        if (e.kind == "list") {
-            const noElectron: List<String> = [];
-            dispatch(e.pane, md.treesInput(tm.findTrees(sl.processesNow(), system.pid(), noElectron)));
-        } else if (e.kind == "memory") {
-            var memory: List<Memory> = [];
-            for (x in system.memory(e.pids, e.gpu)) { memory.add(Memory(pid: x.pid, footprint: x.footprint, gpu: x.gpu)); }
-            dispatch(e.pane, md.memoryInput(memory));
-        } else if (e.kind == "sample") {
-            const sample = sl.collect(e.pid, null, e.except, null);
-            dispatch(e.pane, md.sampleInput(e.slot, e.pid, sample, nowMs()));
-        } else if (e.kind == "pane") {
-            openPane(e.pane, e.give);
-        } else if (e.kind == "quit") {
-            closePane(e.pane);
-        }
-        // (processes, unbound-probe, open-report, load-report, save: not ported natively yet; the model says what.)
-    } catch (error: Error) {
-        dispatch(e.pane, md.errorInput(e.kind, error.message));
-    }
-}
-
-// ---- The panes (main.cjs's openPane, closePane and tilesInput). ----
-
-/// A new pane beside `from` (the way it is best split), on `give` or on the running trees; it is given the keys.
-fun openPane(from: Int, give: Slot?) {
-    const id = model.nextId;
-    const next = md.addPane(model, give);
-    if (from != 0 && layout != null) {
-        const size = sizeOf(from);
-        layout = tl.split(layout, from, id, tl.splitFor(size[0], size[1]));
-    } else {
-        layout = tl.leaf(id);
-    }
-    focused = id;
-    showTiles();
-    took(next);
-}
-
-fun splitPane(from: Int, dir: String) {
-    const id = model.nextId;
-    const next = md.addPane(model, null);
-    var way = dir;
-    if (way != "column" && way != "row") {
-        const size = sizeOf(from);
-        way = tl.splitFor(size[0], size[1]);
-    }
-    layout = tl.split(layout, from, id, way);
-    focused = id;
-    showTiles();
-    took(next);
-}
-
-/// A pane closed: what was beside it takes its place and the keys. The last one is kept on the running trees (a
-/// window FrogLight hosts is closed by its own button).
-fun closePane(id: Int) {
-    if (tl.ids(layout).length <= 1) {
-        model = md.removePane(model, id);
-        layout = null;
-        openPane(0, null);
-        return;
-    }
-    if (focused == id) {
-        const path = tl.pathOf(layout, id);
-        focused = 0;
-        if (path != null) {
-            const p: String = path;
-            const parent = tl.at(layout, p.substring(0, p.length - 1));
-            if (parent != null) {
-                const known: TileNode = parent;
-                if (p.substring(p.length - 1, p.length) == "a") {
-                    if (known.b != null) { focused = tl.ids(known.b)[0]; }
-                } else if (known.a != null) {
-                    focused = tl.ids(known.a)[0];
-                }
-            }
-        }
-    }
-    model = md.removePane(model, id);
-    layout = tl.remove(layout, id);
-    showTiles();
-}
-
-fun tilesInput(pane: Int, input: Json) {
-    const op = textOf(input, "op");
-    if (op == "focus") {
-        if (tl.has(layout, pane) && pane != focused) {
-            focused = pane;
-            showTiles();
-        }
-    } else if (op == "move") {
-        const next = tl.neighbor(layout, focused, textOf(input, "direction"));
-        if (next != null) {
-            focused = next;
-            showTiles();
-        }
-    } else if (op == "nudge") {
-        layout = tl.nudge(layout, focused, textOf(input, "direction"));
-        showTiles();
-    } else if (op == "resize") {
-        const path = textOf(input, "path");
-        var ok = true;
-        for (i in 0..path.length) {
-            const c = path.substring(i, i + 1);
-            if (c != "a" && c != "b") { ok = false; }
-        }
-        const ratio = input.get("ratio");
-        if (ok && ratio != null && tl.at(layout, path) != null) {
-            const r: Json = ratio;
-            layout = tl.resize(layout, path, r.float);
-            showTiles();
-        }
-    } else if (op == "split") {
-        if (tl.has(layout, pane)) { splitPane(pane, textOf(input, "dir")); }
-    } else if (op == "close") {
-        if (tl.has(layout, pane)) { closePane(pane); }
-    } else if (op == "place") {
-        const target = intOf(input, "target");
-        if (tl.has(layout, pane) && tl.has(layout, target)) {
-            layout = tl.move(layout, pane, target, textOf(input, "side"));
-            focused = pane;
-            showTiles();
-        }
-    }
-}
-
-// ---- The page's inputs (shared.fletx's sendTo, answered here). ----
-
-fun textOf(j: Json, name: String): String {
-    const v = j.get(name);
-    if (v == null) { return ""; }
-    const known: Json = v;
-    return known.text;
-}
-
-fun intOf(j: Json, name: String): Int {
-    const v = j.get(name);
-    if (v == null) { return 0; }
-    const known: Json = v;
-    return known.int;
-}
-
-/// An input as the page writes it (a key's name as a JSON string, or an object) made the model's.
-fun inputOf(j: Json): Input? {
-    if (j.isString) { return md.keyInput(j.text); }
-    if (!j.isObject) { return null; }
-    const type = textOf(j, "type");
-    if (type == "toggle") { return md.toggleInput(textOf(j, "id")); }
-    if (type == "open") { return md.openInput(intOf(j, "pid")); }
-    if (type == "process") { return md.processInput(intOf(j, "pid")); }
-    if (type == "measure") { return md.measureInput(textOf(j, "key")); }
-    if (type == "pick") { return md.pickInput(intOf(j, "index")); }
-    if (type == "back") { return md.backInput(intOf(j, "depth")); }
-    if (type == "unbound") { return md.unboundInput(intOf(j, "index")); }
-    if (type == "lang") { return md.langInput(textOf(j, "lang")); }
-    if (type == "select") {
-        if (j.has("id")) { return md.selectInput(textOf(j, "id")); }
-        return md.selectIndexInput(intOf(j, "index"));
-    }
-    return null;
-}
-
-/// What the window sends: an input to a pane (`{"pane":…,"input":…}`), or the theme chosen.
-fun answer(channel: String, payload: String) {
-    if (channel == "theme") {
-        const theme = json.parse(payload).text;
-        system.keep("theme", theme);
-        return;
-    }
-    if (channel != "input") { return; }
-    const message = json.parse(payload);
-    const pane = intOf(message, "pane");
-    const raw = message.get("input");
-    if (raw == null) { return; }
-    const input: Json = raw;
-    if (input.isObject && textOf(input, "type") == "tiles") {
-        var at = pane;
-        if (input.has("pane")) { at = intOf(input, "pane"); }
-        tilesInput(at, input);
-        return;
-    }
-    const made = inputOf(input);
-    if (made != null && tl.has(layout, pane)) { dispatch(pane, made); }
-}
-
-/// The window started. Granted std.system (FrogLight's `--app --grant system`): the page is its own main process, the
-/// language and theme kept as settings, the first pane on the running trees, the clock's tick each second. Without
-/// it (a window an Electron main process drives, unbound-electron's, or a test's recorded messages): the main process
-/// drives the page, as source.fletx.
+/// The window started. Granted std.system (FrogLight's `--app --grant system`): the page is its own main process
+/// (driver.flet, shared with v3). Without it (a window an Electron main process drives, unbound-electron's, or a
+/// test's recorded messages): the main process drives the page, as source.fletx.
 export fun startSource() {
-    if (!system.available()) {
+    if (!d.available()) {
         onMessage(fun(channel: String, payload: String) {
             if (channel == "view") { m.applyView(payload); }
             if (channel == "tiles") { m.applyTiles(payload); }
@@ -327,24 +54,11 @@ export fun startSource() {
         send("ready", "");
         return;
     }
-    m.answerLocally(answer);
-    var lang = "en";
-    var theme = "auto";
-    const clock = system.clock();
-    offsetMinutes = clock.offsetMinutes;
-    try {
-        const kept = system.setting("lang");
-        if (kept != "") { lang = i18n.langOf(kept); }
-        const shown = system.setting("theme");
-        if (shown == "light" || shown == "dark" || shown == "auto") { theme = shown; }
-    } catch (error: Error) {
-        // (No settings kept: the defaults.)
-    }
-    m.showTheme(Theme(theme: theme, system: "light"));
-    model = md.initial(md.options(lang, offsetMinutes) with { now: nowMs() });
-    showLang();
-    openPane(0, null);
-    setInterval(fun() { took(md.tick(model, nowMs())); }, 1000);
+    m.answerLocally(fun(channel: String, payload: String) { d.answer(channel, payload); });
+    d.drive(fun(pane: Int, view: View, tree: Tree?) { m.showView(pane, view, tree); },
+        fun(tiles: Tiles) { m.showTiles(tiles); },
+        fun(lang: Lang) { m.showLang(lang); },
+        fun(theme: Theme) { m.showTheme(theme); });
 }
 
 /// A key the source takes: natively every key is the page's own model's, as the main process's was.

@@ -1045,3 +1045,15 @@ fun testGpuMemoryIsTheFootprintsGpuCategories() {
     eqi(hw.gpuMemoryOf(nothing).parts.length, 0);
 }
 
+
+/// The Memory measure says what std.system's memory is on each system: Windows' commit charge (not Task Manager's
+/// private working set), Linux's private dirty pages and swap, macOS's footprint; the other measures as they are.
+fun testTheMemoryMeasureSaysEachSystemsOwnCharge() {
+    const mac = hw.MEASURES()[0].about;
+    eq(hw.aboutOn("memory", mac, ""), mac);
+    eq(hw.aboutOn("memory", mac, "macos"), mac);
+    assert(hw.aboutOn("memory", mac, "windows").startsWith("Commit charge, in MB"), "windows");
+    assert(hw.aboutOn("memory", mac, "windows").contains("private working set"), "windows: not Task Manager's column");
+    assert(hw.aboutOn("memory", mac, "linux").startsWith("Private memory, in MB"), "linux");
+    eq(hw.aboutOn("cpu", "the CPU", "windows"), "the CPU");
+}

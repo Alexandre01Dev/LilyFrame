@@ -943,6 +943,19 @@ style gutter {
     }
 }
 
+// Where a pane carried would land (frame.fletx's showDrop): the pane under the pointer, or its half on a side.
+style paneDrop {
+    position: absolute
+    z-index: 6
+    radius: 8px
+    border: 2px solid accent
+    background: accentSoft
+    opacity: 0.6
+    pointer-events: none
+}
+
+style gutterDragging { }
+
 // ---- The keys. ----
 
 style footer {

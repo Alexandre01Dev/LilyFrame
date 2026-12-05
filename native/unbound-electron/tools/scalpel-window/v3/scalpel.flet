@@ -1,8 +1,10 @@
 /// scalpel v3's window: the page's script, in Froglet, beside a plain page (scalpel.html) and its style sheet
 /// (scalpel.css), as v1's JavaScript is beside index.html.
 ///
-/// The main process (main.cjs, the model in tools/scalpel-ui.cjs) sends each pane's view as JSON, as it sends v1 its
-/// objects: `view` ({pane, view}), `tiles` (the panes' tree), `theme`, `lang` (the language's words) and `test`. This
+/// Natively in FrogLight with no Node (`--app --grant froglet-native --grant system`), the page is its own main process:
+/// driver.flet, the model and the panes shared with v4, hands it each view written as JSON as main.cjs did, and takes
+/// what it sends. In a window an Electron main process drives (main.cjs, the model in tools/scalpel-ui.cjs), that
+/// process sends each pane's view as JSON, as it sends v1 its objects: `view` ({pane, view}), `tiles` (the panes' tree), `theme`, `lang` (the language's words) and `test`. This
 /// script finds the page's elements, fills them, clones its templates for what repeats, and listens to clicks and keys
 /// on the document; it sends back what is pressed (`input`: {pane, input}, the model's input as v1 sends it), the
 /// theme chosen, and in a test's run what it drew (`report`). It never writes markup: the page's structure is its HTML
@@ -18,6 +20,9 @@ include std.dom;
 include std.json as json;
 include reportview as reportview;
 include tracyview as tracyview;
+include driver as driver;
+include view as vw;
+import view.{View, Tree, Tiles, Theme, Lang};
 
 // ---- Figures. ----
 
@@ -2620,7 +2625,7 @@ fun report(pane: String, msg: Json, v: Json) {
     var total = "null";
     const big = main.querySelector(".total .big");
     if (big != null) { total = json.quote(big.textContent); }
-    send("report", "{\"pane\":" + pane + ",\"seq\":" + field(msg, "seq") + ",\"screen\":" + json.quote(field(v, "screen")) + ",\"crumbs\":[" + crumbs + "],\"items\":" + str(main.querySelectorAll(".list .item").length) + ",\"rows\":" + str(rows.length) + ",\"labels\":[" + labels + "],\"selected\":" + selected + ",\"total\":" + total + ",\"single\":" + yes(single) + "}");
+    post("report", "{\"pane\":" + pane + ",\"seq\":" + field(msg, "seq") + ",\"screen\":" + json.quote(field(v, "screen")) + ",\"crumbs\":[" + crumbs + "],\"items\":" + str(main.querySelectorAll(".list .item").length) + ",\"rows\":" + str(rows.length) + ",\"labels\":[" + labels + "],\"selected\":" + selected + ",\"total\":" + total + ",\"single\":" + yes(single) + "}");
 }
 
 // ---- The theme: auto (the system's), light or dark; the main process keeps the choice. ----
@@ -2645,7 +2650,7 @@ fun applyTheme() {
 fun chooseTheme(name: String) {
     theme = name;
     applyTheme();
-    send("theme", json.quote(name));
+    post("theme", json.quote(name));
 }
 
 fun nextTheme() {
@@ -2745,7 +2750,18 @@ fun chooseLang(code: String) {
 /// An input to a pane's model: a key's name (as a JSON string) or an object.
 fun sendTo(pane: String, input: String) {
     if (pane == "") { return; }
-    send("input", "{\"pane\":" + pane + ",\"input\":" + input + "}");
+    post("input", "{\"pane\":" + pane + ",\"input\":" + input + "}");
+}
+
+/// The window's own main process (driver.flet) when FrogLight granted std.system; else Electron's.
+var local = false;
+
+fun post(channel: String, payload: String) {
+    if (local) {
+        driver.answer(channel, payload);
+    } else {
+        send(channel, payload);
+    }
 }
 fun sendKey(pane: String, key: String) { sendTo(pane, json.quote(key)); }
 fun sendTiles(op: String) { sendTo(focused, "{\"type\":\"tiles\"," + op + "}"); }
@@ -3051,6 +3067,24 @@ fun onDoubleClick(e: Event) {
 
 // ---- What the main process sends. ----
 
+var seq = 0;
+
+/// No main process: driver.flet is, and each thing it draws is given to the page as main.cjs sent it.
+fun startLocally() {
+    local = true;
+    applyTheme();
+    driver.drive(fun(pane: Int, view: View, tree: Tree?) {
+            seq = seq + 1;
+            onView(vw.encodeView(pane, seq, view, tree));
+        },
+        fun(tiles: Tiles) { applyTiles(vw.encodeTiles(tiles)); },
+        fun(lang: Lang) {
+            applyLang(vw.encodeLang(lang));
+            for (p in panes) { drawPane(p); }
+        },
+        fun(theme: Theme) { onTheme(vw.encodeTheme(theme)); });
+}
+
 fun onView(text: String) {
     const msg = json.parse(text);
     const pane = field(msg, "pane");
@@ -3072,6 +3106,10 @@ export fun start() {
     document.addEventListener("pointerup", fun(e: Event) { onPointerUp(e); });
     document.addEventListener("pointercancel", fun(e: Event) { onPointerCancel(e); });
     window.addEventListener("resize", fun(e: Event) { relayout(); });
+    if (driver.available()) {
+        startLocally();
+        return;
+    }
     onMessage(fun(channel: String, payload: String) {
         if (channel == "view") {
             onView(payload);
