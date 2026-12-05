@@ -52,7 +52,7 @@ function fileName(name) {
 /** A bundle identifier from `name` (letters, digits, hyphens and dots: CFBundleIdentifier's alphabet). */
 function bundleIdentifier(name, env = process.env) {
   if (env.UNBOUND_ELECTRON_BUNDLE_ID) return env.UNBOUND_ELECTRON_BUNDLE_ID;
-  const part = String(name).normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').toLowerCase();
+  const part = String(name).normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9.-]+/g, '-').replace(/^[-.]+|(?<![-.])[-.]+$/g, '').toLowerCase();
   return `unbound-electron.${part || 'app'}`;
 }
 

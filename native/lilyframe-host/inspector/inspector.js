@@ -612,7 +612,8 @@
     const ruleEl = declEl.closest('.rule');
     const index = Number(declEl.dataset.decl);
     const prop = declEl.querySelector('.prop').textContent;
-    const value = declEl.querySelector('.val').textContent.replace(/\s*!important$/, '');
+    const shown = declEl.querySelector('.val').textContent;
+    const value = shown.endsWith('!important') ? shown.slice(0, -'!important'.length).trimEnd() : shown;
     const important = !!declEl.querySelector('.imp');
     openEditor(declEl, `${prop}: ${value}${important ? ' !important' : ''}`, (text) => commitDeclaration(ruleEl.dataset.rule, index, text));
   }
