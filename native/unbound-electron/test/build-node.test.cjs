@@ -180,10 +180,17 @@ test('make-package --build-node: the Node built beside the package, and carried 
       fs.writeFileSync(files[kind], `fake ${kind}`);
     }
     const out = path.join(dir, 'unbound_electron');
-    const env = { ...process.env };
+    // (A shell of the same name first in PATH: it notes what it is given and runs the system's. build-node.sh itself
+    // must be run by /bin/sh, never by it.)
+    const fake = path.join(dir, 'fake-bin');
+    fs.mkdirSync(fake);
+    fs.writeFileSync(path.join(fake, 'sh'), `#!/bin/sh\necho "$1" >> "${dir}/sh-ran"\nexec /bin/sh "$@"\n`, { mode: 0o755 });
+    const env = { ...process.env, PATH: `${fake}${path.delimiter}${process.env.PATH}` };
     for (const v of ['UNBOUND_ELECTRON_FROGLIGHT', 'FROG_ENGINE', 'FROG_JSBRIDGE']) delete env[v];
     const r = spawnSync(process.execPath, [MAKE, '--out', out, '--froglight', files.froglight, '--engine', files.engine, '--bridge', files.bridge, '--build-node', src, '--no-bundle'], { encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stderr);
+    const ran = fs.existsSync(path.join(dir, 'sh-ran')) ? fs.readFileSync(path.join(dir, 'sh-ran'), 'utf8') : '';
+    assert.doesNotMatch(ran, /build-node\.sh/, 'build-node.sh run by the sh of PATH');
     assert.match(r.stderr, /build-node: .*\.\/configure --with-intl=small-icu/);
     assert.ok(fs.existsSync(path.join(dir, 'node', 'node')), 'built in node/ beside the package');
     assert.equal(fs.readFileSync(path.join(out, 'native', RID, 'node'), 'utf8'), fs.readFileSync(path.join(dir, 'node', 'node'), 'utf8'));
