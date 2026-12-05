@@ -8,6 +8,8 @@
   // (src/image: PNG, JPEG). A bitmap an image of another origin was drawn into is tainted: reading it back throws a
   // SecurityError, as in a browser. The pixels and the taint live behind WeakMaps whose methods are taken as the DOM
   // starts; a page that replaces other built-ins may still see a bitmap's pixels on their way (README, Canvas). ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global attributeSteps:writable */
   const CANVAS_MAX_SIDE = 32767;
   const CANVAS_MAX_AREA = 2 ** 28;
   const SVG_NS_ID = 2;

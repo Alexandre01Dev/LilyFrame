@@ -1,5 +1,10 @@
   // ---- The window: the event loop on the host's clock, frames, messaging, location and history, storage, URL,
   // encodings, fetch, custom elements, and the globals. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global allowConstruct:writable, createElementFor:writable, constructCustom:writable, customPrototype:writable */
+  /* global formAssociatedCustom:writable, attributeChangedReaction:writable, connectedSteps:writable */
+  /* global disconnectedSteps:writable, movedSteps:writable, adoptedSteps:writable, cloningHooked:writable */
+  /* global cloningSteps:writable, followHyperlink:writable, sheetOf:writable, attributeSteps:writable */
 
   const runMicrotasks = G.__lily_microtasks;
   delete G.__lily_microtasks;

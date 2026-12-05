@@ -5,6 +5,8 @@
   // then run by the host's runner with the CSS animations (lilyframe-host's motion.rs), at the time state this file
   // keeps (start time, hold time, rate). The timing model (§4.8) is here too, for getComputedTiming and the finished
   // state; the interpolation is the host's alone. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global renderingWanted:writable, frameDue:writable */
 
   // An animation's record to the host ({o:'anim', k:'set'|'state'|'cancel', …}), and the node id of the element it
   // targets for a `set` (0 otherwise): false when the element is not in this realm's document yet (sent later).

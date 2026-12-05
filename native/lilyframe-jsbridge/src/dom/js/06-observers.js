@@ -1,4 +1,7 @@
   // ---- MutationObserver (the DOM Standard's queue and notify), slot change signals, layout observers. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global observing:writable, queueChildList:writable, queueCharacterData:writable, queueAttribute:writable */
+  /* global beforeRemove:writable, slotsChanged:writable, attributeSteps:writable */
 
   const registered = new Map(); // node id -> [{ observer, options, source }] (source: the registration a transient one came from)
   const observerState = new WeakMap(); // observer -> { callback, queue, nodes:Set }

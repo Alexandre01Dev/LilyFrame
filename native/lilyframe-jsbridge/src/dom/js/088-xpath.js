@@ -1,6 +1,8 @@
   // ---- XPath 1.0 and the DOM's XPathEvaluator (document.evaluate), as Edge has them: the expression language over the
   // DOM's nodes (attributes as nodes; no doctype, no namespace nodes), its core functions, and XPathResult's ten types.
   // In an HTML document a name test without a prefix matches HTML elements whatever their case. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global childrenChanged:writable, characterDataChanged:writable, attributeSteps:writable */
 
   const XPATH_ELEMENT = 1, XPATH_ATTRIBUTE = 2, XPATH_TEXT = 3, XPATH_CDATA = 4, XPATH_PI = 7, XPATH_COMMENT = 8;
   const XPATH_DOCUMENT = 9, XPATH_DOCTYPE = 10, XPATH_FRAGMENT = 11;

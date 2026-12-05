@@ -7,6 +7,9 @@
   // that sends known natively, never by the message. A MessagePort transferred to or from a worker becomes such a native
   // port on both sides. A worker reads no capability (`lily.capabilities` is `{}` there) and the bridge refuses it
   // natively the host's files, programs, clipboard and opener (trust.rs). ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global allowConstruct:writable, sendNative:writable, closeNative:writable, portPoll:writable */
+  /* global portsPending:writable, workersDue:writable, clock:writable, unhandledError:writable */
 
   // ---- Serialization (HTML's structured serialization, to a string): a JSON head of tagged nodes, then the bytes of the
   // ArrayBuffers, Blobs, ImageData and ImageBitmaps one after the other as binary strings. ----

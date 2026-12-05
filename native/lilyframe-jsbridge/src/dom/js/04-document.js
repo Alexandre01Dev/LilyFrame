@@ -1,4 +1,6 @@
   // ---- Documents: Document, HTMLDocument, XMLDocument, DOMImplementation, DOMParser, XMLSerializer, traversal. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global allowConstruct:writable, iteratorsRemoving:writable */
 
   const documentURL = (doc) => documents.get(doc)?.url ?? 'about:blank';
   function documentBaseURL(doc) {

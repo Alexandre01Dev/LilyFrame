@@ -1,4 +1,7 @@
   // ---- HTML elements: reflection, the interfaces by tag, forms, styles, dataset, focus, activation. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global attributeSteps:writable, allowConstruct:writable, retargetedActive:writable, cloningHooked:writable */
+  /* global cloningSteps:writable */
 
   const STATE_CHECKED = 1 << 2, STATE_FOCUS = 1 << 3, STATE_HOVER = 1 << 4, STATE_ACTIVE = 1 << 5, STATE_DEFINED = 1 << 6;
   const STATE_TARGET = 1 << 7, STATE_INDETERMINATE = 1 << 8, STATE_FOCUS_VISIBLE = 1 << 9, STATE_CHECKED_DIRTY = 1 << 10;

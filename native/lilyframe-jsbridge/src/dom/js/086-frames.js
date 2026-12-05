@@ -1,5 +1,8 @@
   // ---- Iframes: a connected iframe has a document of its own in this world (its src read from the site, its srcdoc,
   // or about:blank), a load event, contentDocument and a contentWindow. Its scripts do not run (one global here). ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global isFrameDocument:writable, connectedSteps:writable, disconnectedSteps:writable, attributeSteps:writable */
+  /* global isFrameWindow:writable */
 
   const frames = new Map(); // iframe id -> { doc, window, realm }
   isFrameDocument = (doc) => frameWindowOf.has(doc);

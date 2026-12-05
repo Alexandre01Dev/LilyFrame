@@ -1,4 +1,6 @@
   // ---- Observable (WICG's, in Chromium since 135): Subscriber, Observable and its operators, EventTarget.when. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global allowConstruct:writable */
 
   const subscriberState = new WeakMap();
   class Subscriber {

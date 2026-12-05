@@ -1,5 +1,13 @@
   // ---- The page's globals, and the host's protocol (__lily_load, __lily_run, __lily_event, __lily_pump, __lily_next,
   // __lily_mutations, __lily_viewport, __lily_scrolled, __lily_relaid). ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global hostProperty:writable, layoutCacheOn:writable, forceLayout:writable, hostSelection:writable */
+  /* global hostImageReady:writable, hostAnimation:writable, allowConstruct:writable, frameName:writable */
+  /* global currentScript:writable, connectedSteps:writable, childrenChanged:writable, attributeSteps:writable */
+  /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
+  /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
+  /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, readyState:writable, clock:writable */
+  /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable */
 
   const mainDocument = N.main();
   shared.realms.set(mainDocument, makeWrapper);

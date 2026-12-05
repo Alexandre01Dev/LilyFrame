@@ -1,4 +1,6 @@
   // ---- Element: names, attributes (the DOM Standard's change, append, remove and replace), queries, HTML. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global assignedSlotOf:writable */
 
   // (Cached: tagName and createElement ask for the same few names all the time.)
   const UPPER = new Map();
