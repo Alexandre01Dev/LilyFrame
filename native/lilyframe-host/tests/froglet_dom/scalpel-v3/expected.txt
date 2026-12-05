@@ -493,7 +493,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Or a pid:"
-                  <input inputmode="numeric" placeholder="12345" id="z1-pid" data-pane="1" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z1-pid" data-pane="1" value="">
                   <button class="tool" id="z1-pidgo" data-pidgo="1">
                     "Open"
     <footer>
@@ -597,7 +597,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -1739,7 +1739,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -3174,7 +3174,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-row" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:633px;top:8px;width:14px;height:672px">
@@ -3295,7 +3295,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -4729,7 +4729,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-row dragging" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:393px;top:8px;width:14px;height:672px">
@@ -4850,7 +4850,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -6285,7 +6285,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-row" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:393px;top:8px;width:14px;height:672px">
@@ -6406,7 +6406,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -7841,7 +7841,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-column" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:337px;width:1264px;height:14px">
@@ -7967,7 +7967,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -9402,7 +9402,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-column" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:337px;width:1264px;height:14px">
@@ -9528,7 +9528,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -10962,7 +10962,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-column" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:337px;width:1264px;height:14px">
@@ -11088,7 +11088,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -12524,7 +12524,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-column" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:337px;width:1264px;height:14px">
@@ -12666,7 +12666,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
