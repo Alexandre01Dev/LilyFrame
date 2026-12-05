@@ -38,7 +38,7 @@ test('closing a port closes its peer', async () => {
   const closed = new Promise((r) => port2.once('close', r));
   port1.close();
   await closed;
-  port2.postMessage('nothing happens');
+  assert.doesNotThrow(() => port2.postMessage('nothing happens'), 'a closed port drops what is posted to it');
 });
 
 test('only MessagePortMains are transferred', () => {
