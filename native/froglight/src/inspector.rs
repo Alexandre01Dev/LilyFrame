@@ -248,22 +248,8 @@ struct WindowUi {
 
 impl Drop for WindowUi {
     fn drop(&mut self) {
-        // Its link closed, its FrogLight ends: reaped on a thread, and killed if it is still there after 3 s.
-        if let Some(mut child) = self.child.take() {
-            std::thread::spawn(move || {
-                let until = Instant::now() + Duration::from_secs(3);
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(_)) | Err(_) => return,
-                        Ok(None) if Instant::now() >= until => {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return;
-                        }
-                        Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                    }
-                }
-            });
+        if let Some(child) = self.child.take() {
+            lilyframe_host::inspect::embed::end_window(child);
         }
     }
 }

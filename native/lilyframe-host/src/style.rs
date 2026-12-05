@@ -13,51 +13,11 @@ pub const STYLE_SIZE_ABI33: usize = 824;
 /// containment nor line clamp, automatic intrinsic sizes).
 pub const STYLE_SIZE_ABI26: usize = 784;
 
-/// `LF_UI_FIELD_*` bits.
-pub mod field {
-    pub const DISPLAY: u32 = 1 << 0;
-    pub const DIRECTION: u32 = 1 << 1;
-    pub const WRAP: u32 = 1 << 2;
-    pub const JUSTIFY_CONTENT: u32 = 1 << 3;
-    pub const ALIGN_ITEMS: u32 = 1 << 4;
-    pub const ALIGN_SELF: u32 = 1 << 5;
-    pub const ALIGN_CONTENT: u32 = 1 << 6;
-    pub const POSITION: u32 = 1 << 7;
-    pub const OVERFLOW: u32 = 1 << 8;
-    pub const BOX_SIZING: u32 = 1 << 9;
-    pub const ORDER: u32 = 1 << 10;
-    pub const RGBA: u32 = 1 << 11;
-    pub const GROW: u32 = 1 << 12;
-    pub const SHRINK: u32 = 1 << 13;
-    pub const ASPECT_RATIO: u32 = 1 << 14;
-    pub const BASIS: u32 = 1 << 15;
-    pub const WIDTH: u32 = 1 << 16;
-    pub const HEIGHT: u32 = 1 << 17;
-    pub const MIN_WIDTH: u32 = 1 << 18;
-    pub const MIN_HEIGHT: u32 = 1 << 19;
-    pub const MAX_WIDTH: u32 = 1 << 20;
-    pub const MAX_HEIGHT: u32 = 1 << 21;
-    pub const ROW_GAP: u32 = 1 << 22;
-    pub const COLUMN_GAP: u32 = 1 << 23;
-    pub const PADDING: u32 = 1 << 24;
-    pub const MARGIN: u32 = 1 << 25;
-    pub const INSET: u32 = 1 << 26;
-    pub const BORDER: u32 = 1 << 27;
-    pub const CONTENT: u32 = 1 << 28;
-    pub const BORDER_RGBA: u32 = 1 << 29;
-    pub const RADII: u32 = 1 << 30;
-    pub const TEXT_RGBA: u32 = 1 << 31;
-    pub const ALL: u32 = 0xFFFF_FFFF;
-}
+/// `LF_UI_FIELD_*` bits: the core's own.
+pub use lilyframe_ui::retained::fields as field;
 
-/// `LF_UI_SEMANTIC_*` bits.
-pub mod semantic {
-    pub const FOCUS: u32 = 1 << 0;
-    pub const ROLE: u32 = 1 << 1;
-    pub const LABEL: u32 = 1 << 2;
-    pub const POINTER: u32 = 1 << 3;
-    pub const ALL: u32 = 15;
-}
+/// `LF_UI_SEMANTIC_*` bits: the core's own.
+pub use lilyframe_ui::retained::semantic_fields as semantic;
 
 /// The byte ranges of `lf_ui_style` each field bit covers (its decoder reads them, a patch zeroes them outside its mask).
 const FIELD_RANGES: [&[(usize, usize)]; 32] = [
