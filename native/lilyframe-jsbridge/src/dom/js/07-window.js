@@ -2365,7 +2365,8 @@
         if (depth + 1 >= 100) fail();
         i += f ? f[0].length : 1;
         const args = [sum(depth + 1)];
-        for (ws(); s[i] === ','; ws()) { i++; args.push(sum(depth + 1)); }
+        ws();
+        while (s[i] === ',') { i++; args.push(sum(depth + 1)); ws(); }
         if (s[i++] !== ')') fail();
         const name = f ? f[1] : 'calc';
         args.forEach((a) => same(a, args[0]));
@@ -2388,20 +2389,24 @@
     }
     function product(depth) {
       let v = term(depth);
-      for (ws(); s[i] === '*' || s[i] === '/'; ws()) {
+      ws();
+      while (s[i] === '*' || s[i] === '/') {
         const op = s[i++];
         const b = term(depth);
         if (op === '*') { if (v[1] && b[1]) fail(); v = [v[0] * b[0], v[1] || b[1]]; } else { if (b[1] || b[0] === 0) fail(); v = [v[0] / b[0], v[1]]; }
+        ws();
       }
       return v;
     }
     function sum(depth) {
       let v = product(depth);
-      for (ws(); s[i] === '+' || s[i] === '-'; ws()) {
+      ws();
+      while (s[i] === '+' || s[i] === '-') {
         const op = s[i++];
         const b = product(depth);
         same(v, b);
         v = [op === '+' ? v[0] + b[0] : v[0] - b[0], v[1]];
+        ws();
       }
       return v;
     }
