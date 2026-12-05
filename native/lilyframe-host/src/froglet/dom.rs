@@ -83,6 +83,16 @@ pub const MAX_DOM_LISTENERS: usize = 262_144;
 pub const MAX_DOM_TEXT: usize = 16 << 20;
 /// The deepest the world's trees may nest.
 pub const MAX_DOM_DEPTH: usize = 512;
+/// `trace.measure` phases open at once (nested) in one call into the logic.
+pub const MAX_TRACE_MEASURES: usize = 64;
+/// `trace.mark`s and `trace.measure`s one call into the logic may give the black box: past it they record nothing
+/// (a page could otherwise push the host's own last 30 seconds out of the thread's ring).
+pub const MAX_TRACE_OPS: u32 = 256;
+
+/// A `trace.mark`'s detail as the black box takes it: none when the page gave an empty one.
+fn trace_detail(detail: &str) -> Option<&str> {
+    (!detail.is_empty()).then_some(detail)
+}
 /// The most change records one turn may leave for the host.
 pub const MAX_RECORD_BYTES: usize = 64 << 20;
 /// The longest selector.
@@ -210,6 +220,11 @@ pub struct DomState {
     open: u32,
     /// How many indices were let go so far (the tests').
     forgotten: u64,
+    /// The black box's phases `trace.measure` opened (ops 181 and 182), innermost last: those a call into the logic
+    /// left open are ended when it returns, so that a phase never spans two calls (nor a frame).
+    measures: Vec<crate::blackbox::Span>,
+    /// The `trace.*` calls of the current call into the logic (`MAX_TRACE_OPS`).
+    trace_ops: u32,
 }
 
 impl DomState {
@@ -381,6 +396,13 @@ fn is_space(c: char) -> bool {
 impl FrogletWorld {
     fn dom(&mut self) -> &mut DomState {
         self.dom.as_mut().expect("a page script's world")
+    }
+
+    /// Whether one more `trace.mark` or `trace.measure` of this call records (`MAX_TRACE_OPS`).
+    fn trace_budget(&mut self) -> bool {
+        let dom = self.dom();
+        dom.trace_ops = dom.trace_ops.saturating_add(1);
+        dom.trace_ops <= MAX_TRACE_OPS
     }
 
     /// Work spent by the current call into the logic: Err past `MAX_DOM_WORK`, or when the change records outgrow theirs.
@@ -1382,6 +1404,36 @@ impl FrogletWorld {
                 self.console("log", &t1);
                 Answer::Nothing
             }
+            // std.trace (the black box, FrogEngine-CPP engine_trace.cpp; nothing when it is off): a marker with its
+            // detail, a named phase begun and ended (`trace.measure`), a report asked (one a minute and five a process
+            // at most). Names are cut to 120 bytes, details to 1,000; the page chooses none of the report's folder or
+            // contents.
+            180 => {
+                if self.trace_budget() {
+                    crate::blackbox::mark(crate::blackbox::froglet(), &t1, trace_detail(&t2));
+                }
+                Answer::Nothing
+            }
+            181 => {
+                if self.dom().measures.len() >= MAX_TRACE_MEASURES {
+                    return bound(format!("More than {MAX_TRACE_MEASURES} trace.measure phases open at once."));
+                }
+                let span = if self.trace_budget() {
+                    crate::blackbox::span_named(crate::blackbox::froglet(), || {
+                        crate::blackbox::cut(&t1, crate::blackbox::MAX_NAME).to_string()
+                    })
+                } else {
+                    crate::blackbox::Span::none()
+                };
+                self.dom().measures.push(span);
+                Answer::Nothing
+            }
+            182 => {
+                // (An end without a begin ends nothing: never one of the host's own phases.)
+                self.dom().measures.pop();
+                Answer::Nothing
+            }
+            183 => Answer::Bool(crate::blackbox::report_for_page(&t1)),
             151 => {
                 self.console("error", &t1);
                 Answer::Nothing
@@ -1545,9 +1597,13 @@ impl FrogletWorld {
         let me: *mut FrogletWorld = &mut *self;
         // SAFETY: the runtime this world holds; the world, alive for the call and used through `me` only meanwhile
         // (dom_host), detached again after it.
-        if let Some(dom) = self.dom.as_mut() {
+        let measures = self.dom.as_mut().map_or(0, |dom| {
+            if dom.open == 0 {
+                dom.trace_ops = 0;
+            }
             dom.open += 1;
-        }
+            dom.measures.len()
+        });
         let status = unsafe {
             attach(rt, Some(dom_host), me.cast());
             let status = call(rt);
@@ -1562,6 +1618,7 @@ impl FrogletWorld {
         };
         if let Some(dom) = self.dom.as_mut() {
             dom.open -= 1;
+            dom.measures.truncate(measures);
         }
         self.forget_unnamed();
         self.stats.time += started.elapsed();
@@ -2749,6 +2806,74 @@ mod tests {
             let at: f64 = written.parse().unwrap();
             assert!(at >= due && at - due < 0.0011, "{due:?} written {written}");
         }
+    }
+
+    #[test]
+    fn a_marks_empty_detail_is_none() {
+        assert_eq!(trace_detail(""), None);
+        assert_eq!(trace_detail("cart"), Some("cart"));
+    }
+
+    #[test]
+    fn trace_marks_measures_and_reports_are_bounded_and_end_with_their_call() {
+        let mut w = world(PAGE);
+        // The black box is off in the tests (no engine): every call succeeds and does nothing.
+        assert_eq!(ask(&mut w, 180, 0, 0, 0, t("cart loaded"), t("3 items")).0, 0);
+        assert_eq!(ask(&mut w, 180, 0, 0, 0, None, None).0, 0);
+        assert_eq!(ask(&mut w, 183, 0, 0, 0, t("the button does not answer"), None), (0, 0, None, vec![]));
+        // An end without a begin ends nothing.
+        assert_eq!(ask(&mut w, 182, 0, 0, 0, None, None).0, 0);
+        assert_eq!(w.dom().measures.len(), 0);
+        let long = "é".repeat(5000);
+        for _ in 0..MAX_TRACE_MEASURES {
+            assert_eq!(ask(&mut w, 181, 0, 0, 0, Some(long.as_bytes()), None).0, 0);
+        }
+        let (status, _, why, _) = ask(&mut w, 181, 0, 0, 0, t("one too many"), None);
+        assert_eq!(status, 3, "{why:?}");
+        assert_eq!(w.dom().measures.len(), MAX_TRACE_MEASURES);
+        assert_eq!(ask(&mut w, 182, 0, 0, 0, None, None).0, 0);
+        assert_eq!(w.dom().measures.len(), MAX_TRACE_MEASURES - 1);
+        w.dom().measures.clear();
+        // What a call into the logic left open ends when it returns; what was open before it stays.
+        assert_eq!(ask(&mut w, 181, 0, 0, 0, t("outer"), None).0, 0);
+        let me: *mut FrogletWorld = &mut w;
+        let status = w.with_page(|_| {
+            // SAFETY: the world, used only through `me` during the call, as dom_host does.
+            let w = unsafe { &mut *me };
+            ask(w, 181, 0, 0, 0, t("left open"), None);
+            ask(w, 181, 0, 0, 0, t("left open too"), None);
+            assert_eq!(w.dom().measures.len(), 3);
+            0
+        });
+        assert_eq!(status, 0);
+        assert_eq!(w.dom().measures.len(), 1, "the two the call left open were ended");
+    }
+
+    #[test]
+    fn a_call_into_the_logic_has_a_budget_of_trace_calls_and_the_next_call_a_new_one() {
+        let mut w = world(PAGE);
+        let me: *mut FrogletWorld = &mut w;
+        w.with_page(|_| {
+            // SAFETY: the world, used only through `me` during the call, as dom_host does.
+            let w = unsafe { &mut *me };
+            for _ in 0..MAX_TRACE_OPS {
+                assert_eq!(ask(w, 180, 0, 0, 0, t("mark"), None).0, 0);
+            }
+            assert!(!w.trace_budget(), "past the budget");
+            // A measure past the budget records nothing, and its end still pairs with it.
+            assert_eq!(ask(w, 181, 0, 0, 0, t("late"), None).0, 0);
+            assert_eq!(w.dom().measures.len(), 1);
+            assert_eq!(ask(w, 182, 0, 0, 0, None, None).0, 0);
+            assert_eq!(w.dom().measures.len(), 0);
+            0
+        });
+        w.with_page(|_| {
+            // SAFETY: as above.
+            let w = unsafe { &mut *me };
+            assert!(w.trace_budget(), "a new call, a new budget");
+            assert_eq!(w.dom().trace_ops, 1);
+            0
+        });
     }
 
     /// The library lets go of a function once nothing on the host names it: a timer fired or cleared, a listener

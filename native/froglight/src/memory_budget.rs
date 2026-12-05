@@ -11,8 +11,9 @@
 //!
 //! Past the soft limit only the script heap gives back. The GPU's stores (glyphs, image textures, shadows, targets)
 //! wait until the budget itself is passed or the system is pressed: Direct3D 11's driver keeps the memory of textures
-//! given back, and takes more to make them again (no `IDXGIDevice3::Trim` in the engine yet). So do the fetched
-//! images' bytes: an `<img>` compiled again no longer finds its source once they are gone.
+//! given back, and takes more to make them again. So do the fetched images' bytes: an `<img>` compiled again no longer
+//! finds its source once they are gone. A pass that gave a GPU store back says so (`Hold::gpu_given_back`): the loop
+//! then asks the engine to hand the driver's memory back (`engine_trim_gpu_memory`, `IDXGIDevice3::Trim` on D3D11).
 
 use std::cell::RefCell;
 
@@ -31,6 +32,8 @@ pub struct Hold<'h, 'e> {
     pub renderer: &'h mut Renderer,
     /// (`heap_stats` asks the bridge, which takes it mutably.)
     pub world: RefCell<Option<&'h mut JsBridge>>,
+    /// Set by a release that gave back a store living on the GPU (glyphs, images, shadows, targets).
+    pub gpu_given_back: bool,
 }
 
 impl Holder for Hold<'_, '_> {
@@ -46,6 +49,22 @@ impl Holder for Hold<'_, '_> {
     }
 
     fn release(&mut self, kind: Kind, max: u64, pressed: bool) -> u64 {
+        let given = self.release_kind(kind, max, pressed);
+        if gives_gpu_back(kind, given) {
+            self.gpu_given_back = true;
+        }
+        given
+    }
+}
+
+/// Whether a release of `given` bytes of `kind` gave back something the GPU's driver may keep memory for: textures of
+/// glyphs, images, shadows, layer targets (the images' count holds the fetched bytes too: a trim then finds little).
+pub fn gives_gpu_back(kind: Kind, given: u64) -> bool {
+    given > 0 && matches!(kind, Kind::Glyphs | Kind::Images | Kind::Shadows | Kind::Gpu)
+}
+
+impl Hold<'_, '_> {
+    fn release_kind(&mut self, kind: Kind, max: u64, pressed: bool) -> u64 {
         // What lives on the GPU is given back only when pressed (past the budget, the system's pressure): under it,
         // Direct3D 11's driver kept what was given back and took more to make it again (scalpel at 160 MB: 42 -> 64 MB of
         // write-combined memory, private bytes as much higher than without a budget).
@@ -105,6 +124,18 @@ pub fn heap_used(json: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use lilyframe_host::memory::Kind;
+
+    #[test]
+    fn only_a_gpu_store_given_back_asks_for_a_gpu_trim() {
+        for kind in [Kind::Glyphs, Kind::Images, Kind::Shadows, Kind::Gpu] {
+            assert!(super::gives_gpu_back(kind, 1), "{kind:?}");
+            assert!(!super::gives_gpu_back(kind, 0), "{kind:?} gave nothing");
+        }
+        assert!(!super::gives_gpu_back(Kind::Js, 1 << 20));
+        assert!(!super::gives_gpu_back(Kind::Styles, 1 << 20));
+    }
+
     #[test]
     fn the_heaps_used_are_summed() {
         let json = r#"{"engine":"v8","worlds":[{"world":1,"label":"page","heap":{"total":900,"used":600,"limit":5},"spaces":[{"name":"old","used":500},{"name":"new","used":100}]},{"world":2,"heap" : {"used" : 40,"total":50}}]}"#;

@@ -1607,6 +1607,24 @@ fn trace(stage: &str) {
     }
 }
 
+/// The GPU memory the driver and the engine keep for the process handed back (engine_trim_gpu_memory), between two
+/// frames: after a memory budget's pass gave textures back, and at rest once the layer targets went. An engine without
+/// the export does nothing; FROGLIGHT_GPU_TRIM=0 neither (to compare). FROG_TRACE_MEMORY=1 says what it gave back.
+fn trim_gpu(e: &engine::Engine, window: i32) {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("FROGLIGHT_GPU_TRIM").is_some_and(|v| v == "0")) {
+        return;
+    }
+    let Some(trim) = e.optional.engine_trim_gpu_memory else { return };
+    let trace = std::env::var_os("FROG_TRACE_MEMORY").is_some();
+    let before = trace.then(sys::memory);
+    // SAFETY: the engine's export, called on the loop's thread between two frames with the loop's own window.
+    let answer = unsafe { trim(window) };
+    if let Some((_, private)) = before {
+        eprintln!("memory: gpu trim {answer}, private {} -> {}", sys::mb(private), sys::mb(sys::memory().1));
+    }
+}
+
 fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> Result<(), String> {
     let started = Instant::now();
     // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
@@ -1879,6 +1897,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             )
         })
         .unwrap_or_default();
+    // The project's `blackbox on|off [hitch <ms>]` line: before the page records anything of its own.
+    if let Some(b) = modules.blackbox {
+        lilyframe_host::blackbox::configure(Some(b.enabled), b.hitch_ms.unwrap_or(0.0));
+    }
     let bridge_listed = js::choose(&modules);
     // What the page's scripts may do beyond the DOM (the capabilities, lilyframe-host's grants.rs): the command line's
     // --grant, and what the project's manifest asks for once the user approved it at its first start (asked then; a run
@@ -3076,6 +3098,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     view: &mut view,
                     renderer: &mut renderer,
                     world: std::cell::RefCell::new(world.as_mut()),
+                    gpu_given_back: false,
                 };
                 if update {
                     memory_updated = now;
@@ -3083,6 +3106,11 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 }
                 if budget.due() {
                     budget.govern(&mut hold);
+                }
+                // Textures given back: the driver's memory for them too (Direct3D 11 kept it, and the pass made the
+                // process grow).
+                if hold.gpu_given_back {
+                    trim_gpu(e, window);
                 }
             }
         }
@@ -3175,6 +3203,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 }
                 renderer.release(e);
                 list = DrawList::new();
+                // (The layer targets just released, and the textures a gesture made: the driver's memory for them.)
+                trim_gpu(e, window);
                 if let Some(trim_ws) = e.optional.engine_trim_working_set {
                     unsafe { trim_ws() };
                 }
