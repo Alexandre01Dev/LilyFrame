@@ -425,8 +425,18 @@ fun sinceInner(pane: Int): List<Node> {
     return out;
 }
 
-fun tableLine(line: mv.TableLine, all: Bool, compact: Bool): Node {
+fun tableLine(line: mv.TableLine, all: Bool, compact: Bool, ram: Bool): Node {
     var cells: List<Node> = [];
+    if (ram) {
+        // (Windows: what is in RAM now beside the commit charge, the total.)
+        const now = line.ram;
+        if (now == null) {
+            cells.add(<td class={s.td(num: true, faint: true, all: all)}>–</td>);
+        } else {
+            const known: Float = now;
+            cells.add(<td class={s.td(num: true, all: all)}>{mb(known)}</td>);
+        }
+    }
     var i = 3;
     for (x in line.values) {
         if (x < 0.5) {
@@ -444,7 +454,8 @@ fun tableInner(pane: Int): List<Node> {
     var out: List<Node> = [];
     const t = m.cardsOf(pane);
     const found = t.table;
-    if ((t.measure ?? "") != "memory" || !(t.tables ?? false) || found == null) { return out; }
+    const measure = t.measure ?? "";
+    if ((measure != "memory" && measure != "ram") || !(t.tables ?? false) || found == null) { return out; }
     const table: mv.RoleTable = found;
     const compact = m.placeOf(pane).compact;
     var heads: List<Node> = [];
@@ -454,10 +465,12 @@ fun tableInner(pane: Int): List<Node> {
         column += 1;
     }
     var lines: List<Node> = [];
-    for (r in table.rows) { lines.add(tableLine(r, false, compact)); }
-    lines.add(tableLine(table.all, true, compact));
+    for (r in table.rows) { lines.add(tableLine(r, false, compact, table.ram)); }
+    lines.add(tableLine(table.all, true, compact, table.ram));
+    var ramHead: List<Node> = [];
+    if (table.ram) { ramHead.add(<th class={s.th}>{m.tr("in RAM now")}</th>); }
     out.add(<div class={s.cardTitle(compact: compact)}>{m.tr("By role and group")}<span class={s.sub}>MB</span></div>);
-    out.add(<div class={s.cardBody(compact: compact)}><table class={s.table(compact: compact)}><tbody><tr class={s.tr}><th class={s.th(alignLeft: true)}>{m.tr("role")}</th><th class={s.th}>×</th><th class={s.th}>{m.tr("total")}</th>{heads}</tr>{lines}</tbody></table></div>);
+    out.add(<div class={s.cardBody(compact: compact)}><table class={s.table(compact: compact)}><tbody><tr class={s.tr}><th class={s.th(alignLeft: true)}>{m.tr("role")}</th><th class={s.th}>×</th><th class={s.th}>{m.tr("total")}</th>{ramHead}{heads}</tr>{lines}</tbody></table></div>);
     return out;
 }
 

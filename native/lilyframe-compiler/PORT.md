@@ -406,7 +406,7 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   sheet's `… > mprescripts ~ :nth-child(even)` was tried on every element).
 - Fonts: a WOFF decodes to at most 30 MiB and 100 times its file (`woff::decoded_limit`), `zlib` stops at its limit,
   the cache keeps 256 MiB (`woff::trim_cache`, the fonts used longest ago out first; the C#'s Woff.TrimCache), a
-  format 12 cmap is looked up by halving (`truetype::CharacterMap`, the same in lilyframe-host and lilyframe-svg).
+  format 12 cmap is looked up by halving (`CharacterMap` of native/lilyframe-truetype, the reader lilyframe-host and lilyframe-svg share).
 - Measured on a thread of 1 MiB (`examples/depth_probe`): 100,000 nested divs compile in 3.6 s, restyle and write in
   15.6 s; spans 21.9 s; tables (500,000 nodes) 70 s; lists 89 s; svg 1.8 s. MathML stays slow past the parser's depth
   (10,000 nested mrow: 119 s, its rows' children checked again at each level): open.

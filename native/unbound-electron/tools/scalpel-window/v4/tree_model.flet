@@ -49,7 +49,9 @@ export fun groupOf(category: String): String {
     for (word in graphics) {
         if (c.contains(word)) { return "graphics"; }
     }
-    if (c.startsWith("CG ") || c == "GPU dedicated memory" || c == "GPU shared memory") { return "graphics"; }
+    if (c.startsWith("CG ") || c == "GPU dedicated memory" || c == "GPU shared memory" || c == "GPU memory (committed)") { return "graphics"; }
+    // (Windows' GPU memory a process references, others' shared allocations included: clean, so never counted.)
+    if (c.startsWith("GPU dedicated memory referenced") || c.startsWith("GPU shared memory referenced")) { return "graphics"; }
     if (c.startsWith("__") || c.contains("dyld") || c == "OS Alloc Once" || c == "Kernel Alloc Once" || c == "library data") {
         return "code";
     }
@@ -417,6 +419,7 @@ fun intF(v: Int?): Float? {
 export fun valueOf(measure: String, p: SampleProcess): Float? {
     if (measure == "memory") { return Float(p.footprint); }
     if (measure == "vram") { return Float(vramOf(p)); }
+    if (measure == "ram") { return intF(p.ram); }
     const found = p.hardware;
     if (found == null) { return null; }
     const h: Hardware = found;
@@ -499,7 +502,7 @@ fun bytesText(v: Int?): String { return hw.bytesText(intF(v)); }
 
 /// What a process's line says beside its value.
 export fun noteOf(measure: String, p: SampleProcess, dict: Map<String, String>): String {
-    if (measure == "vram") { return ""; }
+    if (measure == "vram" || measure == "ram") { return ""; }
     const found = p.hardware;
     if (found == null) { return tr(dict, "not measured"); }
     const h: Hardware = found;
@@ -957,7 +960,7 @@ export fun seriesOf(kept: History, measure: String, n: TreeNode): List<Float?> {
 
 /// Below what span a measure's graph stays flat rather than make noise look like a climb (v1's SPAN).
 fun spanOf(measure: String): Float {
-    if (measure == "memory" || measure == "vram") { return hw.MIB(); }
+    if (measure == "memory" || measure == "vram" || measure == "ram") { return hw.MIB(); }
     if (measure == "threads") { return 2.0; }
     if (measure == "cpu") { return 0.05; }
     if (measure == "gpu") { return 0.02; }
@@ -987,7 +990,7 @@ export fun sparkOf(measure: String, series: List<Float?>): Spark? {
         if (v < min) { min = v; }
     }
     var low = 0.0;
-    if (measure == "memory" || measure == "vram" || measure == "threads") { low = min; }
+    if (measure == "memory" || measure == "vram" || measure == "ram" || measure == "threads") { low = min; }
     var span = max - low;
     if (spanOf(measure) > span) { span = spanOf(measure); }
     if (span == 0.0) { span = 1.0; }
@@ -1064,10 +1067,29 @@ export fun hardwareSummary(sample: Sample?): HardwareSummary? {
 
 // ---- One sample summarized (scalpel.cjs's summarize, for one sample: its medians are its values). ----
 
-export record RoleSummary { role: String, count: Int, footprint: Float, groups: Map<String, Float> }
-export record Summary { processes: Int, footprint: Float, groups: Map<String, Float>, roles: List<RoleSummary> }
+export record RoleSummary { role: String, count: Int, footprint: Float, groups: Map<String, Float>, ram: Float? }
+export record Summary {
+    processes: Int, footprint: Float, groups: Map<String, Float>, roles: List<RoleSummary>, ram: Float?
+}
 
-/// A sample in MB: the whole tree's footprint and each group of it; each role's count, footprint and groups.
+/// What of processes is in RAM now, in MB: the sum of their private working sets, null when none says it.
+fun ramOf(processes: List<SampleProcess>): Float? {
+    var sum = 0;
+    var told = false;
+    for (p in processes) {
+        const r = p.ram;
+        if (r != null) {
+            const bytes: Int = r;
+            sum += bytes;
+            told = true;
+        }
+    }
+    if (!told) { return null; }
+    return MB(Float(sum));
+}
+
+/// A sample in MB: the whole tree's footprint and each group of it; each role's count, footprint and groups; what of
+/// the tree and of each role is in RAM now (null where the system does not say it).
 export fun summarize(sample: Sample): Summary {
     var footprint = 0;
     var groups: Map<String, Float> = {};
@@ -1087,9 +1109,10 @@ export fun summarize(sample: Sample): Summary {
             for (p in r.processes) { sum += p.groups.get(g.key, 0); }
             rg[g.key] = MB(Float(sum));
         }
-        roles.add(RoleSummary(role: r.role, count: r.processes.length, footprint: MB(Float(fp)), groups: rg));
+        roles.add(RoleSummary(role: r.role, count: r.processes.length, footprint: MB(Float(fp)), groups: rg, ram: ramOf(r.processes)));
     }
-    return Summary(processes: sample.processes.length, footprint: MB(Float(footprint)), groups: groups, roles: roles);
+    return Summary(processes: sample.processes.length, footprint: MB(Float(footprint)), groups: groups, roles: roles,
+        ram: ramOf(sample.processes));
 }
 
 /// A summary's groups, each with its MB and share, in GROUPS' order (so that a group keeps its colour).
@@ -1106,7 +1129,8 @@ export fun groupsOf(r: Summary, dict: Map<String, String>): List<Group> {
     return out;
 }
 
-/// The role table: a row per role (biggest first), a column per group of half a MB or more, the whole tree last.
+/// The role table: a row per role (biggest first), a column per group of half a MB or more, the whole tree last; what
+/// is in RAM now beside each total where the system says it (`ram`).
 export fun roleTable(r: Summary, dict: Map<String, String>): RoleTable {
     var used: List<GroupDef> = [];
     for (g in GROUPS()) {
@@ -1127,11 +1151,12 @@ export fun roleTable(r: Summary, dict: Map<String, String>): RoleTable {
         const v = roles[k];
         var values: List<Float> = [];
         for (g in used) { values.add(v.groups.get(g.key, 0.0)); }
-        rows.add(TableLine(role: v.role, count: v.count, total: v.footprint, values: values));
+        rows.add(TableLine(role: v.role, count: v.count, total: v.footprint, values: values, ram: v.ram));
     }
     var all: List<Float> = [];
     for (g in used) { all.add(r.groups.get(g.key, 0.0)); }
-    return RoleTable(groups: heads, rows: rows, all: TableLine(role: tr(dict, "all"), count: r.processes, total: r.footprint, values: all));
+    return RoleTable(groups: heads, rows: rows, all: TableLine(role: tr(dict, "all"), count: r.processes, total: r.footprint, values: all, ram: r.ram),
+        ram: r.ram != null);
 }
 
 /// What changed since the mark, by group (the tree's `since`): `at` the mark's time, said.

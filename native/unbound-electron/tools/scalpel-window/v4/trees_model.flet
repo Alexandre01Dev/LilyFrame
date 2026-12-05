@@ -34,16 +34,20 @@ export record TreeInfo {
 }
 
 /// What the system read of a process's memory for the list (std.system's `Memory`): its footprint and, for the
-/// processes asked, what of it is the GPU's, in bytes.
-export record Memory { pid: Int, footprint: Int, gpu: Int? }
+/// processes asked, what of it is the GPU's, and on Windows its private working set (what of it is in RAM now), in
+/// bytes.
+export record Memory { pid: Int, footprint: Int, gpu: Int?, resident: Int? }
 
 /// The trees' memory as the model keeps it (v1's `state.memory`): each process's footprint and the GPU's part of it in
 /// the GPU processes read, in bytes by pid, when it came (`at`, ms since 1970) and when the GPU's parts were all read
-/// (`gpuAt`).
-export record MemoryState { footprint: Map<Int, Int>, gpu: Map<Int, Int>, at: Int, gpuAt: Int }
+/// (`gpuAt`), and the private working sets read (Windows'; none elsewhere).
+export record MemoryState {
+    footprint: Map<Int, Int>, gpu: Map<Int, Int>, at: Int, gpuAt: Int, resident: Map<Int, Int>
+}
 
-/// A tree's memory (v1's memoryOf): its footprint, what of it is the GPU's, the rest, in bytes.
-export record TreeMemory { total: Int, gpu: Int, ram: Int }
+/// A tree's memory (v1's memoryOf): its footprint, what of it is the GPU's, the rest, and what of it is in RAM now
+/// (the sum of its processes' private working sets; null where the system does not say it), in bytes.
+export record TreeMemory { total: Int, gpu: Int, ram: Int, inRam: Int? }
 
 /// A process's figure (a pid and a number): ps's %CPU for withCpu.
 export record PidValue { pid: Int, value: Float }
@@ -806,14 +810,30 @@ export fun memoryOf(t: TreeInfo, memory: MemoryState?): TreeMemory? {
     var gpu = 0;
     for (pid in t.gpuPids) { gpu += m.gpu.get(pid, 0); }
     if (gpu > total) { gpu = total; }
-    return TreeMemory(total: total, gpu: gpu, ram: total - gpu);
+    var inRam: Int? = null;
+    var resident = 0;
+    var told = false;
+    for (pid in t.pids) {
+        if (m.resident.containsKey(pid)) {
+            told = true;
+            resident += m.resident[pid];
+        }
+    }
+    if (told) { inRam = resident; }
+    return TreeMemory(total: total, gpu: gpu, ram: total - gpu, inRam: inRam);
 }
 
-/// What the list sorts a tree by: its memory without the GPU's once read, its RSS until then.
+/// What the list sorts a tree by: what of it is in RAM now where the system says it, else its memory without the
+/// GPU's once read, its RSS until then.
 fun sizeOf(t: TreeInfo, memory: MemoryState?): Int {
     const m = memoryOf(t, memory);
     if (m != null) {
         const known: TreeMemory = m;
+        const inRam = known.inRam;
+        if (inRam != null) {
+            const bytes: Int = inRam;
+            return bytes;
+        }
         return known.ram;
     }
     return t.rss;

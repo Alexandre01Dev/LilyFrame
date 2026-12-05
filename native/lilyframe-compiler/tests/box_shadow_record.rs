@@ -4,19 +4,9 @@ use lilyframe_compiler::compiler::{compile, CompileOptions};
 use lilyframe_compiler::record::{prop, record};
 use std::collections::HashMap;
 
-fn prop_of(record: &[u8], tag: u16) -> Option<Vec<u8>> {
-    let count = u16::from_le_bytes([record[0], record[1]]) as usize;
-    let mut at = 2;
-    for _ in 0..count {
-        let t = u16::from_le_bytes([record[at], record[at + 1]]);
-        let length = i32::from_le_bytes(record[at + 2..at + 6].try_into().unwrap()) as usize;
-        if t == tag {
-            return Some(record[at + 6..at + 6 + length].to_vec());
-        }
-        at += 6 + length;
-    }
-    None
-}
+#[path = "support/nodes.rs"]
+mod nodes;
+use nodes::prop_of;
 
 fn expected() -> Vec<u8> {
     let mut b = vec![2u8];

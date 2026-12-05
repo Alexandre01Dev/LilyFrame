@@ -10,7 +10,6 @@ use crate::ui::*;
 use crate::validity::WIDE_KEYWORDS;
 use crate::values::{border_width, px, resolve_math};
 use std::collections::HashSet;
-use std::sync::OnceLock;
 
 /// Paint properties: carried to the core's style for the host to draw, or reported as not drawn.
 pub const PAINT: &[&str] = &[
@@ -1750,11 +1749,6 @@ pub fn split_top_level(value: &str, separator: char) -> Vec<String> {
     parts
 }
 
-/// `Math.Round(x, 4)`: scaled, rounded half to even, scaled back.
-fn round4(x: f64) -> f64 {
-    (x * 10000.0).round_ties_even() / 10000.0
-}
-
 /// inset() whose percentages leave no width or no height, or a polygon whose points are all the same (the C# host's
 /// `EmptyClipPath`, 9f85adda).
 fn empty_clip_path(value: &str) -> bool {
@@ -1790,85 +1784,9 @@ fn empty_clip_path(value: &str) -> bool {
 }
 
 /// A CSS colour (lower case) as straight 0xRRGGBBAA: a named or system colour, hex, and every CSS Color 4 and 5
-/// function (`css_color.rs`); Some(None) for currentcolor.
+/// function (`css_color.rs`, within its bounds); Some(None) for currentcolor.
 pub fn try_color(value: &str) -> Option<Option<u32>> {
-    let value = value.trim();
-    if value == "currentcolor" {
-        return Some(None);
-    }
-    let color = crate::css_color::try_parse(value, &simple)?;
-    Some(Some(crate::css_color::pack(color)))
-}
-
-/// A colour without a function: hex, a named or system colour, transparent (straight 0xRRGGBBAA).
-fn simple(value: &str) -> Option<u32> {
-    if let Some(digits) = value.strip_prefix('#') {
-        if !matches!(digits.len(), 3 | 4 | 6 | 8) || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return None;
-        }
-        let digits: String = if digits.len() <= 4 { digits.chars().flat_map(|c| [c, c]).collect() } else { digits.to_string() };
-        let channel_at = |i: usize| u8::from_str_radix(&digits[i * 2..i * 2 + 2], 16).unwrap();
-        let alpha = if digits.len() == 8 { channel_at(3) as f64 / 255.0 } else { 1.0 };
-        return Some(pack(channel_at(0), channel_at(1), channel_at(2), round4(alpha)));
-    }
-    named_colors().get(value).copied()
-}
-
-/// `(byte)Math.Clamp(Math.Round(value, MidpointRounding.AwayFromZero), 0, 255)`.
-fn channel(value: f64) -> u8 {
-    value.round().clamp(0.0, 255.0) as u8
-}
-
-fn pack(r: u8, g: u8, b: u8, alpha: f64) -> u32 {
-    (r as u32) << 24 | (g as u32) << 16 | (b as u32) << 8 | channel(alpha * 255.0) as u32
-}
-
-const NAMED_TABLE: &str = "aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 \
-black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 \
-cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc \
-crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 \
-darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f \
-darkorange ff8c00 darkorchid 9932cc darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f \
-darkslateblue 483d8b darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 \
-deeppink ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 \
-floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 \
-goldenrod daa520 gray 808080 green 008000 greenyellow adff2f grey 808080 honeydew f0fff0 hotpink ff69b4 \
-indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa lavenderblush fff0f5 \
-lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff \
-lightgoldenrodyellow fafad2 lightgray d3d3d3 lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 \
-lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 \
-lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff \
-maroon 800000 mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db \
-mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc \
-mediumvioletred c71585 midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 \
-navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orange ffa500 \
-orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee \
-palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd \
-powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 rosybrown bc8f8f royalblue 4169e1 \
-saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee sienna a0522d \
-silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa \
-springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 \
-turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 \
-yellowgreen 9acd32 \
-canvas ffffff canvastext 000000 linktext 0000ee visitedtext 551a8b activetext ff0000 buttonface efefef \
-buttontext 000000 buttonborder 767676 field ffffff fieldtext 000000 highlight 3399ff highlighttext ffffff \
-selecteditem 3399ff selecteditemtext ffffff mark ffff00 marktext 000000 graytext 6d6d6d accentcolor 0075ff \
-accentcolortext ffffff -webkit-link 0000ee";
-
-/// CSS Color 4's named colours, and the system colours as Chromium has them in a light page.
-fn named_colors() -> &'static std::collections::HashMap<&'static str, u32> {
-    static TABLE: OnceLock<std::collections::HashMap<&'static str, u32>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let words: Vec<&str> = NAMED_TABLE.split(' ').filter(|w| !w.is_empty()).collect();
-        let mut colors = std::collections::HashMap::new();
-        colors.insert("transparent", 0u32);
-        let mut i = 0;
-        while i + 1 < words.len() {
-            colors.insert(words[i], u32::from_str_radix(words[i + 1], 16).unwrap() << 8 | 0xFF);
-            i += 2;
-        }
-        colors
-    })
+    lilyframe_css_color::try_color(value, crate::css_color::LIMITS)
 }
 
 #[cfg(test)]

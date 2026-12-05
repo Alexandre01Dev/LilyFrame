@@ -358,7 +358,8 @@ fun toolsFrom(v: View): List<Tool> {
             piece(t, "save", "", false);
             piece(t, "gap", "", false);
             seg(t, tree.pivot ?? "", tree.measure ?? "");
-            if ((tree.measure ?? "") == "memory") { tool(t, "t", tr("Tables"), tree.tables ?? false, false); }
+            const tabled = tree.measure ?? "";
+            if (tabled == "memory" || tabled == "ram") { tool(t, "t", tr("Tables"), tree.tables ?? false, false); }
             return t;
         }
     }

@@ -961,7 +961,7 @@ fun testRatesKeepAPidOnce() {
 
 fun testMeasuresAreScalpelsTabsInOrder() {
     const all = hw.MEASURES();
-    eqi(all.length, 8);
+    eqi(all.length, 9);
     eq(all[0].key, "memory");
     eq(all[0].label, "Memory");
     eq(all[0].unit, "MB");
@@ -1053,7 +1053,26 @@ fun testTheMemoryMeasureSaysEachSystemsOwnCharge() {
     eq(hw.aboutOn("memory", mac, ""), mac);
     eq(hw.aboutOn("memory", mac, "macos"), mac);
     assert(hw.aboutOn("memory", mac, "windows").startsWith("Commit charge, in MB"), "windows");
-    assert(hw.aboutOn("memory", mac, "windows").contains("private working set"), "windows: not Task Manager's column");
+    assert(hw.aboutOn("memory", mac, "windows").contains("In RAM now (Task Manager's Memory column)"), "windows: beside In RAM now");
     assert(hw.aboutOn("memory", mac, "linux").startsWith("Private memory, in MB"), "linux");
     eq(hw.aboutOn("cpu", "the CPU", "windows"), "the CPU");
+}
+
+/// What is in RAM now is a measure of Windows only: its tab first there, none elsewhere; the commit charge's tab is
+/// named Committed beside it, and its figures are MB as memory's.
+fun testInRamNowIsWindowsFirstTab() {
+    const win = hw.measureKeysOn("windows");
+    eq(win[0], "ram");
+    eq(win[1], "memory");
+    eqi(win.length, 9);
+    const mac = hw.measureKeysOn("");
+    eq(mac[0], "memory");
+    eqi(mac.length, 8);
+    assert(!mac.contains("ram"), "no ram on macOS");
+    assert(!hw.measureKeysOn("linux").contains("ram"), "no ram on Linux");
+    eq(hw.labelOn("memory", "Memory", "windows"), "Committed");
+    eq(hw.labelOn("memory", "Memory", ""), "Memory");
+    eq(hw.labelOn("ram", "In RAM now", "windows"), "In RAM now");
+    eq(hw.format("ram", 52428800.0), "50.0");
+    assert(hw.MEASURES()[8].about.contains("Task Manager's Memory column"), "says Task Manager's column");
 }

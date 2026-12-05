@@ -12,6 +12,7 @@
 //! - Only `REALM_PAGE` (`REALM_MAIN` in `trust.rs`) with `capability plugin` may invoke `plugin.*`; iframes and workers
 //!   receive nothing.
 
+use crate::jsbridge::os;
 use crate::json;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -362,74 +363,4 @@ pub fn take_events() -> Option<String> {
         }
     }
     if batches.is_empty() { None } else { Some(format!("[{}]", batches.join(","))) }
-}
-
-#[cfg(windows)]
-mod os {
-    use std::ffi::c_void;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryW(name: *const u16) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-    }
-
-    pub fn open(path: &std::path::Path) -> Result<*mut c_void, String> {
-        use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // SAFETY: NUL-terminated UTF-16 path.
-        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
-        if module.is_null() { Err(format!("cannot load {}", path.display())) } else { Ok(module) }
-    }
-
-    pub fn symbol(module: *mut c_void, name: &[u8]) -> Option<*mut c_void> {
-        // SAFETY: valid module handle and NUL-terminated symbol name.
-        let p = unsafe { GetProcAddress(module, name.as_ptr()) };
-        (!p.is_null()).then_some(p)
-    }
-}
-
-#[cfg(unix)]
-mod os {
-    use std::ffi::{CStr, CString, c_char, c_int, c_void};
-    unsafe extern "C" {
-        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-        fn dlerror() -> *const c_char;
-    }
-    const RTLD_NOW: c_int = 0x2;
-    #[cfg(target_os = "macos")]
-    const RTLD_LOCAL: c_int = 0x4;
-    #[cfg(not(target_os = "macos"))]
-    const RTLD_LOCAL: c_int = 0;
-
-    pub fn open(path: &std::path::Path) -> Result<*mut c_void, String> {
-        use std::os::unix::ffi::OsStrExt;
-        let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("bad path {}", path.display()))?;
-        // SAFETY: NUL-terminated path; plugin remains loaded for process lifetime.
-        unsafe {
-            let handle = dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL);
-            if handle.is_null() {
-                let why = dlerror();
-                let why = if why.is_null() { String::new() } else { CStr::from_ptr(why).to_string_lossy().into_owned() };
-                return Err(format!("cannot load {}: {why}", path.display()));
-            }
-            Ok(handle)
-        }
-    }
-
-    pub fn symbol(handle: *mut c_void, name: &[u8]) -> Option<*mut c_void> {
-        // SAFETY: valid library handle and NUL-terminated symbol name.
-        let p = unsafe { dlsym(handle, name.as_ptr() as *const c_char) };
-        (!p.is_null()).then_some(p)
-    }
-}
-
-#[cfg(not(any(windows, unix)))]
-mod os {
-    pub fn open(path: &std::path::Path) -> Result<*mut std::ffi::c_void, String> {
-        Err(format!("cannot load {} on this platform", path.display()))
-    }
-    pub fn symbol(_: *mut std::ffi::c_void, _: &[u8]) -> Option<*mut std::ffi::c_void> {
-        None
-    }
 }

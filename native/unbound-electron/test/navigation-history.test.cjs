@@ -13,7 +13,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
-const { froglightPath, enginePath, bridgePath } = require('../lib/froglight.cjs');
+const { built } = require('./helpers.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const REGISTER = path.join(ROOT, 'lib', 'register.cjs');
@@ -80,14 +80,6 @@ test("navigationHistory has Electron's methods, answering about a history of one
   assert.deepEqual(out.window, expected);
   assert.deepEqual(out.view, expected);
 });
-
-const built = (() => {
-  try {
-    return !!(froglightPath() && enginePath() && bridgePath());
-  } catch {
-    return false;
-  }
-})();
 
 test("a view redirected on its first navigation loads its page though did-navigate reads navigationHistory and listeners throw, as Claude's signed-out view", { skip: !built && 'FrogLight, the engine or the JS bridge is not built', timeout: 90000 }, async () => {
   const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(__dirname, 'fixtures', 'navigation-history')], {

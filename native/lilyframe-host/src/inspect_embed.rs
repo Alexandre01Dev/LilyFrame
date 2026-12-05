@@ -120,24 +120,29 @@ struct WindowUi {
 
 impl Drop for WindowUi {
     fn drop(&mut self) {
-        // Its link closed, its FrogLight ends: reaped on a thread, killed if it is still there after 3 s.
-        if let Some(mut child) = self.child.take() {
-            std::thread::spawn(move || {
-                let until = Instant::now() + Duration::from_secs(3);
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(_)) | Err(_) => return,
-                        Ok(None) if Instant::now() >= until => {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return;
-                        }
-                        Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                    }
-                }
-            });
+        if let Some(child) = self.child.take() {
+            end_window(child);
         }
     }
+}
+
+/// An inspector window's FrogLight, its link closed, ends: reaped on a thread, killed if it is still there after 3 s.
+/// FrogLight's own inspector window ends so too.
+pub fn end_window(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if Instant::now() >= until => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    });
 }
 
 /// A host for an application that draws no text of its own: the overlay's tag is left out.

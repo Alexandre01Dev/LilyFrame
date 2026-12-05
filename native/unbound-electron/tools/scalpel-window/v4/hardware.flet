@@ -30,17 +30,39 @@ export fun MEASURES(): List<MeasureDef> {
         MeasureDef(key: "energy", label: "Energy", unit: "W", about: "The power each process's CPU work drew over the last second, in watts, as macOS estimates it. The GPU and the screen are not in it."),
         MeasureDef(key: "disk", label: "Disk", unit: "per s", about: "Bytes read from and written to storage per second, over the last second: real disk work, not reads the cache answered."),
         MeasureDef(key: "network", label: "Network", unit: "per s", about: "Bytes received and sent per second on each process's sockets that are open now."),
-        MeasureDef(key: "threads", label: "Threads", unit: "threads", about: "How many threads each process has: a count, not a load. Running: how many were on a core at that instant.")
+        MeasureDef(key: "threads", label: "Threads", unit: "threads", about: "How many threads each process has: a count, not a load. Running: how many were on a core at that instant."),
+        MeasureDef(key: "ram", label: "In RAM now", unit: "MB", about: "Private working set, in MB: each process's private pages in RAM at this instant. Task Manager's Memory column. Windows moves pages out of RAM when it needs room, or when a process trims itself, so this goes down without anything being freed; what the process holds is under Committed.")
     ];
     return all;
+}
+
+/// The measures a system's figures have, in their tabs' order: what is in RAM now first on Windows, where std.system
+/// reads it; not elsewhere.
+export fun measureKeysOn(system: String): List<String> {
+    var out: List<String> = [];
+    if (system == "windows") { out.add("ram"); }
+    for (m in MEASURES()) {
+        if (m.key != "ram") { out.add(m.key); }
+    }
+    return out;
+}
+
+/// A measure's tab on the system its figures come from: on Windows, memory is the commit charge, beside what is in
+/// RAM now.
+export fun labelOn(key: String, label: String, system: String): String {
+    if (key == "memory" && system == "windows") { return "Committed"; }
+    return label;
 }
 
 /// What a measure is on the system its figures come from (Options' `system`: "windows", "linux"; "" or another,
 /// macOS's words, the measures' own): std.system's memory is each system's own charge.
 export fun aboutOn(key: String, about: String, system: String): String {
+    if (key == "vram" && system == "windows") {
+        return "GPU memory each process committed, in MB: what it allocated itself (Total Committed). Not Task Manager's Dedicated and Shared GPU memory columns, which count every allocation a process references, other processes' shared ones and one opened many times included, so that one process can pass the card's whole memory: Scalpel shows them only in a process's detail, capped at what the adapters use.";
+    }
     if (key != "memory") { return about; }
     if (system == "windows") {
-        return "Commit charge, in MB: each process's private bytes (what Windows has promised it, in RAM or in the page file) plus the GPU memory it holds. Not Task Manager's Memory column, which is the private working set: only its private pages in RAM now, so less.";
+        return "Commit charge, in MB: each process's private bytes (what Windows has promised it, in RAM or in the page file) plus the GPU memory it committed. More than In RAM now (Task Manager's Memory column), which counts only the private pages in RAM at this instant.";
     }
     if (system == "linux") {
         return "Private memory, in MB: the pages each process wrote (private dirty, by smaps) plus its swap, and the GPU memory its DRM clients hold. Not RSS, which counts the pages it shares too.";
@@ -56,7 +78,7 @@ export fun aboutOn(key: String, about: String, system: String): String {
 export fun VRAM(): List<String> {
     const all: List<String> = [
         "Owned physical footprint (unmapped) (graphics)", "IOAccelerator", "IOAccelerator (graphics)", "IOSurface",
-        "GPU dedicated memory", "GPU shared memory", "graphics (GPU driver)"
+        "GPU dedicated memory", "GPU shared memory", "graphics (GPU driver)", "GPU memory (committed)"
     ];
     return all;
 }
@@ -304,7 +326,7 @@ export fun format(measure: String, v: Float?): String {
     if (v == null) { return "–"; }
     const known: Float = v;
     if (isNaN(known)) { return "–"; }
-    if (measure == "memory" || measure == "vram") { return (known / MIB()).toFixed(1); }
+    if (measure == "memory" || measure == "vram" || measure == "ram") { return (known / MIB()).toFixed(1); }
     if (measure == "cpu" || measure == "gpu") { return (known * 100.0).toFixed(1) + "%"; }
     if (measure == "energy") {
         if (known >= 1.0) { return known.toFixed(2) + " W"; }
@@ -318,7 +340,7 @@ export fun format(measure: String, v: Float?): String {
 /// Below what a measure's difference is not worth saying: a twentieth of a MB, a twentieth of a percent, half a byte
 /// or a thread; nothing for a measure scalpel does not know.
 fun smallOf(measure: String): Float {
-    if (measure == "memory" || measure == "vram") { return 0.05 * MIB(); }
+    if (measure == "memory" || measure == "vram" || measure == "ram") { return 0.05 * MIB(); }
     if (measure == "cpu" || measure == "gpu" || measure == "energy") { return 0.0005; }
     if (measure == "disk" || measure == "network" || measure == "threads") { return 0.5; }
     return 0.0;

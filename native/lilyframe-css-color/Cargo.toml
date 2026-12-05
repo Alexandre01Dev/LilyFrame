@@ -1,0 +1,11 @@
+[package]
+name = "lilyframe_css_color"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "LilyFrame's CSS colour reader: CSS Color 4 and 5's functions, named and system colours, as Chromium computes them for display, shared by the HTML/CSS compiler and the SVG engine. No dependency."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]

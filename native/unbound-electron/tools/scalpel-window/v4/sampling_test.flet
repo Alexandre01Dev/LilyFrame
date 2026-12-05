@@ -13,7 +13,7 @@ fun eqs(got: String, want: String) { assert(got == want, "got '" + got + "', exp
 
 /// A process of a table: its pid, its parent's and its command line (its name and executable unused here).
 fun proc(pid: Int, ppid: Int, command: String): s.Process {
-    return s.Process(pid: pid, ppid: ppid, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "", executable: "", command: command);
+    return s.Process(pid: pid, ppid: ppid, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "", executable: "", command: command, privateWorkingSet: null);
 }
 
 /// A list of pids (a typed list, even when empty).
@@ -1477,10 +1477,10 @@ fun testAttachGivesEachProcessItsRatesAndTheSampleItsOwn() {
 fun testAProcessWithNoCommandLineIsSaidByItsExecutableOrItsName() {
     // (Windows refuses another user's command line: v1, reading ps, always had one.)
     const rows: List<s.Process> = [
-        s.Process(pid: 2, ppid: 1, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "svchost.exe", executable: "C:\\Windows\\System32\\svchost.exe", command: ""),
-        s.Process(pid: 3, ppid: 2, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "System", executable: " ", command: "  "),
-        s.Process(pid: 4, ppid: 3, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "", executable: "", command: ""),
-        s.Process(pid: 5, ppid: 3, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "child", executable: "/bin/child", command: "/bin/child --x")
+        s.Process(pid: 2, ppid: 1, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "svchost.exe", executable: "C:\\Windows\\System32\\svchost.exe", command: "", privateWorkingSet: null),
+        s.Process(pid: 3, ppid: 2, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "System", executable: " ", command: "  ", privateWorkingSet: null),
+        s.Process(pid: 4, ppid: 3, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "", executable: "", command: "", privateWorkingSet: null),
+        s.Process(pid: 5, ppid: 3, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "child", executable: "/bin/child", command: "/bin/child --x", privateWorkingSet: null)
     ];
     eqs(saidRows(sl.rowsOf(rows)), "2 1 C:\\Windows\\System32\\svchost.exe\n3 2 [System]\n5 3 /bin/child --x");
     // (What runs below them is in their tree.)
@@ -1496,4 +1496,23 @@ fun testWindowsCommandsAreSaidAsPsSaysThem() {
     eqs(sl.windowsCommand("", "C:\\Program Files\\App\\App.exe", "App.exe"), "C:/Program Files/App/App");
     eqs(sl.windowsCommand("", "", "System"), "System");
     eqs(sl.windowsCommand("\"C:\\Program Files\\Microsoft VS Code\\Code.EXE\"  --type=utility", "", ""), "C:/Program Files/Microsoft VS Code/Code --type=utility");
+}
+
+/// A sample takes each process's private working set from the table (Windows'), and stays as it was where the table
+/// has none (macOS, Linux).
+fun testWithRamTakesThePrivateWorkingSets() {
+    const noHeaps: List<s.HeapStats> = [];
+    const noWindows: List<s.WindowStats> = [];
+    const noCategories: List<s.Category> = [];
+    const groups: Map<String, Int> = {};
+    const sample = s.Sample(processes: [
+        s.SampleProcess(pid: 1, role: "main", label: "a", footprint: 10, groups: groups, categories: noCategories, hardware: null, ram: null),
+        s.SampleProcess(pid: 2, role: "gpu", label: "b", footprint: 20, groups: groups, categories: noCategories, hardware: null, ram: null)
+    ], heaps: noHeaps, windows: noWindows, hardware: null);
+    const table = [proc(1, 0, "a") with { privateWorkingSet: 4096 }, proc(2, 1, "b")];
+    const got = sl.withRam(sample, table);
+    eqi(got.processes[0].ram ?? -1, 4096);
+    assert(got.processes[1].ram == null, "none said");
+    const none = sl.withRam(sample, [proc(1, 0, "a"), proc(2, 1, "b")]);
+    assert(none.processes[0].ram == null, "nothing on macOS");
 }

@@ -10,7 +10,7 @@ export record Status { busy: Bool, at: String?, auto: Bool, every: Int, mark: St
 export record TreeItem {
     index: Int, n: Int, kind: String, kindLabel: String, tags: List<String>, native: Bool?, self: Bool?,
     unbound: Bool?, pid: Int, name: String, label: String, processes: Int, rss: Float, ram: Float?, total: Float?,
-    cpu: Float?, selected: Bool
+    cpu: Float?, selected: Bool, inRam: Float?
 }
 
 export record Trees {
@@ -29,8 +29,8 @@ export record Trend { spark: Spark?, points: Int?, span: String?, hint: String? 
 export record Group { key: String, label: String, mb: Float, share: Float }
 
 export record TableGroup { key: String, label: String }
-export record TableLine { role: String, count: Int, total: Float, values: List<Float> }
-export record RoleTable { groups: List<TableGroup>, rows: List<TableLine>, all: TableLine }
+export record TableLine { role: String, count: Int, total: Float, values: List<Float>, ram: Float? }
+export record RoleTable { groups: List<TableGroup>, rows: List<TableLine>, all: TableLine, ram: Bool }
 
 export record SinceGroup { key: String, label: String, delta: Float? }
 export record Since { at: String, total: Float?, groups: List<SinceGroup> }

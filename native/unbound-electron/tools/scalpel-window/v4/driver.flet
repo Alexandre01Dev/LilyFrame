@@ -12,7 +12,10 @@ include trees_model as tm;
 include sampling as sl;
 include tiles as tl;
 include i18n as i18n;
+include hardware as hw;
 import model.{Effect, Input, Model, Slot};
+import hardware.{Counters, Machine, MachineInfo, Reading};
+import sample.{Sample};
 import tiles.{Rect};
 import trees_model.{Memory};
 import view.{View, Tree, TileNode, Tiles, Theme, Lang};
@@ -38,6 +41,12 @@ var focused = 0;
 var queue: List<Effect> = [];
 var draining = false;
 var offsetMinutes = 0;
+/// Each tree's last read of its processes' counters, by the tree's pid: a sample's CPU, GPU, disk, energy and threads
+/// are its processes' rates since the tree's sample before (scalpel-hardware.cjs read twice a second apart; here the
+/// samples are the reads, so a tree's first sample has none). The machine, read once.
+var readings: Map<Int, Reading> = {};
+var machineRead = false;
+var machine: MachineInfo? = null;
 
 /// Now, in ms since 1970.
 fun nowMs(): Int { return system.clock().epochMs; }
@@ -113,10 +122,10 @@ fun perform(e: Effect) {
             dispatch(e.pane, md.treesInput(tm.findTrees(sl.processesNow(), system.pid(), noElectron)));
         } else if (e.kind == "memory") {
             var memory: List<Memory> = [];
-            for (x in system.memory(e.pids, e.gpu)) { memory.add(Memory(pid: x.pid, footprint: x.footprint, gpu: x.gpu)); }
+            for (x in system.memory(e.pids, e.gpu)) { memory.add(Memory(pid: x.pid, footprint: x.footprint, gpu: x.gpu, resident: x.resident)); }
             dispatch(e.pane, md.memoryInput(memory));
         } else if (e.kind == "sample") {
-            const sample = sl.collect(e.pid, null, e.except, null);
+            const sample = withHardware(e.pid, sl.collect(e.pid, null, e.except, null));
             dispatch(e.pane, md.sampleInput(e.slot, e.pid, sample, nowMs()));
         } else if (e.kind == "pane") {
             openPane(e.pane, e.give);
@@ -127,6 +136,32 @@ fun perform(e: Effect) {
     } catch (error: Error) {
         dispatch(e.pane, md.errorInput(e.kind, error.message));
     }
+}
+
+/// A tree's sample with what its processes took of the machine since the tree's sample before (sampling.flet's
+/// attach, hardware.flet's rates); as it was when the tree has no read before, or a read less than a second ago.
+fun withHardware(tree: Int, sample: Sample): Sample {
+    var pids: List<Int> = [];
+    for (p in sample.processes) { pids.add(p.pid); }
+    if (pids.length == 0) { return sample; }
+    const counters: List<Counters> = [];
+    for (c in system.counters(pids)) {
+        counters.add(Counters(pid: c.pid, cpuNs: c.cpuNs, threads: c.threads, diskRead: c.diskRead, diskWritten: c.diskWritten, gpuNs: c.gpuNs));
+    }
+    const now = hw.readingOf(nowMs(), counters);
+    if (!readings.containsKey(tree)) {
+        readings[tree] = now;
+        return sample;
+    }
+    const before = readings[tree];
+    if (now.at - before.at < 1000) { return sample; }
+    readings[tree] = now;
+    if (!machineRead) {
+        machineRead = true;
+        const m = system.machine();
+        machine = hw.machineOf(Machine(cpu: m.cpu, cores: m.cores, memory: m.memory, gpus: m.gpus));
+    }
+    return sl.attach(sample, hw.rates(before, now), machine);
 }
 
 // ---- The panes (main.cjs's openPane, closePane and tilesInput). ----

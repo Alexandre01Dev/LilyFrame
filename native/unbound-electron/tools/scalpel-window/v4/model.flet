@@ -618,7 +618,7 @@ fun treeKey(s: Pane, c: Ctx, key: String): Pane {
         return patchHere(s with { pivot: pivot, open: [""] }, sc with { node: "" });
     }
     if (key == "v" || key == "V") {
-        const keys = tt.MEASURE_KEYS();
+        const keys = hw.measureKeysOn(c.options.system);
         const at = keys.indexOf(s.measure);
         var step = 1;
         if (key == "V") { step = keys.length - 1; }
@@ -862,6 +862,11 @@ fun onTrees(s: Pane, e: Input): Pane {
     return keepSelection(s, next);
 }
 
+fun noResident(): Map<Int, Int> {
+    const none: Map<Int, Int> = {};
+    return none;
+}
+
 fun onMemory(s: Pane, e: Input): Pane {
     // (The GPU's parts read before kept for the processes still there, unless all were read again.)
     var footprint: Map<Int, Int> = {};
@@ -877,14 +882,20 @@ fun onMemory(s: Pane, e: Input): Pane {
             if (footprint.containsKey(pid)) { gpu[pid] = old.gpu[pid]; }
         }
     }
+    var resident: Map<Int, Int> = {};
     for (m in e.memory) {
         const g = m.gpu;
         if (g != null) {
             const bytes: Int = g;
             gpu[m.pid] = bytes;
         }
+        const r = m.resident;
+        if (r != null) {
+            const bytes: Int = r;
+            resident[m.pid] = bytes;
+        }
     }
-    const memory = MemoryState(footprint: footprint, gpu: gpu, at: s.now, gpuAt: gpuAt);
+    const memory = MemoryState(footprint: footprint, gpu: gpu, at: s.now, gpuAt: gpuAt, resident: resident);
     return keepSelection(s, s with { memory: memory, memoryAsked: "", trees: tm.byMemory(s.trees, memory) });
 }
 
@@ -914,7 +925,7 @@ fun onError(s: Pane, e: Input): Pane {
     }
     if (e.effect == "memory") {
         const none: Map<Int, Int> = {};
-        var memory = MemoryState(footprint: none, gpu: none, at: s.now, gpuAt: s.now);
+        var memory = MemoryState(footprint: none, gpu: none, at: s.now, gpuAt: s.now, resident: noResident());
         const was = s.memory;
         if (was != null) {
             const old: MemoryState = was;
@@ -1053,9 +1064,10 @@ fun newPaneState(model: Model, id: Int): Pane {
     const noTrees: List<TreeInfo> = [];
     const noEffects: List<Effect> = [];
     const o = model.options;
+    // (On Windows, what is in RAM now first, as Task Manager's Memory column: hw.measureKeysOn's first.)
     return Pane(id: id, screens: [screen("trees")], trees: noTrees, listed: false, memory: null, memoryAsked: "",
         listing: false, listedAt: model.now, every: o.every, auto: false, a: null, b: null, mark: null, pivot: "role",
-        measure: "memory", open: [""], tables: true, explain: false, busy: 0, message: null, now: model.now,
+        measure: hw.measureKeysOn(o.system)[0], open: [""], tables: true, explain: false, busy: 0, message: null, now: model.now,
         lang: model.lang, quit: false, effects: noEffects);
 }
 
@@ -1191,7 +1203,7 @@ export fun tick(model: Model, now: Int): Model {
 
 // ---- What is on screen. ----
 
-fun measureText(key: String, c: Ctx): String { return tr(c, tt.measureOf(key).label); }
+fun measureText(key: String, c: Ctx): String { return tr(c, hw.labelOn(key, tt.measureOf(key).label, c.options.system)); }
 
 fun crumbs(s: Pane, c: Ctx): List<String> {
     var out: List<String> = [];
@@ -1319,7 +1331,7 @@ fun keysOf(s: Pane, c: Ctx): List<List<String>> {
         return out;
     }
     if (sc.name == "tree") {
-        const keys = tt.MEASURE_KEYS();
+        const keys = hw.measureKeysOn(c.options.system);
         const nextMeasure = keys[(keys.indexOf(s.measure) + 1) % keys.length];
         var pivot = tr(c, "by role");
         if (s.pivot == "role") {
@@ -1339,7 +1351,7 @@ fun keysOf(s: Pane, c: Ctx): List<List<String>> {
         out.add(k("i", tr(c, "process")));
         out.add(k("h", tr(c, "V8 heaps")));
         if (framesOffered(s.a)) { out.add(k("f", tr(c, "frames"))); }
-        if (s.measure == "memory") {
+        if (s.measure == "memory" || s.measure == "ram") {
             if (s.tables) {
                 out.add(k("t", tr(c, "hide tables")));
             } else {
@@ -1446,17 +1458,23 @@ fun treesView(s: Pane, c: Ctx): Trees {
         const t = items[index];
         var ram: Float? = null;
         var total: Float? = null;
+        var inRam: Float? = null;
         const m = tm.memoryOf(t, s.memory);
         if (m != null) {
             const known: TreeMemory = m;
             ram = tt.MB(Float(known.ram));
             total = tt.MB(Float(known.total));
+            const resident = known.inRam;
+            if (resident != null) {
+                const bytes: Int = resident;
+                inRam = tt.MB(Float(bytes));
+            }
         }
         if (t.cpu != null) { cpu = true; }
         out.add(TreeItem(index: index, n: index + 1, kind: t.kind, kindLabel: tm.kindText(t, c.dict), tags: tm.tagsOf(t),
             native: t.kind == "froglight" && !tm.notNative(t), self: t.self, unbound: unboundOffered(t) && !sc.forCompare,
             pid: t.pid, name: t.name, label: t.label, processes: t.processes, rss: tt.MB(Float(t.rss)), ram: ram,
-            total: total, cpu: t.cpu, selected: sc.sel == index));
+            total: total, inRam: inRam, cpu: t.cpu, selected: sc.sel == index));
     }
     var forCompare: String? = null;
     if (sc.forCompare) {
@@ -1540,7 +1558,8 @@ fun treeOfPane(s: Pane, c: Ctx): Tree {
     const held = tt.heldBy(sample);
     const points = sh.points(a.history);
     var measures: List<Measure> = [];
-    for (md in hw.MEASURES()) {
+    for (key in hw.measureKeysOn(c.options.system)) {
+        const md = tt.measureOf(key);
         const measured = tt.measuredIn(sample, md.key);
         var text = "–";
         if (measured) {
@@ -1554,7 +1573,7 @@ fun treeOfPane(s: Pane, c: Ctx): Tree {
         if (md.key == "memory" && held.gpu != null) { whole = hw.format("memory", Float(held.whole)); }
         var series: List<Float?> = [];
         for (h in points) { series.add(h.totals.get(md.key)); }
-        measures.add(Measure(key: md.key, label: tr(c, md.label), text: text, whole: whole, selected: md.key == measure,
+        measures.add(Measure(key: md.key, label: tr(c, hw.labelOn(md.key, md.label, c.options.system)), text: text, whole: whole, selected: md.key == measure,
             measured: measured, spark: tt.sparkOf(md.key, series)));
     }
     const trend = tt.trendOf(a.history, measure, dict);

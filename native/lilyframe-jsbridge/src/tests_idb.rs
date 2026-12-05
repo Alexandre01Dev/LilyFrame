@@ -1280,11 +1280,10 @@ fn lock_holder_process() {
     }
 }
 
-#[test]
-fn two_processes_on_one_folder() {
-    let dir = TempDir::new("twoproc");
+/// `lock_holder_process` started in a child process of this test binary on `dir`, once it holds its database.
+fn holding(dir: &TempDir) -> std::process::Child {
     let exe = std::env::current_exe().unwrap();
-    let mut child = std::process::Command::new(exe)
+    let child = std::process::Command::new(exe)
         .args(["--exact", "tests_idb::lock_holder_process", "--ignored", "--nocapture", "--test-threads=1"])
         .env("LFIDB_HOLDER_DIR", &dir.0)
         .stdout(std::process::Stdio::null())
@@ -1299,6 +1298,13 @@ fn two_processes_on_one_folder() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(marker.exists(), "the other process did not start");
+    child
+}
+
+#[test]
+fn two_processes_on_one_folder() {
+    let dir = TempDir::new("twoproc");
+    let mut child = holding(&dir);
     let storage = dir.storage(8 << 20);
     let mut p = Page::new(Some(&storage), "https://twoproc.example/");
     p.check("await rejectsName(openDb('shared'), 'UnknownError', 'held by the other process');");
@@ -1763,19 +1769,7 @@ fn audit_e_an_origin_has_one_quota_whatever_its_requests_say() {
 /// F-b): a recursion come back would overflow the stack and end the process, which fails this test, not every other.
 #[test]
 fn audit_f_nested_blob_addresses_and_two_addresses() {
-    let exe = std::env::current_exe().unwrap();
-    let out = std::process::Command::new(exe)
-        .args(["--exact", "tests_idb::nested_blob_addresses_in_a_child", "--ignored", "--nocapture", "--test-threads=1"])
-        .env("LFIDB_NESTED_BLOB_CHILD", "1")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && text.contains("1 passed"),
-        "the child process: {:?}\n{text}\n{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::tests::passes_in_a_child("tests_idb::nested_blob_addresses_in_a_child", "LFIDB_NESTED_BLOB_CHILD");
 }
 
 /// `audit_f_nested_blob_addresses_and_two_addresses`'s body, in the child process it starts (alone, it does nothing).
@@ -2134,22 +2128,7 @@ fn audit_j_forged_native_requests_never_panic() {
 #[test]
 fn audit_l_a_killed_holder_leaves_no_stale_lock() {
     let dir = TempDir::new("audit-l");
-    let exe = std::env::current_exe().unwrap();
-    let mut child = std::process::Command::new(exe)
-        .args(["--exact", "tests_idb::lock_holder_process", "--ignored", "--nocapture", "--test-threads=1"])
-        .env("LFIDB_HOLDER_DIR", &dir.0)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let marker = dir.0.join("holding");
-    for _ in 0..600 {
-        if marker.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(marker.exists(), "the other process did not start");
+    let mut child = holding(&dir);
     child.kill().unwrap();
     let _ = child.wait();
     assert!(files_under(&dir.0).iter().any(|f| f.ends_with(".lock")));

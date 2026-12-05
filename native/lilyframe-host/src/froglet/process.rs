@@ -160,6 +160,8 @@ pub struct Row {
     pub rss: i64,
     /// Private bytes (Windows); -1 where not read.
     pub private: i64,
+    /// The private working set (Windows: the private pages in RAM now, Task Manager's Memory column); -1 where not read.
+    pub private_ws: i64,
     pub threads: i64,
     pub name: String,
     pub executable: String,
@@ -213,8 +215,8 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
         "memory" => {
             let (all, gpu) = argument.split_once(';').unwrap_or((argument, ""));
             let (all, gpu) = (pids(all)?, pids(gpu)?);
-            list(memory(access, &all, &gpu), |out, (pid, footprint, gpu)| {
-                let _ = write!(out, "{{\"pid\":{pid},\"footprint\":{footprint},\"gpu\":{}}}", number(gpu));
+            list(memory(access, &all, &gpu), |out, (pid, footprint, gpu, resident)| {
+                let _ = write!(out, "{{\"pid\":{pid},\"footprint\":{footprint},\"gpu\":{},\"resident\":{}}}", number(gpu), number(resident));
             })?
         }
         "counters" => list(counters(access, &pids(argument)?), |out, (pid, c)| {
@@ -294,13 +296,14 @@ fn row_json(out: &mut String, r: &Row) {
     let started = if r.started_ms > 0 { r.started_ms } else { -1 };
     let _ = write!(
         out,
-        "{{\"pid\":{},\"ppid\":{},\"started\":{},\"cpuNs\":{},\"rss\":{},\"privateBytes\":{},\"threads\":{},\"name\":{},\"executable\":{},\"command\":{}}}",
+        "{{\"pid\":{},\"ppid\":{},\"started\":{},\"cpuNs\":{},\"rss\":{},\"privateBytes\":{},\"privateWorkingSet\":{},\"threads\":{},\"name\":{},\"executable\":{},\"command\":{}}}",
         r.pid,
         r.ppid,
         number(started),
         number(r.cpu_ns),
         number(r.rss),
         number(r.private),
+        number(r.private_ws),
         number(r.threads),
         quote(&r.name),
         quote(&r.executable),
@@ -566,8 +569,8 @@ fn windows_rows(text: &str) -> Vec<Row> {
     const EPOCH_DIFF_MS: i64 = 11_644_473_600_000;
     let mut rows = Vec::new();
     for line in text.lines() {
-        let f: Vec<&str> = line.splitn(10, '\t').collect();
-        if f.len() != 10 {
+        let f: Vec<&str> = line.splitn(11, '\t').collect();
+        if f.len() != 11 {
             continue;
         }
         let n = |i: usize| f[i].trim().parse::<i64>().ok();
@@ -580,10 +583,11 @@ fn windows_rows(text: &str) -> Vec<Row> {
             cpu_ns: n(3).unwrap_or(0).saturating_mul(100),
             rss: n(4).unwrap_or(0),
             private: n(5).unwrap_or(-1),
-            threads: n(6).unwrap_or(0),
-            name: f[7].to_string(),
-            executable: f[8].to_string(),
-            command: f[9].to_string(),
+            private_ws: n(6).unwrap_or(-1),
+            threads: n(7).unwrap_or(0),
+            name: f[8].to_string(),
+            executable: f[9].to_string(),
+            command: f[10].to_string(),
         });
     }
     rows.sort_by_key(|r| r.pid);
@@ -622,13 +626,13 @@ fn footprints(access: &mut SystemAccess, pids: &[u32]) -> Vec<(u32, String, Vec<
         if pids.iter().any(|pid| !access.table.iter().any(|r| r.pid == *pid)) {
             let _ = processes(access);
         }
-        let gpu = if pids.is_empty() { HashMap::new() } else { windows_gpu(access) };
+        let (gpu, adapter) = if pids.is_empty() { (HashMap::new(), -1) } else { windows_gpu(access) };
         let mut out = Vec::new();
         for &pid in pids {
             let Some(r) = access.table.iter().find(|r| r.pid == pid) else { continue };
             let mut categories = vec![Category { category: "private memory".into(), dirty: r.private.max(0), clean: 0, regions: 0 }];
-            if let Some(&(dedicated, shared)) = gpu.get(&pid) {
-                with_gpu(&mut categories, dedicated, shared);
+            if let Some(&figures) = gpu.get(&pid) {
+                with_windows_gpu(&mut categories, figures, adapter);
             }
             out.push((pid, r.name.clone(), categories));
         }
@@ -658,46 +662,90 @@ fn with_gpu(categories: &mut Vec<Category>, dedicated: i64, shared: i64) {
     categories.sort_by(|a, b| b.dirty.cmp(&a.dirty));
 }
 
-#[cfg(windows)]
-fn windows_gpu(access: &mut SystemAccess) -> HashMap<u32, (i64, i64)> {
-    let mut text = String::new();
-    access.windows.gpu(&mut text);
-    let mut out: HashMap<u32, (i64, i64)> = HashMap::new();
+/// Windows' GPU memory as categories of a footprint: what the process committed on the GPU (Total Committed, its own
+/// allocations: counted), then what it references there, dedicated and shared (Dedicated and Shared Usage), as detail
+/// only: clean, so not counted, since they include other processes' shared allocations and one allocation opened many
+/// times, and can pass the adapter's whole memory. Each is capped at the adapters' usage (`adapter`, dedicated and
+/// shared together; -1 when not read), its category saying so when it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn with_windows_gpu(categories: &mut Vec<Category>, (dedicated, shared, committed): (i64, i64, i64), adapter: i64) {
+    if committed > 0 {
+        categories.push(Category { category: "GPU memory (committed)".into(), dirty: committed, clean: 0, regions: 0 });
+    }
+    for (name, bytes) in [("GPU dedicated memory referenced", dedicated), ("GPU shared memory referenced", shared)] {
+        if bytes <= 0 {
+            continue;
+        }
+        let (bytes, category) = if adapter >= 0 && bytes > adapter {
+            (adapter, format!("{name} (capped at the adapters' usage)"))
+        } else {
+            (bytes, name.to_string())
+        };
+        categories.push(Category { category, dirty: 0, clean: bytes, regions: 0 });
+    }
+    categories.sort_by(|a, b| b.dirty.cmp(&a.dirty).then(b.clean.cmp(&a.clean)));
+}
+
+/// process_windows' `gpu_memory` lines: each process's (dedicated, shared, committed) bytes, and the adapters' usage
+/// together (dedicated and shared; -1 when the counters said nothing).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn gpu_memory_of(text: &str) -> (std::collections::HashMap<u32, (i64, i64, i64)>, i64) {
+    let mut out: std::collections::HashMap<u32, (i64, i64, i64)> = std::collections::HashMap::new();
+    let mut adapter = -1i64;
     for line in text.lines() {
         let mut w = line.split_whitespace();
-        let (Some(pid), Some(d), Some(s)) = (w.next().and_then(|v| v.parse::<u32>().ok()), w.next().and_then(|v| v.parse::<i64>().ok()), w.next().and_then(|v| v.parse::<i64>().ok())) else { continue };
+        let first = w.next().unwrap_or("");
+        let numbers: Vec<i64> = w.map(|v| v.parse::<i64>().unwrap_or(0).max(0)).collect();
+        if first == "adapter" {
+            if numbers.len() >= 2 {
+                adapter = adapter.max(0) + numbers[0] + numbers[1];
+            }
+            continue;
+        }
+        let (Ok(pid), [d, s, c, ..]) = (first.parse::<u32>(), numbers.as_slice()) else { continue };
         let e = out.entry(pid).or_default();
-        e.0 += d.max(0);
-        e.1 += s.max(0);
+        e.0 += d;
+        e.1 += s;
+        e.2 += c;
     }
-    out
+    (out, adapter)
+}
+
+#[cfg(windows)]
+fn windows_gpu(access: &mut SystemAccess) -> (HashMap<u32, (i64, i64, i64)>, i64) {
+    let mut text = String::new();
+    access.windows.gpu_memory(&mut text);
+    gpu_memory_of(&text)
 }
 
 /// Each process's footprint for the list, and the GPU's part of it for `gpu`'s (-1 for the others): Linux's
 /// smaps_rollup (its private dirty pages and swap) and the DRM clients' dedicated memory; Windows' private bytes and
-/// the GPU's memory. A process gone is left out.
-fn memory(access: &mut SystemAccess, all: &[u32], gpu: &[u32]) -> Vec<(u32, i64, i64)> {
+/// the GPU's memory. Then what of it is in RAM now where the system says (Windows: the private working set, Task
+/// Manager's Memory column; -1 elsewhere). A process gone is left out.
+fn memory(access: &mut SystemAccess, all: &[u32], gpu: &[u32]) -> Vec<(u32, i64, i64, i64)> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        linux::memory(&access.proc_root, all, gpu)
+        linux::memory(&access.proc_root, all, gpu).into_iter().map(|(p, f, g)| (p, f, g, -1)).collect()
     }
     #[cfg(windows)]
     {
         let _ = processes(access);
-        let by_gpu = windows_gpu(access);
+        let (by_gpu, _) = windows_gpu(access);
         let wanted: HashSet<u32> = gpu.iter().copied().collect();
         let mut out = Vec::new();
         for &pid in all {
             let Some(r) = access.table.iter().find(|r| r.pid == pid) else { continue };
-            let (d, s) = by_gpu.get(&pid).copied().unwrap_or((0, 0));
-            out.push((pid, r.private.max(0) + d + s, if wanted.contains(&pid) { d + s } else { -1 }));
+            // (What it committed on the GPU, its own allocations: not Dedicated + Shared Usage, which count what it
+            // references, others' included, and can pass the adapter's memory: with_windows_gpu.)
+            let (_, _, committed) = by_gpu.get(&pid).copied().unwrap_or((0, 0, 0));
+            out.push((pid, r.private.max(0) + committed, if wanted.contains(&pid) { committed } else { -1 }, r.private_ws));
         }
         out
     }
     #[cfg(target_os = "macos")]
     {
         let _ = (access, gpu);
-        macos::memory(all)
+        macos::memory(all).into_iter().map(|(p, f, g)| (p, f, g, -1)).collect()
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", windows, target_os = "macos")))]
     {
@@ -900,6 +948,7 @@ pub mod linux {
                 cpu_ns: (num(11).unwrap_or(0) + num(12).unwrap_or(0)).saturating_mul(1_000_000_000 / TICKS),
                 rss: kb(&status, "VmRSS").unwrap_or(0) * 1024,
                 private: -1,
+                private_ws: -1,
                 threads: kb(&status, "Threads").unwrap_or(0),
                 name,
                 executable,
@@ -1380,6 +1429,7 @@ mod macos {
                 cpu_ns: ns(info.ptinfo.pti_total_user.saturating_add(info.ptinfo.pti_total_system)),
                 rss: info.ptinfo.pti_resident_size.min(i64::MAX as u64) as i64,
                 private: rusage(pid).map_or(-1, |u| u.ri_phys_footprint.min(i64::MAX as u64) as i64),
+                private_ws: -1,
                 threads: info.ptinfo.pti_threadnum.max(0) as i64,
                 name,
                 executable,
@@ -1624,11 +1674,11 @@ Private_Dirty:         8 kB
         // (Without the GPU's part asked, null; with it, added.)
         assert_eq!(
             operate(&mut access, "memory", "100,555").unwrap(),
-            format!(r#"[{{"pid":100,"footprint":{},"gpu":null}}]"#, 1020 * 1024)
+            format!(r#"[{{"pid":100,"footprint":{},"gpu":null,"resident":null}}]"#, 1020 * 1024)
         );
         assert_eq!(
             operate(&mut access, "memory", "100;100").unwrap(),
-            format!(r#"[{{"pid":100,"footprint":{},"gpu":4096}}]"#, 1020 * 1024 + 4096)
+            format!(r#"[{{"pid":100,"footprint":{},"gpu":4096,"resident":null}}]"#, 1020 * 1024 + 4096)
         );
         assert_eq!(
             operate(&mut access, "counters", "100").unwrap(),
@@ -1744,7 +1794,7 @@ Private_Dirty:         8 kB
     #[test]
     fn rows_and_the_machine_say_null_for_what_was_not_read() {
         let row = |started_ms| Row {
-            pid: 7, ppid: 1, started_ms, cpu_ns: -1, rss: 4096, private: -1, threads: 2, name: "n".into(), executable: "/x".into(), command: "x a".into(),
+            pid: 7, ppid: 1, started_ms, cpu_ns: -1, rss: 4096, private: -1, private_ws: -1, threads: 2, name: "n".into(), executable: "/x".into(), command: "x a".into(),
         };
         let json = |r: Row| {
             let mut out = String::new();
@@ -1753,7 +1803,7 @@ Private_Dirty:         8 kB
         };
         assert_eq!(
             json(row(0)),
-            r#"{"pid":7,"ppid":1,"started":null,"cpuNs":null,"rss":4096,"privateBytes":null,"threads":2,"name":"n","executable":"/x","command":"x a"}"#
+            r#"{"pid":7,"ppid":1,"started":null,"cpuNs":null,"rss":4096,"privateBytes":null,"privateWorkingSet":null,"threads":2,"name":"n","executable":"/x","command":"x a"}"#
         );
         assert!(json(row(-5)).contains(r#""started":null"#));
         assert!(json(row(1)).contains(r#""started":1,"#));
@@ -1922,14 +1972,45 @@ Private_Dirty:         8 kB
     }
 
     #[test]
+    fn windows_gpu_counts_what_a_process_committed_and_caps_what_it_references() {
+        // (Voicemod on the PC: 34 GB of Dedicated Usage referenced on a 16 GB card, 210 MB committed.)
+        let mb = 1024 * 1024;
+        let text = format!("40488 {} {} {}\n7 {} 0 {}\n7 0 0 {}\nadapter {} {}\nnot a line\n", 34_207 * mb, 29 * mb, 210 * mb, 5 * mb, 3 * mb, mb, 15_566 * mb, 100 * mb);
+        let (by_pid, adapter) = super::gpu_memory_of(&text);
+        assert_eq!(adapter, 15_666 * mb);
+        assert_eq!(by_pid[&40488], (34_207 * mb, 29 * mb, 210 * mb));
+        assert_eq!(by_pid[&7], (5 * mb, 0, 4 * mb), "a pid on two adapters, summed");
+        let mut categories = vec![Category { category: "private memory".into(), dirty: 971 * mb, clean: 0, regions: 0 }];
+        super::with_windows_gpu(&mut categories, by_pid[&40488], adapter);
+        let names: Vec<(&str, i64, i64)> = categories.iter().map(|c| (c.category.as_str(), c.dirty, c.clean)).collect();
+        assert_eq!(names, vec![
+            ("private memory", 971 * mb, 0),
+            ("GPU memory (committed)", 210 * mb, 0),
+            ("GPU dedicated memory referenced (capped at the adapters' usage)", 0, 15_666 * mb),
+            ("GPU shared memory referenced", 0, 29 * mb),
+        ]);
+        // (What the footprint counts, its dirty bytes: the process's own, 971 + 210 MB, not 35 GB.)
+        assert_eq!(categories.iter().map(|c| c.dirty).sum::<i64>(), 1181 * mb);
+        // (Without the adapters' counters, nothing is capped.)
+        let mut uncapped = Vec::new();
+        super::with_windows_gpu(&mut uncapped, (2 * mb, 0, 0), -1);
+        assert_eq!(uncapped[0].category, "GPU dedicated memory referenced");
+        assert_eq!(super::gpu_memory_of("").1, -1);
+    }
+
+    #[test]
     fn windows_rows_take_filetime_and_100_ns() {
         // (2020-01-01T00:00:00Z as a FILETIME; 1 s of CPU in 100 ns.)
-        let text = "4\t0\t132223104000000000\t10000000\t4096\t8192\t2\tSystem\t\t\nbad line\n9\t4\t0\tx\t0\t0\t0\tn\te\tc\twith\ttabs\n";
+        let text = "4\t0\t132223104000000000\t10000000\t4096\t8192\t1024\t2\tSystem\t\t\nbad line\n9\t4\t0\tx\t0\t0\tx\t0\tn\te\tc\twith\ttabs\n";
         let rows = windows_rows(text);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].started_ms, 1_577_836_800_000);
         assert_eq!(rows[0].cpu_ns, 1_000_000_000);
         assert_eq!(rows[0].private, 8192);
+        assert_eq!(rows[0].private_ws, 1024);
+        assert_eq!(rows[0].threads, 2);
+        assert_eq!(rows[0].name, "System");
+        assert_eq!(rows[1].private_ws, -1, "a column that is no number is not read");
         assert_eq!(rows[1].started_ms, 0);
         assert_eq!(rows[1].command, "c\twith\ttabs");
     }
@@ -1960,6 +2041,14 @@ Private_Dirty:         8 kB
         assert!(crate::json::parse(&table).is_some(), "the table is JSON");
         let mem = operate(&mut access, "memory", &me).unwrap();
         assert!(mem.starts_with(&format!(r#"[{{"pid":{me},"footprint":"#)) && !mem.contains(r#""footprint":0,"#), "{mem}");
+        // (Windows: this process's private working set, in RAM now, in its row and in its memory; macOS says none.)
+        #[cfg(windows)]
+        {
+            assert!(!mem.contains(r#""resident":null"#) && !mem.contains(r#""resident":0}"#), "{mem}");
+            let at = table.find(&format!(r#"{{"pid":{me},"#)).unwrap();
+            let row = &table[at..at + table[at..].find('}').unwrap()];
+            assert!(row.contains(r#""privateWorkingSet":"#) && !row.contains(r#""privateWorkingSet":null"#), "{row}");
+        }
         let f = operate(&mut access, "footprints", &me).unwrap();
         assert!(f.contains(r#""category":"#), "{f}");
         let c = operate(&mut access, "counters", &me).unwrap();

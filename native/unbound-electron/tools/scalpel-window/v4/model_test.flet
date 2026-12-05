@@ -6,6 +6,7 @@
 include model as m;
 include trees_model as tm;
 include tree_model as tt;
+include hardware as hw;
 include history as sh;
 // (Records by their names: the C backend has no `alias.Record?`.)
 import model.{Model, Slot, Options};
@@ -189,7 +190,7 @@ fun same(got: List<String>, want: List<String>) {
 // ---- Fixtures, made. ----
 
 fun p(pid: Int, ppid: Int, rssKb: Int, command: String): Process {
-    return Process(pid: pid, ppid: ppid, started: null, cpuNs: null, rss: rssKb * 1024, privateBytes: null, threads: null, name: "", executable: "", command: command);
+    return Process(pid: pid, ppid: ppid, started: null, cpuNs: null, rss: rssKb * 1024, privateBytes: null, threads: null, name: "", executable: "", command: command, privateWorkingSet: null);
 }
 
 /// A process's groups, every one's bytes in tt.GROUPS()'s order.
@@ -212,7 +213,7 @@ fun ti(pid: Int, kind: String, name: String, label: String, processes: Int, rss:
         self: false, except: noInts(), node: noInts());
 }
 
-fun mem(pid: Int, footprint: Int, gpu: Int?): Memory { return Memory(pid: pid, footprint: footprint, gpu: gpu); }
+fun mem(pid: Int, footprint: Int, gpu: Int?): Memory { return Memory(pid: pid, footprint: footprint, gpu: gpu, resident: null); }
 
 fun opts(lang: String, now: Int): Options {
     return Options(lang: lang, now: now, offsetMinutes: 0, every: 5, panes: true, json: "", system: "");
@@ -382,11 +383,11 @@ fun table7(): List<Process> {
 }
 
 fun part0(): SampleProcess {
-    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 41943040, groups: gm([31457280, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 31457280, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null);
+    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 41943040, groups: gm([31457280, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 31457280, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null, ram: null);
 }
 
 fun part1(): SampleProcess {
-    return SampleProcess(pid: 36884, role: "window", label: "froglight", footprint: 338690048, groups: gm([116391936, 0, 118423552, 90177536, 6619136, 1048576, 2097152, 3145728, 786432]), categories: [Category(category: "App-Specific Tag 16", dirty: 116391936, clean: 0, regions: 812), Category(category: "Malloc Small", dirty: 95420416, clean: 0, regions: 46), Category(category: "IOSurface", dirty: 39321600, clean: 0, regions: 3), Category(category: "Owned physical footprint (unmapped) (graphics)", dirty: 34603008, clean: 0, regions: 20), Category(category: "IOAccelerator (graphics)", dirty: 15728640, clean: 0, regions: 141), Category(category: "Malloc Large", dirty: 12582912, clean: 0, regions: 12), Category(category: "Malloc Medium", dirty: 8388608, clean: 0, regions: 9), Category(category: "__DATA", dirty: 5242880, clean: 0, regions: 44), Category(category: "page table", dirty: 3145728, clean: 0, regions: 1), Category(category: "Stack", dirty: 2097152, clean: 0, regions: 31), Category(category: "Malloc Metadata", dirty: 1572864, clean: 0, regions: 17), Category(category: "mapped file", dirty: 1048576, clean: 0, regions: 5), Category(category: "__DATA_DIRTY", dirty: 1048576, clean: 0, regions: 61), Category(category: "CoreAnimation", dirty: 524288, clean: 0, regions: 4), Category(category: "Untagged", dirty: 524288, clean: 0, regions: 26), Category(category: "Malloc Tiny", dirty: 458752, clean: 0, regions: 1), Category(category: "unused dyld shared cache area", dirty: 327680, clean: 0, regions: 210), Category(category: "Dispatch Continuations", dirty: 262144, clean: 0, regions: 1), Category(category: "__TEXT", dirty: 0, clean: 41943040, regions: 600), Category(category: "__LINKEDIT", dirty: 0, clean: 2097152, regions: 8)], hardware: null);
+    return SampleProcess(pid: 36884, role: "window", label: "froglight", footprint: 338690048, groups: gm([116391936, 0, 118423552, 90177536, 6619136, 1048576, 2097152, 3145728, 786432]), categories: [Category(category: "App-Specific Tag 16", dirty: 116391936, clean: 0, regions: 812), Category(category: "Malloc Small", dirty: 95420416, clean: 0, regions: 46), Category(category: "IOSurface", dirty: 39321600, clean: 0, regions: 3), Category(category: "Owned physical footprint (unmapped) (graphics)", dirty: 34603008, clean: 0, regions: 20), Category(category: "IOAccelerator (graphics)", dirty: 15728640, clean: 0, regions: 141), Category(category: "Malloc Large", dirty: 12582912, clean: 0, regions: 12), Category(category: "Malloc Medium", dirty: 8388608, clean: 0, regions: 9), Category(category: "__DATA", dirty: 5242880, clean: 0, regions: 44), Category(category: "page table", dirty: 3145728, clean: 0, regions: 1), Category(category: "Stack", dirty: 2097152, clean: 0, regions: 31), Category(category: "Malloc Metadata", dirty: 1572864, clean: 0, regions: 17), Category(category: "mapped file", dirty: 1048576, clean: 0, regions: 5), Category(category: "__DATA_DIRTY", dirty: 1048576, clean: 0, regions: 61), Category(category: "CoreAnimation", dirty: 524288, clean: 0, regions: 4), Category(category: "Untagged", dirty: 524288, clean: 0, regions: 26), Category(category: "Malloc Tiny", dirty: 458752, clean: 0, regions: 1), Category(category: "unused dyld shared cache area", dirty: 327680, clean: 0, regions: 210), Category(category: "Dispatch Continuations", dirty: 262144, clean: 0, regions: 1), Category(category: "__TEXT", dirty: 0, clean: 41943040, regions: 600), Category(category: "__LINKEDIT", dirty: 0, clean: 2097152, regions: 8)], hardware: null, ram: null);
 }
 
 fun part2(): HeapStats {
@@ -398,19 +399,19 @@ fun part3(): HeapStats {
 }
 
 fun part4(): SampleProcess {
-    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 47185920, groups: gm([36700160, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 36700160, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null);
+    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 47185920, groups: gm([36700160, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 36700160, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null, ram: null);
 }
 
 fun part5(): SampleProcess {
-    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 54525952, groups: gm([44040192, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 44040192, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null);
+    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 54525952, groups: gm([44040192, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 44040192, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null, ram: null);
 }
 
 fun part6(): SampleProcess {
-    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 55574528, groups: gm([45088768, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 45088768, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null);
+    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 55574528, groups: gm([45088768, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 45088768, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null, ram: null);
 }
 
 fun part7(): SampleProcess {
-    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 44040192, groups: gm([33554432, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 33554432, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null);
+    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 44040192, groups: gm([33554432, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 33554432, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null, ram: null);
 }
 
 fun part8(): SlowFrame {
@@ -498,15 +499,15 @@ fun part28(): WindowStats {
 }
 
 fun part29(): SampleProcess {
-    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 45088768, groups: gm([34603008, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 34603008, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null);
+    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 45088768, groups: gm([34603008, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 34603008, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null, ram: null);
 }
 
 fun part30(): SampleProcess {
-    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 46137344, groups: gm([35651584, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 35651584, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null);
+    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 46137344, groups: gm([35651584, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 35651584, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null, ram: null);
 }
 
 fun part31(): SampleProcess {
-    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 42991616, groups: gm([32505856, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 32505856, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null);
+    return SampleProcess(pid: 100, role: "main", label: "node", footprint: 42991616, groups: gm([32505856, 0, 10485760, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: 32505856, clean: 0, regions: 4), Category(category: "Malloc Small", dirty: 10485760, clean: 0, regions: 2)], hardware: null, ram: null);
 }
 
 fun sample0(): Sample {
@@ -5292,4 +5293,102 @@ fun testTwoPanes() {
         "item 0 1 unbound-electron 'unbound-electron (FrogLight)' tags= native=false self=false unbound=false pid=100 'unbound-electron 100' 'examples/hello' processes=2 rss=300.0000 ram=null total=null cpu=null selected=true",
         "item 1 2 electron 'Electron' tags= native=false self=false unbound=false pid=400 'VS Code 400' 'data tmp/u' processes=9 rss=900.0000 ram=null total=null cpu=null selected=false"
     ]);
+}
+
+fun eqS(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+
+fun eqF(got: Float?, want: Float?) {
+    if (want == null) {
+        assert(got == null, "expected null");
+        return;
+    }
+    assert(got != null, "got null");
+    const g: Float = got ?? 0.0;
+    const w: Float = want ?? 0.0;
+    assert(g - w < 0.0001 && w - g < 0.0001, "got " + str(g) + ", expected " + str(w));
+}
+
+fun winOpts(now: Int): Options {
+    return Options(lang: "en", now: now, offsetMinutes: 0, every: 5, panes: true, json: "", system: "windows");
+}
+
+/// On Windows the list says what of each tree is in RAM now (its processes' private working sets, summed), sorts by
+/// it, and keeps the commit charge beside it; a tree none of whose processes says it keeps its commit alone.
+fun testWindowsTreesSayWhatIsInRamNowFirst() {
+    var model = m.initial(winOpts(1796310000000));
+    model = m.addPane(model, null);
+    model = m.update(model, 1, m.treesInput([ti(30, "chromium", "Edge 30", "", 1, 1048576, [30], noInts()), ti(20, "chromium", "Chrome 20", "", 1, 1048576, [20], noInts()), ti(10, "chromium", "Brave 10", "", 2, 1048576, [10, 11], noInts())]));
+    model = m.update(model, 1, m.memoryInput([
+        Memory(pid: 10, footprint: 209715200, gpu: null, resident: 104857600), Memory(pid: 11, footprint: 104857600, gpu: null, resident: 52428800),
+        Memory(pid: 20, footprint: 524288000, gpu: null, resident: 31457280), Memory(pid: 30, footprint: 10485760, gpu: null, resident: null)
+    ]));
+    const found = m.view(model, 1).trees;
+    assert(found != null, "the list");
+    const t: Trees = found;
+    // (Brave first: 150 MB in RAM, although Chrome commits more; Edge, which says nothing in RAM, by its commit.)
+    eqS(t.items[0].name, "Brave 10");
+    eqF(t.items[0].inRam, 150.0);
+    eqF(t.items[0].total, 300.0);
+    eqS(t.items[1].name, "Chrome 20");
+    eqF(t.items[1].inRam, 30.0);
+    eqF(t.items[1].total, 500.0);
+    eqS(t.items[2].name, "Edge 30");
+    eqF(t.items[2].inRam, null);
+    eqF(t.items[2].total, 10.0);
+}
+
+fun ramProc(pid: Int, role: String, footprint: Int, ram: Int?): SampleProcess {
+    return SampleProcess(pid: pid, role: role, label: role, footprint: footprint, groups: gm([footprint, 0, 0, 0, 0, 0, 0, 0, 0]), categories: [Category(category: "App-Specific Tag 16", dirty: footprint, clean: 0, regions: 1)], hardware: null, ram: ram);
+}
+
+/// A sample's in-RAM figure: each process's private working set, the role table's column (by role and the whole
+/// tree), the measure's total; none where no process says it.
+fun testInRamIsAMeasureAndARoleTableColumn() {
+    const noHeaps: List<HeapStats> = [];
+    const noWindows: List<WindowStats> = [];
+    const sample = Sample(processes: [ramProc(1, "main", 104857600, 52428800), ramProc(2, "renderer", 209715200, 20971520), ramProc(3, "renderer", 104857600, null)], heaps: noHeaps, windows: noWindows, hardware: null);
+    eqF(tt.valueOf("ram", sample.processes[0]), 52428800.0);
+    eqF(tt.valueOf("ram", sample.processes[2]), null);
+    assert(tt.measuredIn(sample, "ram"), "measured");
+    eqF(tt.totalOf(sample, "ram"), 73400320.0);
+    const words: Map<String, String> = {};
+    eqS(tt.noteOf("ram", sample.processes[0], words), "");
+    const table = tt.roleTable(tt.summarize(sample), words);
+    assert(table.ram, "the column");
+    eqS(table.rows[0].role, "renderer");
+    eqF(table.rows[0].ram, 20.0);
+    eqF(table.rows[1].ram, 50.0);
+    eqF(table.all.ram, 70.0);
+    const mac = Sample(processes: [ramProc(1, "main", 104857600, null)], heaps: noHeaps, windows: noWindows, hardware: null);
+    assert(!tt.measuredIn(mac, "ram"), "not on macOS");
+    assert(!tt.roleTable(tt.summarize(mac), words).ram, "no column on macOS");
+}
+
+/// On Windows a tree opens on what is in RAM now, its tab first and the commit charge's named Committed; elsewhere
+/// there is no such tab.
+fun testWindowsOpensOnInRamNow() {
+    var model = m.initial(winOpts(1796310000000));
+    model = m.addPane(model, null);
+    eqS(m.paneOf(model, 1).measure, "ram");
+    var mac = m.initial(opts("en", 1796310000000));
+    mac = m.addPane(mac, null);
+    eqS(m.paneOf(mac, 1).measure, "memory");
+}
+
+/// Windows' GPU memory: what a process committed counts (Total Committed); what it references (Dedicated and Shared
+/// Usage, which a process leaking shared handles took past the card's memory: Voicemod's 34 GB on a 16 GB card) is
+/// clean detail, never counted, already capped by std.system.
+fun testWindowsGpuMemoryIsWhatAProcessCommitted() {
+    const mb = 1048576;
+    const groups: List<Int> = [0, 0, 0, 210 * mb, 0, 0, 0, 0, 971 * mb];
+    const p = SampleProcess(pid: 40488, role: "main", label: "voicemod", footprint: 1181 * mb, groups: gm(groups), categories: [
+        Category(category: "private memory", dirty: 971 * mb, clean: 0, regions: 0),
+        Category(category: "GPU memory (committed)", dirty: 210 * mb, clean: 0, regions: 0),
+        Category(category: "GPU dedicated memory referenced (capped at the adapters' usage)", dirty: 0, clean: 15666 * mb, regions: 0),
+        Category(category: "GPU shared memory referenced", dirty: 0, clean: 29 * mb, regions: 0)
+    ], hardware: null, ram: null);
+    eqF(tt.valueOf("vram", p), Float(210 * mb));
+    eqF(tt.valueOf("memory", p), Float(1181 * mb));
+    assert(hw.aboutOn("vram", "x", "windows").contains("Total Committed"), "says what it counts");
+    eqS(hw.aboutOn("vram", "x", ""), "x");
 }

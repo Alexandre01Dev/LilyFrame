@@ -40,6 +40,10 @@ fn u32_at(d: &[u8], at: usize) -> Option<u32> {
 
 impl Font {
     pub fn parse(path: &str, data: Vec<u8>) -> Option<Font> {
+        // A collection is not read (its tables are not at the file's start, where they are read below).
+        if data.starts_with(b"ttcf") {
+            return None;
+        }
         let metrics = TrueType::parse(&data)?;
         let count = u16_at(&data, 4)? as usize;
         let mut tables: HashMap<[u8; 4], (usize, usize)> = HashMap::new();

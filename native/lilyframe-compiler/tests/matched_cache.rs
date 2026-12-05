@@ -3,10 +3,13 @@
 //! place with it, must be the page compiled without it, node for node; and what it keys on (the parent's values, a
 //! style attribute's text, HTML's presentational hints, `lang`) must keep apart what it should.
 
-use lilyframe_compiler::compiler::{compile_dom, matched_hits, set_matched_cache, CompileOptions, CompiledPage};
+use lilyframe_compiler::compiler::{compile_dom, matched_hits, set_matched_cache, CompiledPage};
 use lilyframe_compiler::html::{self, DOCUMENT};
-use lilyframe_compiler::record::{describe_differences, node_section, record};
-use std::collections::HashMap;
+use lilyframe_compiler::record::{describe_differences, node_section};
+
+#[path = "support/in_place.rs"]
+mod in_place;
+use in_place::{options, records};
 
 const CSS: &str = "<style>
 p:hover { color: red }
@@ -18,17 +21,6 @@ p:hover { color: red }
 body.moving, body.moving * { cursor: grabbing; user-select: none }
 :lang(fr) > .l { margin-top: 5px }
 </style>";
-
-fn options() -> CompileOptions {
-    CompileOptions { color_scheme_dark: Some(false), ..lilyframe_compiler::site::desktop_options(800.0, 600.0) }
-}
-
-fn records(page: &CompiledPage) -> Vec<Vec<u8>> {
-    let root = page.root.expect("compiled");
-    let order = page.tree.descendants_and_self(root);
-    let index: HashMap<_, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-    order.iter().map(|&n| record(&page.tree, n, &index)).collect()
-}
 
 fn text(body: &str) -> String {
     format!("<!doctype html><html><head>{CSS}</head><body id=b>{body}</body></html>")
