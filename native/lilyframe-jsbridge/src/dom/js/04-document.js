@@ -243,8 +243,7 @@
       return wrap(createElementFor(doc, ns, localName, is, true));
     }
     createElementNS(namespace, qualifiedName, options) {
-      const { namespace: ns, prefix, local } = validateAndExtract(namespace, qualifiedName, true);
-      void prefix, local;
+      const { namespace: ns } = validateAndExtract(namespace, qualifiedName, true);
       const is = typeof options === 'string' ? options : options && options.is !== undefined ? String(options.is) : null;
       return wrap(createElementFor(this[ID], ns ?? '', String(qualifiedName), is));
     }
@@ -471,7 +470,7 @@
     return cachedCollection(doc, '\u0004all', () => liveList(HTMLCollection.prototype, () => N.elements(doc, 0, '')));
   }
   // document.write while the page is read: the markup goes in after the running script; later, it replaces nothing.
-  let documentWrite = (doc, text) => { void doc, text; };
+  let documentWrite = (_doc, _text) => {}; // (09-host.js gives it its body.)
   const fontFaceSet = {
     ready: Promise.resolve(), status: 'loaded', size: 0, check: () => true, load: () => Promise.resolve([]), add() {}, delete() {}, clear() {},
     forEach() {}, has: () => false, addEventListener() {}, removeEventListener() {}, [Symbol.iterator]: function* () {},

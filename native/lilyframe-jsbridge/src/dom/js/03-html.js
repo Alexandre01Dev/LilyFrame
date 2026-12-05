@@ -2,7 +2,6 @@
 
   const STATE_CHECKED = 1 << 2, STATE_FOCUS = 1 << 3, STATE_HOVER = 1 << 4, STATE_ACTIVE = 1 << 5, STATE_DEFINED = 1 << 6;
   const STATE_TARGET = 1 << 7, STATE_INDETERMINATE = 1 << 8, STATE_FOCUS_VISIBLE = 1 << 9, STATE_CHECKED_DIRTY = 1 << 10;
-  void STATE_HOVER, STATE_ACTIVE, STATE_TARGET;
 
   const getA = (e, a) => N.getAttrNS(e, '', a);
   const setA = (e, a, v) => setAttributeValue(e, a, v, null, '');

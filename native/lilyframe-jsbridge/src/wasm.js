@@ -18,14 +18,14 @@
 // Everything here runs on functions taken before the page's first script (Reflect, Object, the error constructors,
 // FinalizationRegistry's register): a page that replaces a built-in changes nothing of the accounting, which is native
 // (`native` is reachable from nothing but these functions).
-(function (native) {
+(function (native) { // NOSONAR: the script's value is this function, which v8world.rs (install_wasm) calls with the natives
   'use strict';
   const G = globalThis;
   const apply = Reflect.apply, construct = Reflect.construct, ownKeys = Reflect.ownKeys;
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const create = Object.create, getPrototypeOf = Object.getPrototypeOf, setPrototypeOf = Object.setPrototypeOf, freeze = Object.freeze;
   const TypeErrorC = TypeError, RangeErrorC = RangeError, PromiseC = Promise, NumberC = Number, BigIntC = BigInt, StringC = String;
-  const isFinite = Number.isFinite, MathMin = Math.min, MathCeil = Math.ceil, MathFloor = Math.floor;
+  const numberIsFinite = Number.isFinite, MathMin = Math.min, MathCeil = Math.ceil, MathFloor = Math.floor;
   const then = Promise.prototype.then, toFixed = Number.prototype.toFixed;
   const indexOf = String.prototype.indexOf, slice = String.prototype.slice, startsWith = String.prototype.startsWith;
   const limited = native.limited;
@@ -164,7 +164,7 @@
       const first = d.initial !== undefined ? d.initial : d.minimum;
       const big = typeof first === 'bigint';
       const initial = NumberC(first !== undefined ? first : 0);
-      if (isFinite(initial) && initial >= 0) {
+      if (numberIsFinite(initial) && initial >= 0) {
         room(initial * PAGE, 'WebAssembly.Memory()');
         // Its maximum within what the world can still reserve (native.clampPages), never below its initial size: reserved.
         const cap = native.clampPages(MathCeil(initial));

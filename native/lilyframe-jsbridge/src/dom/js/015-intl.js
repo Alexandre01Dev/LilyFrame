@@ -2196,8 +2196,8 @@
     defineTag(Segmenter.prototype, 'Intl.Segmenter');
 
     // ---- Intl, and the built-ins that are its (ECMA-402 replaces their definitions).
-    const Intl = {};
-    defineMethods(Intl, {
+    const intl = {};
+    defineMethods(intl, {
       Collator, NumberFormat, DateTimeFormat, PluralRules, RelativeTimeFormat, ListFormat, DisplayNames, DurationFormat, Locale, Segmenter,
       getCanonicalLocales(locales) { return canonicalizeLocaleList(locales); },
       supportedValuesOf(key) {
@@ -2209,12 +2209,12 @@
         return values.slice();
       },
     });
-    defineTag(Intl, 'Intl');
+    defineTag(intl, 'Intl');
     for (const [ctor, length] of [[Collator, 0], [NumberFormat, 0], [DateTimeFormat, 0], [PluralRules, 0], [RelativeTimeFormat, 0], [ListFormat, 0], [DisplayNames, 2], [DurationFormat, 0], [Locale, 1], [Segmenter, 0]]) {
       Object.defineProperty(ctor, 'length', { value: length });
       Object.defineProperty(ctor, 'prototype', { writable: false, enumerable: false, configurable: false });
     }
-    Object.defineProperty(G, 'Intl', { value: Intl, writable: true, configurable: true, enumerable: false });
+    Object.defineProperty(G, 'Intl', { value: intl, writable: true, configurable: true, enumerable: false });
 
     const defaultCollator = { s: null };
     defineMethods(String.prototype, {

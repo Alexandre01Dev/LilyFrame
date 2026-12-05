@@ -946,8 +946,6 @@
       const list = paramsList.get(this);
       const keyed = list.map((e, i) => [e, i]);
       keyed.sort(([a, i], [b, j]) => {
-        const x = [...a[0]].map((c) => c.charCodeAt(0)), y = [...b[0]].map((c) => c.charCodeAt(0));
-        void x, y;
         return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : i - j;
       });
       paramsList.set(this, keyed.map(([e]) => e));
@@ -2120,7 +2118,9 @@
     fireStorage(storage, key, old, value);
   }
   function saveStorage(s) { if (s.kind === 'local') hostCall('storage.save', JSON.stringify(Object.fromEntries(s.map))); }
-  function fireStorage(storage, key, oldValue, newValue) { void storage, key, oldValue, newValue; }
+  function fireStorage(_storage, _key, _oldValue, _newValue) {
+    // (A stub, called where the standard fires the storage event: none is fired yet.)
+  }
   function makeStorage(kind) {
     const target = Object.create(Storage.prototype);
     storageData.set(target, { kind, map: new Map(), loaded: false });
