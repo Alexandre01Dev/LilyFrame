@@ -3,10 +3,14 @@
 //! corners and their vertical percentages (RADII_Y_PERCENT), a 976-byte style in the bundle's record, restyles equal to
 //! fresh compiles.
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
-use lilyframe_compiler::node::{Node, NodeId};
+use lilyframe_compiler::node::NodeId;
 use lilyframe_compiler::record::{prop, record};
 use lilyframe_compiler::ui::*;
 use std::collections::HashMap;
+
+#[path = "support/nodes.rs"]
+mod nodes;
+use nodes::{named, node, prop_of};
 
 fn options(width: f64) -> CompileOptions {
     CompileOptions { viewport_width: width, viewport_height: 600.0, states: true, best_effort: true, ..CompileOptions::default() }
@@ -18,14 +22,6 @@ fn html(css: &str, body: &str) -> String {
 
 fn page(css: &str, body: &str) -> CompiledPage {
     compile(&html(css, body), options(800.0))
-}
-
-fn named(p: &CompiledPage, name: &str) -> NodeId {
-    p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no {name}"))
-}
-
-fn node<'a>(p: &'a CompiledPage, name: &str) -> &'a Node {
-    &p.tree[named(p, name)]
 }
 
 fn marked(p: &CompiledPage, name: &str) -> bool {
@@ -43,20 +39,6 @@ fn shape(p: &CompiledPage) -> String {
         }
     }
     out
-}
-
-fn prop_of(record: &[u8], tag: u16) -> Option<Vec<u8>> {
-    let count = u16::from_le_bytes([record[0], record[1]]) as usize;
-    let mut at = 2;
-    for _ in 0..count {
-        let t = u16::from_le_bytes([record[at], record[at + 1]]);
-        let length = i32::from_le_bytes(record[at + 2..at + 6].try_into().unwrap()) as usize;
-        if t == tag {
-            return Some(record[at + 6..at + 6 + length].to_vec());
-        }
-        at += 6 + length;
-    }
-    None
 }
 
 #[test]
