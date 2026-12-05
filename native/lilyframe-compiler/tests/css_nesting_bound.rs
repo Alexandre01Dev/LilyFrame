@@ -104,9 +104,9 @@ fn ordinary_nesting_is_unchanged() {
             ".a, .b",
             ":is(.a, .b)+:is(.a, .b)",
             ".e :is(.a, .b)",
-            // A `&` only inside an attribute value is not one, but the selector is kept as written, not put under its
-            // parent: what the parser did before the bound, kept as it is (a separate fix).
-            "[data-x='&']",
+            // A `&` only inside an attribute value is not a nesting selector: the selector is put under its parent, as
+            // any selector without `&` is (CSS Nesting 1, relative selectors).
+            ":is(.a, .b) [data-x='&']",
             ":is(.a, .b)[title=\"a&b\"]",
         ]
     );

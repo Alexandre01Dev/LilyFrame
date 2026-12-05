@@ -226,9 +226,10 @@ fn nest(parent: &str, nested: &str, budget: &mut Budget) -> Option<String> {
     let selectors = split(nested);
     let mut length = 0usize;
     for (n, selector) in selectors.iter().enumerate() {
-        // As built below: a selector with a & (even one in a string, which stays as it is) is not put under the parent.
+        // As built below: a selector with a nesting & is not put under the parent; one whose only & is in a string or
+        // an attribute selector has none, and is.
         let ampersands = ampersands(selector).len();
-        let one = if selector.contains('&') {
+        let one = if ampersands > 0 {
             (selector.len() - ampersands).checked_add(ampersands.checked_mul(own.len())?)?
         } else {
             own.len() + 1 + selector.len()
@@ -244,7 +245,7 @@ fn nest(parent: &str, nested: &str, budget: &mut Budget) -> Option<String> {
     Some(
         selectors
             .iter()
-            .map(|selector| if selector.contains('&') { replace_ampersand(selector, &own) } else { format!("{own} {selector}") })
+            .map(|selector| if ampersands(selector).is_empty() { format!("{own} {selector}") } else { replace_ampersand(selector, &own) })
             .collect::<Vec<_>>()
             .join(", "),
     )
@@ -524,6 +525,11 @@ mod tests {
         // Under the parent (no &): parent, a space, the selector; a list's items joined by ", ".
         assert_eq!(nest("a", "b, & c", &mut Budget(100)).as_deref(), Some("a b, a c"));
         assert_eq!(nest("a, b", "&.c", &mut Budget(100)).as_deref(), Some(":is(a, b).c"));
+        // A & only in an attribute value or a string is not a nesting selector: under the parent, its length counted so.
+        let mut budget = Budget(14);
+        assert_eq!(nest("a", "[x='&']", &mut budget).as_deref(), Some("a [x='&']"));
+        assert_eq!(budget.0, 5);
+        assert_eq!(nest("a", "[x=\"&\"]&", &mut Budget(100)).as_deref(), Some("[x=\"&\"]a"));
         // The length is counted exactly: "a b, a c" is 8 bytes, so a budget of 8 is enough and 7 is not.
         let mut budget = Budget(8);
         assert!(nest("a", "b, & c", &mut budget).is_some());
