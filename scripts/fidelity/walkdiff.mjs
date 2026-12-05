@@ -6,11 +6,10 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { systemCommand } from './system-command.mjs';
+import { Cdp, EDGE, sleep } from './edge.mjs';
 const [S, R, ...names] = process.argv.slice(2);
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const PROFILE = path.join(S, 'lily-probe-profile-walkdiff');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.mp4': 'video/mp4' };
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 function serve(root) {
   const server = http.createServer((req, res) => {
     const file = path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname));
@@ -21,13 +20,6 @@ function serve(root) {
   });
   return new Promise(r => server.listen(0, '127.0.0.1', () => r(server)));
 }
-class Cdp {
-  constructor(url) { this.ws = new WebSocket(url); this.id = 0; this.wait = new Map(); this.listeners = [];
-    this.ws.onmessage = m => { const j = JSON.parse(m.data); if (j.id && this.wait.has(j.id)) { const { ok, ko } = this.wait.get(j.id); this.wait.delete(j.id); j.error ? ko(new Error(j.error.message)) : ok(j.result); } else for (const l of this.listeners) l(j); };
-    this.open = new Promise((ok, ko) => { this.ws.onopen = ok; this.ws.onerror = ko; }); }
-  send(method, params = {}, sessionId) { const id = ++this.id; this.ws.send(JSON.stringify({ id, method, params, sessionId })); return new Promise((ok, ko) => this.wait.set(id, { ok, ko })); }
-  once(method, sessionId, timeout = 15000) { return new Promise(ok => { const t = setTimeout(() => ok(null), timeout); const l = j => { if (j.method === method && j.sessionId === sessionId) { clearTimeout(t); this.listeners = this.listeners.filter(x => x !== l); ok(j.params); } }; this.listeners.push(l); }); }
-}
 const WALK = `(() => { const out = []; (function walk(e, depth) {
   out.push({ tag: e.localName, id: e.id || '', cls: (e.getAttribute('class') || '').trim().split(/\\s+/).slice(0, 2).join('.'), depth, shown: e.getClientRects().length > 0 });
   if (e.namespaceURI === 'http://www.w3.org/2000/svg') return;
@@ -36,7 +28,7 @@ fs.rmSync(PROFILE, { recursive: true, force: true });
 const edge = spawn(EDGE, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-extensions', '--user-data-dir=' + PROFILE, '--force-device-scale-factor=1', '--window-size=1000,1000', '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore' });
 let port = null;
 for (let i = 0; i < 100 && !port; i++) { await sleep(200); try { port = fs.readFileSync(path.join(PROFILE, 'DevToolsActivePort'), 'utf8').split(/\r?\n/); } catch { } }
-const cdp = new Cdp(`ws://127.0.0.1:${port[0]}${port[1]}`); await cdp.open;
+const cdp = new Cdp(`ws://127.0.0.1:${port[0]}${port[1]}`, 15000); await cdp.open;
 const report = [];
 for (const name of names) {
   const server = await serve(path.join(R, 'sites', name));
