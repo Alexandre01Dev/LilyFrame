@@ -40,7 +40,7 @@ const server = http.createServer((req, res) => {
 });
 server.on('upgrade', (req, socket, head) => {
   const key = req.headers['sec-websocket-key'];
-  const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64'); // NOSONAR: RFC 6455's Sec-WebSocket-Accept is SHA-1 by definition
   console.log('server upgrade', req.url, req.headers.upgrade, 'head', JSON.stringify(head.toString()));
   socket.setNoDelay(true);
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
@@ -82,7 +82,7 @@ server.listen(0, '127.0.0.1', async () => {
       headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13' },
     });
     req.on('upgrade', (res, socket, head) => {
-      const want = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      const want = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64'); // NOSONAR: RFC 6455's Sec-WebSocket-Accept is SHA-1 by definition
       console.log('client upgrade', res.statusCode, res.headers.upgrade, 'accept ok', res.headers['sec-websocket-accept'] === want, 'head', head.length);
       socket.on('data', (d) => {
         console.log('client got', JSON.stringify(d.toString()));
