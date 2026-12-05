@@ -726,6 +726,25 @@ fn quickjs_tag() -> &'static str {
     })
 }
 
+/// A cache file's path for lilyjs.c, UTF-8 and NUL-ended, in `path`: 0 when it does not fit or holds a NUL, else 1
+/// when the file is there, 2 when it is to be written.
+///
+/// # Safety
+/// `path` has room for `capacity` bytes.
+#[cfg(not(feature = "v8"))]
+unsafe fn give_path(p: &Path, path: *mut std::ffi::c_char, capacity: usize) -> std::ffi::c_int {
+    let text = p.to_string_lossy();
+    if text.len() + 1 > capacity || text.contains('\0') {
+        return 0;
+    }
+    // SAFETY: `capacity` bytes are there, and the path and its NUL fit.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), path.cast::<u8>(), text.len());
+        *path.add(text.len()) = 0;
+    }
+    if p.is_file() { 1 } else { 2 }
+}
+
 /// A source's cache file for lilyjs.c: 0 when there is none to use or write (the cache off, a small source, a script
 /// whose `name` is not `cacheable`), 1 when the file is there, 2 when it is to be written; its UTF-8 path (NUL-ended)
 /// in `path`.
@@ -744,16 +763,8 @@ pub unsafe extern "C" fn lilyjs_cache_file(code: *const std::ffi::c_char, length
     if p.parent().and_then(key_of).is_none() {
         return 0;
     }
-    let text = p.to_string_lossy();
-    if text.len() + 1 > capacity || text.contains('\0') {
-        return 0;
-    }
-    // SAFETY: `capacity` bytes are there, and the path and its NUL fit.
-    unsafe {
-        std::ptr::copy_nonoverlapping(text.as_ptr(), path.cast::<u8>(), text.len());
-        *path.add(text.len()) = 0;
-    }
-    if p.is_file() { 1 } else { 2 }
+    // SAFETY: forwarded: `path` has room for `capacity` bytes.
+    unsafe { give_path(&p, path, capacity) }
 }
 
 /// For lilyjs.c, a cache file as it mapped it: the length of its envelope when its seal holds for this QuickJS, this
@@ -812,16 +823,8 @@ pub unsafe extern "C" fn lilyjs_host_cache_file(code: *const std::ffi::c_char, l
         return 0;
     }
     let p = file_in(&dir, quickjs_tag(), source, module != 0);
-    let text = p.to_string_lossy();
-    if text.len() + 1 > capacity || text.contains('\0') {
-        return 0;
-    }
-    // SAFETY: `capacity` bytes are there, and the path and its NUL fit.
-    unsafe {
-        std::ptr::copy_nonoverlapping(text.as_ptr(), path.cast::<u8>(), text.len());
-        *path.add(text.len()) = 0;
-    }
-    if p.is_file() { 1 } else { 2 }
+    // SAFETY: forwarded: `path` has room for `capacity` bytes.
+    unsafe { give_path(&p, path, capacity) }
 }
 
 /// For lilyjs.c, a source's digest keyed with the cache folder's key (what the seals name a source by): an envelope

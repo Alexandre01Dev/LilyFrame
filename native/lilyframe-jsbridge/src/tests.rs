@@ -326,6 +326,24 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
     0
 }
 
+/// Runs the ignored test `name` alone in a child process of this test binary, with `variable` set (without it the test
+/// does nothing), and fails unless it passed.
+pub(crate) fn passes_in_a_child(name: &str, variable: &str) {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args(["--exact", name, "--ignored", "--nocapture", "--test-threads=1"])
+        .env(variable, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "the child process: {:?}\n{text}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The code cache of this test process (src/code_cache.rs): a folder of its own, never the user's.
 pub(crate) fn test_code_cache() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
