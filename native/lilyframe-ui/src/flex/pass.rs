@@ -400,6 +400,22 @@ impl<T: Copy> Pool<T> {
         }
         self.len = 0;
     }
+
+    /// The whole chunks past room for `total` elements (and those held) given back: an era that grew past the
+    /// next one's room (a drag, a page that shrank) does not keep its chunks for good.
+    fn trim(&mut self, total: usize) {
+        let keep = total.max(self.len).div_ceil(CHUNK).max(1);
+        if self.chunks.len() > keep {
+            // (Every chunk past `keep` is empty: `len` fits in the first `keep`. With others after it, the
+            // first chunk is whole, so it still is.)
+            self.chunks.truncate(keep);
+            self.room = if keep == 1 {
+                self.chunks[0].capacity().min(CHUNK)
+            } else {
+                keep << CHUNK_SHIFT
+            };
+        }
+    }
 }
 
 impl<T> std::ops::Index<usize> for Pool<T> {
@@ -1152,7 +1168,9 @@ impl Workspace {
         }
         fn ensure_pool<T: Copy>(pool: &mut Pool<T>, base: usize, slack: usize) {
             let slack = pool_slack(base, slack);
-            pool.reserve((ERA_FACTOR + 1) * base + 2 * slack);
+            let needed = (ERA_FACTOR + 1) * base + 2 * slack;
+            pool.reserve(needed);
+            pool.trim(needed);
         }
         ensure_pool(&mut self.records, baseline.records, slack);
         ensure(&mut self.record_children, baseline.record_children, slack);
@@ -9132,6 +9150,42 @@ impl<T> Pool<T> {
             .sum::<usize>()
             * std::mem::size_of::<T>()
             + self.chunks.capacity() * std::mem::size_of::<Vec<T>>()
+    }
+}
+
+#[cfg(test)]
+mod pool_trim_tests {
+    use super::{Pool, CHUNK};
+
+    #[test]
+    fn an_era_that_grew_gives_its_chunks_back_and_keeps_what_it_holds() {
+        let mut pool: Pool<u64> = Pool::default();
+        for i in 0..5 * CHUNK as u64 {
+            pool.push(i).unwrap();
+        }
+        assert_eq!(pool.chunks.len(), 5);
+        // A new era that holds a chunk and a half: room for two chunks' worth kept, the other three given back.
+        pool.clear();
+        for i in 0..(3 * CHUNK / 2) as u64 {
+            pool.push(i).unwrap();
+        }
+        pool.trim(2 * CHUNK);
+        assert_eq!(pool.chunks.len(), 2);
+        assert_eq!(pool.room, 2 * CHUNK);
+        assert_eq!(pool[CHUNK + 7], CHUNK as u64 + 7);
+        // Never below what it holds, and it grows again as before.
+        pool.trim(1);
+        assert_eq!(pool.chunks.len(), 2);
+        for i in 0..CHUNK as u64 {
+            pool.push(i).unwrap();
+        }
+        assert_eq!(pool.chunks.len(), 3);
+        assert_eq!(pool[2 * CHUNK + 1], (CHUNK / 2 + 1) as u64);
+        // Down to one whole chunk: its room is a chunk.
+        pool.clear();
+        pool.trim(10);
+        assert_eq!(pool.chunks.len(), 1);
+        assert_eq!(pool.room, CHUNK);
     }
 }
 

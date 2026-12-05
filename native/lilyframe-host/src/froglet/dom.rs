@@ -15,8 +15,9 @@
 //! console reports, as a browser reports a listener's exception.
 //!
 //! Nodes out of the page (made, cloned, taken out) stay the logic's to use: past `DETACHED_KEEP` of them, the ones out
-//! the longest are let go at the end of a call (a later use of one fails with FLET3304), since the host cannot see which
-//! handles the logic still holds.
+//! the longest are let go at the end of a call, down to half of it (a later use of one fails with FLET3304), since the
+//! host cannot see which handles the logic still holds. A page that rebuilds part of itself on a timer (scalpel's cards,
+//! at every sample) makes a few hundred such nodes each time: the bound is what they may cost while the page runs.
 //!
 //! The library keeps each function the script gives (addEventListener, setTimeout, onMessage) in its own table and hands
 //! the host an index. The host counts the places that name each index (its listeners, its timers, the message
@@ -96,8 +97,10 @@ fn trace_detail(detail: &str) -> Option<&str> {
 pub const MAX_RECORD_BYTES: usize = 64 << 20;
 /// The longest selector.
 pub const MAX_SELECTOR: usize = 4096;
-/// How many nodes out of the page are kept before the oldest are let go (down to half).
-pub const DETACHED_KEEP: usize = 50_000;
+/// How many nodes out of the page are kept before the oldest are let go (down to half): under 1 MB of them. (10,000
+/// held a table of 1.8 MB in Scalpel, whose logic keeps none out of the page from one call to the next: it rebuilds a
+/// few hundred at a sample and finds the ones it shows again by id.)
+pub const DETACHED_KEEP: usize = 2_000;
 /// How many events stay readable after their dispatch.
 const KEPT_EVENTS: usize = 64;
 
@@ -195,7 +198,10 @@ pub struct DomState {
     /// Nodes out of the page, by the turn they left it or were made.
     detached: HashMap<i32, u64>,
     turn: u64,
-    collected_at: usize,
+    /// The nodes the last collection found in the page (or in a template's content): the next one runs once
+    /// `DETACHED_KEEP` more are held, so the nodes out of the page stay near the bound, not the bound past what the last
+    /// collection left.
+    live_at: usize,
     /// The last answer's text and nodes (the library reads them before its next call).
     answer: String,
     answer_nodes: Vec<i64>,
@@ -1838,7 +1844,7 @@ impl FrogletWorld {
     pub(super) fn collect(&mut self) {
         let Some(dom) = self.dom.as_mut() else { return };
         dom.turn += 1;
-        if self.nodes.len() < dom.collected_at + DETACHED_KEEP {
+        if self.nodes.len() < dom.live_at + DETACHED_KEEP {
             return;
         }
         let mut live: HashSet<i32> = HashSet::new();
@@ -1881,8 +1887,13 @@ impl FrogletWorld {
                 }
             }
         }
-        let len = self.nodes.len();
-        self.dom().collected_at = len;
+        self.dom().live_at = live.len();
+        // (The tables given back down to what they hold and the next collection's worth: they grew to the bound.)
+        let room = self.nodes.len() + DETACHED_KEEP;
+        self.nodes.shrink_to(room);
+        let dom = self.dom();
+        dom.detached.shrink_to(DETACHED_KEEP);
+        dom.values.shrink_to(dom.values.len());
         self.forget_unnamed();
     }
 
@@ -3192,6 +3203,54 @@ mod tests {
         w.collect();
         assert!(w.nodes.len() <= 20 + DETACHED_KEEP, "{} nodes after a collection", w.nodes.len());
         assert!(w.in_page(7) && w.nodes.contains_key(&10));
+    }
+
+    /// A page that puts a fresh card in place of its last one at every call (scalpel's tree panes, at each sample): the
+    /// nodes out of the page stay under the bound through every collection, not only the first, and the page's own and
+    /// its newest cards are kept.
+    #[test]
+    fn nodes_out_of_the_page_stay_under_the_bound_call_after_call() {
+        const CARD: usize = 60;
+        let mut w = world(PAGE);
+        let page = handle(7);
+        let mut shown: Option<i64> = None;
+        let mut taken_out: Option<i64> = None;
+        let mut most_out = 0;
+        let mut collections = 0;
+        let mut made = 0;
+        while made < 3 * DETACHED_KEEP {
+            let (_, card, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
+            for _ in 1..CARD {
+                let (_, c, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("i"), None);
+                assert_eq!(ask(&mut w, 52, card, c, -1, None, None).0, 0);
+            }
+            made += CARD;
+            assert_eq!(ask(&mut w, 52, page, card, -1, None, None).0, 0);
+            if let Some(old) = shown.replace(card) {
+                assert_eq!(ask(&mut w, 55, old, -1, -1, None, None).0, 0);
+                taken_out = Some(old);
+            }
+            let out = |w: &FrogletWorld| w.nodes.keys().filter(|&&n| !w.in_page(n)).count();
+            most_out = most_out.max(out(&w));
+            let before = w.nodes.len();
+            w.collect();
+            if w.nodes.len() < before {
+                // A collection: the oldest let go down to half the bound, the card taken out last kept.
+                collections += 1;
+                let left = out(&w);
+                assert!((DETACHED_KEEP / 2 - CARD..=DETACHED_KEEP / 2).contains(&left), "{left} nodes left out of the page");
+                assert!(w.nodes.contains_key(&taken_out.and_then(node_of).expect("a card")), "the card taken out last let go");
+            }
+        }
+        assert!(most_out <= DETACHED_KEEP + CARD, "{most_out} nodes out of the page at once, past {DETACHED_KEEP}");
+        assert!(most_out >= DETACHED_KEEP - 2 * CARD, "{most_out}: the nodes out of the page were let go before the bound");
+        // About one collection for each half of the bound made: not one at every call.
+        assert!((3..=8).contains(&collections), "{collections} collections for {made} nodes made");
+        assert!(w.nodes.len() < made, "nothing was let go");
+        let id = |h: Option<i64>| h.and_then(node_of).expect("a card");
+        assert!(w.in_page(id(shown)), "the card in the page kept");
+        assert!(w.nodes.contains_key(&id(taken_out)), "the card taken out last kept: the oldest are let go first");
+        assert!(w.in_page(7) && w.nodes.contains_key(&10), "the page's own nodes kept");
     }
 
     /// The page as the host has it, rebuilt from the change records alone (live.rs's `apply`, reduced to the tree).

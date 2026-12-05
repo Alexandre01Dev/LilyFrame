@@ -1,0 +1,48 @@
+# Seeded fuzzing (cargo-fuzz, nightly) of the readers of untrusted data that lots change: CONSIGNES section 5, class B.
+# Out of every workspace. cargo-fuzz wants a project above its folder: run it from ../lilyframe-compiler, as
+# `cargo +nightly fuzz run --fuzz-dir ../lilyframe-fuzz <target> <corpus> -- -max_len=...` (seeds in seeds/; fonts:
+# any TrueType files, e.g. DejaVu, copied into seeds/truetype).
+[package]
+name = "lilyframe-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lilyframe_compiler = { path = "../lilyframe-compiler" }
+lilyframe_host = { path = "../lilyframe-host" }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "cascade_cache"
+path = "fuzz_targets/cascade_cache.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "truetype_compiler"
+path = "fuzz_targets/truetype_compiler.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "truetype_host"
+path = "fuzz_targets/truetype_host.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "css_nesting"
+path = "fuzz_targets/css_nesting.rs"
+test = false
+doc = false
+bench = false

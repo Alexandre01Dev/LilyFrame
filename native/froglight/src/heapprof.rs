@@ -27,6 +27,10 @@ struct Sample {
 }
 
 static SAMPLES: Mutex<Option<HashMap<usize, Sample>>> = Mutex::new(None);
+/// Every sample taken since the last report, freed or not: where the memory went that a click or a frame allocated
+/// and gave back (a transient peak the live samples no longer show). Bounded; past it, the oldest are kept.
+static CHURN: Mutex<Vec<Sample>> = Mutex::new(Vec::new());
+const CHURN_KEPT: usize = 1 << 16;
 
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
@@ -104,6 +108,11 @@ fn record(ptr: *mut u8, size: usize) {
         let mut sample = Sample { size, frames: [0; FRAMES] };
         for (i, f) in frames.iter().enumerate() {
             sample.frames[i] = *f as usize;
+        }
+        if let Ok(mut churn) = CHURN.lock()
+            && churn.len() < CHURN_KEPT
+        {
+            churn.push(Sample { size: sample.size, frames: sample.frames });
         }
         if let Ok(mut map) = SAMPLES.lock() {
             map.get_or_insert_with(HashMap::new).insert(ptr as usize, sample);
@@ -262,10 +271,34 @@ fn report_inside() {
         SymInitialize(process, search.as_ptr().cast(), 1);
     }
     let mut names: HashMap<usize, String> = HashMap::new();
+    let mb = |b: usize| b as f64 / 1048576.0;
+    println!(
+        "heap profile: {:.1} MB live in Rust allocations (peak {:.1}), {} samples alive (one per 64 KB allocated)",
+        mb(LIVE.load(Relaxed)),
+        mb(PEAK.load(Relaxed)),
+        samples.len()
+    );
+    by_sites(process, &mut names, &samples, 40, true);
+    let churn: Vec<(usize, [usize; FRAMES])> = match CHURN.lock() {
+        Ok(mut c) => c.drain(..).map(|s| (s.size, s.frames)).collect(),
+        Err(_) => return,
+    };
+    println!(
+        "heap profile: {:.1} MB allocated since the last report, freed or not ({} samples{})",
+        mb(churn.iter().map(|s| s.0.max(SAMPLE as usize)).sum()),
+        churn.len(),
+        if churn.len() >= CHURN_KEPT { ", the first ones only" } else { "" }
+    );
+    by_sites(process, &mut names, &churn, 25, false);
+}
+
+/// Samples summed by crate and by site (the first two frames outside the plumbing), the largest first; and the blocks
+/// of 256 KB and more, when `large` is asked.
+fn by_sites(process: *mut c_void, names: &mut HashMap<usize, String>, samples: &[(usize, [usize; FRAMES])], top: usize, large_too: bool) {
     let mut by_site: HashMap<String, usize> = HashMap::new();
     let mut by_crate: HashMap<String, usize> = HashMap::new();
     let mut large: Vec<(usize, String)> = Vec::new();
-    for (size, frames) in &samples {
+    for (size, frames) in samples {
         let weight = (*size).max(SAMPLE as usize);
         let mut chosen: Vec<String> = Vec::new();
         for &f in frames.iter().filter(|&&f| f != 0) {
@@ -278,7 +311,7 @@ fn report_inside() {
                 break;
             }
         }
-        if *size >= 256 * 1024 {
+        if large_too && *size >= 256 * 1024 {
             large.push((*size, chosen.join("  <-  ")));
         }
         let first = chosen.first().cloned().unwrap_or_else(|| "(unknown)".into());
@@ -287,12 +320,6 @@ fn report_inside() {
         *by_site.entry(chosen.join("  <-  ")).or_default() += weight;
     }
     let mb = |b: usize| b as f64 / 1048576.0;
-    println!(
-        "heap profile: {:.1} MB live in Rust allocations (peak {:.1}), {} samples alive (one per 64 KB allocated)",
-        mb(LIVE.load(Relaxed)),
-        mb(PEAK.load(Relaxed)),
-        samples.len()
-    );
     let mut crates: Vec<_> = by_crate.into_iter().collect();
     crates.sort_by(|a, b| b.1.cmp(&a.1));
     for (k, b) in crates.iter().take(10) {
@@ -300,7 +327,7 @@ fn report_inside() {
     }
     let mut sites: Vec<_> = by_site.into_iter().collect();
     sites.sort_by(|a, b| b.1.cmp(&a.1));
-    for (s, b) in sites.iter().take(40) {
+    for (s, b) in sites.iter().take(top) {
         println!("  {:>7.1} MB  {}", mb(*b), s.chars().take(220).collect::<String>());
     }
     large.sort_by(|a, b| b.0.cmp(&a.0));

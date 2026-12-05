@@ -42,26 +42,23 @@ struct Session {
 static SESSIONS: Mutex<Option<HashMap<u32, Session>>> = Mutex::new(None);
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
-/// Outside Windows: how a shell's threads wake the host's loop (its wait for input), given by the host.
-#[cfg(unix)]
+/// How another thread wakes the host's loop (its wait for input), given by the host: a shell's threads outside Windows
+/// (on Windows they post to the thread that started the shell), and on every platform what `wake_host_loop` serves (a
+/// plugin's or the Electron main process's news, a program's output).
 static WAKE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
-/// The host's wake of its loop from any thread (FrogLight: the engine's `window_post_empty_event`).
-#[cfg(unix)]
+/// The host's wake of its loop from any thread (FrogLight: a message posted to its loop's thread on Windows, the
+/// engine's `window_post_empty_event` elsewhere). Without it, that news waits for the loop's next turn: up to its
+/// longest sleep (FrogLight: 5 s once it has given its memory back at rest).
 pub fn set_wake(f: fn()) {
     let _ = WAKE.set(f);
 }
 
-#[cfg(unix)]
-fn wake_host() {
+/// Wakes the host's loop from any thread, when the host gave its wake (`set_wake`).
+pub(crate) fn wake_host_loop() {
     if let Some(f) = WAKE.get() {
         f();
     }
-}
-
-pub(crate) fn wake_host_loop() {
-    #[cfg(unix)]
-    wake_host();
 }
 
 /// Once set (`record_spawns`), for the rest of the process `pty.spawn` starts nothing: it notes what it was asked.
@@ -618,7 +615,7 @@ mod os {
     //! macOS and Linux: a pseudo-terminal pair (`openpty`), the shell started on its slave side as the leader of a
     //! session of its own (`setsid`, the slave its controlling terminal), as Terminal.app does. A thread reads what
     //! it writes, another writes what it is sent, a third waits for its end.
-    use super::{Shared, wake_host};
+    use super::{Shared, wake_host_loop as wake_host};
     use std::ffi::{c_char, c_int, c_ulong, c_void};
     use std::fs::File;
     use std::io::{Read, Write};

@@ -138,16 +138,30 @@ fn engine() -> Option<RunsFn> {
     *ENGINE.get_or_init(|| {
         #[cfg(windows)]
         {
+            use std::os::windows::ffi::OsStrExt;
             #[link(name = "kernel32")]
             unsafe extern "system" {
-                fn LoadLibraryW(name: *const u16) -> isize;
+                fn LoadLibraryExW(name: *const u16, file: isize, flags: u32) -> isize;
                 fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
             }
-            let path = std::env::var("FROG_ENGINE").ok()?;
-            let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+            // The engine's own dependencies (libwinpthread-1.dll) sit beside it, as FrogLight's loader expects
+            // (froglight engine.rs, SetDllDirectoryW): looked for there first, then where Windows looks by default.
+            // A plain LoadLibraryW looks for them beside the executable and on the PATH only, so a process that has
+            // not loaded the engine itself (FrogLight's CPU renderer) lost the fallback, and the characters its
+            // page's faces lack (▾ ▸ ⏎ in Segoe UI) came out as boxes, unless Git's MinGW was on the PATH.
+            const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+            let path = std::env::var_os("FROG_ENGINE").filter(|p| !p.is_empty())?;
+            // That flag needs a full path.
+            let path = std::path::absolute(&path).unwrap_or_else(|_| path.into());
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
             // SAFETY: a NUL-terminated path; the module stays loaded for the process (never freed).
-            let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+            let module = unsafe { LoadLibraryExW(wide.as_ptr(), 0, LOAD_WITH_ALTERED_SEARCH_PATH) };
             if module == 0 {
+                eprintln!(
+                    "font fallback: {} does not load ({}): no fallback by character, the characters a face lacks are drawn as boxes",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                );
                 return None;
             }
             // SAFETY: a NUL-terminated export name; the signature is the engine's (engine_font.h).

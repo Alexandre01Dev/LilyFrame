@@ -34,19 +34,18 @@ pub fn storage_line(app: Option<&str>, memory_only: bool) -> String {
 /// The engine's wake of its event wait from any thread (`window_post_empty_event`), for the loop outside Windows.
 static POST_EMPTY_EVENT: OnceLock<unsafe extern "C" fn()> = OnceLock::new();
 
-/// Given by main once the engine is loaded.
+/// Given by main, on the loop's thread, once the engine is loaded. The host's news from other threads (a plugin's, the
+/// Electron main process's answers to a page, a program's output, a shell's outside Windows) wakes the loop through
+/// `wake`: on Windows they waited for the loop's next turn, up to 5 s at rest, for a Froglet page (no JS world to note
+/// the loop's thread).
 pub fn set_post_empty_event(f: Option<unsafe extern "C" fn()>) {
     if let Some(f) = f {
         let _ = POST_EMPTY_EVENT.set(f);
-        // A shell's output wakes the loop the same way (pty.rs, outside Windows).
-        #[cfg(unix)]
-        lilyframe_host::pty::set_wake(|| {
-            if let Some(f) = POST_EMPTY_EVENT.get() {
-                // SAFETY: the engine's wake, callable from any thread.
-                unsafe { f() };
-            }
-        });
     }
+    #[cfg(windows)]
+    // SAFETY: a plain call.
+    let _ = LOOP_THREAD.set(unsafe { GetCurrentThreadId() });
+    lilyframe_host::pty::set_wake(wake);
 }
 
 /// The loop's thread (Windows: a message posted to it ends its wait, as a shell's output does: pty.rs).
@@ -65,7 +64,7 @@ unsafe extern "system" {
     fn GetCurrentThreadId() -> u32;
 }
 
-/// Wakes the loop's wait from any thread (the detached inspector window's link heard something).
+/// Wakes the loop's wait from any thread (the detached inspector window's link heard something, the host's news).
 pub fn wake() {
     #[cfg(windows)]
     if let Some(&thread) = LOOP_THREAD.get() {
@@ -348,5 +347,9 @@ impl JsWorld for JsBridge {
 
     fn pending(&self) -> bool {
         self.world_ref().pending()
+    }
+
+    fn runs_host_scripts(&self) -> bool {
+        self.world_ref().runs_host_scripts()
     }
 }

@@ -34,13 +34,45 @@ pub struct Stylesheet {
 /// nested @media overflowed the compiler's stack (the C# CssParser's MaxNesting).
 pub const MAX_NESTING: usize = 64;
 
+/// The longest selector list a nested rule may get once its `&` are replaced by its parent's selectors. A nested rule
+/// whose list would be longer is dropped whole, as a block nested too deep is. Each `&` copies the parent, so a few `&`
+/// on each of a few levels multiply the length level by level: 353 bytes of nesting reached 507 MB. Blink keeps `&` as a
+/// reference to the parent rule and never writes the text out; none of the corpus' nested lists passes 1 KiB.
+pub const MAX_NESTED_SELECTOR_LEN: usize = 64 * 1024;
+
+/// The selector text a stylesheet's rules may hold in all, nesting's copies and expansions included: this many bytes,
+/// plus `NESTING_BUDGET_PER_BYTE` for each byte of the sheet. A rule that would pass it is dropped. Without it, a list
+/// just under `MAX_NESTED_SELECTOR_LEN` copied into each of many nested rules, or each run of declarations between
+/// them, still grows with the square of the sheet's size.
+pub const NESTING_BUDGET_BASE: usize = 4 * 1024 * 1024;
+pub const NESTING_BUDGET_PER_BYTE: usize = 16;
+
+/// What is left of a stylesheet's selector budget.
+struct Budget(usize);
+
+impl Budget {
+    fn for_sheet(css: &str) -> Budget {
+        Budget(NESTING_BUDGET_BASE.saturating_add(css.len().saturating_mul(NESTING_BUDGET_PER_BYTE)))
+    }
+
+    /// Takes `bytes` if they are left; false (and nothing taken) otherwise.
+    fn take(&mut self, bytes: usize) -> bool {
+        if bytes > self.0 {
+            return false;
+        }
+        self.0 -= bytes;
+        true
+    }
+}
+
 /// At-rules whose block holds rules, as a stylesheet does.
 const GROUPING_RULES: &[&str] = &["media", "supports", "layer", "container", "scope", "starting-style", "document", "-moz-document"];
 
 pub fn parse_stylesheet(css: &str) -> Stylesheet {
     let text = strip_comments(css);
     let mut i = 0;
-    Stylesheet { rules: parse_rules(&text, &mut i, false, 0) }
+    let mut budget = Budget::for_sheet(&text);
+    Stylesheet { rules: parse_rules(&text, &mut i, false, 0, &mut budget) }
 }
 
 /// The declarations of a block or a `style` attribute, in order.
@@ -52,7 +84,7 @@ fn is_name_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'-' || c == b'_'
 }
 
-fn parse_rules(s: &str, i: &mut usize, nested: bool, depth: usize) -> Vec<Rule> {
+fn parse_rules(s: &str, i: &mut usize, nested: bool, depth: usize, budget: &mut Budget) -> Vec<Rule> {
     let b = s.as_bytes();
     let mut rules = Vec::new();
     loop {
@@ -89,7 +121,7 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool, depth: usize) -> Vec<Rule> 
                     *i = block_end(s, *i);
                     continue;
                 }
-                let inner = parse_rules(s, i, true, depth + 1);
+                let inner = parse_rules(s, i, true, depth + 1, budget);
                 rules.push(Rule::Block { name, prelude, rules: inner });
             } else if name == "font-face" {
                 let end = block_end(s, *i);
@@ -122,22 +154,27 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool, depth: usize) -> Vec<Rule> 
         *i = end;
         // CSS nesting (CSS Nesting 1): the rules in its block flattened after it; at the top level, & is :root.
         let selectors = if nested { selectors } else { top_level(&selectors) };
-        style_rule(&selectors, body, &mut rules, depth);
+        style_rule(&selectors, body, &mut rules, depth, budget);
     }
     rules
 }
 
 /// A style rule and the rules nested in its block, flattened in order (see the C# `StyleRule`).
-fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize) {
+fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, budget: &mut Budget) {
     let b = body.as_bytes();
     let mut run: Vec<Declaration> = Vec::new();
     let mut first = true;
-    let flush = |run: &mut Vec<Declaration>, first: &mut bool, into: &mut Vec<Rule>| {
+    // Each run of declarations is a rule with its own copy of the selectors, paid from the budget: past it, dropped.
+    let flush = |run: &mut Vec<Declaration>, first: &mut bool, into: &mut Vec<Rule>, budget: &mut Budget| {
         if run.is_empty() && !*first {
             return;
         }
-        into.push(Rule::Style { selectors: selectors.to_string(), declarations: std::mem::take(run) });
         *first = false;
+        if !budget.take(selectors.len()) {
+            run.clear();
+            return;
+        }
+        into.push(Rule::Style { selectors: selectors.to_string(), declarations: std::mem::take(run) });
     };
     let mut i = 0;
     while i < b.len() {
@@ -148,7 +185,7 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize) {
             let content_end = if block > end + 1 && b[block - 1] == b'}' { block - 1 } else { block };
             let inner = &body[end + 1..content_end];
             i = block;
-            flush(&mut run, &mut first, into);
+            flush(&mut run, &mut first, into, budget);
             // A block nested too deep: dropped (MAX_NESTING).
             if depth + 1 >= MAX_NESTING {
                 continue;
@@ -159,13 +196,16 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize) {
                 let after = rest[at..].trim().to_string();
                 if GROUPING_RULES.contains(&name.as_str()) {
                     let mut nested = Vec::new();
-                    style_rule(selectors, inner, &mut nested, depth + 1);
+                    style_rule(selectors, inner, &mut nested, depth + 1, budget);
                     into.push(Rule::Block { name, prelude: after, rules: nested });
                 } else {
                     into.push(Rule::At { name, prelude: after });
                 }
             } else if !prelude.is_empty() {
-                style_rule(&nest(selectors, prelude), inner, into, depth + 1);
+                // A list that would be too long, or past the sheet's budget: the rule dropped (MAX_NESTED_SELECTOR_LEN).
+                if let Some(selectors) = nest(selectors, prelude, budget) {
+                    style_rule(&selectors, inner, into, depth + 1, budget);
+                }
             }
             continue;
         }
@@ -175,17 +215,39 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize) {
             run.push(parsed);
         }
     }
-    flush(&mut run, &mut first, into);
+    flush(&mut run, &mut first, into, budget);
 }
 
 /// A nested rule's selectors made absolute: & is the parent (:is() of a list), a selector without & is under it.
-fn nest(parent: &str, nested: &str) -> String {
+/// None when the list would be longer than `MAX_NESTED_SELECTOR_LEN` or than what is left of the budget: its length is
+/// counted before anything is built, so a list that would not fit is never allocated.
+fn nest(parent: &str, nested: &str, budget: &mut Budget) -> Option<String> {
     let own = if split(parent).len() > 1 { format!(":is({parent})") } else { parent.to_string() };
-    split(nested)
-        .iter()
-        .map(|selector| if selector.contains('&') { replace_ampersand(selector, &own) } else { format!("{own} {selector}") })
-        .collect::<Vec<_>>()
-        .join(", ")
+    let selectors = split(nested);
+    let mut length = 0usize;
+    for (n, selector) in selectors.iter().enumerate() {
+        // As built below: a selector with a & (even one in a string, which stays as it is) is not put under the parent.
+        let ampersands = ampersands(selector).len();
+        let one = if selector.contains('&') {
+            (selector.len() - ampersands).checked_add(ampersands.checked_mul(own.len())?)?
+        } else {
+            own.len() + 1 + selector.len()
+        };
+        length = length.checked_add(one)?.checked_add(if n > 0 { 2 } else { 0 })?;
+        if length > MAX_NESTED_SELECTOR_LEN {
+            return None;
+        }
+    }
+    if !budget.take(length) {
+        return None;
+    }
+    Some(
+        selectors
+            .iter()
+            .map(|selector| if selector.contains('&') { replace_ampersand(selector, &own) } else { format!("{own} {selector}") })
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
 }
 
 /// A top-level rule's &: the scoping root, :root in a stylesheet.
@@ -195,11 +257,24 @@ fn top_level(selectors: &str) -> String {
 
 /// & outside strings and attribute selectors replaced.
 fn replace_ampersand(selector: &str, by: &str) -> String {
+    let at = ampersands(selector);
+    let mut result = String::with_capacity(selector.len() - at.len() + at.len() * by.len());
+    let mut copied = 0;
+    for i in at {
+        result.push_str(&selector[copied..i]);
+        result.push_str(by);
+        copied = i + 1;
+    }
+    result.push_str(&selector[copied..]);
+    result
+}
+
+/// Where the & outside strings and attribute selectors are, in order.
+fn ampersands(selector: &str) -> Vec<usize> {
     let b = selector.as_bytes();
-    let mut result = String::with_capacity(selector.len() + by.len());
+    let mut at = Vec::new();
     let mut depth = 0i32;
     let mut i = 0;
-    let mut copied = 0;
     while i < b.len() {
         let c = b[i];
         if c == b'"' || c == b'\'' {
@@ -213,14 +288,11 @@ fn replace_ampersand(selector: &str, by: &str) -> String {
             depth = (depth - 1).max(0);
         }
         if c == b'&' && depth == 0 {
-            result.push_str(&selector[copied..i]);
-            result.push_str(by);
-            copied = i + 1;
+            at.push(i);
         }
         i += 1;
     }
-    result.push_str(&selector[copied..]);
-    result
+    at
 }
 
 /// A selector list cut at its commas outside parentheses, brackets and strings.
@@ -414,6 +486,76 @@ mod tests {
         let Rule::Style { declarations, .. } = &sheet.rules[3] else { panic!() };
         assert!(declarations[0].important);
         assert!(matches!(&sheet.rules[4], Rule::Block { name, .. } if name == "media"));
+    }
+
+    #[test]
+    fn the_budget_pays_for_what_it_holds_and_refuses_past_its_end() {
+        let mut budget = Budget(10);
+        assert!(budget.take(4));
+        assert!(budget.take(6));
+        assert!(!budget.take(1));
+        assert!(budget.take(0));
+        // A refusal takes nothing.
+        let mut budget = Budget(5);
+        assert!(!budget.take(6));
+        assert!(budget.take(5));
+        assert_eq!(Budget::for_sheet("").0, 4_194_304);
+        assert_eq!(Budget::for_sheet("abcd").0, 4_194_304 + 4 * 16);
+    }
+
+    fn style_lengths(css: &str) -> Vec<usize> {
+        parse_stylesheet(css)
+            .rules
+            .iter()
+            .filter_map(|r| match r {
+                Rule::Style { selectors, .. } => Some(selectors.len()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_nested_list_is_kept_up_to_its_bound() {
+        // ".a" with 8 & a level: 2 * 8^k bytes at level k; 2 * 8^5 = 65,536 is the bound, 2 * 8^6 is past it.
+        let tower = format!(".a{{{}x:y{}", "&&&&&&&&{".repeat(8), "}".repeat(9));
+        assert_eq!(style_lengths(&tower), [2, 16, 128, 1024, 8192, 65536]);
+        assert_eq!(style_lengths(&format!(".abc{{{}{{x:y}}}}", "&".repeat(16384))), [4, 65536]);
+        assert_eq!(style_lengths(&format!(".abc{{{}b{{x:y}}}}", "&".repeat(16384))), [4]);
+        // Under the parent (no &): parent, a space, the selector; a list's items joined by ", ".
+        assert_eq!(nest("a", "b, & c", &mut Budget(100)).as_deref(), Some("a b, a c"));
+        assert_eq!(nest("a, b", "&.c", &mut Budget(100)).as_deref(), Some(":is(a, b).c"));
+        // The length is counted exactly: "a b, a c" is 8 bytes, so a budget of 8 is enough and 7 is not.
+        let mut budget = Budget(8);
+        assert!(nest("a", "b, & c", &mut budget).is_some());
+        assert_eq!(budget.0, 0);
+        assert!(nest("a", "b, & c", &mut Budget(7)).is_none());
+        assert_eq!(ampersands("&[x='&'] \"&\" &"), [0, 13]);
+    }
+
+    #[test]
+    fn copies_of_the_selectors_between_runs_are_paid_until_the_budget_ends() {
+        // Each run of declarations is a rule with its own copy of its selectors, and a nested list is paid when it is
+        // built and again when its rule copies it: ".long" (5), ".long x" built (7) and copied (7) make 19 bytes.
+        let kept = |left: usize| {
+            let mut rules = Vec::new();
+            let mut budget = Budget(left);
+            style_rule(".long", "a:b; x{} c:d; y{} e:f", &mut rules, 0, &mut budget);
+            let selectors: Vec<String> = rules
+                .iter()
+                .filter_map(|r| match r {
+                    Rule::Style { selectors, .. } => Some(selectors.clone()),
+                    _ => None,
+                })
+                .collect();
+            (selectors, budget.0)
+        };
+        // 19: the first run and x; the budget is then spent, and the second run, y and the third are dropped.
+        assert_eq!(kept(19), (vec![".long".to_string(), ".long x".to_string()], 0));
+        // 18: x's list is built (7 of the 13 left) but its copy (7 more) is refused, so x is dropped; the second run
+        // still fits (5 of the 6 left), y and the third run do not.
+        assert_eq!(kept(18), (vec![".long".to_string(), ".long".to_string()], 1));
+        // Enough for all: three runs of ".long" and both nested rules.
+        assert_eq!(kept(100).0, [".long", ".long x", ".long", ".long y", ".long"]);
     }
 
     #[test]

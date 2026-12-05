@@ -1031,7 +1031,8 @@ frame, 114 MB of GPU memory, where three are ever in use at once. Targets are ta
 planned, the largest first, and a target the frame took already is shared before another is kept busy
 (`Renderer::take_targets`): those no frame takes go after 120 frames, or as soon as frames are rare. A mask layer's
 target holds only where its mask and what it masks meet (see *Layer targets at rest* under "Drawing and memory"). VsCompiled web's memory
-as a whole is in [vscompiled-web-memory.md](vscompiled-web-memory.md).
+as a whole is in [vscompiled-web-memory.md](vscompiled-web-memory.md). Scalpel's window (its 50 MB budget, what
+Direct3D 11 costs against the CPU renderer, the inspector's frame loop) is in [scalpel-memory.md](scalpel-memory.md).
 
 ### Scrolling and resizing big pages (the user's target: 30-40 MB)
 

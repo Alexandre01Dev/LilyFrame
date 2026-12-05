@@ -280,3 +280,37 @@ fn a_hidden_page_animating_asks_for_no_frame() {
     assert!(pages.wake_at().is_none(), "nor a wake: {:?}", pages.wake_at());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A page laid out again at every frame at the same place, as FrogLight's inspector lays out its panel's page, settles:
+/// after a few frames it asks for none until something changes. Before, `layout` asked for three frames to settle at
+/// every call: with F12 open, scalpel's window drew 640 frames a second without end (125 % of a core, its heap, its
+/// glyph atlases and the GPU driver's write-combined memory growing with them). Moved, it settles again.
+#[test]
+fn a_page_laid_out_again_at_the_same_place_settles() {
+    let folder = site("settles", "#00ff00");
+    let mut pages = ViewPages::new(None, Grants::none(), ViewOptions::default());
+    let mut host = FakeHost;
+    pages.open_page(&mut host, 1, &folder, "index.html", (200.0, 100.0), None, false).unwrap();
+    let mut asked = 0;
+    for _ in 0..20 {
+        pages.layout(&[place(1, 0.0, 0.0)]);
+        if !pages.wants_frame(std::time::Instant::now()) {
+            break;
+        }
+        asked += 1;
+        pages.before_frame(&mut host);
+        pages.frame(&mut host, &mut DrawList::new(), 1.0);
+    }
+    assert!(pages.page(1).unwrap().loaded(), "loaded");
+    assert!(asked <= 6, "a page laid out at the same place asked for {asked} frames (3 to settle, then none)");
+    assert!(!pages.wants_frame(std::time::Instant::now()), "settled");
+    pages.layout(&[place(1, 10.0, 0.0)]);
+    assert!(pages.wants_frame(std::time::Instant::now()), "moved: frames to settle at its new place");
+    for _ in 0..3 {
+        pages.before_frame(&mut host);
+        pages.frame(&mut host, &mut DrawList::new(), 1.0);
+        pages.layout(&[place(1, 10.0, 0.0)]);
+    }
+    assert!(!pages.wants_frame(std::time::Instant::now()), "settled at its new place");
+    std::fs::remove_dir_all(&folder).ok();
+}

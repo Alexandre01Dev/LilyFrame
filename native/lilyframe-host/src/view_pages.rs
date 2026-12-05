@@ -759,7 +759,10 @@ impl ViewPages {
     }
 
     /// The views laid out (bottom to top): the pages listed in that order, at their places; the others hidden, below.
+    /// A frame to settle follows only a change: the inspector lays its page out at every frame, and a settle asked each
+    /// time kept the loop drawing without end (scalpel's window with F12 open: 640 frames a second, 125 % of a core).
     pub fn layout(&mut self, placements: &[Placement]) {
+        let changed = self.order.as_slice() != placements;
         self.order = placements.to_vec();
         for r in &mut self.remotes {
             match placements.iter().find(|p| !p.plain && p.id == r.id) {
@@ -800,7 +803,9 @@ impl ViewPages {
                 r.send(Input::Leave);
             }
         }
-        self.settle = 3;
+        if changed {
+            self.settle = 3;
+        }
     }
 
     /// The page the pointer at `at` (window coordinates) is over: the topmost visible one whose shown part has it
@@ -916,6 +921,38 @@ impl ViewPages {
                     || p.session.io_pending()
             })
             || (!self.pages.is_empty() && crate::electron::pending())
+    }
+
+    /// Why [`ViewPages::wants_frame`] is true (FROGLIGHT_TRACE_INSPECTOR): its terms that hold.
+    pub fn wants_frame_why(&self, now: Instant) -> String {
+        let mut on = Vec::new();
+        if self.settle > 0 {
+            on.push("settle".to_string());
+        }
+        for p in &self.pages {
+            if p.laid_out() && p.view.animating() {
+                on.push(format!("animating {}", p.view.animating_why()));
+            }
+            if p.laid_out() && p.view.wake_at().is_some_and(|t| now >= t) {
+                on.push("view wake".into());
+            }
+            if p.session.has_world() && !p.session.started() {
+                on.push("not started".into());
+            }
+            if p.linked && !p.loaded {
+                on.push("loading".into());
+            }
+            if p.session.next_wake().is_some_and(|t| now >= t) {
+                on.push("timer".into());
+            }
+            if p.session.io_pending() {
+                on.push("io".into());
+            }
+        }
+        if !self.pages.is_empty() && crate::electron::pending() {
+            on.push("electron pending".into());
+        }
+        on.join(", ")
     }
 
     /// When a page wants its next frame (its timers, its view's animations), for the loop's sleep.

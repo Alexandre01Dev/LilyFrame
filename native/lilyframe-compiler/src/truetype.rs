@@ -290,7 +290,13 @@ impl Kerning {
         if k.read_gpos().is_none() {
             k.lookups.clear();
         }
-        if !k.lookups.is_empty() || kern.is_empty() {
+        if !k.lookups.is_empty() {
+            return k;
+        }
+        // No kerning lookup in it: the table is not read again, and not kept (a GPOS of mark positioning alone can be a
+        // font's largest table, and every face read held a copy).
+        k.gpos = Vec::new();
+        if kern.is_empty() {
             return k;
         }
         if let Some(legacy) = legacy(kern) {
@@ -533,6 +539,46 @@ pub fn common_characters() -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A GPOS of one pair adjustment (glyph 5 then glyph 7: -80 units) under `feature`, no script (every feature counts).
+    fn gpos_of_one_pair(feature: &[u8; 4]) -> Vec<u8> {
+        let mut t = Vec::new();
+        let put = |t: &mut Vec<u8>, values: &[u16]| values.iter().for_each(|v| t.extend(v.to_be_bytes()));
+        put(&mut t, &[1, 0, 10, 12, 26]); // version 1.0, the script, feature and lookup lists
+        put(&mut t, &[0]); // 10: no script
+        put(&mut t, &[1]); // 12: one feature, its table at 20
+        t.extend(feature);
+        put(&mut t, &[8]);
+        put(&mut t, &[0, 1, 0]); // 20: lookup 0
+        put(&mut t, &[1, 4]); // 26: one lookup, at 30
+        put(&mut t, &[2, 0, 1, 8]); // 30: pair adjustment, one subtable at 38
+        put(&mut t, &[1, 12, 4, 0, 1, 18]); // 38: format 1, coverage at 50, the first glyph's x advance, a pair set at 56
+        put(&mut t, &[1, 1, 5]); // 50: glyph 5
+        put(&mut t, &[1, 7, (-80i16) as u16]); // 56: then glyph 7, -80
+        t
+    }
+
+    /// A `kern` table (version 0, format 0) of one pair: glyph 5 then glyph 7, -30 units.
+    fn kern_of_one_pair() -> Vec<u8> {
+        [0u16, 1, 0, 20, 1, 1, 6, 0, 0, 5, 7, (-30i16) as u16].iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn a_gpos_without_kerning_lookups_is_not_kept() {
+        // Kerning in GPOS: its lookups read, the table kept for them, the `kern` table not asked.
+        let k = Kerning::read(&gpos_of_one_pair(b"kern"), &kern_of_one_pair());
+        assert!(k.any() && !k.gpos.is_empty() && k.legacy.is_none());
+        assert_eq!(k.pair(5, 7), Some(-80));
+        assert_eq!(k.pair(7, 5), Some(0));
+        // A GPOS of other features alone (mark positioning): not kept; the `kern` table kerns.
+        let k = Kerning::read(&gpos_of_one_pair(b"mark"), &kern_of_one_pair());
+        assert!(k.any() && k.gpos.is_empty());
+        assert_eq!(k.pair(5, 7), Some(-30));
+        // Neither: nothing kerns, nothing kept.
+        let k = Kerning::read(&gpos_of_one_pair(b"mark"), &[]);
+        assert!(!k.any() && k.gpos.is_empty());
+        assert_eq!(k.pair(5, 7), Some(0));
+    }
 
     #[test]
     fn arial_reads_as_a_browser_reads_it() {

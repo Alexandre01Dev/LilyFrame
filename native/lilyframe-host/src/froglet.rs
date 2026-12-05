@@ -1865,6 +1865,11 @@ impl JsWorld for FrogletWorld {
 
     /// Native code cannot be stopped mid-call: a budget is not kept (the grant is the user's trust in it).
     fn set_budget(&mut self, _ms: u32) {}
+
+    /// No JS: an Electron preload has nothing to run in (the page's `send` reaches the main process itself).
+    fn runs_host_scripts(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
