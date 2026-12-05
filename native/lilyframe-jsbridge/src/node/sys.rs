@@ -179,16 +179,16 @@ pub fn signal_name(signal: i32) -> &'static str {
 }
 
 macro_rules! file_constants {
-    ($($name:ident),* $(,)?) => {
-        /// fs.constants.
-        pub const FILE_CONSTANTS: &[(&str, i64)] = &[$((stringify!($name), libc::$name as i64)),*];
+    ($($(#[$attr:meta])* $name:ident),* $(,)?) => {
+        /// fs.constants: the platform's own set, as node gives it (O_SYMLINK is macOS's alone).
+        pub const FILE_CONSTANTS: &[(&str, i64)] = &[$($(#[$attr])* (stringify!($name), libc::$name as i64)),*];
     };
 }
 file_constants!(
-    O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_NOCTTY, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW, O_SYNC,
-    O_DSYNC, O_SYMLINK, O_NONBLOCK, S_IFMT, S_IFREG, S_IFDIR, S_IFCHR, S_IFBLK, S_IFIFO, S_IFLNK, S_IFSOCK, S_IRWXU,
-    S_IRUSR, S_IWUSR, S_IXUSR, S_IRWXG, S_IRGRP, S_IWGRP, S_IXGRP, S_IRWXO, S_IROTH, S_IWOTH, S_IXOTH, F_OK, R_OK,
-    W_OK, X_OK,
+    O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_NOCTTY, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW, O_SYNC, O_DSYNC,
+    #[cfg(target_os = "macos")] O_SYMLINK, O_NONBLOCK, S_IFMT, S_IFREG, S_IFDIR, S_IFCHR, S_IFBLK, S_IFIFO, S_IFLNK,
+    S_IFSOCK, S_IRWXU, S_IRUSR, S_IWUSR, S_IXUSR, S_IRWXG, S_IRGRP, S_IWGRP, S_IXGRP, S_IRWXO, S_IROTH, S_IWOTH,
+    S_IXOTH, F_OK, R_OK, W_OK, X_OK,
 );
 
 fn cstr(path: &str) -> Result<CString, Failure> {
