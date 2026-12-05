@@ -4,10 +4,10 @@
 <body>
 <div id="app" x-data="todos()" x-init="addEventListener('hashchange', () => hash = location.hash)">
   <section class="todoapp">
-    <header class="header"><h1>todos</h1><input class="new-todo" placeholder="What needs to be done?" x-model="draft" @keydown.enter="add()"></header>
+    <header class="header"><h1>todos</h1><input class="new-todo" aria-label="New todo" placeholder="What needs to be done?" x-model="draft" @keydown.enter="add()"></header>
     <ul class="todo-list"><template x-for="t in shown" :key="t.id"><li :class="{ completed: t.done, editing: editing === t.id }">
-      <div class="view"><input class="toggle" type="checkbox" x-model="t.done"><label @dblclick="start(t)" x-text="t.text"></label><button class="destroy" @click="remove(t)"></button></div>
-      <template x-if="editing === t.id"><input class="edit" x-model="edit" @keydown.enter="save(t)"></template>
+      <div class="view"><input class="toggle" type="checkbox" aria-label="Done" x-model="t.done"><label @dblclick="start(t)" x-text="t.text"></label><button class="destroy" @click="remove(t)"></button></div>
+      <template x-if="editing === t.id"><input class="edit" aria-label="Edit todo" x-model="edit" @keydown.enter="save(t)"></template>
     </li></template></ul>
     <footer class="footer"><span class="todo-count"><strong x-text="left"></strong> <span x-text="left === 1 ? 'item' : 'items'"></span> left</span>
       <ul class="filters">
