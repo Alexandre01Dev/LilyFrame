@@ -28,7 +28,7 @@
   // ---- Easing functions (CSS Easing 1 and 2), parsed, serialized and evaluated as Chromium does
   // (timing_function.cc). The before flag (§3.1.1) is the steps'. ----
 
-  const CSS_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+  const CSS_NUMBER = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i;
   const cssNumber = (s) => (CSS_NUMBER.test(s) ? +s : Number.NaN);
   // WTF::String::Number: six significant digits, no trailing zeros.
   const numberText = (n) => String(+(+n).toPrecision(6));

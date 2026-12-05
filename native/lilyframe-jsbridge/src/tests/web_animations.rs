@@ -73,6 +73,17 @@ fn keyframes_in_both_forms_read_back_as_chromium_gives_them() {
     assert_eq!(thrown("new KeyframeEffect(null, [{offset: 0.6}, {offset: 0.2}])"), "TypeError: Failed to construct 'KeyframeEffect': Offsets must be monotonically non-decreasing.");
     assert_eq!(thrown("new KeyframeEffect(null, [{offset: 0.6}, {offset: -1}])"), "TypeError: Failed to construct 'KeyframeEffect': Offsets must be null or in the range [0,1].");
     assert_eq!(thrown("new KeyframeEffect(null, [{opacity: 0, easing: 'cubic-bezier(2, 0, 1, 1)'}])"), "TypeError: Failed to construct 'KeyframeEffect': 'cubic-bezier(2, 0, 1, 1)' is not a valid value for easing");
+    // A CSS number needs a digit after its dot (CSS Syntax): Chromium reads "1." as 1 then a "." delimiter.
+    for easing in ["cubic-bezier(1., 0, 1, 1)", "linear(0, 1.)", "linear(0, 1 50.%, 1)"] {
+        assert_eq!(
+            thrown(&format!("new KeyframeEffect(null, [{{easing: '{easing}'}}])")),
+            format!("TypeError: Failed to construct 'KeyframeEffect': '{easing}' is not a valid value for easing")
+        );
+    }
+    assert_eq!(
+        w.eval("['cubic-bezier(.5, 0, 1, 1)', 'linear(0, 1.0)', 'linear(0, .5 50%, 1e0)'].map((easing) => new KeyframeEffect(null, [{easing}]).getKeyframes()[0].easing).join(' | ')"),
+        "cubic-bezier(0.5, 0, 1, 1) | linear(0 0%, 1 100%) | linear(0 0%, 0.5 50%, 1 100%)"
+    );
     assert_eq!(thrown("new KeyframeEffect(null, {opacity: [0, 1], easing: ['linear', 'linear', 'nope']})"), "TypeError: Failed to construct 'KeyframeEffect': 'nope' is not a valid value for easing");
     let not_object = thrown("new KeyframeEffect(null, [{opacity: 0}, 5])");
     assert!(not_object.starts_with("TypeError: "), "{not_object}");
