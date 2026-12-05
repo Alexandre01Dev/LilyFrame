@@ -11,7 +11,7 @@ use super::{
 };
 use crate::retained::{
     MAX_POINTER_INPUTS, NodeId, PointerAction, PointerError, PointerEvent, PointerEventKind,
-    PointerInput, ScrollState,
+    PointerInput, ScrollState, UiDocument,
 };
 
 const ALLOCATION_FAILED: u32 = 9;
@@ -195,64 +195,18 @@ pub unsafe extern "C" fn lf_ui_document_hit_test(
     hit_capacity: u32,
     out_result: *mut RawPointerResult,
 ) -> u32 {
-    let count = point_count as usize;
-    let used_input = if count <= MAX_POINTER_INPUTS {
-        count
-    } else {
-        0
-    };
-    // SAFETY: forwarded caller contract; ranges are checked before use.
-    let handle = match unsafe {
-        checked_call(
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        query_each(
             document,
+            points,
+            point_count,
+            hits,
+            hit_capacity,
             out_result,
-            &[
-                optional_range(points, used_input),
-                optional_range(hits.cast_const(), hit_capacity as usize),
-            ],
+            |document, point| raw_id(document.hit_test(point.x, point.y)),
         )
-    } {
-        Ok(handle) => handle,
-        Err(status) => return status,
-    };
-    let mut report = RawPointerResult {
-        scene_revision: handle.document.scene_revision(),
-        error_input: NO_OPERATION,
-        ..RawPointerResult::default()
-    };
-    let status = if handle.poisoned {
-        DOCUMENT_POISONED
-    } else if count > MAX_POINTER_INPUTS {
-        INVALID_COUNT
-    } else {
-        let input: &[RawPoint] = if count == 0 {
-            &[]
-        } else {
-            // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
-            unsafe { slice::from_raw_parts(points, count) }
-        };
-        if let Some(index) = input
-            .iter()
-            .position(|point| !(point.x.is_finite() && point.y.is_finite()))
-        {
-            report.error_input = index as u32;
-            MALFORMED_INPUT
-        } else if (hit_capacity as usize) < count {
-            report.count = point_count;
-            BUFFER_TOO_SMALL
-        } else {
-            for (index, point) in input.iter().enumerate() {
-                let hit = raw_id(handle.document.hit_test(point.x, point.y));
-                // SAFETY: index < count <= capacity; checked disjoint writable range.
-                unsafe { hits.add(index).write(hit) };
-            }
-            report.count = point_count;
-            OK
-        }
-    };
-    // SAFETY: shape-checked writable slot, disjoint from every other range.
-    unsafe { out_result.write(report) };
-    status
+    }
 }
 
 /// `lf_ui_cursor`: the node a point hits (all zero for none), its cursor keyword (`auto` resolved) and image.
@@ -280,69 +234,25 @@ pub unsafe extern "C" fn lf_ui_document_cursor_at(
     cursor_capacity: u32,
     out_result: *mut RawPointerResult,
 ) -> u32 {
-    let count = point_count as usize;
-    let used_input = if count <= MAX_POINTER_INPUTS {
-        count
-    } else {
-        0
-    };
-    // SAFETY: forwarded caller contract; ranges are checked before use.
-    let handle = match unsafe {
-        checked_call(
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        query_each(
             document,
+            points,
+            point_count,
+            cursors,
+            cursor_capacity,
             out_result,
-            &[
-                optional_range(points, used_input),
-                optional_range(cursors.cast_const(), cursor_capacity as usize),
-            ],
-        )
-    } {
-        Ok(handle) => handle,
-        Err(status) => return status,
-    };
-    let mut report = RawPointerResult {
-        scene_revision: handle.document.scene_revision(),
-        error_input: NO_OPERATION,
-        ..RawPointerResult::default()
-    };
-    let status = if handle.poisoned {
-        DOCUMENT_POISONED
-    } else if count > MAX_POINTER_INPUTS {
-        INVALID_COUNT
-    } else {
-        let input: &[RawPoint] = if count == 0 {
-            &[]
-        } else {
-            // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
-            unsafe { slice::from_raw_parts(points, count) }
-        };
-        if let Some(index) = input
-            .iter()
-            .position(|point| !(point.x.is_finite() && point.y.is_finite()))
-        {
-            report.error_input = index as u32;
-            MALFORMED_INPUT
-        } else if (cursor_capacity as usize) < count {
-            report.count = point_count;
-            BUFFER_TOO_SMALL
-        } else {
-            for (index, point) in input.iter().enumerate() {
-                let found = handle.document.cursor_at(point.x, point.y);
-                let cursor = RawCursor {
+            |document, point| {
+                let found = document.cursor_at(point.x, point.y);
+                RawCursor {
                     node: raw_id(found.node),
                     cursor: u32::from(found.keyword),
                     image: found.image,
-                };
-                // SAFETY: index < count <= capacity; checked disjoint writable range.
-                unsafe { cursors.add(index).write(cursor) };
-            }
-            report.count = point_count;
-            OK
-        }
-    };
-    // SAFETY: shape-checked writable slot, disjoint from every other range.
-    unsafe { out_result.write(report) };
-    status
+                }
+            },
+        )
+    }
 }
 
 /// `lf_ui_scroll`: a node and its scroll position: where to scroll it (`max_x`, `max_y` ignored), or where it is and
@@ -473,7 +383,60 @@ pub unsafe extern "C" fn lf_ui_document_scroll_states(
     state_capacity: u32,
     out_result: *mut RawPointerResult,
 ) -> u32 {
-    let count = node_count as usize;
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        query_each(
+            document,
+            nodes,
+            node_count,
+            states,
+            state_capacity,
+            out_result,
+            |document, raw| {
+                let node = NodeId::from_parts(raw.document, raw.slot, raw.generation);
+                raw_scroll(node, document.scroll(node))
+            },
+        )
+    }
+}
+
+/// An input of a batched query (`query_each`).
+trait QueryInput {
+    /// Whether the input is malformed (`LF_UI_MALFORMED_INPUT`).
+    fn malformed(&self) -> bool;
+}
+
+impl QueryInput for RawPoint {
+    /// A coordinate that is not finite.
+    fn malformed(&self) -> bool {
+        !(self.x.is_finite() && self.y.is_finite())
+    }
+}
+
+impl QueryInput for RawNodeId {
+    /// Never: an identifier naming no live node is answered as such.
+    fn malformed(&self) -> bool {
+        false
+    }
+}
+
+/// A batched query of the document (`lf_ui_document_hit_test`, `_cursor_at`, `_scroll_states`, `_node_states`): one
+/// output per input, `query`'s answer, after the checks they share. The ranges are shape-checked and disjoint; a
+/// poisoned document, more than `MAX_POINTER_INPUTS` inputs, the first malformed input (`LF_UI_MALFORMED_INPUT` at
+/// its index) and too small an output (`LF_UI_BUFFER_TOO_SMALL`, the count needed) write nothing.
+///
+/// # Safety
+/// As for `lf_ui_document_apply`: an exclusively owned document and live, disjoint ranges.
+unsafe fn query_each<I: QueryInput, O>(
+    document: *mut UiDocumentHandle,
+    inputs: *const I,
+    input_count: u32,
+    outputs: *mut O,
+    output_capacity: u32,
+    out_result: *mut RawPointerResult,
+    query: impl Fn(&UiDocument, &I) -> O,
+) -> u32 {
+    let count = input_count as usize;
     let used_input = if count <= MAX_POINTER_INPUTS {
         count
     } else {
@@ -485,8 +448,8 @@ pub unsafe extern "C" fn lf_ui_document_scroll_states(
             document,
             out_result,
             &[
-                optional_range(nodes, used_input),
-                optional_range(states.cast_const(), state_capacity as usize),
+                optional_range(inputs, used_input),
+                optional_range(outputs.cast_const(), output_capacity as usize),
             ],
         )
     } {
@@ -502,24 +465,28 @@ pub unsafe extern "C" fn lf_ui_document_scroll_states(
         DOCUMENT_POISONED
     } else if count > MAX_POINTER_INPUTS {
         INVALID_COUNT
-    } else if (state_capacity as usize) < count {
-        report.count = node_count;
-        BUFFER_TOO_SMALL
     } else {
-        let input: &[RawNodeId] = if count == 0 {
+        let input: &[I] = if count == 0 {
             &[]
         } else {
             // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
-            unsafe { slice::from_raw_parts(nodes, count) }
+            unsafe { slice::from_raw_parts(inputs, count) }
         };
-        for (index, raw) in input.iter().enumerate() {
-            let node = NodeId::from_parts(raw.document, raw.slot, raw.generation);
-            let state = handle.document.scroll(node);
-            // SAFETY: index < count <= capacity; checked disjoint writable range.
-            unsafe { states.add(index).write(raw_scroll(node, state)) };
+        if let Some(index) = input.iter().position(QueryInput::malformed) {
+            report.error_input = index as u32;
+            MALFORMED_INPUT
+        } else if (output_capacity as usize) < count {
+            report.count = input_count;
+            BUFFER_TOO_SMALL
+        } else {
+            for (index, item) in input.iter().enumerate() {
+                let answer = query(&handle.document, item);
+                // SAFETY: index < count <= capacity; checked disjoint writable range.
+                unsafe { outputs.add(index).write(answer) };
+            }
+            report.count = input_count;
+            OK
         }
-        report.count = node_count;
-        OK
     };
     // SAFETY: shape-checked writable slot, disjoint from every other range.
     unsafe { out_result.write(report) };
@@ -646,63 +613,27 @@ pub unsafe extern "C" fn lf_ui_document_node_states(
     state_capacity: u32,
     out_result: *mut RawPointerResult,
 ) -> u32 {
-    let count = node_count as usize;
-    let used_input = if count <= MAX_POINTER_INPUTS {
-        count
-    } else {
-        0
-    };
-    // SAFETY: forwarded caller contract; ranges are checked before use.
-    let handle = match unsafe {
-        checked_call(
+    // SAFETY: forwarded caller contract.
+    unsafe {
+        query_each(
             document,
+            nodes,
+            node_count,
+            states,
+            state_capacity,
             out_result,
-            &[
-                optional_range(nodes, used_input),
-                optional_range(states.cast_const(), state_capacity as usize),
-            ],
+            |document, raw| {
+                let node = NodeId::from_parts(raw.document, raw.slot, raw.generation);
+                let state = document.interaction_state(node);
+                let flag = |set: bool, bit: u32| if set { bit } else { 0 };
+                flag(state.hovered, STATE_HOVERED)
+                    | flag(state.pressed, STATE_PRESSED)
+                    | flag(state.focused, STATE_FOCUSED)
+                    | flag(state.focus_visible, STATE_FOCUS_VISIBLE)
+                    | flag(state.focus_within, STATE_FOCUS_WITHIN)
+            },
         )
-    } {
-        Ok(handle) => handle,
-        Err(status) => return status,
-    };
-    let mut report = RawPointerResult {
-        scene_revision: handle.document.scene_revision(),
-        error_input: NO_OPERATION,
-        ..RawPointerResult::default()
-    };
-    let status = if handle.poisoned {
-        DOCUMENT_POISONED
-    } else if count > MAX_POINTER_INPUTS {
-        INVALID_COUNT
-    } else if (state_capacity as usize) < count {
-        report.count = node_count;
-        BUFFER_TOO_SMALL
-    } else {
-        let input: &[RawNodeId] = if count == 0 {
-            &[]
-        } else {
-            // SAFETY: checked shape; the caller guarantees initialized, unmutated input.
-            unsafe { slice::from_raw_parts(nodes, count) }
-        };
-        for (index, raw) in input.iter().enumerate() {
-            let node = NodeId::from_parts(raw.document, raw.slot, raw.generation);
-            let state = handle.document.interaction_state(node);
-            let flag = |set: bool, bit: u32| if set { bit } else { 0 };
-            let bits = flag(state.hovered, STATE_HOVERED)
-                | flag(state.pressed, STATE_PRESSED)
-                | flag(state.focused, STATE_FOCUSED)
-                | flag(state.focus_visible, STATE_FOCUS_VISIBLE)
-                | flag(state.focus_within, STATE_FOCUS_WITHIN);
-            // SAFETY: index < count <= capacity; checked disjoint writable range.
-            unsafe { states.add(index).write(bits) };
-        }
-        report.count = node_count;
-        OK
-    };
-    // SAFETY: shape-checked writable slot, disjoint from every other range.
-    unsafe { out_result.write(report) };
-    status
+    }
 }
 
 /// Strict decoding: unknown kinds, a nonzero reserved field, a button on a move or leave, and
