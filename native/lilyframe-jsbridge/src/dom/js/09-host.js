@@ -118,7 +118,7 @@
     if (!canvasesShown) { takeCanvases(); return; }
     for (const { element, px, w, h: height } of takeCanvases()) {
       const id = idOf(element);
-      const h = id ? N.hostId(id) : NaN;
+      const h = id ? N.hostId(id) : Number.NaN;
       if (h !== h || !px || !w || !height || inDocument(id) !== mainDocument) continue;
       if (canvasBytes) {
         if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}\n`, px) === '1') continue;

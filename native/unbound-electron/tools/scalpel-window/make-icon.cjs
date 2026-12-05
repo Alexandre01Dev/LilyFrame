@@ -16,7 +16,7 @@ const zlib = require('node:zlib');
 
 const SIZES = [16, 32, 64, 128, 256, 512];
 
-const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const hex = (h) => [Number.parseInt(h.slice(1, 3), 16), Number.parseInt(h.slice(3, 5), 16), Number.parseInt(h.slice(5, 7), 16)];
 const COLORS = {
   top: hex('#2c3342'),
   bottom: hex('#14171e'),

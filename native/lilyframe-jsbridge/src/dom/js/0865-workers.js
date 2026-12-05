@@ -278,7 +278,7 @@
       if (n === null || typeof n !== 'object') return n;
       if (depth > SERIAL_DEPTH + 2) throw fail('DataCloneError', 'The message is nested too deeply.');
       if (n.u) return undefined;
-      if (n.n !== undefined) return n.n === 'NaN' ? NaN : n.n === 'Infinity' ? Infinity : n.n === '-Infinity' ? -Infinity : -0;
+      if (n.n !== undefined) return n.n === 'NaN' ? Number.NaN : n.n === 'Infinity' ? Infinity : n.n === '-Infinity' ? -Infinity : -0;
       if (n.g !== undefined) return BigInt(n.g);
       if (n.r !== undefined) return made.get(n.r);
       const d = depth + 1;

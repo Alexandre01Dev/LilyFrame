@@ -181,7 +181,7 @@
                   const semi = line.indexOf(';');
                   const hex = semi === -1 ? line : line.slice(0, semi);
                   if (!/^[0-9a-fA-F]{1,15}$/.test(hex)) throw parseError('HPE_INVALID_CHUNK_SIZE', 'Invalid character in chunk size');
-                  const size = parseInt(hex, 16);
+                  const size = Number.parseInt(hex, 16);
                   if (size === 0) { this.state = S_TRAILERS; this.trailers = []; this.headerBytes = 0; } else { this.remaining = size; this.state = S_CHUNK_DATA; }
                 } else if (line === '') {
                   this._complete();
@@ -1511,7 +1511,7 @@
           const hint = res.headers['keep-alive'];
           const m = hint && /^timeout=(\d+)/.exec(hint);
           if (m) {
-            let serverHintTimeout = parseInt(m[1], 10) * 1000 - 1000;
+            let serverHintTimeout = Number.parseInt(m[1], 10) * 1000 - 1000;
             serverHintTimeout = serverHintTimeout > 0 ? serverHintTimeout : 0;
             if (serverHintTimeout === 0) canKeepSocketAlive = false;
             else if (serverHintTimeout < agentTimeout) agentTimeout = serverHintTimeout;

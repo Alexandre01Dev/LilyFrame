@@ -17,7 +17,7 @@
   function parseInteger(s) {
     const m = /^[\t\n\f\r ]*([-+]?)(\d+)/.exec(s);
     if (!m) return null;
-    const n = parseInt(m[2], 10) * (m[1] === '-' ? -1 : 1);
+    const n = Number.parseInt(m[2], 10) * (m[1] === '-' ? -1 : 1);
     return n >= -2147483648 && n <= 2147483647 ? n : null;
   }
   const parseNonNegative = (s) => {
@@ -762,7 +762,7 @@
       case 'email': return v.replace(/[\r\n]/g, '').split(',').map((s) => s.trim()).join(',');
       case 'number': return /^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
       case 'range': {
-        const min = parseFloat(getA(0, 'min') ?? '0');
+        const min = Number.parseFloat(getA(0, 'min') ?? '0');
         void min;
         return /^-?(\d+\.?\d*|\.\d+)$/.test(v) ? v : '50';
       }
@@ -1566,7 +1566,7 @@
     canPlayType() { return ''; }
     get currentTime() { return control(this[ID]).time || 0; }
     set currentTime(v) { control(this[ID]).time = +v || 0; }
-    get duration() { return NaN; }
+    get duration() { return Number.NaN; }
     get ended() { return false; }
     get readyState() { return 0; }
     get networkState() { return 0; }
@@ -1937,14 +1937,14 @@
         get() {
           const v = inputValue(this[ID]);
           const t = inputType(this[ID]);
-          if (t === 'number' || t === 'range') return v === '' ? NaN : +v;
-          if (t === 'date' || t === 'datetime-local' || t === 'month' || t === 'time') { const d = Date.parse(t === 'time' ? '1970-01-01T' + v + 'Z' : v + (t === 'date' ? 'T00:00Z' : '')); return isNaN(d) ? NaN : d; }
-          return NaN;
+          if (t === 'number' || t === 'range') return v === '' ? Number.NaN : +v;
+          if (t === 'date' || t === 'datetime-local' || t === 'month' || t === 'time') { const d = Date.parse(t === 'time' ? '1970-01-01T' + v + 'Z' : v + (t === 'date' ? 'T00:00Z' : '')); return Number.isNaN(d) ? Number.NaN : d; }
+          return Number.NaN;
         },
         set(n) { this.value = Number.isFinite(n) ? String(n) : ''; },
         enumerable: true, configurable: true,
       },
-      valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
+      valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !Number.isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
       files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') control(this[ID]).files = v; }, configurable: true },
       list: { get() { const l = getA(this[ID], 'list'); if (!l) return null; const e = N.elements(N.root(this[ID]), 3, l)[0]; return e && isHtml(e, 'datalist') ? wrap(e) : null; }, configurable: true },
       selectionStart: { get() { return selectionOf(this[ID])[0]; }, set(v) { const s = selectionOf(this[ID]); this.setSelectionRange(v, Math.max(v, s[1])); }, configurable: true },
@@ -2142,15 +2142,15 @@
   });
   iface('HTMLProgressElement', 'progress', (c) => {
     Object.defineProperties(c.prototype, {
-      max: { get() { const v = parseFloat(getA(this[ID], 'max') ?? ''); return v > 0 ? v : 1; }, set(v) { setA(this[ID], 'max', String(v)); }, configurable: true },
-      value: { get() { const v = parseFloat(getA(this[ID], 'value') ?? ''); return isNaN(v) || v < 0 ? 0 : Math.min(v, this.max); }, set(v) { setA(this[ID], 'value', String(v)); }, configurable: true },
+      max: { get() { const v = Number.parseFloat(getA(this[ID], 'max') ?? ''); return v > 0 ? v : 1; }, set(v) { setA(this[ID], 'max', String(v)); }, configurable: true },
+      value: { get() { const v = Number.parseFloat(getA(this[ID], 'value') ?? ''); return Number.isNaN(v) || v < 0 ? 0 : Math.min(v, this.max); }, set(v) { setA(this[ID], 'value', String(v)); }, configurable: true },
       position: { get() { return getA(this[ID], 'value') === null ? -1 : this.value / this.max; }, configurable: true },
       labels: { get() { return labelsOf(this[ID]); }, configurable: true },
     });
   });
   iface('HTMLMeterElement', 'meter', (c) => {
-    for (const [p, d] of [['value', 0], ['min', 0], ['max', 1], ['low', NaN], ['high', NaN], ['optimum', NaN]])
-      Object.defineProperty(c.prototype, p, { get() { const v = parseFloat(getA(this[ID], p) ?? ''); return isNaN(v) ? (isNaN(d) ? (p === 'low' ? this.min : p === 'high' ? this.max : (this.min + this.max) / 2) : d) : v; }, set(v) { setA(this[ID], p, String(v)); }, configurable: true });
+    for (const [p, d] of [['value', 0], ['min', 0], ['max', 1], ['low', Number.NaN], ['high', Number.NaN], ['optimum', Number.NaN]])
+      Object.defineProperty(c.prototype, p, { get() { const v = Number.parseFloat(getA(this[ID], p) ?? ''); return Number.isNaN(v) ? (Number.isNaN(d) ? (p === 'low' ? this.min : p === 'high' ? this.max : (this.min + this.max) / 2) : d) : v; }, set(v) { setA(this[ID], p, String(v)); }, configurable: true });
     Object.defineProperty(c.prototype, 'labels', { get() { return labelsOf(this[ID]); }, configurable: true });
   });
   iface('HTMLFieldSetElement', 'fieldset', (c) => {

@@ -263,8 +263,8 @@
               : v instanceof Error ? v.stack || String(v) : String(v);
             break;
           case 'd': r = typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' ? 'NaN' : formatPrimitive(Number(v), inspectDefaults); break;
-          case 'i': r = typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' ? 'NaN' : String(parseInt(v)); break;
-          case 'f': r = typeof v === 'symbol' ? 'NaN' : String(parseFloat(v)); break;
+          case 'i': r = typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' ? 'NaN' : String(Number.parseInt(v)); break;
+          case 'f': r = typeof v === 'symbol' ? 'NaN' : String(Number.parseFloat(v)); break;
           case 'j': try { r = JSON.stringify(v); } catch { r = '[Circular]'; } break;
           case 'o': r = inspect(v, { ...o, showHidden: true, depth: 4 }); break;
           case 'O': r = inspect(v, o); break;
@@ -747,7 +747,7 @@
   defineBuiltin('querystring', () => {
     const unescape = (s) => { try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch { return s; } };
     const escape = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-    const str = (v) => (typeof v === 'string' ? v : typeof v === 'number' && isFinite(v) ? '' + v : typeof v === 'bigint' ? '' + v : typeof v === 'boolean' ? (v ? 'true' : 'false') : '');
+    const str = (v) => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? '' + v : typeof v === 'bigint' ? '' + v : typeof v === 'boolean' ? (v ? 'true' : 'false') : '');
     const qs = {
       escape, unescape,
       unescapeBuffer: (s) => Buffer.from(unescape(String(s))),

@@ -390,7 +390,7 @@
     if (typeof v === 'number') return v;
     if (typeof v === 'boolean') return v ? 1 : 0;
     const s = xpString(v);
-    return /^[\x20\t\r\n]*-?(\d+(\.\d*)?|\.\d+)[\x20\t\r\n]*$/.test(s) ? Number(s.trim()) : NaN;
+    return /^[\x20\t\r\n]*-?(\d+(\.\d*)?|\.\d+)[\x20\t\r\n]*$/.test(s) ? Number(s.trim()) : Number.NaN;
   }
   function xpBoolean(v) {
     if (xpIsNodes(v)) return v.length > 0;

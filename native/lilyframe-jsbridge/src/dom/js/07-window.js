@@ -541,7 +541,7 @@
     const out = [];
     for (let i = 0; i < bytes.length; i++) {
       if (bytes[i] === 0x25 && i + 2 < bytes.length && /^[0-9a-fA-F]{2}$/.test(String.fromCharCode(bytes[i + 1], bytes[i + 2]))) {
-        out.push(parseInt(String.fromCharCode(bytes[i + 1], bytes[i + 2]), 16));
+        out.push(Number.parseInt(String.fromCharCode(bytes[i + 1], bytes[i + 2]), 16));
         i += 2;
       } else out.push(bytes[i]);
     }
@@ -555,9 +555,9 @@
     const nums = [];
     for (const p of parts) {
       let n;
-      if (/^0[xX][0-9a-fA-F]*$/.test(p)) n = p.length === 2 ? 0 : parseInt(p.slice(2), 16);
-      else if (/^0[0-7]+$/.test(p)) n = parseInt(p.slice(1), 8);
-      else if (/^\d+$/.test(p)) n = parseInt(p, 10);
+      if (/^0[xX][0-9a-fA-F]*$/.test(p)) n = p.length === 2 ? 0 : Number.parseInt(p.slice(2), 16);
+      else if (/^0[0-7]+$/.test(p)) n = Number.parseInt(p.slice(1), 8);
+      else if (/^\d+$/.test(p)) n = Number.parseInt(p, 10);
       else return undefined;
       nums.push(n);
     }
@@ -601,7 +601,7 @@
           if (!v4) return null;
           const b = v4.split('.').map(Number);
           out.push((b[0] << 8) | b[1], (b[2] << 8) | b[3]);
-        } else out.push(parseInt(part || '0', 16));
+        } else out.push(Number.parseInt(part || '0', 16));
       }
       return out;
     };
@@ -718,7 +718,7 @@
     if (pm) {
       hostText = auth.slice(0, auth.length - pm[0].length);
       if (pm[1] !== '') {
-        const port = parseInt(pm[1], 10);
+        const port = Number.parseInt(pm[1], 10);
         if (port > 65535) return null;
         url.port = SPECIAL[url.scheme] === port ? null : port;
       }
@@ -856,7 +856,7 @@
       if (v === '') { u.port = null; return; }
       const m = /^\d+/.exec(v);
       if (!m) return;
-      const n = parseInt(m[0], 10);
+      const n = Number.parseInt(m[0], 10);
       if (n > 65535) return;
       u.port = SPECIAL[u.scheme] === n ? null : n;
     }
@@ -2387,10 +2387,10 @@
       i += m[0].length;
       const unit = /^[a-z]+/.exec(s.slice(i));
       if (s[i] === '%') fail();
-      if (!unit) return [parseFloat(m[0]), false];
+      if (!unit) return [Number.parseFloat(m[0]), false];
       i += unit[0].length;
       if (!(unit[0] in units)) fail();
-      return [parseFloat(m[0]) * units[unit[0]], true];
+      return [Number.parseFloat(m[0]) * units[unit[0]], true];
     }
     function product(depth) {
       let v = term(depth);
@@ -2452,11 +2452,11 @@
         const [, feature, raw] = m;
         const value = raw && raw.trim();
         const [w, h, dpr] = viewport;
-        const px = (v) => { const n = mediaLength(v, w, h); if (n === null) invalid = true; return n === null ? NaN : n; };
+        const px = (v) => { const n = mediaLength(v, w, h); if (n === null) invalid = true; return n === null ? Number.NaN : n; };
         // A <resolution> in dppx: dppx and x as they are, dpi over 96, dpcm over 96 / 2.54 (CSS Values 4 §7.4).
         const dppx = (v) => {
           const r = /^(\d*\.?\d+(?:e[+-]?\d+)?)(dppx|x|dpi|dpcm)$/i.exec(v || '');
-          if (!r) { invalid = true; return NaN; }
+          if (!r) { invalid = true; return Number.NaN; }
           const unit = r[2].toLowerCase();
           return +r[1] / (unit === 'dpi' ? 96 : unit === 'dpcm' ? 96 / 2.54 : 1);
         };
@@ -2480,9 +2480,9 @@
           case 'resolution': return value === undefined ? dpr > 0 : sameRatio(dpr, dppx(value));
           case 'min-resolution': return dpr >= dppx(value);
           case 'max-resolution': return dpr <= dppx(value);
-          case '-webkit-device-pixel-ratio': case 'device-pixel-ratio': return value === undefined ? dpr > 0 : sameRatio(dpr, parseFloat(value));
-          case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dpr >= parseFloat(value);
-          case '-webkit-max-device-pixel-ratio': case 'max-device-pixel-ratio': return dpr <= parseFloat(value);
+          case '-webkit-device-pixel-ratio': case 'device-pixel-ratio': return value === undefined ? dpr > 0 : sameRatio(dpr, Number.parseFloat(value));
+          case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dpr >= Number.parseFloat(value);
+          case '-webkit-max-device-pixel-ratio': case 'max-device-pixel-ratio': return dpr <= Number.parseFloat(value);
           case 'display-mode': return value === displayMode;
           case 'color': return true;
           case 'scripting': return value === undefined || value === 'enabled';
@@ -2733,8 +2733,8 @@
         const v = args[i++];
         switch (c) {
           case 's': return typeof v === 'string' ? v : formatValue(v);
-          case 'd': case 'i': return String(parseInt(v, 10));
-          case 'f': return String(parseFloat(v));
+          case 'd': case 'i': return String(Number.parseInt(v, 10));
+          case 'f': return String(Number.parseFloat(v));
           case 'c': return '';
         }
         return formatValue(v, 1);

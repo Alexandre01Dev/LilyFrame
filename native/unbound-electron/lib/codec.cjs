@@ -131,7 +131,7 @@ function unboundCodec(base64) {
       case 'undef':
         return undefined;
       case 'num':
-        return v.v === 'NaN' ? NaN : v.v === 'Infinity' ? Infinity : v.v === '-Infinity' ? -Infinity : -0;
+        return v.v === 'NaN' ? Number.NaN : v.v === 'Infinity' ? Infinity : v.v === '-Infinity' ? -Infinity : -0;
       case 'big':
         return BigInt(v.v);
       case 'u8':
@@ -157,7 +157,7 @@ function unboundCodec(base64) {
         return new DataView(buffer);
       }
       case 'date':
-        return new Date(v.v === null ? NaN : v.v);
+        return new Date(v.v === null ? Number.NaN : v.v);
       case 're':
         return new RegExp(v.s, v.f);
       case 'map': {

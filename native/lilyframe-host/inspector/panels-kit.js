@@ -23,7 +23,7 @@
   // A wall-clock time with its milliseconds, as DevTools stamps a socket's messages.
   function clock(wall) {
     const d = new Date(wall);
-    if (isNaN(d.getTime())) return '';
+    if (Number.isNaN(d.getTime())) return '';
     const p = (v, w) => String(v).padStart(w || 2, '0');
     return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
   }

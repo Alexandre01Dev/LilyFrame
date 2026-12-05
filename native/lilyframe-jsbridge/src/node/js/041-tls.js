@@ -263,7 +263,7 @@
         o.modulus = unsignedHex(n);
         let bits = 0;
         const hex = o.modulus;
-        bits = (hex.length - 1) * 4 + Math.floor(Math.log2(parseInt(hex[0], 16))) + 1;
+        bits = (hex.length - 1) * 4 + Math.floor(Math.log2(Number.parseInt(hex[0], 16))) + 1;
         o.bits = bits;
         o.exponent = '0x' + BigInt('0x' + Buffer.from(e).toString('hex')).toString(16);
         o.pubkey = Buffer.from(derWhole(der, spki));
@@ -317,7 +317,7 @@
       t = fixV4(t);
       if (tail === undefined) groups = h;
       else groups = [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
-      groups = groups.map((g) => parseInt(g, 16).toString(16));
+      groups = groups.map((g) => Number.parseInt(g, 16).toString(16));
       // RFC 5952: the longest run of zeros (two or more) as '::'.
       let best = -1, bestLen = 1;
       for (let i = 0; i < groups.length;) {

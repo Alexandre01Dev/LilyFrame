@@ -832,7 +832,7 @@
       for (let i = 0; i < bytes.length; i++) {
         const c = bytes[i];
         if (c === 37 && i + 2 < bytes.length && hex(bytes[i + 1]) && hex(bytes[i + 2])) {
-          out[n++] = parseInt(String.fromCharCode(bytes[i + 1], bytes[i + 2]), 16);
+          out[n++] = Number.parseInt(String.fromCharCode(bytes[i + 1], bytes[i + 2]), 16);
           i += 2;
         } else out[n++] = c;
       }

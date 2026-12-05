@@ -978,7 +978,7 @@
         for (const row of rows) zoneRows.set(row.slice(0, row.indexOf(' ')).toLowerCase(), row);
         for (const alias of ZONE_ALIASES.split(';')) {
           const at = alias.indexOf(' ');
-          zoneRows.set(alias.slice(0, at).toLowerCase(), rows[parseInt(alias.slice(at + 1), 36)]);
+          zoneRows.set(alias.slice(0, at).toLowerCase(), rows[Number.parseInt(alias.slice(at + 1), 36)]);
         }
       }
       const row = zoneRows.get(String(name).toLowerCase());
@@ -986,7 +986,7 @@
       const t = row.split(' ');
       const ruled = t.length > 3 && t[3].includes('/');
       const rule = (r) => r.split(/[./]/).map(Number);
-      const names = t.slice(ruled ? 5 : 2).map((n) => n.split(',').map((i) => ZONE_NAMES[parseInt(i, 36)]));
+      const names = t.slice(ruled ? 5 : 2).map((n) => n.split(',').map((i) => ZONE_NAMES[Number.parseInt(i, 36)]));
       return { id: t[0], a: Number(t[1]), b: ruled ? Number(t[2]) : Number(t[1]), toB: ruled ? rule(t[3]) : null, toA: ruled ? rule(t[4]) : null, names };
     }
     const MINUTE_MS = 60000, DAY_MS = 86400000;

@@ -106,13 +106,13 @@
     let m = /^#([0-9a-f]{3,8})$/.exec(v);
     if (m) {
       const h = m[1];
-      const x = (i, n) => parseInt(h.substr(i, n), 16) * (n === 1 ? 17 : 1);
+      const x = (i, n) => Number.parseInt(h.substr(i, n), 16) * (n === 1 ? 17 : 1);
       if (h.length === 3 || h.length === 4) return [x(0, 1), x(1, 1), x(2, 1), h.length === 4 ? x(3, 1) : 255];
       if (h.length === 6 || h.length === 8) return [x(0, 2), x(2, 2), x(4, 2), h.length === 8 ? x(6, 2) : 255];
     }
     m = /^rgba?\(([^)]*)\)$/.exec(v);
     if (m) {
-      const p = m[1].split(/[\s,/]+/).filter(Boolean).map((t) => (t.endsWith('%') ? parseFloat(t) * 2.55 : parseFloat(t)));
+      const p = m[1].split(/[\s,/]+/).filter(Boolean).map((t) => (t.endsWith('%') ? Number.parseFloat(t) * 2.55 : Number.parseFloat(t)));
       const a = p.length > 3 ? p[3] : 1;
       return [p[0] | 0, p[1] | 0, p[2] | 0, Math.round((a > 1 ? a / 255 : a) * 255)];
     }

@@ -558,7 +558,7 @@
     const n = text.length;
     const error = (message) => { throw new SyntaxError(message); };
     const decode = (s) => s.replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z_][\w.-]*);/g, (m, e) => {
-      if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+      if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' ? Number.parseInt(e.slice(2), 16) : Number.parseInt(e.slice(1), 10));
       if (e in XML_ENTITIES) return XML_ENTITIES[e];
       error(`Undefined entity '${e}'.`);
       return m;

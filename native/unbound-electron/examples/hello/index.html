@@ -122,7 +122,7 @@
     check('a failing handler rejects', failed && failed.includes('this handler fails'));
     const bytes = await api.echo(new Uint8Array([1, 2, 250]));
     check('bytes go and come back', bytes instanceof Uint8Array && bytes.length === 3 && bytes[2] === 250);
-    const round = await api.echo({ when: new Date(0), big: 12n, map: new Map([['a', 1]]), nothing: undefined, nan: NaN });
+    const round = await api.echo({ when: new Date(0), big: 12n, map: new Map([['a', 1]]), nothing: undefined, nan: Number.NaN });
     check('structured values', round.when instanceof Date && round.big === 12n && round.map.get('a') === 1 && 'nothing' in round && Number.isNaN(round.nan));
     const pong = await new Promise((resolve) => { api.onPong(resolve); api.ping('test'); });
     r('pong', pong);

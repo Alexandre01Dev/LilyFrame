@@ -29,7 +29,7 @@
   // (timing_function.cc). The before flag (§3.1.1) is the steps'. ----
 
   const CSS_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-  const cssNumber = (s) => (CSS_NUMBER.test(s) ? +s : NaN);
+  const cssNumber = (s) => (CSS_NUMBER.test(s) ? +s : Number.NaN);
   // WTF::String::Number: six significant digits, no trailing zeros.
   const numberText = (n) => String(+(+n).toPrecision(6));
   function cubicBezier(x1, y1, x2, y2) {

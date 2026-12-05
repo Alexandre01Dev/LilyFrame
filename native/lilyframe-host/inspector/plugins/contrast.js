@@ -18,12 +18,12 @@ inspector.addPanel({
       if (m) {
         let h = m[1];
         if (h.length <= 4) h = h.split('').map((c) => c + c).join('');
-        const n = (i) => parseInt(h.slice(i, i + 2), 16);
+        const n = (i) => Number.parseInt(h.slice(i, i + 2), 16);
         return [n(0), n(2), n(4), h.length === 8 ? n(6) / 255 : 1];
       }
       m = /rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+%?))?\s*\)/.exec(v);
       if (m) {
-        const a = m[4] === undefined ? 1 : m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
+        const a = m[4] === undefined ? 1 : m[4].endsWith('%') ? Number.parseFloat(m[4]) / 100 : Number.parseFloat(m[4]);
         return [+m[1], +m[2], +m[3], a];
       }
       return null;
