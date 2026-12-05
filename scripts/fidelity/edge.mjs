@@ -17,7 +17,7 @@ export function serve(root) {
       res.end('<!doctype html><meta charset=utf-8><body style="margin:0;overflow:hidden"><iframe id=f src="/index.html" style="width:1000px;height:1000px;border:0;display:block"></iframe>');
       return;
     }
-    const file = path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname));
+    const file = path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname)); // NOSONAR the base only lets URL parse a relative request path; nothing is fetched
     if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
     // As the site bench serves a page: nothing from outside, scripts blocked.
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Security-Policy': "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'" });

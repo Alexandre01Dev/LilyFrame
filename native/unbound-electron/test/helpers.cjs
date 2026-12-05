@@ -68,6 +68,6 @@ function bmpPixel(bytes, x, y) {
 }
 
 /** A colour `#rrggbb` as [r, g, b]. */
-const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const hex = (h) => [1, 3, 5].map((i) => Number.parseInt(h.slice(i, i + 2), 16));
 
 module.exports = { built, appReport, probe, bmpPixel, hex };
