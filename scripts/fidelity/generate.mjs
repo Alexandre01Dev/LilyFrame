@@ -23,7 +23,7 @@ const CAUSES = [
   [/^(width|height|left|top|bottom|right|max-width|min-width|max-height|min-height|text-indent|column-width|font-size|margin[\w-]*|padding[\w-]*|gap): <value>/, '`calc()`/`min()`/`max()`/`clamp()` lengths', 'core: computed lengths at layout'],
   [/position: sticky/, '`position: sticky`', 'core'],
   [/overflow-x|overflow-y/, 'overflow per axis', 'core'],
-  [/^<svg>|inline <svg> pictures/, 'inline SVG (size, `symbol`/`use`, drawing)', 'C# host LilySvg, FrogLight svg.rs'],
+  [/(?:^<svg>)|(?:inline <svg> pictures)/, 'inline SVG (size, `symbol`/`use`, drawing)', 'C# host LilySvg, FrogLight svg.rs'],
   [/background gradient/, 'CSS gradients not drawn', 'hosts: drawing'],
   [/^opacity/, 'group opacity', 'hosts; engine: layers faded twice under Edge text (local_f88054da)'],
   [/list-item markers|list-style-image/, 'list markers', 'core marker boxes, hosts drawing'],

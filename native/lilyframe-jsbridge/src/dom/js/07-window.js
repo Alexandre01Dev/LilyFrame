@@ -138,7 +138,7 @@
   let portPoll = () => {};
   let portsPending = () => false;
   // When the host should come back for its workers' messages, when nothing wakes it (0865-workers.js).
-  let workersDue = () => Infinity;
+  let workersDue = (_now) => Infinity;
   let sendNative = null, closeNative = null;
   function nextDue() {
     let due = tasks.length || portsPending() ? clock : Infinity;
@@ -946,8 +946,6 @@
       const list = paramsList.get(this);
       const keyed = list.map((e, i) => [e, i]);
       keyed.sort(([a, i], [b, j]) => {
-        const x = [...a[0]].map((c) => c.charCodeAt(0)), y = [...b[0]].map((c) => c.charCodeAt(0));
-        void x, y;
         return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : i - j;
       });
       paramsList.set(this, keyed.map(([e]) => e));
@@ -1048,7 +1046,7 @@
         else if (b >= 0xe0 && b <= 0xef) { need = 2; cp = b & 0xf; if (b === 0xe0) lower = 0xa0; if (b === 0xed) upper = 0x9f; }
         else if (b >= 0xf0 && b <= 0xf4) { need = 3; cp = b & 0x7; if (b === 0xf0) lower = 0x90; if (b === 0xf4) upper = 0x8f; }
         else { bad(); i++; continue; }
-        if (i + need >= bytes.length + (stream ? 0 : 0) && i + need > bytes.length - 1 && stream && bytes.length - i <= need) {
+        if (i + need >= bytes.length && i + need > bytes.length - 1 && stream && bytes.length - i <= need) {
           let ok = true;
           for (let k = 1; i + k < bytes.length; k++) { const c = bytes[i + k]; if (c < (k === 1 ? lower : 0x80) || c > (k === 1 ? upper : 0xbf)) ok = false; }
           if (ok && i + need >= bytes.length) { this._pending = [...bytes.slice(i)]; return out; }
@@ -1266,7 +1264,7 @@
     set(name, value) { this.delete(name); this.append(name, value); }
     forEach(callback, thisArg) { for (const [k, v] of this) callback.call(thisArg, v, k, this); }
     *entries() {
-      const names = [...new Set(headerLists.get(this).map(([k]) => k))].sort();
+      const names = [...new Set(headerLists.get(this).map(([k]) => k))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       for (const k of names) {
         if (k === 'set-cookie') for (const v of this.getSetCookie()) yield [k, v];
         else yield [k, this.get(k)];
@@ -1596,7 +1594,7 @@
     }
     getAllResponseHeaders() {
       if (this._state.readyState < 2) return '';
-      return Object.entries(this._state.responseHeaders).map(([k, v]) => `${k.toLowerCase()}: ${v}\r\n`).sort().join('');
+      return Object.entries(this._state.responseHeaders).map(([k, v]) => `${k.toLowerCase()}: ${v}\r\n`).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('');
     }
     overrideMimeType() {}
     send(body = null) {
@@ -2120,7 +2118,9 @@
     fireStorage(storage, key, old, value);
   }
   function saveStorage(s) { if (s.kind === 'local') hostCall('storage.save', JSON.stringify(Object.fromEntries(s.map))); }
-  function fireStorage(storage, key, oldValue, newValue) { void storage, key, oldValue, newValue; }
+  function fireStorage(_storage, _key, _oldValue, _newValue) {
+    // (A stub, called where the standard fires the storage event: none is fired yet.)
+  }
   function makeStorage(kind) {
     const target = Object.create(Storage.prototype);
     storageData.set(target, { kind, map: new Map(), loaded: false });
@@ -2365,7 +2365,8 @@
         if (depth + 1 >= 100) fail();
         i += f ? f[0].length : 1;
         const args = [sum(depth + 1)];
-        for (ws(); s[i] === ','; ws()) { i++; args.push(sum(depth + 1)); }
+        ws();
+        while (s[i] === ',') { i++; args.push(sum(depth + 1)); ws(); }
         if (s[i++] !== ')') fail();
         const name = f ? f[1] : 'calc';
         args.forEach((a) => same(a, args[0]));
@@ -2388,20 +2389,24 @@
     }
     function product(depth) {
       let v = term(depth);
-      for (ws(); s[i] === '*' || s[i] === '/'; ws()) {
+      ws();
+      while (s[i] === '*' || s[i] === '/') {
         const op = s[i++];
         const b = term(depth);
         if (op === '*') { if (v[1] && b[1]) fail(); v = [v[0] * b[0], v[1] || b[1]]; } else { if (b[1] || b[0] === 0) fail(); v = [v[0] / b[0], v[1]]; }
+        ws();
       }
       return v;
     }
     function sum(depth) {
       let v = product(depth);
-      for (ws(); s[i] === '+' || s[i] === '-'; ws()) {
+      ws();
+      while (s[i] === '+' || s[i] === '-') {
         const op = s[i++];
         const b = product(depth);
         same(v, b);
         v = [op === '+' ? v[0] + b[0] : v[0] - b[0], v[1]];
+        ws();
       }
       return v;
     }

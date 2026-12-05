@@ -107,7 +107,7 @@ for (const p of reftests.pages) if (p.status !== 'skipped') judged.set(p.domain,
 const passed = new Map();
 for (const p of reftests.pages) if (p.status === 'pass') passed.set(p.domain, (passed.get(p.domain) || 0) + 1);
 for (const group of [...Object.keys(GROUPS), 'autres']) {
-  const domains = [...byDomain.keys()].filter(d => groupOf(d) === group).sort();
+  const domains = [...byDomain.keys()].filter(d => groupOf(d) === group).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (!domains.length) continue;
   let md = `# Reftests par image — échecs par cause, ${group} (${date})\n\n`;
   md += `Source : \`reftest.mjs\` (lily/wpt-rust-driver), passe sur origin/main 2663499 : FrogLight dessine le test et sa référence (800×600), ils doivent être identiques à la tolérance \`fuzzy\` près. Note générale : \`reftests-par-image-2026-11-26.md\`. Données : \`C:\\lf-build\\wpt-rust-driver\\reftest1\\reftests.json\` ; masques : tableau de bord, section « Reftests par image ».\n\n`;

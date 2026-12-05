@@ -3,9 +3,9 @@
 // a testharnessreport.js that keeps the results), Edge on a profile of its own (killed by its path only).
 // usage: node edge-wpt.mjs <wpt root> <out.json> <file list (relative paths, one per line)> [seconds per file]
 import { createServer } from 'node:http';
-import { spawn, execSync } from 'node:child_process';
-import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
-import { join, extname } from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+import { readFileSync, existsSync, writeFileSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { join, extname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const [root, out, list, secondsArg] = process.argv.slice(2);
@@ -58,15 +58,18 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
 
-const profile = join(process.env.TEMP || tmpdir(), 'lily-edge-wpt-profile');
-rmSync(profile, { recursive: true, force: true });
-mkdirSync(profile, { recursive: true });
-spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new', '--no-first-run', '--remote-debugging-port=0',
+// (Edge and PowerShell by their absolute paths; the profile a new private folder of this run's: mkdtemp, a random name.)
+const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const POWERSHELL = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const profile = mkdtempSync(join(tmpdir(), 'lily-edge-wpt-profile-'));
+spawn(EDGE, ['--headless=new', '--no-first-run', '--remote-debugging-port=0',
   `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
+// (Edge's processes on that profile, by its folder's unique name; then the folder.)
 function kill() {
   try {
-    execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='msedge.exe'\\" | Where-Object { $_.CommandLine -like '*lily-edge-wpt-profile*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"`);
+    execFileSync(POWERSHELL, ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${basename(profile)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`]);
   } catch {}
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
 }
 let devtools;
 for (let i = 0; i < 80 && !devtools; i++) {

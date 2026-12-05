@@ -35,7 +35,7 @@
       const onError = (e) => {
         if (waiting.length) waiting.shift().reject(e);
         else error = e;
-        iterator.return();
+        void iterator.return(); // (Always fulfilled: the listeners are removed before it returns.)
       };
       emitter.on(event, listener);
       if (event !== 'error') emitter.on('error', onError);
@@ -778,7 +778,7 @@
         if (!process.noProcessWarnings) lf.print(2, `(node:${info.pid}) ${code ? `[${code}] ` : ''}${w.name}: ${w.message}\n`);
       });
     },
-    umask: (mask) => (mask === undefined ? info.umask : info.umask),
+    umask: (_mask) => info.umask, // (A mask given is not applied: the one read at start-up is kept.)
     getuid: () => info.uid,
     getgid: () => info.gid,
     geteuid: () => info.euid,

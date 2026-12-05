@@ -146,7 +146,7 @@
   Module._pathCache = Object.create(null);
   Module._extensions = Object.create(null);
   Module.globalPaths = [];
-  Module.builtinModules = [...builtinFactories.keys()].sort();
+  Module.builtinModules = [...builtinFactories.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   Module.isBuiltin = isBuiltin;
   Module.wrapper = ['(function (exports, require, module, __filename, __dirname) { ', '\n});'];
   Module.wrap = (script) => Module.wrapper[0] + script + Module.wrapper[1];
@@ -636,4 +636,4 @@
     };
   };
   defineBuiltin('module', () => Module);
-  Module.builtinModules = [...builtinFactories.keys()].sort();
+  Module.builtinModules = [...builtinFactories.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

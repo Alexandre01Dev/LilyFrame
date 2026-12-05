@@ -80,7 +80,7 @@ for (const line of tzdata.split('\n')) {
   else if (t[0] === 'L') asked.add(t[1]), asked.add(t[2]);
 }
 const aliases = [], unknown = [], toUtc = [];
-for (const name of [...asked].sort()) {
+for (const name of [...asked].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
   if (canonical.has(name) || /^Etc\/GMT[+-]\d+$/.test(name)) continue;
   let resolved;
   try { resolved = new Intl.DateTimeFormat('en-US', { timeZone: name }).resolvedOptions().timeZone; } catch { unknown.push(name); continue; }

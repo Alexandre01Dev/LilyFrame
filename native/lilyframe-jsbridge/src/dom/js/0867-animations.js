@@ -8,12 +8,12 @@
 
   // An animation's record to the host ({o:'anim', k:'set'|'state'|'cancel', …}), and the node id of the element it
   // targets for a `set` (0 otherwise): false when the element is not in this realm's document yet (sent later).
-  let hostAnimation = () => false;
+  let hostAnimation = (_id, _record) => false;
 
   const NativePromise = Promise;
   const promiseThen = Promise.prototype.then;
   const enqueueMicrotask = G.queueMicrotask;
-  const markHandled = (p) => { Reflect.apply(promiseThen, p, [undefined, () => {}]); return p; };
+  const markHandled = (p) => { void Reflect.apply(promiseThen, p, [undefined, () => {}]); return p; };
   // A promise with its settling functions (WA's "current ready promise", "current finished promise").
   function newPromise() {
     const d = { promise: null, resolve: null, reject: null, settled: false };
@@ -209,7 +209,7 @@
   // WA's "update the timing properties of an animation effect": checked whole, then assigned.
   function updateTimingOf(timing, input, ctx) {
     if (input.iterationStart !== undefined && input.iterationStart < 0) throw new TypeError(ctx + 'iterationStart must be non-negative.');
-    if (input.iterations !== undefined && (input.iterations < 0 || input.iterations !== input.iterations)) throw new TypeError(ctx + 'iterationCount must be non-negative.');
+    if (input.iterations !== undefined && (input.iterations < 0 || Number.isNaN(input.iterations))) throw new TypeError(ctx + 'iterationCount must be non-negative.');
     if (input.duration !== undefined) {
       const d = input.duration;
       if (typeof d === 'string' ? d !== 'auto' : d < 0 || d !== d) throw new TypeError(ctx + 'duration must be non-negative or auto.');

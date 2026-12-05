@@ -7,7 +7,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { readBmp, tokenHues, colourShare, submenuItems, table, installFailure, packProbe, firstSteps, secondSteps, SETTINGS } = require('../tools/vscode-parity.cjs');
+const { readBmp, tokenHues, colourShare, submenuItems, table, installFailure, packProbe, firstSteps, secondSteps, run, SETTINGS } = require('../tools/vscode-parity.cjs');
+const { findCommand } = require('../lib/system-command.cjs');
 
 /** A BMP as FrogLight writes one (32 bits a pixel, bottom-up), each pixel `colour(x, y)`. */
 function bmp(width, height, colour, { bits = 32, topDown = false } = {}) {
@@ -117,6 +118,39 @@ test('the probe: a VSIX VS Code installs (manifest, package.json, its activation
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/** A folder of fake commands put first in PATH for this test, each leaving `<name>-ran` in `dir` when it runs. */
+function fakesFirstInPath(t, dir, names) {
+  const fake = path.join(dir, 'fake-bin');
+  fs.mkdirSync(fake, { recursive: true });
+  for (const name of names) fs.writeFileSync(path.join(fake, name), `#!/bin/sh\n: > "${dir}/${name}-ran"\nexit 0\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${fake}${path.delimiter}${before}`;
+  t.after(() => (process.env.PATH = before));
+}
+
+test("the probe packed by the system's zip, never by one earlier in PATH; with none, an error that says so", { skip: process.platform === 'win32' && 'POSIX fakes' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fakesFirstInPath(t, dir, ['zip']);
+  const file = path.join(dir, 'probe.vsix');
+  if (findCommand('zip') === null) assert.throws(() => packProbe(file), /^Error: zip: not found in \/usr\/bin, /);
+  else assert.equal(packProbe(file), file);
+  assert.ok(!fs.existsSync(path.join(dir, 'zip-ran')), 'the zip of PATH ran');
+});
+
+test("a run stopped once its capture is written, what it left killed by the system's pkill, never by one in PATH", { skip: process.platform !== 'linux' && 'Linux pkill' }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parity-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env };
+  fakesFirstInPath(t, dir, ['pkill']);
+  const capture = path.join(dir, 'capture.bmp');
+  const log = path.join(dir, 'run.log');
+  const result = await run({ command: '/bin/sh', args: ['-c', `echo started; : > "${capture}"; sleep 30`], env, capture, limitSeconds: 30, log, unique: `parity-test-${process.pid}-matches-nothing` });
+  assert.equal(result.why, 'captured');
+  assert.match(fs.readFileSync(log, 'utf8'), /^started$/m);
+  assert.ok(!fs.existsSync(path.join(dir, 'pkill-ran')), 'the pkill of PATH ran');
 });
 
 test("the steps: each check's shot, the terminal's output to the file named, the scratch history", () => {

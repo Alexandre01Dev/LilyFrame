@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 
 test('an app’s `electron` and `original-fs`, required and imported, and its process', () => {
   const out = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'fixtures', 'resolve-main.cjs')], { encoding: 'utf8', env: { ...process.env, UNBOUND_ELECTRON_MARK_VERSIONS: '' } }));
@@ -36,4 +36,21 @@ test('a CommonJS main script, through the launcher: its `electron` required as E
   const launcher = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
   const out = JSON.parse(execFileSync(process.execPath, [launcher, path.join(__dirname, 'fixtures', 'commonjs-main')], { encoding: 'utf8', env: { ...process.env, UNBOUND_ELECTRON_BRIDGE_CHECK: '0' } }));
   assert.deepEqual(out, { app: 'object', BrowserWindow: 'function', name: 'commonjs-main' });
+});
+
+test('process.hang() stops the main thread: a timer due meanwhile never runs', async () => {
+  const script = `require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'register.cjs'))}).register({ kind: 'main' });
+    setTimeout(() => { process.stdout.write('timer'); process.exit(0); }, 50);
+    process.hang();
+    process.stdout.write('returned');`;
+  const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const running = child.exitCode === null && child.signalCode === null;
+  child.kill('SIGKILL');
+  await exited;
+  assert.equal(out, '');
+  assert.ok(running, 'the process is still there, hung');
 });

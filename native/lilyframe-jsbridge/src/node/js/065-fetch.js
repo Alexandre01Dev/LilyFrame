@@ -177,7 +177,7 @@
     function sortedEntries(st) {
       if (st.sorted) return st.sorted;
       const out = [];
-      for (const name of [...st.map.keys()].sort()) {
+      for (const name of [...st.map.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
         if (name === 'set-cookie') for (const c of st.cookies) out.push([name, c]);
         else out.push([name, st.map.get(name).value]);
       }
@@ -1078,7 +1078,7 @@
               r[kState].body = { stream: messageStream(res, fetchState), source: null, length: null, bytes: null };
             }
             deliver(r);
-          });
+          }).catch((e) => fail(networkError(e)));
         };
         step();
       });

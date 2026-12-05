@@ -4,7 +4,7 @@ const addon = require(path.join(__dirname, '..', 'addon', 'build', 'addon.node')
 const show = (label, f) => {
   try { console.log(label, JSON.stringify(f())); } catch (e) { console.log(label, 'threw', e.constructor.name, e.code, e.message); }
 };
-console.log('exports', Object.keys(addon).sort().join(','), addon.VERSION, addon.napi8, addon.hello.name);
+console.log('exports', Object.keys(addon).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','), addon.VERSION, addon.napi8, addon.hello.name);
 show('add', () => addon.add(2, 3.5));
 show('add bad', () => addon.add('2', 3));
 const a = addon.args.call('self', 1, 2);
@@ -14,7 +14,7 @@ show('utf8 cut', () => addon.utf8('aaaaaé', 7));
 show('utf8 cut inside', () => addon.utf8('aaaaaé', 6));
 show('utf8 zero', () => addon.utf8('abc', 0));
 show('utf8 bad', () => addon.utf8(12, 8));
-console.log('kinds', [undefined, null, true, 1, 's', Symbol('x'), {}, () => {}, 10n].map(addon.kind).join(','));
+console.log('kinds', [undefined, null, true, 1, 's', Symbol('x'), {}, () => {}, 10n].map((v) => addon.kind(v)).join(','));
 show('numbers 3.7', () => addon.numbers(3.7));
 show('numbers -1', () => addon.numbers(-1));
 show('numbers 2^32+5', () => addon.numbers(2 ** 32 + 5));

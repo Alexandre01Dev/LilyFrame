@@ -359,7 +359,7 @@
       state.description = null;
       fail(e);
     }
-    renderCrumbs();
+    renderCrumbs().catch(fail);
     renderSide();
     emit('described', { node: id, description: state.description });
   }
@@ -456,7 +456,7 @@
     let html = boxModel(d.box);
     html += `<div class="filter-line"><input class="search" id="computed-filter" placeholder="Filter" value="${esc(state.computedFilter)}" spellcheck="false"></div><div class="computed">`;
     const f = state.computedFilter.trim().toLowerCase();
-    const keys = Object.keys(d.computed || {}).sort();
+    const keys = Object.keys(d.computed || {}).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     for (const k of keys) {
       const c = d.computed[k];
       if (f && !k.includes(f) && !String(c.value).toLowerCase().includes(f)) continue;
@@ -558,7 +558,7 @@
     for (const v of $$('.view')) v.classList.toggle('on', v.id === view);
     placeInk($('#views'));
     remember('view', view);
-    if (view === 'console') { $('#console-input').focus(); readConsole(); }
+    if (view === 'console') { $('#console-input').focus(); readConsole().catch(fail); }
     if (view === 'elements') tree.focus();
     if (previous !== view) emit('view', { view, previous });
   }
@@ -587,7 +587,7 @@
         if (state.nodes.has(state.selected) || state.selected === state.rootId) await select(state.selected);
         else await select(null);
       }
-      changed();
+      await changed();
     }, 30);
   }
 
@@ -647,7 +647,7 @@
     const property = (at < 0 ? text : text.slice(0, at)).trim();
     const value = at < 0 ? '' : text.slice(at + 1).trim().replace(/;$/, '');
     if (!property) { renderSide(); return; }
-    change('style.set', { rule, decl: index, property, value });
+    change('style.set', { rule, decl: index, property, value }).catch(fail);
   }
 
   // Console.
@@ -779,15 +779,15 @@
     const row = e.target.closest('.row');
     if (!row) return;
     const id = row.dataset.node;
-    if (e.target.closest('[data-twisty]')) { toggle(id); return; }
-    if (e.target.closest('[data-hide]')) { state.selected = id; change('node.hide', { node: id, how: 'display' }); return; }
-    if (e.target.closest('[data-remove]')) { change('node.remove', { node: id }); return; }
-    select(id);
+    if (e.target.closest('[data-twisty]')) { toggle(id).catch(fail); return; }
+    if (e.target.closest('[data-hide]')) { state.selected = id; change('node.hide', { node: id, how: 'display' }).catch(fail); return; }
+    if (e.target.closest('[data-remove]')) { change('node.remove', { node: id }).catch(fail); return; }
+    select(id).catch(fail);
   });
 
   tree.addEventListener('dblclick', (e) => {
     const row = e.target.closest('.row');
-    if (row && state.nodes.get(row.dataset.node).row.children > 0) toggle(row.dataset.node);
+    if (row && state.nodes.get(row.dataset.node).row.children > 0) toggle(row.dataset.node).catch(fail);
   });
 
   let hovered = null;
@@ -810,22 +810,22 @@
     const at = rows.indexOf(state.selected);
     const id = state.selected;
     const n = id && state.nodes.get(id);
-    if (e.key === 'ArrowDown' && at < rows.length - 1) { select(rows[at + 1]); scrollToRow(rows[at + 1]); }
-    else if (e.key === 'ArrowUp' && at > 0) { select(rows[at - 1]); scrollToRow(rows[at - 1]); }
+    if (e.key === 'ArrowDown' && at < rows.length - 1) { select(rows[at + 1]).catch(fail); scrollToRow(rows[at + 1]); }
+    else if (e.key === 'ArrowUp' && at > 0) { select(rows[at - 1]).catch(fail); scrollToRow(rows[at - 1]); }
     else if (e.key === 'ArrowRight' && n) {
-      if (n.row.children > 0 && !state.expanded.has(id)) toggle(id);
-      else if (n.children && n.children.length) { select(n.children[0]); scrollToRow(n.children[0]); }
+      if (n.row.children > 0 && !state.expanded.has(id)) toggle(id).catch(fail);
+      else if (n.children && n.children.length) { select(n.children[0]).catch(fail); scrollToRow(n.children[0]); }
     } else if (e.key === 'ArrowLeft' && n) {
-      if (state.expanded.has(id)) toggle(id);
-      else if (n.parent && n.parent !== state.rootId) { select(n.parent); scrollToRow(n.parent); }
+      if (state.expanded.has(id)) toggle(id).catch(fail);
+      else if (n.parent && n.parent !== state.rootId) { select(n.parent).catch(fail); scrollToRow(n.parent); }
     } else if ((e.key === 'Home' || e.key === 'End' || e.key === 'PageUp' || e.key === 'PageDown') && rows.length) {
       const page = Math.max(1, Math.floor(tree.clientHeight / 20) - 1);
       const to = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1
         : Math.max(0, Math.min(rows.length - 1, (at < 0 ? 0 : at) + (e.key === 'PageDown' ? page : -page)));
-      select(rows[to]);
+      select(rows[to]).catch(fail);
       scrollToRow(rows[to]);
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && n && has('edit')) change('node.remove', { node: id });
-    else if (e.key === 'h' && n && has('edit')) change('node.hide', { node: id, how: 'visibility' });
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && n && has('edit')) change('node.remove', { node: id }).catch(fail);
+    else if (e.key === 'h' && n && has('edit')) change('node.hide', { node: id, how: 'visibility' }).catch(fail);
     else return;
     e.preventDefault();
   });
@@ -881,12 +881,12 @@
   filterInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      findStep(e.shiftKey ? -1 : 1);
+      findStep(e.shiftKey ? -1 : 1).catch(fail);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       filterInput.value = '';
       state.filter = '';
-      runFind();
+      runFind().catch(fail);
       tree.focus();
     }
   });
@@ -904,7 +904,7 @@
 
   $('#crumbs').addEventListener('click', (e) => {
     const b = e.target.closest('button');
-    if (b) select(b.dataset.node, { reveal: true });
+    if (b) select(b.dataset.node, { reveal: true }).catch(fail);
   });
 
   $('#crumbs').addEventListener('mousemove', (e) => {
@@ -934,7 +934,7 @@
     if (check) {
       const decl = check.closest('.decl');
       const rule = decl.closest('.rule').dataset.rule;
-      change('style.toggle', { rule, decl: Number(decl.dataset.decl), on: !check.classList.contains('on') });
+      change('style.toggle', { rule, decl: Number(decl.dataset.decl), on: !check.classList.contains('on') }).catch(fail);
       return;
     }
     const edit = e.target.closest('[data-edit]');
@@ -956,18 +956,18 @@
       const off = state.offClasses.get(d.node) || new Set();
       if (on) off.delete(name); else off.add(name);
       state.offClasses.set(d.node, off);
-      change('class.toggle', { name, on });
+      change('class.toggle', { name, on }).catch(fail);
       return;
     }
-    if (e.target.id === 'paint-pick') { pick(!picking); return; }
+    if (e.target.id === 'paint-pick') { pick(!picking).catch(fail); return; }
     const who = e.target.closest('.who');
-    if (who) { select(who.dataset.node, { reveal: true }); showTab('styles'); }
+    if (who) { select(who.dataset.node, { reveal: true }).catch(fail); showTab('styles'); }
   });
 
   side.addEventListener('keydown', (e) => {
     if (e.target.id === 'add-class' && e.key === 'Enter') {
       const name = e.target.value.trim();
-      if (name) change('class.toggle', { name, on: true });
+      if (name) change('class.toggle', { name, on: true }).catch(fail);
       e.target.value = '';
     }
   });
@@ -1046,7 +1046,7 @@
     if (e.key === 'Enter' && input.value.trim()) {
       state.history.push(input.value);
       state.historyAt = state.history.length;
-      evaluate(input.value);
+      evaluate(input.value).catch(fail);
       input.value = '';
     } else if (e.key === 'ArrowUp' && state.historyAt > 0) {
       input.value = state.history[--state.historyAt];
@@ -1059,7 +1059,7 @@
   document.addEventListener('keydown', (e) => {
     const typing = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.shiftKey && (e.key === 'c' || e.key === 'C')) { e.preventDefault(); pick(!picking); }
+    if (mod && e.shiftKey && (e.key === 'c' || e.key === 'C')) { e.preventDefault(); pick(!picking).catch(fail); }
     // As in DevTools: Cmd+Shift+M shows the page at a device's size, or as it was.
     else if (mod && e.shiftKey && (e.key === 'm' || e.key === 'M')) { e.preventDefault(); toggleDevice(); }
     // As in DevTools: Cmd+Shift+D between a window of its own and the side it was docked at.
@@ -1077,8 +1077,8 @@
       filterInput.select();
     }
     else if (e.key === 'Escape' && $('#dock-menu').classList.contains('on')) dockMenu(false);
-    else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && !typing) { e.preventDefault(); undo(); }
-    else if (e.key === 'Escape' && picking) pick(false);
+    else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && !typing) { e.preventDefault(); undo().catch(fail); }
+    else if (e.key === 'Escape' && picking) pick(false).catch(fail);
   });
 
   // The splitter between the tree and the side panes.
@@ -1203,10 +1203,10 @@
     const chosen = hello.selected || state.bodyId;
     if (chosen) await select(chosen, { reveal: true });
     renderSide();
-    changed();
-    readStats();
+    changed().catch(fail);
+    readStats().catch(fail);
     setInterval(readStats, 1000);
-    setInterval(() => { if (has('console')) readConsole(); }, 700);
+    setInterval(() => { if (has('console')) readConsole().catch(fail); }, 700);
     // An element the host had selected already (an agent's, a pick before the UI was ready).
     if (state.view === 'elements') tree.focus();
     // The lines under the tabs, once the layout has measured them.
@@ -1214,5 +1214,5 @@
   }
 
   renderTree();
-  start();
+  start().catch(fail);
 })();

@@ -37,6 +37,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { systemCommand, commandDirs } = require('../lib/system-command.cjs');
 
 const HERE = path.join(__dirname, '..');
 const NATIVE = path.join(HERE, '..');
@@ -265,7 +266,9 @@ function packProbe(file) {
       fs.writeFileSync(path.join(dir, name), text);
     }
     fs.rmSync(file, { force: true });
-    const r = spawnSync('zip', ['-q', '-r', '-X', file, '.'], { cwd: dir, encoding: 'utf8' });
+    const zip = systemCommand('zip');
+    if (!zip) throw new Error(`zip: not found in ${commandDirs().join(', ')}`);
+    const r = spawnSync(zip, ['-q', '-r', '-X', file, '.'], { cwd: dir, encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`zip: ${r.stderr || r.error}`);
     return file;
   } finally {
@@ -337,7 +340,8 @@ function run({ command, args, env, capture, limitSeconds, log, unique }) {
           process.kill(-child.pid, 'SIGKILL');
         } catch {}
         // (What left the group, a utility process of the desktop's: its command line names this run's scratch folder.)
-        spawnSync('pkill', ['-KILL', '-f', unique]);
+        const pkill = systemCommand('pkill');
+        if (pkill) spawnSync(pkill, ['-KILL', '-f', unique]);
         fs.writeFileSync(log, output);
         resolve({ output, why, seconds: (Date.now() - started) / 1000 });
       }, 1500);
@@ -476,7 +480,7 @@ async function parity(opts) {
 
     for (const f of Object.values(shots).concat([shot('end-1'), shot('end-2')])) {
       if (fs.existsSync(f) && process.platform === 'darwin') {
-        spawnSync('sips', ['-s', 'format', 'png', '-Z', '1300', f, '--out', f.replace(/\.bmp$/, '.png')]);
+        spawnSync('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '1300', f, '--out', f.replace(/\.bmp$/, '.png')]);
         fs.rmSync(f);
       }
     }

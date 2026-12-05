@@ -144,7 +144,7 @@
       renderTree();
       return;
     }
-    if (r.dataset.key) openKey(r.dataset.key);
+    if (r.dataset.key) openKey(r.dataset.key).catch(I.fail);
   });
 
   K.wireSearch($('#src-filter'), (v) => { src.filter = v; src.pick = 0; renderTree(); });
@@ -157,7 +157,7 @@
       renderTree();
     } else if (e.key === 'Enter' && rows[src.pick]) {
       e.preventDefault();
-      openKey(rows[src.pick].dataset.key);
+      openKey(rows[src.pick].dataset.key).catch(I.fail);
     }
   });
 
@@ -195,7 +195,7 @@
     I.remember('srcActive', src.active);
     renderTabs();
     markActive();
-    renderFile();
+    renderFile().catch(I.fail);
   }
 
   function renderTabs() {
@@ -212,7 +212,7 @@
     const t = e.target.closest('.stab');
     if (!t) return;
     if (e.target.closest('.x')) { closeKey(t.dataset.key); return; }
-    if (t.dataset.key !== src.active) openKey(t.dataset.key);
+    if (t.dataset.key !== src.active) openKey(t.dataset.key).catch(I.fail);
   });
 
   async function read(key) {
@@ -303,7 +303,7 @@
     src.folders.add('');
     for (let i = 1; i < parts.length; i++) src.folders.add(parts.slice(0, i).join('/'));
     renderTree();
-    openKey(key, line);
+    openKey(key, line).catch(I.fail);
   });
 
   document.addEventListener('keydown', (e) => {
@@ -335,7 +335,7 @@
       src.active = active;
       renderTabs();
       markActive();
-      if (!src.reveal) renderFile();
+      if (!src.reveal) renderFile().catch(I.fail);
     }
   });
 })();

@@ -14,6 +14,7 @@
 
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { systemCommand } = require('../system-command.cjs');
 
 const lazy = {
   get windows() {
@@ -55,6 +56,13 @@ function testPaths(kind) {
 
 // ---- The system's commands, with no window ----
 
+/** The system's command `name` (by its absolute path, never through PATH) run with `args`: one not found has failed. */
+function command(name, args) {
+  const file = systemCommand(name);
+  if (!file) return { status: null, stdout: '', stderr: '' };
+  return spawnSync(file, args, { encoding: 'utf8' });
+}
+
 function osascript(script) {
   const r = spawnSync('/usr/bin/osascript', ['-e', script], { encoding: 'utf8' });
   if (r.status !== 0) return null;
@@ -78,14 +86,14 @@ function commandOpen(o) {
     if (o.multiple) args.push('--multiple', '--separator=\n');
     if (o.title) args.push(`--title=${o.title}`);
     if (o.defaultPath) args.push(`--filename=${o.defaultPath}`);
-    const r = spawnSync('zenity', args, { encoding: 'utf8' });
+    const r = command('zenity', args);
     return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : [];
   }
   if (process.platform === 'win32') {
     const ps = o.folders && !o.files
       ? `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }`
       : `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $${o.multiple ? 'true' : 'false'}; if ($d.ShowDialog() -eq 'OK') { $d.FileNames -join [Environment]::NewLine }`;
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-Command', ps], { encoding: 'utf8' });
+    const r = command('powershell.exe', ['-NoProfile', '-STA', '-Command', ps]);
     return r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
   }
   return [];
@@ -106,12 +114,12 @@ function commandSave(o) {
     const args = ['--file-selection', '--save', '--confirm-overwrite'];
     if (o.title) args.push(`--title=${o.title}`);
     if (o.defaultPath) args.push(`--filename=${o.defaultPath}`);
-    const r = spawnSync('zenity', args, { encoding: 'utf8' });
+    const r = command('zenity', args);
     return r.status === 0 ? r.stdout.split('\n').filter(Boolean).slice(0, 1) : [];
   }
   if (process.platform === 'win32') {
     const ps = `Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; if ($d.ShowDialog() -eq 'OK') { $d.FileName }`;
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-STA', '-Command', ps], { encoding: 'utf8' });
+    const r = command('powershell.exe', ['-NoProfile', '-STA', '-Command', ps]);
     return r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean).slice(0, 1) : [];
   }
   return [];
@@ -167,14 +175,14 @@ function messageBoxSync(options) {
     const args = ['--question', `--text=${message}${detail ? `\n\n${detail}` : ''}`, `--ok-label=${buttons[0]}`];
     if (buttons[1]) args.push(`--cancel-label=${buttons[1]}`);
     if (buttons[2]) args.push(`--extra-button=${buttons[2]}`);
-    const r = spawnSync('zenity', args, { encoding: 'utf8' });
+    const r = command('zenity', args);
     const extra = r.stdout && r.stdout.trim() === buttons[2] ? 2 : null;
     return { response: extra ?? (r.status === 0 ? 0 : buttons.length > 1 ? 1 : 0), checkboxChecked: !!options.checkboxChecked };
   }
   if (process.platform === 'win32') {
     const kind = buttons.length >= 3 ? 'YesNoCancel' : buttons.length === 2 ? 'OKCancel' : 'OK';
     const ps = `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show(${JSON.stringify(detail)}, ${JSON.stringify(message)}, '${kind}')`;
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8' });
+    const r = command('powershell.exe', ['-NoProfile', '-Command', ps]);
     const answer = (r.stdout || '').trim();
     const order = { OK: 0, Yes: 0, Cancel: buttons.length - 1, No: 1 };
     return { response: order[answer] ?? 0, checkboxChecked: !!options.checkboxChecked };

@@ -32,6 +32,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const runSettings = require('./scalpel-run-settings.cjs');
+const { makeExecutable } = require('../lib/file-mode.cjs');
 
 const MIB = 1048576;
 const LAUNCHER = path.join(__dirname, '..', 'bin', 'unbound-electron.js');
@@ -135,7 +136,7 @@ function extractAsar(file, dest) {
           fs.closeSync(out);
         }
       }
-      if (e.executable) fs.chmodSync(to, 0o755);
+      if (e.executable) makeExecutable(to);
       files++;
       bytes += e.size;
     }

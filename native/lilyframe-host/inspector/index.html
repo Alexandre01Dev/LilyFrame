@@ -52,7 +52,7 @@
     <div class="tree-head">
       <div class="searchbox">
         <svg viewBox="0 0 16 16" width="13" height="13"><circle cx="7" cy="7" r="4.5" fill="none" stroke="#8b93a1" stroke-width="1.4"/><path d="M10.5 10.5L14 14" stroke="#8b93a1" stroke-width="1.4"/></svg>
-        <input id="tree-filter" placeholder="Search by text, tag or CSS selector" spellcheck="false">
+        <input id="tree-filter" aria-label="Search the tree" placeholder="Search by text, tag or CSS selector" spellcheck="false">
         <span id="find-count" class="find-count"></span>
         <button id="find-prev" class="mini" title="Previous match (Shift+Enter)"><svg viewBox="0 0 16 16" width="12" height="12"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
         <button id="find-next" class="mini" title="Next match (Enter)"><svg viewBox="0 0 16 16" width="12" height="12"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
@@ -82,7 +82,7 @@
 
 <main id="console" class="view">
   <div id="console-log" class="console-log"></div>
-  <div class="prompt"><span class="caret">›</span><input id="console-input" spellcheck="false" placeholder="Evaluate JavaScript in the page"></div>
+  <div class="prompt"><span class="caret">›</span><input id="console-input" aria-label="JavaScript to evaluate" spellcheck="false" placeholder="Evaluate JavaScript in the page"></div>
 </main>
 
 <main id="sources" class="view"></main>

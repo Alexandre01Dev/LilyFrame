@@ -6,4 +6,8 @@ require('../../tools/scalpel-cli.cjs')
   .main(process.argv.slice(2))
   .then((code) => {
     process.exitCode = code;
+  })
+  .catch((error) => {
+    process.stderr.write(`scalpel: ${error.message}\n`);
+    process.exit(1);
   });

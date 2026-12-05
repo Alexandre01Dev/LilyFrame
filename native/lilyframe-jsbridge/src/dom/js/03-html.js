@@ -2,7 +2,6 @@
 
   const STATE_CHECKED = 1 << 2, STATE_FOCUS = 1 << 3, STATE_HOVER = 1 << 4, STATE_ACTIVE = 1 << 5, STATE_DEFINED = 1 << 6;
   const STATE_TARGET = 1 << 7, STATE_INDETERMINATE = 1 << 8, STATE_FOCUS_VISIBLE = 1 << 9, STATE_CHECKED_DIRTY = 1 << 10;
-  void STATE_HOVER, STATE_ACTIVE, STATE_TARGET;
 
   const getA = (e, a) => N.getAttrNS(e, '', a);
   const setA = (e, a, v) => setAttributeValue(e, a, v, null, '');
@@ -477,7 +476,7 @@
 
   // ---- HTMLElement. ----
 
-  let constructCustom = () => { throw new TypeError('Illegal constructor'); };
+  let constructCustom = (_self, _newTarget) => { throw new TypeError('Illegal constructor'); };
   class HTMLElement extends Element {
     constructor() {
       allowConstruct++;
@@ -740,7 +739,7 @@
     if (!['button', 'input', 'select', 'textarea', 'fieldset', 'optgroup', 'option'].includes(local) && !formAssociatedCustom(id)) return false;
     return N.matches(id, ':disabled') === true;
   }
-  let formAssociatedCustom = () => false;
+  let formAssociatedCustom = (_id) => false;
   const INPUT_TYPES = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local',
     'number', 'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   const inputType = (id) => {
@@ -1079,7 +1078,7 @@
     // A style element a streaming parse has open has no sheet yet.
     Object.defineProperty(c.prototype, 'sheet', { get() { return streamOpenStyles.has(this[ID]) ? null : sheetOf(this[ID]); }, configurable: true });
   });
-  let sheetOf = () => null;
+  let sheetOf = (_id) => null;
   const streamOpenStyles = new Set();
   iface('HTMLBodyElement', 'body', (c) => reflect(c, 'text link vLink:s:vlink aLink:s:alink bgColor:s:bgcolor background'));
   iface('HTMLHeadingElement', 'h1 h2 h3 h4 h5 h6', (c) => reflect(c, 'align'));
@@ -1479,6 +1478,8 @@
     if (href !== '' && doc === N.main() && netRoute(href)) {
       fetchRemoteImage(raw, href).then((rec) => {
         queueTask(() => settle(rec ? rememberImage(rec) : null));
+      }, () => {
+        queueTask(() => settle(null));
       });
       return;
     }
@@ -1608,7 +1609,7 @@
     };
     c.prototype.assignedElements = function (options) { return this.assignedNodes(options).filter((n) => n.nodeType === 1); };
     c.prototype.assign = function (...nodes) {
-      manualAssigned.set(this[ID], nodes.map(idOf));
+      manualAssigned.set(this[ID], nodes.map((n) => idOf(n)));
       manualPins.set(this, nodes);
       slotsChanged(N.root(this[ID]));
     };
@@ -2302,12 +2303,12 @@
   }
 
   // The prototype a node's wrapper gets.
-  let customPrototype = () => null;
+  let customPrototype = (_id) => null;
   function elementPrototype(id) {
     switch (N.ns(id)) {
       case 1: {
         const local = N.string(id, 0);
-        const custom = customPrototype(id, local);
+        const custom = customPrototype(id);
         if (custom) return custom;
         const known = HTML_INTERFACES[local];
         if (known) return known.prototype;

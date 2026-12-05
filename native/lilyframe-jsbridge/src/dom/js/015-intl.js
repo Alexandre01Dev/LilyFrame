@@ -89,7 +89,7 @@
     // The locale a service reports: its own, with the keywords it took, in key order, as ICU writes them (a keyword of
     // value true as its key alone).
     function localeWith(locale, keys) {
-      const ext = Object.keys(keys).filter((k) => keys[k] !== undefined).sort().map((k) => keys[k] === 'true' ? k : `${k}-${keys[k]}`);
+      const ext = Object.keys(keys).filter((k) => keys[k] !== undefined).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((k) => keys[k] === 'true' ? k : `${k}-${keys[k]}`);
       return ext.length ? `${locale}-u-${ext.join('-')}` : locale;
     }
     function supportedLocales(locales, options) {
@@ -2002,7 +2002,7 @@
     };
     const baseName = (s) => [s.language, s.script, s.region, ...s.variants].filter(Boolean).join('-');
     const localeString = (s) => {
-      const keys = Object.keys(s.keywords).sort();
+      const keys = Object.keys(s.keywords).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       return baseName(s) + (keys.length ? '-u-' + keys.map((k) => s.keywords[k] === 'true' ? k : k + '-' + s.keywords[k]).join('-') : '');
     };
     const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -2058,7 +2058,7 @@
       const granularity = getOption(options, 'granularity', ['grapheme', 'word', 'sentence'], 'grapheme');
       segmenterState.set(this, { locale, granularity });
     }
-    const EXTEND = /^[\p{M}‌‍\u{1f3fb}-\u{1f3ff}\u{e0020}-\u{e007f}]$/u;
+    const EXTEND = /^(?:[\p{M}\u{1f3fb}-\u{1f3ff}\u{e0020}-\u{e007f}]|\u200c|\u200d)$/u; // ZWNJ and ZWJ as alternatives, each alone
     const isRegional = (cp) => cp >= 0x1f1e6 && cp <= 0x1f1ff;
     const VIRAMA = /^[्্੍્୍்్್്්္្]$/u;
     const hangul = (cp) => cp >= 0x1100 && cp <= 0x115f || cp >= 0xa960 && cp <= 0xa97c ? 'L' : cp >= 0x1160 && cp <= 0x11a7 || cp >= 0xd7b0 && cp <= 0xd7c6 ? 'V'
@@ -2196,25 +2196,25 @@
     defineTag(Segmenter.prototype, 'Intl.Segmenter');
 
     // ---- Intl, and the built-ins that are its (ECMA-402 replaces their definitions).
-    const Intl = {};
-    defineMethods(Intl, {
+    const intl = {};
+    defineMethods(intl, {
       Collator, NumberFormat, DateTimeFormat, PluralRules, RelativeTimeFormat, ListFormat, DisplayNames, DurationFormat, Locale, Segmenter,
       getCanonicalLocales(locales) { return canonicalizeLocaleList(locales); },
       supportedValuesOf(key) {
         const values = {
-          calendar: ['gregory'], collation: ['default'], currency: Object.keys(CURRENCIES).sort(), numberingSystem: ['latn'],
-          timeZone: ZONES.split(';').map((row) => row.slice(0, row.indexOf(' '))), unit: Object.keys(UNITS).sort(),
+          calendar: ['gregory'], collation: ['default'], currency: Object.keys(CURRENCIES).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), numberingSystem: ['latn'],
+          timeZone: ZONES.split(';').map((row) => row.slice(0, row.indexOf(' '))), unit: Object.keys(UNITS).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
         }[String(key)];
         if (!values) throw new RangeError(`Invalid key : ${String(key)}`);
         return values.slice();
       },
     });
-    defineTag(Intl, 'Intl');
+    defineTag(intl, 'Intl');
     for (const [ctor, length] of [[Collator, 0], [NumberFormat, 0], [DateTimeFormat, 0], [PluralRules, 0], [RelativeTimeFormat, 0], [ListFormat, 0], [DisplayNames, 2], [DurationFormat, 0], [Locale, 1], [Segmenter, 0]]) {
       Object.defineProperty(ctor, 'length', { value: length });
       Object.defineProperty(ctor, 'prototype', { writable: false, enumerable: false, configurable: false });
     }
-    Object.defineProperty(G, 'Intl', { value: Intl, writable: true, configurable: true, enumerable: false });
+    Object.defineProperty(G, 'Intl', { value: intl, writable: true, configurable: true, enumerable: false });
 
     const defaultCollator = { s: null };
     defineMethods(String.prototype, {
