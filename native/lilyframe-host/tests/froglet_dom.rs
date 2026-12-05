@@ -33,7 +33,8 @@ fn library(name: &str) -> Option<PathBuf> {
         .expect("frog runs");
     assert!(status.success(), "frog build --lib failed");
     let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
-    Some(out.join(format!("logic.{ext}")))
+    let _ = ext;
+    Some(shared_library(&out, "logic"))
 }
 
 /// The `__lily_load` tree of an HTML page, as the host's live site writes it (ids in the tree's order, the document 0).
@@ -284,7 +285,8 @@ fn scalpel_v3_leaves_the_same_tree_natively_as_on_the_web() {
     let dir = case("scalpel-v3");
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
     let page = std::fs::read_to_string(v3.join("scalpel.html")).unwrap();
-    same_as_the_web(&out.join(format!("scalpel.{ext}")), "scalpel", &page, &read("steps.json"), &read("expected.txt"));
+    let _ = ext;
+    same_as_the_web(&shared_library(&out, "scalpel"), "scalpel", &page, &read("steps.json"), &read("expected.txt"));
 }
 
 /// A C compiler that is `cc` with -DFROGLET_TRACK_ALLOCATIONS: a library it builds counts its Froglet cells
@@ -336,7 +338,8 @@ fn scalpel_v3_keeps_no_more_after_many_moves() {
     let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
     let drags = json::parse(&std::fs::read_to_string(case("scalpel-v3").join("drags.json")).unwrap()).expect("drags.json");
     let page = std::fs::read_to_string(v3.join("scalpel.html")).unwrap();
-    let mut world = FrogletWorld::open(&out.join(format!("scalpel.{ext}")), "scalpel").expect("the library loads");
+    let _ = ext;
+    let mut world = FrogletWorld::open(&shared_library(&out, "scalpel"), "scalpel").expect("the library loads");
     assert!(world.debug_live_cells().is_some(), "the library counts its cells (-DFROGLET_TRACK_ALLOCATIONS)");
     world.call("__lily_load", &load_of(&page)).unwrap();
     world.call("__lily_run", "").unwrap();

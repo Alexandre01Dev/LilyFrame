@@ -1,0 +1,1524 @@
+//! std.system's host: what a page's Froglet logic may read of the machine, for Scalpel (an inspector of the memory of
+//! trees of processes). Security class A: it reads other processes. Every verb reads; none starts, stops, signals or
+//! writes to another process. Refused unless the host granted `system` (FrogLight's `--grant system`, never inferred
+//! from the page), and every argument is checked here, whatever the library sent.
+//!
+//! The page library asks with operation 190 of its host function (`froglet/dom.rs`): `text` the verb, `text2` its
+//! argument; the answer is JSON, the same on every system, that the Froglet side (`std.system`) decodes into its
+//! records (a figure not read is `null`). A refusal is said (status 1, its reason as text).
+//!
+//! | Verb | Argument | Answer |
+//! |---|---|---|
+//! | `available` | | `true` |
+//! | `self` | | this process's pid |
+//! | `processes` | | `[{pid, ppid, started, cpuNs, rss, privateBytes, threads, name, executable, command}]` (`started` ms since 1970) |
+//! | `environments` | pids | `[{pid, name, value}]`, for the two variables Scalpel reads only ([`ENVIRONMENT`]) |
+//! | `footprints` | pids | `[{pid, name, categories: [{category, dirty, clean, regions}]}]` (smaps; Windows: private bytes and GPU) |
+//! | `memory` | pids`;`gpu pids | `[{pid, footprint, gpu}]` (`gpu` null for a pid not in the second list) |
+//! | `counters` | pids | `[{pid, cpuNs, threads, diskRead, diskWritten, gpuNs}]` |
+//! | `bridge` | pids | `[{pid, path}]`: the JS bridge a process maps |
+//! | `machine` | | `{cpu, cores, memory, gpus: [name]}` |
+//! | `stats` | folder | `{"<file>": <its JSON>, …}`: the heap and window files a stats folder holds ([`STATS_FILES`]) |
+//! | `running` | pid | `true` or `false` |
+//! | `clock` | | `{epochMs, offsetMinutes}` (the local time's offset from UTC) |
+//! | `settings.get` | name | the setting's text as it was put (not JSON-quoted), empty when none |
+//! | `settings.put` | name`\n`text | `true` |
+//!
+//! Bounds: [`MAX_PIDS`] pids a call, [`MAX_ANSWER`] bytes an answer, [`MAX_SETTING`] bytes a setting,
+//! [`STATS_FILES`] files of at most [`MAX_STATS_FILE`] bytes from a stats folder. A pid list is decimal pids separated by
+//! commas, each from 1 to 2^31 - 1. A setting's name is 1 to 32 of `a-z`, `0-9`, `-`.
+
+#[cfg(windows)]
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// The most pids one call reads.
+pub const MAX_PIDS: usize = 4096;
+/// The longest answer: a larger one is refused rather than cut (a table cut would read as processes gone).
+pub const MAX_ANSWER: usize = super::dom::MAX_DOM_TEXT;
+/// The largest setting kept.
+pub const MAX_SETTING: usize = 64 << 10;
+/// The most files read from a stats folder.
+pub const STATS_FILES: usize = 256;
+/// The largest stats file read.
+pub const MAX_STATS_FILE: usize = 1 << 20;
+/// The only variables of another process's environment ever answered: where unbound-electron's isolates write their
+/// heaps and FrogLight its windows' frames (Scalpel reads those files). No other is, whatever the page asks.
+pub const ENVIRONMENT: [&str; 2] = ["UNBOUND_ELECTRON_HEAP_STATS", "FROGLIGHT_STATS"];
+
+/// A page granted std.system: where its settings are kept, and the system's state its reads keep (Windows' counters).
+pub struct SystemAccess {
+    /// The folder of this application's settings (LilyFrame's data folder, `froglet/<library>`); None: no settings.
+    settings: Option<PathBuf>,
+    /// Where `/proc` is read from (a copy of one, for the tests).
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+    proc_root: PathBuf,
+    #[cfg(windows)]
+    windows: super::process_windows::State,
+    /// Windows' table read last, by pid (memory and footprints are read from it).
+    #[cfg(windows)]
+    table: Vec<Row>,
+}
+
+impl SystemAccess {
+    /// std.system for the library `library` (its settings in LilyFrame's data folder, `froglet/<library>`).
+    pub fn for_library(library: &str) -> SystemAccess {
+        let settings = crate::approvals::data_folder().filter(|_| is_name(library, 64)).map(|d| d.join("froglet").join(library));
+        SystemAccess::with(settings, PathBuf::from("/proc"))
+    }
+
+    /// std.system with its settings in `settings` and `/proc` read at `proc_root` (the tests' copies).
+    pub fn with(settings: Option<PathBuf>, proc_root: PathBuf) -> SystemAccess {
+        SystemAccess {
+            settings,
+            proc_root,
+            #[cfg(windows)]
+            windows: super::process_windows::State::including_self(),
+            #[cfg(windows)]
+            table: Vec::new(),
+        }
+    }
+}
+
+/// A process of the table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub pid: u32,
+    pub ppid: u32,
+    /// When it started, ms since 1970 (0 when unknown).
+    pub started_ms: i64,
+    pub cpu_ns: i64,
+    pub rss: i64,
+    /// Private bytes (Windows); -1 where not read.
+    pub private: i64,
+    pub threads: i64,
+    pub name: String,
+    pub executable: String,
+    pub command: String,
+}
+
+/// A footprint's category: dirty (and swapped) bytes, clean bytes, how many mappings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Category {
+    pub category: String,
+    pub dirty: i64,
+    pub clean: i64,
+    pub regions: i64,
+}
+
+/// What a verb answers, or why it is refused.
+pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<String, String> {
+    let answer = match verb {
+        "available" => "true".to_string(),
+        "self" => std::process::id().to_string(),
+        "processes" => list(processes(access)?, |out, r| {
+            let started = if r.started_ms > 0 { r.started_ms } else { -1 };
+            let _ = write!(
+                out,
+                "{{\"pid\":{},\"ppid\":{},\"started\":{},\"cpuNs\":{},\"rss\":{},\"privateBytes\":{},\"threads\":{},\"name\":{},\"executable\":{},\"command\":{}}}",
+                r.pid,
+                r.ppid,
+                number(started),
+                number(r.cpu_ns),
+                number(r.rss),
+                number(r.private),
+                number(r.threads),
+                quote(&r.name),
+                quote(&r.executable),
+                quote(&r.command)
+            );
+        }),
+        "environments" => {
+            let mut found = Vec::new();
+            for pid in pids(argument)? {
+                found.extend(environment(access, pid).into_iter().map(|(name, value)| (pid, name, value)));
+            }
+            list(found, |out, (pid, name, value)| {
+                let _ = write!(out, "{{\"pid\":{pid},\"name\":{},\"value\":{}}}", quote(&name), quote(&value));
+            })
+        }
+        "footprints" => {
+            let mut found = Vec::new();
+            for pid in pids(argument)? {
+                if let Some((name, categories)) = footprint(access, pid) {
+                    found.push((pid, name, categories));
+                }
+            }
+            list(found, |out, (pid, name, categories)| {
+                let _ = write!(out, "{{\"pid\":{pid},\"name\":{},\"categories\":", quote(&name));
+                out.push_str(&list(categories, |out, c| {
+                    let _ = write!(
+                        out,
+                        "{{\"category\":{},\"dirty\":{},\"clean\":{},\"regions\":{}}}",
+                        quote(&c.category),
+                        c.dirty,
+                        c.clean,
+                        c.regions
+                    );
+                }));
+                out.push('}');
+            })
+        }
+        "memory" => {
+            let (all, gpu) = argument.split_once(';').unwrap_or((argument, ""));
+            let (all, gpu) = (pids(all)?, pids(gpu)?);
+            list(memory(access, &all, &gpu), |out, (pid, footprint, gpu)| {
+                let _ = write!(out, "{{\"pid\":{pid},\"footprint\":{footprint},\"gpu\":{}}}", number(gpu));
+            })
+        }
+        "counters" => list(counters(access, &pids(argument)?), |out, (pid, c)| {
+            let _ = write!(
+                out,
+                "{{\"pid\":{pid},\"cpuNs\":{},\"threads\":{},\"diskRead\":{},\"diskWritten\":{},\"gpuNs\":{}}}",
+                number(c[0]),
+                number(c[1]),
+                number(c[2]),
+                number(c[3]),
+                number(c[4])
+            );
+        }),
+        "bridge" => list(bridge(access, &pids(argument)?), |out, (pid, path)| {
+            let _ = write!(out, "{{\"pid\":{pid},\"path\":{}}}", quote(&path));
+        }),
+        "machine" => {
+            let (mut cpu, mut cores, mut bytes, mut gpus) = ("null".to_string(), -1i64, -1i64, Vec::new());
+            for (key, value) in machine(access) {
+                match key.as_str() {
+                    "cpu" => cpu = quote(&value),
+                    "cores" => cores = value.parse().unwrap_or(-1),
+                    "memory" => bytes = value.parse().unwrap_or(-1),
+                    _ => gpus.push(value),
+                }
+            }
+            format!(
+                "{{\"cpu\":{cpu},\"cores\":{},\"memory\":{},\"gpus\":{}}}",
+                number(cores),
+                number(bytes),
+                list(gpus, |out, name| out.push_str(&quote(&name)))
+            )
+        }
+        "stats" => stats(argument)?,
+        "running" => {
+            let pid = pids(argument)?;
+            let [pid] = pid.as_slice() else {
+                return Err("std.system: running takes one pid".into());
+            };
+            running(access, *pid).to_string()
+        }
+        "clock" => {
+            let (ms, offset) = clock();
+            format!("{{\"epochMs\":{ms},\"offsetMinutes\":{offset}}}")
+        }
+        "settings.get" => {
+            let file = setting(access, argument)?;
+            match std::fs::metadata(&file) {
+                Ok(m) if m.len() as usize > MAX_SETTING => return Err(format!("std.system: the setting '{argument}' is larger than {MAX_SETTING} bytes")),
+                Ok(_) => std::fs::read_to_string(&file).unwrap_or_default(),
+                Err(_) => String::new(),
+            }
+        }
+        "settings.put" => {
+            let (name, text) = argument.split_once('\n').ok_or("std.system: settings.put takes a name, a line end and the text")?;
+            if text.len() > MAX_SETTING {
+                return Err(format!("std.system: a setting holds {MAX_SETTING} bytes at most"));
+            }
+            let file = setting(access, name)?;
+            let folder = file.parent().ok_or("std.system: no settings folder")?;
+            std::fs::create_dir_all(folder).map_err(|e| format!("std.system: the settings folder cannot be made: {e}"))?;
+            // (Written beside, then renamed: a setting is never left half written.)
+            let partial = folder.join(format!(".{name}.partial"));
+            std::fs::write(&partial, text).and_then(|_| std::fs::rename(&partial, &file)).map_err(|e| format!("std.system: the setting '{name}' cannot be written: {e}"))?;
+            "true".to_string()
+        }
+        other => return Err(format!("std.system: no verb '{}'", said(&other.chars().take(32).collect::<String>()))),
+    };
+    if answer.len() > MAX_ANSWER {
+        return Err(format!("std.system: the answer to '{verb}' is larger than {MAX_ANSWER} bytes"));
+    }
+    Ok(answer)
+}
+
+/// A JSON array of `items`, each written by `write`.
+fn list<T>(items: impl IntoIterator<Item = T>, mut write: impl FnMut(&mut String, T)) -> String {
+    let mut out = String::from("[");
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        write(&mut out, item);
+    }
+    out.push(']');
+    out
+}
+
+/// A figure, or null where it was not read (the readers say -1).
+fn number(value: i64) -> String {
+    if value < 0 { "null".to_string() } else { value.to_string() }
+}
+
+fn quote(text: &str) -> String {
+    crate::json::quote(text)
+}
+
+/// A name of the page's said back in a refusal: its line ends and tabs made spaces.
+fn said(text: &str) -> String {
+    text.replace(['\t', '\r', '\n', '\0'], " ")
+}
+
+/// Whether `name` is 1 to `max` of `a-z`, `0-9`, `-`, `_`, starting with a letter.
+fn is_name(name: &str, max: usize) -> bool {
+    !name.is_empty()
+        && name.len() <= max
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// The file of the setting `name`: refused for a name that is not one, or without a settings folder.
+fn setting(access: &SystemAccess, name: &str) -> Result<PathBuf, String> {
+    if !is_name(name, 32) || name.contains('_') {
+        return Err(format!("std.system: '{}' is no setting's name (1 to 32 of a-z, 0-9 and -)", said(&name.chars().take(40).collect::<String>())));
+    }
+    let folder = access.settings.as_ref().ok_or("std.system: this host keeps no settings")?;
+    Ok(folder.join(format!("{name}.json")))
+}
+
+/// A list of pids: decimal numbers separated by commas, each from 1 to 2^31 - 1, at most [`MAX_PIDS`], none twice
+/// (kept in their order). Empty text is no pid.
+pub fn pids(text: &str) -> Result<Vec<u32>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for word in text.split(',') {
+        let word = word.trim();
+        let pid = (!word.is_empty() && word.len() <= 10 && word.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| word.parse::<u32>().ok())
+            .flatten()
+            .filter(|&p| p >= 1 && p <= i32::MAX as u32)
+            .ok_or_else(|| format!("std.system: '{}' is no pid", said(&word.chars().take(16).collect::<String>())))?;
+        if seen.insert(pid) {
+            out.push(pid);
+        }
+        if out.len() > MAX_PIDS {
+            return Err(format!("std.system: {MAX_PIDS} pids a call at most"));
+        }
+    }
+    Ok(out)
+}
+
+/// The heap and window files of a stats folder (`<pid>-<thread>.json`, `<pid>-window.json`), as one JSON object by
+/// file name; files that are not JSON, larger than [`MAX_STATS_FILE`] or beyond the first [`STATS_FILES`] (by name)
+/// are left out. The folder: an absolute path, no `..`, that is a folder (links resolved).
+pub fn stats(folder: &str) -> Result<String, String> {
+    let path = Path::new(folder);
+    if folder.is_empty() || !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) || folder.contains('\0') {
+        return Err("std.system: a stats folder is an absolute path without '..'".into());
+    }
+    #[cfg(windows)]
+    if folder.starts_with(r"\\") {
+        return Err("std.system: a stats folder is on this machine's disks (no share, no device path)".into());
+    }
+    let Ok(real) = std::fs::canonicalize(path) else { return Ok("{}".into()) };
+    if !real.is_dir() {
+        return Ok("{}".into());
+    }
+    let mut names: Vec<String> = std::fs::read_dir(&real)
+        .map(|entries| entries.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| is_stats_file(n)).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.truncate(STATS_FILES);
+    let mut out = String::from("{");
+    for name in names {
+        let file = real.join(&name);
+        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+        if !meta.is_file() || meta.len() as usize > MAX_STATS_FILE {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        if crate::json::parse(&text).is_none() {
+            continue;
+        }
+        if out.len() > 1 {
+            out.push(',');
+        }
+        out.push_str(&crate::json::quote(&name));
+        out.push(':');
+        out.push_str(text.trim());
+    }
+    out.push('}');
+    Ok(out)
+}
+
+/// `<pid>-<thread>.json` or `<pid>-window.json`.
+fn is_stats_file(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".json") else { return false };
+    let Some((pid, rest)) = stem.split_once('-') else { return false };
+    let digits = |s: &str| !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit());
+    digits(pid) && (rest == "window" || digits(rest))
+}
+
+/// Now: ms since 1970, and the local time's offset from UTC in minutes (east positive).
+pub fn clock() -> (i64, i64) {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    (ms, local_offset_minutes(ms / 1000))
+}
+
+#[cfg(unix)]
+fn local_offset_minutes(seconds: i64) -> i64 {
+    // (struct tm as glibc, musl, bionic and macOS lay it out: nine ints, then tm_gmtoff and tm_zone.)
+    #[repr(C)]
+    struct Tm {
+        fields: [i32; 9],
+        gmtoff: std::ffi::c_long,
+        zone: *const std::ffi::c_char,
+    }
+    unsafe extern "C" {
+        fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
+        fn tzset();
+    }
+    // SAFETY: a zeroed tm localtime_r fills; tzset reads TZ once more (a change of zone while running).
+    let mut tm: Tm = unsafe { std::mem::zeroed() };
+    unsafe { tzset() };
+    let t = seconds;
+    if unsafe { localtime_r(&t, &mut tm) }.is_null() {
+        return 0;
+    }
+    (tm.gmtoff as i64) / 60
+}
+
+#[cfg(windows)]
+fn local_offset_minutes(_seconds: i64) -> i64 {
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: [u16; 8],
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: [u16; 8],
+        daylight_bias: i32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTimeZoneInformation(info: *mut TimeZoneInformation) -> u32;
+    }
+    // SAFETY: a zeroed TIME_ZONE_INFORMATION the call fills.
+    let mut info: TimeZoneInformation = unsafe { std::mem::zeroed() };
+    let id = unsafe { GetTimeZoneInformation(&mut info) };
+    let bias = match id {
+        2 => info.bias + info.daylight_bias,
+        1 => info.bias + info.standard_bias,
+        0 => info.bias,
+        _ => return 0,
+    };
+    -(bias as i64)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_offset_minutes(_seconds: i64) -> i64 {
+    0
+}
+
+// ---- The table, by system ----
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn processes(access: &mut SystemAccess) -> Result<Vec<Row>, String> {
+    Ok(linux::processes(&access.proc_root))
+}
+
+#[cfg(windows)]
+fn processes(access: &mut SystemAccess) -> Result<Vec<Row>, String> {
+    let mut text = String::new();
+    access.windows.processes(&mut text);
+    access.table = windows_rows(&text);
+    Ok(access.table.clone())
+}
+
+#[cfg(target_os = "macos")]
+fn processes(_access: &mut SystemAccess) -> Result<Vec<Row>, String> {
+    macos::processes()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows, target_os = "macos")))]
+fn processes(_access: &mut SystemAccess) -> Result<Vec<Row>, String> {
+    Err("std.system: no process table on this system".into())
+}
+
+/// Windows' table (`process_windows::State::processes`) as rows: FILETIME and 100 ns made ms since 1970 and ns.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_rows(text: &str) -> Vec<Row> {
+    // (FILETIME counts 100 ns since 1601: 11 644 473 600 s before 1970.)
+    const EPOCH_DIFF_MS: i64 = 11_644_473_600_000;
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.splitn(10, '\t').collect();
+        if f.len() != 10 {
+            continue;
+        }
+        let n = |i: usize| f[i].trim().parse::<i64>().ok();
+        let (Some(pid), Some(ppid)) = (n(0).filter(|&p| p >= 0 && p <= u32::MAX as i64), n(1).filter(|&p| p >= 0 && p <= u32::MAX as i64)) else { continue };
+        let created = n(2).unwrap_or(0);
+        rows.push(Row {
+            pid: pid as u32,
+            ppid: ppid as u32,
+            started_ms: if created > 0 { created / 10_000 - EPOCH_DIFF_MS } else { 0 },
+            cpu_ns: n(3).unwrap_or(0).saturating_mul(100),
+            rss: n(4).unwrap_or(0),
+            private: n(5).unwrap_or(-1),
+            threads: n(6).unwrap_or(0),
+            name: f[7].to_string(),
+            executable: f[8].to_string(),
+            command: f[9].to_string(),
+        });
+    }
+    rows.sort_by_key(|r| r.pid);
+    rows
+}
+
+// ---- Environments, footprints, memory, counters, the bridge, the machine ----
+
+fn environment(access: &SystemAccess, pid: u32) -> Vec<(String, String)> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        linux::environment(&access.proc_root, pid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        // (Windows gives no other process's environment without reading its memory; macOS's ps -E would, for the
+        // user's own: not read here yet.)
+        let _ = (access, pid);
+        Vec::new()
+    }
+}
+
+fn footprint(access: &mut SystemAccess, pid: u32) -> Option<(String, Vec<Category>)> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        linux::footprint(&access.proc_root, pid)
+    }
+    #[cfg(windows)]
+    {
+        if !access.table.iter().any(|r| r.pid == pid) {
+            let _ = processes(access);
+        }
+        let r = access.table.iter().find(|r| r.pid == pid)?.clone();
+        let gpu = windows_gpu(access);
+        let mut categories = vec![Category { category: "private memory".into(), dirty: r.private.max(0), clean: 0, regions: 0 }];
+        if let Some(&(dedicated, shared)) = gpu.get(&pid) {
+            with_gpu(&mut categories, dedicated, shared);
+        }
+        Some((r.name, categories))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = access;
+        macos::footprint(pid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows, target_os = "macos")))]
+    {
+        let _ = (access, pid);
+        None
+    }
+}
+
+/// The GPU's memory as categories of a footprint, biggest first.
+#[cfg_attr(not(any(windows, target_os = "linux", target_os = "android")), allow(dead_code))]
+fn with_gpu(categories: &mut Vec<Category>, dedicated: i64, shared: i64) {
+    if dedicated > 0 {
+        categories.push(Category { category: "GPU dedicated memory".into(), dirty: dedicated, clean: 0, regions: 0 });
+    }
+    if shared > 0 {
+        categories.push(Category { category: "GPU shared memory".into(), dirty: shared, clean: 0, regions: 0 });
+    }
+    categories.sort_by(|a, b| b.dirty.cmp(&a.dirty));
+}
+
+#[cfg(windows)]
+fn windows_gpu(access: &mut SystemAccess) -> HashMap<u32, (i64, i64)> {
+    let mut text = String::new();
+    access.windows.gpu(&mut text);
+    let mut out: HashMap<u32, (i64, i64)> = HashMap::new();
+    for line in text.lines() {
+        let mut w = line.split_whitespace();
+        let (Some(pid), Some(d), Some(s)) = (w.next().and_then(|v| v.parse::<u32>().ok()), w.next().and_then(|v| v.parse::<i64>().ok()), w.next().and_then(|v| v.parse::<i64>().ok())) else { continue };
+        let e = out.entry(pid).or_default();
+        e.0 += d.max(0);
+        e.1 += s.max(0);
+    }
+    out
+}
+
+/// Each process's footprint for the list, and the GPU's part of it for `gpu`'s (-1 for the others): Linux's
+/// smaps_rollup (its private dirty pages and swap) and the DRM clients' dedicated memory; Windows' private bytes and
+/// the GPU's memory. A process gone is left out.
+fn memory(access: &mut SystemAccess, all: &[u32], gpu: &[u32]) -> Vec<(u32, i64, i64)> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        linux::memory(&access.proc_root, all, gpu)
+    }
+    #[cfg(windows)]
+    {
+        let _ = processes(access);
+        let by_gpu = windows_gpu(access);
+        let wanted: HashSet<u32> = gpu.iter().copied().collect();
+        let mut out = Vec::new();
+        for &pid in all {
+            let Some(r) = access.table.iter().find(|r| r.pid == pid) else { continue };
+            let (d, s) = by_gpu.get(&pid).copied().unwrap_or((0, 0));
+            out.push((pid, r.private.max(0) + d + s, if wanted.contains(&pid) { d + s } else { -1 }));
+        }
+        out
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (access, gpu);
+        macos::memory(all)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows, target_os = "macos")))]
+    {
+        let _ = (access, all, gpu);
+        Vec::new()
+    }
+}
+
+/// CPU ns, threads, disk read and written, GPU ns, by pid (-1 where not read).
+fn counters(access: &mut SystemAccess, pids: &[u32]) -> Vec<(u32, [i64; 5])> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        linux::counters(&access.proc_root, pids)
+    }
+    #[cfg(windows)]
+    {
+        let _ = processes(access);
+        let mut engines = String::new();
+        access.windows.engines(&mut engines);
+        let mut gpu: HashMap<u32, i64> = HashMap::new();
+        for line in engines.lines() {
+            let mut w = line.split_whitespace();
+            if let (Some(pid), Some(v)) = (w.next().and_then(|v| v.parse::<u32>().ok()), w.next().and_then(|v| v.parse::<i64>().ok())) {
+                *gpu.entry(pid).or_default() += v.saturating_mul(100);
+            }
+        }
+        pids.iter()
+            .filter_map(|&pid| access.table.iter().find(|r| r.pid == pid).map(|r| (pid, [r.cpu_ns, r.threads, -1, -1, gpu.get(&pid).copied().unwrap_or(-1)])))
+            .collect()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    {
+        let _ = (access, pids);
+        Vec::new()
+    }
+}
+
+/// The JS bridge's path, for each of these processes that maps it.
+fn bridge(access: &SystemAccess, pids: &[u32]) -> Vec<(u32, String)> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        linux::bridge(&access.proc_root, pids)
+    }
+    #[cfg(windows)]
+    {
+        let _ = access;
+        let list: Vec<String> = pids.iter().map(u32::to_string).collect();
+        let mut text = String::new();
+        super::process_windows::modules(&list.join(","), &mut text);
+        let mut out = Vec::new();
+        let mut pid = None;
+        for line in text.lines() {
+            if let Some(p) = line.strip_prefix('p') {
+                pid = p.parse::<u32>().ok();
+            } else if let (Some(n), Some(p)) = (line.strip_prefix('n'), pid) {
+                out.push((p, n.to_string()));
+            }
+        }
+        out
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    {
+        let _ = (access, pids);
+        Vec::new()
+    }
+}
+
+/// The machine: its CPU's name, cores, memory, its GPUs' names.
+fn machine(access: &SystemAccess) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let info = std::fs::read_to_string(access.proc_root.join("cpuinfo")).unwrap_or_default();
+        if let Some(name) = info.lines().find_map(|l| l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, v)| v.trim().to_string())) {
+            out.push(("cpu".into(), name));
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = access;
+    if cores > 0 {
+        out.push(("cores".into(), cores.to_string()));
+    }
+    let mb = crate::memory::machine_memory_mb();
+    if mb > 0 {
+        out.push(("memory".into(), (mb << 20).to_string()));
+    }
+    #[cfg(windows)]
+    {
+        let mut text = String::new();
+        super::process_windows::machine(&mut text);
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("gpu ") {
+                out.push(("gpu".into(), name.split_whitespace().collect::<Vec<_>>().join(" ")));
+            }
+        }
+    }
+    out
+}
+
+fn running(access: &SystemAccess, pid: u32) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        access.proc_root.join(pid.to_string()).join("stat").exists()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = access;
+        #[cfg(unix)]
+        {
+            unsafe extern "C" {
+                fn kill(pid: i32, signal: i32) -> i32;
+            }
+            // (Signal 0 sends nothing: it says whether the process is there; EPERM, another user's, is there too.)
+            // SAFETY: kill with signal 0 checks only.
+            if unsafe { kill(pid as i32, 0) } == 0 {
+                return true;
+            }
+            std::io::Error::last_os_error().raw_os_error() == Some(1)
+        }
+        #[cfg(windows)]
+        {
+            super::process_windows::running(pid)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = pid;
+            false
+        }
+    }
+}
+
+// ---- Linux: /proc ----
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+pub mod linux {
+    use super::{Category, Row};
+    use std::collections::{BTreeMap, HashSet};
+    use std::path::Path;
+
+    /// The kernel's clock ticks per second (USER_HZ: 100 wherever Linux runs for a desktop).
+    const TICKS: i64 = 100;
+
+    fn read(root: &Path, parts: &[&str]) -> Option<String> {
+        let mut p = root.to_path_buf();
+        for part in parts {
+            p.push(part);
+        }
+        let bytes = std::fs::read(p).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// When the machine started, ms since 1970 (/proc/stat's btime).
+    fn boot_ms(root: &Path) -> i64 {
+        read(root, &["stat"])
+            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("btime ").and_then(|v| v.trim().parse::<i64>().ok())))
+            .map_or(0, |s| s * 1000)
+    }
+
+    /// A `Key:   123 kB` line's number of a status or smaps text.
+    fn kb(text: &str, key: &str) -> Option<i64> {
+        text.lines().find_map(|l| {
+            let rest = l.strip_prefix(key)?.strip_prefix(':')?;
+            rest.split_whitespace().next()?.parse::<i64>().ok()
+        })
+    }
+
+    /// The processes of /proc, the kernel's threads left out (PF_KTHREAD in stat's flags), by pid.
+    pub fn processes(root: &Path) -> Vec<Row> {
+        let boot = boot_ms(root);
+        let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+        let mut rows = Vec::new();
+        for e in entries.flatten() {
+            let Some(n) = e.file_name().to_str().map(str::to_string) else { continue };
+            let Ok(pid) = n.parse::<u32>() else { continue };
+            if n.starts_with('0') || pid == 0 {
+                continue;
+            }
+            let Some(stat) = read(root, &[&n, "stat"]) else { continue };
+            // (The command's name, in parentheses, may hold spaces and parentheses: the fields start after its last one.)
+            let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else { continue };
+            if close < open || close + 2 > stat.len() {
+                continue;
+            }
+            let name = stat[open + 1..close].to_string();
+            let f: Vec<&str> = stat[close + 2..].split(' ').collect();
+            let num = |i: usize| f.get(i).and_then(|v| v.trim().parse::<i64>().ok());
+            let Some(ppid) = num(1) else { continue };
+            if num(6).unwrap_or(0) & 0x20_0000 != 0 {
+                continue;
+            }
+            let status = read(root, &[&n, "status"]).unwrap_or_default();
+            let cmdline = read(root, &[&n, "cmdline"]).unwrap_or_default();
+            let argv: Vec<&str> = cmdline.split('\0').collect();
+            let mut argv: Vec<&str> = argv.into_iter().collect();
+            while argv.last() == Some(&"") {
+                argv.pop();
+            }
+            let command = if argv.is_empty() { format!("[{name}]") } else { argv.join(" ").split_whitespace().collect::<Vec<_>>().join(" ") };
+            let executable = std::fs::read_link(root.join(&n).join("exe")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            rows.push(Row {
+                pid,
+                ppid: ppid.clamp(0, u32::MAX as i64) as u32,
+                started_ms: if boot > 0 { boot + num(19).unwrap_or(0) * 1000 / TICKS } else { 0 },
+                cpu_ns: (num(11).unwrap_or(0) + num(12).unwrap_or(0)).saturating_mul(1_000_000_000 / TICKS),
+                rss: kb(&status, "VmRSS").unwrap_or(0) * 1024,
+                private: -1,
+                threads: kb(&status, "Threads").unwrap_or(0),
+                name,
+                executable,
+                command,
+            });
+        }
+        rows.sort_by_key(|r| r.pid);
+        rows
+    }
+
+    /// The variables of [`super::ENVIRONMENT`] in a process's environment (its owner's, or root's to read).
+    pub fn environment(root: &Path, pid: u32) -> Vec<(String, String)> {
+        let text = read(root, &[&pid.to_string(), "environ"]).unwrap_or_default();
+        let mut out = Vec::new();
+        for entry in text.split('\0') {
+            let Some((name, value)) = entry.split_once('=') else { continue };
+            if super::ENVIRONMENT.contains(&name) && !out.iter().any(|(n, _): &(String, String)| n == name) {
+                out.push((name.to_string(), value.to_string()));
+            }
+        }
+        out
+    }
+
+    /// A mapping of smaps, by its name: the footprint category its dirty pages are counted in (None: none, [vdso]…).
+    pub fn category(name: &str, executable: &HashSet<String>) -> Option<String> {
+        if name == "[heap]" {
+            return Some("malloc heap".into());
+        }
+        if name == "[stack]" || name.strip_prefix("[stack:").and_then(|r| r.strip_suffix(']')).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) {
+            return Some("Stack".into());
+        }
+        if matches!(name, "[vdso]" | "[vvar]" | "[vvar_vclock]" | "[vsyscall]" | "[uprobes]") {
+            return None;
+        }
+        let anon = name.strip_prefix("[anon_shmem:").or_else(|| name.strip_prefix("[anon:")).and_then(|r| r.strip_suffix(']'));
+        if let Some(label) = anon {
+            let lower = label.to_ascii_lowercase();
+            if lower.contains("partition_alloc") || lower.contains("partitionalloc") {
+                return Some("PartitionAlloc".into());
+            }
+            if ["malloc", "jemalloc", "tcmalloc", "scudo"].iter().any(|w| lower.contains(w)) {
+                return Some("malloc arena".into());
+            }
+            if is_v8(&lower) {
+                return Some("V8 heap".into());
+            }
+            if lower.contains("stack") {
+                return Some("Stack".into());
+            }
+            return Some(format!("anon: {label}").chars().take(48).collect());
+        }
+        if name.is_empty() {
+            return Some("anonymous".into());
+        }
+        let gpu_device = ["/dev/dri", "/dev/nvidia", "/dev/kfd", "/dev/mali", "/dev/kgsl", "/dev/accel"].iter().any(|p| name.starts_with(p))
+            || ["anon_inode:drm", "anon_inode:i915", "anon_inode:amdgpu", "anon_inode:dmabuf", "/dmabuf"].iter().any(|p| name.starts_with(p));
+        if gpu_device {
+            return Some("graphics (GPU driver)".into());
+        }
+        if name.starts_with("/memfd:") || name.starts_with("/SYSV") || name.starts_with("/dev/shm/") {
+            return Some("shared memory".into());
+        }
+        if name.starts_with('/') {
+            return Some(if executable.contains(name) || is_library(name) { "library data" } else { "mapped file" }.into());
+        }
+        Some(if name.starts_with('[') { name.to_string() } else { "mapped file".into() })
+    }
+
+    /// `\bv8\b|v8[:_ ]|\bjs\b`, as scalpel-proc.cjs reads an anonymous mapping's label.
+    fn is_v8(lower: &str) -> bool {
+        let bytes = lower.as_bytes();
+        let word = |at: usize, len: usize| {
+            let before = at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+            let after = at + len >= bytes.len() || !(bytes[at + len].is_ascii_alphanumeric() || bytes[at + len] == b'_');
+            before && after
+        };
+        for (at, _) in lower.match_indices("v8") {
+            if word(at, 2) || matches!(bytes.get(at + 2), Some(b':' | b'_' | b' ')) {
+                return true;
+            }
+        }
+        lower.match_indices("js").any(|(at, _)| word(at, 2))
+    }
+
+    /// `\.so(\.\d+)*( \(deleted\))?$`.
+    fn is_library(name: &str) -> bool {
+        let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+        let mut rest = name;
+        loop {
+            if rest.ends_with(".so") {
+                return true;
+            }
+            match rest.rfind('.') {
+                Some(dot) if dot + 1 < rest.len() && rest[dot + 1..].bytes().all(|b| b.is_ascii_digit()) => rest = &rest[..dot],
+                _ => return false,
+            }
+        }
+    }
+
+    /// A smaps mapping's first line: `start-end perms offset dev inode [name]`; its permissions and name.
+    fn mapping_head(line: &str) -> Option<(&str, &str)> {
+        let mut rest = line;
+        let mut take = || {
+            let r = rest.trim_start_matches(' ');
+            let end = r.find(char::is_whitespace).unwrap_or(r.len());
+            let (w, after) = r.split_at(end);
+            rest = after;
+            w
+        };
+        let range = take();
+        let (a, b) = range.split_once('-')?;
+        if a.is_empty() || b.is_empty() || !a.bytes().chain(b.bytes()).all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let perms = take();
+        if perms.len() != 4 {
+            return None;
+        }
+        let (_offset, _dev, inode) = (take(), take(), take());
+        if inode.is_empty() || !inode.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        Some((perms, rest.trim()))
+    }
+
+    /// A process's footprint from its smaps and status (VmPTE): each mapping's private dirty pages and swap (its
+    /// proportional share where the kernel gives SwapPss) by category, biggest first, empty ones left out.
+    pub fn smaps(text: &str, status: &str) -> Vec<Category> {
+        let mut executable = HashSet::new();
+        for line in text.lines() {
+            if let Some((perms, name)) = mapping_head(line)
+                && perms.as_bytes()[2] == b'x'
+                && name.starts_with('/')
+            {
+                executable.insert(name.to_string());
+            }
+        }
+        let mut by: BTreeMap<String, Category> = BTreeMap::new();
+        // (category, dirty, clean, swap, swapPss)
+        let mut current: Option<(Option<String>, i64, i64, i64, Option<i64>)> = None;
+        let flush = |c: &mut Option<(Option<String>, i64, i64, i64, Option<i64>)>, by: &mut BTreeMap<String, Category>| {
+            if let Some((Some(category), dirty, clean, swap, swap_pss)) = c.take() {
+                let e = by.entry(category.clone()).or_insert(Category { category, dirty: 0, clean: 0, regions: 0 });
+                e.dirty += dirty + swap_pss.unwrap_or(swap);
+                e.clean += clean;
+                e.regions += 1;
+            }
+        };
+        for line in text.lines() {
+            if let Some((_, name)) = mapping_head(line) {
+                flush(&mut current, &mut by);
+                current = Some((category(name, &executable), 0, 0, 0, None));
+                continue;
+            }
+            let Some(c) = current.as_mut() else { continue };
+            let Some((key, value)) = line.split_once(':') else { continue };
+            let value = value.trim();
+            let Some(n) = value.strip_suffix(" kB").and_then(|v| v.trim().parse::<i64>().ok()) else { continue };
+            let bytes = n * 1024;
+            match key {
+                "Private_Dirty" => c.1 = bytes,
+                "Private_Clean" => c.2 = bytes,
+                "Swap" => c.3 = bytes,
+                "SwapPss" => c.4 = Some(bytes),
+                _ => {}
+            }
+        }
+        flush(&mut current, &mut by);
+        if let Some(pte) = kb(status, "VmPTE").filter(|&v| v > 0) {
+            by.insert("page table".into(), Category { category: "page table".into(), dirty: pte * 1024, clean: 0, regions: 0 });
+        }
+        let mut out: Vec<Category> = by.into_values().filter(|c| c.dirty > 0).collect();
+        out.sort_by(|a, b| b.dirty.cmp(&a.dirty).then_with(|| a.category.cmp(&b.category)));
+        out
+    }
+
+    /// The GPU memory a process's DRM clients hold, each client once: (dedicated, shared, busy ns where the driver
+    /// says it).
+    pub fn drm(texts: &[String]) -> (i64, i64, Option<i64>) {
+        let mut seen = HashSet::new();
+        let (mut dedicated, mut shared, mut busy) = (0i64, 0i64, None::<i64>);
+        for text in texts {
+            let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(':')).map(|v| v.trim().to_string()));
+            let Some(client) = value("drm-client-id").filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) else { continue };
+            let key = format!("{} {} {client}", value("drm-driver").unwrap_or_default(), value("drm-pdev").unwrap_or_default());
+            if !seen.insert(key) {
+                continue;
+            }
+            // (drm-total-<region> where the driver gives it, else amdgpu's drm-memory-<region>.)
+            let mut regions: BTreeMap<String, (bool, i64)> = BTreeMap::new();
+            for line in text.lines() {
+                let Some(rest) = line.strip_prefix("drm-") else { continue };
+                let (total, rest) = if let Some(r) = rest.strip_prefix("total-") {
+                    (true, r)
+                } else if let Some(r) = rest.strip_prefix("memory-") {
+                    (false, r)
+                } else {
+                    continue;
+                };
+                let Some((region, amount)) = rest.split_once(':') else { continue };
+                if region.is_empty() || !region.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                    continue;
+                }
+                let mut words = amount.split_whitespace();
+                let Some(n) = words.next().and_then(|v| v.parse::<i64>().ok()) else { continue };
+                let unit = match words.next() {
+                    None => 1,
+                    Some("KiB") => 1 << 10,
+                    Some("MiB") => 1 << 20,
+                    Some("GiB") => 1 << 30,
+                    Some(_) => continue,
+                };
+                if words.next().is_some() {
+                    continue;
+                }
+                if total || !regions.contains_key(region) {
+                    regions.insert(region.to_string(), (total, n.saturating_mul(unit)));
+                }
+            }
+            for (region, (_, bytes)) in regions {
+                let base = region.trim_end_matches(|c: char| c.is_ascii_digit());
+                if matches!(base, "vram" | "local") {
+                    dedicated += bytes;
+                } else if matches!(base, "gtt" | "system" | "stolen-system" | "shared") {
+                    shared += bytes;
+                }
+            }
+            for line in text.lines() {
+                let Some(rest) = line.strip_prefix("drm-engine-") else { continue };
+                let Some((engine, v)) = rest.split_once(':') else { continue };
+                if !matches!(engine, "gfx" | "render" | "gpu" | "3d" | "fragment") {
+                    continue;
+                }
+                if let Some(ns) = v.trim().strip_suffix(" ns").and_then(|n| n.trim().parse::<i64>().ok()) {
+                    busy = Some(busy.unwrap_or(0) + ns);
+                }
+            }
+        }
+        (dedicated, shared, busy)
+    }
+
+    /// The DRM clients' texts of a process's fdinfo.
+    fn drm_of(root: &Path, pid: u32) -> (i64, i64, Option<i64>) {
+        let dir = root.join(pid.to_string()).join("fdinfo");
+        let Ok(entries) = std::fs::read_dir(&dir) else { return (0, 0, None) };
+        let mut texts = Vec::new();
+        for e in entries.flatten().take(65_536) {
+            if let Ok(bytes) = std::fs::read(e.path()) {
+                let t = String::from_utf8_lossy(&bytes);
+                if t.contains("drm-client-id") {
+                    texts.push(t.into_owned());
+                }
+            }
+        }
+        drm(&texts)
+    }
+
+    /// A process's footprint: its name, then smaps' categories and the GPU's dedicated memory (its shared part is the
+    /// process's own pages, already in them). None for a process gone or one whose memory is not readable.
+    pub fn footprint(root: &Path, pid: u32) -> Option<(String, Vec<Category>)> {
+        let p = pid.to_string();
+        let text = read(root, &[&p, "smaps"]).filter(|t| !t.is_empty())?;
+        let status = read(root, &[&p, "status"]).unwrap_or_default();
+        let name = status.lines().find_map(|l| l.strip_prefix("Name:")).map(|v| v.trim().to_string()).unwrap_or_default();
+        let mut categories = smaps(&text, &status);
+        let (dedicated, _, _) = drm_of(root, pid);
+        super::with_gpu(&mut categories, dedicated, 0);
+        Some((name, categories))
+    }
+
+    /// The list's figure: smaps_rollup's private dirty pages and swap (SwapPss where given), plus the GPU's dedicated
+    /// memory for `gpu`'s pids.
+    pub fn memory(root: &Path, all: &[u32], gpu: &[u32]) -> Vec<(u32, i64, i64)> {
+        let wanted: HashSet<u32> = gpu.iter().copied().collect();
+        let mut out = Vec::new();
+        for &pid in all {
+            let Some(rollup) = read(root, &[&pid.to_string(), "smaps_rollup"]).filter(|t| !t.is_empty()) else { continue };
+            let swap = if rollup.lines().any(|l| l.starts_with("SwapPss:")) { kb(&rollup, "SwapPss") } else { kb(&rollup, "Swap") };
+            let mut footprint = (kb(&rollup, "Private_Dirty").unwrap_or(0) + swap.unwrap_or(0)) * 1024;
+            let mut g = -1;
+            if wanted.contains(&pid) {
+                g = drm_of(root, pid).0;
+                footprint += g;
+            }
+            out.push((pid, footprint, g));
+        }
+        out
+    }
+
+    /// CPU ns, threads, disk read and written (the user's own processes), GPU ns.
+    pub fn counters(root: &Path, pids: &[u32]) -> Vec<(u32, [i64; 5])> {
+        let rows = processes(root);
+        let mut out = Vec::new();
+        for &pid in pids {
+            let Some(r) = rows.iter().find(|r| r.pid == pid) else { continue };
+            let io = read(root, &[&pid.to_string(), "io"]).unwrap_or_default();
+            let n = |key: &str| io.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(':')).and_then(|v| v.trim().parse::<i64>().ok())).unwrap_or(-1);
+            out.push((pid, [r.cpu_ns, r.threads, n("read_bytes"), n("write_bytes"), drm_of(root, pid).2.unwrap_or(-1)]));
+        }
+        out
+    }
+
+    /// The JS bridge (`lilyframe_jsbridge*.so`) among a process's mappings.
+    pub fn bridge(root: &Path, pids: &[u32]) -> Vec<(u32, String)> {
+        let mut out = Vec::new();
+        for &pid in pids {
+            let maps = read(root, &[&pid.to_string(), "maps"]).unwrap_or_default();
+            for line in maps.lines() {
+                let Some(path) = line.split_whitespace().last().filter(|p| p.starts_with('/')) else { continue };
+                let file = path.rsplit('/').next().unwrap_or("");
+                let stem = file.strip_prefix("lib").unwrap_or(file);
+                if stem.starts_with("lilyframe_jsbridge") && file.ends_with(".so") {
+                    out.push((pid, path.to_string()));
+                    break;
+                }
+            }
+        }
+        out
+    }
+}
+
+// ---- macOS: ps and footprint (fixed programs, the pids their only arguments) ----
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{Category, Row};
+    use std::process::Command;
+
+    fn run(program: &str, args: &[String]) -> Option<String> {
+        let out = Command::new(program).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    pub fn processes() -> Result<Vec<Row>, String> {
+        let text = run("/bin/ps", &["-axww".into(), "-o".into(), "pid=,ppid=,rss=,time=,comm=,command=".into()]).ok_or("std.system: ps did not run")?;
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            let mut w = line.split_whitespace();
+            let (Some(pid), Some(ppid), Some(rss)) = (w.next().and_then(|v| v.parse::<u32>().ok()), w.next().and_then(|v| v.parse::<u32>().ok()), w.next().and_then(|v| v.parse::<i64>().ok())) else { continue };
+            let time = w.next().unwrap_or("0:00.00");
+            let comm = w.next().unwrap_or("");
+            let command: Vec<&str> = w.collect();
+            rows.push(Row {
+                pid,
+                ppid,
+                started_ms: 0,
+                cpu_ns: cpu_ns(time),
+                rss: rss * 1024,
+                private: -1,
+                threads: 0,
+                name: comm.rsplit('/').next().unwrap_or(comm).to_string(),
+                executable: comm.to_string(),
+                command: command.join(" "),
+            });
+        }
+        Ok(rows)
+    }
+
+    /// ps's `[[dd-]hh:]mm:ss.cc` as ns.
+    fn cpu_ns(time: &str) -> i64 {
+        let (days, rest) = time.split_once('-').map_or((0, time), |(d, r)| (d.parse::<i64>().unwrap_or(0), r));
+        let mut seconds = 0f64;
+        for part in rest.split(':') {
+            seconds = seconds * 60.0 + part.parse::<f64>().unwrap_or(0.0);
+        }
+        ((days as f64 * 86_400.0 + seconds) * 1e9) as i64
+    }
+
+    /// footprint's categories of a process (`/usr/bin/footprint -f bytes -p <pid>`): its table's rows.
+    pub fn footprint(pid: u32) -> Option<(String, Vec<Category>)> {
+        let text = run("/usr/bin/footprint", &["-f".into(), "bytes".into(), "-p".into(), pid.to_string()])?;
+        let mut name = String::new();
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let t = line.trim();
+            if name.is_empty() && t.contains(" [") && t.ends_with(']') {
+                name = t.split(" [").next().unwrap_or("").to_string();
+                continue;
+            }
+            let w: Vec<&str> = t.split_whitespace().collect();
+            if w.len() < 5 {
+                continue;
+            }
+            let (Some(dirty), Some(clean), Some(_), Some(regions)) = (w[0].parse::<i64>().ok(), w[1].parse::<i64>().ok(), w[2].parse::<i64>().ok(), w[3].parse::<i64>().ok()) else { continue };
+            let category = w[4..].join(" ");
+            if category == "TOTAL" || dirty <= 0 {
+                continue;
+            }
+            out.push(Category { category, dirty, clean, regions });
+        }
+        out.sort_by(|a, b| b.dirty.cmp(&a.dirty));
+        (!out.is_empty()).then_some((name, out))
+    }
+
+    pub fn memory(all: &[u32]) -> Vec<(u32, i64, i64)> {
+        all.iter().filter_map(|&pid| footprint(pid).map(|(_, c)| (pid, c.iter().map(|c| c.dirty).sum(), -1))).collect()
+    }
+}
+
+/// The verbs' names, for the tests and the documentation.
+pub const VERBS: [&str; 14] = [
+    "available", "self", "processes", "environments", "footprints", "memory", "counters", "bridge", "machine", "stats", "running", "clock", "settings.get", "settings.put",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A copy of /proc under a scratch folder, for the readers.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lfh-system-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn put(root: &Path, path: &str, text: &str) {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    const SMAPS: &str = "\
+55d0c0a00000-55d0c0a21000 r-xp 00000000 08:01 1234                       /usr/bin/app
+Private_Clean:        12 kB
+Private_Dirty:         0 kB
+55d0c0c21000-55d0c0c23000 rw-p 00021000 08:01 1234                       /usr/bin/app
+Private_Dirty:         8 kB
+55d0c1000000-55d0c1400000 rw-p 00000000 00:00 0                          [heap]
+Private_Dirty:      4096 kB
+Swap:                 64 kB
+SwapPss:              32 kB
+7f0000000000-7f0000100000 rw-p 00000000 00:00 0                          [anon:partition_alloc]
+Private_Dirty:      1024 kB
+7f0000100000-7f0000200000 rw-p 00000000 00:00 0                          [anon:v8]
+Private_Dirty:      2048 kB
+7f0000200000-7f0000300000 rw-p 00000000 00:00 0
+Private_Dirty:       100 kB
+7f0000300000-7f0000301000 rw-s 00000000 00:05 7                          /dev/dri/renderD128
+Private_Dirty:         4 kB
+7f0000400000-7f0000401000 rw-p 00001000 08:01 99                         /usr/lib/libfoo.so.1.2
+Private_Dirty:        16 kB
+7f0000500000-7f0000501000 rw-p 00000000 08:01 98                         /home/u/data.bin
+Private_Dirty:        20 kB
+7ffd00000000-7ffd00021000 rw-p 00000000 00:00 0                          [stack]
+Private_Dirty:       132 kB
+7ffd00100000-7ffd00102000 r-xp 00000000 00:00 0                          [vdso]
+Private_Dirty:         8 kB
+";
+
+    #[test]
+    fn smaps_says_each_category_as_scalpel_proc_did() {
+        let got = linux::smaps(SMAPS, "Name:\tapp\nVmPTE:\t      40 kB\n");
+        let find = |c: &str| got.iter().find(|x| x.category == c).map(|x| (x.dirty, x.clean, x.regions));
+        // (Swap counted by its proportional share where the kernel gives one.)
+        assert_eq!(find("malloc heap"), Some((4096 * 1024 + 32 * 1024, 0, 1)));
+        assert_eq!(find("PartitionAlloc"), Some((1024 * 1024, 0, 1)));
+        assert_eq!(find("V8 heap"), Some((2048 * 1024, 0, 1)));
+        assert_eq!(find("anonymous"), Some((100 * 1024, 0, 1)));
+        assert_eq!(find("graphics (GPU driver)"), Some((4 * 1024, 0, 1)));
+        // (The executable's written pages are its data; a .so's too; another file is a mapped file.)
+        assert_eq!(find("library data"), Some((24 * 1024, 12 * 1024, 3)));
+        assert_eq!(find("mapped file"), Some((20 * 1024, 0, 1)));
+        assert_eq!(find("Stack"), Some((132 * 1024, 0, 1)));
+        assert_eq!(find("page table"), Some((40 * 1024, 0, 0)));
+        // ([vdso] is nobody's; a category with no dirty page is left out; biggest first.)
+        assert!(got.iter().all(|c| c.dirty > 0 && c.category != "[vdso]"));
+        assert!(got.windows(2).all(|w| w[0].dirty >= w[1].dirty));
+        assert_eq!(got[0].category, "malloc heap");
+    }
+
+    #[test]
+    fn mapping_names_take_their_category() {
+        let none = HashSet::new();
+        let c = |n: &str| linux::category(n, &none);
+        assert_eq!(c("[stack:1234]").as_deref(), Some("Stack"));
+        assert_eq!(c("[stack:]").as_deref(), Some("[stack:]"));
+        assert_eq!(c("[anon:libc_malloc]").as_deref(), Some("malloc arena"));
+        assert_eq!(c("[anon_shmem:PartitionAlloc]").as_deref(), Some("PartitionAlloc"));
+        assert_eq!(c("[anon:js heap]").as_deref(), Some("V8 heap"));
+        assert_eq!(c("[anon:v8_code]").as_deref(), Some("V8 heap"));
+        assert_eq!(c("[anon:mjs]").as_deref(), Some("anon: mjs"));
+        assert_eq!(c("[anon:thread stack]").as_deref(), Some("Stack"));
+        assert_eq!(c("[anon:a very long label that goes on and on and on beyond]").map(|s| s.chars().count()), Some(48));
+        assert_eq!(c("/memfd:wayland (deleted)").as_deref(), Some("shared memory"));
+        assert_eq!(c("/dev/shm/x").as_deref(), Some("shared memory"));
+        assert_eq!(c("anon_inode:i915.gem").as_deref(), Some("graphics (GPU driver)"));
+        assert_eq!(c("/usr/lib/libx.so (deleted)").as_deref(), Some("library data"));
+        assert_eq!(c("/usr/lib/libx.so.6").as_deref(), Some("library data"));
+        assert_eq!(c("/usr/lib/libx.sox").as_deref(), Some("mapped file"));
+        assert_eq!(c("/usr/lib/x.so.a").as_deref(), Some("mapped file"));
+        assert_eq!(c("[vsyscall]"), None);
+        assert_eq!(c("[uprobes]"), None);
+        assert_eq!(c("[something]").as_deref(), Some("[something]"));
+        assert_eq!(c("weird").as_deref(), Some("mapped file"));
+    }
+
+    #[test]
+    fn drm_clients_count_once_and_prefer_their_totals() {
+        let a = "drm-driver:\tamdgpu\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t7\ndrm-memory-vram:\t1024 KiB\ndrm-total-vram:\t2 MiB\ndrm-memory-gtt:\t512 KiB\ndrm-engine-gfx:\t1500 ns\n".to_string();
+        let same = a.clone();
+        let b = "drm-driver:\ti915\ndrm-client-id:\t9\ndrm-total-system0:\t3 MiB\ndrm-total-local0:\t1 GiB\ndrm-engine-render:\t20 ns\ndrm-engine-video:\t99 ns\ndrm-total-bogus:\t1 TiB\n".to_string();
+        let (dedicated, shared, busy) = linux::drm(&[a, same, b, "no client here".into()]);
+        assert_eq!(dedicated, 2 * 1024 * 1024 + (1 << 30));
+        assert_eq!(shared, 512 * 1024 + 3 * 1024 * 1024);
+        assert_eq!(busy, Some(1520));
+        assert_eq!(linux::drm(&["drm-client-id:\tx\ndrm-total-vram:\t5\n".into()]), (0, 0, None));
+    }
+
+    fn fake_proc(name: &str) -> PathBuf {
+        let root = scratch(name);
+        put(&root, "stat", "cpu  1 2 3\nbtime 1700000000\n");
+        put(&root, "cpuinfo", "processor\t: 0\nmodel name\t: Test CPU @ 3 GHz\n");
+        // A process whose name holds a parenthesis and a space; its parent; a kernel thread; a gone one.
+        put(&root, "100/stat", "100 (we (ird) x) S 1 100 100 0 -1 4194560 0 0 0 0 250 50 0 0 20 0 3 0 12345 0 0\n");
+        put(&root, "100/status", "Name:\twe (ird) x\nVmRSS:\t    2048 kB\nThreads:\t3\nVmPTE:\t      8 kB\n");
+        put(&root, "100/cmdline", "/usr/bin/app\0--flag\0with\tspace\0\0");
+        put(&root, "100/environ", "HOME=/home/u\0FROGLIGHT_STATS=/tmp/stats\0SECRET=x\0UNBOUND_ELECTRON_HEAP_STATS=/tmp/heaps\0FROGLIGHT_STATS=/tmp/second\0");
+        put(&root, "100/smaps", SMAPS);
+        put(&root, "100/smaps_rollup", "Rss:\t9000 kB\nPrivate_Dirty:\t1000 kB\nSwap:\t50 kB\nSwapPss:\t20 kB\n");
+        put(&root, "100/io", "rchar: 5\nread_bytes: 4096\nwrite_bytes: 8192\n");
+        put(&root, "100/maps", "7f00-7f01 r-xp 0 08:01 5 /opt/lily/liblilyframe_jsbridge_abc.so\n");
+        put(&root, "100/fdinfo/3", "drm-driver:\tx\ndrm-client-id:\t1\ndrm-total-vram:\t4 KiB\ndrm-engine-gfx:\t77 ns\n");
+        put(&root, "100/fdinfo/4", "pos:\t0\nflags:\t02\n");
+        put(&root, "1/stat", "1 (init) S 0 1 1 0 -1 4194560 0 0 0 0 1 1 0 0 20 0 1 0 1 0 0\n");
+        put(&root, "1/status", "Name:\tinit\nVmRSS:\t100 kB\nThreads:\t1\n");
+        put(&root, "1/cmdline", "");
+        put(&root, "2/stat", "2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n");
+        put(&root, "007/stat", "7 (x) S 1 0 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n");
+        put(&root, "300/status", "Name:\tgone\n");
+        root
+    }
+
+    #[test]
+    fn the_table_reads_proc_as_scalpel_proc_did() {
+        let root = fake_proc("table");
+        let rows = linux::processes(&root);
+        // (The kernel's thread, the one with no stat, a name that is not a pid: left out.)
+        assert_eq!(rows.iter().map(|r| r.pid).collect::<Vec<_>>(), vec![1, 100]);
+        let r = &rows[1];
+        assert_eq!(r.name, "we (ird) x");
+        assert_eq!(r.ppid, 1);
+        assert_eq!(r.started_ms, 1_700_000_000_000 + 12345 * 10);
+        assert_eq!(r.cpu_ns, 300 * 10_000_000);
+        assert_eq!(r.rss, 2048 * 1024);
+        assert_eq!(r.private, -1);
+        assert_eq!(r.threads, 3);
+        assert_eq!(r.command, "/usr/bin/app --flag with space");
+        // (A process without a command line is said by its name.)
+        assert_eq!(rows[0].command, "[init]");
+        let mut access = SystemAccess::with(None, root.clone());
+        let table = operate(&mut access, "processes", "").unwrap();
+        let table = crate::json::parse(&table).unwrap_or_else(|| panic!("{table}"));
+        let app = table.array().iter().find(|p| p.get("pid").and_then(|v| v.int()) == Some(100)).unwrap();
+        assert_eq!(app.get("command").and_then(|v| v.str()), Some("/usr/bin/app --flag with space"));
+        assert!(app.get("privateBytes").is_some_and(|v| v.is_null()), "not read: null");
+        assert_eq!(app.get("rss").and_then(|v| v.int()), Some(2048 * 1024));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_scalpels_two_variables_of_another_environment_are_answered() {
+        let root = fake_proc("env");
+        let mut access = SystemAccess::with(None, root.clone());
+        let got = operate(&mut access, "environments", "100,1").unwrap();
+        assert_eq!(
+            got,
+            r#"[{"pid":100,"name":"FROGLIGHT_STATS","value":"/tmp/stats"},{"pid":100,"name":"UNBOUND_ELECTRON_HEAP_STATS","value":"/tmp/heaps"}]"#
+        );
+        assert!(!got.contains("SECRET") && !got.contains("HOME"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn footprints_memory_counters_and_the_bridge_of_a_process() {
+        let root = fake_proc("figures");
+        let mut access = SystemAccess::with(None, root.clone());
+        let f = operate(&mut access, "footprints", "100,300,555").unwrap();
+        assert!(f.contains(r#"{"category":"GPU dedicated memory","dirty":4096,"clean":0,"regions":0}"#), "{f}");
+        assert!(f.contains(r#"{"category":"page table","dirty":8192,"clean":0,"regions":0}"#), "{f}");
+        // (One process: 300 and 555 are gone or not readable.)
+        let f = crate::json::parse(&f).unwrap_or_else(|| panic!("{f}"));
+        let found = f.array();
+        assert_eq!(found.len(), 1);
+        let one = &found[0];
+        assert_eq!(one.get("pid").and_then(|v| v.int()), Some(100));
+        assert_eq!(one.get("name").and_then(|v| v.str()), Some("we (ird) x"));
+        assert!(one.get("categories").unwrap().array().len() > 2);
+        // (Without the GPU's part asked, null; with it, added.)
+        assert_eq!(
+            operate(&mut access, "memory", "100,555").unwrap(),
+            format!(r#"[{{"pid":100,"footprint":{},"gpu":null}}]"#, 1020 * 1024)
+        );
+        assert_eq!(
+            operate(&mut access, "memory", "100;100").unwrap(),
+            format!(r#"[{{"pid":100,"footprint":{},"gpu":4096}}]"#, 1020 * 1024 + 4096)
+        );
+        assert_eq!(
+            operate(&mut access, "counters", "100").unwrap(),
+            r#"[{"pid":100,"cpuNs":3000000000,"threads":3,"diskRead":4096,"diskWritten":8192,"gpuNs":77}]"#
+        );
+        assert_eq!(operate(&mut access, "bridge", "100,1").unwrap(), r#"[{"pid":100,"path":"/opt/lily/liblilyframe_jsbridge_abc.so"}]"#);
+        assert_eq!(operate(&mut access, "running", "100").unwrap(), "true");
+        assert_eq!(operate(&mut access, "running", "555").unwrap(), "false");
+        let machine = operate(&mut access, "machine", "").unwrap();
+        assert!(machine.starts_with(r#"{"cpu":"Test CPU @ 3 GHz","cores":"#), "{machine}");
+        assert!(machine.ends_with(r#""gpus":[]}"#), "{machine}");
+        assert!(crate::json::parse(&machine).is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pid_lists_are_checked() {
+        assert_eq!(pids("").unwrap(), Vec::<u32>::new());
+        assert_eq!(pids(" 3, 1 ,3").unwrap(), vec![3, 1]);
+        for bad in ["0", "-1", "1,,2", "2147483648", "99999999999", "1e3", "0x10", "1;2", "a", "1 2", "+5"] {
+            assert!(pids(bad).is_err(), "{bad:?} was taken");
+        }
+        assert_eq!(pids("2147483647").unwrap(), vec![i32::MAX as u32]);
+        let many: Vec<String> = (1..=MAX_PIDS as u32).map(|p| p.to_string()).collect();
+        assert_eq!(pids(&many.join(",")).unwrap().len(), MAX_PIDS);
+        let too_many: Vec<String> = (1..=MAX_PIDS as u32 + 1).map(|p| p.to_string()).collect();
+        assert!(pids(&too_many.join(",")).is_err());
+        let mut access = SystemAccess::with(None, scratch("pids"));
+        assert!(operate(&mut access, "footprints", "1,x").is_err());
+        assert!(operate(&mut access, "memory", "1;y").is_err());
+        assert!(operate(&mut access, "running", "1,2").is_err());
+        assert!(operate(&mut access, "running", "").is_err());
+    }
+
+    #[test]
+    fn an_unknown_verb_is_refused_and_said_without_its_line_ends() {
+        let mut access = SystemAccess::with(None, scratch("verb"));
+        let e = operate(&mut access, "kill", "1").unwrap_err();
+        assert!(e.contains("no verb 'kill'"), "{e}");
+        let e = operate(&mut access, "x\ty\nz", "").unwrap_err();
+        assert!(!e.contains('\n') && !e.contains('\t'), "{e:?}");
+        for verb in ["spawn", "start", "stop", "signal", "write", "settings", "settings.delete", "Processes", ""] {
+            assert!(operate(&mut access, verb, "").is_err(), "{verb} answered");
+        }
+        assert_eq!(operate(&mut access, "available", "").unwrap(), "true");
+        assert_eq!(operate(&mut access, "self", "").unwrap(), std::process::id().to_string());
+    }
+
+    #[test]
+    fn stats_reads_only_the_heap_and_window_files_within_bounds() {
+        let dir = scratch("stats");
+        put(&dir, "100-1.json", r#"{"heap":{"used":1}}"#);
+        put(&dir, "100-window.json", "{\"what\":\"froglight\"}\n");
+        put(&dir, "100-2.json", "not json");
+        put(&dir, "secret.json", "{\"x\":1}");
+        put(&dir, "100-1.json.bak", "{}");
+        put(&dir, "a-1.json", "{}");
+        put(&dir, "100-big.json", "{}");
+        std::fs::write(dir.join("101-1.json"), format!("{{\"x\":\"{}\"}}", "a".repeat(MAX_STATS_FILE))).unwrap();
+        std::fs::create_dir_all(dir.join("102-1.json")).unwrap();
+        let got = stats(&dir.to_string_lossy()).unwrap();
+        assert_eq!(got, r#"{"100-1.json":{"heap":{"used":1}},"100-window.json":{"what":"froglight"}}"#);
+        assert!(crate::json::parse(&got).is_some());
+        // (Relative, with .., or empty: refused; a folder that is not there: nothing.)
+        for bad in ["", "relative/x", "/tmp/../etc"] {
+            assert!(stats(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(stats("/no/such/folder/here").unwrap(), "{}");
+        assert_eq!(stats(&dir.join("100-1.json").to_string_lossy()).unwrap(), "{}");
+        // (At most STATS_FILES files.)
+        let many = scratch("stats-many");
+        for i in 0..STATS_FILES + 10 {
+            put(&many, &format!("{}-1.json", 1000 + i), "{}");
+        }
+        let got = stats(&many.to_string_lossy()).unwrap();
+        assert_eq!(got.matches("-1.json").count(), STATS_FILES);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(many);
+    }
+
+    #[test]
+    fn settings_are_named_bounded_and_kept_in_their_folder() {
+        let folder = scratch("settings");
+        let mut access = SystemAccess::with(Some(folder.join("app")), scratch("settings-proc"));
+        assert_eq!(operate(&mut access, "settings.get", "theme").unwrap(), "");
+        assert_eq!(operate(&mut access, "settings.put", "theme\n{\"theme\":\"dark\"}").unwrap(), "true");
+        assert_eq!(operate(&mut access, "settings.get", "theme").unwrap(), "{\"theme\":\"dark\"}");
+        assert!(folder.join("app").join("theme.json").is_file());
+        assert!(!folder.join("app").join(".theme.partial").exists());
+        for bad in ["", "../x", "a/b", "A", "x.json", "-x", "1x", "a_b", "con\0", &"x".repeat(33), "théme"] {
+            assert!(operate(&mut access, "settings.get", bad).is_err(), "{bad:?} read");
+            assert!(operate(&mut access, "settings.put", &format!("{bad}\nx")).is_err(), "{bad:?} written");
+        }
+        assert!(operate(&mut access, "settings.put", "theme").is_err(), "no line end");
+        assert!(operate(&mut access, "settings.put", &format!("big\n{}", "x".repeat(MAX_SETTING + 1))).is_err());
+        assert_eq!(operate(&mut access, "settings.put", &format!("big\n{}", "x".repeat(MAX_SETTING))).unwrap(), "true");
+        std::fs::write(folder.join("app").join("huge.json"), "x".repeat(MAX_SETTING + 1)).unwrap();
+        assert!(operate(&mut access, "settings.get", "huge").is_err());
+        let mut none = SystemAccess::with(None, scratch("settings-none"));
+        assert!(operate(&mut none, "settings.get", "theme").is_err());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_clock_is_now_and_its_offset_a_real_one() {
+        let (ms, offset) = clock();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        assert!((now - ms).abs() < 5_000);
+        assert!((-14 * 60..=14 * 60).contains(&offset), "{offset}");
+        let mut access = SystemAccess::with(None, scratch("clock"));
+        let answer = operate(&mut access, "clock", "").unwrap();
+        assert!(answer.starts_with(r#"{"epochMs":"#) && answer.contains(r#","offsetMinutes":"#), "{answer}");
+        assert!(crate::json::parse(&answer).is_some());
+    }
+
+    #[test]
+    fn windows_rows_take_filetime_and_100_ns() {
+        // (2020-01-01T00:00:00Z as a FILETIME; 1 s of CPU in 100 ns.)
+        let text = "4\t0\t132223104000000000\t10000000\t4096\t8192\t2\tSystem\t\t\nbad line\n9\t4\t0\tx\t0\t0\t0\tn\te\tc\twith\ttabs\n";
+        let rows = windows_rows(text);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].started_ms, 1_577_836_800_000);
+        assert_eq!(rows[0].cpu_ns, 1_000_000_000);
+        assert_eq!(rows[0].private, 8192);
+        assert_eq!(rows[1].started_ms, 0);
+        assert_eq!(rows[1].command, "c\twith\ttabs");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn this_machines_proc_is_read() {
+        let mut access = SystemAccess::with(None, PathBuf::from("/proc"));
+        let table = operate(&mut access, "processes", "").unwrap();
+        let me = std::process::id().to_string();
+        assert!(table.contains(&format!(r#"{{"pid":{me},"#)), "this process is in its table");
+        assert!(crate::json::parse(&table).is_some(), "the table is JSON");
+        let mem = operate(&mut access, "memory", &me).unwrap();
+        assert!(mem.starts_with(&format!(r#"[{{"pid":{me},"footprint":"#)), "{mem}");
+        let f = operate(&mut access, "footprints", &me).unwrap();
+        assert!(f.matches(r#""category":"#).count() > 2, "{f}");
+    }
+}

@@ -1489,6 +1489,17 @@ impl FrogletWorld {
                 self.bind(e, &value)?;
                 Answer::Nothing
             }
+            // std.system (froglet/process.rs): what a page granted `system` reads of the machine, read-only; refused,
+            // with the reason, without the grant or for an argument that is not one.
+            190 => {
+                let Some(access) = self.system.as_mut() else {
+                    return refuse("std.system: this page is not granted `system` (FrogLight's --grant system).");
+                };
+                match super::process::operate(access, &t1, &t2) {
+                    Ok(text) => Answer::Text(Some(text)),
+                    Err(why) => return refuse(why),
+                }
+            }
             other => return refuse(format!("The page has no operation {other}.")),
         })
     }

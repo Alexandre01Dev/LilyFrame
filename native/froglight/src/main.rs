@@ -537,7 +537,14 @@ fn froglet_world(
         }
     };
     match lilyframe_host::froglet::FrogletWorld::open(&path, &script.prefix) {
-        Ok(world) => {
+        Ok(mut world) => {
+            // std.system (op 190): what runs on this computer, read only, for the page that was granted `system`. Its
+            // settings live in the data folder under the library's own name. Granted after the top-level code ran: a
+            // page asks from its start or its handlers.
+            if grants.system {
+                world.grant_system(&script.prefix);
+                eprintln!("froglet: the page may read the processes running on this computer (--grant system)");
+            }
             let stats = world.stats();
             eprintln!(
                 "froglet: the page's logic runs from {} (loaded in {:.2} ms, its runtime made in {:.3} ms)",
@@ -4565,6 +4572,9 @@ mod tests {
         let world = super::froglet_world(&script, Some(&site_text), &granted);
         assert!(world.is_some(), "the granted logic of a site did not run");
         drop(world);
+        // `system` alone is not `froglet-native`: no logic runs, so nothing reads the processes.
+        let system_only = lilyframe_host::grants::Grants { system: true, ..Default::default() };
+        assert!(super::froglet_world(&script, Some(&site_text), &system_only).is_none(), "ran with system alone");
         // The same library in a folder that holds what a server answered (an Electron window's spool, marked by its
         // INIT): not run, granted or not.
         let mirror = std::env::temp_dir().join(format!("froglight-froglet-mirror-{}", std::process::id()));
