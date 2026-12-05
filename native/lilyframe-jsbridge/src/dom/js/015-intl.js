@@ -89,7 +89,7 @@
     // The locale a service reports: its own, with the keywords it took, in key order, as ICU writes them (a keyword of
     // value true as its key alone).
     function localeWith(locale, keys) {
-      const ext = Object.keys(keys).filter((k) => keys[k] !== undefined).sort().map((k) => keys[k] === 'true' ? k : `${k}-${keys[k]}`);
+      const ext = Object.keys(keys).filter((k) => keys[k] !== undefined).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((k) => keys[k] === 'true' ? k : `${k}-${keys[k]}`);
       return ext.length ? `${locale}-u-${ext.join('-')}` : locale;
     }
     function supportedLocales(locales, options) {
@@ -2002,7 +2002,7 @@
     };
     const baseName = (s) => [s.language, s.script, s.region, ...s.variants].filter(Boolean).join('-');
     const localeString = (s) => {
-      const keys = Object.keys(s.keywords).sort();
+      const keys = Object.keys(s.keywords).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       return baseName(s) + (keys.length ? '-u-' + keys.map((k) => s.keywords[k] === 'true' ? k : k + '-' + s.keywords[k]).join('-') : '');
     };
     const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -2202,8 +2202,8 @@
       getCanonicalLocales(locales) { return canonicalizeLocaleList(locales); },
       supportedValuesOf(key) {
         const values = {
-          calendar: ['gregory'], collation: ['default'], currency: Object.keys(CURRENCIES).sort(), numberingSystem: ['latn'],
-          timeZone: ZONES.split(';').map((row) => row.slice(0, row.indexOf(' '))), unit: Object.keys(UNITS).sort(),
+          calendar: ['gregory'], collation: ['default'], currency: Object.keys(CURRENCIES).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), numberingSystem: ['latn'],
+          timeZone: ZONES.split(';').map((row) => row.slice(0, row.indexOf(' '))), unit: Object.keys(UNITS).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
         }[String(key)];
         if (!values) throw new RangeError(`Invalid key : ${String(key)}`);
         return values.slice();

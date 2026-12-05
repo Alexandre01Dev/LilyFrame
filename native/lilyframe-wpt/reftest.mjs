@@ -177,7 +177,7 @@ const by = new Map();
 for (const o of outcomes) { const c = by.get(o.domain) || { existing: 0, judged: 0, pass: 0, fail: 0, nc: 0 }; c.existing++; if (o.status !== 'skipped') c.judged++; if (o.status === 'pass') c.pass++; if (o.status === 'fail') c.fail++; if (o.status === 'not-compiled') c.nc++; by.set(o.domain, c); }
 const pct = (n, d) => d ? (100 * n / d).toFixed(1) + ' %' : '–';
 let md = `# Reftests by picture: FrogLight draws the test and its reference (${SIZE})\n\nA reftest passes when both pictures are the same, but for what its \`<meta name=fuzzy>\` allows. Pages that are not reftests (or whose reference is missing or is an SVG document) are not judged here.\n\n| Domain | Pages | Judged | Passed | Failed | Not drawn | Passed / judged |\n|---|---|---|---|---|---|---|\n`;
-for (const [d, c] of [...by].sort()) md += `| ${d} | ${c.existing} | ${c.judged} | ${c.pass} | ${c.fail} | ${c.nc} | ${pct(c.pass, c.judged)} |\n`;
+for (const [d, c] of [...by].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) md += `| ${d} | ${c.existing} | ${c.judged} | ${c.pass} | ${c.fail} | ${c.nc} | ${pct(c.pass, c.judged)} |\n`;
 const t = [...by.values()].reduce((a, c) => { for (const k in c) a[k] = (a[k] || 0) + c[k]; return a; }, {});
 md += `| **All** | ${t.existing} | ${t.judged} | ${t.pass} | ${t.fail} | ${t.nc} | ${pct(t.pass, t.judged)} |\n\n`;
 const blank = outcomes.filter(o => o.status === 'pass' && o.blank);

@@ -1266,7 +1266,7 @@
     set(name, value) { this.delete(name); this.append(name, value); }
     forEach(callback, thisArg) { for (const [k, v] of this) callback.call(thisArg, v, k, this); }
     *entries() {
-      const names = [...new Set(headerLists.get(this).map(([k]) => k))].sort();
+      const names = [...new Set(headerLists.get(this).map(([k]) => k))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       for (const k of names) {
         if (k === 'set-cookie') for (const v of this.getSetCookie()) yield [k, v];
         else yield [k, this.get(k)];
@@ -1596,7 +1596,7 @@
     }
     getAllResponseHeaders() {
       if (this._state.readyState < 2) return '';
-      return Object.entries(this._state.responseHeaders).map(([k, v]) => `${k.toLowerCase()}: ${v}\r\n`).sort().join('');
+      return Object.entries(this._state.responseHeaders).map(([k, v]) => `${k.toLowerCase()}: ${v}\r\n`).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('');
     }
     overrideMimeType() {}
     send(body = null) {

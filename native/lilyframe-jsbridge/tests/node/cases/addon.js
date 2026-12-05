@@ -4,7 +4,7 @@ const addon = require(path.join(__dirname, '..', 'addon', 'build', 'addon.node')
 const show = (label, f) => {
   try { console.log(label, JSON.stringify(f())); } catch (e) { console.log(label, 'threw', e.constructor.name, e.code, e.message); }
 };
-console.log('exports', Object.keys(addon).sort().join(','), addon.VERSION, addon.napi8, addon.hello.name);
+console.log('exports', Object.keys(addon).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','), addon.VERSION, addon.napi8, addon.hello.name);
 show('add', () => addon.add(2, 3.5));
 show('add bad', () => addon.add('2', 3));
 const a = addon.args.call('self', 1, 2);

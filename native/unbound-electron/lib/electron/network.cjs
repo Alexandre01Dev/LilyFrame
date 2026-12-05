@@ -243,7 +243,7 @@ function preflightNeeds(method, headers) {
   const names = Object.entries(headers || {})
     .filter(([k, v]) => !simpleHeader(k, v) && k.toLowerCase() !== 'user-agent')
     .map(([k]) => k.toLowerCase())
-    .sort();
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const simpleMethod = ['GET', 'HEAD', 'POST'].includes(method);
   return { needed: !simpleMethod || names.length > 0, names };
 }

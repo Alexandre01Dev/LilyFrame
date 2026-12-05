@@ -61,7 +61,7 @@ for (const rel of files) {
     }
   });
 }
-const keys = Object.keys(out).sort();
+const keys = Object.keys(out).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 for (const k of keys) {
   const refs = out[k];
   console.log(`${k}\t${refs.length}\t${refs.slice(0,4).join(' ')}`);

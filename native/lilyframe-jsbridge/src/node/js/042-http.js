@@ -2030,7 +2030,7 @@
 
     const http = {
       _connectionListener: connectionListener,
-      METHODS: [...METHODS].sort(),
+      METHODS: [...METHODS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
       STATUS_CODES,
       Agent,
       ClientRequest,

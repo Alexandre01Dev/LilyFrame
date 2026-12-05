@@ -456,7 +456,7 @@
     let html = boxModel(d.box);
     html += `<div class="filter-line"><input class="search" id="computed-filter" placeholder="Filter" value="${esc(state.computedFilter)}" spellcheck="false"></div><div class="computed">`;
     const f = state.computedFilter.trim().toLowerCase();
-    const keys = Object.keys(d.computed || {}).sort();
+    const keys = Object.keys(d.computed || {}).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     for (const k of keys) {
       const c = d.computed[k];
       if (f && !k.includes(f) && !String(c.value).toLowerCase().includes(f)) continue;

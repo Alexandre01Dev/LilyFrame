@@ -26,7 +26,7 @@ const server = http.createServer((req, res) => {
     const h = { ...req.headers };
     delete h['accept-encoding'];
     res.setHeader('Content-Type', 'application/json');
-    res.end(mask(JSON.stringify({ method: req.method, url: req.url, headers: Object.fromEntries(Object.entries(h).sort()) })));
+    res.end(mask(JSON.stringify({ method: req.method, url: req.url, headers: Object.fromEntries(Object.entries(h).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) })));
   } else if (route === 'echo') {
     body().then((b) => {
       res.setHeader('Content-Type', 'application/json');

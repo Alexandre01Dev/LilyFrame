@@ -1163,7 +1163,7 @@
       DEFAULT_ECDH_CURVE: 'auto',
       DEFAULT_MIN_VERSION: 'TLSv1.2',
       DEFAULT_MAX_VERSION: 'TLSv1.3',
-      getCiphers: () => [...new Set(Object.values(CIPHERS).map((c) => c[0].toLowerCase()))].sort(),
+      getCiphers: () => [...new Set(Object.values(CIPHERS).map((c) => c[0].toLowerCase()))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
       get rootCertificates() { return (rootCertificates ??= Object.freeze(roots())); },
       getCACertificates: (type = 'default') => {
         if (!['default', 'system', 'bundled', 'extra'].includes(type)) throw nodeError(TypeError, 'ERR_INVALID_ARG_VALUE', `The argument 'type' must be one of: 'default', 'system', 'bundled', 'extra'. Received '${type}'`);

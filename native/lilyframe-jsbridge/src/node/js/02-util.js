@@ -124,7 +124,11 @@
     } catch {
       keys = [];
     }
-    if (o.sorted) keys.sort();
+    if (o.sorted) keys.sort((a, b) => {
+      // (Each key as a string, as the default order takes it: a symbol throws the same TypeError.)
+      const x = `${a}`, y = `${b}`;
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
     const isArrayLike = Array.isArray(v) || types.isTypedArray(v);
     if (typeof v === 'function') {
       base = functionBase(v);
