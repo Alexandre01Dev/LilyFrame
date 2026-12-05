@@ -87,6 +87,51 @@ pub fn native_folder(package: &Path, text: &str, platform: &str) -> Option<PathB
     })
 }
 
+/// What a project's `blackbox on|off [hitch <ms>]` line asks of the engine's black box (FrogEngine-CPP
+/// `frog_trace_configure`): on by default without one; `off` turns it off for the process; `hitch` is the slow frame's
+/// threshold in milliseconds (50 by default). FROG_TRACE and FROG_TRACE_HITCH_MS win over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Blackbox {
+    pub enabled: bool,
+    pub hitch_ms: Option<f64>,
+}
+
+/// The slow frame's threshold a project may give, in milliseconds.
+pub const BLACKBOX_HITCH_MS: std::ops::RangeInclusive<f64> = 1.0..=600_000.0;
+
+/// A manifest's `blackbox` line (the last one counts), None without one, and what it could not read: a line it cannot
+/// read changes nothing (the black box stays as it was) and says why.
+pub fn blackbox(text: &str) -> (Option<Blackbox>, Vec<String>) {
+    let mut found = None;
+    let mut warnings = Vec::new();
+    for w in directives(text).filter(|w| w[0] == "blackbox") {
+        let enabled = match w.get(1).copied() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => {
+                warnings.push(format!("{MANIFEST}: `{}` is not read: write `blackbox on` or `blackbox off`, then `hitch <ms>` if you wish", w.join(" ")));
+                continue;
+            }
+        };
+        let hitch_ms = match &w[2..] {
+            [] => None,
+            ["hitch", ms] => match ms.trim_end_matches("ms").parse::<f64>() {
+                Ok(v) if BLACKBOX_HITCH_MS.contains(&v) => Some(v),
+                _ => {
+                    warnings.push(format!("{MANIFEST}: `{}` is not read: the hitch is a number of milliseconds from 1 to 600000", w.join(" ")));
+                    continue;
+                }
+            },
+            _ => {
+                warnings.push(format!("{MANIFEST}: `{}` is not read: write `blackbox on|off [hitch <ms>]`", w.join(" ")));
+                continue;
+            }
+        };
+        found = Some(Blackbox { enabled, hitch_ms });
+    }
+    (found, warnings)
+}
+
 /// A module a project turned on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
@@ -112,6 +157,8 @@ pub struct ProjectModules {
     pub installed: Vec<Module>,
     /// What is listed but cannot be used (not installed, not built into this application), as the C# host words it.
     pub warnings: Vec<String>,
+    /// The project's `blackbox` line, when it has one ([`blackbox`]).
+    pub blackbox: Option<Blackbox>,
 }
 
 impl ProjectModules {
@@ -127,9 +174,11 @@ pub fn load_project(folder: &Path, available: &[&str]) -> ProjectModules {
     let Some(root) = find_root(folder) else {
         return ProjectModules::default();
     };
-    let listed = std::fs::read_to_string(root.join(MANIFEST)).map(|t| dependencies(&t)).unwrap_or_default();
+    let text = std::fs::read_to_string(root.join(MANIFEST)).unwrap_or_default();
+    let listed = dependencies(&text);
     let platform = platform();
-    let mut out = ProjectModules { project: Some(root.clone()), ..ProjectModules::default() };
+    let (blackbox, warnings) = blackbox(&text);
+    let mut out = ProjectModules { project: Some(root.clone()), warnings, blackbox, ..ProjectModules::default() };
     for &package in available {
         if !listed.contains(package) {
             continue;
@@ -279,5 +328,38 @@ mod tests {
             assert_eq!(p, "win-x64");
             assert_eq!(library_file("lilyframe_webview"), "lilyframe_webview.dll");
         }
+    }
+
+    #[test]
+    fn the_blackbox_line_turns_it_off_or_sets_the_hitch_and_the_last_one_counts() {
+        let on = |hitch| Some(Blackbox { enabled: true, hitch_ms: hitch });
+        assert_eq!(blackbox("dependency x 1.0"), (None, vec![]));
+        assert_eq!(blackbox("blackbox on"), (on(None), vec![]));
+        assert_eq!(blackbox("blackbox off;  # quiet"), (Some(Blackbox { enabled: false, hitch_ms: None }), vec![]));
+        assert_eq!(blackbox("blackbox on hitch 80"), (on(Some(80.0)), vec![]));
+        assert_eq!(blackbox("blackbox\ton\thitch 12.5ms"), (on(Some(12.5)), vec![]));
+        assert_eq!(blackbox("blackbox off\nblackbox on hitch 1"), (on(Some(1.0)), vec![]));
+        // What it cannot read changes nothing and says why; a good line before it still counts.
+        for bad in ["blackbox", "blackbox yes", "blackbox on hitch", "blackbox on hitch 0", "blackbox on hitch -5",
+            "blackbox on hitch NaN", "blackbox on hitch inf", "blackbox on hitch 600001", "blackbox on 80", "blackbox on hitch 80 more"]
+        {
+            let (found, warnings) = blackbox(bad);
+            assert_eq!(found, None, "{bad}");
+            assert_eq!(warnings.len(), 1, "{bad}");
+            assert!(warnings[0].contains(MANIFEST), "{bad}: {}", warnings[0]);
+            assert_eq!(blackbox(&format!("blackbox off\n{bad}")).0, Some(Blackbox { enabled: false, hitch_ms: None }), "{bad}");
+        }
+        assert_eq!(BLACKBOX_HITCH_MS, 1.0..=600_000.0);
+    }
+
+    #[test]
+    fn a_projects_blackbox_line_is_read_with_its_modules() {
+        let root = temp("blackbox");
+        std::fs::write(root.join(MANIFEST), "dependency lilyframe_jsbridge 1.0\nblackbox on hitch 120\nblackbox maybe\n").unwrap();
+        let p = load_project(&root, &[JSBRIDGE]);
+        assert_eq!(p.blackbox, Some(Blackbox { enabled: true, hitch_ms: Some(120.0) }));
+        assert!(p.warnings.iter().any(|w| w.contains("blackbox maybe")), "{:?}", p.warnings);
+        assert_eq!(load_project(&temp("blackbox-none"), &[JSBRIDGE]).blackbox, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
