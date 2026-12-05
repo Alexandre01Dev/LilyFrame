@@ -209,7 +209,7 @@
   // WA's "update the timing properties of an animation effect": checked whole, then assigned.
   function updateTimingOf(timing, input, ctx) {
     if (input.iterationStart !== undefined && input.iterationStart < 0) throw new TypeError(ctx + 'iterationStart must be non-negative.');
-    if (input.iterations !== undefined && (input.iterations < 0 || input.iterations !== input.iterations)) throw new TypeError(ctx + 'iterationCount must be non-negative.');
+    if (input.iterations !== undefined && (input.iterations < 0 || Number.isNaN(input.iterations))) throw new TypeError(ctx + 'iterationCount must be non-negative.');
     if (input.duration !== undefined) {
       const d = input.duration;
       if (typeof d === 'string' ? d !== 'auto' : d < 0 || d !== d) throw new TypeError(ctx + 'duration must be non-negative or auto.');

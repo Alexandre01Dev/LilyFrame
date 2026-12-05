@@ -1409,7 +1409,7 @@
     const previous = connectedSteps;
     connectedSteps = (id) => {
       previous(id);
-      if (parsing && N.hostId(id) !== N.hostId(id)) parseInsertedByScript.push(id);
+      if (parsing && Number.isNaN(N.hostId(id))) parseInsertedByScript.push(id);
     };
   }
   documentWrite = (doc, text) => {

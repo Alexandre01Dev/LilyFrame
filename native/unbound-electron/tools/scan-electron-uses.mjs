@@ -45,7 +45,7 @@ for (const rel of files) {
       const r = new RegExp(`\\b${defaultName}\\.(\\w+)(?:\\.(\\w+))?(?:\\.(\\w+))?`, 'g');
       let mm; while ((mm = r.exec(line))) {
         const exp = mm[1];
-        if (/^[A-Z]/.test(exp) && /^[A-Z]/.test(exp) && !mm[2]) { record(exp, null); continue; }
+        if (/^[A-Z]/.test(exp) && !mm[2]) { record(exp, null); continue; }
         let member = mm[2]; if (mm[3] && ['defaultSession','commandLine','dock','webRequest','protocol'].includes(member)) member += '.' + mm[3];
         record(exp, member);
       }
