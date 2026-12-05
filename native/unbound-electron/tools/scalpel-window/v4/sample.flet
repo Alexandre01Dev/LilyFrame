@@ -18,7 +18,8 @@
 /// The machine's records (`Process`, `Variable`, `Category`, `Footprint`) have the fields of std.system's records of
 /// the same names, declared here so that everything but sampling.flet's `collect` needs no grant (and builds and runs
 /// its tests without std.system): `collect` copies std.system's into these.
-include hardware as hw;
+// (Imported by name: the C backend refuses an optional field whose record type is reached through an alias.)
+import hardware.{Hardware, SampleHardware};
 
 // ---- What the machine says (std.system's records, mirrored). ----
 
@@ -149,12 +150,12 @@ export record GroupDef { key: String, label: String }
 /// or the later read did not have the process).
 export record SampleProcess {
     pid: Int, role: String, label: String, footprint: Int, groups: Map<String, Int>, categories: List<Category>,
-    hardware: hw.Hardware?
+    hardware: Hardware?
 }
 
 /// One sample of a tree: its processes (those whose footprint was read), the heaps of their isolates, their FrogLight
 /// windows (one each at most; empty when there is none) and, when the sample was asked for the hardware, the sample's
 /// own figures (the seconds its rates span, the GPU's state, the machine).
 export record Sample {
-    processes: List<SampleProcess>, heaps: List<HeapStats>, windows: List<WindowStats>, hardware: hw.SampleHardware?
+    processes: List<SampleProcess>, heaps: List<HeapStats>, windows: List<WindowStats>, hardware: SampleHardware?
 }

@@ -6,6 +6,7 @@ include std.dom;
 include std.json as json;
 include "scalpel.moss" as s;
 include shared as m;
+include view as mv;
 import figures.{mb, mb1, pct, fixed};
 import trees.{tagNodes};
 
@@ -80,7 +81,7 @@ fun badgeKind(kind: String): BadgeKind {
 // an empty one, so that what is beside it does not move when the second sample comes. ----
 
 /// A graph's slots, filled from the right: `e` empty, `n` not measured, else the bar's height.
-fun sparkSlots(sp: m.Spark?, slots: Int): List<String> {
+fun sparkSlots(sp: mv.Spark?, slots: Int): List<String> {
     if (sp == null) { return emptySlots(slots); }
     return slotsOf(sp, slots);
 }
@@ -103,7 +104,7 @@ fun heightOf(share: Float): String {
     return v.toFixed(1) + "%";
 }
 
-fun slotsOf(sp: m.Spark, slots: Int): List<String> {
+fun slotsOf(sp: mv.Spark, slots: Int): List<String> {
     var out: List<String> = [];
     const count = sp.heights.length;
     var from = count - slots;
@@ -129,15 +130,15 @@ fun slotsOf(sp: m.Spark, slots: Int): List<String> {
     return out;
 }
 
-fun sparkTitle(sp: m.Spark?): String? {
+fun sparkTitle(sp: mv.Spark?): String? {
     if (sp == null) { return null; }
-    const known: m.Spark = sp;
+    const known: mv.Spark = sp;
     var t = m.tr("drawn from {low} to {high}; now {last}");
     t = m.fill(m.fill(m.fill(t, "low", known.low ?? ""), "high", known.high ?? ""), "last", known.last ?? "");
     return t;
 }
 
-fun sparkBars(sp: m.Spark?, slots: Int): List<Node> {
+fun sparkBars(sp: mv.Spark?, slots: Int): List<Node> {
     var out: List<Node> = [];
     const all = sparkSlots(sp, slots);
     var i = 0;
@@ -164,7 +165,7 @@ fun chooseMeasure(pane: Int, key: String) {
     m.sendTo(pane, "{\"type\":\"measure\",\"key\":" + json.quote(key) + "}");
 }
 
-fun measureTitle(x: m.Measure): String {
+fun measureTitle(x: mv.Measure): String {
     if (x.measured) {
         var said = x.label.toLower();
         if (m.lang() == "de") { said = x.label; }
@@ -173,7 +174,7 @@ fun measureTitle(x: m.Measure): String {
     return m.tr("Not measured in this sample: macOS only, and only for your own processes");
 }
 
-fun mvNodes(x: m.Measure): List<Node> {
+fun mvNodes(x: mv.Measure): List<Node> {
     var out: List<Node> = [];
     const whole = x.whole;
     if (whole == null) {
@@ -186,7 +187,7 @@ fun mvNodes(x: m.Measure): List<Node> {
     return out;
 }
 
-fun MeasureButton(pane: Int, x: m.Measure): Node {
+fun MeasureButton(pane: Int, x: mv.Measure): Node {
     const key = x.key;
     const place = m.placeOf(pane);
     const withWhole = x.whole != null;
@@ -194,15 +195,15 @@ fun MeasureButton(pane: Int, x: m.Measure): Node {
         onClick={fun(e: Event) { chooseMeasure(pane, key); }}><span class={s.ml(lit: x.selected, tiny: place.tiny)}>{x.label}</span><span class={s.mv(off: !x.measured, withWhole: withWhole)}>{mvNodes(x)}</span><span class={s.spark(place: SparkPlace.measure, lit: x.selected, hidden: place.tiny || place.short)} title={sparkTitle(x.spark)}>{sparkBars(x.spark, 24)}</span></button>;
 }
 
-fun measures(pane: Int): List<m.Measure> {
-    const noneOut: List<m.Measure> = [];
-    const out: List<m.Measure> = m.cardsOf(pane).measures;
+fun measures(pane: Int): List<mv.Measure> {
+    const noneOut: List<mv.Measure> = [];
+    const out: List<mv.Measure> = m.cardsOf(pane).measures;
     return out;
 }
 
 // ---- The summary: the total, what makes it, its history. ----
 
-fun whatText(t: m.Tree, memory: Bool): String {
+fun whatText(t: mv.Tree, memory: Bool): String {
     const procs = m.trn(t.processes ?? 0, "{n} process", "{n} processes");
     var said = procs;
     if (memory) {
@@ -216,7 +217,7 @@ fun whatText(t: m.Tree, memory: Bool): String {
     return said;
 }
 
-fun whatNodes(t: m.Tree, tiny: Bool): List<Node> {
+fun whatNodes(t: mv.Tree, tiny: Bool): List<Node> {
     var out: List<Node> = [];
     const noneTags: List<String> = [];
     const tags: List<String> = t.tags;
@@ -235,7 +236,7 @@ fun whatNodes(t: m.Tree, tiny: Bool): List<Node> {
     return out;
 }
 
-fun bigNodes(t: m.Tree, memory: Bool): List<Node> {
+fun bigNodes(t: mv.Tree, memory: Bool): List<Node> {
     var out: List<Node> = [];
     if (memory) {
         out.add(document.createTextNode(mb1(t.ram ?? 0.0)));
@@ -262,13 +263,13 @@ fun stackPart(share: Float, key: String, label: String, next: Bool): Node {
     return part;
 }
 
-fun groupsOf(t: m.Tree): List<m.Group> {
-    const noneOut: List<m.Group> = [];
-    const out: List<m.Group> = t.groups;
+fun groupsOf(t: mv.Tree): List<mv.Group> {
+    const noneOut: List<mv.Group> = [];
+    const out: List<mv.Group> = t.groups;
     return out;
 }
 
-fun stackNodes(t: m.Tree, rows: List<m.Row>, memory: Bool): List<Node> {
+fun stackNodes(t: mv.Tree, rows: List<mv.Row>, memory: Bool): List<Node> {
     var out: List<Node> = [];
     if (memory) {
         for (g in groupsOf(t)) { out.add(stackPart(g.share, g.key, g.label, out.length > 0)); }
@@ -284,7 +285,7 @@ fun stackNodes(t: m.Tree, rows: List<m.Row>, memory: Bool): List<Node> {
     return out;
 }
 
-fun legendNodes(t: m.Tree, rows: List<m.Row>, memory: Bool): List<Node> {
+fun legendNodes(t: mv.Tree, rows: List<mv.Row>, memory: Bool): List<Node> {
     if (memory) { return groupLegend(t); }
     var out: List<Node> = [];
     var i = 0;
@@ -298,7 +299,7 @@ fun legendNodes(t: m.Tree, rows: List<m.Row>, memory: Bool): List<Node> {
 }
 
 /// The groups' legend, from the largest down; equal ones in their order.
-fun groupLegend(t: m.Tree): List<Node> {
+fun groupLegend(t: mv.Tree): List<Node> {
     var out: List<Node> = [];
     const groups = groupsOf(t);
     // (Picked largest first, the first of equal ones first.)
@@ -334,7 +335,7 @@ fun groupLegend(t: m.Tree): List<Node> {
     return out;
 }
 
-fun machineNodes(t: m.Tree, memory: Bool): List<Node> {
+fun machineNodes(t: mv.Tree, memory: Bool): List<Node> {
     var out: List<Node> = [];
     if (memory) { return out; }
     if ((t.machine ?? "") != "") { out.add(<div class={s.machine}>{t.machine ?? ""}</div>); }
@@ -344,18 +345,18 @@ fun machineNodes(t: m.Tree, memory: Bool): List<Node> {
     return out;
 }
 
-fun trendNodes(pane: Int, t: m.Tree): List<Node> {
+fun trendNodes(pane: Int, t: mv.Tree): List<Node> {
     var out: List<Node> = [];
     const found = t.trend;
     if (found == null) { return out; }
-    const trend: m.Trend = found;
+    const trend: mv.Trend = found;
     const place = m.placeOf(pane);
     const sp = trend.spark;
     if (sp == null) {
         out.add(<div class={s.trendcol(narrow: place.narrow)}><div class={s.trendHead}>{m.tr("How it went")}</div><div class={s.trendWait}>{trend.hint ?? ""}</div></div>);
         return out;
     }
-    const spark: m.Spark = sp;
+    const spark: mv.Spark = sp;
     out.add(<div class={s.trendcol(narrow: place.narrow)}><div class={s.trendHead}><span>{m.tr("How it went")}</span><b class={s.trendLast}>{spark.last ?? ""}</b></div><span class={s.spark(place: SparkPlace.trend)} title={sparkTitle(sp)}>{sparkBars(sp, 60)}</span><div class={s.trendAxis}><span>{trend.span ?? ""}</span><span>{(spark.low ?? "") + " – " + (spark.high ?? "")}</span><span>{m.tr("now")}</span></div></div>);
     return out;
 }
@@ -400,7 +401,7 @@ fun sinceInner(pane: Int): List<Node> {
     const t = m.cardsOf(pane);
     const found = t.since;
     if ((t.measure ?? "") != "memory" || found == null) { return out; }
-    const since: m.Since = found;
+    const since: mv.Since = found;
     var chips: List<Node> = [];
     var total: List<Node> = [];
     total.add(document.createTextNode(m.tr("total") + " "));
@@ -424,7 +425,7 @@ fun sinceInner(pane: Int): List<Node> {
     return out;
 }
 
-fun tableLine(line: m.TableLine, all: Bool, compact: Bool): Node {
+fun tableLine(line: mv.TableLine, all: Bool, compact: Bool): Node {
     var cells: List<Node> = [];
     var i = 3;
     for (x in line.values) {
@@ -444,7 +445,7 @@ fun tableInner(pane: Int): List<Node> {
     const t = m.cardsOf(pane);
     const found = t.table;
     if ((t.measure ?? "") != "memory" || !(t.tables ?? false) || found == null) { return out; }
-    const table: m.RoleTable = found;
+    const table: mv.RoleTable = found;
     const compact = m.placeOf(pane).compact;
     var heads: List<Node> = [];
     var column = 3;
@@ -462,7 +463,7 @@ fun tableInner(pane: Int): List<Node> {
 
 // ---- The rows: each kept and changed in place as samples come. ----
 
-fun rowsHeading(t: m.Tree, memory: Bool): String {
+fun rowsHeading(t: mv.Tree, memory: Bool): String {
     const role = (t.pivot ?? "") == "role";
     if (memory) {
         if (role) { return m.tr("By role, process, group and category"); }
@@ -472,7 +473,7 @@ fun rowsHeading(t: m.Tree, memory: Bool): String {
     return m.tr("By part and process");
 }
 
-fun twisty(r: m.Row): String {
+fun twisty(r: mv.Row): String {
     if (r.leaf) { return ""; }
     if (r.open) { return "▾"; }
     return "▸";
@@ -494,7 +495,7 @@ fun labelWeight(kind: String): RowLabelWeight {
 }
 
 /// A row's colour: memory's, its group's; another measure's, that of the first-level row it is under.
-fun rowHue(pane: Int, r: m.Row, memory: Bool): String {
+fun rowHue(pane: Int, r: mv.Row, memory: Bool): String {
     if (memory) { return r.group ?? ""; }
     var top = 0;
     var i = 0;
@@ -508,12 +509,12 @@ fun rowHue(pane: Int, r: m.Row, memory: Bool): String {
     return part(top - 1);
 }
 
-fun valueOf(r: m.Row, memory: Bool): String {
+fun valueOf(r: mv.Row, memory: Bool): String {
     if (memory) { return mb1(r.mb ?? 0.0); }
     return r.text;
 }
 
-fun RowView(pane: Int, r: m.Row, memory: Bool, trends: Bool, marked: Bool): Node {
+fun RowView(pane: Int, r: mv.Row, memory: Bool, trends: Bool, marked: Bool): Node {
     const id = r.id;
     const pid = r.pid ?? 0;
     var pidText = "";
@@ -596,7 +597,7 @@ fun headNodes(pane: Int): List<Node> {
     return out;
 }
 
-fun rowKey(r: m.Row): String { return r.id; }
+fun rowKey(r: mv.Row): String { return r.id; }
 
 fun memoryOf(pane: Int): Bool { return (m.cardsOf(pane).measure ?? "") == "memory"; }
 
@@ -656,7 +657,7 @@ fun chip(out: List<Node>, label: String, value: String) {
     out.add(<span class={s.legendEntry}>{label}<b class={s.legendFigure}>{value}</b></span>);
 }
 
-fun briefNode(pane: Int, w: m.FrameWindow, first: Bool): Node {
+fun briefNode(pane: Int, w: mv.FrameWindow, first: Bool): Node {
     var line: List<Node> = [];
     line.add(<span class={s.who}>{w.who}</span>);
     const label = w.label ?? "";
@@ -692,8 +693,8 @@ fun briefNode(pane: Int, w: m.FrameWindow, first: Bool): Node {
 
 fun framesInner(pane: Int): List<Node> {
     var out: List<Node> = [];
-    const noneWindows: List<m.FrameWindow> = [];
-    const windows: List<m.FrameWindow> = m.cardsOf(pane).windows;
+    const noneWindows: List<mv.FrameWindow> = [];
+    const windows: List<mv.FrameWindow> = m.cardsOf(pane).windows;
     var sub = m.tr("what its FrogLight windows say they draw, over the last two seconds");
     if (windows.length == 1) { sub = m.tr("what its FrogLight window says it draws, over the last two seconds"); }
     const compact = m.placeOf(pane).compact;
@@ -732,7 +733,7 @@ export fun treeNodes(pane: Int, out: List<Node>) {
     if (t.gone ?? false) { out.add(emptyCard(m.tr("This tree is gone: its last sample is shown."))); }
     const found = t.picked;
     if (found != null) {
-        const picked: m.Picked = found;
+        const picked: mv.Picked = found;
         if (picked.read < picked.asked) {
             out.add(emptyCard(m.fill(m.fill(m.tr("{read} of the {asked} processes picked were read: the others are gone, or footprint may not read them (only your own processes)."), "read", str(picked.read)), "asked", str(picked.asked))));
         }

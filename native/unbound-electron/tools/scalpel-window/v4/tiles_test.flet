@@ -1,7 +1,7 @@
 // The tiling's tests. Every expected value was computed by running tools/scalpel-tiles.cjs, the JavaScript module this
 // one ports, on the same trees.
 include tiles as t;
-import shared.{TileNode};
+import view.{TileNode};
 
 /// A tree written as the JavaScript tests print it: a pane's id, or a split's "dir:ratio(a,b)"; "null" for none.
 fun show(node: TileNode?): String {

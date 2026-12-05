@@ -7,6 +7,7 @@ include std.dom;
 include std.json as json;
 include "scalpel.moss" as s;
 include shared as m;
+include view as mv;
 import reportpane.{sectionCards};
 
 fun press(pane: Int, input: String) {
@@ -14,7 +15,7 @@ fun press(pane: Int, input: String) {
     m.sendTo(pane, input);
 }
 
-fun Tab(pane: Int, tab: m.TracyTab): Node {
+fun Tab(pane: Int, tab: mv.TracyTab): Node {
     const key = tab.key;
     return <button class={s.tracyTab(lit: tab.selected, empty: tab.empty)} data-tracy-tab={key}
         onClick={fun(e: Event) { press(pane, "{\"type\":\"tracy-tab\",\"tab\":" + json.quote(key) + "}"); }}><kbd class={s.tracyKbd}>{str(tab.n)}</kbd><span>{tab.label}</span></button>;
@@ -26,9 +27,9 @@ fun noteTone(level: String): TracyNoteTone {
     return TracyNoteTone.info;
 }
 
-fun notesOf(t: m.TracyView): List<m.TracyNote> {
-    const none: List<m.TracyNote> = [];
-    const all: List<m.TracyNote> = t.notes;
+fun notesOf(t: mv.TracyView): List<mv.TracyNote> {
+    const none: List<mv.TracyNote> = [];
+    const all: List<mv.TracyNote> = t.notes;
     return all;
 }
 
@@ -37,7 +38,7 @@ fun headNodes(pane: Int): List<Node> {
     const t = m.tracyOf(pane);
     const example = t.example;
     if (example != null) {
-        const said: m.ReportExample = example;
+        const said: mv.ReportExample = example;
         out.add(<div class={s.rexample}><span class={s.rexampleBadge}>{said.label}</span><span>{said.hint}</span></div>);
     }
     var tabs: List<Node> = [];
@@ -60,7 +61,7 @@ fun blockKind(kind: String): TlBlockKind {
     return TlBlockKind.zone;
 }
 
-fun timelineNodes(pane: Int, tl: m.Timeline): List<Node> {
+fun timelineNodes(pane: Int, tl: mv.Timeline): List<Node> {
     var out: List<Node> = [];
     const narrow = m.placeOf(pane).narrow;
     var keys: List<Node> = [];
@@ -133,7 +134,7 @@ export fun tracyNodes(pane: Int, out: List<Node>) {
     if (t.timeline != null) { out.add(<TimelineCard pane={pane}/>); }
     const r = t.report;
     if (r != null) {
-        const found: m.ReportView = r;
+        const found: mv.ReportView = r;
         sectionCards(pane, found, out);
     }
 }

@@ -12,6 +12,7 @@ include std.dom;
 include std.json as json;
 include "scalpel.moss" as s;
 include shared as m;
+include view as mv;
 include reportpane as report;
 import reportpane.{reportNodes};
 include scalpel_report as reader;
@@ -86,7 +87,7 @@ export fun startSource() {
     m.applyTiles("{\"tree\":{\"pane\":1},\"focused\":1,\"panes\":[1]}");
     m.applyView("{\"pane\":1,\"seq\":1,\"view\":{\"screen\":\"report\",\"lang\":\"en\",\"crumbs\":[\"Scalpel\"],\"status\":{\"busy\":false,\"at\":null,\"auto\":false,\"every\":5,\"mark\":null,\"gone\":false},\"message\":null,\"keys\":[],\"tint\":[\"accent\"]}}");
     // (The example, until the first file: said to be one.)
-    const said = m.ReportExample(label: m.tr("Example"), hint: m.tr("This is an example, not your data. Drop a trace, logs or a black box report here, or choose them."));
+    const said = mv.ReportExample(label: m.tr("Example"), hint: m.tr("This is an example, not your data. Drop a trace, logs or a black box report here, or choose them."));
     m.showReport(1, report.fromReader(reader.read(example.exampleNames(), example.exampleTexts()), said));
     onMessage(fun(channel: String, payload: String) {
         if (channel == "file") { keep(payload); }

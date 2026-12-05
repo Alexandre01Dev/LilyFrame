@@ -9,6 +9,7 @@ include std.dom;
 include std.json as json;
 include "scalpel.moss" as s;
 include shared as m;
+include view as mv;
 
 // ---- Drawn: the head card, then a card a section. ----
 
@@ -24,7 +25,7 @@ fun refPlace(place: String): RrefsPlace {
 }
 
 /// Where something comes from: at most `max` buttons, each a file and a line, then how many more.
-fun refsInto(pane: Int, out: List<Node>, refs: List<m.RefView>, max: Int, place: String) {
+fun refsInto(pane: Int, out: List<Node>, refs: List<mv.RefView>, max: Int, place: String) {
     if (refs.length == 0) { return; }
     var buttons: List<Node> = [];
     var shown = 0;
@@ -72,13 +73,13 @@ fun dotTone(t: String): RdotTone {
     return RdotTone.none;
 }
 
-fun headNodes(pane: Int, r: m.ReportView): List<Node> {
+fun headNodes(pane: Int, r: mv.ReportView): List<Node> {
     var out: List<Node> = [];
     const compact = m.placeOf(pane).compact;
     // (An example says so before anything else: it is never taken for one's own data.)
     const example = r.example;
     if (example != null) {
-        const said: m.ReportExample = example;
+        const said: mv.ReportExample = example;
         out.add(<div class={s.rexample}><span class={s.rexampleBadge}>{said.label}</span><span>{said.hint}</span></div>);
     }
     if (r.subtitle != "") {
@@ -90,7 +91,7 @@ fun headNodes(pane: Int, r: m.ReportView): List<Node> {
     var line = "line";
     const labels = r.labels;
     if (labels != null) {
-        const known: m.ReportLabels = labels;
+        const known: mv.ReportLabels = labels;
         lines = known.lines;
         const one = known.line ?? "";
         if (one != "") { line = one; }
@@ -116,7 +117,7 @@ fun headNodes(pane: Int, r: m.ReportView): List<Node> {
             line.add(<span class={s.rtext(tone: tone(n.level), note: true)}>{said}</span>);
             const at = n.line ?? 0;
             if (at != 0 && name != "") {
-                const one = m.RefView(file: n.file ?? 0, line: at, name: name, text: null);
+                const one = mv.RefView(file: n.file ?? 0, line: at, name: name, text: null);
                 refsInto(pane, line, [one], 1, "statement");
             }
             notes.add(<div class={s.rst(note: true)}>{line}</div>);
@@ -130,7 +131,7 @@ fun HeadCard(pane: Int): Node {
     return <div class={s.card}>{headNodes(pane, m.reportOf(pane))}</div>;
 }
 
-fun statementNode(pane: Int, st: m.ReportStatement): Node {
+fun statementNode(pane: Int, st: mv.ReportStatement): Node {
     var line: List<Node> = [];
     line.add(<span class={s.rdot(tone: dotTone(st.tone))}></span>);
     line.add(<span class={s.rtext(tone: tone(st.tone))}>{st.text}</span>);
@@ -138,7 +139,7 @@ fun statementNode(pane: Int, st: m.ReportStatement): Node {
     return <div class={s.rst}>{line}</div>;
 }
 
-fun seriesNode(pane: Int, x: m.ReportSeries): Node {
+fun seriesNode(pane: Int, x: mv.ReportSeries): Node {
     var bars: List<Node> = [];
     const noneHeights: List<Int> = [];
     const heights: List<Int> = x.spark;
@@ -177,7 +178,7 @@ fun fillTone(t: String): ReportFillTone {
     return ReportFillTone.info;
 }
 
-fun tableNode(pane: Int, t: m.ReportTable): Node {
+fun tableNode(pane: Int, t: mv.ReportTable): Node {
     const place = m.placeOf(pane);
     const noneKinds: List<String> = [];
     const kinds: List<String> = t.kinds;
@@ -219,7 +220,7 @@ fun tableNode(pane: Int, t: m.ReportTable): Node {
     return <div class={s.rtable}>{rows}</div>;
 }
 
-fun sectionNodes(pane: Int, x: m.ReportSection): List<Node> {
+fun sectionNodes(pane: Int, x: mv.ReportSection): List<Node> {
     var out: List<Node> = [];
     for (st in x.statements) { out.add(statementNode(pane, st)); }
     for (series in x.series) { out.add(seriesNode(pane, series)); }
@@ -227,7 +228,7 @@ fun sectionNodes(pane: Int, x: m.ReportSection): List<Node> {
     return out;
 }
 
-fun SectionCard(pane: Int, x: m.ReportSection): Node {
+fun SectionCard(pane: Int, x: mv.ReportSection): Node {
     const compact = m.placeOf(pane).compact;
     return <div class={s.card} data-section={x.id}><div class={s.cardTitle(compact: compact)}>{x.title}</div><div class={s.cardBody(compact: compact)}>{sectionNodes(pane, x)}</div></div>;
 }
@@ -240,7 +241,7 @@ export fun reportNodes(pane: Int, out: List<Node>) {
 }
 
 /// A report's sections, a card each (a Tracy capture's view that is not its time line).
-export fun sectionCards(pane: Int, r: m.ReportView, out: List<Node>) {
+export fun sectionCards(pane: Int, r: mv.ReportView, out: List<Node>) {
     for (x in r.sections) { out.add(<SectionCard pane={pane} x={x}/>); }
 }
 
@@ -260,14 +261,14 @@ export record Report {
     version: Int, title: String, subtitle: String, files: List<FileInfo>, notes: List<Note>, sections: List<Section>
 }
 
-fun refView(files: List<FileInfo>, r: Ref): m.RefView {
+fun refView(files: List<FileInfo>, r: Ref): mv.RefView {
     var name = "";
     if (r.file >= 0 && r.file < files.length) { name = files[r.file].name; }
-    return m.RefView(file: r.file, line: r.line, name: name, text: null);
+    return mv.RefView(file: r.file, line: r.line, name: name, text: null);
 }
 
-fun refViews(files: List<FileInfo>, refs: List<Ref>): List<m.RefView> {
-    var out: List<m.RefView> = [];
+fun refViews(files: List<FileInfo>, refs: List<Ref>): List<mv.RefView> {
+    var out: List<mv.RefView> = [];
     for (r in refs) { out.add(refView(files, r)); }
     return out;
 }
@@ -325,44 +326,44 @@ fun sparkOf(values: List<Int>): List<Int> {
     return out;
 }
 
-fun tableView(files: List<FileInfo>, t: Table): m.ReportTable {
+fun tableView(files: List<FileInfo>, t: Table): mv.ReportTable {
     var bars = false;
-    var rows: List<m.ReportRow> = [];
+    var rows: List<mv.ReportRow> = [];
     for (r in t.rows) {
         if (r.share >= 0) { bars = true; }
-        rows.add(m.ReportRow(cells: r.cells, share: percent(r.share), tone: r.tone, depth: r.depth, refs: refViews(files, r.refs)));
+        rows.add(mv.ReportRow(cells: r.cells, share: percent(r.share), tone: r.tone, depth: r.depth, refs: refViews(files, r.refs)));
     }
-    return m.ReportTable(title: t.title, columns: t.columns, kinds: kindsOf(t), bars: bars, more: t.more, rows: rows);
+    return mv.ReportTable(title: t.title, columns: t.columns, kinds: kindsOf(t), bars: bars, more: t.more, rows: rows);
 }
 
-fun sectionView(files: List<FileInfo>, x: Section): m.ReportSection {
-    var statements: List<m.ReportStatement> = [];
-    for (st in x.statements) { statements.add(m.ReportStatement(text: st.text, tone: st.tone, refs: refViews(files, st.refs))); }
-    var tables: List<m.ReportTable> = [];
+fun sectionView(files: List<FileInfo>, x: Section): mv.ReportSection {
+    var statements: List<mv.ReportStatement> = [];
+    for (st in x.statements) { statements.add(mv.ReportStatement(text: st.text, tone: st.tone, refs: refViews(files, st.refs))); }
+    var tables: List<mv.ReportTable> = [];
     for (t in x.tables) { tables.add(tableView(files, t)); }
-    var series: List<m.ReportSeries> = [];
+    var series: List<mv.ReportSeries> = [];
     for (v in x.series) {
-        series.add(m.ReportSeries(name: v.name, first: v.first, highest: v.highest, last: v.last, change: v.change,
+        series.add(mv.ReportSeries(name: v.name, first: v.first, highest: v.highest, last: v.last, change: v.change,
             spark: sparkOf(v.values), refs: refViews(files, v.refs)));
     }
-    return m.ReportSection(id: x.id, title: x.title, statements: statements, tables: tables, series: series);
+    return mv.ReportSection(id: x.id, title: x.title, statements: statements, tables: tables, series: series);
 }
 
 /// The reader's report (its JSON) as the model says it.
-export fun fromReader(text: String, example: m.ReportExample?): m.ReportView {
+export fun fromReader(text: String, example: mv.ReportExample?): mv.ReportView {
     return fromRead(json.decode<Report>(text), example);
 }
 
-fun fromRead(r: Report, example: m.ReportExample?): m.ReportView {
-    var files: List<m.ReportFile> = [];
-    for (f in r.files) { files.add(m.ReportFile(name: f.name, kind: f.kind, lines: f.lines)); }
-    var notes: List<m.ReportNote> = [];
+fun fromRead(r: Report, example: mv.ReportExample?): mv.ReportView {
+    var files: List<mv.ReportFile> = [];
+    for (f in r.files) { files.add(mv.ReportFile(name: f.name, kind: f.kind, lines: f.lines)); }
+    var notes: List<mv.ReportNote> = [];
     for (n in r.notes) {
         const place = refView(r.files, Ref(file: n.file, line: n.line));
-        notes.add(m.ReportNote(level: n.level, text: n.text, file: n.file, line: n.line, name: place.name));
+        notes.add(mv.ReportNote(level: n.level, text: n.text, file: n.file, line: n.line, name: place.name));
     }
-    var sections: List<m.ReportSection> = [];
+    var sections: List<mv.ReportSection> = [];
     for (x in r.sections) { sections.add(sectionView(r.files, x)); }
-    return m.ReportView(title: r.title, subtitle: r.subtitle, example: example, labels: m.ReportLabels(lines: m.tr("lines"), line: m.tr("line")),
+    return mv.ReportView(title: r.title, subtitle: r.subtitle, example: example, labels: mv.ReportLabels(lines: m.tr("lines"), line: m.tr("line")),
         files: files, notes: notes, sections: sections);
 }

@@ -5,6 +5,7 @@ include std.dom;
 include std.json as json;
 include "scalpel.moss" as s;
 include shared as m;
+include view as mv;
 import figures.{mb};
 
 fun badgeKind(kind: String): BadgeKind {
@@ -17,7 +18,7 @@ fun badgeKind(kind: String): BadgeKind {
 }
 
 /// A tree's kind as its badge says it: FrogLight that is not native runs unbound-electron.
-fun itemKind(it: m.TreeItem): String {
+fun itemKind(it: mv.TreeItem): String {
     if (it.kind == "froglight" && !(it.native ?? false)) { return "unbound-electron"; }
     return it.kind;
 }
@@ -34,7 +35,7 @@ export fun tagNodes(tags: List<String>, tiny: Bool, out: List<Node>) {
     for (t in tags) { out.add(<span class={s.tag(kind: tagKind(t), hidden: tiny)}>{m.tr(t)}</span>); }
 }
 
-fun kindNodes(pane: Int, it: m.TreeItem): List<Node> {
+fun kindNodes(pane: Int, it: mv.TreeItem): List<Node> {
     var out: List<Node> = [];
     out.add(<span class={s.badge(kind: badgeKind(itemKind(it)))}>{it.kindLabel}</span>);
     const none: List<String> = [];
@@ -42,14 +43,14 @@ fun kindNodes(pane: Int, it: m.TreeItem): List<Node> {
     return out;
 }
 
-fun cpuText(it: m.TreeItem): String {
+fun cpuText(it: mv.TreeItem): String {
     const cpu = it.cpu;
     if (cpu == null) { return "–"; }
     const value: Float = cpu;
     return value.toFixed(1) + "%";
 }
 
-fun memNodes(it: m.TreeItem, narrow: Bool): List<Node> {
+fun memNodes(it: mv.TreeItem, narrow: Bool): List<Node> {
     var out: List<Node> = [];
     const ram = it.ram;
     if (ram == null) {
@@ -89,7 +90,7 @@ fun unbound(pane: Int, index: Int) {
     m.sendTo(pane, "{\"type\":\"unbound\",\"index\":" + str(index) + "}");
 }
 
-fun goNodes(pane: Int, it: m.TreeItem): List<Node> {
+fun goNodes(pane: Int, it: mv.TreeItem): List<Node> {
     var out: List<Node> = [];
     if (it.unbound ?? false) {
         const index = it.index;
@@ -100,7 +101,7 @@ fun goNodes(pane: Int, it: m.TreeItem): List<Node> {
 }
 
 /// A tree of the list.
-fun Item(pane: Int, it: m.TreeItem): Node {
+fun Item(pane: Int, it: mv.TreeItem): Node {
     const index = it.index;
     const place = m.placeOf(pane);
     const narrow = place.narrow;
