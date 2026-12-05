@@ -1504,7 +1504,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         None => None,
     };
     let mut world = if let Some(script) = &froglet_script {
-        crate::froglet_world(script, args.site.as_deref(), &grants)
+        crate::froglet_world(script, args.site.as_deref(), &grants, args.app)
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
     } else {

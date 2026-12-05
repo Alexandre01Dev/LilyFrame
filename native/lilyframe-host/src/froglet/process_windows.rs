@@ -2,9 +2,10 @@
 //! `proc_server.rs`, 2026-12-05, unchanged but for `State::exclude_self`): NtQuerySystemInformation for the table, a
 //! process's executable (QueryFullProcessImageNameW) and command line (NtQueryInformationProcess,
 //! ProcessCommandLineInformation) read once for each pid and creation time, the GPU Process Memory and GPU Engine
-//! counters (PDH, raw values), the JS bridge among a process's modules, the display adapters on PCI (SetupAPI).
-//! Read-only: every process is opened with PROCESS_QUERY_LIMITED_INFORMATION, or QUERY_INFORMATION | VM_READ for its
-//! modules' names, never more.
+//! counters (PDH, raw values), the display adapters on PCI (SetupAPI).
+//! Read-only: every process is opened with PROCESS_QUERY_LIMITED_INFORMATION and nothing more (std.system is class A:
+//! no right that reads a process's memory). The JS bridge among a process's modules, which needs VM_READ, stays in
+//! FrogLight's own `--scalpel-proc` helper (`froglight/src/proc_server.rs`), which std.system never reaches.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -62,9 +63,6 @@ unsafe extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn CloseHandle(handle: Handle) -> i32;
     fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, size: *mut u32) -> i32;
-    fn K32EnumProcessModulesEx(process: Handle, modules: *mut Handle, cb: u32, needed: *mut u32, filter: u32) -> i32;
-    fn K32GetModuleBaseNameW(process: Handle, module: Handle, name: *mut u16, size: u32) -> u32;
-    fn K32GetModuleFileNameExW(process: Handle, module: Handle, name: *mut u16, size: u32) -> u32;
 }
 
 #[link(name = "pdh")]
@@ -94,8 +92,6 @@ unsafe extern "system" {
 
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
-const PROCESS_VM_READ: u32 = 0x0010;
 const PDH_MORE_DATA: u32 = 0x8000_07D2;
 
 /// A string of the system's UTF-16, its tabs and line ends made spaces (they separate the table's fields and lines).
@@ -371,42 +367,6 @@ impl State {
     }
 }
 
-/// The JS bridge in each listed process's modules.
-pub fn modules(list: &str, out: &mut String) {
-    for pid in list.split(',').filter_map(|s| s.trim().parse::<u32>().ok()) {
-        let Some(process) = Open::new(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, pid) else { continue };
-        let mut handles: Vec<Handle> = vec![std::ptr::null_mut(); 1024];
-        let mut needed = 0u32;
-        for _ in 0..3 {
-            let cb = (handles.len() * size_of::<Handle>()) as u32;
-            // SAFETY: an array of `cb` bytes; LIST_MODULES_ALL (3) for 32- and 64-bit modules.
-            if unsafe { K32EnumProcessModulesEx(process.0, handles.as_mut_ptr(), cb, &mut needed, 3) } == 0 {
-                needed = 0;
-                break;
-            }
-            if needed <= cb {
-                break;
-            }
-            handles = vec![std::ptr::null_mut(); needed as usize / size_of::<Handle>() + 16];
-        }
-        let count = (needed as usize / size_of::<Handle>()).min(handles.len());
-        for &m in &handles[..count] {
-            let mut name = [0u16; 260];
-            // SAFETY: a module of that process, a buffer of 260 words.
-            let n = unsafe { K32GetModuleBaseNameW(process.0, m, name.as_mut_ptr(), 260) } as usize;
-            let base = String::from_utf16_lossy(&name[..n]).to_ascii_lowercase();
-            if !(base.starts_with("lilyframe_jsbridge") || base.starts_with("liblilyframe_jsbridge")) {
-                continue;
-            }
-            let mut path = vec![0u16; 1024];
-            // SAFETY: as above, 1024 words.
-            let n = unsafe { K32GetModuleFileNameExW(process.0, m, path.as_mut_ptr(), 1024) } as usize;
-            let _ = writeln!(out, "p{pid}");
-            let _ = writeln!(out, "n{}", text(&path[..n]));
-        }
-    }
-}
-
 /// Whether a process is running (one Windows refuses to open is said to run: it is there).
 pub fn running(pid: u32) -> bool {
     #[link(name = "kernel32")]
@@ -497,12 +457,5 @@ mod tests {
         assert_eq!(instance_pid("pid_1234_luid_0x00000000_0x0000D1C2_phys_0"), Some(1234));
         assert_eq!(instance_pid("pid_77_luid_0x0_0x1_phys_0_eng_0_engtype_3D"), Some(77));
         assert_eq!(instance_pid("_Total"), None);
-    }
-
-    #[test]
-    fn modules_of_a_process_without_the_bridge_are_nothing() {
-        let mut out = String::new();
-        modules(&std::process::id().to_string(), &mut out);
-        assert_eq!(out, "");
     }
 }

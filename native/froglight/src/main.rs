@@ -514,6 +514,7 @@ fn froglet_world(
     script: &lilyframe_host::froglet::Script,
     site: Option<&str>,
     grants: &lilyframe_host::grants::Grants,
+    app: bool,
 ) -> Option<js::JsBridge> {
     if !grants.froglet_native {
         eprintln!(
@@ -541,7 +542,9 @@ fn froglet_world(
             // std.system (op 190): what runs on this computer, read only, for the page that was granted `system`. Its
             // settings live in the data folder under the library's own name. Granted after the top-level code ran: a
             // page asks from its start or its handlers.
-            if grants.system {
+            if grants.system && !app {
+                eprintln!("froglight: `system` is for an app (--app), not a site's page: the page does not read the machine");
+            } else if grants.system {
                 world.grant_system(&script.prefix);
                 eprintln!("froglet: the page may read the processes running on this computer (--grant system)");
             }
@@ -1963,7 +1966,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     };
     let froglet_page = froglet_script.is_some();
     let mut world = if let Some(script) = &froglet_script {
-        froglet_world(script, args.site.as_deref(), &grants)
+        froglet_world(script, args.site.as_deref(), &grants, args.app)
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
     } else {
@@ -4566,15 +4569,23 @@ mod tests {
         std::fs::copy(&lib, &path).unwrap();
         let site_text = site.to_string_lossy().into_owned();
         let none = lilyframe_host::grants::Grants::default();
-        assert!(super::froglet_world(&script, Some(&site_text), &none).is_none(), "ran without froglet-native");
+        assert!(super::froglet_world(&script, Some(&site_text), &none, true).is_none(), "ran without froglet-native");
         let granted = lilyframe_host::grants::Grants { froglet_native: true, ..Default::default() };
-        assert!(super::froglet_world(&script, None, &granted).is_none(), "ran without a site");
-        let world = super::froglet_world(&script, Some(&site_text), &granted);
-        assert!(world.is_some(), "the granted logic of a site did not run");
+        assert!(super::froglet_world(&script, None, &granted, true).is_none(), "ran without a site");
+        let world = super::froglet_world(&script, Some(&site_text), &granted, true);
+        assert!(world.as_ref().is_some_and(|w| !w.system_granted()), "the granted logic of a site did not run, or reads the machine");
         drop(world);
+        // `system` with `froglet-native`: the machine is read by an app (--app) only, never by a site's page.
+        let both = lilyframe_host::grants::Grants { froglet_native: true, system: true, ..Default::default() };
+        let page = super::froglet_world(&script, Some(&site_text), &both, false);
+        assert!(page.as_ref().is_some_and(|w| !w.system_granted()), "a site's page reads the machine");
+        drop(page);
+        let app = super::froglet_world(&script, Some(&site_text), &both, true);
+        assert!(app.as_ref().is_some_and(|w| w.system_granted()), "the app was not granted the machine");
+        drop(app);
         // `system` alone is not `froglet-native`: no logic runs, so nothing reads the processes.
         let system_only = lilyframe_host::grants::Grants { system: true, ..Default::default() };
-        assert!(super::froglet_world(&script, Some(&site_text), &system_only).is_none(), "ran with system alone");
+        assert!(super::froglet_world(&script, Some(&site_text), &system_only, true).is_none(), "ran with system alone");
         // The same library in a folder that holds what a server answered (an Electron window's spool, marked by its
         // INIT): not run, granted or not.
         let mirror = std::env::temp_dir().join(format!("froglight-froglet-mirror-{}", std::process::id()));
@@ -4583,11 +4594,11 @@ mod tests {
         std::fs::copy(&lib, &mirrored).unwrap();
         lilyframe_host::froglet::mark_mirror(&mirror);
         let mirror_text = mirror.to_string_lossy().into_owned();
-        assert!(super::froglet_world(&script, Some(&mirror_text), &granted).is_none(), "ran from a server's bytes");
+        assert!(super::froglet_world(&script, Some(&mirror_text), &granted, true).is_none(), "ran from a server's bytes");
         let _ = std::fs::remove_dir_all(&mirror);
         // A prefix that is no lower-case C identifier names no library, granted or not.
         let outside = lilyframe_host::froglet::Script { src: "../../logic.flet".into(), prefix: "Logic".into() };
-        assert!(super::froglet_world(&outside, Some(&site_text), &granted).is_none(), "an upper-case prefix");
+        assert!(super::froglet_world(&outside, Some(&site_text), &granted, true).is_none(), "an upper-case prefix");
         let _ = std::fs::remove_dir_all(&site);
     }
 

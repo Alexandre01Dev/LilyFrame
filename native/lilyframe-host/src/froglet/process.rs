@@ -16,9 +16,9 @@
 //! | `footprints` | pids | `[{pid, name, categories: [{category, dirty, clean, regions}]}]` (smaps; Windows: private bytes and GPU) |
 //! | `memory` | pids`;`gpu pids | `[{pid, footprint, gpu}]` (`gpu` null for a pid not in the second list) |
 //! | `counters` | pids | `[{pid, cpuNs, threads, diskRead, diskWritten, gpuNs}]` |
-//! | `bridge` | pids | `[{pid, path}]`: the JS bridge a process maps |
+//! | `bridge` | pids | `[{pid, path}]`: the JS bridge a process maps (Linux; none elsewhere: Windows lists modules only for a handle that may read memory) |
 //! | `machine` | | `{cpu, cores, memory, gpus: [name]}` |
-//! | `stats` | folder | `{"<file>": <its JSON>, …}`: the heap and window files a stats folder holds ([`STATS_FILES`]) |
+//! | `stats` | folder | `{"<file>": <its JSON>, …}`: the heap and window files of a folder an `environments` answer named, or this process's own environment ([`STATS_FILES`]); opened without following a link (`process_files.rs`) |
 //! | `running` | pid | `true` or `false` |
 //! | `clock` | | `{epochMs, offsetMinutes}` (the local time's offset from UTC) |
 //! | `settings.get` | name | the setting's text as it was put (not JSON-quoted), empty when none |
@@ -42,6 +42,10 @@ pub const MAX_ANSWER: usize = super::dom::MAX_DOM_TEXT;
 pub const MAX_SETTING: usize = 64 << 10;
 /// The most files read from a stats folder.
 pub const STATS_FILES: usize = 256;
+/// The most stats folders kept as named by `environments` answers.
+pub const STATS_FOLDERS: usize = 64;
+/// The largest file of /proc read (a process's smaps: a few MB for the largest).
+pub const MAX_PROC_FILE: u64 = 64 << 20;
 /// The largest stats file read.
 pub const MAX_STATS_FILE: usize = 1 << 20;
 /// The only variables of another process's environment ever answered: where unbound-electron's isolates write their
@@ -60,6 +64,9 @@ pub struct SystemAccess {
     /// Windows' table read last, by pid (memory and footprints are read from it).
     #[cfg(windows)]
     table: Vec<Row>,
+    /// The stats folders `stats` may read: those this process's own environment names, and those an `environments`
+    /// answer named (the values of [`ENVIRONMENT`]'s variables). No other folder, whatever the page asks.
+    folders: HashSet<String>,
 }
 
 impl SystemAccess {
@@ -78,6 +85,7 @@ impl SystemAccess {
             windows: super::process_windows::State::including_self(),
             #[cfg(windows)]
             table: Vec::new(),
+            folders: ENVIRONMENT.iter().filter_map(|v| std::env::var(v).ok()).filter(|f| !f.is_empty()).collect(),
         }
     }
 }
@@ -134,6 +142,11 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
             let mut found = Vec::new();
             for pid in pids(argument)? {
                 found.extend(environment(access, pid).into_iter().map(|(name, value)| (pid, name, value)));
+            }
+            for (_, _, folder) in &found {
+                if access.folders.len() < STATS_FOLDERS {
+                    access.folders.insert(folder.clone());
+                }
             }
             list(found, |out, (pid, name, value)| {
                 let _ = write!(out, "{{\"pid\":{pid},\"name\":{},\"value\":{}}}", quote(&name), quote(&value));
@@ -199,7 +212,12 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
                 list(gpus, |out, name| out.push_str(&quote(&name)))
             )
         }
-        "stats" => stats(argument)?,
+        "stats" => {
+            if !access.folders.contains(argument) {
+                return Err("std.system: stats reads only a folder a process's environment named (ask environments first)".into());
+            }
+            stats(argument)?
+        }
         "running" => {
             let pid = pids(argument)?;
             let [pid] = pid.as_slice() else {
@@ -212,11 +230,14 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
             format!("{{\"epochMs\":{ms},\"offsetMinutes\":{offset}}}")
         }
         "settings.get" => {
-            let file = setting(access, argument)?;
-            match std::fs::metadata(&file) {
-                Ok(m) if m.len() as usize > MAX_SETTING => return Err(format!("std.system: the setting '{argument}' is larger than {MAX_SETTING} bytes")),
-                Ok(_) => std::fs::read_to_string(&file).unwrap_or_default(),
-                Err(_) => String::new(),
+            let (folder, file) = setting(access, argument)?;
+            let Some(open) = super::process_files::Folder::open(&folder) else { return Ok(String::new()) };
+            match open.read(&file, MAX_SETTING as u64) {
+                super::process_files::Found::Missing => String::new(),
+                super::process_files::Found::Data(bytes) => String::from_utf8(bytes).map_err(|_| format!("std.system: the setting '{argument}' is not UTF-8"))?,
+                super::process_files::Found::Refused => {
+                    return Err(format!("std.system: the setting '{argument}' is not read (larger than {MAX_SETTING} bytes, or not a plain file)"));
+                }
             }
         }
         "settings.put" => {
@@ -224,12 +245,11 @@ pub fn operate(access: &mut SystemAccess, verb: &str, argument: &str) -> Result<
             if text.len() > MAX_SETTING {
                 return Err(format!("std.system: a setting holds {MAX_SETTING} bytes at most"));
             }
-            let file = setting(access, name)?;
-            let folder = file.parent().ok_or("std.system: no settings folder")?;
-            std::fs::create_dir_all(folder).map_err(|e| format!("std.system: the settings folder cannot be made: {e}"))?;
-            // (Written beside, then renamed: a setting is never left half written.)
-            let partial = folder.join(format!(".{name}.partial"));
-            std::fs::write(&partial, text).and_then(|_| std::fs::rename(&partial, &file)).map_err(|e| format!("std.system: the setting '{name}' cannot be written: {e}"))?;
+            let (folder, file) = setting(access, name)?;
+            std::fs::create_dir_all(&folder).map_err(|e| format!("std.system: the settings folder cannot be made: {e}"))?;
+            let open = super::process_files::Folder::open(&folder).ok_or("std.system: the settings folder is not a plain folder")?;
+            // (Written beside, then renamed: a setting is never left half written, never written through a link.)
+            open.write(&file, &format!(".{name}.partial"), text.as_bytes()).map_err(|e| format!("std.system: the setting '{name}' cannot be written: {e}"))?;
             "true".to_string()
         }
         other => return Err(format!("std.system: no verb '{}'", said(&other.chars().take(32).collect::<String>()))),
@@ -276,12 +296,13 @@ fn is_name(name: &str, max: usize) -> bool {
 }
 
 /// The file of the setting `name`: refused for a name that is not one, or without a settings folder.
-fn setting(access: &SystemAccess, name: &str) -> Result<PathBuf, String> {
+/// A setting's folder and its file's name there.
+fn setting(access: &SystemAccess, name: &str) -> Result<(PathBuf, String), String> {
     if !is_name(name, 32) || name.contains('_') {
         return Err(format!("std.system: '{}' is no setting's name (1 to 32 of a-z, 0-9 and -)", said(&name.chars().take(40).collect::<String>())));
     }
     let folder = access.settings.as_ref().ok_or("std.system: this host keeps no settings")?;
-    Ok(folder.join(format!("{name}.json")))
+    Ok((folder.clone(), format!("{name}.json")))
 }
 
 /// A list of pids: decimal numbers separated by commas, each from 1 to 2^31 - 1, at most [`MAX_PIDS`], none twice
@@ -322,23 +343,15 @@ pub fn stats(folder: &str) -> Result<String, String> {
     if folder.starts_with(r"\\") {
         return Err("std.system: a stats folder is on this machine's disks (no share, no device path)".into());
     }
-    let Ok(real) = std::fs::canonicalize(path) else { return Ok("{}".into()) };
-    if !real.is_dir() {
-        return Ok("{}".into());
-    }
-    let mut names: Vec<String> = std::fs::read_dir(&real)
-        .map(|entries| entries.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| is_stats_file(n)).collect())
-        .unwrap_or_default();
+    // (The folder opened without following a link; each file through it, without following one, bounded.)
+    let Some(open) = super::process_files::Folder::open(path) else { return Ok("{}".into()) };
+    let mut names: Vec<String> = open.names(path).into_iter().filter(|n| is_stats_file(n)).collect();
     names.sort();
     names.truncate(STATS_FILES);
     let mut out = String::from("{");
     for name in names {
-        let file = real.join(&name);
-        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
-        if !meta.is_file() || meta.len() as usize > MAX_STATS_FILE {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let super::process_files::Found::Data(bytes) = open.read(&name, MAX_STATS_FILE as u64) else { continue };
+        let Ok(text) = String::from_utf8(bytes) else { continue };
         if crate::json::parse(&text).is_none() {
             continue;
         }
@@ -620,24 +633,9 @@ fn bridge(access: &SystemAccess, pids: &[u32]) -> Vec<(u32, String)> {
     {
         linux::bridge(&access.proc_root, pids)
     }
-    #[cfg(windows)]
-    {
-        let _ = access;
-        let list: Vec<String> = pids.iter().map(u32::to_string).collect();
-        let mut text = String::new();
-        super::process_windows::modules(&list.join(","), &mut text);
-        let mut out = Vec::new();
-        let mut pid = None;
-        for line in text.lines() {
-            if let Some(p) = line.strip_prefix('p') {
-                pid = p.parse::<u32>().ok();
-            } else if let (Some(n), Some(p)) = (line.strip_prefix('n'), pid) {
-                out.push((p, n.to_string()));
-            }
-        }
-        out
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    // (Windows lists a process's modules only through a handle that may read its memory, PROCESS_VM_READ, which
+    // std.system never asks for: no bridge is said there. Nor on macOS.)
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         let _ = (access, pids);
         Vec::new()
@@ -650,7 +648,9 @@ fn machine(access: &SystemAccess) -> Vec<(String, String)> {
     let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        let info = std::fs::read_to_string(access.proc_root.join("cpuinfo")).unwrap_or_default();
+        let info = super::process_files::read_system(&access.proc_root.join("cpuinfo"), 1 << 20)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
         if let Some(name) = info.lines().find_map(|l| l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, v)| v.trim().to_string())) {
             out.push(("cpu".into(), name));
         }
@@ -725,7 +725,7 @@ pub mod linux {
         for part in parts {
             p.push(part);
         }
-        let bytes = std::fs::read(p).ok()?;
+        let bytes = super::super::process_files::read_system(&p, super::MAX_PROC_FILE)?;
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
@@ -1031,7 +1031,7 @@ pub mod linux {
         let Ok(entries) = std::fs::read_dir(&dir) else { return (0, 0, None) };
         let mut texts = Vec::new();
         for e in entries.flatten().take(65_536) {
-            if let Ok(bytes) = std::fs::read(e.path()) {
+            if let Some(bytes) = super::super::process_files::read_system(&e.path(), 1 << 16) {
                 let t = String::from_utf8_lossy(&bytes);
                 if t.contains("drm-client-id") {
                     texts.push(t.into_owned());
@@ -1458,6 +1458,40 @@ Private_Dirty:         8 kB
         assert_eq!(got.matches("-1.json").count(), STATS_FILES);
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(many);
+    }
+
+    /// A stats folder is read only when a process's environment named it (or this process's own): never one the page
+    /// names by itself, `/etc` or a home folder.
+    #[test]
+    fn stats_reads_only_a_folder_an_environment_named() {
+        let root = fake_proc("stats-named");
+        let mut access = SystemAccess::with(None, root.clone());
+        for asked in ["/etc", "/tmp/stats", "/tmp/heaps", "/"] {
+            let e = operate(&mut access, "stats", asked).unwrap_err();
+            assert!(e.contains("environment named"), "{asked}: {e}");
+        }
+        operate(&mut access, "environments", "100").unwrap();
+        assert_eq!(operate(&mut access, "stats", "/tmp/stats").unwrap(), stats("/tmp/stats").unwrap());
+        assert!(operate(&mut access, "stats", "/tmp/heaps").is_ok());
+        assert!(operate(&mut access, "stats", "/tmp/stats/").is_err(), "the very text an environment said");
+        assert!(operate(&mut access, "stats", "/etc").is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Windows: std.system opens a process for PROCESS_QUERY_LIMITED_INFORMATION only, never a right that reads or
+    /// changes its memory or its state (checked in the source, which this machine may not compile).
+    #[test]
+    fn windows_asks_for_no_right_beyond_limited_query() {
+        let source = include_str!("process_windows.rs");
+        let code: String = source.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        for right in ["PROCESS_VM_READ", "PROCESS_VM_WRITE", "PROCESS_VM_OPERATION", "PROCESS_QUERY_INFORMATION:", "PROCESS_ALL_ACCESS",
+            "PROCESS_TERMINATE", "PROCESS_SUSPEND_RESUME", "PROCESS_DUP_HANDLE", "PROCESS_CREATE_THREAD", "ReadProcessMemory",
+            "WriteProcessMemory", "TerminateProcess", "EnumProcessModules", "DebugActiveProcess", "0x1F0FFF", "0x0010", "0x0400"] {
+            assert!(!code.contains(right), "process_windows.rs uses {right}");
+        }
+        let opens: Vec<&str> = code.lines().filter(|l| l.contains("Open::new(")).collect();
+        assert!(!opens.is_empty() && opens.iter().all(|l| l.contains("Open::new(PROCESS_QUERY_LIMITED_INFORMATION,")), "{opens:?}");
+        assert_eq!(code.matches("OpenProcess(").count(), 2, "OpenProcess declared once and called once, in Open::new");
     }
 
     #[test]

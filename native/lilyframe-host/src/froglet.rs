@@ -69,6 +69,7 @@
 pub mod dom;
 /// std.system's host: what a page granted `system` reads of the machine (Scalpel).
 pub mod process;
+pub mod process_files;
 #[cfg(windows)]
 pub mod process_windows;
 

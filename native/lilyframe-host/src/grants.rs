@@ -26,7 +26,7 @@
 //! | `clipboard-write` | a script writes the clipboard during the user's gesture; the user's own copy (Ctrl+C) needs none |
 //! | `trusted-bytecode` | the content's precompiled QuickJS bytecode (a bundle's, the site's `.lily/bytecode`) is run; without it the sources are compiled (the bridge's own sealed code cache is another thing) |
 //! | `froglet-native` | the page's logic in Froglet (`<script type="application/froglet">`) runs from the native library its site was built with (`.lily/froglet`, `froglet.rs`); without it none of that logic runs. Native code is the user's to trust, never inferred from the library sitting beside the content (the host's alone: the JS bridge is not told) |
-//! | `system` | the page's Froglet logic reads the machine's processes, their memory and its own small settings (std.system, `froglet/process.rs`: Scalpel), read-only: it never starts, stops or changes another process. The host's alone, as `froglet-native` |
+//! | `system` | the page's Froglet logic reads the machine's processes, their memory and its own small settings (std.system, `froglet/process.rs`: Scalpel), read-only: it never starts, stops or changes another process. FrogLight's `--grant system` alone, for an app launched with `--app` (Scalpel): never a manifest's, never an embedder's declaration |
 //! | `open-external` | a page has the system open a web or mail address (`location`, `window.open`) without the user's gesture; with a gesture none is needed; only http, https and mailto ever (`external`) |
 //!
 //! The bridge's `net` (its own network) is declared the same way and stays the bridge's (`caps.rs`).
@@ -223,7 +223,9 @@ impl Grants {
                 TRUSTED_BYTECODE => g.trusted_bytecode = !off,
                 OPEN_EXTERNAL => g.open_external = !off,
                 FROGLET_NATIVE => g.froglet_native = !off,
-                SYSTEM => g.system = !off,
+                // (Reading the machine is FrogLight's `--grant system` alone, for the app launched with it: never a
+                // manifest's, approved or not.)
+                SYSTEM => {}
                 "net" => {
                     g.net = (!off).then(|| {
                         words[2..].iter().filter(|w| !w.split('=').next().unwrap_or("").eq_ignore_ascii_case("localNetwork")).cloned().collect()
@@ -436,7 +438,7 @@ pub fn declared(text: &str) -> Result<(Grants, String), String> {
             TRUSTED_BYTECODE => g.trusted_bytecode = flag(&words[2..])?,
             OPEN_EXTERNAL => g.open_external = flag(&words[2..])?,
             FROGLET_NATIVE => g.froglet_native = flag(&words[2..])?,
-            SYSTEM => g.system = flag(&words[2..])?,
+            SYSTEM => return Err("capabilities: `system` is granted by FrogLight's --grant alone, never declared".into()),
             "net" => {
                 g.net = if off {
                     None
@@ -620,8 +622,10 @@ mod tests {
         assert_eq!(g.bridge_lines(), "", "the bridge is not told");
         assert!(g.describe().iter().any(|d| d.contains("processes")));
         let base = std::env::temp_dir();
-        assert!(Grants::requested_by_manifest("capability system\n", &base).unwrap().system);
-        assert!(!Grants::requested_by_manifest("capability system\ncapability system off\n", &base).unwrap().system);
+        // (Never from a manifest, approved or not, nor from an embedder's declaration: the command line's alone.)
+        assert!(!Grants::requested_by_manifest("capability system\n", &base).unwrap().system);
+        assert!(!Grants::requested_by_manifest("capability froglet-native\ncapability system\n", &base).unwrap().system);
+        assert!(declared("capability system\n").is_err());
         let mut merged = Grants::parse_option("froglet-native").unwrap();
         merged.merge(&g);
         assert_eq!(merged.names(), vec![FROGLET_NATIVE, SYSTEM]);
