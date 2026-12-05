@@ -91,6 +91,8 @@ const CASES: &[(&str, &str)] = &[
          "0,2,6,10"),
         ("[...new Intl.Segmenter('en', { granularity: 'sentence' }).segment('One. Two? Three!')].map((s) => s.segment).join('|')",
          "One. |Two? |Three!"),
+        ("[...new Intl.Segmenter('en', { granularity: 'sentence' }).segment('Wait... What? Yes!! \"Done.\" Next')].map((s) => s.segment).join('|')",
+         "Wait... |What? |Yes!! |\"Done.\" |Next"),
         ("new Intl.Locale('en-latn-us', { region: 'GB' }).toString() + ' ' + new Intl.Locale('en-US').maximize().baseName + ' ' + Intl.getCanonicalLocales(['EN-us', 'en-GB']).join()",
          "en-Latn-GB en-Latn-US en-US,en-GB"),
         ("new Intl.DisplayNames('en', { type: 'currency' }).of('EUR') + '|' + new Intl.DisplayNames('en', { type: 'currency' }).of('JPY')",
