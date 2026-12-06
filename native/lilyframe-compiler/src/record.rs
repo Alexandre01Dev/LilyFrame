@@ -237,15 +237,7 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         // deviation (half its blur radius), floats in CSS pixels, then its colour, a u32 (straight 0xRRGGBBAA, currentcolor
         // resolved, faded as the text is).
         if let Some(shadow) = n.text_style.shadow.as_ref() {
-            add(prop::TEXT_SHADOW, &|b| {
-                b.u8(shadow.ops.len() as u8);
-                for op in &shadow.ops {
-                    b.f32(op.dx);
-                    b.f32(op.dy);
-                    b.f32(op.sigma);
-                    b.u32(op.rgba);
-                }
-            });
+            add(prop::TEXT_SHADOW, &|b| write_text_shadow(b, shadow));
         }
         // DECORATION_STYLE (43), after TEXT_SHADOW as the C# writes them.
         if n.text_style.decoration_style != 0 {
@@ -255,53 +247,12 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     if let Some(strut) = &n.strut {
         add(prop::STRUT, &|b| text_style(b, strut));
     }
-    let flags = if n.line_break { FLAG_LINE_BREAK } else { 0 }
-        | if n.selectable { FLAG_SELECTABLE } else { 0 }
-        | if n.fixed { FLAG_FIXED } else { 0 }
-        | if n.click { FLAG_CLICK } else { 0 }
-        | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 }
-        | if n.no_pointer { FLAG_NO_POINTER } else { 0 }
-        | if n.page_look { FLAG_PAGE_LOOK } else { 0 }
-        | if n.app_region == crate::node::APP_REGION_DRAG { FLAG_APP_REGION_DRAG } else { 0 }
-        | if n.app_region == crate::node::APP_REGION_NO_DRAG { FLAG_APP_REGION_NO_DRAG } else { 0 };
-    add(prop::FLAGS, &|b| b.u32(flags));
+    add(prop::FLAGS, &|b| b.u32(flags_of(n)));
     if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
-        add(prop::CURSOR, &|b| {
-            b.u8(n.cursor.keyword as u8);
-            b.i32(n.cursor.images.len() as i32);
-            for image in &n.cursor.images {
-                b.str(Some(&image.address));
-                b.f64(image.hotspot_x.unwrap_or(f64::NAN));
-                b.f64(image.hotspot_y.unwrap_or(f64::NAN));
-            }
-        });
+        add(prop::CURSOR, &|b| write_cursor(b, &n.cursor));
     }
     if let Some(field) = &n.field {
-        add(prop::FIELD, &|b| {
-            b.u8(field.kind as u8);
-            b.str(Some(&field.value));
-            b.str(Some(&field.placeholder));
-            b.str(field.name.as_deref());
-            b.u8((field.read_only as u8) | (field.disabled as u8) << 1 | (field.native_look as u8) << 2);
-            b.i32(field.max_length);
-            b.u32(field.value_rgba);
-            b.u32(field.placeholder_rgba);
-            b.u32(field.caret_rgba);
-            let focus = field.focus.as_ref();
-            b.u8(match focus {
-                None => 0,
-                Some(f) => {
-                    1 | if f.background.is_none() { 0 } else { 2 }
-                        | if f.border.is_none() { 0 } else { 4 }
-                        | if f.text.is_none() { 0 } else { 8 }
-                        | if f.outline { 16 } else { 0 }
-                }
-            });
-            b.u32(focus.and_then(|f| f.background).unwrap_or(0));
-            b.u32(focus.and_then(|f| f.border).unwrap_or(0));
-            b.u32(focus.and_then(|f| f.text).unwrap_or(0));
-            b.i32(field.leaf.and_then(|l| index.place_of(l)).unwrap_or(-1));
-        });
+        add(prop::FIELD, &|b| write_field(b, field, index));
     }
     if n.control != crate::node::Control::None {
         add(prop::CONTROL, &|b| b.u8(n.control as u8));
@@ -310,33 +261,13 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         add(prop::TAB_INDEX, &|b| b.i32(tab));
     }
     if let Some(outline) = &n.outline {
-        add(prop::OUTLINE, &|b| {
-            b.f64(outline.width);
-            b.f64(outline.offset);
-            b.u32(outline.rgba);
-            b.u8(outline.auto as u8);
-            b.u8(outline.line as u8);
-            b.u8(outline.sides.is_some() as u8);
-            if let Some(sides) = &outline.sides {
-                sides_of(b, sides);
-            }
-        });
+        add(prop::OUTLINE, &|b| write_outline(b, outline));
     }
     if let Some(grid) = &n.grid {
-        add(prop::GRID, &|b| {
-            for s in [&grid.columns, &grid.rows, &grid.areas, &grid.auto_columns, &grid.auto_rows] {
-                b.str(s.as_deref());
-            }
-        });
+        add(prop::GRID, &|b| write_grid(b, grid));
     }
     if let Some(place) = &n.grid_placement {
-        add(prop::GRID_PLACEMENT, &|b| {
-            for line in [&place.row_start, &place.row_end, &place.column_start, &place.column_end] {
-                b.u32(line.kind.0);
-                b.i32(line.integer);
-                b.str(line.name.as_deref());
-            }
-        });
+        add(prop::GRID_PLACEMENT, &|b| write_grid_placement(b, place));
     }
     if let Some(sides) = &n.border_sides {
         add(prop::BORDER_SIDES, &|b| sides_of(b, sides));
@@ -355,22 +286,10 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         add(prop::MASK, &|b| image(b, mask));
     }
     if n.radii_percent != Default::default() {
-        let pct = n.radii_percent;
-        add(prop::RADII_PERCENT, &|b| {
-            b.f64(pct.top_left);
-            b.f64(pct.top_right);
-            b.f64(pct.bottom_right);
-            b.f64(pct.bottom_left);
-        });
+        add(prop::RADII_PERCENT, &|b| write_corners(b, &n.radii_percent));
     }
     if n.radii_y_percent != Default::default() || n.radii_percent != Default::default() {
-        let pct = n.radii_y_percent;
-        add(prop::RADII_Y_PERCENT, &|b| {
-            b.f64(pct.top_left);
-            b.f64(pct.top_right);
-            b.f64(pct.bottom_right);
-            b.f64(pct.bottom_left);
-        });
+        add(prop::RADII_Y_PERCENT, &|b| write_corners(b, &n.radii_y_percent));
     }
     if n.hover_rgba != 0 {
         add(prop::HOVER, &|b| b.u32(n.hover_rgba));
@@ -400,21 +319,7 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         });
     }
     if let Some(video) = &n.media {
-        add(prop::MEDIA, &|b| {
-            b.str(video.address.as_deref());
-            b.u8((video.controls as u8) | (video.autoplay as u8) << 1 | (video.looping as u8) << 2 | (video.muted as u8) << 3);
-            // A second byte (format 13 too, read only when there): 1 its width the video's own, 2 its height, 4
-            // controlslist nofullscreen, 8 noplaybackrate, 16 disablepictureinpicture (what FrogLight sizes and draws the
-            // controls by, as the C# view does).
-            let token = |t: &str| video.controls_list.iter().any(|c| c == t);
-            b.u8(
-                (video.auto_width as u8)
-                    | (video.auto_height as u8) << 1
-                    | (token("nofullscreen") as u8) << 2
-                    | (token("noplaybackrate") as u8) << 3
-                    | (video.no_picture_in_picture as u8) << 4,
-            );
-        });
+        add(prop::MEDIA, &|b| write_media(b, video));
     }
     // A replaced element's natural size: the host measures its leaf by it.
     if let Some(&(width, height)) = n.natural.as_deref() {
@@ -425,24 +330,11 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     }
     // A slider's, progress bar's or meter's value and range, a colour well's colour.
     if let Some(g) = &n.gauge {
-        add(prop::GAUGE, &|b| {
-            for v in [g.value, g.min, g.max, g.low, g.high, g.optimum] {
-                b.f64(v);
-            }
-            b.u8(g.indeterminate as u8);
-            b.u32(g.rgba);
-        });
+        add(prop::GAUGE, &|b| write_gauge(b, g));
     }
     // A list box's, option's, checkbox's, radio button's or drop-down list's choice: chosen (checked), disabled, multiple, and the list's
     // text colour (format 9 for the toggles); any other disabled control's, its frame drawn at 0.3 opacity.
-    if n.disabled && n.control != crate::node::Control::None || matches!(
-        n.control,
-        crate::node::Control::ListBox
-            | crate::node::Control::ListOption
-            | crate::node::Control::Checkbox
-            | crate::node::Control::Radio
-            | crate::node::Control::Select
-    ) {
+    if has_choice(n) {
         add(prop::CHOICE, &|b| {
             b.u8((n.checked as u8) | (n.disabled as u8) << 1 | (n.multiple as u8) << 2);
             b.u32(n.list_text_rgba);
@@ -450,34 +342,7 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     }
     // An iframe's page and how it is shown (format 7): which strings and delays follow, its flags, then them.
     if let Some(f) = n.iframe.as_deref() {
-        add(prop::IFRAME, &|b| {
-            let strings = [&f.source, &f.file, &f.url, &f.srcdoc, &f.name, &f.title];
-            let mut present = 0u8;
-            for (i, s) in strings.iter().enumerate() {
-                if s.is_some() {
-                    present |= 1 << i;
-                }
-            }
-            present |= (f.suspend_after.is_some() as u8) << 6 | (f.unload_after.is_some() as u8) << 7;
-            b.u8(present);
-            // Flags: 1 scripts, 2 no scrolling, 4 lazy, 8 web view, 16 kept alive, 32 its sandbox read (always, from
-            // this compiler: a record without it is an older one, its origin unknown), 64 an opaque origin.
-            b.u8(
-                (f.scripts as u8)
-                    | (f.no_scrolling as u8) << 1
-                    | (f.lazy as u8) << 2
-                    | (f.webview as u8) << 3
-                    | (f.keep_alive as u8) << 4
-                    | (f.sandbox_known as u8) << 5
-                    | (f.opaque_origin as u8) << 6,
-            );
-            for s in strings.into_iter().flatten() {
-                b.str(Some(s));
-            }
-            for v in [f.suspend_after, f.unload_after].into_iter().flatten() {
-                b.f64(v);
-            }
-        });
+        add(prop::IFRAME, &|b| write_iframe(b, f));
     }
     // A radio button's group (format 9: checking it unchecks the others of the group), a label's for (a click on it
     // clicks that control).
@@ -491,25 +356,11 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     }
     // Its transitions (format 10): each a property, a duration and a delay in milliseconds, a timing function.
     if let Some(transitions) = n.motion.as_ref().and_then(|m| m.transitions.as_ref()).filter(|t| !t.is_empty()) {
-        add(prop::TRANSITIONS, &|b| {
-            b.i32(transitions.len() as i32);
-            for spec in transitions {
-                b.str(Some(&spec.property));
-                b.f64(spec.duration);
-                b.f64(spec.delay);
-                easing_of(b, &spec.easing);
-            }
-        });
+        add(prop::TRANSITIONS, &|b| write_transitions(b, transitions));
     }
     // Its transformation's functions, which a transition of it interpolates.
     if let Some(source) = n.transform_source.as_deref() {
-        add(prop::TRANSFORM_SOURCE, &|b| {
-            let numbers = source.encode();
-            b.i32(numbers.len() as i32);
-            for v in numbers {
-                b.f64(v);
-            }
-        });
+        add(prop::TRANSFORM_SOURCE, &|b| write_numbers(b, &source.encode()));
     }
     // Its visibility when it is not visible, as drawn and as computed (a transition of it runs while they differ).
     if n.visibility != [crate::node::VISIBLE; 2] {
@@ -536,29 +387,14 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     // fill-rule evenodd), a u16, how many lengths, then each length as two floats, pixels and a percentage of the border
     // box (a radius of percentage -1 is closest-side, -2 farthest-side), then for a path its SVG data in UTF-8 to the end.
     if let Some(clip) = n.clip_path.as_deref() {
-        add(prop::CLIP_PATH, &|b| {
-            b.u8(clip.kind);
-            b.u8(clip.even_odd as u8);
-            b.u16(clip.values.len() as u16);
-            for length in &clip.values {
-                b.f32(length.px as f32);
-                b.f32(length.percent as f32);
-            }
-            if let Some(path) = &clip.path {
-                b.bytes.extend_from_slice(path.as_bytes());
-            }
-        });
+        add(prop::CLIP_PATH, &|b| write_clip_path(b, clip));
     }
     // Its filter's colour functions (FILTER, 37): its layer's colour matrix, red's row, green's, blue's (weights of red,
     // green and blue, then the offset), twelve floats; its opacity() is in its group opacity.
     // With a blur or a drop shadow, its colour matrices multiplied (what a reader that predates FILTER_STEPS draws).
     if let Some(filter) = n.filter.as_ref() {
         if let Some(matrix) = filter.color_matrix() {
-            add(prop::FILTER, &|b| {
-                for f in matrix.0 {
-                    b.f32(f);
-                }
-            });
+            add(prop::FILTER, &|b| write_floats(b, &matrix.0));
         }
         // FILTER_STEPS (40), for a filter with a blur or a drop shadow only: a byte, how many steps, then each step left
         // to right, a byte its kind and then
@@ -587,23 +423,7 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     // straight 0xRRGGBBAA: thumb, track, thumb hovered, thumb held), then the thumb's corner radius and its inset from
     // the track's edges (floats, CSS pixels).
     if let Some(bar) = n.scrollbar.as_deref() {
-        use scrollbar_flag::*;
-        add(prop::SCROLLBAR, &|b| {
-            let colours = [(THUMB, bar.thumb), (TRACK, bar.track), (THUMB_HOVER, bar.thumb_hover), (THUMB_ACTIVE, bar.thumb_active)];
-            let mut flags = 0;
-            for (flag, on) in [(HIDDEN, bar.hidden), (THIN, bar.thin), (WEBKIT, bar.webkit)] {
-                flags |= if on { flag } else { 0 };
-            }
-            for (flag, colour) in colours {
-                flags |= if colour.is_some() { flag } else { 0 };
-            }
-            b.u8(flags);
-            for colour in colours.iter().filter_map(|c| c.1) {
-                b.u32(colour);
-            }
-            b.f32(bar.thumb_radius as f32);
-            b.f32(bar.thumb_inset as f32);
-        });
+        add(prop::SCROLLBAR, &|b| write_scrollbar(b, bar));
     }
     // MATH (49; 48 is DATE_INPUT on the unified branches), a MathML box's layout (document ABI 42: display: math, or an
     // mtable's inline table): a byte, its kind (LF_UI_MATH_*: 1 row, 2 token, 3 fraction, 4 sub, 5 sup, 6 subsup, 7 under,
@@ -614,9 +434,7 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         add(prop::MATH, &|b| {
             b.u8(math.kind.0 as u8);
             b.u16(math.flags as u16);
-            for &p in math.parameters() {
-                b.f32(p);
-            }
+            write_floats(b, math.parameters());
         });
     }
     // MULTICOL (51), a box's columns (document ABI 44): a u32 column count, a u32 of LF_UI_MULTICOL_* flags, the column
@@ -635,138 +453,27 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())
     {
-        add(prop::ANIMATIONS, &|b| {
-            b.u8(motion.animated_opacity.is_some() as u8);
-            if let Some(own) = motion.animated_opacity {
-                b.f64(own);
-            }
-            b.i32(animations.len() as i32);
-            for a in animations {
-                b.str(Some(&a.name));
-                b.f64(a.duration);
-                b.f64(a.delay);
-                b.f64(a.iterations);
-                b.u8(a.direction as u8);
-                b.u8(a.fill as u8);
-                b.u8(a.paused as u8);
-                b.u32(a.fields);
-                // The lengths its keyframes move (format 11).
-                let kinds = a.lengths.as_deref().unwrap_or(&[]);
-                b.i32(kinds.len() as i32);
-                for &kind in kinds {
-                    b.u8(kind);
-                }
-                b.i32(a.frames.len() as i32);
-                for k in &a.frames {
-                    b.f64(k.offset);
-                    b.u32(k.rgba);
-                    b.u32(k.border_rgba);
-                    b.u32(k.text_rgba);
-                    let m = &k.transform;
-                    for v in [m.a, m.b, m.c, m.d, m.e, m.f, m.ew, m.fw, m.eh, m.fh] {
-                        b.f64(v);
-                    }
-                    b.f64(k.opacity);
-                    easing_of(b, &k.easing);
-                    // Its lengths in the order of the length kinds (format 11), when it has them.
-                    let lengths = k.lengths.as_deref().unwrap_or(&[]);
-                    b.i32(lengths.len() as i32);
-                    for l in lengths {
-                        b.u32(l.unit.0);
-                        b.f64(l.value);
-                    }
-                    // Its font's size, line height and letter spacing (format 12), when it has one.
-                    b.u8(k.font.is_some() as u8);
-                    if let Some(font) = &k.font {
-                        b.f64(font.size);
-                        b.f64(font.line_height);
-                        b.f64(font.letter_spacing);
-                    }
-                }
-            }
-        });
+        add(prop::ANIMATIONS, &|b| write_animations(b, motion.animated_opacity, animations));
         if animations.iter().any(|a| a.frames.iter().any(|k| k.transform_source.is_some())) {
-            add(prop::ANIMATION_TRANSFORMS, &|b| {
-                b.i32(animations.len() as i32);
-                for a in animations {
-                    b.i32(a.frames.len() as i32);
-                    for k in &a.frames {
-                        let numbers = k.transform_source.as_deref().map(|t| t.encode()).unwrap_or_default();
-                        b.i32(numbers.len() as i32);
-                        for v in numbers {
-                            b.f64(v);
-                        }
-                    }
-                }
-            });
+            add(prop::ANIMATION_TRANSFORMS, &|b| write_animation_transforms(b, animations));
         }
         if animations.iter().any(|a| a.fields & crate::motion::field::SHADOW != 0) {
-            add(prop::ANIMATION_SHADOWS, &|b| {
-                b.i32(animations.len() as i32);
-                for a in animations {
-                    b.i32(a.frames.len() as i32);
-                    for k in &a.frames {
-                        let Some(shadows) = &k.shadows else {
-                            b.i32(-1);
-                            continue;
-                        };
-                        let count = shadows.len().min(255);
-                        b.i32(count as i32);
-                        for s in &shadows[..count] {
-                            shadow(b, s);
-                        }
-                    }
-                }
-            });
+            add(prop::ANIMATION_SHADOWS, &|b| write_animation_shadows(b, animations));
         }
         if animations.iter().any(|a| a.fields & crate::motion::field::VISIBILITY != 0) {
-            add(prop::ANIMATION_VISIBILITY, &|b| {
-                b.i32(animations.len() as i32);
-                for a in animations {
-                    b.i32(a.frames.len() as i32);
-                    for k in &a.frames {
-                        b.u8(k.visibility);
-                    }
-                }
-            });
+            add(prop::ANIMATION_VISIBILITY, &|b| write_animation_visibility(b, animations));
         }
     }
     // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
     if let Some(date) = n.date_input.as_deref() {
-        add(prop::DATE_INPUT, &|b| {
-            b.u8(crate::dates::date_type_code(&date.ty));
-            b.u8(date.read_only as u8);
-            b.str(Some(&date.value));
-            b.i32(date.fields.len() as i32);
-            for f in &date.fields {
-                b.u8(crate::dates::date_kind_code(f.kind));
-                b.i32(f.minimum);
-                b.i32(f.maximum);
-                b.i32(f.step);
-                b.i32(f.step_base);
-                b.u8(f.value.is_some() as u8);
-                b.i32(f.value.unwrap_or(0));
-                b.str(Some(&f.placeholder));
-                let symbols = f.symbols.as_deref().unwrap_or(&[]);
-                b.i32(symbols.len() as i32);
-                for symbol in symbols {
-                    b.str(Some(symbol));
-                }
-            }
-        });
+        add(prop::DATE_INPUT, &|b| write_date_input(b, date));
     }
     // BOX_SHADOW (50), an element's box-shadow (CSS Backgrounds 3 §7.1): a byte, how many shadows (255 at most), then each,
     // the first on top: its offsets x and y, its blur radius and its spread (doubles, CSS pixels), its colour (a u32,
     // straight 0xRRGGBBAA, currentcolor resolved) and a byte, 1 for an inset shadow. Outer ones are drawn under the box's
     // background, inset ones over it inside its padding box.
     if let Some(shadows) = n.shadows.as_ref().filter(|s| !s.is_empty()) {
-        add(prop::BOX_SHADOW, &|b| {
-            let count = shadows.len().min(255);
-            b.u8(count as u8);
-            for s in &shadows[..count] {
-                shadow(b, s);
-            }
-        });
+        add(prop::BOX_SHADOW, &|b| write_box_shadows(b, shadows));
     }
     let mut w = Writer::default();
     w.u16(props.len() as u16);
@@ -776,6 +483,365 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         w.raw(&bytes);
     }
     w.bytes
+}
+
+/// FLAGS: the node's FLAG_* bits.
+fn flags_of(n: &crate::node::Node) -> u32 {
+    let bit = |on: bool, flag: u32| if on { flag } else { 0 };
+    bit(n.line_break, FLAG_LINE_BREAK)
+        | bit(n.selectable, FLAG_SELECTABLE)
+        | bit(n.fixed, FLAG_FIXED)
+        | bit(n.click, FLAG_CLICK)
+        | bit(n.line_height_fixed, FLAG_LINE_HEIGHT_FIXED)
+        | bit(n.no_pointer, FLAG_NO_POINTER)
+        | bit(n.page_look, FLAG_PAGE_LOOK)
+        | bit(n.app_region == crate::node::APP_REGION_DRAG, FLAG_APP_REGION_DRAG)
+        | bit(n.app_region == crate::node::APP_REGION_NO_DRAG, FLAG_APP_REGION_NO_DRAG)
+}
+
+/// TEXT_SHADOW's body: how many shadows, then each (offset, standard deviation, colour).
+fn write_text_shadow(b: &mut Writer, shadow: &crate::filter::NodeFilter) {
+    b.u8(shadow.ops.len() as u8);
+    for op in &shadow.ops {
+        b.f32(op.dx);
+        b.f32(op.dy);
+        b.f32(op.sigma);
+        b.u32(op.rgba);
+    }
+}
+
+/// CURSOR's body: its keyword, then its images (address and hotspot each).
+fn write_cursor(b: &mut Writer, cursor: &crate::node::Cursor) {
+    b.u8(cursor.keyword as u8);
+    b.i32(cursor.images.len() as i32);
+    for image in &cursor.images {
+        b.str(Some(&image.address));
+        b.f64(image.hotspot_x.unwrap_or(f64::NAN));
+        b.f64(image.hotspot_y.unwrap_or(f64::NAN));
+    }
+}
+
+/// FIELD's body: an editable field's kind, value, placeholder, name, flags, colours, focus look and text leaf.
+fn write_field<P: Places + ?Sized>(b: &mut Writer, field: &crate::node::Field, index: &P) {
+    b.u8(field.kind as u8);
+    b.str(Some(&field.value));
+    b.str(Some(&field.placeholder));
+    b.str(field.name.as_deref());
+    b.u8((field.read_only as u8) | (field.disabled as u8) << 1 | (field.native_look as u8) << 2);
+    b.i32(field.max_length);
+    b.u32(field.value_rgba);
+    b.u32(field.placeholder_rgba);
+    b.u32(field.caret_rgba);
+    let focus = field.focus.as_ref();
+    b.u8(match focus {
+        None => 0,
+        Some(f) => {
+            1 | if f.background.is_none() { 0 } else { 2 }
+                | if f.border.is_none() { 0 } else { 4 }
+                | if f.text.is_none() { 0 } else { 8 }
+                | if f.outline { 16 } else { 0 }
+        }
+    });
+    b.u32(focus.and_then(|f| f.background).unwrap_or(0));
+    b.u32(focus.and_then(|f| f.border).unwrap_or(0));
+    b.u32(focus.and_then(|f| f.text).unwrap_or(0));
+    b.i32(field.leaf.and_then(|l| index.place_of(l)).unwrap_or(-1));
+}
+
+/// OUTLINE's body: width, offset, colour, auto, line, then its sides when it has them.
+fn write_outline(b: &mut Writer, outline: &crate::node::Outline) {
+    b.f64(outline.width);
+    b.f64(outline.offset);
+    b.u32(outline.rgba);
+    b.u8(outline.auto as u8);
+    b.u8(outline.line as u8);
+    b.u8(outline.sides.is_some() as u8);
+    if let Some(sides) = &outline.sides {
+        sides_of(b, sides);
+    }
+}
+
+/// GRID's body: its track lists and areas as strings.
+fn write_grid(b: &mut Writer, grid: &crate::node::Grid) {
+    for s in [&grid.columns, &grid.rows, &grid.areas, &grid.auto_columns, &grid.auto_rows] {
+        b.str(s.as_deref());
+    }
+}
+
+/// GRID_PLACEMENT's body: its four lines (kind, integer, name).
+fn write_grid_placement(b: &mut Writer, place: &crate::node::GridPlacement) {
+    for line in [&place.row_start, &place.row_end, &place.column_start, &place.column_end] {
+        b.u32(line.kind.0);
+        b.i32(line.integer);
+        b.str(line.name.as_deref());
+    }
+}
+
+/// RADII_PERCENT's and RADII_Y_PERCENT's body: the four corners from the top left, clockwise.
+fn write_corners(b: &mut Writer, pct: &crate::ui::UiCorners) {
+    b.f64(pct.top_left);
+    b.f64(pct.top_right);
+    b.f64(pct.bottom_right);
+    b.f64(pct.bottom_left);
+}
+
+/// MEDIA's body: a video's address, its playing flags, then its sizing and controls flags.
+fn write_media(b: &mut Writer, video: &crate::node::Media) {
+    b.str(video.address.as_deref());
+    b.u8((video.controls as u8) | (video.autoplay as u8) << 1 | (video.looping as u8) << 2 | (video.muted as u8) << 3);
+    // A second byte (format 13 too, read only when there): 1 its width the video's own, 2 its height, 4
+    // controlslist nofullscreen, 8 noplaybackrate, 16 disablepictureinpicture (what FrogLight sizes and draws the
+    // controls by, as the C# view does).
+    let token = |t: &str| video.controls_list.iter().any(|c| c == t);
+    b.u8(
+        (video.auto_width as u8)
+            | (video.auto_height as u8) << 1
+            | (token("nofullscreen") as u8) << 2
+            | (token("noplaybackrate") as u8) << 3
+            | (video.no_picture_in_picture as u8) << 4,
+    );
+}
+
+/// GAUGE's body: value, range and optimum, indeterminate, colour.
+fn write_gauge(b: &mut Writer, g: &crate::node::Gauge) {
+    for v in [g.value, g.min, g.max, g.low, g.high, g.optimum] {
+        b.f64(v);
+    }
+    b.u8(g.indeterminate as u8);
+    b.u32(g.rgba);
+}
+
+/// Whether a node has a CHOICE: a list box, option, checkbox, radio button or drop-down list, or any other disabled
+/// control.
+fn has_choice(n: &crate::node::Node) -> bool {
+    n.disabled && n.control != crate::node::Control::None
+        || matches!(
+            n.control,
+            crate::node::Control::ListBox
+                | crate::node::Control::ListOption
+                | crate::node::Control::Checkbox
+                | crate::node::Control::Radio
+                | crate::node::Control::Select
+        )
+}
+
+/// IFRAME's body: which strings and delays follow, its flags, then them.
+fn write_iframe(b: &mut Writer, f: &crate::node::Iframe) {
+    let strings = [&f.source, &f.file, &f.url, &f.srcdoc, &f.name, &f.title];
+    let mut present = 0u8;
+    for (i, s) in strings.iter().enumerate() {
+        if s.is_some() {
+            present |= 1 << i;
+        }
+    }
+    present |= (f.suspend_after.is_some() as u8) << 6 | (f.unload_after.is_some() as u8) << 7;
+    b.u8(present);
+    // Flags: 1 scripts, 2 no scrolling, 4 lazy, 8 web view, 16 kept alive, 32 its sandbox read (always, from
+    // this compiler: a record without it is an older one, its origin unknown), 64 an opaque origin.
+    b.u8(
+        (f.scripts as u8)
+            | (f.no_scrolling as u8) << 1
+            | (f.lazy as u8) << 2
+            | (f.webview as u8) << 3
+            | (f.keep_alive as u8) << 4
+            | (f.sandbox_known as u8) << 5
+            | (f.opaque_origin as u8) << 6,
+    );
+    for s in strings.into_iter().flatten() {
+        b.str(Some(s));
+    }
+    for v in [f.suspend_after, f.unload_after].into_iter().flatten() {
+        b.f64(v);
+    }
+}
+
+/// TRANSITIONS' body: how many, then each a property, a duration and a delay in milliseconds, a timing function.
+fn write_transitions(b: &mut Writer, transitions: &[crate::motion::TransitionSpec]) {
+    b.i32(transitions.len() as i32);
+    for spec in transitions {
+        b.str(Some(&spec.property));
+        b.f64(spec.duration);
+        b.f64(spec.delay);
+        easing_of(b, &spec.easing);
+    }
+}
+
+/// A list of numbers: how many (an i32), then each a double.
+fn write_numbers(b: &mut Writer, numbers: &[f64]) {
+    b.i32(numbers.len() as i32);
+    for &v in numbers {
+        b.f64(v);
+    }
+}
+
+/// CLIP_PATH's body: its kind, fill rule, lengths, then a path's data to the end.
+fn write_clip_path(b: &mut Writer, clip: &crate::clip_path::ClipPath) {
+    b.u8(clip.kind);
+    b.u8(clip.even_odd as u8);
+    b.u16(clip.values.len() as u16);
+    for length in &clip.values {
+        b.f32(length.px as f32);
+        b.f32(length.percent as f32);
+    }
+    if let Some(path) = &clip.path {
+        b.bytes.extend_from_slice(path.as_bytes());
+    }
+}
+
+/// Floats one after the other, no count.
+fn write_floats(b: &mut Writer, floats: &[f32]) {
+    for &f in floats {
+        b.f32(f);
+    }
+}
+
+/// SCROLLBAR's body: its flags, the colours they say follow, the thumb's radius and inset.
+fn write_scrollbar(b: &mut Writer, bar: &crate::computed::CompiledScrollbar) {
+    use scrollbar_flag::*;
+    let colours = [(THUMB, bar.thumb), (TRACK, bar.track), (THUMB_HOVER, bar.thumb_hover), (THUMB_ACTIVE, bar.thumb_active)];
+    let mut flags = 0;
+    for (flag, on) in [(HIDDEN, bar.hidden), (THIN, bar.thin), (WEBKIT, bar.webkit)] {
+        flags |= if on { flag } else { 0 };
+    }
+    for (flag, colour) in colours {
+        flags |= if colour.is_some() { flag } else { 0 };
+    }
+    b.u8(flags);
+    for colour in colours.iter().filter_map(|c| c.1) {
+        b.u32(colour);
+    }
+    b.f32(bar.thumb_radius as f32);
+    b.f32(bar.thumb_inset as f32);
+}
+
+/// ANIMATIONS' body: its own opacity when an animation moves it, then each animation and its keyframes.
+fn write_animations(b: &mut Writer, animated_opacity: Option<f64>, animations: &[crate::motion::Animation]) {
+    b.u8(animated_opacity.is_some() as u8);
+    if let Some(own) = animated_opacity {
+        b.f64(own);
+    }
+    b.i32(animations.len() as i32);
+    for a in animations {
+        b.str(Some(&a.name));
+        b.f64(a.duration);
+        b.f64(a.delay);
+        b.f64(a.iterations);
+        b.u8(a.direction as u8);
+        b.u8(a.fill as u8);
+        b.u8(a.paused as u8);
+        b.u32(a.fields);
+        // The lengths its keyframes move (format 11).
+        let kinds = a.lengths.as_deref().unwrap_or(&[]);
+        b.i32(kinds.len() as i32);
+        for &kind in kinds {
+            b.u8(kind);
+        }
+        b.i32(a.frames.len() as i32);
+        for k in &a.frames {
+            write_keyframe(b, k);
+        }
+    }
+}
+
+/// An animation's keyframe in ANIMATIONS: its offset, colours, transformation, opacity, easing, lengths and font.
+fn write_keyframe(b: &mut Writer, k: &crate::motion::Keyframe) {
+    b.f64(k.offset);
+    b.u32(k.rgba);
+    b.u32(k.border_rgba);
+    b.u32(k.text_rgba);
+    let m = &k.transform;
+    for v in [m.a, m.b, m.c, m.d, m.e, m.f, m.ew, m.fw, m.eh, m.fh] {
+        b.f64(v);
+    }
+    b.f64(k.opacity);
+    easing_of(b, &k.easing);
+    // Its lengths in the order of the length kinds (format 11), when it has them.
+    let lengths = k.lengths.as_deref().unwrap_or(&[]);
+    b.i32(lengths.len() as i32);
+    for l in lengths {
+        b.u32(l.unit.0);
+        b.f64(l.value);
+    }
+    // Its font's size, line height and letter spacing (format 12), when it has one.
+    b.u8(k.font.is_some() as u8);
+    if let Some(font) = &k.font {
+        b.f64(font.size);
+        b.f64(font.line_height);
+        b.f64(font.letter_spacing);
+    }
+}
+
+/// ANIMATION_TRANSFORMS' body: each animation's keyframes' transformation functions.
+fn write_animation_transforms(b: &mut Writer, animations: &[crate::motion::Animation]) {
+    b.i32(animations.len() as i32);
+    for a in animations {
+        b.i32(a.frames.len() as i32);
+        for k in &a.frames {
+            write_numbers(b, &k.transform_source.as_deref().map(|t| t.encode()).unwrap_or_default());
+        }
+    }
+}
+
+/// ANIMATION_SHADOWS' body: each animation's keyframes' shadows (-1 for none).
+fn write_animation_shadows(b: &mut Writer, animations: &[crate::motion::Animation]) {
+    b.i32(animations.len() as i32);
+    for a in animations {
+        b.i32(a.frames.len() as i32);
+        for k in &a.frames {
+            let Some(shadows) = &k.shadows else {
+                b.i32(-1);
+                continue;
+            };
+            let count = shadows.len().min(255);
+            b.i32(count as i32);
+            for s in &shadows[..count] {
+                shadow(b, s);
+            }
+        }
+    }
+}
+
+/// ANIMATION_VISIBILITY's body: each animation's keyframes' visibility.
+fn write_animation_visibility(b: &mut Writer, animations: &[crate::motion::Animation]) {
+    b.i32(animations.len() as i32);
+    for a in animations {
+        b.i32(a.frames.len() as i32);
+        for k in &a.frames {
+            b.u8(k.visibility);
+        }
+    }
+}
+
+/// DATE_INPUT's body: its type, read-only, value, then each field's kind, range, step, value, placeholder and symbols.
+fn write_date_input(b: &mut Writer, date: &crate::dates::DateInput) {
+    b.u8(crate::dates::date_type_code(&date.ty));
+    b.u8(date.read_only as u8);
+    b.str(Some(&date.value));
+    b.i32(date.fields.len() as i32);
+    for f in &date.fields {
+        b.u8(crate::dates::date_kind_code(f.kind));
+        b.i32(f.minimum);
+        b.i32(f.maximum);
+        b.i32(f.step);
+        b.i32(f.step_base);
+        b.u8(f.value.is_some() as u8);
+        b.i32(f.value.unwrap_or(0));
+        b.str(Some(&f.placeholder));
+        let symbols = f.symbols.as_deref().unwrap_or(&[]);
+        b.i32(symbols.len() as i32);
+        for symbol in symbols {
+            b.str(Some(symbol));
+        }
+    }
+}
+
+/// BOX_SHADOW's body: how many shadows (255 at most), then each.
+fn write_box_shadows(b: &mut Writer, shadows: &[crate::node::Shadow]) {
+    let count = shadows.len().min(255);
+    b.u8(count as u8);
+    for s in &shadows[..count] {
+        shadow(b, s);
+    }
 }
 
 /// A timing function: 0 linear (its points: input, output), 1 cubic-bezier (x1 y1 x2 y2), 2 steps (count, position).
@@ -1061,6 +1127,29 @@ pub fn read_nodes(body: &[u8]) -> Vec<(i32, Vec<(u16, Vec<u8>)>)> {
     out
 }
 
+/// Two style records of one length: the fields whose bytes differ, each with both its byte runs, in field order.
+fn style_differences(p: &[u8], q: &[u8]) -> String {
+    let fields = crate::ui::STYLE_FIELDS;
+    let mut seen: Vec<usize> = Vec::new();
+    for j in 0..p.len() {
+        if p[j] != q[j] {
+            let f = fields.iter().rposition(|f| f.1 <= j).unwrap();
+            if !seen.contains(&f) {
+                seen.push(f);
+            }
+        }
+    }
+    let detail: Vec<String> = seen
+        .iter()
+        .map(|&f| {
+            let start = fields[f].1;
+            let end = fields.get(f + 1).map_or(p.len(), |n| n.1);
+            format!("{} {:02x?} vs {:02x?}", fields[f].0, &p[start..end], &q[start..end])
+        })
+        .collect();
+    detail.join("; ")
+}
+
 /// What differs between two NODE section bodies, node by node (a style field by its name), at most `max` lines.
 pub fn describe_differences(ours: &[u8], theirs: &[u8], max: usize) -> Vec<String> {
     let (a, b) = (read_nodes(ours), read_nodes(theirs));
@@ -1091,25 +1180,7 @@ pub fn describe_differences(ours: &[u8], theirs: &[u8], max: usize) -> Vec<Strin
                 continue;
             }
             if p.0 == prop::STYLE && p.1.len() == q.1.len() {
-                let fields = crate::ui::STYLE_FIELDS;
-                let mut seen: Vec<usize> = Vec::new();
-                for j in 0..p.1.len() {
-                    if p.1[j] != q.1[j] {
-                        let f = fields.iter().rposition(|f| f.1 <= j).unwrap();
-                        if !seen.contains(&f) {
-                            seen.push(f);
-                        }
-                    }
-                }
-                let detail: Vec<String> = seen
-                    .iter()
-                    .map(|&f| {
-                        let start = fields[f].1;
-                        let end = fields.get(f + 1).map_or(p.1.len(), |n| n.1);
-                        format!("{} {:02x?} vs {:02x?}", fields[f].0, &p.1[start..end], &q.1[start..end])
-                    })
-                    .collect();
-                lines.push(format!("node {k} {name}: style {}", detail.join("; ")));
+                lines.push(format!("node {k} {name}: style {}", style_differences(&p.1, &q.1)));
             } else {
                 lines.push(format!("node {k} {name}: prop {} {:?} here, {:?} in C#", p.0, String::from_utf8_lossy(&p.1), String::from_utf8_lossy(&q.1)));
             }
