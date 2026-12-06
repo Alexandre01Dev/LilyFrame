@@ -507,11 +507,14 @@ mod tests {
         state.processes(&mut out);
         // This process is left out, as the PowerShell left out its own; the system is there.
         let me = std::process::id().to_string();
+        // The eleven fields `processes` names: the private working set (since d1ce8375) between the private bytes and
+        // the threads, the name ninth.
         let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split('\t').collect()).collect();
         assert!(rows.len() > 5);
-        assert!(rows.iter().all(|r| r.len() == 10));
+        assert!(rows.iter().all(|r| r.len() == 11), "{:?}", rows.iter().find(|r| r.len() != 11));
+        assert!(rows.iter().all(|r| r[6].parse::<i64>().is_ok_and(|v| v >= -1)), "the private working set, or -1");
         assert!(!rows.iter().any(|r| r[0] == me));
-        assert!(rows.iter().any(|r| r[0] == "4" && r[7] == "System"));
+        assert!(rows.iter().any(|r| r[0] == "4" && r[8] == "System"));
         // A second read takes the identities it kept: the same lines for the processes that stayed.
         let mut again = String::new();
         state.processes(&mut again);
