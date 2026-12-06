@@ -1401,6 +1401,21 @@ impl Boxes<'_> {
         self.from(self.after(node))
     }
 
+    /// The box after `node`'s subtree in a walk of `root`'s: its next sibling, or its nearest ancestor's below `root`;
+    /// none when the walk is over.
+    pub(crate) fn after_subtree(&self, mut node: u32, root: u32) -> Option<u32> {
+        loop {
+            if let Some(sibling) = self.next_sibling(node) {
+                return Some(sibling);
+            }
+            let parent = self.parent(node)?;
+            if parent == root {
+                return None;
+            }
+            node = parent;
+        }
+    }
+
     /// The nearest ancestor with a box (the root has one, as the layout lays it out).
     pub(crate) fn parent(&self, node: u32) -> Option<u32> {
         let mut parent = self.node(node)?.parent?;
@@ -2568,30 +2583,8 @@ impl UiDocument {
                 continue;
             };
             validate_tree_links(&self.slots, root, slot, node).map_err(Failure::of)?;
-            // L5: a measured node must be a leaf. Adding a child touches the parent, so this sees it.
             let style = &self.styles[slot as usize];
-            let measured_parent = style.is_measured() && node.first_child.is_some();
-            let in_range = |style: &TextStyle| {
-                style.is_valid()
-                    && style.font_size <= MAX_COORDINATE
-                    && style.line_height_value() <= MAX_COORDINATE
-                    && style.letter_spacing.abs() <= MAX_COORDINATE
-            };
-            let text_valid = style
-                .text
-                .is_none_or(|text| style.content.is_none() && in_range(&text.style))
-                && style.strut.is_none_or(|strut| strut.font == 0 || in_range(&strut.style))
-                // A break is a leaf with nothing else in it.
-                && (!style.line_break
-                    || (style.text.is_none() && style.content.is_none() && node.first_child.is_none()));
-            if measured_parent
-                || !flex::valid_style(&style.layout)
-                || style.multicol.is_some_and(|multicol| !multicol.is_valid())
-                || !style.radii.is_valid()
-                || !style.radii_y.is_valid()
-                || style.access & !access::ALL != 0
-                || !text_valid
-            {
+            if !staged_style_valid(style, &node) {
                 return Err(Failure {
                     error: RetainedError::InvalidStyle,
                     operation: None,
@@ -2764,27 +2757,32 @@ impl UiDocument {
                         }
                     }
                 }
-                None => {
-                    self.placement.pop();
-                    // A contents node's children took records of the box it is in: the next ones are after them.
-                    if top.contents
-                        && let Some(parent) = self.placement.last_mut()
-                    {
-                        parent.index = top.index;
-                    }
-                    let node = self.staged_node(top.slot)?;
-                    if !node.bounds.same_bits(top.bounds) || node.fixed_inside != top.fixed {
-                        let staged = self.node_mut(top.slot).map_err(Failure::of)?;
-                        staged.bounds = top.bounds;
-                        staged.fixed_inside = top.fixed;
-                    }
-                    let fixed = top.fixed || self.staged_fixed(top.slot);
-                    if let Some(parent) = self.placement.last_mut() {
-                        parent.bounds = parent.bounds.union(top.bounds);
-                        parent.fixed |= fixed;
-                    }
-                }
+                None => self.leave_placement(top)?,
             }
+        }
+        Ok(())
+    }
+
+    /// `place_tree` is done with the node on top of the placement stack (`top`, popped here): its bounds are stored,
+    /// and added to its parent's.
+    fn leave_placement(&mut self, top: Placement) -> Result<(), Failure> {
+        self.placement.pop();
+        // A contents node's children took records of the box it is in: the next ones are after them.
+        if top.contents
+            && let Some(parent) = self.placement.last_mut()
+        {
+            parent.index = top.index;
+        }
+        let node = self.staged_node(top.slot)?;
+        if !node.bounds.same_bits(top.bounds) || node.fixed_inside != top.fixed {
+            let staged = self.node_mut(top.slot).map_err(Failure::of)?;
+            staged.bounds = top.bounds;
+            staged.fixed_inside = top.fixed;
+        }
+        let fixed = top.fixed || self.staged_fixed(top.slot);
+        if let Some(parent) = self.placement.last_mut() {
+            parent.bounds = parent.bounds.union(top.bounds);
+            parent.fixed |= fixed;
         }
         Ok(())
     }
@@ -2963,25 +2961,7 @@ impl UiDocument {
         } else {
             laid_out.baseline
         };
-        // A scroll container keeps what its scrollable overflow needs: its end padding and its scrollbars.
-        let scroller = if layout.scroll_container() {
-            let bar = |flag: u8| {
-                if laid_out.flags & flag != 0 {
-                    layout.scrollbar_width as f32
-                } else {
-                    0.0
-                }
-            };
-            let padding = flex::pass::frame::physical_edges(laid_out.padding, frame);
-            [
-                padding.right as f32,
-                padding.bottom as f32,
-                bar(crate::flex::pass::VERTICAL_BAR),
-                bar(crate::flex::pass::HORIZONTAL_BAR),
-            ]
-        } else {
-            [0.0; 4]
-        };
+        let scroller = scroller_room(layout, &laid_out, frame);
         let node = self.staged_node(slot)?;
         if node.depth == depth
             && node.rect.is_some_and(|old| old.same_bits(rect))
@@ -3069,6 +3049,28 @@ impl UiDocument {
         }
     }
 
+    /// The counts of z-indexed, outlined and multi-column styles, following the committed slots the batch restyled
+    /// (those below `committed_len`).
+    fn recount_restyled(&mut self, committed_len: usize) {
+        for &slot in &self.restyled {
+            if (slot as usize) < committed_len {
+                let (old, new) = (
+                    self.committed_style(slot).z_index.is_some(),
+                    self.styles[slot as usize].z_index.is_some(),
+                );
+                // Saturating: a count that drifted stays a count (audit F4), `verify_consistency` recounts.
+                self.z_indexed = (self.z_indexed + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (self.committed_style(slot).outline, self.styles[slot as usize].outline);
+                self.outlined = (self.outlined + usize::from(new)).saturating_sub(usize::from(old));
+                let (old, new) = (
+                    multicol_container(self.committed_style(slot)),
+                    multicol_container(&self.styles[slot as usize]),
+                );
+                self.multicols = (self.multicols + usize::from(new)).saturating_sub(usize::from(old));
+            }
+        }
+    }
+
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
         if let Some(pending) = self.pending.take() {
@@ -3085,23 +3087,7 @@ impl UiDocument {
                     .count();
                 self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
-                for &slot in &self.restyled {
-                    if (slot as usize) < committed_len {
-                        let (old, new) = (
-                            self.committed_style(slot).z_index.is_some(),
-                            self.styles[slot as usize].z_index.is_some(),
-                        );
-                        // Saturating: a count that drifted stays a count (audit F4), `verify_consistency` recounts.
-                        self.z_indexed = (self.z_indexed + usize::from(new)).saturating_sub(usize::from(old));
-                        let (old, new) = (self.committed_style(slot).outline, self.styles[slot as usize].outline);
-                        self.outlined = (self.outlined + usize::from(new)).saturating_sub(usize::from(old));
-                        let (old, new) = (
-                            multicol_container(self.committed_style(slot)),
-                            multicol_container(&self.styles[slot as usize]),
-                        );
-                        self.multicols = (self.multicols + usize::from(new)).saturating_sub(usize::from(old));
-                    }
-                }
+                self.recount_restyled(committed_len);
                 // Room was reserved while staging: these copies allocate nothing.
                 self.texts.commit(committed_len);
                 self.labels.commit(committed_len);
@@ -3140,54 +3126,7 @@ impl UiDocument {
     /// committed document is unchanged and outputs are cleared.
     pub(crate) fn discard_staged(&mut self) {
         if self.staging {
-            // Whatever the staged pass cached for an invalidated node describes the staged tree.
-            for &slot in &self.invalidated {
-                self.engine.invalidate(slot);
-            }
-            #[cfg(feature = "taffy")]
-            {
-                self.taffy.stale = true;
-            }
-            self.invalidated.clear();
-            let committed_len = self.committed_len;
-            for &slot in &self.touched {
-                if (slot as usize) < committed_len {
-                    self.slots[slot as usize] =
-                        self.slot_journal[self.marks[slot as usize].slot_at as usize];
-                }
-            }
-            for &slot in &self.restyled {
-                if (slot as usize) < committed_len {
-                    self.styles.restore(
-                        slot as usize,
-                        self.style_journal[self.marks[slot as usize].style_at as usize],
-                    );
-                }
-            }
-            self.forget_journal();
-            self.restyled.clear();
-            self.texts.discard(committed_len);
-            self.labels.discard(committed_len);
-            self.grids.discard(committed_len);
-            self.slots.truncate(committed_len);
-            self.styles.truncate(committed_len);
-            self.styles.settle();
-            #[cfg(test)]
-            if self.verify_commits {
-                self.verify_rolled_back();
-            }
-            self.staged_free.truncate(self.free_low_water);
-            // The staged list held the committed one at batch start, so its capacity suffices.
-            self.staged_free
-                .extend_from_slice(&self.free[self.free_low_water..]);
-            self.staged_root = self.root;
-            self.staged_live_count = self.live_count;
-            self.touched.clear();
-            self.staging = false;
-            #[cfg(test)]
-            if self.verify_commits {
-                self.verify_consistency();
-            }
+            self.roll_back_staged();
         }
         self.pending = None;
         self.inserted.clear();
@@ -3195,6 +3134,54 @@ impl UiDocument {
         self.placed = 0;
         #[cfg(test)]
         self.placed_log.clear();
+    }
+
+    /// `discard_staged`'s rollback of a batch being staged: the touched slots and restyled styles back from the
+    /// journal, what the batch added dropped, the free list and the root as committed.
+    fn roll_back_staged(&mut self) {
+        // Whatever the staged pass cached for an invalidated node describes the staged tree.
+        for &slot in &self.invalidated {
+            self.engine.invalidate(slot);
+        }
+        #[cfg(feature = "taffy")]
+        {
+            self.taffy.stale = true;
+        }
+        self.invalidated.clear();
+        let committed_len = self.committed_len;
+        for &slot in &self.touched {
+            if (slot as usize) < committed_len {
+                self.slots[slot as usize] = self.slot_journal[self.marks[slot as usize].slot_at as usize];
+            }
+        }
+        for &slot in &self.restyled {
+            if (slot as usize) < committed_len {
+                self.styles.restore(slot as usize, self.style_journal[self.marks[slot as usize].style_at as usize]);
+            }
+        }
+        self.forget_journal();
+        self.restyled.clear();
+        self.texts.discard(committed_len);
+        self.labels.discard(committed_len);
+        self.grids.discard(committed_len);
+        self.slots.truncate(committed_len);
+        self.styles.truncate(committed_len);
+        self.styles.settle();
+        #[cfg(test)]
+        if self.verify_commits {
+            self.verify_rolled_back();
+        }
+        self.staged_free.truncate(self.free_low_water);
+        // The staged list held the committed one at batch start, so its capacity suffices.
+        self.staged_free.extend_from_slice(&self.free[self.free_low_water..]);
+        self.staged_root = self.root;
+        self.staged_live_count = self.live_count;
+        self.touched.clear();
+        self.staging = false;
+        #[cfg(test)]
+        if self.verify_commits {
+            self.verify_consistency();
+        }
     }
 
     fn resolve_staged(
@@ -3274,6 +3261,23 @@ impl UiDocument {
         Ok(())
     }
 
+    /// The slot a new staged node takes: the last free one, else a new one at the end of the arena (room for it
+    /// reserved).
+    fn next_staged_slot(&mut self) -> Result<u32, RetainedError> {
+        if let Some(free_slot) = self.staged_free.last().copied() {
+            let slot = self.slots[free_slot as usize];
+            if slot.retired || slot.generation == u32::MAX {
+                return Err(RetainedError::GenerationExhausted);
+            }
+            return Ok(free_slot);
+        }
+        if self.slots.len() >= self.node_limit {
+            return Err(RetainedError::NodeLimit);
+        }
+        self.slots.try_reserve(1).map_err(|_| RetainedError::AllocationFailed)?;
+        Ok(self.slots.len() as u32)
+    }
+
     fn insert_staged(
         &mut self,
         parent: Option<u32>,
@@ -3303,21 +3307,7 @@ impl UiDocument {
             }
         }
 
-        let new_slot = if let Some(free_slot) = self.staged_free.last().copied() {
-            let slot = self.slots[free_slot as usize];
-            if slot.retired || slot.generation == u32::MAX {
-                return Err(RetainedError::GenerationExhausted);
-            }
-            free_slot
-        } else {
-            if self.slots.len() >= self.node_limit {
-                return Err(RetainedError::NodeLimit);
-            }
-            self.slots
-                .try_reserve(1)
-                .map_err(|_| RetainedError::AllocationFailed)?;
-            self.slots.len() as u32
-        };
+        let new_slot = self.next_staged_slot()?;
 
         let node = Node {
             parent,
@@ -3954,23 +3944,83 @@ impl Iterator for CommittedScene<'_> {
     }
 }
 
+/// What a scroll container keeps for its scrollable overflow, from its box as laid out in `frame`: its end padding
+/// (right, bottom) and its scrollbars (vertical, horizontal). Zeros for any other box.
+fn scroller_room(layout: &flex::Style, laid_out: &flex::pass::BoxRecord, frame: flex::pass::frame::Frame) -> [f32; 4] {
+    if !layout.scroll_container() {
+        return [0.0; 4];
+    }
+    let bar = |flag: u8| {
+        if laid_out.flags & flag != 0 {
+            layout.scrollbar_width as f32
+        } else {
+            0.0
+        }
+    };
+    let padding = flex::pass::frame::physical_edges(laid_out.padding, frame);
+    [
+        padding.right as f32,
+        padding.bottom as f32,
+        bar(crate::flex::pass::VERTICAL_BAR),
+        bar(crate::flex::pass::HORIZONTAL_BAR),
+    ]
+}
+
+/// Whether a touched node's style is valid for it: its layout, columns, radii and accessibility bits, its text and
+/// strut styles in range. L5: a measured node must be a leaf (adding a child touches the parent, so validation sees
+/// it); a break is a leaf with nothing else in it.
+fn staged_style_valid(style: &Style, node: &Node) -> bool {
+    let in_range = |style: &TextStyle| {
+        style.is_valid()
+            && style.font_size <= MAX_COORDINATE
+            && style.line_height_value() <= MAX_COORDINATE
+            && style.letter_spacing.abs() <= MAX_COORDINATE
+    };
+    let measured_parent = style.is_measured() && node.first_child.is_some();
+    let text_valid = style.text.is_none_or(|text| style.content.is_none() && in_range(&text.style))
+        && style.strut.is_none_or(|strut| strut.font == 0 || in_range(&strut.style))
+        && (!style.line_break || (style.text.is_none() && style.content.is_none() && node.first_child.is_none()));
+    !(measured_parent
+        || !flex::valid_style(&style.layout)
+        || style.multicol.is_some_and(|multicol| !multicol.is_valid())
+        || !style.radii.is_valid()
+        || !style.radii_y.is_valid()
+        || style.access & !access::ALL != 0
+        || !text_valid)
+}
+
 fn validate_tree_links(
     slots: &[Slot],
     root: u32,
     index: u32,
     node: Node,
 ) -> Result<(), RetainedError> {
+    validate_child_links(slots, index, node)?;
+    match node.parent {
+        Some(parent) => validate_sibling_links(slots, parent, index, node),
+        None if index != root || node.previous_sibling.is_some() || node.next_sibling.is_some() => {
+            Err(RetainedError::InvalidTree)
+        }
+        None => Ok(()),
+    }
+}
+
+/// The live node in slot `index`, else an invalid tree.
+fn linked_node(slots: &[Slot], index: u32) -> Result<Node, RetainedError> {
+    slots
+        .get(index as usize)
+        .and_then(|slot| slot.node)
+        .ok_or(RetainedError::InvalidTree)
+}
+
+/// `validate_tree_links` for a node's children: both ends or neither, each end a child of the node with nothing
+/// before (the first) or after it (the last).
+fn validate_child_links(slots: &[Slot], index: u32, node: Node) -> Result<(), RetainedError> {
     match (node.first_child, node.last_child) {
-        (None, None) => {}
+        (None, None) => Ok(()),
         (Some(first), Some(last)) => {
-            let first_node = slots
-                .get(first as usize)
-                .and_then(|slot| slot.node)
-                .ok_or(RetainedError::InvalidTree)?;
-            let last_node = slots
-                .get(last as usize)
-                .and_then(|slot| slot.node)
-                .ok_or(RetainedError::InvalidTree)?;
+            let first_node = linked_node(slots, first)?;
+            let last_node = linked_node(slots, last)?;
             if first_node.parent != Some(index)
                 || first_node.previous_sibling.is_some()
                 || last_node.parent != Some(index)
@@ -3978,38 +4028,30 @@ fn validate_tree_links(
             {
                 return Err(RetainedError::InvalidTree);
             }
+            Ok(())
         }
-        _ => return Err(RetainedError::InvalidTree),
+        _ => Err(RetainedError::InvalidTree),
     }
+}
 
-    if let Some(parent) = node.parent {
-        let parent_node = slots
-            .get(parent as usize)
-            .and_then(|slot| slot.node)
-            .ok_or(RetainedError::InvalidTree)?;
-        if let Some(previous) = node.previous_sibling {
-            let previous_node = slots
-                .get(previous as usize)
-                .and_then(|slot| slot.node)
-                .ok_or(RetainedError::InvalidTree)?;
-            if previous_node.parent != Some(parent) || previous_node.next_sibling != Some(index) {
-                return Err(RetainedError::InvalidTree);
-            }
-        } else if parent_node.first_child != Some(index) {
+/// `validate_tree_links` for a node with a parent: its siblings link back to it under the same parent, and without
+/// one before (after) it, it is its parent's first (last) child.
+fn validate_sibling_links(slots: &[Slot], parent: u32, index: u32, node: Node) -> Result<(), RetainedError> {
+    let parent_node = linked_node(slots, parent)?;
+    if let Some(previous) = node.previous_sibling {
+        let previous_node = linked_node(slots, previous)?;
+        if previous_node.parent != Some(parent) || previous_node.next_sibling != Some(index) {
             return Err(RetainedError::InvalidTree);
         }
-        if let Some(next) = node.next_sibling {
-            let next_node = slots
-                .get(next as usize)
-                .and_then(|slot| slot.node)
-                .ok_or(RetainedError::InvalidTree)?;
-            if next_node.parent != Some(parent) || next_node.previous_sibling != Some(index) {
-                return Err(RetainedError::InvalidTree);
-            }
-        } else if parent_node.last_child != Some(index) {
+    } else if parent_node.first_child != Some(index) {
+        return Err(RetainedError::InvalidTree);
+    }
+    if let Some(next) = node.next_sibling {
+        let next_node = linked_node(slots, next)?;
+        if next_node.parent != Some(parent) || next_node.previous_sibling != Some(index) {
             return Err(RetainedError::InvalidTree);
         }
-    } else if index != root || node.previous_sibling.is_some() || node.next_sibling.is_some() {
+    } else if parent_node.last_child != Some(index) {
         return Err(RetainedError::InvalidTree);
     }
     Ok(())
@@ -4133,32 +4175,7 @@ fn sticky_shift(
         right: if style.margin.right.is_auto() { 0.0 } else { margins.right },
         bottom: if style.margin.bottom.is_auto() { 0.0 } else { margins.bottom },
     };
-    let axis = |start: Option<f64>,
-                end: Option<f64>,
-                (low, length): (f64, f64),
-                (view_low, view_length): (f64, f64),
-                (block_low, block_length): (f64, f64),
-                (margin_low, margin_high): (f64, f64)| {
-        let mut shift = 0.0;
-        if let Some(inset) = end {
-            // Not past the view's end less the inset; no higher than its containing block's start.
-            let over = low + length - (view_low + view_length - inset);
-            let room = (low - margin_low - block_low).max(0.0);
-            if over > 0.0 {
-                shift -= over.min(room);
-            }
-        }
-        if let Some(inset) = start {
-            // Not before the view's start plus the inset; no lower than its containing block's end.
-            let under = view_low + inset - (low + shift);
-            let room = (block_low + block_length - (low + shift + length + margin_high)).max(0.0);
-            if under > 0.0 {
-                shift += under.min(room);
-            }
-        }
-        shift
-    };
-    let dx = axis(
+    let dx = sticky_axis_shift(
         style.inset.left.resolve(Some(block.width)),
         style.inset.right.resolve(Some(block.width)),
         (rect.x, rect.width),
@@ -4166,7 +4183,7 @@ fn sticky_shift(
         (block.x, block.width),
         (margins.left, margins.right),
     );
-    let dy = axis(
+    let dy = sticky_axis_shift(
         style.inset.top.resolve(Some(block.height)),
         style.inset.bottom.resolve(Some(block.height)),
         (rect.y, rect.height),
@@ -4175,6 +4192,36 @@ fn sticky_shift(
         (margins.top, margins.bottom),
     );
     (dx, dy)
+}
+
+/// `sticky_shift` along one axis: how far a sticky box (`low`, `length` along it) moves for its `start` and `end`
+/// insets within its view, without its margin box leaving its containing block.
+fn sticky_axis_shift(
+    start: Option<f64>,
+    end: Option<f64>,
+    (low, length): (f64, f64),
+    (view_low, view_length): (f64, f64),
+    (block_low, block_length): (f64, f64),
+    (margin_low, margin_high): (f64, f64),
+) -> f64 {
+    let mut shift = 0.0;
+    if let Some(inset) = end {
+        // Not past the view's end less the inset; no higher than its containing block's start.
+        let over = low + length - (view_low + view_length - inset);
+        let room = (low - margin_low - block_low).max(0.0);
+        if over > 0.0 {
+            shift -= over.min(room);
+        }
+    }
+    if let Some(inset) = start {
+        // Not before the view's start plus the inset; no lower than its containing block's end.
+        let under = view_low + inset - (low + shift);
+        let room = (block_low + block_length - (low + shift + length + margin_high)).max(0.0);
+        if under > 0.0 {
+            shift += under.min(room);
+        }
+    }
+    shift
 }
 
 fn committed_node(slots: &[Slot], epoch: u64, id: NodeId) -> Option<&Node> {
