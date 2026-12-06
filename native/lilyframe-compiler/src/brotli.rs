@@ -315,21 +315,7 @@ impl Prefix {
         // the stream is its bits reversed in the low bits of what `peek` gives.
         let mut root = vec![0u32; 1 << ROOT];
         if single.is_none() {
-            let (mut code, mut index) = (0u32, 0usize);
-            for len in 1..=ROOT as usize {
-                for _ in 0..count[len] {
-                    let reversed = code.reverse_bits() >> (32 - len);
-                    let entry = (symbols[index] as u32) << 4 | len as u32;
-                    let mut j = reversed as usize;
-                    while j < root.len() {
-                        root[j] = entry;
-                        j += 1 << len;
-                    }
-                    code += 1;
-                    index += 1;
-                }
-                code <<= 1;
-            }
+            fill_root(&mut root, &count, &symbols);
         }
         Ok(Prefix { count, symbols, single, root })
     }
@@ -359,35 +345,67 @@ impl Prefix {
     }
 }
 
+/// The lookup table of the codes of at most `ROOT` bits: each code's entry (its symbol, then its length in the low
+/// four bits) at every index whose low bits are the code reversed.
+fn fill_root(root: &mut [u32], count: &[u16; 16], symbols: &[u16]) {
+    let (mut code, mut index) = (0u32, 0usize);
+    for len in 1..=ROOT as usize {
+        for _ in 0..count[len] {
+            let reversed = code.reverse_bits() >> (32 - len);
+            let entry = (symbols[index] as u32) << 4 | len as u32;
+            let mut j = reversed as usize;
+            while j < root.len() {
+                root[j] = entry;
+                j += 1 << len;
+            }
+            code += 1;
+            index += 1;
+        }
+        code <<= 1;
+    }
+}
+
 /// A prefix code for an alphabet of `size` symbols (section 3.4 simple, 3.5 complex).
 fn read_prefix(bits: &mut Bits, size: usize) -> Result<Prefix> {
     let hskip = bits.read(2) as usize;
-    let mut lengths = vec![0u8; size];
     if hskip == 1 {
-        let count = bits.read(2) as usize + 1;
-        let mut width = 0;
-        while (1usize << width) < size {
-            width += 1;
-        }
-        let mut symbols = [0usize; 4];
-        for i in 0..count {
-            symbols[i] = bits.read(width) as usize;
-            if symbols[i] >= size || symbols[..i].contains(&symbols[i]) {
-                return Err("an invalid simple prefix code");
-            }
-        }
-        let code_lengths: &[u8] = match count {
-            1 => &[1],
-            2 => &[1, 1],
-            3 => &[1, 2, 2],
-            _ if bits.read(1) == 0 => &[2, 2, 2, 2],
-            _ => &[1, 2, 3, 3],
-        };
-        for i in 0..count {
-            lengths[symbols[i]] = code_lengths[i];
-        }
-        return Prefix::from_lengths(&lengths);
+        return read_simple_prefix(bits, size);
     }
+    let code_lengths = read_code_length_code(bits, hskip)?;
+    let lengths = read_code_lengths(bits, &code_lengths, size)?;
+    Prefix::from_lengths(&lengths)
+}
+
+/// A simple prefix code (section 3.4): one to four symbols and their lengths.
+fn read_simple_prefix(bits: &mut Bits, size: usize) -> Result<Prefix> {
+    let mut lengths = vec![0u8; size];
+    let count = bits.read(2) as usize + 1;
+    let mut width = 0;
+    while (1usize << width) < size {
+        width += 1;
+    }
+    let mut symbols = [0usize; 4];
+    for i in 0..count {
+        symbols[i] = bits.read(width) as usize;
+        if symbols[i] >= size || symbols[..i].contains(&symbols[i]) {
+            return Err("an invalid simple prefix code");
+        }
+    }
+    let code_lengths: &[u8] = match count {
+        1 => &[1],
+        2 => &[1, 1],
+        3 => &[1, 2, 2],
+        _ if bits.read(1) == 0 => &[2, 2, 2, 2],
+        _ => &[1, 2, 3, 3],
+    };
+    for i in 0..count {
+        lengths[symbols[i]] = code_lengths[i];
+    }
+    Prefix::from_lengths(&lengths)
+}
+
+/// A complex prefix code's code length code (section 3.5), its first `hskip` lengths skipped.
+fn read_code_length_code(bits: &mut Bits, hskip: usize) -> Result<Prefix> {
     let mut code_length_lengths = [0u8; 18];
     let mut space = 32i32;
     let mut used = 0;
@@ -407,7 +425,13 @@ fn read_prefix(bits: &mut Bits, size: usize) -> Result<Prefix> {
     if used != 1 && space != 0 {
         return Err("an invalid code length code");
     }
-    let code_lengths = Prefix::from_lengths(&code_length_lengths)?;
+    Prefix::from_lengths(&code_length_lengths)
+}
+
+/// A complex prefix code's code lengths for an alphabet of `size` symbols (section 3.5), read with `code_lengths`:
+/// lengths, and repeats of the previous non-zero length (16) or of zero (17).
+fn read_code_lengths(bits: &mut Bits, code_lengths: &Prefix, size: usize) -> Result<Vec<u8>> {
+    let mut lengths = vec![0u8; size];
     let (mut symbol, mut previous, mut repeat, mut repeat_length, mut space) = (0usize, 8u8, 0usize, 0u8, 32768i32);
     while symbol < size && space > 0 {
         let p = code_lengths.decode(bits)? as u8;
@@ -445,7 +469,7 @@ fn read_prefix(bits: &mut Bits, size: usize) -> Result<Prefix> {
     if space != 0 {
         return Err("an incomplete prefix code");
     }
-    Prefix::from_lengths(&lengths)
+    Ok(lengths)
 }
 
 /// VarLenUint8 (section 9.2): 0 to 255.
@@ -623,54 +647,18 @@ pub fn decompress(data: &[u8], limit: usize) -> Result<Vec<u8>> {
             n => n + 4,
         };
         if nibbles == 0 {
-            // Metadata: skipped.
-            if bits.read(1) != 0 {
-                return Err("a reserved bit set");
-            }
-            let skip_bytes = bits.read(2);
-            let mut skip = 0usize;
-            for i in 0..skip_bytes {
-                let b = bits.read(8) as usize;
-                if i + 1 == skip_bytes && skip_bytes > 1 && b == 0 {
-                    return Err("metadata length with a zero last byte");
-                }
-                skip |= b << (8 * i);
-            }
-            if skip_bytes > 0 {
-                skip += 1;
-            }
-            bits.align()?;
-            for _ in 0..skip {
-                bits.read(8);
-            }
-            if bits.past_end() {
-                return Err("truncated metadata");
-            }
+            skip_metadata(&mut bits)?;
             if last {
                 break;
             }
             continue;
         }
-        let mut length = 0usize;
-        for i in 0..nibbles {
-            let n = bits.read(4) as usize;
-            if i + 1 == nibbles && nibbles > 4 && n == 0 {
-                return Err("a meta-block length with a zero last nibble");
-            }
-            length |= n << (4 * i);
-        }
-        length += 1;
+        let length = meta_block_length(&mut bits, nibbles)?;
         if out.len() + length > limit {
             return Err("more output than allowed");
         }
         if !last && bits.read(1) == 1 {
-            bits.align()?;
-            for _ in 0..length {
-                out.push(bits.read(8) as u8);
-            }
-            if bits.past_end() {
-                return Err("a truncated uncompressed meta-block");
-            }
+            copy_uncompressed(&mut bits, &mut out, length)?;
             continue;
         }
         meta_block(&mut bits, &mut out, length, window, &mut distances)?;
@@ -685,6 +673,58 @@ pub fn decompress(data: &[u8], limit: usize) -> Result<Vec<u8>> {
         return Err("a truncated stream");
     }
     Ok(out)
+}
+
+/// A metadata meta-block (section 9.2) read past: its reserved bit, its length, its bytes.
+fn skip_metadata(bits: &mut Bits) -> Result<()> {
+    if bits.read(1) != 0 {
+        return Err("a reserved bit set");
+    }
+    let skip_bytes = bits.read(2);
+    let mut skip = 0usize;
+    for i in 0..skip_bytes {
+        let b = bits.read(8) as usize;
+        if i + 1 == skip_bytes && skip_bytes > 1 && b == 0 {
+            return Err("metadata length with a zero last byte");
+        }
+        skip |= b << (8 * i);
+    }
+    if skip_bytes > 0 {
+        skip += 1;
+    }
+    bits.align()?;
+    for _ in 0..skip {
+        bits.read(8);
+    }
+    if bits.past_end() {
+        return Err("truncated metadata");
+    }
+    Ok(())
+}
+
+/// MLEN (section 9.2): a meta-block's length in `nibbles` nibbles, plus one.
+fn meta_block_length(bits: &mut Bits, nibbles: u32) -> Result<usize> {
+    let mut length = 0usize;
+    for i in 0..nibbles {
+        let n = bits.read(4) as usize;
+        if i + 1 == nibbles && nibbles > 4 && n == 0 {
+            return Err("a meta-block length with a zero last nibble");
+        }
+        length |= n << (4 * i);
+    }
+    Ok(length + 1)
+}
+
+/// An uncompressed meta-block's `length` bytes, from the next byte boundary, appended to `out`.
+fn copy_uncompressed(bits: &mut Bits, out: &mut Vec<u8>, length: usize) -> Result<()> {
+    bits.align()?;
+    for _ in 0..length {
+        out.push(bits.read(8) as u8);
+    }
+    if bits.past_end() {
+        return Err("a truncated uncompressed meta-block");
+    }
+    Ok(())
 }
 
 /// A compressed meta-block of `length` bytes (section 9.2-9.3).
@@ -703,7 +743,6 @@ fn meta_block(bits: &mut Bits, out: &mut Vec<u8>, length: usize, window: usize, 
     let command_codes = (0..command_blocks.types).map(|_| read_prefix(bits, 704)).collect::<Result<Vec<_>>>()?;
     let distance_size = 16 + direct + (48 << postfix);
     let distance_codes = (0..distance_trees).map(|_| read_prefix(bits, distance_size)).collect::<Result<Vec<_>>>()?;
-    let postfix_mask = (1usize << postfix) - 1;
     let end = out.len() + length;
     while out.len() < end {
         if bits.at > bits.data.len() + 16 {
@@ -721,9 +760,7 @@ fn meta_block(bits: &mut Bits, out: &mut Vec<u8>, length: usize, window: usize, 
         }
         for _ in 0..insert {
             let literal_type = literal_blocks.next(bits)?;
-            let n = out.len();
-            let p1 = if n > 0 { out[n - 1] } else { 0 };
-            let p2 = if n > 1 { out[n - 2] } else { 0 };
+            let (p1, p2) = last_two(out);
             let tree = literal_map[64 * literal_type + context(modes[literal_type], p1, p2)] as usize;
             out.push(literal_codes[tree].decode(bits)? as u8);
         }
@@ -737,47 +774,11 @@ fn meta_block(bits: &mut Bits, out: &mut Vec<u8>, length: usize, window: usize, 
             let context = if copy > 4 { 3 } else { copy - 2 };
             let tree = distance_map[4 * distance_type + context] as usize;
             let code = distance_codes[tree].decode(bits)? as usize;
-            let distance = if code < 16 {
-                let (base, delta): (usize, isize) = match code {
-                    0..=3 => (distances[code], 0),
-                    4..=9 => (distances[0], [-1, 1, -2, 2, -3, 3][code - 4]),
-                    _ => (distances[1], [-1, 1, -2, 2, -3, 3][code - 10]),
-                };
-                let d = base as isize + delta;
-                if d <= 0 {
-                    return Err("a distance of zero or less");
-                }
-                d as usize
-            } else if code < 16 + direct {
-                code - 15
-            } else {
-                let c = code - direct - 16;
-                let ndistbits = 1 + (c >> (postfix + 1)) as u32;
-                let extra = bits.read(ndistbits) as usize;
-                let hcode = c >> postfix;
-                let lcode = c & postfix_mask;
-                let offset = ((2 + (hcode & 1)) << ndistbits) - 4;
-                ((offset + extra) << postfix) + lcode + direct + 1
-            };
-            (distance, code)
+            (distance_of(bits, code, distances, direct, postfix)?, code)
         };
         let max_distance = window.min(out.len());
         if distance > max_distance {
-            if !(4..=24).contains(&copy) {
-                return Err("a dictionary reference of a length it has not");
-            }
-            let word_id = distance - max_distance - 1;
-            let bits_of = NDBITS[copy];
-            let index = word_id & ((1usize << bits_of) - 1);
-            let transform_id = word_id >> bits_of;
-            if transform_id >= TRANSFORMS.len() {
-                return Err("a transform past the 121");
-            }
-            let start = DICTIONARY_OFFSETS[copy] + index * copy;
-            transform(&DICTIONARY[start..start + copy], transform_id, out);
-            if out.len() > end {
-                return Err("a dictionary word past the meta-block's end");
-            }
+            dictionary_word(out, distance - max_distance - 1, copy, end)?;
         } else {
             if out.len() + copy > end {
                 return Err("a copy past the meta-block's end");
@@ -792,6 +793,62 @@ fn meta_block(bits: &mut Bits, out: &mut Vec<u8>, length: usize, window: usize, 
                 distances[0] = distance;
             }
         }
+    }
+    Ok(())
+}
+
+/// The last two bytes written, the latest first (0 before the start): a literal's context.
+fn last_two(out: &[u8]) -> (u8, u8) {
+    let n = out.len();
+    let p1 = if n > 0 { out[n - 1] } else { 0 };
+    let p2 = if n > 1 { out[n - 2] } else { 0 };
+    (p1, p2)
+}
+
+/// The distance a distance `code` names (section 4): one of the last four distances or one near them (codes 0 to
+/// 15), a direct distance, or one with extra bits read from the stream.
+fn distance_of(bits: &mut Bits, code: usize, distances: &[usize; 4], direct: usize, postfix: u32) -> Result<usize> {
+    if code < 16 {
+        let (base, delta): (usize, isize) = match code {
+            0..=3 => (distances[code], 0),
+            4..=9 => (distances[0], [-1, 1, -2, 2, -3, 3][code - 4]),
+            _ => (distances[1], [-1, 1, -2, 2, -3, 3][code - 10]),
+        };
+        let d = base as isize + delta;
+        if d <= 0 {
+            return Err("a distance of zero or less");
+        }
+        Ok(d as usize)
+    } else if code < 16 + direct {
+        Ok(code - 15)
+    } else {
+        let postfix_mask = (1usize << postfix) - 1;
+        let c = code - direct - 16;
+        let ndistbits = 1 + (c >> (postfix + 1)) as u32;
+        let extra = bits.read(ndistbits) as usize;
+        let hcode = c >> postfix;
+        let lcode = c & postfix_mask;
+        let offset = ((2 + (hcode & 1)) << ndistbits) - 4;
+        Ok(((offset + extra) << postfix) + lcode + direct + 1)
+    }
+}
+
+/// A static dictionary reference (section 8): word `word_id` of `copy` bytes and its transform appended to `out`,
+/// which must not pass `end`.
+fn dictionary_word(out: &mut Vec<u8>, word_id: usize, copy: usize, end: usize) -> Result<()> {
+    if !(4..=24).contains(&copy) {
+        return Err("a dictionary reference of a length it has not");
+    }
+    let bits_of = NDBITS[copy];
+    let index = word_id & ((1usize << bits_of) - 1);
+    let transform_id = word_id >> bits_of;
+    if transform_id >= TRANSFORMS.len() {
+        return Err("a transform past the 121");
+    }
+    let start = DICTIONARY_OFFSETS[copy] + index * copy;
+    transform(&DICTIONARY[start..start + copy], transform_id, out);
+    if out.len() > end {
+        return Err("a dictionary word past the meta-block's end");
     }
     Ok(())
 }
