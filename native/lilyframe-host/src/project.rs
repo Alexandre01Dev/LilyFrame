@@ -11,11 +11,13 @@
 //!   manifest's `native <lib> <rid> <path>` lines name this platform's library.
 //!
 //! Both in one folder: the modules are `project.pad`'s, and a warning says so. A package listed under both names (new
-//! and old) is taken under the new one, with a warning. The project's `capability` and `blackbox` lines are read from
-//! `froglet.fletproj` only, which `project.pad` has no form for yet.
+//! and old) is taken under the new one, with a warning. An old name the registry turned into an alias of the new one
+//! stays an old name in `frog.lock`'s `requires`, but frog installs the package under the new name and links the two
+//! in the lock's `aliases`: its folder and its index entry are the new name's, in either layout. The project's
+//! `capability` and `blackbox` lines are read from `froglet.fletproj` only, which `project.pad` has no form for yet.
 
 use crate::json::Json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// A Froglet project's manifest in the line format, at its root and at each package's.
@@ -137,6 +139,15 @@ pub fn locked_requires(lock: &str) -> Option<BTreeSet<String>> {
         Json::Object(names) => Some(names.keys().cloned().collect()),
         _ => None,
     }
+}
+
+/// The old names a lock resolved through the registry's aliases, each with the `owner.name` package it stands for and
+/// is installed under (`frog.lock`'s `aliases`); none when the lock has no such field or cannot be read.
+pub fn locked_aliases(lock: &str) -> BTreeMap<String, String> {
+    let Some(Json::Object(pairs)) = crate::json::parse_limited(lock, 16).and_then(|l| l.get("aliases").cloned()) else {
+        return BTreeMap::new();
+    };
+    pairs.iter().filter_map(|(old, new)| Some((old.clone(), new.str()?.to_string()))).collect()
 }
 
 /// The folder of `owner`'s native library for `platform` in a project's `.frog/native/index.json` (what `frog
@@ -263,6 +274,9 @@ pub fn load_project(folder: &Path, available: &[&str]) -> ProjectModules {
     let text = std::fs::read_to_string(root.join(MANIFEST)).unwrap_or_default();
     let (blackbox, warnings) = blackbox(&text);
     let mut out = ProjectModules { project: Some(root.clone()), warnings, blackbox, ..ProjectModules::default() };
+    let lock_text = std::fs::read_to_string(root.join(LOCK)).ok();
+    // An old name resolved through an alias is installed under the name it stands for, in either layout.
+    let aliases = lock_text.as_deref().map(locked_aliases).unwrap_or_default();
     let (listed, source) = if pad {
         if root.join(MANIFEST).is_file() {
             out.warnings.push(format!(
@@ -271,7 +285,7 @@ pub fn load_project(folder: &Path, available: &[&str]) -> ProjectModules {
                 root.display()
             ));
         }
-        let lock = std::fs::read_to_string(root.join(LOCK)).ok().and_then(|t| locked_requires(&t));
+        let lock = lock_text.as_deref().and_then(locked_requires);
         if lock.is_none() {
             out.warnings.push(format!("{PAD} has no {LOCK} that can be read beside it: run frog install"));
         }
@@ -290,7 +304,8 @@ pub fn load_project(folder: &Path, available: &[&str]) -> ProjectModules {
         if let [new, old] = &names[..] {
             out.warnings.push(format!("{new} and {old} are both in {source}: {new} is used"));
         }
-        let folder = root.join(".frog").join("packages").join(name);
+        let installed_as = aliases.get(name).map_or(name, String::as_str);
+        let folder = root.join(".frog").join("packages").join(installed_as);
         if !folder.is_dir() {
             out.warnings.push(format!("{name} is in {source} but not installed: run frog install"));
             continue;
@@ -299,7 +314,7 @@ pub fn load_project(folder: &Path, available: &[&str]) -> ProjectModules {
         // manifest.
         let native = index
             .as_deref()
-            .and_then(|i| indexed_native_folder(&root, i, name, &platform))
+            .and_then(|i| indexed_native_folder(&root, i, installed_as, &platform))
             .or_else(|| {
                 let own = std::fs::read_to_string(folder.join(MANIFEST)).ok()?;
                 native_folder(&folder, &own, &platform)
@@ -593,6 +608,72 @@ mod tests {
         assert_eq!(loaded.get(JSBRIDGE).map(|m| m.listed_as.as_str()), Some("lilyframe_jsbridge"));
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&pad);
+    }
+
+    /// An old name the registry made an alias (`frogpkg admin alias lilyframe_jsbridge lilyframe.jsbridge`): frog keeps
+    /// it in `requires`, installs the package under the new name and links the two in `aliases`.
+    #[test]
+    fn an_aliased_old_name_is_found_where_frog_installed_it_under_the_new_name() {
+        let bridge = format!(".frog/packages/{JSBRIDGE}/native/{}/{}", platform(), library_file("lilyframe_jsbridge"));
+        let root = pad_project("aliased", &[], &[(JSBRIDGE, "lilyframe_jsbridge", &bridge)]);
+        std::fs::write(
+            root.join(LOCK),
+            format!(
+                "{{ \"formatVersion\": 1, \"requires\": {{ \"lilyframe_jsbridge\": \"^0.1.0\" }}, \
+                 \"packages\": {{}}, \"aliases\": {{ \"lilyframe_jsbridge\": \"{JSBRIDGE}\" }} }}"
+            ),
+        )
+        .unwrap();
+        shipped(&root, JSBRIDGE, "lilyframe_jsbridge");
+        let native = std::path::absolute(root.join(".frog/packages").join(JSBRIDGE).join("native").join(platform())).unwrap();
+        let loaded = load_project(&root, &[JSBRIDGE, WEBVIEW]);
+        let module = loaded.get(JSBRIDGE).expect("the bridge is on");
+        assert_eq!(module.listed_as, "lilyframe_jsbridge");
+        assert_eq!(module.native.as_deref(), Some(native.as_path()));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        // The line format with a lock beside it: the same.
+        std::fs::remove_file(root.join(PAD)).unwrap();
+        std::fs::write(root.join(MANIFEST), "dependency lilyframe_jsbridge ^0.1.0\n").unwrap();
+        let loaded = load_project(&root, &[JSBRIDGE]);
+        assert_eq!(loaded.get(JSBRIDGE).and_then(|m| m.native.clone()), Some(native));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_locks_aliases_are_its_old_names_with_the_packages_they_stand_for() {
+        let lock = r#"{ "requires": {}, "aliases": { "lilyframe_jsbridge": "lilyframe.jsbridge", "odd": 3 } }"#;
+        assert_eq!(locked_aliases(lock), BTreeMap::from([("lilyframe_jsbridge".to_string(), JSBRIDGE.to_string())]));
+        assert!(locked_aliases(r#"{ "requires": {} }"#).is_empty());
+        assert!(locked_aliases(r#"{ "aliases": [] }"#).is_empty());
+        assert!(locked_aliases("not json").is_empty());
+    }
+
+    /// Only a `native <lib> <platform> <path>` line names a library: not another platform's, nor a line of another word
+    /// or length that happens to have the platform third.
+    #[test]
+    fn only_this_platforms_native_lines_name_a_library() {
+        let root = temp("native-lines");
+        let platform = platform();
+        let dll = library_file("lilyframe_jsbridge");
+        std::fs::create_dir_all(root.join("native")).unwrap();
+        std::fs::write(root.join("native").join(&dll), b"").unwrap();
+        let path = format!("native/{dll}");
+        for text in [
+            format!("native lilyframe_jsbridge nowhere-x64 {path}\n"),
+            format!("upstream lilyframe_jsbridge {platform} {path}\n"),
+            format!("native lilyframe_jsbridge {platform} {path} extra\n"),
+            "native lilyframe_jsbridge\n".to_string(),
+        ] {
+            assert_eq!(native_folder(&root, &text, &platform), None, "{text}");
+        }
+        let line = format!("native lilyframe_jsbridge nowhere-x64 {path}\nnative lilyframe_jsbridge {platform} {path}\n");
+        assert_eq!(native_folder(&root, &line, &platform), Some(std::path::absolute(root.join("native")).unwrap()));
+        // `..` is refused even when it leads back into the package.
+        let back = root.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(root.join("..").join(&back).join(&path).is_file());
+        assert_eq!(native_folder(&root, &format!("native lilyframe_jsbridge {platform} ../{back}/{path}\n"), &platform), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// C4 for the index: a library the index places outside the package's own folder is not taken, nor one indexed for
