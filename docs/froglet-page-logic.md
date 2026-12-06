@@ -234,9 +234,9 @@ else `console`. FrogLight's `--channel <transport>` (else the variable `FROGLIGH
 | `none` | dropped |
 | `fetch:<url>` | `POST <url>` with `{"channel","payload"}` (JSON); the answer, `{"channel","payload"}` or `[[channel, payload]…]`, goes to the page as messages (`onMessage`, or `message(channel, payload)`), at its next pump |
 
-`fetch:` is how a tool's page talks to the tool that opened it: `pond view` serves Tadpole's API on 127.0.0.1 and
-opens the page with `--channel fetch:http://127.0.0.1:<port>/<token>/api/message`, the same page that, in a browser,
-names `fetch:api/message` beside itself. Natively it is bounded to that use:
+`fetch:` is how a tool's page talks to the tool that opened it: `pond view` serves Tadpole's API on 127.0.0.1, the
+page in a browser names `fetch:api/message` beside itself, and natively FrogLight is given
+`FROGLIGHT_CHANNEL=fetch:http://127.0.0.1:<port>/api/message`. Natively it is bounded to that use:
 
 - **This machine only, plain http.** The host is `127.0.0.1`, `[::1]` or `localhost`, written so: `localhost` is never
   looked up (127.0.0.1, then ::1); no other spelling of a loopback address (`127.1`, `2130706433`, `[::ffff:127.0.0.1]`),
@@ -255,12 +255,26 @@ names `fetch:api/message` beside itself. Natively it is bounded to that use:
   requests still waiting are dropped unsent.
 - **Why it is safe enough.** The logic is native code the user granted (`froglet-native`): it could open a socket
   itself. The bound is for what such a page is meant to do, and keeps a page that names `fetch:` from reaching
-  anything but this machine's servers. A token in the URL belongs in `FROGLIGHT_CHANNEL`, not on the command line,
-  which other users can read on some systems.
+  anything but this machine's servers.
+
+**A token.** A server that hands its page a secret keeps it out of every URL: the web build reads it from the
+`#token=` of the page's address and sends it in the header the script's `data-fetch-token` names (`X-Pond-Token` for
+`pond view`, as its embed protocol asks). A page read from a folder has no such address, so FrogLight takes the token
+from the variable `FROGLIGHT_FETCH_TOKEN` (an environment variable, not an argument, which other users can read in the
+process list on some systems) and every fetch request carries it in that header:
+
+- only when the page names a header, a letter then letters, digits and `-` (64 at most), as the web build checks it;
+- only a token of 1 to 512 visible ASCII characters (no space, no line break that would start another header);
+- a page that names a header while the host gives no token, or a token refused, is said on the standard error, and
+  its requests go without the header.
+
+```text
+FROGLIGHT_CHANNEL=fetch:http://127.0.0.1:52811/api/message FROGLIGHT_FETCH_TOKEN=3q2-7w… froglight --site dist --page tadpole.native.html --app --grant froglet-native
+```
 
 Tests: `froglet_fetch`'s unit tests (the URLs taken and refused, the page's attributes, the routes, the answers' JSON,
 a loopback server answering with each framing and with broken ones, a full queue, a transport bringing answers back
-for the pump).
+for the pump, the token's header named and checked, sent on the wire only when both sides agree).
 
 ## Running it
 

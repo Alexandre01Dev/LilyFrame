@@ -21,6 +21,11 @@
 //! [`MAX_BODY`] bytes and comes within [`TIMEOUT`]. What a request brings back waits in the transport until the page's
 //! next pump (`FrogletWorld::pump`), which the transport wakes the host's loop for: the page's logic only ever runs on
 //! the host's thread. A request that fails is a console error, as the web build's `console.error`.
+//!
+//! A token: the web build sends the `#token=` of the page's address in the header the script's `data-fetch-token` names
+//! (`X-Pond-Token` for `pond view`). A page read from a folder has no such address, so the host gives the token
+//! (FrogLight: the environment variable `FROGLIGHT_FETCH_TOKEN`, kept out of the process list); it goes in that header
+//! on every fetch request, which only ever reaches this machine.
 
 use crate::json::{self, Json};
 use std::collections::{HashMap, VecDeque};
@@ -132,6 +137,17 @@ fn printable(s: &str) -> String {
     s.chars().take(200).flat_map(char::escape_default).collect()
 }
 
+/// Whether `name` may name a header: a letter, then letters, digits and `-`, 64 at most (as the web build checks it).
+pub fn header_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty() && b.len() <= 64 && b[0].is_ascii_alphabetic() && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+}
+
+/// Whether `token` may go in a header: 1 to 512 visible ASCII characters (no space, no line break).
+pub fn header_value(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 512 && token.bytes().all(|b| (0x21..0x7f).contains(&b))
+}
+
 /// What a channel's sends become.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transport {
@@ -149,6 +165,8 @@ pub struct PageChannels {
     pub channel: Option<String>,
     /// (channel in lower case, transport), by the channel's name.
     pub routes: Vec<(String, String)>,
+    /// The header a fetch request carries the host's token in (`data-fetch-token`), when it is a header's name.
+    pub token_header: Option<String>,
 }
 
 /// The transports the page's Froglet script names (the one `<script type="application/froglet">` of the DOM's JSON);
@@ -178,6 +196,8 @@ pub fn page_channels(document: &str) -> PageChannels {
         let name = name.to_ascii_lowercase();
         if name == "data-channel" {
             page.channel = Some(value.to_string());
+        } else if name == "data-fetch-token" {
+            page.token_header = header_name(value).then(|| value.to_string());
         } else if let Some(channel) = name.strip_prefix("data-route-")
             && !channel.is_empty()
             && !value.is_empty()
@@ -196,10 +216,23 @@ pub struct Channels {
 }
 
 impl Channels {
-    /// The transports of `page`, the host's `channel` (FrogLight `--channel`) in place of its `data-channel` when given;
-    /// with what to tell the user (a transport refused, one the host does not have natively).
-    pub fn resolve(page: &PageChannels, channel: Option<&str>) -> (Channels, Vec<String>) {
+    /// The transports of `page`, the host's `channel` (FrogLight `--channel`) in place of its `data-channel` when given,
+    /// the host's `token` sent in the header the page names (`data-fetch-token`); with what to tell the user (a
+    /// transport refused, one the host does not have natively, a token missing or refused).
+    pub fn resolve(page: &PageChannels, channel: Option<&str>, token: Option<&str>) -> (Channels, Vec<String>) {
         let mut notes = Vec::new();
+        let header: Option<(String, String)> = match (&page.token_header, token) {
+            (Some(name), Some(t)) if header_value(t) => Some((name.clone(), t.to_string())),
+            (Some(_), Some(_)) => {
+                notes.push("froglet: the fetch token is not 1 to 512 visible ASCII characters; it is not sent".into());
+                None
+            }
+            (Some(name), None) => {
+                notes.push(format!("froglet: the page sends a token in {name}, and the host gives none (FROGLIGHT_FETCH_TOKEN)"));
+                None
+            }
+            (None, _) => None,
+        };
         let mut fetchers: HashMap<String, Fetcher> = HashMap::new();
         let mut transport = |spec: &str, notes: &mut Vec<String>| -> Transport {
             let spec = spec.trim();
@@ -209,7 +242,7 @@ impl Channels {
                 _ => match spec.strip_prefix("fetch:") {
                     Some(url) => match parse_endpoint(url) {
                         Ok(endpoint) => {
-                            fetchers.entry(url.to_string()).or_insert_with(|| Fetcher::new(endpoint));
+                            fetchers.entry(url.to_string()).or_insert_with(|| Fetcher::with_header(endpoint, header.clone()));
                             Transport::Fetch(url.to_string())
                         }
                         Err(why) => {
@@ -270,6 +303,8 @@ pub enum Arrival {
 /// One URL's transport: its threads, the requests they wait on, what they brought back.
 pub struct Fetcher {
     endpoint: Arc<Endpoint>,
+    /// A header every request carries (the host's token), its name and value checked.
+    header: Arc<Option<(String, String)>>,
     queue: Mutex<Option<SyncSender<String>>>,
     jobs: Arc<Mutex<Receiver<String>>>,
     threads: Mutex<usize>,
@@ -280,9 +315,17 @@ pub struct Fetcher {
 
 impl Fetcher {
     pub fn new(endpoint: Endpoint) -> Fetcher {
+        Fetcher::with_header(endpoint, None)
+    }
+
+    /// A transport whose requests all carry `header` (name, value) when [`header_name`] and [`header_value`] accept
+    /// it; one they refuse is not sent.
+    pub fn with_header(endpoint: Endpoint, header: Option<(String, String)>) -> Fetcher {
+        let header = header.filter(|(n, v)| header_name(n) && header_value(v));
         let (tx, rx) = sync_channel(MAX_QUEUED);
         Fetcher {
             endpoint: Arc::new(endpoint),
+            header: Arc::new(header),
             queue: Mutex::new(Some(tx)),
             jobs: Arc::new(Mutex::new(rx)),
             threads: Mutex::new(0),
@@ -306,11 +349,11 @@ impl Fetcher {
         }
         let mut threads = self.threads.lock().unwrap_or_else(|p| p.into_inner());
         if *threads < WORKERS {
-            let (endpoint, jobs, inbox, closed) =
-                (self.endpoint.clone(), self.jobs.clone(), self.inbox.clone(), self.closed.clone());
+            let (endpoint, header, jobs, inbox, closed) =
+                (self.endpoint.clone(), self.header.clone(), self.jobs.clone(), self.inbox.clone(), self.closed.clone());
             let started = std::thread::Builder::new()
                 .name("froglet-fetch".into())
-                .spawn(move || worker(&endpoint, &jobs, &inbox, &closed));
+                .spawn(move || worker(&endpoint, (*header).as_ref(), &jobs, &inbox, &closed));
             if started.is_ok() {
                 *threads += 1;
             } else if *threads == 0 {
@@ -337,14 +380,20 @@ impl Drop for Fetcher {
 
 /// A transport's thread: takes requests until the queue closes, puts what each brought back in the inbox and wakes
 /// the host's loop.
-fn worker(endpoint: &Endpoint, jobs: &Mutex<Receiver<String>>, inbox: &Mutex<VecDeque<Arrival>>, closed: &AtomicBool) {
+fn worker(
+    endpoint: &Endpoint,
+    header: Option<&(String, String)>,
+    jobs: &Mutex<Receiver<String>>,
+    inbox: &Mutex<VecDeque<Arrival>>,
+    closed: &AtomicBool,
+) {
     loop {
         let job = jobs.lock().unwrap_or_else(|p| p.into_inner()).recv();
         let Ok(body) = job else { return };
         if closed.load(Ordering::SeqCst) {
             continue;
         }
-        let arrivals = match post(endpoint, &body) {
+        let arrivals = match post_with(endpoint, header, &body) {
             Ok(answer) => read_answer(&answer),
             Err(why) => vec![Arrival::Error(format!(
                 "froglet: the fetch channel's request to http://{}{} failed: {why}",
@@ -390,6 +439,11 @@ pub fn read_answer(answer: &str) -> Vec<Arrival> {
 /// Posts `body` (JSON) to `endpoint` and gives the answer's body as text: whatever its status (the web build's fetch
 /// reads it too), not a redirect's target.
 pub fn post(endpoint: &Endpoint, body: &str) -> Result<String, String> {
+    post_with(endpoint, None, body)
+}
+
+/// [`post`], the request carrying `header` (name, value) when given: the caller checked both.
+pub fn post_with(endpoint: &Endpoint, header: Option<&(String, String)>, body: &str) -> Result<String, String> {
     let deadline = Instant::now() + TIMEOUT;
     let mut stream = None;
     let mut last = String::from("no address");
@@ -406,9 +460,10 @@ pub fn post(endpoint: &Endpoint, body: &str) -> Result<String, String> {
     let left = |deadline: Instant| deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
     stream.set_write_timeout(Some(left(deadline))).map_err(|e| e.to_string())?;
     let request = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
         endpoint.path,
         endpoint.host_header(),
+        header.map(|(n, v)| format!("{n}: {v}\r\n")).unwrap_or_default(),
         body.len()
     );
     stream.write_all(request.as_bytes()).and_then(|_| stream.write_all(body.as_bytes())).map_err(|e| e.to_string())?;
@@ -623,22 +678,23 @@ mod tests {
         let page = PageChannels {
             channel: Some("fetch:api/message".into()),
             routes: vec![("pond".into(), "post".into()), ("quiet".into(), "none".into()), ("log".into(), "console".into())],
+            token_header: None,
         };
-        let (c, notes) = Channels::resolve(&page, None);
+        let (c, notes) = Channels::resolve(&page, None, None);
         assert_eq!(c.transport("api"), &Transport::Default, "a relative URL natively: the host's default");
         assert!(notes.iter().any(|n| n.contains("not absolute")), "{notes:?}");
         assert!(notes.iter().any(|n| n.contains("'post'")), "{notes:?}");
         let url = "http://127.0.0.1:1/t/api/message";
-        let (c, _) = Channels::resolve(&page, Some(&format!("fetch:{url}")));
+        let (c, _) = Channels::resolve(&page, Some(&format!("fetch:{url}")), None);
         assert_eq!(c.transport("api"), &Transport::Fetch(url.into()), "the host's channel in place of the page's");
         assert_eq!(c.transport("anything"), &Transport::Fetch(url.into()));
         assert_eq!(c.transport("POND"), &Transport::Default, "a route, by its name in lower case");
         assert_eq!(c.transport("quiet"), &Transport::Drop);
         assert_eq!(c.transport("log"), &Transport::Default);
-        let (c, notes) = Channels::resolve(&PageChannels::default(), Some("fetch:http://example.com/x"));
+        let (c, notes) = Channels::resolve(&PageChannels::default(), Some("fetch:http://example.com/x"), None);
         assert_eq!(c.transport("api"), &Transport::Default, "a host that is not this machine's");
         assert_eq!(notes.len(), 1);
-        let (c, notes) = Channels::resolve(&PageChannels::default(), None);
+        let (c, notes) = Channels::resolve(&PageChannels::default(), None, None);
         assert_eq!((c.transport("x"), notes.len()), (&Transport::Default, 0), "console by default");
     }
 
@@ -762,7 +818,7 @@ mod tests {
         let (port, server) =
             serve_once(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len()).into_bytes());
         let url = format!("http://127.0.0.1:{port}/tok/api/message");
-        let (c, notes) = Channels::resolve(&PageChannels::default(), Some(&format!("fetch:{url}")));
+        let (c, notes) = Channels::resolve(&PageChannels::default(), Some(&format!("fetch:{url}")), None);
         assert!(notes.is_empty(), "{notes:?}");
         c.fetch(&url, "api", "{\"id\":1,\"op\":\"files\"}").unwrap();
         assert!(server.join().unwrap().ends_with(r#"{"channel":"api","payload":"{\"id\":1,\"op\":\"files\"}"}"#));
@@ -779,7 +835,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let url = format!("http://127.0.0.1:{port}/x");
-        let (c, _) = Channels::resolve(&PageChannels::default(), Some(&format!("fetch:{url}")));
+        let (c, _) = Channels::resolve(&PageChannels::default(), Some(&format!("fetch:{url}")), None);
         c.fetch(&url, "api", "{}").unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut got = Vec::new();
@@ -788,6 +844,56 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(matches!(got.as_slice(), [Arrival::Error(e)] if e.contains("failed")), "{got:?}");
+    }
+
+    #[test]
+    fn the_page_names_the_token_s_header_and_the_host_gives_the_token() {
+        let doc = r#"{"t":"script","a":{"type":"application/froglet","src":"t.fletx","data-fetch-token":"X-Pond-Token"}}"#;
+        assert_eq!(page_channels(doc).token_header.as_deref(), Some("X-Pond-Token"));
+        for bad in ["", "1X", "X Pond", "X-Pond-Token: x", "X\\r\\nEvil: 1", "X_Pond", "\u{e9}"] {
+            let doc = doc.replace("X-Pond-Token", bad);
+            assert_eq!(page_channels(&doc).token_header, None, "{bad:?} taken as a header's name");
+        }
+        assert!(header_name(&"a".repeat(64)) && !header_name(&"a".repeat(65)));
+        assert!(header_value("3q2-7wAAAAAAAAAAAAAAAA") && header_value(&"t".repeat(512)));
+        for bad in ["", "a b", "a\r\nX: 1", "a\tb", "\u{e9}", &"t".repeat(513)] {
+            assert!(!header_value(bad), "{bad:?} taken as a header's value");
+        }
+
+        let page = PageChannels { token_header: Some("X-Pond-Token".into()), ..PageChannels::default() };
+        let channel = "fetch:http://127.0.0.1:1/api/message";
+        let (_, notes) = Channels::resolve(&page, Some(channel), Some("3q2-7wAAAAAAAAAAAAAAAA"));
+        assert!(notes.is_empty(), "{notes:?}");
+        let (_, notes) = Channels::resolve(&page, Some(channel), None);
+        assert!(notes.iter().any(|n| n.contains("FROGLIGHT_FETCH_TOKEN")), "a token asked for and none given: {notes:?}");
+        let (_, notes) = Channels::resolve(&page, Some(channel), Some("a\r\nX-Evil: 1"));
+        assert!(notes.iter().any(|n| n.contains("not sent")), "{notes:?}");
+        let (_, notes) = Channels::resolve(&PageChannels::default(), Some(channel), Some("secret"));
+        assert!(notes.is_empty(), "a token the page does not ask for is simply not sent: {notes:?}");
+    }
+
+    /// What one request through a resolved transport looked like on the wire.
+    fn request_through(page: &PageChannels, token: Option<&str>) -> String {
+        let (port, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]".to_vec());
+        let url = format!("http://127.0.0.1:{port}/api/message");
+        let (c, _) = Channels::resolve(page, Some(&format!("fetch:{url}")), token);
+        c.fetch(&url, "api", "{}").unwrap();
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn the_token_goes_in_its_header_on_every_request() {
+        let page = PageChannels { token_header: Some("X-Pond-Token".into()), ..PageChannels::default() };
+        let request = request_through(&page, Some("3q2-7wAAAAAAAAAAAAAAAA"));
+        assert!(request.contains("\r\nX-Pond-Token: 3q2-7wAAAAAAAAAAAAAAAA\r\n"), "{request}");
+        assert!(request.ends_with("\r\n\r\n{\"channel\":\"api\",\"payload\":\"{}\"}"), "{request}");
+        let none = PageChannels::default();
+        for (page, token) in [(&page, None), (&page, Some("a\r\nX-Evil: 1")), (&none, Some("secret"))] {
+            let request = request_through(page, token);
+            assert!(!request.contains("X-Pond-Token") && !request.contains("secret") && !request.contains("X-Evil"), "{request}");
+        }
+        let f = Fetcher::with_header(at(1), Some(("Bad Name".into(), "v".into())));
+        assert!(f.header.is_none(), "a header the checks refuse is dropped");
     }
 
     #[test]

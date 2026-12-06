@@ -318,8 +318,8 @@ struct Args {
     site: Option<String>,
     /// `--channel <transport>` (else FROGLIGHT_CHANNEL): where a Froglet page's sends go, in place of its script's
     /// `data-channel` (lilyframe-host's froglet_fetch.rs): `fetch:http://127.0.0.1:<port>/<path>` for the server of
-    /// the tool that opened it. A secret in the URL (a token) belongs in the variable: a command line is readable by
-    /// other users on some systems.
+    /// the tool that opened it. Its token, when the page's `data-fetch-token` names a header for one, comes from the
+    /// variable FROGLIGHT_FETCH_TOKEN only: a command line is readable by other users on some systems.
     channel: Option<String>,
     /// `--app`: the site shown as an installed app (`lilyframe_host::open_app`): its manifest's display mode, and with a
     /// Window Controls Overlay its own title bar beside the window's buttons (`app::AppChrome`).
@@ -1969,10 +1969,13 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     let mut world = if let Some(script) = &froglet_script {
         // Where its sends go: its script's data-channel and data-route-* (as the web build's runtime reads them), the
         // host's --channel (else FROGLIGHT_CHANNEL) in place of the data-channel (a relative fetch: URL has no meaning
-        // for a page read from a folder).
+        // for a page read from a folder). The token its fetch requests carry, in the header its data-fetch-token names,
+        // comes from FROGLIGHT_FETCH_TOKEN: a page read from a folder has no #token= in its address, and an environment
+        // variable stays out of the process list.
         let page = dom.as_ref().map(|d| lilyframe_host::froglet_fetch::page_channels(&d.document)).unwrap_or_default();
         let channel = args.channel.clone().or_else(|| std::env::var("FROGLIGHT_CHANNEL").ok().filter(|c| !c.trim().is_empty()));
-        let (channels, notes) = lilyframe_host::froglet_fetch::Channels::resolve(&page, channel.as_deref());
+        let token = std::env::var("FROGLIGHT_FETCH_TOKEN").ok().filter(|t| !t.is_empty());
+        let (channels, notes) = lilyframe_host::froglet_fetch::Channels::resolve(&page, channel.as_deref(), token.as_deref());
         for note in notes {
             eprintln!("{note}");
         }
