@@ -20,17 +20,7 @@ pub fn logical_to_physical_in(property: &str, writing_mode: &str, direction: &st
     if named == property || matches!(writing_mode, "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb") {
         return named.to_string();
     }
-    let lr = writing_mode == "vertical-lr";
-    let sideways_lr = writing_mode == "sideways-lr";
-    let side = |horizontal: &str| -> &'static str {
-        match horizontal {
-            "left" => if sideways_lr { "bottom" } else { "top" },
-            "right" => if sideways_lr { "top" } else { "bottom" },
-            "top" => if lr || sideways_lr { "left" } else { "right" },
-            "bottom" => if lr || sideways_lr { "right" } else { "left" },
-            _ => "",
-        }
-    };
+    let side = |horizontal: &str| vertical_side(horizontal, writing_mode);
     if property.contains("inline-size") || property.contains("block-size") {
         return named.replace("width", "\u{1}").replace("height", "width").replace('\u{1}', "height");
     }
@@ -44,6 +34,20 @@ pub fn logical_to_physical_in(property: &str, writing_mode: &str, direction: &st
         }
     }
     named.to_string()
+}
+
+/// The physical side a horizontal page's side is in a vertical writing mode (vertical-rl, vertical-lr, sideways-rl,
+/// sideways-lr).
+fn vertical_side(horizontal: &str, writing_mode: &str) -> &'static str {
+    let lr = writing_mode == "vertical-lr";
+    let sideways_lr = writing_mode == "sideways-lr";
+    match horizontal {
+        "left" => if sideways_lr { "bottom" } else { "top" },
+        "right" => if sideways_lr { "top" } else { "bottom" },
+        "top" => if lr || sideways_lr { "left" } else { "right" },
+        "bottom" => if lr || sideways_lr { "right" } else { "left" },
+        _ => "",
+    }
 }
 
 /// Logical properties in a horizontal, left-to-right page, and Chromium's aliases.
@@ -472,33 +476,8 @@ pub fn format(value: f64) -> String {
     if frac.len() > 12 {
         let round_up = frac[12] >= 5;
         frac.truncate(12);
-        if round_up {
-            let mut k = frac.len();
-            let mut carry = true;
-            while carry && k > 0 {
-                k -= 1;
-                if frac[k] == 9 {
-                    frac[k] = 0;
-                } else {
-                    frac[k] += 1;
-                    carry = false;
-                }
-            }
-            if carry {
-                let mut k = int_part.len();
-                while carry && k > 0 {
-                    k -= 1;
-                    if int_part[k] == 9 {
-                        int_part[k] = 0;
-                    } else {
-                        int_part[k] += 1;
-                        carry = false;
-                    }
-                }
-                if carry {
-                    int_part.insert(0, 1);
-                }
-            }
+        if round_up && add_one(&mut frac) && add_one(&mut int_part) {
+            int_part.insert(0, 1);
         }
     }
     while frac.last() == Some(&0) {
@@ -515,6 +494,19 @@ pub fn format(value: f64) -> String {
         out.extend(frac.iter().map(|&d| (b'0' + d) as char));
     }
     out
+}
+
+/// One added to the last of these decimal digits, carried leftwards: true when it carries out of the first.
+fn add_one(digits: &mut [u8]) -> bool {
+    for d in digits.iter_mut().rev() {
+        if *d == 9 {
+            *d = 0;
+        } else {
+            *d += 1;
+            return false;
+        }
+    }
+    true
 }
 
 pub fn is_collapsible(text: &str) -> bool {
@@ -551,22 +543,7 @@ pub fn text_of(text: &str, white_space: &str, flows: bool) -> String {
         "pre-line" => text
             .replace("\r\n", "\n")
             .split('\n')
-            .map(|line| {
-                let mut out = String::new();
-                let mut run = false;
-                for c in line.chars() {
-                    if matches!(c, ' ' | '\t' | '\u{c}' | '\r') {
-                        if !run {
-                            out.push(' ');
-                        }
-                        run = true;
-                    } else {
-                        out.push(c);
-                        run = false;
-                    }
-                }
-                out.trim_matches(' ').to_string()
-            })
+            .map(pre_line)
             .collect::<Vec<_>>()
             .join("\n"),
         _ => {
@@ -577,6 +554,24 @@ pub fn text_of(text: &str, white_space: &str, flows: bool) -> String {
             }
         }
     }
+}
+
+/// A line of `white-space: pre-line` text: runs of spaces and tabs are one space, none at either end.
+fn pre_line(line: &str) -> String {
+    let mut out = String::new();
+    let mut run = false;
+    for c in line.chars() {
+        if matches!(c, ' ' | '\t' | '\u{c}' | '\r') {
+            if !run {
+                out.push(' ');
+            }
+            run = true;
+        } else {
+            out.push(c);
+            run = false;
+        }
+    }
+    out.trim_matches(' ').to_string()
 }
 
 /// The text of a `<pre>` or `<listing>`: a line break right after the start tag is dropped (HTML's parsing rule; an
@@ -612,6 +607,24 @@ fn math_function(value: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// The index of the `)` closing the `(` at `open`, or the end.
+fn closing_parenthesis(b: &[u8], open: usize) -> usize {
+    let mut depth = 0;
+    let mut end = open;
+    while end < b.len() {
+        if b[end] == b'(' {
+            depth += 1;
+        } else if b[end] == b')' {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        end += 1;
+    }
+    end
+}
+
 /// Evaluates the math functions of `value` that reduce to one pixel or percentage value.
 pub fn resolve_math(value: &str) -> String {
     if !value.contains('(') {
@@ -626,20 +639,7 @@ pub fn resolve_math(value: &str) -> String {
             break;
         };
         result.push_str(&value[i..at]);
-        let open = at + len - 1;
-        let mut depth = 0;
-        let mut end = open;
-        while end < b.len() {
-            if b[end] == b'(' {
-                depth += 1;
-            } else if b[end] == b')' {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            end += 1;
-        }
+        let end = closing_parenthesis(b, at + len - 1);
         if end >= b.len() {
             return value.to_string();
         }
@@ -775,53 +775,57 @@ impl MathParser<'_> {
         left
     }
 
+    /// calc(), min(), max(), clamp() or parentheses (`name`, with its opening parenthesis) at `i`: its value.
+    fn math_function(&mut self, name: &str) -> Option<MathValue> {
+        self.i += name.len();
+        // A value that does not parse ends the whole expression (no caller goes on): depth is only undone on success.
+        self.depth += 1;
+        if self.depth > MAX_MATH_DEPTH {
+            return None;
+        }
+        let mut arguments = Vec::new();
+        loop {
+            let argument = self.term()?;
+            arguments.push(argument);
+            self.skip();
+            if self.byte() == Some(b',') && matches!(name, "min(" | "max(" | "clamp(") {
+                self.i += 1;
+                continue;
+            }
+            break;
+        }
+        self.skip();
+        if self.byte() != Some(b')') {
+            return None;
+        }
+        self.i += 1;
+        self.depth -= 1;
+        let value = match name {
+            "min(" => extreme(&arguments, true),
+            "max(" => extreme(&arguments, false),
+            "clamp(" if arguments.len() == 3 => {
+                let inner = extreme(&[arguments[1], arguments[2]], true).unwrap_or_default();
+                extreme(&[inner, arguments[0]], false)
+            }
+            "clamp(" => None,
+            _ => return (arguments.len() == 1).then(|| arguments[0]),
+        };
+        // Blink simplifies a comparison of pixels or of numbers to its result, not one of percentages.
+        value.map(|v| {
+            let operation = arguments.iter().any(|a| a.operation || a.percentage);
+            MathValue { operation, percentage: !operation && v.percentage, ..v }
+        })
+    }
+
     fn atom(&mut self) -> Option<MathValue> {
         self.skip();
         if self.i >= self.text.len() {
             return None;
         }
         for name in ["calc(", "min(", "max(", "clamp(", "("] {
-            if !self.text[self.i..].starts_with(name) {
-                continue;
+            if self.text[self.i..].starts_with(name) {
+                return self.math_function(name);
             }
-            self.i += name.len();
-            // A value that does not parse ends the whole expression (no caller goes on): depth is only undone on success.
-            self.depth += 1;
-            if self.depth > MAX_MATH_DEPTH {
-                return None;
-            }
-            let mut arguments = Vec::new();
-            loop {
-                let argument = self.term()?;
-                arguments.push(argument);
-                self.skip();
-                if self.byte() == Some(b',') && matches!(name, "min(" | "max(" | "clamp(") {
-                    self.i += 1;
-                    continue;
-                }
-                break;
-            }
-            self.skip();
-            if self.byte() != Some(b')') {
-                return None;
-            }
-            self.i += 1;
-            self.depth -= 1;
-            let value = match name {
-                "min(" => extreme(&arguments, true),
-                "max(" => extreme(&arguments, false),
-                "clamp(" if arguments.len() == 3 => {
-                    let inner = extreme(&[arguments[1], arguments[2]], true).unwrap_or_default();
-                    extreme(&[inner, arguments[0]], false)
-                }
-                "clamp(" => None,
-                _ => return (arguments.len() == 1).then(|| arguments[0]),
-            };
-            // Blink simplifies a comparison of pixels or of numbers to its result, not one of percentages.
-            return value.map(|v| {
-                let operation = arguments.iter().any(|a| a.operation || a.percentage);
-                MathValue { operation, percentage: !operation && v.percentage, ..v }
-            });
         }
         // \G(?<n>number)(?<u>px|%)?(?![\w])
         let b = self.text.as_bytes();
@@ -887,29 +891,34 @@ pub fn replace_unit_numbers(value: &str, f: &mut dyn FnMut(&str, &str) -> Option
             i += 1;
             continue;
         }
-        let before_ok = value[..i].chars().next_back().is_none_or(|c| !(is_word_char(c) || c == '#' || c == '.' || c == '-'));
-        if before_ok {
-            if let Some(end) = scan_number(b, i, true) {
-                let unit = UNIT_NUMBER_UNITS.iter().find(|u| value[end..].starts_with(*u));
-                if let Some(unit) = unit {
-                    let after = end + unit.len();
-                    let after_ok = value[after..].chars().next().is_none_or(|c| !(is_word_char(c) || c == '%' || c == '-'));
-                    if after_ok {
-                        if let Some(replacement) = f(&value[i..end], unit) {
-                            out.push_str(&value[copied..i]);
-                            out.push_str(&replacement);
-                            copied = after;
-                        }
-                        i = after;
-                        continue;
-                    }
-                }
+        if let Some((end, unit)) = unit_number_at(value, i) {
+            let after = end + unit.len();
+            if let Some(replacement) = f(&value[i..end], unit) {
+                out.push_str(&value[copied..i]);
+                out.push_str(&replacement);
+                copied = after;
             }
+            i = after;
+            continue;
         }
         i += 1;
     }
     out.push_str(&value[copied..]);
     out
+}
+
+/// A number with one of `UNIT_NUMBER_UNITS` at `i` (a char boundary), a whole word: where its number ends, and its
+/// unit.
+fn unit_number_at(value: &str, i: usize) -> Option<(usize, &'static str)> {
+    let before_ok = value[..i].chars().next_back().is_none_or(|c| !(is_word_char(c) || c == '#' || c == '.' || c == '-'));
+    if !before_ok {
+        return None;
+    }
+    let end = scan_number(value.as_bytes(), i, true)?;
+    let unit = UNIT_NUMBER_UNITS.iter().find(|u| value[end..].starts_with(*u))?;
+    let after = end + unit.len();
+    let after_ok = value[after..].chars().next().is_none_or(|c| !(is_word_char(c) || c == '%' || c == '-'));
+    after_ok.then_some((end, *unit))
 }
 
 /// The `font` shorthand: what precedes the size, the size, the line height, the family.
@@ -955,9 +964,29 @@ fn math_function_end(value: &str, at: usize) -> Option<usize> {
 
 /// The C# `FontShorthand` regex.
 pub fn font_shorthand(value: &str) -> Option<FontShorthand<'_>> {
-    let b = value.as_bytes();
+    let i = font_pre_end(value);
+    let pre = &value[..i];
+    let mut j = font_size_end(value, i)?;
+    let size = &value[i..j];
+    let mut line_height = None;
+    if let Some((lh, end)) = font_line_height(value, j) {
+        (line_height, j) = (Some(lh), end);
+    }
+    // \s+(?<family>.+)$
+    let ws = ws_len(&value[j..]);
+    if ws == 0 {
+        return None;
+    }
+    let family = &value[j + ws..];
+    if family.is_empty() {
+        return None;
+    }
+    Some(FontShorthand { pre, size, line_height, family })
+}
+
+/// `(?<pre>(?:keyword\s+)*)`: where the keywords (and numeric weights) before the size end.
+fn font_pre_end(value: &str) -> usize {
     let mut i = 0;
-    // (?<pre>(?:keyword\s+)*)
     loop {
         let rest = &value[i..];
         let word_len = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
@@ -970,67 +999,49 @@ pub fn font_shorthand(value: &str) -> Option<FontShorthand<'_>> {
                 continue;
             }
         }
-        break;
+        return i;
     }
-    let pre = &value[..i];
-    // (?<size>math|[+]?(?:\d+\.?\d*|\.\d+)(?:px|em|rem|%|pt|vw|vh|ex|ch)|keywords|0)
-    let size_start = i;
-    let mut size_end = math_function_end(value, i);
-    if size_end.is_none() {
-        let mut j = i;
-        if j < b.len() && b[j] == b'+' {
-            j += 1;
-        }
-        if let Some(end) = scan_number(b, j, false).filter(|_| j >= b.len() || b[j] != b'-') {
-            for unit in [
-                "px", "em", "rem", "%", "pt", "pc", "in", "cm", "mm", "q", "vw", "vh", "vmin", "vmax", "vi", "vb", "svw", "svh", "lvw", "lvh",
-                "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic",
-            ] {
-                if value[end..].starts_with(unit) {
-                    size_end = Some(end + unit.len());
-                    break;
-                }
+}
+
+/// `(?<size>math|[+]?(?:\d+\.?\d*|\.\d+)(?:px|em|rem|%|pt|vw|vh|ex|ch)|keywords|0)` from `i`: where the size ends.
+fn font_size_end(value: &str, i: usize) -> Option<usize> {
+    if let Some(end) = math_function_end(value, i) {
+        return Some(end);
+    }
+    let b = value.as_bytes();
+    let mut j = i;
+    if j < b.len() && b[j] == b'+' {
+        j += 1;
+    }
+    if let Some(end) = scan_number(b, j, false).filter(|_| j >= b.len() || b[j] != b'-') {
+        for unit in [
+            "px", "em", "rem", "%", "pt", "pc", "in", "cm", "mm", "q", "vw", "vh", "vmin", "vmax", "vi", "vb", "svw", "svh", "lvw", "lvh",
+            "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic",
+        ] {
+            if value[end..].starts_with(unit) {
+                return Some(end + unit.len());
             }
         }
     }
-    if size_end.is_none() {
-        for word in FONT_SIZE_WORDS.iter().chain(["0"].iter()) {
-            if value[i..].starts_with(word) {
-                size_end = Some(i + word.len());
-                break;
-            }
-        }
-    }
-    let mut j = size_end?;
-    let size = &value[size_start..j];
-    // (?:\s*/\s*(?<lh>math|[^\s]+))?: the first that the family can follow (whitespace, then something), else none.
-    let mut line_height = None;
-    {
-        let mut k = j + ws_len(&value[j..]);
-        if value[k..].starts_with('/') {
-            k += 1;
-            k += ws_len(&value[k..]);
-            let run = value[k..].find(|c: char| c.is_whitespace()).unwrap_or(value.len() - k);
-            let ends = [math_function_end(value, k), (run > 0).then_some(k + run)];
-            if let Some(end) = ends.into_iter().flatten().find(|&end| {
-                let ws = ws_len(&value[end..]);
-                ws > 0 && end + ws < value.len()
-            }) {
-                line_height = Some(&value[k..end]);
-                j = end;
-            }
-        }
-    }
-    // \s+(?<family>.+)$
-    let ws = ws_len(&value[j..]);
-    if ws == 0 {
+    FONT_SIZE_WORDS.iter().chain(["0"].iter()).find(|word| value[i..].starts_with(*word)).map(|word| i + word.len())
+}
+
+/// `(?:\s*/\s*(?<lh>math|[^\s]+))?` from `j`, the end of the size: the line height and where it ends, the first that the
+/// family can follow (white space, then something); None for none.
+fn font_line_height(value: &str, j: usize) -> Option<(&str, usize)> {
+    let mut k = j + ws_len(&value[j..]);
+    if !value[k..].starts_with('/') {
         return None;
     }
-    let family = &value[j + ws..];
-    if family.is_empty() {
-        return None;
-    }
-    Some(FontShorthand { pre, size, line_height, family })
+    k += 1;
+    k += ws_len(&value[k..]);
+    let run = value[k..].find(|c: char| c.is_whitespace()).unwrap_or(value.len() - k);
+    let ends = [math_function_end(value, k), (run > 0).then_some(k + run)];
+    let end = ends.into_iter().flatten().find(|&end| {
+        let ws = ws_len(&value[end..]);
+        ws > 0 && end + ws < value.len()
+    })?;
+    Some((&value[k..end], end))
 }
 
 #[cfg(test)]
