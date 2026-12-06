@@ -20,6 +20,8 @@
 //! nothing changes.
 #![forbid(unsafe_code)]
 
+use std::cmp::Ordering;
+
 use super::{NodeId, UiDocument, committed_node};
 use crate::flex::Display;
 use crate::layout::MAX_DEPTH;
@@ -113,6 +115,23 @@ pub struct KeyFailure {
 /// A sequential-order position: (group, index, tree order); positive indices are group 0, index 0 is group 1.
 type Place = (u8, u32, usize);
 
+/// A focusable node's place in the sequential order from its `tabindex` and its tree order: positive indices first,
+/// in their order, then the others in tree order.
+fn focus_place(index: i32, order: usize) -> Place {
+    if index > 0 {
+        (0, index as u32, order)
+    } else {
+        (1, 0, order)
+    }
+}
+
+/// Keeps `candidate` in `best` when there is none yet or when it compares to it as `wanted`.
+fn keep_if(best: &mut Option<(Place, u32)>, candidate: (Place, u32), wanted: Ordering) {
+    if best.is_none_or(|(place, _)| candidate.0.cmp(&place) == wanted) {
+        *best = Some(candidate);
+    }
+}
+
 impl UiDocument {
     /// The focused node, if it still takes focus.
     pub fn focused(&self) -> Option<NodeId> {
@@ -170,10 +189,7 @@ impl UiDocument {
         if let Some(node) = from {
             self.walk_shown(|slot, order| {
                 if slot == node.slot {
-                    current = Some(match self.styles[slot as usize].focus {
-                        Some(index) if index > 0 => (0, index as u32, order),
-                        _ => (1, 0, order),
-                    });
+                    current = Some(focus_place(self.styles[slot as usize].focus.unwrap_or(0), order));
                 }
             });
         }
@@ -185,23 +201,15 @@ impl UiDocument {
             if !style.takes_focus() {
                 return;
             }
-            let place: Place = if index > 0 {
-                (0, index as u32, order)
-            } else {
-                (1, 0, order)
-            };
-            if first.is_none_or(|(best, _)| place < best) {
-                first = Some((place, slot));
-            }
-            if last.is_none_or(|(best, _)| place > best) {
-                last = Some((place, slot));
-            }
+            let place = focus_place(index, order);
+            keep_if(&mut first, (place, slot), Ordering::Less);
+            keep_if(&mut last, (place, slot), Ordering::Greater);
             if let Some(current) = current {
-                if place > current && after.is_none_or(|(best, _)| place < best) {
-                    after = Some((place, slot));
+                if place > current {
+                    keep_if(&mut after, (place, slot), Ordering::Less);
                 }
-                if place < current && before.is_none_or(|(best, _)| place > best) {
-                    before = Some((place, slot));
+                if place < current {
+                    keep_if(&mut before, (place, slot), Ordering::Greater);
                 }
             }
         });
@@ -245,24 +253,24 @@ impl UiDocument {
             }
             current = match node.first_child.filter(|_| shown) {
                 Some(child) => Some(child),
-                None => {
-                    let mut cursor = Some(slot);
-                    let mut next = None;
-                    for _ in 0..self.slots.len() {
-                        let Some(index) = cursor.filter(|&index| Some(index) != self.root) else {
-                            break;
-                        };
-                        let cursor_node = self.slots[index as usize].node;
-                        if let Some(sibling) = cursor_node.and_then(|node| node.next_sibling) {
-                            next = Some(sibling);
-                            break;
-                        }
-                        cursor = cursor_node.and_then(|node| node.parent);
-                    }
-                    next
-                }
+                None => self.shown_after(slot),
             };
         }
+    }
+
+    /// The node after `slot`'s subtree in `walk_shown`: the next sibling of it or of its nearest ancestor below the
+    /// root; climbs of at most the arena.
+    fn shown_after(&self, slot: u32) -> Option<u32> {
+        let mut cursor = Some(slot);
+        for _ in 0..self.slots.len() {
+            let index = cursor.filter(|&index| Some(index) != self.root)?;
+            let cursor_node = self.slots[index as usize].node;
+            if let Some(sibling) = cursor_node.and_then(|node| node.next_sibling) {
+                return Some(sibling);
+            }
+            cursor = cursor_node.and_then(|node| node.parent);
+        }
+        None
     }
 
     /// Start staging focus from the committed state; a focus that no longer holds is dropped, and returned with
@@ -385,15 +393,7 @@ impl UiDocument {
             KeyAction::Blur => Some((None, false)),
         };
         if let Some((target, visible)) = target {
-            if let Some((old, new)) = self.move_focus(target, visible) {
-                if let Some(old) = old {
-                    self.push_key(KeyEventKind::FocusOut, index, input, old, false, false)?;
-                }
-                if let Some(new) = new {
-                    self.push_key(KeyEventKind::FocusIn, index, input, new, false, visible)?;
-                }
-            }
-            return Ok(());
+            return self.stage_focus_move(index, input, target, visible);
         }
         let kind = match input.action {
             KeyAction::Down => KeyEventKind::KeyDown,
@@ -409,6 +409,27 @@ impl UiDocument {
         };
         let visible = self.staged_focused.is_some() && self.staged_focus_visible;
         self.push_key(kind, index, input, target, false, visible)
+    }
+
+    /// `stage_key`'s focus move to `target` (none: blur): the focus-out and focus-in events of the nodes that lose
+    /// and gain it, when it moves.
+    fn stage_focus_move(
+        &mut self,
+        index: usize,
+        input: &KeyInput,
+        target: Option<NodeId>,
+        visible: bool,
+    ) -> Result<(), KeyError> {
+        let Some((old, new)) = self.move_focus(target, visible) else {
+            return Ok(());
+        };
+        if let Some(old) = old {
+            self.push_key(KeyEventKind::FocusOut, index, input, old, false, false)?;
+        }
+        if let Some(new) = new {
+            self.push_key(KeyEventKind::FocusIn, index, input, new, false, visible)?;
+        }
+        Ok(())
     }
 
     fn push_key(

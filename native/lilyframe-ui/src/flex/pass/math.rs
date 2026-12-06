@@ -377,6 +377,39 @@ fn scripts(parts: &mut [Part], math: &MathStyle, children: &[usize]) -> Metrics 
     metrics
 }
 
+/// How far an underscript's baseline is below the base's bottom, and the extra space below it: a limit's gap and
+/// minimum shift (no extra space), an accent right under the base, else a bar's gap and extra space.
+fn under_drop(math: &MathStyle, script: &Part) -> (f64, f64) {
+    let p = |i: usize| f64::from(math.params[i]);
+    let has = |flag: u32| math.flags & flag != 0;
+    if has(math_flags::UNDER_LIMIT) {
+        return (p(0).max(p(1) + script.ascent), 0.0);
+    }
+    let drop = if has(math_flags::ACCENT_UNDER) {
+        script.ascent
+    } else {
+        p(1) + script.ascent
+    };
+    (drop, p(2))
+}
+
+/// How far an overscript's baseline is above the base's top, and the extra space above it: a limit's gap and minimum
+/// shift (no extra space), an accent by what the base leaves of the accent base height, else a bar's gap and extra
+/// space.
+fn over_rise(math: &MathStyle, base: &Part, script: &Part) -> (f64, f64) {
+    let p = |i: usize| f64::from(math.params[i]);
+    let has = |flag: u32| math.flags & flag != 0;
+    if has(math_flags::OVER_LIMIT) {
+        return (p(3).max(p(4) + script.descent), 0.0);
+    }
+    let rise = if has(math_flags::ACCENT) {
+        (p(6) - base.ascent).max(0.0) + script.descent
+    } else {
+        p(4) + script.descent
+    };
+    (rise, p(5))
+}
+
 /// MathML Core §3.4.2: an underscript below the base and an overscript above it, centred on it (a large operator's
 /// italic correction offsets them); limits keep a gap and a minimum shift, bars a gap and an extra space.
 fn under_over(parts: &mut [Part], math: &MathStyle, children: &[usize]) -> Metrics {
@@ -417,14 +450,7 @@ fn under_over(parts: &mut [Part], math: &MathStyle, children: &[usize]) -> Metri
     };
     if let Some(index) = under {
         let script = parts[index];
-        let drop = if has(math_flags::UNDER_LIMIT) {
-            p(0).max(p(1) + script.ascent)
-        } else if has(math_flags::ACCENT_UNDER) {
-            script.ascent
-        } else {
-            p(1) + script.ascent
-        };
-        let extra = if has(math_flags::UNDER_LIMIT) { 0.0 } else { p(2) };
+        let (drop, extra) = under_drop(math, &script);
         let part = &mut parts[index];
         part.x = -left - script.width / 2.0 - italic / 2.0;
         part.shift = -(base.descent + drop);
@@ -433,14 +459,7 @@ fn under_over(parts: &mut [Part], math: &MathStyle, children: &[usize]) -> Metri
     }
     if let (Some(index), Some(attachment)) = (over, attachment) {
         let script = parts[index];
-        let rise = if has(math_flags::OVER_LIMIT) {
-            p(3).max(p(4) + script.descent)
-        } else if has(math_flags::ACCENT) {
-            (p(6) - base.ascent).max(0.0) + script.descent
-        } else {
-            p(4) + script.descent
-        };
-        let extra = if has(math_flags::OVER_LIMIT) { 0.0 } else { p(5) };
+        let (rise, extra) = over_rise(math, &base, &script);
         let part = &mut parts[index];
         part.x = -left - attachment + italic / 2.0;
         part.shift = base.ascent + rise;

@@ -189,67 +189,15 @@ impl UiDocument {
                 closed: parent.closed,
                 ..parent
             };
-            let skipped = parent.closed || excluded(style);
-            if !skipped {
-                let leaf_text = style.text.is_some() && style.role == Role::None;
-                let included = depth == 0
-                    || style.role != Role::None
-                    || style.focus.is_some()
-                    || style.text.is_some();
-                if included {
-                    let id = self.id_of_slot_access(current);
-                    let role = if leaf_text { Role::Text } else { style.role };
-                    let name_start = counts.name_bytes;
-                    let mut name = Name {
-                        sink: &mut *sink,
-                        bytes: 0,
-                        started: false,
-                    };
-                    self.name_into(current, role, &mut name);
-                    let name_length = name.bytes;
-                    counts.name_bytes += name_length;
-                    let mut states = style.access & access::ALL;
-                    if self.takes_focus(id) {
-                        states |= access_states::FOCUSABLE;
-                    }
-                    if focused == Some(id) {
-                        states |= access_states::FOCUSED;
-                        counts.focused = Some(counts.nodes);
-                    }
-                    let rect = node.rect.unwrap_or(super::Rect::EMPTY);
-                    // Where it is drawn: its scrolling ancestors move it.
-                    let (scrolled_x, scrolled_y) = self.scrolled_by(id.slot);
-                    let entry = saturate(counts.nodes);
-                    sink.node(AccessNode {
-                        node: id,
-                        parent: parent.entry,
-                        depth: if parent.entry.is_some() {
-                            parent.depth + 1
-                        } else {
-                            0
-                        },
-                        role,
-                        states,
-                        name_start: saturate(name_start),
-                        name_length: saturate(name_length),
-                        bounds: PaintRect {
-                            x: rect.x - scrolled_x,
-                            y: rect.y - scrolled_y,
-                            width: rect.width,
-                            height: rect.height,
-                        },
-                    });
-                    counts.nodes += 1;
-                    frame.entry = Some(entry);
-                    frame.depth = if parent.entry.is_some() {
-                        parent.depth + 1
-                    } else {
-                        0
-                    };
-                    frame.closed = presentational_children(role);
-                }
-            } else {
+            if parent.closed || excluded(style) {
                 frame.closed = true;
+            } else if depth == 0
+                || style.role != Role::None
+                || style.focus.is_some()
+                || style.text.is_some()
+            {
+                let rect = node.rect.unwrap_or(super::Rect::EMPTY);
+                frame = self.access_node(current, rect, parent, focused, &mut counts, sink);
             }
             frames[depth] = frame;
             if let Some(child) = node.first_child
@@ -261,23 +209,75 @@ impl UiDocument {
                 continue;
             }
             // Leave this node and every ancestor without a next sibling.
-            loop {
-                if depth == 0 {
-                    return counts;
-                }
-                let left = self.slots[current as usize].node;
-                if let Some(sibling) = left.and_then(|node| node.next_sibling) {
-                    current = sibling;
-                    break;
-                }
-                depth -= 1;
-                match left.and_then(|node| node.parent) {
-                    Some(parent) => current = parent,
-                    None => return counts,
-                }
-            }
+            let Some(next) = self.after_subtree(current, &mut depth) else {
+                return counts;
+            };
+            current = next;
         }
         counts
+    }
+
+    /// Writes the exported node `slot` (laid out at `rect`) into `sink`, with its name, under `parent`'s entry, and
+    /// counts it; returns its frame.
+    fn access_node(
+        &self,
+        slot: u32,
+        rect: super::Rect,
+        parent: Frame,
+        focused: Option<NodeId>,
+        counts: &mut AccessCounts,
+        sink: &mut impl AccessSink,
+    ) -> Frame {
+        let style = &self.styles[slot as usize];
+        let id = self.id_of_slot_access(slot);
+        let leaf_text = style.text.is_some() && style.role == Role::None;
+        let role = if leaf_text { Role::Text } else { style.role };
+        let name_start = counts.name_bytes;
+        let mut name = Name {
+            sink: &mut *sink,
+            bytes: 0,
+            started: false,
+        };
+        self.name_into(slot, role, &mut name);
+        let name_length = name.bytes;
+        counts.name_bytes += name_length;
+        let mut states = style.access & access::ALL;
+        if self.takes_focus(id) {
+            states |= access_states::FOCUSABLE;
+        }
+        if focused == Some(id) {
+            states |= access_states::FOCUSED;
+            counts.focused = Some(counts.nodes);
+        }
+        // Where it is drawn: its scrolling ancestors move it.
+        let (scrolled_x, scrolled_y) = self.scrolled_by(id.slot);
+        let entry = saturate(counts.nodes);
+        let depth = if parent.entry.is_some() {
+            parent.depth + 1
+        } else {
+            0
+        };
+        sink.node(AccessNode {
+            node: id,
+            parent: parent.entry,
+            depth,
+            role,
+            states,
+            name_start: saturate(name_start),
+            name_length: saturate(name_length),
+            bounds: PaintRect {
+                x: rect.x - scrolled_x,
+                y: rect.y - scrolled_y,
+                width: rect.width,
+                height: rect.height,
+            },
+        });
+        counts.nodes += 1;
+        Frame {
+            entry: Some(entry),
+            depth,
+            closed: presentational_children(role),
+        }
     }
 
     /// The whole tree in vectors: [`Self::accessibility`] into an [`AccessTree`].
@@ -297,16 +297,7 @@ impl UiDocument {
 
     /// A node's name: its label, a text leaf's string, or its content for a role named from it.
     fn name_into<S: AccessSink>(&self, slot: u32, role: Role, name: &mut Name<'_, S>) {
-        let style = &self.styles[slot as usize];
-        if style.label.is_some_and(|label| label.length > 0) {
-            name.add(&self.labels[slot as usize]);
-            return;
-        }
-        if style.text.is_some() {
-            name.add(&self.texts[slot as usize]);
-            return;
-        }
-        if !named_from_content(role) {
+        if self.own_name_into(slot, name) || !named_from_content(role) {
             return;
         }
         // The descendants in tree order: a labelled one gives its label, a text leaf its string.
@@ -326,35 +317,45 @@ impl UiDocument {
             let Some(node) = self.slots[current as usize].node else {
                 return;
             };
-            let style = &self.styles[current as usize];
-            let mut descend = false;
-            if !excluded(style) {
-                if style.label.is_some_and(|label| label.length > 0) {
-                    name.add(&self.labels[current as usize]);
-                } else if style.text.is_some() {
-                    name.add(&self.texts[current as usize]);
-                } else {
-                    descend = true;
-                }
-            }
+            // An excluded node gives nothing; one without a name of its own, its descendants'.
+            let descend = !excluded(&self.styles[current as usize]) && !self.own_name_into(current, name);
             if descend && let Some(child) = node.first_child {
                 current = child;
                 continue;
             }
-            // Next in the subtree: a sibling, or a climb that stops at the named node.
-            let mut cursor = current;
-            loop {
-                let Some(at) = self.slots[cursor as usize].node else {
-                    return;
-                };
-                if let Some(sibling) = at.next_sibling {
-                    current = sibling;
-                    break;
-                }
-                match at.parent {
-                    Some(parent) if parent != slot => cursor = parent,
-                    _ => return,
-                }
+            let Some(next) = self.next_in_named(current, slot) else {
+                return;
+            };
+            current = next;
+        }
+    }
+
+    /// Adds a node's own name, its label or a text leaf's string; whether it has one.
+    fn own_name_into<S: AccessSink>(&self, slot: u32, name: &mut Name<'_, S>) -> bool {
+        let style = &self.styles[slot as usize];
+        if style.label.is_some_and(|label| label.length > 0) {
+            name.add(&self.labels[slot as usize]);
+            return true;
+        }
+        if style.text.is_some() {
+            name.add(&self.texts[slot as usize]);
+            return true;
+        }
+        false
+    }
+
+    /// The node after `current` (whose subtree is done) in the subtree of the named node `slot`: a sibling, or a
+    /// climb that stops at `slot` (none: the walk is over).
+    fn next_in_named(&self, current: u32, slot: u32) -> Option<u32> {
+        let mut cursor = current;
+        loop {
+            let at = self.slots[cursor as usize].node?;
+            if let Some(sibling) = at.next_sibling {
+                return Some(sibling);
+            }
+            match at.parent {
+                Some(parent) if parent != slot => cursor = parent,
+                _ => return None,
             }
         }
     }

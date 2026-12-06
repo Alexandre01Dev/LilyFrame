@@ -1301,36 +1301,23 @@ impl UiDocument {
             budget -= 1;
             let st = &self.styles[cur as usize];
             let ly = &st.layout;
-            let descend = if ly.display != Display::None
+            let in_line = ly.display != Display::None
                 && !ly.position.out_of_flow()
                 && ly.inline
                 && ly.display == Display::Block
-                && st.content.is_none()
-            {
-                if has_paint(st) {
-                    return true;
-                }
-                st.text.is_none() && !st.line_break
-            } else {
-                false
-            };
+                && st.content.is_none();
+            if in_line && has_paint(st) {
+                return true;
+            }
+            let descend = in_line && st.text.is_none() && !st.line_break;
             if descend && let Some(first) = boxes.first_child(cur) {
                 cur = first;
                 continue;
             }
-            loop {
-                if let Some(sib) = boxes.next_sibling(cur) {
-                    cur = sib;
-                    break;
-                }
-                let Some(p) = boxes.parent(cur) else {
-                    return false;
-                };
-                if p == child {
-                    return false;
-                }
-                cur = p;
-            }
+            let Some(next) = boxes.after_subtree(cur, child) else {
+                return false;
+            };
+            cur = next;
         }
     }
 
@@ -2256,27 +2243,33 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                     self.flow(current, depth + 1);
                 }
             } else if self.document.layer(current) == Layer::Flow {
-                let containing = self.containing(current, Some(depth));
-                self.out.shift = self.frames[depth].inner;
-                let (frame, enter) = self.document.paint_node(current, containing, &mut self.out);
-                self.frames[depth + 1] = frame;
-                let atomic = self.outlines && self.atomic(current);
-                if enter && depth + 2 < DEPTH {
-                    self.flow(current, depth + 1);
-                    if atomic {
-                        self.outlines(current, depth + 1);
-                    }
-                }
-                if frame.clipped {
-                    self.out.command(PaintCommand::PopClip {
-                        node: self.document.id_of(current),
-                    });
-                }
-                if atomic {
-                    self.own_outline(current, frame, containing, false);
-                }
+                self.flow_box(current, depth);
             }
             child = self.next_sibling(current, &mut steps);
+        }
+    }
+
+    /// `flow`'s step for an in-flow box that paints itself (`current`, a child of the box at `depth`): it, its
+    /// in-flow boxes, and its outlines when it is atomic.
+    fn flow_box(&mut self, current: u32, depth: usize) {
+        let containing = self.containing(current, Some(depth));
+        self.out.shift = self.frames[depth].inner;
+        let (frame, enter) = self.document.paint_node(current, containing, &mut self.out);
+        self.frames[depth + 1] = frame;
+        let atomic = self.outlines && self.atomic(current);
+        if enter && depth + 2 < DEPTH {
+            self.flow(current, depth + 1);
+            if atomic {
+                self.outlines(current, depth + 1);
+            }
+        }
+        if frame.clipped {
+            self.out.command(PaintCommand::PopClip {
+                node: self.document.id_of(current),
+            });
+        }
+        if atomic {
+            self.own_outline(current, frame, containing, false);
         }
     }
 
@@ -2294,27 +2287,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                     self.context(current, depth + 1, Some(depth));
                 }
                 Layer::Context(_) => {}
-                Layer::Positioned => {
-                    self.flush();
-                    let containing = self.containing(current, Some(depth));
-                    self.out.shift = self.frames[depth].inner;
-                    let (frame, enter) =
-                        self.document.paint_node(current, containing, &mut self.out);
-                    self.frames[depth + 1] = frame;
-                    if enter && depth + 2 < DEPTH {
-                        self.flow(current, depth + 1);
-                        self.outlines(current, depth + 1);
-                    }
-                    self.own_outline(current, frame, containing, true);
-                    if enter && depth + 2 < DEPTH {
-                        self.positioned(current, depth + 1);
-                    }
-                    if frame.clipped {
-                        self.out.command(PaintCommand::PopClip {
-                            node: self.document.id_of(current),
-                        });
-                    }
-                }
+                Layer::Positioned => self.positioned_box(current, depth),
                 Layer::Flow => {
                     if let Some(mark) = self.enter_unpainted(current, depth) {
                         self.positioned(current, depth + 1);
@@ -2323,6 +2296,30 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 }
             }
             child = self.next_sibling(current, &mut steps);
+        }
+    }
+
+    /// `positioned`'s step for a positioned box with `z-index` auto (`current`, a child of the box at `depth`): it, its
+    /// in-flow boxes and their outlines, its own outline, then its positioned boxes.
+    fn positioned_box(&mut self, current: u32, depth: usize) {
+        self.flush();
+        let containing = self.containing(current, Some(depth));
+        self.out.shift = self.frames[depth].inner;
+        let (frame, enter) = self.document.paint_node(current, containing, &mut self.out);
+        self.frames[depth + 1] = frame;
+        let inside = enter && depth + 2 < DEPTH;
+        if inside {
+            self.flow(current, depth + 1);
+            self.outlines(current, depth + 1);
+        }
+        self.own_outline(current, frame, containing, true);
+        if inside {
+            self.positioned(current, depth + 1);
+        }
+        if frame.clipped {
+            self.out.command(PaintCommand::PopClip {
+                node: self.document.id_of(current),
+            });
         }
     }
 
@@ -2352,64 +2349,77 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 break;
             }
             let (_, _, context) = self.gathered[index];
-            // The boxes between `slot` and the context, the nearest to `slot` first: found from the context up.
-            let mut between = 0;
-            let mut at = self.document.slots[context as usize].node.and_then(|node| node.parent);
-            while let Some(ancestor) = at.filter(|&ancestor| ancestor != slot) {
-                between += 1;
-                at = self.document.slots[ancestor as usize].node.and_then(|node| node.parent);
-            }
-            #[cfg(test)]
-            {
-                self.visits += between + 1;
-            }
-            // Gathered through them, so within the depth; a corrupted arena's would not be.
-            if at != Some(slot) || depth + between + 2 >= DEPTH {
-                continue;
-            }
-            // How many of the open boxes this context is in too, whatever the layer of the context before it: a walk
-            // for each layer leaves them and enters them again with nothing painted between, clips popped and pushed
-            // back for each context (120 clipping ancestors over 10 000 contexts of as many z-indices: 2 400 000
-            // commands for 10 000 boxes; the audit of the layers, H1's display list).
-            let mut shared = 0;
-            let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
-            for level in (0..between).rev() {
-                let Some(current) = ancestor else { break };
-                if level < open && self.chain[depth + level].0 == current {
-                    shared = level + 1;
-                    break;
-                }
-                ancestor = self.document.slots[current as usize].node.and_then(|node| node.parent);
-            }
-            if open > shared {
-                self.leave(self.chain[depth + shared].1);
-                open = shared;
-            }
-            // Enter the others from the nearest to `slot`: their slots first, from the context up.
-            let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
-            for level in (shared..between).rev() {
-                let Some(current) = ancestor else { break };
-                self.chain[depth + level].0 = current;
-                ancestor = self.document.slots[current as usize].node.and_then(|node| node.parent);
-            }
-            let mut entered = true;
-            for level in shared..between {
-                let Some(mark) = self.enter_unpainted(self.chain[depth + level].0, depth + level) else {
-                    entered = false;
-                    break;
-                };
-                self.chain[depth + level].1 = mark;
-                open = level + 1;
-            }
-            if entered {
-                self.flush_unless_fixed(context);
-                self.context(context, depth + between + 1, Some(depth + between));
-            }
+            open = self.layer_context(slot, depth, context, open);
         }
         if open > 0 {
             self.leave(self.chain[depth].1);
         }
         self.gathered.truncate(base);
+    }
+
+    /// `layers_of`'s step for one gathered context: painted inside the boxes between `slot` and it, entered without
+    /// being painted, the first `open` of them (`chain[depth..]`) shared with the context before it. Returns how many
+    /// of those boxes are open after it.
+    fn layer_context(&mut self, slot: u32, depth: usize, context: u32, mut open: usize) -> usize {
+        // The boxes between `slot` and the context, the nearest to `slot` first: found from the context up.
+        let mut between = 0;
+        let mut at = self.document.slots[context as usize].node.and_then(|node| node.parent);
+        while let Some(ancestor) = at.filter(|&ancestor| ancestor != slot) {
+            between += 1;
+            at = self.document.slots[ancestor as usize].node.and_then(|node| node.parent);
+        }
+        #[cfg(test)]
+        {
+            self.visits += between + 1;
+        }
+        // Gathered through them, so within the depth; a corrupted arena's would not be.
+        if at != Some(slot) || depth + between + 2 >= DEPTH {
+            return open;
+        }
+        // How many of the open boxes this context is in too, whatever the layer of the context before it: a walk
+        // for each layer leaves them and enters them again with nothing painted between, clips popped and pushed
+        // back for each context (120 clipping ancestors over 10 000 contexts of as many z-indices: 2 400 000
+        // commands for 10 000 boxes; the audit of the layers, H1's display list).
+        let shared = self.shared_open(context, between, depth, open);
+        if open > shared {
+            self.leave(self.chain[depth + shared].1);
+            open = shared;
+        }
+        // Enter the others from the nearest to `slot`: their slots first, from the context up.
+        let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
+        for level in (shared..between).rev() {
+            let Some(current) = ancestor else { break };
+            self.chain[depth + level].0 = current;
+            ancestor = self.document.slots[current as usize].node.and_then(|node| node.parent);
+        }
+        let mut entered = true;
+        for level in shared..between {
+            let Some(mark) = self.enter_unpainted(self.chain[depth + level].0, depth + level) else {
+                entered = false;
+                break;
+            };
+            self.chain[depth + level].1 = mark;
+            open = level + 1;
+        }
+        if entered {
+            self.flush_unless_fixed(context);
+            self.context(context, depth + between + 1, Some(depth + between));
+        }
+        open
+    }
+
+    /// How many of the `open` boxes entered (`chain[depth..]`) a context is in too, `between` boxes below the
+    /// stacking context: found from the context up.
+    fn shared_open(&self, context: u32, between: usize, depth: usize, open: usize) -> usize {
+        let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
+        for level in (0..between).rev() {
+            let Some(current) = ancestor else { break };
+            if level < open && self.chain[depth + level].0 == current {
+                return level + 1;
+            }
+            ancestor = self.document.slots[current as usize].node.and_then(|node| node.parent);
+        }
+        0
     }
 
     /// Adds to `gathered` the contexts of `sign` inside `slot` that are its stacking context's own, in tree order
@@ -2532,27 +2542,30 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let mut steps = self.document.live_count;
         while let Some(current) = child {
             if self.document.layer(current) == Layer::Flow && !self.atomic(current) {
-                if self.document.styles[current as usize].outline && !self.transparent(current) {
-                    let containing = self.containing(current, Some(depth));
-                    if let Some(geometry) = self.document.geometry(current, containing) {
-                        self.flush();
-                        self.out.shift = self.document.transformed(
-                            current,
-                            self.frames[depth].inner,
-                            Some(geometry.border_box),
-                        );
-                        self.out.command(PaintCommand::Outline {
-                            node: self.document.id_of(current),
-                            rect: geometry.border_box,
-                        });
-                    }
-                }
+                self.descendant_outline(current, depth);
                 if let Some(mark) = self.enter_unpainted(current, depth) {
                     self.outlines(current, depth + 1);
                     self.leave(mark);
                 }
             }
             child = self.next_sibling(current, &mut steps);
+        }
+    }
+
+    /// `outlines`' step for an in-flow box not painted atomically (`current`, inside the box at `depth`): its outline,
+    /// when it has one and is shown.
+    fn descendant_outline(&mut self, current: u32, depth: usize) {
+        if !self.document.styles[current as usize].outline || self.transparent(current) {
+            return;
+        }
+        let containing = self.containing(current, Some(depth));
+        if let Some(geometry) = self.document.geometry(current, containing) {
+            self.flush();
+            self.out.shift = self.document.transformed(current, self.frames[depth].inner, Some(geometry.border_box));
+            self.out.command(PaintCommand::Outline {
+                node: self.document.id_of(current),
+                rect: geometry.border_box,
+            });
         }
     }
 

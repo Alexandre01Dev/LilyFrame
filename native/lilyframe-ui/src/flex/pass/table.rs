@@ -192,6 +192,27 @@ impl Column {
         mergeable: false,
     };
 
+    /// Takes what a column element (or group) declares: the element and group its borders collapse with, when it has
+    /// none yet, whether it is `definite`, and its `width`, a length or a percentage, when it is the widest so far.
+    fn declare(&mut self, (element, group): (u32, u32), width: Length, definite: bool) {
+        if self.element == NONE && self.group == NONE {
+            (self.element, self.group) = (element, group);
+        }
+        self.definite |= definite;
+        match width {
+            Length::Points(value) => {
+                let value = crate::flex::style::layout_unit(value);
+                self.fixed = max_of(self.fixed, value);
+                self.declared = max_of(self.declared, value);
+            }
+            Length::Percent(value) => {
+                self.percent = max_of(self.percent, value);
+                self.declared_percent = max_of(self.declared_percent, value);
+            }
+            _ => {}
+        }
+    }
+
     /// The width it takes when the table has room for everything: its max-content width (a fixed column's is its
     /// width, at least its minimum and what the cells that span it gave it).
     fn widest(&self) -> f64 {
@@ -301,9 +322,13 @@ impl BorderSource {
             raise(per_row * row + self.column * 2, self.border.left);
             raise(per_row * row + (self.column + self.columns) * 2, self.border.right);
         }
-        if !self.spans() {
-            return;
+        if self.spans() {
+            self.keep_inner_edges(edges, per_row);
         }
+    }
+
+    /// A spanning cell keeps the edges inside it that have nothing (`MarkInnerBordersAsDoNotFill`): they are NaN.
+    fn keep_inner_edges(&self, edges: &mut [u32], per_row: usize) {
         let mut keep = |index: usize| {
             if edge(edges, index) == Some(0.0) {
                 set_edge(edges, index, f64::NAN);
@@ -738,20 +763,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Blink (`IsSourceMoreSpecificThanEdge`).
     fn collapse_borders(&mut self, grid: &Grid, table: Edges, fixed: bool) -> Result<Edges, PassError> {
         let rows = grid.row_count;
-        // Blink's column count for borders: an automatic table counts a spanning cell's first column only
-        // (`ComputeMaxColumn`), then the declared columns up to the last that is not mergeable.
-        let mut columns = 0usize;
-        for cell in &self.ws.table_cells[grid.cells..grid.cells + grid.cell_count] {
-            let span = if fixed { cell.columns.max(1) as usize } else { 1 };
-            columns = columns.max(cell.column as usize + span);
-        }
-        columns = columns.min(grid.column_count);
-        for column in (columns..grid.column_count).rev() {
-            if fixed || self.ws.table_columns[grid.columns + column].definite {
-                columns = column + 1;
-                break;
-            }
-        }
+        let columns = self.border_columns(grid, fixed);
         // How many edges a row has and how many rows of edges there are: what the boxes with a border need.
         let (mut per_row, mut edge_rows) = (0usize, 0usize);
         self.collapse_sources(grid, table, columns, &mut |source: BorderSource| {
@@ -808,6 +820,58 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         })
     }
 
+    /// `collapse_sources`' columns, then column groups: each column a column element spans is a box of its own
+    /// (`ColBordersMarker`), each run of columns of one group one box.
+    fn column_sources(&self, grid: &Grid, columns: usize, visit: &mut dyn FnMut(BorderSource)) {
+        let rows = grid.row_count;
+        let part = |column: usize, columns: usize, border: Edges| BorderSource {
+            row: 0,
+            column,
+            rows,
+            columns,
+            border,
+            cell: false,
+        };
+        for column in 0..columns {
+            visit(part(column, 1, self.part_border(self.declared_column(grid, column).0)));
+        }
+        let mut first = 0usize;
+        for column in 1..=columns {
+            let group = self.declared_column(grid, first).1;
+            if column == columns || self.declared_column(grid, column).1 != group {
+                visit(part(first, column - first, self.part_border(group)));
+                first = column;
+            }
+        }
+    }
+
+    /// A grid column's element and its group: a column group without columns stands for its columns.
+    fn declared_column(&self, grid: &Grid, column: usize) -> (u32, u32) {
+        let entry = self.ws.table_columns[grid.columns + column];
+        if entry.element != NONE && self.source.style(entry.element).display == Display::TableColumnGroup {
+            (NONE, entry.element)
+        } else {
+            (entry.element, entry.group)
+        }
+    }
+
+    /// Blink's column count for borders: an automatic table counts a spanning cell's first column only
+    /// (`ComputeMaxColumn`), then the declared columns up to the last that is not mergeable.
+    fn border_columns(&self, grid: &Grid, fixed: bool) -> usize {
+        let mut columns = 0usize;
+        for cell in &self.ws.table_cells[grid.cells..grid.cells + grid.cell_count] {
+            let span = if fixed { cell.columns.max(1) as usize } else { 1 };
+            columns = columns.max(cell.column as usize + span);
+        }
+        columns = columns.min(grid.column_count);
+        for column in (columns..grid.column_count).rev() {
+            if fixed || self.ws.table_columns[grid.columns + column].definite {
+                return column + 1;
+            }
+        }
+        columns
+    }
+
     /// The boxes of a collapsing table whose borders collapse, in Blink's order: cells, rows, row groups, columns
     /// (each column a column element spans is a box of its own, `ColBordersMarker`), column groups, the table; with
     /// their borders in the table's frame. `columns` is the column count for borders.
@@ -859,28 +923,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 visit(part(first, 0, group.row_count as usize, columns, border));
             }
         }
-        // A column's element, and its group: a column group without columns stands for its columns.
-        let declared = |column: usize| {
-            let entry = self.ws.table_columns[grid.columns + column];
-            if entry.element != NONE
-                && self.source.style(entry.element).display == Display::TableColumnGroup
-            {
-                (NONE, entry.element)
-            } else {
-                (entry.element, entry.group)
-            }
-        };
-        for column in 0..columns {
-            visit(part(0, column, rows, 1, self.part_border(declared(column).0)));
-        }
-        let mut first = 0usize;
-        for column in 1..=columns {
-            let group = declared(first).1;
-            if column == columns || declared(column).1 != group {
-                visit(part(0, first, rows, column - first, self.part_border(group)));
-                first = column;
-            }
-        }
+        self.column_sources(grid, columns, visit);
         visit(part(0, 0, rows, columns, table));
     }
 
@@ -1250,38 +1293,46 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.source.style(self.ws.children[child_base + index]).display == Display::TableCell
         });
         if cells {
-            // Between its cells, each run of other children that holds something but white space and hidden boxes
-            // is in an anonymous cell of its own (CSS 2.1 §17.2.1, as Edge 158 lays out WPT CSS2
-            // `table-anonymous-objects-087`: inline spans beside `display: table-cell` spans in a row).
-            let mut run: Option<(usize, bool)> = None;
-            for index in 0..=child_count {
-                let child = (index < child_count).then(|| self.ws.children[child_base + index]);
-                let cell = child.is_some_and(|child| {
-                    self.source.style(child).display == Display::TableCell
-                });
-                match child {
-                    Some(child) if !cell => {
-                        let held = self.source.style(child).display != Display::None
-                            && !self.spaces_only(child);
-                        run = Some(run.map_or((index, held), |(start, any)| (start, any || held)));
-                    }
-                    _ => {
-                        if let Some((start, true)) = run.take() {
-                            let first = self.ws.children[child_base + start];
-                            let count = (index - start) as u32;
-                            self.push_anonymous_cell(row, entry, (first, count), start as u32)?;
-                        }
-                        if let Some(child) = child {
-                            self.push_cell(child, index, entry)?;
-                        }
-                    }
-                }
-            }
+            self.push_row_cells(row, entry, (child_base, child_count))?;
         } else if self.anonymous_content(child_base, child_count) {
             // A row of no cell holds its content in an anonymous cell (CSS 2.1 §17.2.1).
             self.push_anonymous_cell(row, entry, NO_RUN, 0)?;
         }
         self.ws.children.truncate(child_base);
+        Ok(())
+    }
+
+    /// The cells of a row that has some (`row`, at `entry` in the workspace's rows; its children from `child_base`).
+    /// Between its cells, each run of other children that holds something but white space and hidden boxes is in an
+    /// anonymous cell of its own (CSS 2.1 §17.2.1, as Edge 158 lays out WPT CSS2 `table-anonymous-objects-087`:
+    /// inline spans beside `display: table-cell` spans in a row).
+    fn push_row_cells(
+        &mut self,
+        row: u32,
+        entry: usize,
+        (child_base, child_count): (usize, usize),
+    ) -> Result<(), PassError> {
+        let mut run: Option<(usize, bool)> = None;
+        for index in 0..=child_count {
+            let child = (index < child_count).then(|| self.ws.children[child_base + index]);
+            let cell = child.is_some_and(|child| self.source.style(child).display == Display::TableCell);
+            match child {
+                Some(child) if !cell => {
+                    let held = self.source.style(child).display != Display::None && !self.spaces_only(child);
+                    run = Some(run.map_or((index, held), |(start, any)| (start, any || held)));
+                }
+                _ => {
+                    if let Some((start, true)) = run.take() {
+                        let first = self.ws.children[child_base + start];
+                        let count = (index - start) as u32;
+                        self.push_anonymous_cell(row, entry, (first, count), start as u32)?;
+                    }
+                    if let Some(child) = child {
+                        self.push_cell(child, index, entry)?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1353,21 +1404,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Ok(span)
             }
             Display::TableColumnGroup => {
-                let (child_base, child_count) = self.push_children(child)?;
-                let mut count = 0usize;
-                for index in 0..child_count {
-                    let column = self.ws.children[child_base + index];
-                    let column_style = self.source.style(column);
-                    if column_style.display != Display::TableColumn {
-                        continue;
-                    }
-                    let span = column_style.table.column_span.max(1) as usize;
-                    if let Some(first) = first {
-                        self.column_widths(column, first + count, span, Some(child));
-                    }
-                    count += span;
-                }
-                self.ws.children.truncate(child_base);
+                let mut count = self.group_columns(child, first)?;
                 if count == 0 {
                     // A group without columns is its span's columns.
                     count = style.table.column_span.max(1) as usize;
@@ -1379,6 +1416,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             _ => Ok(0),
         }
+    }
+
+    /// How many columns a column group's columns declare; with `first`, give those columns (from that index in the
+    /// workspace) their widths.
+    fn group_columns(&mut self, group: u32, first: Option<usize>) -> Result<usize, PassError> {
+        let (child_base, child_count) = self.push_children(group)?;
+        let mut count = 0usize;
+        for index in 0..child_count {
+            let column = self.ws.children[child_base + index];
+            let column_style = self.source.style(column);
+            if column_style.display != Display::TableColumn {
+                continue;
+            }
+            let span = column_style.table.column_span.max(1) as usize;
+            if let Some(first) = first {
+                self.column_widths(column, first + count, span, Some(group));
+            }
+            count += span;
+        }
+        self.ws.children.truncate(child_base);
+        Ok(count)
     }
 
     /// Give columns `first..first + span` the width of `column` (or of its `group` when it has none), at least its
@@ -1425,24 +1483,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else {
             (column, group.unwrap_or(NONE))
         };
-        for index in first..end {
-            let entry = &mut self.ws.table_columns[index];
-            if entry.element == NONE && entry.group == NONE {
-                (entry.element, entry.group) = (element, group);
-            }
-            entry.definite |= definite;
-            match width {
-                Length::Points(value) => {
-                    let value = crate::flex::style::layout_unit(value);
-                    entry.fixed = max_of(entry.fixed, value);
-                    entry.declared = max_of(entry.declared, value);
-                }
-                Length::Percent(value) => {
-                    entry.percent = max_of(entry.percent, value);
-                    entry.declared_percent = max_of(entry.declared_percent, value);
-                }
-                _ => {}
-            }
+        // (Nothing when `first` is past the columns.)
+        for entry in self.ws.table_columns.iter_mut().take(end).skip(first) {
+            entry.declare((element, group), width, definite);
         }
     }
 
@@ -2774,6 +2817,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok((record, x))
     }
 
+    /// Where a row group without rows (`node`, its rows to start at `before`) is: where the next rows would start,
+    /// without the spacing before them (as Blink, table_layout_algorithm.cc @158.0.8127.100: "There were no children
+    /// inside. Omit the border-spacing"): below the rows before it, else at the grid's top.
+    fn empty_group_top(&self, node: u32, before: usize, grid: &Grid) -> f64 {
+        if before > grid.rows {
+            let above = self.ws.table_rows[before - 1];
+            return above.y + above.height;
+        }
+        if grid.row_count == 0 {
+            return 0.0;
+        }
+        let spacing = match (grid.collapsed, self.source.parent(node)) {
+            (None, Some(table)) => self.style(table).table.spacing_y,
+            _ => 0.0,
+        };
+        self.ws.table_rows[grid.rows].y - spacing
+    }
+
     /// A row group's record, its rows placed in it, at its rows' place in the table.
     #[allow(clippy::too_many_arguments)]
     fn group_record(
@@ -2793,23 +2854,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let (first, last) = (self.ws.table_rows[first], self.ws.table_rows[last]);
                 (first.y, last.y + last.height)
             }
-            // A group without rows is where the next rows would start, without the spacing before them (as Blink,
-            // table_layout_algorithm.cc @158.0.8127.100: "There were no children inside. Omit the border-spacing"):
-            // below the rows before it, else at the grid's top.
             _ => {
-                let before = entry.first_row as usize;
-                let top = if before > grid.rows {
-                    let above = self.ws.table_rows[before - 1];
-                    above.y + above.height
-                } else if grid.row_count > 0 {
-                    let spacing = match (grid.collapsed, self.source.parent(entry.node)) {
-                        (None, Some(table)) => self.style(table).table.spacing_y,
-                        _ => 0.0,
-                    };
-                    self.ws.table_rows[grid.rows].y - spacing
-                } else {
-                    0.0
-                };
+                let top = self.empty_group_top(entry.node, entry.first_row as usize, &grid);
                 (top, top)
             }
         };
@@ -3133,6 +3179,30 @@ fn distribute(columns: &mut [Column], target: f64, constrained: bool) {
     }
 }
 
+/// The percentage `percent` a spanning cell has more than its columns, shared out over those without one in
+/// proportion to their maximums (evenly when they have none); mergeable columns take none.
+fn share_percent(columns: &mut [Column], percent: f64) {
+    let (mut have, mut others, mut others_max) = (0.0f64, 0usize, 0.0f64);
+    for column in columns.iter().filter(|column| !column.mergeable) {
+        if column.percent.is_nan() {
+            others += 1;
+            others_max += column.max;
+        } else {
+            have += column.percent;
+        }
+    }
+    let surplus = percent - have;
+    if surplus > 0.0 && others > 0 {
+        for column in columns.iter_mut().filter(|column| !column.mergeable && column.percent.is_nan()) {
+            column.percent = if others_max > 0.0 {
+                surplus * column.max / others_max
+            } else {
+                surplus / others as f64
+            };
+        }
+    }
+}
+
 /// A spanning cell's part in its columns' widths, as Blink's `DistributeColspanCellToColumnsAuto`
 /// (`table_layout_utils.cc` @158.0.8127.100, BSD): the percentage it has more than its columns goes to those without
 /// one, in proportion to their maximums (evenly when they have none); then its minimum and its maximum, less the
@@ -3143,25 +3213,7 @@ fn span_columns(columns: &mut [Column], cell: &Cell, spacing: f64) {
     let open = columns.iter().filter(|column| !column.mergeable).count();
     let inside = spacing * open.saturating_sub(1) as f64;
     if !cell.percent.is_nan() {
-        let (mut have, mut others, mut others_max) = (0.0f64, 0usize, 0.0f64);
-        for column in columns.iter().filter(|column| !column.mergeable) {
-            if column.percent.is_nan() {
-                others += 1;
-                others_max += column.max;
-            } else {
-                have += column.percent;
-            }
-        }
-        let surplus = cell.percent - have;
-        if surplus > 0.0 && others > 0 {
-            for column in columns.iter_mut().filter(|column| !column.mergeable && column.percent.is_nan()) {
-                column.percent = if others_max > 0.0 {
-                    surplus * column.max / others_max
-                } else {
-                    surplus / others as f64
-                };
-            }
-        }
+        share_percent(columns, cell.percent);
     }
     distribute(columns, (cell.min - inside).max(0.0), true);
     for column in columns.iter_mut() {

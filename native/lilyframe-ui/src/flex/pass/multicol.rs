@@ -443,26 +443,10 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
     if runs.len() as u64 >= u64::from(count) || tallest <= floor {
         return Ok(tallest.min(f64::MAX));
     }
-    // The fewest parts of a run no taller than `size` (part sizes only shrink as the parts grow), `count + 1` for none.
-    let parts = |content: f64, size: f64| -> u64 {
-        if part_size(content, count) > size {
-            return u64::from(count) + 1;
-        }
-        let (mut low, mut high) = (1u32, count);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if part_size(content, middle) <= size {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
-        }
-        u64::from(low)
-    };
     let fits = |size: f64| {
         let mut total = 0u64;
         for &content in runs {
-            total += parts(content, size);
+            total += fewest_parts(content, size, count);
             if total > u64::from(count) {
                 return false;
             }
@@ -498,25 +482,52 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
     Ok(high as f64 / 64.0)
 }
 
-/// The balanced column height for `items` in `count` columns, within `limit` (a definite or maximum height of the
-/// container's content box): Blink's initial estimate (`ResolveColumnAutoBlockSizeInternal`: the content between
-/// forced breaks split by implicit breaks assumed in the tallest run, never below the tallest item), then stretched
-/// by the smallest shortage until every item fits in `count` columns and no break violates a block's `orphans` or
-/// `widows` (the balancing passes of `LayoutLine`, `has_violating_break`: Edge 158 puts seven lines with
-/// `orphans: 1000` in three columns in one column 140 high, not 3 + 3 + 1).
-pub(crate) fn balanced_height(
-    items: &[ColumnItem],
-    count: u32,
-    limit: Option<f64>,
-    placement: &mut [(u32, u32)],
-    tops: &mut Vec<Tops>,
-) -> Result<f64, FlexError> {
-    if items.is_empty() {
-        return Ok(0.0);
+/// Where a container's own lines move, each to its column (`placement`, a line's column first), from where the first
+/// column has it: a shift where the column changes, `shift` giving a column's offset across.
+fn line_shifts(
+    placement: &[(u32, u32)],
+    tops: &[Tops],
+    shift: &impl Fn(u32) -> f64,
+) -> Result<Vec<LineShift>, std::collections::TryReserveError> {
+    let mut shifts: Vec<LineShift> = Vec::new();
+    let mut previous = 0u32;
+    for (line, &(column, _)) in placement.iter().enumerate() {
+        if column != previous {
+            shifts.try_reserve(1)?;
+            shifts.push(LineShift {
+                from: line as u32,
+                dx: shift(column) - shift(0),
+                dy: -top_of(tops, column),
+            });
+            previous = column;
+        }
     }
-    // Content runs between forced breaks: the first from the content box's top, the last to its last item's bottom
-    // margin (a multi-column container holds its content's margins, as the root of a formatting context; Edge 158:
-    // six 20 high blocks with 10 below each in three columns are 60 high, 180 / 3).
+    Ok(shifts)
+}
+
+/// The fewest of at most `count` parts a run of `content` splits into that are no taller than `size` (part sizes
+/// only shrink as the parts grow), `count + 1` for none.
+fn fewest_parts(content: f64, size: f64, count: u32) -> u64 {
+    if part_size(content, count) > size {
+        return u64::from(count) + 1;
+    }
+    let (mut low, mut high) = (1u32, count);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if part_size(content, middle) <= size {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    u64::from(low)
+}
+
+/// The content runs of column `items` between forced breaks: the first from the content box's top, the last to its
+/// last item's bottom margin (a multi-column container holds its content's margins, as the root of a formatting
+/// context; Edge 158: six 20 high blocks with 10 below each in three columns are 60 high, 180 / 3). `items` is not
+/// empty.
+fn forced_runs(items: &[ColumnItem]) -> Result<Vec<f64>, FlexError> {
     let mut runs: Vec<f64> = Vec::new();
     let mut start_top = 0.0;
     for index in 1..=items.len() {
@@ -533,6 +544,26 @@ pub(crate) fn balanced_height(
             }
         }
     }
+    Ok(runs)
+}
+
+/// The balanced column height for `items` in `count` columns, within `limit` (a definite or maximum height of the
+/// container's content box): Blink's initial estimate (`ResolveColumnAutoBlockSizeInternal`: the content between
+/// forced breaks split by implicit breaks assumed in the tallest run, never below the tallest item), then stretched
+/// by the smallest shortage until every item fits in `count` columns and no break violates a block's `orphans` or
+/// `widows` (the balancing passes of `LayoutLine`, `has_violating_break`: Edge 158 puts seven lines with
+/// `orphans: 1000` in three columns in one column 140 high, not 3 + 3 + 1).
+pub(crate) fn balanced_height(
+    items: &[ColumnItem],
+    count: u32,
+    limit: Option<f64>,
+    placement: &mut [(u32, u32)],
+    tops: &mut Vec<Tops>,
+) -> Result<f64, FlexError> {
+    if items.is_empty() {
+        return Ok(0.0);
+    }
+    let runs = forced_runs(items)?;
     let forced_breaks = runs.len() as u32 - 1;
     // What cannot be cut: the columns are at least as tall as the tallest whole item.
     let tallest_item = items.iter().filter(|item| !item.sliceable).map(|item| item.height).fold(0.0, f64::max);
@@ -787,10 +818,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let end = items.len();
         let lists = (&mut items[..], &mut placement[..], &mut tops);
         let (plan, filled) = self.share_row(node, lists, 0..end, columns.count, (0.0, 0.0, limit), sequential)?;
-        let height = match sequential {
-            Some(definite) => definite,
-            None => plan.height,
-        };
+        let height = sequential.unwrap_or(plan.height);
         let pitch = columns.width + columns.gap;
         let rtl = style.text_direction == Direction::Rtl;
         let shift = |column: u32| {
@@ -800,22 +828,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 f64::from(column) * pitch
             }
         };
-        // Each line moves to its column, from where the first column has it: a shift where the column changes.
-        let mut shifts: Vec<LineShift> = Vec::new();
-        if items.len() == lines.len() {
-            let mut previous = 0u32;
-            for (line, &(column, _)) in placement.iter().enumerate() {
-                if column != previous {
-                    shifts.try_reserve(1).map_err(|_| failed(self))?;
-                    shifts.push(LineShift {
-                        from: line as u32,
-                        dx: shift(column) - shift(0),
-                        dy: -top_of(&tops, column),
-                    });
-                    previous = column;
-                }
-            }
-        }
+        let shifts = if items.len() == lines.len() {
+            line_shifts(&placement, &tops, &shift).map_err(|_| failed(self))?
+        } else {
+            Vec::new()
+        };
         let bottom = lines.last().map_or(0.0, |last| last[0] + last[1]);
         Ok((height, filled, OwnLines { frame: [shift(0), 0.0, columns.width, bottom.max(0.0)], shifts }))
     }

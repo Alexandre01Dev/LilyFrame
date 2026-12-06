@@ -169,38 +169,7 @@ impl UiDocument {
         let [end_x, end_y, bar_x, bar_y] = node.scroller.map(f64::from);
         let port_right = rect.x + rect.width - style.border.right - bar_x;
         let port_bottom = rect.y + rect.height - style.border.bottom - bar_y;
-        let (mut right, mut bottom) = (port_right, port_bottom);
-        let mut child = node.first_child;
-        let mut steps = self.live_count;
-        while let Some(current) = child {
-            let child_style = &self.styles[current as usize].layout;
-            if child_style.display != Display::None
-                && child_style.position != Position::Fixed
-                && let Some(child_rect) = self.slots[current as usize]
-                    .node
-                    .as_ref()
-                    .and_then(|node| node.rect)
-            {
-                let (pad_x, pad_y) = if !child_style.position.out_of_flow() {
-                    (end_x, end_y)
-                } else {
-                    (0.0, 0.0)
-                };
-                right = right.max(child_rect.x + child_rect.width + pad_x);
-                bottom = bottom.max(child_rect.y + child_rect.height + pad_y);
-                let (reach_x, reach_y) = self.reach(current, 0);
-                right = right.max(reach_x);
-                bottom = bottom.max(reach_y);
-            }
-            let Some(left) = steps.checked_sub(1) else {
-                break;
-            };
-            steps = left;
-            child = self.slots[current as usize]
-                .node
-                .as_ref()
-                .and_then(|node| node.next_sibling);
-        }
+        let (right, bottom) = self.children_overflow(node.first_child, (port_right, port_bottom), (end_x, end_y));
         let room = |reach: f64, edge: f64| {
             let room = reach - edge;
             if room > ROOM_EPSILON { room } else { 0.0 }
@@ -211,6 +180,34 @@ impl UiDocument {
             if scrolls_x { room(right, port_right) } else { 0.0 },
             if scrolls_y { room(bottom, port_bottom) } else { 0.0 },
         )
+    }
+
+    /// The right and bottom edges, from `(right, bottom)` on, of a scroll container's scrollable overflow: its children
+    /// from `first`, the in-flow ones with its end padding (`end`) after them, and what their descendants reach while no
+    /// box clips them; fixed boxes do not scroll.
+    fn children_overflow(&self, first: Option<u32>, (mut right, mut bottom): (f64, f64), (end_x, end_y): (f64, f64)) -> (f64, f64) {
+        let mut child = first;
+        let mut steps = self.live_count;
+        while let Some(current) = child {
+            let child_style = &self.styles[current as usize].layout;
+            if child_style.display != Display::None
+                && child_style.position != Position::Fixed
+                && let Some(child_rect) = self.slots[current as usize].node.as_ref().and_then(|node| node.rect)
+            {
+                let (pad_x, pad_y) = if !child_style.position.out_of_flow() { (end_x, end_y) } else { (0.0, 0.0) };
+                right = right.max(child_rect.x + child_rect.width + pad_x);
+                bottom = bottom.max(child_rect.y + child_rect.height + pad_y);
+                let (reach_x, reach_y) = self.reach(current, 0);
+                right = right.max(reach_x);
+                bottom = bottom.max(reach_y);
+            }
+            let Some(left) = steps.checked_sub(1) else {
+                break;
+            };
+            steps = left;
+            child = self.slots[current as usize].node.as_ref().and_then(|node| node.next_sibling);
+        }
+        (right, bottom)
     }
 
     /// The right and bottom edges of a box and of what its descendants reach while it does not clip them.
