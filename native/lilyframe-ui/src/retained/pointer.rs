@@ -782,6 +782,16 @@ enum Sign {
     Positive,
 }
 
+impl Sign {
+    /// Whether the z-index `z` has this sign.
+    fn holds(self, z: i32) -> bool {
+        match self {
+            Sign::Negative => z < 0,
+            Sign::Positive => z > 0,
+        }
+    }
+}
+
 impl Hit<'_> {
     fn node(&self, slot: u32) -> Option<&super::Node> {
         self.document
@@ -988,38 +998,35 @@ impl Hit<'_> {
         let mut child = self.last_child(slot, depth);
         while let Some(current) = child {
             if let Some(at) = self.visit(current, spot) {
-                match self.document.layer(current) {
-                    Layer::Context(0) => {
-                        if let Some(found) = self.context(current, depth + 1, at) {
-                            return Some(found);
-                        }
-                    }
-                    Layer::Context(_) => {}
-                    Layer::Positioned => {
-                        if let Some(within) = self.within(current, at) {
-                            if let Some(found) = self.positioned(current, depth + 1, within) {
-                                return Some(found);
-                            }
-                            if let Some(found) = self.flow(current, depth + 1, within) {
-                                return Some(found);
-                            }
-                        }
-                        if self.hits(current, at) {
-                            return Some(current);
-                        }
-                    }
-                    Layer::Flow => {
-                        if let Some(within) = self.within(current, at)
-                            && let Some(found) = self.positioned(current, depth + 1, within)
-                        {
-                            return Some(found);
-                        }
-                    }
+                let found = match self.document.layer(current) {
+                    Layer::Context(0) => self.context(current, depth + 1, at),
+                    Layer::Context(_) => None,
+                    Layer::Positioned => self.positioned_box(current, depth, at),
+                    Layer::Flow => self
+                        .within(current, at)
+                        .and_then(|within| self.positioned(current, depth + 1, within)),
+                };
+                if found.is_some() {
+                    return found;
                 }
             }
             child = self.previous(current, &mut steps);
         }
         None
+    }
+
+    /// `positioned`'s step for a positioned box with `z-index` auto (`current`, a child of the box at `depth`) the
+    /// point reaches at `at`: its positioned boxes from the last, then its in-flow boxes, then the box itself.
+    fn positioned_box(&self, current: u32, depth: usize, at: Spot) -> Option<u32> {
+        if let Some(within) = self.within(current, at) {
+            if let Some(found) = self.positioned(current, depth + 1, within) {
+                return Some(found);
+            }
+            if let Some(found) = self.flow(current, depth + 1, within) {
+                return Some(found);
+            }
+        }
+        self.hits(current, at).then_some(current)
     }
 
     /// The layers of one sign of `slot`'s stacking context, from the highest, each from its last context in tree
@@ -1079,17 +1086,8 @@ impl Hit<'_> {
             if let Some(at) = self.visit(current, spot) {
                 match self.document.layer(current) {
                     Layer::Context(z) => {
-                        let holds = match sign {
-                            Sign::Negative => z < 0,
-                            Sign::Positive => z > 0,
-                        };
-                        if holds {
-                            let Ok(mut list) = self.document.hit_layers.try_borrow_mut() else { return false };
-                            if list.try_reserve(1).is_err() {
-                                return false;
-                            }
-                            let order = (list.len() - base) as u32;
-                            list.push(GatheredHit { z, order, slot: current, depth: depth as u32, at });
+                        if sign.holds(z) && !self.push_hit(z, current, depth, at, base) {
+                            return false;
                         }
                     }
                     _ => {
@@ -1103,6 +1101,18 @@ impl Hit<'_> {
             }
             child = self.previous(current, &mut steps);
         }
+        true
+    }
+
+    /// Adds the context `slot` at `z` (`depth`, the point at `at` in it) to the document's list, numbered from `base`;
+    /// false when the list cannot grow.
+    fn push_hit(&self, z: i32, slot: u32, depth: usize, at: Spot, base: usize) -> bool {
+        let Ok(mut list) = self.document.hit_layers.try_borrow_mut() else { return false };
+        if list.try_reserve(1).is_err() {
+            return false;
+        }
+        let order = (list.len() - base) as u32;
+        list.push(GatheredHit { z, order, slot, depth: depth as u32, at });
         true
     }
 
@@ -1136,11 +1146,7 @@ impl Hit<'_> {
             if let Some(at) = self.visit(current, spot) {
                 let found = match self.document.layer(current) {
                     Layer::Context(z) => {
-                        let holds = match sign {
-                            Sign::Negative => z < 0,
-                            Sign::Positive => z > 0,
-                        };
-                        (holds && below.is_none_or(|below| z < below)).then_some(z)
+                        (sign.holds(z) && below.is_none_or(|below| z < below)).then_some(z)
                     }
                     _ => self.within(current, at).and_then(|within| {
                         self.next_layer(current, depth + 1, sign, below, within)

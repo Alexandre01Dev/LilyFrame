@@ -151,24 +151,28 @@ impl UiDocument {
                 current = child;
                 continue;
             }
-            // Leave this node and every ancestor without a next sibling.
-            loop {
-                if depth == 0 {
-                    return counts;
-                }
-                let left = self.slots[current as usize].node;
-                if let Some(sibling) = left.and_then(|node| node.next_sibling) {
-                    current = sibling;
-                    break;
-                }
-                depth -= 1;
-                match left.and_then(|node| node.parent) {
-                    Some(parent) => current = parent,
-                    None => return counts,
-                }
-            }
+            let Some(next) = self.after_subtree(current, &mut depth) else {
+                return counts;
+            };
+            current = next;
         }
         counts
+    }
+
+    /// The node after `current`'s subtree in the walk (at `depth`, updated): leaving it and every ancestor without a
+    /// next sibling, the next sibling of the first that has one; none past the root.
+    pub(super) fn after_subtree(&self, mut current: u32, depth: &mut usize) -> Option<u32> {
+        loop {
+            if *depth == 0 {
+                return None;
+            }
+            let left = self.slots[current as usize].node;
+            if let Some(sibling) = left.and_then(|node| node.next_sibling) {
+                return Some(sibling);
+            }
+            *depth -= 1;
+            current = left.and_then(|node| node.parent)?;
+        }
     }
 
     /// The whole tree in vectors: [`Self::tree`] into a [`DocumentTree`].
