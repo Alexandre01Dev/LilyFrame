@@ -1203,6 +1203,10 @@ impl FrogletWorld {
                     self.dom().values.insert(e, t1.clone());
                     if self.in_page(e) {
                         self.record(&format!("{{\"o\":\"prop\",\"i\":{e},\"n\":\"value\",\"v\":{}}}", json::quote(&t1)));
+                    } else if self.tag_of(e) == Some("input") {
+                        // Not in the page yet (a component's field given its value before it is appended): the page
+                        // gets the element with its attributes only, so the value goes with them.
+                        self.set_attr(e, "value", Some(&t1))?;
                     }
                 } else {
                     self.set_attr(e, "value", Some(&t1))?;
@@ -3660,6 +3664,21 @@ mod tests {
                 assert_ne!(ask(&mut w, op, node, 0, -1, None, None).0, 0, "op {op} on {node}");
             }
         }
+    }
+
+    /// A field's value set (74) before it is in the page goes into the page with it, as its attribute: a component's
+    /// `<input value={…}>` shows its value. Once in the page, the value is the field's own (73 reads it back).
+    #[test]
+    fn a_fields_value_set_before_it_is_in_the_page_goes_with_it() {
+        let mut w = world(PAGE);
+        let (_, input, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("input"), None);
+        assert_eq!(ask(&mut w, 74, input, -1, -1, t("my_project"), None).0, 0);
+        let e = node_of(input).unwrap();
+        assert_eq!(w.attr(e, "value"), Some("my_project"));
+        assert_eq!(ask(&mut w, 52, handle(7), input, -1, None, None).0, 0);
+        assert_eq!(ask(&mut w, 74, input, -1, -1, t("typed"), None).0, 0);
+        assert_eq!(w.attr(e, "value"), Some("my_project"), "in the page, the value is a property");
+        assert_eq!(ask(&mut w, 73, input, -1, -1, None, None).2.as_deref(), Some("typed"));
     }
 
     fn text_of(w: &mut FrogletWorld, node: i64) -> String {
