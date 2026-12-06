@@ -29,6 +29,7 @@ internal static class CssCompositionFootprints
             "pointer-events", "user-select", "app-region", "color-scheme", "content", "-webkit-box-orient",
             "-webkit-line-clamp", "text-decoration-color", "text-underline-offset", "clip", "order",
             "text-size-adjust", "-webkit-font-smoothing", "scroll-padding-top",
+            "fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray", "paint-order",
         };
         foreach (string property in longhands)
         {

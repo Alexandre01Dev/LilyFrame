@@ -135,6 +135,21 @@ public sealed partial class MossPropertyRegistryTests
     [InlineData("scroll-padding-top: 48px", "scroll-padding-top:48px;")]
     [InlineData("scroll-padding-top: 10%", "scroll-padding-top:10%;")]
     [InlineData("scrollPaddingTop: auto", "scroll-padding-top:auto;")]
+    // SVG painting.
+    [InlineData("fill: none", "fill:none;")]
+    [InlineData("fill: #185e3b", "fill:#185e3b;")]
+    [InlineData("fill: currentColor", "fill:currentColor;")]
+    [InlineData("stroke: teal", "stroke:teal;")]
+    [InlineData("fill-opacity: 0.4", "fill-opacity:0.4;")]
+    [InlineData("stroke-opacity: 1", "stroke-opacity:1;")]
+    [InlineData("stroke-width: 1.5px", "stroke-width:1.5px;")]
+    [InlineData("stroke-width: 0", "stroke-width:0;")]
+    [InlineData("stroke-dasharray: 5 4", "stroke-dasharray:5 4;")]
+    [InlineData("stroke-dasharray: 2px 3px 0.5em", "stroke-dasharray:2px 3px 0.5em;")]
+    [InlineData("stroke-dasharray: none", "stroke-dasharray:none;")]
+    [InlineData("paint-order: stroke", "paint-order:stroke;")]
+    [InlineData("paint-order: markers fill", "paint-order:markers fill;")]
+    [InlineData("paintOrder: normal", "paint-order:normal;")]
     // Values added to the existing properties.
     [InlineData("border: 0", "border:0;")]
     [InlineData("border: 0px", "border:0;")]
@@ -205,7 +220,7 @@ public sealed partial class MossPropertyRegistryTests
     }
 
     [Fact]
-    public void ThereAreFiftyEightNewPropertiesAndTheOldOnesKeepTheirOrder()
+    public void ThereAreSixtyFiveNewPropertiesAndTheOldOnesKeepTheirOrder()
     {
         string[] before =
         {
@@ -220,8 +235,11 @@ public sealed partial class MossPropertyRegistryTests
         // CSS of an existing sheet does not change.
         Assert.Equal(before,
             PropertyRegistry.All.Select(property => property.Name).Where(name => before.Contains(name)));
-        Assert.Equal(58, Added().Length);
-        Assert.Equal(before.Length + 58, PropertyRegistry.All.Length);
+        // 58 for hand-written sheets, then the 7 of SVG painting (fill to paint-order), last.
+        Assert.Equal(65, Added().Length);
+        Assert.Equal(before.Length + 65, PropertyRegistry.All.Length);
+        Assert.Equal(new[] { "fill", "fillOpacity", "stroke", "strokeWidth", "strokeOpacity", "strokeDasharray",
+            "paintOrder" }, PropertyRegistry.All.TakeLast(7).Select(property => property.Name));
     }
 
     [Theory]
@@ -293,6 +311,18 @@ public sealed partial class MossPropertyRegistryTests
     [InlineData("content: \"a\" \"b\"")]
     [InlineData("content: open-quote")]
     [InlineData("border-collapse: merge")]
+    [InlineData("fill: auto")]
+    [InlineData("fill: 2px")]
+    [InlineData("stroke: red blue")]
+    [InlineData("fill-opacity: 1.5")]
+    [InlineData("stroke-width: -1px")]
+    [InlineData("stroke-width: 1fr")]
+    [InlineData("stroke-dasharray: -2 3")]
+    [InlineData("stroke-dasharray: 2fr 3fr")]
+    [InlineData("stroke-dasharray: none 4")]
+    [InlineData("stroke-dasharray: dashed")]
+    [InlineData("paint-order: fill fill")]
+    [InlineData("paint-order: stroke fill markers")]
     [InlineData("display: table")]
     [InlineData("font-weight: 0")]
     [InlineData("font-weight: 1001")]

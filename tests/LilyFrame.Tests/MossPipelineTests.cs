@@ -153,6 +153,8 @@ public sealed class MossPipelineTests
             // Added to port a hand-written sheet (list markers, decorations, clamps, print).
             "lineClamp", "listStyle", "textDecoration", "textDecorationColor", "textUnderlineOffset", "clip", "order",
             "textSizeAdjust", "fontSmoothing", "scrollPaddingTop",
+            // SVG painting.
+            "fill", "fillOpacity", "stroke", "strokeWidth", "strokeOpacity", "strokeDasharray", "paintOrder",
         };
 
         Assert.All(planned, name => Assert.NotNull(PropertyRegistry.Find(name)));

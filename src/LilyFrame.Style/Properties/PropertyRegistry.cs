@@ -306,7 +306,28 @@ public static class PropertyRegistry
             keywords: new[] { "auto", "none", "antialiased", "subpixel-antialiased" })
             with { InheritedInCss = true },
         Web("scrollPaddingTop", StyleValueKind.LengthOrAuto, Css("scroll-padding-top"),
-            "Space kept at the top of a scroll container when it scrolls an element into view: a length, or auto.")));
+            "Space kept at the top of a scroll container when it scrolls an element into view: a length, or auto."),
+        // SVG painting (an svg element's shapes and text): what fills them and outlines them.
+        Web("fill", StyleValueKind.Paint, Css("fill"), "Paint inside an SVG shape or text: a colour, or none.",
+            transition: "fill", keywords: new[] { "none" }) with { InheritedInCss = true },
+        Web("fillOpacity", StyleValueKind.UnitInterval, Css("fill-opacity"), "Opacity of the fill, 0 to 1.",
+            transition: "fill-opacity") with { InheritedInCss = true },
+        Web("stroke", StyleValueKind.Paint, Css("stroke"), "Paint along an SVG shape's outline: a colour, or none.",
+            transition: "stroke", keywords: new[] { "none" }) with { InheritedInCss = true },
+        Web("strokeWidth", StyleValueKind.Length, Css("stroke-width"), "Width of the SVG outline.",
+            transition: "stroke-width") with { InheritedInCss = true },
+        Web("strokeOpacity", StyleValueKind.UnitInterval, Css("stroke-opacity"), "Opacity of the outline, 0 to 1.",
+            transition: "stroke-opacity") with { InheritedInCss = true },
+        Web("strokeDasharray", StyleValueKind.DashArray, Css("stroke-dasharray"),
+            "Dashes of the outline: none, or dash and gap lengths (plain numbers are user units).",
+            keywords: new[] { "none" }) with { InheritedInCss = true },
+        Web("paintOrder", StyleValueKind.Keyword, Css("paint-order"),
+            "What an SVG shape or text paints first: normal (fill, stroke, markers), or the parts to paint first.",
+            keywords: new[]
+            {
+                "normal", "fill", "stroke", "markers", "fill stroke", "fill markers", "stroke fill",
+                "stroke markers", "markers fill", "markers stroke",
+            }) with { InheritedInCss = true }));
 
     private static readonly ImmutableDictionary<string, PropertyDefinition> BY_NAME =
         ALL.ToImmutableDictionary(p => p.Name, StringComparer.Ordinal);

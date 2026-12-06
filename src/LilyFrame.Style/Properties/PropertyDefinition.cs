@@ -126,6 +126,14 @@ public enum StyleValueKind
 
     /// <summary><c>auto</c>, or <c>rect(top right bottom left)</c> with four lengths (<c>clip</c>).</summary>
     ClipRect,
+
+    /// <summary>An SVG paint: a colour, or one keyword from <see cref="PropertyDefinition.Keywords"/>
+    /// (<c>fill</c>, <c>stroke</c>: <c>none</c>).</summary>
+    Paint,
+
+    /// <summary>An SVG dash pattern: one keyword from <see cref="PropertyDefinition.Keywords"/>, or one or more
+    /// non-negative lengths or plain numbers (user units), space-separated (<c>stroke-dasharray</c>).</summary>
+    DashArray,
 }
 
 /// <summary>

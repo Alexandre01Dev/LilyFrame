@@ -11,6 +11,7 @@
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!             [--app-name <name>] [--app-id <id>] [--icon <file.png>]… [--channel <transport>]
+//!             [--title-bar-overlay-color <css colour>] [--title-bar-overlay-symbol-color <css colour>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
 // What this crate prints with `eprintln!`/`println!` (the diagnostic switches' lines, the profilers' reports) is also
@@ -330,6 +331,11 @@ struct Args {
     app_name: Option<String>,
     app_id: Option<String>,
     icons: Vec<String>,
+    /// `--title-bar-overlay-color`, `--title-bar-overlay-symbol-color` (CSS colours): with `--app`, the overlay's colour
+    /// under the window's buttons and their symbols' (Electron's titleBarOverlay `color`, `symbolColor`), over the page's
+    /// theme colour and the contrasting ink; `#00000000` for none, the page showing through.
+    overlay_color: Option<u32>,
+    overlay_symbol_color: Option<u32>,
     /// `--project <folder>`: where the project's `project.pad` or `froglet.fletproj` is looked for (at or above), for the
     /// optional modules it turns on (`frog add lilyframe.jsbridge`); by default the site's folder, or the bundle's.
     project: Option<String>,
@@ -753,6 +759,8 @@ fn parse() -> Result<Args, String> {
         app_name: None,
         app_id: None,
         icons: Vec::new(),
+        overlay_color: None,
+        overlay_symbol_color: None,
         project: None,
         page: "index.html".into(),
         eval: None,
@@ -855,6 +863,13 @@ fn parse() -> Result<Args, String> {
             "--channel" => a.channel = Some(value(&mut i)?),
             "--app" => a.app = true,
             "--app-name" => a.app_name = Some(value(&mut i)?),
+            "--title-bar-overlay-color" => {
+                a.overlay_color = Some(lilyframe_host::app_window::css_color(&value(&mut i)?).ok_or("--title-bar-overlay-color <css colour>")?)
+            }
+            "--title-bar-overlay-symbol-color" => {
+                a.overlay_symbol_color =
+                    Some(lilyframe_host::app_window::css_color(&value(&mut i)?).ok_or("--title-bar-overlay-symbol-color <css colour>")?)
+            }
             "--app-id" => {
                 let id = value(&mut i)?;
                 if !identity::is_valid_id(&id) {
@@ -1807,7 +1822,21 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                         }
                         lilyframe_host::open_app_as(site, &args.page, w as f64, h as f64, Some(options), overlay, |_| Some(bar.app_window()))?
                     }
-                    None => lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?,
+                    None => lilyframe_host::open_app_as(site, &args.page, w as f64, h as f64, Some(options), overlay, |live| {
+                        let mut app = live.app_manifest().map(lilyframe_host::app_window::AppWindow::new)?;
+                        if args.overlay_color.is_some() || args.overlay_symbol_color.is_some() {
+                            // (The app's own colours, as an Electron window's titleBarOverlay: its page still sees the
+                            // overlay, and on macOS the system's buttons are in its bar.)
+                            app.options = Some(lilyframe_host::app_window::TitleBarOptions {
+                                page_overlay: true,
+                                system_buttons: true,
+                                color: args.overlay_color,
+                                symbol_color: args.overlay_symbol_color,
+                                ..Default::default()
+                            });
+                        }
+                        Some(app)
+                    })?,
                 }
             } else {
                 lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?

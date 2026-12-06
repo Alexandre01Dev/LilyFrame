@@ -482,9 +482,16 @@ The registry now has, beside the original properties, the per-side and longhand 
 `column-gap`, `overflow-x`, `overflow-y`, `outline-offset`), positioning (`top`, `right`, `bottom`, `left`,
 `z-index`, `transform-origin`), the `flex` and `font` shorthands, text (`white-space`, `text-overflow`,
 `text-transform`, `font-style`, `font-variant-numeric`, `word-break`, `overflow-wrap`, `vertical-align`),
-interaction (`pointer-events`, `user-select`, `app-region`; the last two also emit their `-webkit-` twin), and
-`box-sizing`, `background-clip`, `color-scheme`, `content`, `border-collapse`. They are Tier 2: web-only, reported
-natively (`LF1201`). Their MOSS name is the CSS name (camelCase works too).
+interaction (`pointer-events`, `user-select`, `app-region`; the last two also emit their `-webkit-` twin),
+`box-sizing`, `background-clip`, `color-scheme`, `content`, `border-collapse`, and SVG painting (`fill`, `stroke`,
+`fill-opacity`, `stroke-opacity`, `stroke-width`, `stroke-dasharray`, `paint-order`). They are Tier 2: web-only,
+reported natively (`LF1201`). Their MOSS name is the CSS name (camelCase works too).
+
+- SVG painting styles an `svg` element's shapes and text, in a page's sheet as in CSS (all seven inherit, as SVG's
+  do): `fill` and `stroke` take a colour or `none`; `stroke-width` a non-negative length; `stroke-dasharray` `none`
+  or dash and gap lengths, space-separated (`5 4`: a plain number is SVG's user unit, a CSS pixel);
+  `paint-order` `normal`, or the one or two parts painted first (`stroke`, `markers fill`: the third follows), so a
+  label stroked in the page's colour stays readable over the lines under it (`paint-order: stroke`).
 
 - `font` has no slash, which is division in MOSS: `font: [style] [weight] size [line-height] family, family…`;
   `font: 600 13px 1.4 Inter, sans-serif` emits `font:600 13px/1.4 Inter, sans-serif`.

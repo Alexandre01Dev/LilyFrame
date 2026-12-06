@@ -146,6 +146,13 @@ public sealed class MossNativeConsistencyTests
             ("textSizeAdjust", "100%", "LF1201"),
             ("fontSmoothing", "antialiased", "LF1201"),
             ("scrollPaddingTop", "48px", "LF1201"),
+            ("fill", "none", "LF1201"),
+            ("fillOpacity", "0.5", "LF1201"),
+            ("stroke", "#185e3b", "LF1201"),
+            ("strokeWidth", "1.5px", "LF1201"),
+            ("strokeOpacity", "0.55", "LF1201"),
+            ("strokeDasharray", "5 4", "LF1201"),
+            ("paintOrder", "stroke", "LF1201"),
             // Keywords of native-supported properties the native renderer does not have yet.
             ("display", "inline-block", "LF1204"),
             ("display", "inline-flex", "LF1204"),
@@ -436,6 +443,8 @@ public sealed class MossNativeConsistencyTests
         "tab-size", "text-shadow", "caret-color", "accent-color", "pointer-events", "font-variant-numeric",
         "color-scheme", "border-collapse", "text-underline-offset", "text-size-adjust", "-webkit-text-size-adjust",
         "-webkit-font-smoothing",
+        // SVG's presentation properties, inherited (SVG 2 §13.1, Fill and Stroke Properties; paint-order §13.6).
+        "fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray", "paint-order",
     };
 
     [Fact]
