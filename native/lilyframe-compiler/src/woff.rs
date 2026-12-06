@@ -58,20 +58,7 @@ fn read_directory(woff: &[u8]) -> Result<(u32, Vec<Table>), &'static str> {
     let mut tables = Vec::with_capacity(count);
     let mut size = 12 + 16 * count as u64;
     for i in 0..count {
-        let at = HEADER + i * ENTRY;
-        let table = Table {
-            tag: u32_at(woff, at),
-            offset: u32_at(woff, at + 4) as usize,
-            compressed: u32_at(woff, at + 8) as usize,
-            original: u32_at(woff, at + 12) as usize,
-            checksum: u32_at(woff, at + 16),
-        };
-        if table.offset < HEADER + count * ENTRY || table.offset as u64 + table.compressed as u64 > woff.len() as u64 {
-            return Err("a table runs outside the file");
-        }
-        if table.compressed > table.original {
-            return Err("a table compressed to more than its size");
-        }
+        let table = read_table(woff, i, count)?;
         if tables.iter().any(|t: &Table| t.tag == table.tag) {
             return Err("a table twice");
         }
@@ -82,6 +69,25 @@ fn read_directory(woff: &[u8]) -> Result<(u32, Vec<Table>), &'static str> {
         tables.push(table);
     }
     Ok((flavor, tables))
+}
+
+/// The `i`-th of the directory's `count` entries: inside the file, past the directory, compressed to its size or less.
+fn read_table(woff: &[u8], i: usize, count: usize) -> Result<Table, &'static str> {
+    let at = HEADER + i * ENTRY;
+    let table = Table {
+        tag: u32_at(woff, at),
+        offset: u32_at(woff, at + 4) as usize,
+        compressed: u32_at(woff, at + 8) as usize,
+        original: u32_at(woff, at + 12) as usize,
+        checksum: u32_at(woff, at + 16),
+    };
+    if table.offset < HEADER + count * ENTRY || table.offset as u64 + table.compressed as u64 > woff.len() as u64 {
+        return Err("a table runs outside the file");
+    }
+    if table.compressed > table.original {
+        return Err("a table compressed to more than its size");
+    }
+    Ok(table)
 }
 
 /// The largest font a WOFF 1.0 or 2.0 file decodes to: the WOFF 2.0 converter's Chromium hands web fonts to (woff2's
