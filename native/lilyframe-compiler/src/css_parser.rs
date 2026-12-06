@@ -101,42 +101,8 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool, depth: usize, budget: &mut 
         }
         if b[*i] == b'@' {
             *i += 1;
-            let start = *i;
-            while *i < b.len() && is_name_byte(b[*i]) {
-                *i += 1;
-            }
-            let name = s[start..*i].lower_invariant();
-            let end = find(s, *i, b'{', b';');
-            let prelude = s[*i..end.min(b.len())].trim().to_string();
-            if end >= b.len() || b[end] == b';' || b[end] == b'}' {
-                // A statement, or a rule cut short by the end of its block.
-                *i = if end < b.len() && b[end] == b';' { end + 1 } else { end };
-                rules.push(Rule::At { name, prelude });
-                continue;
-            }
-            *i = end + 1;
-            // @keyframes: its keyframes as style rules whose selectors are their offsets (from, to, 50%).
-            if GROUPING_RULES.contains(&name.as_str()) || name == "keyframes" || name == "-webkit-keyframes" {
-                if depth + 1 >= MAX_NESTING {
-                    *i = block_end(s, *i);
-                    continue;
-                }
-                let inner = parse_rules(s, i, true, depth + 1, budget);
-                rules.push(Rule::Block { name, prelude, rules: inner });
-            } else if name == "font-face" {
-                let end = block_end(s, *i);
-                let close = if end > *i && b[end - 1] == b'}' { end - 1 } else { end };
-                rules.push(Rule::FontFace { declarations: declarations(&s[*i..close]) });
-                *i = end;
-            } else if name == "counter-style" {
-                // Its descriptors (system, symbols, prefix, suffix…), read as declarations.
-                let end = block_end(s, *i);
-                let close = if end > *i && b[end - 1] == b'}' { end - 1 } else { end };
-                rules.push(Rule::CounterStyle { name: prelude, descriptors: declarations(&s[*i..close]) });
-                *i = end;
-            } else {
-                *i = block_end(s, *i);
-                rules.push(Rule::At { name, prelude });
+            if let Some(rule) = at_rule(s, i, depth, budget) {
+                rules.push(rule);
             }
             continue;
         }
@@ -157,6 +123,54 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool, depth: usize, budget: &mut 
         style_rule(&selectors, body, &mut rules, depth, budget);
     }
     rules
+}
+
+/// An at-rule from just past its `@`, `i` left past it: a statement, a grouping rule (or @keyframes) with its rules,
+/// an @font-face or an @counter-style with its descriptors, or another with its block skipped. None for a grouping rule
+/// nested too deep (MAX_NESTING), its block dropped.
+fn at_rule(s: &str, i: &mut usize, depth: usize, budget: &mut Budget) -> Option<Rule> {
+    let b = s.as_bytes();
+    let start = *i;
+    while *i < b.len() && is_name_byte(b[*i]) {
+        *i += 1;
+    }
+    let name = s[start..*i].lower_invariant();
+    let end = find(s, *i, b'{', b';');
+    let prelude = s[*i..end.min(b.len())].trim().to_string();
+    if end >= b.len() || b[end] == b';' || b[end] == b'}' {
+        // A statement, or a rule cut short by the end of its block.
+        *i = if end < b.len() && b[end] == b';' { end + 1 } else { end };
+        return Some(Rule::At { name, prelude });
+    }
+    *i = end + 1;
+    // @keyframes: its keyframes as style rules whose selectors are their offsets (from, to, 50%).
+    if GROUPING_RULES.contains(&name.as_str()) || name == "keyframes" || name == "-webkit-keyframes" {
+        if depth + 1 >= MAX_NESTING {
+            *i = block_end(s, *i);
+            return None;
+        }
+        let inner = parse_rules(s, i, true, depth + 1, budget);
+        return Some(Rule::Block { name, prelude, rules: inner });
+    }
+    Some(match name.as_str() {
+        "font-face" => Rule::FontFace { declarations: descriptors(s, i) },
+        // Its descriptors (system, symbols, prefix, suffix…), read as declarations.
+        "counter-style" => Rule::CounterStyle { name: prelude, descriptors: descriptors(s, i) },
+        _ => {
+            *i = block_end(s, *i);
+            Rule::At { name, prelude }
+        }
+    })
+}
+
+/// The declarations of the block from `i` (past its `{`), `i` left past its end.
+fn descriptors(s: &str, i: &mut usize) -> Vec<Declaration> {
+    let b = s.as_bytes();
+    let end = block_end(s, *i);
+    let close = if end > *i && b[end - 1] == b'}' { end - 1 } else { end };
+    let read = declarations(&s[*i..close]);
+    *i = end;
+    read
 }
 
 /// A style rule and the rules nested in its block, flattened in order (see the C# `StyleRule`).
@@ -187,25 +201,8 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, b
             i = block;
             flush(&mut run, &mut first, into, budget);
             // A block nested too deep: dropped (MAX_NESTING).
-            if depth + 1 >= MAX_NESTING {
-                continue;
-            }
-            if let Some(rest) = prelude.strip_prefix('@') {
-                let at = rest.bytes().position(|c| !is_name_byte(c)).unwrap_or(rest.len());
-                let name = rest[..at].lower_invariant();
-                let after = rest[at..].trim().to_string();
-                if GROUPING_RULES.contains(&name.as_str()) {
-                    let mut nested = Vec::new();
-                    style_rule(selectors, inner, &mut nested, depth + 1, budget);
-                    into.push(Rule::Block { name, prelude: after, rules: nested });
-                } else {
-                    into.push(Rule::At { name, prelude: after });
-                }
-            } else if !prelude.is_empty() {
-                // A list that would be too long, or past the sheet's budget: the rule dropped (MAX_NESTED_SELECTOR_LEN).
-                if let Some(selectors) = nest(selectors, prelude, budget) {
-                    style_rule(&selectors, inner, into, depth + 1, budget);
-                }
+            if depth + 1 < MAX_NESTING {
+                nested_rule(selectors, prelude, inner, into, depth, budget);
             }
             continue;
         }
@@ -216,6 +213,28 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize, b
         }
     }
     flush(&mut run, &mut first, into, budget);
+}
+
+/// A block nested in a style rule's (`selectors`'): a grouping at-rule holding the same selectors' declarations, another
+/// at-rule, or a nested style rule, its selectors made absolute.
+fn nested_rule(selectors: &str, prelude: &str, inner: &str, into: &mut Vec<Rule>, depth: usize, budget: &mut Budget) {
+    if let Some(rest) = prelude.strip_prefix('@') {
+        let at = rest.bytes().position(|c| !is_name_byte(c)).unwrap_or(rest.len());
+        let name = rest[..at].lower_invariant();
+        let after = rest[at..].trim().to_string();
+        if GROUPING_RULES.contains(&name.as_str()) {
+            let mut nested = Vec::new();
+            style_rule(selectors, inner, &mut nested, depth + 1, budget);
+            into.push(Rule::Block { name, prelude: after, rules: nested });
+        } else {
+            into.push(Rule::At { name, prelude: after });
+        }
+    } else if !prelude.is_empty() {
+        // A list that would be too long, or past the sheet's budget: the rule dropped (MAX_NESTED_SELECTOR_LEN).
+        if let Some(selectors) = nest(selectors, prelude, budget) {
+            style_rule(&selectors, inner, into, depth + 1, budget);
+        }
+    }
 }
 
 /// A nested rule's selectors made absolute: & is the parent (:is() of a list), a selector without & is under it.
