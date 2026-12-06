@@ -32,35 +32,18 @@ pub fn parse_double(s: &str) -> Option<f64> {
         _ => {}
     }
     let bb = body.as_bytes();
-    let mut i = 0;
-    let mut digits = 0;
-    while i < bb.len() && bb[i].is_ascii_digit() {
-        i += 1;
-        digits += 1;
-    }
+    let mut i = digits_end(bb, 0);
+    let mut digits = i;
     if i < bb.len() && bb[i] == b'.' {
-        i += 1;
-        while i < bb.len() && bb[i].is_ascii_digit() {
-            i += 1;
-            digits += 1;
-        }
+        let end = digits_end(bb, i + 1);
+        digits += end - (i + 1);
+        i = end;
     }
     if digits == 0 {
         return None;
     }
     if i < bb.len() && (bb[i] == b'e' || bb[i] == b'E') {
-        let mut k = i + 1;
-        if k < bb.len() && (bb[k] == b'+' || bb[k] == b'-') {
-            k += 1;
-        }
-        let e = k;
-        while k < bb.len() && bb[k].is_ascii_digit() {
-            k += 1;
-        }
-        if k == e {
-            return None;
-        }
-        i = k;
+        i = exponent_end(bb, i + 1)?;
     }
     if i != bb.len() {
         return None;
@@ -68,6 +51,22 @@ pub fn parse_double(s: &str) -> Option<f64> {
     body.parse::<f64>().ok().map(|v| sign * v)
 }
 
+/// Where the ASCII digits from `i` end.
+fn digits_end(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    i
+}
+
+/// Where an exponent's sign and digits from `i` (past the `e`) end; None without a digit.
+fn exponent_end(b: &[u8], mut i: usize) -> Option<usize> {
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let end = digits_end(b, i);
+    (end != i).then_some(end)
+}
 
 /// A colour in gamma-encoded sRGB (channels 0..1, out of gamut allowed) with its alpha.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -225,42 +224,46 @@ pub fn try_parse(value: &str, named: Named, limits: Limits) -> Option<Rgb> {
         let space = if function == "color" && !args.is_empty() { args[0].clone() } else { function.to_string() };
         bound = Some(channels(origin, &space)?);
     }
-    let bound = bound.as_ref();
+    from_function(function, args, bound.as_ref(), limits.math)
+}
+
+/// A colour function's colour from its channels (`args`, the origin's channels `bound` in the relative syntax).
+fn from_function(function: &str, mut args: Vec<String>, bound: Option<&Bound>, math: usize) -> Option<Rgb> {
     if function == "color" {
         if args.is_empty() {
             return None;
         }
         let space = args.remove(0);
-        let (c, alpha) = components(&args, bound, [1.0, 1.0, 1.0], -1, limits.math)?;
+        let (c, alpha) = components(&args, bound, [1.0, 1.0, 1.0], -1, math)?;
         return from_space(&space, c[0], c[1], c[2], alpha);
     }
     match function {
         "rgb" | "rgba" => {
-            let (c, alpha) = components(&args, bound, [255.0, 255.0, 255.0], -1, limits.math)?;
+            let (c, alpha) = components(&args, bound, [255.0, 255.0, 255.0], -1, math)?;
             Some(rgb(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, alpha))
         }
         "hsl" | "hsla" => {
-            let (c, alpha) = components(&args, bound, [0.0, 100.0, 100.0], 0, limits.math)?;
+            let (c, alpha) = components(&args, bound, [0.0, 100.0, 100.0], 0, math)?;
             Some(hsl(c[0], c[1] / 100.0, c[2] / 100.0, alpha))
         }
         "hwb" => {
-            let (c, alpha) = components(&args, bound, [0.0, 100.0, 100.0], 0, limits.math)?;
+            let (c, alpha) = components(&args, bound, [0.0, 100.0, 100.0], 0, math)?;
             Some(hwb(c[0], c[1] / 100.0, c[2] / 100.0, alpha))
         }
         "lab" => {
-            let (c, alpha) = components(&args, bound, [100.0, 125.0, 125.0], -1, limits.math)?;
+            let (c, alpha) = components(&args, bound, [100.0, 125.0, 125.0], -1, math)?;
             from_space("lab", c[0], c[1], c[2], alpha)
         }
         "lch" => {
-            let (c, alpha) = components(&args, bound, [100.0, 150.0, 0.0], 2, limits.math)?;
+            let (c, alpha) = components(&args, bound, [100.0, 150.0, 0.0], 2, math)?;
             from_space("lch", c[0], c[1], c[2], alpha)
         }
         "oklab" => {
-            let (c, alpha) = components(&args, bound, [1.0, 0.4, 0.4], -1, limits.math)?;
+            let (c, alpha) = components(&args, bound, [1.0, 0.4, 0.4], -1, math)?;
             from_space("oklab", c[0], c[1], c[2], alpha)
         }
         "oklch" => {
-            let (c, alpha) = components(&args, bound, [1.0, 0.4, 0.0], 2, limits.math)?;
+            let (c, alpha) = components(&args, bound, [1.0, 0.4, 0.0], 2, math)?;
             from_space("oklch", c[0], c[1], c[2], alpha)
         }
         _ => None,
@@ -401,13 +404,19 @@ fn sum(s: &[char], at: &mut usize, bound: Option<&Bound>, depth: Depth) -> Optio
         let op = s[*at];
         *at += 1;
         let right = product(s, at, bound, depth)?;
-        if left.unit != right.unit && !(left.value == 0.0 && left.unit.is_empty()) && !(right.value == 0.0 && right.unit.is_empty()) {
-            return None;
-        }
-        let unit = if left.unit.is_empty() { right.unit } else { left.unit };
-        let value = if op == '+' { left.value + right.value } else { left.value - right.value };
-        left = chained(Term { value, unit, operation: left.operation || right.operation }, &mut chain, depth)?;
+        left = chained(add(left, op, right)?, &mut chain, depth)?;
     }
+}
+
+/// `left + right` or `left - right`: of one unit, or one side a unitless zero; None otherwise.
+fn add(left: Term, op: char, right: Term) -> Option<Term> {
+    if left.unit != right.unit && !(left.value == 0.0 && left.unit.is_empty()) && !(right.value == 0.0 && right.unit.is_empty()) {
+        return None;
+    }
+    let operation = left.operation || right.operation;
+    let value = if op == '+' { left.value + right.value } else { left.value - right.value };
+    let unit = if left.unit.is_empty() { right.unit } else { left.unit };
+    Some(Term { value, unit, operation })
 }
 
 fn product(s: &[char], at: &mut usize, bound: Option<&Bound>, depth: Depth) -> Option<Term> {
@@ -421,20 +430,25 @@ fn product(s: &[char], at: &mut usize, bound: Option<&Bound>, depth: Depth) -> O
         let op = s[*at];
         *at += 1;
         let right = factor(s, at, bound, depth)?;
-        let operation = left.operation || right.operation;
-        let (value, unit) = if op == '*' {
-            if !left.unit.is_empty() && !right.unit.is_empty() {
-                return None;
-            }
-            (left.value * right.value, if left.unit.is_empty() { right.unit } else { left.unit })
-        } else {
-            if !right.unit.is_empty() || right.value == 0.0 {
-                return None;
-            }
-            (left.value / right.value, left.unit)
-        };
-        left = chained(Term { value, unit, operation }, &mut chain, depth)?;
+        left = chained(multiply(left, op, right)?, &mut chain, depth)?;
     }
+}
+
+/// `left * right` (one side unitless) or `left / right` (by a unitless number other than zero); None otherwise.
+fn multiply(left: Term, op: char, right: Term) -> Option<Term> {
+    let operation = left.operation || right.operation;
+    let (value, unit) = if op == '*' {
+        if !left.unit.is_empty() && !right.unit.is_empty() {
+            return None;
+        }
+        (left.value * right.value, if left.unit.is_empty() { right.unit } else { left.unit })
+    } else {
+        if !right.unit.is_empty() || right.value == 0.0 {
+            return None;
+        }
+        (left.value / right.value, left.unit)
+    };
+    Some(Term { value, unit, operation })
 }
 
 fn factor(s: &[char], at: &mut usize, bound: Option<&Bound>, depth: Depth) -> Option<Term> {
@@ -460,53 +474,62 @@ fn factor(s: &[char], at: &mut usize, bound: Option<&Bound>, depth: Depth) -> Op
     if !word.is_empty() {
         if *at < s.len() && s[*at] == '(' {
             *at += 1;
-            let inner = depth.deeper()?;
-            let mut items: Vec<Term> = Vec::new();
-            loop {
-                let item = sum(s, at, bound, inner)?;
-                items.push(item);
-                skip(s, at);
-                if *at < s.len() && s[*at] == ',' {
-                    *at += 1;
-                    continue;
-                }
-                if *at < s.len() && s[*at] == ')' {
-                    *at += 1;
-                    break;
-                }
-                return None;
-            }
-            if items.iter().any(|i| i.unit != items[0].unit) {
-                return None;
-            }
-            let unit = items[0].unit.clone();
-            // Blink simplifies a comparison of numbers or angles to its result, not one of percentages.
-            let operation = items.iter().any(|i| i.operation) || unit == "%";
-            // Enumerable.Min and Max: NaN wins.
-            let pick = |less: bool| {
-                let mut v = items[0].value;
-                for x in items[1..].iter().map(|i| i.value) {
-                    if x.is_nan() || v.is_nan() {
-                        v = f64::NAN;
-                    } else if (less && x < v) || (!less && x > v) {
-                        v = x;
-                    }
-                }
-                v
-            };
-            let value = match word.as_str() {
-                "calc" if items.len() == 1 => return items.pop(),
-                "min" => pick(true),
-                "max" => pick(false),
-                "clamp" if items.len() == 3 => max(items[0].value, min(items[1].value, items[2].value)),
-                _ => return None,
-            };
-            return Some(Term { value, unit, operation });
+            return math_function(&word, s, at, bound, depth.deeper()?);
         }
         // An origin's channel: not known when Blink parses, so an operation.
         return bound.and_then(|b| b.get(word.as_str()).copied()).map(|value| Term { value, unit: String::new(), operation: true });
     }
-    // A number, its exponent, its unit.
+    number_term(s, at, start)
+}
+
+/// calc(), min(), max() or clamp() from past its parenthesis: its arguments, of one unit, at `inner` depth.
+fn math_function(word: &str, s: &[char], at: &mut usize, bound: Option<&Bound>, inner: Depth) -> Option<Term> {
+    let mut items: Vec<Term> = Vec::new();
+    loop {
+        let item = sum(s, at, bound, inner)?;
+        items.push(item);
+        skip(s, at);
+        if *at < s.len() && s[*at] == ',' {
+            *at += 1;
+            continue;
+        }
+        if *at < s.len() && s[*at] == ')' {
+            *at += 1;
+            break;
+        }
+        return None;
+    }
+    if items.iter().any(|i| i.unit != items[0].unit) {
+        return None;
+    }
+    let unit = items[0].unit.clone();
+    // Blink simplifies a comparison of numbers or angles to its result, not one of percentages.
+    let operation = items.iter().any(|i| i.operation) || unit == "%";
+    let value = match word {
+        "calc" if items.len() == 1 => return items.pop(),
+        "min" => extreme(&items, true),
+        "max" => extreme(&items, false),
+        "clamp" if items.len() == 3 => max(items[0].value, min(items[1].value, items[2].value)),
+        _ => return None,
+    };
+    Some(Term { value, unit, operation })
+}
+
+/// The least (or greatest) of the items' values as Enumerable.Min and Max give it: NaN wins.
+fn extreme(items: &[Term], less: bool) -> f64 {
+    let mut v = items[0].value;
+    for x in items[1..].iter().map(|i| i.value) {
+        if x.is_nan() || v.is_nan() {
+            v = f64::NAN;
+        } else if (less && x < v) || (!less && x > v) {
+            v = x;
+        }
+    }
+    v
+}
+
+/// A number from `start`, its exponent, its unit (none, a percentage or an angle).
+fn number_term(s: &[char], at: &mut usize, start: usize) -> Option<Term> {
     if *at < s.len() && matches!(s[*at], '+' | '-') {
         *at += 1;
     }
@@ -761,23 +784,8 @@ fn mix(inner: &str, named: Named, limits: Limits) -> Option<Rgb> {
     }
     let space = how[1].as_str();
     let hue_method = if how.len() >= 4 && how[3] == "hue" { how[2].as_str() } else { "shorter" };
-    let side = |text: &str| -> Option<(Rgb, Option<f64>)> {
-        let mut percent = None;
-        let mut colour: Option<String> = None;
-        for token in tokens(text) {
-            if token.ends_with('%') && calc(&token, None, limits.math).is_some_and(|(_, unit)| unit == "%") {
-                let (n, _) = calc(&token, None, limits.math).unwrap();
-                percent = Some(clamp(n / 100.0, 0.0, 1.0));
-            } else if colour.is_none() {
-                colour = Some(token);
-            } else {
-                return None;
-            }
-        }
-        Some((try_parse(&colour?, named, limits)?, percent))
-    };
-    let (first, p1) = side(&parts[1])?;
-    let (second, p2) = side(&parts[2])?;
+    let (first, p1) = mix_side(&parts[1], named, limits)?;
+    let (second, p2) = mix_side(&parts[2], named, limits)?;
     let (w1, w2) = match (p1, p2) {
         (None, None) => (0.5, 0.5),
         (Some(a), None) => (a, 1.0 - a),
@@ -798,18 +806,7 @@ fn mix(inner: &str, named: Named, limits: Limits) -> Option<Rgb> {
     let hue_index = if matches!(space, "hsl" | "hwb") { 0 } else { 2 };
     for i in 0..3 {
         if polar && i == hue_index {
-            let (mut h1, mut h2) = (a1[i], a2[i]);
-            let delta = h2 - h1;
-            match hue_method {
-                "shorter" if delta > 180.0 => h1 += 360.0,
-                "shorter" if delta < -180.0 => h2 += 360.0,
-                "longer" if delta > 0.0 && delta < 180.0 => h1 += 360.0,
-                "longer" if delta > -180.0 && delta <= 0.0 => h2 += 360.0,
-                "increasing" if delta < 0.0 => h2 += 360.0,
-                "decreasing" if delta > 0.0 => h1 += 360.0,
-                _ => {}
-            }
-            mixed[i] = ((h1 * w1 + h2 * w2) % 360.0 + 360.0) % 360.0;
+            mixed[i] = mix_hue(a1[i], a2[i], w1, w2, hue_method);
         } else {
             mixed[i] = if alpha == 0.0 { 0.0 } else { (a1[i] * first.a * w1 + a2[i] * second.a * w2) / alpha };
         }
@@ -822,6 +819,38 @@ fn mix(inner: &str, named: Named, limits: Limits) -> Option<Rgb> {
         _ => from_space(space, mixed[0], mixed[1], mixed[2], alpha).unwrap_or_default(),
     };
     matches!(space, "srgb" | "hsl" | "hwb" | "srgb-linear" | "lab" | "lch" | "oklab" | "oklch" | "xyz" | "xyz-d65" | "display-p3").then_some(color)
+}
+
+/// One colour of a color-mix() and its percentage, if it has one.
+fn mix_side(text: &str, named: Named, limits: Limits) -> Option<(Rgb, Option<f64>)> {
+    let mut percent = None;
+    let mut colour: Option<String> = None;
+    for token in tokens(text) {
+        if token.ends_with('%') && calc(&token, None, limits.math).is_some_and(|(_, unit)| unit == "%") {
+            let (n, _) = calc(&token, None, limits.math).unwrap();
+            percent = Some(clamp(n / 100.0, 0.0, 1.0));
+        } else if colour.is_none() {
+            colour = Some(token);
+        } else {
+            return None;
+        }
+    }
+    Some((try_parse(&colour?, named, limits)?, percent))
+}
+
+/// Two hues mixed with weights `w1` and `w2` by a hue interpolation method (CSS Color 4 §12.4), in 0..360.
+fn mix_hue(mut h1: f64, mut h2: f64, w1: f64, w2: f64, method: &str) -> f64 {
+    let delta = h2 - h1;
+    match method {
+        "shorter" if delta > 180.0 => h1 += 360.0,
+        "shorter" if delta < -180.0 => h2 += 360.0,
+        "longer" if delta > 0.0 && delta < 180.0 => h1 += 360.0,
+        "longer" if delta > -180.0 && delta <= 0.0 => h2 += 360.0,
+        "increasing" if delta < 0.0 => h2 += 360.0,
+        "decreasing" if delta > 0.0 => h1 += 360.0,
+        _ => {}
+    }
+    ((h1 * w1 + h2 * w2) % 360.0 + 360.0) % 360.0
 }
 
 /// A colour's coordinates in an interpolation space (hsl and hwb as 0..1 fractions, the others in their ranges).
