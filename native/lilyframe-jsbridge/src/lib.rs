@@ -603,7 +603,9 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
         if !dom.is_null() {
             let text = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, length) } };
             let href = std::str::from_utf8(text).ok().and_then(idb::load_href);
-            unsafe { (*dom).idb.host_loaded(href.as_deref()) };
+            // (An opaque origin's page, as the host says it: no origin's storage, whatever its address, as if opaque.)
+            let opaque = std::str::from_utf8(text).is_ok_and(idb::load_opaque);
+            unsafe { (*dom).idb.host_loaded(if opaque { None } else { href.as_deref() }) };
             // A page from the web whose network is its app's: as the host says it (trust.rs's `navigate`).
             if let Some(w) = world::World::of(js) {
                 let web = href.as_deref().is_some_and(|h| matches!(h.split(':').next().map(str::to_ascii_lowercase).as_deref(), Some("http" | "https")));

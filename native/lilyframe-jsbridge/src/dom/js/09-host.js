@@ -7,7 +7,7 @@
   /* global documentWrite:writable, pointerCaptureChanged:writable, pointerCapture:writable, execClipboard:writable */
   /* global historyIndex:writable, viewport:writable, colorScheme:writable, reportedTitle:writable */
   /* global networkPage:writable, frameScripts:writable, pageUserAgent:writable, readyState:writable, clock:writable */
-  /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable */
+  /* global timeOrigin:writable, userClipboardKey:writable, pageHidden:writable, opaqueOrigin:writable */
 
   const mainDocument = N.main();
   shared.realms.set(mainDocument, makeWrapper);
@@ -303,6 +303,18 @@
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
+  // localStorage and sessionStorage: a SecurityError in an opaque origin's document (07-window.js's opaqueOrigin), read
+  // only, as WebIDL's readonly attributes.
+  for (const name of ['localStorage', 'sessionStorage']) {
+    const storage = globals[name];
+    Object.defineProperty(G, name, {
+      get() {
+        if (opaqueOrigin) refuseOpaque('read', name, 'Window', OPAQUE_SANDBOXED, "Storage is disabled inside 'data:' URLs.");
+        return storage;
+      },
+      configurable: true, enumerable: false,
+    });
+  }
   // (An iframe's world's parent and top: the page around it, from its load on; this world's own until then.)
   if (!realmParent) {
     for (const name of ['parent', 'top']) {
@@ -1846,7 +1858,8 @@
       if (m.colorScheme) colorScheme = m.colorScheme;
       if (m.window) applyWindowState(m.window, true);
       reportedTitle = null;
-      if (m.cookie) for (const c of String(m.cookie).split(';')) setCookie(c);
+      // (Never for an opaque origin's page: no cookie is its.)
+      if (m.cookie && !m.opaque && !opaqueOrigin) for (const c of String(m.cookie).split(';')) setCookie(c);
       timeOrigin = m.timeOrigin || Date.now();
       N.setRecording(false);
       for (const c of childIds(mainDocument)) N.remove(c);
@@ -1863,6 +1876,15 @@
         frameScripts = !!m.frameScripts;
         frameWorld = !!m.frame && !realmParent;
         frameCrossOrigin = frameWorld && !!m.crossOrigin;
+        // (An opaque origin's page: no storage, no cookies, no caches. This bridge has no CacheStorage; such a page
+        // finds the caches Chromium gives it, a SecurityError to read, as it is in Chromium.)
+        opaqueOrigin = m.opaque === true;
+        if (opaqueOrigin) {
+          Object.defineProperty(G, 'caches', {
+            get() { refuseOpaque('read', 'caches', 'Window', "Cache storage is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.", "Cache storage is disabled inside 'data:' URLs."); },
+            configurable: true, enumerable: false,
+          });
+        }
         // (The user agent the host gives this page: navigator's, and its requests'.)
         if (typeof m.userAgent === 'string' && m.userAgent.trim()) pageUserAgent = m.userAgent;
         if (Array.isArray(m.standardSchemes)) {

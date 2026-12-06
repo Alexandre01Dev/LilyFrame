@@ -2106,6 +2106,20 @@
   }
   const history = Object.create(History.prototype);
 
+  // ---- An opaque origin's document: no storage, no cookies. ----
+  // The host says the page's origin is opaque (`__lily_load`'s opaque: an iframe's page in a sandbox without
+  // allow-same-origin, a data: page), whatever its address. As Chromium has such a document (Blink's
+  // LocalDOMWindow::localStorage and sessionStorage, Document::cookie, GlobalCacheStorage::caches), reading its
+  // localStorage, sessionStorage or caches, or reading or setting document.cookie, is a SecurityError (09-host.js);
+  // its indexedDB.open is one too, said natively (src/idb: the world pinned with no origin). Set once, by the host's
+  // first load.
+  let opaqueOrigin = false;
+  const OPAQUE_SANDBOXED = "The document is sandboxed and lacks the 'allow-same-origin' flag.";
+  function refuseOpaque(verb, property, owner, sandboxed, data) {
+    const why = /^data:/i.test(currentURL()) ? data : sandboxed;
+    throw new DOMException(`Failed to ${verb} the '${property}' property ${verb === 'read' ? 'from' : 'on'} '${owner}': ${why}`, 'SecurityError');
+  }
+
   // ---- Storage (localStorage kept by the host when it can, sessionStorage for the page's life). ----
 
   const storageData = new WeakMap();
@@ -2174,6 +2188,7 @@
   // anywhere else, or when the host does not answer, the page's own.
   let networkPage = false;
   function documentCookie() {
+    if (opaqueOrigin) refuseOpaque('read', 'cookie', 'Document', OPAQUE_SANDBOXED, "Cookies are disabled inside 'data:' URLs.");
     if (networkPage) {
       const c = hostCall('cookie.get', currentURL());
       if (typeof c === 'string') return c;
@@ -2181,6 +2196,7 @@
     return cookieString();
   }
   function setDocumentCookie(text) {
+    if (opaqueOrigin) refuseOpaque('set', 'cookie', 'Document', OPAQUE_SANDBOXED, "Cookies are disabled inside 'data:' URLs.");
     if (networkPage && hostCall('cookie.set', currentURL() + '\n' + text) !== undefined) return;
     setCookie(text);
   }

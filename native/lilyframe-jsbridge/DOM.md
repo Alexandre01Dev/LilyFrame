@@ -82,6 +82,11 @@ The native core and the JavaScript surface below are written; the old `dom.js` i
   per node (identity: `===`, WeakMap keys, expando properties such as React's fibers kept), event dispatch with its
   paths, phases, retargeting and listener options, the event loop (microtasks, timers, `requestAnimationFrame` paced by
   the host's frames, `MessageChannel` tasks).
+- **An opaque origin's page** (an iframe's page in a sandbox without `allow-same-origin`, a `data:` page: the host says
+  so with `__lily_load`'s `"opaque": true`, lilyframe-host's scripts.rs) has no storage and no cookies, as in Chromium:
+  reading `localStorage`, `sessionStorage` or `caches`, and reading or setting `document.cookie`, throw a
+  `SecurityError` DOMException worded as Chromium's; `indexedDB.open` throws one too (src/idb: the world pinned with no
+  origin, whatever the address it came from); the host never answers its `cookie.get` / `cookie.set`.
 
 Why this split: the DOM's API surface is large and full of exact little rules that WPT checks one by one; written in
 JavaScript over native primitives it stays small, readable and easy to correct test by test, and with the bytecode it

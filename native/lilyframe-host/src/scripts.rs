@@ -785,14 +785,16 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // cookie store is the page's and the network's. None elsewhere: the page keeps its own (07-window.js).
         "cookie.get" => {
             // (An iframe's page has the cookies of its own origin when the main process loaded it as a frame of its own,
-            // `web_frame`: the network's, as Chromium's cookie store is every frame's.)
-            if !page || (data.frame && data.web_frame.is_none()) {
+            // `web_frame`: the network's, as Chromium's cookie store is every frame's. Never for an opaque origin's page, a
+            // sandbox's without allow-same-origin: its address's cookies are not its, and its bridge refuses document.cookie
+            // as Chromium does, `opaque_cookies`.)
+            if !page || (data.frame && data.web_frame.is_none()) || opaque_cookies(data.frame, &view.origin) {
                 return None;
             }
             crate::electron::cookie(arg, None)
         }
         "cookie.set" => {
-            if !page || (data.frame && data.web_frame.is_none()) {
+            if !page || (data.frame && data.web_frame.is_none()) || opaque_cookies(data.frame, &view.origin) {
                 return None;
             }
             let (url, line) = arg.split_once('\n')?;
@@ -1377,12 +1379,9 @@ impl Scripts {
             if dark { "dark" } else { "light" },
             // (Whether the page around is of another origin: this one opaque, or not its origin, as `target_matches`
             // compares them; the frame's world reaches it as HTML's cross-origin WindowProxy then, 09-host.js.)
-            if frame {
-                let cross = view.origin.is_empty() || view.parent_origin.as_deref() != Some(view.origin.as_str());
-                format!(",\"frame\":true,\"crossOrigin\":{cross}")
-            } else {
-                String::new()
-            },
+            // (And whether this one is opaque, a sandbox's without allow-same-origin or a data: page's: no storage, no
+            // cookies, none of its address's origin, `load_fields`.)
+            load_fields(frame, &view.origin, view.parent_origin.as_deref()),
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);
@@ -2396,8 +2395,43 @@ fn batch_kinds(list: &Json) -> String {
     format!("{kinds:?}")
 }
 
+/// What `__lily_load` says of an iframe's page besides its document: that it is a frame, whether the page around it is
+/// of another origin (`crossOrigin`: this one opaque, or not its origin), and whether its own origin is opaque
+/// (`opaque`: a sandbox without allow-same-origin, a data: page; `origin` is "" then, `View::origin`), which the bridge
+/// takes as Chromium does such a document: its localStorage, sessionStorage, document.cookie and caches a SecurityError,
+/// no IndexedDB whatever the address it was loaded from. Nothing for a top page (its origin is never opaque here).
+fn load_fields(frame: bool, origin: &str, parent_origin: Option<&str>) -> String {
+    if !frame {
+        return String::new();
+    }
+    let opaque = origin.is_empty();
+    let cross = opaque || parent_origin != Some(origin);
+    format!(",\"frame\":true,\"crossOrigin\":{cross}{}", if opaque { ",\"opaque\":true" } else { "" })
+}
+
+/// Whether a page's `cookie.get` and `cookie.set` are refused because its origin is opaque (an iframe's page whose
+/// `View::origin` is ""): the cookies of the address it came from are another origin's.
+fn opaque_cookies(frame: bool, origin: &str) -> bool {
+    frame && origin.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
+    /// An iframe's page of an opaque origin (a sandbox without allow-same-origin, a data: page: `View::origin` "") is
+    /// loaded saying so, and never given its address's cookies; a frame of its page's origin, of another, and a top page
+    /// are not.
+    #[test]
+    fn an_opaque_frames_load_says_so_and_its_cookies_are_refused() {
+        assert_eq!(super::load_fields(true, "", Some("https://page.example")), r#","frame":true,"crossOrigin":true,"opaque":true"#);
+        assert_eq!(super::load_fields(true, "https://page.example", Some("https://page.example")), r#","frame":true,"crossOrigin":false"#);
+        assert_eq!(super::load_fields(true, "https://other.example", Some("https://page.example")), r#","frame":true,"crossOrigin":true"#);
+        assert_eq!(super::load_fields(false, "https://page.example", None), "");
+        assert!(super::opaque_cookies(true, ""));
+        assert!(!super::opaque_cookies(true, "https://other.example"));
+        assert!(!super::opaque_cookies(true, "null"), "a file's page: no opaque origin");
+        assert!(!super::opaque_cookies(false, "https://page.example"));
+    }
+
     /// `CSS.supports` as the page's `@supports` answers it (the bridge's `css.supports`), with no page behind it: a
     /// condition alone or in parentheses, one value of one property, never a condition slipped into a value.
     #[test]
