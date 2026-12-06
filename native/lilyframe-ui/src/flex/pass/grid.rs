@@ -1139,6 +1139,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     // ───────────────────────────── the explicit grid and placement ─────────────────────────────
 
+    /// A subgrid without a span of its own spans its line names' tracks (CSS Grid 2 §9.1): its `lines` in each axis
+    /// where its `ends` give no span and not both lines.
+    fn span_subgrid_lines(&self, child: u32, ends: [(GridLine, GridLine); 2], lines: &mut [(i32, i32); 2]) {
+        for (axis, (start, end)) in ends.into_iter().enumerate() {
+            let spanned = matches!(start, GridLine::Span { .. })
+                || matches!(end, GridLine::Span { .. })
+                || (start != GridLine::Auto && end != GridLine::Auto);
+            if spanned {
+                continue;
+            }
+            let own = parts(self.grid_text(child));
+            if let Some(span) = subgrid_span(own[axis]) {
+                let (first, last) = lines[axis];
+                lines[axis] = if end != GridLine::Auto { (last - span, last) } else { (first, first + span) };
+            }
+        }
+    }
+
     /// Build a grid: its templates (automatic repeats counted in `inner`, the content box's definite sizes, or in
     /// its limits), its names and areas, its items placed, and its tracks, explicit and implicit.
     fn grid_frame(
@@ -1174,36 +1192,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 auto_repetitions(list, available, limits[axis].0, gaps[axis])
             };
-            let (start, runs) = (self.ws.grid_templates.len(), self.ws.grid_repeats.len());
-            let mut collect = Collect {
-                tracks: &mut self.ws.grid_templates,
-                repeats: &mut self.ws.grid_repeats,
-                names: &mut self.ws.grid_names,
-                column: axis == 0,
-                offset: offset_in(text, list),
-                list,
-                line: 0,
-                repeat: None,
-                repetitions,
-                failed: false,
-                node,
-                subgrid: false,
-                named: subgrid[axis] > 0,
-                lists: 0,
-            };
-            // The list was checked when the batch was applied.
-            let _ = strings::track_list(list, &mut collect);
-            if collect.failed {
-                return Err(allocation_failed());
-            }
-            // A subgrid's list has no tracks: its explicit grid is its span.
-            template_tracks[axis] = if collect.subgrid {
-                0
-            } else {
-                line_u32(collect.line).min(strings::MAX_GRID_LINE)
-            };
-            counts[axis] = self.ws.grid_templates.len() - start;
-            repeat_count[axis] = self.ws.grid_repeats.len() - runs;
+            (template_tracks[axis], counts[axis], repeat_count[axis]) =
+                self.read_track_list(node, (text, list), axis, repetitions, subgrid[axis] > 0)?;
         }
         for axis in 0..2 {
             let start = self.ws.grid_templates.len();
@@ -1235,16 +1225,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Err(allocation_failed());
         }
         let (area_rows, area_columns) = collect.size;
-        // A subgrid's own areas end at its last line in its subgridded axes (Chromium 158 `grid_line_resolver.cc`,
-        // `ClampSubgridAreas`).
-        for area in &mut self.ws.grid_areas[areas..] {
-            for axis in 0..2 {
-                if subgrid[axis] > 0 && area.axes & (1 << axis) != 0 {
-                    let (start, end) = area.lines[axis];
-                    area.lines[axis] = (start.min(subgrid[axis]), end.min(subgrid[axis]));
-                }
-            }
-        }
+        clamp_subgrid_areas(&mut self.ws.grid_areas[areas..], subgrid);
         if let Some(context) = context {
             self.inherit_areas(context)?;
         }
@@ -1257,16 +1238,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             repeat_count,
             template_tracks,
             explicit: [
-                if subgrid[0] > 0 {
-                    subgrid[0]
-                } else {
-                    template_tracks[0].max(area_columns)
-                },
-                if subgrid[1] > 0 {
-                    subgrid[1]
-                } else {
-                    template_tracks[1].max(area_rows)
-                },
+                explicit_tracks(subgrid[0], template_tracks[0], area_columns),
+                explicit_tracks(subgrid[1], template_tracks[1], area_rows),
             ],
             names: (names, self.ws.grid_names.len() - names),
             areas: (areas, self.ws.grid_areas.len() - areas),
@@ -1289,21 +1262,52 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             children,
             (style.grid.flow_column, style.grid.dense),
         )?;
-        // A subgrid's items stay in its explicit grid in its subgridded axes (CSS Grid 2 §9.2).
         let (items, count) = frame.items;
-        for (axis, &span) in subgrid.iter().enumerate() {
-            let span = span as i32;
-            if span > 0 {
-                for entry in &mut self.ws.grid_items[items..items + count] {
-                    let (start, end) = entry.lines[axis];
-                    let start = start.clamp(0, span - 1);
-                    entry.lines[axis] = (start, end.clamp(start + 1, span));
-                }
-            }
-        }
+        clamp_items_to_subgrid(&mut self.ws.grid_items[items..items + count], subgrid);
         self.carry_subgrid_items(&mut frame, gaps)?;
         self.build_tracks(&mut frame)?;
         Ok(frame)
+    }
+
+    /// Reads a grid's template track list `list` (in `text`, the container's string) for one axis, adding its tracks,
+    /// repeats and line names to the workspace; `named` when the grid is a subgrid in that axis. Returns its explicit
+    /// tracks (none for a subgrid's list: its explicit grid is its span), and how many tracks and repeats it added.
+    fn read_track_list(
+        &mut self,
+        node: u32,
+        (text, list): (&'s str, &'s str),
+        axis: usize,
+        repetitions: u32,
+        named: bool,
+    ) -> Result<(u32, usize, usize), PassError> {
+        let (start, runs) = (self.ws.grid_templates.len(), self.ws.grid_repeats.len());
+        let mut collect = Collect {
+            tracks: &mut self.ws.grid_templates,
+            repeats: &mut self.ws.grid_repeats,
+            names: &mut self.ws.grid_names,
+            column: axis == 0,
+            offset: offset_in(text, list),
+            list,
+            line: 0,
+            repeat: None,
+            repetitions,
+            failed: false,
+            node,
+            subgrid: false,
+            named,
+            lists: 0,
+        };
+        // The list was checked when the batch was applied.
+        let _ = strings::track_list(list, &mut collect);
+        if collect.failed {
+            return Err(allocation_failed());
+        }
+        let explicit = if collect.subgrid {
+            0
+        } else {
+            line_u32(collect.line).min(strings::MAX_GRID_LINE)
+        };
+        Ok((explicit, self.ws.grid_templates.len() - start, self.ws.grid_repeats.len() - runs))
     }
 
     /// How many lines of an axis from 0 to `line` (within the explicit grid) are named `name` with `suffix` (an area's
@@ -1592,54 +1596,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 (grid.row_start, grid.row_end),
                 (names[5], names[6]),
             );
-            // A subgrid without a span of its own spans its line names' tracks (CSS Grid 2 §9.1).
             let mut lines = [columns, rows];
             let ends = [
                 (grid.column_start, grid.column_end),
                 (grid.row_start, grid.row_end),
             ];
-            for (axis, (start, end)) in ends.into_iter().enumerate() {
-                let spanned = matches!(start, GridLine::Span { .. })
-                    || matches!(end, GridLine::Span { .. })
-                    || (start != GridLine::Auto && end != GridLine::Auto);
-                if spanned || style.display != Display::Grid {
-                    continue;
-                }
-                let own = parts(self.grid_text(child));
-                if let Some(span) = subgrid_span(own[axis]) {
-                    let (first, _) = lines[axis];
-                    lines[axis] = if end != GridLine::Auto {
-                        let (_, last) = lines[axis];
-                        (last - span, last)
-                    } else {
-                        (first, first + span)
-                    };
-                }
+            if style.display == Display::Grid {
+                self.span_subgrid_lines(child, ends, &mut lines);
             }
-            // In a subgrid's subgridded axis, its explicit grid holds them before any is placed automatically (CSS
-            // Grid 2 §9.2): a definite area clamped into it, an automatic span no longer than it.
-            for (axis, (lines, automatic)) in
-                lines.iter_mut().zip([auto_columns, auto_rows]).enumerate()
-            {
-                let span = frame.subgrid[axis] as i32;
-                if span == 0 {
-                    continue;
-                }
-                let (start, end) = *lines;
-                *lines = if automatic {
-                    (start, start + (end - start).min(span))
-                } else if axis == major {
-                    // In the axis the items flow along, where its lines put it: an item locked to a line outside
-                    // the subgrid takes the first place of that line, and is clamped once all are placed (Chromium's
-                    // `GridPlacement::RunAutoPlacementAlgorithm` clamps after its steps 1 and 2; Edge 158, WPT
-                    // css-grid `subgrid/parent-repeat-auto-fit-002`: five items on five lines past a subgrid's last
-                    // row all end in its last row's first column).
-                    (start, end)
-                } else {
-                    let start = start.clamp(0, span - 1);
-                    (start, end.clamp(start + 1, span))
-                };
-            }
+            hold_in_subgrid(&mut lines, [auto_columns, auto_rows], frame.subgrid, major);
             let [columns, rows] = lines;
             push(
                 &mut self.ws.grid_items,
@@ -1780,6 +1745,77 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
+    /// `enter_subgrid`'s step for one subgridded axis of `frame` whose tracks are sized: pushes where each of the
+    /// subgrid's tracks there starts and ends in its content box, with its row's shared baselines, and returns where
+    /// they start in `grid_subgrid_lines`. `gap`: the subgrid's own gap in that axis, and whether it is `normal` (its
+    /// parent's gutters as they are).
+    fn push_subgrid_tracks(
+        &mut self,
+        frame: &GridFrame<'s>,
+        entry: &GridItem,
+        axis: usize,
+        turn: SubgridTurn,
+        (gap, normal): (f64, bool),
+        width: Option<f64>,
+    ) -> Result<usize, PassError> {
+        let axis_own = turn.parent(axis);
+        let (start, end) = entry.lines[axis];
+        let (before, after) = self.subgrid_edges(entry.node, axis, width);
+        let area_start = self.line_start(frame, axis, start);
+        let area_end = self.line_end(frame, axis, end);
+        let origin = area_start + before;
+        let content = (area_end - area_start - before - after).max(0.0);
+        let base = self.ws.grid_subgrid_lines.len();
+        for track in start..end {
+            let low = if track == start {
+                0.0
+            } else if normal {
+                self.line_start(frame, axis, track) - origin
+            } else {
+                (self.line_end(frame, axis, track) + self.line_start(frame, axis, track)) / 2.0
+                    + gap / 2.0
+                    - origin
+            };
+            let high = if track + 1 == end {
+                content
+            } else if normal {
+                self.line_end(frame, axis, track + 1) - origin
+            } else {
+                (self.line_end(frame, axis, track + 1)
+                    + self.line_start(frame, axis, track + 1))
+                    / 2.0
+                    - gap / 2.0
+                    - origin
+            };
+            // A gap wider than its tracks takes them past its content box (as Edge), never before its start.
+            let low = low.max(0.0);
+            let high = high.max(low);
+            // Its row's shared baselines, from where this track starts and ends.
+            let (first, last) = if axis == 1 && !turn.swap {
+                let (shared_first, shared_last) = self.shared_baselines(frame, track);
+                (
+                    shared_first - (origin + low - self.line_start(frame, 1, track)),
+                    shared_last - (self.line_end(frame, 1, track + 1) - origin - high),
+                )
+            } else {
+                (f64::NAN, f64::NAN)
+            };
+            push(
+                &mut self.ws.grid_subgrid_lines,
+                SubgridLine {
+                    low,
+                    high,
+                    first,
+                    last,
+                },
+            )?;
+        }
+        if turn.flip[axis_own] {
+            flip_subgrid_lines(&mut self.ws.grid_subgrid_lines[base..], content);
+        }
+        Ok(base)
+    }
+
     /// Push the context a subgrid item of `frame` is placed or laid out in (CSS Grid 2 §9): its span, this grid's
     /// gaps and, in each subgridded axis whose tracks are sized (`sized`), where its tracks start and end in its
     /// content box: this grid's tracks it spans, the first from its content edge, the last to its other one, each of
@@ -1808,13 +1844,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         } else {
             gaps
         };
-        let mut span = [0u32; 2];
-        for (axis, span) in span.iter_mut().enumerate() {
-            if entry.subgrid & (1 << axis) != 0 {
-                let (start, end) = entry.lines[axis];
-                *span = (end - start) as u32;
-            }
-        }
+        let span = subgridded_spans(&entry);
         // In its own axes from here on (the axes above are this grid's).
         let turn = self.subgrid_turn(entry.node);
         let own_span = [span[turn.parent(0)], span[turn.parent(1)]];
@@ -1857,78 +1887,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if span[axis] == 0 || !sized[axis] {
                 continue;
             }
-            // Its own axis along this one.
+            // Its own axis along this one; a `normal` gap: its parent's gutters as they are, room its content
+            // distribution gives included (as Edge).
             let axis_own = turn.parent(axis);
-            let (start, end) = entry.lines[axis];
-            let (before, after) = self.subgrid_edges(entry.node, axis, width);
-            let area_start = self.line_start(frame, axis, start);
-            let area_end = self.line_end(frame, axis, end);
-            let origin = area_start + before;
-            let content = (area_end - area_start - before - after).max(0.0);
-            let base = self.ws.grid_subgrid_lines.len();
-            // A `normal` gap: its parent's gutters as they are, room its content distribution gives included (as Edge).
-            let normal = (if axis_own == 0 {
-                style.column_gap
-            } else {
-                style.row_gap
-            }) == Length::Auto;
-            for track in start..end {
-                let low = if track == start {
-                    0.0
-                } else if normal {
-                    self.line_start(frame, axis, track) - origin
-                } else {
-                    (self.line_end(frame, axis, track) + self.line_start(frame, axis, track)) / 2.0
-                        + own[axis] / 2.0
-                        - origin
-                };
-                let high = if track + 1 == end {
-                    content
-                } else if normal {
-                    self.line_end(frame, axis, track + 1) - origin
-                } else {
-                    (self.line_end(frame, axis, track + 1)
-                        + self.line_start(frame, axis, track + 1))
-                        / 2.0
-                        - own[axis] / 2.0
-                        - origin
-                };
-                // A gap wider than its tracks takes them past its content box (as Edge), never before its start.
-                let low = low.max(0.0);
-                let high = high.max(low);
-                // Its row's shared baselines, from where this track starts and ends.
-                let (first, last) = if axis == 1 && !turn.swap {
-                    let (shared_first, shared_last) = self.shared_baselines(frame, track);
-                    (
-                        shared_first - (origin + low - self.line_start(frame, 1, track)),
-                        shared_last - (self.line_end(frame, 1, track + 1) - origin - high),
-                    )
-                } else {
-                    (f64::NAN, f64::NAN)
-                };
-                push(
-                    &mut self.ws.grid_subgrid_lines,
-                    SubgridLine {
-                        low,
-                        high,
-                        first,
-                        last,
-                    },
-                )?;
-            }
-            // Against this grid's axis: its first track is this grid's last one of its span, each from its far end.
-            if turn.flip[axis_own] {
-                let tracks = &mut self.ws.grid_subgrid_lines[base..];
-                tracks.reverse();
-                for track in tracks {
-                    *track = SubgridLine {
-                        low: (content - track.high).max(0.0),
-                        high: (content - track.low).max(0.0),
-                        first: track.last,
-                        last: track.first,
-                    };
-                }
-            }
+            let normal = [style.column_gap, style.row_gap][axis_own] == Length::Auto;
+            let base = self.push_subgrid_tracks(frame, &entry, axis, turn, (own[axis], normal), width)?;
             lines[axis_own] = (base as u32, span[axis]);
         }
         if let Some(context) = self.ws.grid_subgrids.last_mut() {
@@ -3357,59 +3320,60 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let (ranges, range_count) = frame.range_axis(axis);
         // In 64ths, in floats, as Chromium carries it.
         let mut leftover = 0.0f32;
-        let fr = (fraction * 64.0) as f32;
-        // The next share and what it leaves over: (size, leftover), or none for a track that keeps its base size. As
-        // Chromium: `LayoutUnit::FromRawValue(fr_share + kFloatEpsilon)`, then the leftover floored at 0.
-        let share = |factor: f64, tracks: f64, base: f64, leftover: f32| {
-            let share = fr * (factor * tracks) as f32 + leftover;
-            if !share.is_finite() {
-                return None;
-            }
-            let raw = (share + f32::EPSILON).trunc();
-            let size = f64::from(raw) / 64.0;
-            (size >= base * tracks).then_some((size, (share - raw).max(0.0)))
-        };
         for index in ranges..ranges + range_count {
             let range = self.ws.grid_ranges[index];
             if range.collapsed {
                 continue;
             }
             let runs = first + range.first as usize;
-            if range.tracks > WRITTEN_OUT {
-                for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
-                    if let Some(factor) = track.flex() {
-                        match share(factor, track.tracks(), track.base, leftover) {
-                            Some((size, left)) => (track.base, leftover) = (size / track.tracks(), left),
-                            None => track.base = track.base.max(fraction * factor),
-                        }
-                    }
+            leftover = if range.tracks > WRITTEN_OUT {
+                self.expand_flexible_runs(runs, &range, fraction, leftover)
+            } else {
+                self.expand_flexible_tracks(runs, &range, fraction, leftover)
+            };
+        }
+    }
+
+    /// `expand_flexible` for a range of very many tracks (its runs from `runs` on): one share per run. Returns what
+    /// the shares leave over.
+    fn expand_flexible_runs(&mut self, runs: usize, range: &GridRange, fraction: f64, mut leftover: f32) -> f32 {
+        for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+            if let Some(factor) = track.flex() {
+                match fr_share(fraction, factor, track.tracks(), track.base, leftover) {
+                    Some((size, left)) => (track.base, leftover) = (size / track.tracks(), left),
+                    None => track.base = track.base.max(fraction * factor),
                 }
-                continue;
-            }
-            // Each track in turn; a run's sizes add up in its plan, then make its base size.
-            for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
-                track.planned = 0.0;
-            }
-            for offset in 0..range.tracks {
-                let track = &mut self.ws.grid_tracks[runs + (offset % range.period) as usize];
-                let Some(factor) = track.flex() else {
-                    continue;
-                };
-                match share(factor, 1.0, track.base, leftover) {
-                    Some((size, left)) => {
-                        track.planned += size;
-                        leftover = left;
-                    }
-                    None => track.planned += track.base.max(fraction * factor),
-                }
-            }
-            for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
-                if track.flex().is_some() {
-                    track.base = track.planned / track.tracks();
-                }
-                track.planned = 0.0;
             }
         }
+        leftover
+    }
+
+    /// `expand_flexible` for a range of tracks written out (its runs from `runs` on): each track in turn, a run's
+    /// sizes adding up in its plan, then making its base size. Returns what the shares leave over.
+    fn expand_flexible_tracks(&mut self, runs: usize, range: &GridRange, fraction: f64, mut leftover: f32) -> f32 {
+        for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+            track.planned = 0.0;
+        }
+        for offset in 0..range.tracks {
+            let track = &mut self.ws.grid_tracks[runs + (offset % range.period) as usize];
+            let Some(factor) = track.flex() else {
+                continue;
+            };
+            match fr_share(fraction, factor, 1.0, track.base, leftover) {
+                Some((size, left)) => {
+                    track.planned += size;
+                    leftover = left;
+                }
+                None => track.planned += track.base.max(fraction * factor),
+            }
+        }
+        for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+            if track.flex().is_some() {
+                track.base = track.planned / track.tracks();
+            }
+            track.planned = 0.0;
+        }
+        leftover
     }
 
     /// The size of an `fr` filling `space` with the tracks `runs` (§11.7.1): a track a flexible share would leave
@@ -3752,125 +3716,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Chromium): the minimum contribution is the min-content one (§6.6).
             self.raw_contribution(frame, item, axis, 1, gaps, depth)?
         } else if kind == 0 {
-            // The minimum contribution: its minimum size; with an automatic one (not a scroll container), its
-            // content's, when it spans an auto-minimum track and no flexible one beside others (§6.6).
-            let minimum = if axis == 0 {
-                style.min_width
-            } else {
-                style.min_height
-            };
-            let reference = (axis == 1).then(|| self.area_size(frame, entry, 0, gaps[0]));
-            let margins = style.margin.resolve(reference);
-            let outer = if axis == 0 {
-                margins.horizontal()
-            } else {
-                margins.vertical()
-            };
-            if axis == 0 && matches!(minimum, Length::MinContent | Length::MaxContent | Length::FitContent) {
-                // A content keyword as minimum width: that contribution (Chromium resolves the minimum length with
-                // the item's content sizes; Edge 158, WPT css-grid `grid-items/grid-item-min-width-margin-box-001`:
-                // `min-width: min-content` around a 75 px word in `minmax(auto, 0px)` makes the column 75).
-                let kind = if minimum == Length::MinContent { 1 } else { 2 };
-                self.raw_contribution(frame, item, axis, kind, gaps, depth)?
-            } else if !minimum.is_auto() {
-                // A percentage has nothing to resolve against yet: none, the padding and border stay (same page:
-                // `min-width: 50%` with 41 of padding and border and 24 of margins makes the column 65).
-                let extra = extra_of(&style, axis == 0, reference);
-                dimension(minimum, None, extra, &style).unwrap_or(extra) + outer
-            } else if scroll_container(&style) {
-                outer
-            } else {
-                let runs = self.runs_of(frame, axis, &entry);
-                let tracks = &self.ws.grid_tracks[runs.0..runs.1];
-                let spans_auto = tracks.iter().any(|track| track.min == Breadth::Auto);
-                let spans_flex = tracks.iter().any(|track| track.flex().is_some());
-                let lines = entry.lines[axis];
-                if !spans_auto || (lines.1 - lines.0 > 1 && spans_flex) {
-                    outer
-                } else {
-                    // Its content-based minimum, within the fixed maximums it spans (§6.6), never below its own
-                    // padding and border (clamped by `contribution`, after any shim).
-                    if let Some(limit) = self.fixed_limit(runs, gaps[axis]) {
-                        let floor = outer + extra_of(&style, axis == 0, reference);
-                        self.ws.grid_items[item].clamp[axis] = (limit, floor);
-                    }
-                    self.raw_contribution(frame, item, axis, 1, gaps, depth)?
-                }
-            }
+            self.minimum_contribution(frame, item, axis, &style, gaps, depth)?
         } else if axis == 0 {
-            let margins = style.margin.resolve(None);
-            let height = (!entry.row_height.is_nan()).then_some(entry.row_height);
-            // An orthogonal item: its block size at the inline size its rows give it, the rows as sized or, before,
-            // when each is one length; else at its max-content inline size, below (Chromium's
-            // `ContributionSizeForGridItem`: `BlockContributionSize` for every kind of contribution, the measure's
-            // space from `CreateConstraintSpaceForMeasure`; Edge 158, WPT css-grid
-            // `layout-algorithm/grid-item-sizing-orthogonal-flows-001`: six words 10 high down an 80 high row make
-            // their column 20 wide).
-            if self.orthogonal_item(&entry)
-                && let Some(rows) = height.or_else(|| self.definite_rows(frame, &entry, gaps[1]))
-            {
-                let outer = (rows - margins.vertical()).max(0.0);
-                let stretched = self.stretched_height(frame, &entry) && style.aspect_ratio.is_none();
-                let record = self.compute(
-                    entry.node,
-                    depth + 1,
-                    None,
-                    Some(rows),
-                    None,
-                    stretched.then_some(outer),
-                    None,
-                    Some(outer),
-                    false,
-                    false,
-                )?;
-                let value = self.ws.records[record as usize].width + margins.horizontal();
-                self.ws.grid_items[item].contributions[axis][kind] = value;
-                return Ok(value);
-            }
-            // A ratio stretched to its rows: the width its stretched height gives.
-            if let (Some(height), Some(ratio)) = (height, style.aspect_ratio)
-                && !percent_of_height(&style)
-                && self.stretched_ratio(frame, &entry)
-            {
-                let margins = style.margin.resolve(None);
-                let from = extra_of(&style, false, None);
-                let to = extra_of(&style, true, None);
-                let outer = (height - margins.vertical()).max(0.0);
-                let width = transfer(outer, from, to, ratio, false, style.box_sizing);
-                let value = clamp_dimension(width, &style, true, None, to) + margins.horizontal();
-                self.ws.grid_items[item].contributions[axis][kind] = value;
-                return Ok(value);
-            }
-            // An item stretched to its rows whose content's width follows its height: that content at the height they
-            // stretch it to (CSS Grid 2 §12.1 step 3; WPT css-grid `grid-items/grid-item-inline-contribution-003`).
-            if let Some(height) = height
-                && style.aspect_ratio.is_none()
-                && style.width.is_auto()
-                && !style.min_width.is_keyword()
-                && !style.max_width.is_keyword()
-                && !scroll_container(&style)
-                && entry.subgrid == 0
-                && self.carried_of(&entry).is_none()
-                && !self.orthogonal(entry.node)
-                && self.stretched_height(frame, &entry)
-            {
-                let extra_height = extra_of(&style, false, None);
-                let extra_width = extra_of(&style, true, None);
-                let outer = (height - margins.vertical()).max(0.0);
-                let inner =
-                    (clamp_dimension(outer, &style, false, Some(height), extra_height) - extra_height).max(0.0);
-                let content =
-                    self.intrinsic_content(entry.node, depth + 1, true, kind == 1, None, Some(height), Some(inner))?;
-                let value =
-                    clamp_dimension(content + extra_width, &style, true, None, extra_width) + margins.horizontal();
-                self.ws.grid_items[item].contributions[axis][kind] = value;
-                return Ok(value);
-            }
-            // A subgrid whose width follows its rows has them from this grid once they are sized.
-            let mark = self.enter_subgrid(frame, item, gaps, [false, height.is_some()], None)?;
-            let width = self.intrinsic(entry.node, depth + 1, true, kind == 1, None, height);
-            self.leave_subgrid(mark);
-            width? + margins.horizontal()
+            self.width_contribution(frame, item, kind, &style, gaps, depth)?
         } else if self.orthogonal_item(&entry)
             || (style.height.is_auto() && entry.subgrid == 0 && self.orthogonal(entry.node))
         {
@@ -3890,6 +3738,139 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         self.ws.grid_items[item].contributions[axis][kind] = value;
         Ok(value)
+    }
+
+    /// The minimum contribution of an item whose preferred size needs a track size (§6.6): its minimum size; with an
+    /// automatic one (not a scroll container), its content's, when it spans an auto-minimum track and no flexible one
+    /// beside others.
+    fn minimum_contribution(
+        &mut self,
+        frame: &GridFrame<'s>,
+        item: usize,
+        axis: usize,
+        style: &Style,
+        gaps: [f64; 2],
+        depth: usize,
+    ) -> Result<f64, PassError> {
+        let entry = self.ws.grid_items[item];
+        let minimum = [style.min_width, style.min_height][axis];
+        let reference = (axis == 1).then(|| self.area_size(frame, entry, 0, gaps[0]));
+        let margins = style.margin.resolve(reference);
+        let outer = [margins.horizontal(), margins.vertical()][axis];
+        if axis == 0 && matches!(minimum, Length::MinContent | Length::MaxContent | Length::FitContent) {
+            // A content keyword as minimum width: that contribution (Chromium resolves the minimum length with
+            // the item's content sizes; Edge 158, WPT css-grid `grid-items/grid-item-min-width-margin-box-001`:
+            // `min-width: min-content` around a 75 px word in `minmax(auto, 0px)` makes the column 75).
+            let kind = if minimum == Length::MinContent { 1 } else { 2 };
+            return self.raw_contribution(frame, item, axis, kind, gaps, depth);
+        }
+        if !minimum.is_auto() {
+            // A percentage has nothing to resolve against yet: none, the padding and border stay (same page:
+            // `min-width: 50%` with 41 of padding and border and 24 of margins makes the column 65).
+            let extra = extra_of(style, axis == 0, reference);
+            return Ok(dimension(minimum, None, extra, style).unwrap_or(extra) + outer);
+        }
+        if scroll_container(style) {
+            return Ok(outer);
+        }
+        let runs = self.runs_of(frame, axis, &entry);
+        let tracks = &self.ws.grid_tracks[runs.0..runs.1];
+        let spans_auto = tracks.iter().any(|track| track.min == Breadth::Auto);
+        let spans_flex = tracks.iter().any(|track| track.flex().is_some());
+        let lines = entry.lines[axis];
+        if !spans_auto || (lines.1 - lines.0 > 1 && spans_flex) {
+            return Ok(outer);
+        }
+        // Its content-based minimum, within the fixed maximums it spans (§6.6), never below its own padding and
+        // border (clamped by `contribution`, after any shim).
+        if let Some(limit) = self.fixed_limit(runs, gaps[axis]) {
+            let floor = outer + extra_of(style, axis == 0, reference);
+            self.ws.grid_items[item].clamp[axis] = (limit, floor);
+        }
+        self.raw_contribution(frame, item, axis, 1, gaps, depth)
+    }
+
+    /// The min-content (`kind` 1) or max-content (`kind` 2) contribution of an item to the columns.
+    fn width_contribution(
+        &mut self,
+        frame: &GridFrame<'s>,
+        item: usize,
+        kind: usize,
+        style: &Style,
+        gaps: [f64; 2],
+        depth: usize,
+    ) -> Result<f64, PassError> {
+        let entry = self.ws.grid_items[item];
+        let margins = style.margin.resolve(None);
+        let height = (!entry.row_height.is_nan()).then_some(entry.row_height);
+        // An orthogonal item: its block size at the inline size its rows give it, the rows as sized or, before,
+        // when each is one length; else at its max-content inline size, below (Chromium's
+        // `ContributionSizeForGridItem`: `BlockContributionSize` for every kind of contribution, the measure's
+        // space from `CreateConstraintSpaceForMeasure`; Edge 158, WPT css-grid
+        // `layout-algorithm/grid-item-sizing-orthogonal-flows-001`: six words 10 high down an 80 high row make
+        // their column 20 wide).
+        if self.orthogonal_item(&entry)
+            && let Some(rows) = height.or_else(|| self.definite_rows(frame, &entry, gaps[1]))
+        {
+            let outer = (rows - margins.vertical()).max(0.0);
+            let stretched = self.stretched_height(frame, &entry) && style.aspect_ratio.is_none();
+            let record = self.compute(
+                entry.node,
+                depth + 1,
+                None,
+                Some(rows),
+                None,
+                stretched.then_some(outer),
+                None,
+                Some(outer),
+                false,
+                false,
+            )?;
+            let value = self.ws.records[record as usize].width + margins.horizontal();
+            return Ok(value);
+        }
+        // A ratio stretched to its rows: the width its stretched height gives.
+        if let (Some(height), Some(ratio)) = (height, style.aspect_ratio)
+            && !percent_of_height(style)
+            && self.stretched_ratio(frame, &entry)
+        {
+            let margins = style.margin.resolve(None);
+            let from = extra_of(style, false, None);
+            let to = extra_of(style, true, None);
+            let outer = (height - margins.vertical()).max(0.0);
+            let width = transfer(outer, from, to, ratio, false, style.box_sizing);
+            let value = clamp_dimension(width, style, true, None, to) + margins.horizontal();
+            return Ok(value);
+        }
+        // An item stretched to its rows whose content's width follows its height: that content at the height they
+        // stretch it to (CSS Grid 2 §12.1 step 3; WPT css-grid `grid-items/grid-item-inline-contribution-003`).
+        if let Some(height) = height
+            && style.aspect_ratio.is_none()
+            && style.width.is_auto()
+            && !style.min_width.is_keyword()
+            && !style.max_width.is_keyword()
+            && !scroll_container(style)
+            && entry.subgrid == 0
+            && self.carried_of(&entry).is_none()
+            && !self.orthogonal(entry.node)
+            && self.stretched_height(frame, &entry)
+        {
+            let extra_height = extra_of(style, false, None);
+            let extra_width = extra_of(style, true, None);
+            let outer = (height - margins.vertical()).max(0.0);
+            let inner =
+                (clamp_dimension(outer, style, false, Some(height), extra_height) - extra_height).max(0.0);
+            let content =
+                self.intrinsic_content(entry.node, depth + 1, true, kind == 1, None, Some(height), Some(inner))?;
+            let value =
+                clamp_dimension(content + extra_width, style, true, None, extra_width) + margins.horizontal();
+            return Ok(value);
+        }
+        // A subgrid whose width follows its rows has them from this grid once they are sized.
+        let mark = self.enter_subgrid(frame, item, gaps, [false, height.is_some()], None)?;
+        let width = self.intrinsic(entry.node, depth + 1, true, kind == 1, None, height);
+        self.leave_subgrid(mark);
+        Ok(width? + margins.horizontal())
     }
 
     /// Where line `line` (a track index; the axis's size is past the last track) starts a span and where it ends one,
@@ -4194,59 +4175,67 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut any = false;
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
-            if self.width_follows(frame, &entry) {
-                if entry.axes == 1 && self.carried_of(&entry).is_some() && self.orthogonal(entry.node) {
-                    // A subgrid's item in this grid's columns, its rows a subgrid's own: its area there, now that this
-                    // grid's rows give that subgrid its height (Chromium's `ComputeGridGeometry` sizes the columns
-                    // again when a subgrid's standalone tracks were not definite and an item's contribution depends
-                    // on its block size).
-                    let height = self.carried_row_height(frame, item, gaps, depth)?;
-                    let entry = &mut self.ws.grid_items[item];
-                    entry.row_height = height;
-                    entry.contributions[0] = [f64::NAN; 3];
-                    any = true;
-                    continue;
-                }
-                if let Some(carried) = self.carried_of(&entry).filter(|_| entry.axes & 1 != 0) {
-                    // A subgrid's item in this grid's columns and rows: its rows less its subgrids' edges, when they
-                    // are fixed (Edge 158 sizes its columns before its other rows).
-                    let runs = self.runs_of(frame, 1, &entry);
-                    let fixed = self.ws.grid_tracks[runs.0..runs.1].iter().all(|track| {
-                        matches!(track.template.min, Breadth::Length(_))
-                            && matches!(track.template.max, Breadth::Length(_))
-                    });
-                    if entry.axes & 2 != 0 && fixed {
-                        let ((before, after), (start, end)) = (carried.extra[1], carried.gutter[1]);
-                        let height =
-                            self.area_size(frame, entry, 1, gaps[1]) - before - after - start - end;
-                        let entry = &mut self.ws.grid_items[item];
-                        entry.row_height = height.max(0.0);
-                        entry.contributions[0] = [f64::NAN; 3];
-                        any = true;
-                    }
-                    continue;
-                }
-                if let Some(carried) = self.carried_of(&entry) {
-                    // A subgrid's item: its subgrid's width follows the rows it takes from this grid.
-                    let owner = items + carried.owner as usize;
-                    let subgrid = self.ws.grid_items[owner];
-                    if subgrid.subgrid & 2 != 0 && subgrid.axes & 1 != 0 {
-                        let height = self.area_size(frame, subgrid, 1, gaps[1]);
-                        let subgrid = &mut self.ws.grid_items[owner];
-                        subgrid.row_height = height;
-                        subgrid.contributions[0] = [f64::NAN; 3];
-                        any = true;
-                    }
-                    continue;
-                }
-                let height = self.area_size(frame, entry, 1, gaps[1]);
-                let entry = &mut self.ws.grid_items[item];
-                entry.row_height = height;
-                entry.contributions[0] = [f64::NAN; 3];
+            if self.width_follows(frame, &entry) && self.give_known_rows(frame, item, gaps, depth)? {
                 any = true;
             }
         }
         Ok(any)
+    }
+
+    /// `rows_known` for one item whose width follows its rows' height: gives it (or the subgrid it is carried in)
+    /// that height, forgetting its column contributions; whether it did.
+    fn give_known_rows(
+        &mut self,
+        frame: &GridFrame<'s>,
+        item: usize,
+        gaps: [f64; 2],
+        depth: usize,
+    ) -> Result<bool, PassError> {
+        let entry = self.ws.grid_items[item];
+        if entry.axes == 1 && self.carried_of(&entry).is_some() && self.orthogonal(entry.node) {
+            // A subgrid's item in this grid's columns, its rows a subgrid's own: its area there, now that this grid's
+            // rows give that subgrid its height (Chromium's `ComputeGridGeometry` sizes the columns again when a
+            // subgrid's standalone tracks were not definite and an item's contribution depends on its block size).
+            let height = self.carried_row_height(frame, item, gaps, depth)?;
+            self.give_row_height(item, height);
+            return Ok(true);
+        }
+        if let Some(carried) = self.carried_of(&entry).filter(|_| entry.axes & 1 != 0) {
+            // A subgrid's item in this grid's columns and rows: its rows less its subgrids' edges, when they are fixed
+            // (Edge 158 sizes its columns before its other rows).
+            let runs = self.runs_of(frame, 1, &entry);
+            let fixed = self.ws.grid_tracks[runs.0..runs.1].iter().all(|track| {
+                matches!(track.template.min, Breadth::Length(_)) && matches!(track.template.max, Breadth::Length(_))
+            });
+            if entry.axes & 2 == 0 || !fixed {
+                return Ok(false);
+            }
+            let ((before, after), (start, end)) = (carried.extra[1], carried.gutter[1]);
+            let height = self.area_size(frame, entry, 1, gaps[1]) - before - after - start - end;
+            self.give_row_height(item, height.max(0.0));
+            return Ok(true);
+        }
+        if let Some(carried) = self.carried_of(&entry) {
+            // A subgrid's item: its subgrid's width follows the rows it takes from this grid.
+            let owner = frame.items.0 + carried.owner as usize;
+            let subgrid = self.ws.grid_items[owner];
+            if subgrid.subgrid & 2 == 0 || subgrid.axes & 1 == 0 {
+                return Ok(false);
+            }
+            let height = self.area_size(frame, subgrid, 1, gaps[1]);
+            self.give_row_height(owner, height);
+            return Ok(true);
+        }
+        let height = self.area_size(frame, entry, 1, gaps[1]);
+        self.give_row_height(item, height);
+        Ok(true)
+    }
+
+    /// An item's (or subgrid's) height from its rows, its column contributions forgotten: they follow that height.
+    fn give_row_height(&mut self, item: usize, height: f64) {
+        let entry = &mut self.ws.grid_items[item];
+        entry.row_height = height;
+        entry.contributions[0] = [f64::NAN; 3];
     }
 
     /// The height of an item's area (less its subgrids' edges): its rows' in `frame`; a subgrid's item not in this
@@ -4381,19 +4370,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let style = self.style(entry.node);
         let container = self.style(carried.map_or(frame.node, |carried| carried.container));
-        let last = if axis == 1 {
-            match alignment(&container, &style) {
-                Align::Baseline => false,
-                Align::LastBaseline => true,
-                _ => return None,
-            }
-        } else {
-            match justification(&container, &style).value {
-                Justify::Baseline => false,
-                Justify::LastBaseline => true,
-                _ => return None,
-            }
-        };
+        let last = aligned_to_last_baseline(&container, &style, axis)?;
         if auto_count(&style.margin, axis == 0) > 0 {
             return None;
         }
@@ -4934,17 +4911,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let ratio = style.aspect_ratio.is_some();
         let replaced = style.replaced;
         let align = alignment(&container, &style);
-        let stretch_height = height.is_some()
-            && (entry.subgrid & 2 != 0
-                || style.height.is_auto()
-                    && auto_count(&style.margin, false) == 0
-                    && match align {
-                        Align::Stretch => true,
-                        // A replaced box keeps its natural height under `normal` (CSS Grid 2 §6.2; Edge 158: an
-                        // `<svg>` in a 250 high row is 150 high, 250 with `align-self: stretch`).
-                        Align::Normal => !ratio && !replaced,
-                        _ => false,
-                    });
+        let stretch_height = height.is_some() && stretches_height(&entry, &style, align);
         // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
         let stretch_width = entry.subgrid & 1 != 0
             || style.width.is_auto()
@@ -4952,13 +4919,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && match justify.value {
                     Justify::Stretch => true,
                     Justify::Auto | Justify::Normal => {
-                        let own_height = match style.height {
-                            Length::Points(_) => true,
-                            Length::Percent(_) => height.is_some(),
-                            Length::Calc { .. } => !style.height.has_percent() || height.is_some(),
-                            _ => false,
-                        };
-                        !replaced && !(ratio && (stretch_height || own_height))
+                        !replaced && !(ratio && (stretch_height || has_own_height(&style, height.is_some())))
                     }
                     _ => false,
                 };
@@ -5072,6 +5033,148 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 /// A track's percentage of `basis` in Chromium's layout unit, the percentage taken in floats as `MinimumValueForLength`
 /// takes it, as a box's (Edge 158 makes a `20%` column of 322 64.390625 wide, Taffy
 /// `grid_span_13_most_non_flex_with_minmax_indefinite`).
+/// A subgrid item's span in each axis of its parent it subgrids, 0 in the others.
+fn subgridded_spans(entry: &GridItem) -> [u32; 2] {
+    let mut span = [0u32; 2];
+    for (axis, span) in span.iter_mut().enumerate() {
+        if entry.subgrid & (1 << axis) != 0 {
+            let (start, end) = entry.lines[axis];
+            *span = (end - start) as u32;
+        }
+    }
+    span
+}
+
+/// A subgrid's track lines in an axis against its parent grid's (`content` long): its first track is the parent's
+/// last one of its span, each from its far end.
+fn flip_subgrid_lines(lines: &mut [SubgridLine], content: f64) {
+    lines.reverse();
+    for track in lines {
+        *track = SubgridLine {
+            low: (content - track.high).max(0.0),
+            high: (content - track.low).max(0.0),
+            first: track.last,
+            last: track.first,
+        };
+    }
+}
+
+/// A subgrid's own areas end at its last line in its subgridded axes (`subgrid`: its span in each, 0 for an axis it
+/// does not subgrid; Chromium 158 `grid_line_resolver.cc`, `ClampSubgridAreas`).
+fn clamp_subgrid_areas(areas: &mut [GridArea], subgrid: [u32; 2]) {
+    for area in areas {
+        for axis in 0..2 {
+            if subgrid[axis] > 0 && area.axes & (1 << axis) != 0 {
+                let (start, end) = area.lines[axis];
+                area.lines[axis] = (start.min(subgrid[axis]), end.min(subgrid[axis]));
+            }
+        }
+    }
+}
+
+/// A grid's explicit tracks in an axis: a subgrid's span there (`subgrid`, 0 when it does not subgrid it), else its
+/// template's tracks or its template areas', the more.
+fn explicit_tracks(subgrid: u32, template: u32, areas: u32) -> u32 {
+    if subgrid > 0 { subgrid } else { template.max(areas) }
+}
+
+/// A subgrid's items stay in its explicit grid in its subgridded axes (CSS Grid 2 §9.2; `subgrid`: its span in each,
+/// 0 for an axis it does not subgrid): their lines clamped into it once all are placed.
+fn clamp_items_to_subgrid(items: &mut [GridItem], subgrid: [u32; 2]) {
+    for (axis, &span) in subgrid.iter().enumerate() {
+        let span = span as i32;
+        if span > 0 {
+            for entry in &mut *items {
+                let (start, end) = entry.lines[axis];
+                let start = start.clamp(0, span - 1);
+                entry.lines[axis] = (start, end.clamp(start + 1, span));
+            }
+        }
+    }
+}
+
+/// An item's `lines` in a subgrid's subgridded axes (`subgrid`: its span in each, 0 for an axis it does not subgrid),
+/// before any item is placed automatically: its explicit grid holds them (CSS Grid 2 §9.2), a definite area clamped
+/// into it, an `automatic` span no longer than it. In the axis the items flow along (`major`), a definite area stays
+/// where its lines put it: an item locked to a line outside the subgrid takes the first place of that line, and is
+/// clamped once all are placed (Chromium's `GridPlacement::RunAutoPlacementAlgorithm` clamps after its steps 1 and
+/// 2; Edge 158, WPT css-grid `subgrid/parent-repeat-auto-fit-002`: five items on five lines past a subgrid's last row
+/// all end in its last row's first column).
+fn hold_in_subgrid(lines: &mut [(i32, i32); 2], automatic: [bool; 2], subgrid: [u32; 2], major: usize) {
+    for (axis, (lines, automatic)) in lines.iter_mut().zip(automatic).enumerate() {
+        let span = subgrid[axis] as i32;
+        if span == 0 {
+            continue;
+        }
+        let (start, end) = *lines;
+        *lines = if automatic {
+            (start, start + (end - start).min(span))
+        } else if axis == major {
+            (start, end)
+        } else {
+            let start = start.clamp(0, span - 1);
+            (start, end.clamp(start + 1, span))
+        };
+    }
+}
+
+/// The next share of `fraction` (an `fr`'s size) for a track of flex `factor` standing for `tracks` tracks, and what
+/// it leaves over: (size, leftover), or none for a track that keeps its base size `base`. In 64ths, in floats, as
+/// Chromium carries it: `LayoutUnit::FromRawValue(fr_share + kFloatEpsilon)`, then the leftover floored at 0.
+fn fr_share(fraction: f64, factor: f64, tracks: f64, base: f64, leftover: f32) -> Option<(f64, f32)> {
+    let fr = (fraction * 64.0) as f32;
+    let share = fr * (factor * tracks) as f32 + leftover;
+    if !share.is_finite() {
+        return None;
+    }
+    let raw = (share + f32::EPSILON).trunc();
+    let size = f64::from(raw) / 64.0;
+    (size >= base * tracks).then_some((size, (share - raw).max(0.0)))
+}
+
+/// Whether a grid item is aligned to its last baseline along `axis` (1: in its row, by `align-self`; 0: in its column,
+/// by `justify-self`), or its first; none when it is not aligned to a baseline.
+fn aligned_to_last_baseline(container: &Style, style: &Style, axis: usize) -> Option<bool> {
+    if axis == 1 {
+        return match alignment(container, style) {
+            Align::Baseline => Some(false),
+            Align::LastBaseline => Some(true),
+            _ => None,
+        };
+    }
+    match justification(container, style).value {
+        Justify::Baseline => Some(false),
+        Justify::LastBaseline => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a grid item stretches to its area's height, the area's height being known: a subgrid in its subgridded
+/// rows, else an item with an automatic height and no automatic margin across, aligned `stretch`, or `normal` without
+/// a ratio. A replaced box keeps its natural height under `normal` (CSS Grid 2 §6.2; Edge 158: an `<svg>` in a 250
+/// high row is 150 high, 250 with `align-self: stretch`).
+fn stretches_height(entry: &GridItem, style: &Style, align: Align) -> bool {
+    entry.subgrid & 2 != 0
+        || style.height.is_auto()
+            && auto_count(&style.margin, false) == 0
+            && match align {
+                Align::Stretch => true,
+                Align::Normal => style.aspect_ratio.is_none() && !style.replaced,
+                _ => false,
+            }
+}
+
+/// Whether a grid item's height is its own, not its area's: a length, or a percentage once the rows are sized
+/// (`rows_sized`).
+fn has_own_height(style: &Style, rows_sized: bool) -> bool {
+    match style.height {
+        Length::Points(_) => true,
+        Length::Percent(_) => rows_sized,
+        Length::Calc { .. } => !style.height.has_percent() || rows_sized,
+        _ => false,
+    }
+}
+
 fn track_percent(basis: f64, value: f64) -> f64 {
     crate::flex::style::layout_unit(f64::from(basis as f32 * value as f32 / 100.0))
 }
