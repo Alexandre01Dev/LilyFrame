@@ -308,38 +308,13 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
     let n = b.len();
     let mut i = 0usize;
     let mut text: Vec<u8> = Vec::new();
-    macro_rules! flush_text {
-        () => {
-            if !text.is_empty() {
-                let s = String::from_utf8(std::mem::take(&mut text)).unwrap_or_default();
-                let mut s = decode(&s);
-                // In a column group only white space stays: other text ends the group, the white space before it
-                // staying, and is the table's.
-                if in_column_group(&dom, &open) {
-                    let lead = s.len() - s.trim_start_matches(is_html_space).len();
-                    if lead < s.len() {
-                        if lead > 0 {
-                            let space = dom.text_node(s[..lead].to_string());
-                            let top = *open.last().unwrap();
-                            dom.add(top, space);
-                        }
-                        open.pop();
-                        s = s[lead..].to_string();
-                    }
-                }
-                let t = dom.text_node(s);
-                let top = *open.last().unwrap();
-                dom.add(top, t);
-            }
-        };
-    }
     while i < n {
         if b[i] != b'<' || i + 1 >= n || !(b[i + 1].is_ascii_alphabetic() || matches!(b[i + 1], b'/' | b'!' | b'?')) {
             text.push(b[i]);
             i += 1;
             continue;
         }
-        flush_text!();
+        flush_text(&mut dom, &mut open, &mut text);
         if b[i..].starts_with(b"<!--") {
             i = match find(b, b"-->", i + 4) {
                 Some(end) => end + 3,
@@ -358,23 +333,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             continue;
         }
         if let Some(rest) = tag.strip_prefix('/') {
-            let name = rest.trim().lower_invariant();
-            // A column group ends at any end tag but a </col> (ignored) or a </template>; its own closes it below.
-            if !matches!(name.as_str(), "colgroup" | "col" | "template") && in_column_group(&dom, &open) {
-                open.pop();
-            }
-            // What follows </body> or </html> still belongs to the body (HTML's "after body" insertion modes).
-            if name == "body" || name == "html" {
-                continue;
-            }
-            if open.iter().any(|&e| dom[e].tag == name) {
-                while open.len() > 1 && dom[*open.last().unwrap()].tag != name {
-                    open.pop();
-                }
-                if open.len() > 1 {
-                    open.pop();
-                }
-            }
+            end_tag(&dom, &mut open, &rest.trim().lower_invariant());
             continue;
         }
         let self_closing = tag.ends_with('/');
@@ -389,40 +348,13 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         }
         // A second <html> or <body> start tag adds its attributes to the one already there (those it does not have), a
         // second <head> is ignored: no element of its own (HTML's "in body" rules).
-        if matches!(name.as_str(), "html" | "body" | "head") {
-            let already = if name == "html" {
-                dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html")
-            } else if let Some(&in_stack) = open.iter().rev().find(|&&e| dom[e].tag == name) {
-                Some(in_stack)
-            } else if name == "head" {
-                dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html").and_then(|h| dom.elements(h).find(|&e| dom[e].tag == "head"))
-            } else {
-                None
-            };
-            if let Some(already) = already {
-                if name != "head" {
-                    for (key, value) in element.attributes.iter() {
-                        dom[already].try_add_attr(key, value.clone());
-                    }
-                }
-                continue;
-            }
+        if matches!(name.as_str(), "html" | "body" | "head") && merged_into_existing(&mut dom, &open, &name, &element) {
+            continue;
         }
         if name == "script" || name == "style" || (scripting && name == "noscript") {
             // Raw text up to the closing tag: not markup.
-            let pattern = format!("</{name}");
-            let end = find_ignore_case(b, pattern.as_bytes(), i);
-            let raw = match end {
-                Some(end) => html[i..end].to_string(),
-                None => html[i..].to_string(),
-            };
-            i = match end {
-                Some(end) => match b[end..].iter().position(|&c| c == b'>') {
-                    Some(gt) => end + gt + 1,
-                    None => n,
-                },
-                None => n,
-            };
+            let (raw, next) = raw_text(html, i, &name);
+            i = next;
             let mut with_text = Element::new(&name);
             with_text.text = Some(raw);
             with_text.attributes = element.attributes;
@@ -432,14 +364,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             continue;
         }
         // A paragraph ends where a block starts, as HTML's parser closes it.
-        if dom[*open.last().unwrap()].tag == "p"
-            && matches!(
-                name.as_str(),
-                "div" | "p" | "section" | "ul" | "ol" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header"
-                    | "footer" | "article" | "aside" | "nav" | "main" | "blockquote" | "pre" | "form" | "hr" | "figure"
-                    | "dl"
-            )
-        {
+        if dom[*open.last().unwrap()].tag == "p" && closes_paragraph(&name) {
             open.pop();
         }
         // A table's implied parts, as HTML's parser adds them.
@@ -453,9 +378,105 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             open.push(id);
         }
     }
-    flush_text!();
+    flush_text(&mut dom, &mut open, &mut text);
     imply_html_head_and_body(&mut dom);
     dom
+}
+
+/// The text read since the last tag, decoded, added to the current node. In a column group only white space stays:
+/// other text ends the group, the white space before it staying, and is the table's.
+fn flush_text(dom: &mut Dom, open: &mut Vec<ElementId>, text: &mut Vec<u8>) {
+    if text.is_empty() {
+        return;
+    }
+    let s = String::from_utf8(std::mem::take(text)).unwrap_or_default();
+    let mut s = decode(&s);
+    if in_column_group(dom, open) {
+        let lead = s.len() - s.trim_start_matches(is_html_space).len();
+        if lead < s.len() {
+            if lead > 0 {
+                let space = dom.text_node(s[..lead].to_string());
+                let top = *open.last().unwrap();
+                dom.add(top, space);
+            }
+            open.pop();
+            s = s[lead..].to_string();
+        }
+    }
+    let t = dom.text_node(s);
+    let top = *open.last().unwrap();
+    dom.add(top, t);
+}
+
+/// An end tag (its name in lower case): the open elements closed up to the one it names, if one is open.
+fn end_tag(dom: &Dom, open: &mut Vec<ElementId>, name: &str) {
+    // A column group ends at any end tag but a </col> (ignored) or a </template>; its own closes it below.
+    if !matches!(name, "colgroup" | "col" | "template") && in_column_group(dom, open) {
+        open.pop();
+    }
+    // What follows </body> or </html> still belongs to the body (HTML's "after body" insertion modes).
+    if name == "body" || name == "html" {
+        return;
+    }
+    if open.iter().any(|&e| dom[e].tag == name) {
+        while open.len() > 1 && dom[*open.last().unwrap()].tag != name {
+            open.pop();
+        }
+        if open.len() > 1 {
+            open.pop();
+        }
+    }
+}
+
+/// A second `<html>` or `<body>` start tag adds its attributes to the one already there (those it does not have), a
+/// second `<head>` is ignored (HTML's "in body" rules): true when there was one already, the tag then making no element.
+fn merged_into_existing(dom: &mut Dom, open: &[ElementId], name: &str, element: &Element) -> bool {
+    let already = if name == "html" {
+        dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html")
+    } else if let Some(&in_stack) = open.iter().rev().find(|&&e| dom[e].tag == name) {
+        Some(in_stack)
+    } else if name == "head" {
+        dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html").and_then(|h| dom.elements(h).find(|&e| dom[e].tag == "head"))
+    } else {
+        None
+    };
+    let Some(already) = already else { return false };
+    if name != "head" {
+        for (key, value) in element.attributes.iter() {
+            dom[already].try_add_attr(key, value.clone());
+        }
+    }
+    true
+}
+
+/// Raw text (a script's, a style's) from `i` up to the closing tag of `name`: not markup. The text, and where reading
+/// goes on (past the closing tag's `>`, or the end).
+fn raw_text(html: &str, i: usize, name: &str) -> (String, usize) {
+    let b = html.as_bytes();
+    let n = b.len();
+    let pattern = format!("</{name}");
+    let end = find_ignore_case(b, pattern.as_bytes(), i);
+    let raw = match end {
+        Some(end) => html[i..end].to_string(),
+        None => html[i..].to_string(),
+    };
+    let next = match end {
+        Some(end) => match b[end..].iter().position(|&c| c == b'>') {
+            Some(gt) => end + gt + 1,
+            None => n,
+        },
+        None => n,
+    };
+    (raw, next)
+}
+
+/// A block's start tag: it ends an open paragraph, as HTML's parser closes it.
+fn closes_paragraph(name: &str) -> bool {
+    matches!(
+        name,
+        "div" | "p" | "section" | "ul" | "ol" | "table" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "footer"
+            | "article" | "aside" | "nav" | "main" | "blockquote" | "pre" | "form" | "hr" | "figure" | "dl"
+    )
 }
 
 /// HTML's "in column group" insertion mode: the current node is a table's `<colgroup>`, written or implied around a
@@ -489,18 +510,7 @@ fn table_parts(dom: &mut Dom, open: &mut Vec<ElementId>, name: &str) {
         "col" => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption"],
         _ => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption", "colgroup"],
     };
-    loop {
-        let mut closing = None;
-        for &e in open.iter().rev() {
-            if dom[e].tag == "table" || dom[e].tag == "template" {
-                break;
-            }
-            if closes.contains(&dom[e].tag.as_str()) {
-                closing = Some(e);
-                break;
-            }
-        }
-        let Some(closing) = closing else { break };
+    while let Some(closing) = open_table_part(dom, open, closes) {
         while *open.last().unwrap() != closing {
             open.pop();
         }
@@ -523,87 +533,34 @@ fn table_parts(dom: &mut Dom, open: &mut Vec<ElementId>, name: &str) {
     }
 }
 
+/// The innermost open element of the table (or of a template in it) that is one of `closes`.
+fn open_table_part(dom: &Dom, open: &[ElementId], closes: &[&str]) -> Option<ElementId> {
+    for &e in open.iter().rev() {
+        if dom[e].tag == "table" || dom[e].tag == "template" {
+            return None;
+        }
+        if closes.contains(&dom[e].tag.as_str()) {
+            return Some(e);
+        }
+    }
+    None
+}
+
 fn is_blank_text(dom: &Dom, e: ElementId) -> bool {
     dom[e].is_text() && dom[e].text.as_deref().is_none_or(|t| t.chars().all(char::is_whitespace))
 }
 
 /// HTML's implied elements: a page without `html`, `head` or `body` tags gets them where the HTML parser puts them.
 fn imply_html_head_and_body(dom: &mut Dom) {
-    let found = dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html");
-    let html = match found {
-        Some(h) => h,
-        None => {
-            let html = dom.create(Element::new("html"));
-            let top = std::mem::take(&mut dom[DOCUMENT].children);
-            for child in top {
-                dom.add(html, child);
-            }
-            dom.add(DOCUMENT, html);
-            html
-        }
-    };
+    let html = html_element(dom);
     let head = dom.elements(html).find(|&e| dom[e].tag == "head");
-    // Text that is not white space, or an element that is not metadata, ends the head (HTML's "in head" anything else):
-    // it and what follows it in the head go to the start of the body, an explicit <body> tag only adding its attributes.
     if let Some(head) = head {
-        let children = dom[head].children.clone();
-        let stray = children.iter().position(|&c| {
-            if dom[c].is_text() {
-                !dom[c].text.as_deref().unwrap_or("").chars().all(is_white)
-            } else {
-                !HEAD_ELEMENTS.contains(&dom[c].tag.as_str())
-            }
-        });
-        if let Some(stray) = stray {
-            let moved: Vec<ElementId> = children[stray..].to_vec();
-            // The white space before the text stays in the head.
-            if dom[moved[0]].is_text() {
-                if let Some(first) = dom[moved[0]].text.clone() {
-                    let trimmed = first.trim_start_matches(is_white);
-                    if trimmed.len() < first.len() {
-                        dom[moved[0]].text = Some(trimmed.to_string());
-                    }
-                }
-            }
-            let body = dom.elements(html).find(|&e| dom[e].tag == "body");
-            match body {
-                Some(existing) => {
-                    let before = dom[existing].children.first().copied();
-                    for child in moved {
-                        dom.insert_before(existing, child, before);
-                    }
-                }
-                None => {
-                    // Right after the head, where the implied body below takes them.
-                    let at = dom[html].children.iter().position(|&c| c == head).unwrap();
-                    let next = dom[html].children.get(at + 1).copied();
-                    for child in moved {
-                        dom.insert_before(html, child, next);
-                    }
-                }
-            }
-        }
+        move_stray_head_content(dom, html, head);
     }
     if dom.elements(html).any(|e| dom[e].tag == "body") {
         // A body of its own: the metadata before it still goes into a head, which the parser always makes.
-        if head.is_some() {
-            return;
-        }
-        let implied = dom.create(Element::new("head"));
-        let before = std::mem::take(&mut dom[html].children);
-        let mut reached_body = false;
-        let mut rest = Vec::new();
-        for child in before {
-            reached_body |= dom[child].tag == "body";
-            if !reached_body && HEAD_ELEMENTS.contains(&dom[child].tag.as_str()) {
-                dom.add(implied, child);
-            } else if !is_blank_text(dom, child) || reached_body {
-                rest.push(child);
-            }
-        }
-        dom.add(html, implied);
-        for child in rest {
-            dom.add(html, child);
+        if head.is_none() {
+            imply_head_before_body(dom, html);
         }
         return;
     }
@@ -626,6 +583,77 @@ fn imply_html_head_and_body(dom: &mut Dom) {
     }
     dom.add(html, implicit_head);
     dom.add(html, body);
+}
+
+/// The document's `<html>`, made around all its children when the page has none.
+fn html_element(dom: &mut Dom) -> ElementId {
+    if let Some(found) = dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html") {
+        return found;
+    }
+    let html = dom.create(Element::new("html"));
+    let top = std::mem::take(&mut dom[DOCUMENT].children);
+    for child in top {
+        dom.add(html, child);
+    }
+    dom.add(DOCUMENT, html);
+    html
+}
+
+/// Text that is not white space, or an element that is not metadata, ends the head (HTML's "in head" anything else):
+/// it and what follows it in the head go to the start of the body, an explicit <body> tag only adding its attributes.
+fn move_stray_head_content(dom: &mut Dom, html: ElementId, head: ElementId) {
+    let children = dom[head].children.clone();
+    let stray = children.iter().position(|&c| {
+        if dom[c].is_text() {
+            !dom[c].text.as_deref().unwrap_or("").chars().all(is_white)
+        } else {
+            !HEAD_ELEMENTS.contains(&dom[c].tag.as_str())
+        }
+    });
+    let Some(stray) = stray else { return };
+    let moved: Vec<ElementId> = children[stray..].to_vec();
+    // The white space before the text stays in the head.
+    if dom[moved[0]].is_text()
+        && let Some(first) = dom[moved[0]].text.clone()
+    {
+        let trimmed = first.trim_start_matches(is_white);
+        if trimmed.len() < first.len() {
+            dom[moved[0]].text = Some(trimmed.to_string());
+        }
+    }
+    let body = dom.elements(html).find(|&e| dom[e].tag == "body");
+    let (parent, before) = match body {
+        Some(existing) => (existing, dom[existing].children.first().copied()),
+        None => {
+            // Right after the head, where the implied body takes them.
+            let at = dom[html].children.iter().position(|&c| c == head).unwrap();
+            (html, dom[html].children.get(at + 1).copied())
+        }
+    };
+    for child in moved {
+        dom.insert_before(parent, child, before);
+    }
+}
+
+/// A page with a `<body>` and no `<head>`: the metadata before the body goes into an implied head, the blank text
+/// before the body dropped.
+fn imply_head_before_body(dom: &mut Dom, html: ElementId) {
+    let implied = dom.create(Element::new("head"));
+    let before = std::mem::take(&mut dom[html].children);
+    let mut reached_body = false;
+    let mut rest = Vec::new();
+    for child in before {
+        reached_body |= dom[child].tag == "body";
+        if !reached_body && HEAD_ELEMENTS.contains(&dom[child].tag.as_str()) {
+            dom.add(implied, child);
+        } else if !is_blank_text(dom, child) || reached_body {
+            rest.push(child);
+        }
+    }
+    dom.add(html, implied);
+    for child in rest {
+        dom.add(html, child);
+    }
 }
 
 /// The end of the tag starting at `start`, skipping a `>` inside a quoted value (a quote right after `=`).
@@ -679,23 +707,7 @@ pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
         }
         let mut value = "";
         if i < t.len() && t[i].1 == '=' {
-            i += 1;
-            while i < t.len() && is_white(t[i].1) {
-                i += 1;
-            }
-            if i < t.len() && (t[i].1 == '"' || t[i].1 == '\'') {
-                let quote = t[i].1;
-                i += 1;
-                let end = (i..t.len()).find(|&k| t[k].1 == quote).unwrap_or(t.len());
-                value = &tag[at(i)..at(end)];
-                i = end + 1;
-            } else {
-                let start = i;
-                while i < t.len() && !is_white(t[i].1) {
-                    i += 1;
-                }
-                value = &tag[at(start)..at(i)];
-            }
+            (value, i) = attribute_value(tag, &t, i + 1);
         }
         if xml {
             element.try_add_attr(&attribute, decode_with(&value.replace(['\t', '\n', '\r'], " "), true));
@@ -704,6 +716,26 @@ pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
         }
     }
     (element, name)
+}
+
+/// An attribute's value in a start tag whose characters are `t`, from `i` (past its `=`): quoted, or up to the next
+/// white space. The value, and the index past it.
+fn attribute_value<'a>(tag: &'a str, t: &[(usize, char)], mut i: usize) -> (&'a str, usize) {
+    let at = |k: usize| if k < t.len() { t[k].0 } else { tag.len() };
+    while i < t.len() && is_white(t[i].1) {
+        i += 1;
+    }
+    if i < t.len() && (t[i].1 == '"' || t[i].1 == '\'') {
+        let quote = t[i].1;
+        i += 1;
+        let end = (i..t.len()).find(|&k| t[k].1 == quote).unwrap_or(t.len());
+        return (&tag[at(i)..at(end)], end + 1);
+    }
+    let start = i;
+    while i < t.len() && !is_white(t[i].1) {
+        i += 1;
+    }
+    (&tag[at(start)..at(i)], i)
 }
 
 /// Whether a page is laid out in quirks mode, as the HTML Standard decides it from the doctype (see the C#).
@@ -831,14 +863,20 @@ fn numeric(text: &str, at: usize, out: &mut String) -> usize {
     if i < b.len() && b[i] == b';' {
         i += 1;
     }
-    let mut code = value as u32;
-    if (0x80..=0x9F).contains(&code) && WINDOWS_1252[(code - 0x80) as usize] != 0 {
-        code = WINDOWS_1252[(code - 0x80) as usize];
-    } else if code == 0 || code > 0x10FFFF || (0xD800..=0xDFFF).contains(&code) {
-        code = 0xFFFD;
-    }
-    out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+    out.push(char::from_u32(referenced_code(value as u32)).unwrap_or('\u{FFFD}'));
     i
+}
+
+/// The character a numeric reference's number stands for: a C1 control as Windows-1252 reads it, the replacement
+/// character for 0, a surrogate or past Unicode.
+fn referenced_code(code: u32) -> u32 {
+    if (0x80..=0x9F).contains(&code) && WINDOWS_1252[(code - 0x80) as usize] != 0 {
+        WINDOWS_1252[(code - 0x80) as usize]
+    } else if code == 0 || code > 0x10FFFF || (0xD800..=0xDFFF).contains(&code) {
+        0xFFFD
+    } else {
+        code
+    }
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
