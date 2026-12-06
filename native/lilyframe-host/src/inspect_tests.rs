@@ -342,6 +342,31 @@ fn pick_mode_follows_the_pointer_and_a_press_selects() {
     assert!(o.inspector.take_events().is_empty());
 }
 
+/// The page zoomed (Ctrl and the wheel, `--zoom`): the host lays it out for the window over the zoom and draws it that
+/// much larger, and the pointer comes in the window's points. Pick mode finds what is under it where the page is drawn,
+/// as the page's own events do: at 125 % the card's right edge (page x 220) is under the window's x 275, past the card
+/// in the page's units; at 80 % its left edge (page x 12) is under the window's x 9.6, in its margin.
+#[test]
+fn pick_mode_finds_what_is_drawn_under_the_pointer_at_any_zoom() {
+    for (zoom, page) in [(1.0f32, (100.0f32, 50.0f32)), (1.25, (220.0, 50.0)), (0.8, (12.0, 50.0))] {
+        let mut o = open(&format!("pick-zoom-{}", (zoom * 100.0) as u32));
+        let card = o.id("card");
+        o.opened.view.set_zoom(zoom);
+        let bounds = Rect::new(0.0, 0.0, WINDOW.w / zoom, WINDOW.h / zoom);
+        o.opened.view.frame(&mut FakeHost, &mut o.list, bounds, zoom).expect("a frame");
+        o.result(r#"{"id":1,"op":"overlay.pick","on":true}"#);
+        let window = (page.0 * zoom, page.1 * zoom);
+        assert!(o.inspector.pick_pointer(&o.opened.view, window.0, window.1, false));
+        assert_eq!(o.inspector.highlight, NodeRef::parse(&card), "at {}%: hovered", zoom * 100.0);
+        assert!(o.inspector.pick_pointer(&o.opened.view, window.0, window.1, true));
+        assert_eq!(o.inspector.selected, NodeRef::parse(&card), "at {}%: picked", zoom * 100.0);
+        let events: Vec<Json> = o.inspector.take_events().iter().map(|e| json::parse(e).unwrap()).collect();
+        let picked = events.iter().find(|e| e.get("event").and_then(Json::str) == Some("picked")).expect("picked");
+        let at = (picked.get("x").and_then(Json::num).unwrap(), picked.get("y").and_then(Json::num).unwrap());
+        assert!((at.0 - page.0 as f64).abs() < 0.01 && (at.1 - page.1 as f64).abs() < 0.01, "in the page's units: {at:?}");
+    }
+}
+
 #[test]
 fn the_overlay_draws_the_boxes_over_the_frame() {
     let mut o = open("overlay");
