@@ -146,11 +146,10 @@ pub(crate) fn math_hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
     }
     if let Some(level) = attribute("scriptlevel").filter(|l| !l.is_empty())
         && tag == "mstyle"
+        && let Some(value) = signed_int(&level)
     {
         let relative = level.starts_with(['+', '-']);
-        if let Some(value) = signed_int(&level) {
-            add("math-depth", if relative { format!("add({value})") } else { value.to_string() });
-        }
+        add("math-depth", if relative { format!("add({value})") } else { value.to_string() });
     }
     if let Some(color) = attribute("mathcolor").filter(|v| !v.is_empty()) {
         add("color", color);
@@ -222,6 +221,28 @@ pub(crate) fn math_depth_of(value: &str, parent: &Computed, c: &mut Computed) ->
     false
 }
 
+/// Where the number at the start of a MathML length ends: `-?(?:\d+\.?\d*|\.\d+)`; None when there is none.
+fn math_number_end(b: &[u8]) -> Option<usize> {
+    let digits_from = |mut i: usize| {
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        i
+    };
+    let start = usize::from(b.first() == Some(&b'-'));
+    let i = digits_from(start);
+    if i > start {
+        // Digits, then a point and digits or not.
+        return Some(if i < b.len() && b[i] == b'.' { digits_from(i + 1) } else { i });
+    }
+    // A point and at least one digit.
+    if i >= b.len() || b[i] != b'.' {
+        return None;
+    }
+    let end = digits_from(i + 1);
+    (end > i + 1).then_some(end)
+}
+
 /// A MathML length attribute (MathML Core §2.1.5: a CSS length, no percentage) in points; None if not one. A
 /// percentage of `hundred` with `percent_of`.
 fn math_length(value: Option<&str>, font_size: f64, percent_of: bool, hundred: f64) -> Option<f64> {
@@ -236,32 +257,7 @@ fn math_length(value: Option<&str>, font_size: f64, percent_of: bool, hundred: f
         return Some(hundred * percent / 100.0);
     }
     // ^(-?(?:\d+\.?\d*|\.\d+))([a-z]*)$
-    let b = value.as_bytes();
-    let mut i = usize::from(b.first() == Some(&b'-'));
-    let start = i;
-    while i < b.len() && b[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i > start {
-        if i < b.len() && b[i] == b'.' {
-            i += 1;
-            while i < b.len() && b[i].is_ascii_digit() {
-                i += 1;
-            }
-        }
-    } else {
-        if i >= b.len() || b[i] != b'.' {
-            return None;
-        }
-        i += 1;
-        let fraction = i;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i == fraction {
-            return None;
-        }
-    }
+    let i = math_number_end(value.as_bytes())?;
     let unit = &value[i..];
     if !unit.bytes().all(|c| c.is_ascii_lowercase()) {
         return None;
@@ -393,6 +389,168 @@ pub(crate) struct StretchedPart {
     pub margin_right: f64,
 }
 
+/// A fraction's ascent and descent (the core's fraction layout, a stack's without a rule) from its numerator's and
+/// denominator's.
+fn fraction_metrics(math: &UiMath, num: (f64, f64), den: (f64, f64)) -> (f64, f64) {
+    let p = |i: usize| math.get(i) as f64;
+    let has = |flag: u32| math.flags & flag != 0;
+    let (t, axis) = (p(0), p(5));
+    if has(F::STACK) {
+        let (mut top, mut bottom) = (p(1), p(3));
+        let gap = (bottom - den.0) + (top - num.1);
+        let delta = p(2) - gap;
+        if delta > 0.0 {
+            (top, bottom) = (top + delta / 2.0, bottom + delta - delta / 2.0);
+        }
+        return (net_max(top + num.0, -bottom + den.0), net_max(net_max(-top + num.1, bottom + den.1), 0.0));
+    }
+    let up = net_max(p(1), axis + t / 2.0 + p(2) + num.1);
+    let down = net_max(p(3), t / 2.0 + p(4) + den.0 - axis);
+    (
+        net_max(net_max(up + num.0, -down + den.0), axis + t / 2.0),
+        net_max(net_max(net_max(-up + num.1, down + den.1), -axis + t / 2.0), 0.0),
+    )
+}
+
+/// A sub/superscript layout's ascent and descent (its scripts' shifts as the core's layout makes them) from its base's
+/// and its scripts'.
+fn scripts_metrics(math: &UiMath, parts: &[(f64, f64)]) -> (f64, f64) {
+    let p = |i: usize| math.get(i) as f64;
+    let b = parts[0];
+    let sub = (math.kind != UiMathKind::Sup).then(|| parts[1]);
+    let sup = (math.kind != UiMathKind::Sub).then(|| parts[if math.kind == UiMathKind::SubSup { 2 } else { 1 }]);
+    let mut sub_shift = sub.map_or(0.0, |s| net_max(net_max(p(0), s.0 - p(1)), p(2) + b.1));
+    let mut sup_shift = sup.map_or(0.0, |s| net_max(net_max(p(3), p(4) + s.1), b.0 - p(5)));
+    if let (Some(sb), Some(sp)) = (sub, sup) {
+        let mut gap = (sub_shift - sb.0) + (sup_shift - sp.1);
+        if gap < p(6) {
+            let delta = p(7) - (sup_shift - sp.1);
+            if delta > 0.0 {
+                sup_shift += net_min(delta, p(6) - gap);
+            }
+            gap = (sub_shift - sb.0) + (sup_shift - sp.1);
+            if p(6) - gap > 0.0 {
+                sub_shift += p(6) - gap;
+            }
+        }
+    }
+    let (mut ascent, mut descent) = b;
+    if let Some(u) = sub {
+        (ascent, descent) = (net_max(ascent, u.0 - sub_shift), net_max(descent, u.1 + sub_shift));
+    }
+    if let Some(o) = sup {
+        (ascent, descent) = (net_max(ascent, o.0 + sup_shift), net_max(descent, o.1 - sup_shift));
+    }
+    (ascent, descent)
+}
+
+/// An under/over layout's ascent and descent from its base's and its scripts' (limits, accents or bars).
+fn under_over_metrics(math: &UiMath, parts: &[(f64, f64)]) -> (f64, f64) {
+    let p = |i: usize| math.get(i) as f64;
+    let has = |flag: u32| math.flags & flag != 0;
+    let b = parts[0];
+    let (mut ascent, mut descent) = b;
+    if math.kind != UiMathKind::Over {
+        let u = parts[1];
+        let drop = under_drop(math, u);
+        let extra = if has(F::UNDER_LIMIT) { 0.0 } else { p(2) };
+        descent = net_max(descent, b.1 + drop + u.1 + extra);
+        ascent = net_max(ascent, u.0 - b.1 - drop);
+    }
+    if math.kind != UiMathKind::Under {
+        let o = parts[if math.kind == UiMathKind::UnderOver { 2 } else { 1 }];
+        let rise = over_rise(math, b, o);
+        let extra = if has(F::OVER_LIMIT) { 0.0 } else { p(5) };
+        ascent = net_max(ascent, b.0 + rise + o.0 + extra);
+        descent = net_max(descent, o.1 - b.0 - rise);
+    }
+    (ascent, descent)
+}
+
+/// How far under its base an under script `u` hangs: a limit's, an accent's or a bar's distance.
+fn under_drop(math: &UiMath, u: (f64, f64)) -> f64 {
+    let p = |i: usize| math.get(i) as f64;
+    if math.flags & F::UNDER_LIMIT != 0 {
+        net_max(p(0), p(1) + u.0)
+    } else if math.flags & F::ACCENT_UNDER != 0 {
+        u.0
+    } else {
+        p(1) + u.0
+    }
+}
+
+/// How far over its base `b` an over script `o` rises: a limit's, an accent's or a bar's distance.
+fn over_rise(math: &UiMath, b: (f64, f64), o: (f64, f64)) -> f64 {
+    let p = |i: usize| math.get(i) as f64;
+    if math.flags & F::OVER_LIMIT != 0 {
+        net_max(p(3), p(4) + o.1)
+    } else if math.flags & F::ACCENT != 0 {
+        net_max(p(6) - b.0, 0.0) + o.1
+    } else {
+        p(4) + o.1
+    }
+}
+
+/// A sub/superscript layout's content width from its children's (base first), with its italic corrections and the
+/// space after its scripts.
+fn scripts_width(math: &UiMath, widths: &[f64]) -> f64 {
+    let p = |i: usize| math.get(i) as f64;
+    let has = |flag: u32| math.flags & flag != 0;
+    let (italic, largeop_italic) = if has(F::LARGE_OP_BASE) { (0.0, p(9)) } else { (p(9), 0.0) };
+    let base = widths[0];
+    let mut end = base;
+    if math.kind != UiMathKind::Sup {
+        end = net_max(end, base - largeop_italic + widths[1]);
+    }
+    if math.kind != UiMathKind::Sub {
+        end = net_max(end, base + italic + widths[widths.len() - 1]);
+    }
+    end + p(8)
+}
+
+/// An under/over layout's content width from its children's (base first), its scripts centred on it (an accent at its
+/// attachment, a large operator's italic correction shared).
+fn under_over_width(math: &UiMath, widths: &[f64]) -> f64 {
+    let p = |i: usize| math.get(i) as f64;
+    let has = |flag: u32| math.flags & flag != 0;
+    let italic = if has(F::LARGE_OP_BASE) { p(7) } else { 0.0 };
+    let base = widths[0];
+    let (mut right, mut left) = (base / 2.0, -base / 2.0);
+    if math.kind != UiMathKind::Over {
+        let width = widths[1];
+        right = net_max(right, width / 2.0 - italic / 2.0);
+        left = net_min(left, -width / 2.0 - italic / 2.0);
+    }
+    if math.kind != UiMathKind::Under {
+        let width = widths[widths.len() - 1];
+        let attachment = if has(F::TOP_ACCENT) { p(8) } else { width / 2.0 };
+        right = net_max(right, width - attachment + italic / 2.0);
+        left = net_min(left, -attachment + italic / 2.0);
+    }
+    right - left
+}
+
+/// A row's layout: mrow, math, mstyle, merror, mphantom, semantics, maction; an element of the wrong number of children
+/// too (an mmultiscripts reported). A display math element's row is centred.
+fn row_math(tag: &str, display: UiDisplay, sink: &mut HashSet<String>) -> UiMath {
+    if tag == "mmultiscripts" {
+        sink.insert("<mmultiscripts> (laid out as a row)".into());
+    }
+    UiMath::new(UiMathKind::Row, if tag == "math" && display == UiDisplay::Math { F::CENTER } else { F::NONE }, &[])
+}
+
+/// An under/over layout's shifts and gaps below then above (a baseline shift, a gap, an extra descender or ascender):
+/// a large operator's limits, a stretch stack's (a base stretched along the inline axis), or the under and over bars'.
+fn limit_shifts(p: &dyn Fn(M) -> f32, largeop: bool, stretched: bool) -> [f32; 6] {
+    if largeop {
+        [p(M::LowerLimitBaselineDropMin), p(M::LowerLimitGapMin), 0.0, p(M::UpperLimitBaselineRiseMin), p(M::UpperLimitGapMin), 0.0]
+    } else if stretched {
+        [p(M::StretchStackBottomShiftDown), p(M::StretchStackGapBelowMin), 0.0, p(M::StretchStackTopShiftUp), p(M::StretchStackGapAboveMin), 0.0]
+    } else {
+        [0.0, p(M::UnderbarVerticalGap), p(M::UnderbarExtraDescender), 0.0, p(M::OverbarVerticalGap), p(M::OverbarExtraAscender)]
+    }
+}
+
 /// A stretchy glyph at a size in the block axis or the inline one (MathML Core §5.3.2, as Blink's
 /// StretchyOperatorShaper::Shape): the first of the character's own glyph and its variants whose ink reaches the size;
 /// else its assembly when it has a valid one (§5.3.1); else its largest variant. Its text is the character, or the
@@ -504,18 +662,7 @@ fn assemble(font: &MathFont, k: f64, assembly: &GlyphAssembly, target: f64, cent
     if glyphs.is_empty() {
         return None;
     }
-    // Its ink above and below the first glyph's baseline.
-    let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);
-    for &(glyph, at) in &glyphs {
-        if let Some(b) = font.bounds(glyph) {
-            let shift = if inline { 0.0 } else { at as f64 };
-            top = net_max(top, shift + b.y_max as f64 * k);
-            bottom = net_min(bottom, shift + b.y_min as f64 * k);
-        }
-    }
-    if top == f64::NEG_INFINITY {
-        (top, bottom) = (0.0, 0.0);
-    }
+    let (top, bottom) = assembly_ink(font, k, &glyphs, inline);
     let (mut ascent, mut descent, mut raise) = (top, -bottom, 0.0);
     if center {
         let half = (ascent + descent) / 2.0;
@@ -528,6 +675,29 @@ fn assemble(font: &MathFont, k: f64, assembly: &GlyphAssembly, target: f64, cent
     // as they are): back over the first's width (its advance as the core rounds a text's width) and up in the block
     // axis; each where it goes in the inline one; the last's margin-right takes the row to the assembly's width (the
     // first's in the block axis), which its token's layout centres.
+    let (parts, width) = assembly_parts(font, k, &glyphs, inline);
+    Some(Stretched { text: char_of(0x100000 + glyphs[0].0), token, stretched: true, parts, width, assembly_glyphs: count })
+}
+
+/// An assembly's ink above and below its first glyph's baseline (its glyphs at their places in the block axis unless
+/// it stretches inline); 0 and 0 when no glyph has bounds.
+fn assembly_ink(font: &MathFont, k: f64, glyphs: &[(u32, f32)], inline: bool) -> (f64, f64) {
+    let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);
+    for &(glyph, at) in glyphs {
+        if let Some(b) = font.bounds(glyph) {
+            let shift = if inline { 0.0 } else { at as f64 };
+            top = net_max(top, shift + b.y_max as f64 * k);
+            bottom = net_min(bottom, shift + b.y_min as f64 * k);
+        }
+    }
+    if top == f64::NEG_INFINITY {
+        (top, bottom) = (0.0, 0.0);
+    }
+    (top, bottom)
+}
+
+/// An assembly's glyphs after its first, boxes no wide placed by margins (see `assemble`), and the assembly's width.
+fn assembly_parts(font: &MathFont, k: f64, glyphs: &[(u32, f32)], inline: bool) -> (Vec<StretchedPart>, f64) {
     let first = snapped_width(font.advance(glyphs[0].0), k);
     let mut parts = Vec::with_capacity(glyphs.len() - 1);
     let (mut cursor, mut width) = (first, first);
@@ -543,7 +713,16 @@ fn assemble(font: &MathFont, k: f64, assembly: &GlyphAssembly, target: f64, cent
         let ink = [(shift + b.y_max as f64 * k) as f32, (-(shift + b.y_min as f64 * k)) as f32, 0.0, 0.0, 0.0, shift as f32];
         parts.push(StretchedPart { text: char_of(0x100000 + glyph), token: UiMath::new(UiMathKind::Token, F::NONE, &ink), margin_left, margin_right });
     }
-    Some(Stretched { text: char_of(0x100000 + glyphs[0].0), token, stretched: true, parts, width, assembly_glyphs: count })
+    (parts, width)
+}
+
+/// An operator's lspace and rspace (not below 0) added to its box's side margins (a margin in points kept under them).
+fn add_operator_space(style: &mut UiStyle, lspace: f64, rspace: f64) {
+    let add = |length: UiLength, points: f64| {
+        if length.unit == UiLengthUnit::Points { UiLength::Points(length.value + points) } else { UiLength::Points(points) }
+    };
+    let margin = style.margin;
+    style.margin = UiEdgeLengths::new(add(margin.left, net_max(0.0, lspace)), margin.top, add(margin.right, net_max(0.0, rspace)), margin.bottom);
 }
 
 /// A length in points; a percentage or auto counts nothing.
@@ -755,6 +934,23 @@ impl Compilation {
         self.math_close(element, c, node, kids, built, font, sink)
     }
 
+    /// A token's text: CSS white space collapsed and trimmed (a no-break space is text); the invisible operators
+    /// (function application, invisible times, separator, plus) draw nothing; a single letter of an mi in its italic
+    /// form (math-auto).
+    fn token_text(&self, element: ElementId, tag: &str, c: &Computed) -> String {
+        let mut text = collapse(&text_content(&self.dom, element)).trim_matches(' ').to_string();
+        if tag == "mo" {
+            text.retain(|ch| !('\u{2061}'..='\u{2064}').contains(&ch));
+        }
+        if tag == "mi"
+            && c.text_other.get("text-transform").map(String::as_str) == Some("math-auto")
+            && let Some(letter) = ops::single_code_point(&text)
+        {
+            text = char_of(math_italic(letter));
+        }
+        text
+    }
+
     /// A MathML box before its children (see `build_math`): a token done (None), else a container's element children and its font.
     #[inline(never)]
     fn math_open(&mut self, element: ElementId, c: &Computed, node: NodeId) -> Option<(Vec<ElementId>, Option<Arc<MathFont>>)> {
@@ -770,18 +966,7 @@ impl Compilation {
         let p = |constant: M| -> f32 { font.as_ref().map_or(0.0, |f| (f.get(constant) as f64 * k) as f32) };
         // A token: its text, white space collapsed and trimmed, a single letter of an mi in its italic form.
         if is_token(&tag) || !MATH_TAGS.contains(&tag.as_str()) && tag != "math" && tag != "mtable" {
-            // CSS white space collapsed and trimmed (a no-break space is text); the invisible operators (function
-            // application, invisible times, separator, plus) draw nothing.
-            let mut text = collapse(&text_content(&self.dom, element)).trim_matches(' ').to_string();
-            if tag == "mo" {
-                text.retain(|ch| !('\u{2061}'..='\u{2064}').contains(&ch));
-            }
-            if tag == "mi"
-                && c.text_other.get("text-transform").map(String::as_str) == Some("math-auto")
-                && let Some(letter) = ops::single_code_point(&text)
-            {
-                text = char_of(math_italic(letter));
-            }
+            let mut text = self.token_text(element, &tag, c);
             // A large operator in display style: its variant at least DisplayOperatorMinHeight tall, centred on the math
             // axis (MathML Core §3.2.4.3).
             let (mut large, mut parts, mut large_width) = (None, Vec::new(), None);
@@ -833,44 +1018,7 @@ impl Compilation {
         let mut sign_width = Some(0.0);
         let math = match tag.as_str() {
             "mtable" => UiMath::new(UiMathKind::Table, F::NONE, &[p(M::AxisHeight)]),
-            "mfrac" if count == 2 => {
-                let display = !c.math_compact;
-                let default_thickness = p(M::FractionRuleThickness) as f64;
-                let thickness = net_max(
-                    0.0,
-                    math_length(self.dom[element].attr("linethickness"), c.font_size, true, default_thickness).unwrap_or(default_thickness),
-                );
-                if thickness == 0.0 {
-                    UiMath::new(
-                        UiMathKind::Fraction,
-                        F::STACK,
-                        &[
-                            0.0,
-                            p(if display { M::StackTopDisplayStyleShiftUp } else { M::StackTopShiftUp }),
-                            p(if display { M::StackDisplayStyleGapMin } else { M::StackGapMin }),
-                            p(if display { M::StackBottomDisplayStyleShiftDown } else { M::StackBottomShiftDown }),
-                            0.0,
-                            p(M::AxisHeight),
-                        ],
-                    )
-                } else {
-                    let math = UiMath::new(
-                        UiMathKind::Fraction,
-                        F::NONE,
-                        &[
-                            thickness as f32,
-                            p(if display { M::FractionNumeratorDisplayStyleShiftUp } else { M::FractionNumeratorShiftUp }),
-                            p(if display { M::FractionNumDisplayStyleGapMin } else { M::FractionNumeratorGapMin }),
-                            p(if display { M::FractionDenominatorDisplayStyleShiftDown } else { M::FractionDenominatorShiftDown }),
-                            p(if display { M::FractionDenomDisplayStyleGapMin } else { M::FractionDenominatorGapMin }),
-                            p(M::AxisHeight),
-                        ],
-                    );
-                    let bar = self.math_bar(c);
-                    self.tree.add(node, &[bar]);
-                    math
-                }
-            }
+            "mfrac" if count == 2 => self.fraction_math(element, c, node, &p),
             "msub" | "msup" | "msubsup" if count == if tag == "msubsup" { 3 } else { 2 } => {
                 let kind = match tag.as_str() {
                     "msub" => UiMathKind::Sub,
@@ -881,83 +1029,7 @@ impl Compilation {
             }
             "munder" | "mover" | "munderover" if count == if tag == "munderover" { 3 } else { 2 } => {
                 self.stretch_inline(element, &kids, &built, &in_flow);
-                let base = kids[in_flow[0]];
-                let core = self.core_operator_text(base);
-                let kind = match tag.as_str() {
-                    "munder" => UiMathKind::Under,
-                    "mover" => UiMathKind::Over,
-                    _ => UiMathKind::UnderOver,
-                };
-                // Compact style and a base whose limits move (a sum inline): scripts.
-                if c.math_compact && core.as_deref().is_some_and(ops::movable_limits) {
-                    let scripts = match kind {
-                        UiMathKind::Under => UiMathKind::Sub,
-                        UiMathKind::Over => UiMathKind::Sup,
-                        _ => UiMathKind::SubSup,
-                    };
-                    self.scripts_math(scripts, c, &p, base)
-                } else {
-                    let largeop = core.as_deref().is_some_and(ops::large_op);
-                    // A base stretched along the inline axis keeps its scripts as a stretch stack (MathML Core §3.4.2.1,
-                    // Blink's GetUnderOverVerticalParameters): limits, of the StretchStack constants (third_party/blink/renderer/core/layout/mathml/math_under_over_layout_algorithm.cc @158.0.8127.100).
-                    let stretched = !largeop && self.inline_stretchy(&kids, in_flow[0]).is_some();
-                    let limits = largeop || stretched;
-                    let accent = tag != "munder" && attribute_is(&self.dom, element, "accent", "true");
-                    let accent_under = tag != "mover" && attribute_is(&self.dom, element, "accentunder", "true");
-                    let mut flags = if largeop { F::LARGE_OP_BASE } else { F::NONE }
-                        | if limits { F::UNDER_LIMIT | F::OVER_LIMIT } else { F::NONE }
-                        | if accent { F::ACCENT } else { F::NONE }
-                        | if accent_under { F::ACCENT_UNDER } else { F::NONE };
-                    let mut top = 0.0f32;
-                    if tag != "munder"
-                        && let Some(over) = self.math_built.get(&kids[in_flow[count - 1]]).and_then(|b| b.math)
-                        && over.kind == UiMathKind::Token
-                        && over.flags & F::TOP_ACCENT != 0
-                    {
-                        top = over.get(3);
-                        flags |= F::TOP_ACCENT;
-                    }
-                    let italic = if largeop { self.italic_correction_of(base) } else { 0.0 };
-                    UiMath::new(
-                        kind,
-                        flags,
-                        &[
-                            if largeop {
-                                p(M::LowerLimitBaselineDropMin)
-                            } else if stretched {
-                                p(M::StretchStackBottomShiftDown)
-                            } else {
-                                0.0
-                            },
-                            if largeop {
-                                p(M::LowerLimitGapMin)
-                            } else if stretched {
-                                p(M::StretchStackGapBelowMin)
-                            } else {
-                                p(M::UnderbarVerticalGap)
-                            },
-                            if limits { 0.0 } else { p(M::UnderbarExtraDescender) },
-                            if largeop {
-                                p(M::UpperLimitBaselineRiseMin)
-                            } else if stretched {
-                                p(M::StretchStackTopShiftUp)
-                            } else {
-                                0.0
-                            },
-                            if largeop {
-                                p(M::UpperLimitGapMin)
-                            } else if stretched {
-                                p(M::StretchStackGapAboveMin)
-                            } else {
-                                p(M::OverbarVerticalGap)
-                            },
-                            if limits { 0.0 } else { p(M::OverbarExtraAscender) },
-                            p(M::AccentBaseHeight),
-                            italic,
-                            top,
-                        ],
-                    )
-                }
+                self.under_over_math(element, &tag, c, &p, &kids, &in_flow)
             }
             "msqrt" | "mroot" if tag == "msqrt" || count == 2 => {
                 let display = !c.math_compact;
@@ -978,83 +1050,22 @@ impl Compilation {
                 if tag == "msqrt" {
                     self.space_operators(element, &kids, &built, &in_flow, false);
                 }
-                let (base_ascent, base_descent) = if tag == "msqrt" {
-                    (
-                        linq_max(in_flow.iter().map(|&i| self.metrics_of_element(kids[i]).0)),
-                        linq_max(in_flow.iter().map(|&i| self.metrics_of_element(kids[i]).1)),
-                    )
-                } else {
-                    self.metrics_of_element(kids[in_flow[0]])
-                };
+                let (base_ascent, base_descent) = self.radical_base_metrics(tag == "msqrt", &kids, &in_flow);
                 // The sign (a token of √ in the radical's font, or of the variant it stretches to), then the overbar.
-                let mut surd_text = "√".to_string();
-                let mut surd = token_math(&surd_text, c, font.as_deref(), k, UiMathKind::Surd);
-                let mut parts = Vec::new();
-                sign_width = self.text_width_of(&surd_text, c);
-                if let Some(f) = font.as_deref() {
-                    let stretched =
-                        stretch(f, k, 0x221A, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent, false, 0.0, UiMathKind::Surd, false, self.math_budget_left());
-                    self.hold_assembly_glyphs(element, stretched.assembly_glyphs);
-                    (surd_text, surd, parts) = (stretched.text, stretched.token, stretched.parts);
-                    // Unstretched, a radical's sign is as wide as its widest variant; stretched, as its variant (or its
-                    // assembly).
-                    if !stretched.stretched {
-                        surd.set(4, (f.preferred_width(f.glyph(0x221A)) as f64 * k) as f32);
-                    }
-                    sign_width = Some(net_max(stretched.width, surd.get(4) as f64));
-                }
-                let mut sign = Node::new(UiStyle { display: UiDisplay::Math, ..UiStyle::initial() });
-                sign.name = Some("#radical".into());
-                let sign = self.tree.add_node(sign);
-                let leaf = self.text_leaf(&surd_text, c);
-                self.tree.add(sign, &[leaf]);
-                self.add_assembly_parts(sign, &parts, c);
-                self.tree[sign].math = Some(Box::new(surd));
+                let (sign, width) = self.radical_sign(element, c, font.as_deref(), k, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent);
+                sign_width = width;
                 self.tree.add(node, &[sign]);
                 let bar = self.math_bar(c);
                 self.tree.add(node, &[bar]);
                 math
             }
-            "mspace" => {
-                let length = |name: &str| math_length(self.dom[element].attr(name), c.font_size, false, 0.0);
-                UiMath::new(
-                    UiMathKind::Space,
-                    F::NONE,
-                    &[
-                        length("width").unwrap_or(0.0) as f32,
-                        net_max(0.0, length("height").unwrap_or(0.0)) as f32,
-                        net_max(0.0, length("depth").unwrap_or(0.0)) as f32,
-                    ],
-                )
-            }
+            "mspace" => self.space_math(element, c),
             "mpadded" => {
-                let length = |name: &str| math_length(self.dom[element].attr(name), c.font_size, false, 0.0);
-                let (width, height, depth) = (length("width"), length("height"), length("depth"));
-                let flags = if width.is_none() { F::AUTO_WIDTH } else { 0 }
-                    | if height.is_none() { F::AUTO_HEIGHT } else { 0 }
-                    | if depth.is_none() { F::AUTO_DEPTH } else { 0 };
-                let math = UiMath::new(
-                    UiMathKind::Padded,
-                    flags,
-                    &[
-                        net_max(0.0, width.unwrap_or(0.0)) as f32,
-                        net_max(0.0, height.unwrap_or(0.0)) as f32,
-                        net_max(0.0, depth.unwrap_or(0.0)) as f32,
-                        net_max(0.0, length("lspace").unwrap_or(0.0)) as f32,
-                        length("voffset").unwrap_or(0.0) as f32,
-                    ],
-                );
+                let math = self.padded_math(element, c);
                 self.space_operators(element, &kids, &built, &in_flow, false);
                 math
             }
-            _ => {
-                // A row: mrow, math, mstyle, merror, mphantom, semantics, maction; an element of the wrong number of
-                // children too.
-                if tag == "mmultiscripts" {
-                    sink.insert("<mmultiscripts> (laid out as a row)".into());
-                }
-                UiMath::new(UiMathKind::Row, if tag == "math" && display == UiDisplay::Math { F::CENTER } else { F::NONE }, &[])
-            }
+            _ => row_math(&tag, display, sink),
         };
         if math.kind == UiMathKind::Row {
             self.space_operators(element, &kids, &built, &in_flow, tag == "math");
@@ -1098,35 +1109,8 @@ impl Compilation {
         let row = widths.iter().fold(0.0, |sum, width| sum + width);
         Some(match (math.kind, widths.len()) {
             (UiMathKind::Fraction, 2) => net_max(widths[0], widths[1]),
-            (UiMathKind::Sub | UiMathKind::Sup, 2) | (UiMathKind::SubSup, 3) => {
-                let (italic, largeop_italic) = if has(F::LARGE_OP_BASE) { (0.0, p(9)) } else { (p(9), 0.0) };
-                let base = widths[0];
-                let mut end = base;
-                if math.kind != UiMathKind::Sup {
-                    end = net_max(end, base - largeop_italic + widths[1]);
-                }
-                if math.kind != UiMathKind::Sub {
-                    end = net_max(end, base + italic + widths[widths.len() - 1]);
-                }
-                end + p(8)
-            }
-            (UiMathKind::Under | UiMathKind::Over, 2) | (UiMathKind::UnderOver, 3) => {
-                let italic = if has(F::LARGE_OP_BASE) { p(7) } else { 0.0 };
-                let base = widths[0];
-                let (mut right, mut left) = (base / 2.0, -base / 2.0);
-                if math.kind != UiMathKind::Over {
-                    let width = widths[1];
-                    right = net_max(right, width / 2.0 - italic / 2.0);
-                    left = net_min(left, -width / 2.0 - italic / 2.0);
-                }
-                if math.kind != UiMathKind::Under {
-                    let width = widths[widths.len() - 1];
-                    let attachment = if has(F::TOP_ACCENT) { p(8) } else { width / 2.0 };
-                    right = net_max(right, width - attachment + italic / 2.0);
-                    left = net_min(left, -attachment + italic / 2.0);
-                }
-                right - left
-            }
+            (UiMathKind::Sub | UiMathKind::Sup, 2) | (UiMathKind::SubSup, 3) => scripts_width(math, &widths),
+            (UiMathKind::Under | UiMathKind::Over, 2) | (UiMathKind::UnderOver, 3) => under_over_width(math, &widths),
             (UiMathKind::Sqrt, _) => sign + row,
             (UiMathKind::Root, 2) => net_max(p(3), 0.0) + widths[1] + net_max(p(4), -widths[1]) + sign + widths[0],
             (UiMathKind::Space, _) => net_max(p(0), 0.0),
@@ -1224,84 +1208,9 @@ impl Compilation {
         let p = |i: usize| math.get(i) as f64;
         let has = |flag: u32| math.flags & flag != 0;
         match math.kind {
-            UiMathKind::Fraction if parts.len() == 2 => {
-                let (num, den) = (parts[0], parts[1]);
-                let (t, axis) = (p(0), p(5));
-                if has(F::STACK) {
-                    let (mut top, mut bottom) = (p(1), p(3));
-                    let gap = (bottom - den.0) + (top - num.1);
-                    let delta = p(2) - gap;
-                    if delta > 0.0 {
-                        (top, bottom) = (top + delta / 2.0, bottom + delta - delta / 2.0);
-                    }
-                    return (net_max(top + num.0, -bottom + den.0), net_max(net_max(-top + num.1, bottom + den.1), 0.0));
-                }
-                let up = net_max(p(1), axis + t / 2.0 + p(2) + num.1);
-                let down = net_max(p(3), t / 2.0 + p(4) + den.0 - axis);
-                (
-                    net_max(net_max(up + num.0, -down + den.0), axis + t / 2.0),
-                    net_max(net_max(net_max(-up + num.1, down + den.1), -axis + t / 2.0), 0.0),
-                )
-            }
-            UiMathKind::Sub | UiMathKind::Sup | UiMathKind::SubSup if parts.len() >= 2 => {
-                let b = parts[0];
-                let sub = (math.kind != UiMathKind::Sup).then(|| parts[1]);
-                let sup = (math.kind != UiMathKind::Sub).then(|| parts[if math.kind == UiMathKind::SubSup { 2 } else { 1 }]);
-                let mut sub_shift = sub.map_or(0.0, |s| net_max(net_max(p(0), s.0 - p(1)), p(2) + b.1));
-                let mut sup_shift = sup.map_or(0.0, |s| net_max(net_max(p(3), p(4) + s.1), b.0 - p(5)));
-                if let (Some(sb), Some(sp)) = (sub, sup) {
-                    let mut gap = (sub_shift - sb.0) + (sup_shift - sp.1);
-                    if gap < p(6) {
-                        let delta = p(7) - (sup_shift - sp.1);
-                        if delta > 0.0 {
-                            sup_shift += net_min(delta, p(6) - gap);
-                        }
-                        gap = (sub_shift - sb.0) + (sup_shift - sp.1);
-                        if p(6) - gap > 0.0 {
-                            sub_shift += p(6) - gap;
-                        }
-                    }
-                }
-                let (mut ascent, mut descent) = b;
-                if let Some(u) = sub {
-                    (ascent, descent) = (net_max(ascent, u.0 - sub_shift), net_max(descent, u.1 + sub_shift));
-                }
-                if let Some(o) = sup {
-                    (ascent, descent) = (net_max(ascent, o.0 + sup_shift), net_max(descent, o.1 - sup_shift));
-                }
-                (ascent, descent)
-            }
-            UiMathKind::Under | UiMathKind::Over | UiMathKind::UnderOver if parts.len() >= 2 => {
-                let b = parts[0];
-                let (mut ascent, mut descent) = b;
-                if math.kind != UiMathKind::Over {
-                    let u = parts[1];
-                    let drop = if has(F::UNDER_LIMIT) {
-                        net_max(p(0), p(1) + u.0)
-                    } else if has(F::ACCENT_UNDER) {
-                        u.0
-                    } else {
-                        p(1) + u.0
-                    };
-                    let extra = if has(F::UNDER_LIMIT) { 0.0 } else { p(2) };
-                    descent = net_max(descent, b.1 + drop + u.1 + extra);
-                    ascent = net_max(ascent, u.0 - b.1 - drop);
-                }
-                if math.kind != UiMathKind::Under {
-                    let o = parts[if math.kind == UiMathKind::UnderOver { 2 } else { 1 }];
-                    let rise = if has(F::OVER_LIMIT) {
-                        net_max(p(3), p(4) + o.1)
-                    } else if has(F::ACCENT) {
-                        net_max(p(6) - b.0, 0.0) + o.1
-                    } else {
-                        p(4) + o.1
-                    };
-                    let extra = if has(F::OVER_LIMIT) { 0.0 } else { p(5) };
-                    ascent = net_max(ascent, b.0 + rise + o.0 + extra);
-                    descent = net_max(descent, o.1 - b.0 - rise);
-                }
-                (ascent, descent)
-            }
+            UiMathKind::Fraction if parts.len() == 2 => fraction_metrics(math, parts[0], parts[1]),
+            UiMathKind::Sub | UiMathKind::Sup | UiMathKind::SubSup if parts.len() >= 2 => scripts_metrics(math, &parts),
+            UiMathKind::Under | UiMathKind::Over | UiMathKind::UnderOver if parts.len() >= 2 => under_over_metrics(math, &parts),
             UiMathKind::Sqrt | UiMathKind::Root => {
                 let b = if math.kind == UiMathKind::Root && !parts.is_empty() { parts[0] } else { row(&parts) };
                 let sign = self.tree[node]
@@ -1323,26 +1232,195 @@ impl Compilation {
                 let inner = row(&parts);
                 (if has(F::AUTO_HEIGHT) { inner.0 } else { p(1) }, if has(F::AUTO_DEPTH) { inner.1 } else { p(2) })
             }
-            UiMathKind::Table => {
-                // Its rows' heights (each its cells' content around their baselines, and the cells' 0.5ex paddings), its
-                // middle on the axis.
-                let padding = font.map_or(0.0, |f| f.x_height as f64 * k);
-                let mut height = 0.0;
-                let dom = &self.dom;
-                for &row in dom[element].children.iter().filter(|&&r| dom[r].tag == "mtr") {
-                    let (mut above, mut below) = (0.0, 0.0);
-                    for &cell in dom[row].children.iter().filter(|&&cell| dom[cell].tag == "mtd") {
-                        for &content in dom[cell].children.iter().filter(|&&ch| !dom[ch].is_text()) {
-                            let m = self.metrics_of_element(content);
-                            (above, below) = (net_max(above, m.0), net_max(below, m.1));
-                        }
-                    }
-                    height += above + below + padding;
-                }
-                (height / 2.0 + p(0), height / 2.0 - p(0))
-            }
+            UiMathKind::Table => self.table_metrics(element, font.map_or(0.0, |f| f.x_height as f64 * k), math),
             _ => row(&parts),
         }
+    }
+
+    /// A table's ascent and descent: its rows' heights (each its cells' content around their baselines, and the cells'
+    /// 0.5ex `padding`s), its middle on the axis.
+    fn table_metrics(&self, element: ElementId, padding: f64, math: &UiMath) -> (f64, f64) {
+        let p = |i: usize| math.get(i) as f64;
+        let mut height = 0.0;
+        let dom = &self.dom;
+        for &row in dom[element].children.iter().filter(|&&r| dom[r].tag == "mtr") {
+            let (mut above, mut below) = (0.0, 0.0);
+            for &cell in dom[row].children.iter().filter(|&&cell| dom[cell].tag == "mtd") {
+                for &content in dom[cell].children.iter().filter(|&&ch| !dom[ch].is_text()) {
+                    let m = self.metrics_of_element(content);
+                    (above, below) = (net_max(above, m.0), net_max(below, m.1));
+                }
+            }
+            height += above + below + padding;
+        }
+        (height / 2.0 + p(0), height / 2.0 - p(0))
+    }
+
+    /// A fraction's layout: its rule's thickness (linethickness, the font's by default) and its shifts and gaps; a stack's
+    /// when the rule is 0, a fraction's with its bar otherwise (the bar added to `node`).
+    fn fraction_math(&mut self, element: ElementId, c: &Computed, node: NodeId, p: &dyn Fn(M) -> f32) -> UiMath {
+        // The display style's constant, or the text style's.
+        let styled = |display: M, text: M| p(if c.math_compact { text } else { display });
+        let default_thickness = p(M::FractionRuleThickness) as f64;
+        let thickness = net_max(
+            0.0,
+            math_length(self.dom[element].attr("linethickness"), c.font_size, true, default_thickness).unwrap_or(default_thickness),
+        );
+        if thickness == 0.0 {
+            return UiMath::new(
+                UiMathKind::Fraction,
+                F::STACK,
+                &[
+                    0.0,
+                    styled(M::StackTopDisplayStyleShiftUp, M::StackTopShiftUp),
+                    styled(M::StackDisplayStyleGapMin, M::StackGapMin),
+                    styled(M::StackBottomDisplayStyleShiftDown, M::StackBottomShiftDown),
+                    0.0,
+                    p(M::AxisHeight),
+                ],
+            );
+        }
+        let math = UiMath::new(
+            UiMathKind::Fraction,
+            F::NONE,
+            &[
+                thickness as f32,
+                styled(M::FractionNumeratorDisplayStyleShiftUp, M::FractionNumeratorShiftUp),
+                styled(M::FractionNumDisplayStyleGapMin, M::FractionNumeratorGapMin),
+                styled(M::FractionDenominatorDisplayStyleShiftDown, M::FractionDenominatorShiftDown),
+                styled(M::FractionDenomDisplayStyleGapMin, M::FractionDenominatorGapMin),
+                p(M::AxisHeight),
+            ],
+        );
+        let bar = self.math_bar(c);
+        self.tree.add(node, &[bar]);
+        math
+    }
+
+    /// An under/over layout (munder, mover, munderover, its children in flow counted): in compact style over a base whose
+    /// limits move (a sum inline), its scripts' layout; otherwise its shifts and gaps, flags and attachments.
+    fn under_over_math(&self, element: ElementId, tag: &str, c: &Computed, p: &dyn Fn(M) -> f32, kids: &[ElementId], in_flow: &[usize]) -> UiMath {
+        let base = kids[in_flow[0]];
+        let core = self.core_operator_text(base);
+        let kind = match tag {
+            "munder" => UiMathKind::Under,
+            "mover" => UiMathKind::Over,
+            _ => UiMathKind::UnderOver,
+        };
+        // Compact style and a base whose limits move (a sum inline): scripts.
+        if c.math_compact && core.as_deref().is_some_and(ops::movable_limits) {
+            let scripts = match kind {
+                UiMathKind::Under => UiMathKind::Sub,
+                UiMathKind::Over => UiMathKind::Sup,
+                _ => UiMathKind::SubSup,
+            };
+            self.scripts_math(scripts, c, p, base)
+        } else {
+            let largeop = core.as_deref().is_some_and(ops::large_op);
+            // A base stretched along the inline axis keeps its scripts as a stretch stack (MathML Core §3.4.2.1,
+            // Blink's GetUnderOverVerticalParameters): limits, of the StretchStack constants (third_party/blink/renderer/core/layout/mathml/math_under_over_layout_algorithm.cc @158.0.8127.100).
+            let stretched = !largeop && self.inline_stretchy(kids, in_flow[0]).is_some();
+            let (flags, top) = self.under_over_flags(element, tag, largeop, stretched, kids[in_flow[in_flow.len() - 1]]);
+            let italic = if largeop { self.italic_correction_of(base) } else { 0.0 };
+            let [below_shift, below_gap, below_extra, above_shift, above_gap, above_extra] = limit_shifts(p, largeop, stretched);
+            let accent_base = p(M::AccentBaseHeight);
+            UiMath::new(kind, flags, &[below_shift, below_gap, below_extra, above_shift, above_gap, above_extra, accent_base, italic, top])
+        }
+    }
+
+    /// An under/over layout's flags (a large operator's, limits, accents) and its over script's top accent attachment
+    /// (`over`, its last child in flow, a token with a top accent; 0 otherwise).
+    fn under_over_flags(&self, element: ElementId, tag: &str, largeop: bool, stretched: bool, over: ElementId) -> (u32, f32) {
+        let limits = largeop || stretched;
+        let accent = tag != "munder" && attribute_is(&self.dom, element, "accent", "true");
+        let accent_under = tag != "mover" && attribute_is(&self.dom, element, "accentunder", "true");
+        let mut flags = if largeop { F::LARGE_OP_BASE } else { F::NONE }
+            | if limits { F::UNDER_LIMIT | F::OVER_LIMIT } else { F::NONE }
+            | if accent { F::ACCENT } else { F::NONE }
+            | if accent_under { F::ACCENT_UNDER } else { F::NONE };
+        let mut top = 0.0f32;
+        if tag != "munder"
+            && let Some(over) = self.math_built.get(&over).and_then(|b| b.math)
+            && over.kind == UiMathKind::Token
+            && over.flags & F::TOP_ACCENT != 0
+        {
+            top = over.get(3);
+            flags |= F::TOP_ACCENT;
+        }
+        (flags, top)
+    }
+
+    /// The ascent and descent of a radical's base: a square root's children as a row, a root's first child.
+    fn radical_base_metrics(&self, sqrt: bool, kids: &[ElementId], in_flow: &[usize]) -> (f64, f64) {
+        if !sqrt {
+            return self.metrics_of_element(kids[in_flow[0]]);
+        }
+        (
+            linq_max(in_flow.iter().map(|&i| self.metrics_of_element(kids[i]).0)),
+            linq_max(in_flow.iter().map(|&i| self.metrics_of_element(kids[i]).1)),
+        )
+    }
+
+    /// A radical's sign: a token of √ in the radical's font, or of the variant it stretches to (`height`, the rule, the
+    /// gap and the base's ink), its assembly's glyphs held; its box and how wide it lays out.
+    fn radical_sign(&mut self, element: ElementId, c: &Computed, font: Option<&MathFont>, k: f64, height: f64) -> (NodeId, Option<f64>) {
+        let mut surd_text = "√".to_string();
+        let mut surd = token_math(&surd_text, c, font, k, UiMathKind::Surd);
+        let mut parts = Vec::new();
+        let mut sign_width = self.text_width_of(&surd_text, c);
+        if let Some(f) = font {
+            let stretched = stretch(f, k, 0x221A, height, false, 0.0, UiMathKind::Surd, false, self.math_budget_left());
+            self.hold_assembly_glyphs(element, stretched.assembly_glyphs);
+            (surd_text, surd, parts) = (stretched.text, stretched.token, stretched.parts);
+            // Unstretched, a radical's sign is as wide as its widest variant; stretched, as its variant (or its
+            // assembly).
+            if !stretched.stretched {
+                surd.set(4, (f.preferred_width(f.glyph(0x221A)) as f64 * k) as f32);
+            }
+            sign_width = Some(net_max(stretched.width, surd.get(4) as f64));
+        }
+        let mut sign = Node::new(UiStyle { display: UiDisplay::Math, ..UiStyle::initial() });
+        sign.name = Some("#radical".into());
+        let sign = self.tree.add_node(sign);
+        let leaf = self.text_leaf(&surd_text, c);
+        self.tree.add(sign, &[leaf]);
+        self.add_assembly_parts(sign, &parts, c);
+        self.tree[sign].math = Some(Box::new(surd));
+        (sign, sign_width)
+    }
+
+    /// An mspace's layout: its width, height and depth (those two not below 0).
+    fn space_math(&self, element: ElementId, c: &Computed) -> UiMath {
+        let length = |name: &str| math_length(self.dom[element].attr(name), c.font_size, false, 0.0);
+        UiMath::new(
+            UiMathKind::Space,
+            F::NONE,
+            &[
+                length("width").unwrap_or(0.0) as f32,
+                net_max(0.0, length("height").unwrap_or(0.0)) as f32,
+                net_max(0.0, length("depth").unwrap_or(0.0)) as f32,
+            ],
+        )
+    }
+
+    /// An mpadded's layout: its width, height, depth (each auto when not given), lspace and voffset.
+    fn padded_math(&self, element: ElementId, c: &Computed) -> UiMath {
+        let length = |name: &str| math_length(self.dom[element].attr(name), c.font_size, false, 0.0);
+        let (width, height, depth) = (length("width"), length("height"), length("depth"));
+        let flags = if width.is_none() { F::AUTO_WIDTH } else { 0 }
+            | if height.is_none() { F::AUTO_HEIGHT } else { 0 }
+            | if depth.is_none() { F::AUTO_DEPTH } else { 0 };
+        UiMath::new(
+            UiMathKind::Padded,
+            flags,
+            &[
+                net_max(0.0, width.unwrap_or(0.0)) as f32,
+                net_max(0.0, height.unwrap_or(0.0)) as f32,
+                net_max(0.0, depth.unwrap_or(0.0)) as f32,
+                net_max(0.0, length("lspace").unwrap_or(0.0)) as f32,
+                length("voffset").unwrap_or(0.0) as f32,
+            ],
+        )
     }
 
     /// A sub/superscript layout's distances, from the font of the scripted element and its base.
@@ -1511,6 +1589,19 @@ impl Compilation {
         found
     }
 
+    /// An operator's form: its form attribute, else prefix first and postfix last in a row of more than one child
+    /// (`counted`, those not space-like), else infix.
+    fn operator_form(&self, mo: ElementId, i: usize, counted: &[usize]) -> OperatorForm {
+        match self.dom[mo].attr("form").map(|f| super::lower_invariant(f.trim())).as_deref() {
+            Some("prefix") => OperatorForm::Prefix,
+            Some("postfix") => OperatorForm::Postfix,
+            Some("infix") => OperatorForm::Infix,
+            _ if counted.len() > 1 && counted[0] == i => OperatorForm::Prefix,
+            _ if counted.len() > 1 && counted[counted.len() - 1] == i => OperatorForm::Postfix,
+            _ => OperatorForm::Infix,
+        }
+    }
+
     /// MathML Core §3.3.1.2: in a row, each embellished operator gets its lspace before it and its rspace after it (its
     /// margins), from its attributes or the operator dictionary in its form (first: prefix, last: postfix, else infix),
     /// in its core operator's font; a row that is itself an embellished operator leaves that to its parent (but the
@@ -1524,14 +1615,7 @@ impl Compilation {
         for &i in in_flow {
             let Some(mo) = self.core_operator(kids[i]) else { continue };
             let text = collapse(&text_content(&self.dom, mo)).trim().to_string();
-            let form = match self.dom[mo].attr("form").map(|f| super::lower_invariant(f.trim())).as_deref() {
-                Some("prefix") => OperatorForm::Prefix,
-                Some("postfix") => OperatorForm::Postfix,
-                Some("infix") => OperatorForm::Infix,
-                _ if counted.len() > 1 && counted[0] == i => OperatorForm::Prefix,
-                _ if counted.len() > 1 && counted[counted.len() - 1] == i => OperatorForm::Postfix,
-                _ => OperatorForm::Infix,
-            };
+            let form = self.operator_form(mo, i, &counted);
             let core = self.math_built.get(&mo);
             let size = core.map_or(0.0, |b| b.font_size);
             // A fence of this row that stretches in the block axis (not stretchy=false), stretched once the row's other
@@ -1549,45 +1633,46 @@ impl Compilation {
             if lspace == 0.0 && rspace == 0.0 {
                 continue;
             }
-            let add = |length: UiLength, points: f64| {
-                if length.unit == UiLengthUnit::Points { UiLength::Points(length.value + points) } else { UiLength::Points(points) }
-            };
-            let style = &mut self.tree[built[i]].style;
-            let margin = style.margin;
-            style.margin = UiEdgeLengths::new(add(margin.left, net_max(0.0, lspace)), margin.top, add(margin.right, net_max(0.0, rspace)), margin.bottom);
+            add_operator_space(&mut self.tree[built[i]].style, lspace, rspace);
         }
         // MathML Core §3.3.1.1: the fences stretch to the ink of the row's other children, symmetric about the math axis;
         // as wide as their widest variant whatever they stretch to (Edge 158).
         let stretchy: HashSet<usize> = fences.iter().map(|f| f.0).collect();
         let others: Vec<(f64, f64)> = in_flow.iter().filter(|i| !stretchy.contains(i)).map(|&i| self.metrics_of_element(kids[i])).collect();
-        let ink_ascent = linq_max(others.iter().map(|m| m.0));
-        let ink_descent = linq_max(others.iter().map(|m| m.1));
-        for (index, mo, text) in fences {
-            let core = self.math_built[&mo].clone();
-            let (Some(font), Some(codepoint)) = (core.font.as_deref(), ops::single_code_point(&text)) else { continue };
-            let k = core.font_size / font.units_per_em as f64;
-            let axis = font.get(M::AxisHeight) as f64 * k;
-            let half = net_max(ink_ascent - axis, ink_descent + axis);
-            let stretched = stretch(font, k, codepoint, if others.is_empty() { 0.0 } else { 2.0 * half }, true, axis, UiMathKind::Token, false, self.math_budget_left());
-            self.hold_assembly_glyphs(row, stretched.assembly_glyphs);
-            let (glyph, mut token) = (stretched.text, stretched.token);
-            token.set(4, (font.preferred_width(font.glyph(codepoint)) as f64 * k) as f32);
-            // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).
-            let node = (core.node == built[index]).then_some(core.node);
-            if let Some(node) = node
-                && glyph != text
-                && let [leaf] = self.tree[node].children[..]
-                && self.tree[leaf].text.is_some()
-            {
-                self.tree[leaf].text = Some(glyph);
-                if let Some(c) = core.computed.as_deref() {
-                    self.add_assembly_parts(node, &stretched.parts, c);
-                }
-            }
-            self.set_math(mo, node, token);
-            self.math_metrics.insert(mo, (token.get(0) as f64, token.get(1) as f64));
-            self.math_widths.insert(mo, net_max(stretched.width, token.get(4) as f64) + self.box_extra(built[index]));
+        let ink = (!others.is_empty()).then(|| (linq_max(others.iter().map(|m| m.0)), linq_max(others.iter().map(|m| m.1))));
+        for fence in fences {
+            self.stretch_fence(row, fence, built, ink);
         }
+    }
+
+    /// A row's fence stretched to the ink of the row's other children (`ink`, their ascent and descent; None when it has
+    /// none), symmetric about the math axis; as wide as its widest variant whatever it stretches to (Edge 158).
+    fn stretch_fence(&mut self, row: ElementId, fence: (usize, ElementId, String), built: &[NodeId], ink: Option<(f64, f64)>) {
+        let (index, mo, text) = fence;
+        let core = self.math_built[&mo].clone();
+        let (Some(font), Some(codepoint)) = (core.font.as_deref(), ops::single_code_point(&text)) else { return };
+        let k = core.font_size / font.units_per_em as f64;
+        let axis = font.get(M::AxisHeight) as f64 * k;
+        let target = ink.map_or(0.0, |(ascent, descent)| 2.0 * net_max(ascent - axis, descent + axis));
+        let stretched = stretch(font, k, codepoint, target, true, axis, UiMathKind::Token, false, self.math_budget_left());
+        self.hold_assembly_glyphs(row, stretched.assembly_glyphs);
+        let (glyph, mut token) = (stretched.text, stretched.token);
+        token.set(4, (font.preferred_width(font.glyph(codepoint)) as f64 * k) as f32);
+        // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).
+        let node = (core.node == built[index]).then_some(core.node);
+        if let Some(node) = node
+            && glyph != text
+            && let [leaf] = self.tree[node].children[..]
+            && self.tree[leaf].text.is_some()
+        {
+            self.tree[leaf].text = Some(glyph);
+            if let Some(c) = core.computed.as_deref() {
+                self.add_assembly_parts(node, &stretched.parts, c);
+            }
+        }
+        self.set_math(mo, node, token);
+        self.math_metrics.insert(mo, (token.get(0) as f64, token.get(1) as f64));
+        self.math_widths.insert(mo, net_max(stretched.width, token.get(4) as f64) + self.box_extra(built[index]));
     }
 }
 
