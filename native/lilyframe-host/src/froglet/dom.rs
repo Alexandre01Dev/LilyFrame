@@ -1513,6 +1513,19 @@ impl FrogletWorld {
                     Err(why) => return refuse(why),
                 }
             }
+            // std.project (froglet/project.rs): frog's project window has the frog that opened it run, a fixed list
+            // of its commands; refused without the grant (an app's, by name only) or for a verb not on the list.
+            191 => {
+                if self.project.is_none() {
+                    return refuse("std.project: this page is not granted `project` (FrogLight's --grant project).");
+                }
+                self.spend(SYSTEM_CALL_WORK)?;
+                let Some(access) = self.project.as_mut() else { unreachable!("std.project was granted just above") };
+                match super::project::operate(access, &t1, &t2) {
+                    Ok(text) => Answer::Text(Some(text)),
+                    Err(why) => return refuse(why),
+                }
+            }
             other => return refuse(format!("The page has no operation {other}.")),
         })
     }
@@ -2851,6 +2864,33 @@ mod tests {
     fn a_marks_empty_detail_is_none() {
         assert_eq!(trace_detail(""), None);
         assert_eq!(trace_detail("cart"), Some("cart"));
+    }
+
+    /// Operation 191 (std.project) is refused without the `project` grant, and with it answers only the verbs of its
+    /// list (here, those that run nothing; froglet/project.rs's tests run a stand-in frog).
+    #[test]
+    fn std_project_is_refused_without_the_grant_and_off_its_list() {
+        let mut w = world(PAGE);
+        let (status, _, text, _) = ask(&mut w, 191, 0, 0, 0, t("available"), t(""));
+        assert_ne!(status, 0);
+        assert!(text.unwrap().contains("not granted `project`"));
+        assert!(!w.project_granted());
+        let dir = std::env::temp_dir().join(format!("lilyframe-dom-project-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frog = dir.join(if cfg!(windows) { "frog.exe" } else { "frog" });
+        std::fs::write(&frog, b"").unwrap();
+        let access = super::super::project::ProjectAccess::new(&frog, &dir, super::super::project::Mode::New, "", "", None).unwrap();
+        w.grant_project(access);
+        assert_eq!(ask(&mut w, 191, 0, 0, 0, t("available"), t("")).2.as_deref(), Some("true"));
+        let (status, _, text, _) = ask(&mut w, 191, 0, 0, 0, t("run"), t("--version"));
+        assert_ne!(status, 0);
+        assert!(text.unwrap().contains("no verb"));
+        let (status, _, text, _) = ask(&mut w, 191, 0, 0, 0, t("apply"), t("[]"));
+        assert_ne!(status, 0);
+        assert!(text.unwrap().contains("not for a window"));
+        assert!(!w.project_close_requested());
+        assert_eq!(ask(&mut w, 191, 0, 0, 0, t("close"), t("")).0, 0);
+        assert!(w.project_close_requested());
     }
 
     #[test]

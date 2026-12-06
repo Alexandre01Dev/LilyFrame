@@ -83,6 +83,13 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   for the window's life, carried to the windows it opens and kept for the app's next starts; `user` adds the user's own folder (`$HOME`,
   `%USERPROFILE%` on Windows), as desktop VS Code reads every folder its user can. Neither reaches past the rules
   below (LilyFrame's own folders, what runs at the next start).
+- **frog's project window** (`--grant project`, an app's only, by name only): with `--app --grant
+  froglet-native,project`, the page's Froglet logic may have the frog given by `--project-frog <absolute path>` run a
+  fixed list of its commands (`config schema`, `config list --json`, `config apply --json`, `new --from-json --json`),
+  for `--project-mode new|config`, in `--project-dir <folder>` (`--project-folder`, `--project-name`,
+  `--project-result <file>`: what `frog new --gui` / `frog config --gui` pass; lilyframe-host's
+  `froglet/project.rs`). The grant restricts that bridge only: the window's native code is trusted, with the user's
+  rights.
 - **Network**: by default the page's scripts reach only its own site. The project's `froglet.fletproj` asks for more with
   `capability net <origin>…` lines (the bridge's capabilities: `native/lilyframe-jsbridge/src/caps.rs`), granted once
   approved, and `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins),

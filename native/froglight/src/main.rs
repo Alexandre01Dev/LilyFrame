@@ -339,6 +339,10 @@ struct Args {
     /// `--project <folder>`: where the project's `project.pad` or `froglet.fletproj` is looked for (at or above), for the
     /// optional modules it turns on (`frog add lilyframe.jsbridge`); by default the site's folder, or the bundle's.
     project: Option<String>,
+    /// `--project-frog <frog>`, `--project-dir`, `--project-mode new|config`, `--project-folder`, `--project-name`,
+    /// `--project-result <file>`: with `--app --grant project`, the frog its page may run (std.project) and for what;
+    /// given by `frog new --gui` / `frog config --gui`.
+    project_window: ProjectWindowArgs,
     page: String,
     /// `--eval <function>`: one of the page's functions called once its scripts ran (`runScenario`).
     eval: Option<String>,
@@ -518,6 +522,47 @@ fn capabilities(grants: &lilyframe_host::grants::Grants, net: Option<&str>) -> S
     text
 }
 
+/// FrogLight's `--project-*` options: what frog's project window (std.project) may have frog do.
+#[derive(Default, Clone)]
+struct ProjectWindowArgs {
+    frog: Option<String>,
+    directory: Option<String>,
+    mode: Option<String>,
+    folder: String,
+    name: String,
+    result: Option<String>,
+}
+
+impl ProjectWindowArgs {
+    /// The access std.project's host gets: None (said why) without `--project-frog`, or for an option that is not one.
+    fn access(&self) -> Option<lilyframe_host::froglet::project::ProjectAccess> {
+        use lilyframe_host::froglet::project::{Mode, ProjectAccess};
+        let Some(frog) = &self.frog else {
+            eprintln!("froglight: `project` needs the frog to run (--project-frog <absolute path>): not granted");
+            return None;
+        };
+        let mode = match Mode::parse(self.mode.as_deref().unwrap_or("new")) {
+            Some(mode) => mode,
+            None => {
+                eprintln!("froglight: --project-mode is new or config: `project` not granted");
+                return None;
+            }
+        };
+        let directory = match &self.directory {
+            Some(d) => std::path::PathBuf::from(d),
+            None => std::env::current_dir().unwrap_or_default(),
+        };
+        let result = self.result.as_ref().map(std::path::PathBuf::from);
+        match ProjectAccess::new(std::path::Path::new(frog), &directory, mode, &self.folder, &self.name, result) {
+            Ok(access) => Some(access),
+            Err(why) => {
+                eprintln!("{why} `project` not granted");
+                None
+            }
+        }
+    }
+}
+
 /// The page's Froglet logic as its world: the library its site's build put in `<site>/.lily/froglet/` (lilyframe-host's
 /// froglet.rs), loaded only when `froglet-native` is granted. None, said on the standard error, otherwise: not granted,
 /// no site folder (a bundle carries no native code), no library or a broken one.
@@ -527,6 +572,7 @@ fn froglet_world(
     grants: &lilyframe_host::grants::Grants,
     channels: Option<lilyframe_host::froglet_fetch::Channels>,
     app: bool,
+    project: Option<&ProjectWindowArgs>,
 ) -> Option<js::JsBridge> {
     if !grants.froglet_native {
         eprintln!(
@@ -562,6 +608,16 @@ fn froglet_world(
             } else if grants.system {
                 world.grant_system(&script.prefix, std::path::Path::new(site));
                 eprintln!("froglet: the page may read the processes running on this computer (--grant system)");
+            }
+            // std.project (op 191): frog's project window has the frog that opened it run a fixed list of its
+            // commands. An app's only, by name only, with the frog given on the command line.
+            if grants.project && !app {
+                eprintln!("froglight: `project` is for an app (--app), not a site's page: the page does not run frog");
+            } else if grants.project {
+                if let Some(access) = project.and_then(ProjectWindowArgs::access) {
+                    world.grant_project(access);
+                    eprintln!("froglet: the page may run frog's project commands (--grant project)");
+                }
             }
             let stats = world.stats();
             eprintln!(
@@ -814,6 +870,7 @@ fn parse() -> Result<Args, String> {
         electron: None,
         electron_window: 0,
         view_out: None,
+        project_window: ProjectWindowArgs::default(),
     };
     let args: Vec<String> = process_args().into_iter().skip(1).collect();
     let mut i = 0;
@@ -924,6 +981,12 @@ fn parse() -> Result<Args, String> {
             // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
             "--allow-clipboard-read" => a.grant.clipboard_read = true,
             "--project" => a.project = Some(value(&mut i)?),
+            "--project-frog" => a.project_window.frog = Some(value(&mut i)?),
+            "--project-dir" => a.project_window.directory = Some(value(&mut i)?),
+            "--project-mode" => a.project_window.mode = Some(value(&mut i)?),
+            "--project-folder" => a.project_window.folder = value(&mut i)?,
+            "--project-name" => a.project_window.name = value(&mut i)?,
+            "--project-result" => a.project_window.result = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
             "--capture-steps" => {
@@ -2026,7 +2089,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         for note in notes {
             eprintln!("{note}");
         }
-        froglet_world(script, args.site.as_deref(), &grants, Some(channels), args.app)
+        froglet_world(script, args.site.as_deref(), &grants, Some(channels), args.app, Some(&args.project_window))
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
     } else {
@@ -2612,6 +2675,10 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 Some(w) => w.close_requested(e, window),
                 None => break,
             }
+        }
+        // std.project's `close()`: frog's project window is done (frog then says what it did).
+        if world.as_ref().is_some_and(|w| w.project_close_requested()) {
+            break;
         }
         let mut electron_redraw = false;
         if let Some(w) = electron_window.as_mut() {
@@ -4618,6 +4685,33 @@ mod tests {
         assert_eq!(super::step_wake_at(started, started, -5.0), started, "no negative delay");
     }
 
+    /// `--grant project`'s access: only with the frog given (`--project-frog`, absolute, named frog) and a mode that is
+    /// one; froglet_world grants it to an app's page only (froglet_logic_runs_only_when_granted_and_from_its_site).
+    #[test]
+    fn the_project_grant_needs_the_frog_to_run() {
+        let dir = std::env::temp_dir().join(format!("froglight-project-args-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frog = dir.join(if cfg!(windows) { "frog.exe" } else { "frog" });
+        std::fs::write(&frog, b"").unwrap();
+        let none = super::ProjectWindowArgs::default();
+        assert!(none.access().is_none(), "granted without --project-frog");
+        let relative = super::ProjectWindowArgs { frog: Some("frog".into()), ..Default::default() };
+        assert!(relative.access().is_none(), "granted a relative frog");
+        let mut given = super::ProjectWindowArgs {
+            frog: Some(frog.to_string_lossy().into_owned()),
+            directory: Some(dir.to_string_lossy().into_owned()),
+            mode: Some("sideways".into()),
+            ..Default::default()
+        };
+        assert!(given.access().is_none(), "granted an unknown mode");
+        given.mode = Some("config".into());
+        assert!(given.access().is_some());
+        let other = dir.join(if cfg!(windows) { "powershell.exe" } else { "sh" });
+        std::fs::write(&other, b"").unwrap();
+        given.frog = Some(other.to_string_lossy().into_owned());
+        assert!(given.access().is_none(), "granted another program");
+    }
+
     /// `--electron`: the page's network an Electron renderer's (every origin, the local network, no web page's limits).
     /// A page's Froglet logic is native code: it runs only with `froglet-native`, even with a working library in its
     /// site's `.lily/froglet`, and only from its site's own folder. The library: `LFH_FROGLET_LIB` (a logic.dll built
@@ -4635,23 +4729,44 @@ mod tests {
         std::fs::copy(&lib, &path).unwrap();
         let site_text = site.to_string_lossy().into_owned();
         let none = lilyframe_host::grants::Grants::default();
-        assert!(super::froglet_world(&script, Some(&site_text), &none, None, true).is_none(), "ran without froglet-native");
+        assert!(super::froglet_world(&script, Some(&site_text), &none, None, true, None).is_none(), "ran without froglet-native");
         let granted = lilyframe_host::grants::Grants { froglet_native: true, ..Default::default() };
-        assert!(super::froglet_world(&script, None, &granted, None, true).is_none(), "ran without a site");
-        let world = super::froglet_world(&script, Some(&site_text), &granted, None, true);
+        assert!(super::froglet_world(&script, None, &granted, None, true, None).is_none(), "ran without a site");
+        let world = super::froglet_world(&script, Some(&site_text), &granted, None, true, None);
         assert!(world.as_ref().is_some_and(|w| !w.system_granted()), "the granted logic of a site did not run, or reads the machine");
         drop(world);
         // `system` with `froglet-native`: the machine is read by an app (--app) only, never by a site's page.
         let both = lilyframe_host::grants::Grants { froglet_native: true, system: true, ..Default::default() };
-        let page = super::froglet_world(&script, Some(&site_text), &both, None, false);
+        let page = super::froglet_world(&script, Some(&site_text), &both, None, false, None);
         assert!(page.as_ref().is_some_and(|w| !w.system_granted()), "a site's page reads the machine");
         drop(page);
-        let app = super::froglet_world(&script, Some(&site_text), &both, None, true);
+        let app = super::froglet_world(&script, Some(&site_text), &both, None, true, None);
         assert!(app.as_ref().is_some_and(|w| w.system_granted()), "the app was not granted the machine");
         drop(app);
         // `system` alone is not `froglet-native`: no logic runs, so nothing reads the processes.
         let system_only = lilyframe_host::grants::Grants { system: true, ..Default::default() };
-        assert!(super::froglet_world(&script, Some(&site_text), &system_only, None, true).is_none(), "ran with system alone");
+        assert!(super::froglet_world(&script, Some(&site_text), &system_only, None, true, None).is_none(), "ran with system alone");
+        // `project`: an app's page, with the frog to run, only.
+        let frog = site.join(if cfg!(windows) { "frog.exe" } else { "frog" });
+        std::fs::write(&frog, b"").unwrap();
+        let window = super::ProjectWindowArgs {
+            frog: Some(frog.to_string_lossy().into_owned()),
+            directory: Some(site_text.clone()),
+            ..Default::default()
+        };
+        let project = lilyframe_host::grants::Grants { froglet_native: true, project: true, ..Default::default() };
+        let page = super::froglet_world(&script, Some(&site_text), &project, None, false, Some(&window));
+        assert!(page.as_ref().is_some_and(|w| !w.project_granted()), "a site's page runs frog");
+        drop(page);
+        let app = super::froglet_world(&script, Some(&site_text), &project, None, true, Some(&window));
+        assert!(app.as_ref().is_some_and(|w| w.project_granted() && !w.system_granted()), "the app was not granted project");
+        drop(app);
+        let unnamed = super::froglet_world(&script, Some(&site_text), &project, None, true, None);
+        assert!(unnamed.as_ref().is_some_and(|w| !w.project_granted()), "granted project without the frog to run");
+        drop(unnamed);
+        let not_granted = super::froglet_world(&script, Some(&site_text), &granted, None, true, Some(&window));
+        assert!(not_granted.as_ref().is_some_and(|w| !w.project_granted()), "ran frog without the grant");
+        drop(not_granted);
         // The same library in a folder that holds what a server answered (an Electron window's spool, marked by its
         // INIT): not run, granted or not.
         let mirror = std::env::temp_dir().join(format!("froglight-froglet-mirror-{}", std::process::id()));
@@ -4660,11 +4775,11 @@ mod tests {
         std::fs::copy(&lib, &mirrored).unwrap();
         lilyframe_host::froglet::mark_mirror(&mirror);
         let mirror_text = mirror.to_string_lossy().into_owned();
-        assert!(super::froglet_world(&script, Some(&mirror_text), &granted, None, true).is_none(), "ran from a server's bytes");
+        assert!(super::froglet_world(&script, Some(&mirror_text), &granted, None, true, None).is_none(), "ran from a server's bytes");
         let _ = std::fs::remove_dir_all(&mirror);
         // A prefix that is no lower-case C identifier names no library, granted or not.
         let outside = lilyframe_host::froglet::Script { src: "../../logic.flet".into(), prefix: "Logic".into() };
-        assert!(super::froglet_world(&outside, Some(&site_text), &granted, None, true).is_none(), "an upper-case prefix");
+        assert!(super::froglet_world(&outside, Some(&site_text), &granted, None, true, None).is_none(), "an upper-case prefix");
         let _ = std::fs::remove_dir_all(&site);
     }
 

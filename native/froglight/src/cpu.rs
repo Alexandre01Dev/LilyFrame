@@ -1513,7 +1513,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         for note in notes {
             eprintln!("{note}");
         }
-        crate::froglet_world(script, args.site.as_deref(), &grants, Some(channels), args.app)
+        crate::froglet_world(script, args.site.as_deref(), &grants, Some(channels), args.app, Some(&args.project_window))
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
     } else {
@@ -1737,6 +1737,12 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                     }
                 }
             }
+        }
+        // std.project's `close()`: frog's project window is done.
+        if world.as_ref().is_some_and(|w| w.project_close_requested()) {
+            // SAFETY: this thread's window.
+            unsafe { win::DestroyWindow(hwnd) };
+            return Ok(());
         }
         // An Electron window's commands (its main process's and its page's): it goes, its page's zoom; what only moves,
         // shows or decorates a window is not done by this renderer yet, said once by name.

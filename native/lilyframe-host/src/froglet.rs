@@ -72,6 +72,8 @@ pub mod process;
 pub mod process_files;
 #[cfg(windows)]
 pub mod process_windows;
+/// std.project's host: frog's project window runs the frog that opened it (a fixed list of its commands).
+pub mod project;
 
 use crate::json::{self, Json};
 use crate::scripts::JsWorld;
@@ -836,9 +838,27 @@ pub struct FrogletWorld {
     stats: Stats,
     /// std.system, when the host granted the page `system` (`grant_system`): what it reads of the machine.
     system: Option<process::SystemAccess>,
+    /// std.project, when the host granted the page `project` (`grant_project`): the frog it may run.
+    project: Option<project::ProjectAccess>,
 }
 
 impl FrogletWorld {
+    /// Grants the page std.project (FrogLight's `--app --grant project --project-frog …`): its logic has the frog
+    /// given run with a fixed list of its commands (`froglet/project.rs`). Never granted by default.
+    pub fn grant_project(&mut self, access: project::ProjectAccess) {
+        self.project = Some(access);
+    }
+
+    /// Whether std.project was granted.
+    pub fn project_granted(&self) -> bool {
+        self.project.is_some()
+    }
+
+    /// Whether the page asked std.project to close its window.
+    pub fn project_close_requested(&self) -> bool {
+        self.project.as_ref().is_some_and(|p| p.close_requested())
+    }
+
     /// Grants the page std.system (FrogLight's `--grant system`): its logic reads the machine's processes and their
     /// memory, read-only (`froglet/process.rs`), and keeps its settings in LilyFrame's data folder, under the library's
     /// name and its site's key. Never granted by default.
@@ -903,6 +923,7 @@ impl FrogletWorld {
             channels: None,
             stats: Stats { load: lib.load_time, create, ..Stats::default() },
             system: None,
+            project: None,
         }
     }
 

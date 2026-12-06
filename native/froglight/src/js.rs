@@ -273,6 +273,22 @@ impl JsBridge {
         }
     }
 
+    /// Whether the page's Froglet logic may run frog (std.project): false for a JavaScript page.
+    pub fn project_granted(&self) -> bool {
+        match &self.0 {
+            Inner::Froglet(f) => f.project_granted(),
+            Inner::Js(_) => false,
+        }
+    }
+
+    /// Whether the page asked std.project to close its window.
+    pub fn project_close_requested(&self) -> bool {
+        match &self.0 {
+            Inner::Froglet(f) => f.project_close_requested(),
+            Inner::Js(_) => false,
+        }
+    }
+
     /// What the calls into the page's Froglet logic cost, for a Froglet page.
     pub fn froglet_stats(&self) -> Option<lilyframe_host::froglet::Stats> {
         match &self.0 {
