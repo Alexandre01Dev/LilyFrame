@@ -9411,3 +9411,34 @@ pub(crate) fn print_sizes() {
         size_of::<Collapse>()
     );
 }
+
+#[cfg(test)]
+mod helper_tests {
+    use super::{HORIZONTAL_BAR, THROUGH, VERTICAL_BAR, greedy_lines, narrowest_room, swapped_bars};
+
+    #[test]
+    fn swapped_bars_trades_the_scrollbars_axes_and_keeps_the_other_flags() {
+        assert_eq!(swapped_bars(0), 0);
+        assert_eq!(swapped_bars(VERTICAL_BAR | THROUGH), HORIZONTAL_BAR | THROUGH);
+        assert_eq!(swapped_bars(HORIZONTAL_BAR), VERTICAL_BAR);
+        assert_eq!(swapped_bars(VERTICAL_BAR | HORIZONTAL_BAR), VERTICAL_BAR | HORIZONTAL_BAR);
+    }
+
+    #[test]
+    fn narrowest_room_is_the_least_room_a_scan_finds() {
+        // Items of 64ths with a gap after each, as running sums.
+        let cases: [(&[i64], i64); 4] = [
+            (&[64, 128, 192, 256], 0),
+            (&[70, 150, 300, 310, 400], 10),
+            (&[5, 900, 905, 1000], 0),
+            (&[33, 66, 99, 132, 165, 198, 231], 3),
+        ];
+        for (sums, gap) in cases {
+            let high = sums[sums.len() - 1];
+            for least in 1..=sums.len() {
+                let scanned = (0..=high).find(|&room| greedy_lines(sums, gap, room) <= least).unwrap_or(high);
+                assert_eq!(narrowest_room(sums, gap, least, high), scanned, "{sums:?}, gap {gap}, {least} lines");
+            }
+        }
+    }
+}
