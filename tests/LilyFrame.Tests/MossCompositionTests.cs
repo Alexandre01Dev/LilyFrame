@@ -300,7 +300,7 @@ public sealed class MossCompositionTests
                 top: 0; right: 0; bottom: 0; left: 0; zIndex: 1; transformOrigin: 0 0
                 pointerEvents: auto; userSelect: none; appRegion: drag; colorScheme: light; content: ""
                 fill: none; fillOpacity: 1; stroke: #000; strokeWidth: 1px; strokeOpacity: 1; strokeDasharray: none
-                paintOrder: normal
+                paintOrder: normal; textDecoration: none
             }
             @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
             """;

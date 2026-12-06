@@ -143,6 +143,7 @@ public sealed class MossNativeConsistencyTests
             ("strokeOpacity", "0.55", "LF1201"),
             ("strokeDasharray", "5 4", "LF1201"),
             ("paintOrder", "stroke", "LF1201"),
+            ("textDecoration", "underline", "LF1201"),
             // Keywords of native-supported properties the native renderer does not have yet.
             ("display", "inline-block", "LF1204"),
             ("display", "inline-flex", "LF1204"),

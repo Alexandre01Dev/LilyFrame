@@ -121,6 +121,10 @@ public sealed partial class MossPropertyRegistryTests
     [InlineData("paint-order: stroke", "paint-order:stroke;")]
     [InlineData("paint-order: markers fill", "paint-order:markers fill;")]
     [InlineData("paintOrder: normal", "paint-order:normal;")]
+    // Text decoration.
+    [InlineData("text-decoration: underline", "text-decoration:underline;")]
+    [InlineData("text-decoration: none", "text-decoration:none;")]
+    [InlineData("textDecoration: line-through", "text-decoration:line-through;")]
     // Values added to the existing properties.
     [InlineData("border: 0", "border:0;")]
     [InlineData("border: 0px", "border:0;")]
@@ -191,7 +195,7 @@ public sealed partial class MossPropertyRegistryTests
     }
 
     [Fact]
-    public void ThereAreFiftyFiveNewPropertiesAndTheOldOnesKeepTheirOrder()
+    public void ThereAreFiftySixNewPropertiesAndTheOldOnesKeepTheirOrder()
     {
         string[] before =
         {
@@ -206,11 +210,11 @@ public sealed partial class MossPropertyRegistryTests
         // CSS of an existing sheet does not change.
         Assert.Equal(before,
             PropertyRegistry.All.Select(property => property.Name).Where(name => before.Contains(name)));
-        // 48 for hand-written sheets, then the 7 of SVG painting (fill to paint-order), last.
-        Assert.Equal(55, Added().Length);
-        Assert.Equal(before.Length + 55, PropertyRegistry.All.Length);
+        // 48 for hand-written sheets, then the 7 of SVG painting (fill to paint-order), then text-decoration, last.
+        Assert.Equal(56, Added().Length);
+        Assert.Equal(before.Length + 56, PropertyRegistry.All.Length);
         Assert.Equal(new[] { "fill", "fillOpacity", "stroke", "strokeWidth", "strokeOpacity", "strokeDasharray",
-            "paintOrder" }, PropertyRegistry.All.TakeLast(7).Select(property => property.Name));
+            "paintOrder", "textDecoration" }, PropertyRegistry.All.TakeLast(8).Select(property => property.Name));
     }
 
     [Theory]
@@ -294,6 +298,9 @@ public sealed partial class MossPropertyRegistryTests
     [InlineData("stroke-dasharray: dashed")]
     [InlineData("paint-order: fill fill")]
     [InlineData("paint-order: stroke fill markers")]
+    [InlineData("text-decoration: underline red")]
+    [InlineData("text-decoration: blink")]
+    [InlineData("text-decoration: 2px")]
     [InlineData("display: table")]
     [InlineData("font-weight: 0")]
     [InlineData("font-weight: 1001")]

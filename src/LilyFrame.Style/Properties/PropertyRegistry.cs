@@ -292,7 +292,12 @@ public static class PropertyRegistry
             {
                 "normal", "fill", "stroke", "markers", "fill stroke", "fill markers", "stroke fill",
                 "stroke markers", "markers fill", "markers stroke",
-            }) with { InheritedInCss = true }));
+            }) with { InheritedInCss = true },
+        // A line drawn with the text (a link's underline on hover): the line alone, as text-decoration-line takes
+        // it. Not inherited: CSS propagates the line over the text inside, which is not inheritance.
+        Web("textDecoration", StyleValueKind.Keyword, Css("text-decoration"),
+            "A line drawn with the text: none, underline, overline or line-through.",
+            keywords: new[] { "none", "underline", "overline", "line-through" })));
 
     private static readonly ImmutableDictionary<string, PropertyDefinition> BY_NAME =
         ALL.ToImmutableDictionary(p => p.Name, StringComparer.Ordinal);

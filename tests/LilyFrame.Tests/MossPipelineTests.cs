@@ -152,6 +152,8 @@ public sealed class MossPipelineTests
             "zIndex", "transformOrigin", "pointerEvents", "userSelect", "appRegion", "colorScheme", "content",
             // SVG painting.
             "fill", "fillOpacity", "stroke", "strokeWidth", "strokeOpacity", "strokeDasharray", "paintOrder",
+            // Text decoration.
+            "textDecoration",
         };
 
         Assert.All(planned, name => Assert.NotNull(PropertyRegistry.Find(name)));

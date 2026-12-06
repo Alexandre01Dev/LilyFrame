@@ -462,7 +462,8 @@ The registry now has, beside the original properties, the per-side and longhand 
 `text-transform`, `font-style`, `font-variant-numeric`, `word-break`, `overflow-wrap`, `vertical-align`),
 interaction (`pointer-events`, `user-select`, `app-region`; the last two also emit their `-webkit-` twin),
 `box-sizing`, `background-clip`, `color-scheme`, `content`, `border-collapse`, and SVG painting (`fill`, `stroke`,
-`fill-opacity`, `stroke-opacity`, `stroke-width`, `stroke-dasharray`, `paint-order`). They are Tier 2: web-only,
+`fill-opacity`, `stroke-opacity`, `stroke-width`, `stroke-dasharray`, `paint-order`) and `text-decoration` (`none`,
+`underline`, `overline`, `line-through`: the line alone; not inherited, as in CSS). They are Tier 2: web-only,
 reported natively (`LF1201`). Their MOSS name is the CSS name (camelCase works too).
 
 - SVG painting styles an `svg` element's shapes and text, in a page's sheet as in CSS (all seven inherit, as SVG's

@@ -64,6 +64,8 @@ internal static class CssCompositionFootprints
             "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
             "border-image-source", "border-image-slice", "border-image-width", "border-image-outset",
             "border-image-repeat");
+        Add("text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style",
+            "text-decoration-thickness");
         Add("border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius",
             "border-bottom-left-radius");
         Add("outline", "outline-width", "outline-style", "outline-color");
