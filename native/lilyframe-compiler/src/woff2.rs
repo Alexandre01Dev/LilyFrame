@@ -133,25 +133,7 @@ pub fn to_sfnt(woff2: &[u8]) -> Result<Vec<u8>> {
     let mut entries: Vec<Entry> = Vec::with_capacity(count);
     let mut stream_size = 0usize;
     for _ in 0..count {
-        let flags = r.u8()?;
-        let tag = match flags & 0x3F {
-            63 => r.u32()?,
-            known => u32::from_be_bytes(*KNOWN_TAGS[known as usize]),
-        };
-        let version = flags >> 6;
-        let original = r.base128()? as usize; // a transformed table's length once rebuilt: ours is what we build
-        let transformed = match tag {
-            GLYF | LOCA => version == 0,
-            HMTX => version == 1,
-            _ => false,
-        };
-        if !transformed && !(version == 0 || (version == 3 && (tag == GLYF || tag == LOCA))) {
-            return Err("a reserved transform version");
-        }
-        let length = if transformed { r.base128()? as usize } else { original };
-        if tag == LOCA && transformed && length != 0 {
-            return Err("a transformed loca with bytes of its own");
-        }
+        let (tag, transformed, length) = read_table_entry(&mut r)?;
         if entries.iter().any(|e| e.tag == tag) {
             return Err("a table twice");
         }
@@ -199,6 +181,31 @@ pub fn to_sfnt(woff2: &[u8]) -> Result<Vec<u8>> {
         return Err("too big a font");
     }
     Ok(sfnt)
+}
+
+/// One table directory entry (section 5.2): its tag, whether it is transformed, and its length in the stream (the
+/// transformed length when it is).
+fn read_table_entry(r: &mut Reader) -> Result<(u32, bool, usize)> {
+    let flags = r.u8()?;
+    let tag = match flags & 0x3F {
+        63 => r.u32()?,
+        known => u32::from_be_bytes(*KNOWN_TAGS[known as usize]),
+    };
+    let version = flags >> 6;
+    let original = r.base128()? as usize; // a transformed table's length once rebuilt: ours is what we build
+    let transformed = match tag {
+        GLYF | LOCA => version == 0,
+        HMTX => version == 1,
+        _ => false,
+    };
+    if !transformed && !(version == 0 || (version == 3 && (tag == GLYF || tag == LOCA))) {
+        return Err("a reserved transform version");
+    }
+    let length = if transformed { r.base128()? as usize } else { original };
+    if tag == LOCA && transformed && length != 0 {
+        return Err("a transformed loca with bytes of its own");
+    }
+    Ok((tag, transformed, length))
 }
 
 /// The sfnt of `tags` with `datas`: offset table, records sorted by tag, tables in the given order at four-byte
@@ -295,23 +302,8 @@ fn store_points(points: &[(i32, i32, bool)], overlap: bool, out: &mut Vec<u8>) {
         if overlap && i == 0 {
             flag |= 0x40;
         }
-        let (dx, dy) = (x - last_x, y - last_y);
-        if dx == 0 {
-            flag |= 0x10;
-        } else if dx > -256 && dx < 256 {
-            flag |= 0x02 | if dx > 0 { 0x10 } else { 0 };
-            xs.push(dx.unsigned_abs() as u8);
-        } else {
-            xs.extend_from_slice(&(dx as i16).to_be_bytes());
-        }
-        if dy == 0 {
-            flag |= 0x20;
-        } else if dy > -256 && dy < 256 {
-            flag |= 0x04 | if dy > 0 { 0x20 } else { 0 };
-            ys.push(dy.unsigned_abs() as u8);
-        } else {
-            ys.extend_from_slice(&(dy as i16).to_be_bytes());
-        }
+        flag |= store_delta(x - last_x, 0x02, 0x10, &mut xs);
+        flag |= store_delta(y - last_y, 0x04, 0x20, &mut ys);
         if flag as i32 == last_flag && repeat != 255 {
             *flags.last_mut().unwrap() |= 0x08;
             repeat += 1;
@@ -333,6 +325,20 @@ fn store_points(points: &[(i32, i32, bool)], overlap: bool, out: &mut Vec<u8>) {
     out.extend_from_slice(&ys);
 }
 
+/// One coordinate's move stored as TrueType does, its flag bits returned: `same` alone when it stays, `short` (and
+/// `same` for a positive move) with one byte when it moves by less than 256, two bytes otherwise.
+fn store_delta(d: i32, short: u8, same: u8, out: &mut Vec<u8>) -> u8 {
+    if d == 0 {
+        same
+    } else if d > -256 && d < 256 {
+        out.push(d.unsigned_abs() as u8);
+        short | if d > 0 { same } else { 0 }
+    } else {
+        out.extend_from_slice(&(d as i16).to_be_bytes());
+        0
+    }
+}
+
 /// The transformed glyf (section 5.1) rebuilt: glyf, loca (in the index format it names), each glyph's xMin.
 fn rebuild_glyf(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>)> {
     let mut header = Reader::new(data);
@@ -352,15 +358,16 @@ fn rebuild_glyf(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>)> {
         at = end;
     }
     let overlap_bitmap = if options & 1 != 0 { data.get(at..at + glyphs.div_ceil(8)).ok_or("no overlap bitmap")? } else { &[][..] };
-    let [mut contours, mut point_counts, mut flags, mut glyph_stream, mut composites, mut bboxes, mut instructions]: [Reader; 7] =
+    let [contours, point_counts, flags, glyph_stream, composites, bboxes, instructions]: [Reader; 7] =
         streams.try_into().map_err(|_| "seven streams")?;
-    let bitmap = bboxes.take(4 * glyphs.div_ceil(32))?;
+    let mut streams = GlyfStreams { contours, point_counts, flags, glyph_stream, composites, bboxes, instructions };
+    let bitmap = streams.bboxes.take(4 * glyphs.div_ceil(32))?;
     let mut glyf = Vec::new();
     let mut loca: Vec<usize> = Vec::with_capacity(glyphs + 1);
     let mut x_mins = vec![0i16; glyphs];
     for i in 0..glyphs {
         loca.push(glyf.len());
-        let contour_count = contours.i16()?;
+        let contour_count = streams.contours.i16()?;
         let has_bbox = bitmap[i >> 3] & (0x80 >> (i & 7)) != 0;
         if contour_count == 0 {
             if has_bbox {
@@ -372,82 +379,12 @@ fn rebuild_glyf(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>)> {
             if !has_bbox {
                 return Err("a composite glyph without a bounding box");
             }
-            let bbox = bboxes.take(8)?;
-            let start = composites.at;
-            let mut instructed = false;
-            loop {
-                let component = composites.u16()?;
-                composites.u16()?; // glyph index
-                let args = if component & 0x0001 != 0 { 4 } else { 2 };
-                let scale = if component & 0x0008 != 0 {
-                    2
-                } else if component & 0x0040 != 0 {
-                    4
-                } else if component & 0x0080 != 0 {
-                    8
-                } else {
-                    0
-                };
-                composites.take(args + scale)?;
-                instructed |= component & 0x0100 != 0;
-                if component & 0x0020 == 0 {
-                    break;
-                }
-            }
-            let component_bytes = &composites.data[start..composites.at];
-            glyf.extend_from_slice(&(-1i16).to_be_bytes());
-            glyf.extend_from_slice(bbox);
-            glyf.extend_from_slice(component_bytes);
-            if instructed {
-                let n = glyph_stream.u255()?;
-                glyf.extend_from_slice(&n.to_be_bytes());
-                glyf.extend_from_slice(instructions.take(n as usize)?);
-            }
-            x_mins[i] = i16::from_be_bytes([bbox[0], bbox[1]]);
+            x_mins[i] = streams.composite_glyph(&mut glyf)?;
         } else if contour_count < 0 {
             return Err("a glyph of fewer than -1 contours");
         } else {
-            let mut ends = Vec::with_capacity(contour_count as usize);
-            let mut total = 0usize;
-            for _ in 0..contour_count {
-                total += point_counts.u255()? as usize;
-                if total == 0 || total > 0xFFFF {
-                    return Err("a contour's points out of range");
-                }
-                ends.push((total - 1) as u16);
-            }
-            let mut points = Vec::with_capacity(total);
-            let (mut x, mut y) = (0i32, 0i32);
-            for _ in 0..total {
-                let flag = flags.u8()?;
-                let (dx, dy) = triplet(flag & 0x7F, &mut glyph_stream)?;
-                x += dx;
-                y += dy;
-                points.push((x, y, flag & 0x80 == 0));
-            }
-            let instruction_count = glyph_stream.u255()?;
-            let instruction_bytes = instructions.take(instruction_count as usize)?;
-            let bbox: [i16; 4] = if has_bbox {
-                [bboxes.i16()?, bboxes.i16()?, bboxes.i16()?, bboxes.i16()?]
-            } else {
-                let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-                for &(px, py, _) in &points {
-                    (x0, y0, x1, y1) = (x0.min(px), y0.min(py), x1.max(px), y1.max(py));
-                }
-                [x0 as i16, y0 as i16, x1 as i16, y1 as i16]
-            };
-            glyf.extend_from_slice(&contour_count.to_be_bytes());
-            for v in bbox {
-                glyf.extend_from_slice(&v.to_be_bytes());
-            }
-            for e in ends {
-                glyf.extend_from_slice(&e.to_be_bytes());
-            }
-            glyf.extend_from_slice(&instruction_count.to_be_bytes());
-            glyf.extend_from_slice(instruction_bytes);
             let overlap = options & 1 != 0 && overlap_bitmap[i >> 3] & (0x80 >> (i & 7)) != 0;
-            store_points(&points, overlap, &mut glyf);
-            x_mins[i] = bbox[0];
+            x_mins[i] = streams.simple_glyph(contour_count, has_bbox, overlap, &mut glyf)?;
         }
         glyf.resize((glyf.len() + 3) & !3, 0);
         if glyf.len() > MAX_SFNT {
@@ -455,8 +392,120 @@ fn rebuild_glyf(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>)> {
         }
     }
     loca.push(glyf.len());
+    let loca_bytes = loca_of(&loca, index_format)?;
+    Ok((glyf, loca_bytes, x_mins))
+}
+
+/// The seven streams of a transformed glyf (section 5.1), each read in step as the glyphs are rebuilt.
+struct GlyfStreams<'a> {
+    contours: Reader<'a>,
+    point_counts: Reader<'a>,
+    flags: Reader<'a>,
+    glyph_stream: Reader<'a>,
+    composites: Reader<'a>,
+    bboxes: Reader<'a>,
+    instructions: Reader<'a>,
+}
+
+impl GlyfStreams<'_> {
+    /// A composite glyph appended to `glyf`: its bounding box, its components as stored, its instructions when one of
+    /// them says so. Its xMin returned.
+    fn composite_glyph(&mut self, glyf: &mut Vec<u8>) -> Result<i16> {
+        let bbox = self.bboxes.take(8)?;
+        let start = self.composites.at;
+        let instructed = skip_components(&mut self.composites)?;
+        let component_bytes = &self.composites.data[start..self.composites.at];
+        glyf.extend_from_slice(&(-1i16).to_be_bytes());
+        glyf.extend_from_slice(bbox);
+        glyf.extend_from_slice(component_bytes);
+        if instructed {
+            let n = self.glyph_stream.u255()?;
+            glyf.extend_from_slice(&n.to_be_bytes());
+            glyf.extend_from_slice(self.instructions.take(n as usize)?);
+        }
+        Ok(i16::from_be_bytes([bbox[0], bbox[1]]))
+    }
+
+    /// A simple glyph of `contour_count` contours appended to `glyf`: its bounding box (stored, or that of its
+    /// points), its contours' ends, its instructions, its flags and coordinates. Its xMin returned.
+    fn simple_glyph(&mut self, contour_count: i16, has_bbox: bool, overlap: bool, glyf: &mut Vec<u8>) -> Result<i16> {
+        let mut ends = Vec::with_capacity(contour_count as usize);
+        let mut total = 0usize;
+        for _ in 0..contour_count {
+            total += self.point_counts.u255()? as usize;
+            if total == 0 || total > 0xFFFF {
+                return Err("a contour's points out of range");
+            }
+            ends.push((total - 1) as u16);
+        }
+        let mut points = Vec::with_capacity(total);
+        let (mut x, mut y) = (0i32, 0i32);
+        for _ in 0..total {
+            let flag = self.flags.u8()?;
+            let (dx, dy) = triplet(flag & 0x7F, &mut self.glyph_stream)?;
+            x += dx;
+            y += dy;
+            points.push((x, y, flag & 0x80 == 0));
+        }
+        let instruction_count = self.glyph_stream.u255()?;
+        let instruction_bytes = self.instructions.take(instruction_count as usize)?;
+        let bbox: [i16; 4] = if has_bbox {
+            [self.bboxes.i16()?, self.bboxes.i16()?, self.bboxes.i16()?, self.bboxes.i16()?]
+        } else {
+            bounding_box(&points)
+        };
+        glyf.extend_from_slice(&contour_count.to_be_bytes());
+        for v in bbox {
+            glyf.extend_from_slice(&v.to_be_bytes());
+        }
+        for e in ends {
+            glyf.extend_from_slice(&e.to_be_bytes());
+        }
+        glyf.extend_from_slice(&instruction_count.to_be_bytes());
+        glyf.extend_from_slice(instruction_bytes);
+        store_points(&points, overlap, glyf);
+        Ok(bbox[0])
+    }
+}
+
+/// A composite glyph's components read past (each its flags, glyph index, arguments and scale); whether one of them
+/// has instructions (WE_HAVE_INSTRUCTIONS).
+fn skip_components(composites: &mut Reader) -> Result<bool> {
+    let mut instructed = false;
+    loop {
+        let component = composites.u16()?;
+        composites.u16()?; // glyph index
+        let args = if component & 0x0001 != 0 { 4 } else { 2 };
+        let scale = if component & 0x0008 != 0 {
+            2
+        } else if component & 0x0040 != 0 {
+            4
+        } else if component & 0x0080 != 0 {
+            8
+        } else {
+            0
+        };
+        composites.take(args + scale)?;
+        instructed |= component & 0x0100 != 0;
+        if component & 0x0020 == 0 {
+            return Ok(instructed);
+        }
+    }
+}
+
+/// The bounding box of a glyph's points, when the font does not store it.
+fn bounding_box(points: &[(i32, i32, bool)]) -> [i16; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for &(px, py, _) in points {
+        (x0, y0, x1, y1) = (x0.min(px), y0.min(py), x1.max(px), y1.max(py));
+    }
+    [x0 as i16, y0 as i16, x1 as i16, y1 as i16]
+}
+
+/// The loca of the glyphs' offsets, short (halved, 16 bits) for index format 0, long otherwise.
+fn loca_of(loca: &[usize], index_format: u16) -> Result<Vec<u8>> {
     let mut loca_bytes = Vec::with_capacity(loca.len() * 4);
-    for offset in loca {
+    for &offset in loca {
         if index_format == 0 {
             if offset / 2 > 0xFFFF {
                 return Err("a glyf too big for short loca offsets");
@@ -466,7 +515,7 @@ fn rebuild_glyf(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Vec<i16>)> {
             loca_bytes.extend_from_slice(&(offset as u32).to_be_bytes());
         }
     }
-    Ok((glyf, loca_bytes, x_mins))
+    Ok(loca_bytes)
 }
 
 /// The transformed hmtx (section 5.4) rebuilt: advances, and left side bearings stored or taken from the glyphs' xMin.
