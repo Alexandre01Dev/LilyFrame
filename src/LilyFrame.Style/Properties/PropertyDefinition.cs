@@ -115,6 +115,14 @@ public enum StyleValueKind
 
     /// <summary>A string, or one keyword from <see cref="PropertyDefinition.Keywords"/> (<c>content</c>).</summary>
     StringOrKeyword,
+
+    /// <summary>An SVG paint: a colour, or one keyword from <see cref="PropertyDefinition.Keywords"/>
+    /// (<c>fill</c>, <c>stroke</c>: <c>none</c>).</summary>
+    Paint,
+
+    /// <summary>An SVG dash pattern: one keyword from <see cref="PropertyDefinition.Keywords"/>, or one or more
+    /// non-negative lengths or plain numbers (user units), space-separated (<c>stroke-dasharray</c>).</summary>
+    DashArray,
 }
 
 /// <summary>

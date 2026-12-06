@@ -150,6 +150,8 @@ public sealed class MossPipelineTests
             "overflowY", "whiteSpace", "textOverflow", "textTransform", "fontStyle", "fontVariantNumeric",
             "wordBreak", "overflowWrap", "verticalAlign", "outlineOffset", "top", "right", "bottom", "left",
             "zIndex", "transformOrigin", "pointerEvents", "userSelect", "appRegion", "colorScheme", "content",
+            // SVG painting.
+            "fill", "fillOpacity", "stroke", "strokeWidth", "strokeOpacity", "strokeDasharray", "paintOrder",
         };
 
         Assert.All(planned, name => Assert.NotNull(PropertyRegistry.Find(name)));

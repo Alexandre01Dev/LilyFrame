@@ -273,6 +273,8 @@ internal static class StyleValueParser
             StyleValueKind.Font => ParseFont(atoms, diagnostics),
             StyleValueKind.KeywordSet => ParseKeywordSet(property, atoms, diagnostics),
             StyleValueKind.StringOrKeyword => ParseStringOrKeyword(property, atoms, diagnostics),
+            StyleValueKind.Paint => ParsePaint(property, atoms, diagnostics),
+            StyleValueKind.DashArray => ParseDashArray(property, atoms, diagnostics),
             _ => throw new InvalidOperationException($"No parser for {property.ValueKind}.")
         };
     }
@@ -1456,6 +1458,59 @@ internal static class StyleValueParser
             _ => WrongType(diagnostics, atom.Span, property, atom.Text,
                 "use a quoted string or one of: " + string.Join(", ", property.Keywords)),
         };
+    }
+
+    private static StyleValue? ParsePaint(PropertyDefinition property, AtomList value, DiagnosticBag diagnostics)
+    {
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        if (atom is KeywordAtom keyword && property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal))
+        {
+            return new KeywordValue(keyword.Keyword);
+        }
+
+        if (atom is ColorAtom color)
+        {
+            return new ColorValue(color.Color);
+        }
+
+        return atom is KeywordAtom named && COLOR_KEYWORDS.Contains(named.Keyword)
+            ? new KeywordValue(named.Keyword)
+            : WrongType(diagnostics, atom.Span, property, atom.Text, "use " + string.Join(", ", property.Keywords) +
+                ", a hex colour, rgb()/hsl(), a colour token or a CSS colour name");
+    }
+
+    private static StyleValue? ParseDashArray(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (!Flat(value, diagnostics, out Atom[] atoms))
+        {
+            return null;
+        }
+
+        string help = "use " + string.Join(", ", property.Keywords) +
+            " alone, or dash and gap lengths such as `4 3` or `4px 3px`";
+        if (atoms.Length == 1 && atoms[0] is KeywordAtom keyword
+            && property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal))
+        {
+            return new KeywordValue(keyword.Keyword);
+        }
+
+        foreach (Atom atom in atoms)
+        {
+            // SVG reads a plain number as user units (CSS pixels); a length needs a unit CSS knows.
+            if (atom is not NumberAtom number || number.Value < 0
+                || (!number.IsUnitless
+                    && !(Length.TryParseUnit(number.Unit, out LengthUnit unit) && unit != LengthUnit.Fr)))
+            {
+                return WrongType(diagnostics, atom.Span, property, atom.Text, help);
+            }
+        }
+
+        return new CssTextValue(string.Join(" ", atoms.Select(atom => atom.Text)));
     }
 
     private static Length? ReadLength(Atom atom, DiagnosticBag diagnostics, bool allowAuto = false)
