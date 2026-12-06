@@ -8,6 +8,7 @@
 /// and `ready`.
 include std.dom;
 include std.json as json;
+include tiles as tl;
 
 // ---- What the main process sends (view.flet's records). ----
 
@@ -30,9 +31,11 @@ export record TreesHead {
     listed: Bool, forCompare: String, typing: String, cpu: Bool, promptSelected: Bool, count: Int
 }
 
-/// Where a pane is in the window: its box (CSS, as v3 writes it) and its size classes.
+/// Where a pane is in the window: its box (CSS, as v3 writes it), its size classes, and its box in pixels in the
+/// tiling (x, y, w, h: where a pane carried is taken from, and where it would land).
 export record Place {
-    left: String, top: String, width: String, height: String, narrow: Bool, compact: Bool, tiny: Bool, short: Bool
+    left: String, top: String, width: String, height: String, narrow: Bool, compact: Bool, tiny: Bool, short: Bool,
+    x: Int, y: Int, w: Int, h: Int
 }
 
 /// A divider between two panes: its path in the tree, its direction, its box in pixels.
@@ -40,6 +43,8 @@ export record Gutter { path: String, row: Bool, style: String, box: String }
 
 store {
     panes: List<Int> = []
+    /// The panes just closed, kept in their places while they fade out (v3's popOut).
+    leaving: List<Int> = []
     focused: Int = 0
     places: Map<String, Place> = {}
     gutters: List<Gutter> = []
@@ -181,7 +186,7 @@ export fun tracyOf(pane: Int): TracyView {
 
 export fun placeOf(pane: Int): Place {
     const none = Place(left: "0px", top: "0px", width: "100%", height: "100%", narrow: false, compact: false,
-        tiny: false, short: false);
+        tiny: false, short: false, x: 0, y: 0, w: 0, h: 0);
     const key = at(pane);
     if (places().containsKey(key)) { return places()[key]; }
     return none;
@@ -613,8 +618,12 @@ fun placeNode(node: TileNode, path: String, x: Float, y: Float, bw: Float, bh: F
         const height = "calc(" + trimFixed(bh * 100.0, 5) + "% - " + trimFixed(bh * 2.0 * GAP_OUT + t + b, 5) + "px)";
         const pw = bw * iw - l - r;
         const ph = bh * ih - t - b;
+        // (Its box in pixels, rounded as v1 rounds its edges.)
+        const pl = near(GAP_OUT + x * iw + l);
+        const pt = near(GAP_OUT + y * ih + t);
         out[str(id)] = Place(left: edge(x, l), top: edge(y, t), width: width, height: height, narrow: pw < 820.0,
-            compact: pw < 600.0, tiny: pw < 400.0, short: ph < 440.0);
+            compact: pw < 600.0, tiny: pw < 400.0, short: ph < 440.0, x: pl, y: pt,
+            w: near(GAP_OUT + (x + bw) * iw - r) - pl, h: near(GAP_OUT + (y + bh) * ih - b) - pt);
         return;
     }
     var k = 0.5;
@@ -648,11 +657,109 @@ var lastTiles: List<Tiles> = [];
 
 export fun applyTiles(text: String) { showTiles(decodeTiles(text)); }
 
-/// The panes' tree as a record (natively, the page's own: source.native.fletx).
+/// The panes' tree as a record (natively, the page's own: source.native.fletx). It ends what was laid out ahead of
+/// it: a drop let go, a divider let go (not one still dragged, whose share stays the pointer's).
 export fun showTiles(tiles: Tiles) {
     lastTiles = [tiles];
+    if (!carrying) { previewPane = 0; }
+    if (!pinHeld) { pinPath = ""; }
     setFocused(tiles.focused);
-    if (str(tiles.panes) != str(panes())) { setPanes(tiles.panes); }
+    if (str(tiles.panes) != str(panes())) {
+        var gone: List<Int> = [];
+        for (p in leaving()) {
+            if (!tiles.panes.contains(p)) { gone.add(p); }
+        }
+        for (p in panes()) {
+            if (!tiles.panes.contains(p) && !gone.contains(p)) {
+                gone.add(p);
+                goneSoon(p);
+            }
+        }
+        // (Before the panes: a pane closed stays in the tiling's list, and so keeps its element, as it fades out.)
+        if (str(gone) != str(leaving())) { setLeaving(gone); }
+        setPanes(tiles.panes);
+    }
+    layout();
+}
+
+/// A pane closed taken out once it faded (v3's popOut: 180 ms, then 200).
+fun goneSoon(pane: Int) { setTimeout(fun() { gone(pane); }, 200); }
+
+fun gone(pane: Int) {
+    if (!leaving().contains(pane)) { return; }
+    var kept: List<Int> = [];
+    for (p in leaving()) {
+        if (p != pane) { kept.add(p); }
+    }
+    setLeaving(kept);
+}
+
+/// The dividers' paths, in the layout's order (each divider keeps its element while its split is there).
+export fun gutterPaths(): List<String> {
+    var out: List<String> = [];
+    for (g in gutters()) { out.add(g.path); }
+    return out;
+}
+
+/// The divider of the split at `path` as last laid out.
+export fun gutterOf(path: String): Gutter {
+    for (g in gutters()) {
+        if (g.path == path) { return g; }
+    }
+    return Gutter(path: path, row: true, style: "display:none", box: "");
+}
+
+/// The panes the tiling shows: the window's, then those fading out.
+export fun shownPanes(): List<Int> {
+    var out: List<Int> = [];
+    for (p in panes()) { out.add(p); }
+    for (p in leaving()) {
+        if (!out.contains(p)) { out.add(p); }
+    }
+    return out;
+}
+
+// (Laid out ahead of the tree (v3's places and pins): while a pane is carried over another, or let go there until
+// the tree comes back, the tree that drop makes (`carrying` while the pointer still holds it); while a divider is
+// dragged, its split's share where the pointer has it, sent once let go (`pinHeld` while it is held).)
+var previewPane = 0;
+var previewTarget = 0;
+var previewSide = "";
+var carrying = false;
+var pinPath = "";
+var pinRatio = 0.5;
+var pinHeld = false;
+
+/// A pane carried over `target`, on its `side` (0: over none): the panes laid out as that drop would leave them.
+export fun carryOver(pane: Int, target: Int, side: String) {
+    carrying = true;
+    previewPane = 0;
+    if (target != 0) {
+        previewPane = pane;
+        previewTarget = target;
+        previewSide = side;
+    }
+    layout();
+}
+
+/// The pane let go: over a pane, its drop stays laid out until the tree comes back; elsewhere, the panes as they were.
+export fun letGo(dropped: Bool) {
+    carrying = false;
+    if (!dropped) { previewPane = 0; }
+    layout();
+}
+
+/// A divider dragged: its split's share as the pointer has it, until it is let go and the tree comes back.
+export fun pinShare(path: String, ratio: Float) {
+    pinHeld = true;
+    pinPath = path;
+    pinRatio = ratio;
+    layout();
+}
+
+/// The divider let go: its share kept until the tree that answers it comes, the panes' size classes given again.
+export fun unpinShare() {
+    pinHeld = false;
     layout();
 }
 
@@ -677,15 +784,33 @@ export fun layout() {
     const h = Float(window.innerHeight) - bar - foot;
     var out: Map<String, Place> = {};
     var guts: List<Gutter> = [];
-    const tree = tiles.tree;
+    var tree = tiles.tree;
+    if (pinPath != "" && tl.at(tree, pinPath) != null) { tree = tl.resize(tree, pinPath, pinRatio); }
+    if (previewPane != 0) { tree = tl.move(tree, previewPane, previewTarget, previewSide); }
     if (!multi || tree == null) {
         for (p in tiles.panes) {
             out[at(p)] = Place(left: "0px", top: "0px", width: "100%", height: "100%", narrow: w < 820.0,
-                compact: w < 600.0, tiny: w < 400.0, short: h < 440.0);
+                compact: w < 600.0, tiny: w < 400.0, short: h < 440.0, x: 0, y: 0, w: near(w), h: near(h));
         }
     } else {
         const root: TileNode = tree;
         placeNode(root, "", 0.0, 0.0, 1.0, 1.0, w, h, out, guts);
+    }
+    const before = places();
+    for (p in leaving()) {
+        // (A pane fading out where it was.)
+        if (before.containsKey(at(p))) { out[at(p)] = before[at(p)]; }
+    }
+    if (pinHeld) {
+        // (While a divider is dragged the panes' size classes wait for the release: a pane crossing 820 or 600 px is
+        // not restyled whole at each crossing.)
+        for (p in tiles.panes) {
+            const key = at(p);
+            if (out.containsKey(key) && before.containsKey(key)) {
+                const was = before[key];
+                out[key] = out[key] with { narrow: was.narrow, compact: was.compact, tiny: was.tiny, short: was.short };
+            }
+        }
     }
     if (str(out) != str(places())) { setPlaces(out); }
     if (str(guts) != str(gutters())) { setGutters(guts); }

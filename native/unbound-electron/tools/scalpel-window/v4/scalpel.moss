@@ -46,6 +46,8 @@ tokens {
     ringB: #0fc48a
     ringOff: #d5dae2
     ringShadow: rgba(16, 22, 36, 0.12)
+    dropBg: rgba(26, 167, 236, 0.13)
+    dropEdge: rgba(26, 167, 236, 0.32)
     gapBg: #e7eaef
     badgeInk: #ffffff
     glowOn: 0.2
@@ -95,6 +97,8 @@ tokens @dark {
     ringB: #00ff99
     ringOff: #363b46
     ringShadow: rgba(0, 0, 0, 0.5)
+    dropBg: rgba(51, 204, 255, 0.14)
+    dropEdge: rgba(51, 204, 255, 0.35)
     gapBg: #0d0f13
     badgeInk: #10131a
     glowOn: 0.3
@@ -105,6 +109,10 @@ tokens @dark {
 @keyframes zoneIn {
     from { opacity: 0; transform: scale(0.92) }
     to { opacity: 1; transform: scale(1) }
+}
+@keyframes zoneOut {
+    from { opacity: 1; transform: scale(1) }
+    to { opacity: 0; transform: scale(0.92) }
 }
 
 // ---- The page: what v3 says of elements by their tag. ----
@@ -792,11 +800,48 @@ style zone {
         background: ringOff
     }
     variant focused { }
-    variant entering { animation: zoneIn 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03) both }
+    variant entering {
+        animation: zoneIn 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03) both
+        @reduced-motion { animation: none }
+    }
     variant compact { }
+    // (A divider dragged: the panes follow the pointer frame by frame.)
+    variant instant { transition: none }
+    // (A pane closed: it fades out where it was, under the others.)
+    variant leaving {
+        animation: zoneOut 180ms ease-in both
+        pointer-events: none
+        z-index: 0
+        @reduced-motion { animation: none }
+    }
+    // (A pane carried: over the others, following the pointer without delay, shrunk around where it was taken as it
+    // is picked up; let go, set down where it was and growing back into its place from its top left corner.)
+    variant lifted {
+        z-index: 30
+        transition: none
+        pointer-events: none
+    }
+    variant lifting { }
+    variant landingFrom {
+        z-index: 30
+        transition: none
+        pointer-events: none
+        transform-origin: 0 0
+    }
+    variant landing {
+        z-index: 30
+        transform-origin: 0 0
+        transition: left 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), top 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), width 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), height 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), transform 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03)
+        @reduced-motion { transition: none }
+    }
     when multi and focused {
         background: linear-gradient(135deg, ringA, ringB)
         shadow: 0 6px 20px ringShadow
+    }
+    when multi and lifted { shadow: 0 22px 60px rgba(0, 0, 0, 0.38) }
+    when lifted and lifting {
+        transition: transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1)
+        @reduced-motion { transition: none }
     }
     @reduced-motion { transition: none }
 }
@@ -943,18 +988,59 @@ style gutter {
     }
 }
 
-// Where a pane carried would land (frame.fletx's showDrop): the pane under the pointer, or its half on a side.
+// Where a pane carried would land (frame.fletx's carry): its place in the layout that drop makes, in the ring's colours.
 style paneDrop {
     position: absolute
     z-index: 6
-    radius: 8px
-    border: 2px solid accent
-    background: accentSoft
-    opacity: 0.6
+    display: none
+    align: center
+    justify: center
+    box-sizing: border-box
+    border: 2px solid ringA
+    radius: 12px
+    background: dropBg
+    shadow: 0 0 0 4px dropEdge, 0 10px 30px ringShadow
     pointer-events: none
+    transition: left 140ms ease-out, top 140ms ease-out, width 140ms ease-out, height 140ms ease-out
+    @reduced-motion { transition: none }
+    variant shown { display: flex }
+    // (Appearing: put where it would land at once, then following the pointer's drops.)
+    variant snap { transition: none }
+    // (Its words where the pane carried does not hide them.)
+    variant at: middle | top | bottom {
+        top {
+            align: flex-start
+            padding-top: 12px
+        }
+        bottom {
+            align: flex-end
+            padding-bottom: 12px
+        }
+    }
 }
 
-style gutterDragging { }
+// What the drop says: the swap's arrows or an arrow to the side, and what letting go does.
+style dropChip {
+    display: flex
+    align: center
+    gap: 7px
+    padding: 6px 12px
+    radius: 999px
+    background: panel
+    border: 1px solid line
+    color: text
+    font-size: 12.5px
+    font-weight: 600
+    shadow: 0 4px 14px ringShadow
+    white-space: nowrap
+}
+
+style dropChipIcon {
+    width: 14px
+    height: 14px
+    color: ringA
+    flex: none
+}
 
 // ---- The keys. ----
 

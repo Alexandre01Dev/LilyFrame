@@ -553,6 +553,93 @@ fn scalpel_v4_runs_alone_on_std_system() {
     let _ = std::fs::remove_dir_all(&site);
 }
 
+/// Scalpel v4's panes moved as v3 moves them, alone on std.system: two panes side by side, pane 1 taken by its grip
+/// and carried over the middle of pane 2 follows the pointer, shrunk, pane 2 already in pane 1's place and the drop
+/// saying the two are swapped; let go, pane 1 is set down where it was carried, then given its place, which it grows
+/// back into; the divider dragged moves the panes at once and keeps its share once let go. Needs FROG_CLI (and
+/// FROG_CC).
+#[test]
+fn scalpel_v4_carries_a_pane_and_lands_it() {
+    let Some(frog) = std::env::var_os("FROG_CLI") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let site = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v4-moves", std::process::id()));
+    let cc = PathBuf::from(std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
+    let (lib, page) = build_scalpel_v4(&frog, &site, &cc);
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut world = FrogletWorld::open(&lib, "scalpel").expect("the library loads");
+    world.grant_system_with(lilyframe_host::froglet::process::SystemAccess::with(Some(site.join("settings")), PathBuf::from("/proc")));
+    let mut all = run(&mut world, &page, r#"[{"advance": 1500}, {"event": "click", "target": "[data-split=\"row\"]", "init": {}}, {"advance": 400}]"#);
+    let mut now = 1900.0;
+    let mut seen = world.transcript().len();
+    // (Each phase's steps, then the page dumped: the lines of that dump.)
+    let mut phase = |world: &mut FrogletWorld, steps: &str, all: &mut Vec<String>| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut take = |world: &FrogletWorld, out: &mut Vec<String>| {
+            let lines = world.transcript();
+            out.extend(lines[seen..].iter().cloned());
+            seen = lines.len();
+        };
+        for step in json::parse(steps).unwrap().array() {
+            apply(world, step, &mut now, &mut out, &mut take);
+        }
+        apply(world, &json::parse(r#"{"dump": true}"#).unwrap(), &mut now, &mut out, &mut take);
+        all.extend(out.iter().cloned());
+        let at = out.iter().rposition(|l| l == "dump:").unwrap_or(0);
+        out.split_off(at)
+    };
+    let style = |dump: &[String], id: &str| -> String {
+        let line = dump.iter().find(|l| l.contains(&format!("id=\"{id}\""))).unwrap_or_else(|| panic!("no {id}:\n{}", dump.join("\n")));
+        line.split(" style=\"").nth(1).map_or(String::new(), |s| s.split('"').next().unwrap_or("").to_string())
+    };
+    let two = phase(&mut world, "[]", &mut all);
+    assert!(style(&two, "z2").starts_with("left:calc(12px + 50%"), "two panes side by side: {}", style(&two, "z2"));
+    let left = style(&two, "z1");
+
+    // Taken by its grip, carried over the middle of pane 2.
+    let carried = phase(
+        &mut world,
+        r#"[{"event": "pointerdown", "target": "[data-zgrip=\"1\"]", "init": {"clientX": 20, "clientY": 20, "button": 0}},
+            {"event": "pointermove", "target": "body", "init": {"clientX": 26, "clientY": 24}},
+            {"event": "pointermove", "target": "body", "init": {"clientX": 500, "clientY": 300}},
+            {"event": "pointermove", "target": "body", "init": {"clientX": 960, "clientY": 400}}]"#,
+        &mut all,
+    );
+    let held = style(&carried, "z1");
+    assert!(held.contains("transform:translate(") && held.contains(") scale(0."), "pane 1 follows the pointer, shrunk: {held}");
+    assert_eq!(style(&carried, "z2"), left, "pane 2 laid out where the swap puts it, in pane 1's place");
+    assert!(style(&carried, "drop").starts_with("left:"), "the drop is where pane 1 would land");
+    assert!(carried.iter().any(|l| l.contains("Swap the two panes")), "the drop says the two are swapped");
+
+    // Let go: set down where it was carried, then growing into its place.
+    let down = phase(&mut world, r#"[{"event": "pointerup", "target": "body", "init": {"clientX": 960, "clientY": 400, "button": 0}}]"#, &mut all);
+    let set_down = style(&down, "z1");
+    assert!(set_down.contains("transform-origin:0 0;transform:scale(0."), "set down where it was carried: {set_down}");
+    let landed = phase(&mut world, r#"[{"advance": 100}]"#, &mut all);
+    let placed = style(&landed, "z1");
+    assert!(placed.starts_with("left:calc(12px + 50%") && !placed.contains("transform"), "pane 1 in pane 2's place: {placed}");
+    assert_eq!(style(&landed, "z2"), left);
+    assert!(!landed.iter().any(|l| l.contains("Swap the two panes")), "the drop gone");
+    let after = phase(&mut world, r#"[{"advance": 400}]"#, &mut all);
+    assert_eq!(style(&after, "z1"), placed, "and kept there");
+
+    // The divider dragged: the panes follow at once; let go, they keep its share.
+    let dragged = phase(
+        &mut world,
+        r#"[{"event": "pointerdown", "target": "[data-path=\"\"]", "init": {"clientX": 640, "clientY": 300, "button": 0}},
+            {"event": "pointermove", "target": "body", "init": {"clientX": 900, "clientY": 300}}]"#,
+        &mut all,
+    );
+    assert!(style(&dragged, "z2").contains("width:calc(70.6%"), "the left pane follows the divider: {}", style(&dragged, "z2"));
+    let released = phase(&mut world, r#"[{"event": "pointerup", "target": "body", "init": {"clientX": 900, "clientY": 300, "button": 0}}, {"advance": 400}]"#, &mut all);
+    assert!(style(&released, "z2").contains("width:calc(70.6%"), "its share kept: {}", style(&released, "z2"));
+
+    let failed = |l: &&String| l.starts_with("error") || l.starts_with("missing:") || l.contains("console.error") || l.contains("FLET");
+    assert!(!all.iter().any(|l| failed(&l)), "the page failed: {}", all.iter().filter(failed).take(5).cloned().collect::<Vec<_>>().join("\n"));
+    let _ = std::fs::remove_dir_all(&site);
+}
+
 /// Scalpel v3 with no main process: granted std.system (FrogLight's `--app --grant system`), its page runs the
 /// driver it shares with v4 (driver.flet: the model, the panes, the effects), which hands it each view as JSON as
 /// main.cjs did. It lists this machine's running trees (its own among them), opens one on Enter and samples it, with
