@@ -188,13 +188,13 @@ server_listing() {
       local parent name entry type size
       parent=$(dirname "$rel"); [[ $parent == . ]] && parent=
       name=$(basename "$rel")
-      entry=$("$CURL" -fsSL --proto '=https' --tlsv1.2 "$url/+/$commit/$parent?format=JSON&long=1" | gitiles_entries |
+      entry=$("$CURL" -fsSL --retry 5 --retry-delay 2 --proto '=https' --tlsv1.2 "$url/+/$commit/$parent?format=JSON&long=1" | gitiles_entries |
         /usr/bin/awk -v n="$name" '$3 == n') || die "$url: no listing of /$parent (Gitiles refused or failed; try again later)"
       read -r type size _ <<<"$entry"
       case $type in
         blob | commit) echo "$type $size $rel" ;;
         tree)
-          "$CURL" -fsSL --proto '=https' --tlsv1.2 "$url/+/$commit/$rel?format=JSON&recursive=1&long=1" | gitiles_entries |
+          "$CURL" -fsSL --retry 5 --retry-delay 2 --proto '=https' --tlsv1.2 "$url/+/$commit/$rel?format=JSON&recursive=1&long=1" | gitiles_entries |
             while read -r type size name; do echo "$type $size $rel/$name"; done ;;
       esac ;;
     *) die "$url: not a host this script lists" ;;
@@ -376,7 +376,7 @@ fetch_file() {
   ensure_room
   archive=$root/downloads/$(basename "$dir").archive
   mkdir -p "$root/downloads"
-  "$CURL" -fsSL --proto '=https' --tlsv1.2 -o "$archive" "$url"
+  "$CURL" -fsSL --retry 5 --retry-delay 2 --proto '=https' --tlsv1.2 -o "$archive" "$url"
   got=$(byte_count "$archive")
   [[ $size == - || $got == "$size" ]] || die "$url: $got bytes, expected $size"
   sum=$(sha256_of "$archive")
@@ -385,7 +385,7 @@ fetch_file() {
   ensure_room
   fresh_dir "$dir"
   case $url in
-    *.tar.xz) /usr/bin/tar -xJf "$archive" -C "$dir" ;;
+    *.tar.xz | "$SYSROOTS"/*) /usr/bin/tar -xJf "$archive" -C "$dir" ;;
     *) /usr/bin/unzip -q "$archive" -d "$dir" ;;  # CIPD packages are zip files
   esac
   rm "$archive"
