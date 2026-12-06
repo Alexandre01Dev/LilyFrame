@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,10 @@ pub struct World {
     heap_raised: bool,
     /// The ArrayBuffers' allocator (a world with a limit).
     buffers: Option<Arc<Budget>>,
+    /// The memory it shares with its page's other worlds (memory.rs; a world with a limit), and what it last published
+    /// there of its heap and WebAssembly reservations (`family_in_use`).
+    family: Option<Arc<crate::memory::Family>>,
+    published: std::cell::Cell<usize>,
     /// What the world reserved for WebAssembly by the id src/wasm.js gave each (a memory at its maximum, an instance's
     /// memories, a module at three times its bytes), dropped when src/wasm.js says the object was collected; their sum.
     wasm_tracked: HashMap<u64, usize>,
@@ -263,18 +267,28 @@ fn memory_in_use(isolate: &mut v8::Isolate, reserved: usize) -> usize {
     s.used_heap_size().saturating_add(s.external_memory()).saturating_add(reserved)
 }
 
+/// What the world's family holds (memory.rs: its page's world and workers, against one limit): what their allocators
+/// counted (their ArrayBuffers, this world's among them) and what each last measured of its JS heap and WebAssembly
+/// reservations, this world's measured now and published for the others' checks. Without a family, the world's own.
+fn family_in_use(isolate: &mut v8::Isolate, w: &World) -> usize {
+    let Some(family) = &w.family else { return memory_in_use(isolate, w.wasm_reserved) };
+    let own = isolate.get_heap_statistics().used_heap_size().saturating_add(w.wasm_reserved);
+    family.publish(w.published.replace(own), own);
+    family.in_use()
+}
+
 /// Whether the world is over its limit, after a full collection and the tasks it posted (the collected objects'
 /// reservations given back by src/wasm.js's FinalizationRegistry) if it seemed so.
 fn over_limit(isolate: &mut v8::Isolate, w: &World) -> bool {
     let limit = w.memory_limit;
-    if limit == 0 || memory_in_use(isolate, w.wasm_reserved) <= limit {
+    if limit == 0 || family_in_use(isolate, w) <= limit {
         return false;
     }
     isolate.low_memory_notification();
     if let Some(platform) = PLATFORM.get() {
         while v8::Platform::pump_message_loop(platform, isolate, false) {}
     }
-    memory_in_use(isolate, w.wasm_reserved) > limit
+    family_in_use(isolate, w) > limit
 }
 
 fn out_of_memory_text(limit: usize) -> String {
@@ -291,17 +305,17 @@ unsafe extern "C" fn memory_interrupt(_isolate: v8::UnsafeRawIsolatePtr, data: *
     if w.depth == 0 || w.locker.is_none() {
         return;
     }
-    let (limit, reserved) = (w.memory_limit, w.wasm_reserved);
+    let limit = w.memory_limit;
     if limit == 0 {
         return;
     }
     let isolate = isolate_of(w);
-    if memory_in_use(isolate, reserved) <= limit {
+    if family_in_use(isolate, w) <= limit {
         return;
     }
     // (garbage first: a script that let go of what it made is not stopped for it)
     isolate.low_memory_notification();
-    if memory_in_use(isolate, w.wasm_reserved) > limit {
+    if family_in_use(isolate, w) > limit {
         w.out_of_memory = true;
         isolate.terminate_execution();
     }
@@ -315,6 +329,11 @@ unsafe extern "C" fn near_heap_limit(data: *mut c_void, current: usize, _initial
     // SAFETY: as above; V8 calls this on the world's thread.
     let w = unsafe { &mut *(data as *mut World) };
     let for_a_buffer = w.buffers.as_ref().is_some_and(|b| b.refused.swap(false, Ordering::Relaxed));
+    // A site's grant raised the world's limit past the heap's, which the isolate was made with (memory.rs): the heap
+    // grows to it, and the script goes on (the family's checks stop it past the limit).
+    if !for_a_buffer && current < w.memory_limit {
+        return w.memory_limit;
+    }
     if for_a_buffer {
         w.heap_raised = true;
     } else {
@@ -324,11 +343,11 @@ unsafe extern "C" fn near_heap_limit(data: *mut c_void, current: usize, _initial
     current.saturating_add(current.max(1 << 30))
 }
 
-/// The ArrayBuffers of a world with a memory limit: an allocation that would pass it is refused (V8 collects garbage and
-/// tries again, then throws a RangeError).
+/// The ArrayBuffers of a world with a memory limit, counted in its family's (memory.rs: its page's world and workers,
+/// against one limit): an allocation that would pass it is refused (V8 collects garbage and tries again, then throws a
+/// RangeError).
 struct Budget {
-    limit: usize,
-    used: AtomicUsize,
+    family: Arc<crate::memory::Family>,
     /// An allocation was refused since the near-heap-limit callback last looked (the collection V8 makes then is not
     /// the heap's running out).
     refused: std::sync::atomic::AtomicBool,
@@ -336,21 +355,15 @@ struct Budget {
 
 impl Budget {
     fn take(&self, n: usize) -> bool {
-        let mut current = self.used.load(Ordering::Relaxed);
-        loop {
-            let Some(next) = current.checked_add(n).filter(|&x| x <= self.limit) else {
-                self.refused.store(true, Ordering::Relaxed);
-                return false;
-            };
-            match self.used.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => return true,
-                Err(c) => current = c,
-            }
+        if self.family.take(n) {
+            return true;
         }
+        self.refused.store(true, Ordering::Relaxed);
+        false
     }
 
     fn give(&self, n: usize) {
-        self.used.fetch_sub(n, Ordering::Relaxed);
+        self.family.give(n);
     }
 }
 
@@ -1015,7 +1028,7 @@ fn install_wasm(scope: &mut v8::PinScope) {
 
 /// The bytes the world may still take (none past its limit); None for a world without a limit.
 fn room_of(isolate: &mut v8::Isolate, w: &World) -> Option<usize> {
-    (w.memory_limit > 0).then(|| w.memory_limit.saturating_sub(memory_in_use(isolate, w.wasm_reserved)))
+    (w.memory_limit > 0).then(|| w.memory_limit.saturating_sub(family_in_use(isolate, w)))
 }
 
 /// prepare(bytes, validateOnly): a copy of the BufferSource's bytes made ready under the world's bounds (src/wasm.rs):
@@ -2547,16 +2560,29 @@ fn limit_stack(isolate: &mut v8::Isolate, stack_size: usize) {
     }
 }
 
-pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize) -> *mut Lfjs {
+pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize, family: *const c_void) -> *mut Lfjs {
+    let family = family as *const crate::memory::Family;
     if host.is_none() {
         return std::ptr::null_mut();
     }
     initialize();
     let mut params = v8::CreateParams::default();
     let mut buffers = None;
-    if memory_limit > 0 {
+    // Its family's memory (memory.rs): the world holds a reference of its own (lib.rs's World holds the other).
+    let family = (memory_limit > 0).then(|| {
+        if family.is_null() {
+            crate::memory::Family::new(memory_limit)
+        } else {
+            // SAFETY: a live Family of an Arc (the caller's World holds it): one more reference, given back on drop.
+            unsafe {
+                Arc::increment_strong_count(family);
+                Arc::from_raw(family)
+            }
+        }
+    });
+    if let Some(family) = &family {
         params = params.heap_limits(0, memory_limit);
-        let budget = Arc::new(Budget { limit: memory_limit, used: AtomicUsize::new(0), refused: Default::default() });
+        let budget = Arc::new(Budget { family: family.clone(), refused: Default::default() });
         buffers = Some(budget.clone());
         // SAFETY: the vtable's functions take the Budget the handle points to; its drop gives the Arc back.
         params = params.array_buffer_allocator(unsafe { v8::new_rust_allocator(Arc::into_raw(budget), &BUDGET_ALLOCATOR) });
@@ -2593,6 +2619,8 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         dead: false,
         heap_raised: false,
         buffers,
+        family,
+        published: std::cell::Cell::new(0),
         wasm_tracked: HashMap::new(),
         wasm_reserved: 0,
         wasm_next: 1,
@@ -2642,6 +2670,10 @@ pub unsafe fn lilyjs_free(js: *mut Lfjs) {
     let mut w = unsafe { Box::from_raw(js as *mut World) };
     let dom = w.dom;
     let realm_doms = std::mem::take(&mut w.realm_doms);
+    // What it published in its family goes with it (its ArrayBuffers are given back as V8 frees them).
+    if let Some(family) = &w.family {
+        family.publish(w.published.replace(0), 0);
+    }
     drop(w);
     if !dom.is_null() {
         unsafe { dom::lfdom_free(dom) };
@@ -2649,6 +2681,18 @@ pub unsafe fn lilyjs_free(js: *mut Lfjs) {
     for d in realm_doms {
         unsafe { dom::lfdom_free(d) };
     }
+}
+
+/// A site's grant raised the world's limit (memory.rs, which set its family's): its own checks and WebAssembly's
+/// bound follow; the heap grows to it when it reaches the limit it was made with (`near_heap_limit`). A world made
+/// without a limit stays without one.
+pub unsafe fn lilyjs_set_memory_limit(js: *mut Lfjs, memory_limit: usize) {
+    let w = unsafe { &mut *(js as *mut World) };
+    if w.memory_limit == 0 || memory_limit == 0 {
+        return;
+    }
+    w.memory_limit = memory_limit;
+    w.wasm_module_bound = wasm_module_bound(memory_limit);
 }
 
 pub unsafe fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32) {

@@ -47,6 +47,9 @@ pub const OPEN_EXTERNAL: &str = "open-external";
 pub const PLUGIN: &str = "plugin";
 pub const NODE: &str = "node";
 pub const FROGLET_NATIVE: &str = "froglet-native";
+/// The JS bridge's `scripts` (its memory.rs): `capability scripts memory=<size>`. Not one of this host's trust
+/// capabilities (`NAMES`): a resource, asked in a manifest and approved with it, declared to the bridge.
+pub const SCRIPTS: &str = "scripts";
 pub const NAMES: [&str; 10] = [FS, FS_READ, PTY, NODE, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL, PLUGIN, FROGLET_NATIVE];
 
 /// How much of the user's own folders a page's `fs` reaches (FrogLight's `--folder-access`), besides the folders granted
@@ -112,6 +115,11 @@ pub struct Grants {
     /// `key=value` members), `localNetwork` never among them (a manifest never grants the local network; FrogLight's
     /// `--net` does). None: not asked.
     pub net: Option<Vec<String>>,
+    /// The JS bridge's `scripts` as an approved manifest asks for it: the memory its page's world and workers may use
+    /// together (`capability scripts memory=384M`: the bridge's memory.rs takes at most 512 MB and never less than the
+    /// host's 64 MB), the size as written. Its iframes' worlds get the same line and no other capability
+    /// (`frame_lines`). None: not asked.
+    pub scripts_memory: Option<String>,
 }
 
 impl Grants {
@@ -222,6 +230,7 @@ impl Grants {
                         words[2..].iter().filter(|w| !w.split('=').next().unwrap_or("").eq_ignore_ascii_case("localNetwork")).cloned().collect()
                     });
                 }
+                SCRIPTS => g.scripts_memory = if off { None } else { scripts_memory(&words[2..]) },
                 _ => {}
             }
         }
@@ -269,6 +278,9 @@ impl Grants {
         if other.net.is_some() {
             self.net = other.net.clone();
         }
+        if other.scripts_memory.is_some() {
+            self.scripts_memory = other.scripts_memory.clone();
+        }
     }
 
     /// The names granted.
@@ -308,6 +320,10 @@ impl Grants {
                 .collect();
             out.push_str(&if words.is_empty() { "capability net\n".to_string() } else { format!("capability net {}\n", words.join(" ")) });
         }
+        // The scripts' memory as the manifest asked for it (the bridge brings it within its bounds).
+        if let Some(size) = &self.scripts_memory {
+            out.push_str(&format!("capability {SCRIPTS} memory={size}\n"));
+        }
         out
     }
 
@@ -346,8 +362,37 @@ impl Grants {
         if let Some(words) = &self.net {
             out.push(format!("reach the network: {}", if words.is_empty() { "any site (not this computer's network)".to_string() } else { words.join(", ") }));
         }
+        if let Some(size) = &self.scripts_memory {
+            out.push(format!("use up to {size} of memory for its scripts, its page and their workers together (512M at most)"));
+        }
         out
     }
+}
+
+/// What a `capability scripts` line asks: its `memory=<size>` word's size (digits, then K, M or G or nothing; the
+/// bridge reads it, memory.rs), None when it has none that reads so.
+fn scripts_memory(words: &[String]) -> Option<String> {
+    words.iter().find_map(|w| {
+        let (k, v) = w.split_once('=')?;
+        let digits = v.trim_end_matches(['K', 'M', 'G', 'k', 'm', 'g']);
+        let one_unit = v.len() <= digits.len() + 1;
+        (k.eq_ignore_ascii_case("memory") && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && one_unit).then(|| v.to_string())
+    })
+}
+
+/// The lines of a page's declaration (`bridge_lines`, `declared`'s) its iframes' worlds get: its `scripts` lines alone,
+/// so that an iframe's page (an opaque origin's among them) has the page's memory, never more, and no other capability
+/// (C3: an iframe inherits none).
+pub fn frame_lines(declaration: &str) -> String {
+    declaration
+        .split('\n')
+        .map(|raw| raw.split('#').next().unwrap_or("").trim().trim_end_matches(';').trim())
+        .filter(|line| {
+            let words = words(line);
+            words.first().map(String::as_str) == Some("capability") && words.get(1).map(String::as_str) == Some(SCRIPTS)
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
 
 /// The most a host's declaration holds (a manifest is a few lines; a megabyte is no declaration).
@@ -571,6 +616,38 @@ mod tests {
         assert!(!g.pty, "a comment asks nothing");
         let g = Grants::requested_by_manifest("capability net https://a.test\ncapability net off\n", &base).unwrap();
         assert_eq!(g.net, None);
+    }
+
+    /// A manifest's `capability scripts memory=<size>`: asked, told to the user, declared to the bridge rebuilt from its
+    /// size (which the bridge brings within its bounds); a word that is no size asks nothing. Its iframes' worlds get that
+    /// line alone (`frame_lines`), never the page's other capabilities.
+    #[test]
+    fn a_manifest_asks_for_its_scripts_memory_and_iframes_get_that_alone() {
+        let base = folder("scripts-memory");
+        let g = Grants::requested_by_manifest("capability scripts memory=384M\ncapability pty\n", &base).unwrap();
+        assert_eq!(g.scripts_memory.as_deref(), Some("384M"));
+        assert!(g.bridge_lines().ends_with("capability scripts memory=384M\n"), "{}", g.bridge_lines());
+        assert!(g.describe().iter().any(|d| d.contains("384M of memory for its scripts")), "{:?}", g.describe());
+        for no_size in ["memory=lots", "memory=1.5G", "memory=384MB", "memory=", "size=384M", ""] {
+            let g = Grants::requested_by_manifest(&format!("capability scripts {no_size}\n"), &base).unwrap();
+            assert_eq!(g.scripts_memory, None, "{no_size}");
+        }
+        let g = Grants::requested_by_manifest("capability scripts memory=384M\ncapability scripts off\n", &base).unwrap();
+        assert_eq!(g.scripts_memory, None);
+        let mut merged = Grants::parse_option("pty").unwrap();
+        merged.merge(&Grants::requested_by_manifest("capability scripts memory=1G\n", &base).unwrap());
+        assert_eq!(merged.scripts_memory.as_deref(), Some("1G"));
+        // The page's declaration, and what its iframes are declared.
+        let page = "capability pty\ncapability net *\ncapability storage app=x\ncapability scripts memory=384M\n";
+        assert_eq!(frame_lines(page), "capability scripts memory=384M\n");
+        assert_eq!(frame_lines("capability pty\ncapability net *\n"), "", "no grant: the host's limit");
+        // (Never storage, however it is declared: an iframe's world, an opaque origin's among them, has none.)
+        assert_eq!(frame_lines("capability storage\ncapability storage app=x quota=1\n"), "");
+        assert_eq!(frame_lines(r#"{"storage": {"memory": true}, "scripts": {"memory": 402653184}}"#), "", "JSON: no line, the host's limit");
+        assert_eq!(frame_lines("# capability scripts memory=1G\ncapability   scripts memory=2G ; \n"), "capability   scripts memory=2G\n");
+        // A host's own declaration (the C ABI's) passes it to the bridge as any of the bridge's capabilities.
+        let (_, bridge) = declared("capability scripts memory=384M\n").unwrap();
+        assert_eq!(frame_lines(&bridge), "capability scripts memory=384M\n");
     }
 
     /// `--folder-access`: `limited` adds nothing, `user` the user's folder (with `fs` granted then), once; anything else

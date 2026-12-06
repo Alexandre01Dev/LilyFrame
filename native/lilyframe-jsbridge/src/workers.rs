@@ -378,7 +378,10 @@ fn spawn(world: &World, realm: i32, options: &str) -> Result<String, String> {
         hub.live_workers.fetch_sub(1, Ordering::SeqCst);
         return refused("DataCloneError: a NUL in the worker's options".to_string());
     };
+    // Its memory is the page's: the same limit, and what it takes counts against it (memory.rs's Family), so that a
+    // page has no more by starting workers.
     let (memory_limit, stack_size) = world.limits.get();
+    let family = world.memory.borrow().clone();
     let link = Arc::new(Link::new(workers.requests.clone()));
     *link.source.lock().unwrap_or_else(|e| e.into_inner()) = source;
     let id = fresh_worker_id(&workers.children.borrow());
@@ -389,7 +392,7 @@ fn spawn(world: &World, realm: i32, options: &str) -> Result<String, String> {
     let spawned = std::thread::Builder::new()
         .name("lily-worker".to_string())
         .stack_size(THREAD_STACK)
-        .spawn(move || run(thread_link, thread_hub, prelude, clock, memory_limit, stack_size, port, label));
+        .spawn(move || run(thread_link, thread_hub, prelude, clock, (memory_limit, family), stack_size, port, label));
     match spawned {
         Ok(_) => {
             if tracing() {
@@ -455,7 +458,16 @@ fn call(js: *mut Lfjs, name: &std::ffi::CStr, arg: &str) -> Option<String> {
 
 /// The worker's thread: its world made, its scope started, its event loop run until it is stopped or closes itself.
 #[allow(clippy::too_many_arguments)]
-fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limit: usize, stack_size: usize, port: Option<u64>, label: String) {
+fn run(
+    link: Arc<Link>,
+    hub: Arc<Hub>,
+    prelude: CString,
+    clock: f64,
+    (memory_limit, family): (usize, Arc<crate::memory::Family>),
+    stack_size: usize,
+    port: Option<u64>,
+    label: String,
+) {
     let user = Arc::into_raw(link.clone()) as *mut c_void;
     let waker: Waker = {
         let l = link.clone();
@@ -463,6 +475,7 @@ fn run(link: Arc<Link>, hub: Arc<Hub>, prelude: CString, clock: f64, memory_limi
     };
     let setup = |w: &World| {
         *w.link.borrow_mut() = Some(link.clone());
+        *w.memory.borrow_mut() = family.clone();
         w.put_slot(Ports::shared(hub.clone()));
         hub.set_waker(w.id, Some(waker.clone()));
         w.slot::<Workers>().requests.set_waker(Some(waker.clone()));

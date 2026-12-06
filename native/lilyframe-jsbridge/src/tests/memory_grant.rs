@@ -1,0 +1,142 @@
+//! The memory a page's scripts may use (memory.rs): the host's 64 MB unless a site's grant raises it
+//! (`capability scripts memory=384M`, 512 MB at most), one limit for the page's world and its workers together.
+//!
+//! An allocation past the limit is refused. In QuickJS-ng the refusal is an out-of-memory error no `catch` takes: the
+//! script stops there, its world goes on (its next entry runs). V8's ArrayBuffers and WebAssembly memories get a
+//! RangeError instead. The tests see either as "refused".
+
+use super::*;
+
+/// The limit of the world's family (its own and its workers').
+fn limit(w: &World) -> usize {
+    crate::world::World::of(w.js).expect("a world").memory.borrow().limit()
+}
+
+/// What the world's family holds now.
+fn in_use(w: &World) -> usize {
+    crate::world::World::of(w.js).expect("a world").memory.borrow().in_use()
+}
+
+/// A page loaded in a world declared `caps`.
+fn page(caps: &str) -> World {
+    let w = World::granted(caps);
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.held = []; globalThis.said = []; globalThis.workers = []; 'ready'");
+    w
+}
+
+/// The page keeps an array of `mb` MB: "ok", or "refused" when the memory is not there.
+fn hold(w: &World, mb: u32) -> &'static str {
+    let code = format!("try {{ held.push(new Uint8Array({mb} * 1048576)); 'ok' }} catch (e) {{ 'refused' }}");
+    let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"test.js".as_ptr(), 0) };
+    unsafe { lfjs_run_jobs(w.js) };
+    if status == LFJS_OK && w.text() == "ok" {
+        return "ok";
+    }
+    assert!(status == LFJS_OK || w.error().contains("out of memory"), "{mb} MB: {}", w.error());
+    "refused"
+}
+
+/// A worker that keeps an array of `mb` MB as it starts, then says in `said` whether it holds it ('ok', 'refused').
+/// Its `onmessage` is set first: a script stopped by a refusal leaves its world answering.
+fn start_worker(w: &World, mb: u32) {
+    w.eval(&format!(
+        r#"{{ const wk = new Worker(URL.createObjectURL(new Blob([`
+          let kept;
+          onmessage = () => postMessage(kept ? 'ok' : 'refused');
+          try {{ kept = new Uint8Array({mb} * 1048576); kept[kept.length - 1] = 1; }} catch (e) {{}}`])));
+          wk.onmessage = (e) => said.push(e.data); wk.postMessage(0); workers.push(wk); }} 'started'"#
+    ));
+}
+
+#[test]
+fn without_a_grant_the_page_and_its_workers_have_the_hosts_64_mb() {
+    let w = page("");
+    assert_eq!(limit(&w), 64 << 20);
+    let loaded = in_use(&w);
+    assert_eq!(hold(&w, 80), "refused", "past the limit");
+    assert_eq!(hold(&w, 24), "ok", "the world goes on after a refusal");
+    let held = in_use(&w);
+    assert!(held >= loaded + (24 << 20), "the page's array is counted: {loaded} then {held}");
+    // A worker's array counts against the same 64 MB: the page holds 24, a worker's 48 more are refused, 16 are not.
+    start_worker(&w, 48);
+    pump_until(&w, "said.length === 1");
+    assert_eq!(w.eval("said[0]"), "refused", "a worker does not multiply the page's memory");
+    start_worker(&w, 16);
+    pump_until(&w, "said.length === 2");
+    assert_eq!(w.eval("said[1]"), "ok");
+    eprintln!(
+        "the page loaded: {} KB; with 24 MB held and two workers: {} KB",
+        loaded >> 10,
+        in_use(&w).saturating_sub(24 << 20).saturating_sub(16 << 20) >> 10
+    );
+}
+
+#[test]
+fn a_grant_raises_the_limit_of_the_page_and_of_its_workers() {
+    let w = page("capability scripts memory=384M");
+    assert_eq!(limit(&w), 384 << 20);
+    assert_eq!(hold(&w, 160), "ok", "more than the host's 64 MB");
+    // A worker of the page has the grant too (the .NET runtime's WebAssembly memory is of this order), counted with
+    // the page's: 160 + 192 fit in 384, another 64 do not.
+    start_worker(&w, 192);
+    pump_until(&w, "said.length === 1");
+    assert_eq!(w.eval("said[0]"), "ok");
+    start_worker(&w, 64);
+    pump_until(&w, "said.length === 2");
+    assert_eq!(w.eval("said[1]"), "refused");
+    // The same in JSON, as a host may declare it.
+    assert_eq!(limit(&page(r#"{"scripts": {"memory": 268435456}}"#)), 256 << 20);
+}
+
+#[test]
+fn a_grant_past_the_most_is_brought_down_and_a_grant_never_lowers_or_reads_what_is_no_size() {
+    assert_eq!(limit(&page("capability scripts memory=4G")), crate::memory::MAX_GRANTED);
+    assert_eq!(limit(&page(r#"{"scripts": {"memory": "2048M"}}"#)), 512 << 20);
+    let w = page("capability scripts memory=4G");
+    assert_eq!(hold(&w, 300), "ok", "512 MB granted");
+    assert_eq!(hold(&w, 300), "refused", "not 4 GB");
+    assert_eq!(limit(&page("capability scripts memory=16M")), 64 << 20, "the host's limit stands");
+    assert_eq!(limit(&page("capability scripts memory=lots")), 64 << 20, "no size: nothing granted");
+    assert_eq!(limit(&page("capability scripts")), 64 << 20);
+    // A world made without a limit (LFJS_MEMORY_MB=0) keeps none.
+    let w = World::with_memory(0);
+    let caps = "capability scripts memory=384M";
+    assert_eq!(unsafe { lfjs_set_capabilities(w.js, caps.as_ptr().cast(), caps.len()) }, 0);
+    assert_eq!(limit(&w), 0);
+}
+
+/// The grant is the host's declaration, made before the page runs: once the page ran, a declaration is too late and
+/// the limit stays.
+#[test]
+fn the_grant_is_the_hosts_declaration_before_the_page_runs() {
+    let w = page("");
+    assert_eq!(hold(&w, 80), "refused");
+    let caps = "capability scripts memory=384M";
+    assert_eq!(unsafe { lfjs_set_capabilities(w.js, caps.as_ptr().cast(), caps.len()) }, -2);
+    assert_eq!(limit(&w), 64 << 20);
+    assert_eq!(hold(&w, 80), "refused");
+}
+
+/// What the .NET runtime asks for as it starts in a worker: a WebAssembly memory of some 192 MB. Refused under the
+/// host's 64 MB, made under a grant of 384 MB (V8 only: QuickJS has no WebAssembly).
+#[cfg(feature = "v8")]
+#[test]
+fn a_worker_under_a_grant_makes_the_webassembly_memory_of_a_dotnet_runtime() {
+    let probe = |caps: &str| {
+        let w = page(caps);
+        w.eval(
+            r#"{ const wk = new Worker(URL.createObjectURL(new Blob([`
+              let said;
+              try { const m = new WebAssembly.Memory({ initial: 3072 }); new Uint8Array(m.buffer)[m.buffer.byteLength - 1] = 1; said = 'ok ' + m.buffer.byteLength; }
+              catch (e) { said = 'refused ' + e.name; }
+              onmessage = () => postMessage(said);`])));
+              wk.onmessage = (e) => said.push(e.data); wk.postMessage(0); workers.push(wk); } 'started'"#,
+        );
+        pump_until(&w, "said.length === 1");
+        w.eval("said[0]")
+    };
+    assert_eq!(probe("capability scripts memory=384M"), format!("ok {}", 3072 * 65536));
+    assert!(probe("").starts_with("refused"), "the host's 64 MB");
+}

@@ -1954,6 +1954,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // for a capture; without such a project, the world's own memory. Never the site's folder nor its manifest's word.
     let app = if approved { modules.project.as_ref().map(|p| p.to_string_lossy().into_owned()) } else { None };
     granted.push_str(&js::storage_line(app.as_deref(), capture.is_some()));
+    // What its iframes' worlds are declared: the page's scripts' memory alone (`capability scripts`), never more.
+    let frame_caps = lilyframe_host::grants::frame_lines(&granted);
     js::set_capabilities(granted);
     // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes). Made before the
     // window: the bridge loaded and its world started while the engine still makes the graphics device
@@ -2142,12 +2144,14 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
     view.motion_virtual_clock = capture.is_some();
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own), with
-    // nothing granted: an iframe inherits no capability from its page (C3, audit 2026-11-25).
+    // nothing granted: an iframe inherits no capability from its page (C3, audit 2026-11-25), but the memory the page's
+    // scripts were granted (`frame_caps`: an iframe's page has the page's, never more).
     // They share the page's ports (MessagePorts pass between the page and them in their messages).
     if args.scripts {
         let hub = world.as_ref().and_then(|w| w.port_hub());
+        let frame_caps = frame_caps.clone();
         view.worlds = Some(std::rc::Rc::new(move || {
-            js::JsBridge::in_port_hub("", hub).map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
+            js::JsBridge::in_port_hub(&frame_caps, hub).map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
         }));
     }
     // An Electron window's WebContentsViews' pages (lilyframe-host's view_pages.rs): each a page of its own drawn over
@@ -2155,11 +2159,13 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // the window's page's (granted the same), its iframes' worlds sharing its ports.
     let mut view_pages = electron_start.as_ref().map(|_| {
         let worlds: Option<lilyframe_host::view_pages::PageWorlds> = args.scripts.then(|| {
-            std::rc::Rc::new(|| {
+            let frame_caps = frame_caps.clone();
+            std::rc::Rc::new(move || {
                 let world = js::JsBridge::new()?;
                 let hub = world.port_hub();
+                let frame_caps = frame_caps.clone();
                 let frames: lilyframe_host::frames::Worlds = std::rc::Rc::new(move || {
-                    js::JsBridge::in_port_hub("", hub).map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
+                    js::JsBridge::in_port_hub(&frame_caps, hub).map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
                 });
                 Some((Box::new(world) as Box<dyn lilyframe_host::scripts::JsWorld>, Some(frames)))
             }) as lilyframe_host::view_pages::PageWorlds

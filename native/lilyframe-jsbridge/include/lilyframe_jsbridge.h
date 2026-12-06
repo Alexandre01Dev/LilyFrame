@@ -103,6 +103,9 @@ void lfjs_free(lfjs *js);
  * Each origin a folder under it (marked with its owner: a folder of another is refused); the quota is per origin
  * (512 MB by default), the origin being the address the host loaded, never chosen by the page. Not granted, or
  * malformed: the page's indexedDB.open throws SecurityError, as a browser's with storage blocked.
+ * scripts: "capability scripts memory=384M" ({"scripts": {"memory": <bytes>}}) raises the world's memory limit, which
+ * the world and all its workers share (src/memory.rs), up to 512 MB (a larger value is brought down to it and said on
+ * stderr); it never lowers the host's limit, and a world created without one keeps none.
  */
 int lfjs_set_capabilities(lfjs *js, const char *text, size_t length);
 /*

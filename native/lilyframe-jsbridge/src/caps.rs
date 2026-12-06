@@ -49,6 +49,8 @@
 //! capability net *
 //! capability storage   (memory only)
 //! capability storage app=VsCompiled quota=1073741824
+//! capability scripts memory=384M   the memory of the page's scripts and its workers together (memory.rs): the host's
+//!                      limit raised, never lowered, to 512 MB at most; {"scripts": {"memory": 402653184}}
 //! ```
 //!
 //! A manifest line is `capability <name> [<allow>...] [<key>=<value>...]`: its plain words are the `allow` list, its
