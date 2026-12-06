@@ -26,10 +26,7 @@ struct Open {
 /// The character data since the last markup given to the open element: a `style`'s or `script`'s text, a text node
 /// elsewhere, nothing outside the document element. `raw` is decoded first (CDATA sections come in `decoded`).
 fn flush(dom: &mut Dom, open: &[Open], decoded: &mut String, raw: &mut String) {
-    if !raw.is_empty() {
-        decoded.push_str(&decode(raw));
-        raw.clear();
-    }
+    decode_raw(decoded, raw);
     if decoded.is_empty() {
         return;
     }
@@ -41,6 +38,14 @@ fn flush(dom: &mut Dom, open: &[Open], decoded: &mut String, raw: &mut String) {
         dom.add(parent, text);
     }
     decoded.clear();
+}
+
+/// The character data read since the last markup (`raw`), its entities decoded, moved to `decoded`.
+fn decode_raw(decoded: &mut String, raw: &mut String) {
+    if !raw.is_empty() {
+        decoded.push_str(&decode(raw));
+        raw.clear();
+    }
 }
 
 /// Reads an XHTML page as XML.
@@ -64,10 +69,7 @@ pub fn parse(page: &str) -> Dom {
         i = lt;
         if b[i..].starts_with(b"<![CDATA[") {
             // Its text as written, entities and markup included.
-            if !raw.is_empty() {
-                decoded.push_str(&decode(&raw));
-                raw.clear();
-            }
+            decode_raw(&mut decoded, &mut raw);
             let end = find(&xml, "]]>", i + 9);
             decoded.push_str(&xml[i + 9..end.unwrap_or(n)]);
             i = end.map_or(n, |e| e + 3);
@@ -86,12 +88,7 @@ pub fn parse(page: &str) -> Dom {
         if b[i..].starts_with(b"<!") {
             flush(&mut dom, &open, &mut decoded, &mut raw);
             let end = declaration_end(b, i);
-            let declaration = &xml[i + 2..end];
-            if declaration.len() >= 7 && declaration.as_bytes()[..7].eq_ignore_ascii_case(b"doctype") {
-                let doctype = match declaration.find('[') {
-                    Some(subset) if subset >= 7 => &declaration[7..subset],
-                    _ => &declaration[7..],
-                };
+            if let Some(doctype) = doctype_of(&xml[i + 2..end]) {
                 dom[DOCUMENT].try_add_attr("#doctype", doctype.trim().to_string());
             }
             i = n.min(end + 1);
@@ -106,14 +103,7 @@ pub fn parse(page: &str) -> Dom {
             }
             .to_string();
             i = end.map_or(n, |e| e + 1);
-            if open.iter().any(|o| o.name == name) {
-                while open.len() > 1 && open.last().unwrap().name != name {
-                    open.pop();
-                }
-                if open.len() > 1 {
-                    open.pop();
-                }
-            }
+            close_element(&mut open, &name);
             continue;
         }
         if !xml[i + 1..].chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == ':') {
@@ -130,39 +120,68 @@ pub fn parse(page: &str) -> Dom {
         if self_closing {
             tag = &tag[..tag.len() - 1];
         }
-        let qualified = &tag[..tag.find(char::is_whitespace).unwrap_or(tag.len())];
-        let (parsed, _) = parse_tag(tag, true);
-        let parent = open.last().unwrap();
-        let mut scope = parent.prefixes.clone();
-        for (key, value) in &parsed.attributes {
-            if key == "xmlns" || key.starts_with("xmlns:") {
-                let prefix = if key == "xmlns" { String::new() } else { key[6..].to_string() };
-                Rc::make_mut(&mut scope).insert(prefix, value.clone());
-            }
-        }
-        let parent = parent.element;
-        let colon = qualified.find(':').filter(|&c| c > 0);
-        let local = colon.map_or(qualified, |c| &qualified[c + 1..]).lower_invariant();
-        let prefix = colon.map_or(String::new(), |c| qualified[..c].lower_invariant());
-        let space = scope.get(&prefix).cloned().unwrap_or_else(|| if colon.is_some() { prefix.clone() } else { String::new() });
-        let mut element = if space == XHTML_NAMESPACE || space == SVG_NAMESPACE || space == MATHML_NAMESPACE {
-            Element::new(&local)
-        } else {
-            Element { tag: format!("{{{space}}}{local}"), local: Some(local.clone()), namespace: Some(space.clone()), ..Default::default() }
-        };
-        element.attributes = parsed.attributes;
-        if matches!(element.tag.as_str(), "style" | "script") {
-            element.text = Some(String::new());
-        }
-        let id = dom.create(element);
-        dom.add(crate::html::parent_for(&dom, parent), id);
-        // An HTML void element left open (<br>, not <br/>) closes itself, as the HTML reader closes it.
-        if !self_closing && !(space == XHTML_NAMESPACE && VOID.contains(&local.as_str())) {
-            open.push(Open { element: id, name: qualified.to_string(), prefixes: scope });
-        }
+        start_element(&mut dom, &mut open, tag, self_closing);
     }
     flush(&mut dom, &open, &mut decoded, &mut raw);
     dom
+}
+
+/// A start tag's element (`tag` without its `<`, `>` and `/>`), in the namespace its prefix or `xmlns` gives, added to
+/// the open element and left open unless `self_closing` or an HTML void element.
+fn start_element(dom: &mut Dom, open: &mut Vec<Open>, tag: &str, self_closing: bool) {
+    let qualified = &tag[..tag.find(char::is_whitespace).unwrap_or(tag.len())];
+    let (parsed, _) = parse_tag(tag, true);
+    let parent = open.last().unwrap();
+    let mut scope = parent.prefixes.clone();
+    for (key, value) in &parsed.attributes {
+        if key == "xmlns" || key.starts_with("xmlns:") {
+            let prefix = if key == "xmlns" { String::new() } else { key[6..].to_string() };
+            Rc::make_mut(&mut scope).insert(prefix, value.clone());
+        }
+    }
+    let parent = parent.element;
+    let colon = qualified.find(':').filter(|&c| c > 0);
+    let local = colon.map_or(qualified, |c| &qualified[c + 1..]).lower_invariant();
+    let prefix = colon.map_or(String::new(), |c| qualified[..c].lower_invariant());
+    let space = scope.get(&prefix).cloned().unwrap_or_else(|| if colon.is_some() { prefix.clone() } else { String::new() });
+    let mut element = if space == XHTML_NAMESPACE || space == SVG_NAMESPACE || space == MATHML_NAMESPACE {
+        Element::new(&local)
+    } else {
+        Element { tag: format!("{{{space}}}{local}"), local: Some(local.clone()), namespace: Some(space.clone()), ..Default::default() }
+    };
+    element.attributes = parsed.attributes;
+    if matches!(element.tag.as_str(), "style" | "script") {
+        element.text = Some(String::new());
+    }
+    let id = dom.create(element);
+    dom.add(crate::html::parent_for(dom, parent), id);
+    // An HTML void element left open (<br>, not <br/>) closes itself, as the HTML reader closes it.
+    if !self_closing && !(space == XHTML_NAMESPACE && VOID.contains(&local.as_str())) {
+        open.push(Open { element: id, name: qualified.to_string(), prefixes: scope });
+    }
+}
+
+/// An end tag: the open elements closed up to the one it names, if one is open.
+fn close_element(open: &mut Vec<Open>, name: &str) {
+    if open.iter().any(|o| o.name == name) {
+        while open.len() > 1 && open.last().unwrap().name != name {
+            open.pop();
+        }
+        if open.len() > 1 {
+            open.pop();
+        }
+    }
+}
+
+/// A declaration's (between `<!` and `>`) doctype, its internal subset left out; None for another declaration.
+fn doctype_of(declaration: &str) -> Option<&str> {
+    if declaration.len() < 7 || !declaration.as_bytes()[..7].eq_ignore_ascii_case(b"doctype") {
+        return None;
+    }
+    Some(match declaration.find('[') {
+        Some(subset) if subset >= 7 => &declaration[7..subset],
+        _ => &declaration[7..],
+    })
 }
 
 fn find(text: &str, what: &str, from: usize) -> Option<usize> {
