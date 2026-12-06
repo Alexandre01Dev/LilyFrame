@@ -7,11 +7,31 @@ use lilyframe_compiler::record::{node_section, read_nodes};
 use lilyframe_compiler::site::{compile_site, desktop_options, viewport_root};
 use std::collections::BTreeMap;
 
+/// Per property tag, how many nodes differ and where first (four places at most).
+type ByTag = BTreeMap<u16, (usize, Vec<String>)>;
+
+/// A node's properties here (`x`) and there (`y`) compared, each tag whose property differs counted (at `place`).
+fn count_differences(by_tag: &mut ByTag, x: &[(u16, Vec<u8>)], y: &[(u16, Vec<u8>)], place: impl Fn() -> String) {
+    let mut tags: Vec<u16> = x.iter().chain(y.iter()).map(|p| p.0).collect();
+    tags.sort();
+    tags.dedup();
+    for tag in tags {
+        let (u, v) = (x.iter().find(|p| p.0 == tag), y.iter().find(|p| p.0 == tag));
+        if u != v {
+            let e = by_tag.entry(tag).or_default();
+            e.0 += 1;
+            if e.1.len() < 4 {
+                e.1.push(place());
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let folder = &args[0];
     let filter = args.get(1);
-    let mut by_tag: BTreeMap<u16, (usize, Vec<String>)> = BTreeMap::new();
+    let mut by_tag: ByTag = BTreeMap::new();
     let mut pages = 0;
     let mut structure = 0;
     let mut entries: Vec<_> = std::fs::read_dir(folder).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
@@ -41,19 +61,7 @@ fn main() {
                     by_tag.entry(0).or_default().0 += 1;
                     continue;
                 }
-                let mut tags: Vec<u16> = x.iter().chain(y.iter()).map(|p| p.0).collect();
-                tags.sort();
-                tags.dedup();
-                for tag in tags {
-                    let (u, v) = (x.iter().find(|p| p.0 == tag), y.iter().find(|p| p.0 == tag));
-                    if u != v {
-                        let e = by_tag.entry(tag).or_default();
-                        e.0 += 1;
-                        if e.1.len() < 4 {
-                            e.1.push(format!("{name} @{width} node {k}"));
-                        }
-                    }
-                }
+                count_differences(&mut by_tag, x, y, || format!("{name} @{width} node {k}"));
             }
         }
     }

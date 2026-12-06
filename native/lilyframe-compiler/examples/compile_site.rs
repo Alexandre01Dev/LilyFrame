@@ -132,74 +132,104 @@ fn text_of(props: &[(u16, Vec<u8>)], tag: u16) -> String {
     props.iter().find(|p| p.0 == tag).map(|p| String::from_utf8_lossy(&p.1).into_owned()).unwrap_or_default()
 }
 
-fn main() {
+/// The command line.
+struct Args {
+    site: String,
+    page: String,
+    width: f64,
+    height: f64,
+    oracle: Option<String>,
+    out: Option<String>,
+    show: usize,
+    resize: Option<(f64, f64)>,
+    with_states: bool,
+    /// --state-budget <steps>|unlimited: more matching for the state sections than a host gives (this tool is offline).
+    state_budget: Option<Option<u64>>,
+    like_csharp: bool,
+    restructure: bool,
+}
+
+/// `WxH` as two numbers.
+fn size_of(text: &str) -> (f64, f64) {
+    let (w, h) = text.split_once('x').unwrap();
+    (w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap())
+}
+
+fn parse_args() -> Args {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut site = None;
-    let mut page = "index.html".to_string();
-    let (mut width, mut height) = (1000.0, 1000.0);
-    let mut oracle = None;
-    let mut out = None;
-    let mut show = 12usize;
-    let mut resize = None;
-    let mut with_states = true;
-    // --state-budget <steps>|unlimited: more matching for the state sections than a host gives (this tool is offline).
-    let mut state_budget: Option<Option<u64>> = None;
-    let mut like_csharp = false;
-    let mut restructure = false;
+    let mut a = Args {
+        site: String::new(),
+        page: "index.html".to_string(),
+        width: 1000.0,
+        height: 1000.0,
+        oracle: None,
+        out: None,
+        show: 12,
+        resize: None,
+        with_states: true,
+        state_budget: None,
+        like_csharp: false,
+        restructure: false,
+    };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--page" => {
-                page = args[i + 1].clone();
+                a.page = args[i + 1].clone();
                 i += 1;
             }
             "--size" => {
-                let (w, h) = args[i + 1].split_once('x').unwrap();
-                (width, height) = (w.parse().unwrap(), h.parse().unwrap());
+                (a.width, a.height) = size_of(&args[i + 1]);
                 i += 1;
             }
             "--oracle" => {
-                oracle = Some(args[i + 1].clone());
+                a.oracle = Some(args[i + 1].clone());
                 i += 1;
             }
             "--out" => {
-                out = Some(args[i + 1].clone());
+                a.out = Some(args[i + 1].clone());
                 i += 1;
             }
             "--show" => {
-                show = args[i + 1].parse().unwrap();
+                a.show = args[i + 1].parse().unwrap();
                 i += 1;
             }
-            "--no-states" => with_states = false,
+            "--no-states" => a.with_states = false,
             "--state-budget" => {
-                state_budget = Some(match args[i + 1].as_str() {
+                a.state_budget = Some(match args[i + 1].as_str() {
                     "unlimited" => None,
                     steps => Some(steps.replace('_', "").parse().expect("--state-budget <steps>|unlimited")),
                 });
                 i += 1;
             }
-            "--like-csharp" => like_csharp = true,
-            "--restructure" => restructure = true,
+            "--like-csharp" => a.like_csharp = true,
+            "--restructure" => a.restructure = true,
             "--resize" => {
-                let (w, h) = args[i + 1].split_once('x').unwrap();
-                resize = Some((w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap()));
+                a.resize = Some(size_of(&args[i + 1]));
                 i += 1;
             }
             other => site = Some(other.to_string()),
         }
         i += 1;
     }
-    let site = site.expect("a site folder");
+    a.site = site.expect("a site folder");
+    a
+}
+
+fn main() {
+    let args = parse_args();
+    let (site, page, width, height) = (&args.site, &args.page, args.width, args.height);
     let options = desktop_options(width, height);
     // Without the engine, no character a face lacks is drawn from a fallback font: every text the C# splits into runs
     // (fx-media-queries' " ▾", in Cambria Math as in Edge) is one text here, and the records differ for that alone.
-    if options.font_fallback.is_none() && oracle.is_some() {
+    if options.font_fallback.is_none() && args.oracle.is_some() {
         eprintln!("warning: no per-character font fallback (set FROG_ENGINE to an Engine.dll, LilyFrameDesktop's): texts the C# splits into runs differ");
     }
     let clock = Instant::now();
-    let mut compiled = compile_site(&site, &page, options).expect("the page");
+    let mut compiled = compile_site(site, page, options).expect("the page");
     let elapsed = clock.elapsed();
-    if like_csharp {
+    if args.like_csharp {
         for node in &mut compiled.tree.nodes {
             node.no_pointer = false;
         }
@@ -210,19 +240,44 @@ fn main() {
     };
     let ours = node_section(&compiled.tree, root);
     println!("{site}: {} nodes in {:.1} ms, {} unsupported, {} warnings", i32::from_le_bytes(ours[0..4].try_into().unwrap()), elapsed.as_secs_f64() * 1000.0, compiled.unsupported.len(), compiled.warnings.len());
-    if let Some(path) = &out {
+    if let Some(path) = &args.out {
         std::fs::write(path, &ours).unwrap();
     }
     let clock = Instant::now();
     let breaks = compiled.media_breaks(height, 200.0, 3840.0);
     println!("media breaks: {} in {:.1} ms", breaks.len(), clock.elapsed().as_secs_f64() * 1000.0);
+    let states = states_of(&args, &mut compiled, root);
+    // The page back at rest after its states: its records as compiled.
+    if node_section(&compiled.tree, root) != ours {
+        println!("  the page did not come back to rest after its states");
+    }
+    if let Some(size) = args.resize {
+        check_resize(&args, &mut compiled, root, &ours, size);
+    }
+    let Some(oracle) = &args.oracle else { return };
+    let bundle = std::fs::read(oracle).expect("the oracle bundle");
+    compare_states(&states, &bundle, args.show);
+    let theirs = section(&bundle, b"NODE").expect("a NODE section");
+    if theirs == ours.as_slice() {
+        println!("NODE identical to the C# bundle ({} bytes)", ours.len());
+        return;
+    }
+    compare_nodes(&ours, theirs, args.show);
+    for reason in compiled.unsupported.iter().take(10) {
+        println!("  unsupported: {reason}");
+    }
+}
+
+/// The page's state sections (none with --no-states), timed and reported.
+fn states_of(args: &Args, compiled: &mut lilyframe_compiler::compiler::CompiledPage, root: lilyframe_compiler::node::NodeId) -> StateSections {
+    let (width, height) = (args.width, args.height);
     let clock = Instant::now();
-    let states = match (with_states, state_budget) {
+    let states = match (args.with_states, args.state_budget) {
         (false, _) => StateSections::default(),
-        (true, None) => state_sections(&mut compiled, root, width, height),
+        (true, None) => state_sections(compiled, root, width, height),
         (true, Some(budget)) => {
             println!("states: --state-budget {}", budget.map_or("unlimited".to_string(), |b| b.to_string()));
-            state_sections_offline(&mut compiled, root, width, height, budget)
+            state_sections_offline(compiled, root, width, height, budget)
         }
     };
     if let Some(why) = &states.refusal {
@@ -239,46 +294,41 @@ fn main() {
         states_time.as_secs_f64() * 1000.0,
         compiled.unapplied()
     );
-    // The page back at rest after its states: its records as compiled.
+    states
+}
+
+/// --resize: the page resized in place to `(w, h)` against the page compiled at that size, then resized back.
+fn check_resize(args: &Args, compiled: &mut lilyframe_compiler::compiler::CompiledPage, root: lilyframe_compiler::node::NodeId, ours: &[u8], (w, h): (f64, f64)) {
+    compiled.set_restructures(args.restructure);
+    let clock = Instant::now();
+    let (count, _) = compiled.resize(w, h);
+    let elapsed = clock.elapsed();
+    let resized = node_section(&compiled.tree, root);
+    let mut direct = compile_site(&args.site, &args.page, desktop_options(w, h)).expect("the page");
+    let direct_root = viewport_root(&mut direct).expect("compiled");
+    let fresh = node_section(&direct.tree, direct_root);
+    let (a, b) = (nodes(&resized), nodes(&fresh));
+    let differing: Vec<usize> = (0..a.len().min(b.len())).filter(|&k| a[k] != b[k]).collect();
+    println!(
+        "resized to {w}x{h}: {count} nodes restyled in {:.1} ms; against the page compiled at that size: {} nodes here, {} there, {} differ ({} boxes a resize does not add or remove)",
+        elapsed.as_secs_f64() * 1000.0,
+        a.len(),
+        b.len(),
+        differing.len(),
+        compiled.unapplied()
+    );
+    for line in lilyframe_compiler::record::describe_differences(&resized, &fresh, args.show) {
+        println!("  {line}");
+    }
+    compiled.resize(args.width, args.height);
     if node_section(&compiled.tree, root) != ours {
-        println!("  the page did not come back to rest after its states");
+        println!("  the page did not come back as compiled after resizing back");
     }
-    if let Some((w, h)) = resize {
-        compiled.set_restructures(restructure);
-        let clock = Instant::now();
-        let (count, _) = compiled.resize(w, h);
-        let elapsed = clock.elapsed();
-        let resized = node_section(&compiled.tree, root);
-        let mut direct = compile_site(&site, &page, desktop_options(w, h)).expect("the page");
-        let direct_root = viewport_root(&mut direct).expect("compiled");
-        let fresh = node_section(&direct.tree, direct_root);
-        let (a, b) = (nodes(&resized), nodes(&fresh));
-        let differing: Vec<usize> = (0..a.len().min(b.len())).filter(|&k| a[k] != b[k]).collect();
-        println!(
-            "resized to {w}x{h}: {count} nodes restyled in {:.1} ms; against the page compiled at that size: {} nodes here, {} there, {} differ ({} boxes a resize does not add or remove)",
-            elapsed.as_secs_f64() * 1000.0,
-            a.len(),
-            b.len(),
-            differing.len(),
-            compiled.unapplied()
-        );
-        for line in lilyframe_compiler::record::describe_differences(&resized, &fresh, show) {
-            println!("  {line}");
-        }
-        compiled.resize(width, height);
-        if node_section(&compiled.tree, root) != ours {
-            println!("  the page did not come back as compiled after resizing back");
-        }
-    }
-    let Some(oracle) = oracle else { return };
-    let bundle = std::fs::read(&oracle).expect("the oracle bundle");
-    compare_states(&states, &bundle, show);
-    let theirs = section(&bundle, b"NODE").expect("a NODE section");
-    if theirs == ours.as_slice() {
-        println!("NODE identical to the C# bundle ({} bytes)", ours.len());
-        return;
-    }
-    let (a, b) = (nodes(&ours), nodes(theirs));
+}
+
+/// The NODE sections compared node by node, the first `show` differences described.
+fn compare_nodes(ours: &[u8], theirs: &[u8], show: usize) {
+    let (a, b) = (nodes(ours), nodes(theirs));
     println!("NODE differs: {} nodes here, {} in C#", a.len(), b.len());
     let mut shown = 0;
     let mut differing = 0;
@@ -295,48 +345,55 @@ fn main() {
             continue;
         }
         shown += 1;
-        let name = format!("{} '{}'", text_of(&y.1, prop::NAME), text_of(&y.1, prop::TEXT).chars().take(30).collect::<String>());
-        if x.0 != y.0 {
-            println!("  node {k} {name}: parent {} here, {} in C#", x.0, y.0);
-        }
-        let tags: Vec<u16> = x.1.iter().map(|p| p.0).collect();
-        let their_tags: Vec<u16> = y.1.iter().map(|p| p.0).collect();
-        if tags != their_tags {
-            println!("  node {k} {name}: props {:?} here, {:?} in C#", tags.iter().map(|&t| prop_name(t)).collect::<Vec<_>>(), their_tags.iter().map(|&t| prop_name(t)).collect::<Vec<_>>());
-        }
-        for (p, q) in x.1.iter().zip(y.1.iter()) {
-            if p.0 != q.0 || p.1 == q.1 {
-                continue;
-            }
-            if p.0 == prop::STYLE && p.1.len() == q.1.len() {
-                let mut fields: Vec<&str> = Vec::new();
-                for j in 0..p.1.len() {
-                    if p.1[j] != q.1[j] {
-                        let f = field_at(j);
-                        if !fields.contains(&f) {
-                            fields.push(f);
-                        }
-                    }
-                }
-                let detail: Vec<String> = fields
-                    .iter()
-                    .map(|f| {
-                        let at = STYLE_FIELDS.iter().position(|x| x.0 == *f).unwrap();
-                        let start = STYLE_FIELDS[at].1;
-                        let end = STYLE_FIELDS.get(at + 1).map_or(p.1.len(), |n| n.1);
-                        format!("{f} {:02x?} vs {:02x?}", &p.1[start..end], &q.1[start..end])
-                    })
-                    .collect();
-                println!("  node {k} {name}: style {}", detail.join("; "));
-            } else {
-                println!("  node {k} {name}: {} {:?} here, {:?} in C#", prop_name(p.0), String::from_utf8_lossy(&p.1), String::from_utf8_lossy(&q.1));
-            }
-        }
+        describe_node(k, x, y);
     }
     println!("{differing} nodes differ");
-    for reason in compiled.unsupported.iter().take(10) {
-        println!("  unsupported: {reason}");
+}
+
+/// How node `k` differs from the C#'s: its parent, its properties' tags, each property's value (a style's fields).
+fn describe_node(k: usize, x: &(i32, Vec<(u16, Vec<u8>)>), y: &(i32, Vec<(u16, Vec<u8>)>)) {
+    let name = format!("{} '{}'", text_of(&y.1, prop::NAME), text_of(&y.1, prop::TEXT).chars().take(30).collect::<String>());
+    if x.0 != y.0 {
+        println!("  node {k} {name}: parent {} here, {} in C#", x.0, y.0);
     }
+    let tags: Vec<u16> = x.1.iter().map(|p| p.0).collect();
+    let their_tags: Vec<u16> = y.1.iter().map(|p| p.0).collect();
+    if tags != their_tags {
+        println!("  node {k} {name}: props {:?} here, {:?} in C#", tags.iter().map(|&t| prop_name(t)).collect::<Vec<_>>(), their_tags.iter().map(|&t| prop_name(t)).collect::<Vec<_>>());
+    }
+    for (p, q) in x.1.iter().zip(y.1.iter()) {
+        if p.0 != q.0 || p.1 == q.1 {
+            continue;
+        }
+        if p.0 == prop::STYLE && p.1.len() == q.1.len() {
+            println!("  node {k} {name}: style {}", style_differences(&p.1, &q.1));
+        } else {
+            println!("  node {k} {name}: {} {:?} here, {:?} in C#", prop_name(p.0), String::from_utf8_lossy(&p.1), String::from_utf8_lossy(&q.1));
+        }
+    }
+}
+
+/// The style fields two style records of one length differ in, each with both values.
+fn style_differences(p: &[u8], q: &[u8]) -> String {
+    let mut fields: Vec<&str> = Vec::new();
+    for j in 0..p.len() {
+        if p[j] != q[j] {
+            let f = field_at(j);
+            if !fields.contains(&f) {
+                fields.push(f);
+            }
+        }
+    }
+    let detail: Vec<String> = fields
+        .iter()
+        .map(|f| {
+            let at = STYLE_FIELDS.iter().position(|x| x.0 == *f).unwrap();
+            let start = STYLE_FIELDS[at].1;
+            let end = STYLE_FIELDS.get(at + 1).map_or(p.len(), |n| n.1);
+            format!("{f} {:02x?} vs {:02x?}", &p[start..end], &q[start..end])
+        })
+        .collect();
+    detail.join("; ")
 }
 
 /// A delta's entries: each node's place and record.
@@ -381,51 +438,70 @@ fn compare_states(ours: &StateSections, bundle: &[u8], show: usize) {
     match section(bundle, b"STAT") {
         None => println!("no STAT section in the C# bundle"),
         Some(theirs) if theirs == ours.stat().as_slice() => println!("STAT identical to the C# bundle ({} bytes)", theirs.len()),
-        Some(theirs) => {
-            let mut at = 0;
-            let count = i32::from_le_bytes(theirs[0..4].try_into().unwrap()) as usize;
-            at += 4;
-            let deltas: Vec<Vec<(i32, Vec<u8>)>> = (0..count).map(|_| read_delta(theirs, &mut at)).collect();
-            let mut maps = Vec::new();
-            for _ in 0..4 {
-                let n = i32::from_le_bytes(theirs[at..at + 4].try_into().unwrap()) as usize;
-                at += 4;
-                maps.push((0..n).map(|k| i32::from_le_bytes(theirs[at + 4 * k..at + 4 * k + 4].try_into().unwrap())).collect::<Vec<i32>>());
-                at += 4 * n;
-            }
-            println!("STAT differs: {} deltas here, {} in C#", ours.deltas.len(), deltas.len());
-            let mine: Vec<Vec<(i32, Vec<u8>)>> = ours.deltas.iter().map(|d| read_delta(d, &mut 0)).collect();
-            let mut shown = 0;
-            for (name, map, theirs_map) in [("hover", &ours.hover, &maps[0]), ("active", &ours.active, &maps[1]), ("focus-visible", &ours.focus_visible, &maps[2]), ("focus", &ours.focus_hidden, &maps[3])] {
-                if map.len() != theirs_map.len() {
-                    println!("  {name}: {} nodes here, {} in C#", map.len(), theirs_map.len());
-                    continue;
-                }
-                for (k, (&x, &y)) in map.iter().zip(theirs_map.iter()).enumerate() {
-                    let a = (x >= 0).then(|| &mine[x as usize]);
-                    let b = (y >= 0).then(|| &deltas[y as usize]);
-                    if a == b {
-                        continue;
-                    }
-                    shown += 1;
-                    if shown > show {
-                        continue;
-                    }
-                    match (a, b) {
-                        (Some(a), Some(b)) => describe(&format!("{name} {k}"), a, b),
-                        (None, Some(b)) => println!("    {name} {k}: none here, {} nodes in C# {:?}", b.len(), b.iter().map(|e| e.0).collect::<Vec<_>>()),
-                        (Some(a), None) => println!("    {name} {k}: {} nodes here {:?}, none in C#", a.len(), a.iter().map(|e| e.0).collect::<Vec<_>>()),
-                        _ => {}
-                    }
-                }
-            }
-            println!("  {shown} states differ");
-        }
+        Some(theirs) => compare_stat(ours, theirs, show),
     }
     let Some(theirs) = section(bundle, b"MDIA") else {
         println!("no MDIA section in the C# bundle");
         return;
     };
+    compare_media(ours, theirs, show);
+}
+
+/// A STAT section's deltas and its four maps (hover, active, focus-visible, focus) from state to delta.
+#[allow(clippy::type_complexity)]
+fn read_stat(theirs: &[u8]) -> (Vec<Vec<(i32, Vec<u8>)>>, Vec<Vec<i32>>) {
+    let mut at = 0;
+    let count = i32::from_le_bytes(theirs[0..4].try_into().unwrap()) as usize;
+    at += 4;
+    let deltas: Vec<Vec<(i32, Vec<u8>)>> = (0..count).map(|_| read_delta(theirs, &mut at)).collect();
+    let mut maps = Vec::new();
+    for _ in 0..4 {
+        let n = i32::from_le_bytes(theirs[at..at + 4].try_into().unwrap()) as usize;
+        at += 4;
+        maps.push((0..n).map(|k| i32::from_le_bytes(theirs[at + 4 * k..at + 4 * k + 4].try_into().unwrap())).collect::<Vec<i32>>());
+        at += 4 * n;
+    }
+    (deltas, maps)
+}
+
+/// The state deltas compared with a differing STAT section's, state by state, the first `show` differences described.
+fn compare_stat(ours: &StateSections, theirs: &[u8], show: usize) {
+    let (deltas, maps) = read_stat(theirs);
+    println!("STAT differs: {} deltas here, {} in C#", ours.deltas.len(), deltas.len());
+    let mine: Vec<Vec<(i32, Vec<u8>)>> = ours.deltas.iter().map(|d| read_delta(d, &mut 0)).collect();
+    let mut shown = 0;
+    for (name, map, theirs_map) in [("hover", &ours.hover, &maps[0]), ("active", &ours.active, &maps[1]), ("focus-visible", &ours.focus_visible, &maps[2]), ("focus", &ours.focus_hidden, &maps[3])] {
+        if map.len() != theirs_map.len() {
+            println!("  {name}: {} nodes here, {} in C#", map.len(), theirs_map.len());
+            continue;
+        }
+        for (k, (&x, &y)) in map.iter().zip(theirs_map.iter()).enumerate() {
+            let a = (x >= 0).then(|| &mine[x as usize]);
+            let b = (y >= 0).then(|| &deltas[y as usize]);
+            if a == b {
+                continue;
+            }
+            shown += 1;
+            if shown <= show {
+                describe_state(&format!("{name} {k}"), a, b);
+            }
+        }
+    }
+    println!("  {shown} states differ");
+}
+
+/// How a state's delta here (`a`) differs from the C#'s (`b`), either of them none.
+fn describe_state(name: &str, a: Option<&Vec<(i32, Vec<u8>)>>, b: Option<&Vec<(i32, Vec<u8>)>>) {
+    match (a, b) {
+        (Some(a), Some(b)) => describe(name, a, b),
+        (None, Some(b)) => println!("    {name}: none here, {} nodes in C# {:?}", b.len(), b.iter().map(|e| e.0).collect::<Vec<_>>()),
+        (Some(a), None) => println!("    {name}: {} nodes here {:?}, none in C#", a.len(), a.iter().map(|e| e.0).collect::<Vec<_>>()),
+        _ => {}
+    }
+}
+
+/// The media ranges compared with an MDIA section's (unpacked), the first `show` described.
+fn compare_media(ours: &StateSections, theirs: &[u8], show: usize) {
     let count = i32::from_le_bytes(theirs[0..4].try_into().unwrap()) as usize;
     let mut at = 4;
     let mut ranges = Vec::new();

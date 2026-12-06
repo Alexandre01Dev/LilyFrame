@@ -175,6 +175,23 @@ fn offset(v: u32) -> Option<usize> {
     (v <= i32::MAX as u32).then_some(v as usize)
 }
 
+/// The cmap's Windows Unicode subtables: the last full-repertoire format 12 one and the last BMP format 4 one (0 for
+/// none).
+fn unicode_subtables(r: &Reader, cmap: usize) -> Option<(usize, usize)> {
+    let (mut cmap12, mut cmap4) = (0, 0);
+    for i in 0..r.u16(cmap + 2)? as usize {
+        let record = cmap + 4 + 8 * i;
+        let subtable = cmap + offset(r.u32(record + 4)?)?;
+        let (platform, encoding, format) = (r.u16(record)?, r.u16(record + 2)?, r.u16(subtable)?);
+        if platform == 3 && encoding == 10 && format == 12 {
+            cmap12 = subtable;
+        } else if platform == 3 && encoding == 1 && format == 4 {
+            cmap4 = subtable;
+        }
+    }
+    Some((cmap12, cmap4))
+}
+
 impl MathFont {
     fn parse(data: Vec<u8>, face: usize) -> Option<MathFont> {
         let r = Reader(&data);
@@ -203,18 +220,7 @@ impl MathFont {
         let glyph_count = r.u16(table(b"maxp")? + 4)?;
         let number_of_h_metrics = r.u16(table(b"hhea")? + 34)?;
         let (loca, glyf, hmtx) = (table(b"loca")?, table(b"glyf")?, table(b"hmtx")?);
-        let cmap = table(b"cmap")?;
-        let (mut cmap12, mut cmap4) = (0, 0);
-        for i in 0..r.u16(cmap + 2)? as usize {
-            let record = cmap + 4 + 8 * i;
-            let subtable = cmap + offset(r.u32(record + 4)?)?;
-            let (platform, encoding, format) = (r.u16(record)?, r.u16(record + 2)?, r.u16(subtable)?);
-            if platform == 3 && encoding == 10 && format == 12 {
-                cmap12 = subtable;
-            } else if platform == 3 && encoding == 1 && format == 4 {
-                cmap4 = subtable;
-            }
-        }
+        let (cmap12, cmap4) = unicode_subtables(&r, table(b"cmap")?)?;
         // MATH: its constants (four integers, then value records, then the degree's raise), its glyph info.
         let constants_at = math + r.u16(math + 4)? as usize;
         let glyph_info = math + r.u16(math + 6)? as usize;
@@ -296,46 +302,58 @@ impl MathFont {
     }
 
     fn glyph_of(&self, codepoint: i64) -> Option<u32> {
-        let r = self.r();
         if self.cmap12 != 0 {
-            let groups = r.u32(self.cmap12 + 12)? as i64;
-            let (mut low, mut high) = (0i64, groups - 1);
-            while low <= high {
-                let middle = (low + high) / 2;
-                let group = self.cmap12 + 16 + 12 * middle as usize;
-                let (start, end) = (r.u32(group)? as i64, r.u32(group + 4)? as i64);
-                if codepoint < start {
-                    high = middle - 1;
-                } else if codepoint > end {
-                    low = middle + 1;
-                } else {
-                    return Some((r.u32(group + 8)? as i64 + codepoint - start) as u32);
-                }
-            }
-            return Some(0);
+            return self.cmap12_glyph(codepoint);
         }
         if self.cmap4 != 0 && codepoint <= 0xFFFF {
-            let segments = (r.u16(self.cmap4 + 6)? / 2) as usize;
-            let ends = self.cmap4 + 14;
-            let starts = ends + 2 * segments + 2;
-            let deltas = starts + 2 * segments;
-            let ranges = deltas + 2 * segments;
-            for i in 0..segments {
-                if codepoint > r.u16(ends + 2 * i)? {
-                    continue;
-                }
-                let start = r.u16(starts + 2 * i)?;
-                if codepoint < start {
-                    return Some(0);
-                }
-                let range = r.u16(ranges + 2 * i)? as usize;
-                let delta = r.i16(deltas + 2 * i)? as i64;
-                if range == 0 {
-                    return Some(((codepoint + delta) & 0xFFFF) as u32);
-                }
-                let glyph = r.u16(ranges + 2 * i + range + 2 * (codepoint - start) as usize)?;
-                return Some(if glyph == 0 { 0 } else { ((glyph + delta) & 0xFFFF) as u32 });
+            return self.cmap4_glyph(codepoint);
+        }
+        Some(0)
+    }
+
+    /// The glyph of a code point in the format 12 subtable: its group found by halving.
+    fn cmap12_glyph(&self, codepoint: i64) -> Option<u32> {
+        let r = self.r();
+        let groups = r.u32(self.cmap12 + 12)? as i64;
+        let (mut low, mut high) = (0i64, groups - 1);
+        while low <= high {
+            let middle = (low + high) / 2;
+            let group = self.cmap12 + 16 + 12 * middle as usize;
+            let (start, end) = (r.u32(group)? as i64, r.u32(group + 4)? as i64);
+            if codepoint < start {
+                high = middle - 1;
+            } else if codepoint > end {
+                low = middle + 1;
+            } else {
+                return Some((r.u32(group + 8)? as i64 + codepoint - start) as u32);
             }
+        }
+        Some(0)
+    }
+
+    /// The glyph of a code point of the BMP in the format 4 subtable: the first segment that ends at or after it.
+    fn cmap4_glyph(&self, codepoint: i64) -> Option<u32> {
+        let r = self.r();
+        let segments = (r.u16(self.cmap4 + 6)? / 2) as usize;
+        let ends = self.cmap4 + 14;
+        let starts = ends + 2 * segments + 2;
+        let deltas = starts + 2 * segments;
+        let ranges = deltas + 2 * segments;
+        for i in 0..segments {
+            if codepoint > r.u16(ends + 2 * i)? {
+                continue;
+            }
+            let start = r.u16(starts + 2 * i)?;
+            if codepoint < start {
+                return Some(0);
+            }
+            let range = r.u16(ranges + 2 * i)? as usize;
+            let delta = r.i16(deltas + 2 * i)? as i64;
+            if range == 0 {
+                return Some(((codepoint + delta) & 0xFFFF) as u32);
+            }
+            let glyph = r.u16(ranges + 2 * i + range + 2 * (codepoint - start) as usize)?;
+            return Some(if glyph == 0 { 0 } else { ((glyph + delta) & 0xFFFF) as u32 });
         }
         Some(0)
     }

@@ -82,16 +82,7 @@ fn an_effect_s_timing_follows_web_animations_4_8() {
 
 /// What a CSS animation's progress was before Web Animations' timing came in (the reference the single rule must give).
 fn css_progress(a: &Animation, time: f64) -> Option<f64> {
-    let directed = |iteration: f64, progress: f64| {
-        let odd = (iteration as i64) & 1 == 1;
-        let reversed = match a.direction {
-            Direction::Reverse => true,
-            Direction::Alternate => odd,
-            Direction::AlternateReverse => !odd,
-            Direction::Normal => false,
-        };
-        if reversed { 1.0 - progress } else { progress }
-    };
+    let directed = |iteration: f64, progress: f64| css_directed(a.direction, iteration, progress);
     let active = time - a.delay;
     let total = if a.iterations == f64::INFINITY { f64::INFINITY } else { a.duration * a.iterations };
     if active < 0.0 {
@@ -101,12 +92,30 @@ fn css_progress(a: &Animation, time: f64) -> Option<f64> {
         if !matches!(a.fill, Fill::Forwards | Fill::Both) {
             return None;
         }
-        let iteration = if a.iterations > 0.0 && a.iterations == a.iterations.floor() { a.iterations - 1.0 } else { a.iterations.floor() };
-        let fraction = a.iterations - iteration;
-        return Some(directed(iteration, if a.iterations == 0.0 { 0.0 } else if fraction == 0.0 { 1.0 } else { fraction }));
+        let (iteration, progress) = css_last_iteration(a.iterations);
+        return Some(directed(iteration, progress));
     }
     let overall = if a.duration <= 0.0 { 0.0 } else { active / a.duration };
     Some(directed(overall.floor(), overall - overall.floor()))
+}
+
+/// `progress` in an iteration as a CSS animation's direction plays it.
+fn css_directed(direction: Direction, iteration: f64, progress: f64) -> f64 {
+    let odd = (iteration as i64) & 1 == 1;
+    let reversed = match direction {
+        Direction::Reverse => true,
+        Direction::Alternate => odd,
+        Direction::AlternateReverse => !odd,
+        Direction::Normal => false,
+    };
+    if reversed { 1.0 - progress } else { progress }
+}
+
+/// After its end: a CSS animation's last iteration and the progress it ended at.
+fn css_last_iteration(iterations: f64) -> (f64, f64) {
+    let iteration = if iterations > 0.0 && iterations == iterations.floor() { iterations - 1.0 } else { iterations.floor() };
+    let fraction = iterations - iteration;
+    (iteration, if iterations == 0.0 { 0.0 } else if fraction == 0.0 { 1.0 } else { fraction })
 }
 
 #[test]

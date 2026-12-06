@@ -208,23 +208,31 @@ fn runs(pattern: &str) -> Vec<(char, String)> {
             i = j;
             continue;
         }
-        let mut text = String::new();
-        while i < chars.len() && !LETTERS.contains(chars[i]) {
-            if chars[i] == '\'' {
-                let end = chars[i + 1..].iter().position(|&c| c == '\'').map(|k| k + i + 1);
-                text.extend(&chars[i + 1..end.unwrap_or(chars.len())]);
-                i = end.map_or(chars.len(), |e| e + 1);
-                continue;
-            }
-            if chars[i] == '\\' && i + 1 < chars.len() {
-                i += 1;
-            }
-            text.push(chars[i]);
-            i += 1;
-        }
+        let text;
+        (text, i) = literal_run(&chars, i, LETTERS);
         runs.push(('\0', text));
     }
     runs
+}
+
+/// The literal text of a pattern from `i` to its next letter (quoted text unquoted, an escaped character taken as it
+/// is), and where it ends.
+fn literal_run(chars: &[char], mut i: usize, letters: &str) -> (String, usize) {
+    let mut text = String::new();
+    while i < chars.len() && !letters.contains(chars[i]) {
+        if chars[i] == '\'' {
+            let end = chars[i + 1..].iter().position(|&c| c == '\'').map(|k| k + i + 1);
+            text.extend(&chars[i + 1..end.unwrap_or(chars.len())]);
+            i = end.map_or(chars.len(), |e| e + 1);
+            continue;
+        }
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            i += 1;
+        }
+        text.push(chars[i]);
+        i += 1;
+    }
+    (text, i)
 }
 
 /// A date or time input's text in parts: its value in the platform's short date and short time patterns, else the
@@ -262,33 +270,12 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
     }
     let two = |v: i32| format!("{v:02}");
     let four = |v: i32| format!("{v:04}");
-    let min_year = match ty {
-        "date" => parse_date(min).map(|d| d.0),
-        "datetime-local" => min.find('T').filter(|&at| at > 0).and_then(|at| parse_date(&min[..at])).map(|d| d.0),
-        "month" => parse_month(min).map(|m| m.0),
-        "week" => parse_week(min).map(|w| w.0),
-        _ => None,
-    }
-    .unwrap_or(1)
-    .max(1);
+    let min_year = year_of(ty, min).unwrap_or(1).max(1);
     // A time field's step in its unit, as Chromium's DateTimeEditBuilder::CreateStep: the input's step (60 s by default)
     // when it is a whole number of the unit that divides the field's size (minutes for step="900").
     let step_seconds = step.and_then(parse_step).filter(|&s| s > 0.0).unwrap_or(60.0);
-    let field_step = |unit: f64, size: f64| -> i32 {
-        let (mut ms, unit_ms, size_ms) = ((step_seconds * 1000.0).round() as i64, (unit * 1000.0) as i64, (size * 1000.0) as i64);
-        if ms % size_ms == 0 {
-            ms = size_ms;
-        }
-        if size_ms % ms == 0 && ms % unit_ms == 0 { (ms / unit_ms) as i32 } else { 1 }
-    };
-    let max_year = match ty {
-        "date" => parse_date(max).map(|d| d.0),
-        "datetime-local" => max.find('T').filter(|&at| at > 0).and_then(|at| parse_date(&max[..at])).map(|d| d.0),
-        "month" => parse_month(max).map(|m| m.0),
-        "week" => parse_week(max).map(|w| w.0),
-        _ => None,
-    }
-    .unwrap_or(275760);
+    let field_step = |unit: f64, size: f64| time_field_step(step_seconds, unit, size);
+    let max_year = year_of(ty, max).unwrap_or(275760);
     let year_max = four(max_year);
     let date_fields = |parts: &mut Vec<DatePart>, d: Option<(i32, i32, i32)>| {
         for (letter, run) in runs(date_pattern) {
@@ -317,9 +304,8 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
                 't' => field(parts, "ampm", t.map_or("--", |x| if x.0 < 12 { "AM" } else { "PM" }), &["--", "AM", "PM"], 0, 1, t.map(|x| if x.0 < 12 { 0 } else { 1 }), Some(&["AM", "PM"]), 1),
                 '\0' => {
                     // The separator between the hour and the minutes is the seconds' too.
-                    let between = run.trim();
-                    if !between.is_empty() && parts.last().is_some_and(|p| p.field.is_some()) {
-                        separator = between.to_string();
+                    if let Some(between) = separator_after(parts, &run) {
+                        separator = between;
                     }
                     text(parts, &run);
                 }
@@ -335,12 +321,7 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
             time_fields(&mut parts, t, seconds(t));
         }
         "datetime-local" => {
-            let at = value.find('T').filter(|&at| at > 0);
-            let mut d = at.and_then(|at| parse_date(&value[..at]));
-            let mut t = at.and_then(|at| parse_time(&value[at + 1..]));
-            if d.is_none() || t.is_none() {
-                (d, t) = (None, None);
-            }
+            let (d, t) = parse_date_time(value);
             date_fields(&mut parts, d);
             text(&mut parts, " ");
             time_fields(&mut parts, t, seconds(t));
@@ -366,6 +347,46 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
         }
     }
     parts
+}
+
+/// The year of a `min` or `max` attribute's value for an input of type `ty`; None when it is not one.
+fn year_of(ty: &str, v: &str) -> Option<i32> {
+    match ty {
+        "date" => parse_date(v).map(|d| d.0),
+        "datetime-local" => v.find('T').filter(|&at| at > 0).and_then(|at| parse_date(&v[..at])).map(|d| d.0),
+        "month" => parse_month(v).map(|m| m.0),
+        "week" => parse_week(v).map(|w| w.0),
+        _ => None,
+    }
+}
+
+/// A time field's step in its `unit` (seconds) for a field of `size` seconds, as Chromium's
+/// DateTimeEditBuilder::CreateStep: the input's step when it is a whole number of the unit that divides the field's
+/// size, else 1.
+fn time_field_step(step_seconds: f64, unit: f64, size: f64) -> i32 {
+    let (mut ms, unit_ms, size_ms) = ((step_seconds * 1000.0).round() as i64, (unit * 1000.0) as i64, (size * 1000.0) as i64);
+    if ms % size_ms == 0 {
+        ms = size_ms;
+    }
+    if size_ms % ms == 0 && ms % unit_ms == 0 { (ms / unit_ms) as i32 } else { 1 }
+}
+
+/// A time pattern's literal `run` after a field: the separator the seconds take too (its text trimmed), if it has one.
+fn separator_after(parts: &[DatePart], run: &str) -> Option<String> {
+    let between = run.trim();
+    (!between.is_empty() && parts.last().is_some_and(|p| p.field.is_some())).then(|| between.to_string())
+}
+
+/// A datetime-local value's date and time, both None unless both are valid.
+#[allow(clippy::type_complexity)]
+fn parse_date_time(value: &str) -> (Option<(i32, i32, i32)>, Option<(i32, i32, i32)>) {
+    let at = value.find('T').filter(|&at| at > 0);
+    let d = at.and_then(|at| parse_date(&value[..at]));
+    let t = at.and_then(|at| parse_time(&value[at + 1..]));
+    if d.is_none() || t.is_none() {
+        return (None, None);
+    }
+    (d, t)
 }
 
 fn parse_month(v: &str) -> Option<(i32, i32)> {
@@ -507,6 +528,49 @@ impl DateTyping {
 /// How long a symbol waits for the next key of what is typed into it (Chromium's TypeAhead: one second).
 pub const TYPE_AHEAD_SECONDS: f64 = 1.0;
 
+/// `c` typed into a symbol field: Chromium's TypeAhead (prefix, cycling on a first letter typed again, then the number
+/// typed: 3 is March), from the chosen one on (from the one after it for a single letter).
+fn type_ahead(field: &mut DateField, typing: &mut DateTyping, c: char) {
+    let Some(symbols) = &field.symbols else { return };
+    typing.buffer.push(c);
+    let count = typing.buffer.chars().count();
+    let mut offset = 1;
+    let prefix: String = if count > 1 && typing.repeating == Some(c) {
+        c.to_string()
+    } else {
+        if count > 1 {
+            typing.repeating = None;
+            offset = 0;
+        } else {
+            typing.repeating = Some(c);
+        }
+        typing.buffer.clone()
+    };
+    let prefix = prefix.to_lowercase();
+    let n = symbols.len();
+    let selected = field.value.unwrap_or(-1);
+    let mut at = ((if selected < 0 { 0 } else { selected as usize }) + offset) % n.max(1);
+    for _ in 0..n {
+        if symbols[at].trim_start().to_lowercase().starts_with(&prefix) {
+            field.value = Some(at as i32);
+            return;
+        }
+        at = (at + 1) % n;
+    }
+    if typing.buffer.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(number) = typing.buffer.parse::<usize>()
+        && number >= 1
+        && number <= n
+    {
+        field.value = Some(number as i32 - 1);
+    }
+}
+
+/// A field's number in a value: ASCII digits only.
+fn whole_number(s: &str) -> Option<i32> {
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
+}
+
 fn round_up(value: i32, step: i32, base: i32) -> i32 {
     let offset = ((value - base) % step + step) % step;
     if offset == 0 { value } else { value + step - offset }
@@ -527,51 +591,56 @@ impl DateInput {
         if value.is_empty() {
             return;
         }
-        fn n(s: &str) -> Option<i32> {
-            (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
-        }
-        let mut set = |kind: &str, v: Option<i32>| {
-            for f in self.fields.iter_mut().filter(|f| f.kind == kind) {
-                f.value = v;
-            }
-        };
         let local = self.ty == "datetime-local";
         let at = value.find('T').filter(|&at| at > 0 && local);
         let date = at.map_or(value, |at| &value[..at]);
         let time = at.map_or(value, |at| &value[at + 1..]);
+        self.set_date_from(date);
+        self.set_time_from(time);
+    }
+
+    /// Every field of `kind` set to `v`.
+    fn set_fields(&mut self, kind: &str, v: Option<i32>) {
+        for f in self.fields.iter_mut().filter(|f| f.kind == kind) {
+            f.value = v;
+        }
+    }
+
+    /// The date fields from a value's date (yyyy-mm-dd, yyyy-mm or yyyy-Www, as the input's type has it).
+    fn set_date_from(&mut self, date: &str) {
         let parts: Vec<&str> = date.split('-').collect();
         if matches!(self.ty.as_str(), "date" | "datetime-local") && parts.len() == 3 {
-            set("year", n(parts[0]));
-            set("month", n(parts[1]));
-            set("day", n(parts[2]));
+            self.set_fields("year", whole_number(parts[0]));
+            self.set_fields("month", whole_number(parts[1]));
+            self.set_fields("day", whole_number(parts[2]));
         } else if self.ty == "month" && parts.len() == 2 {
-            set("year", n(parts[0]));
-            set("month", n(parts[1]).map(|m| m - 1));
+            self.set_fields("year", whole_number(parts[0]));
+            self.set_fields("month", whole_number(parts[1]).map(|m| m - 1));
         } else if self.ty == "week"
             && let Some(w) = date.find("-W").filter(|&w| w >= 4)
         {
-            set("year", n(&date[..w]));
-            set("week", n(&date[w + 2..]));
+            self.set_fields("year", whole_number(&date[..w]));
+            self.set_fields("week", whole_number(&date[w + 2..]));
         }
+    }
+
+    /// The time fields from a value's time (hh:mm, hh:mm:ss), the hour on a twelve-hour clock with AM or PM when the
+    /// hour field is one.
+    fn set_time_from(&mut self, time: &str) {
         let clock: Vec<&str> = time.split(':').collect();
         if matches!(self.ty.as_str(), "time" | "datetime-local")
             && clock.len() >= 2
-            && let Some(h) = n(clock[0])
+            && let Some(h) = whole_number(clock[0])
         {
             let twelve = self.fields.iter().find(|f| f.kind == "hour").is_some_and(|f| f.maximum == 12);
-            let mut set = |kind: &str, v: Option<i32>| {
-                for f in self.fields.iter_mut().filter(|f| f.kind == kind) {
-                    f.value = v;
-                }
-            };
             if twelve {
-                set("hour", Some(if h % 12 == 0 { 12 } else { h % 12 }));
-                set("ampm", Some(if h < 12 { 0 } else { 1 }));
+                self.set_fields("hour", Some(if h % 12 == 0 { 12 } else { h % 12 }));
+                self.set_fields("ampm", Some(if h < 12 { 0 } else { 1 }));
             } else {
-                set("hour", Some(h));
+                self.set_fields("hour", Some(h));
             }
-            set("minute", n(clock[1]));
-            set("second", if clock.len() > 2 { clock[2].get(..2).map_or(Some(0), n) } else { Some(0) });
+            self.set_fields("minute", whole_number(clock[1]));
+            self.set_fields("second", if clock.len() > 2 { clock[2].get(..2).map_or(Some(0), whole_number) } else { Some(0) });
         }
     }
 
@@ -587,41 +656,8 @@ impl DateInput {
         }
         typing.field = Some(index);
         typing.at = now;
-        if let Some(symbols) = &field.symbols {
-            // A symbol: Chromium's TypeAhead (prefix, cycling on a first letter typed again, then the number typed: 3 is
-            // March), from the chosen one on (from the one after it for a single letter).
-            typing.buffer.push(c);
-            let count = typing.buffer.chars().count();
-            let mut offset = 1;
-            let prefix: String = if count > 1 && typing.repeating == Some(c) {
-                c.to_string()
-            } else {
-                if count > 1 {
-                    typing.repeating = None;
-                    offset = 0;
-                } else {
-                    typing.repeating = Some(c);
-                }
-                typing.buffer.clone()
-            };
-            let prefix = prefix.to_lowercase();
-            let n = symbols.len();
-            let selected = field.value.unwrap_or(-1);
-            let mut at = ((if selected < 0 { 0 } else { selected as usize }) + offset) % n.max(1);
-            for _ in 0..n {
-                if symbols[at].trim_start().to_lowercase().starts_with(&prefix) {
-                    field.value = Some(at as i32);
-                    return Some(false);
-                }
-                at = (at + 1) % n;
-            }
-            if typing.buffer.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(number) = typing.buffer.parse::<usize>()
-                && number >= 1
-                && number <= n
-            {
-                field.value = Some(number as i32 - 1);
-            }
+        if field.symbols.is_some() {
+            type_ahead(field, typing, c);
             return Some(false);
         }
         if !c.is_ascii_digit() {
@@ -679,38 +715,12 @@ impl DateInput {
         if self.fields.iter().any(|f| f.value.is_none()) {
             return String::new();
         }
-        let of = |kind: &str| self.fields.iter().find(|f| f.kind == kind).and_then(|f| f.value);
+        let of = |kind: &str| self.value_of(kind);
         let year = |y: i32| format!("{y:04}");
-        let date = || -> Option<String> {
-            let month_field = self.fields.iter().find(|f| f.kind == "month")?;
-            let (y, d) = (of("year")?, of("day")?);
-            let m = month_field.value? + if month_field.symbols.is_none() { 0 } else { 1 };
-            ((1..=275760).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m)).then(|| format!("{}-{m:02}-{d:02}", year(y)))
-        };
-        let time = || -> Option<String> {
-            let (mut h, mi) = (of("hour")?, of("minute")?);
-            if let Some(pm) = of("ampm") {
-                if !(1..=12).contains(&h) {
-                    return None;
-                }
-                h = h % 12 + if pm == 1 { 12 } else { 0 };
-            }
-            if !(0..=23).contains(&h) || !(0..=59).contains(&mi) {
-                return None;
-            }
-            let mut t = format!("{h:02}:{mi:02}");
-            if let Some(s) = of("second") {
-                if !(0..=59).contains(&s) {
-                    return None;
-                }
-                t.push_str(&format!(":{s:02}"));
-            }
-            Some(t)
-        };
         match self.ty.as_str() {
-            "date" => date().unwrap_or_default(),
-            "time" => time().unwrap_or_default(),
-            "datetime-local" => match (date(), time()) {
+            "date" => self.date_of_fields().unwrap_or_default(),
+            "time" => self.time_of_fields().unwrap_or_default(),
+            "datetime-local" => match (self.date_of_fields(), self.time_of_fields()) {
                 (Some(d), Some(t)) => format!("{d}T{t}"),
                 _ => String::new(),
             },
@@ -723,6 +733,43 @@ impl DateInput {
                 if (1..=275760).contains(&y) && w >= 1 && w <= weeks_in_year(y) { format!("{}-W{w:02}", year(y)) } else { String::new() }
             }
         }
+    }
+}
+
+impl DateInput {
+    /// The value of the field of `kind`, if there is one.
+    fn value_of(&self, kind: &str) -> Option<i32> {
+        self.fields.iter().find(|f| f.kind == kind).and_then(|f| f.value)
+    }
+
+    /// The date (yyyy-mm-dd) the year, month and day fields make; None when it is not a valid one.
+    fn date_of_fields(&self) -> Option<String> {
+        let month_field = self.fields.iter().find(|f| f.kind == "month")?;
+        let (y, d) = (self.value_of("year")?, self.value_of("day")?);
+        let m = month_field.value? + if month_field.symbols.is_none() { 0 } else { 1 };
+        ((1..=275760).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m)).then(|| format!("{y:04}-{m:02}-{d:02}"))
+    }
+
+    /// The time (hh:mm, hh:mm:ss) the hour, minute, second and AM/PM fields make; None when it is not a valid one.
+    fn time_of_fields(&self) -> Option<String> {
+        let (mut h, mi) = (self.value_of("hour")?, self.value_of("minute")?);
+        if let Some(pm) = self.value_of("ampm") {
+            if !(1..=12).contains(&h) {
+                return None;
+            }
+            h = h % 12 + if pm == 1 { 12 } else { 0 };
+        }
+        if !(0..=23).contains(&h) || !(0..=59).contains(&mi) {
+            return None;
+        }
+        let mut t = format!("{h:02}:{mi:02}");
+        if let Some(s) = self.value_of("second") {
+            if !(0..=59).contains(&s) {
+                return None;
+            }
+            t.push_str(&format!(":{s:02}"));
+        }
+        Some(t)
     }
 }
 

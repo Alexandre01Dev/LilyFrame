@@ -6,6 +6,26 @@
 use lilyframe_compiler::record::{node_section, read_nodes};
 use lilyframe_compiler::site::{compile_site, desktop_options, viewport_root};
 
+/// How a page's node records here differ from there: its first six nodes that do (their parent, or their properties).
+fn describe_differences(other: &[u8], bytes: &[u8], name: &str) {
+    let (a, b) = (read_nodes(other), read_nodes(bytes));
+    println!("{name}: {} nodes there, {} here", a.len(), b.len());
+    let mut shown = 0;
+    for (k, ((pa, x), (pb, y))) in a.iter().zip(&b).enumerate() {
+        if pa != pb {
+            println!("  node {k}: parent {pa} there, {pb} here");
+            shown += 1;
+        } else if x != y {
+            let tags: Vec<u16> = x.iter().chain(y.iter()).map(|p| p.0).filter(|t| x.iter().find(|p| p.0 == *t) != y.iter().find(|p| p.0 == *t)).collect();
+            println!("  node {k}: properties {tags:?} differ");
+            shown += 1;
+        }
+        if shown >= 6 {
+            break;
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (folder, out) = (&args[0], &args[1]);
@@ -31,22 +51,7 @@ fn main() {
             continue;
         }
         differ += 1;
-        let (a, b) = (read_nodes(&other), read_nodes(&bytes));
-        println!("{name}: {} nodes there, {} here", a.len(), b.len());
-        let mut shown = 0;
-        for (k, ((pa, x), (pb, y))) in a.iter().zip(&b).enumerate() {
-            if pa != pb {
-                println!("  node {k}: parent {pa} there, {pb} here");
-                shown += 1;
-            } else if x != y {
-                let tags: Vec<u16> = x.iter().chain(y.iter()).map(|p| p.0).filter(|t| x.iter().find(|p| p.0 == *t) != y.iter().find(|p| p.0 == *t)).collect();
-                println!("  node {k}: properties {tags:?} differ");
-                shown += 1;
-            }
-            if shown >= 6 {
-                break;
-            }
-        }
+        describe_differences(&other, &bytes, &name);
     }
     println!("{pages} pages, {differ} differ");
 }

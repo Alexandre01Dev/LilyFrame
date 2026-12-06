@@ -116,48 +116,7 @@ impl ClipPath {
                 let ry = side(v[1], cx, cy, width, height, height, false, false);
                 s.push_str(&format!("<ellipse fill=\"#fff\" cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\"/>", f(cx), f(cy), f(rx), f(ry)));
             }
-            INSET => {
-                let (top, right, bottom, left) = (v[0].of(height), v[1].of(width), v[2].of(height), v[3].of(width));
-                let (x0, y0, x1, y1) = (left, top, width - right, height - bottom);
-                if x1 > x0 && y1 > y0 {
-                    let (w, h) = (x1 - x0, y1 - y0);
-                    // Its corners as border-radius's (percentages of the inset rectangle), scaled down together when
-                    // they overlap.
-                    let mut r = [0.0f64; 8];
-                    for c in 0..4 {
-                        r[2 * c] = v[4 + 2 * c].of(w).max(0.0);
-                        r[2 * c + 1] = v[5 + 2 * c].of(h).max(0.0);
-                    }
-                    let mut factor = 1.0f64;
-                    for (sum, room) in [(r[0] + r[2], w), (r[4] + r[6], w), (r[1] + r[7], h), (r[3] + r[5], h)] {
-                        if sum > room {
-                            factor = factor.min(room / sum);
-                        }
-                    }
-                    for k in &mut r {
-                        *k *= factor;
-                    }
-                    // A corner: an arc to (x, y), or a line when it has no radius.
-                    let corner = |s: &mut String, rx: f64, ry: f64, x: f64, y: f64| {
-                        if rx > 0.0 && ry > 0.0 {
-                            s.push_str(&format!(" A{},{} 0 0 1 ", f(rx), f(ry)));
-                        } else {
-                            s.push_str(" L");
-                        }
-                        s.push_str(&format!("{},{}", f(x), f(y)));
-                    };
-                    s.push_str(&format!("<path fill=\"#fff\" d=\"M{},{}", f(x0 + r[0]), f(y0)));
-                    s.push_str(&format!(" L{},{}", f(x1 - r[2]), f(y0)));
-                    corner(&mut s, r[2], r[3], x1, y0 + r[3]);
-                    s.push_str(&format!(" L{},{}", f(x1), f(y1 - r[5])));
-                    corner(&mut s, r[4], r[5], x1 - r[4], y1);
-                    s.push_str(&format!(" L{},{}", f(x0 + r[6]), f(y1)));
-                    corner(&mut s, r[6], r[7], x0, y1 - r[7]);
-                    s.push_str(&format!(" L{},{}", f(x0), f(y0 + r[1])));
-                    corner(&mut s, r[0], r[1], x0 + r[0], y0);
-                    s.push_str(" Z\"/>");
-                }
-            }
+            INSET => push_inset(&mut s, v, width, height),
             PATH => {
                 s.push_str(&format!("<path fill=\"#fff\"{rule} d=\"{}\"/>", escape(self.path.as_deref().unwrap_or(""))));
             }
@@ -166,6 +125,57 @@ impl ClipPath {
         s.push_str("</svg>");
         s
     }
+}
+
+/// An inset() shape as an SVG path of a `width` × `height` box appended to `s` (nothing when it leaves no area): its
+/// rectangle, its corners rounded as border-radius's.
+fn push_inset(s: &mut String, v: &[ClipLength], width: f64, height: f64) {
+    let (top, right, bottom, left) = (v[0].of(height), v[1].of(width), v[2].of(height), v[3].of(width));
+    let (x0, y0, x1, y1) = (left, top, width - right, height - bottom);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let r = inset_radii(v, w, h);
+    // A corner: an arc to (x, y), or a line when it has no radius.
+    let corner = |s: &mut String, rx: f64, ry: f64, x: f64, y: f64| {
+        if rx > 0.0 && ry > 0.0 {
+            s.push_str(&format!(" A{},{} 0 0 1 ", f(rx), f(ry)));
+        } else {
+            s.push_str(" L");
+        }
+        s.push_str(&format!("{},{}", f(x), f(y)));
+    };
+    s.push_str(&format!("<path fill=\"#fff\" d=\"M{},{}", f(x0 + r[0]), f(y0)));
+    s.push_str(&format!(" L{},{}", f(x1 - r[2]), f(y0)));
+    corner(s, r[2], r[3], x1, y0 + r[3]);
+    s.push_str(&format!(" L{},{}", f(x1), f(y1 - r[5])));
+    corner(s, r[4], r[5], x1 - r[4], y1);
+    s.push_str(&format!(" L{},{}", f(x0 + r[6]), f(y1)));
+    corner(s, r[6], r[7], x0, y1 - r[7]);
+    s.push_str(&format!(" L{},{}", f(x0), f(y0 + r[1])));
+    corner(s, r[0], r[1], x0 + r[0], y0);
+    s.push_str(" Z\"/>");
+}
+
+/// An inset() shape's corner radii (x then y, from the top left clockwise) as border-radius's: percentages of its `w`
+/// × `h` rectangle, scaled down together when they overlap.
+fn inset_radii(v: &[ClipLength], w: f64, h: f64) -> [f64; 8] {
+    let mut r = [0.0f64; 8];
+    for c in 0..4 {
+        r[2 * c] = v[4 + 2 * c].of(w).max(0.0);
+        r[2 * c + 1] = v[5 + 2 * c].of(h).max(0.0);
+    }
+    let mut factor = 1.0f64;
+    for (sum, room) in [(r[0] + r[2], w), (r[4] + r[6], w), (r[1] + r[7], h), (r[3] + r[5], h)] {
+        if sum > room {
+            factor = factor.min(room / sum);
+        }
+    }
+    for k in &mut r {
+        *k *= factor;
+    }
+    r
 }
 
 /// `v.ToString("0.####")`: at most four decimals, rounded half away from zero, no trailing zeros.
@@ -519,44 +529,60 @@ fn unit_match(value: &str, start: usize, units: &[&str], word: &dyn Fn(char) -> 
     if b[i] == b'-' {
         i += 1;
     }
-    let digits = |mut j: usize| {
-        while j < b.len() && b[j].is_ascii_digit() {
-            j += 1;
-        }
-        j
-    };
     // \d+\.?\d* | \.\d+, greedy.
-    let number_end = if i < b.len() && b[i].is_ascii_digit() {
-        let mut j = digits(i);
-        if j < b.len() && b[j] == b'.' {
-            j = digits(j + 1);
-        }
-        j
-    } else if i + 1 < b.len() && b[i] == b'.' && b[i + 1].is_ascii_digit() {
-        digits(i + 1)
-    } else {
-        return None;
-    };
+    let number = number_end(b, i)?;
     let mut ends = Vec::new();
     // (?:e-?\d+)?
-    if number_end < b.len() && b[number_end] == b'e' {
-        let mut j = number_end + 1;
-        if j < b.len() && b[j] == b'-' {
-            j += 1;
-        }
-        if j < b.len() && b[j].is_ascii_digit() {
-            ends.push(digits(j));
-        }
+    if let Some(end) = exponent_end(b, number) {
+        ends.push(end);
     }
-    ends.push(number_end);
-    for at in ends {
-        for unit in units {
-            if value[at..].starts_with(unit) {
-                let after = at + unit.len();
-                let next = value[after..].chars().next();
-                if next.is_none_or(|c| !(word(c) || c == '%')) {
-                    return Some(after);
-                }
+    ends.push(number);
+    ends.into_iter().find_map(|at| unit_end(value, at, units, word))
+}
+
+/// Where the ASCII digits from `j` end.
+fn digits_end(b: &[u8], mut j: usize) -> usize {
+    while j < b.len() && b[j].is_ascii_digit() {
+        j += 1;
+    }
+    j
+}
+
+/// The end of `\d+\.?\d*` or `\.\d+` at `i` (greedy); None when neither starts there.
+fn number_end(b: &[u8], i: usize) -> Option<usize> {
+    if i < b.len() && b[i].is_ascii_digit() {
+        let mut j = digits_end(b, i);
+        if j < b.len() && b[j] == b'.' {
+            j = digits_end(b, j + 1);
+        }
+        Some(j)
+    } else if i + 1 < b.len() && b[i] == b'.' && b[i + 1].is_ascii_digit() {
+        Some(digits_end(b, i + 1))
+    } else {
+        None
+    }
+}
+
+/// The end of an exponent `e-?\d+` at `at`; None when there is none.
+fn exponent_end(b: &[u8], at: usize) -> Option<usize> {
+    if at >= b.len() || b[at] != b'e' {
+        return None;
+    }
+    let mut j = at + 1;
+    if j < b.len() && b[j] == b'-' {
+        j += 1;
+    }
+    (j < b.len() && b[j].is_ascii_digit()).then(|| digits_end(b, j))
+}
+
+/// The end of one of `units` at `at` that no word character or `%` follows; None when none does.
+fn unit_end(value: &str, at: usize, units: &[&str], word: &dyn Fn(char) -> bool) -> Option<usize> {
+    for unit in units {
+        if value[at..].starts_with(unit) {
+            let after = at + unit.len();
+            let next = value[after..].chars().next();
+            if next.is_none_or(|c| !(word(c) || c == '%')) {
+                return Some(after);
             }
         }
     }

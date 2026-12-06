@@ -160,32 +160,38 @@ impl Gradient {
             first = 1;
         }
         for arg in &args[first..] {
-            let tokens: Vec<&str> = arg.split(' ').filter(|t| !t.is_empty()).collect();
-            if tokens.is_empty() {
-                return None;
-            }
-            if !tokens[0].starts_with('#') {
-                // An interpolation hint: a position alone, between two colour stops.
-                if tokens.len() != 1 || g.stops.last().is_none_or(|s| s.hint) {
-                    return None;
-                }
-                g.stops.push(Stop { rgba: 0, position: Some(tokens[0].to_string()), hint: true });
-                continue;
-            }
-            let rgba = try_hex(tokens[0])?;
-            if tokens.len() > 3 {
-                return None;
-            }
-            g.stops.push(Stop { rgba, position: tokens.get(1).map(|s| s.to_string()), hint: false });
-            if tokens.len() == 3 {
-                g.stops.push(Stop { rgba, position: Some(tokens[2].to_string()), hint: false });
-            }
+            g.push_stop(arg)?;
         }
         let colours = g.stops.iter().filter(|s| !s.hint).count();
         if colours < 1 || g.stops.last().is_some_and(|s| s.hint) {
             return None;
         }
         Some(g)
+    }
+
+    /// A colour stop (`#rrggbbaa`, with one or two positions) or an interpolation hint (a position alone, between two
+    /// colour stops) from its argument; None when it is neither.
+    fn push_stop(&mut self, arg: &str) -> Option<()> {
+        let tokens: Vec<&str> = arg.split(' ').filter(|t| !t.is_empty()).collect();
+        if tokens.is_empty() {
+            return None;
+        }
+        if !tokens[0].starts_with('#') {
+            if tokens.len() != 1 || self.stops.last().is_none_or(|s| s.hint) {
+                return None;
+            }
+            self.stops.push(Stop { rgba: 0, position: Some(tokens[0].to_string()), hint: true });
+            return Some(());
+        }
+        let rgba = try_hex(tokens[0])?;
+        if tokens.len() > 3 {
+            return None;
+        }
+        self.stops.push(Stop { rgba, position: tokens.get(1).map(|s| s.to_string()), hint: false });
+        if tokens.len() == 3 {
+            self.stops.push(Stop { rgba, position: Some(tokens[2].to_string()), hint: false });
+        }
+        Some(())
     }
 
     // The first argument: a linear gradient's angle or side, a radial one's shape, size and centre, a conic one's start
@@ -196,64 +202,14 @@ impl Gradient {
             Some(a) => &tokens[..a],
             None => tokens,
         };
-        if let Some(a) = at {
-            let position = &tokens[a + 1..];
-            if position.is_empty() || self.kind == Kind::Linear {
-                return false;
-            }
-            let (x, y) = if position.len() == 1 {
-                if matches!(position[0], "top" | "bottom") { ("center", position[0]) } else { (position[0], "center") }
-            } else if matches!(position[0], "top" | "bottom") || matches!(position[1], "left" | "right") {
-                (position[1], position[0])
-            } else {
-                (position[0], position[1])
-            };
-            (self.at_x, self.at_y) = (x.to_string(), y.to_string());
+        if let Some(a) = at
+            && !self.configure_centre(&tokens[a + 1..])
+        {
+            return false;
         }
         match self.kind {
-            Kind::Linear => {
-                if before.first() == Some(&"to") {
-                    let sides = &before[1..];
-                    if sides.is_empty() || sides.len() > 2 {
-                        return false;
-                    }
-                    let vertical = sides.iter().find(|s| matches!(**s, "top" | "bottom")).copied().unwrap_or("");
-                    let horizontal = sides.iter().find(|s| matches!(**s, "left" | "right")).copied().unwrap_or("");
-                    let to = format!("{vertical} {horizontal}").trim().to_string();
-                    let ok = !to.is_empty();
-                    self.to = Some(to);
-                    return ok;
-                }
-                if before.len() == 1
-                    && let Some(a) = angle(before[0])
-                {
-                    self.angle = Some(a);
-                    return true;
-                }
-                false
-            }
-            Kind::Radial => {
-                let mut lengths: Vec<&str> = Vec::new();
-                for &t in before {
-                    match t {
-                        "circle" => self.circle = true,
-                        "ellipse" => self.circle = false,
-                        "closest-side" | "closest-corner" | "farthest-side" | "farthest-corner" => self.extent = t.to_string(),
-                        _ if t.ends_with("px") || t.ends_with('%') || t == "0" => lengths.push(t),
-                        _ => return false,
-                    }
-                }
-                match lengths.len() {
-                    0 => {}
-                    1 => {
-                        self.circle = !before.contains(&"ellipse");
-                        (self.size_x, self.size_y) = (Some(lengths[0].to_string()), Some(lengths[0].to_string()));
-                    }
-                    2 => (self.size_x, self.size_y) = (Some(lengths[0].to_string()), Some(lengths[1].to_string())),
-                    _ => return false,
-                }
-                true
-            }
+            Kind::Linear => self.configure_linear(before),
+            Kind::Radial => self.configure_radial(before),
             Kind::Conic => {
                 if before.len() == 2
                     && before[0] == "from"
@@ -265,6 +221,69 @@ impl Gradient {
                 before.is_empty()
             }
         }
+    }
+
+    // A radial or conic gradient's centre, the words after `at` (one or two, either order); false for a linear one.
+    fn configure_centre(&mut self, position: &[&str]) -> bool {
+        if position.is_empty() || self.kind == Kind::Linear {
+            return false;
+        }
+        let (x, y) = if position.len() == 1 {
+            if matches!(position[0], "top" | "bottom") { ("center", position[0]) } else { (position[0], "center") }
+        } else if matches!(position[0], "top" | "bottom") || matches!(position[1], "left" | "right") {
+            (position[1], position[0])
+        } else {
+            (position[0], position[1])
+        };
+        (self.at_x, self.at_y) = (x.to_string(), y.to_string());
+        true
+    }
+
+    // A linear gradient's angle, or `to` a side or a corner.
+    fn configure_linear(&mut self, before: &[&str]) -> bool {
+        if before.first() == Some(&"to") {
+            let sides = &before[1..];
+            if sides.is_empty() || sides.len() > 2 {
+                return false;
+            }
+            let vertical = sides.iter().find(|s| matches!(**s, "top" | "bottom")).copied().unwrap_or("");
+            let horizontal = sides.iter().find(|s| matches!(**s, "left" | "right")).copied().unwrap_or("");
+            let to = format!("{vertical} {horizontal}").trim().to_string();
+            let ok = !to.is_empty();
+            self.to = Some(to);
+            return ok;
+        }
+        if before.len() == 1
+            && let Some(a) = angle(before[0])
+        {
+            self.angle = Some(a);
+            return true;
+        }
+        false
+    }
+
+    // A radial gradient's shape and size: circle or ellipse, an extent keyword, one or two lengths.
+    fn configure_radial(&mut self, before: &[&str]) -> bool {
+        let mut lengths: Vec<&str> = Vec::new();
+        for &t in before {
+            match t {
+                "circle" => self.circle = true,
+                "ellipse" => self.circle = false,
+                "closest-side" | "closest-corner" | "farthest-side" | "farthest-corner" => self.extent = t.to_string(),
+                _ if t.ends_with("px") || t.ends_with('%') || t == "0" => lengths.push(t),
+                _ => return false,
+            }
+        }
+        match lengths.len() {
+            0 => {}
+            1 => {
+                self.circle = !before.contains(&"ellipse");
+                (self.size_x, self.size_y) = (Some(lengths[0].to_string()), Some(lengths[0].to_string()));
+            }
+            2 => (self.size_x, self.size_y) = (Some(lengths[0].to_string()), Some(lengths[1].to_string())),
+            _ => return false,
+        }
+        true
     }
 
     /// A linear gradient along an axis: drawn as a strip one pixel thick, stretched (exactly the same pixels); `vertical`
@@ -293,12 +312,7 @@ impl Gradient {
     /// linear one incremental), each pixel's colour from a table worked out once (`Table`), as the C# host's d42c1e0c.
     pub fn render(&self, width: f64, height: f64, pixels_wide: usize, pixels_high: usize) -> Vec<u8> {
         let (width, height) = (width.max(1e-6), height.max(1e-6));
-        // The gradient's line length (in CSS pixels).
-        let line_length = match self.kind {
-            Kind::Linear => self.linear_length(width, height),
-            Kind::Radial => self.radii(offset(&self.at_x, width), offset(&self.at_y, height), width, height).0,
-            Kind::Conic => 360.0,
-        };
+        let line_length = self.line_length(width, height);
         let (positions, colours) = self.resolve(line_length);
         let table = Table::new(self, &positions, &colours, (pixels_wide as u64 * pixels_high as u64) <= 4 * Table::ENTRIES as u64);
         let mut rgba = vec![0u8; pixels_wide * pixels_high * 4];
@@ -356,6 +370,15 @@ impl Gradient {
         rgba
     }
 
+    // The gradient's line length in a box (in CSS pixels; a conic one's 360).
+    fn line_length(&self, width: f64, height: f64) -> f64 {
+        match self.kind {
+            Kind::Linear => self.linear_length(width, height),
+            Kind::Radial => self.radii(offset(&self.at_x, width), offset(&self.at_y, height), width, height).0,
+            Kind::Conic => 360.0,
+        }
+    }
+
     // A linear gradient's line length in a box (CSS Images 3 §3.1.1).
     fn linear_length(&self, width: f64, height: f64) -> f64 {
         let angle = self.linear_angle(width, height) * std::f64::consts::PI / 180.0;
@@ -398,7 +421,12 @@ impl Gradient {
             }
             return (side_x, side_y);
         }
-        // To a corner: the closest or the farthest one (its offsets the side distances chosen above).
+        self.corner_radii(side_x, side_y)
+    }
+
+    // The radii of the shape through a corner: the closest or the farthest one (its offsets `side_x` and `side_y`, the
+    // side distances chosen by its extent).
+    fn corner_radii(&self, side_x: f64, side_y: f64) -> (f64, f64) {
         if self.circle {
             let r = (side_x * side_x + side_y * side_y).sqrt();
             return (r, r);
@@ -429,68 +457,9 @@ impl Gradient {
         let between = |x: [f64; 4], y: [f64; 4], f: f64| -> [f64; 4] {
             [x[0] + (y[0] - x[0]) * f, x[1] + (y[1] - x[1]) * f, x[2] + (y[2] - x[2]) * f, x[3] + (y[3] - x[3]) * f]
         };
-        let at = |value: Option<&str>| -> Option<f64> {
-            let value = value?;
-            if self.kind == Kind::Conic
-                && let Some(degrees) = angle(value)
-                && !value.ends_with('%')
-            {
-                return Some(degrees / 360.0);
-            }
-            match length(Some(value), line_length) {
-                Some(px) if line_length > 0.0 => Some(px / line_length),
-                _ if value.ends_with('%') => Some(0.0),
-                _ => None,
-            }
-        };
-        let (mut positions, mut colours, mut hints): (Vec<Option<f64>>, Vec<u32>, Vec<f64>) = (Vec::new(), Vec::new(), Vec::new());
-        let mut pending_hint = f64::NAN;
-        for s in &self.stops {
-            if s.hint {
-                pending_hint = at(s.position.as_deref()).unwrap_or(f64::NAN);
-                continue;
-            }
-            if !colours.is_empty() {
-                hints.push(pending_hint);
-            }
-            pending_hint = f64::NAN;
-            positions.push(at(s.position.as_deref()));
-            colours.push(s.rgba);
-        }
+        let (mut positions, colours, hints) = self.stop_lists(line_length);
         let n = positions.len();
-        if positions[0].is_none() {
-            positions[0] = Some(0.0);
-        }
-        if n > 1 && positions[n - 1].is_none() {
-            positions[n - 1] = Some(1.0);
-        }
-        // Not below an earlier one.
-        let mut highest = positions[0].unwrap_or(0.0);
-        for p in positions.iter_mut().skip(1) {
-            if let Some(v) = *p {
-                if v < highest {
-                    *p = Some(highest);
-                }
-                highest = p.unwrap_or(highest);
-            }
-        }
-        // The missing ones evenly between their neighbours.
-        let mut i = 1;
-        while i < n {
-            if positions[i].is_some() {
-                i += 1;
-                continue;
-            }
-            let mut j = i;
-            while positions[j].is_none() {
-                j += 1;
-            }
-            let (a, b) = (positions[i - 1].unwrap_or(0.0), positions[j].unwrap_or(1.0));
-            for k in i..j {
-                positions[k] = Some(a + (b - a) * (k - i + 1) as f64 / (j - i + 1) as f64);
-            }
-            i = j;
-        }
+        fix_up_positions(&mut positions);
         let positions: Vec<f64> = positions.into_iter().map(|p| p.unwrap_or(0.0)).collect();
         // Each interpolation hint replaced by nine stops on its curve, as Blink approximates it
         // (ReplaceColorHintsWithColorStops): two on the hint's nearer side and seven from the middle of the farther one,
@@ -514,20 +483,7 @@ impl Gradient {
                     paint.push(colours[i - 1]);
                     exact.push(premultiply(colours[i - 1]));
                 } else {
-                    let mut added = [0f64; 9];
-                    if left_distance > right_distance {
-                        for (y, a) in added.iter_mut().enumerate().take(7) {
-                            *a = left + left_distance * ((7.0 + y as f64) / 13.0);
-                        }
-                        added[7] = hint + right_distance / 3.0;
-                        added[8] = hint + right_distance * 2.0 / 3.0;
-                    } else {
-                        added[0] = left + left_distance / 3.0;
-                        added[1] = left + left_distance * 2.0 / 3.0;
-                        for y in 0..7 {
-                            added[y + 2] = hint + right_distance * (y as f64 / 13.0);
-                        }
-                    }
+                    let added = hint_curve(left, hint, left_distance, right_distance);
                     let exponent = 0.5f64.ln() / (left_distance / total).ln();
                     for p in added {
                         let f = ((p - left) / total).powf(exponent);
@@ -544,17 +500,50 @@ impl Gradient {
         (at_list, paint, exact)
     }
 
+    /// The colour stops' positions (fractions of the line, None where a stop has none), their colours, and the hint
+    /// before each stop but the first (NaN where there is none).
+    fn stop_lists(&self, line_length: f64) -> (Vec<Option<f64>>, Vec<u32>, Vec<f64>) {
+        let (mut positions, mut colours, mut hints): (Vec<Option<f64>>, Vec<u32>, Vec<f64>) = (Vec::new(), Vec::new(), Vec::new());
+        let mut pending_hint = f64::NAN;
+        for s in &self.stops {
+            if s.hint {
+                pending_hint = self.stop_position(s.position.as_deref(), line_length).unwrap_or(f64::NAN);
+                continue;
+            }
+            if !colours.is_empty() {
+                hints.push(pending_hint);
+            }
+            pending_hint = f64::NAN;
+            positions.push(self.stop_position(s.position.as_deref(), line_length));
+            colours.push(s.rgba);
+        }
+        (positions, colours, hints)
+    }
+
+    /// A stop's position as a fraction of the line (a conic gradient's angle as a fraction of the turn); None for none or
+    /// for what does not resolve.
+    fn stop_position(&self, value: Option<&str>, line_length: f64) -> Option<f64> {
+        let value = value?;
+        if self.kind == Kind::Conic
+            && let Some(degrees) = angle(value)
+            && !value.ends_with('%')
+        {
+            return Some(degrees / 360.0);
+        }
+        match length(Some(value), line_length) {
+            Some(px) if line_length > 0.0 => Some(px / line_length),
+            _ if value.ends_with('%') => Some(0.0),
+            _ => None,
+        }
+    }
+
     /// The gradient drawn as Edge's GPU raster (Skia) draws it, at `pixels_wide`×`pixels_high`: each pixel's colour exact
     /// (premultiplied, a linear gradient's position plus Skia's 1e-5), plus the ordered dither at its table cell
     /// (`columns`[x], `rows`[y]: its place on the page's tiles, `dither_indices`), clamped to its alpha, cut to a half
     /// float, then to a byte. Straight RGBA, top row first (the C# host's Render(..., Dither), 4baaf022).
     pub fn render_dithered(&self, width: f64, height: f64, pixels_wide: usize, pixels_high: usize, columns: &[u8], rows: &[u8]) -> Vec<u8> {
         let (width, height) = (width.max(1e-6), height.max(1e-6));
-        let line_length = match self.kind {
-            Kind::Linear => self.linear_length(width, height),
-            Kind::Radial => self.radii(offset(&self.at_x, width), offset(&self.at_y, height), width, height).0,
-            Kind::Conic => 360.0,
-        };
+        let line_length = self.line_length(width, height);
         let (positions, _, exact) = self.resolve_all(line_length);
         let ramp = Ramp::new(positions, exact, self.repeating);
         let mut rgba = vec![0u8; pixels_wide * pixels_high * 4];
@@ -890,6 +879,65 @@ impl Ramp {
 
 fn step(a: u32, b: u32) -> i32 {
     (0..4).map(|k| (((a >> (8 * k)) & 0xFF) as i32 - ((b >> (8 * k)) & 0xFF) as i32).abs()).max().unwrap_or(0)
+}
+
+/// The colour stops' positions fixed up as CSS Images 3 §3.4.3 fixes them: the first at 0 and the last at 1 when they
+/// have none, none below an earlier one, the missing ones evenly between their neighbours.
+fn fix_up_positions(positions: &mut [Option<f64>]) {
+    let n = positions.len();
+    if positions[0].is_none() {
+        positions[0] = Some(0.0);
+    }
+    if n > 1 && positions[n - 1].is_none() {
+        positions[n - 1] = Some(1.0);
+    }
+    // Not below an earlier one.
+    let mut highest = positions[0].unwrap_or(0.0);
+    for p in positions.iter_mut().skip(1) {
+        if let Some(v) = *p {
+            if v < highest {
+                *p = Some(highest);
+            }
+            highest = p.unwrap_or(highest);
+        }
+    }
+    // The missing ones evenly between their neighbours.
+    let mut i = 1;
+    while i < n {
+        if positions[i].is_some() {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while positions[j].is_none() {
+            j += 1;
+        }
+        let (a, b) = (positions[i - 1].unwrap_or(0.0), positions[j].unwrap_or(1.0));
+        for k in i..j {
+            positions[k] = Some(a + (b - a) * (k - i + 1) as f64 / (j - i + 1) as f64);
+        }
+        i = j;
+    }
+}
+
+/// The nine positions of the stops that replace an interpolation hint off the middle (Blink's
+/// ReplaceColorHintsWithColorStops): two on the hint's nearer side and seven from the middle of the farther one.
+fn hint_curve(left: f64, hint: f64, left_distance: f64, right_distance: f64) -> [f64; 9] {
+    let mut added = [0f64; 9];
+    if left_distance > right_distance {
+        for (y, a) in added.iter_mut().enumerate().take(7) {
+            *a = left + left_distance * ((7.0 + y as f64) / 13.0);
+        }
+        added[7] = hint + right_distance / 3.0;
+        added[8] = hint + right_distance * 2.0 / 3.0;
+    } else {
+        added[0] = left + left_distance / 3.0;
+        added[1] = left + left_distance * 2.0 / 3.0;
+        for y in 0..7 {
+            added[y + 2] = hint + right_distance * (y as f64 / 13.0);
+        }
+    }
+    added
 }
 
 #[cfg(test)]

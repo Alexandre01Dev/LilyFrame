@@ -100,6 +100,38 @@ fn monday_of_week(year: i32, week: i32) -> Day {
     add_days(monday_of((year, 1, 4)), (week - 1) * 7)
 }
 
+/// The day a month cell's id (2026-12) or a week cell's (2026-W49) chooses: the month's first, the week's Monday.
+fn month_or_week_cell(id: &str) -> Option<Day> {
+    if !id.is_ascii() {
+        return None;
+    }
+    if id.len() == 7
+        && id.as_bytes()[4] == b'-'
+        && let (Some(y), Some(m)) = (digits(&id[..4]), digits(&id[5..]))
+    {
+        return Some((y, m, 1));
+    }
+    if id.len() == 8
+        && &id[4..6] == "-W"
+        && let (Some(y), Some(w)) = (digits(&id[..4]), digits(&id[6..]))
+    {
+        return Some(monday_of_week(y, w));
+    }
+    None
+}
+
+/// A calendar row's week number cell (its ISO week, of its Thursday), chosen when it is `week`.
+fn push_week_number(b: &mut String, row_start: Day, week: Option<Day>) {
+    let (wy, wn) = iso_week(monday_of(add_days(row_start, 3)));
+    let selected_week = week == Some(monday_of(add_days(row_start, 3)));
+    b.push_str(&format!(
+        "<div class=\"list-cell week-number-cell{}\" id=\"{}-W{}\" style=\"width: 47px; height: 28px; line-height: 26px;\">{wn}</div>",
+        if selected_week { " selected" } else { "" },
+        year4(wy),
+        two(wn)
+    ));
+}
+
 fn two(v: i32) -> String {
     format!("{v:02}")
 }
@@ -194,18 +226,7 @@ impl DatePicker {
     pub fn key(&mut self, key: &str) -> Outcome {
         match key {
             "Enter" => return if self.value().is_empty() { Outcome::Close } else { Outcome::Commit },
-            "Escape" => {
-                if (self.selected, self.hour, self.minute) == self.initial {
-                    return Outcome::Close;
-                }
-                (self.selected, self.hour, self.minute) = self.initial;
-                if let Some(s) = self.selected {
-                    (self.year, self.month) = (s.0, s.1);
-                }
-                self.hour_top = self.hour.unwrap_or(self.hour_top);
-                self.minute_top = self.minute.unwrap_or(self.minute_top);
-                return Outcome::Changed;
-            }
+            "Escape" => return self.escape(),
             "Tab" if self.mode == "datetime-local" => {
                 self.focus = (self.focus + 1) % 3;
                 return Outcome::Redraw;
@@ -228,20 +249,39 @@ impl DatePicker {
             _ => None,
         };
         if key == "PageUp" || key == "PageDown" {
-            let (y, m) = add_months(self.year, self.month, if key == "PageUp" { -1 } else { 1 });
-            (self.year, self.month) = (y, m);
-            if let Some(s) = self.selected {
-                // The choice stays in the month shown (calendar_picker.js ensureSelectionIsWithinCurrentMonth).
-                let d = (y, m, s.2.min(days_in_month(y, m)));
-                self.selected = Some(if self.mode == "week" { monday_of(d) } else { d });
-                return Outcome::Changed;
-            }
-            return Outcome::Redraw;
+            return self.page(if key == "PageUp" { -1 } else { 1 });
         }
         let Some(next) = to else { return Outcome::None };
         self.selected = Some(if self.mode == "week" { monday_of(next) } else { next });
         (self.year, self.month) = (next.0, next.1);
         Outcome::Changed
+    }
+
+    /// Escape: back to the state the picker opened with, or closed when it is in it.
+    fn escape(&mut self) -> Outcome {
+        if (self.selected, self.hour, self.minute) == self.initial {
+            return Outcome::Close;
+        }
+        (self.selected, self.hour, self.minute) = self.initial;
+        if let Some(s) = self.selected {
+            (self.year, self.month) = (s.0, s.1);
+        }
+        self.hour_top = self.hour.unwrap_or(self.hour_top);
+        self.minute_top = self.minute.unwrap_or(self.minute_top);
+        Outcome::Changed
+    }
+
+    /// PageUp (-1) or PageDown (1) in the calendar: the month before or after shown, the choice kept in it.
+    fn page(&mut self, delta: i32) -> Outcome {
+        let (y, m) = add_months(self.year, self.month, delta);
+        (self.year, self.month) = (y, m);
+        if let Some(s) = self.selected {
+            // The choice stays in the month shown (calendar_picker.js ensureSelectionIsWithinCurrentMonth).
+            let d = (y, m, s.2.min(days_in_month(y, m)));
+            self.selected = Some(if self.mode == "week" { monday_of(d) } else { d });
+            return Outcome::Changed;
+        }
+        Outcome::Redraw
     }
 
     fn month_key(&mut self, key: &str) -> Outcome {
@@ -330,21 +370,8 @@ impl DatePicker {
             self.focus = 0;
             return if self.mode == "datetime-local" { Outcome::Changed } else { Outcome::Commit };
         }
-        if !id.is_ascii() {
-            return Outcome::None;
-        }
-        if id.len() == 7
-            && id.as_bytes()[4] == b'-'
-            && let (Some(y), Some(m)) = (digits(&id[..4]), digits(&id[5..]))
-        {
-            self.selected = Some((y, m, 1));
-            return Outcome::Commit;
-        }
-        if id.len() == 8
-            && &id[4..6] == "-W"
-            && let (Some(y), Some(w)) = (digits(&id[..4]), digits(&id[6..]))
-        {
-            self.selected = Some(monday_of_week(y, w));
+        if let Some(day) = month_or_week_cell(id) {
+            self.selected = Some(day);
             return Outcome::Commit;
         }
         Outcome::None
@@ -429,28 +456,12 @@ impl DatePicker {
             b.push_str(&format!("<div class=\"list-cell calendar-row-cell\" style=\"height: 28px; width: {width}px; top: {}px;\">", r * 28));
             let row_start = add_days(start, r * 7);
             if weeks {
-                let (wy, wn) = iso_week(monday_of(add_days(row_start, 3)));
-                let selected_week = week == Some(monday_of(add_days(row_start, 3)));
-                b.push_str(&format!(
-                    "<div class=\"list-cell week-number-cell{}\" id=\"{}-W{}\" style=\"width: 47px; height: 28px; line-height: 26px;\">{wn}</div>",
-                    if selected_week { " selected" } else { "" },
-                    year4(wy),
-                    two(wn)
-                ));
+                push_week_number(b, row_start, week);
             }
             for c in 0..7 {
                 let d = add_days(row_start, c);
                 let selected = if weeks { week.is_some_and(|w| monday_of(d) == w) } else { self.selected == Some(d) };
-                b.push_str(&format!(
-                    "<div class=\"list-cell day-cell{}{}{}\" id=\"{}-{}-{}\" style=\"width: 28px; height: 28px; line-height: 26px;\">{}</div>",
-                    if d == self.today { " today" } else { "" },
-                    if selected { " selected" } else { "" },
-                    if d.1 == self.month { " current-month" } else { "" },
-                    year4(d.0),
-                    two(d.1),
-                    two(d.2),
-                    d.2
-                ));
+                self.push_day_cell(b, d, selected);
             }
             b.push_str("</div>");
         }
@@ -463,6 +474,20 @@ impl DatePicker {
         b.push_str(&format!(
             "<button class=\"calendar-navigation-button today-button\" id=\"today\">{}</button></div>",
             if weeks { words.this_week } else { words.today }
+        ));
+    }
+
+    /// A calendar day's cell: today, chosen, in the month shown or not.
+    fn push_day_cell(&self, b: &mut String, d: Day, selected: bool) {
+        b.push_str(&format!(
+            "<div class=\"list-cell day-cell{}{}{}\" id=\"{}-{}-{}\" style=\"width: 28px; height: 28px; line-height: 26px;\">{}</div>",
+            if d == self.today { " today" } else { "" },
+            if selected { " selected" } else { "" },
+            if d.1 == self.month { " current-month" } else { "" },
+            year4(d.0),
+            two(d.1),
+            two(d.2),
+            d.2
         ));
     }
 

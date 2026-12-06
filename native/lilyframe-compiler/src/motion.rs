@@ -79,27 +79,7 @@ impl TransitionSpec {
     pub fn shorthand(value: &str) -> Option<(Vec<String>, Vec<String>, Vec<String>, Vec<String>)> {
         let (mut properties, mut durations, mut easings, mut delays) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for single in top_level(value, ',') {
-            let (mut property, mut duration, mut easing, mut delay): (Option<&str>, Option<&str>, Option<&str>, Option<&str>) =
-                (None, None, None, None);
-            for token in top_level(single, ' ') {
-                if time(token).is_some() {
-                    if duration.is_none() {
-                        duration = Some(token);
-                    } else if delay.is_none() {
-                        delay = Some(token);
-                    } else {
-                        return None;
-                    }
-                } else if Easing::parse(token).is_some() && easing.is_none() {
-                    easing = Some(token);
-                } else if matches!(token, "normal" | "allow-discrete") {
-                    continue;
-                } else if property.is_none() && is_ident(token) {
-                    property = Some(token);
-                } else {
-                    return None;
-                }
-            }
+            let (property, duration, easing, delay) = single_transition(single)?;
             properties.push(property.unwrap_or("all").to_string());
             durations.push(duration.unwrap_or("0s").to_string());
             easings.push(easing.unwrap_or("ease").to_string());
@@ -116,6 +96,34 @@ impl TransitionSpec {
     pub fn covers(&self, property: &str) -> bool {
         self.property == "all" || self.property == property
     }
+}
+
+/// One `<single-transition>` (§2.5): its property, duration, easing and delay, each None when left out; None when it is
+/// not valid.
+#[allow(clippy::type_complexity)]
+fn single_transition(single: &str) -> Option<(Option<&str>, Option<&str>, Option<&str>, Option<&str>)> {
+    let (mut property, mut duration, mut easing, mut delay): (Option<&str>, Option<&str>, Option<&str>, Option<&str>) =
+        (None, None, None, None);
+    for token in top_level(single, ' ') {
+        if time(token).is_some() {
+            if duration.is_none() {
+                duration = Some(token);
+            } else if delay.is_none() {
+                delay = Some(token);
+            } else {
+                return None;
+            }
+        } else if Easing::parse(token).is_some() && easing.is_none() {
+            easing = Some(token);
+        } else if matches!(token, "normal" | "allow-discrete") {
+            continue;
+        } else if property.is_none() && is_ident(token) {
+            property = Some(token);
+        } else {
+            return None;
+        }
+    }
+    Some((property, duration, easing, delay))
 }
 
 /// A comma-separated longhand list (its items trimmed), parentheses kept whole.
@@ -194,22 +202,7 @@ impl Easing {
                 Some(Easing::CubicBezier(v[0], v[1], v[2], v[3]))
             }
             "steps" if (args.len() == 1 || args.len() == 2) && !args[0].is_empty() && args[0].bytes().all(|b| b.is_ascii_digit()) => {
-                let n: i32 = args[0].parse().ok()?;
-                let position = if args.len() == 1 {
-                    StepPosition::JumpEnd
-                } else {
-                    match args[1] {
-                        "jump-start" | "start" => StepPosition::JumpStart,
-                        "jump-end" | "end" => StepPosition::JumpEnd,
-                        "jump-none" => StepPosition::JumpNone,
-                        "jump-both" => StepPosition::JumpBoth,
-                        _ => return None,
-                    }
-                };
-                if n < 1 || (position == StepPosition::JumpNone && n < 2) {
-                    return None;
-                }
-                Some(Easing::Steps(n, position))
+                steps_from(&args)
             }
             "linear" if args.len() >= 2 => linear_from(&args),
             _ => None,
@@ -226,84 +219,111 @@ impl Easing {
     /// along its end tangents as Chromium's `gfx::CubicBezier::Solve` does, `linear(…)` along its first or last segment.
     pub fn at_flagged(&self, input: f64, before: bool) -> f64 {
         match self {
-            Easing::CubicBezier(x1, y1, x2, y2) => {
-                let (x1, y1, x2, y2) = (*x1, *y1, *x2, *y2);
-                if input <= 0.0 {
-                    let gradient = if x1 > 0.0 {
-                        y1 / x1
-                    } else if y1 == 0.0 && x2 > 0.0 {
-                        y2 / x2
-                    } else if y1 == 0.0 && y2 == 0.0 {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    return gradient * input;
-                }
-                if input >= 1.0 {
-                    let gradient = if x2 < 1.0 {
-                        (y2 - 1.0) / (x2 - 1.0)
-                    } else if y2 == 1.0 && x1 < 1.0 {
-                        (y1 - 1.0) / (x1 - 1.0)
-                    } else if y2 == 1.0 && y1 == 1.0 {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    return 1.0 + gradient * (input - 1.0);
-                }
-                let t = solve_x(x1, x2, input);
-                sample(y1, y2, t)
-            }
-            Easing::Steps(count, position) => {
-                let count = *count;
-                let mut current = (input * count as f64).floor();
-                if matches!(position, StepPosition::JumpStart | StepPosition::JumpBoth) {
-                    current += 1.0;
-                }
-                if before && (input * count as f64).rem_euclid(1.0) == 0.0 {
-                    current -= 1.0;
-                }
-                let jumps = match position {
-                    StepPosition::JumpBoth => count + 1,
-                    StepPosition::JumpNone => count - 1,
-                    _ => count,
-                } as f64;
-                if input >= 0.0 && current < 0.0 {
-                    current = 0.0;
-                }
-                if input <= 1.0 && current > jumps {
-                    current = jumps;
-                }
-                current / jumps
-            }
-            Easing::Linear(points) => {
-                if points.len() < 2 {
-                    return input;
-                }
-                // Before its first point or after its last, along the segment there (CSS Easing 2 §2.1.2).
-                let along = |a: (f64, f64), b: (f64, f64)| if a.0 == b.0 { b.1 } else { a.1 + (b.1 - a.1) * (input - a.0) / (b.0 - a.0) };
-                let n = points.len();
-                if input < points[0].0 && input < 0.0 {
-                    return along(points[0], points[1]);
-                }
-                if input > points[n - 1].0 && input > 1.0 {
-                    return along(points[n - 2], points[n - 1]);
-                }
-                if input <= points[0].0 {
-                    return points[0].1;
-                }
-                for i in 1..points.len() {
-                    let (x1, y1) = points[i];
-                    if input <= x1 {
-                        let (x0, y0) = points[i - 1];
-                        return if x1 == x0 { y1 } else { y0 + (y1 - y0) * (input - x0) / (x1 - x0) };
-                    }
-                }
-                points[points.len() - 1].1
-            }
+            Easing::CubicBezier(x1, y1, x2, y2) => cubic_bezier_at(*x1, *y1, *x2, *y2, input),
+            Easing::Steps(count, position) => steps_at(*count, *position, input, before),
+            Easing::Linear(points) => linear_at(points, input),
         }
     }
+}
+
+/// `steps(n, position)`'s arguments (§2.3, the count a whole number); None when they are not valid.
+fn steps_from(args: &[&str]) -> Option<Easing> {
+    let n: i32 = args[0].parse().ok()?;
+    let position = if args.len() == 1 {
+        StepPosition::JumpEnd
+    } else {
+        match args[1] {
+            "jump-start" | "start" => StepPosition::JumpStart,
+            "jump-end" | "end" => StepPosition::JumpEnd,
+            "jump-none" => StepPosition::JumpNone,
+            "jump-both" => StepPosition::JumpBoth,
+            _ => return None,
+        }
+    };
+    if n < 1 || (position == StepPosition::JumpNone && n < 2) {
+        return None;
+    }
+    Some(Easing::Steps(n, position))
+}
+
+/// A cubic Bézier's output at `input`; outside 0 to 1, along its end tangents (Chromium's `gfx::CubicBezier::Solve`).
+fn cubic_bezier_at(x1: f64, y1: f64, x2: f64, y2: f64, input: f64) -> f64 {
+    if input <= 0.0 {
+        let gradient = if x1 > 0.0 {
+            y1 / x1
+        } else if y1 == 0.0 && x2 > 0.0 {
+            y2 / x2
+        } else if y1 == 0.0 && y2 == 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+        return gradient * input;
+    }
+    if input >= 1.0 {
+        let gradient = if x2 < 1.0 {
+            (y2 - 1.0) / (x2 - 1.0)
+        } else if y2 == 1.0 && x1 < 1.0 {
+            (y1 - 1.0) / (x1 - 1.0)
+        } else if y2 == 1.0 && y1 == 1.0 {
+            1.0
+        } else {
+            0.0
+        };
+        return 1.0 + gradient * (input - 1.0);
+    }
+    let t = solve_x(x1, x2, input);
+    sample(y1, y2, t)
+}
+
+/// A step function's output at `input` (CSS Easing 1 §2.3), with the before flag.
+fn steps_at(count: i32, position: StepPosition, input: f64, before: bool) -> f64 {
+    let mut current = (input * count as f64).floor();
+    if matches!(position, StepPosition::JumpStart | StepPosition::JumpBoth) {
+        current += 1.0;
+    }
+    if before && (input * count as f64).rem_euclid(1.0) == 0.0 {
+        current -= 1.0;
+    }
+    let jumps = match position {
+        StepPosition::JumpBoth => count + 1,
+        StepPosition::JumpNone => count - 1,
+        _ => count,
+    } as f64;
+    if input >= 0.0 && current < 0.0 {
+        current = 0.0;
+    }
+    if input <= 1.0 && current > jumps {
+        current = jumps;
+    }
+    current / jumps
+}
+
+/// `linear(…)`'s output at `input`: between the points around it; before its first point or after its last, along the
+/// segment there (CSS Easing 2 §2.1.2).
+fn linear_at(points: &[(f64, f64)], input: f64) -> f64 {
+    if points.len() < 2 {
+        return input;
+    }
+    let along = |a: (f64, f64), b: (f64, f64)| if a.0 == b.0 { b.1 } else { a.1 + (b.1 - a.1) * (input - a.0) / (b.0 - a.0) };
+    let n = points.len();
+    if input < points[0].0 && input < 0.0 {
+        return along(points[0], points[1]);
+    }
+    if input > points[n - 1].0 && input > 1.0 {
+        return along(points[n - 2], points[n - 1]);
+    }
+    if input <= points[0].0 {
+        return points[0].1;
+    }
+    for i in 1..points.len() {
+        let (x1, y1) = points[i];
+        if input <= x1 {
+            let (x0, y0) = points[i - 1];
+            return if x1 == x0 { y1 } else { y0 + (y1 - y0) * (input - x0) / (x1 - x0) };
+        }
+    }
+    points[points.len() - 1].1
 }
 
 fn sample(p1: f64, p2: f64, t: f64) -> f64 {
@@ -387,6 +407,13 @@ fn linear_from(args: &[&str]) -> Option<Easing> {
             p.0 = Some(largest);
         }
     }
+    spread_missing_inputs(&mut points)?;
+    Some(Easing::Linear(points.into_iter().map(|(x, y)| (x.unwrap_or(0.0), y)).collect()))
+}
+
+/// Each run of points without an input given inputs evenly spaced between the inputs around it (§2.1.1); the first
+/// and the last have theirs.
+fn spread_missing_inputs(points: &mut [(Option<f64>, f64)]) -> Option<()> {
     let mut i = 0;
     while i < points.len() {
         if points[i].0.is_some() {
@@ -403,7 +430,7 @@ fn linear_from(args: &[&str]) -> Option<Easing> {
         }
         i = end + 1;
     }
-    Some(Easing::Linear(points.into_iter().map(|(x, y)| (x.unwrap_or(0.0), y)).collect()))
+    Some(())
 }
 
 /// animation-direction (§3.6).
@@ -842,15 +869,7 @@ impl Animation {
     pub fn sample(&self, local: f64, forwards: bool) -> Sampled {
         let active_duration = self.active_duration();
         let end = self.end_time();
-        let before_active = self.delay.min(end).max(0.0);
-        let active_after = (self.delay + active_duration).min(end).max(0.0);
-        let phase = if local < before_active || (!forwards && local == before_active) {
-            Phase::Before
-        } else if local > active_after || (forwards && local == active_after) {
-            Phase::After
-        } else {
-            Phase::Active
-        };
+        let phase = self.phase(local, forwards, active_duration, end);
         let backwards_fill = matches!(self.fill, Fill::Backwards | Fill::Both);
         let forwards_fill = matches!(self.fill, Fill::Forwards | Fill::Both);
         let active = match phase {
@@ -879,17 +898,35 @@ impl Animation {
         } else {
             overall.floor()
         };
-        let reversed = match self.direction {
+        let reversed = self.reversed(iteration);
+        let directed = if reversed { 1.0 - simple } else { simple };
+        let before = (phase == Phase::Before && !reversed) || (phase == Phase::After && reversed);
+        Sampled { phase, iteration, progress: Some(self.easing.at_flagged(directed, before)) }
+    }
+
+    /// Its phase at local time `local` (§4.6.2): before its active interval, in it, or after it.
+    fn phase(&self, local: f64, forwards: bool, active_duration: f64, end: f64) -> Phase {
+        let before_active = self.delay.min(end).max(0.0);
+        let active_after = (self.delay + active_duration).min(end).max(0.0);
+        if local < before_active || (!forwards && local == before_active) {
+            Phase::Before
+        } else if local > active_after || (forwards && local == active_after) {
+            Phase::After
+        } else {
+            Phase::Active
+        }
+    }
+
+    /// Whether its `iteration` plays in reverse (§4.9.1, the current direction).
+    fn reversed(&self, iteration: f64) -> bool {
+        match self.direction {
             Direction::Normal => false,
             Direction::Reverse => true,
             Direction::Alternate | Direction::AlternateReverse => {
                 let d = if self.direction == Direction::AlternateReverse { iteration + 1.0 } else { iteration };
                 d.is_finite() && d.rem_euclid(2.0) != 0.0
             }
-        };
-        let directed = if reversed { 1.0 - simple } else { simple };
-        let before = (phase == Phase::Before && !reversed) || (phase == Phase::After && reversed);
-        Sampled { phase, iteration, progress: Some(self.easing.at_flagged(directed, before)) }
+        }
     }
 
     /// Where the animation is `time` milliseconds after it started: the directed progress through its keyframes (0 to
@@ -913,63 +950,75 @@ impl Animation {
         for i in 1..f.len() {
             if progress <= f[i].offset || i == f.len() - 1 {
                 let (a, b) = (&f[i - 1], &f[i]);
-                let span = b.offset - a.offset;
-                let p = if span <= 0.0 {
-                    1.0
-                } else if outside {
-                    (progress - a.offset) / span
-                } else {
-                    ((progress - a.offset) / span).clamp(0.0, 1.0)
-                };
-                let e = a.easing.at(p);
-                return Keyframe {
-                    offset: progress,
-                    rgba: mix(a.rgba, b.rgba, e),
-                    border_rgba: mix(a.border_rgba, b.border_rgba, e),
-                    text_rgba: mix(a.text_rgba, b.text_rgba, e),
-                    transform: match (&a.transform_source, &b.transform_source) {
-                        (Some(from), Some(to)) => from.interpolate(to, e).map(|m| m.to_ui()).unwrap_or_default(),
-                        _ => interpolate_transform(&a.transform, &b.transform, e),
-                    },
-                    // (Clamped to 0 to 1 as Blink's style builder clamps opacity, when an easing overshoots.)
-                    opacity: (a.opacity + (b.opacity - a.opacity) * e).clamp(0.0, 1.0),
-                    easing: a.easing.clone(),
-                    lengths: match (&a.lengths, &b.lengths) {
-                        (Some(la), Some(lb)) => {
-                            Some(la.iter().zip(lb).enumerate().map(|(i, (x, y))| mix_length(length::WIDTH + i as u8, x, y, e)).collect())
-                        }
-                        _ => None,
-                    },
-                    font: match (&a.font, &b.font) {
-                        (Some(fa), Some(fb)) => {
-                            let size = mix_font_size(fa.size, fb.size, e);
-                            // The line height in pixels between the keyframes' (normal against a number: halfway).
-                            let line = if fa.line_height > 0.0 && fb.line_height > 0.0 {
-                                (fa.line_height * fa.size + (fb.line_height * fb.size - fa.line_height * fa.size) * e) / size
-                            } else if e < 0.5 {
-                                fa.line_height
-                            } else {
-                                fb.line_height
-                            };
-                            Some(KeyframeFont {
-                                size,
-                                line_height: line,
-                                letter_spacing: fa.letter_spacing + (fb.letter_spacing - fa.letter_spacing) * e,
-                            })
-                        }
-                        _ => None,
-                    },
-                    transform_source: None,
-                    visibility: mix_visibility(a.visibility, b.visibility, e),
-                    // (Lists that do not interpolate, a pair one inset and one not: the first before halfway.)
-                    shadows: match (&a.shadows, &b.shadows) {
-                        (Some(x), Some(y)) => Some(mix_shadows(x, y, e).unwrap_or_else(|| if e < 0.5 { x.clone() } else { y.clone() })),
-                        _ => None,
-                    },
-                };
+                let e = a.easing.at(interval_progress(a.offset, b.offset, progress, outside));
+                return Keyframe::between(a, b, progress, e);
             }
         }
         f[f.len() - 1].clone()
+    }
+}
+
+/// Where `progress` is between two keyframes' offsets (0 to 1; past them when `outside`, 1 when they are at one offset).
+fn interval_progress(from: f64, to: f64, progress: f64, outside: bool) -> f64 {
+    let span = to - from;
+    if span <= 0.0 {
+        1.0
+    } else if outside {
+        (progress - from) / span
+    } else {
+        ((progress - from) / span).clamp(0.0, 1.0)
+    }
+}
+
+impl Keyframe {
+    /// The values at `offset` between keyframes `a` and `b`, `e` of the way (eased) from `a` to `b`.
+    fn between(a: &Keyframe, b: &Keyframe, offset: f64, e: f64) -> Keyframe {
+        Keyframe {
+            offset,
+            rgba: mix(a.rgba, b.rgba, e),
+            border_rgba: mix(a.border_rgba, b.border_rgba, e),
+            text_rgba: mix(a.text_rgba, b.text_rgba, e),
+            transform: match (&a.transform_source, &b.transform_source) {
+                (Some(from), Some(to)) => from.interpolate(to, e).map(|m| m.to_ui()).unwrap_or_default(),
+                _ => interpolate_transform(&a.transform, &b.transform, e),
+            },
+            // (Clamped to 0 to 1 as Blink's style builder clamps opacity, when an easing overshoots.)
+            opacity: (a.opacity + (b.opacity - a.opacity) * e).clamp(0.0, 1.0),
+            easing: a.easing.clone(),
+            lengths: match (&a.lengths, &b.lengths) {
+                (Some(la), Some(lb)) => {
+                    Some(la.iter().zip(lb).enumerate().map(|(i, (x, y))| mix_length(length::WIDTH + i as u8, x, y, e)).collect())
+                }
+                _ => None,
+            },
+            font: match (&a.font, &b.font) {
+                (Some(fa), Some(fb)) => Some(KeyframeFont::between(fa, fb, e)),
+                _ => None,
+            },
+            transform_source: None,
+            visibility: mix_visibility(a.visibility, b.visibility, e),
+            // (Lists that do not interpolate, a pair one inset and one not: the first before halfway.)
+            shadows: match (&a.shadows, &b.shadows) {
+                (Some(x), Some(y)) => Some(mix_shadows(x, y, e).unwrap_or_else(|| if e < 0.5 { x.clone() } else { y.clone() })),
+                _ => None,
+            },
+        }
+    }
+}
+
+impl KeyframeFont {
+    /// The font `e` of the way from `fa` to `fb`.
+    fn between(fa: &KeyframeFont, fb: &KeyframeFont, e: f64) -> KeyframeFont {
+        let size = mix_font_size(fa.size, fb.size, e);
+        // The line height in pixels between the keyframes' (normal against a number: halfway).
+        let line = if fa.line_height > 0.0 && fb.line_height > 0.0 {
+            (fa.line_height * fa.size + (fb.line_height * fb.size - fa.line_height * fa.size) * e) / size
+        } else if e < 0.5 {
+            fa.line_height
+        } else {
+            fb.line_height
+        };
+        KeyframeFont { size, line_height: line, letter_spacing: fa.letter_spacing + (fb.letter_spacing - fa.letter_spacing) * e }
     }
 }
 
@@ -1034,14 +1083,7 @@ impl Discrete {
         for i in 1..k.len() {
             if progress <= k[i].0 || i == k.len() - 1 {
                 let (a, b) = (&k[i - 1], &k[i]);
-                let span = b.0 - a.0;
-                let p = if span <= 0.0 {
-                    1.0
-                } else if outside {
-                    (progress - a.0) / span
-                } else {
-                    ((progress - a.0) / span).clamp(0.0, 1.0)
-                };
+                let p = interval_progress(a.0, b.0, progress, outside);
                 return if a.1.at(p) < 0.5 { a.2.as_deref() } else { b.2.as_deref() };
             }
         }

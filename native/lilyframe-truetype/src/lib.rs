@@ -438,17 +438,26 @@ fn character_map(cmap: &[u8]) -> Option<CharacterMap> {
         }
     }
     if let Some(at) = format12 {
-        let groups = u32_at(cmap, at + 12)? as usize;
-        let mut list = Vec::with_capacity(groups.min(cmap.len() / 12));
-        for g in 0..groups {
-            let group = at + 16 + 12 * g;
-            list.push((u32_at(cmap, group)?, u32_at(cmap, group + 4)?, u32_at(cmap, group + 8)?));
-        }
-        let sorted = list.iter().all(|g| g.0 <= g.1) && list.windows(2).all(|w| w[0].1 < w[1].0);
-        return Some(CharacterMap::Groups(list, sorted));
+        return format12_groups(cmap, at);
     }
+    format4_points(cmap, format4?)
+}
+
+/// A format 12 subtable's groups at `at`, and whether they rise without overlapping.
+fn format12_groups(cmap: &[u8], at: usize) -> Option<CharacterMap> {
+    let groups = u32_at(cmap, at + 12)? as usize;
+    let mut list = Vec::with_capacity(groups.min(cmap.len() / 12));
+    for g in 0..groups {
+        let group = at + 16 + 12 * g;
+        list.push((u32_at(cmap, group)?, u32_at(cmap, group + 4)?, u32_at(cmap, group + 8)?));
+    }
+    let sorted = list.iter().all(|g| g.0 <= g.1) && list.windows(2).all(|w| w[0].1 < w[1].0);
+    Some(CharacterMap::Groups(list, sorted))
+}
+
+/// A format 4 subtable's code points at `at`, segment by segment (those whose glyph is 0 or out of the table left out).
+fn format4_points(cmap: &[u8], at: usize) -> Option<CharacterMap> {
     let mut glyphs = HashMap::new();
-    let at = format4?;
     let segments = u16_at(cmap, at + 6)? as usize / 2;
     let ends = at + 14;
     let starts = ends + 2 * segments + 2;
@@ -555,13 +564,30 @@ impl Kerning {
             return Some(());
         }
         let (scripts, features, lookups) = (self.u16(4)?, self.u16(6)?, self.u16(8)?);
-        let mut feature_indices: Option<Vec<usize>> = None;
+        let feature_indices = self.default_features(scripts)?;
+        let feature_count = self.u16(features)?;
+        let feature_indices = feature_indices.unwrap_or_else(|| (0..feature_count).collect());
+        let lookup_indices = self.kern_lookups(features, feature_count, feature_indices)?;
+        let lookup_count = self.u16(lookups)?;
+        for index in lookup_indices {
+            if index >= lookup_count {
+                continue;
+            }
+            let lookup = lookups + self.u16(lookups + 2 + 2 * index)?;
+            let subtables = self.pair_subtables(lookup)?;
+            if !subtables.is_empty() {
+                self.lookups.push(subtables);
+            }
+        }
+        Some(())
+    }
+
+    /// The feature indices of the default language system of the first script of latn and DFLT that has one; Some(None)
+    /// when neither has.
+    fn default_features(&self, scripts: usize) -> Option<Option<Vec<usize>>> {
         for script in [b"latn", b"DFLT"] {
             let count = self.u16(scripts)?;
             for i in 0..count {
-                if feature_indices.is_some() {
-                    break;
-                }
                 let record = scripts + 2 + 6 * i;
                 if self.tag(record)? != script {
                     continue;
@@ -573,14 +599,14 @@ impl Kerning {
                 }
                 let lang_sys = table + default_language;
                 let n = self.u16(lang_sys + 4)?;
-                feature_indices = Some((0..n).map(|k| self.u16(lang_sys + 6 + 2 * k)).collect::<Option<Vec<_>>>()?);
-            }
-            if feature_indices.is_some() {
-                break;
+                return Some(Some((0..n).map(|k| self.u16(lang_sys + 6 + 2 * k)).collect::<Option<Vec<_>>>()?));
             }
         }
-        let feature_count = self.u16(features)?;
-        let feature_indices = feature_indices.unwrap_or_else(|| (0..feature_count).collect());
+        Some(None)
+    }
+
+    /// The lookups of the `kern` features among `feature_indices`, in index order.
+    fn kern_lookups(&self, features: usize, feature_count: usize, feature_indices: Vec<usize>) -> Option<std::collections::BTreeSet<usize>> {
         let mut lookup_indices = std::collections::BTreeSet::new();
         for index in feature_indices {
             if index >= feature_count {
@@ -595,30 +621,25 @@ impl Kerning {
                 lookup_indices.insert(self.u16(feature + 4 + 2 * k)?);
             }
         }
-        let lookup_count = self.u16(lookups)?;
-        for index in lookup_indices {
-            if index >= lookup_count {
-                continue;
+        Some(lookup_indices)
+    }
+
+    /// A lookup's pair adjustment subtables (formats 1 and 2), through extension subtables (type 9).
+    fn pair_subtables(&self, lookup: usize) -> Option<Vec<usize>> {
+        let kind = self.u16(lookup)?;
+        let mut subtables = Vec::new();
+        for s in 0..self.u16(lookup + 4)? {
+            let mut subtable = lookup + self.u16(lookup + 6 + 2 * s)?;
+            let mut actual = kind;
+            if kind == 9 {
+                actual = self.u16(subtable + 2)?;
+                subtable += u32_at(&self.gpos, subtable + 4)? as usize;
             }
-            let lookup = lookups + self.u16(lookups + 2 + 2 * index)?;
-            let kind = self.u16(lookup)?;
-            let mut subtables = Vec::new();
-            for s in 0..self.u16(lookup + 4)? {
-                let mut subtable = lookup + self.u16(lookup + 6 + 2 * s)?;
-                let mut actual = kind;
-                if kind == 9 {
-                    actual = self.u16(subtable + 2)?;
-                    subtable += u32_at(&self.gpos, subtable + 4)? as usize;
-                }
-                if actual == 2 && matches!(self.u16(subtable)?, 1 | 2) {
-                    subtables.push(subtable);
-                }
-            }
-            if !subtables.is_empty() {
-                self.lookups.push(subtables);
+            if actual == 2 && matches!(self.u16(subtable)?, 1 | 2) {
+                subtables.push(subtable);
             }
         }
-        Some(())
+        Some(subtables)
     }
 
     /// The pair's adjustment in font units; `None` for a malformed table (the caller then kerns nothing).
