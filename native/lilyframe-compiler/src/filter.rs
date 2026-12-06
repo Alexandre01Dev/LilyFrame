@@ -258,7 +258,6 @@ impl Filter {
         length: &mut dyn FnMut(&str) -> Option<f64>,
         color: &mut dyn FnMut(&str) -> Option<Option<u32>>,
     ) -> Option<Filter> {
-        let b = value.as_bytes();
         let (mut steps, mut opacity, mut not_drawn): (Vec<FilterStep>, f64, Vec<String>) = (Vec::new(), 1.0, Vec::new());
         let (mut i, mut functions) = (0usize, 0usize);
         loop {
@@ -271,67 +270,16 @@ impl Filter {
             let open = value[i..].find('(')? + i;
             let name = value[i..open].trim();
             // Its arguments, to the matching parenthesis (drop-shadow's colour may be rgb(…)).
-            let (mut depth, mut close) = (0i32, None);
-            for (k, &c) in b.iter().enumerate().skip(open) {
-                if c == b'(' {
-                    depth += 1;
-                } else if c == b')' {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = Some(k);
-                        break;
-                    }
-                }
-            }
-            let close = close?;
+            let close = matching_parenthesis(value.as_bytes(), open)?;
             let args = value[open + 1..close].trim();
             i = close + 1;
             functions += 1;
-            let step = match name {
-                "url" => {
-                    not_drawn.push(format!("filter: {name}()"));
-                    continue;
-                }
-                "blur" => {
-                    // blur(<length>?): its standard deviation, 0 when left out; not negative, no percentage.
-                    let mut sigma = 0.0;
-                    if !args.is_empty() {
-                        let px = length(args)?;
-                        if px < 0.0 || px.is_nan() {
-                            return None;
-                        }
-                        sigma = px;
-                    }
-                    steps.push(FilterStep { kind: FilterOpKind::Blur, matrix: ColorMatrix::ZERO, sigma, dx: 0.0, dy: 0.0, rgba: None });
-                    continue;
-                }
-                "drop-shadow" => {
-                    steps.push(drop_shadow(args, length, color)?);
-                    continue;
-                }
-                "opacity" => {
-                    opacity *= amount(args, true)?;
-                    continue;
-                }
-                "invert" => {
-                    let a = amount(args, true)?;
-                    ColorMatrix::linear((1.0 - 2.0 * a) as f32, a as f32)
-                }
-                "brightness" => ColorMatrix::linear(amount(args, false)? as f32, 0.0),
-                "contrast" => {
-                    let a = amount(args, false)?;
-                    ColorMatrix::linear(a as f32, (0.5 - 0.5 * a) as f32)
-                }
-                "grayscale" => grayscale(amount(args, true)?),
-                "sepia" => sepia(amount(args, true)?),
-                "saturate" => saturate(amount(args, false)?),
-                "hue-rotate" => hue_rotate(angle(args)?),
-                _ => return None,
-            };
-            // Next to the previous colour function: one matrix (clamped once, at the end).
-            match steps.last_mut() {
-                Some(last) if last.kind == FilterOpKind::Matrix => last.matrix = last.matrix.then(&step),
-                _ => steps.push(FilterStep { kind: FilterOpKind::Matrix, matrix: step, sigma: 0.0, dx: 0.0, dy: 0.0, rgba: None }),
+            match name {
+                "url" => not_drawn.push(format!("filter: {name}()")),
+                "blur" => steps.push(blur(args, length)?),
+                "drop-shadow" => steps.push(drop_shadow(args, length, color)?),
+                "opacity" => opacity *= amount(args, true)?,
+                _ => push_matrix(&mut steps, color_function(name, args)?),
             }
         }
         if functions == 0 {
@@ -339,13 +287,7 @@ impl Filter {
         }
         steps.retain(|s| !(s.kind == FilterOpKind::Matrix && s.matrix.is_identity() || s.kind == FilterOpKind::Blur && s.sigma == 0.0));
         let drawn = functions > not_drawn.len();
-        // Each name once, in the order first listed (LINQ's Distinct).
-        let mut distinct: Vec<String> = Vec::new();
-        for n in not_drawn {
-            if !distinct.contains(&n) {
-                distinct.push(n);
-            }
-        }
+        let distinct = distinct(not_drawn);
         Some(Filter { steps, opacity, not_drawn: (!distinct.is_empty()).then(|| distinct.join(", ")), drawn })
     }
 
@@ -353,6 +295,75 @@ impl Filter {
     pub fn parse(value: &str) -> Option<Filter> {
         Filter::parse_with(value, &mut pixels_only, &mut |token| crate::compiler::paint::try_color(token))
     }
+}
+
+/// Where the parenthesis open at `open` closes; None when it does not.
+fn matching_parenthesis(b: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (k, &c) in b.iter().enumerate().skip(open) {
+        if c == b'(' {
+            depth += 1;
+        } else if c == b')' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
+/// blur(<length>?): its standard deviation, 0 when left out; not negative, no percentage.
+fn blur(args: &str, length: &mut dyn FnMut(&str) -> Option<f64>) -> Option<FilterStep> {
+    let mut sigma = 0.0;
+    if !args.is_empty() {
+        let px = length(args)?;
+        if px < 0.0 || px.is_nan() {
+            return None;
+        }
+        sigma = px;
+    }
+    Some(FilterStep { kind: FilterOpKind::Blur, matrix: ColorMatrix::ZERO, sigma, dx: 0.0, dy: 0.0, rgba: None })
+}
+
+/// A colour function's matrix (invert(), brightness(), contrast(), grayscale(), sepia(), saturate(), hue-rotate());
+/// None for another name or arguments it does not take.
+fn color_function(name: &str, args: &str) -> Option<ColorMatrix> {
+    Some(match name {
+        "invert" => {
+            let a = amount(args, true)?;
+            ColorMatrix::linear((1.0 - 2.0 * a) as f32, a as f32)
+        }
+        "brightness" => ColorMatrix::linear(amount(args, false)? as f32, 0.0),
+        "contrast" => {
+            let a = amount(args, false)?;
+            ColorMatrix::linear(a as f32, (0.5 - 0.5 * a) as f32)
+        }
+        "grayscale" => grayscale(amount(args, true)?),
+        "sepia" => sepia(amount(args, true)?),
+        "saturate" => saturate(amount(args, false)?),
+        "hue-rotate" => hue_rotate(angle(args)?),
+        _ => return None,
+    })
+}
+
+/// A colour function's matrix added: next to the previous colour function, one matrix (clamped once, at the end).
+fn push_matrix(steps: &mut Vec<FilterStep>, step: ColorMatrix) {
+    match steps.last_mut() {
+        Some(last) if last.kind == FilterOpKind::Matrix => last.matrix = last.matrix.then(&step),
+        _ => steps.push(FilterStep { kind: FilterOpKind::Matrix, matrix: step, sigma: 0.0, dx: 0.0, dy: 0.0, rgba: None }),
+    }
+}
+
+/// Each name once, in the order first listed (LINQ's Distinct).
+fn distinct(names: Vec<String>) -> Vec<String> {
+    let mut distinct: Vec<String> = Vec::new();
+    for n in names {
+        if !distinct.contains(&n) {
+            distinct.push(n);
+        }
+    }
+    distinct
 }
 
 /// drop-shadow(<color>? && <length>{2,3}): its offset, its standard deviation (not negative, 0 when left out), its colour

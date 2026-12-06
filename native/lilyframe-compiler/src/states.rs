@@ -120,6 +120,32 @@ pub fn state_sections_offline(page: &mut CompiledPage, root: NodeId, width: f64,
     sections(page, root, width, height, budget.unwrap_or(u64::MAX))
 }
 
+/// The edges of the ranges of window widths the page may be styled differently at, from the narrowest viewport to past
+/// the widest: exact where a media condition flips; a page sized in viewport units (`viewport_units`) is sampled
+/// besides. And whether it is.
+fn width_edges(page: &mut CompiledPage, h0: f64) -> (Vec<f64>, bool) {
+    let mut boundaries = page.media_breaks(h0, NARROWEST_VIEWPORT, WIDEST_VIEWPORT);
+    let viewport_units = page.uses_viewport_units();
+    if viewport_units {
+        let mut sample = NARROWEST_VIEWPORT;
+        while sample <= WIDEST_VIEWPORT {
+            boundaries.push(sample);
+            sample += if (320.0..2560.0).contains(&sample) { 10.0 } else { 40.0 };
+        }
+    }
+    let mut inner: Vec<f64> = Vec::new();
+    for b in boundaries.into_iter().filter(|&b| b > NARROWEST_VIEWPORT) {
+        if !inner.contains(&b) {
+            inner.push(b);
+        }
+    }
+    inner.sort_by(f64::total_cmp);
+    let mut edges = vec![NARROWEST_VIEWPORT];
+    edges.extend(inner);
+    edges.push(WIDEST_VIEWPORT + 1.0);
+    (edges, viewport_units)
+}
+
 fn sections(page: &mut CompiledPage, root: NodeId, width: f64, height: f64, budget: u64) -> StateSections {
     let nodes = page.tree.descendants_and_self(root);
     let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
@@ -198,26 +224,7 @@ fn sections(page: &mut CompiledPage, root: NodeId, width: f64, height: f64, budg
         variants.insert(width.to_bits(), bytes.clone());
         bytes
     };
-    // Exact where a media condition flips; a page sized in viewport units is sampled besides.
-    let mut boundaries = page.media_breaks(h0, NARROWEST_VIEWPORT, WIDEST_VIEWPORT);
-    let viewport_units = page.uses_viewport_units();
-    if viewport_units {
-        let mut sample = NARROWEST_VIEWPORT;
-        while sample <= WIDEST_VIEWPORT {
-            boundaries.push(sample);
-            sample += if (320.0..2560.0).contains(&sample) { 10.0 } else { 40.0 };
-        }
-    }
-    let mut inner: Vec<f64> = Vec::new();
-    for b in boundaries.into_iter().filter(|&b| b > NARROWEST_VIEWPORT) {
-        if !inner.contains(&b) {
-            inner.push(b);
-        }
-    }
-    inner.sort_by(f64::total_cmp);
-    let mut edges = vec![NARROWEST_VIEWPORT];
-    edges.extend(inner);
-    edges.push(WIDEST_VIEWPORT + 1.0);
+    let (edges, viewport_units) = width_edges(page, h0);
     for r in 0..edges.len() - 1 {
         let (from, to) = (edges[r], edges[r + 1]);
         if w0 >= from && w0 < to {

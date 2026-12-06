@@ -47,20 +47,7 @@ fn glyph(t: &BTreeMap<String, &[u8]>, id: usize) -> Glyph {
     let bbox = g[2..10].to_vec();
     if contours < 0 {
         // Components, then instructions: compared as bytes up to the components' end and the instructions.
-        let mut p = 10;
-        let mut instructed = false;
-        loop {
-            let flags = be16(g, p);
-            p += 4 + if flags & 1 != 0 { 4 } else { 2 } + if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 };
-            instructed |= flags & 0x100 != 0;
-            if flags & 0x20 == 0 {
-                break;
-            }
-        }
-        if instructed {
-            p += 2 + be16(g, p) as usize;
-        }
-        return Glyph::Composite { bbox, rest: g[10..p].to_vec() };
+        return Glyph::Composite { bbox, rest: g[10..composite_end(g)].to_vec() };
     }
     let n = contours as usize;
     let ends: Vec<u16> = (0..n).map(|i| be16(g, 10 + 2 * i)).collect();
@@ -69,19 +56,7 @@ fn glyph(t: &BTreeMap<String, &[u8]>, id: usize) -> Glyph {
     let instructions = g[p + 2..p + 2 + instruction_count].to_vec();
     p += 2 + instruction_count;
     let total = ends.last().map_or(0, |&e| e as usize + 1);
-    let mut flags = Vec::with_capacity(total);
-    while flags.len() < total {
-        let f = g[p];
-        p += 1;
-        flags.push(f);
-        if f & 8 != 0 {
-            let repeat = g[p];
-            p += 1;
-            for _ in 0..repeat {
-                flags.push(f);
-            }
-        }
-    }
+    let flags = read_flags(g, &mut p, total);
     let mut coordinate = |short: u8, same: u8, f: u8| -> i32 {
         if f & short != 0 {
             let v = g[p] as i32;
@@ -106,6 +81,42 @@ fn glyph(t: &BTreeMap<String, &[u8]>, id: usize) -> Glyph {
         })
         .collect();
     Glyph::Simple { bbox, ends, instructions, points }
+}
+
+/// Where a composite glyph's components and their instructions end.
+fn composite_end(g: &[u8]) -> usize {
+    let mut p = 10;
+    let mut instructed = false;
+    loop {
+        let flags = be16(g, p);
+        p += 4 + if flags & 1 != 0 { 4 } else { 2 } + if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 };
+        instructed |= flags & 0x100 != 0;
+        if flags & 0x20 == 0 {
+            break;
+        }
+    }
+    if instructed {
+        p += 2 + be16(g, p) as usize;
+    }
+    p
+}
+
+/// A simple glyph's `total` point flags from `p`, their repeats expanded.
+fn read_flags(g: &[u8], p: &mut usize, total: usize) -> Vec<u8> {
+    let mut flags = Vec::with_capacity(total);
+    while flags.len() < total {
+        let f = g[*p];
+        *p += 1;
+        flags.push(f);
+        if f & 8 != 0 {
+            let repeat = g[*p];
+            *p += 1;
+            for _ in 0..repeat {
+                flags.push(f);
+            }
+        }
+    }
+    flags
 }
 
 fn checksum(data: &[u8]) -> u32 {

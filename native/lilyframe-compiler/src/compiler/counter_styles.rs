@@ -55,83 +55,96 @@ impl Compilation {
     }
 
     fn represent_custom(&self, n: i32, rule: &[Declaration], depth: u32) -> Option<CounterRepresentation> {
-        let descriptor = |name: &str| rule.iter().rev().find(|d| d.property == name).map(|d| d.value.trim().to_string());
-        let system = descriptor("system").unwrap_or_else(|| "symbolic".into());
+        let system = descriptor(rule, "system").unwrap_or_else(|| "symbolic".into());
         let system = system.trim();
         let system_lower = lower_invariant(system);
-        let fallback = descriptor("fallback").filter(|f| !f.is_empty()).unwrap_or_else(|| "decimal".into());
-        let prefix_given = descriptor("prefix").map(|p| symbols(&p).into_iter().next().unwrap_or_default());
-        let suffix_given = descriptor("suffix").map(|s| symbols(&s).into_iter().next().unwrap_or_default());
-
-        // extends: the other style's algorithm, this rule's other descriptors over its.
         if system_lower.starts_with("extends") {
-            let extended = system[7..].trim();
-            if extended.is_empty() || extended.eq_ignore_ascii_case("extends") {
-                return self.represent(n, "decimal", depth + 1);
-            }
-            let inner = if out_of_range(n, descriptor("range").as_deref(), None) { None } else { self.represent(n, extended, depth + 1) };
-            let Some(r) = inner else {
-                return self.counter_fallback(n, &fallback, depth, prefix_given, suffix_given);
-            };
-            // A negative sign of its own: the extended style's text of the value without its sign, with this one.
-            let mut text = r.text.clone();
-            if n < 0
-                && let Some(negative) = descriptor("negative")
-                && let Some(positive) = self.represent(n.wrapping_neg(), extended, depth + 1)
-            {
-                let signs = symbols(&negative);
-                text = format!("{}{}{}", signs.first().map_or("-", String::as_str), positive.text, signs.get(1).map_or("", String::as_str));
-            }
-            return Some(CounterRepresentation {
-                text: pad(&text, descriptor("pad").as_deref(), n < 0, None),
-                prefix: prefix_given.unwrap_or(r.prefix),
-                suffix: suffix_given.unwrap_or(r.suffix),
-            });
+            return self.represent_extended(n, rule, system[7..].trim(), depth);
         }
-
-        let symbols_list = symbols(&descriptor("symbols").unwrap_or_default());
+        let (prefix_given, suffix_given) = prefix_and_suffix(rule);
+        let symbols_list = symbols(&descriptor(rule, "symbols").unwrap_or_default());
         let kind = system_lower.split(' ').find(|s| !s.is_empty()).unwrap_or("symbolic").to_string();
-        if out_of_range(n, descriptor("range").as_deref(), Some(&kind)) {
-            return self.counter_fallback(n, &fallback, depth, prefix_given, suffix_given);
+        if out_of_range(n, descriptor(rule, "range").as_deref(), Some(&kind)) {
+            return self.counter_fallback(n, rule, depth);
         }
         // Symbolic, alphabetic, numeric and additive write a negative value as its absolute one inside the negative sign.
         let signed = n < 0 && matches!(kind.as_str(), "symbolic" | "alphabetic" | "numeric" | "additive");
         let value = if signed { n.wrapping_neg() } else { n };
-        let count = symbols_list.len() as i32;
-        let written: Option<String> = match kind.as_str() {
-            "cyclic" => (count > 0).then(|| symbols_list[((value.wrapping_sub(1) % count + count) % count) as usize].clone()),
-            "fixed" => fixed(value, system, &symbols_list),
-            "symbolic" => (count > 0 && value >= 1).then(|| symbols_list[((value - 1) % count) as usize].repeat(((value - 1) / count + 1) as usize)),
-            "alphabetic" => (count >= 2 && value >= 1).then(|| alphabetic_of(value, &symbols_list)),
-            "numeric" => {
-                if count < 2 {
-                    None
-                } else {
-                    numeric(i64::from(value), &symbols_list)
-                }
-            }
-            "additive" => additive(value, &descriptor("additive-symbols").unwrap_or_default()),
-            _ => None,
+        let Some(written) = system_text(&kind, value, system, &symbols_list, rule) else {
+            return self.counter_fallback(n, rule, depth);
         };
-        let Some(mut written) = written else {
-            return self.counter_fallback(n, &fallback, depth, prefix_given, suffix_given);
-        };
-        if signed {
-            let signs = symbols(&descriptor("negative").unwrap_or_else(|| "\"-\"".into()));
-            let padded = pad(&written, descriptor("pad").as_deref(), true, Some(&signs));
-            written = format!("{}{padded}{}", signs.first().map_or("-", String::as_str), signs.get(1).map_or("", String::as_str));
+        let written = if signed {
+            let signs = symbols(&descriptor(rule, "negative").unwrap_or_else(|| "\"-\"".into()));
+            let padded = pad(&written, descriptor(rule, "pad").as_deref(), true, Some(&signs));
+            format!("{}{padded}{}", signs.first().map_or("-", String::as_str), signs.get(1).map_or("", String::as_str))
         } else {
-            written = pad(&written, descriptor("pad").as_deref(), false, None);
-        }
+            pad(&written, descriptor(rule, "pad").as_deref(), false, None)
+        };
         Some(CounterRepresentation { text: written, prefix: prefix_given.unwrap_or_default(), suffix: suffix_given.unwrap_or_else(|| ". ".into()) })
     }
 
-    /// The fallback style's representation, with this rule's prefix and suffix when it gives them.
-    fn counter_fallback(&self, n: i32, fallback: &str, depth: u32, prefix: Option<String>, suffix: Option<String>) -> Option<CounterRepresentation> {
-        match self.represent(n, fallback, depth + 1) {
+    /// `system: extends`: the other style's algorithm, this rule's other descriptors over its.
+    fn represent_extended(&self, n: i32, rule: &[Declaration], extended: &str, depth: u32) -> Option<CounterRepresentation> {
+        if extended.is_empty() || extended.eq_ignore_ascii_case("extends") {
+            return self.represent(n, "decimal", depth + 1);
+        }
+        let inner = if out_of_range(n, descriptor(rule, "range").as_deref(), None) { None } else { self.represent(n, extended, depth + 1) };
+        let Some(r) = inner else {
+            return self.counter_fallback(n, rule, depth);
+        };
+        // A negative sign of its own: the extended style's text of the value without its sign, with this one.
+        let mut text = r.text.clone();
+        if n < 0
+            && let Some(negative) = descriptor(rule, "negative")
+            && let Some(positive) = self.represent(n.wrapping_neg(), extended, depth + 1)
+        {
+            let signs = symbols(&negative);
+            text = format!("{}{}{}", signs.first().map_or("-", String::as_str), positive.text, signs.get(1).map_or("", String::as_str));
+        }
+        let (prefix_given, suffix_given) = prefix_and_suffix(rule);
+        Some(CounterRepresentation {
+            text: pad(&text, descriptor(rule, "pad").as_deref(), n < 0, None),
+            prefix: prefix_given.unwrap_or(r.prefix),
+            suffix: suffix_given.unwrap_or(r.suffix),
+        })
+    }
+
+    /// The rule's fallback style's representation (decimal when it names none), with this rule's prefix and suffix
+    /// when it gives them.
+    fn counter_fallback(&self, n: i32, rule: &[Declaration], depth: u32) -> Option<CounterRepresentation> {
+        let fallback = descriptor(rule, "fallback").filter(|f| !f.is_empty()).unwrap_or_else(|| "decimal".into());
+        let (prefix, suffix) = prefix_and_suffix(rule);
+        match self.represent(n, &fallback, depth + 1) {
             Some(r) => Some(CounterRepresentation { text: r.text, prefix: prefix.unwrap_or(r.prefix), suffix: suffix.unwrap_or(r.suffix) }),
             None => self.represent(n, "decimal", depth + 1),
         }
+    }
+}
+
+/// A @counter-style rule's descriptor: its last value, trimmed.
+fn descriptor(rule: &[Declaration], name: &str) -> Option<String> {
+    rule.iter().rev().find(|d| d.property == name).map(|d| d.value.trim().to_string())
+}
+
+/// A rule's prefix and suffix where it gives them: their first symbol.
+fn prefix_and_suffix(rule: &[Declaration]) -> (Option<String>, Option<String>) {
+    let first = |name: &str| descriptor(rule, name).map(|v| symbols(&v).into_iter().next().unwrap_or_default());
+    (first("prefix"), first("suffix"))
+}
+
+/// A value (not negative where the system writes a sign) in a counter style's system, `kind` (`system` written in
+/// full), with its symbols; None when the system cannot write it.
+fn system_text(kind: &str, value: i32, system: &str, symbols_list: &[String], rule: &[Declaration]) -> Option<String> {
+    let count = symbols_list.len() as i32;
+    match kind {
+        "cyclic" => (count > 0).then(|| symbols_list[((value.wrapping_sub(1) % count + count) % count) as usize].clone()),
+        "fixed" => fixed(value, system, symbols_list),
+        "symbolic" => (count > 0 && value >= 1).then(|| symbols_list[((value - 1) % count) as usize].repeat(((value - 1) / count + 1) as usize)),
+        "alphabetic" => (count >= 2 && value >= 1).then(|| alphabetic_of(value, symbols_list)),
+        "numeric" if count < 2 => None,
+        "numeric" => numeric(i64::from(value), symbols_list),
+        "additive" => additive(value, &descriptor(rule, "additive-symbols").unwrap_or_default()),
+        _ => None,
     }
 }
 
@@ -160,18 +173,18 @@ fn out_of_range(n: i32, range: Option<&str>, kind: Option<&str>) -> bool {
         }
     };
     let n = i64::from(n);
-    for pair in range.split(',') {
-        let bounds: Vec<&str> = pair.trim().split(' ').filter(|b| !b.is_empty()).collect();
-        if bounds.len() != 2 {
-            continue;
-        }
-        let low = if bounds[0].eq_ignore_ascii_case("infinite") { i64::MIN } else { bounds[0].parse::<i64>().unwrap_or(i64::MAX) };
-        let high = if bounds[1].eq_ignore_ascii_case("infinite") { i64::MAX } else { bounds[1].parse::<i64>().unwrap_or(i64::MIN) };
-        if n >= low && n <= high {
-            return false;
-        }
+    !range.split(',').filter_map(range_bounds).any(|(low, high)| n >= low && n <= high)
+}
+
+/// A range's pair of bounds, `infinite` the widest (a bound not read: an empty range); None when it is not a pair.
+fn range_bounds(pair: &str) -> Option<(i64, i64)> {
+    let bounds: Vec<&str> = pair.trim().split(' ').filter(|b| !b.is_empty()).collect();
+    if bounds.len() != 2 {
+        return None;
     }
-    true
+    let low = if bounds[0].eq_ignore_ascii_case("infinite") { i64::MIN } else { bounds[0].parse::<i64>().unwrap_or(i64::MAX) };
+    let high = if bounds[1].eq_ignore_ascii_case("infinite") { i64::MAX } else { bounds[1].parse::<i64>().unwrap_or(i64::MIN) };
+    Some((low, high))
 }
 
 /// fixed [first]: the symbols from the first value on, one each.
@@ -211,21 +224,7 @@ fn numeric<S: AsRef<str>>(mut n: i64, symbols: &[S]) -> Option<String> {
 
 /// additive-symbols: weights from the largest down, each used as often as it fits; None when some value is left.
 fn additive(mut n: i32, descriptor: &str) -> Option<String> {
-    let mut tuples: Vec<(i32, String)> = Vec::new();
-    for entry in split_outside_quotes(descriptor, b',') {
-        let mut weight_text = String::new();
-        let mut symbol: Vec<String> = Vec::new();
-        for token in tokenize(entry) {
-            if token.as_bytes().first().is_some_and(u8::is_ascii_digit) && weight_text.is_empty() && token.parse::<i32>().is_ok() {
-                weight_text = token.to_string();
-            } else {
-                symbol.push(unquote(token));
-            }
-        }
-        if !weight_text.is_empty() && symbol.len() == 1 {
-            tuples.push((weight_text.parse().unwrap_or(0), symbol.remove(0)));
-        }
-    }
+    let mut tuples: Vec<(i32, String)> = split_outside_quotes(descriptor, b',').into_iter().filter_map(additive_tuple).collect();
     if tuples.is_empty() {
         return None;
     }
@@ -253,6 +252,20 @@ fn additive(mut n: i32, descriptor: &str) -> Option<String> {
         }
     }
     (n == 0).then_some(s)
+}
+
+/// One additive tuple: a weight and one symbol; None when it is not one.
+fn additive_tuple(entry: &str) -> Option<(i32, String)> {
+    let mut weight_text = String::new();
+    let mut symbol: Vec<String> = Vec::new();
+    for token in tokenize(entry) {
+        if token.as_bytes().first().is_some_and(u8::is_ascii_digit) && weight_text.is_empty() && token.parse::<i32>().is_ok() {
+            weight_text = token.to_string();
+        } else {
+            symbol.push(unquote(token));
+        }
+    }
+    (!weight_text.is_empty() && symbol.len() == 1).then(|| (weight_text.parse().unwrap_or(0), symbol.remove(0)))
 }
 
 /// A text's length as .NET's StringInfo counts it (text elements): its characters, a combining mark counted with the
@@ -319,29 +332,38 @@ fn tokenize(value: &str) -> Vec<&str> {
             continue;
         }
         let start = i;
-        if c == '"' || c == '\'' {
-            let quote = b[i];
-            i += 1;
-            while i < b.len() && b[i] != quote {
-                i += if b[i] == b'\\' { 2 } else { 1 };
-            }
-            i = b.len().min(i + 1);
-            // A step past an escaped character may land inside a longer one: on to its end.
-            while i < b.len() && !value.is_char_boundary(i) {
-                i += 1;
-            }
-        } else {
-            while i < b.len() {
-                let c = value[i..].chars().next().unwrap();
-                if c.is_whitespace() || c == '"' || c == '\'' {
-                    break;
-                }
-                i += c.len_utf8();
-            }
-        }
+        i = if c == '"' || c == '\'' { string_end(value, i) } else { word_end(value, i) };
         tokens.push(&value[start..i]);
     }
     tokens
+}
+
+/// Where a quoted string starting at `i` ends: after its closing quote (escapes passed over), or at the value's end.
+fn string_end(value: &str, mut i: usize) -> usize {
+    let b = value.as_bytes();
+    let quote = b[i];
+    i += 1;
+    while i < b.len() && b[i] != quote {
+        i += if b[i] == b'\\' { 2 } else { 1 };
+    }
+    i = b.len().min(i + 1);
+    // A step past an escaped character may land inside a longer one: on to its end.
+    while i < b.len() && !value.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+/// Where a word starting at `i` ends: at a space or a quote.
+fn word_end(value: &str, mut i: usize) -> usize {
+    while i < value.len() {
+        let c = value[i..].chars().next().unwrap();
+        if c.is_whitespace() || c == '"' || c == '\'' {
+            break;
+        }
+        i += c.len_utf8();
+    }
+    i
 }
 
 fn split_outside_quotes(value: &str, separator: u8) -> Vec<&str> {

@@ -96,6 +96,19 @@ fn joins_back(c: char) -> bool {
     matches!(c, '\u{0640}' | '\u{200D}') || forms(c).is_some_and(|f| f.1 != '\0')
 }
 
+/// A letter's form (of its isolated, final, initial and medial ones) between the letter before, when it joins forward
+/// to it, and the letter after.
+fn contextual_form((isolated, fin, initial, medial): (char, char, char, char), joins_before: bool, after: char) -> char {
+    let joins_after = initial != '\0' && after != '\0' && joins_back(after);
+    let back = joins_before && fin != '\0';
+    match (back, joins_after) {
+        (true, true) => medial,
+        (true, false) => fin,
+        (false, true) => initial,
+        (false, false) => isolated,
+    }
+}
+
 /// The text with its Arabic letters in their contextual forms (borrowed unchanged when it has none).
 pub fn shape(text: &str) -> Cow<'_, str> {
     if !has_arabic(text) {
@@ -132,20 +145,7 @@ pub fn shape(text: &str) -> Cow<'_, str> {
             i = next + 1;
             continue;
         }
-        let Some((isolated, fin, initial, medial)) = forms(c) else {
-            shaped.push(c);
-            before = c;
-            i += 1;
-            continue;
-        };
-        let joins_after = initial != '\0' && after != '\0' && joins_back(after);
-        let back = joins_before && fin != '\0';
-        shaped.push(match (back, joins_after) {
-            (true, true) => medial,
-            (true, false) => fin,
-            (false, true) => initial,
-            (false, false) => isolated,
-        });
+        shaped.push(forms(c).map_or(c, |f| contextual_form(f, joins_before, after)));
         before = c;
         i += 1;
     }

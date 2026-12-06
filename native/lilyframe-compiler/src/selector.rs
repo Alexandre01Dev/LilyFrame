@@ -6,6 +6,7 @@ use crate::html::{class_words, Dom, ElementId};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 /// A name in a selector (a type, an id, a class, a pseudo-element), interned: a page's style sheets repeat the same
@@ -439,22 +440,7 @@ fn match_steps(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut 
                 (status, maybe) = if here == Match::Yes { (Status::Matches, false) } else { (Status::FailsLocally, true) };
             } else {
                 let combinator = selector.combinators[index - 1];
-                let first = if matches!(combinator, b' ' | b'>') {
-                    parent_element(dom, element).map(|p| (p, 0))
-                } else if let Some(p) = dom[element].parent {
-                    let children = &dom[p].children;
-                    // Its place, found once (a step for each sibling looked at) and carried along the walk after.
-                    let at = match known {
-                        Some(at) => at,
-                        None => match place(dom, element, unknown) {
-                            Some(place) => place.map_or(0, |p| p.index),
-                            None => return Match::Unknown,
-                        },
-                    };
-                    previous_element_at(dom, children, at)
-                } else {
-                    None
-                };
+                let Some(first) = first_candidate(dom, element, combinator, known, unknown) else { return Match::Unknown };
                 match first {
                     Some((at, sibling)) => {
                         walks.push(Walk { index, here, combinator, at, sibling, maybe: false });
@@ -488,13 +474,7 @@ fn match_steps(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut 
                 _ => true,
             };
             if !decided {
-                let next = if walk.combinator == b' ' {
-                    parent_element(dom, walk.at).map(|p| (p, 0))
-                } else {
-                    let children = &dom[dom[walk.at].parent.unwrap()].children;
-                    previous_element_at(dom, children, walk.sibling)
-                };
-                if let Some((at, sibling)) = next {
+                if let Some((at, sibling)) = next_candidate(dom, walk) {
                     (walk.at, walk.sibling) = (at, sibling);
                     let known = (walk.combinator == b'~').then_some(sibling);
                     enter = Some((walk.index - 1, at, known));
@@ -512,6 +492,33 @@ fn match_steps(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut 
                 failed => (failed, walk.maybe),
             };
         }
+    }
+}
+
+/// The first candidate for the compound before `element`'s across `combinator`: its parent, or the element sibling
+/// before it (`known`, its index among its siblings when known), with its index; Some(None) when there is none, None
+/// when the step budget is spent finding its place.
+fn first_candidate(dom: &Dom, element: ElementId, combinator: u8, known: Option<usize>, unknown: &mut Option<String>) -> Option<Option<(ElementId, usize)>> {
+    if matches!(combinator, b' ' | b'>') {
+        return Some(parent_element(dom, element).map(|p| (p, 0)));
+    }
+    let Some(p) = dom[element].parent else { return Some(None) };
+    let children = &dom[p].children;
+    // Its place, found once (a step for each sibling looked at) and carried along the walk after.
+    let at = match known {
+        Some(at) => at,
+        None => place(dom, element, unknown)?.map_or(0, |p| p.index),
+    };
+    Some(previous_element_at(dom, children, at))
+}
+
+/// The walk's next candidate: the ancestor above the one tried, or the element sibling before it.
+fn next_candidate(dom: &Dom, walk: &Walk) -> Option<(ElementId, usize)> {
+    if walk.combinator == b' ' {
+        parent_element(dom, walk.at).map(|p| (p, 0))
+    } else {
+        let children = &dom[dom[walk.at].parent.unwrap()].children;
+        previous_element_at(dom, children, walk.sibling)
     }
 }
 
@@ -1050,32 +1057,40 @@ fn match_has(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &mut O
     HAS_ASKED.with(|a| *a.borrow_mut().entry(element).or_insert(0) |= asked);
     let outer = HAS_ANCHOR.with(|a| a.replace(Some(element)));
     let mut result = Match::No;
-    'all: for complex in &list.selectors {
-        let Some(candidates) = HasCandidates::new(dom, element, complex, unknown) else {
-            result = Match::Unknown;
-            break;
-        };
-        for candidate in candidates {
-            // Every node walked is a step, text too, as each compound matched.
-            if !spend(1, unknown) {
-                result = Match::Unknown;
-                break 'all;
+    for complex in &list.selectors {
+        match match_relative(dom, complex, element, unknown) {
+            ControlFlow::Break(decided) => {
+                result = decided;
+                break;
             }
-            if dom[candidate].is_text() {
-                continue;
-            }
-            match match_steps(dom, complex, candidate, unknown) {
-                Match::Yes => {
-                    result = Match::Yes;
-                    break 'all;
-                }
-                Match::Unknown => result = Match::Unknown,
-                Match::No => {}
-            }
+            ControlFlow::Continue(Match::Unknown) => result = Match::Unknown,
+            ControlFlow::Continue(_) => {}
         }
     }
     HAS_ANCHOR.with(|a| a.set(outer));
     result
+}
+
+/// One relative selector of :has() on its candidates from `element`: Break with the list's result when it is decided
+/// (a candidate matches, or the step budget is spent), else Continue with No or Unknown (a candidate might match).
+fn match_relative(dom: &Dom, complex: &Complex, element: ElementId, unknown: &mut Option<String>) -> ControlFlow<Match, Match> {
+    let Some(candidates) = HasCandidates::new(dom, element, complex, unknown) else { return ControlFlow::Break(Match::Unknown) };
+    let mut result = Match::No;
+    for candidate in candidates {
+        // Every node walked is a step, text too, as each compound matched.
+        if !spend(1, unknown) {
+            return ControlFlow::Break(Match::Unknown);
+        }
+        if dom[candidate].is_text() {
+            continue;
+        }
+        match match_steps(dom, complex, candidate, unknown) {
+            Match::Yes => return ControlFlow::Break(Match::Yes),
+            Match::Unknown => result = Match::Unknown,
+            Match::No => {}
+        }
+    }
+    ControlFlow::Continue(result)
 }
 
 /// Whether `selector` has a `:has()` anywhere (none may be in another).
@@ -1149,20 +1164,7 @@ fn takes_text(dom: &Dom, element: ElementId) -> bool {
 fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &mut Option<String>) -> Match {
     let name = pseudo.name.as_str();
     if AT_REST.contains(&name) {
-        if !is_state(name) {
-            return Match::No;
-        }
-        let s = state();
-        if s.any_state {
-            return Match::Unknown;
-        }
-        return of(match name {
-            "hover" => in_chain(dom, element, s.hovered),
-            "active" => in_chain(dom, element, s.active),
-            "focus" => s.focused == Some(element),
-            "focus-visible" => s.focused == Some(element) && (s.focus_visible || takes_text(dom, element)),
-            _ => s.focused.is_some_and(|f| within(dom, element, f)),
-        });
+        return match_at_rest(dom, name, element);
     }
     let e = &dom[element];
     let control = FORM_CONTROLS.contains(&e.tag.as_str());
@@ -1178,18 +1180,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
     }
     match name {
         "root" | "scope" => of(parent_element(dom, element).is_none()),
-        "empty" => {
-            // Each child looked at a step.
-            for &c in &e.children {
-                if !spend(1, unknown) {
-                    return Match::Unknown;
-                }
-                if !empty_child(dom, c) {
-                    return Match::No;
-                }
-            }
-            Match::Yes
-        }
+        "empty" => match_empty(dom, element, unknown),
         "first-child" => of(placed!().before == 0),
         "last-child" => {
             let p = placed!();
@@ -1206,31 +1197,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             let after = name == "nth-last-child";
             let nth = pseudo.nth.unwrap_or_default();
             if let Some(list) = &pseudo.selectors {
-                // An+B of S: the element must match S, and only siblings matching S count (each walked and matched in
-                // the budget).
-                let own = match_list_steps(dom, list, element, unknown);
-                if own != Match::Yes {
-                    return own;
-                }
-                let (mut n, mut unsure) = (0, false);
-                // (The siblings matched against S are not the rule's subject: a :has() in S asked of them is wide.)
-                let was_subject = IN_SUBJECT.with(|s| s.replace(false));
-                let walked = walk_siblings(dom, element, after, unknown, |s, why| match match_list_steps(dom, list, s, why) {
-                    Match::Unknown => {
-                        unsure = true;
-                        false
-                    }
-                    Match::Yes => {
-                        n += 1;
-                        true
-                    }
-                    Match::No => true,
-                });
-                IN_SUBJECT.with(|s| s.set(was_subject));
-                if !walked || unsure {
-                    return Match::Unknown;
-                }
-                return of(nth_matches(nth, n + 1));
+                return match_nth_child_of(dom, list, nth, after, element, unknown);
             }
             let p = placed!();
             of(nth_matches(nth, if after { p.elements - p.before } else { p.before + 1 } as i32))
@@ -1274,6 +1241,65 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             Match::No
         }
     }
+}
+
+/// A pseudo-class of the pointer or the focus (one of AT_REST): unknown while any state is on, as at rest otherwise.
+fn match_at_rest(dom: &Dom, name: &str, element: ElementId) -> Match {
+    if !is_state(name) {
+        return Match::No;
+    }
+    let s = state();
+    if s.any_state {
+        return Match::Unknown;
+    }
+    of(match name {
+        "hover" => in_chain(dom, element, s.hovered),
+        "active" => in_chain(dom, element, s.active),
+        "focus" => s.focused == Some(element),
+        "focus-visible" => s.focused == Some(element) && (s.focus_visible || takes_text(dom, element)),
+        _ => s.focused.is_some_and(|f| within(dom, element, f)),
+    })
+}
+
+/// :empty, each child looked at a step.
+fn match_empty(dom: &Dom, element: ElementId, unknown: &mut Option<String>) -> Match {
+    for &c in &dom[element].children {
+        if !spend(1, unknown) {
+            return Match::Unknown;
+        }
+        if !empty_child(dom, c) {
+            return Match::No;
+        }
+    }
+    Match::Yes
+}
+
+/// :nth-child(An+B of S) (`after`, :nth-last-child): the element must match S, and only siblings matching S count (each
+/// walked and matched in the budget).
+fn match_nth_child_of(dom: &Dom, list: &SelectorList, nth: (i32, i32), after: bool, element: ElementId, unknown: &mut Option<String>) -> Match {
+    let own = match_list_steps(dom, list, element, unknown);
+    if own != Match::Yes {
+        return own;
+    }
+    let (mut n, mut unsure) = (0, false);
+    // (The siblings matched against S are not the rule's subject: a :has() in S asked of them is wide.)
+    let was_subject = IN_SUBJECT.with(|s| s.replace(false));
+    let walked = walk_siblings(dom, element, after, unknown, |s, why| match match_list_steps(dom, list, s, why) {
+        Match::Unknown => {
+            unsure = true;
+            false
+        }
+        Match::Yes => {
+            n += 1;
+            true
+        }
+        Match::No => true,
+    });
+    IN_SUBJECT.with(|s| s.set(was_subject));
+    if !walked || unsure {
+        return Match::Unknown;
+    }
+    of(nth_matches(nth, n + 1))
 }
 
 /// Whether a child leaves its parent `:empty`: a text without characters (white space is not empty).
@@ -1414,34 +1440,10 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
         if pseudo_element.is_some() && c != b':' {
             break;
         }
-        if c == b'*' {
-            *i += 1;
-            if *i < b.len() && b[*i] == b'|' {
-                return unsupported("a namespace in a selector");
-            }
-            if !parts.is_empty() {
-                return invalid("a universal selector after another selector");
-            }
-            parts.push(Simple::Type(intern("*")));
-        } else if is_ident_start(s, *i) {
-            let name = name(s, i);
-            if *i < b.len() && b[*i] == b'|' {
-                return unsupported("a namespace in a selector");
-            }
-            if !parts.is_empty() {
-                return invalid("a type selector after another selector");
-            }
-            parts.push(Simple::Type(intern(&name.lower_invariant())));
+        if c == b'*' || is_ident_start(s, *i) {
+            parts.push(type_selector(s, i, parts.is_empty())?);
         } else if c == b'#' {
-            *i += 1;
-            if *i >= b.len() || !is_name_char(char_at(s, *i).unwrap()) && b[*i] != b'\\' {
-                return invalid("an empty id selector");
-            }
-            let n = name(s, i);
-            if n.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-                return invalid("an id selector starting with a digit");
-            }
-            parts.push(Simple::Id(intern(&n)));
+            parts.push(parse_id(s, i)?);
         } else if c == b'.' {
             *i += 1;
             if !is_ident_start(s, *i) {
@@ -1451,26 +1453,9 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
         } else if c == b'[' {
             parts.push(parse_attribute(s, i)?);
         } else if c == b':' {
-            let element = *i + 1 < b.len() && b[*i + 1] == b':';
-            *i += if element { 2 } else { 1 };
-            if !is_ident_start(s, *i) {
-                return invalid("an empty pseudo-class");
-            }
-            let pname = name(s, i).lower_invariant();
-            let mut argument = None;
-            if *i < b.len() && b[*i] == b'(' {
-                let Some(close) = close(s, *i) else { return invalid("an unclosed parenthesis in a selector") };
-                argument = Some(s[*i + 1..close].to_string());
-                *i = close + 1;
-            }
+            let (element, pname, argument) = read_pseudo(s, i)?;
             if element || matches!(pname.as_str(), "before" | "after" | "first-line" | "first-letter") {
-                if pseudo_element.is_some() {
-                    return invalid("two pseudo-elements in one compound");
-                }
-                if !PSEUDO_ELEMENTS.contains(&pname.as_str()) && !pname.starts_with("-webkit-") && !pname.starts_with("-internal-") {
-                    return invalid(format!("unknown pseudo-element ::{pname}"));
-                }
-                pseudo_element = Some(pname);
+                pseudo_element = Some(checked_pseudo_element(pname, pseudo_element.is_some())?);
                 continue;
             }
             if let Some(pe) = pseudo_element.as_mut() {
@@ -1500,6 +1485,72 @@ fn parse_compound(s: &str, i: &mut usize) -> Result<Compound, ParseError> {
     Ok(Compound { parts: parts.into_boxed_slice(), pseudo_element: pseudo_element.map(|p| intern(&p)) })
 }
 
+/// A universal (`*`) or type selector at `i`, first in its compound (`first`) or invalid; a namespace unsupported.
+fn type_selector(s: &str, i: &mut usize, first: bool) -> Result<Simple, ParseError> {
+    let b = s.as_bytes();
+    let universal = b[*i] == b'*';
+    let name = if universal {
+        *i += 1;
+        None
+    } else {
+        Some(name(s, i))
+    };
+    if *i < b.len() && b[*i] == b'|' {
+        return unsupported("a namespace in a selector");
+    }
+    if !first {
+        return invalid(if universal { "a universal selector after another selector" } else { "a type selector after another selector" });
+    }
+    Ok(Simple::Type(match name {
+        None => intern("*"),
+        Some(name) => intern(&name.lower_invariant()),
+    }))
+}
+
+/// An id selector from its `#` at `i`.
+fn parse_id(s: &str, i: &mut usize) -> Result<Simple, ParseError> {
+    let b = s.as_bytes();
+    *i += 1;
+    if *i >= b.len() || !is_name_char(char_at(s, *i).unwrap()) && b[*i] != b'\\' {
+        return invalid("an empty id selector");
+    }
+    let n = name(s, i);
+    if n.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        return invalid("an id selector starting with a digit");
+    }
+    Ok(Simple::Id(intern(&n)))
+}
+
+/// A pseudo-class or pseudo-element from its `:` at `i`: whether it was written with `::`, its name in lower case, its
+/// argument in parentheses.
+fn read_pseudo(s: &str, i: &mut usize) -> Result<(bool, String, Option<String>), ParseError> {
+    let b = s.as_bytes();
+    let element = *i + 1 < b.len() && b[*i + 1] == b':';
+    *i += if element { 2 } else { 1 };
+    if !is_ident_start(s, *i) {
+        return invalid("an empty pseudo-class");
+    }
+    let pname = name(s, i).lower_invariant();
+    let mut argument = None;
+    if *i < b.len() && b[*i] == b'(' {
+        let Some(close) = close(s, *i) else { return invalid("an unclosed parenthesis in a selector") };
+        argument = Some(s[*i + 1..close].to_string());
+        *i = close + 1;
+    }
+    Ok((element, pname, argument))
+}
+
+/// A compound's pseudo-element: one at most, a known one or a vendor's.
+fn checked_pseudo_element(pname: String, already: bool) -> Result<String, ParseError> {
+    if already {
+        return invalid("two pseudo-elements in one compound");
+    }
+    if !PSEUDO_ELEMENTS.contains(&pname.as_str()) && !pname.starts_with("-webkit-") && !pname.starts_with("-internal-") {
+        return invalid(format!("unknown pseudo-element ::{pname}"));
+    }
+    Ok(pname)
+}
+
 fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClass, ParseError> {
     let pc = |selectors, nth, argument: String| PseudoClass { name: name.to_string(), selectors, nth, argument };
     let Some(argument) = argument else {
@@ -1519,45 +1570,8 @@ fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClas
         return invalid(format!("unknown pseudo-class :{name}()"));
     }
     match name {
-        // Relative selectors (Selectors 4 §4.5): each its leading combinator (a descendant's when none) and the rest,
-        // anchored to the element :has() is on (HAS_ANCHOR_NAME). Unforgiving; no :has() in another and no pseudo-element
-        // in it (invalid in Blink). One naming a state of the pointer or the focus stays unknown, as all were: a state's
-        // restyle does not look above the element it changes.
-        "has" => {
-            let mut list = SelectorList::default();
-            let mut states = false;
-            for part in split_top_level(&argument, b',') {
-                let part = part.trim();
-                let (lead, rest) = match part.as_bytes().first() {
-                    Some(&c @ (b'>' | b'+' | b'~')) => (c, part[1..].trim_start()),
-                    _ => (b' ', part),
-                };
-                let inner = match parse(rest, false) {
-                    Ok(inner) => inner,
-                    Err(ParseError::Invalid(why)) => return invalid(format!(":has({argument}): {why}")),
-                    Err(other) => return Err(other),
-                };
-                for complex in inner.selectors {
-                    if uses_has(&complex) || complex.pseudo_element().is_some() {
-                        return invalid(format!(":has({argument}): a :has() or a pseudo-element in it"));
-                    }
-                    states |= uses_state(&complex);
-                    let anchor = Compound {
-                        parts: vec![Simple::Pseudo(Box::new(PseudoClass { name: HAS_ANCHOR_NAME.to_string(), selectors: None, nth: None, argument: String::new() }))].into_boxed_slice(),
-                        pseudo_element: None,
-                    };
-                    list.selectors.push(Complex {
-                        compounds: std::iter::once(anchor).chain(complex.compounds.iter().cloned()).collect(),
-                        combinators: std::iter::once(lead).chain(complex.combinators.iter().copied()).collect(),
-                        specificity: complex.specificity,
-                    });
-                }
-            }
-            if list.selectors.is_empty() {
-                return invalid(":has() without a selector");
-            }
-            Ok(pc(Some(if states { SelectorList::default() } else { list }), None, argument))
-        }
+        // Relative selectors (Selectors 4 §4.5), see `relative_selectors`.
+        "has" => Ok(pc(Some(relative_selectors(&argument)?), None, argument)),
         "not" | "is" | "where" | "matches" => {
             let forgiving = name != "not";
             let list = match parse(&argument, forgiving) {
@@ -1592,6 +1606,51 @@ fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClas
             Ok(pc(None, None, d))
         }
         _ => Ok(pc(None, None, argument)),
+    }
+}
+
+/// :has()'s argument (Selectors 4 §4.5): each relative selector its leading combinator (a descendant's when none) and
+/// the rest, anchored to the element :has() is on (HAS_ANCHOR_NAME). Unforgiving; no :has() in another and no
+/// pseudo-element in it (invalid in Blink). One naming a state of the pointer or the focus makes the list empty
+/// (unknown), as all were: a state's restyle does not look above the element it changes.
+fn relative_selectors(argument: &str) -> Result<SelectorList, ParseError> {
+    let mut list = SelectorList::default();
+    let mut states = false;
+    for part in split_top_level(argument, b',') {
+        let part = part.trim();
+        let (lead, rest) = match part.as_bytes().first() {
+            Some(&c @ (b'>' | b'+' | b'~')) => (c, part[1..].trim_start()),
+            _ => (b' ', part),
+        };
+        let inner = match parse(rest, false) {
+            Ok(inner) => inner,
+            Err(ParseError::Invalid(why)) => return invalid(format!(":has({argument}): {why}")),
+            Err(other) => return Err(other),
+        };
+        for complex in inner.selectors {
+            if uses_has(&complex) || complex.pseudo_element().is_some() {
+                return invalid(format!(":has({argument}): a :has() or a pseudo-element in it"));
+            }
+            states |= uses_state(&complex);
+            list.selectors.push(anchored(lead, &complex));
+        }
+    }
+    if list.selectors.is_empty() {
+        return invalid(":has() without a selector");
+    }
+    Ok(if states { SelectorList::default() } else { list })
+}
+
+/// A relative selector of :has(): `complex` after `lead`, from the anchor (the element :has() is on).
+fn anchored(lead: u8, complex: &Complex) -> Complex {
+    let anchor = Compound {
+        parts: vec![Simple::Pseudo(Box::new(PseudoClass { name: HAS_ANCHOR_NAME.to_string(), selectors: None, nth: None, argument: String::new() }))].into_boxed_slice(),
+        pseudo_element: None,
+    };
+    Complex {
+        compounds: std::iter::once(anchor).chain(complex.compounds.iter().cloned()).collect(),
+        combinators: std::iter::once(lead).chain(complex.combinators.iter().copied()).collect(),
+        specificity: complex.specificity,
     }
 }
 
@@ -1715,23 +1774,7 @@ fn parse_attribute(s: &str, i: &mut usize) -> Result<Simple, ParseError> {
     skip_whitespace(inner, &mut j);
     let value;
     if j < ib.len() && (ib[j] == b'"' || ib[j] == b'\'') {
-        let quote = ib[j];
-        let mut end = j + 1;
-        let mut text: Vec<u8> = Vec::new();
-        while end < ib.len() && ib[end] != quote {
-            if ib[end] == b'\\' && end + 1 < ib.len() {
-                end += 1;
-            }
-            // One whole character.
-            let len = char_at(inner, end).map_or(1, char::len_utf8);
-            text.extend_from_slice(&ib[end..end + len]);
-            end += len;
-        }
-        if end >= ib.len() {
-            return invalid(format!("an unclosed string in [{inner}]"));
-        }
-        value = String::from_utf8(text).unwrap_or_default();
-        j = end + 1;
+        (value, j) = quoted_value(inner, j)?;
     } else if is_ident_start(inner, j) {
         value = name(inner, &mut j);
     } else {
@@ -1747,6 +1790,53 @@ fn parse_attribute(s: &str, i: &mut usize) -> Result<Simple, ParseError> {
         ignore_case = flag == "i";
     }
     Ok(Simple::Attribute(Box::new(AttributeSelector { name: attr_name, op: Some(op), value, ignore_case })))
+}
+
+/// An attribute selector's quoted value from its quote at `j` in `inner` (the text between the brackets), escapes
+/// read: the value and the index past its closing quote.
+fn quoted_value(inner: &str, j: usize) -> Result<(String, usize), ParseError> {
+    let ib = inner.as_bytes();
+    let quote = ib[j];
+    let mut end = j + 1;
+    let mut text: Vec<u8> = Vec::new();
+    while end < ib.len() && ib[end] != quote {
+        if ib[end] == b'\\' && end + 1 < ib.len() {
+            end += 1;
+        }
+        // One whole character.
+        let len = char_at(inner, end).map_or(1, char::len_utf8);
+        text.extend_from_slice(&ib[end..end + len]);
+        end += len;
+    }
+    if end >= ib.len() {
+        return invalid(format!("an unclosed string in [{inner}]"));
+    }
+    Ok((String::from_utf8(text).unwrap_or_default(), end + 1))
+}
+
+/// An escape's character, `i` just past its backslash (CSS Syntax 3 §4.3.7): up to six hex digits and one white space
+/// after them (the replacement character for 0, a surrogate or past Unicode), or the character itself.
+fn escaped(s: &str, i: &mut usize) -> char {
+    let b = s.as_bytes();
+    let start = *i;
+    while *i < b.len() && *i - start < 6 && b[*i].is_ascii_hexdigit() {
+        *i += 1;
+    }
+    if *i == start {
+        let n = char_at(s, *i).unwrap();
+        *i += n.len_utf8();
+        return n;
+    }
+    let code = u32::from_str_radix(&s[start..*i], 16).unwrap_or(0);
+    let c = if code == 0 || code > 0x10FFFF || (0xD800..=0xDFFF).contains(&code) {
+        '\u{FFFD}'
+    } else {
+        char::from_u32(code).unwrap_or('\u{FFFD}')
+    };
+    if let Some(w) = char_at(s, *i).filter(|w| w.is_whitespace()) {
+        *i += w.len_utf8();
+    }
+    c
 }
 
 fn close(s: &str, open: usize) -> Option<usize> {
@@ -1810,25 +1900,7 @@ pub fn name(s: &str, i: &mut usize) -> String {
     while let Some(c) = char_at(s, *i) {
         if c == '\\' && *i + 1 < b.len() {
             *i += 1;
-            let start = *i;
-            while *i < b.len() && *i - start < 6 && b[*i].is_ascii_hexdigit() {
-                *i += 1;
-            }
-            if *i > start {
-                let code = u32::from_str_radix(&s[start..*i], 16).unwrap_or(0);
-                out.push(if code == 0 || code > 0x10FFFF || (0xD800..=0xDFFF).contains(&code) {
-                    '\u{FFFD}'
-                } else {
-                    char::from_u32(code).unwrap_or('\u{FFFD}')
-                });
-                if let Some(w) = char_at(s, *i).filter(|w| w.is_whitespace()) {
-                    *i += w.len_utf8();
-                }
-            } else {
-                let n = char_at(s, *i).unwrap();
-                out.push(n);
-                *i += n.len_utf8();
-            }
+            out.push(escaped(s, i));
         } else if is_name_char(c) {
             out.push(c);
             *i += c.len_utf8();

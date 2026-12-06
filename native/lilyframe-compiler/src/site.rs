@@ -309,11 +309,57 @@ fn resolved_within(root: &std::path::Path, full: &std::path::Path) -> bool {
 ///   inside too (a link that names nothing yet is refused). An operation on the entry itself (delete, rename, mkdir)
 ///   needs its folder inside. The path returned is the resolved one, to operate on.
 pub fn confine(roots: &[std::path::PathBuf], path: &str, follow: bool) -> Result<std::path::PathBuf, &'static str> {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     let s = path.replace('\\', "/");
     if s.starts_with("//") || s.contains('\0') || roots.is_empty() {
         return Err("EACCES");
     }
+    let full = lexical_path(&s)?;
+    // No link on the way may lead off the drive (a share, a device): read, never followed, before the system resolves
+    // anything (M1 of image-file-urls' short check: a link to `\\192.0.2.1\share` held the caller 21 s on that address).
+    // The folder's links refuse at once; the entry's own only an operation that follows it (one on the link itself, a
+    // delete or a rename, does not open what it names, and is not made to).
+    if let Some(parent) = full.parent() {
+        no_link_off_the_drive(parent).map_err(|_| "EACCES")?;
+    }
+    let off_the_drive = no_link_off_the_drive(&full).is_err();
+    if off_the_drive && follow {
+        return Err("EACCES");
+    }
+    let inside = |p: &Path| roots.iter().any(|r| components_within(r, p));
+    let same = |p: &Path| roots.iter().any(|r| components_within(r, p) && r.components().count() == p.components().count());
+    // The entry itself: its folder resolved, its own name kept (a link is the link, not what it names).
+    let entry = match (full.parent(), full.file_name()) {
+        (Some(parent), Some(name)) => {
+            let mut e = resolve_deepest(parent).ok_or("EACCES")?;
+            e.push(name);
+            e
+        }
+        // A drive's or the file system's root.
+        _ => resolve_deepest(&full).ok_or("EACCES")?,
+    };
+    // What it names once resolved (a link followed), when it exists (never through a link off the drive).
+    match if off_the_drive { None } else { std::fs::canonicalize(&full).ok() } {
+        Some(t) if follow => {
+            if inside(&t) {
+                Ok(t)
+            } else {
+                Err("EACCES")
+            }
+        }
+        // A granted folder itself, named through what leads to it.
+        Some(t) if same(&t) => Ok(t),
+        // A link that names nothing (yet): written through, it could make a file anywhere.
+        None if follow && std::fs::symlink_metadata(&entry).is_ok() => Err("EACCES"),
+        _ if inside(&entry) => Ok(entry),
+        _ => Err("EACCES"),
+    }
+}
+
+/// `confine`'s path (its separators `/`) as the system takes it by its text: absolute (below a drive on Windows, `/`
+/// elsewhere), `.` and `..` applied; refused (`EACCES`) when relative, drive-relative, or, on Windows, with an alternate
+/// data stream or a name Windows would trim (ending with a dot or a space).
+fn lexical_path(s: &str) -> Result<std::path::PathBuf, &'static str> {
     let (prefix, rest) = if cfg!(windows) {
         let b = s.as_bytes();
         if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'/' {
@@ -341,68 +387,32 @@ pub fn confine(roots: &[std::path::PathBuf], path: &str, follow: bool) -> Result
             }
         }
     }
-    let mut full = PathBuf::from(&prefix);
+    let mut full = std::path::PathBuf::from(&prefix);
     for p in &parts {
         full.push(p);
     }
-    // No link on the way may lead off the drive (a share, a device): read, never followed, before the system resolves
-    // anything (M1 of image-file-urls' short check: a link to `\\192.0.2.1\share` held the caller 21 s on that address).
-    // The folder's links refuse at once; the entry's own only an operation that follows it (one on the link itself, a
-    // delete or a rename, does not open what it names, and is not made to).
-    if let Some(parent) = full.parent() {
-        no_link_off_the_drive(parent).map_err(|_| "EACCES")?;
-    }
-    let off_the_drive = no_link_off_the_drive(&full).is_err();
-    if off_the_drive && follow {
-        return Err("EACCES");
-    }
-    // The deepest folder that exists, resolved; the names below it appended as written. A name that is there but does
-    // not resolve (a link to nothing, or out of reach) refuses: what is made through it would be made where it leads.
-    let resolve = |path: &Path| -> Option<PathBuf> {
-        let mut existing = path.to_path_buf();
-        let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        loop {
-            if let Ok(c) = std::fs::canonicalize(&existing) {
-                let mut out = c;
-                for t in tail.iter().rev() {
-                    out.push(t);
-                }
-                return Some(out);
+    Ok(full)
+}
+
+/// The deepest folder of `path` that exists, resolved by the system; the names below it appended as written. None
+/// when a name that is there does not resolve (a link to nothing, or out of reach): what is made through it would be
+/// made where it leads.
+fn resolve_deepest(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut existing = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&existing) {
+            let mut out = c;
+            for t in tail.iter().rev() {
+                out.push(t);
             }
-            if std::fs::symlink_metadata(&existing).is_ok() {
-                return None;
-            }
-            tail.push(existing.file_name()?.to_os_string());
-            existing = existing.parent()?.to_path_buf();
+            return Some(out);
         }
-    };
-    let inside = |p: &Path| roots.iter().any(|r| components_within(r, p));
-    let same = |p: &Path| roots.iter().any(|r| components_within(r, p) && r.components().count() == p.components().count());
-    // The entry itself: its folder resolved, its own name kept (a link is the link, not what it names).
-    let entry = match (full.parent(), full.file_name()) {
-        (Some(parent), Some(name)) => {
-            let mut e = resolve(parent).ok_or("EACCES")?;
-            e.push(name);
-            e
+        if std::fs::symlink_metadata(&existing).is_ok() {
+            return None;
         }
-        // A drive's or the file system's root.
-        _ => resolve(&full).ok_or("EACCES")?,
-    };
-    // What it names once resolved (a link followed), when it exists (never through a link off the drive).
-    match if off_the_drive { None } else { std::fs::canonicalize(&full).ok() } {
-        Some(t) if follow => {
-            if inside(&t) {
-                Ok(t)
-            } else {
-                Err("EACCES")
-            }
-        }
-        // A granted folder itself, named through what leads to it.
-        Some(t) if same(&t) => Ok(t),
-        // A link that names nothing (yet): written through, it could make a file anywhere.
-        None if follow && std::fs::symlink_metadata(&entry).is_ok() => Err("EACCES"),
-        _ if inside(&entry) => Ok(entry),
-        _ => Err("EACCES"),
+        tail.push(existing.file_name()?.to_os_string());
+        existing = existing.parent()?.to_path_buf();
     }
 }
 
@@ -681,20 +691,23 @@ pub fn join_address(base: &str, relative: &str) -> String {
         let folder = &path[..path.rfind('/').map_or(0, |i| i + 1)];
         format!("{}{relative_path}", if folder.is_empty() { "/" } else { folder })
     };
+    format!("{scheme}://{authority}{}{tail}", without_dot_names(&joined))
+}
+
+/// An address's path with its `.` and `..` names applied (a last one leaving the folder's slash), starting with `/`.
+fn without_dot_names(joined: &str) -> String {
     let mut names: Vec<&str> = Vec::new();
     let parts: Vec<&str> = joined.split('/').collect();
+    let last = parts.len() - 1;
     for (i, name) in parts.iter().enumerate() {
         match *name {
-            "." => {
-                if i == parts.len() - 1 {
-                    names.push("");
-                }
-            }
+            "." if i == last => names.push(""),
+            "." => {}
             ".." => {
                 if names.len() > 1 {
                     names.pop();
                 }
-                if i == parts.len() - 1 {
+                if i == last {
                     names.push("");
                 }
             }
@@ -705,7 +718,7 @@ pub fn join_address(base: &str, relative: &str) -> String {
     if !joined.starts_with('/') {
         joined.insert(0, '/');
     }
-    format!("{scheme}://{authority}{joined}{tail}")
+    joined
 }
 
 /// A style sheet's relative `url()`s and `@import`s made addresses of their own, read from the sheet's address
@@ -743,46 +756,30 @@ pub fn rebase_urls(css: &str, sheet_directory: &str, root: &str) -> String {
 
 /// A style sheet with each address of its `url()`s and `@import`s replaced by what `rebase` makes of it.
 fn rewrite_urls(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
-    // url\(\s*(['"]?)([^'")]*)\1\s*\)
+    rewrite_imports(&rewrite_url_functions(css, rebase), rebase)
+}
+
+/// The index of the first character from `j` that is not white space.
+fn skip_css_white(css: &str, mut j: usize) -> usize {
+    while let Some(c) = css.get(j..).and_then(|r| r.chars().next()).filter(|c| c.is_whitespace()) {
+        j += c.len_utf8();
+    }
+    j
+}
+
+/// `url\(\s*(['"]?)([^'")]*)\1\s*\)`: each address rebased.
+fn rewrite_url_functions(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
     let b = css.as_bytes();
     let mut out = String::with_capacity(css.len());
     let mut copied = 0;
     let mut i = 0;
-    let ws = |mut j: usize| {
-        while let Some(c) = css.get(j..).and_then(|r| r.chars().next()).filter(|c| c.is_whitespace()) {
-            j += c.len_utf8();
-        }
-        j
-    };
     while i + 4 <= b.len() {
         if !b[i..i + 4].eq_ignore_ascii_case(b"url(") {
             i += 1;
             continue;
         }
-        let start = ws(i + 4);
-        let attempt = |quote: Option<u8>| -> Option<(String, usize, String)> {
-            let mut j = start;
-            if let Some(q) = quote {
-                if b.get(j) != Some(&q) {
-                    return None;
-                }
-                j += 1;
-            }
-            let from = j;
-            while j < b.len() && !matches!(b[j], b'\'' | b'"' | b')') {
-                j += 1;
-            }
-            let address = css[from..j].to_string();
-            if let Some(q) = quote {
-                if b.get(j) != Some(&q) {
-                    return None;
-                }
-                j += 1;
-            }
-            let k = ws(j);
-            (b.get(k) == Some(&b')')).then(|| (address, k + 1, quote.map(|q| (q as char).to_string()).unwrap_or_default()))
-        };
-        let found = attempt(Some(b'\'')).or_else(|| attempt(Some(b'"'))).or_else(|| attempt(None));
+        let start = skip_css_white(css, i + 4);
+        let found = url_argument(css, start, Some(b'\'')).or_else(|| url_argument(css, start, Some(b'"'))).or_else(|| url_argument(css, start, None));
         match found {
             Some((address, end, q)) => {
                 out.push_str(&css[copied..i]);
@@ -794,8 +791,37 @@ fn rewrite_urls(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
         }
     }
     out.push_str(&css[copied..]);
-    // @import\s+(['"])([^'"]+)\1
-    let css = out;
+    out
+}
+
+/// A url()'s argument from `start` written with `quote` (or none): its address, the index past the `)`, and the quote
+/// as written.
+fn url_argument(css: &str, start: usize, quote: Option<u8>) -> Option<(String, usize, String)> {
+    let b = css.as_bytes();
+    let mut j = start;
+    if let Some(q) = quote {
+        if b.get(j) != Some(&q) {
+            return None;
+        }
+        j += 1;
+    }
+    let from = j;
+    while j < b.len() && !matches!(b[j], b'\'' | b'"' | b')') {
+        j += 1;
+    }
+    let address = css[from..j].to_string();
+    if let Some(q) = quote {
+        if b.get(j) != Some(&q) {
+            return None;
+        }
+        j += 1;
+    }
+    let k = skip_css_white(css, j);
+    (b.get(k) == Some(&b')')).then(|| (address, k + 1, quote.map(|q| (q as char).to_string()).unwrap_or_default()))
+}
+
+/// `@import\s+(['"])([^'"]+)\1`: each address rebased.
+fn rewrite_imports(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
     let b = css.as_bytes();
     let mut out = String::with_capacity(css.len());
     let mut copied = 0;
@@ -805,25 +831,10 @@ fn rewrite_urls(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
             i += 1;
             continue;
         }
-        let mut j = i + 7;
-        let ws_start = j;
-        while let Some(c) = css.get(j..).and_then(|r| r.chars().next()).filter(|c| c.is_whitespace()) {
-            j += c.len_utf8();
-        }
-        if j == ws_start || j >= b.len() || !matches!(b[j], b'\'' | b'"') {
+        let Some((q, from, k)) = import_address(css, i + 7) else {
             i += 1;
             continue;
-        }
-        let q = b[j];
-        let from = j + 1;
-        let mut k = from;
-        while k < b.len() && !matches!(b[k], b'\'' | b'"') {
-            k += 1;
-        }
-        if k == from || k >= b.len() || b[k] != q {
-            i += 1;
-            continue;
-        }
+        };
         out.push_str(&css[copied..i]);
         out.push_str(&format!("@import {}{}{}", q as char, rebase(&css[from..k]), q as char));
         copied = k + 1;
@@ -831,6 +842,27 @@ fn rewrite_urls(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
     }
     out.push_str(&css[copied..]);
     out
+}
+
+/// An @import's quoted address after its keyword (`j` just past it, white space first): its quote, where the address
+/// starts and where it ends (its closing quote).
+fn import_address(css: &str, j: usize) -> Option<(u8, usize, usize)> {
+    let b = css.as_bytes();
+    let ws_start = j;
+    let j = skip_css_white(css, j);
+    if j == ws_start || j >= b.len() || !matches!(b[j], b'\'' | b'"') {
+        return None;
+    }
+    let q = b[j];
+    let from = j + 1;
+    let mut k = from;
+    while k < b.len() && !matches!(b[k], b'\'' | b'"') {
+        k += 1;
+    }
+    if k == from || k >= b.len() || b[k] != q {
+        return None;
+    }
+    Some((q, from, k))
 }
 
 /// Standard base64 (as .NET's `Convert.FromBase64String` takes it once white space is gone).
@@ -962,6 +994,28 @@ fn le32(d: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]])
 }
 
+/// A JPEG's size, from its first start-of-frame segment.
+fn jpeg_size(d: &[u8]) -> Option<(f64, f64)> {
+    let mut i = 2;
+    while i + 9 < d.len() {
+        if d[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = d[i + 1];
+        if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) || marker == 0xFF {
+            i += if marker == 0xFF { 1 } else { 2 };
+            continue;
+        }
+        let length = be16(d, i + 2) as usize;
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            return Some((be16(d, i + 7) as f64, be16(d, i + 5) as f64));
+        }
+        i += 2 + length;
+    }
+    None
+}
+
 fn raster_size(d: &[u8]) -> Option<(f64, f64)> {
     if d.len() >= 24 && d[0] == 0x89 && &d[1..4] == b"PNG" {
         return Some((be32(d, 16) as f64, be32(d, 20) as f64));
@@ -970,24 +1024,7 @@ fn raster_size(d: &[u8]) -> Option<(f64, f64)> {
         return Some((le16(d, 6) as f64, le16(d, 8) as f64));
     }
     if d.len() >= 4 && d[0] == 0xFF && d[1] == 0xD8 {
-        let mut i = 2;
-        while i + 9 < d.len() {
-            if d[i] != 0xFF {
-                i += 1;
-                continue;
-            }
-            let marker = d[i + 1];
-            if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) || marker == 0xFF {
-                i += if marker == 0xFF { 1 } else { 2 };
-                continue;
-            }
-            let length = be16(d, i + 2) as usize;
-            if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-                return Some((be16(d, i + 7) as f64, be16(d, i + 5) as f64));
-            }
-            i += 2 + length;
-        }
-        return None;
+        return jpeg_size(d);
     }
     if d.len() >= 30 && &d[0..4] == b"RIFF" && d[8] == b'W' && d[9] == b'E' {
         return match &d[12..16] {
@@ -1034,20 +1071,31 @@ fn svg_attribute<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-fn svg_size(svg: &str) -> Option<(f64, f64)> {
-    // <svg\b([^>]*)>, ignoring case.
+/// The attributes of an SVG's first `<svg>` tag, `<svg\b([^>]*)>` ignoring case.
+fn svg_root_attributes(svg: &str) -> Option<&str> {
     let lower = svg.to_ascii_lowercase();
     let mut from = 0;
-    let attributes = loop {
+    loop {
         let p = lower[from..].find("<svg")? + from;
         let after = p + 4;
         let boundary = svg[after..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
         if boundary {
             let end = svg[after..].find('>')? + after;
-            break &svg[after..end];
+            return Some(&svg[after..end]);
         }
         from = p + 1;
-    };
+    }
+}
+
+/// A viewBox's width over its height; None unless it has four numbers and an area.
+fn view_box_ratio(view_box: &str) -> Option<f64> {
+    let v: Vec<f64> = view_box.split([' ', ',']).filter(|p| !p.is_empty()).map(|p| crate::number::parse_double(p).unwrap_or(0.0)).collect();
+    (v.len() == 4 && v[2] > 0.0 && v[3] > 0.0).then(|| v[2] / v[3])
+}
+
+fn svg_size(svg: &str) -> Option<(f64, f64)> {
+    // <svg\b([^>]*)>, ignoring case.
+    let attributes = svg_root_attributes(svg)?;
     let length = |name: &str| -> Option<f64> {
         let v = svg_attribute(attributes, name)?.trim();
         let v = v.strip_suffix("px").map(str::trim_end).unwrap_or(v);
@@ -1057,13 +1105,7 @@ fn svg_size(svg: &str) -> Option<(f64, f64)> {
         crate::number::parse_double(v)
     };
     let (width, height) = (length("width"), length("height"));
-    let mut ratio = None;
-    if let Some(view_box) = svg_attribute(attributes, "viewBox") {
-        let v: Vec<f64> = view_box.split([' ', ',']).filter(|p| !p.is_empty()).map(|p| crate::number::parse_double(p).unwrap_or(0.0)).collect();
-        if v.len() == 4 && v[2] > 0.0 && v[3] > 0.0 {
-            ratio = Some(v[2] / v[3]);
-        }
-    }
+    let ratio = svg_attribute(attributes, "viewBox").and_then(view_box_ratio);
     if let (Some(w), Some(h)) = (width, height) {
         return Some((w, h));
     }
@@ -1208,6 +1250,32 @@ pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
     sfnt_faces(path).into_iter().filter_map(|(name, index)| Some((name, index?))).collect()
 }
 
+/// The full name of the face whose table directory starts at `start` in a font file of `length` bytes (`read` gives
+/// its bytes); None for another format, no name table, or one past the file.
+fn sfnt_face_name(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>, start: u64, length: u64) -> Option<String> {
+    let be32 = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let be16 = |b: &[u8], i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
+    let head = read(start, 12)?;
+    if !matches!(be32(&head, 0), 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
+        return None;
+    }
+    let tables = be16(&head, 4);
+    let directory = read(start + 12, tables * 16)?;
+    for t in 0..tables {
+        let entry = &directory[t * 16..t * 16 + 16];
+        if be32(entry, 0) != 0x6E61_6D65 {
+            continue;
+        }
+        let offset = be32(entry, 8) as u64;
+        let size = be32(entry, 12).min(1 << 20) as usize;
+        if size < 6 || offset + size as u64 > length {
+            return None;
+        }
+        return full_name(&read(offset, size)?);
+    }
+    None
+}
+
 /// The faces of a font file, each named as [`collection_faces`] names them: a collection's with their index in it, a
 /// single TrueType or OpenType face's with None. Empty for a file that is neither.
 fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>)> {
@@ -1222,7 +1290,6 @@ fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>)> {
         Some(buffer)
     };
     let be32 = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-    let be16 = |b: &[u8], i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
     let Some(header) = read(0, 12) else { return faces };
     // A collection's faces start where its offsets say; a single face's at the file's start.
     let starts: Vec<(u64, Option<usize>)> = if be32(&header, 0) == 0x7474_6366 {
@@ -1233,28 +1300,7 @@ fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>)> {
         vec![(0, None)]
     };
     for (start, index) in starts {
-        let name = (|| -> Option<String> {
-            let head = read(start, 12)?;
-            if !matches!(be32(&head, 0), 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
-                return None;
-            }
-            let tables = be16(&head, 4);
-            let directory = read(start + 12, tables * 16)?;
-            for t in 0..tables {
-                let entry = &directory[t * 16..t * 16 + 16];
-                if be32(entry, 0) != 0x6E61_6D65 {
-                    continue;
-                }
-                let offset = be32(entry, 8) as u64;
-                let size = be32(entry, 12).min(1 << 20) as usize;
-                if size < 6 || offset + size as u64 > length {
-                    return None;
-                }
-                return full_name(&read(offset, size)?);
-            }
-            None
-        })();
-        if let Some(name) = name {
+        if let Some(name) = sfnt_face_name(&mut read, start, length) {
             faces.push((name, index));
         }
     }
@@ -1267,13 +1313,6 @@ fn full_name(table: &[u8]) -> Option<String> {
     let be16 = |i: usize| u16::from_be_bytes([table[i], table[i + 1]]) as usize;
     let (count, storage) = (be16(2), be16(4));
     let mut macintosh: Option<String> = None;
-    let face = |full: &str| -> Option<String> {
-        let mut face = crate::compiler::lower_invariant(full.trim());
-        if face.ends_with(" regular") {
-            face.truncate(face.len() - " regular".len());
-        }
-        if face.is_empty() || face.starts_with('.') { None } else { Some(face) }
-    };
     for i in 0..count {
         let record = 6 + i * 12;
         if record + 12 > table.len() {
@@ -1287,13 +1326,23 @@ fn full_name(table: &[u8]) -> Option<String> {
         let text = &table[start..start + size];
         if platform == 3 && (encoding == 0 || encoding == 1) && language == 0x409 {
             let wide: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-            return face(&String::from_utf16_lossy(&wide));
+            return face_key(&String::from_utf16_lossy(&wide));
         }
         if platform == 1 && encoding == 0 && language == 0 && macintosh.is_none() {
             macintosh = Some(text.iter().map(|&b| b as char).collect());
         }
     }
-    macintosh.and_then(|m| face(&m))
+    macintosh.and_then(|m| face_key(&m))
+}
+
+/// A face's full name as the faces are looked up: lower case, without " regular"; None when empty or hidden (a name
+/// starting with a dot, the system's own).
+fn face_key(full: &str) -> Option<String> {
+    let mut face = crate::compiler::lower_invariant(full.trim());
+    if face.ends_with(" regular") {
+        face.truncate(face.len() - " regular".len());
+    }
+    if face.is_empty() || face.starts_with('.') { None } else { Some(face) }
 }
 
 #[cfg(windows)]
@@ -2229,34 +2278,38 @@ pub fn viewport_root_in(page: &mut CompiledPage, canvas: u32, no_scrolling: bool
 /// A text file's bytes as .NET's `File.ReadAllText` reads them: its byte order mark's encoding (UTF-8, UTF-16 or
 /// UTF-32, either order), UTF-8 without one; what does not decode replaced by U+FFFD.
 pub fn decode_text(bytes: &[u8]) -> String {
-    let utf16 = |b: &[u8], big: bool| -> String {
-        let units: Vec<u16> = b.chunks(2).map(|c| if c.len() < 2 { 0xFFFD } else if big { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
-        String::from_utf16_lossy(&units)
-    };
-    let utf32 = |b: &[u8], big: bool| -> String {
-        b.chunks(4)
-            .map(|c| {
-                if c.len() < 4 {
-                    return '\u{FFFD}';
-                }
-                let v = if big { u32::from_be_bytes([c[0], c[1], c[2], c[3]]) } else { u32::from_le_bytes([c[0], c[1], c[2], c[3]]) };
-                char::from_u32(v).unwrap_or('\u{FFFD}')
-            })
-            .collect()
-    };
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         String::from_utf8_lossy(&bytes[3..]).into_owned()
     } else if bytes.starts_with(&[0xFF, 0xFE, 0, 0]) {
-        utf32(&bytes[4..], false)
+        utf32_text(&bytes[4..], false)
     } else if bytes.starts_with(&[0, 0, 0xFE, 0xFF]) {
-        utf32(&bytes[4..], true)
+        utf32_text(&bytes[4..], true)
     } else if bytes.starts_with(&[0xFF, 0xFE]) {
-        utf16(&bytes[2..], false)
+        utf16_text(&bytes[2..], false)
     } else if bytes.starts_with(&[0xFE, 0xFF]) {
-        utf16(&bytes[2..], true)
+        utf16_text(&bytes[2..], true)
     } else {
         String::from_utf8_lossy(bytes).into_owned()
     }
+}
+
+/// UTF-16 text (`big`: big-endian), an odd byte at its end a replacement character.
+fn utf16_text(b: &[u8], big: bool) -> String {
+    let units: Vec<u16> = b.chunks(2).map(|c| if c.len() < 2 { 0xFFFD } else if big { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// UTF-32 text (`big`: big-endian), an invalid code point or a cut one at its end a replacement character.
+fn utf32_text(b: &[u8], big: bool) -> String {
+    b.chunks(4)
+        .map(|c| {
+            if c.len() < 4 {
+                return '\u{FFFD}';
+            }
+            let v = if big { u32::from_be_bytes([c[0], c[1], c[2], c[3]]) } else { u32::from_le_bytes([c[0], c[1], c[2], c[3]]) };
+            char::from_u32(v).unwrap_or('\u{FFFD}')
+        })
+        .collect()
 }
 
 #[cfg(all(test, windows))]

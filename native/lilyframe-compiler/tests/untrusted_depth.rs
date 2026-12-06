@@ -294,6 +294,25 @@ fn nested_math_stops_at_blinks_depth_and_drops_the_declaration() {
     });
 }
 
+/// The properties a deep value is tried in.
+const DEEP_PROPERTIES: [&str; 26] = [
+    "width", "margin", "padding", "inset", "top", "gap", "flex", "flex-basis", "font-size", "line-height", "letter-spacing",
+    "border-radius", "border-width", "outline-offset", "transform", "translate", "filter", "box-shadow", "text-shadow",
+    "background-position", "background-size", "grid-template-columns", "opacity", "z-index", "color", "background",
+];
+
+/// A deep value in the function a property takes it in (a transform's translate(), a filter's blur()…), else as it is.
+fn wrapped_for(property: &str, value: &str) -> String {
+    match property {
+        "transform" => format!("translate({value})"),
+        "filter" => format!("blur({value})"),
+        "color" => format!("rgb({value}, 0, 0)"),
+        "background" => format!("linear-gradient(red {value}, blue)"),
+        "grid-template-columns" => format!("repeat(2, minmax({value}, 1fr))"),
+        _ => value.to_string(),
+    }
+}
+
 #[test]
 fn deep_parentheses_in_any_property_compile_on_a_small_stack() {
     // Every property that reads math or functions, a value 100,000 deep (and a million in margins and widths), on a
@@ -306,19 +325,8 @@ fn deep_parentheses_in_any_property_compile_on_a_small_stack() {
         }
         let t = Instant::now();
         for value in &values {
-            for property in [
-                "width", "margin", "padding", "inset", "top", "gap", "flex", "flex-basis", "font-size", "line-height", "letter-spacing",
-                "border-radius", "border-width", "outline-offset", "transform", "translate", "filter", "box-shadow", "text-shadow",
-                "background-position", "background-size", "grid-template-columns", "opacity", "z-index", "color", "background",
-            ] {
-                let wrapped = match property {
-                    "transform" => format!("translate({value})"),
-                    "filter" => format!("blur({value})"),
-                    "color" => format!("rgb({value}, 0, 0)"),
-                    "background" => format!("linear-gradient(red {value}, blue)"),
-                    "grid-template-columns" => format!("repeat(2, minmax({value}, 1fr))"),
-                    _ => value.clone(),
-                };
+            for property in DEEP_PROPERTIES {
+                let wrapped = wrapped_for(property, value);
                 compiled(format!(r#"<!DOCTYPE html><style>#a {{ {property}: {wrapped} }}</style><body><div id="a">x</div>"#));
             }
         }

@@ -33,42 +33,50 @@ pub fn format_double(v: f64) -> String {
     let exponent: i32 = exponent.parse().unwrap();
     let negative = mantissa.starts_with('-');
     let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
-    let n = digits.len() as i32;
     let mut out = String::new();
     if negative {
         out.push('-');
     }
     // .NET's shortest: fixed notation when -5 < exponent < 15, otherwise scientific "d.dddE+xx".
     if (-4..15).contains(&exponent) {
-        if exponent >= 0 {
-            if n <= exponent + 1 {
-                out.push_str(&digits);
-                for _ in 0..(exponent + 1 - n) {
-                    out.push('0');
-                }
-            } else {
-                out.push_str(&digits[..(exponent + 1) as usize]);
-                out.push('.');
-                out.push_str(&digits[(exponent + 1) as usize..]);
-            }
-        } else {
-            out.push_str("0.");
-            for _ in 0..(-exponent - 1) {
-                out.push('0');
-            }
-            out.push_str(&digits);
-        }
+        push_fixed(&mut out, &digits, exponent);
     } else {
-        out.push_str(&digits[..1]);
-        if n > 1 {
-            out.push('.');
-            out.push_str(&digits[1..]);
-        }
-        out.push('E');
-        out.push(if exponent < 0 { '-' } else { '+' });
-        out.push_str(&format!("{:02}", exponent.abs()));
+        push_scientific(&mut out, &digits, exponent);
     }
     out
+}
+
+/// The shortest digits `digits` × 10^(`exponent` + 1 − their count) in fixed notation.
+fn push_fixed(out: &mut String, digits: &str, exponent: i32) {
+    let n = digits.len() as i32;
+    if exponent < 0 {
+        out.push_str("0.");
+        for _ in 0..(-exponent - 1) {
+            out.push('0');
+        }
+        out.push_str(digits);
+    } else if n <= exponent + 1 {
+        out.push_str(digits);
+        for _ in 0..(exponent + 1 - n) {
+            out.push('0');
+        }
+    } else {
+        out.push_str(&digits[..(exponent + 1) as usize]);
+        out.push('.');
+        out.push_str(&digits[(exponent + 1) as usize..]);
+    }
+}
+
+/// The shortest digits in .NET's scientific notation, "d.dddE+xx".
+fn push_scientific(out: &mut String, digits: &str, exponent: i32) {
+    out.push_str(&digits[..1]);
+    if digits.len() > 1 {
+        out.push('.');
+        out.push_str(&digits[1..]);
+    }
+    out.push('E');
+    out.push(if exponent < 0 { '-' } else { '+' });
+    out.push_str(&format!("{:02}", exponent.abs()));
 }
 
 #[cfg(test)]
