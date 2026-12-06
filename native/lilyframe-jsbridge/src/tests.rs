@@ -1126,6 +1126,32 @@ fn selectors_html_classes_and_styles() {
 }
 
 #[test]
+fn a_custom_elements_name_needs_a_hyphen_after_its_lowercase_letter() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // (The HTML Standard's valid custom element name: a lowercase ASCII letter first, then at least one hyphen.)
+    let define = |name: &str| w.eval(&format!("try {{ customElements.define('{name}', class extends HTMLElement {{}}); 'defined' }} catch (e) {{ e.name }}"));
+    for name in ["frog", "f", "frog.pond", "Frog-pond", "-frog", "1-frog", "font-face"] {
+        assert_eq!(define(name), "SyntaxError", "{name}");
+    }
+    for name in ["frog-pond", "frog-", "f-1", "frog--pond", "frog-é"] {
+        assert_eq!(define(name), "defined", "{name}");
+    }
+    assert_eq!(w.eval("[document.createElement('toad') instanceof HTMLUnknownElement, document.createElement('toad-x') instanceof HTMLUnknownElement].join()"), "true,false");
+}
+
+#[test]
+fn inner_text_has_no_spaces_around_its_lines_nor_a_line_break_at_either_end() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("const box = document.createElement('div'); document.body.append(box); box.innerHTML = '<div>  one  </div>  two  <br>  three  <div> </div>';");
+    // (As Edge gives it: a block's text on its own line, <br> a line break, no space or break left at the ends.)
+    assert_eq!(w.eval("JSON.stringify(box.innerText)"), r#""one\ntwo\nthree""#);
+}
+
+#[test]
 fn rel_lists_say_the_keywords_they_support_and_other_token_lists_throw() {
     let w = World::new();
     w.call("__lily_load", PAGE);

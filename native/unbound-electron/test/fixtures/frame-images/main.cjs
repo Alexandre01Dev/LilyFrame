@@ -102,7 +102,7 @@ function report(seen) {
 }
 
 const pages = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
+  const url = new URL(req.url, 'http://x'); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   const fromOther = String(req.headers.host || '').startsWith('localhost');
   if (!fromOther && url.pathname === '/index.html') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -116,7 +116,7 @@ const pages = http.createServer((req, res) => {
   }
 });
 const images = http.createServer((req, res) => {
-  const m = /^\/(cors|plain)\/img\.png$/.exec(new URL(req.url, 'http://x').pathname);
+  const m = /^\/(cors|plain)\/img\.png$/.exec(new URL(req.url, 'http://x').pathname); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   if (!m) {
     res.writeHead(404);
     res.end('missing');

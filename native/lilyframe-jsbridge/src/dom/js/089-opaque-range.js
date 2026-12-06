@@ -2,6 +2,8 @@
   // no containers, its offsets kept as a DOM Range's would be over one text node holding the value (a full .value set
   // collapses it; setRangeText moves it as replaceData does), cut loose when its control leaves the document, is
   // adopted, or changes its input type. No geometry yet (no rectangles). ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global disconnectedSteps:writable, adoptedSteps:writable, attributeSteps:writable */
 
   const OPAQUE_TYPES = new Set(['text', 'search', 'url', 'tel', 'password']);
   const opaqueState = new WeakMap(); // OpaqueRange -> { control, start, end, live }

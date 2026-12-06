@@ -175,7 +175,7 @@ function treeLabel(kind, command) {
 function findTrees(table, self = 0, isElectron = electronBundle) {
   const rows = [];
   for (const line of table.split('\n')) {
-    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S.*)$/);
     if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]) * 1024, command: m[4] });
   }
   const byPid = new Map(rows.map((r) => [r.pid, r]));
@@ -342,7 +342,7 @@ function programOf(command) {
 function processRows(table, trees) {
   const rows = [];
   for (const line of table.split('\n')) {
-    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S.*)$/);
     if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), rss: Number(m[3]) * 1024, command: m[4] });
   }
   const treeOf = new Map();

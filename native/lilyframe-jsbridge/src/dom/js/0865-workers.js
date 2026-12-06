@@ -7,6 +7,9 @@
   // that sends known natively, never by the message. A MessagePort transferred to or from a worker becomes such a native
   // port on both sides. A worker reads no capability (`lily.capabilities` is `{}` there) and the bridge refuses it
   // natively the host's files, programs, clipboard and opener (trust.rs). ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global allowConstruct:writable, sendNative:writable, closeNative:writable, portPoll:writable */
+  /* global portsPending:writable, workersDue:writable, clock:writable, unhandledError:writable */
 
   // ---- Serialization (HTML's structured serialization, to a string): a JSON head of tagged nodes, then the bytes of the
   // ArrayBuffers, Blobs, ImageData and ImageBitmaps one after the other as binary strings. ----
@@ -99,7 +102,7 @@
       if (type === 'boolean') return v ? 'true' : 'false';
       if (type === 'string') return hostStringify(v);
       if (type === 'number') {
-        if (v !== v) return '{"n":"NaN"}';
+        if (numberIsNaN(v)) return '{"n":"NaN"}';
         if (v === Infinity) return '{"n":"Infinity"}';
         if (v === -Infinity) return '{"n":"-Infinity"}';
         if (v === 0 && 1 / v < 0) return '{"n":"-0"}';
@@ -275,7 +278,7 @@
       if (n === null || typeof n !== 'object') return n;
       if (depth > SERIAL_DEPTH + 2) throw fail('DataCloneError', 'The message is nested too deeply.');
       if (n.u) return undefined;
-      if (n.n !== undefined) return n.n === 'NaN' ? NaN : n.n === 'Infinity' ? Infinity : n.n === '-Infinity' ? -Infinity : -0;
+      if (n.n !== undefined) return n.n === 'NaN' ? Number.NaN : n.n === 'Infinity' ? Infinity : n.n === '-Infinity' ? -Infinity : -0;
       if (n.g !== undefined) return BigInt(n.g);
       if (n.r !== undefined) return made.get(n.r);
       const d = depth + 1;

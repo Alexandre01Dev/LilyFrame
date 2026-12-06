@@ -44,7 +44,7 @@
   const charts = $('#perf-charts');
 
   function format(m, v) {
-    if (typeof v !== 'number' || !isFinite(v)) return '–';
+    if (typeof v !== 'number' || !Number.isFinite(v)) return '–';
     const text = m.digits ? v.toFixed(m.digits) : group(v);
     return m.unit ? `${text} ${m.unit}` : text;
   }
@@ -86,7 +86,7 @@
       const box = plot.getBoundingClientRect();
       const w = Math.max(10, Math.round(box.width));
       const h = Math.max(20, Math.round(box.height));
-      const points = perf.samples.filter((s) => s.t >= t0 - 2000 && typeof s.values[m.id] === 'number' && isFinite(s.values[m.id]));
+      const points = perf.samples.filter((s) => s.t >= t0 - 2000 && typeof s.values[m.id] === 'number' && Number.isFinite(s.values[m.id]));
       const max = niceMax(points.reduce((a, s) => Math.max(a, s.values[m.id]), 0), m.floor);
       const x = (t) => ((t - t0) / WINDOW) * w;
       const y = (v) => h - 2 - (v / max) * (h - 6);

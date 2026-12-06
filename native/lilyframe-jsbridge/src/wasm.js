@@ -25,7 +25,7 @@
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const create = Object.create, getPrototypeOf = Object.getPrototypeOf, setPrototypeOf = Object.setPrototypeOf, freeze = Object.freeze;
   const TypeErrorC = TypeError, RangeErrorC = RangeError, PromiseC = Promise, NumberC = Number, BigIntC = BigInt, StringC = String;
-  const numberIsFinite = Number.isFinite, MathMin = Math.min, MathCeil = Math.ceil, MathFloor = Math.floor;
+  const numberIsFinite = Number.isFinite, numberIsNaN = Number.isNaN, MathMin = Math.min, MathCeil = Math.ceil, MathFloor = Math.floor;
   const then = Promise.prototype.then, toFixed = Number.prototype.toFixed;
   const indexOf = String.prototype.indexOf, slice = String.prototype.slice, startsWith = String.prototype.startsWith;
   const limited = native.limited;
@@ -170,7 +170,7 @@
         const cap = native.clampPages(MathCeil(initial));
         const declared = d.maximum === undefined ? Infinity : NumberC(d.maximum);
         // (a shared memory without a maximum, or a maximum that is no number: V8's own TypeError)
-        if (declared === declared && !(d.shared && d.maximum === undefined)) {
+        if (!numberIsNaN(declared) && !(d.shared && d.maximum === undefined)) {
           const max = MathFloor(MathMin(declared, cap));
           if (max !== declared) d.maximum = big ? BigIntC(max) : max;
           reserve = max * PAGE;
@@ -219,7 +219,7 @@
     const R = G.Response;
     if (typeof R !== 'function' || !(response instanceof R)) throw new TypeErrorC(`${caller}: Argument 0 must be provided and must be a Response`);
     const type = response.headers.get('content-type');
-    if (type === null || type.replace(/^[\t ]+|[\t ]+$/g, '').toLowerCase() !== 'application/wasm') {
+    if (type === null || !/^[\t ]*application\/wasm[\t ]*$/i.test(type)) {
       throw new TypeErrorC(`${caller}: Incorrect response MIME type. Expected 'application/wasm'.`);
     }
     if (response.type !== 'basic' && response.type !== 'cors' && response.type !== 'default') {

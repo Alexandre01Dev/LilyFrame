@@ -118,7 +118,7 @@ table('Les 30 pages les plus loin d\'Edge en pixels (à 8 près, moyenne des cap
 const cats = [...new Set(sites.map(s => s.category))];
 const catRow = (data, c) => { const a = data.filter(s => s.category === c); return { a, m: a.filter(s => s.both != null), p: a.filter(s => s.within8 != null) }; };
 table('Par catégorie', cats.map(c => { const n = catRow(sites, c), b = PREV.map(p => catRow(p.data, c)); return [c, n.a.length, f(avg(n.a, 'exact')), ...b.map(x => f(avg(x.m, 'rel4'))), f(avg(n.m, 'rel4')), ...b.map(x => f(avg(x.p, 'within8'))), f(avg(n.p, 'within8'))]; })
-  .sort((x, y) => (parseFloat(String(x[x.length - 1]).replace(',', '.')) || 0) - (parseFloat(String(y[y.length - 1]).replace(',', '.')) || 0)),
+  .sort((x, y) => (Number.parseFloat(String(x[x.length - 1]).replace(',', '.')) || 0) - (Number.parseFloat(String(y[y.length - 1]).replace(',', '.')) || 0)),
   ['catégorie', 'pages', 'exact (%)', ...ph('boîtes rel. 4 px (%)'), `boîtes rel. 4 px (%) ${NOW}`, ...ph('pixels à 8 (%)'), `pixels à 8 (%) ${NOW}`], 40);
 table('Toutes les pages', sites.map(s => [s.name, s.category, s.elements ?? '–', f(s.exact), ...PREV.map(p => f(p.map.get(s.name)?.rel4)), f(s.rel4), s.shots ?? 0, ...PREV.map(p => f(p.map.get(s.name)?.within8)), f(s.within8), f(s.identical), s.status.length ? '⚠' : '']),
   ['page', 'catégorie', 'éléments', 'exact (%)', ...ph('rel. 4 px (%)'), `rel. 4 px (%) ${NOW}`, 'captures', ...ph('pixels à 8 (%)'), `pixels à 8 (%) ${NOW}`, 'pixels identiques (%)', ''], 400);

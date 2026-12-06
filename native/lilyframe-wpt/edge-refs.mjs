@@ -51,7 +51,7 @@ if (!fs.existsSync(path.join(WPT, 'fonts', 'Ahem.ttf'))) {
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
+  const url = new URL(req.url, 'http://x'); // NOSONAR: the base only lets URL parse a request path; nothing is fetched
   if (url.pathname === '/__frame') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><meta charset=utf-8><body style="margin:0"><iframe id=f src="${url.searchParams.get('p').replace(/"/g, '&quot;')}" style="width:1000px;height:1000px;border:0;display:block"></iframe>`);

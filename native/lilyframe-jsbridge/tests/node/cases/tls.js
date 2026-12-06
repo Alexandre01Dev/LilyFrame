@@ -201,7 +201,7 @@ function talk(port, options, say = 'hello') {
     ['localhost', fake('DNS:other', 'localhost')],
     ['127.0.0.1', fake('IP Address:127.0.0.1')],
     ['::1', fake('IP Address:0:0:0:0:0:0:0:1')],
-    ['10.0.0.1', fake('DNS:10.0.0.1')],
+    ['10.0.0.1', fake('DNS:10.0.0.1')], // NOSONAR: a name checked against a made-up certificate, never connected to
     ['Example.COM.', fake('DNS:example.com')],
   ]) {
     const e = tls.checkServerIdentity(host, cert);

@@ -1,5 +1,10 @@
   // ---- The window: the event loop on the host's clock, frames, messaging, location and history, storage, URL,
   // encodings, fetch, custom elements, and the globals. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global allowConstruct:writable, createElementFor:writable, constructCustom:writable, customPrototype:writable */
+  /* global formAssociatedCustom:writable, attributeChangedReaction:writable, connectedSteps:writable */
+  /* global disconnectedSteps:writable, movedSteps:writable, adoptedSteps:writable, cloningHooked:writable */
+  /* global cloningSteps:writable, followHyperlink:writable, sheetOf:writable, attributeSteps:writable */
 
   const runMicrotasks = G.__lily_microtasks;
   delete G.__lily_microtasks;
@@ -486,6 +491,22 @@
 
   // ---- URL and URLSearchParams (the URL Standard's parser, for the schemes pages use). ----
 
+  // `s` without the characters `re` matches (a one-character class, /[\t\n\f\r ]/ for the specs' ASCII whitespace) at
+  // its start and end: one scan from each end, where s.replace(/^[…]+|[…]+$/g, '') tries the trailing run again from
+  // every character of a long run inside (quadratic). Declarations: the files before this one call them too, and so does
+  // the node runtime's script, which takes this part (src/node/mod.rs).
+  function stripEnds(s, re) {
+    let start = 0;
+    while (start < s.length && re.test(s[start])) start++;
+    return stripEnd(s.slice(start), re);
+  }
+  // `s` without the characters `re` matches at its end.
+  function stripEnd(s, re) {
+    let end = s.length;
+    while (end > 0 && re.test(s[end - 1])) end--;
+    return s.slice(0, end);
+  }
+
   const SPECIAL = { 'ftp:': 21, 'file:': null, 'http:': 80, 'https:': 443, 'ws:': 80, 'wss:': 443 };
   // The schemes the host's app registered as standard (an Electron app's `protocol.registerSchemesAsPrivileged`, given by
   // the host's first __lily_load), each with its colon: an address of one with a host has a tuple origin (`app://host`),
@@ -536,7 +557,7 @@
     const out = [];
     for (let i = 0; i < bytes.length; i++) {
       if (bytes[i] === 0x25 && i + 2 < bytes.length && /^[0-9a-fA-F]{2}$/.test(String.fromCharCode(bytes[i + 1], bytes[i + 2]))) {
-        out.push(parseInt(String.fromCharCode(bytes[i + 1], bytes[i + 2]), 16));
+        out.push(Number.parseInt(String.fromCharCode(bytes[i + 1], bytes[i + 2]), 16));
         i += 2;
       } else out.push(bytes[i]);
     }
@@ -550,9 +571,9 @@
     const nums = [];
     for (const p of parts) {
       let n;
-      if (/^0[xX][0-9a-fA-F]*$/.test(p)) n = p.length === 2 ? 0 : parseInt(p.slice(2), 16);
-      else if (/^0[0-7]+$/.test(p)) n = parseInt(p.slice(1), 8);
-      else if (/^\d+$/.test(p)) n = parseInt(p, 10);
+      if (/^0[xX][0-9a-fA-F]*$/.test(p)) n = p.length === 2 ? 0 : Number.parseInt(p.slice(2), 16);
+      else if (/^0[0-7]+$/.test(p)) n = Number.parseInt(p.slice(1), 8);
+      else if (/^\d+$/.test(p)) n = Number.parseInt(p, 10);
       else return undefined;
       nums.push(n);
     }
@@ -596,7 +617,7 @@
           if (!v4) return null;
           const b = v4.split('.').map(Number);
           out.push((b[0] << 8) | b[1], (b[2] << 8) | b[3]);
-        } else out.push(parseInt(part || '0', 16));
+        } else out.push(Number.parseInt(part || '0', 16));
       }
       return out;
     };
@@ -624,7 +645,7 @@
   // Parses input against base (a parsed record or null): { scheme, username, password, host, port, path (array or
   // opaque string), query, fragment } or null when it fails.
   function parseURL(input, base) {
-    input = String(input).replace(/^[\u0000- ]+|[\u0000- ]+$/g, '').replace(/[\t\n\r]/g, '');
+    input = stripEnds(String(input), /[\u0000- ]/).replace(/[\t\n\r]/g, '');
     const url = { scheme: '', username: '', password: '', host: null, port: null, path: [], query: null, fragment: null };
     let rest = input;
     const m = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(rest);
@@ -713,7 +734,7 @@
     if (pm) {
       hostText = auth.slice(0, auth.length - pm[0].length);
       if (pm[1] !== '') {
-        const port = parseInt(pm[1], 10);
+        const port = Number.parseInt(pm[1], 10);
         if (port > 65535) return null;
         url.port = SPECIAL[url.scheme] === port ? null : port;
       }
@@ -851,7 +872,7 @@
       if (v === '') { u.port = null; return; }
       const m = /^\d+/.exec(v);
       if (!m) return;
-      const n = parseInt(m[0], 10);
+      const n = Number.parseInt(m[0], 10);
       if (n > 65535) return;
       u.port = SPECIAL[u.scheme] === n ? null : n;
     }
@@ -1248,7 +1269,7 @@
     append(name, value) {
       name = String(name);
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) throw new TypeError(`'${name}' is not a valid header name.`);
-      value = String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+      value = stripEnds(String(value), /[\t\n\r ]/);
       // A byte string without NUL, CR or LF, as Fetch's Headers require (the bridge's network refuses the rest too).
       if (/[\0\r\n]|[^\0-\xff]/.test(value)) throw new TypeError(`The value of the header '${name}' is not a valid header value.`);
       headerLists.get(this).push([name.toLowerCase(), value]);
@@ -2382,10 +2403,10 @@
       i += m[0].length;
       const unit = /^[a-z]+/.exec(s.slice(i));
       if (s[i] === '%') fail();
-      if (!unit) return [parseFloat(m[0]), false];
+      if (!unit) return [Number.parseFloat(m[0]), false];
       i += unit[0].length;
       if (!(unit[0] in units)) fail();
-      return [parseFloat(m[0]) * units[unit[0]], true];
+      return [Number.parseFloat(m[0]) * units[unit[0]], true];
     }
     function product(depth) {
       let v = term(depth);
@@ -2435,7 +2456,8 @@
       let negate = false;
       if (q.startsWith('not ')) { negate = true; q = q.slice(4); }
       q = q.replace(/^only /, '');
-      const parts = q.split(/\s+and\s+/);
+      // (A run of spaces is tried from its first one only: from the others the same split fails again.)
+      const parts = q.split(/(?<!\s)\s+and\s+/);
       // A feature whose length is none: the query matches nothing, `not` or not (Media Queries 4 §3.2).
       let invalid = false;
       const result = parts.every((p) => {
@@ -2447,11 +2469,11 @@
         const [, feature, raw] = m;
         const value = raw && raw.trim();
         const [w, h, dpr] = viewport;
-        const px = (v) => { const n = mediaLength(v, w, h); if (n === null) invalid = true; return n === null ? NaN : n; };
+        const px = (v) => { const n = mediaLength(v, w, h); if (n === null) invalid = true; return n === null ? Number.NaN : n; };
         // A <resolution> in dppx: dppx and x as they are, dpi over 96, dpcm over 96 / 2.54 (CSS Values 4 §7.4).
         const dppx = (v) => {
-          const r = /^(\d*\.?\d+(?:e[+-]?\d+)?)(dppx|x|dpi|dpcm)$/i.exec(v || '');
-          if (!r) { invalid = true; return NaN; }
+          const r = /^((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)(dppx|x|dpi|dpcm)$/i.exec(v || '');
+          if (!r) { invalid = true; return Number.NaN; }
           const unit = r[2].toLowerCase();
           return +r[1] / (unit === 'dpi' ? 96 : unit === 'dpcm' ? 96 / 2.54 : 1);
         };
@@ -2475,9 +2497,9 @@
           case 'resolution': return value === undefined ? dpr > 0 : sameRatio(dpr, dppx(value));
           case 'min-resolution': return dpr >= dppx(value);
           case 'max-resolution': return dpr <= dppx(value);
-          case '-webkit-device-pixel-ratio': case 'device-pixel-ratio': return value === undefined ? dpr > 0 : sameRatio(dpr, parseFloat(value));
-          case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dpr >= parseFloat(value);
-          case '-webkit-max-device-pixel-ratio': case 'max-device-pixel-ratio': return dpr <= parseFloat(value);
+          case '-webkit-device-pixel-ratio': case 'device-pixel-ratio': return value === undefined ? dpr > 0 : sameRatio(dpr, Number.parseFloat(value));
+          case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dpr >= Number.parseFloat(value);
+          case '-webkit-max-device-pixel-ratio': case 'max-device-pixel-ratio': return dpr <= Number.parseFloat(value);
           case 'display-mode': return value === displayMode;
           case 'color': return true;
           case 'scripting': return value === undefined || value === 'enabled';
@@ -2728,8 +2750,8 @@
         const v = args[i++];
         switch (c) {
           case 's': return typeof v === 'string' ? v : formatValue(v);
-          case 'd': case 'i': return String(parseInt(v, 10));
-          case 'f': return String(parseFloat(v));
+          case 'd': case 'i': return String(Number.parseInt(v, 10));
+          case 'f': return String(Number.parseFloat(v));
           case 'c': return '';
         }
         return formatValue(v, 1);

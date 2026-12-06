@@ -167,11 +167,11 @@
     }
     // IndexedDB 3, "convert a value to a key": its bytes appended, false when invalid (a getter's exception propagates).
     function keyInto(w, input, seen) {
-      if (typeof input === 'number') { if (input !== input) return false; keyNumber(w, 0x10, input); return true; }
+      if (typeof input === 'number') { if (numberIsNaN(input)) return false; keyNumber(w, 0x10, input); return true; }
       if (typeof input === 'string') { keyString(w, input); return true; }
       if (input === null || typeof input !== 'object') return false;
       const t = dateTime(input);
-      if (t !== undefined) { if (t !== t) return false; keyNumber(w, 0x20, t); return true; }
+      if (t !== undefined) { if (numberIsNaN(t)) return false; keyNumber(w, 0x20, t); return true; }
       if (isArrayBuffer(input) || ArrayBuffer.isView(input)) { keyBinary(w, sourceBytes(input)); return true; }
       if (Array.isArray(input)) {
         if (seen.includes(input) || seen.length >= 256) return false;

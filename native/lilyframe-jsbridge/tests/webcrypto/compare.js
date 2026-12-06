@@ -9,7 +9,7 @@
   const HASHES = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'];
   const u8 = (b) => (ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b));
   const hex = (b) => Array.from(u8(b), (x) => x.toString(16).padStart(2, '0')).join('');
-  const unhex = (h) => new Uint8Array((h.match(/../g) || []).map((x) => parseInt(x, 16)));
+  const unhex = (h) => new Uint8Array((h.match(/../g) || []).map((x) => Number.parseInt(x, 16)));
   const canon = (o) => JSON.stringify(o, Object.keys(o).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
   async function attempt(f) {
     try { return await f(); } catch (e) { return 'ERR ' + (e && e.name); }

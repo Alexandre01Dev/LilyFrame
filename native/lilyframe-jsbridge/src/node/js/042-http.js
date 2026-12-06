@@ -181,7 +181,7 @@
                   const semi = line.indexOf(';');
                   const hex = semi === -1 ? line : line.slice(0, semi);
                   if (!/^[0-9a-fA-F]{1,15}$/.test(hex)) throw parseError('HPE_INVALID_CHUNK_SIZE', 'Invalid character in chunk size');
-                  const size = parseInt(hex, 16);
+                  const size = Number.parseInt(hex, 16);
                   if (size === 0) { this.state = S_TRAILERS; this.trailers = []; this.headerBytes = 0; } else { this.remaining = size; this.state = S_CHUNK_DATA; }
                 } else if (line === '') {
                   this._complete();
@@ -190,7 +190,7 @@
                   if (this.headerBytes > this.maxHeaderSize) throw parseError('HPE_HEADER_OVERFLOW', 'Header overflow');
                   const c = line.indexOf(':');
                   if (c <= 0 || !TOKEN.test(line.slice(0, c))) throw parseError('HPE_INVALID_HEADER_TOKEN', 'Invalid header token');
-                  this.trailers.push(line.slice(0, c), line.slice(c + 1).replace(/^[ \t]+|[ \t]+$/g, ''));
+                  this.trailers.push(line.slice(0, c), stripEnds(line.slice(c + 1), /[ \t]/));
                 }
                 break;
               }
@@ -278,7 +278,7 @@
           if (c <= 0) throw parseError('HPE_INVALID_HEADER_TOKEN', 'Invalid header token');
           const name = line.slice(0, c);
           if (!TOKEN.test(name)) throw parseError('HPE_INVALID_HEADER_TOKEN', 'Invalid header token');
-          const value = line.slice(c + 1).replace(/^[ \t]+|[ \t]+$/g, '');
+          const value = stripEnds(line.slice(c + 1), /[ \t]/);
           if (/[\x00-\x08\x0a-\x1f\x7f]/.test(value)) throw parseError('HPE_INVALID_HEADER_TOKEN', 'Invalid header value char');
           raw.push(name, value);
           switch (name.length) {
@@ -1511,7 +1511,7 @@
           const hint = res.headers['keep-alive'];
           const m = hint && /^timeout=(\d+)/.exec(hint);
           if (m) {
-            let serverHintTimeout = parseInt(m[1], 10) * 1000 - 1000;
+            let serverHintTimeout = Number.parseInt(m[1], 10) * 1000 - 1000;
             serverHintTimeout = serverHintTimeout > 0 ? serverHintTimeout : 0;
             if (serverHintTimeout === 0) canKeepSocketAlive = false;
             else if (serverHintTimeout < agentTimeout) agentTimeout = serverHintTimeout;

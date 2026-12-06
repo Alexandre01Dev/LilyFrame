@@ -31,7 +31,7 @@ function unboundCodec(base64) {
       case 'boolean':
         return value;
       case 'number':
-        if (value !== value) return { $: 'num', v: 'NaN' };
+        if (Number.isNaN(value)) return { $: 'num', v: 'NaN' };
         if (value === Infinity) return { $: 'num', v: 'Infinity' };
         if (value === -Infinity) return { $: 'num', v: '-Infinity' };
         if (value === 0 && 1 / value < 0) return { $: 'num', v: '-0' };
@@ -67,7 +67,7 @@ function unboundCodec(base64) {
           return { $: 'ab', d: base64.encode(new Uint8Array(value)) };
         case 'Date': {
           const t = value.getTime();
-          return { $: 'date', v: t === t ? t : null };
+          return { $: 'date', v: Number.isNaN(t) ? null : t };
         }
         case 'RegExp':
           return { $: 're', s: value.source, f: value.flags };
@@ -131,7 +131,7 @@ function unboundCodec(base64) {
       case 'undef':
         return undefined;
       case 'num':
-        return v.v === 'NaN' ? NaN : v.v === 'Infinity' ? Infinity : v.v === '-Infinity' ? -Infinity : -0;
+        return v.v === 'NaN' ? Number.NaN : v.v === 'Infinity' ? Infinity : v.v === '-Infinity' ? -Infinity : -0;
       case 'big':
         return BigInt(v.v);
       case 'u8':
@@ -157,7 +157,7 @@ function unboundCodec(base64) {
         return new DataView(buffer);
       }
       case 'date':
-        return new Date(v.v === null ? NaN : v.v);
+        return new Date(v.v === null ? Number.NaN : v.v);
       case 're':
         return new RegExp(v.s, v.f);
       case 'map': {

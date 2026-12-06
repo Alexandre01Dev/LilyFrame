@@ -263,8 +263,8 @@
               : v instanceof Error ? v.stack || String(v) : String(v);
             break;
           case 'd': r = typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' ? 'NaN' : formatPrimitive(Number(v), inspectDefaults); break;
-          case 'i': r = typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' ? 'NaN' : String(parseInt(v)); break;
-          case 'f': r = typeof v === 'symbol' ? 'NaN' : String(parseFloat(v)); break;
+          case 'i': r = typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' ? 'NaN' : String(Number.parseInt(v)); break;
+          case 'f': r = typeof v === 'symbol' ? 'NaN' : String(Number.parseFloat(v)); break;
           case 'j': try { r = JSON.stringify(v); } catch { r = '[Circular]'; } break;
           case 'o': r = inspect(v, { ...o, showHidden: true, depth: 4 }); break;
           case 'O': r = inspect(v, o); break;
@@ -333,7 +333,7 @@
   }
 
   function isDeepEqual(a, b, strict, memo) {
-    if (strict ? Object.is(a, b) : a == b || (a !== a && b !== b)) return true;
+    if (strict ? Object.is(a, b) : a == b || (Number.isNaN(a) && Number.isNaN(b))) return true;
     if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
     if (strict && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
     const ta = objectToString(a);
@@ -517,9 +517,9 @@
         ok: assert,
         fail: (message = 'Failed') => raise(message, undefined, undefined, 'fail', message),
         equal: strict ? (a, b, m) => { if (!Object.is(a, b)) raise(m, a, b, 'strictEqual', `Expected values to be strictly equal:\n\n${inspect(a)} !== ${inspect(b)}\n`); }
-          : (a, b, m) => { if (!(a == b || (a !== a && b !== b))) raise(m, a, b, '==', `${inspect(a)} == ${inspect(b)}`); },
+          : (a, b, m) => { if (!(a == b || (Number.isNaN(a) && Number.isNaN(b)))) raise(m, a, b, '==', `${inspect(a)} == ${inspect(b)}`); },
         notEqual: strict ? (a, b, m) => { if (Object.is(a, b)) raise(m, a, b, 'notStrictEqual', `Expected "actual" to be strictly unequal to: ${inspect(b)}`); }
-          : (a, b, m) => { if (a == b || (a !== a && b !== b)) raise(m, a, b, '!=', `${inspect(a)} != ${inspect(b)}`); },
+          : (a, b, m) => { if (a == b || (Number.isNaN(a) && Number.isNaN(b))) raise(m, a, b, '!=', `${inspect(a)} != ${inspect(b)}`); },
         strictEqual: (a, b, m) => { if (!Object.is(a, b)) raise(m, a, b, 'strictEqual', `Expected values to be strictly equal:\n\n${inspect(a)} !== ${inspect(b)}\n`); },
         notStrictEqual: (a, b, m) => { if (Object.is(a, b)) raise(m, a, b, 'notStrictEqual', `Expected "actual" to be strictly unequal to: ${inspect(b)}`); },
         deepEqual: (a, b, m) => { if (!isDeepEqual(a, b, strict)) raise(m, a, b, strict ? 'deepStrictEqual' : 'deepEqual', `Expected values to be ${strict ? 'strictly ' : 'loosely '}deep-equal:\n\n${inspect(a)}\n\nshould equal\n\n${inspect(b)}`); },
@@ -599,7 +599,7 @@
       freemem: () => lf.freemem(),
       loadavg: () => lf.loadavg(),
       uptime: () => lf.uptime(),
-      networkInterfaces: () => ({ lo0: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }] }),
+      networkInterfaces: () => ({ lo0: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }] }), // NOSONAR: the loopback interface's netmask (127/8), reported, not connected to
       endianness: () => 'LE',
       getPriority: () => 0,
       setPriority: () => {},
@@ -733,7 +733,7 @@
     fileURLToPath, pathToFileURL,
     parse: urlParse, format: urlFormat, resolve: urlResolve,
     resolveObject: (from, to) => urlParse(urlResolve(from, to)),
-    domainToASCII: (d) => { try { return new URL('http://' + d).hostname; } catch { return ''; } },
+    domainToASCII: (d) => { try { return new URL('https://' + d).hostname; } catch { return ''; } },
     domainToUnicode: (d) => String(d),
     urlToHttpOptions: (u) => ({
       protocol: u.protocol, hostname: u.hostname.startsWith('[') ? u.hostname.slice(1, -1) : u.hostname, hash: u.hash, search: u.search,
@@ -747,7 +747,7 @@
   defineBuiltin('querystring', () => {
     const unescape = (s) => { try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch { return s; } };
     const escape = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-    const str = (v) => (typeof v === 'string' ? v : typeof v === 'number' && isFinite(v) ? '' + v : typeof v === 'bigint' ? '' + v : typeof v === 'boolean' ? (v ? 'true' : 'false') : '');
+    const str = (v) => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? '' + v : typeof v === 'bigint' ? '' + v : typeof v === 'boolean' ? (v ? 'true' : 'false') : '');
     const qs = {
       escape, unescape,
       unescapeBuffer: (s) => Buffer.from(unescape(String(s))),

@@ -42,7 +42,7 @@
     // ---- MIME types (the MIME Sniffing Standard's parser and serializer) ----
 
     function parseMime(input) {
-      const s = String(input).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+      const s = stripEnds(String(input), /[\t\n\f\r ]/);
       const slash = s.indexOf('/');
       if (slash < 0) return null;
       const type = s.slice(0, slash);
@@ -50,7 +50,7 @@
       let pos = slash + 1;
       let semi = s.indexOf(';', pos);
       if (semi < 0) semi = s.length;
-      const subtype = s.slice(pos, semi).replace(/[\t\n\r ]+$/, '');
+      const subtype = stripEnd(s.slice(pos, semi), /[\t\n\r ]/);
       if (!TOKEN.test(subtype)) return null;
       const params = new Map();
       pos = semi;
@@ -82,7 +82,7 @@
         } else {
           let stop = s.indexOf(';', pos);
           if (stop < 0) stop = s.length;
-          value = s.slice(pos, stop).replace(/[\t\n\r ]+$/, '');
+          value = stripEnd(s.slice(pos, stop), /[\t\n\r ]/);
           pos = stop;
           if (value === '') continue;
         }
@@ -134,7 +134,7 @@
             pos++;
           }
         }
-        values.push(current.replace(/^[\t ]+|[\t ]+$/g, ''));
+        values.push(stripEnds(current, /[\t ]/));
         current = '';
       }
       return values;
@@ -149,7 +149,7 @@
       return st;
     };
     const headerNameError = (prefix, name) => new TypeError(`${prefix}: "${name}" is an invalid header name.`);
-    const normalizeHeaderValue = (v) => v.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+    const normalizeHeaderValue = (v) => stripEnds(v, /[\t\n\r ]/);
     const validHeaderValue = (v) => !/[\0\r\n]/.test(v);
     function listAppend(st, name, value) {
       const lower = name.toLowerCase();
@@ -811,7 +811,7 @@
       input = input.slice(5);
       const comma = input.indexOf(',');
       if (comma < 0) return null;
-      let mimeType = input.slice(0, comma).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+      let mimeType = stripEnds(input.slice(0, comma), /[\t\n\f\r ]/);
       let body = percentDecodeBytes(encoder.encode(input.slice(comma + 1)));
       if (/;(?:\u0020*)base64$/ui.test(mimeType)) {
         const text = Buffer.from(body).toString('latin1').replace(/[\t\n\f\r ]/g, '');
@@ -819,7 +819,7 @@
         if (len % 4 === 0 && text.charCodeAt(len - 1) === 61) { len--; if (text.charCodeAt(len - 1) === 61) len--; }
         if (len % 4 === 1 || /[^+/0-9A-Za-z]/.test(text.slice(0, len))) return null;
         body = new Uint8Array(Buffer.from(text, 'base64'));
-        mimeType = mimeType.slice(0, -6).replace(/(\u0020+)$/u, '').slice(0, -1);
+        mimeType = stripEnd(mimeType.slice(0, -6), / /).slice(0, -1);
       }
       if (mimeType.startsWith(';')) mimeType = `text/plain${mimeType}`;
       const m = parseMime(mimeType) ?? parseMime('text/plain;charset=US-ASCII');
@@ -832,7 +832,7 @@
       for (let i = 0; i < bytes.length; i++) {
         const c = bytes[i];
         if (c === 37 && i + 2 < bytes.length && hex(bytes[i + 1]) && hex(bytes[i + 2])) {
-          out[n++] = parseInt(String.fromCharCode(bytes[i + 1], bytes[i + 2]), 16);
+          out[n++] = Number.parseInt(String.fromCharCode(bytes[i + 1], bytes[i + 2]), 16);
           i += 2;
         } else out[n++] = c;
       }

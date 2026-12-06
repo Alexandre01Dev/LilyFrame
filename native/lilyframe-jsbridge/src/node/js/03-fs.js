@@ -24,7 +24,7 @@
     if (f === undefined) throw nodeError(TypeError, 'ERR_INVALID_ARG_VALUE', `The argument 'flags' is invalid. Received '${flags}'`);
     return f;
   }
-  const modeOf = (mode, fallback) => (mode == null ? fallback : typeof mode === 'string' ? parseInt(mode, 8) : mode >>> 0);
+  const modeOf = (mode, fallback) => (mode == null ? fallback : typeof mode === 'string' ? Number.parseInt(mode, 8) : mode >>> 0);
 
   // A path argument: a string, a Buffer, a file: URL; relative ones against the script's cwd.
   function toPath(p, name = 'path') {

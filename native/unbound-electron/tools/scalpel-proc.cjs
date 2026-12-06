@@ -239,9 +239,8 @@ function windowsCommand(line, exe = '', name = '') {
     program = end < 0 ? text.slice(1) : text.slice(1, end);
     rest = end < 0 ? '' : text.slice(end + 1);
   } else {
-    const m = text.match(/^(\S*)([\s\S]*)$/);
-    program = m[1];
-    rest = m[2];
+    program = /^\S*/.exec(text)[0];
+    rest = text.slice(program.length);
   }
   const plain = (s) => s.replace(/\\\\\?\\/g, '').replace(/\\/g, '/');
   program = plain(program).replace(/\.exe$/i, '');

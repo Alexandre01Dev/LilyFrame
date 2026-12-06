@@ -1,4 +1,7 @@
   // ---- HTML elements: reflection, the interfaces by tag, forms, styles, dataset, focus, activation. ----
+  // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
+  /* global attributeSteps:writable, allowConstruct:writable, retargetedActive:writable, cloningHooked:writable */
+  /* global cloningSteps:writable */
 
   const STATE_CHECKED = 1 << 2, STATE_FOCUS = 1 << 3, STATE_HOVER = 1 << 4, STATE_ACTIVE = 1 << 5, STATE_DEFINED = 1 << 6;
   const STATE_TARGET = 1 << 7, STATE_INDETERMINATE = 1 << 8, STATE_FOCUS_VISIBLE = 1 << 9, STATE_CHECKED_DIRTY = 1 << 10;
@@ -14,7 +17,7 @@
   function parseInteger(s) {
     const m = /^[\t\n\f\r ]*([-+]?)(\d+)/.exec(s);
     if (!m) return null;
-    const n = parseInt(m[2], 10) * (m[1] === '-' ? -1 : 1);
+    const n = Number.parseInt(m[2], 10) * (m[1] === '-' ? -1 : 1);
     return n >= -2147483648 && n <= 2147483647 ? n : null;
   }
   const parseNonNegative = (s) => {
@@ -272,7 +275,7 @@
       // Bare numeric literals must end in '.' (46) or '0'..'9' (48..57); values like '440px', '100%', 'none' skip regex.
       if (last !== 46 && (last < 48 || last > 57)) return value;
     }
-    if (/^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(value)) {
+    if (/^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(value)) {
       if (UNITLESS.has(name)) return String(Number(value));
       return Number(value) === 0 ? '0px' : null;
     }
@@ -395,7 +398,7 @@
         const overflow = ['overflow', 'overflow-x', 'overflow-y'].filter((p) => !own.some((d) => d[0] === p));
         if (overflow.length) {
           const h = N.hostId(id);
-          const kind = h === h ? hostJson('overflow', String(h)) : undefined;
+          const kind = numberIsNaN(h) ? undefined : hostJson('overflow', String(h));
           const l = typeof kind === 'number' ? null : layoutOf(id);
           const laid = typeof kind === 'number' ? ['visible', 'hidden', 'scroll', 'auto', 'clip'][kind] ?? 'visible' : l && l.flags & 1 ? 'auto' : 'visible';
           const ownValue = (p) => own.find((d) => d[0] === p)?.[1];
@@ -644,7 +647,8 @@
       }
     };
     walk(id);
-    return out.replace(/ *\n */g, '\n').replace(/^\n+|\n+$/g, '').replace(/^ +| +$/g, '');
+    // Each line without the spaces around it, then no line break at either end.
+    return stripEnds(out.split('\n').map((line) => stripEnds(line, / /)).join('\n'), /\n/);
   }
   function textWithBreaks(parent, text) {
     const doc = N.owner(parent);
@@ -703,7 +707,7 @@
       N.setState(id, STATE_FOCUS, true);
       if (N.ns(id) === 1 && ['input', 'textarea', 'select'].includes(N.string(id, 0))) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
-      if (h === h) hostCall('focus', String(h));
+      if (!numberIsNaN(h)) hostCall('focus', String(h));
       fireFocus(id, 'focus', old);
       fireFocus(id, 'focusin', old);
     }
@@ -757,11 +761,11 @@
       case 'text': case 'search': case 'tel': case 'password': return v.replace(/[\r\n]/g, '');
       case 'url': return v.replace(/[\r\n]/g, '').trim();
       case 'email': return v.replace(/[\r\n]/g, '').split(',').map((s) => s.trim()).join(',');
-      case 'number': return /^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
+      case 'number': return /^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
       case 'range': {
-        const min = parseFloat(getA(0, 'min') ?? '0');
+        const min = Number.parseFloat(getA(0, 'min') ?? '0');
         void min;
-        return /^-?(\d+\.?\d*|\.\d+)$/.test(v) ? v : '50';
+        return /^-?(\d+(?:\.\d*)?|\.\d+)$/.test(v) ? v : '50';
       }
       case 'color': return /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : '#000000';
       case 'date': return /^\d{4,}-\d\d-\d\d$/.test(v) ? v : '';
@@ -1403,7 +1407,7 @@
       let url = text.slice(i, j);
       let descriptor = '';
       if (url.endsWith(',')) {
-        url = url.replace(/,+$/, '');
+        url = stripEnd(url, /,/);
         i = j;
       } else {
         let k = j;
@@ -1413,7 +1417,7 @@
       }
       let m;
       if ((m = /^(\d+)w$/.exec(descriptor))) found.push({ url, w: +m[1] });
-      else if ((m = /^(\d*\.?\d+(?:e[+-]?\d+)?)x$/i.exec(descriptor))) found.push({ url, d: +m[1] });
+      else if ((m = /^((?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)x$/i.exec(descriptor))) found.push({ url, d: +m[1] });
       else if (descriptor === '') found.push({ url, d: 1 });
     }
     const ratio = +G.devicePixelRatio || 1;
@@ -1563,7 +1567,7 @@
     canPlayType() { return ''; }
     get currentTime() { return control(this[ID]).time || 0; }
     set currentTime(v) { control(this[ID]).time = +v || 0; }
-    get duration() { return NaN; }
+    get duration() { return Number.NaN; }
     get ended() { return false; }
     get readyState() { return 0; }
     get networkState() { return 0; }
@@ -1934,14 +1938,14 @@
         get() {
           const v = inputValue(this[ID]);
           const t = inputType(this[ID]);
-          if (t === 'number' || t === 'range') return v === '' ? NaN : +v;
-          if (t === 'date' || t === 'datetime-local' || t === 'month' || t === 'time') { const d = Date.parse(t === 'time' ? '1970-01-01T' + v + 'Z' : v + (t === 'date' ? 'T00:00Z' : '')); return isNaN(d) ? NaN : d; }
-          return NaN;
+          if (t === 'number' || t === 'range') return v === '' ? Number.NaN : +v;
+          if (t === 'date' || t === 'datetime-local' || t === 'month' || t === 'time') { const d = Date.parse(t === 'time' ? '1970-01-01T' + v + 'Z' : v + (t === 'date' ? 'T00:00Z' : '')); return Number.isNaN(d) ? Number.NaN : d; }
+          return Number.NaN;
         },
         set(n) { this.value = Number.isFinite(n) ? String(n) : ''; },
         enumerable: true, configurable: true,
       },
-      valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
+      valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !Number.isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
       files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') control(this[ID]).files = v; }, configurable: true },
       list: { get() { const l = getA(this[ID], 'list'); if (!l) return null; const e = N.elements(N.root(this[ID]), 3, l)[0]; return e && isHtml(e, 'datalist') ? wrap(e) : null; }, configurable: true },
       selectionStart: { get() { return selectionOf(this[ID])[0]; }, set(v) { const s = selectionOf(this[ID]); this.setSelectionRange(v, Math.max(v, s[1])); }, configurable: true },
@@ -2139,15 +2143,15 @@
   });
   iface('HTMLProgressElement', 'progress', (c) => {
     Object.defineProperties(c.prototype, {
-      max: { get() { const v = parseFloat(getA(this[ID], 'max') ?? ''); return v > 0 ? v : 1; }, set(v) { setA(this[ID], 'max', String(v)); }, configurable: true },
-      value: { get() { const v = parseFloat(getA(this[ID], 'value') ?? ''); return isNaN(v) || v < 0 ? 0 : Math.min(v, this.max); }, set(v) { setA(this[ID], 'value', String(v)); }, configurable: true },
+      max: { get() { const v = Number.parseFloat(getA(this[ID], 'max') ?? ''); return v > 0 ? v : 1; }, set(v) { setA(this[ID], 'max', String(v)); }, configurable: true },
+      value: { get() { const v = Number.parseFloat(getA(this[ID], 'value') ?? ''); return Number.isNaN(v) || v < 0 ? 0 : Math.min(v, this.max); }, set(v) { setA(this[ID], 'value', String(v)); }, configurable: true },
       position: { get() { return getA(this[ID], 'value') === null ? -1 : this.value / this.max; }, configurable: true },
       labels: { get() { return labelsOf(this[ID]); }, configurable: true },
     });
   });
   iface('HTMLMeterElement', 'meter', (c) => {
-    for (const [p, d] of [['value', 0], ['min', 0], ['max', 1], ['low', NaN], ['high', NaN], ['optimum', NaN]])
-      Object.defineProperty(c.prototype, p, { get() { const v = parseFloat(getA(this[ID], p) ?? ''); return isNaN(v) ? (isNaN(d) ? (p === 'low' ? this.min : p === 'high' ? this.max : (this.min + this.max) / 2) : d) : v; }, set(v) { setA(this[ID], p, String(v)); }, configurable: true });
+    for (const [p, d] of [['value', 0], ['min', 0], ['max', 1], ['low', Number.NaN], ['high', Number.NaN], ['optimum', Number.NaN]])
+      Object.defineProperty(c.prototype, p, { get() { const v = Number.parseFloat(getA(this[ID], p) ?? ''); return Number.isNaN(v) ? (Number.isNaN(d) ? (p === 'low' ? this.min : p === 'high' ? this.max : (this.min + this.max) / 2) : d) : v; }, set(v) { setA(this[ID], p, String(v)); }, configurable: true });
     Object.defineProperty(c.prototype, 'labels', { get() { return labelsOf(this[ID]); }, configurable: true });
   });
   iface('HTMLFieldSetElement', 'fieldset', (c) => {

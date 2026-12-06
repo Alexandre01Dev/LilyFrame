@@ -43,6 +43,9 @@
   // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.
   const engineGlobals = workerOptions ? new Set(Object.getOwnPropertyNames(globalThis)) : null;
   const G = globalThis;
+  // Number.isNaN as the DOM starts, before any script of the page (which may replace it): the bridge's own checks of a
+  // host id, a key or a time ask this one.
+  const numberIsNaN = Number.isNaN;
   // queueMicrotask, the web's: quickjs-ng has it; Bellard's QuickJS and V8 leave it to their embedder. An exception in
   // the callback is reported as the window's error (reportError), as a browser does.
   if (typeof G.queueMicrotask !== 'function') {

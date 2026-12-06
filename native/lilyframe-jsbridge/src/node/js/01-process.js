@@ -198,7 +198,7 @@
         const [s, e] = range(this, start, end);
         return e <= s ? '' : lf.latin1Decode(this, s, e);
       }
-      if (b64url(encoding)) return toString.call(this, 'base64', start, end).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      if (b64url(encoding)) return stripEnd(toString.call(this, 'base64', start, end).replace(/\+/g, '-').replace(/\//g, '_'), /=/);
       return toString.apply(this, arguments);
     };
     Buffer.prototype.utf8Slice = function (s, e) { return lf.utf8Decode(this, s, e); };
