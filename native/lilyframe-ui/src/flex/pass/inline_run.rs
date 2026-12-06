@@ -589,17 +589,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let entry = self.ws.inline_entries[next];
             let extent = self.ws.inline_extents[next];
             if entry.kind == InlineKind::Box {
-                // `auto` is 0 on an inline box; a percentage or a `calc()`: where the edges end is not known here.
-                let style = self.own_style(entry.node);
-                let points = |length: Length| match length {
-                    Length::Auto => Some(0.0),
-                    Length::Points(value) => Some(value),
-                    _ => None,
-                };
-                let (Some(margin), Some(padding)) = (points(style.margin.left), points(style.padding.left)) else {
+                let Some(start_edges) = self.opening_edges(entry.node) else {
                     return reach;
                 };
-                edges += margin + style.border.left + padding;
+                edges += start_edges;
                 continue;
             }
             if entry.kind != InlineKind::Text && extent.placed {
@@ -620,6 +613,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         reach
+    }
+
+    /// The start edges an inline box opens with: its left margin, border and padding. `auto` is 0 on an inline box;
+    /// none for a percentage or a `calc()`: where the edges end is not known here.
+    fn opening_edges(&self, node: u32) -> Option<f64> {
+        let style = self.own_style(node);
+        let points = |length: Length| match length {
+            Length::Auto => Some(0.0),
+            Length::Points(value) => Some(value),
+            _ => None,
+        };
+        let (Some(margin), Some(padding)) = (points(style.margin.left), points(style.padding.left)) else {
+            return None;
+        };
+        Some(margin + style.border.left + padding)
     }
 
     /// Whether a block container's child is laid out in line boxes.
