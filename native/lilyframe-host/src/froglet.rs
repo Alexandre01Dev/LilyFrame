@@ -1469,6 +1469,23 @@ impl FrogletWorld {
         if timers_after > MAX_TIMERS {
             return Err(format!("froglet: the logic's effects were refused, none applied: {timers_after} timers (at most {MAX_TIMERS})"));
         }
+        // The ids new nodes take end before i32::MAX, as the page DOM's (dom.rs, new_node): past it the call is refused
+        // whole. Before, the id saturated: every new node took i32::MAX, each replacing the one before, and a child
+        // made its own parent, so that a walk up the tree never ended.
+        fn made(nodes: &[Frag]) -> i64 {
+            nodes.iter().map(|f| 1 + if let Frag::Element { children, .. } = f { made(children) } else { 0 }).sum()
+        }
+        let new_nodes: i64 = effects
+            .iter()
+            .map(|e| match e {
+                Effect::Text { .. } => 1,
+                Effect::Html { nodes, .. } | Effect::Insert { nodes, .. } => made(nodes),
+                _ => 0,
+            })
+            .sum();
+        if self.next_node as i64 + new_nodes > i32::MAX as i64 {
+            return Err("froglet: the logic's effects were refused, none applied: the page made all the nodes it may".into());
+        }
         for e in effects {
             match e {
                 Effect::Text { id, text } => {
@@ -2649,6 +2666,38 @@ mod tests {
                 assert!(w.nodes[&3].children.is_empty() && w.nodes.get(&8).is_none_or(|f| f.children.iter().all(|c| w.nodes[c].tag.is_none())));
             }
         }
+    }
+
+    /// The ids the effects give new nodes end before i32::MAX, as the page DOM's do: a call whose nodes would go past
+    /// it is refused whole, nothing applied or recorded. Before, every node past it took i32::MAX: the text replaced
+    /// its own element and became its own parent and child.
+    #[test]
+    fn effects_refuse_nodes_past_the_last_id() {
+        let mut w = stub_world();
+        w.next_node = i32::MAX - 3;
+        w.apply(parse_effects("html\tlist\t<li>a</li>").unwrap()).unwrap();
+        assert_eq!(w.nodes[&7].children, vec![i32::MAX - 3]);
+        assert_eq!(w.nodes[&(i32::MAX - 3)].children, vec![i32::MAX - 2]);
+        w.records.clear();
+        let refuse = |w: &mut FrogletWorld, effects: &str| {
+            let held = w.nodes.len();
+            let e = w.apply(parse_effects(effects).unwrap()).unwrap_err();
+            assert!(e.contains("none applied") && e.contains("all the nodes"), "{effects:?}: {e}");
+            assert_eq!(w.nodes.len(), held, "{effects:?}");
+            assert!(w.records.is_empty(), "{effects:?}");
+        };
+        // One id is left (i32::MAX - 1): an element and its text, two texts, refused whole.
+        for two in ["insert\troot\t\t<b>x</b>", "html\troot\t<i></i><i></i>", "text\troot\ty\ntext\troot\tz", "log\tfine\ninsert\troot\t\t<b>x</b>"] {
+            refuse(&mut w, two);
+        }
+        w.apply(parse_effects("insert\troot\t\t<br>").unwrap()).unwrap();
+        assert!(w.nodes.contains_key(&(i32::MAX - 1)) && !w.nodes.contains_key(&i32::MAX));
+        w.records.clear();
+        // None left.
+        refuse(&mut w, "text\troot\ty");
+        // What makes no node still goes through.
+        w.apply(parse_effects("attr\troot\tdata-x\t1\nremove\tlist").unwrap()).unwrap();
+        assert!(!w.nodes.contains_key(&(i32::MAX - 2)));
     }
 
     #[test]
