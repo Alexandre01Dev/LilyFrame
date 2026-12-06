@@ -253,12 +253,36 @@ pub fn within_root(root: &str, full: &str) -> bool {
             return false;
         }
     }
-    if no_link_off_the_drive(std::path::Path::new(&*os_path(full))).is_err() {
+    resolved_within(std::path::Path::new(&*os_path(&full_path(root))), std::path::Path::new(&*os_path(full)))
+}
+
+/// `within_root` for native paths (`std::path`, as the system gives them: `canonicalize`'s, a player's file), on every
+/// system. On Windows the same check: a native path is in Windows' form already (a drive's, without `\\?\`).
+/// Elsewhere by component, as the system resolves the path: no `\` read as a separator (a Unix name may hold one:
+/// `/tmp/a\..\site/x` is no file of `/tmp/site`), no `..` part at all (`/tmp/site/missing/../../x` would be judged by
+/// `/tmp/site`), both paths absolute; then `within_root`'s walk (links read before the system follows them; a name that
+/// is there and does not resolve is out) and its comparison by component, with case where the system has it
+/// (`components_within`).
+pub fn native_within_root(root: &std::path::Path, path: &std::path::Path) -> bool {
+    use std::path::Component;
+    if cfg!(windows) {
+        return within_root(&root.to_string_lossy(), &path.to_string_lossy());
+    }
+    if !root.is_absolute() || !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    resolved_within(root, path)
+}
+
+/// The part of `within_root` that asks the system, on native paths: no link on `full` leading off the drive's files,
+/// the root resolved, `full` (or its nearest folder that is there, when it is not) resolved below it by component.
+fn resolved_within(root: &std::path::Path, full: &std::path::Path) -> bool {
+    if no_link_off_the_drive(full).is_err() {
         return false;
     }
     // A root the system does not resolve (not there, not reachable) holds nothing: it answered "inside" (R5).
-    let Ok(r) = std::fs::canonicalize(&*os_path(&full_path(root))) else { return false };
-    let mut at = std::path::PathBuf::from(&*os_path(full));
+    let Ok(r) = std::fs::canonicalize(root) else { return false };
+    let mut at = full.to_path_buf();
     loop {
         if let Ok(c) = std::fs::canonicalize(&at) {
             return components_within(&r, &c);
@@ -2250,5 +2274,118 @@ mod system_faces {
         let t = std::time::Instant::now();
         super::read_faces_checking(true);
         eprintln!("system faces: {} in {:.1} ms from listings, {:.1} ms file by file", listed.len(), a.as_secs_f64() * 1e3, t.elapsed().as_secs_f64() * 1e3);
+    }
+}
+
+#[cfg(test)]
+mod native_within_tests {
+    use super::native_within_root;
+    use std::path::{Path, PathBuf};
+
+    /// A folder of its own for a test: `site` (with `img/a.png`), `site2` and `secret` beside it, all resolved.
+    fn base(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("lf-native-within-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for dir in ["site/img", "site2", "secret"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        std::fs::write(base.join("site").join("img").join("a.png"), "x").unwrap();
+        std::fs::write(base.join("site2").join("a.png"), "SECRET").unwrap();
+        std::fs::write(base.join("secret").join("key.txt"), "SECRET").unwrap();
+        // Resolved, and on Windows without `\\?\` (as `video::playable` gives its paths, and `within_root` reads them).
+        let base = std::fs::canonicalize(&base).unwrap();
+        let shown = base.to_string_lossy();
+        PathBuf::from(shown.strip_prefix(r"\\?\").unwrap_or(&shown))
+    }
+
+    /// A link to a folder: a junction on Windows (no privilege needed), a symbolic link elsewhere.
+    fn folder_link(link: &Path, target: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", &link.to_string_lossy(), &target.to_string_lossy()])
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+    }
+
+    /// A native path is inside its root by component, as the system resolves it, on every system: a file and a name to
+    /// be made below it are; the root's prefix (`site2`), its parent by `..`, a link leading out, a link to nothing, a
+    /// missing root are not.
+    #[test]
+    fn a_native_path_is_inside_its_root_by_component_on_every_system() {
+        let base = base("every");
+        let site = base.join("site");
+        assert!(native_within_root(&site, &site.join("img").join("a.png")));
+        assert!(native_within_root(&site, &site.join("img").join("new.png")), "a file to be made");
+        assert!(native_within_root(&site, &site.join("new").join("deep").join("new.png")), "below a folder to be made");
+        assert!(native_within_root(&site, &site), "the root itself (a caller refuses it as a file)");
+        assert!(!native_within_root(&site, &base.join("site2").join("a.png")), "the root's name as a prefix");
+        assert!(!native_within_root(&site, &base.join("site2")), "the root's name as a prefix, a folder");
+        assert!(!native_within_root(&site, &site.join("..").join("secret").join("key.txt")), "out by ..");
+        assert!(!native_within_root(&site, &site.join("..").join("site2").join("a.png")), "out by .. to the prefix's folder");
+        assert!(!native_within_root(&site, &base.join("secret").join("key.txt")), "another folder");
+        assert!(!native_within_root(&base.join("missing"), &base.join("missing").join("a.png")), "a root that is not there");
+        if folder_link(&site.join("out"), &base.join("secret")) {
+            assert!(!native_within_root(&site, &site.join("out").join("key.txt")), "through a link leading out");
+            assert!(!native_within_root(&site, &site.join("out").join("new.txt")), "a file to be made through it");
+            assert!(!native_within_root(&site, &site.join("out")), "the link itself");
+        }
+        if folder_link(&site.join("dangling"), &base.join("no-such-folder")) {
+            assert!(!native_within_root(&site, &site.join("dangling").join("a.png")), "below a link to nothing");
+        }
+        // A link inside the site to the site's own folder: still the site's.
+        if folder_link(&site.join("again"), &site.join("img")) {
+            assert!(native_within_root(&site, &site.join("again").join("a.png")), "a link that stays inside");
+        }
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Off Windows: no `\` is a separator (a name may hold one), no `..` at all, even one that stays inside (judged
+    /// by the folder before it, `site/missing/../../x` was the site's), no relative path, and case is the file's own.
+    #[cfg(unix)]
+    #[test]
+    fn off_windows_a_native_path_is_read_as_the_system_reads_it() {
+        let base = base("unix");
+        let site = base.join("site");
+        // `base/x\..\site/a.png` is a folder of `base` named `x\..\site`: read with `\` as a separator, it was the site's.
+        let odd = base.join(r"x\..\site");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join("a.png"), "SECRET").unwrap();
+        std::fs::write(site.join("a.png"), "x").unwrap();
+        assert!(!native_within_root(&site, &odd.join("a.png")), "a name holding backslashes");
+        let odd_name = site.join(r"..\..\secret").join("key.txt");
+        assert!(native_within_root(&site, &odd_name), r"a name holding ..\ is a name of the site");
+        assert!(!native_within_root(&site, &site.join("img").join("..").join("a.png")), "a .. that stays inside");
+        let after_missing = site.join("missing").join("..").join("..").join("secret").join("key.txt");
+        assert!(!native_within_root(&site, &after_missing), "a .. after a missing name");
+        assert!(!native_within_root(&site, Path::new("img/a.png")), "a relative path");
+        assert!(!native_within_root(Path::new("site"), &site.join("img").join("a.png")), "a relative root");
+        let here = std::env::current_dir().unwrap();
+        assert!(!native_within_root(Path::new("."), &here.join("Cargo.toml")), "a relative root, though it resolves");
+        // Another case: another folder on Linux (on macOS, by default, the same one).
+        if cfg!(target_os = "linux") {
+            std::fs::create_dir_all(base.join("Site").join("img")).unwrap();
+            std::fs::write(base.join("Site").join("img").join("a.png"), "SECRET").unwrap();
+            assert!(!native_within_root(&site, &base.join("Site").join("img").join("a.png")), "Site beside site");
+            assert!(!native_within_root(&site, &base.join("Site").join("img").join("new.png")), "a file to be made in Site");
+        }
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// On Windows a native path is in Windows' form already: case folded, as the system folds it.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_case_is_folded() {
+        let base = base("windows");
+        let site = base.join("site");
+        let upper = PathBuf::from(site.to_string_lossy().to_uppercase()).join("IMG").join("A.PNG");
+        assert!(native_within_root(&site, &upper));
+        assert!(!native_within_root(&site, &PathBuf::from(format!("{}2", site.to_string_lossy().to_uppercase())).join("a.png")));
+        std::fs::remove_dir_all(&base).ok();
     }
 }
