@@ -72,3 +72,24 @@ fn a_sandboxed_iframe_refuses_storage_cookies_caches_and_indexeddb_and_allow_sam
     let Some(title) = answers("frame-storage-sandbox", frames, 2, &want) else { return };
     assert_eq!(title, want);
 }
+
+/// A text percent-encoded for a data: URL (every byte but letters and digits).
+fn percent(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// A data: URL's document (an opaque origin whatever its sandbox: HTML §7.1.1, here with none) and a sandboxed srcdoc
+/// are refused the same way. (A srcdoc with allow-same-origin is the page's origin's: the page's world holds its
+/// document, and its scripts run only where the host turns frameScripts on, which this host does not, so it says
+/// nothing here; a frame of the page's origin keeps its storage in the test above.)
+#[test]
+fn a_data_iframe_and_a_sandboxed_srcdoc_are_refused_the_same() {
+    let data = format!("data:text/html,{}", percent(&format!("<script>{PROBE}</script>")));
+    let frames = format!(
+        r#"<iframe name=data src="{data}"></iframe>
+<iframe name=srcdoc sandbox="allow-scripts" srcdoc="<script src=probe.js></script>"></iframe>"#
+    );
+    let want = format!("data: {REFUSED} // srcdoc: {REFUSED}");
+    let Some(title) = answers("frame-storage-data-srcdoc", &frames, 2, &want) else { return };
+    assert_eq!(title, want);
+}
