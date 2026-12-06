@@ -56,9 +56,14 @@ fn without_a_grant_the_page_and_its_workers_have_the_hosts_64_mb() {
     assert_eq!(limit(&w), 64 << 20);
     let loaded = in_use(&w);
     assert_eq!(hold(&w, 80), "refused", "past the limit");
+    // The array is counted: what the family holds rises by its 24 MB, give or take what the allocation's collection
+    // frees of the page's garbage and what the script's own allocations add (a few hundred bytes either way; on the
+    // PC, 703 bytes fewer than the 24 MB).
+    let before = in_use(&w);
     assert_eq!(hold(&w, 24), "ok", "the world goes on after a refusal");
     let held = in_use(&w);
-    assert!(held >= loaded + (24 << 20), "the page's array is counted: {loaded} then {held}");
+    let risen = held as isize - before as isize;
+    assert!((risen - (24 << 20)).abs() < 1 << 20, "the page's array is counted: {before} then {held}");
     // A worker's array counts against the same 64 MB: the page holds 24, a worker's 48 more are refused, 16 are not.
     start_worker(&w, 48);
     pump_until(&w, "said.length === 1");
