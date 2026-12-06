@@ -1277,6 +1277,10 @@ impl FrogletWorld {
             92 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 25)),
             93 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 2)),
             94 => Answer::Int(self.layout_value(self.element_handle(c.node)?, 3)),
+            // getBoundingClientRect()'s DOMRect (std.dom: a handle on the element under another type, read member by
+            // member): left or x, top or y, width, height, right, bottom of the box as drawn, transforms included, in the
+            // viewport's pixels (the layout's indices 26 to 29, what the JS bridge's getBoundingClientRect reads).
+            142..=147 => Answer::Int(drawn_rect_value(&self.layout_of(self.element_handle(c.node)?), c.op)),
             100..=104 => {
                 let e = self.element_handle(c.node)?;
                 for t in [&t1, &t2].into_iter().take(if c.op == 104 { 2 } else { 1 }) {
@@ -2619,6 +2623,21 @@ fn bind_write(value: &BindValue, out: &mut String) {
     }
 }
 
+/// A member of a DOMRect (op 142 left, 143 top, 144 width, 145 height, 146 right, 147 bottom) from a box's layout
+/// (`layout_of`: the drawn box at 26 to 29), rounded to whole pixels; 0 without a layout.
+fn drawn_rect_value(layout: &[f64], op: u32) -> i64 {
+    let Some(&[x, y, w, h]) = layout.get(26..30) else { return 0 };
+    let v = match op {
+        142 => x,
+        143 => y,
+        144 => w,
+        145 => h,
+        146 => x + w,
+        _ => y + h,
+    };
+    if v.is_finite() { v.round() as i64 } else { 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3552,6 +3571,29 @@ mod tests {
     fn boxes_are_an_elements_and_zero_without_a_layout() {
         let mut w = world(PAGE);
         for op in 89..=94 {
+            let r = ask(&mut w, op, handle(7), 0, -1, None, None);
+            assert_eq!((r.0, r.1), (0, 0), "op {op} on an element");
+            for node in [DOCUMENT, WINDOW, handle(999)] {
+                assert_ne!(ask(&mut w, op, node, 0, -1, None, None).0, 0, "op {op} on {node}");
+            }
+        }
+    }
+
+    /// getBoundingClientRect's members (ops 142 to 147): the drawn box's (26 to 29 of the layout), its right and bottom
+    /// summed, 0 where there is no layout (no window here) and refused on what is not an element.
+    #[test]
+    fn a_bounding_rect_is_the_drawn_box() {
+        let mut layout = vec![0.0; 30];
+        layout[..4].copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
+        layout[26..].copy_from_slice(&[12.4, 30.6, 641.0, 480.5]);
+        let read: Vec<i64> = (142..=147).map(|op| drawn_rect_value(&layout, op)).collect();
+        assert_eq!(read, [12, 31, 641, 481, 653, 511]);
+        assert_eq!(drawn_rect_value(&[], 146), 0);
+        assert_eq!(drawn_rect_value(&layout[..29], 144), 0, "a layout cut short");
+        layout[28] = f64::NAN;
+        assert_eq!(drawn_rect_value(&layout, 144), 0);
+        let mut w = world(PAGE);
+        for op in 142..=147 {
             let r = ask(&mut w, op, handle(7), 0, -1, None, None);
             assert_eq!((r.0, r.1), (0, 0), "op {op} on an element");
             for node in [DOCUMENT, WINDOW, handle(999)] {
