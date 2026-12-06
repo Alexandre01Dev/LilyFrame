@@ -13,48 +13,16 @@ pub fn tracks(value: &str, auto_tracks: bool) -> Option<String> {
     }
     // A subgrid's (document ABI 31): subgrid, then line name lists and repeat()s of them (a count, or one auto-fill).
     if tokens[0] == "subgrid" {
-        if auto_tracks {
-            return None;
-        }
-        let mut lines = vec!["subgrid".to_string()];
-        let mut auto_fill = false;
-        for token in &tokens[1..] {
-            if token.starts_with('[') {
-                lines.push(names(token)?);
-                continue;
-            }
-            if !token.starts_with("repeat(") || !token.ends_with(')') {
-                return None;
-            }
-            let inner = &token["repeat(".len()..token.len() - 1];
-            let comma = top_level_comma(inner)?;
-            let count = inner[..comma].trim();
-            if count == "auto-fill" {
-                if auto_fill {
-                    return None;
-                }
-                auto_fill = true;
-            } else if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) || !count.parse::<u32>().is_ok_and(|n| n != 0) {
-                return None;
-            }
-            let repeated = self::tokens(&inner[comma + 1..])?;
-            if repeated.is_empty() {
-                return None;
-            }
-            let mut repeated_names = Vec::new();
-            for part in &repeated {
-                if !part.starts_with('[') {
-                    return None;
-                }
-                repeated_names.push(names(part)?);
-            }
-            lines.push(format!("repeat({count}, {})", repeated_names.join(" ")));
-        }
-        return Some(lines.join(" "));
+        return if auto_tracks { None } else { subgrid(&tokens[1..]) };
     }
+    track_list(&tokens, auto_tracks)
+}
+
+/// A track list's line names, repeat()s and sizes (an auto track list's sizes alone).
+fn track_list(tokens: &[String], auto_tracks: bool) -> Option<String> {
     let mut output = Vec::new();
     let (mut auto_repeat, mut all_fixed) = (false, true);
-    for token in &tokens {
+    for token in tokens {
         if token.starts_with('[') {
             if auto_tracks {
                 return None;
@@ -78,6 +46,50 @@ pub fn tracks(value: &str, auto_tracks: bool) -> Option<String> {
         return None;
     }
     Some(output.join(" "))
+}
+
+/// A subgrid's line name lists and repeat()s of them, after `subgrid`.
+fn subgrid(tokens: &[String]) -> Option<String> {
+    let mut lines = vec!["subgrid".to_string()];
+    let mut auto_fill = false;
+    for token in tokens {
+        if token.starts_with('[') {
+            lines.push(names(token)?);
+            continue;
+        }
+        if !token.starts_with("repeat(") || !token.ends_with(')') {
+            return None;
+        }
+        lines.push(subgrid_repeat(token, &mut auto_fill)?);
+    }
+    Some(lines.join(" "))
+}
+
+/// A subgrid's repeat() of line name lists: a count, or auto-fill (once in the list: `auto_fill`).
+fn subgrid_repeat(token: &str, auto_fill: &mut bool) -> Option<String> {
+    let inner = &token["repeat(".len()..token.len() - 1];
+    let comma = top_level_comma(inner)?;
+    let count = inner[..comma].trim();
+    if count == "auto-fill" {
+        if *auto_fill {
+            return None;
+        }
+        *auto_fill = true;
+    } else if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) || !count.parse::<u32>().is_ok_and(|n| n != 0) {
+        return None;
+    }
+    let repeated = tokens(&inner[comma + 1..])?;
+    if repeated.is_empty() {
+        return None;
+    }
+    let mut repeated_names = Vec::new();
+    for part in &repeated {
+        if !part.starts_with('[') {
+            return None;
+        }
+        repeated_names.push(names(part)?);
+    }
+    Some(format!("repeat({count}, {})", repeated_names.join(" ")))
 }
 
 fn repeat(token: &str, auto_repeat: &mut bool, all_fixed: &mut bool) -> Option<String> {
@@ -149,30 +161,7 @@ fn length(token: &str, allow_fr: bool) -> Option<String> {
         return Some("0px".into());
     }
     // ^(?<number>\d+\.?\d*|\.\d+)(?<unit>px|%|fr)$
-    let b = token.as_bytes();
-    let mut i = 0;
-    while i < b.len() && b[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i > 0 {
-        if i < b.len() && b[i] == b'.' {
-            i += 1;
-            while i < b.len() && b[i].is_ascii_digit() {
-                i += 1;
-            }
-        }
-    } else {
-        if b.first() != Some(&b'.') {
-            return None;
-        }
-        i = 1;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i == 1 {
-            return None;
-        }
-    }
+    let i = number_end(token.as_bytes())?;
     let unit = &token[i..];
     if !matches!(unit, "px" | "%" | "fr") || (!allow_fr && unit == "fr") {
         return None;
@@ -185,6 +174,20 @@ fn length(token: &str, allow_fr: bool) -> Option<String> {
         number.pop();
     }
     Some(number + unit)
+}
+
+/// Where a length's number ends (`\d+\.?\d*|\.\d+` at its start); None when it does not start with one.
+fn number_end(b: &[u8]) -> Option<usize> {
+    let digits = |from: usize| from + b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let i = digits(0);
+    if i > 0 {
+        return Some(if b.get(i) == Some(&b'.') { digits(i + 1) } else { i });
+    }
+    if b.first() != Some(&b'.') {
+        return None;
+    }
+    let i = digits(1);
+    (i > 1).then_some(i)
 }
 
 /// [a b c]: CSS identifiers, not span nor auto.
@@ -245,31 +248,32 @@ pub fn areas(value: &str) -> Option<String> {
         return None;
     }
     let mut seen: Vec<&str> = Vec::new();
-    for r in &grid {
-        for c in r {
-            if !c.starts_with('.') && !seen.contains(c) {
-                seen.push(c);
-            }
+    for c in grid.iter().flatten() {
+        if !c.starts_with('.') && !seen.contains(c) {
+            seen.push(c);
         }
     }
-    for name in seen {
-        let mut cells: Vec<(usize, usize)> = Vec::new();
-        for (y, r) in grid.iter().enumerate() {
-            for (x, c) in r.iter().enumerate() {
-                if *c == name {
-                    cells.push((x, y));
-                }
-            }
-        }
-        let left = cells.iter().map(|t| t.0).min().unwrap();
-        let right = cells.iter().map(|t| t.0).max().unwrap();
-        let top = cells.iter().map(|t| t.1).min().unwrap();
-        let bottom = cells.iter().map(|t| t.1).max().unwrap();
-        if cells.len() != (right - left + 1) * (bottom - top + 1) {
-            return None;
-        }
+    if !seen.iter().all(|name| fills_rectangle(&grid, name)) {
+        return None;
     }
     Some(grid.iter().map(|r| format!("\"{}\"", r.join(" "))).collect::<Vec<_>>().join(" "))
+}
+
+/// Whether an area's cells in the template's `grid` fill a rectangle.
+fn fills_rectangle(grid: &[Vec<&str>], name: &str) -> bool {
+    let mut cells: Vec<(usize, usize)> = Vec::new();
+    for (y, r) in grid.iter().enumerate() {
+        for (x, c) in r.iter().enumerate() {
+            if *c == name {
+                cells.push((x, y));
+            }
+        }
+    }
+    let left = cells.iter().map(|t| t.0).min().unwrap();
+    let right = cells.iter().map(|t| t.0).max().unwrap();
+    let top = cells.iter().map(|t| t.1).min().unwrap();
+    let bottom = cells.iter().map(|t| t.1).max().unwrap();
+    cells.len() == (right - left + 1) * (bottom - top + 1)
 }
 
 /// `grid-template`: none; rows / columns; or the form with areas written in it.
@@ -291,6 +295,12 @@ pub fn template(value: &str) -> Option<(Option<String>, Option<String>, Option<S
     if !left.contains('"') && !left.contains('\'') {
         return if halves.len() == 2 { tracks(left, false).map(|rows| (Some(rows), columns, None)) } else { None };
     }
+    let (row_list, area_list) = areas_form(left)?;
+    Some((Some(row_list), columns, Some(area_list)))
+}
+
+/// `grid-template`'s rows with their areas written in them: its row track list and its areas.
+fn areas_form(left: &str) -> Option<(String, String)> {
     let tokens = template_tokens(left)?;
     let mut row_tracks: Vec<String> = Vec::new();
     let mut area_rows: Vec<String> = Vec::new();
@@ -324,7 +334,7 @@ pub fn template(value: &str) -> Option<(Option<String>, Option<String>, Option<S
     }
     let row_list = tracks(&row_tracks.join(" "), false)?;
     let area_list = areas(&area_rows.join(" "))?;
-    Some((Some(row_list), columns, Some(area_list)))
+    Some((row_list, area_list))
 }
 
 /// The `grid` shorthand: a `grid-template`, or rows / auto-flow [dense] [auto columns], or auto-flow [dense] [auto
@@ -335,23 +345,28 @@ pub fn shorthand(value: &str) -> Option<(Option<String>, Option<String>, Option<
     if halves.len() == 2 {
         let left = halves[0].trim();
         let right = halves[1].trim();
-        if let Some((dense, sizes, auto)) = auto_flow(right) {
-            let rows = if left == "none" { None } else { Some(tracks(left, false)?) };
-            if auto.is_none() && !sizes.is_empty() {
-                return None;
-            }
+        if let Some(flow) = auto_flow(right) {
+            let (dense, rows, auto) = with_auto_flow(flow, left)?;
             let flow = UiGridFlow(UiGridFlow::Column.0 | if dense { UiGridFlow::Dense.0 } else { UiGridFlow::Row.0 });
             return Some((rows, None, None, None, auto, flow));
         }
-        if let Some((dense, sizes, auto)) = auto_flow(left) {
-            let columns = if right == "none" { None } else { Some(tracks(right, false)?) };
-            if auto.is_none() && !sizes.is_empty() {
-                return None;
-            }
+        if let Some(flow) = auto_flow(left) {
+            let (dense, columns, auto) = with_auto_flow(flow, right)?;
             return Some((None, columns, None, auto, None, if dense { UiGridFlow::Dense } else { UiGridFlow::Row }));
         }
     }
     template(value).map(|(rows, columns, areas)| (rows, columns, areas, None, None, UiGridFlow::Row))
+}
+
+/// The `grid` shorthand's half that says auto-flow (`flow`, see `auto_flow`) and the other half's explicit tracks:
+/// whether dense, those tracks (none: None) and the auto tracks; None when either is not valid.
+fn with_auto_flow(flow: (bool, String, Option<String>), other: &str) -> Option<(bool, Option<String>, Option<String>)> {
+    let (dense, sizes, auto) = flow;
+    let explicit = if other == "none" { None } else { Some(tracks(other, false)?) };
+    if auto.is_none() && !sizes.is_empty() {
+        return None;
+    }
+    Some((dense, explicit, auto))
 }
 
 /// auto-flow and dense in either order, then the auto tracks; None when the half does not say auto-flow.
@@ -417,23 +432,30 @@ fn template_tokens(value: &str) -> Option<Vec<String>> {
             let end = value[i..].find(']')?;
             i += end + 1;
         } else {
-            let mut depth = 0;
-            while i < b.len() {
-                let c = value[i..].chars().next().unwrap();
-                if depth == 0 && (c.is_whitespace() || c == '"' || c == '\'' || c == '[') {
-                    break;
-                }
-                if c == '(' {
-                    depth += 1;
-                } else if c == ')' {
-                    depth -= 1;
-                }
-                i += c.len_utf8();
-            }
+            i = size_end(value, i);
         }
         tokens.push(value[start..i].to_string());
     }
     Some(tokens)
+}
+
+/// Where a size of the areas form's tokens starting at `i` ends: at a space, a string or a name list outside its
+/// parentheses.
+fn size_end(value: &str, mut i: usize) -> usize {
+    let mut depth = 0;
+    while i < value.len() {
+        let c = value[i..].chars().next().unwrap();
+        if depth == 0 && (c.is_whitespace() || c == '"' || c == '\'' || c == '[') {
+            break;
+        }
+        if c == '(' {
+            depth += 1;
+        } else if c == ')' {
+            depth -= 1;
+        }
+        i += c.len_utf8();
+    }
+    i
 }
 
 /// One end of a placement: auto, n, name, n name, span n, span name, span n name; None when not one.
@@ -446,42 +468,44 @@ pub fn line(value: &str) -> Option<GridLine> {
     let mut number: Option<i32> = None;
     let mut name: Option<String> = None;
     for part in parts {
-        let unsigned = part.trim_start_matches(['+', '-']);
-        let signs = part.bytes().filter(|&c| c == b'+' || c == b'-').count();
-        let leading = matches!(part.as_bytes()[0], b'+' | b'-');
         if part == "span" && !span {
             span = true;
-        } else if number.is_none() && !unsigned.is_empty() && unsigned.bytes().all(|c| c.is_ascii_digit()) && signs <= leading as usize {
-            // An integer, as CSS reads one: beyond int's range, int's ends.
-            number = Some(match part.parse::<i64>() {
-                Ok(n) => n.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-                Err(_) => {
-                    if part.starts_with('-') {
-                        i32::MIN
-                    } else {
-                        i32::MAX
-                    }
-                }
-            });
+        } else if number.is_none() && is_integer(part) {
+            number = Some(css_integer(part));
         } else if name.is_none() && identifier(part) {
             name = Some(part.to_string());
         } else {
             return None;
         }
     }
-    if let Some(k) = number {
-        if (span && k < 1) || (!span && k == 0 && name.is_none()) {
-            return None;
-        }
-    }
-    if number.is_none() && name.is_none() {
+    // A span of 1 at least; a line's number not 0 but with a name; a name without a number.
+    let valid = match number {
+        Some(k) if span => k >= 1,
+        Some(k) => k != 0 || name.is_some(),
+        None => name.is_some(),
+    };
+    if !valid {
         return None;
     }
-    Some(if span {
-        GridLine { kind: UiGridLineKind::Span, integer: number.unwrap_or(1), name }
-    } else {
-        GridLine { kind: UiGridLineKind::Line, integer: number.unwrap_or(0), name }
-    })
+    let (kind, unnumbered) = if span { (UiGridLineKind::Span, 1) } else { (UiGridLineKind::Line, 0) };
+    Some(GridLine { kind, integer: number.unwrap_or(unnumbered), name })
+}
+
+/// Whether a word is an integer: digits after one sign at most.
+fn is_integer(part: &str) -> bool {
+    let unsigned = part.trim_start_matches(['+', '-']);
+    let signs = part.bytes().filter(|&c| c == b'+' || c == b'-').count();
+    let leading = matches!(part.as_bytes()[0], b'+' | b'-');
+    !unsigned.is_empty() && unsigned.bytes().all(|c| c.is_ascii_digit()) && signs <= leading as usize
+}
+
+/// An integer (an optional sign and digits), as CSS reads one: beyond int's range, int's ends.
+fn css_integer(part: &str) -> i32 {
+    match part.parse::<i64>() {
+        Ok(n) => n.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+        Err(_) if part.starts_with('-') => i32::MIN,
+        Err(_) => i32::MAX,
+    }
 }
 
 /// The end a shorthand leaves out: the start's name when the start is a name alone, else auto.
