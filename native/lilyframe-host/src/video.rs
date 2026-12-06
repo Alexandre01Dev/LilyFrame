@@ -88,14 +88,17 @@ pub const OPEN_DISTANCE: f32 = crate::frames::LAZY_DISTANCE;
 /// (`\\host\…`, `\\?\`, `\\.\`, `//…`), no stream of a file (`x.mp4:s`); the file it names, links and junctions
 /// resolved, inside `root` up to a separator, an MP4 or a WebM file by its first bytes and its extension. The platform's
 /// player is given nothing else: it would open a share (SMB, the user's NTLM hash), the network (outside the host's
-/// policy) or any file of the drive. Err says why not.
+/// policy) or any file of the drive. Err says why not. Both may be in the compiler's form (`site::resolve`'s address,
+/// `site_root`'s folder: `\tmp\site\clip.mp4` off Windows, its `\` a separator), read as the system's
+/// (`site::os_path`); the containment is then on the system's own paths (`site::native_within_root`).
 pub fn playable(address: &str, root: &str) -> Result<PathBuf, &'static str> {
     let a = address.trim();
     if a.is_empty() || a.len() > 32_767 || a.contains('\0') {
         return Err("no address");
     }
-    let file = canonical_file(a)?;
-    let root = root.trim();
+    let file = canonical_file(&lilyframe_compiler::site::os_path(a))?;
+    let root = lilyframe_compiler::site::os_path(root.trim());
+    let root = root.as_ref();
     if !is_local_path(root) {
         return Err("no local folder to play from");
     }
@@ -109,9 +112,10 @@ pub fn playable(address: &str, root: &str) -> Result<PathBuf, &'static str> {
         return Err("a drive's root");
     }
     // Inside the root by component and as the system resolves it: the rule the site's files are read by (trust's
-    // within_root), not one of the video's own; the root itself is no file.
+    // within_root, on the native paths: `/tmp/site/clip.mp4` off Windows, where within_root's own form is
+    // `\tmp\site\clip.mp4` and every file was outside), not one of the video's own; the root itself is no file.
     let (inside, folder) = (plain(file.clone()), plain(base.clone()));
-    if file == base || !lilyframe_compiler::site::within_root(&folder.to_string_lossy(), &inside.to_string_lossy()) {
+    if file == base || !lilyframe_compiler::site::native_within_root(&folder, &inside) {
         return Err("outside the site");
     }
     container(&file)?;
@@ -673,10 +677,6 @@ mod gate_tests {
 
     /// E1, E2, M1: what the gate refuses, and what it lets through.
     #[test]
-    #[cfg_attr(
-        not(windows),
-        ignore = "playable gives within_root a native path, which it compares with the root's backslash form: off Windows every file is outside the site (to fix in the runtime, then run here)"
-    )]
     fn only_a_local_file_of_the_site_is_played() {
         let site = folder("site");
         let sibling = PathBuf::from(format!("{}-secret", site.display()));
@@ -721,10 +721,6 @@ mod gate_tests {
 
     /// M3: MP4 and WebM by their bytes and their extension together.
     #[test]
-    #[cfg_attr(
-        not(windows),
-        ignore = "playable refuses every file off Windows (within_root's backslash form, see only_a_local_file_of_the_site_is_played)"
-    )]
     fn only_mp4_and_webm_files_are_played() {
         let site = folder("containers");
         let files: [(&str, &[u8], bool); 9] = [
@@ -796,6 +792,67 @@ mod gate_tests {
             eprintln!("no symbolic link on this machine: the walk's link part skipped");
         }
         std::fs::remove_dir_all(&site).ok();
+    }
+
+    /// The address and the folder as the page's compiler and the host give them (`site::resolve`, `site_root`: Windows'
+    /// form, `\tmp\site\clip.mp4` off Windows): the site's clip plays, on every system; one of a sibling does not.
+    #[test]
+    fn the_compilers_address_and_folder_play() {
+        let base = folder("compiled");
+        let site = base.join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(base.join("site2")).unwrap();
+        std::fs::write(site.join("clip.mp4"), MP4).unwrap();
+        std::fs::write(base.join("site2").join("clip.mp4"), MP4).unwrap();
+        let root = crate::files::site_root(&shown(&site)).unwrap();
+        let address = lilyframe_compiler::site::resolve(&root, &root, "clip.mp4").unwrap();
+        assert_eq!(playable(&address, &root).map(|p| shown(&p)), Ok(shown(&site.join("clip.mp4"))), "{address} in {root}");
+        let sibling = lilyframe_compiler::site::full_path(&shown(&base.join("site2").join("clip.mp4")));
+        assert_eq!(playable(&sibling, &root), Err("outside the site"), "{sibling}");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Off Windows, the gate on the system's paths: the site's clip plays, and through `..` that the system resolves
+    /// back into the site; a sibling whose name starts as the site's, a link of the site leading out (to a folder, to a
+    /// file), `..` out of it, the root itself, a relative path, another case (on Linux, where it is another folder) do
+    /// not. A `\` is a separator (the compiler's form): `x\..\site` names `x/../site`.
+    #[cfg(unix)]
+    #[test]
+    fn off_windows_the_gate_reads_paths_as_the_system_does() {
+        let base = folder("unix");
+        let site = base.join("site");
+        let dirs = [site.clone(), base.join("site2"), base.join("secret")];
+        for dir in &dirs {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("clip.mp4"), MP4).unwrap();
+        }
+        let root = shown(&site);
+        let clip = Ok(shown(&site.join("clip.mp4")));
+        assert_eq!(playable(&shown(&site.join("clip.mp4")), &root).map(|p| shown(&p)), clip);
+        assert_eq!(playable(&format!("{root}/../site/clip.mp4"), &root).map(|p| shown(&p)), clip, "back inside by ..");
+        let through_x = |to: &str| format!("{}/x\\..\\{to}/clip.mp4", shown(&base));
+        assert_eq!(playable(&through_x("site"), &root), Err("no such file"), "x/../site, x not there");
+        std::fs::create_dir_all(base.join("x")).unwrap();
+        assert_eq!(playable(&through_x("site"), &root).map(|p| shown(&p)), clip, "x/../site");
+        assert_eq!(playable(&through_x("secret"), &root), Err("outside the site"), "x/../secret");
+        assert_eq!(playable(&shown(&base.join("site2").join("clip.mp4")), &root), Err("outside the site"), "the root's prefix");
+        assert_eq!(playable(&format!("{root}/../secret/clip.mp4"), &root), Err("outside the site"), "out by ..");
+        assert!(playable(&root, &root).is_err(), "the root itself");
+        assert_eq!(playable("site/clip.mp4", &root), Err("not an absolute local path"));
+        if std::os::unix::fs::symlink(base.join("secret"), site.join("out")).is_ok() {
+            assert_eq!(playable(&format!("{root}/out/clip.mp4"), &root), Err("outside the site"), "through a link leading out");
+        }
+        if std::os::unix::fs::symlink(base.join("secret").join("clip.mp4"), site.join("far.mp4")).is_ok() {
+            assert_eq!(playable(&format!("{root}/far.mp4"), &root), Err("outside the site"), "a link to a file outside");
+        }
+        // Another case: another folder on Linux (on macOS, by default, the same one).
+        if cfg!(target_os = "linux") {
+            let other = base.join("Site");
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(other.join("clip.mp4"), MP4).unwrap();
+            assert_eq!(playable(&shown(&other.join("clip.mp4")), &root), Err("outside the site"), "Site beside site");
+        }
+        std::fs::remove_dir_all(&base).ok();
     }
 
     /// N1-bis: a drive's root, in any form, is no folder to play from; a sibling whose name starts as the root's is
