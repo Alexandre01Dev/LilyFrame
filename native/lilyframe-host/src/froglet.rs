@@ -817,6 +817,8 @@ pub struct FrogletWorld {
     transcript: VecDeque<String>,
     /// A page script's state (std.dom), when the library is one.
     dom: Option<dom::DomState>,
+    /// The transports of the page's channels (`set_channels`): a `fetch:` one's answers are given at each pump.
+    channels: Option<crate::froglet_fetch::Channels>,
     stats: Stats,
 }
 
@@ -865,12 +867,19 @@ impl FrogletWorld {
             sent: Vec::new(),
             transcript: VecDeque::new(),
             dom: lib.dom_attach.map(|_| dom::DomState::default()),
+            channels: None,
             stats: Stats { load: lib.load_time, create, ..Stats::default() },
         }
     }
 
     pub fn stats(&self) -> Stats {
         self.stats
+    }
+
+    /// Where the logic's sends go, channel by channel (froglet_fetch.rs): the transports its page's script names
+    /// (`page_channels`), resolved with the host's own (`Channels::resolve`). Without, all go to the host's default.
+    pub fn set_channels(&mut self, channels: crate::froglet_fetch::Channels) {
+        self.channels = Some(channels);
     }
 
     /// The messages the logic sent the host (`send`) when no app's main process took them, the last 256.
@@ -1662,8 +1671,18 @@ impl FrogletWorld {
     }
 
     fn send(&mut self, channel: String, payload: String) {
+        use crate::froglet_fetch::Transport;
         self.note(format!("send: {channel} {payload}"));
-        if crate::electron::active() {
+        let transport = self.channels.as_ref().map(|c| c.transport(&channel).clone()).unwrap_or(Transport::Default);
+        if transport == Transport::Drop {
+            return;
+        }
+        if let Transport::Fetch(url) = &transport {
+            let queued = self.channels.as_ref().map(|c| c.fetch(url, &channel, &payload));
+            if let Some(Err(why)) = queued {
+                self.console("error", &why);
+            }
+        } else if crate::electron::active() {
             let message = format!("{{\"t\":\"send\",\"ch\":{},\"a\":[{}]}}", json::quote(&channel), json::quote(&payload));
             crate::electron::send_from_page(&message);
         } else {
@@ -1721,9 +1740,21 @@ impl FrogletWorld {
             self.clock = (now, Instant::now());
         }
         self.do_later();
+        let mut first_error = None;
+        // What the fetch transports brought back (their threads woke the host for it), in the order it came.
+        let arrivals = self.channels.as_ref().map(crate::froglet_fetch::Channels::take).unwrap_or_default();
+        for arrival in arrivals {
+            match arrival {
+                crate::froglet_fetch::Arrival::Message(channel, payload) => {
+                    if let Err(e) = self.message(&channel, &payload) {
+                        first_error.get_or_insert(e);
+                    }
+                }
+                crate::froglet_fetch::Arrival::Error(why) => self.console("error", &why),
+            }
+        }
         let mut due: Vec<(f64, i64)> = self.timers.iter().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
         due.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut first_error = None;
         for (at, id) in due {
             // (Cancelled or set again by a timer before it: not this one any more.)
             let Some(i) = self.timers.iter().position(|t| t.id == id && t.due == at) else { continue };

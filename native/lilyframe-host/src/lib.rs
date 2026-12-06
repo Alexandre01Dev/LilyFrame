@@ -34,6 +34,7 @@ pub mod ffi;
 pub mod field;
 pub mod files;
 pub mod froglet;
+pub mod froglet_fetch;
 pub mod frames;
 pub mod inspect;
 pub mod inspect_agent;

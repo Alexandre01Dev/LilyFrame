@@ -50,7 +50,8 @@ by `handle`, `timer`, `message`) still runs, for the pages written for it, but n
   ends on the body, so that a drag the script follows ends. An event that reaches no listener costs no call.
 - **Timers and messages.** `setTimeout`/`setInterval` are the host's timers, pumped at each frame; `onMessage`
   listeners hear what the host sends the page (an unbound-electron app's main process, `webContents.send`), and
-  `send(channel, payload)` goes to the main process's `ipcMain` (else the standard output).
+  `send(channel, payload)` goes where the page's channels say ([Channels](#channels-where-a-send-goes)): by default
+  to the main process's `ipcMain` (else the standard output).
 - **Checked as on the web.** Each call is checked as the web build's runtime checks it: no `on…` or `srcdoc`
   attribute, no `javascript:`, `vbscript:` or non-raster `data:` URL, no script URL or CSS expression in a style, no
   script, frame, plug-in, base, meta, link, style, title or SVG animation made or put in the page, no children or text
@@ -224,6 +225,61 @@ before merging. The tests so far cover these:
 
 The refusal without the grant was checked by hand in FrogLight, and no test covers it yet. The audit should add
 tests for it and for the `--site` rule in FrogLight, plus a fuzzer over `parse_effects`.
+
+## Channels: where a send goes
+
+A page's `send(channel, payload)` (both contracts) goes to a transport, chosen as the web build's runtime chooses it
+(froglet-page.js): the script's `data-route-<channel>` (the channel's name in lower case), else its `data-channel`,
+else `console`. FrogLight's `--channel <transport>` (else the variable `FROGLIGHT_CHANNEL`) takes the place of the
+`data-channel`. `lilyframe-host/src/froglet_fetch.rs` reads and runs them:
+
+| Transport | Natively |
+|---|---|
+| `console` (the default), `post`, `ws:<url>`, anything else | the host's default: an unbound-electron app's main process, else the standard output (`froglet: message <channel> <payload>`); a web-only one is said on the standard error |
+| `none` | dropped |
+| `fetch:<url>` | `POST <url>` with `{"channel","payload"}` (JSON); the answer, `{"channel","payload"}` or `[[channel, payload]…]`, goes to the page as messages (`onMessage`, or `message(channel, payload)`), at its next pump |
+
+`fetch:` is how a tool's page talks to the tool that opened it: `pond view` serves Tadpole's API on 127.0.0.1, the
+page in a browser names `fetch:api/message` beside itself, and natively FrogLight is given
+`FROGLIGHT_CHANNEL=fetch:http://127.0.0.1:<port>/api/message`. Natively it is bounded to that use:
+
+- **This machine only, plain http.** The host is `127.0.0.1`, `[::1]` or `localhost`, written so: `localhost` is never
+  looked up (127.0.0.1, then ::1); no other spelling of a loopback address (`127.1`, `2130706433`, `[::ffff:127.0.0.1]`),
+  no user name, no `%`, `\` or `@` in the host, a port of 1 to 65535, every character of the URL visible ASCII. No TLS,
+  no redirect followed, no cookie, no `Origin` sent. A relative URL (a page read from a folder has no address to read
+  it against) or another host is refused when the page opens: the channel then goes to the host's default, said on
+  the standard error.
+- **Bounded.** Four threads per URL, so that a slow request (a large file's graph) does not hold up a quick one (a
+  search); 1,024 requests waiting, past which a send is a console error; an answer of at most 64 MiB, its headers 64
+  KiB, within 120 s (5 s to connect); a `Content-Length`, a chunked body or one that ends with the connection, each
+  checked (two lengths, a size that is no hexadecimal number, a chunk that does not end where its size says, text that
+  is not UTF-8: an error). Any status is read, as the web's fetch reads it; an answer that is not JSON brings nothing.
+- **On the host's thread.** The threads only put what came back in the transport and wake the host's loop
+  (`note_worker_news`, `wake_host_loop`); the page's next pump gives it to the logic, which never runs elsewhere. A
+  request that failed is a console error there, as the web build's `console.error`. When the page closes, the
+  requests still waiting are dropped unsent.
+- **Why it is safe enough.** The logic is native code the user granted (`froglet-native`): it could open a socket
+  itself. The bound is for what such a page is meant to do, and keeps a page that names `fetch:` from reaching
+  anything but this machine's servers.
+
+**A token.** A server that hands its page a secret keeps it out of every URL: the web build reads it from the
+`#token=` of the page's address and sends it in the header the script's `data-fetch-token` names (`X-Pond-Token` for
+`pond view`, as its embed protocol asks). A page read from a folder has no such address, so FrogLight takes the token
+from the variable `FROGLIGHT_FETCH_TOKEN` (an environment variable, not an argument, which other users can read in the
+process list on some systems) and every fetch request carries it in that header:
+
+- only when the page names a header, a letter then letters, digits and `-` (64 at most), as the web build checks it;
+- only a token of 1 to 512 visible ASCII characters (no space, no line break that would start another header);
+- a page that names a header while the host gives no token, or a token refused, is said on the standard error, and
+  its requests go without the header.
+
+```text
+FROGLIGHT_CHANNEL=fetch:http://127.0.0.1:52811/api/message FROGLIGHT_FETCH_TOKEN=3q2-7w… froglight --site dist --page tadpole.native.html --app --grant froglet-native
+```
+
+Tests: `froglet_fetch`'s unit tests (the URLs taken and refused, the page's attributes, the routes, the answers' JSON,
+a loopback server answering with each framing and with broken ones, a full queue, a transport bringing answers back
+for the pump, the token's header named and checked, sent on the wire only when both sides agree).
 
 ## Running it
 
