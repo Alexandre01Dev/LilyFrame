@@ -10,7 +10,7 @@
 //!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
-//!             [--app-name <name>] [--app-id <id>] [--icon <file.png>]…
+//!             [--app-name <name>] [--app-id <id>] [--icon <file.png>]… [--channel <transport>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
 // What this crate prints with `eprintln!`/`println!` (the diagnostic switches' lines, the profilers' reports) is also
@@ -316,6 +316,11 @@ struct Args {
     capture: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
+    /// `--channel <transport>` (else FROGLIGHT_CHANNEL): where a Froglet page's sends go, in place of its script's
+    /// `data-channel` (lilyframe-host's froglet_fetch.rs): `fetch:http://127.0.0.1:<port>/<path>` for the server of
+    /// the tool that opened it. A secret in the URL (a token) belongs in the variable: a command line is readable by
+    /// other users on some systems.
+    channel: Option<String>,
     /// `--app`: the site shown as an installed app (`lilyframe_host::open_app`): its manifest's display mode, and with a
     /// Window Controls Overlay its own title bar beside the window's buttons (`app::AppChrome`).
     app: bool,
@@ -514,6 +519,7 @@ fn froglet_world(
     script: &lilyframe_host::froglet::Script,
     site: Option<&str>,
     grants: &lilyframe_host::grants::Grants,
+    channels: Option<lilyframe_host::froglet_fetch::Channels>,
 ) -> Option<js::JsBridge> {
     if !grants.froglet_native {
         eprintln!(
@@ -537,7 +543,10 @@ fn froglet_world(
         }
     };
     match lilyframe_host::froglet::FrogletWorld::open(&path, &script.prefix) {
-        Ok(world) => {
+        Ok(mut world) => {
+            if let Some(channels) = channels {
+                world.set_channels(channels);
+            }
             let stats = world.stats();
             eprintln!(
                 "froglet: the page's logic runs from {} (loaded in {:.2} ms, its runtime made in {:.3} ms)",
@@ -729,6 +738,7 @@ fn parse() -> Result<Args, String> {
         scroll: None,
         capture: None,
         site: None,
+        channel: None,
         app: false,
         app_name: None,
         app_id: None,
@@ -832,6 +842,7 @@ fn parse() -> Result<Args, String> {
             }
             "--batch" => a.batch = Some(value(&mut i)?),
             "--site" => a.site = Some(whole_site(value(&mut i)?)),
+            "--channel" => a.channel = Some(value(&mut i)?),
             "--app" => a.app = true,
             "--app-name" => a.app_name = Some(value(&mut i)?),
             "--app-id" => {
@@ -1956,7 +1967,16 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     };
     let froglet_page = froglet_script.is_some();
     let mut world = if let Some(script) = &froglet_script {
-        froglet_world(script, args.site.as_deref(), &grants)
+        // Where its sends go: its script's data-channel and data-route-* (as the web build's runtime reads them), the
+        // host's --channel (else FROGLIGHT_CHANNEL) in place of the data-channel (a relative fetch: URL has no meaning
+        // for a page read from a folder).
+        let page = dom.as_ref().map(|d| lilyframe_host::froglet_fetch::page_channels(&d.document)).unwrap_or_default();
+        let channel = args.channel.clone().or_else(|| std::env::var("FROGLIGHT_CHANNEL").ok().filter(|c| !c.trim().is_empty()));
+        let (channels, notes) = lilyframe_host::froglet_fetch::Channels::resolve(&page, channel.as_deref());
+        for note in notes {
+            eprintln!("{note}");
+        }
+        froglet_world(script, args.site.as_deref(), &grants, Some(channels))
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
     } else {
@@ -4559,10 +4579,10 @@ mod tests {
         std::fs::copy(&lib, &path).unwrap();
         let site_text = site.to_string_lossy().into_owned();
         let none = lilyframe_host::grants::Grants::default();
-        assert!(super::froglet_world(&script, Some(&site_text), &none).is_none(), "ran without froglet-native");
+        assert!(super::froglet_world(&script, Some(&site_text), &none, None).is_none(), "ran without froglet-native");
         let granted = lilyframe_host::grants::Grants { froglet_native: true, ..Default::default() };
-        assert!(super::froglet_world(&script, None, &granted).is_none(), "ran without a site");
-        let world = super::froglet_world(&script, Some(&site_text), &granted);
+        assert!(super::froglet_world(&script, None, &granted, None).is_none(), "ran without a site");
+        let world = super::froglet_world(&script, Some(&site_text), &granted, None);
         assert!(world.is_some(), "the granted logic of a site did not run");
         drop(world);
         // The same library in a folder that holds what a server answered (an Electron window's spool, marked by its
@@ -4573,11 +4593,11 @@ mod tests {
         std::fs::copy(&lib, &mirrored).unwrap();
         lilyframe_host::froglet::mark_mirror(&mirror);
         let mirror_text = mirror.to_string_lossy().into_owned();
-        assert!(super::froglet_world(&script, Some(&mirror_text), &granted).is_none(), "ran from a server's bytes");
+        assert!(super::froglet_world(&script, Some(&mirror_text), &granted, None).is_none(), "ran from a server's bytes");
         let _ = std::fs::remove_dir_all(&mirror);
         // A prefix that is no lower-case C identifier names no library, granted or not.
         let outside = lilyframe_host::froglet::Script { src: "../../logic.flet".into(), prefix: "Logic".into() };
-        assert!(super::froglet_world(&outside, Some(&site_text), &granted).is_none(), "an upper-case prefix");
+        assert!(super::froglet_world(&outside, Some(&site_text), &granted, None).is_none(), "an upper-case prefix");
         let _ = std::fs::remove_dir_all(&site);
     }
 
