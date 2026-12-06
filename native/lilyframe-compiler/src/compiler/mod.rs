@@ -184,8 +184,8 @@ pub struct CompiledElement {
     pub not_drawn: Vec<String>,
 }
 
-/// The viewport's overflow, scrollbar width, canvas colour and scrollbar style, and what it does past its vertical
-/// ends (`overscroll_y`).
+/// The viewport's overflow, scrollbar width, canvas colour, scrollbar style, window border preference, and
+/// what it does past its vertical ends (`overscroll_y`).
 #[derive(Clone, Debug, Default)]
 pub struct CompiledViewport {
     pub overflow: UiOverflow,
@@ -193,6 +193,16 @@ pub struct CompiledViewport {
     pub canvas_rgba: u32,
     pub scrollbar: Option<CompiledScrollbar>,
     pub overscroll_y: Overscroll,
+    pub window_border: WindowBorder,
+}
+
+/// Optional host window frame chrome hints read from the root element (`window-border`, `window-border-inactive`,
+/// `window-radius`, or exported MOSS tokens `--lf-window-border*` / `--lf-window-radius`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowBorder {
+    pub active: Option<u32>,
+    pub inactive: Option<u32>,
+    pub radius: Option<f32>,
 }
 
 /// `overscroll-behavior` on one axis (CSS Overscroll Behavior 1 §3). Only the root element's reaches the viewport: unlike
@@ -404,6 +414,8 @@ pub struct Compilation {
     pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
     /// The root element's `overscroll-behavior` on the y axis, the viewport's (`CompiledViewport::overscroll_y`).
     pub(crate) root_overscroll_y: Overscroll,
+    /// The root element's window border/radius preference (`CompiledViewport::window_border`).
+    pub(crate) root_window_border: WindowBorder,
     pub(crate) pass: Option<states::RestylePass>,
     pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
     pub(crate) page_state: states::PageState,
@@ -577,6 +589,7 @@ impl Compilation {
             moved_to_viewport: HashMap::new(),
             viewport_inputs: HashMap::new(),
             root_overscroll_y: Overscroll::Auto,
+            root_window_border: WindowBorder::default(),
             pass: None,
             state_rules: HashMap::new(),
             page_state: (None, None, None, false),

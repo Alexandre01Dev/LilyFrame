@@ -192,6 +192,8 @@ pub trait Host: Textures {
     fn drop_images(&mut self, _images: crate::images::ImageStore) {}
 }
 
+pub use lilyframe_compiler::compiler::WindowBorder;
+
 /// The pointer's look a view asks for: the arrow, or a CSS keyword (LilyFrame's numbering: 0 auto … 35 zoom-out).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorShape {
@@ -601,6 +603,8 @@ pub struct View {
     previous: Option<Box<Previous>>,
     /// What the replaced page had running, carried on with the first frame (its states applied).
     adoption: Option<Box<Adoption>>,
+    /// Window border / corner radius preferences read from root CSS or MOSS tokens.
+    pub window_border: lilyframe_compiler::compiler::WindowBorder,
 }
 
 /// The page a view showed before it was compiled again: its nodes, its transitions and animations.
@@ -1097,6 +1101,7 @@ impl View {
             images_decoding: false,
             previous: None,
             adoption: None,
+            window_border: Default::default(),
         }
     }
 
@@ -2454,6 +2459,9 @@ impl View {
             let changes = self.page.set_dark(dark);
             self.restyled(changes);
             self.restructured();
+            if let Some(wb) = self.page.window_border() {
+                self.window_border = wb;
+            }
         }
     }
 

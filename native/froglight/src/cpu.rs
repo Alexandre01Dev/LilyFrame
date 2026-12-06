@@ -980,6 +980,7 @@ thread_local! {
     /// raster, cleared before the frame is replaced; read only while run pumps messages, the frame alive and untouched.
     static SHOWN: std::cell::Cell<(usize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) };
     static SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    static CURRENT_CURSOR: std::cell::Cell<lilyframe_host::view::CursorShape> = const { std::cell::Cell::new(lilyframe_host::view::CursorShape::Default) };
 }
 
 fn push(e: Event) {
@@ -1318,6 +1319,10 @@ unsafe extern "system" fn wnd_proc(h: win::Hwnd, m: u32, w: usize, l: isize) -> 
                 push(Event::Char(w as u32));
             }
             0
+        }
+        0x0020 if (l & 0xFFFF) == 1 => {
+            crate::win_polish::apply_cursor_shape(CURRENT_CURSOR.with(|c| c.get()));
+            1
         }
         0x02E0 => {
             push(Event::Dpi(((w & 0xFFFF) as f32 / 96.0).max(0.25)));
@@ -1811,6 +1816,10 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
             dirty = true;
         }
+        if CURRENT_CURSOR.with(|c| c.get()) != view.cursor {
+            CURRENT_CURSOR.with(|c| c.set(view.cursor));
+            crate::win_polish::apply_cursor_shape(view.cursor);
+        }
         if dirty {
             settle = 3;
             quiet_since = Instant::now();
@@ -2028,6 +2037,31 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         if view.frames <= 2 || view.frames == 10 {
             crate::trace(&format!("frame {} laid out", view.frames));
         }
+        let active_win = crate::win_polish::is_window_active(hwnd);
+        let maximized_win = crate::win_polish::is_window_maximized(hwnd);
+        crate::win_polish::apply_frame(
+            hwnd,
+            crate::win_polish::FrameChromeState {
+                dark: theme.dark(),
+                active: active_win,
+                maximized: maximized_win,
+                titled,
+                fb_w: frame.w,
+                fb_h: frame.h,
+                scale,
+                border: view.window_border,
+            },
+        );
+        crate::win_polish::draw_fallback_border(
+            &mut list,
+            frame.w as f32 / scale.max(0.01),
+            frame.h as f32 / scale.max(0.01),
+            scale,
+            view.window_border,
+            theme.dark(),
+            active_win,
+            maximized_win,
+        );
         let picture = crate::picture_key(&list, frame.w, frame.h, scale);
         if shown != Some(picture) || capture.is_some() || pending_shot.is_some() {
             let raster = Raster { list: &list, host: &host, scale, rows, runs: true };

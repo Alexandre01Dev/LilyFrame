@@ -164,6 +164,10 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
+    pub fn window_border(&self) -> lilyframe_compiler::compiler::WindowBorder {
+        self.page.window_border()
+    }
+
     /// An element's visibility (`node`, its node's place) drawn as `drawn`, or as it computes it (None): a transition's
     /// or an animation's of this moment (`CompiledPage::animate_visibility`); the records of the nodes that changed.
     pub fn animate_visibility(&mut self, node: usize, drawn: Option<u8>, animation: bool) -> Restyled {
@@ -1251,6 +1255,7 @@ impl LiveSite {
             None => (0xFFFFFFFF, false),
         };
         let overscroll = page.viewport.as_ref().map(|v| v.overscroll_y).unwrap_or_default();
+        let window_border = page.viewport.as_ref().map(|v| v.window_border).unwrap_or_default();
         // The window's bar as the page styles it (a window's page only: an iframe's bar is its frame's box's).
         let page_scrollbar = page
             .viewport
@@ -1288,6 +1293,15 @@ impl LiveSite {
         bundle.meta.insert("viewport.height".into(), lilyframe_compiler::number::format_double(self.height));
         bundle.meta.insert("states".into(), if page.has_states() { "1" } else { "0" }.into());
         bundle.meta.insert("overscroll-y".into(), overscroll.name().into());
+        if let Some(active) = window_border.active {
+            bundle.meta.insert("window.border".into(), format!("{active:08x}"));
+        }
+        if let Some(inactive) = window_border.inactive {
+            bundle.meta.insert("window.border.inactive".into(), format!("{inactive:08x}"));
+        }
+        if let Some(radius) = window_border.radius {
+            bundle.meta.insert("window.radius".into(), lilyframe_compiler::number::format_double(radius as f64));
+        }
         // The DOM for the scripts: the tree, each element's node, the scripts' files.
         let mut map = Vec::new();
         for (&element, &node) in &page.built {

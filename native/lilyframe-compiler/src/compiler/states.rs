@@ -382,21 +382,34 @@ impl Compilation {
         let after = Media { dark, ..before };
         let flipped = self.cascade.flipped(before, after);
         self.cascade.set_media(after);
-        if flipped.is_empty() {
-            return 0;
-        }
-        let mut restyled: HashSet<ElementId> = HashSet::new();
-        let elements: Vec<ElementId> = self.node_of.keys().copied().collect();
-        for element in elements {
-            if !self.conditions_of.contains_key(&element) {
-                let lists = self.cascade.conditions_for(&self.dom, element);
-                self.conditions_of.insert(element, lists);
+        let mut root_restyled = false;
+        if !flipped.is_empty() {
+            let mut restyled: HashSet<ElementId> = HashSet::new();
+            let elements: Vec<ElementId> = self.node_of.keys().copied().collect();
+            for element in elements {
+                if !self.conditions_of.contains_key(&element) {
+                    let lists = self.cascade.conditions_for(&self.dom, element);
+                    self.conditions_of.insert(element, lists);
+                }
+                if self.conditions_of[&element].iter().any(|list| list.iter().any(|c| flipped.contains(c))) {
+                    if self.root_element == Some(element) {
+                        root_restyled = true;
+                    }
+                    restyled.insert(element);
+                }
             }
-            if self.conditions_of[&element].iter().any(|list| list.iter().any(|c| flipped.contains(c))) {
-                restyled.insert(element);
+            if !restyled.is_empty() {
+                let count = self.rebuild(restyled, patched);
+                if !root_restyled && let Some(custom) = self.root_element.and_then(|e| self.computed.get(&e)).map(|c| c.custom.clone()) {
+                    self.apply_window_border_tokens(&custom);
+                }
+                return count;
             }
         }
-        if restyled.is_empty() { 0 } else { self.rebuild(restyled, patched) }
+        if !root_restyled && let Some(custom) = self.root_element.and_then(|e| self.computed.get(&e)).map(|c| c.custom.clone()) {
+            self.apply_window_border_tokens(&custom);
+        }
+        0
     }
 
     /// The window widths from `from` to `to` where a media condition answers otherwise than one pixel narrower.
@@ -1270,6 +1283,14 @@ impl CompiledPage {
             }
             w.together = Some(budget);
         }
+    }
+
+    /// The root element's window border preference as last compiled or restyled.
+    pub fn window_border(&self) -> super::WindowBorder {
+        self.compilation.as_ref().map_or_else(
+            || self.viewport.as_ref().map(|v| v.window_border).unwrap_or_default(),
+            |c| c.root_window_border,
+        )
     }
 
     /// Why the page is refused after it was compiled: a restyle of it, or a compilation of its scripts' changes, went past

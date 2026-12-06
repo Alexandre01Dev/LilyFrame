@@ -218,6 +218,11 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
     }
     let viewport = (bundle.meta_f64("viewport.width").unwrap_or(1100.0), bundle.meta_f64("viewport.height").unwrap_or(720.0));
     let mut view = view::View::new(page, doc, options);
+    view.window_border = lilyframe_compiler::compiler::WindowBorder {
+        active: bundle.meta_rgba("window.border"),
+        inactive: bundle.meta_rgba("window.border.inactive"),
+        radius: bundle.meta_f64("window.radius").map(|v| v as f32),
+    };
     // A page compiled here that styles its window's bar: that look for the window's bar only (the gutters its scripts'
     // compilations leave and its boxes' bars still start from the window's style, as Chromium's do from the platform's).
     if let Some((spec, gutter)) = bundle.page_scrollbar.take() {

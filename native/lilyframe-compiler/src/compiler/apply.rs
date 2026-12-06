@@ -40,7 +40,44 @@ fn has_relative_unit(value: &str) -> bool {
     false
 }
 
+fn parse_window_radius(value: &str) -> Option<f32> {
+    let trimmed = value.trim();
+    if trimmed == "0" {
+        return Some(0.0);
+    }
+    let raw = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
+    let v = parse_double(raw)?;
+    if v.is_finite() && v >= 0.0 {
+        Some(v as f32)
+    } else {
+        None
+    }
+}
+
 impl Compilation {
+    pub(crate) fn apply_window_border_tokens(&mut self, custom: &CustomProperties) {
+        let dark = self.cascade.media().dark;
+        let pick_color = |dark_key: &str, light_key: &str| -> Option<u32> {
+            let raw = if dark {
+                custom.get(dark_key).or_else(|| custom.get(light_key))
+            } else {
+                custom.get(light_key)
+            }?;
+            super::paint::parse_color(&lower_invariant(raw.trim()))
+        };
+        if let Some(rgba) = pick_color("--lf-window-border-dark", "--lf-window-border") {
+            self.root_window_border.active = Some(rgba);
+        }
+        if let Some(rgba) = pick_color("--lf-window-border-inactive-dark", "--lf-window-border-inactive") {
+            self.root_window_border.inactive = Some(rgba);
+        }
+        if let Some(raw) = custom.get("--lf-window-radius")
+            && let Some(r) = parse_window_radius(raw)
+        {
+            self.root_window_border.radius = Some(r);
+        }
+    }
+
     pub(crate) fn apply_declarations(
         &mut self,
         c: &mut Computed,
@@ -50,9 +87,10 @@ impl Compilation {
         not_drawn: &mut HashSet<String>,
         is_root_element: bool,
     ) {
-        // The root's declarations say the viewport's overscroll again each time they are applied (a restyle included).
+        // The root's declarations say the viewport's overscroll and window border again each time they are applied.
         if is_root_element {
             self.root_overscroll_y = super::Overscroll::Auto;
+            self.root_window_border = super::WindowBorder::default();
         }
         // Custom properties inherit: unset is inherit; initial is the guaranteed-invalid value (none). The element's own
         // declarations are a layer over what it inherits (shared, not copied).
@@ -69,6 +107,9 @@ impl Compilation {
         }
         if let Some(own) = own {
             c.custom = self.custom_layer(&c.custom, own);
+        }
+        if is_root_element {
+            self.apply_window_border_tokens(&c.custom);
         }
         // A font shorthand with a var() (expand kept it whole): split now that the custom properties are known, in its
         // place, so that a longhand after it still wins (font: var(--body); font-size: 10px). Invalid at computed-value
@@ -188,6 +229,31 @@ impl Compilation {
             }
             if let Some(y) = super::Overscroll::parse_y(&value, property == "overscroll-behavior") {
                 self.root_overscroll_y = y;
+            }
+            return;
+        }
+        if is_root_element && matches!(property.as_str(), "window-border" | "window-border-inactive" | "window-radius") {
+            let mut value = d.value.trim().to_string();
+            if has_substitution(&value) {
+                value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+            }
+            let lower = lower_invariant(&value);
+            match property.as_str() {
+                "window-border" => {
+                    if let Some(rgba) = super::paint::parse_color(&lower) {
+                        self.root_window_border.active = Some(rgba);
+                    }
+                }
+                "window-border-inactive" => {
+                    if let Some(rgba) = super::paint::parse_color(&lower) {
+                        self.root_window_border.inactive = Some(rgba);
+                    }
+                }
+                _ => {
+                    if let Some(r) = parse_window_radius(&lower) {
+                        self.root_window_border.radius = Some(r);
+                    }
+                }
             }
             return;
         }

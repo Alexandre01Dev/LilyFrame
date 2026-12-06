@@ -1555,6 +1555,11 @@ impl Page {
         self.take_restyled(restyled)
     }
 
+    /// The root element's window border preference for a live page.
+    pub fn window_border(&self) -> Option<lilyframe_compiler::compiler::WindowBorder> {
+        self.live.as_ref().map(|l| l.window_border())
+    }
+
     /// A page compiled in the process: an element's visibility (`node`, its node) drawn as `drawn`, or as it computes it
     /// (None), where a transition of it or an animation has it at this moment (`CompiledPage::animate_visibility`); what
     /// that restyled. A bundle's page has no compilation: its visibility changes at once.

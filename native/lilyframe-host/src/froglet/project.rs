@@ -11,9 +11,23 @@
 //! | `available` | any | nothing: `true` | |
 //! | `context` | any | nothing: `{mode, directory, folder, name}` | |
 //! | `schema` | any | `frog config schema` | |
+//! | `catalog` | new | `frog new --catalog --json` | |
+//! | `ides` | any | `frog doctor --ides --json` | |
+//! | `open-ide` | new | `frog config open-ide <ide> --root <created>` | `<ide>` |
 //! | `settings` | config | `frog config list --json` | |
 //! | `apply` | config | `frog config apply --json` | the changes (JSON) |
 //! | `create` | new | `frog new --from-json --json [folder]` (the launcher's folder, never the page's) | the answers (JSON) |
+//! | `extensions-list` | any | `frog extension list --json` | |
+//! | `extensions-search` | any | `frog extension search --json [query]` | query |
+//! | `extensions-inspect` | any | `frog extension inspect --json <source>` | source |
+//! | `extensions-install` | any | `frog extension install --yes --json <source>` | source |
+//! | `extensions-update` | any | `frog extension update --yes --json [id]` | id (optional) |
+//! | `extensions-enable` | any | `frog extension enable --json <id>` | id |
+//! | `extensions-disable` | any | `frog extension disable --json <id>` | id |
+//! | `extensions-remove` | any | `frog extension remove --json <id>` | id |
+//! | `pick-folder` | new | native folder picker dialog | default path |
+//! | `pick-extension` | any | native `.frogpkg` file picker dialog | |
+//! | `open-url` | any | system browser for `https://` URLs | URL |
 //! | `close` | any | nothing: asks the host to close the window | |
 //!
 //! A run answers `{exit, output, error}`. Every other verb, or one of the other mode, is refused. The grant restricts
@@ -67,6 +81,7 @@ pub struct ProjectAccess {
     folder: String,
     name: String,
     result: Option<PathBuf>,
+    last_created_dir: Option<PathBuf>,
     close_requested: bool,
     timeout: Duration,
 }
@@ -109,6 +124,7 @@ impl ProjectAccess {
             folder: folder.to_owned(),
             name: name.to_owned(),
             result,
+            last_created_dir: None,
             close_requested: false,
             timeout: TIMEOUT,
         })
@@ -121,9 +137,25 @@ impl ProjectAccess {
 
 }
 
+/// Whether `text` is a safe extension or IDE id: lowercase ASCII letters, digits and `-`.
+fn is_safe_id(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text.as_bytes()[0].is_ascii_lowercase()
+        && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `text` is a single-line CLI positional argument (no NUL, no line break, no leading `-`).
+fn is_safe_arg(text: &str, max_len: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= max_len
+        && !text.starts_with('-')
+        && !text.contains(['\0', '\r', '\n'])
+}
+
 /// The arguments of frog a verb runs with, and whether it gives frog the page's text: None for a verb that runs
 /// nothing or is refused. This is the whole allow-list.
-fn invocation(access: &ProjectAccess, verb: &str) -> Result<Option<(Vec<String>, bool)>, String> {
+fn invocation(access: &ProjectAccess, verb: &str, argument: &str) -> Result<Option<(Vec<String>, bool)>, String> {
     let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
     let needs = |mode: Mode| {
         if access.mode == mode {
@@ -133,8 +165,24 @@ fn invocation(access: &ProjectAccess, verb: &str) -> Result<Option<(Vec<String>,
         }
     };
     Ok(Some(match verb {
-        "available" | "context" | "close" => return Ok(None),
+        "available" | "context" | "close" | "pick-folder" | "pick-extension" | "open-url" => return Ok(None),
         "schema" => (words(&["config", "schema"]), false),
+        "catalog" => {
+            needs(Mode::New)?;
+            (words(&["new", "--catalog", "--json"]), false)
+        }
+        "ides" => (words(&["doctor", "--ides", "--json"]), false),
+        "open-ide" => {
+            needs(Mode::New)?;
+            let ide = argument.trim();
+            if !is_safe_id(ide) {
+                return Err(format!("std.project: `{ide}` is not an IDE id."));
+            }
+            let Some(created) = &access.last_created_dir else {
+                return Err("std.project: `open-ide` requires a project created in this window first.".to_owned());
+            };
+            (vec!["config".into(), "open-ide".into(), ide.into(), "--root".into(), created.to_string_lossy().into_owned()], false)
+        }
         "settings" => {
             needs(Mode::Config)?;
             (words(&["config", "list", "--json"]), false)
@@ -151,6 +199,55 @@ fn invocation(access: &ProjectAccess, verb: &str) -> Result<Option<(Vec<String>,
             }
             (list, true)
         }
+        "extensions-list" => (words(&["extension", "list", "--json"]), false),
+        "extensions-search" => {
+            let q = argument.trim();
+            let mut list = words(&["extension", "search", "--json"]);
+            if !q.is_empty() {
+                if !is_safe_arg(q, 128) {
+                    return Err("std.project: invalid extension search query.".to_owned());
+                }
+                list.push(q.to_owned());
+            }
+            (list, false)
+        }
+        "extensions-inspect" => {
+            let source = argument.trim();
+            if !is_safe_arg(source, 512) {
+                return Err("std.project: invalid extension source.".to_owned());
+            }
+            (vec!["extension".into(), "inspect".into(), "--json".into(), source.to_owned()], false)
+        }
+        "extensions-install" => {
+            let source = argument.trim();
+            if !is_safe_arg(source, 512) {
+                return Err("std.project: invalid extension source.".to_owned());
+            }
+            (vec!["extension".into(), "install".into(), "--yes".into(), "--json".into(), source.to_owned()], false)
+        }
+        "extensions-update" => {
+            let id = argument.trim();
+            let mut list = words(&["extension", "update", "--yes", "--json"]);
+            if !id.is_empty() {
+                if !is_safe_id(id) {
+                    return Err(format!("std.project: `{id}` is not an extension id."));
+                }
+                list.push(id.to_owned());
+            }
+            (list, false)
+        }
+        "extensions-enable" | "extensions-disable" | "extensions-remove" => {
+            let id = argument.trim();
+            if !is_safe_id(id) {
+                return Err(format!("std.project: `{id}` is not an extension id."));
+            }
+            let action = match verb {
+                "extensions-enable" => "enable",
+                "extensions-disable" => "disable",
+                _ => "remove",
+            };
+            (vec!["extension".into(), action.into(), "--json".into(), id.to_owned()], false)
+        }
         _ => return Err(format!("std.project: there is no verb `{verb}`.")),
     }))
 }
@@ -164,7 +261,7 @@ fn describe(mode: Mode) -> &'static str {
 
 /// Answers one verb (see the module's table).
 pub fn operate(access: &mut ProjectAccess, verb: &str, argument: &str) -> Result<String, String> {
-    let Some((arguments, input)) = invocation(access, verb)? else {
+    let Some((arguments, input)) = invocation(access, verb, argument)? else {
         return Ok(match verb {
             "available" => "true".to_owned(),
             "context" => format!(
@@ -174,6 +271,48 @@ pub fn operate(access: &mut ProjectAccess, verb: &str, argument: &str) -> Result
                 quote(&access.folder),
                 quote(&access.name)
             ),
+            "pick-folder" => {
+                if access.mode != Mode::New {
+                    return Err("std.project: `pick-folder` is not for a window opened to change a project.".to_owned());
+                }
+                let default_path = (!argument.trim().is_empty() && argument.len() <= 1024 && !argument.contains('\0'))
+                    .then(|| argument.trim().to_owned());
+                let options = crate::desktop::OpenOptions {
+                    files: false,
+                    folders: true,
+                    multiple: false,
+                    title: Some("Choose project location".to_owned()),
+                    button: Some("Select folder".to_owned()),
+                    default_path,
+                };
+                crate::desktop::open_dialog(&options)
+                    .and_then(|paths| paths.into_iter().next())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            }
+            "pick-extension" => {
+                let options = crate::desktop::OpenOptions {
+                    files: true,
+                    folders: false,
+                    multiple: false,
+                    title: Some("Choose extension package (.frogpkg)".to_owned()),
+                    button: Some("Select".to_owned()),
+                    default_path: None,
+                };
+                crate::desktop::open_dialog(&options)
+                    .and_then(|paths| paths.into_iter().next())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            }
+            "open-url" => {
+                let url = argument.trim();
+                let lower = url.to_ascii_lowercase();
+                if !lower.starts_with("https://") || crate::external::allowed(url).is_none() {
+                    return Err("std.project: only https:// URLs may be opened.".to_owned());
+                }
+                crate::external::open(url)?;
+                "true".to_owned()
+            }
             _ => {
                 access.close_requested = true;
                 "true".to_owned()
@@ -184,6 +323,14 @@ pub fn operate(access: &mut ProjectAccess, verb: &str, argument: &str) -> Result
         return Err(format!("std.project: the input is larger than {MAX_INPUT} bytes."));
     }
     let (exit, output, error) = run(access, &arguments, if input { Some(argument) } else { None })?;
+    if exit == 0 && verb == "create" {
+        if let Some(dir) = crate::json::parse(&output)
+            .and_then(|json| json.get("directory").and_then(|d| d.str()).map(PathBuf::from))
+            .filter(|p| p.is_absolute())
+        {
+            access.last_created_dir = Some(dir);
+        }
+    }
     if exit == 0 && input {
         record(access, verb, argument, &output);
     }
@@ -381,5 +528,38 @@ mod tests {
         let answer = operate(&mut access, "schema", "ignored").unwrap();
         assert!(answer.starts_with("{\"exit\":"), "{answer}");
         assert!(!answer.contains("ignored"), "{answer}");
+    }
+
+    #[test]
+    fn allowlist_validates_extension_ide_and_url_arguments() {
+        let (mut new, _) = access("allowlist-new", Mode::New);
+        let (mut config, _) = access("allowlist-config", Mode::Config);
+
+        // catalog is Mode::New only.
+        assert!(operate(&mut config, "catalog", "").unwrap_err().contains("not for a window"));
+        assert!(operate(&mut new, "catalog", "").is_ok());
+
+        // ides and extensions-list run cleanly in either mode.
+        assert!(operate(&mut new, "ides", "").is_ok());
+        assert!(operate(&mut new, "extensions-list", "").is_ok());
+
+        // Option injection or invalid ids are refused before spawning frog.
+        assert!(operate(&mut new, "extensions-search", "--evil").unwrap_err().contains("invalid"));
+        assert!(operate(&mut new, "extensions-install", "-f").unwrap_err().contains("invalid"));
+        assert!(operate(&mut new, "extensions-inspect", "bad\nline").unwrap_err().contains("invalid"));
+        assert!(operate(&mut new, "extensions-enable", "BadId").unwrap_err().contains("extension id"));
+        assert!(operate(&mut new, "extensions-disable", "../etc").unwrap_err().contains("extension id"));
+        assert!(operate(&mut new, "extensions-remove", "--force").unwrap_err().contains("extension id"));
+        assert!(operate(&mut new, "extensions-update", "Bad").unwrap_err().contains("extension id"));
+
+        // open-ide requires a valid id AND a created project in this session.
+        assert!(operate(&mut new, "open-ide", "../cmd").unwrap_err().contains("IDE id"));
+        assert!(operate(&mut new, "open-ide", "vscode").unwrap_err().contains("created in this window"));
+        assert!(operate(&mut config, "open-ide", "vscode").unwrap_err().contains("not for a window"));
+
+        // open-url refuses everything except safe https:// URLs.
+        for bad in ["http://example.com", "file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "https://user@evil.test", "https://a.test/\"x"] {
+            assert!(operate(&mut new, "open-url", bad).unwrap_err().contains("https://"), "{bad}");
+        }
     }
 }

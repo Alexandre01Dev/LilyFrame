@@ -67,6 +67,7 @@ mod view_out;
 mod view_surface;
 mod window_motion;
 mod window_stats;
+mod win_polish;
 
 /// The profilers read Windows' stacks and PDBs (cpuprof.rs: x64 only): elsewhere they are absent, and asking for one
 /// says so instead of linking kernel32 and dbghelp, which a Mac or a Linux machine does not have.
@@ -2145,12 +2146,20 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     }
     trace("app identity given");
 
+    #[cfg(windows)]
+    let before_hwnds = win_polish::thread_windows();
     sys::keep_window_while_busy();
     // (Android: the window is the activity's, its size the screen's; the fingers wired as the pointer, android.rs.)
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let window = android::create_window(e, &title);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
+    #[cfg(windows)]
+    let main_hwnd = {
+        let hwnd = win_polish::find_new_thread_window(&before_hwnds);
+        win_polish::install_hook(hwnd);
+        hwnd
+    };
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
     if window < 0 {
         return Err("the engine could not open a window".into());
@@ -3193,10 +3202,24 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     })
                 };
                 let (shape, how) = cursor_for_keyword(keyword, |k| (e.frog_cursor_css)(k), hidden);
+                #[cfg(windows)]
+                {
+                    if keyword == 0 || !shape.is_null() {
+                        win_polish::set_hook_cursor(None);
+                        (e.frog_cursor_set)(window, shape);
+                    } else {
+                        let k = u8::try_from(keyword).ok();
+                        win_polish::set_hook_cursor(k);
+                        win_polish::apply_cursor_keyword_now(k.unwrap_or(0));
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    (e.frog_cursor_set)(window, shape);
+                }
                 if std::env::var_os("FROG_TRACE_POINTER").is_some() {
                     eprintln!("cursor: {cursor_shown:?} -> engine keyword {keyword}, shape {how}");
                 }
-                (e.frog_cursor_set)(window, shape);
             }
         }
         if dirty {
@@ -3943,6 +3966,28 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         // Magnified by a pinch: the list is drawn that much larger, as a browser's pinch-zoom (View::frame laid it out
         // for that: the part shown at the window's corner, text made for the pixels it covers, the bars at their size).
         let draw_scale = scale * view.pinch_scale().0;
+        #[cfg(windows)]
+        {
+            let active = unsafe { (e.window_is_focused)(window) != 0 };
+            let maximized = win_polish::is_window_maximized(main_hwnd);
+            let titled = view.app_window.as_ref().is_some_and(|a| a.controls.is_some());
+            win_polish::apply_frame(
+                main_hwnd,
+                win_polish::FrameChromeState {
+                    dark: theme.dark(),
+                    active,
+                    maximized,
+                    titled,
+                    fb_w,
+                    fb_h,
+                    scale,
+                    border: view.window_border,
+                },
+            );
+            let logical_w = fb_w as f32 / draw_scale.max(0.01);
+            let logical_h = fb_h as f32 / draw_scale.max(0.01);
+            win_polish::draw_fallback_border(&mut list, logical_w, logical_h, draw_scale, view.window_border, theme.dark(), active, maximized);
+        }
         let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
         if view.frames <= 2 || view.frames == 10 {
             trace(&format!("frame {} laid out", view.frames));

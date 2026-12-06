@@ -70,6 +70,7 @@ impl Compilation {
             canvas_rgba: canvas,
             scrollbar,
             overscroll_y: self.root_overscroll_y,
+            window_border: self.root_window_border,
         }
     }
 
