@@ -1504,7 +1504,16 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         None => None,
     };
     let mut world = if let Some(script) = &froglet_script {
-        crate::froglet_world(script, args.site.as_deref(), &grants)
+        // Where its sends go, as main.rs: its script's data-channel and data-route-*, the host's --channel (else
+        // FROGLIGHT_CHANNEL), the token from FROGLIGHT_FETCH_TOKEN.
+        let page = dom.as_ref().map(|d| lilyframe_host::froglet_fetch::page_channels(&d.document)).unwrap_or_default();
+        let channel = args.channel.clone().or_else(|| std::env::var("FROGLIGHT_CHANNEL").ok().filter(|c| !c.trim().is_empty()));
+        let token = std::env::var("FROGLIGHT_FETCH_TOKEN").ok().filter(|t| !t.is_empty());
+        let (channels, notes) = lilyframe_host::froglet_fetch::Channels::resolve(&page, channel.as_deref(), token.as_deref());
+        for note in notes {
+            eprintln!("{note}");
+        }
+        crate::froglet_world(script, args.site.as_deref(), &grants, Some(channels))
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
     } else {
