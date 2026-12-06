@@ -312,8 +312,18 @@ Chromium's own, from Chromium's own storage, at the revisions the tag pins. depo
 `//third_party/rust/serde_json_lenient/v0_2/wrapper`, `base64_rust_shim`). NaiveProxy patches these out; we do not, so
 `//base` stays what Chrome runs, at the cost of 260 MB to download.
 
-On Windows: Visual Studio and the Windows SDK, as Chromium's Windows build instructions say. On Linux: Chromium's
-Debian sysroot (`build/linux/sysroot_scripts`), from Chromium's storage.
+**Addition E, Linux x64 and Windows x64** (`fetch-sources.sh --platform linux-x64` or `win-x64`). The sources are the
+same; the toolchain is the same revisions, from the same places, for the other host:
+
+| What | Linux x64 | Windows x64 |
+| --- | --- | --- |
+| clang, the same archive | `…/chromium-browser-clang/Linux_x64/`, 58.9 MB | `…/chromium-browser-clang/Win/`, 53.3 MB |
+| Rust, the same archive | `…/Linux_x64/`, 287.9 MB | `…/Win/`, 427.8 MB |
+| gn, ninja | CIPD `linux-amd64` | CIPD `windows-amd64` |
+| System headers and libraries | Chromium's Debian bullseye sysroot, `commondatastorage.googleapis.com/chrome-linux-sysroot/f851add76bdae472fb6c94b4f920bc4a132d85ac607951391297f636af7e934e`, 19.3 MB, checked against that SHA-256 (`build/linux/sysroot_scripts/sysroots.json` at the tag) | Visual Studio 2022 and the Windows SDK 10.0.26100, already installed, as Chromium's Windows build instructions say |
+
+Sizes are the servers' `Content-Length` on 2026-12-06. The script runs on Linux for both: a Windows tree is fetched
+from WSL onto a Windows drive, then built from Windows. Asked for on 2026-12-06.
 
 ### Building
 

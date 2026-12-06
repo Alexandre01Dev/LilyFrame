@@ -2,14 +2,20 @@
 # fetch-sources.sh: downloads what building lfnet needs, from Chromium's own servers only, at the pins of Chrome stable
 # 159.0.8154.34, into a new directory outside any repository (README.md, "Building it").
 #
-#   fetch-sources.sh <new directory>             downloads, then writes <new directory>/PROVENANCE.txt
-#   fetch-sources.sh --plan <new directory>      prints the steps (each URL and pin) and downloads nothing
-#   fetch-sources.sh --more <root> <path>...     adds files gn names as missing (addition C, below)
-#   fetch-sources.sh --deps <root>               adds the DEPS repositories listed since <root> was fetched
+#   fetch-sources.sh [--platform <p>] <new directory>         downloads, then writes <new directory>/PROVENANCE.txt
+#   fetch-sources.sh [--platform <p>] --plan <new directory>  prints the steps (each URL and pin), downloads nothing
+#   fetch-sources.sh --more <root> <path>...                  adds files gn names as missing (addition C, below)
+#   fetch-sources.sh --deps <root>                            adds the DEPS repositories listed since <root> was fetched
+#
+# <p> is the platform the library is built for, and on: mac-arm64 (the default), linux-x64 or win-x64. The sources are
+# the same for all three; only Chromium's toolchain differs (items 12 to 15, and Linux's sysroot).
 #
 # The list is the one the user approved on 2026-11-30: the 15 items (docs/cronet.md, "The trusted build path"), then
-# additions A, B and C, and D on 2026-12-01 (docs/cronet.md, "What gn reads besides"). Anything beyond it is asked for
-# first, then added here. Rules this script keeps:
+# additions A, B and C, and D on 2026-12-01 (docs/cronet.md, "What gn reads besides"); then E, asked for on
+# 2026-12-06: the same toolchain for Linux x64 and Windows x64, and Linux's sysroot (docs/cronet.md, "Toolchain").
+# Anything beyond it is asked for first, then added here.
+# The script runs on macOS for mac-arm64, and on Linux (WSL included) for linux-x64 and win-x64: a Windows tree is
+# fetched from WSL onto a Windows drive (/mnt/c/...), then built from Windows. Rules this script keeps:
 # - It starts only with at least 6.5 GiB free on the target's disk, and stops as soon as less than 1.5 GiB is left.
 # - Each download lands in a directory of its own that did not exist (or was empty) before.
 # - Nothing inside a downloaded tree is run. Archives are only checked (byte count, SHA-256) and unpacked; the
@@ -109,16 +115,49 @@ DEPS_REPOS=(
 # Anything larger, or from another repository, is asked for again.
 MORE_BUDGET=20000000
 
-# Chromium's toolchain for macOS arm64 (items 12 to 15): where it goes, its URL, and its byte count when known.
-CLANG_BUCKET=https://commondatastorage.googleapis.com/chromium-browser-clang/Mac_arm64
-TOOLS=(
-  "src/third_party/llvm-build/Release+Asserts $CLANG_BUCKET/clang-llvmorg-24-init-17044-gc3223914-1.tar.xz 45274068"
-  "src/third_party/rust-toolchain $CLANG_BUCKET/rust-toolchain-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-4-llvmorg-24-init-17044-gc3223914.tar.xz 259507944"
-  "gn https://chrome-infra-packages.appspot.com/dl/gn/gn/mac-arm64/+/git_revision:4df39f484f1f49f5c7f6264adc88d27811cb7b00 -"
-  "ninja https://chrome-infra-packages.appspot.com/dl/infra/3pp/tools/ninja/mac-arm64/+/version:3@1.12.1.chromium.4 -"
-)
-
 die() { echo "fetch-sources: $*" >&2; exit 1; }
+
+# Chromium's toolchain for each platform (items 12 to 15, and addition E): where it goes, its URL, its byte count when
+# known, and its SHA-256 when Chromium publishes one. The archives' names are the tag's pins
+# (tools/clang/scripts/update.py, tools/rust/update_rust.py, DEPS); only the bucket's folder differs. Linux builds
+# against Chromium's Debian sysroot, pinned with its SHA-256 by build/linux/sysroot_scripts/sysroots.json.
+CLANG_BUCKET=https://commondatastorage.googleapis.com/chromium-browser-clang
+CIPD=https://chrome-infra-packages.appspot.com/dl
+SYSROOTS=https://commondatastorage.googleapis.com/chrome-linux-sysroot
+CLANG=clang-llvmorg-24-init-17044-gc3223914-1.tar.xz
+RUST=rust-toolchain-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-4-llvmorg-24-init-17044-gc3223914.tar.xz
+GN=git_revision:4df39f484f1f49f5c7f6264adc88d27811cb7b00
+NINJA=version:3@1.12.1.chromium.4
+SYSROOT_AMD64=f851add76bdae472fb6c94b4f920bc4a132d85ac607951391297f636af7e934e
+tools_for() {
+  case $1 in
+    mac-arm64) TOOLS=(
+      "src/third_party/llvm-build/Release+Asserts $CLANG_BUCKET/Mac_arm64/$CLANG 45274068"
+      "src/third_party/rust-toolchain $CLANG_BUCKET/Mac_arm64/$RUST 259507944"
+      "gn $CIPD/gn/gn/mac-arm64/+/$GN -"
+      "ninja $CIPD/infra/3pp/tools/ninja/mac-arm64/+/$NINJA -"
+    ) ;;
+    linux-x64) TOOLS=(
+      "src/third_party/llvm-build/Release+Asserts $CLANG_BUCKET/Linux_x64/$CLANG 58862184"
+      "src/third_party/rust-toolchain $CLANG_BUCKET/Linux_x64/$RUST 287943124"
+      "gn $CIPD/gn/gn/linux-amd64/+/$GN -"
+      "ninja $CIPD/infra/3pp/tools/ninja/linux-amd64/+/$NINJA -"
+      "src/build/linux/debian_bullseye_amd64-sysroot $SYSROOTS/$SYSROOT_AMD64 19314716 $SYSROOT_AMD64"
+    ) ;;
+    win-x64) TOOLS=(
+      "src/third_party/llvm-build/Release+Asserts $CLANG_BUCKET/Win/$CLANG 53275320"
+      "src/third_party/rust-toolchain $CLANG_BUCKET/Win/$RUST 427769668"
+      "gn $CIPD/gn/gn/windows-amd64/+/$GN -"
+      "ninja $CIPD/infra/3pp/tools/ninja/windows-amd64/+/$NINJA -"
+    ) ;;
+    *) die "no such platform: $1 (mac-arm64, linux-x64 or win-x64)" ;;
+  esac
+}
+
+byte_count() { /usr/bin/wc -c <"$1" | /usr/bin/tr -d ' '; }
+sha256_of() {
+  if [[ -x /usr/bin/sha256sum ]]; then /usr/bin/sha256sum "$1"; else /usr/bin/shasum -a 256 "$1"; fi | /usr/bin/awk '{ print $1 }'
+}
 
 free_kib() { df -k "$1" | /usr/bin/awk 'NR==2 { print $4 }'; }
 ensure_room() {
@@ -239,6 +278,8 @@ git_fetch() {
   fresh_dir "$dir"
   "$GIT" -C "$dir" -c init.defaultBranch=main init -q
   "$GIT" -C "$dir" config core.hooksPath /dev/null
+  # The files as the server holds them, whatever the user's git does with line ends (a Windows tree included).
+  "$GIT" -C "$dir" config core.autocrlf false
   "$GIT" -C "$dir" remote add origin "$url"
   if [[ $# -gt 0 ]]; then
     "$GIT" -C "$dir" sparse-checkout set --no-cone "$@"
@@ -287,9 +328,15 @@ fi
 
 # --- Items 1 to 15, A, B and D ------------------------------------------------------------------------------------------
 
+platform=mac-arm64
+if [[ ${1:-} == --platform ]]; then
+  [[ $# -ge 2 ]] || die "usage: fetch-sources.sh [--platform <p>] [--plan] <new directory>"
+  platform=$2; shift 2
+fi
+tools_for "$platform"
 plan=0
 if [[ ${1:-} == --plan ]]; then plan=1; shift; fi
-[[ $# -eq 1 ]] || die "usage: fetch-sources.sh [--plan] <new directory>"
+[[ $# -eq 1 ]] || die "usage: fetch-sources.sh [--platform <p>] [--plan] <new directory>"
 root=$1
 [[ $root == /* ]] || die "give an absolute path: $root"
 
@@ -301,7 +348,7 @@ if [[ $plan -eq 1 ]]; then
     echo "git $root/src/$dir $url $rev"
     for p in $patterns; do echo "sparse $p"; done
   done
-  for t in "${TOOLS[@]}"; do read -r dir url size <<<"$t"; echo "file $root/$dir $url $size"; done
+  for t in "${TOOLS[@]}"; do read -r dir url size _ <<<"$t"; echo "file $root/$dir $url $size"; done
   exit 0
 fi
 
@@ -319,18 +366,21 @@ provenance=$root/PROVENANCE.txt
 {
   echo "lfnet sources, fetched $(date -u +%Y-%m-%dT%H:%M:%SZ) by native/lilyframe-cronet/lfnet/fetch-sources.sh"
   echo "Chrome stable tag: $TAG"
+  echo "Platform: $platform"
 } >"$provenance"
 
-# One file, checked against its expected byte count when known, recorded with its SHA-256, then unpacked.
+# One file, checked against its expected byte count when known and its SHA-256 when published, recorded with its
+# SHA-256, then unpacked.
 fetch_file() {
-  local dir=$1 url=$2 size=$3 archive got sum
+  local dir=$1 url=$2 size=$3 expected=${4:-} archive got sum
   ensure_room
   archive=$root/downloads/$(basename "$dir").archive
   mkdir -p "$root/downloads"
   "$CURL" -fsSL --proto '=https' --tlsv1.2 -o "$archive" "$url"
-  got=$(stat -f %z "$archive")
+  got=$(byte_count "$archive")
   [[ $size == - || $got == "$size" ]] || die "$url: $got bytes, expected $size"
-  sum=$(/usr/bin/shasum -a 256 "$archive" | /usr/bin/awk '{ print $1 }')
+  sum=$(sha256_of "$archive")
+  [[ -z $expected || $sum == "$expected" ]] || die "$url: sha256 $sum, expected $expected"
   echo "file $url -> ${dir#"$root"/} ($got bytes, sha256 $sum)" >>"$provenance"
   ensure_room
   fresh_dir "$dir"
@@ -348,8 +398,8 @@ for r in "${DEPS_REPOS[@]}"; do
   git_fetch "$root/src/$dir" "$url" "$rev" $patterns
 done
 for t in "${TOOLS[@]}"; do
-  read -r dir url size <<<"$t"
-  fetch_file "$root/$dir" "$url" "$size"
+  read -r dir url size sum <<<"$t"
+  fetch_file "$root/$dir" "$url" "$size" "$sum"
 done
 rmdir "$root/downloads"
 echo "done: $root ($(( $(free_kib "$parent") / 1024 )) MiB left). Next: README.md, \"Building it\"."

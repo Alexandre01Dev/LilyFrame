@@ -158,6 +158,51 @@ fn the_plan_is_the_approved_list() {
     }
 }
 
+/// Addition E: on Linux x64 and Windows x64 the plan fetches the same sources, and the same toolchain revisions from
+/// the same places for that host, at their exact sizes; Linux adds Chromium's sysroot, pinned by its SHA-256.
+#[test]
+fn each_platform_fetches_the_same_sources_and_its_own_toolchain() {
+    let plan = |platform: &str| {
+        let (ok, plan, err) =
+            fetch_sources(&[Path::new("--platform"), Path::new(platform), Path::new("--plan"), Path::new("/nowhere/lfnet-159")]);
+        assert!(ok, "{platform}: {err}");
+        plan
+    };
+    let sources = |plan: &str| plan.lines().filter(|l| !l.starts_with("file ")).map(str::to_string).collect::<Vec<_>>();
+    let files = |plan: &str| plan.lines().filter(|l| l.starts_with("file ")).map(str::to_string).collect::<Vec<_>>();
+    let mac = plan("mac-arm64");
+    let (_, default, _) = fetch_sources(&[Path::new("--plan"), Path::new("/nowhere/lfnet-159")]);
+    assert_eq!(mac, default, "mac-arm64 is the default");
+
+    let docs = read("../../docs/cronet.md");
+    let bucket = "https://commondatastorage.googleapis.com/chromium-browser-clang/";
+    let sysroot = "f851add76bdae472fb6c94b4f920bc4a132d85ac607951391297f636af7e934e";
+    for (platform, folder, cipd, clang, rust) in [
+        ("linux-x64", "Linux_x64", "linux-amd64", "58862184", "287943124"),
+        ("win-x64", "Win", "windows-amd64", "53275320", "427769668"),
+    ] {
+        let plan = plan(platform);
+        assert_eq!(sources(&plan), sources(&mac), "{platform}: the same sources");
+        let mut expected = vec![
+            format!("file /nowhere/lfnet-159/src/third_party/llvm-build/Release+Asserts {bucket}{folder}/clang-llvmorg-24-init-17044-gc3223914-1.tar.xz {clang}"),
+            format!("file /nowhere/lfnet-159/src/third_party/rust-toolchain {bucket}{folder}/rust-toolchain-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-4-llvmorg-24-init-17044-gc3223914.tar.xz {rust}"),
+            format!("file /nowhere/lfnet-159/gn https://chrome-infra-packages.appspot.com/dl/gn/gn/{cipd}/+/git_revision:4df39f484f1f49f5c7f6264adc88d27811cb7b00 -"),
+            format!("file /nowhere/lfnet-159/ninja https://chrome-infra-packages.appspot.com/dl/infra/3pp/tools/ninja/{cipd}/+/version:3@1.12.1.chromium.4 -"),
+        ];
+        if platform == "linux-x64" {
+            expected.push(format!("file /nowhere/lfnet-159/src/build/linux/debian_bullseye_amd64-sysroot https://commondatastorage.googleapis.com/chrome-linux-sysroot/{sysroot} 19314716"));
+        }
+        assert_eq!(files(&plan), expected, "{platform}");
+        assert!(docs.contains(&format!("chromium-browser-clang/{folder}/")), "docs/cronet.md names the {folder} folder");
+    }
+    assert!(docs.contains(sysroot), "docs/cronet.md names the sysroot's SHA-256");
+    let script = read("lfnet/fetch-sources.sh");
+    assert!(script.contains("19314716 $SYSROOT_AMD64\""), "the sysroot is checked against its SHA-256");
+
+    let (ok, _, err) = fetch_sources(&[Path::new("--platform"), Path::new("freebsd-x64"), Path::new("--plan"), Path::new("/x")]);
+    assert!(!ok && err.contains("no such platform"), "{err}");
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("/usr/bin/git")
         .arg("-C")
