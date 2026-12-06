@@ -93,35 +93,41 @@ pub(crate) fn spacing(text: &str, font_size: f64) -> f64 {
 }
 
 impl Font {
+    /// The `font` shorthand: [style] [variant] [weight] size[/line-height] family, the words before the size in any
+    /// order; the style and the weight reset first.
+    fn read_shorthand(&mut self, shorthand: &str, parent: &Paint) {
+        let mut rest = shorthand;
+        self.weight = 400;
+        self.italic = false;
+        loop {
+            let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let word = &rest[..word_end];
+            let lower = word.to_ascii_lowercase();
+            if matches!(lower.as_str(), "italic" | "oblique") {
+                self.italic = true;
+            } else if matches!(lower.as_str(), "normal" | "small-caps") {
+            } else if let Some(w) = weight(&lower, parent.font_weight).filter(|_| lower != "normal") {
+                self.weight = w;
+            } else {
+                let size_text = word.split('/').next().unwrap_or(word);
+                if let Some(s) = size(size_text, parent.font_size) {
+                    self.size = s;
+                    self.family = rest[word_end..].trim().to_string();
+                }
+                return;
+            }
+            rest = rest[word_end..].trim_start();
+            if rest.is_empty() {
+                return;
+            }
+        }
+    }
+
     pub fn of(parent: &Paint, p: &[(String, String)]) -> Font {
         let mut f = Font { size: parent.font_size, family: parent.font_family.clone(), weight: parent.font_weight, italic: parent.italic };
         // The shorthand: [style] [variant] [weight] size[/line-height] family.
         if let Some(shorthand) = get(p, "font").map(str::trim).filter(|s| !s.is_empty() && *s != "inherit") {
-            let mut rest = shorthand;
-            f.weight = 400;
-            f.italic = false;
-            loop {
-                let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-                let word = &rest[..word_end];
-                let lower = word.to_ascii_lowercase();
-                if matches!(lower.as_str(), "italic" | "oblique") {
-                    f.italic = true;
-                } else if matches!(lower.as_str(), "normal" | "small-caps") {
-                } else if let Some(w) = weight(&lower, parent.font_weight).filter(|_| lower != "normal") {
-                    f.weight = w;
-                } else {
-                    let size_text = word.split('/').next().unwrap_or(word);
-                    if let Some(s) = size(size_text, parent.font_size) {
-                        f.size = s;
-                        f.family = rest[word_end..].trim().to_string();
-                    }
-                    break;
-                }
-                rest = rest[word_end..].trim_start();
-                if rest.is_empty() {
-                    break;
-                }
-            }
+            f.read_shorthand(shorthand, parent);
         }
         if let Some(s) = get(p, "font-size").and_then(|v| size(v, parent.font_size)) {
             f.size = s;
@@ -516,40 +522,47 @@ fn glyph_contours(g: &Placed, local: &M, out: &mut Vec<Vec<V2>>) {
             continue;
         }
         let points: Vec<(V2, bool)> = contour.iter().map(|&(x, y, on)| (place(x, y), on)).collect();
-        // Start on a point on the curve (or between two off it).
-        let start = points.iter().position(|p| p.1);
-        let (first, rotate) = match start {
-            Some(s) => (points[s].0, s),
-            None => ((points[0].0 + points[1].0) * 0.5, 0),
-        };
-        let mut flat: Vec<V2> = vec![first];
-        let mut control: Option<V2> = None;
-        let mut last = first;
-        for k in 1..=m {
-            let (p, on) = points[(rotate + k) % m];
-            let (p, on) = if start.is_none() && k == m { (first, true) } else { (p, on) };
-            if on {
-                match control.take() {
-                    Some(c) => quadratic(&mut flat, last, c, p),
-                    None => flat.push(p),
-                }
-                last = p;
-            } else if let Some(c) = control {
-                let mid = (c + p) * 0.5;
-                quadratic(&mut flat, last, c, mid);
-                last = mid;
-                control = Some(p);
-            } else {
-                control = Some(p);
-            }
-        }
-        if let Some(c) = control {
-            quadratic(&mut flat, last, c, first);
-        }
+        let flat = flatten_contour(&points);
         if flat.len() >= 3 {
             out.push(flat);
         }
     }
+}
+
+/// A closed contour of at least two points, on the curve or quadratic controls off it, as a polyline.
+fn flatten_contour(points: &[(V2, bool)]) -> Vec<V2> {
+    let m = points.len();
+    // Start on a point on the curve (or between two off it).
+    let start = points.iter().position(|p| p.1);
+    let (first, rotate) = match start {
+        Some(s) => (points[s].0, s),
+        None => ((points[0].0 + points[1].0) * 0.5, 0),
+    };
+    let mut flat: Vec<V2> = vec![first];
+    let mut control: Option<V2> = None;
+    let mut last = first;
+    for k in 1..=m {
+        let (p, on) = points[(rotate + k) % m];
+        let (p, on) = if start.is_none() && k == m { (first, true) } else { (p, on) };
+        if on {
+            match control.take() {
+                Some(c) => quadratic(&mut flat, last, c, p),
+                None => flat.push(p),
+            }
+            last = p;
+        } else if let Some(c) = control {
+            let mid = (c + p) * 0.5;
+            quadratic(&mut flat, last, c, mid);
+            last = mid;
+            control = Some(p);
+        } else {
+            control = Some(p);
+        }
+    }
+    if let Some(c) = control {
+        quadratic(&mut flat, last, c, first);
+    }
+    flat
 }
 
 /// A quadratic curve from `a` (already in `out`) through `c` to `b`, in segments of about a quarter pixel's error.

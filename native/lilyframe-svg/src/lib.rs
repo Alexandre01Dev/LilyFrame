@@ -304,20 +304,8 @@ impl<'a> Reader<'a> {
                 return None;
             }
             if self.starts("</") {
-                self.at += 2;
-                let closing = self.name()?;
-                if closing != open.last()?.1 {
-                    return None;
-                }
-                self.skip_space();
-                self.expect('>')?;
-                let (done, _) = open.pop()?;
-                match open.last_mut() {
-                    None => return Some(done),
-                    Some((parent, _)) => {
-                        parent.order.push(parent.text.len());
-                        parent.children.push(done);
-                    }
+                if let Some(root) = self.end_tag(&mut open)? {
+                    return Some(root);
                 }
                 continue;
             }
@@ -331,22 +319,47 @@ impl<'a> Reader<'a> {
             } else if self.starts("<?") {
                 self.skip_past("?>")?;
             } else if self.peek() == Some('<') {
-                if open.len() >= MAX_DEPTH {
-                    return None;
-                }
-                let (child, name, closed) = self.start_tag()?;
-                if closed {
-                    let parent = &mut open.last_mut()?.0;
-                    parent.order.push(parent.text.len());
-                    parent.children.push(child);
-                } else {
-                    open.push((child, name));
-                }
+                self.open_child(&mut open)?;
             } else {
                 let end = self.at + self.rest().find('<')?;
                 let text = decode(&self.xml[self.at..end]);
                 open.last_mut()?.0.text.push_str(&text);
                 self.at = end;
+            }
+        }
+    }
+
+    /// A child's start tag in the innermost element open: the child adopted when it closed itself, open otherwise; none
+    /// past `MAX_DEPTH`.
+    fn open_child(&mut self, open: &mut Vec<(Element, String)>) -> Option<()> {
+        if open.len() >= MAX_DEPTH {
+            return None;
+        }
+        let (child, name, closed) = self.start_tag()?;
+        if closed {
+            adopt(&mut open.last_mut()?.0, child);
+        } else {
+            open.push((child, name));
+        }
+        Some(())
+    }
+
+    /// The end tag of the innermost element open: it closes it into its parent, or is the root's (returned); none when
+    /// it is not that element's.
+    fn end_tag(&mut self, open: &mut Vec<(Element, String)>) -> Option<Option<Element>> {
+        self.at += 2;
+        let closing = self.name()?;
+        if closing != open.last()?.1 {
+            return None;
+        }
+        self.skip_space();
+        self.expect('>')?;
+        let (done, _) = open.pop()?;
+        match open.last_mut() {
+            None => Some(Some(done)),
+            Some((parent, _)) => {
+                adopt(parent, done);
+                Some(None)
             }
         }
     }
@@ -653,8 +666,38 @@ fn set(d: &mut Vec<(String, String)>, name: &str, value: &str) {
     }
 }
 
+/// `child` as `parent`'s next child, after the text it has so far.
+fn adopt(parent: &mut Element, child: Element) {
+    parent.order.push(parent.text.len());
+    parent.children.push(child);
+}
+
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// Where the run of word characters from `i` in `b` ends.
+fn word_end(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && is_word(b[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// A selector's part after `mark` at `i` (moved past it): none when there is no `mark`, an error (`None`) when no word
+/// follows it.
+fn marked_word(s: &str, i: &mut usize, mark: u8) -> Option<Option<String>> {
+    let b = s.as_bytes();
+    if *i < b.len() && b[*i] == mark {
+        let start = *i + 1;
+        let k = word_end(b, start);
+        if k == start {
+            return None;
+        }
+        *i = k;
+        return Some(Some(s[start..k].to_string()));
+    }
+    Some(None)
 }
 
 /// `^([a-zA-Z][\w-]*|\*)?(?:\.([\w-]+))?(?:#([\w-]+))?$`.
@@ -666,28 +709,11 @@ fn selector(s: &str) -> Option<(Option<String>, Option<String>, Option<String>)>
         i += 1;
     } else if i < b.len() && b[i].is_ascii_alphabetic() {
         let start = i;
-        while i < b.len() && is_word(b[i]) {
-            i += 1;
-        }
+        i = word_end(b, i);
         element = Some(s[start..i].to_string());
     }
-    let word = |i: &mut usize, mark: u8| -> Option<Option<String>> {
-        if *i < b.len() && b[*i] == mark {
-            let start = *i + 1;
-            let mut k = start;
-            while k < b.len() && is_word(b[k]) {
-                k += 1;
-            }
-            if k == start {
-                return None;
-            }
-            *i = k;
-            return Some(Some(s[start..k].to_string()));
-        }
-        Some(None)
-    };
-    let class = word(&mut i, b'.')?;
-    let id = word(&mut i, b'#')?;
+    let class = marked_word(s, &mut i, b'.')?;
+    let id = marked_word(s, &mut i, b'#')?;
     (i == b.len()).then_some((element, class, id))
 }
 
@@ -1226,31 +1252,14 @@ impl Context<'_> {
             return 2;
         }
         let name = e.name.as_str();
-        let count_children = |children: &[Element], paint: &Paint| -> u32 {
-            let mut n = 0;
-            for child in children {
-                if is_unrendered(&child.name) && child.name != "use" {
-                    continue;
-                }
-                let p = properties(child, self.rules);
-                if get(&p, "display") == Some("none") {
-                    continue;
-                }
-                n += self.paints(child, &paint.with(&p), depth + 1);
-                if n > 1 {
-                    break;
-                }
-            }
-            n
-        };
         if is_container(name) {
-            return count_children(&e.children, paint).min(2);
+            return self.children_paints(&e.children, paint, depth).min(2);
         }
         if name == "use" {
             let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
             let Some(&target) = href.strip_prefix('#').and_then(|h| self.ids.get(h)) else { return 0 };
             if target.name == "symbol" || target.name == "svg" {
-                return self.within_instance(|| count_children(&target.children, &paint.with(&properties(target, self.rules))).min(2));
+                return self.within_instance(|| self.children_paints(&target.children, &paint.with(&properties(target, self.rules)), depth).min(2));
             }
             let p = properties(target, self.rules);
             return self.within_instance(|| self.paints(target, &paint.with(&p), depth + 1));
@@ -1261,6 +1270,25 @@ impl Context<'_> {
         let fills = name != "line" && solid(&paint.fill, &paint.color).is_some() || paint.fill.trim().starts_with("url(");
         let strokes = paint.stroke_width > 0.0 && (solid(&paint.stroke, &paint.color).is_some() || paint.stroke.trim().starts_with("url("));
         u32::from(fills) + u32::from(strokes)
+    }
+
+    /// How many times `children` paint (`paints`), counted until two.
+    fn children_paints(&self, children: &[Element], paint: &Paint, depth: u32) -> u32 {
+        let mut n = 0;
+        for child in children {
+            if is_unrendered(&child.name) && child.name != "use" {
+                continue;
+            }
+            let p = properties(child, self.rules);
+            if get(&p, "display") == Some("none") {
+                continue;
+            }
+            n += self.paints(child, &paint.with(&p), depth + 1);
+            if n > 1 {
+                break;
+            }
+        }
+        n
     }
 
     /// Draws what `e` is (a group's children, a text, a shape's fill and stroke) with its paint resolved.
@@ -1529,18 +1557,8 @@ impl Context<'_> {
             };
             let mut target = child;
             if child.name == "use" {
-                let href = child.attr("href").or_else(|| child.attr("xlink:href")).map(str::trim).unwrap_or("");
-                let Some(&t) = href.strip_prefix('#').and_then(|h| self.ids.get(h)) else { continue };
-                let tp = properties(t, self.rules);
-                if get(&tp, "display") == Some("none") {
-                    continue;
-                }
-                own = own.with(&tp);
-                at = M::translation(length(child.attr("x")).unwrap_or(0.0) as f32, length(child.attr("y")).unwrap_or(0.0) as f32).then(&at);
-                if let Some(text) = t.attr("transform") {
-                    at = parse_transform(text).then(&at);
-                }
-                target = t;
+                let Some(used) = self.clip_use(child, &own, &at) else { continue };
+                (target, own, at) = used;
             }
             if !own.visible {
                 continue;
@@ -1554,6 +1572,23 @@ impl Context<'_> {
             let child_clip = self.clip_within(&p, target, &at, viewport, raster, None, depth + 1);
             pieces.push((contours, own.clip_even_odd, child_clip));
         }
+    }
+
+    /// A `use` in a clip path (`clip_pieces`), with the paint `own` and the transformation `at` it has: what it uses,
+    /// with its paint and its transformation; none when it uses nothing or something not displayed.
+    fn clip_use(&self, child: &Element, own: &Paint, at: &M) -> Option<(&Element, Paint, M)> {
+        let href = child.attr("href").or_else(|| child.attr("xlink:href")).map(str::trim).unwrap_or("");
+        let &target = href.strip_prefix('#').and_then(|h| self.ids.get(h))?;
+        let tp = properties(target, self.rules);
+        if get(&tp, "display") == Some("none") {
+            return None;
+        }
+        let own = own.with(&tp);
+        let mut at = M::translation(length(child.attr("x")).unwrap_or(0.0) as f32, length(child.attr("y")).unwrap_or(0.0) as f32).then(at);
+        if let Some(text) = target.attr("transform") {
+            at = parse_transform(text).then(&at);
+        }
+        Some((target, own, at))
     }
 
     /// The bounding box of `e`'s geometry in its user space (SVG 2 §8.10: no stroke; a container's children's boxes in its
@@ -2322,9 +2357,7 @@ impl Tokens<'_> {
     fn number(&mut self) -> f32 {
         self.skip_separators();
         let begin = self.i;
-        if self.i < self.t.len() && matches!(self.t[self.i], b'-' | b'+') {
-            self.i += 1;
-        }
+        self.skip_sign();
         // At most one decimal point: ".486.9" is 0.486 then 0.9.
         let mut seen_dot = false;
         while self.i < self.t.len() {
@@ -2342,14 +2375,8 @@ impl Tokens<'_> {
         if self.i < self.t.len() && matches!(self.t[self.i], b'e' | b'E') {
             let save = self.i;
             self.i += 1;
-            if self.i < self.t.len() && matches!(self.t[self.i], b'-' | b'+') {
-                self.i += 1;
-            }
-            if self.i < self.t.len() && self.t[self.i].is_ascii_digit() {
-                while self.i < self.t.len() && self.t[self.i].is_ascii_digit() {
-                    self.i += 1;
-                }
-            } else {
+            self.skip_sign();
+            if !self.skip_digits() {
                 self.i = save;
             }
         }
@@ -2357,6 +2384,20 @@ impl Tokens<'_> {
             return 0.0;
         }
         std::str::from_utf8(&self.t[begin..self.i]).ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0)
+    }
+    /// Past a sign, when one is next.
+    fn skip_sign(&mut self) {
+        if self.i < self.t.len() && matches!(self.t[self.i], b'-' | b'+') {
+            self.i += 1;
+        }
+    }
+    /// Past the digits next; whether there was one.
+    fn skip_digits(&mut self) -> bool {
+        let start = self.i;
+        while self.i < self.t.len() && self.t[self.i].is_ascii_digit() {
+            self.i += 1;
+        }
+        self.i > start
     }
     /// An arc flag: one character, 0 or 1.
     fn flag(&mut self) -> bool {
