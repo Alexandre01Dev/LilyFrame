@@ -151,6 +151,28 @@ impl AppChrome {
         false
     }
 
+    /// Whether the window's buttons' hover or pressed state, or its maximised or focused state, is no longer what the
+    /// page's title bar last drew. `sync` gives them to the page on a frame only, and a page at rest has a frame on its
+    /// heartbeat only (half a second, 5 s once trimmed): the close button lit up long after the pointer came and stayed
+    /// red after it left. Asked before each frame is decided, so that such a change draws one at once. (macOS: the
+    /// system draws its own buttons.)
+    pub fn buttons_changed(&self, e: &Engine, window: i32, view: &View) -> bool {
+        let Some(app) = view.app_window.as_ref() else { return false };
+        if app.controls.is_none() || cfg!(target_os = "macos") {
+            return false;
+        }
+        let Some(state) = e.optional.window_title_button_state.map(|f| unsafe { f(window) }) else { return false };
+        let maximized = e.optional.window_is_maximized.is_some_and(|f| unsafe { f(window) } != 0);
+        let active = unsafe { (e.window_is_focused)(window) } != 0;
+        Self::differs(app, state, maximized, active)
+    }
+
+    /// Whether the window's state (`window_title_button_state`'s: hovered in its low four bits, pressed in the next
+    /// four) differs from what the page's title bar has.
+    fn differs(app: &AppWindow, state: i32, maximized: bool, active: bool) -> bool {
+        (app.hovered, app.pressed, app.maximized, app.active) != ((state & 0xF) as u8, ((state >> 4) & 0xF) as u8, maximized, active)
+    }
+
     /// macOS, each frame of an overlay: the system's own buttons centred in their bar (the app's when it says one, an
     /// Electron window's; else the page's tallest drag region from the window's top, else the overlay's height), placed
     /// again when that bar changes, taken out when the app wants none, and the window's corners rounded as the system
@@ -324,5 +346,21 @@ mod tests {
         let mut app = AppWindow::new(AppManifest { display_override: vec!["window-controls-overlay".into()], ..AppManifest::default() });
         assert_eq!(AppChrome::default().take_answer(true, &mut app, || unreachable!()), None);
         assert!(app.controls.is_some());
+    }
+    /// The close button hovered, then left: each a change that draws a frame at once (the hover came late and the red
+    /// stayed after the pointer left while the page rested between heartbeats).
+    #[test]
+    fn a_button_hovered_or_left_is_a_change() {
+        use lilyframe_host::app_window::{AppManifest, AppWindow};
+        let mut app = AppWindow::new(AppManifest { display_override: vec!["window-controls-overlay".into()], ..AppManifest::default() });
+        (app.maximized, app.active) = (false, true);
+        assert!(!AppChrome::differs(&app, 0, false, true), "nothing changed");
+        assert!(AppChrome::differs(&app, 4, false, true), "close hovered");
+        app.hovered = 4;
+        assert!(!AppChrome::differs(&app, 4, false, true));
+        assert!(AppChrome::differs(&app, 0, false, true), "left");
+        assert!(AppChrome::differs(&app, 4 | (4 << 4), false, true), "pressed");
+        assert!(AppChrome::differs(&app, 4, true, true), "maximised");
+        assert!(AppChrome::differs(&app, 4, false, false), "focus lost");
     }
 }

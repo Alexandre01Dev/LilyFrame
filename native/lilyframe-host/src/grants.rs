@@ -26,6 +26,7 @@
 //! | `clipboard-write` | a script writes the clipboard during the user's gesture; the user's own copy (Ctrl+C) needs none |
 //! | `trusted-bytecode` | the content's precompiled QuickJS bytecode (a bundle's, the site's `.lily/bytecode`) is run; without it the sources are compiled (the bridge's own sealed code cache is another thing) |
 //! | `froglet-native` | the page's logic in Froglet (`<script type="application/froglet">`) runs from the native library its site was built with (`.lily/froglet`, `froglet.rs`); without it none of that logic runs. Native code is the user's to trust, never inferred from the library sitting beside the content (the host's alone: the JS bridge is not told) |
+//! | `system` | the page's Froglet logic reads the machine's processes, their memory and its own small settings (std.system, `froglet/process.rs`: Scalpel), read-only: it never starts, stops or changes another process. FrogLight's `--grant system` alone, for an app launched with `--app` (Scalpel): never a manifest's, never an embedder's declaration |
 //! | `open-external` | a page has the system open a web or mail address (`location`, `window.open`) without the user's gesture; with a gesture none is needed; only http, https and mailto ever (`external`) |
 //!
 //! The bridge's `net` (its own network) is declared the same way and stays the bridge's (`caps.rs`).
@@ -47,10 +48,11 @@ pub const OPEN_EXTERNAL: &str = "open-external";
 pub const PLUGIN: &str = "plugin";
 pub const NODE: &str = "node";
 pub const FROGLET_NATIVE: &str = "froglet-native";
+pub const SYSTEM: &str = "system";
 /// The JS bridge's `scripts` (its memory.rs): `capability scripts memory=<size>`. Not one of this host's trust
 /// capabilities (`NAMES`): a resource, asked in a manifest and approved with it, declared to the bridge.
 pub const SCRIPTS: &str = "scripts";
-pub const NAMES: [&str; 10] = [FS, FS_READ, PTY, NODE, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL, PLUGIN, FROGLET_NATIVE];
+pub const NAMES: [&str; 11] = [FS, FS_READ, PTY, NODE, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL, PLUGIN, FROGLET_NATIVE, SYSTEM];
 
 /// How much of the user's own folders a page's `fs` reaches (FrogLight's `--folder-access`), besides the folders granted
 /// by name (`--grant fs=…`) and those the user chooses in the system's dialogs (`desktop.rs`, always the page's):
@@ -111,6 +113,9 @@ pub struct Grants {
     pub plugin: bool,
     /// `froglet-native`: the page's Froglet logic runs from its site's native library (`froglet.rs`).
     pub froglet_native: bool,
+    /// `system`: the page's Froglet logic reads the machine's processes and their memory (std.system,
+    /// `froglet/process.rs`), read-only.
+    pub system: bool,
     /// The JS bridge's `net` (its own network, caps.rs) as an approved manifest asks for it: its words (origins,
     /// `key=value` members), `localNetwork` never among them (a manifest never grants the local network; FrogLight's
     /// `--net` does). None: not asked.
@@ -169,6 +174,7 @@ impl Grants {
                 OPEN_EXTERNAL => g.open_external = true,
                 PLUGIN => g.plugin = true,
                 FROGLET_NATIVE => g.froglet_native = true,
+                SYSTEM => g.system = true,
                 other => return Err(format!("--grant: no capability '{other}' (known: {})", NAMES.join(", "))),
             }
         }
@@ -225,6 +231,9 @@ impl Grants {
                 TRUSTED_BYTECODE => g.trusted_bytecode = !off,
                 OPEN_EXTERNAL => g.open_external = !off,
                 FROGLET_NATIVE => g.froglet_native = !off,
+                // (Reading the machine is FrogLight's `--grant system` alone, for the app launched with it: never a
+                // manifest's, approved or not.)
+                SYSTEM => {}
                 "net" => {
                     g.net = (!off).then(|| {
                         words[2..].iter().filter(|w| !w.split('=').next().unwrap_or("").eq_ignore_ascii_case("localNetwork")).cloned().collect()
@@ -275,6 +284,7 @@ impl Grants {
         self.open_external |= other.open_external;
         self.plugin |= other.plugin;
         self.froglet_native |= other.froglet_native;
+        self.system |= other.system;
         if other.net.is_some() {
             self.net = other.net.clone();
         }
@@ -297,6 +307,7 @@ impl Grants {
             (self.open_external, OPEN_EXTERNAL),
             (self.plugin, PLUGIN),
             (self.froglet_native, FROGLET_NATIVE),
+            (self.system, SYSTEM),
         ] {
             if on {
                 out.push(name);
@@ -308,8 +319,8 @@ impl Grants {
     /// The JS bridge's declaration of these (its `capability` lines, `lfjs_set_capabilities`): the bridge checks the same
     /// names natively and its DOM shows only what is granted. (`fs`'s folders stay the host's: it does the operations.)
     pub fn bridge_lines(&self) -> String {
-        // (`froglet-native` is the host's alone: no script of the bridge's runs that logic.)
-        let mut out: String = self.names().iter().filter(|n| **n != FROGLET_NATIVE).map(|n| format!("capability {n}\n")).collect();
+        // (`froglet-native` and `system` are the host's alone: no script of the bridge's runs that logic.)
+        let mut out: String = self.names().iter().filter(|n| **n != FROGLET_NATIVE && **n != SYSTEM).map(|n| format!("capability {n}\n")).collect();
         // The network as the approved manifest asked for it (its words, never `localNetwork`): rebuilt here, the
         // manifest's own text never passed to the bridge.
         if let Some(words) = &self.net {
@@ -355,6 +366,9 @@ impl Grants {
         }
         if self.froglet_native {
             out.push("run its Froglet logic as native code on this computer, which can do what you can".into());
+        }
+        if self.system {
+            out.push("read the processes running on this computer and what memory each holds (not change them)".into());
         }
         if self.open_external {
             out.push("open web and mail addresses in other applications without asking".into());
@@ -469,6 +483,7 @@ pub fn declared(text: &str) -> Result<(Grants, String), String> {
             TRUSTED_BYTECODE => g.trusted_bytecode = flag(&words[2..])?,
             OPEN_EXTERNAL => g.open_external = flag(&words[2..])?,
             FROGLET_NATIVE => g.froglet_native = flag(&words[2..])?,
+            SYSTEM => return Err("capabilities: `system` is granted by FrogLight's --grant alone, never declared".into()),
             "net" => {
                 g.net = if off {
                     None
@@ -675,6 +690,25 @@ mod tests {
 
     /// `froglet-native` (a page's Froglet logic as native code, froglet.rs): granted only by its name, a manifest the
     /// user approved or a host's declaration; told to the user in words; never declared to the JS bridge.
+    #[test]
+    fn system_is_granted_by_name_only_and_kept_from_the_bridge() {
+        assert!(!Grants::default().system, "reading the machine is never granted by default");
+        let g = Grants::parse_option("system").unwrap();
+        assert!(g.system && !g.froglet_native && !g.pty && g.fs.is_none());
+        assert_eq!(g.names(), vec![SYSTEM]);
+        assert_eq!(g.bridge_lines(), "", "the bridge is not told");
+        assert!(g.describe().iter().any(|d| d.contains("processes")));
+        let base = std::env::temp_dir();
+        // (Never from a manifest, approved or not, nor from an embedder's declaration: the command line's alone.)
+        assert!(!Grants::requested_by_manifest("capability system\n", &base).unwrap().system);
+        assert!(!Grants::requested_by_manifest("capability froglet-native\ncapability system\n", &base).unwrap().system);
+        assert!(declared("capability system\n").is_err());
+        let mut merged = Grants::parse_option("froglet-native").unwrap();
+        merged.merge(&g);
+        assert_eq!(merged.names(), vec![FROGLET_NATIVE, SYSTEM]);
+        assert!(Grants::parse_option("systems").is_err());
+    }
+
     #[test]
     fn froglet_native_is_granted_by_name_only_and_kept_from_the_bridge() {
         assert!(!Grants::default().froglet_native, "native code is never granted by default");

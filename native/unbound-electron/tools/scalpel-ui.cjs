@@ -111,7 +111,7 @@ function kindLabel(t) {
 }
 
 /** Whether a tree's FrogLight windows run on the JS bridge (liblilyframe_jsbridge mapped), said; null when unknown. */
-const bridgeText = (t) => (t && t.jsBridge === true ? 'JS bridge' : t && t.jsBridge === false ? 'no JS bridge' : null);
+const bridgeText = (t) => (t && t.jsBridge === true ? 'JS bridge' : t && t.jsBridge === false ? 'without the JS bridge library' : null);
 
 /** What a tree is beside its kind: scalpel's own (self), a FrogLight's native, and whether it is on the JS bridge. */
 function tagsOf(t) {

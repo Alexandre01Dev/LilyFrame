@@ -1,0 +1,24 @@
+// Print: a block for the printed page, the last of the blocks of its kind (it wins over every other).
+// Compiled CSS: print.css (under @media print). Natively it never applies: a native view is a screen.
+style toolbar {
+    height: 40px
+    @print { display: none }
+}
+
+style article {
+    color: #1b2130
+    background: #f5f6f8
+    variant framed {
+        border: 1px solid #e4e7ec
+        @print { border: 0 }
+    }
+    @dark { color: #e6e9ef }
+    @print {
+        color: #000000
+        background: #ffffff
+    }
+}
+
+page {
+    body { @print { margin: 0 } }
+}

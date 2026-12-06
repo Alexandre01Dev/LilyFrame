@@ -1,0 +1,22 @@
+// Run-time values: what the browser decides. `var(tint)` is a custom property a script sets (--tint); `env()` and a
+// `calc()` that mixes units are left to the browser; `inherit` is the CSS-wide keyword.
+// Compiled CSS: run-time-values.css.
+style pane {
+    border: 1px solid #e4e7ec
+    variant focused {
+        border-color: var(tint)
+        shadow: inset 3px 0 0 var(tint, #3d63dd)
+    }
+}
+
+style titlebar {
+    padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px)
+    // Computed at build time: 50.6px.
+    min-height: calc(3 * 12px * 1.35 + 2px)
+}
+
+style menu {
+    position: absolute
+    top: calc(100% + 6px)
+    color: inherit
+}

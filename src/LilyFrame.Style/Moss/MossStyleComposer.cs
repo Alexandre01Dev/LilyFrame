@@ -63,6 +63,15 @@ public static class MossStyleComposer
                 continue;
             }
 
+            if (style.HasVariants)
+            {
+                diagnostics.Report(MossDiagnostics.ConditionalComposition, style.Span,
+                    $"cannot compose `{name}`: it has variants or `when` blocks",
+                    "use styles without variants with Compose; a style with variants is applied alone, through "
+                    + "CssEmission.ClassesFor(name, variantValues)");
+                continue;
+            }
+
             foreach (ResolvedBlock block in style.Blocks)
             {
                 if (!block.Condition.IsBase && !block.Declarations.IsEmpty)

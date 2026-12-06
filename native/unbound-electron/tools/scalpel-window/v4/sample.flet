@@ -1,0 +1,163 @@
+/// What one sample of a tree of processes is, for Scalpel v4: the records of tools/scalpel.cjs's `dissect` (its
+/// `{processes, heaps, windows}`), of tools/measure-tree.cjs's `tree` and `picked` (each process's role and label), and
+/// the records the sampling reads (std.system's). sampling.flet makes them; the model and the views read them.
+///
+/// Field names are the JavaScript's, so that v1's code reads the same here: a window file's fields keep FrogLight's own
+/// spelling (`over_16_7`, `work_ms`, `at_s`, `layer_target_bytes`…), as scalpel-ui.cjs reads them.
+///
+/// Three things differ from v1's plain objects, for the native C backend and for std.json:
+///
+/// - a heap file (lib/heap-stats.cjs) and a window file (native/froglight/src/window_stats.rs) are records, not the
+///   JSON they were read from: natively a `Json` is a handle valid only until the host's call that parsed it returns
+///   (FLET3302), and a sample outlives that call (the model keeps it, its history compares it). What v1 reads of them
+///   (scalpel.cjs, scalpel-ui.cjs's heapsView, isolateNodes, windowOf, framesView) is here, typed; a member the file
+///   does not have, or not as a number, is null (v1's `isNum` checks), unless said otherwise;
+/// - a process's groups are a `Map<String, Int>` with every group's key (0 where it holds nothing), as v1's object;
+/// - a sample with no FrogLight window has an empty `windows` list where v1 has no `windows` member.
+///
+/// The machine's records (`Process`, `Variable`, `Category`, `Footprint`) have the fields of std.system's records of
+/// the same names, declared here so that everything but sampling.flet's `collect` needs no grant (and builds and runs
+/// its tests without std.system): `collect` copies std.system's into these.
+// (Imported by name: the C backend refuses an optional field whose record type is reached through an alias.)
+import hardware.{Hardware, SampleHardware};
+
+// ---- What the machine says (std.system's records, mirrored). ----
+
+/// A process of the machine's table (std.system's `Process`): its pid, its parent's, when it started (ms since 1970),
+/// the CPU time it used, its resident and private bytes, its threads, its name, its executable, its command line, and
+/// on Windows its private working set (its private pages in RAM now; null elsewhere).
+export record Process {
+    pid: Int, ppid: Int, started: Int?, cpuNs: Int?, rss: Int?, privateBytes: Int?, threads: Int?,
+    name: String, executable: String, command: String, privateWorkingSet: Int?
+}
+
+/// A variable of a process's environment (std.system's `Variable`): std.system answers only
+/// UNBOUND_ELECTRON_HEAP_STATS and FROGLIGHT_STATS, where a tree writes its heaps and its windows' frames.
+export record Variable { pid: Int, name: String, value: String }
+
+/// Part of a footprint (std.system's `Category`, v1's parseFootprint's without `reclaimable`, which std.system does not
+/// read): one kind of memory, its dirty bytes (with the compressed and swapped ones: what the footprint counts), its
+/// clean bytes, and in how many mappings.
+export record Category { category: String, dirty: Int, clean: Int, regions: Int }
+
+/// What a process holds, by category (std.system's `Footprint`).
+export record Footprint { pid: Int, name: String, categories: List<Category> }
+
+// ---- A tree's processes, described (measure-tree.cjs). ----
+
+/// A process of a tree, or of a hand-picked set, described (measure-tree.cjs's `tree` and `picked`): its pid, its
+/// parent's, its command line, its role (main, window, renderer, gpu, extension host…) and a short label.
+export record Described { pid: Int, ppid: Int, command: String, role: String, label: String }
+
+// ---- The isolates' heaps (lib/heap-stats.cjs, UNBOUND_ELECTRON_HEAP_STATS's `<pid>-<thread>.json`). ----
+
+/// An isolate's heap, its totals in bytes (v8.getHeapStatistics()): what it reserved, what of it is live, its pages in
+/// memory, what it malloced, the external memory its objects hold (null when V8 did not say), its limit, its native
+/// contexts. The writer always writes them; one missing (an odd file) is 0, as v1's arithmetic would not be told
+/// apart from it either.
+export record HeapTotals {
+    total: Int, used: Int, physical: Int, malloced: Int, external: Int?, limit: Int, contexts: Int
+}
+
+/// One space of a V8 heap (v8.getHeapSpaceStatistics()): its name (old_space, code_space, new_large_object_space…),
+/// what it reserved, what of it is live, its pages in memory, in bytes.
+export record HeapSpace { name: String, size: Int, used: Int, physical: Int }
+
+/// What an isolate of unbound-electron's Node processes wrote of its V8 heap (lib/heap-stats.cjs's snapshot): its
+/// process, its thread (0 for a process's main thread; null when the file has none), what it runs (main, the module a
+/// utility process runs; null when the file has none), when it wrote it (ms since 1970), its totals and its spaces.
+export record HeapStats {
+    pid: Int, thread: Int?, what: String?, at: Int?, heap: HeapTotals, spaces: List<HeapSpace>
+}
+
+// ---- FrogLight's windows (FROGLIGHT_STATS's `<pid>-window.json`, native/froglight/src/window_stats.rs). ----
+
+/// A window's size in points and its scale.
+export record WindowSize { width: Int?, height: Int?, scale: Float? }
+
+/// Frames presented and skipped (laid out, not drawn), since the window started.
+export record WindowFrames { presented: Int?, skipped: Int? }
+
+/// Values at percentiles, in ms: how many there were, p50, p90, p99 and the greatest (all 0 when there was none).
+export record Percentiles { count: Int?, p50: Float?, p90: Float?, p99: Float?, max: Float? }
+
+/// A frame's stages, in ms, in the order FrogLight does them (an interval's totals: `stages_ms`).
+export record Stages {
+    input: Float?, steps: Float?, scripts: Float?, view: Float?, draw: Float?, present: Float?
+}
+
+/// One of the slowest frames: its number, when it was done (seconds since the window started), its work (every stage,
+/// ms), the events it handled, each stage's ms, and whether it was drawn (v1's `drawn !== false`: true unless the file
+/// says false).
+export record SlowFrame {
+    frame: Int?, at_s: Float?, work: Float?, events: Int?,
+    input: Float?, steps: Float?, scripts: Float?, view: Float?, draw: Float?, present: Float?, drawn: Bool
+}
+
+/// What a window did over its last interval (since its file before): its seconds, frames presented and skipped, how
+/// many worked longer than 16.7 and 33.3 ms, its frames' work and the gaps between presents at percentiles, each
+/// stage's total, and its slowest frames.
+export record WindowInterval {
+    seconds: Float?, presented: Int?, skipped: Int?, over_16_7: Int?, over_33: Int?,
+    work_ms: Percentiles?, gap_ms: Percentiles?, stages_ms: Stages?, slowest: List<SlowFrame>
+}
+
+/// What a window holds on the GPU: its layers' targets and their bytes, the images' textures and bytes, the faces and
+/// glyphs it rasterized.
+export record WindowGpu {
+    layer_targets: Int?, layer_target_bytes: Int?, images: Int?, image_bytes: Int?, glyph_faces: Int?, glyphs: Int?
+}
+
+/// The window's process as FrogLight read it: its footprint and resident size, in bytes.
+export record WindowProcess { footprint: Int?, resident: Int? }
+
+/// A JS world's heap totals in bytes (lfjs_heap_stats): an engine that says less gives only `used`.
+export record WorldHeap {
+    total: Int?, used: Int?, physical: Int?, malloced: Int?, external: Int?, limit: Int?, contexts: Int?, detached: Int?
+}
+
+/// A JS world's compiled code, in bytes: its machine code, its bytecode, its sources.
+export record WorldCode { code: Int?, bytecode: Int?, sources: Int? }
+
+/// One world of the JS bridge (lfjs_heap_stats): what it is ("page", "worker"), its label (a worker's name), its heap,
+/// its code (V8's, when given) and its heap's spaces.
+export record World {
+    world: String?, label: String?, heap: WorldHeap?, code: WorldCode?, spaces: List<HeapSpace>
+}
+
+/// The JS bridge's heaps (lfjs_heap_stats): its engine, when it said them (ms since 1970), the page's world and each
+/// worker's.
+export record WindowJs { engine: String?, at: Int?, worlds: List<World> }
+
+/// What a FrogLight window says it does (its `<pid>-window.json`, `what: "froglight"`): its process, when it wrote the
+/// file and when it started (ms since 1970), its size, its frames since the start and over the last interval, its 8
+/// slowest frames since the start, what it holds on the GPU, its process's footprint and resident size, and the JS
+/// bridge's heaps. Every part after `frames` may be missing (an older FrogLight, an older bridge): null, or an empty
+/// list.
+export record WindowStats {
+    pid: Int, what: String, at: Int?, started: Int?, window: WindowSize?, frames: WindowFrames,
+    interval: WindowInterval?, slowest: List<SlowFrame>, gpu: WindowGpu?, process: WindowProcess?, js: WindowJs?
+}
+
+// ---- A sample. ----
+
+/// What a footprint category is part of (scalpel.cjs's GROUPS, sampling.flet's `GROUPS()`): its key (js, dom,
+/// native, graphics, code, files, stacks, tables, other) and its label, in English (i18n's tr says it).
+export record GroupDef { key: String, label: String }
+
+/// A process of a sample (scalpel.cjs's `dissect`): its pid, role and label, its footprint (bytes), its footprint by
+/// group (every group's key, 0 where it holds nothing; sampling.flet's GROUPS), its categories, and what it took of the
+/// machine beyond memory between two reads (scalpel-hardware.cjs's `attach`; null when the sample was not asked for it,
+/// or the later read did not have the process), and what of it is in RAM now (Windows' private working set, in bytes;
+/// null where the system does not say it).
+export record SampleProcess {
+    pid: Int, role: String, label: String, footprint: Int, groups: Map<String, Int>, categories: List<Category>,
+    hardware: Hardware?, ram: Int?
+}
+
+/// One sample of a tree: its processes (those whose footprint was read), the heaps of their isolates, their FrogLight
+/// windows (one each at most; empty when there is none) and, when the sample was asked for the hardware, the sample's
+/// own figures (the seconds its rates span, the GPU's state, the machine).
+export record Sample {
+    processes: List<SampleProcess>, heaps: List<HeapStats>, windows: List<WindowStats>, hardware: SampleHardware?
+}

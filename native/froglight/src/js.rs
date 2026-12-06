@@ -265,6 +265,14 @@ impl JsBridge {
         JsBridge(Inner::Froglet(world))
     }
 
+    /// Whether the page's Froglet logic may read the machine (std.system): false for a JavaScript page.
+    pub fn system_granted(&self) -> bool {
+        match &self.0 {
+            Inner::Froglet(f) => f.system_granted(),
+            Inner::Js(_) => false,
+        }
+    }
+
     /// What the calls into the page's Froglet logic cost, for a Froglet page.
     pub fn froglet_stats(&self) -> Option<lilyframe_host::froglet::Stats> {
         match &self.0 {

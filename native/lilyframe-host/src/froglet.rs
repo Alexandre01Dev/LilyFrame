@@ -67,6 +67,11 @@
 //! host says so). Untrusted Froglet is the C# side's to run on its VM (or WASM), never here (plan, part H).
 
 pub mod dom;
+/// std.system's host: what a page granted `system` reads of the machine (Scalpel).
+pub mod process;
+pub mod process_files;
+#[cfg(windows)]
+pub mod process_windows;
 
 use crate::json::{self, Json};
 use crate::scripts::JsWorld;
@@ -145,10 +150,11 @@ pub fn script_of(document: &str) -> Result<Option<Script>, String> {
         [] => Ok(None),
         [src] => {
             let file = src.rsplit(['/', '\\']).next().unwrap_or("");
-            let prefix = file.strip_suffix(".flet").unwrap_or("");
+            // (A component file, app.fletx, names its library as a .flet file does: `frog build` writes such pages.)
+            let prefix = file.strip_suffix(".flet").or_else(|| file.strip_suffix(".fletx")).unwrap_or("");
             if !is_prefix(prefix) {
                 return Err(format!(
-                    "froglet: the page's logic must be a .flet file whose name is a C identifier in lower case (logic.flet), not '{src}'"
+                    "froglet: the page's logic must be a .flet or .fletx file whose name is a C identifier in lower case (logic.flet), not '{src}'"
                 ));
             }
             Ok(Some(Script { src: src.clone(), prefix: prefix.to_string() }))
@@ -165,7 +171,9 @@ fn is_prefix(prefix: &str) -> bool {
         && prefix.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Where a site's build put the library of `script`: `<site>/.lily/froglet/<prefix>.dll` (`.dylib`, `.so`).
+/// Where a site's build put the library of `script`: `<site>/.lily/froglet/<prefix>.dll` (`.dylib`, `.so`); on macOS
+/// and Linux `lib<prefix>.dylib` / `lib<prefix>.so` when only that one is there (`frog build --lib --shared` names a
+/// library as those systems' C compilers do).
 pub fn library_path(site: &Path, script: &Script) -> PathBuf {
     let ext = if cfg!(windows) {
         "dll"
@@ -174,7 +182,13 @@ pub fn library_path(site: &Path, script: &Script) -> PathBuf {
     } else {
         "so"
     };
-    site.join(LIBRARY_DIR).join(format!("{}.{ext}", script.prefix))
+    let folder = site.join(LIBRARY_DIR);
+    let plain = folder.join(format!("{}.{ext}", script.prefix));
+    if cfg!(windows) || std::fs::symlink_metadata(&plain).is_ok() {
+        return plain;
+    }
+    let prefixed = folder.join(format!("lib{}.{ext}", script.prefix));
+    if std::fs::symlink_metadata(&prefixed).is_ok() { prefixed } else { plain }
 }
 
 /// The library of `script` that a host may load for a page of the site `site`: `library_path` as it is on this disk,
@@ -820,9 +834,28 @@ pub struct FrogletWorld {
     /// The transports of the page's channels (`set_channels`): a `fetch:` one's answers are given at each pump.
     channels: Option<crate::froglet_fetch::Channels>,
     stats: Stats,
+    /// std.system, when the host granted the page `system` (`grant_system`): what it reads of the machine.
+    system: Option<process::SystemAccess>,
 }
 
 impl FrogletWorld {
+    /// Grants the page std.system (FrogLight's `--grant system`): its logic reads the machine's processes and their
+    /// memory, read-only (`froglet/process.rs`), and keeps its settings in LilyFrame's data folder, under the library's
+    /// name and its site's key. Never granted by default.
+    pub fn grant_system(&mut self, library: &str, site: &std::path::Path) {
+        self.system = Some(process::SystemAccess::for_site(library, site));
+    }
+
+    /// Grants std.system with the access given (a test's settings folder and copy of /proc).
+    pub fn grant_system_with(&mut self, access: process::SystemAccess) {
+        self.system = Some(access);
+    }
+
+    /// Whether std.system was granted.
+    pub fn system_granted(&self) -> bool {
+        self.system.is_some()
+    }
+
     /// The page's world on the library at `path` (prefix `prefix`): loaded, its runtime made (its top-level code run).
     pub fn open(path: &Path, prefix: &str) -> Result<FrogletWorld, String> {
         let lib = load(path, prefix)?;
@@ -869,6 +902,7 @@ impl FrogletWorld {
             dom: lib.dom_attach.map(|_| dom::DomState::default()),
             channels: None,
             stats: Stats { load: lib.load_time, create, ..Stats::default() },
+            system: None,
         }
     }
 
@@ -2028,12 +2062,38 @@ mod tests {
         let path = library_path(site, &script_of(doc).unwrap().unwrap());
         assert!(path.starts_with(site.join(".lily").join("froglet")), "{}", path.display());
         assert_eq!(script_of(r#"{"i":0,"t":"root","a":{},"c":[]}"#).unwrap(), None);
-        for src in ["", "Logic.flet", "lo-gic.flet", "logic.js", "../x/9logic.flet"] {
+        // (A component file names its library as a .flet file does; a name that is no C identifier is refused all the same.)
+        let fletx = doc.replace("logic.flet", "scalpel.fletx");
+        assert_eq!(script_of(&fletx).unwrap(), Some(Script { src: "scalpel.fletx".into(), prefix: "scalpel".into() }));
+        for src in ["", "Logic.flet", "lo-gic.flet", "logic.js", "../x/9logic.flet", "Logic.fletx", "logic.fletxx", ".fletx", "a.b.fletx"] {
             let doc = doc.replace("logic.flet", src);
             assert!(script_of(&doc).is_err(), "{src:?} was taken");
         }
         let two = doc.replace(r#""r":""}"#, r#""r":""},{"i":3,"t":"script","a":{"type":"application/froglet","src":"b.flet"},"r":""}"#);
         assert!(script_of(&two).is_err());
+    }
+
+    #[test]
+    fn a_library_named_as_the_system_names_it_is_found_beside_none_other() {
+        let site = scratch("lib-prefix");
+        let folder = site.join(LIBRARY_DIR);
+        std::fs::create_dir_all(&folder).unwrap();
+        let script = Script { src: "logic.flet".into(), prefix: "logic".into() };
+        let ext = library_path(Path::new(""), &script).extension().unwrap().to_string_lossy().into_owned();
+        // (Neither there: the plain name, which the message says.)
+        assert_eq!(library_path(&site, &script), folder.join(format!("logic.{ext}")));
+        std::fs::write(folder.join(format!("liblogic.{ext}")), b"x").unwrap();
+        if cfg!(windows) {
+            assert_eq!(library_path(&site, &script), folder.join(format!("logic.{ext}")), "Windows has no lib prefix");
+        } else {
+            assert_eq!(library_path(&site, &script), folder.join(format!("liblogic.{ext}")));
+            // (The plain name wins when both are there; another prefix is never taken.)
+            std::fs::write(folder.join(format!("logic.{ext}")), b"x").unwrap();
+            assert_eq!(library_path(&site, &script), folder.join(format!("logic.{ext}")));
+            let other = Script { src: "gic.flet".into(), prefix: "gic".into() };
+            assert_eq!(library_path(&site, &other), folder.join(format!("gic.{ext}")));
+        }
+        let _ = std::fs::remove_dir_all(&site);
     }
 
     #[test]

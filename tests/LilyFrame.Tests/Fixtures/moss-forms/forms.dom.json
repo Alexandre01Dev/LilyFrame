@@ -1,0 +1,295 @@
+{
+  "comment": "One page for both sheets. `hand` is the class attribute for forms.hand.css; `style` and `variants` are what forms.moss is asked for. `id` names the element in the comparison.",
+  "bodies": [
+    {
+      "name": "plain",
+      "hand": "",
+      "variants": {}
+    },
+    {
+      "name": "slim-busy",
+      "hand": "slim busy",
+      "variants": {
+        "slim": "true",
+        "busy": "true"
+      }
+    },
+    {
+      "name": "dragging",
+      "hand": "dragging",
+      "variants": {
+        "dragging": "true"
+      }
+    }
+  ],
+  "children": [
+    {
+      "id": "top",
+      "tag": "div",
+      "hand": "top",
+      "style": "top",
+      "children": [
+        {
+          "id": "pill-plain",
+          "tag": "span",
+          "hand": "pill",
+          "style": "pill",
+          "text": "idle"
+        },
+        {
+          "id": "pill-live",
+          "tag": "span",
+          "hand": "pill live",
+          "style": "pill",
+          "variants": {
+            "live": "true"
+          },
+          "children": [
+            {
+              "id": "dot",
+              "tag": "span",
+              "hand": "dot",
+              "style": "dot"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pane-focused",
+      "tag": "div",
+      "hand": "pane focused",
+      "style": "pane",
+      "variants": {
+        "focused": "true"
+      },
+      "attrs": {
+        "style": "--tint: #12a07a"
+      },
+      "children": [
+        {
+          "id": "tint-1",
+          "tag": "div",
+          "hand": "tintbar",
+          "style": "tintbar"
+        },
+        {
+          "id": "row-1",
+          "tag": "div",
+          "hand": "row sel",
+          "style": "row",
+          "variants": {
+            "sel": "true"
+          },
+          "children": [
+            {
+              "id": "label-1",
+              "tag": "span",
+              "hand": "label",
+              "style": "label",
+              "text": "a selected row in the focused pane"
+            }
+          ]
+        },
+        {
+          "id": "row-2",
+          "tag": "div",
+          "hand": "row",
+          "style": "row",
+          "hover": true,
+          "children": [
+            {
+              "id": "label-2",
+              "tag": "span",
+              "hand": "label",
+              "style": "label",
+              "text": "a plain row"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pane-other",
+      "tag": "div",
+      "hand": "pane",
+      "style": "pane",
+      "attrs": {
+        "style": "--tint: #7c4ddb"
+      },
+      "children": [
+        {
+          "id": "tint-2",
+          "tag": "div",
+          "hand": "tintbar",
+          "style": "tintbar"
+        },
+        {
+          "id": "row-3",
+          "tag": "div",
+          "hand": "row sel",
+          "style": "row",
+          "variants": {
+            "sel": "true"
+          },
+          "hover": true,
+          "children": [
+            {
+              "id": "label-3",
+              "tag": "span",
+              "hand": "label",
+              "style": "label",
+              "text": "a selected row elsewhere"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "seg",
+      "tag": "div",
+      "hand": "seg",
+      "style": "seg",
+      "children": [
+        {
+          "id": "seg-1",
+          "tag": "button",
+          "hand": "on",
+          "style": "segbutton",
+          "variants": {
+            "on": "true"
+          },
+          "hover": true,
+          "text": "one"
+        },
+        {
+          "id": "seg-2",
+          "tag": "button",
+          "hand": "",
+          "style": "segbutton",
+          "attrs": {
+            "data-value": "default"
+          },
+          "hover": true,
+          "text": "two"
+        },
+        {
+          "id": "seg-3",
+          "tag": "button",
+          "hand": "",
+          "style": "segbutton",
+          "text": "three"
+        }
+      ]
+    },
+    {
+      "id": "spark",
+      "tag": "div",
+      "hand": "spark",
+      "style": "spark",
+      "children": [
+        {
+          "id": "bar-1",
+          "tag": "i",
+          "hand": "",
+          "style": "bar"
+        },
+        {
+          "id": "bar-2",
+          "tag": "i",
+          "hand": "",
+          "style": "bar"
+        },
+        {
+          "id": "bar-3",
+          "tag": "i",
+          "hand": "",
+          "style": "bar"
+        }
+      ]
+    },
+    {
+      "id": "text-1",
+      "tag": "input",
+      "hand": "stext",
+      "style": "stext",
+      "attrs": {
+        "placeholder": "type"
+      },
+      "focus": true
+    },
+    {
+      "id": "text-2",
+      "tag": "input",
+      "hand": "stext",
+      "style": "stext",
+      "attrs": {
+        "readonly": "",
+        "value": "fixed"
+      },
+      "focus": true
+    },
+    {
+      "id": "gutter-1",
+      "tag": "div",
+      "hand": "gutter",
+      "style": "gutter",
+      "hover": true
+    },
+    {
+      "id": "gutter-2",
+      "tag": "div",
+      "hand": "gutter dragging",
+      "style": "gutter",
+      "variants": {
+        "dragging": "true"
+      }
+    },
+    {
+      "id": "lang",
+      "tag": "div",
+      "hand": "lang",
+      "style": "lang",
+      "children": [
+        {
+          "id": "menu-open",
+          "tag": "div",
+          "hand": "langmenu",
+          "style": "langmenu",
+          "text": "menu"
+        },
+        {
+          "id": "menu-hidden",
+          "tag": "div",
+          "hand": "langmenu",
+          "style": "langmenu",
+          "attrs": {
+            "hidden": ""
+          },
+          "text": "menu"
+        }
+      ]
+    },
+    {
+      "id": "scroller",
+      "tag": "div",
+      "hand": "scroller",
+      "style": "scroller",
+      "children": [
+        {
+          "id": "tall",
+          "tag": "div",
+          "hand": "tall",
+          "style": "tall"
+        }
+      ]
+    },
+    {
+      "id": "key",
+      "tag": "kbd",
+      "hand": "key",
+      "style": "key",
+      "text": "Esc"
+    }
+  ]
+}

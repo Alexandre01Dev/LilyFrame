@@ -1,0 +1,65 @@
+/// Scalpel v4, where what the window shows comes from, natively in FrogLight with no Node: the page runs Scalpel's
+/// main process itself (driver.flet, shared with v3: the model, the panes, the effects through std.system, the
+/// settings), for an app launched with `--app --grant froglet-native --grant system`. The page's inputs go to the
+/// driver through shared.fletx's answerLocally instead of a main process; views come to the page as records, never
+/// as JSON.
+///
+/// source.fletx is the same place for a page driven by a main process (the Electron window, v1's model in Node), and
+/// source.web.fletx a browser's (no process, the person's files read in the page).
+include std.dom;
+include "scalpel.moss" as s;
+include shared as m;
+include driver as d;
+import view.{View, Tree, Tiles, Theme, Lang};
+import trees.{TreesScreen};
+import tree.{treeNodes};
+import reportpane.{reportNodes};
+import tracypane.{tracyNodes};
+
+/// True where the window follows running processes.
+export fun live(): Bool { return true; }
+
+/// A pane's screen, as nodes of its main: the running trees, a tree, a report, and a card for those v4 does not lay
+/// out yet. Drawn again from nothing when its shape changes (m.shapeOf); each part follows its own state.
+export fun screenNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const shape = m.shapeOf(pane);
+    const screen = m.screenOf(pane);
+    if (screen == "trees") {
+        out.add(<TreesScreen pane={pane}/>);
+    } else if (screen == "tree") {
+        if (shape != "") { treeNodes(pane, out); }
+    } else if (screen == "report") {
+        if (shape != "") { reportNodes(pane, out); }
+    } else if (screen == "tracy") {
+        if (shape != "") { tracyNodes(pane, out); }
+    } else if (screen != "") {
+        out.add(<div class={s.card}><div class={s.empty}>{m.tr("Not laid out by scalpel v4 yet: open this screen in the v1 window (without --v4).")}</div></div>);
+    }
+    return out;
+}
+
+
+/// The window started. Granted std.system (FrogLight's `--app --grant system`): the page is its own main process
+/// (driver.flet, shared with v3). Without it (a window an Electron main process drives, unbound-electron's, or a
+/// test's recorded messages): the main process drives the page, as source.fletx.
+export fun startSource() {
+    if (!d.available()) {
+        onMessage(fun(channel: String, payload: String) {
+            if (channel == "view") { m.applyView(payload); }
+            if (channel == "tiles") { m.applyTiles(payload); }
+            if (channel == "theme") { m.applyTheme(payload); }
+            if (channel == "lang") { m.applyLang(payload); }
+        });
+        send("ready", "");
+        return;
+    }
+    m.answerLocally(fun(channel: String, payload: String) { d.answer(channel, payload); });
+    d.drive(fun(pane: Int, view: View, tree: Tree?) { m.showView(pane, view, tree); },
+        fun(tiles: Tiles) { m.showTiles(tiles); },
+        fun(lang: Lang) { m.showLang(lang); },
+        fun(theme: Theme) { m.showTheme(theme); });
+}
+
+/// A key the source takes: natively every key is the page's own model's, as the main process's was.
+export fun sourceKey(name: String) { m.sendKey(name); }

@@ -165,6 +165,10 @@ public static class MossLexer
                     '-' => MossTokenKind.Minus,
                     '*' => MossTokenKind.Star,
                     '/' => MossTokenKind.Slash,
+                    '|' => MossTokenKind.Pipe,
+                    '[' => MossTokenKind.LBracket,
+                    ']' => MossTokenKind.RBracket,
+                    '=' => MossTokenKind.Equals,
                     _ => null,
                 };
                 _position++;

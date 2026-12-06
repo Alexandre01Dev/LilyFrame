@@ -26,8 +26,154 @@ internal static class StyleValueParser
             return null;
         }
 
+        if (IsRunTime(atoms))
+        {
+            return ParseRunTime(property, atoms, diagnostics);
+        }
+
         StyleValue? value = ParseKind(property, atoms, diagnostics);
         return value is null ? null : CheckLengths(property, value, atoms.Span, diagnostics);
+    }
+
+    // ------------------------------------------------------------ run-time values
+
+    /// <summary>The CSS-wide keywords accepted as a whole value by every property with a CSS value of its own.
+    /// </summary>
+    public static readonly ImmutableArray<string> CSS_WIDE_KEYWORDS = ImmutableArray.Create(
+        "inherit", "initial", "unset");
+
+    private static bool IsCssWide(AtomList atoms) => atoms.IsSingle && atoms.Items[0][0] is KeywordAtom keyword
+        && CSS_WIDE_KEYWORDS.Contains(keyword.Keyword, StringComparer.Ordinal);
+
+    private static bool IsRunTime(AtomList atoms) => atoms.ContainsRaw || IsCssWide(atoms);
+
+    /// <summary>
+    /// A value the browser resolves: it bypasses the property's grammar and becomes CSS text, written as in MOSS.
+    /// The grammars whose MOSS form is not their CSS form compose the text themselves: a border without a style is
+    /// solid, a transition target has a MOSS name, the font shorthand has no slash.
+    /// </summary>
+    private static StyleValue? ParseRunTime(PropertyDefinition property, AtomList atoms, DiagnosticBag diagnostics)
+    {
+        bool cssWide = IsCssWide(atoms);
+        if (property.RunTimeValues == RunTimeValueSupport.None
+            || property.RunTimeValues == RunTimeValueSupport.CssWideKeywordsOnly && !cssWide)
+        {
+            diagnostics.Report(MossDiagnostics.InvalidValue, atoms.Span,
+                $"`{property.MossName}` cannot take the run-time value `{atoms.Text}`",
+                property.RunTimeValues == RunTimeValueSupport.None
+                    ? $"`{property.MossName}` is not one CSS declaration, so no CSS value can stand for it; write " +
+                      "a value known at build time, or put the run-time value on the CSS properties it sets " +
+                      "(`white-space`, `text-overflow`, `overflow` for `ellipsis`)"
+                    : $"`{property.MossName}` names keyframes the build renames, so it must be readable at build " +
+                      "time; only `inherit`, `initial` and `unset` are passed through");
+            return null;
+        }
+
+        if (cssWide || atoms.IsSingle)
+        {
+            return new RawCssValue(atoms.Text);
+        }
+
+        return property.ValueKind switch
+        {
+            StyleValueKind.Border => ParseRunTimeStroke(property, atoms, diagnostics, outline: false),
+            StyleValueKind.Outline => ParseRunTimeStroke(property, atoms, diagnostics, outline: true),
+            StyleValueKind.TransitionList => ParseRunTimeTransitions(atoms, diagnostics),
+            StyleValueKind.Font => ParseFont(atoms, diagnostics),
+            _ => new RawCssValue(atoms.Text),
+        };
+    }
+
+    /// <summary>
+    /// <c>width [style] colour</c> where the width, the style or the colour is a run-time value. As in the typed
+    /// form, a missing style is <c>solid</c> (CSS alone would read it as <c>none</c> and draw nothing).
+    /// </summary>
+    private static StyleValue? ParseRunTimeStroke(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics, bool outline)
+    {
+        if (!Flat(value, diagnostics, out Atom[] atoms))
+        {
+            return null;
+        }
+
+        if (atoms.Any(atom => atom is KeywordAtom { Keyword: "offset" }))
+        {
+            return WrongType(diagnostics, value.Span, property, value.Text,
+                "an outline with a run-time value takes no `offset`; set `outline-offset` beside it");
+        }
+
+        if (atoms.Length is not (2 or 3))
+        {
+            return WrongType(diagnostics, value.Span, property, value.Text, "write `width [style] colour`");
+        }
+
+        string? width = atoms[0] is RawAtom rawWidth ? rawWidth.Css : null;
+        if (width is null)
+        {
+            Length? length = ReadLength(atoms[0], diagnostics);
+            if (length is null)
+            {
+                return null;
+            }
+
+            if (Problem(length.Value, negative: false, percent: false) is { } problem)
+            {
+                return WrongType(diagnostics, atoms[0].Span, property, atoms[0].Text,
+                    $"a browser would drop this declaration: {problem}");
+            }
+
+            width = length.Value.ToCss();
+        }
+
+        string lineStyle = "solid";
+        if (atoms.Length == 3)
+        {
+            if (atoms[1] is not (RawAtom or KeywordAtom)
+                || atoms[1] is KeywordAtom style && !IsLineStyle(style.Keyword))
+            {
+                return WrongType(diagnostics, atoms[1].Span, property, atoms[1].Text,
+                    "the second of three values is the line style: none, solid, dashed, dotted or double");
+            }
+
+            lineStyle = atoms[1].Text;
+        }
+
+        Atom last = atoms[^1];
+        if (last is not RawAtom && !TryReadColor(last, out _, out _))
+        {
+            return WrongType(diagnostics, last.Span, property, last.Text,
+                "the last value is the colour: a hex, rgb()/hsl() or named colour, or a run-time value");
+        }
+
+        return new RawCssValue($"{width} {lineStyle} {last.Text}");
+    }
+
+    /// <summary>
+    /// A transition list with run-time parts. Each item is one run-time value, or starts with a MOSS transition
+    /// target (written with its CSS name) followed by values passed through.
+    /// </summary>
+    private static StyleValue? ParseRunTimeTransitions(AtomList value, DiagnosticBag diagnostics)
+    {
+        List<string> items = new List<string>(value.Items.Length);
+        foreach (ImmutableArray<Atom> sequence in value.Items)
+        {
+            if (sequence.Length == 1 && sequence[0] is RawAtom whole)
+            {
+                items.Add(whole.Css);
+                continue;
+            }
+
+            if (sequence[0] is not KeywordAtom target
+                || PropertyRegistry.TransitionTarget(target.Keyword) is not { } cssTarget)
+            {
+                return WrongType(diagnostics, sequence[0].Span, "transition", sequence[0].Text,
+                    "start each transition with a transitionable property name, such as `background` or `opacity`");
+            }
+
+            items.Add(string.Join(" ", sequence.Skip(1).Select(atom => atom.Text).Prepend(cssTarget)));
+        }
+
+        return new RawCssValue(string.Join(", ", items));
     }
 
     /// <summary>
@@ -97,11 +243,11 @@ internal static class StyleValueParser
         {
             StyleValueKind.Keyword => ParseKeyword(property, atoms, diagnostics),
             StyleValueKind.Length => ParseLength(atoms, diagnostics),
-            StyleValueKind.LengthOrAuto => ParseLengthOr(atoms, diagnostics, allowAuto: true, allowNone: false),
-            StyleValueKind.LengthOrNone => ParseLengthOr(atoms, diagnostics, allowAuto: true, allowNone: true),
+            StyleValueKind.LengthOrAuto => ParseLengthOr(property, atoms, diagnostics, allowNone: false),
+            StyleValueKind.LengthOrNone => ParseLengthOr(property, atoms, diagnostics, allowNone: true),
             StyleValueKind.Gap => ParseGap(atoms, diagnostics),
-            StyleValueKind.Edges => ParseEdges(atoms, diagnostics, allowAuto: false),
-            StyleValueKind.EdgesOrAuto => ParseEdges(atoms, diagnostics, allowAuto: true),
+            StyleValueKind.Edges => ParseEdges(property, atoms, diagnostics, allowAuto: false),
+            StyleValueKind.EdgesOrAuto => ParseEdges(property, atoms, diagnostics, allowAuto: true),
             StyleValueKind.Corners => ParseCorners(atoms, diagnostics),
             StyleValueKind.NonNegativeNumber => ParseNumber(atoms, diagnostics, minimum: 0),
             StyleValueKind.UnitInterval => ParseNumber(atoms, diagnostics, minimum: 0, maximum: 1),
@@ -119,12 +265,31 @@ internal static class StyleValueParser
             StyleValueKind.Filter => ParseFunctionList(atoms, diagnostics, isFilter: true),
             StyleValueKind.Animation => ParseAnimation(atoms, diagnostics),
             StyleValueKind.GridTemplate => ParseGridTemplate(atoms, diagnostics),
+            StyleValueKind.Integer => ParseInteger(property, atoms, diagnostics),
+            StyleValueKind.LengthOrKeyword => ParseLengthOrKeyword(property, atoms, diagnostics),
+            StyleValueKind.EdgeColors => ParseEdgeColors(property, atoms, diagnostics),
+            StyleValueKind.EdgeKeywords => ParseEdgeKeywords(property, atoms, diagnostics),
+            StyleValueKind.Position => ParsePosition(property, atoms, diagnostics),
+            StyleValueKind.Flex => ParseFlex(atoms, diagnostics),
+            StyleValueKind.Font => ParseFont(atoms, diagnostics),
+            StyleValueKind.KeywordSet => ParseKeywordSet(property, atoms, diagnostics),
+            StyleValueKind.StringOrKeyword => ParseStringOrKeyword(property, atoms, diagnostics),
+            StyleValueKind.PositiveInteger => ParsePositiveInteger(property, atoms, diagnostics),
+            StyleValueKind.PercentageOrKeyword => ParsePercentageOrKeyword(property, atoms, diagnostics),
+            StyleValueKind.ClipRect => ParseClipRect(property, atoms, diagnostics),
             _ => throw new InvalidOperationException($"No parser for {property.ValueKind}.")
         };
     }
 
     private static StyleValue? ParseKeyword(PropertyDefinition property, AtomList value, DiagnosticBag diagnostics)
     {
+        // A keyword of several words (`color-scheme: light dark`) is listed whole in the registry.
+        if (value.Items.Length == 1 && value.Items[0].Length > 1
+            && value.Items[0].All(item => item is KeywordAtom) && property.Keywords.Contains(value.Text))
+        {
+            return new KeywordValue(value.Text);
+        }
+
         if (!Single(value, diagnostics, out Atom? atom))
         {
             return null;
@@ -149,7 +314,8 @@ internal static class StyleValueParser
         return ReadLength(atom, diagnostics) is { } length ? new LengthValue(length) : null;
     }
 
-    private static StyleValue? ParseLengthOr(AtomList value, DiagnosticBag diagnostics, bool allowAuto, bool allowNone)
+    private static StyleValue? ParseLengthOr(PropertyDefinition property, AtomList value, DiagnosticBag diagnostics,
+        bool allowNone)
     {
         if (!Single(value, diagnostics, out Atom? atom))
         {
@@ -158,14 +324,16 @@ internal static class StyleValueParser
 
         if (atom is KeywordAtom keyword)
         {
-            if (allowAuto && keyword.Keyword == "auto")
+            if (keyword.Keyword == "auto")
             {
                 return new LengthValue(Length.Auto);
             }
 
-            if (allowNone && keyword.Keyword == "none")
+            // `none` for max sizes, and the property's extra keywords (max-content, min-content, fit-content).
+            if (allowNone && keyword.Keyword == "none"
+                || property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal))
             {
-                return new KeywordValue("none");
+                return new KeywordValue(keyword.Keyword);
             }
         }
 
@@ -185,11 +353,12 @@ internal static class StyleValueParser
         return first is { } row && second is { } column ? new GapValue(row, column) : null;
     }
 
-    private static StyleValue? ParseEdges(AtomList value, DiagnosticBag diagnostics, bool allowAuto)
+    private static StyleValue? ParseEdges(PropertyDefinition property, AtomList value, DiagnosticBag diagnostics,
+        bool allowAuto)
     {
         if (!Flat(value, diagnostics, out Atom[] atoms) || atoms.Length is < 1 or > 4)
         {
-            return WrongType(diagnostics, value.Span, allowAuto ? "margin" : "padding", "expected one to four lengths",
+            return WrongType(diagnostics, value.Span, property.MossName, "expected one to four lengths",
                 "write one to four CSS-order values");
         }
 
@@ -279,7 +448,8 @@ internal static class StyleValueParser
             return new ColorValue(color.Color);
         }
 
-        if (atom is KeywordAtom keyword && COLOR_KEYWORDS.Contains(keyword.Keyword))
+        // `none` removes the background: no image and the initial (transparent) colour, as in CSS.
+        if (atom is KeywordAtom keyword && (COLOR_KEYWORDS.Contains(keyword.Keyword) || keyword.Keyword == "none"))
         {
             return new KeywordValue(keyword.Keyword);
         }
@@ -290,7 +460,7 @@ internal static class StyleValueParser
         }
 
         return WrongType(diagnostics, atom.Span, "background", atom.Text,
-            "use a colour or `linear-gradient(angle, colour, colour, …)`");
+            "use a colour, `linear-gradient(angle, colour, colour, …)` or `none`");
     }
 
     private static StyleValue? ParseGradient(FunctionAtom function, DiagnosticBag diagnostics)
@@ -325,21 +495,13 @@ internal static class StyleValueParser
                     "write a colour, optionally followed by a stop position");
             }
 
-            if (namedColor is not null)
-            {
-                diagnostics.Report(MossDiagnostics.InvalidValue, argument[0].Span,
-                    "named CSS colours are not supported as gradient stops yet",
-                    "use a colour token or hex/rgb/hsl colour");
-                return null;
-            }
-
             Length? position = argument.Length == 2 ? ReadLength(argument[1], diagnostics) : null;
             if (argument.Length == 2 && position is null)
             {
                 return null;
             }
 
-            stops.Add(new GradientStop(stopColor, position));
+            stops.Add(new GradientStop(stopColor, position) { ColorName = namedColor });
         }
 
         return new LinearGradientValue(new Angle(degrees), stops.ToImmutable());
@@ -351,6 +513,12 @@ internal static class StyleValueParser
         if (TryGetOnly(value, out Atom? only) && only is KeywordAtom { Keyword: "none" })
         {
             return StrokeValue.None;
+        }
+
+        // `border: 0`, the usual CSS spelling of "no border": a zero width alone.
+        if (TryGetOnly(value, out Atom? zero) && zero is NumberAtom { Value: 0, Unit: "" or "px" })
+        {
+            return StrokeValue.Zero;
         }
 
         if (!Flat(value, diagnostics, out Atom[] atoms) || atoms.Length < 2 || atoms.Length > (outline ? 5 : 3))
@@ -378,13 +546,6 @@ internal static class StyleValueParser
             return WrongType(diagnostics, value.Span, name, "missing colour", "add a hex, rgb()/hsl() or named colour");
         }
 
-        if (colorName is not null)
-        {
-            diagnostics.Report(MossDiagnostics.InvalidValue, atoms[index].Span,
-                "named CSS colours are not supported for borders yet", "use a colour token or hex/rgb/hsl colour");
-            return null;
-        }
-
         index++;
         Length? offset = null;
         if (index < atoms.Length)
@@ -409,7 +570,7 @@ internal static class StyleValueParser
             return WrongType(diagnostics, value.Span, name, "extra values", "remove the extra values");
         }
 
-        return new StrokeValue(width.Value, lineStyle, color, offset);
+        return new StrokeValue(width.Value, lineStyle, color, offset) { ColorName = colorName };
     }
 
     private static StyleValue? ParseShadows(AtomList value, DiagnosticBag diagnostics)
@@ -475,6 +636,11 @@ internal static class StyleValueParser
 
     private static StyleValue? ParseTransitions(AtomList value, DiagnosticBag diagnostics)
     {
+        if (TryGetOnly(value, out Atom? only) && only is KeywordAtom { Keyword: "none" })
+        {
+            return new TransitionListValue(ImmutableArray<TransitionItem>.Empty);
+        }
+
         ImmutableArray<TransitionItem>.Builder items = ImmutableArray.CreateBuilder<TransitionItem>();
         foreach (ImmutableArray<Atom> sequence in value.Items)
         {
@@ -556,14 +722,13 @@ internal static class StyleValueParser
             return new KeywordValue(keyword.Keyword);
         }
 
-        if (atom is NumberAtom number && number.IsUnitless && number.Value is >= 100 and <= 900
-            && number.Value % 100 == 0)
+        if (atom is NumberAtom number && IsFontWeight(number))
         {
             return new NumberValue(number.Value);
         }
 
         return WrongType(diagnostics, atom.Span, "font-weight", atom.Text,
-            "use normal, bold or a weight from 100 to 900 in steps of 100");
+            "use normal, bold or a whole number from 1 to 1000");
     }
 
     private static StyleValue? ParseLineHeight(AtomList value, DiagnosticBag diagnostics)
@@ -735,6 +900,12 @@ internal static class StyleValueParser
 
     private static StyleValue? ParseAnimation(AtomList value, DiagnosticBag diagnostics)
     {
+        // `none` alone is CSS's "no animation" (the reduced-motion override), never a keyframes name.
+        if (TryGetOnly(value, out Atom? only) && only is KeywordAtom { Keyword: "none" })
+        {
+            return new KeywordValue("none");
+        }
+
         if (!Flat(value, diagnostics, out Atom[] atoms) || atoms.Length < 2)
         {
             return WrongType(diagnostics, value.Span, "animation", value.Text,
@@ -907,6 +1078,480 @@ internal static class StyleValueParser
         WrongType(diagnostics, atom.Span, "grid track", atom.Text,
             "use non-negative lengths, fr, auto, min-content, max-content, repeat() or minmax()");
         return null;
+    }
+
+    // ------------------------------------------------------------ web-only grammars
+
+    private static bool IsFontWeight(NumberAtom number) => number.IsUnitless && number.Value is >= 1 and <= 1000
+        && number.Value == Math.Floor(number.Value);
+
+    private static StyleValue? ParseInteger(PropertyDefinition property, AtomList value, DiagnosticBag diagnostics)
+    {
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        if (atom is KeywordAtom keyword && property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal))
+        {
+            return new KeywordValue(keyword.Keyword);
+        }
+
+        if (atom is NumberAtom { Unit: "" } number && number.Value == Math.Floor(number.Value)
+            && Math.Abs(number.Value) <= int.MaxValue)
+        {
+            return new NumberValue(number.Value);
+        }
+
+        return WrongType(diagnostics, atom.Span, property, atom.Text, property.Keywords.IsEmpty
+            ? "use a whole number"
+            : "use a whole number or " + string.Join(", ", property.Keywords));
+    }
+
+    private static StyleValue? ParseLengthOrKeyword(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        if (atom is KeywordAtom keyword)
+        {
+            return property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal)
+                ? new KeywordValue(keyword.Keyword)
+                : WrongType(diagnostics, atom.Span, property, atom.Text,
+                    "use a length or one of: " + string.Join(", ", property.Keywords));
+        }
+
+        return ReadLength(atom, diagnostics) is { } length ? new LengthValue(length) : null;
+    }
+
+    private static StyleValue? ParseEdgeColors(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (!Flat(value, diagnostics, out Atom[] atoms))
+        {
+            return null;
+        }
+
+        if (atoms.Length > 4)
+        {
+            return WrongType(diagnostics, value.Span, property, value.Text, "write one to four CSS-order colours");
+        }
+
+        Atom? bad = atoms.FirstOrDefault(atom => !TryReadColor(atom, out _, out _));
+        return bad is null
+            ? new CssTextValue(string.Join(" ", atoms.Select(atom => atom.Text)))
+            : WrongType(diagnostics, bad.Span, "colour", bad.Text,
+                "use a hex colour, rgb()/hsl(), a colour token or a CSS colour name");
+    }
+
+    private static StyleValue? ParseEdgeKeywords(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (!Flat(value, diagnostics, out Atom[] atoms))
+        {
+            return null;
+        }
+
+        if (atoms.Length > 4)
+        {
+            return WrongType(diagnostics, value.Span, property, value.Text,
+                "write one to four CSS-order keywords");
+        }
+
+        Atom? bad = atoms.FirstOrDefault(atom => atom is not KeywordAtom keyword
+            || !property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal));
+        return bad is null
+            ? new CssTextValue(string.Join(" ", atoms.Select(atom => atom.Text)))
+            : WrongType(diagnostics, bad.Span, property, bad.Text,
+                "use one of: " + string.Join(", ", property.Keywords));
+    }
+
+    /// <summary>
+    /// A point, as CSS <c>transform-origin</c> reads it: one value (a length, <c>left</c>, <c>center</c>,
+    /// <c>right</c>, <c>top</c> or <c>bottom</c>); or x then y, where two side keywords may also be written y then
+    /// x; then an optional z length.
+    /// </summary>
+    private static StyleValue? ParsePosition(PropertyDefinition property, AtomList value, DiagnosticBag diagnostics)
+    {
+        const string HELP = "write `x y`, each a length or a side keyword (left, center, right; top, center, " +
+            "bottom), then an optional z length: `transform-origin: 0 0`, `left top`, `50% 100% 4px`";
+        if (!Flat(value, diagnostics, out Atom[] atoms))
+        {
+            return null;
+        }
+
+        if (atoms.Length > 3)
+        {
+            return WrongType(diagnostics, value.Span, property, value.Text, HELP);
+        }
+
+        List<string> parts = new List<string>(atoms.Length);
+        for (int index = 0; index < atoms.Length; index++)
+        {
+            if (atoms[index] is KeywordAtom keyword && index < 2)
+            {
+                bool horizontal = keyword.Keyword is "left" or "right" or "center";
+                bool vertical = keyword.Keyword is "top" or "bottom" or "center";
+                Atom? other = atoms.Length > 1 ? atoms[1 - index] : null;
+                // Alone, any side; beside a length, the side of its own axis; beside a keyword, the other axis.
+                bool fits = other switch
+                {
+                    null => horizontal || vertical,
+                    KeywordAtom pair => horizontal && pair.Keyword is "top" or "bottom" or "center"
+                        || vertical && pair.Keyword is "left" or "right" or "center",
+                    _ => index == 0 ? horizontal : vertical,
+                };
+                if (!fits)
+                {
+                    return WrongType(diagnostics, keyword.Span, property, keyword.Keyword, HELP);
+                }
+
+                parts.Add(keyword.Keyword);
+                continue;
+            }
+
+            Length? length = ReadLength(atoms[index], diagnostics);
+            if (length is null)
+            {
+                return null;
+            }
+
+            if (Problem(length.Value, negative: true, percent: index < 2) is { } problem)
+            {
+                return WrongType(diagnostics, atoms[index].Span, property, atoms[index].Text,
+                    $"a browser would drop this declaration: {problem}");
+            }
+
+            parts.Add(length.Value.ToCss());
+        }
+
+        return new CssTextValue(string.Join(" ", parts));
+    }
+
+    /// <summary>
+    /// The <c>flex</c> shorthand as CSS reads it: <c>none</c>, <c>auto</c>, or <c>grow [shrink] [basis]</c>, or a
+    /// basis alone. A plain <c>0</c> after two numbers is the basis (<c>flex: 1 1 0</c>); elsewhere the basis has
+    /// a unit, <c>auto</c> or a content keyword. The parts are emitted as written.
+    /// </summary>
+    private static StyleValue? ParseFlex(AtomList value, DiagnosticBag diagnostics)
+    {
+        const string HELP = "write `none`, `auto`, or `grow [shrink] [basis]`: `flex: 1`, `flex: 0 0 150px`, " +
+            "`flex: 1 1 auto`";
+        if (!Flat(value, diagnostics, out Atom[] atoms))
+        {
+            return null;
+        }
+
+        if (atoms.Length > 3)
+        {
+            return WrongType(diagnostics, value.Span, "`flex`", value.Text, HELP);
+        }
+
+        if (atoms is [KeywordAtom { Keyword: "none" or "auto" } whole])
+        {
+            return new CssTextValue(whole.Keyword);
+        }
+
+        int numbers = atoms.TakeWhile(atom => atom is NumberAtom { Unit: "", Value: >= 0 }).Count();
+        bool zeroBasis = numbers == 3;
+        if (zeroBasis)
+        {
+            // `1 1 0`: the third plain number can only be the basis, and only zero has no unit.
+            if (atoms[2] is not NumberAtom { Value: 0 })
+            {
+                return WrongType(diagnostics, atoms[2].Span, "`flex`", atoms[2].Text,
+                    "the third value is the basis: a length, a percentage, `auto` or `0`");
+            }
+
+            numbers = 2;
+        }
+
+        if (numbers > 2 || atoms.Length - numbers > 1 || numbers == 0 && atoms.Length != 1)
+        {
+            return WrongType(diagnostics, value.Span, "`flex`", value.Text, HELP);
+        }
+
+        if (atoms.Length > numbers && !zeroBasis)
+        {
+            Atom basis = atoms[^1];
+            bool keyword = basis is KeywordAtom { Keyword: "auto" or "content" or "max-content" or "min-content"
+                or "fit-content" };
+            if (!keyword)
+            {
+                Length? length = ReadLength(basis, diagnostics);
+                if (length is null)
+                {
+                    return null;
+                }
+
+                if (basis is NumberAtom { IsUnitless: true }
+                    || Problem(length.Value, negative: false, percent: true) is not null)
+                {
+                    return WrongType(diagnostics, basis.Span, "`flex`", basis.Text,
+                        "the basis is a non-negative length with a unit, a percentage, or `auto`");
+                }
+            }
+        }
+
+        return new CssTextValue(string.Join(" ", atoms.Select(atom => atom.Text)));
+    }
+
+    /// <summary>
+    /// The <c>font</c> shorthand in its MOSS form, <c>[style] [weight] size [line-height] family, family…</c>,
+    /// emitted as CSS <c>[style] [weight] size[/line-height] families</c>. CSS's slash would be a MOSS division.
+    /// Any part may be a run-time value; one that follows the size is the line height unless it is the last value
+    /// before the first comma, where a family is required.
+    /// </summary>
+    private static StyleValue? ParseFont(AtomList value, DiagnosticBag diagnostics)
+    {
+        const string HELP = "write `[style] [weight] size [line-height] family, family…`, for example " +
+            "`font: italic 600 13px 1.4 Inter, sans-serif`; the line height follows the size after a space " +
+            "(in MOSS `/` divides)";
+        ImmutableArray<Atom> head = value.Items[0];
+        List<string> parts = new List<string>();
+        int index = 0;
+        if (head[index] is KeywordAtom { Keyword: "normal" or "italic" or "oblique" } style && head.Length > 1)
+        {
+            parts.Add(style.Keyword);
+            index++;
+        }
+
+        if (index < head.Length - 1 && (head[index] is KeywordAtom { Keyword: "normal" or "bold" or "bolder"
+                or "lighter" } || head[index] is NumberAtom weight && IsFontWeight(weight)))
+        {
+            parts.Add(head[index].Text);
+            index++;
+        }
+
+        if (index >= head.Length - 1)
+        {
+            return WrongType(diagnostics, value.Span, "`font`", value.Text, HELP);
+        }
+
+        string size;
+        if (head[index] is RawAtom rawSize)
+        {
+            size = rawSize.Css;
+        }
+        else if (head[index] is NumberAtom { IsUnitless: false })
+        {
+            Length? length = ReadLength(head[index], diagnostics);
+            if (length is null)
+            {
+                return null;
+            }
+
+            if (Problem(length.Value, negative: false, percent: true) is { } problem)
+            {
+                return WrongType(diagnostics, head[index].Span, "font size", head[index].Text,
+                    $"a browser would drop this declaration: {problem}");
+            }
+
+            size = length.Value.ToCss();
+        }
+        else
+        {
+            return WrongType(diagnostics, head[index].Span, "font size", head[index].Text, HELP);
+        }
+
+        index++;
+        if (index < head.Length - 1 && head[index] is RawAtom rawLineHeight)
+        {
+            size += "/" + rawLineHeight.Css;
+            index++;
+        }
+        else if (head[index] is NumberAtom lineHeight)
+        {
+            LengthUnit unit = LengthUnit.Px;
+            bool valid = lineHeight.Value >= 0 && (lineHeight.IsUnitless
+                || Length.TryParseUnit(lineHeight.Unit, out unit) && unit != LengthUnit.Fr);
+            if (!valid || index >= head.Length - 1)
+            {
+                return WrongType(diagnostics, lineHeight.Span, "`font`", lineHeight.Text, valid
+                    ? "a font family must follow the line height"
+                    : "the line height is a non-negative number or length");
+            }
+
+            size += "/" + (lineHeight.IsUnitless ? CssNumber.Format(lineHeight.Value)
+                : new Length(lineHeight.Value, unit).ToCss());
+            index++;
+        }
+
+        parts.Add(size);
+        List<string> families = new List<string>(value.Items.Length);
+        foreach (ImmutableArray<Atom> sequence in value.Items.Skip(1).Prepend(head.RemoveRange(0, index)))
+        {
+            if (sequence.Length == 1 && sequence[0] is RawAtom rawFamily)
+            {
+                families.Add(rawFamily.Css);
+                continue;
+            }
+
+            if (sequence.Length == 0 || sequence.Any(atom => atom is not (StringAtom or KeywordAtom)))
+            {
+                return WrongType(diagnostics, value.Span, "`font`", value.Text, HELP);
+            }
+
+            string family = sequence.Length == 1 && sequence[0] is StringAtom text
+                ? text.Value
+                : string.Join(" ", sequence.Select(atom => atom.Text));
+            families.Add(new FontFamilyValue(ImmutableArray.Create(family)).ToCss());
+        }
+
+        string css = string.Join(" ", parts) + " " + string.Join(", ", families);
+        return value.ContainsRaw ? new RawCssValue(css) : new CssTextValue(css);
+    }
+
+    private static StyleValue? ParseKeywordSet(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        string help = "use " + string.Join(", ", property.Keywords) + " alone, or at most one of each of: "
+            + string.Join("; ", property.KeywordGroups.Select(group => string.Join(" | ", group)));
+        if (!Flat(value, diagnostics, out Atom[] atoms))
+        {
+            return null;
+        }
+
+        if (atoms.Any(atom => atom is not KeywordAtom))
+        {
+            return WrongType(diagnostics, value.Span, property, value.Text, help);
+        }
+
+        string[] keywords = atoms.Select(atom => atom.Text).ToArray();
+        if (keywords.Length == 1 && property.Keywords.Contains(keywords[0], StringComparer.Ordinal))
+        {
+            return new KeywordValue(keywords[0]);
+        }
+
+        // Canonical order: the registry's group order, so that two spellings of one set share their CSS.
+        List<string> ordered = new List<string>(keywords.Length);
+        foreach (ImmutableArray<string> group in property.KeywordGroups)
+        {
+            string[] chosen = keywords.Where(keyword => group.Contains(keyword, StringComparer.Ordinal)).ToArray();
+            if (chosen.Length > 1)
+            {
+                return WrongType(diagnostics, value.Span, property, value.Text, help);
+            }
+
+            ordered.AddRange(chosen);
+        }
+
+        return ordered.Count == keywords.Length
+            ? new CssTextValue(string.Join(" ", ordered))
+            : WrongType(diagnostics, value.Span, property, value.Text, help);
+    }
+
+    private static StyleValue? ParseStringOrKeyword(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        return atom switch
+        {
+            StringAtom text => new CssTextValue(text.Text),
+            KeywordAtom keyword when property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal) =>
+                new KeywordValue(keyword.Keyword),
+            _ => WrongType(diagnostics, atom.Span, property, atom.Text,
+                "use a quoted string or one of: " + string.Join(", ", property.Keywords)),
+        };
+    }
+
+    private static StyleValue? ParsePositiveInteger(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        return atom switch
+        {
+            KeywordAtom keyword when property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal) =>
+                new KeywordValue(keyword.Keyword),
+            NumberAtom { Unit: "", Value: >= 1 } number when number.Value == Math.Floor(number.Value)
+                && number.Value <= int.MaxValue => new NumberValue(number.Value),
+            _ => WrongType(diagnostics, atom.Span, property, atom.Text,
+                "use a whole number from 1, or " + string.Join(", ", property.Keywords)),
+        };
+    }
+
+    private static StyleValue? ParsePercentageOrKeyword(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        return atom switch
+        {
+            KeywordAtom keyword when property.Keywords.Contains(keyword.Keyword, StringComparer.Ordinal) =>
+                new KeywordValue(keyword.Keyword),
+            NumberAtom { Unit: "%", Value: >= 0 } number => new LengthValue(new Length(number.Value,
+                LengthUnit.Percent)),
+            _ => WrongType(diagnostics, atom.Span, property, atom.Text,
+                "use a percentage that is not negative, or one of: " + string.Join(", ", property.Keywords)),
+        };
+    }
+
+    /// <summary>
+    /// <c>auto</c>, or <c>rect(top right bottom left)</c>: four lengths, space-separated as hand-written sheets
+    /// write it (<c>rect(0 0 0 0)</c>) or comma-separated, emitted space-separated. CSS takes no percentage there;
+    /// a side may be negative.
+    /// </summary>
+    private static StyleValue? ParseClipRect(PropertyDefinition property, AtomList value, DiagnosticBag diagnostics)
+    {
+        const string HELP = "write `auto` or `rect(top right bottom left)` with four lengths, such as `rect(0 0 0 0)`";
+        if (!Single(value, diagnostics, out Atom? atom))
+        {
+            return null;
+        }
+
+        if (atom is KeywordAtom { Keyword: "auto" })
+        {
+            return new KeywordValue("auto");
+        }
+
+        if (atom is not FunctionAtom { Name: "rect" } rect)
+        {
+            return WrongType(diagnostics, atom.Span, property, atom.Text, HELP);
+        }
+
+        Atom[] sides = rect.Arguments.Length == 1
+            ? rect.Arguments[0].ToArray()
+            : rect.Arguments.All(argument => argument.Length == 1)
+                ? rect.Arguments.Select(argument => argument[0]).ToArray()
+                : Array.Empty<Atom>();
+        if (sides.Length != 4)
+        {
+            return WrongType(diagnostics, rect.Span, property, rect.Text, HELP);
+        }
+
+        List<string> lengths = new List<string>(4);
+        foreach (Atom side in sides)
+        {
+            Length? length = ReadLength(side, diagnostics);
+            if (length is null)
+            {
+                return null;
+            }
+
+            if (Problem(length.Value, negative: true, percent: false) is { } problem)
+            {
+                return WrongType(diagnostics, side.Span, property, side.Text,
+                    $"a browser would drop this declaration: {problem}");
+            }
+
+            lengths.Add(length.Value.ToCss());
+        }
+
+        return new CssTextValue($"rect({string.Join(" ", lengths)})");
     }
 
     private static Length? ReadLength(Atom atom, DiagnosticBag diagnostics, bool allowAuto = false)

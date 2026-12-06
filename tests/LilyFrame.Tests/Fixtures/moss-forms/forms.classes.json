@@ -1,0 +1,41 @@
+{
+  "bodies": {
+    "plain": "lfm-app-ea6740",
+    "slim-busy": "lfm-app-ea6740 lfm-app-slim-667624 lfm-app-busy-1e61dc",
+    "dragging": "lfm-app-ea6740 lfm-app-dragging-0cd0aa"
+  },
+  "elements": {
+    "top": "lf-6ee4d30a7f80 lf-ac5e57183630",
+    "pill-plain": "lf-54f6849b5e84 lf-09aed6109213 lf-55d32728cd83 lf-54d7faf76ff2 lf-6d5fa74beeac lf-9a3ed13a30c9 lf-480a8d98bce8 lf-cf04e65495c7 lf-0d1c078cfb16",
+    "pill-live": "lf-54f6849b5e84 lf-09aed6109213 lf-55d32728cd83 lf-54d7faf76ff2 lf-6d5fa74beeac lf-9a3ed13a30c9 lf-480a8d98bce8 lf-cf04e65495c7 lf-bebe452821f6 lf-34d1501e3d62 lf-23d78e3be5bc",
+    "dot": "lf-ace634a76866 lf-8018792788df lf-aa43e3c0c4b5 lf-f2ff4478ece9 lf-fe18efb3ca30 lf-478df7522f4c lf-e8a5c1228f4d lf-22a938029cca lf-ddedf2d6b4f6",
+    "pane-focused": "lfm-pane-5bba04 lf-6ee4d30a7f80 lf-c294e0c31bb7 lf-8c160d3f01ae lf-5f2a8cd65b8d lf-40b73ff98d11 lf-ba29587e8228 lf-1a933ff50ecd lf-a3ff20668bba lf-de2ff8ca0f5c lf-a7e14b1b653f lf-e9dfa5d9c324 lf-120e675724ab lfm-pane-focused-a9c091 lf-dbdada5c6749 lf-32510ae43cb6",
+    "tint-1": "lf-11d112738b83 lf-de165d349c0a lf-406f8efddf47 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-f8fc0c9653d1 lf-346c4faf93a5",
+    "row-1": "lfm-row-d3ef2a lf-6ee4d30a7f80 lf-2aa307a94aa2 lf-5ae625841a6f lf-4d8916795966 lf-b599a4b44494 lf-80deb52b0612 lf-163ee42940fe lf-f3b848db382f lf-6ae6de1fc9df lf-672848171153 lf-72d45526219c lf-88ced78697ac",
+    "label-1": "lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-9a3ed13a30c9 lf-261a5ded353f lf-3e55e61543a8 lf-e29e02a7abeb",
+    "row-2": "lfm-row-d3ef2a lf-6ee4d30a7f80 lf-2aa307a94aa2 lf-5ae625841a6f lf-4d8916795966 lf-b599a4b44494 lf-80deb52b0612 lf-163ee42940fe lf-f3b848db382f",
+    "label-2": "lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-9a3ed13a30c9 lf-261a5ded353f lf-3e55e61543a8 lf-e29e02a7abeb",
+    "pane-other": "lfm-pane-5bba04 lf-6ee4d30a7f80 lf-c294e0c31bb7 lf-8c160d3f01ae lf-5f2a8cd65b8d lf-40b73ff98d11 lf-ba29587e8228 lf-1a933ff50ecd lf-a3ff20668bba lf-de2ff8ca0f5c lf-a7e14b1b653f lf-e9dfa5d9c324 lf-120e675724ab",
+    "tint-2": "lf-11d112738b83 lf-de165d349c0a lf-406f8efddf47 lf-7098897f9a64 lf-5656e9cd4dc9 lf-4658c4841958 lf-f8fc0c9653d1 lf-346c4faf93a5",
+    "row-3": "lfm-row-d3ef2a lf-6ee4d30a7f80 lf-2aa307a94aa2 lf-5ae625841a6f lf-4d8916795966 lf-b599a4b44494 lf-80deb52b0612 lf-163ee42940fe lf-f3b848db382f lf-6ae6de1fc9df lf-672848171153 lf-72d45526219c lf-88ced78697ac",
+    "label-3": "lf-2edc649320cf lf-5f2a8cd65b8d lf-de2ff8ca0f5c lf-9a3ed13a30c9 lf-261a5ded353f lf-3e55e61543a8 lf-e29e02a7abeb",
+    "seg": "lf-6ee4d30a7f80 lf-56d47dd35030 lf-ba29587e8228 lf-4429b81a95fe lf-de2ff8ca0f5c lf-120e675724ab",
+    "seg-1": "lf-49d22801ca07 lf-ed809635b6e5 lf-157dbf6b9bd6 lf-80deb52b0612 lf-54d7faf76ff2 lf-6d5fa74beeac lf-bcab4d49d0a8 lf-5c0a899345ff lf-cf04e65495c7 lf-f79bc2a88e9b lf-34d1501e3d62 lf-23d78e3be5bc",
+    "seg-2": "lf-49d22801ca07 lf-ed809635b6e5 lf-157dbf6b9bd6 lf-80deb52b0612 lf-54d7faf76ff2 lf-6d5fa74beeac lf-bcab4d49d0a8 lf-5c0a899345ff lf-cf04e65495c7 lf-f79bc2a88e9b lf-0ab2d062673b lf-c71a5efd26f1 lf-3062f2114378 lf-4700096549e0",
+    "seg-3": "lf-49d22801ca07 lf-ed809635b6e5 lf-157dbf6b9bd6 lf-80deb52b0612 lf-54d7faf76ff2 lf-6d5fa74beeac lf-bcab4d49d0a8 lf-5c0a899345ff lf-cf04e65495c7 lf-f79bc2a88e9b lf-0ab2d062673b lf-c71a5efd26f1 lf-3062f2114378 lf-4700096549e0",
+    "spark": "lf-6ee4d30a7f80 lf-b0ef56308146 lf-fe80c28d6901",
+    "bar-1": "lf-2edc649320cf lf-47307d286505 lf-bb1976076bb3 lf-6688f9e4eb52 lf-a13c7022b6f2 lf-ed010050a1f1 lf-82d63d281095 lf-c12343982b20",
+    "bar-2": "lf-2edc649320cf lf-47307d286505 lf-bb1976076bb3 lf-6688f9e4eb52 lf-a13c7022b6f2 lf-ed010050a1f1 lf-82d63d281095 lf-c12343982b20",
+    "bar-3": "lf-2edc649320cf lf-47307d286505 lf-bb1976076bb3 lf-6688f9e4eb52 lf-a13c7022b6f2 lf-ed010050a1f1 lf-82d63d281095 lf-c12343982b20",
+    "text-1": "lf-7366ef0f5e14 lf-40b73ff98d11 lf-ba29587e8228 lf-88a08215f099 lf-fe14a6021ae6 lf-1579dda4aae3 lf-89664938482b lf-9eb8311bee75 lf-8ff24896bf4f lf-88a0a3aa9485 lf-81d71fe238e7 lf-e6821c06604a lf-e9dfa5d9c324 lf-120e675724ab lf-c8e3df95ee69 lf-5a2f6903821e lf-df38c02b5cc1 lf-1e54b8593685",
+    "text-2": "lf-7366ef0f5e14 lf-40b73ff98d11 lf-ba29587e8228 lf-88a08215f099 lf-fe14a6021ae6 lf-1579dda4aae3 lf-89664938482b lf-9eb8311bee75 lf-8ff24896bf4f lf-88a0a3aa9485 lf-81d71fe238e7 lf-e6821c06604a lf-e9dfa5d9c324 lf-120e675724ab lf-c8e3df95ee69 lf-5a2f6903821e lf-df38c02b5cc1 lf-1e54b8593685",
+    "gutter-1": "lf-cbd2770f2f07 lf-0427c1467c74 lf-0526f4f72f56 lf-a7e14b1b653f lf-9d81c5782b66 lf-56f79344a999 lf-086a396ef393 lf-ee21e45fe718 lf-630369916a17 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-0e1a7e57280b lf-e1735abc04b3",
+    "gutter-2": "lf-cbd2770f2f07 lf-0427c1467c74 lf-0526f4f72f56 lf-a7e14b1b653f lf-9d81c5782b66 lf-56f79344a999 lf-086a396ef393 lf-ee21e45fe718 lf-630369916a17 lf-e1a14326de3b lf-07b8f4578038 lf-8776ad40149a lf-ba60c2edeb89 lf-2f2b90b010a3 lf-93f97b0c590f lf-cae69c770d3e lf-0e1a7e57280b lf-e1735abc04b3 lf-199d9479ebaf",
+    "lang": "lf-a7e14b1b653f",
+    "menu-open": "lf-6914aad98fdc lf-bc3c783f260c lf-40b73ff98d11 lf-ba29587e8228 lf-b6d5e2596741 lf-7098897f9a64 lf-560a5316942c lf-4658c4841958 lf-c428de3df66a lf-b4b4d914f44f lf-e9dfa5d9c324 lf-120e675724ab",
+    "menu-hidden": "lf-6914aad98fdc lf-bc3c783f260c lf-40b73ff98d11 lf-ba29587e8228 lf-b6d5e2596741 lf-7098897f9a64 lf-560a5316942c lf-4658c4841958 lf-c428de3df66a lf-b4b4d914f44f lf-e9dfa5d9c324 lf-120e675724ab",
+    "scroller": "lf-a54524fc23e4 lf-18d66e8e6654 lf-367084b009d0",
+    "tall": "lf-6c23760dce40 lf-9e3d9daaf801",
+    "key": "lf-874c2fd783a6 lf-09aed6109213 lf-ba29587e8228 lf-8afc52faf9aa lf-dcf259def402 lf-6d5fa74beeac lf-ea00558a7734 lf-480a8d98bce8 lf-120e675724ab lf-cf04e65495c7 lf-a98dd8a0a130"
+  }
+}

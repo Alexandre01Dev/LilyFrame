@@ -1,0 +1,1078 @@
+/// Tests of hardware.flet. The expected texts and figures are tools/scalpel-hardware.cjs's own, computed by running it
+/// on the same values (a helper script outside the repository), so that the port says exactly what v1 said.
+include hardware as hw;
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+/// A nullable number as a test says it.
+fun showF(v: Float?): String {
+    if (v == null) { return "null"; }
+    const known: Float = v;
+    return str(known);
+}
+
+fun showN(v: Int?): String {
+    if (v == null) { return "null"; }
+    const known: Int = v;
+    return str(known);
+}
+
+fun showS(v: String?): String {
+    if (v == null) { return "null"; }
+    const known: String = v;
+    return "'" + known + "'";
+}
+
+/// Two nullable numbers equal (both null, or the same number).
+fun eqf(got: Float?, want: Float?) {
+    var same = false;
+    if (got == null || want == null) { same = got == null && want == null; } else {
+        const a: Float = got;
+        const b: Float = want;
+        same = a == b;
+    }
+    assert(same, "got " + showF(got) + ", expected " + showF(want));
+}
+
+fun eqn(got: Int?, want: Int?) {
+    var same = false;
+    if (got == null || want == null) { same = got == null && want == null; } else {
+        const a: Int = got;
+        const b: Int = want;
+        same = a == b;
+    }
+    assert(same, "got " + showN(got) + ", expected " + showN(want));
+}
+
+fun eqs(got: String?, want: String?) {
+    var same = false;
+    if (got == null || want == null) { same = got == null && want == null; } else {
+        const a: String = got;
+        const b: String = want;
+        same = a == b;
+    }
+    assert(same, "got " + showS(got) + ", expected " + showS(want));
+}
+
+/// NaN, made from infinities (a literal has none, and a division by zero fails).
+fun nan(): Float {
+    var big = 1.0;
+    for (i in 0..400) { big = big * 10.0; }
+    return big - big;
+}
+
+/// A process's CPU, from its hardware if it has some.
+fun cpuOf(h: hw.Hardware?): Float? {
+    if (h == null) { return null; }
+    const known: hw.Hardware = h;
+    return known.cpu;
+}
+
+fun testJsRoundRoundsHalvesUp() {
+    eqi(hw.jsRound(2.5), 3);
+    eqi(hw.jsRound(-2.5), -2);
+    eqi(hw.jsRound(-2.6), -3);
+    eqi(hw.jsRound(0.49), 0);
+    eqi(hw.jsRound(-0.5), 0);
+    eqi(hw.jsRound(1234.5), 1235);
+}
+
+/// No process's counters.
+fun noCounters(): List<hw.Counters> {
+    const none: List<hw.Counters> = [];
+    return none;
+}
+
+fun testLeftToWaitIsWhatRemainsOfTheLeastPause() {
+    const before = hw.readingOf(10000, noCounters());
+    eqi(hw.leftToWait(before, 10000), 1000);
+    eqi(hw.leftToWait(before, 10400), 600);
+    eqi(hw.leftToWait(before, 11000), 0);
+    eqi(hw.leftToWait(before, 15000), 0);
+    eqi(hw.leftToWait(before, 10200, 500), 300);
+    eqi(hw.leftToWait(before, 9000, 0), 1000);
+}
+
+fun testReadingOfHasNoGpuState() {
+    const r = hw.readingOf(42, [hw.Counters(pid: 1, cpuNs: 5, threads: null, diskRead: null, diskWritten: null, gpuNs: null)]);
+    eqi(r.at, 42);
+    eqi(r.counters.length, 1);
+    eqf(r.gpuBusy, null);
+    eqf(r.gpuInUse, null);
+}
+
+fun testSampleHardwareCarriesTheMachine() {
+    const r = hw.rates(hw.readingOf(0, noCounters()), hw.readingOf(2000, noCounters()));
+    const m = hw.MachineInfo(cpu: "x", cores: 2, performance: null, efficiency: null, memory: null, gpu: null, gpuCores: null);
+    const own = hw.sampleHardware(r, m);
+    eqf(own.seconds, 2.0);
+    eqi(r.byPid.length, 0);
+    const known = own.machine;
+    assert(known != null, "the machine is kept");
+    if (known != null) {
+        const k: hw.MachineInfo = known;
+        eqs(k.cpu, "x");
+    }
+}
+
+fun testFormatSaysEachMeasureInItsUnit() {
+    eq(hw.format("memory", 0.0), "0.0");
+    eq(hw.format("memory", 1.0), "0.0");
+    eq(hw.format("memory", 1023.0), "0.0");
+    eq(hw.format("memory", 41943.04), "0.0");
+    eq(hw.format("memory", 52428.8), "0.1");
+    eq(hw.format("memory", 52428.7), "0.0");
+    eq(hw.format("memory", 524288.0), "0.5");
+    eq(hw.format("memory", 1048576.0), "1.0");
+    eq(hw.format("memory", 1572864.0), "1.5");
+    eq(hw.format("memory", 123456789.0), "117.7");
+    eq(hw.format("memory", 5000000000.0), "4768.4");
+    eq(hw.format("memory", 104805171.2), "100.0");
+    eq(hw.format("memory", -2097152.0), "-2.0");
+    eq(hw.format("memory", -1.0), "-0.0");
+    eq(hw.format("memory", 1000000000000.0), "953674.3");
+    eq(hw.format("vram", 0.0), "0.0");
+    eq(hw.format("vram", 52428.8), "0.1");
+    eq(hw.format("vram", 1048576.0), "1.0");
+    eq(hw.format("vram", 268435456.0), "256.0");
+    eq(hw.format("vram", 3221225472.0), "3072.0");
+    eq(hw.format("vram", -524288.0), "-0.5");
+    eq(hw.format("cpu", 0.0), "0.0%");
+    eq(hw.format("cpu", 0.0004), "0.0%");
+    eq(hw.format("cpu", 0.0005), "0.1%");
+    eq(hw.format("cpu", 0.00049), "0.0%");
+    eq(hw.format("cpu", 0.00051), "0.1%");
+    eq(hw.format("cpu", 0.12345), "12.3%");
+    eq(hw.format("cpu", 0.1235), "12.3%");
+    eq(hw.format("cpu", 0.99949), "99.9%");
+    eq(hw.format("cpu", 1.0), "100.0%");
+    eq(hw.format("cpu", 3.456), "345.6%");
+    eq(hw.format("cpu", 12.75), "1275.0%");
+    eq(hw.format("cpu", -0.5), "-50.0%");
+    eq(hw.format("cpu", -0.0004), "-0.0%");
+    eq(hw.format("gpu", 0.0), "0.0%");
+    eq(hw.format("gpu", 0.0001), "0.0%");
+    eq(hw.format("gpu", 0.0005), "0.1%");
+    eq(hw.format("gpu", 0.25), "25.0%");
+    eq(hw.format("gpu", 0.3333333), "33.3%");
+    eq(hw.format("gpu", 1.0), "100.0%");
+    eq(hw.format("gpu", -0.02), "-2.0%");
+    eq(hw.format("energy", 0.0), "0 mW");
+    eq(hw.format("energy", 0.0004), "0 mW");
+    eq(hw.format("energy", 0.0005), "1 mW");
+    eq(hw.format("energy", 0.0015), "2 mW");
+    eq(hw.format("energy", 0.0025), "3 mW");
+    eq(hw.format("energy", 0.5), "500 mW");
+    eq(hw.format("energy", 0.9994), "999 mW");
+    eq(hw.format("energy", 0.9995), "1000 mW");
+    eq(hw.format("energy", 0.99951), "1000 mW");
+    eq(hw.format("energy", 1.0), "1.00 W");
+    eq(hw.format("energy", 1.005), "1.00 W");
+    eq(hw.format("energy", 1.015), "1.01 W");
+    eq(hw.format("energy", 12.3456), "12.35 W");
+    eq(hw.format("energy", 250.0), "250.00 W");
+    eq(hw.format("energy", -0.3), "-300 mW");
+    eq(hw.format("energy", -0.0005), "0 mW");
+    eq(hw.format("energy", -0.0025), "-2 mW");
+    eq(hw.format("energy", -2.0), "-2000 mW");
+    eq(hw.format("disk", 0.0), "0 B/s");
+    eq(hw.format("disk", 0.4), "0 B/s");
+    eq(hw.format("disk", 0.5), "1 B/s");
+    eq(hw.format("disk", 1.5), "2 B/s");
+    eq(hw.format("disk", 2.5), "3 B/s");
+    eq(hw.format("disk", 1023.0), "1023 B/s");
+    eq(hw.format("disk", 1023.5), "1024 B/s");
+    eq(hw.format("disk", 1023.6), "1024 B/s");
+    eq(hw.format("disk", 1024.0), "1.0 KB/s");
+    eq(hw.format("disk", 1536.0), "1.5 KB/s");
+    eq(hw.format("disk", 1048575.0), "1024.0 KB/s");
+    eq(hw.format("disk", 1048576.0), "1.0 MB/s");
+    eq(hw.format("disk", 2359296.0), "2.3 MB/s");
+    eq(hw.format("disk", 5000000000.0), "4768.4 MB/s");
+    eq(hw.format("disk", -10.0), "-10 B/s");
+    eq(hw.format("disk", -0.5), "0 B/s");
+    eq(hw.format("network", 0.0), "0 B/s");
+    eq(hw.format("network", 0.49), "0 B/s");
+    eq(hw.format("network", 0.5), "1 B/s");
+    eq(hw.format("network", 100.0), "100 B/s");
+    eq(hw.format("network", 2047.95), "2.0 KB/s");
+    eq(hw.format("network", 10538188.8), "10.1 MB/s");
+    eq(hw.format("network", -2000.0), "-2000 B/s");
+    eq(hw.format("threads", 0.0), "0");
+    eq(hw.format("threads", 0.4), "0");
+    eq(hw.format("threads", 0.5), "1");
+    eq(hw.format("threads", 1.5), "2");
+    eq(hw.format("threads", 2.5), "3");
+    eq(hw.format("threads", 37.0), "37");
+    eq(hw.format("threads", 1234.0), "1234");
+    eq(hw.format("threads", -3.0), "-3");
+    eq(hw.format("threads", -0.5), "0");
+    eq(hw.format("threads", -0.6), "-1");
+    eq(hw.format("threads", -2.5), "-2");
+    eq(hw.format("other", 0.0), "0");
+    eq(hw.format("other", 1.5), "1.5");
+    eq(hw.format("other", 2.0), "2");
+    eq(hw.format("other", -3.0), "-3");
+    eq(hw.format("other", 0.25), "0.25");
+    eq(hw.format("other", 123456.0), "123456");
+}
+
+fun testFormatSaysAMissingValueAsADash() {
+    eq(hw.format("memory", null), "–");
+    eq(hw.format("vram", null), "–");
+    eq(hw.format("cpu", null), "–");
+    eq(hw.format("gpu", null), "–");
+    eq(hw.format("energy", null), "–");
+    eq(hw.format("disk", null), "–");
+    eq(hw.format("network", null), "–");
+    eq(hw.format("threads", null), "–");
+    eq(hw.format("other", null), "–");
+    eq(hw.format("cpu", nan()), "–");
+}
+
+fun testFormatDeltaSaysTheSignOrNothingWorthSaying() {
+    eq(hw.formatDelta("memory", 0.0), "·");
+    eq(hw.formatDelta("memory", 1.0), "·");
+    eq(hw.formatDelta("memory", 1023.0), "·");
+    eq(hw.formatDelta("memory", 41943.04), "·");
+    eq(hw.formatDelta("memory", 52428.8), "+0.1");
+    eq(hw.formatDelta("memory", 52428.7), "·");
+    eq(hw.formatDelta("memory", 524288.0), "+0.5");
+    eq(hw.formatDelta("memory", 1048576.0), "+1.0");
+    eq(hw.formatDelta("memory", 1572864.0), "+1.5");
+    eq(hw.formatDelta("memory", 123456789.0), "+117.7");
+    eq(hw.formatDelta("memory", 5000000000.0), "+4768.4");
+    eq(hw.formatDelta("memory", 104805171.2), "+100.0");
+    eq(hw.formatDelta("memory", -2097152.0), "−2.0");
+    eq(hw.formatDelta("memory", -1.0), "·");
+    eq(hw.formatDelta("memory", 1000000000000.0), "+953674.3");
+    eq(hw.formatDelta("memory", -1023.0), "·");
+    eq(hw.formatDelta("memory", -41943.04), "·");
+    eq(hw.formatDelta("memory", -52428.8), "−0.1");
+    eq(hw.formatDelta("memory", -52428.7), "·");
+    eq(hw.formatDelta("memory", -524288.0), "−0.5");
+    eq(hw.formatDelta("memory", -1048576.0), "−1.0");
+    eq(hw.formatDelta("memory", -1572864.0), "−1.5");
+    eq(hw.formatDelta("memory", -123456789.0), "−117.7");
+    eq(hw.formatDelta("memory", -5000000000.0), "−4768.4");
+    eq(hw.formatDelta("memory", -104805171.2), "−100.0");
+    eq(hw.formatDelta("memory", 2097152.0), "+2.0");
+    eq(hw.formatDelta("memory", -1000000000000.0), "−953674.3");
+    eq(hw.formatDelta("vram", 0.0), "·");
+    eq(hw.formatDelta("vram", 52428.8), "+0.1");
+    eq(hw.formatDelta("vram", 1048576.0), "+1.0");
+    eq(hw.formatDelta("vram", 268435456.0), "+256.0");
+    eq(hw.formatDelta("vram", 3221225472.0), "+3072.0");
+    eq(hw.formatDelta("vram", -524288.0), "−0.5");
+    eq(hw.formatDelta("vram", -52428.8), "−0.1");
+    eq(hw.formatDelta("vram", -1048576.0), "−1.0");
+    eq(hw.formatDelta("vram", -268435456.0), "−256.0");
+    eq(hw.formatDelta("vram", -3221225472.0), "−3072.0");
+    eq(hw.formatDelta("vram", 524288.0), "+0.5");
+    eq(hw.formatDelta("cpu", 0.0), "·");
+    eq(hw.formatDelta("cpu", 0.0004), "·");
+    eq(hw.formatDelta("cpu", 0.0005), "+0.1%");
+    eq(hw.formatDelta("cpu", 0.00049), "·");
+    eq(hw.formatDelta("cpu", 0.00051), "+0.1%");
+    eq(hw.formatDelta("cpu", 0.12345), "+12.3%");
+    eq(hw.formatDelta("cpu", 0.1235), "+12.3%");
+    eq(hw.formatDelta("cpu", 0.99949), "+99.9%");
+    eq(hw.formatDelta("cpu", 1.0), "+100.0%");
+    eq(hw.formatDelta("cpu", 3.456), "+345.6%");
+    eq(hw.formatDelta("cpu", 12.75), "+1275.0%");
+    eq(hw.formatDelta("cpu", -0.5), "−50.0%");
+    eq(hw.formatDelta("cpu", -0.0004), "·");
+    eq(hw.formatDelta("cpu", -0.0005), "−0.1%");
+    eq(hw.formatDelta("cpu", -0.00049), "·");
+    eq(hw.formatDelta("cpu", -0.00051), "−0.1%");
+    eq(hw.formatDelta("cpu", -0.12345), "−12.3%");
+    eq(hw.formatDelta("cpu", -0.1235), "−12.3%");
+    eq(hw.formatDelta("cpu", -0.99949), "−99.9%");
+    eq(hw.formatDelta("cpu", -1.0), "−100.0%");
+    eq(hw.formatDelta("cpu", -3.456), "−345.6%");
+    eq(hw.formatDelta("cpu", -12.75), "−1275.0%");
+    eq(hw.formatDelta("cpu", 0.5), "+50.0%");
+    eq(hw.formatDelta("gpu", 0.0), "·");
+    eq(hw.formatDelta("gpu", 0.0001), "·");
+    eq(hw.formatDelta("gpu", 0.0005), "+0.1%");
+    eq(hw.formatDelta("gpu", 0.25), "+25.0%");
+    eq(hw.formatDelta("gpu", 0.3333333), "+33.3%");
+    eq(hw.formatDelta("gpu", 1.0), "+100.0%");
+    eq(hw.formatDelta("gpu", -0.02), "−2.0%");
+    eq(hw.formatDelta("gpu", -0.0001), "·");
+    eq(hw.formatDelta("gpu", -0.0005), "−0.1%");
+    eq(hw.formatDelta("gpu", -0.25), "−25.0%");
+    eq(hw.formatDelta("gpu", -0.3333333), "−33.3%");
+    eq(hw.formatDelta("gpu", -1.0), "−100.0%");
+    eq(hw.formatDelta("gpu", 0.02), "+2.0%");
+    eq(hw.formatDelta("energy", 0.0), "·");
+    eq(hw.formatDelta("energy", 0.0004), "·");
+    eq(hw.formatDelta("energy", 0.0005), "+1 mW");
+    eq(hw.formatDelta("energy", 0.0015), "+2 mW");
+    eq(hw.formatDelta("energy", 0.0025), "+3 mW");
+    eq(hw.formatDelta("energy", 0.5), "+500 mW");
+    eq(hw.formatDelta("energy", 0.9994), "+999 mW");
+    eq(hw.formatDelta("energy", 0.9995), "+1000 mW");
+    eq(hw.formatDelta("energy", 0.99951), "+1000 mW");
+    eq(hw.formatDelta("energy", 1.0), "+1.00 W");
+    eq(hw.formatDelta("energy", 1.005), "+1.00 W");
+    eq(hw.formatDelta("energy", 1.015), "+1.01 W");
+    eq(hw.formatDelta("energy", 12.3456), "+12.35 W");
+    eq(hw.formatDelta("energy", 250.0), "+250.00 W");
+    eq(hw.formatDelta("energy", -0.3), "−300 mW");
+    eq(hw.formatDelta("energy", -0.0005), "−1 mW");
+    eq(hw.formatDelta("energy", -0.0025), "−3 mW");
+    eq(hw.formatDelta("energy", -2.0), "−2.00 W");
+    eq(hw.formatDelta("energy", -0.0004), "·");
+    eq(hw.formatDelta("energy", -0.0015), "−2 mW");
+    eq(hw.formatDelta("energy", -0.5), "−500 mW");
+    eq(hw.formatDelta("energy", -0.9994), "−999 mW");
+    eq(hw.formatDelta("energy", -0.9995), "−1000 mW");
+    eq(hw.formatDelta("energy", -0.99951), "−1000 mW");
+    eq(hw.formatDelta("energy", -1.0), "−1.00 W");
+    eq(hw.formatDelta("energy", -1.005), "−1.00 W");
+    eq(hw.formatDelta("energy", -1.015), "−1.01 W");
+    eq(hw.formatDelta("energy", -12.3456), "−12.35 W");
+    eq(hw.formatDelta("energy", -250.0), "−250.00 W");
+    eq(hw.formatDelta("energy", 0.3), "+300 mW");
+    eq(hw.formatDelta("energy", 2.0), "+2.00 W");
+    eq(hw.formatDelta("disk", 0.0), "·");
+    eq(hw.formatDelta("disk", 0.4), "·");
+    eq(hw.formatDelta("disk", 0.5), "+1 B/s");
+    eq(hw.formatDelta("disk", 1.5), "+2 B/s");
+    eq(hw.formatDelta("disk", 2.5), "+3 B/s");
+    eq(hw.formatDelta("disk", 1023.0), "+1023 B/s");
+    eq(hw.formatDelta("disk", 1023.5), "+1024 B/s");
+    eq(hw.formatDelta("disk", 1023.6), "+1024 B/s");
+    eq(hw.formatDelta("disk", 1024.0), "+1.0 KB/s");
+    eq(hw.formatDelta("disk", 1536.0), "+1.5 KB/s");
+    eq(hw.formatDelta("disk", 1048575.0), "+1024.0 KB/s");
+    eq(hw.formatDelta("disk", 1048576.0), "+1.0 MB/s");
+    eq(hw.formatDelta("disk", 2359296.0), "+2.3 MB/s");
+    eq(hw.formatDelta("disk", 5000000000.0), "+4768.4 MB/s");
+    eq(hw.formatDelta("disk", -10.0), "−10 B/s");
+    eq(hw.formatDelta("disk", -0.5), "−1 B/s");
+    eq(hw.formatDelta("disk", -0.4), "·");
+    eq(hw.formatDelta("disk", -1.5), "−2 B/s");
+    eq(hw.formatDelta("disk", -2.5), "−3 B/s");
+    eq(hw.formatDelta("disk", -1023.0), "−1023 B/s");
+    eq(hw.formatDelta("disk", -1023.5), "−1024 B/s");
+    eq(hw.formatDelta("disk", -1023.6), "−1024 B/s");
+    eq(hw.formatDelta("disk", -1024.0), "−1.0 KB/s");
+    eq(hw.formatDelta("disk", -1536.0), "−1.5 KB/s");
+    eq(hw.formatDelta("disk", -1048575.0), "−1024.0 KB/s");
+    eq(hw.formatDelta("disk", -1048576.0), "−1.0 MB/s");
+    eq(hw.formatDelta("disk", -2359296.0), "−2.3 MB/s");
+    eq(hw.formatDelta("disk", -5000000000.0), "−4768.4 MB/s");
+    eq(hw.formatDelta("disk", 10.0), "+10 B/s");
+    eq(hw.formatDelta("network", 0.0), "·");
+    eq(hw.formatDelta("network", 0.49), "·");
+    eq(hw.formatDelta("network", 0.5), "+1 B/s");
+    eq(hw.formatDelta("network", 100.0), "+100 B/s");
+    eq(hw.formatDelta("network", 2047.95), "+2.0 KB/s");
+    eq(hw.formatDelta("network", 10538188.8), "+10.1 MB/s");
+    eq(hw.formatDelta("network", -2000.0), "−2.0 KB/s");
+    eq(hw.formatDelta("network", -0.49), "·");
+    eq(hw.formatDelta("network", -0.5), "−1 B/s");
+    eq(hw.formatDelta("network", -100.0), "−100 B/s");
+    eq(hw.formatDelta("network", -2047.95), "−2.0 KB/s");
+    eq(hw.formatDelta("network", -10538188.8), "−10.1 MB/s");
+    eq(hw.formatDelta("network", 2000.0), "+2.0 KB/s");
+    eq(hw.formatDelta("threads", 0.0), "·");
+    eq(hw.formatDelta("threads", 0.4), "·");
+    eq(hw.formatDelta("threads", 0.5), "+1");
+    eq(hw.formatDelta("threads", 1.5), "+2");
+    eq(hw.formatDelta("threads", 2.5), "+3");
+    eq(hw.formatDelta("threads", 37.0), "+37");
+    eq(hw.formatDelta("threads", 1234.0), "+1234");
+    eq(hw.formatDelta("threads", -3.0), "−3");
+    eq(hw.formatDelta("threads", -0.5), "−1");
+    eq(hw.formatDelta("threads", -0.6), "−1");
+    eq(hw.formatDelta("threads", -2.5), "−3");
+    eq(hw.formatDelta("threads", -0.4), "·");
+    eq(hw.formatDelta("threads", -1.5), "−2");
+    eq(hw.formatDelta("threads", -37.0), "−37");
+    eq(hw.formatDelta("threads", -1234.0), "−1234");
+    eq(hw.formatDelta("threads", 3.0), "+3");
+    eq(hw.formatDelta("threads", 0.6), "+1");
+    eq(hw.formatDelta("other", 0.0), "−0");
+    eq(hw.formatDelta("other", 1.5), "+1.5");
+    eq(hw.formatDelta("other", 2.0), "+2");
+    eq(hw.formatDelta("other", -3.0), "−3");
+    eq(hw.formatDelta("other", 0.25), "+0.25");
+    eq(hw.formatDelta("other", 123456.0), "+123456");
+    eq(hw.formatDelta("other", -1.5), "−1.5");
+    eq(hw.formatDelta("other", -2.0), "−2");
+    eq(hw.formatDelta("other", 3.0), "+3");
+    eq(hw.formatDelta("other", -0.25), "−0.25");
+    eq(hw.formatDelta("other", -123456.0), "−123456");
+}
+
+fun testFormatDeltaSaysAMissingDifferenceAsADot() {
+    eq(hw.formatDelta("memory", null), "·");
+    eq(hw.formatDelta("vram", null), "·");
+    eq(hw.formatDelta("cpu", null), "·");
+    eq(hw.formatDelta("gpu", null), "·");
+    eq(hw.formatDelta("energy", null), "·");
+    eq(hw.formatDelta("disk", null), "·");
+    eq(hw.formatDelta("network", null), "·");
+    eq(hw.formatDelta("threads", null), "·");
+    eq(hw.formatDelta("other", null), "·");
+    eq(hw.formatDelta("memory", nan()), "·");
+}
+
+fun testPerSecondSaysBytesKilobytesAndMegabytes() {
+    eq(hw.perSecond(null), "–");
+    eq(hw.perSecond(0.0), "0 B/s");
+    eq(hw.perSecond(0.4), "0 B/s");
+    eq(hw.perSecond(0.5), "1 B/s");
+    eq(hw.perSecond(1.0), "1 B/s");
+    eq(hw.perSecond(99.5), "100 B/s");
+    eq(hw.perSecond(1023.0), "1023 B/s");
+    eq(hw.perSecond(1023.4), "1023 B/s");
+    eq(hw.perSecond(1023.5), "1024 B/s");
+    eq(hw.perSecond(1024.0), "1.0 KB/s");
+    eq(hw.perSecond(1500.0), "1.5 KB/s");
+    eq(hw.perSecond(1048575.0), "1024.0 KB/s");
+    eq(hw.perSecond(1048576.0), "1.0 MB/s");
+    eq(hw.perSecond(52428800.0), "50.0 MB/s");
+    eq(hw.perSecond(5000000000.0), "4768.4 MB/s");
+    eq(hw.perSecond(-3.0), "-3 B/s");
+}
+
+fun testBytesTextSaysKilobytesMegabytesAndGigabytes() {
+    eq(hw.bytesText(null), "–");
+    eq(hw.bytesText(0.0), "0 KB");
+    eq(hw.bytesText(1.0), "0 KB");
+    eq(hw.bytesText(511.0), "0 KB");
+    eq(hw.bytesText(512.0), "1 KB");
+    eq(hw.bytesText(513.0), "1 KB");
+    eq(hw.bytesText(1024.0), "1 KB");
+    eq(hw.bytesText(1535.0), "1 KB");
+    eq(hw.bytesText(1536.0), "2 KB");
+    eq(hw.bytesText(1048575.0), "1024 KB");
+    eq(hw.bytesText(1048576.0), "1.0 MB");
+    eq(hw.bytesText(1572864.0), "1.5 MB");
+    eq(hw.bytesText(1073741823.0), "1024.0 MB");
+    eq(hw.bytesText(1073741824.0), "1.00 GB");
+    eq(hw.bytesText(1610612736.0), "1.50 GB");
+    eq(hw.bytesText(1000000000000.0), "931.32 GB");
+    eq(hw.bytesText(1079110533.12), "1.00 GB");
+    eq(hw.bytesText(-2048.0), "-2 KB");
+}
+
+fun french(): Map<String, String> {
+    const words: Map<String, String> = {};
+    words.set("{n} cores", "{n} cœurs");
+    words.set("{p} performance, {e} efficiency", "{p} de performance, {e} d'efficacité");
+    words.set("{n}-core GPU", "GPU à {n} cœurs");
+    words.set("{pct}% busy now (every app)", "{pct} % occupé maintenant (toutes les apps)");
+    words.set("{n} GB of memory", "{n} Go de mémoire");
+    return words;
+}
+
+fun german(): Map<String, String> {
+    const words: Map<String, String> = {};
+    words.set("{n} cores", "{n} Kerne");
+    words.set("{p} performance, {e} efficiency", "{p} Leistung, {e} Effizienz");
+    words.set("{n}-core GPU", "GPU mit {n} Kernen");
+    words.set("{pct}% busy now (every app)", "{pct} % jetzt ausgelastet (alle Apps)");
+    words.set("{n} GB of memory", "{n} GB Speicher");
+    return words;
+}
+
+fun testMachineTextSaysTheMachineInALine() {
+    const english: Map<String, String> = {};
+    eq(hw.machineText(null, null, english), "");
+    eq(hw.machineText(null, 0.5, french()), "");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), 0.237, english), "Apple M2 Pro · 12 cores (8 performance, 4 efficiency) · 19-core GPU, 24% busy now (every app) · 32 GB of memory");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), 0.237, french()), "Apple M2 Pro · 12 cœurs (8 de performance, 4 d'efficacité) · GPU à 19 cœurs, 24 % occupé maintenant (toutes les apps) · 32 Go de mémoire");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), 0.237, german()), "Apple M2 Pro · 12 Kerne (8 Leistung, 4 Effizienz) · GPU mit 19 Kernen, 24 % jetzt ausgelastet (alle Apps) · 32 GB Speicher");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), 0.0, english), "Apple M2 Pro · 12 cores (8 performance, 4 efficiency) · 19-core GPU, 0% busy now (every app) · 32 GB of memory");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), 0.0, french()), "Apple M2 Pro · 12 cœurs (8 de performance, 4 d'efficacité) · GPU à 19 cœurs, 0 % occupé maintenant (toutes les apps) · 32 Go de mémoire");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), 0.0, german()), "Apple M2 Pro · 12 Kerne (8 Leistung, 4 Effizienz) · GPU mit 19 Kernen, 0 % jetzt ausgelastet (alle Apps) · 32 GB Speicher");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), 1.0, english), "Apple M2 Pro · 12 cores (8 performance, 4 efficiency) · 19-core GPU, 100% busy now (every app) · 32 GB of memory");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), 1.0, french()), "Apple M2 Pro · 12 cœurs (8 de performance, 4 d'efficacité) · GPU à 19 cœurs, 100 % occupé maintenant (toutes les apps) · 32 Go de mémoire");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), 1.0, german()), "Apple M2 Pro · 12 Kerne (8 Leistung, 4 Effizienz) · GPU mit 19 Kernen, 100 % jetzt ausgelastet (alle Apps) · 32 GB Speicher");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), null, english), "Apple M2 Pro · 12 cores (8 performance, 4 efficiency) · 19-core GPU · 32 GB of memory");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), null, french()), "Apple M2 Pro · 12 cœurs (8 de performance, 4 d'efficacité) · GPU à 19 cœurs · 32 Go de mémoire");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Apple M2 Pro", cores: 12, performance: 8, efficiency: 4, memory: 34359738368, gpu: "Apple M2 Pro", gpuCores: 19), null, german()), "Apple M2 Pro · 12 Kerne (8 Leistung, 4 Effizienz) · GPU mit 19 Kernen · 32 GB Speicher");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Intel(R) Xeon(R) CPU", cores: 8, performance: 8, efficiency: null, memory: 2684354560, gpu: "NVIDIA GeForce + Intel UHD", gpuCores: null), 0.005, english), "Intel(R) Xeon(R) CPU · 8 cores · GPU, 1% busy now (every app) · 3 GB of memory");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Intel(R) Xeon(R) CPU", cores: 8, performance: 8, efficiency: null, memory: 2684354560, gpu: "NVIDIA GeForce + Intel UHD", gpuCores: null), 0.005, french()), "Intel(R) Xeon(R) CPU · 8 cœurs · GPU, 1 % occupé maintenant (toutes les apps) · 3 Go de mémoire");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Intel(R) Xeon(R) CPU", cores: 8, performance: 8, efficiency: null, memory: 2684354560, gpu: "NVIDIA GeForce + Intel UHD", gpuCores: null), 0.005, german()), "Intel(R) Xeon(R) CPU · 8 Kerne · GPU, 1 % jetzt ausgelastet (alle Apps) · 3 GB Speicher");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Intel(R) Xeon(R) CPU", cores: 8, performance: 8, efficiency: null, memory: 2684354560, gpu: "NVIDIA GeForce + Intel UHD", gpuCores: null), null, english), "Intel(R) Xeon(R) CPU · 8 cores · GPU · 3 GB of memory");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Intel(R) Xeon(R) CPU", cores: 8, performance: 8, efficiency: null, memory: 2684354560, gpu: "NVIDIA GeForce + Intel UHD", gpuCores: null), null, french()), "Intel(R) Xeon(R) CPU · 8 cœurs · GPU · 3 Go de mémoire");
+    eq(hw.machineText(hw.MachineInfo(cpu: "Intel(R) Xeon(R) CPU", cores: 8, performance: 8, efficiency: null, memory: 2684354560, gpu: "NVIDIA GeForce + Intel UHD", gpuCores: null), null, german()), "Intel(R) Xeon(R) CPU · 8 Kerne · GPU · 3 GB Speicher");
+    eq(hw.machineText(hw.MachineInfo(cpu: null, cores: null, performance: null, efficiency: null, memory: null, gpu: "AMD", gpuCores: 0), 0.4449, english), "GPU, 44% busy now (every app)");
+    eq(hw.machineText(hw.MachineInfo(cpu: null, cores: null, performance: null, efficiency: null, memory: null, gpu: "AMD", gpuCores: 0), 0.4449, french()), "GPU, 44 % occupé maintenant (toutes les apps)");
+    eq(hw.machineText(hw.MachineInfo(cpu: null, cores: null, performance: null, efficiency: null, memory: null, gpu: "AMD", gpuCores: 0), 0.4449, german()), "GPU, 44 % jetzt ausgelastet (alle Apps)");
+    eq(hw.machineText(hw.MachineInfo(cpu: null, cores: null, performance: null, efficiency: null, memory: null, gpu: "AMD", gpuCores: 0), null, english), "GPU");
+    eq(hw.machineText(hw.MachineInfo(cpu: null, cores: null, performance: null, efficiency: null, memory: null, gpu: "AMD", gpuCores: 0), null, french()), "GPU");
+    eq(hw.machineText(hw.MachineInfo(cpu: null, cores: null, performance: null, efficiency: null, memory: null, gpu: "AMD", gpuCores: 0), null, german()), "GPU");
+    eq(hw.machineText(hw.MachineInfo(cpu: "", cores: 0, performance: 0, efficiency: 0, memory: 0, gpu: "", gpuCores: 0), 0.5, english), "");
+    eq(hw.machineText(hw.MachineInfo(cpu: "", cores: 0, performance: 0, efficiency: 0, memory: 0, gpu: "", gpuCores: 0), 0.5, french()), "");
+    eq(hw.machineText(hw.MachineInfo(cpu: "", cores: 0, performance: 0, efficiency: 0, memory: 0, gpu: "", gpuCores: 0), 0.5, german()), "");
+    eq(hw.machineText(hw.MachineInfo(cpu: "", cores: 0, performance: 0, efficiency: 0, memory: 0, gpu: "", gpuCores: 0), null, english), "");
+    eq(hw.machineText(hw.MachineInfo(cpu: "", cores: 0, performance: 0, efficiency: 0, memory: 0, gpu: "", gpuCores: 0), null, french()), "");
+    eq(hw.machineText(hw.MachineInfo(cpu: "", cores: 0, performance: 0, efficiency: 0, memory: 0, gpu: "", gpuCores: 0), null, german()), "");
+    eq(hw.machineText(hw.MachineInfo(cpu: "ARM", cores: 1, performance: null, efficiency: null, memory: 419430400, gpu: null, gpuCores: null), null, english), "ARM · 1 cores · 0 GB of memory");
+    eq(hw.machineText(hw.MachineInfo(cpu: "ARM", cores: 1, performance: null, efficiency: null, memory: 419430400, gpu: null, gpuCores: null), null, french()), "ARM · 1 cœurs · 0 Go de mémoire");
+    eq(hw.machineText(hw.MachineInfo(cpu: "ARM", cores: 1, performance: null, efficiency: null, memory: 419430400, gpu: null, gpuCores: null), null, german()), "ARM · 1 Kerne · 0 GB Speicher");
+}
+
+fun noNames(): List<String> {
+    const none: List<String> = [];
+    return none;
+}
+
+fun testMachineOfTurnsStdSystemsMachineIntoWhatMachineTextTakes() {
+    const english: Map<String, String> = {};
+    {
+        const info = hw.machineOf(hw.Machine(cpu: "AMD Ryzen 9 7950X", cores: 32, memory: 67108864000, gpus: ["NVIDIA GeForce RTX 4090", "AMD Radeon"]));
+        eqs(info.gpu, "NVIDIA GeForce RTX 4090 + AMD Radeon");
+        eqs(info.cpu, "AMD Ryzen 9 7950X");
+        eqn(info.cores, 32);
+        eqn(info.memory, 67108864000);
+        eqn(info.performance, null);
+        eqn(info.efficiency, null);
+        eqn(info.gpuCores, null);
+        eq(hw.machineText(info, 0.31, english), "AMD Ryzen 9 7950X · 32 cores · GPU, 31% busy now (every app) · 63 GB of memory");
+    }
+    {
+        const info = hw.machineOf(hw.Machine(cpu: "Intel Core i5", cores: 4, memory: 8589934592, gpus: ["Intel UHD"]));
+        eqs(info.gpu, "Intel UHD");
+        eqs(info.cpu, "Intel Core i5");
+        eqn(info.cores, 4);
+        eqn(info.memory, 8589934592);
+        eqn(info.performance, null);
+        eqn(info.efficiency, null);
+        eqn(info.gpuCores, null);
+        eq(hw.machineText(info, 0.31, english), "Intel Core i5 · 4 cores · GPU, 31% busy now (every app) · 8 GB of memory");
+    }
+    {
+        const info = hw.machineOf(hw.Machine(cpu: null, cores: null, memory: null, gpus: noNames()));
+        eqs(info.gpu, null);
+        eqs(info.cpu, null);
+        eqn(info.cores, null);
+        eqn(info.memory, null);
+        eqn(info.performance, null);
+        eqn(info.efficiency, null);
+        eqn(info.gpuCores, null);
+        eq(hw.machineText(info, 0.31, english), "");
+    }
+}
+
+fun testRatesOverASecondAndAHalf() {
+    const r = hw.rates(
+        hw.readingOf(1700000000000, [
+            hw.Counters(pid: 100, cpuNs: 5000000000, threads: 12, diskRead: 1000, diskWritten: 2000, gpuNs: 7000000000),
+            hw.Counters(pid: 200, cpuNs: 100, threads: 3, diskRead: 0, diskWritten: 0, gpuNs: null),
+            hw.Counters(pid: 300, cpuNs: 0, threads: 1, diskRead: 5, diskWritten: 5, gpuNs: 250000000),
+            hw.Counters(pid: 400, cpuNs: 9000000000, threads: 30, diskRead: 4096, diskWritten: 8192, gpuNs: null)
+        ]),
+        hw.readingOf(1700000001500, [
+            hw.Counters(pid: 100, cpuNs: 6250000000, threads: 14, diskRead: 1525, diskWritten: 2000, gpuNs: 7300000000),
+            hw.Counters(pid: 200, cpuNs: 150, threads: 3, diskRead: 0, diskWritten: 0, gpuNs: null),
+            hw.Counters(pid: 300, cpuNs: 0, threads: 1, diskRead: 5, diskWritten: 5, gpuNs: null),
+            hw.Counters(pid: 500, cpuNs: 42000000, threads: 2, diskRead: 10, diskWritten: 20, gpuNs: 3000000),
+            hw.Counters(pid: 400, cpuNs: 9500000000, threads: null, diskRead: null, diskWritten: 9216, gpuNs: 1000000)
+        ])
+    );
+    eqf(r.seconds, 1.5);
+    eqf(r.gpuBusy, null);
+    eqf(r.gpuInUse, null);
+    eqi(r.byPid.length, 5);
+    {
+        const h = r.byPid[0];
+        eqi(h.pid, 100);
+        eqf(h.cpu, 0.8333333333333334);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 0.2);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, 350.0);
+        eqf(h.diskWrite, 0.0);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, 14);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 6.25);
+        eqf(h.totals.gpu, 7.3);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, 1525);
+        eqn(h.totals.diskWrite, 2000);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "83.3%");
+        eq(hw.format("gpu", h.gpu), "20.0%");
+        eq(hw.perSecond(h.diskRead), "350 B/s");
+        eq(hw.perSecond(h.diskWrite), "0 B/s");
+    }
+    {
+        const h = r.byPid[1];
+        eqi(h.pid, 200);
+        eqf(h.cpu, 0.0000000333333333333333340307520276709491);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 0.0);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, 0.0);
+        eqf(h.diskWrite, 0.0);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, 3);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 0.0000001499999999999999932122167738829388);
+        eqf(h.totals.gpu, 0.0);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, 0);
+        eqn(h.totals.diskWrite, 0);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "0.0%");
+        eq(hw.format("gpu", h.gpu), "0.0%");
+        eq(hw.perSecond(h.diskRead), "0 B/s");
+        eq(hw.perSecond(h.diskWrite), "0 B/s");
+    }
+    {
+        const h = r.byPid[2];
+        eqi(h.pid, 300);
+        eqf(h.cpu, 0.0);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 0.0);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, 0.0);
+        eqf(h.diskWrite, 0.0);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, 1);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 0.0);
+        eqf(h.totals.gpu, 0.0);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, 5);
+        eqn(h.totals.diskWrite, 5);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "0.0%");
+        eq(hw.format("gpu", h.gpu), "0.0%");
+        eq(hw.perSecond(h.diskRead), "0 B/s");
+        eq(hw.perSecond(h.diskWrite), "0 B/s");
+    }
+    {
+        const h = r.byPid[3];
+        eqi(h.pid, 500);
+        eqf(h.cpu, null);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 0.002);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, null);
+        eqf(h.diskWrite, null);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, 2);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 0.042);
+        eqf(h.totals.gpu, 0.003);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, 10);
+        eqn(h.totals.diskWrite, 20);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "–");
+        eq(hw.format("gpu", h.gpu), "0.2%");
+        eq(hw.perSecond(h.diskRead), "–");
+        eq(hw.perSecond(h.diskWrite), "–");
+    }
+    {
+        const h = r.byPid[4];
+        eqi(h.pid, 400);
+        eqf(h.cpu, 0.3333333333333333);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 0.0006666666666666666);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, null);
+        eqf(h.diskWrite, 682.6666666666666);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, null);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 9.5);
+        eqf(h.totals.gpu, 0.001);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, null);
+        eqn(h.totals.diskWrite, 9216);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "33.3%");
+        eq(hw.format("gpu", h.gpu), "0.1%");
+        eq(hw.perSecond(h.diskRead), "–");
+        eq(hw.perSecond(h.diskWrite), "683 B/s");
+    }
+    eqf(cpuOf(hw.hardwareOf(r, 100)), 0.8333333333333334);
+    eqf(cpuOf(hw.hardwareOf(r, 200)), 0.0000000333333333333333340307520276709491);
+    eqf(cpuOf(hw.hardwareOf(r, 300)), 0.0);
+    eqf(cpuOf(hw.hardwareOf(r, 400)), 0.3333333333333333);
+    eqf(cpuOf(hw.hardwareOf(r, 500)), null);
+    assert(hw.hardwareOf(r, 31337) == null, "pid 31337 has no hardware");
+    const own = hw.sampleHardware(r, null);
+    eqf(own.seconds, 1.5);
+    eqf(own.gpuBusy, null);
+    eqf(own.gpuInUse, null);
+    assert(own.machine == null, "no machine given");
+}
+
+fun testRatesCountAWentBackCounterAsNothing() {
+    const r = hw.rates(
+        hw.readingOf(1000, [
+            hw.Counters(pid: 1, cpuNs: 9000000000, threads: 8, diskRead: 900000, diskWritten: 900000, gpuNs: 5000000000),
+            hw.Counters(pid: 2, cpuNs: null, threads: null, diskRead: null, diskWritten: null, gpuNs: null)
+        ]),
+        hw.readingOf(3000, [
+            hw.Counters(pid: 1, cpuNs: 8000000000, threads: 8, diskRead: 100, diskWritten: 1900000, gpuNs: 4000000000),
+            hw.Counters(pid: 2, cpuNs: 4000000000, threads: 5, diskRead: 1048576, diskWritten: 2097152, gpuNs: 2000000000)
+        ])
+    );
+    eqf(r.seconds, 2.0);
+    eqf(r.gpuBusy, null);
+    eqf(r.gpuInUse, null);
+    eqi(r.byPid.length, 2);
+    {
+        const h = r.byPid[0];
+        eqi(h.pid, 1);
+        eqf(h.cpu, 0.0);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 0.0);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, 0.0);
+        eqf(h.diskWrite, 500000.0);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, 8);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 8.0);
+        eqf(h.totals.gpu, 4.0);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, 100);
+        eqn(h.totals.diskWrite, 1900000);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "0.0%");
+        eq(hw.format("gpu", h.gpu), "0.0%");
+        eq(hw.perSecond(h.diskRead), "0 B/s");
+        eq(hw.perSecond(h.diskWrite), "488.3 KB/s");
+    }
+    {
+        const h = r.byPid[1];
+        eqi(h.pid, 2);
+        eqf(h.cpu, null);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 1.0);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, null);
+        eqf(h.diskWrite, null);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, 5);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 4.0);
+        eqf(h.totals.gpu, 2.0);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, 1048576);
+        eqn(h.totals.diskWrite, 2097152);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "–");
+        eq(hw.format("gpu", h.gpu), "100.0%");
+        eq(hw.perSecond(h.diskRead), "–");
+        eq(hw.perSecond(h.diskWrite), "–");
+    }
+    eqf(cpuOf(hw.hardwareOf(r, 1)), 0.0);
+    eqf(cpuOf(hw.hardwareOf(r, 2)), null);
+    assert(hw.hardwareOf(r, 31337) == null, "pid 31337 has no hardware");
+    const own = hw.sampleHardware(r, null);
+    eqf(own.seconds, 2.0);
+    eqf(own.gpuBusy, null);
+    eqf(own.gpuInUse, null);
+    assert(own.machine == null, "no machine given");
+}
+
+fun testRatesSpanAThousandthOfASecondAtLeast() {
+    const r = hw.rates(
+        hw.readingOf(5000, [
+            hw.Counters(pid: 7, cpuNs: 1000, threads: 1, diskRead: 0, diskWritten: 0, gpuNs: 0)
+        ]),
+        hw.readingOf(4000, [
+            hw.Counters(pid: 7, cpuNs: 2000, threads: 1, diskRead: 1, diskWritten: 2, gpuNs: 3)
+        ])
+    );
+    eqf(r.seconds, 0.001);
+    eqf(r.gpuBusy, null);
+    eqf(r.gpuInUse, null);
+    eqi(r.byPid.length, 1);
+    {
+        const h = r.byPid[0];
+        eqi(h.pid, 7);
+        eqf(h.cpu, 0.001);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 0.000003);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, 1000.0);
+        eqf(h.diskWrite, 2000.0);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, 1);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 0.000002);
+        eqf(h.totals.gpu, 0.0000000029999999999999999800496212350827);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, 1);
+        eqn(h.totals.diskWrite, 2);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "0.1%");
+        eq(hw.format("gpu", h.gpu), "0.0%");
+        eq(hw.perSecond(h.diskRead), "1000 B/s");
+        eq(hw.perSecond(h.diskWrite), "2.0 KB/s");
+    }
+    eqf(cpuOf(hw.hardwareOf(r, 7)), 0.001);
+    assert(hw.hardwareOf(r, 31337) == null, "pid 31337 has no hardware");
+    const own = hw.sampleHardware(r, null);
+    eqf(own.seconds, 0.001);
+    eqf(own.gpuBusy, null);
+    eqf(own.gpuInUse, null);
+    assert(own.machine == null, "no machine given");
+}
+
+fun testRatesKeepAPidOnce() {
+    const r = hw.rates(
+        hw.readingOf(0, [
+            hw.Counters(pid: 9, cpuNs: 0, threads: 1, diskRead: 0, diskWritten: 0, gpuNs: null),
+            hw.Counters(pid: 8, cpuNs: 0, threads: 1, diskRead: 0, diskWritten: 0, gpuNs: null)
+        ]),
+        hw.readingOf(1000, [
+            hw.Counters(pid: 8, cpuNs: 1000000000, threads: 2, diskRead: 10, diskWritten: 10, gpuNs: null),
+            hw.Counters(pid: 9, cpuNs: 500000000, threads: 1, diskRead: 0, diskWritten: 0, gpuNs: null),
+            hw.Counters(pid: 8, cpuNs: 2000000000, threads: 3, diskRead: 20, diskWritten: 30, gpuNs: 40)
+        ])
+    );
+    eqf(r.seconds, 1.0);
+    eqf(r.gpuBusy, null);
+    eqf(r.gpuInUse, null);
+    eqi(r.byPid.length, 2);
+    {
+        const h = r.byPid[0];
+        eqi(h.pid, 8);
+        eqf(h.cpu, 2.0);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 0.0000000400000000000000008369024332051389);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, 20.0);
+        eqf(h.diskWrite, 30.0);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, 3);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 2.0);
+        eqf(h.totals.gpu, 0.0000000400000000000000008369024332051389);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, 20);
+        eqn(h.totals.diskWrite, 30);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "200.0%");
+        eq(hw.format("gpu", h.gpu), "0.0%");
+        eq(hw.perSecond(h.diskRead), "20 B/s");
+        eq(hw.perSecond(h.diskWrite), "30 B/s");
+    }
+    {
+        const h = r.byPid[1];
+        eqi(h.pid, 9);
+        eqf(h.cpu, 0.5);
+        eqf(h.cpuP, null);
+        eqf(h.wakeups, null);
+        eqf(h.ipc, null);
+        eqf(h.gpu, 0.0);
+        eqf(h.energy, null);
+        eqf(h.energyP, null);
+        eqf(h.diskRead, 0.0);
+        eqf(h.diskWrite, 0.0);
+        eqf(h.netIn, 0.0);
+        eqf(h.netOut, 0.0);
+        eqn(h.threads, 1);
+        eqn(h.running, null);
+        eqn(h.neural, null);
+        eqf(h.totals.cpu, 0.5);
+        eqf(h.totals.gpu, 0.0);
+        eqf(h.totals.energy, null);
+        eqn(h.totals.diskRead, 0);
+        eqn(h.totals.diskWrite, 0);
+        eqn(h.totals.netIn, 0);
+        eqn(h.totals.netOut, 0);
+        eq(hw.format("cpu", h.cpu), "50.0%");
+        eq(hw.format("gpu", h.gpu), "0.0%");
+        eq(hw.perSecond(h.diskRead), "0 B/s");
+        eq(hw.perSecond(h.diskWrite), "0 B/s");
+    }
+    eqf(cpuOf(hw.hardwareOf(r, 9)), 0.5);
+    eqf(cpuOf(hw.hardwareOf(r, 8)), 2.0);
+    assert(hw.hardwareOf(r, 31337) == null, "pid 31337 has no hardware");
+    const own = hw.sampleHardware(r, null);
+    eqf(own.seconds, 1.0);
+    eqf(own.gpuBusy, null);
+    eqf(own.gpuInUse, null);
+    assert(own.machine == null, "no machine given");
+}
+
+fun testMeasuresAreScalpelsTabsInOrder() {
+    const all = hw.MEASURES();
+    eqi(all.length, 9);
+    eq(all[0].key, "memory");
+    eq(all[0].label, "Memory");
+    eq(all[0].unit, "MB");
+    eq(all[0].about, "Physical footprint, in MB: the memory macOS charges each process, what it wrote (dirty) plus what was compressed or swapped. Activity Monitor's Memory column.");
+    eq(all[1].key, "cpu");
+    eq(all[1].label, "CPU");
+    eq(all[1].unit, "% CPU");
+    eq(all[1].about, "How busy each process kept the CPU over the last second. 100% is one core fully busy, so a tree with several cores busy passes 100%.");
+    eq(all[2].key, "gpu");
+    eq(all[2].label, "GPU");
+    eq(all[2].unit, "% GPU");
+    eq(all[2].about, "The share of the GPU's time each process used over the last second, out of the whole GPU.");
+    eq(all[3].key, "vram");
+    eq(all[3].label, "GPU memory");
+    eq(all[3].unit, "MB");
+    eq(all[3].about, "Memory held for the GPU, in MB: textures, buffers and surfaces. On Apple silicon it is the same RAM, already counted in Memory.");
+    eq(all[4].key, "energy");
+    eq(all[4].label, "Energy");
+    eq(all[4].unit, "W");
+    eq(all[4].about, "The power each process's CPU work drew over the last second, in watts, as macOS estimates it. The GPU and the screen are not in it.");
+    eq(all[5].key, "disk");
+    eq(all[5].label, "Disk");
+    eq(all[5].unit, "per s");
+    eq(all[5].about, "Bytes read from and written to storage per second, over the last second: real disk work, not reads the cache answered.");
+    eq(all[6].key, "network");
+    eq(all[6].label, "Network");
+    eq(all[6].unit, "per s");
+    eq(all[6].about, "Bytes received and sent per second on each process's sockets that are open now.");
+    eq(all[7].key, "threads");
+    eq(all[7].label, "Threads");
+    eq(all[7].unit, "threads");
+    eq(all[7].about, "How many threads each process has: a count, not a load. Running: how many were on a core at that instant.");
+}
+
+fun testGpuMemoryIsTheFootprintsGpuCategories() {
+    const cs: List<hw.GpuPart> = [
+        hw.GpuPart(category: "Owned physical footprint (unmapped) (graphics)", dirty: 3145728),
+        hw.GpuPart(category: "IOAccelerator", dirty: 1048576),
+        hw.GpuPart(category: "IOAccelerator (graphics)", dirty: 524288),
+        hw.GpuPart(category: "IOSurface", dirty: 0),
+        hw.GpuPart(category: "GPU dedicated memory", dirty: 4096),
+        hw.GpuPart(category: "GPU shared memory", dirty: -5),
+        hw.GpuPart(category: "graphics (GPU driver)", dirty: 7),
+        hw.GpuPart(category: "MALLOC_SMALL", dirty: 99999),
+        hw.GpuPart(category: "IOSurface ", dirty: 1),
+        hw.GpuPart(category: "iosurface", dirty: 1),
+        hw.GpuPart(category: "IOAccelerator (graphics) ", dirty: 1),
+        hw.GpuPart(category: "", dirty: 1),
+        hw.GpuPart(category: "IOSurface", dirty: 2048)
+    ];
+    const g = hw.gpuMemoryOf(cs);
+    eqi(g.bytes, 4724743);
+    eqi(g.parts.length, 6);
+    eq(g.parts[0].category, "Owned physical footprint (unmapped) (graphics)");
+    eqi(g.parts[0].dirty, 3145728);
+    eq(g.parts[1].category, "IOAccelerator");
+    eqi(g.parts[1].dirty, 1048576);
+    eq(g.parts[2].category, "IOAccelerator (graphics)");
+    eqi(g.parts[2].dirty, 524288);
+    eq(g.parts[3].category, "GPU dedicated memory");
+    eqi(g.parts[3].dirty, 4096);
+    eq(g.parts[4].category, "graphics (GPU driver)");
+    eqi(g.parts[4].dirty, 7);
+    eq(g.parts[5].category, "IOSurface");
+    eqi(g.parts[5].dirty, 2048);
+    assert(hw.isVram("Owned physical footprint (unmapped) (graphics)") == true, "isVram Owned physical footprint (unmapped) (graphics)");
+    assert(hw.isVram("IOAccelerator") == true, "isVram IOAccelerator");
+    assert(hw.isVram("IOAccelerator (graphics)") == true, "isVram IOAccelerator (graphics)");
+    assert(hw.isVram("IOSurface") == true, "isVram IOSurface");
+    assert(hw.isVram("GPU dedicated memory") == true, "isVram GPU dedicated memory");
+    assert(hw.isVram("GPU shared memory") == true, "isVram GPU shared memory");
+    assert(hw.isVram("graphics (GPU driver)") == true, "isVram graphics (GPU driver)");
+    assert(hw.isVram("MALLOC_SMALL") == false, "isVram MALLOC_SMALL");
+    assert(hw.isVram("IOSurface ") == false, "isVram IOSurface ");
+    assert(hw.isVram("iosurface") == false, "isVram iosurface");
+    assert(hw.isVram("IOAccelerator (graphics) ") == false, "isVram IOAccelerator (graphics) ");
+    assert(hw.isVram("") == false, "isVram ");
+    assert(hw.isVram("IOSurface") == true, "isVram IOSurface");
+    const nothing: List<hw.GpuPart> = [];
+    eqi(hw.gpuMemoryOf(nothing).bytes, 0);
+    eqi(hw.gpuMemoryOf(nothing).parts.length, 0);
+}
+
+
+/// The Memory measure says what std.system's memory is on each system: Windows' commit charge (not Task Manager's
+/// private working set), Linux's private dirty pages and swap, macOS's footprint; the other measures as they are.
+fun testTheMemoryMeasureSaysEachSystemsOwnCharge() {
+    const mac = hw.MEASURES()[0].about;
+    eq(hw.aboutOn("memory", mac, ""), mac);
+    eq(hw.aboutOn("memory", mac, "macos"), mac);
+    assert(hw.aboutOn("memory", mac, "windows").startsWith("Commit charge, in MB"), "windows");
+    assert(hw.aboutOn("memory", mac, "windows").contains("In RAM now (Task Manager's Memory column)"), "windows: beside In RAM now");
+    assert(hw.aboutOn("memory", mac, "linux").startsWith("Private memory, in MB"), "linux");
+    eq(hw.aboutOn("cpu", "the CPU", "windows"), "the CPU");
+}
+
+/// What is in RAM now is a measure of Windows only: its tab first there, none elsewhere; the commit charge's tab is
+/// named Committed beside it, and its figures are MB as memory's.
+fun testInRamNowIsWindowsFirstTab() {
+    const win = hw.measureKeysOn("windows");
+    eq(win[0], "ram");
+    eq(win[1], "memory");
+    eqi(win.length, 9);
+    const mac = hw.measureKeysOn("");
+    eq(mac[0], "memory");
+    eqi(mac.length, 8);
+    assert(!mac.contains("ram"), "no ram on macOS");
+    assert(!hw.measureKeysOn("linux").contains("ram"), "no ram on Linux");
+    eq(hw.labelOn("memory", "Memory", "windows"), "Committed");
+    eq(hw.labelOn("memory", "Memory", ""), "Memory");
+    eq(hw.labelOn("ram", "In RAM now", "windows"), "In RAM now");
+    eq(hw.format("ram", 52428800.0), "50.0");
+    assert(hw.MEASURES()[8].about.contains("Task Manager's Memory column"), "says Task Manager's column");
+}

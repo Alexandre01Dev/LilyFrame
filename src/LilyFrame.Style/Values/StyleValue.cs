@@ -86,7 +86,16 @@ public sealed record CornersValue(Length TopLeft, Length TopRight, Length Bottom
         new EdgesValue(TopLeft, TopRight, BottomRight, BottomLeft).ToCss();
 }
 
-public sealed record GradientStop(Color Color, Length? Position);
+/// <summary>A gradient stop. A named colour (<c>currentColor</c>, <c>transparent</c>, <c>red</c>…) keeps its name
+/// in <see cref="ColorName"/>; <see cref="Color"/> is then a placeholder.</summary>
+public sealed record GradientStop(Color Color, Length? Position)
+{
+    /// <summary>The CSS colour keyword of a named stop, or null for a literal colour.</summary>
+    public string? ColorName { get; init; }
+
+    /// <summary>The stop's colour as CSS text.</summary>
+    public string ColorCss => ColorName ?? Color.ToCss();
+}
 
 /// <summary>linear-gradient(angle, stops…).</summary>
 public sealed record LinearGradientValue(Angle Angle, ImmutableArray<GradientStop> Stops) : StyleValue
@@ -97,7 +106,7 @@ public sealed record LinearGradientValue(Angle Angle, ImmutableArray<GradientSto
         builder.Append(Angle.ToCss());
         foreach (GradientStop stop in Stops)
         {
-            builder.Append(", ").Append(stop.Color.ToCss());
+            builder.Append(", ").Append(stop.ColorCss);
             if (stop.Position is { } position)
             {
                 builder.Append(' ').Append(position.ToCss());
@@ -113,10 +122,29 @@ public sealed record StrokeValue(Length Width, string LineStyle, Color Color, Le
 {
     public static StrokeValue None { get; } = new StrokeValue(Length.Zero, "none", Values.Color.Transparent);
 
+    /// <summary>
+    /// <c>border: 0</c>: a zero width, and CSS's initial style (<c>none</c>) and colour. It draws what
+    /// <see cref="None"/> draws; the two differ once a <c>border-style</c> is set beside them, so each is emitted
+    /// as written.
+    /// </summary>
+    public static StrokeValue Zero { get; } = new StrokeValue(Length.Zero, "none", Values.Color.Transparent)
+    {
+        IsZeroWidth = true,
+    };
+
+    /// <summary>The CSS colour keyword of a named colour (<c>currentColor</c>, <c>transparent</c>, <c>red</c>…),
+    /// or null for a literal colour; <see cref="Color"/> is then a placeholder.</summary>
+    public string? ColorName { get; init; }
+
+    /// <summary>Whether the value was written as the width <c>0</c> alone (<see cref="Zero"/>).</summary>
+    public bool IsZeroWidth { get; init; }
+
     public bool IsNone => LineStyle == "none";
 
     /// <summary>The CSS shorthand value (without the outline offset, emitted separately).</summary>
-    public override string ToCss() => IsNone ? "none" : $"{Width.ToCss()} {LineStyle} {Color.ToCss()}";
+    public override string ToCss() => IsZeroWidth ? "0"
+        : IsNone ? "none"
+        : $"{Width.ToCss()} {LineStyle} {ColorName ?? Color.ToCss()}";
 }
 
 public sealed record ShadowLayer(Length X, Length Y, Length Blur, Length Spread, Color Color, bool Inset)
@@ -226,4 +254,25 @@ public sealed record GapValue(Length Row, Length Column) : StyleValue
 public sealed record GridTemplateValue(ImmutableArray<string> Tracks) : StyleValue
 {
     public override string ToCss() => Tracks.IsDefaultOrEmpty ? "none" : string.Join(" ", Tracks);
+}
+
+/// <summary>
+/// A value checked by its property's grammar and kept as canonical CSS text, for properties whose parts no other
+/// code reads (the <c>font</c> and <c>flex</c> shorthands, <c>border-color</c>, <c>transform-origin</c>,
+/// <c>content</c>…).
+/// </summary>
+public sealed record CssTextValue(string Css) : StyleValue
+{
+    public override string ToCss() => Css;
+}
+
+/// <summary>
+/// A value the browser resolves at run time, emitted as CSS text without a check against the property's grammar:
+/// it contains <c>var()</c>, <c>env()</c> or a <c>calc()</c> the build cannot evaluate, or it is one of the
+/// CSS-wide keywords <c>inherit</c>, <c>initial</c>, <c>unset</c>. The text is composed from checked atoms, so it
+/// cannot close the declaration it is written in. It has no native meaning (LF1204).
+/// </summary>
+public sealed record RawCssValue(string Css) : StyleValue
+{
+    public override string ToCss() => Css;
 }

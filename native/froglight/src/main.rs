@@ -520,6 +520,7 @@ fn froglet_world(
     site: Option<&str>,
     grants: &lilyframe_host::grants::Grants,
     channels: Option<lilyframe_host::froglet_fetch::Channels>,
+    app: bool,
 ) -> Option<js::JsBridge> {
     if !grants.froglet_native {
         eprintln!(
@@ -546,6 +547,15 @@ fn froglet_world(
         Ok(mut world) => {
             if let Some(channels) = channels {
                 world.set_channels(channels);
+            }
+            // std.system (op 190): what runs on this computer, read only, for the page that was granted `system`. Its
+            // settings live in the data folder under the library's own name and its site's key. Granted after the
+            // top-level code ran: a page asks from its start or its handlers.
+            if grants.system && !app {
+                eprintln!("froglight: `system` is for an app (--app), not a site's page: the page does not read the machine");
+            } else if grants.system {
+                world.grant_system(&script.prefix, std::path::Path::new(site));
+                eprintln!("froglet: the page may read the processes running on this computer (--grant system)");
             }
             let stats = world.stats();
             eprintln!(
@@ -1987,7 +1997,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         for note in notes {
             eprintln!("{note}");
         }
-        froglet_world(script, args.site.as_deref(), &grants, Some(channels))
+        froglet_world(script, args.site.as_deref(), &grants, Some(channels), args.app)
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
     } else {
@@ -3162,7 +3172,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
-            || remote_ui.as_ref().is_some_and(|r| r.pending());
+            || remote_ui.as_ref().is_some_and(|r| r.pending())
+            // (The window's buttons hovered, pressed or left: drawn at once, not on the next heartbeat.)
+            || app_chrome.buttons_changed(e, window, &view);
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -4594,12 +4606,23 @@ mod tests {
         std::fs::copy(&lib, &path).unwrap();
         let site_text = site.to_string_lossy().into_owned();
         let none = lilyframe_host::grants::Grants::default();
-        assert!(super::froglet_world(&script, Some(&site_text), &none, None).is_none(), "ran without froglet-native");
+        assert!(super::froglet_world(&script, Some(&site_text), &none, None, true).is_none(), "ran without froglet-native");
         let granted = lilyframe_host::grants::Grants { froglet_native: true, ..Default::default() };
-        assert!(super::froglet_world(&script, None, &granted, None).is_none(), "ran without a site");
-        let world = super::froglet_world(&script, Some(&site_text), &granted, None);
-        assert!(world.is_some(), "the granted logic of a site did not run");
+        assert!(super::froglet_world(&script, None, &granted, None, true).is_none(), "ran without a site");
+        let world = super::froglet_world(&script, Some(&site_text), &granted, None, true);
+        assert!(world.as_ref().is_some_and(|w| !w.system_granted()), "the granted logic of a site did not run, or reads the machine");
         drop(world);
+        // `system` with `froglet-native`: the machine is read by an app (--app) only, never by a site's page.
+        let both = lilyframe_host::grants::Grants { froglet_native: true, system: true, ..Default::default() };
+        let page = super::froglet_world(&script, Some(&site_text), &both, None, false);
+        assert!(page.as_ref().is_some_and(|w| !w.system_granted()), "a site's page reads the machine");
+        drop(page);
+        let app = super::froglet_world(&script, Some(&site_text), &both, None, true);
+        assert!(app.as_ref().is_some_and(|w| w.system_granted()), "the app was not granted the machine");
+        drop(app);
+        // `system` alone is not `froglet-native`: no logic runs, so nothing reads the processes.
+        let system_only = lilyframe_host::grants::Grants { system: true, ..Default::default() };
+        assert!(super::froglet_world(&script, Some(&site_text), &system_only, None, true).is_none(), "ran with system alone");
         // The same library in a folder that holds what a server answered (an Electron window's spool, marked by its
         // INIT): not run, granted or not.
         let mirror = std::env::temp_dir().join(format!("froglight-froglet-mirror-{}", std::process::id()));
@@ -4608,11 +4631,11 @@ mod tests {
         std::fs::copy(&lib, &mirrored).unwrap();
         lilyframe_host::froglet::mark_mirror(&mirror);
         let mirror_text = mirror.to_string_lossy().into_owned();
-        assert!(super::froglet_world(&script, Some(&mirror_text), &granted, None).is_none(), "ran from a server's bytes");
+        assert!(super::froglet_world(&script, Some(&mirror_text), &granted, None, true).is_none(), "ran from a server's bytes");
         let _ = std::fs::remove_dir_all(&mirror);
         // A prefix that is no lower-case C identifier names no library, granted or not.
         let outside = lilyframe_host::froglet::Script { src: "../../logic.flet".into(), prefix: "Logic".into() };
-        assert!(super::froglet_world(&outside, Some(&site_text), &granted, None).is_none(), "an upper-case prefix");
+        assert!(super::froglet_world(&outside, Some(&site_text), &granted, None, true).is_none(), "an upper-case prefix");
         let _ = std::fs::remove_dir_all(&site);
     }
 

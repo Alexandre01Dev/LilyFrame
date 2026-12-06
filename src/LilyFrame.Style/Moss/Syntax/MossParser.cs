@@ -14,6 +14,13 @@ public sealed class MossParser
     public static readonly ImmutableArray<string> STATES = ImmutableArray.Create(
         "hover", "focus", "active", "disabled");
 
+    /// <summary>
+    /// Every name a <c>:name { … }</c> block takes: the four states, <c>focused</c> (the element has the focus,
+    /// however it got it: CSS <c>:focus</c>), and the structural conditions of <see cref="MossSelectors"/>.
+    /// </summary>
+    public static readonly ImmutableArray<string> STATE_BLOCK_NAMES =
+        STATES.Add("focused").AddRange(Semantics.MossSelectors.Structural.Keys.Order(StringComparer.Ordinal));
+
     private enum BlockContext
     {
         Tokens,
@@ -22,7 +29,30 @@ public sealed class MossParser
         State,
         Breakpoint,
         Keyframe,
+
+        /// <summary>The body of a yes/no variant, of a choice's option or of a <c>when</c>: as a style's, without
+        /// variants.</summary>
+        Variant,
+
+        /// <summary>The body of a choice variant: option blocks only.</summary>
+        Choice,
+
+        /// <summary>The body of a structural or attribute condition (<c>:first-child</c>, <c>[hidden]</c>).</summary>
+        Qualifier,
+
+        /// <summary>The body of a pseudo-element (<c>::after</c>).</summary>
+        Element,
+
+        /// <summary>The body of a <c>page</c> section: element rules only.</summary>
+        Page,
+
+        /// <summary>The body of one rule of a <c>page</c> section.</summary>
+        PageRule,
     }
+
+    /// <summary>The words the variant syntax reserves: none can name a variant or an option.</summary>
+    public static readonly ImmutableArray<string> VARIANT_KEYWORDS = ImmutableArray.Create(
+        "variant", "when", "and", "default", "not", "in");
 
     private readonly ImmutableArray<MossToken> _tokens;
     private readonly DiagnosticBag _diagnostics;
@@ -259,8 +289,21 @@ public sealed class MossParser
                 case "tokens":
                 {
                     Advance();
+                    // `tokens @dark { … }`: the values under a theme.
+                    MossToken? theme = Kind == MossTokenKind.AtKeyword ? Advance() : null;
                     BlockNode body = ParseBlock(BlockContext.Tokens);
-                    return new TokensNode(body, token.Span.Union(body.Span));
+                    return new TokensNode(body, token.Span.Union(body.Span))
+                    {
+                        Theme = theme?.Text[1..],
+                        ThemeSpan = theme?.Span,
+                    };
+                }
+
+                case "page" when PeekSignificant(1).Kind == MossTokenKind.LBrace:
+                {
+                    Advance();
+                    BlockNode body = ParseBlock(BlockContext.Page);
+                    return new PageNode(body, token.Span.Union(body.Span));
                 }
 
                 case "breakpoints":
@@ -281,9 +324,9 @@ public sealed class MossParser
         }
 
         string help = token.Kind == MossTokenKind.Identifier && Suggestions.Best(token.Text,
-            new[] { "tokens", "breakpoints", "style" }) is { } suggestion
+            new[] { "tokens", "breakpoints", "style", "page" }) is { } suggestion
             ? $"did you mean `{suggestion}`?"
-            : "start the item with `tokens`, `breakpoints`, `style` or `@keyframes`";
+            : "start the item with `tokens`, `breakpoints`, `style`, `page` or `@keyframes`";
         _diagnostics.Report(MossDiagnostics.UnexpectedTopLevel, token.Span,
             $"unexpected {Describe(token)} at top level", help);
         RecoverTopLevel();
@@ -468,9 +511,22 @@ public sealed class MossParser
     private MemberNode? ParseMember(BlockContext context)
     {
         MossToken token = Current;
+        if (context == BlockContext.Page)
+        {
+            return ParsePageRule();
+        }
+
         if (token.Kind == MossTokenKind.Colon)
         {
-            return ParseStateBlock(context);
+            MossToken second = PeekSignificant(1);
+            return second.Kind == MossTokenKind.Colon && !second.SpaceBefore
+                ? ParseElementBlock(context)
+                : ParseStateBlock(context);
+        }
+
+        if (token.Kind == MossTokenKind.LBracket)
+        {
+            return ParseAttributeBlock(context);
         }
 
         if (token.Kind == MossTokenKind.AtKeyword)
@@ -478,11 +534,22 @@ public sealed class MossParser
             return ParseBreakpointBlock(context);
         }
 
+        if (context == BlockContext.Choice)
+        {
+            return ParseOptionBlock();
+        }
+
         if (token.Kind != MossTokenKind.Identifier)
         {
             ReportExpected("a property name", "declarations are written `name: value`");
             RecoverToLineEnd();
             return null;
+        }
+
+        // `variant name …` and `when term …`: a keyword followed by a name. A declaration has a colon there.
+        if (token.Text is "variant" or "when" && PeekSignificant(1).Kind == MossTokenKind.Identifier)
+        {
+            return token.Text == "variant" ? ParseVariant(context) : ParseWhen(context);
         }
 
         Advance();
@@ -537,21 +604,31 @@ public sealed class MossParser
 
         MossToken name = Advance();
         TextSpan nameSpan = colon.Span.Union(name.Span);
-        BlockNode body = ParseBlock(BlockContext.State);
+        bool structural = Semantics.MossSelectors.Structural.ContainsKey(name.Text);
+        BlockNode body = ParseBlock(structural ? BlockContext.Qualifier : BlockContext.State);
         TextSpan span = colon.Span.Union(body.Span);
-        if (context is not (BlockContext.Style or BlockContext.Breakpoint))
+        bool allowed = structural
+            ? context is BlockContext.Style or BlockContext.Breakpoint or BlockContext.Variant
+                or BlockContext.Qualifier or BlockContext.PageRule
+            : context is BlockContext.Style or BlockContext.Breakpoint or BlockContext.Variant
+                or BlockContext.Qualifier or BlockContext.Element or BlockContext.PageRule;
+        if (!allowed)
         {
             _diagnostics.Report(MossDiagnostics.InvalidNesting, nameSpan,
                 $"a state block cannot appear inside {DescribeContext(context)}",
-                "state blocks go directly inside a style or a breakpoint block");
+                "state blocks go directly inside a style, a variant, a `when` or a breakpoint block; a structural "
+                + "condition (`:first-child`) or an attribute goes outside a state, a pseudo-element inside it");
             return null;
         }
 
-        if (!STATES.Contains(name.Text))
+        if (!STATE_BLOCK_NAMES.Contains(name.Text))
         {
-            string? suggestion = Suggestions.Best(name.Text, STATES);
+            string? suggestion = Suggestions.Best(name.Text, STATE_BLOCK_NAMES);
             _diagnostics.Report(MossDiagnostics.UnknownState, nameSpan, $"unknown state `:{name.Text}`",
-                suggestion is null ? "use :hover, :focus, :active or :disabled" : $"did you mean `:{suggestion}`?",
+                suggestion is null
+                    ? "use :hover, :focus, :focused, :active, :disabled or a structural condition such as "
+                        + ":first-child"
+                    : $"did you mean `:{suggestion}`?",
                 suggestion is null
                     ? Array.Empty<LfFix>()
                     : new[] { _diagnostics.Replace(name.Span, suggestion, $"replace with `:{suggestion}`", false) });
@@ -559,6 +636,172 @@ public sealed class MossParser
         }
 
         return new StateBlockNode(name.Text, nameSpan, body, span);
+    }
+
+    /// <summary><c>::after { … }</c>.</summary>
+    private MemberNode? ParseElementBlock(BlockContext context)
+    {
+        MossToken first = Advance();
+        Advance();
+        if (Kind != MossTokenKind.Identifier || Current.SpaceBefore)
+        {
+            ReportExpected("a pseudo-element name after `::`", "write `::after { … }`");
+            RecoverVariant();
+            return null;
+        }
+
+        MossToken name = Advance();
+        TextSpan nameSpan = first.Span.Union(name.Span);
+        if (Kind != MossTokenKind.LBrace)
+        {
+            ReportExpected($"`{{` after `::{name.Text}`");
+            RecoverVariant();
+            return null;
+        }
+
+        BlockNode body = ParseBlock(BlockContext.Element);
+        if (context is not (BlockContext.Style or BlockContext.Breakpoint or BlockContext.Variant
+            or BlockContext.State or BlockContext.Qualifier or BlockContext.PageRule))
+        {
+            _diagnostics.Report(MossDiagnostics.InvalidNesting, nameSpan,
+                $"a pseudo-element block cannot appear inside {DescribeContext(context)}",
+                "pseudo-element blocks go inside a style, a variant, a `when`, a breakpoint or a state block");
+            return null;
+        }
+
+        return new ElementBlockNode(name.Text, nameSpan, body, first.Span.Union(body.Span));
+    }
+
+    /// <summary>The inside of <c>[name]</c> or <c>[name=value]</c>, after the bracket; null after a diagnostic.
+    /// </summary>
+    private (MossToken Name, string? Value)? ParseAttribute()
+    {
+        if (Kind != MossTokenKind.Identifier)
+        {
+            ReportExpected("an attribute name after `[`", "write `[hidden]` or `[aria-expanded=true]`");
+            return null;
+        }
+
+        MossToken name = Advance();
+        string? value = null;
+        if (Accept(MossTokenKind.Equals))
+        {
+            MossToken token = Current;
+            if (token.Kind == MossTokenKind.String)
+            {
+                value = new StringNode(token.Text, token.Span).Value;
+            }
+            else if (token.Kind is MossTokenKind.Identifier or MossTokenKind.Number)
+            {
+                value = token.Text;
+            }
+            else
+            {
+                ReportExpected("an attribute value", "write a name, a number or a \"string\" after `=`");
+                return null;
+            }
+
+            Advance();
+        }
+
+        if (!Accept(MossTokenKind.RBracket))
+        {
+            ReportExpected("`]`");
+            return null;
+        }
+
+        return (name, value);
+    }
+
+    /// <summary><c>[hidden] { … }</c>, <c>[aria-expanded=true] { … }</c>.</summary>
+    private MemberNode? ParseAttributeBlock(BlockContext context)
+    {
+        MossToken open = Advance();
+        if (ParseAttribute() is not { } attribute)
+        {
+            RecoverVariant();
+            return null;
+        }
+
+        if (Kind != MossTokenKind.LBrace)
+        {
+            ReportExpected("`{` after the attribute");
+            RecoverVariant();
+            return null;
+        }
+
+        BlockNode body = ParseBlock(BlockContext.Qualifier);
+        if (context is not (BlockContext.Style or BlockContext.Breakpoint or BlockContext.Variant
+            or BlockContext.Qualifier or BlockContext.PageRule))
+        {
+            _diagnostics.Report(MossDiagnostics.InvalidNesting, open.Span.Union(attribute.Name.Span),
+                $"an attribute block cannot appear inside {DescribeContext(context)}",
+                "attribute blocks go inside a style, a variant, a `when` or a breakpoint block, outside states");
+            return null;
+        }
+
+        return new AttributeBlockNode(attribute.Name.Text, attribute.Value, attribute.Name.Span, body,
+            open.Span.Union(body.Span));
+    }
+
+    /// <summary>One rule of a <c>page</c> section: <c>html, body { … }</c>, <c>* { … }</c>,
+    /// <c>::scrollbar-thumb { … }</c>.</summary>
+    private MemberNode? ParsePageRule()
+    {
+        TextSpan start = Here;
+        ImmutableArray<string>.Builder selectors = ImmutableArray.CreateBuilder<string>();
+        TextSpan end = start;
+        while (true)
+        {
+            MossToken token = Current;
+            if (token.Kind == MossTokenKind.Star)
+            {
+                Advance();
+                selectors.Add("*");
+            }
+            else if (token.Kind == MossTokenKind.Identifier)
+            {
+                Advance();
+                selectors.Add(token.Text);
+            }
+            else if (token.Kind == MossTokenKind.Colon && PeekSignificant(1).Kind == MossTokenKind.Colon
+                && PeekSignificant(2).Kind == MossTokenKind.Identifier)
+            {
+                Advance();
+                Advance();
+                token = Advance();
+                selectors.Add("::" + token.Text);
+            }
+            else
+            {
+                ReportExpected("an element selector",
+                    "a page rule starts with tag names, `*` or a pseudo-element: `html, body { … }`, "
+                    + "`::scrollbar { … }`");
+                RecoverVariant();
+                return null;
+            }
+
+            end = token.Span;
+            if (!Accept(MossTokenKind.Comma))
+            {
+                break;
+            }
+
+            while (Kind == MossTokenKind.Newline)
+            {
+                Advance();
+            }
+        }
+
+        if (Kind != MossTokenKind.LBrace)
+        {
+            ReportExpected("`,` or `{`");
+            RecoverVariant();
+            return null;
+        }
+
+        BlockNode body = ParseBlock(BlockContext.PageRule);
+        return new PageRuleNode(selectors.ToImmutable(), start.Union(end), body, start.Union(body.Span));
     }
 
     private MemberNode? ParseBreakpointBlock(BlockContext context)
@@ -573,15 +816,293 @@ public sealed class MossParser
         }
 
         BlockNode body = ParseBlock(BlockContext.Breakpoint);
-        if (context != BlockContext.Style)
+        if (context is not (BlockContext.Style or BlockContext.Variant or BlockContext.PageRule))
         {
             _diagnostics.Report(MossDiagnostics.InvalidNesting, at.Span,
                 $"a breakpoint block cannot appear inside {DescribeContext(context)}",
-                "breakpoint blocks go directly inside a style; put state blocks inside them, not the reverse");
+                "breakpoint blocks go directly inside a style, a variant or a `when`; put state blocks inside "
+                + "them, not the reverse");
             return null;
         }
 
         return new BreakpointBlockNode(name, at.Span, body, at.Span.Union(body.Span));
+    }
+
+    // ------------------------------------------------------------ variants
+
+    /// <summary><c>variant name { … }</c> or <c>variant name: a | default b | c { a { … } … }</c>.</summary>
+    private MemberNode? ParseVariant(BlockContext context)
+    {
+        MossToken keyword = Advance();
+        MossToken name = Advance();
+        bool isChoice = false;
+        ImmutableArray<VariantOptionSyntax>.Builder options = ImmutableArray.CreateBuilder<VariantOptionSyntax>();
+        if (Accept(MossTokenKind.Colon))
+        {
+            isChoice = true;
+            while (true)
+            {
+                // The list may continue on the next line after a `|`.
+                while (options.Count > 0 && Kind == MossTokenKind.Newline)
+                {
+                    Advance();
+                }
+
+                if (Kind != MossTokenKind.Identifier)
+                {
+                    ReportExpected("an option name",
+                        $"write `variant {name.Text}: first | second {{ … }}`; `default` before an option marks the "
+                        + "default one");
+                    RecoverVariant();
+                    return null;
+                }
+
+                MossToken option = Advance();
+                bool isDefault = false;
+                if (option.Text == "default" && Kind == MossTokenKind.Identifier)
+                {
+                    isDefault = true;
+                    option = Advance();
+                }
+
+                options.Add(new VariantOptionSyntax(option.Text, option.Span, isDefault));
+                if (!Accept(MossTokenKind.Pipe))
+                {
+                    break;
+                }
+            }
+        }
+
+        if (Kind != MossTokenKind.LBrace)
+        {
+            ReportExpected(isChoice ? "`|` or `{`" : "`{` or `:`",
+                $"write `variant {name.Text} {{ … }}` or `variant {name.Text}: first | second {{ … }}`");
+            RecoverVariant();
+            return null;
+        }
+
+        BlockNode body = ParseBlock(isChoice ? BlockContext.Choice : BlockContext.Variant);
+        if (context != BlockContext.Style)
+        {
+            _diagnostics.Report(MossDiagnostics.InvalidNesting, keyword.Span.Union(name.Span),
+                $"a variant cannot be declared inside {DescribeContext(context)}",
+                "variants are declared directly inside a style");
+            return null;
+        }
+
+        return new VariantNode(name.Text, name.Span, isChoice, options.ToImmutable(), body,
+            keyword.Span.Union(body.Span));
+    }
+
+    /// <summary>One option's block in a choice variant: <c>name { … }</c>.</summary>
+    private MemberNode? ParseOptionBlock()
+    {
+        MossToken token = Current;
+        if (token.Kind != MossTokenKind.Identifier || PeekSignificant(1).Kind != MossTokenKind.LBrace)
+        {
+            ReportExpected("an option block",
+                "a choice variant holds one `option { … }` block per option; declarations go inside them");
+            RecoverVariant();
+            return null;
+        }
+
+        Advance();
+        BlockNode body = ParseBlock(BlockContext.Variant);
+        return new VariantOptionBlockNode(token.Text, token.Span, body, token.Span.Union(body.Span));
+    }
+
+    /// <summary>A variant term inside a <c>when</c> or an ancestor's parentheses: <c>[not] name[.option]</c>.
+    /// </summary>
+    private WhenTermSyntax? ParseVariantTerm()
+    {
+        bool negated = false;
+        TextSpan start = Here;
+        if (Kind == MossTokenKind.Identifier && Current.Text == "not"
+            && PeekSignificant(1).Kind == MossTokenKind.Identifier)
+        {
+            Advance();
+            negated = true;
+        }
+
+        if (Kind != MossTokenKind.Identifier)
+        {
+            ReportExpected("a variant name or `variant.option`",
+                "write `when selected and not size.small and in pane(focused) { … }`");
+            return null;
+        }
+
+        MossToken term = Advance();
+        int dot = term.Text.IndexOf('.', StringComparison.Ordinal);
+        return (dot < 0
+            ? new WhenTermSyntax(term.Text, null, start.Union(term.Span))
+            : new WhenTermSyntax(term.Text[..dot], term.Text[(dot + 1)..], start.Union(term.Span))) with
+        {
+            Negated = negated,
+        };
+    }
+
+    /// <summary><c>in style</c>, <c>in style(a and not b.c)</c>, <c>in style:hover</c>, <c>in style[open]</c>.
+    /// </summary>
+    private WhenAncestorSyntax? ParseAncestor()
+    {
+        MossToken keyword = Advance();
+        MossToken style = Advance();
+        ImmutableArray<WhenTermSyntax>.Builder terms = ImmutableArray.CreateBuilder<WhenTermSyntax>();
+        TextSpan end = style.Span;
+        if (Kind == MossTokenKind.LParen && !Current.SpaceBefore)
+        {
+            Advance();
+            while (true)
+            {
+                if (ParseVariantTerm() is not { } term)
+                {
+                    return null;
+                }
+
+                terms.Add(term);
+                if (Kind == MossTokenKind.Identifier && Current.Text == "and")
+                {
+                    Advance();
+                    continue;
+                }
+
+                break;
+            }
+
+            end = Here;
+            if (!Accept(MossTokenKind.RParen))
+            {
+                ReportExpected("`and` or `)`");
+                return null;
+            }
+        }
+
+        string? state = null;
+        if (Kind == MossTokenKind.Colon && !Current.SpaceBefore)
+        {
+            Advance();
+            if (Kind != MossTokenKind.Identifier || Current.SpaceBefore)
+            {
+                ReportExpected("a state name after `:`", "write `in row:hover`");
+                return null;
+            }
+
+            MossToken name = Advance();
+            state = name.Text;
+            end = name.Span;
+        }
+
+        string? attributeName = null;
+        string? attributeValue = null;
+        if (Kind == MossTokenKind.LBracket && !Current.SpaceBefore)
+        {
+            Advance();
+            if (ParseAttribute() is not { } attribute)
+            {
+                return null;
+            }
+
+            attributeName = attribute.Name.Text;
+            attributeValue = attribute.Value;
+            end = attribute.Name.Span;
+        }
+
+        return new WhenAncestorSyntax(style.Text, style.Span, terms.ToImmutable(), state, attributeName,
+            attributeValue, keyword.Span.Union(end));
+    }
+
+    /// <summary><c>when a and not b.c and in pane(focused) { … }</c>.</summary>
+    private MemberNode? ParseWhen(BlockContext context)
+    {
+        MossToken keyword = Advance();
+        ImmutableArray<WhenTermSyntax>.Builder terms = ImmutableArray.CreateBuilder<WhenTermSyntax>();
+        ImmutableArray<WhenAncestorSyntax>.Builder ancestors = ImmutableArray.CreateBuilder<WhenAncestorSyntax>();
+        while (true)
+        {
+            if (Kind == MossTokenKind.Identifier && Current.Text == "in"
+                && PeekSignificant(1).Kind == MossTokenKind.Identifier)
+            {
+                if (ParseAncestor() is not { } ancestor)
+                {
+                    RecoverVariant();
+                    return null;
+                }
+
+                ancestors.Add(ancestor);
+            }
+            else
+            {
+                if (ParseVariantTerm() is not { } term)
+                {
+                    RecoverVariant();
+                    return null;
+                }
+
+                terms.Add(term);
+            }
+
+            if (Kind == MossTokenKind.Identifier && Current.Text == "and")
+            {
+                Advance();
+                continue;
+            }
+
+            break;
+        }
+
+        if (Kind != MossTokenKind.LBrace)
+        {
+            ReportExpected("`and` or `{`", "conditions are joined by `and`: `when selected and size.small { … }`");
+            RecoverVariant();
+            return null;
+        }
+
+        BlockNode body = ParseBlock(BlockContext.Variant);
+        if (context is not (BlockContext.Style or BlockContext.PageRule))
+        {
+            _diagnostics.Report(MossDiagnostics.InvalidNesting, keyword.Span,
+                $"a `when` cannot appear inside {DescribeContext(context)}",
+                "`when` blocks go directly inside a style");
+            return null;
+        }
+
+        return new WhenNode(terms.ToImmutable(), body, keyword.Span.Union(body.Span))
+        {
+            Ancestors = ancestors.ToImmutable(),
+        };
+    }
+
+    /// <summary>
+    /// After a malformed variant, option or <c>when</c> header: skips the rest of the line and, when the line opens a
+    /// block, that whole block, so that its declarations are not read as the enclosing block's.
+    /// </summary>
+    private void RecoverVariant()
+    {
+        int depth = 0;
+        while (Kind != MossTokenKind.EndOfFile)
+        {
+            switch (Kind)
+            {
+                case MossTokenKind.LBrace:
+                    depth++;
+                    break;
+                case MossTokenKind.RBrace when depth > 0:
+                    depth--;
+                    if (depth == 0)
+                    {
+                        Advance();
+                        return;
+                    }
+
+                    break;
+                case MossTokenKind.RBrace:
+                    return;
+                case MossTokenKind.Newline or MossTokenKind.Semicolon when depth == 0:
+                    return;
+            }
+
+            Advance();
+        }
     }
 
     private static string DescribeContext(BlockContext context) => context switch
@@ -591,6 +1112,12 @@ public sealed class MossParser
         BlockContext.State => "a state block",
         BlockContext.Breakpoint => "a breakpoint block",
         BlockContext.Keyframe => "a keyframe",
+        BlockContext.Variant => "a variant or a `when`",
+        BlockContext.Choice => "a choice variant",
+        BlockContext.Qualifier => "a structural or attribute block",
+        BlockContext.Element => "a pseudo-element block",
+        BlockContext.Page => "`page`",
+        BlockContext.PageRule => "a page rule",
         _ => "a style",
     };
 

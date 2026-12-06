@@ -1,0 +1,64 @@
+/// A tree's history in Scalpel v4: the points of its last samples, oldest first, kept in memory up to a fixed capacity,
+/// the oldest dropped first. A port of tools/scalpel-history.cjs, with the same four functions and the same capacity.
+/// Memory stays bounded however long the window runs: 60 points a pane (two minutes at auto's default, every 2 s).
+///
+/// Everything else in scalpel goes through these four functions, never through the value itself, so that a paged list
+/// (the most recent points in memory, the older ones in a log on disk) can take this one's place without touching the
+/// rest of scalpel:
+///
+///   empty()                  a history with no point;
+///   added(history, point)    the history with `point` after the others (`point.at`: ms since the epoch, not before
+///                            the last point's); a new value, the one given left as it was (the UI's state is a value);
+///   points(history)          its points held in memory, oldest first: a list the caller does not change;
+///   size(history)            how many points it holds in memory.
+///
+/// scalpel-history.cjs keeps any value as a point; the native C backend compiles no generic function, so here a point
+/// is a record with the fields scalpel-ui.cjs's pointOf gives it. The native backend also keeps no map of records in a
+/// record, nor a null in a map: a point's processes and windows are lists, each with its pid (v1's `h.byPid[pid]` is
+/// the one with that pid), and a measure nobody was measured in has no entry in its map (`get` then gives null, as v1's
+/// null). (This file exports no nullable type, so that it also builds alone as a C library.)
+
+/// A process at a point: its pid, its role and its value of each measure by the measure's key (none where it was not
+/// measured).
+export record PidPoint { pid: Int, role: String, values: Map<String, Float> }
+
+/// A FrogLight window at a point, its last interval's (scalpel-ui.cjs's intervalPoint): its process's pid, its frames
+/// a second, its slowest work (the 99th percentile, ms) and how many frames went over 16.7 ms, null where not known.
+export record FramePoint { pid: Int, fps: Float?, p99: Float?, over: Float? }
+
+/// A sample as the history keeps it (scalpel-ui.cjs's pointOf): when it was taken (ms since the epoch), the tree's
+/// total of each measure by its key (none where no process was measured in it), each process's values, each memory
+/// group's total by the group's key, and each FrogLight window's last interval (none when the sample had no window).
+export record Point {
+    at: Int, totals: Map<String, Float>, byPid: List<PidPoint>, groups: Map<String, Float>, frames: List<FramePoint>
+}
+
+/// A history: at most a capacity's points, oldest first. Read it through `points` and `size` only.
+export record History { kept: List<Point> }
+
+/// The points a history keeps in memory.
+export fun CAPACITY(): Int { return 60; }
+
+/// A history with no point.
+export fun empty(): History {
+    const none: List<Point> = [];
+    return History(kept: none);
+}
+
+/// The history with `point` after the others, the oldest dropped first past `capacity` points: a new history, the one
+/// given left as it was.
+export fun added(history: History, point: Point, capacity: Int = 60): History {
+    const was = history.kept;
+    var from = 0;
+    if (was.length >= capacity) { from = was.length - capacity + 1; }
+    const kept: List<Point> = [];
+    for (i in from..was.length) { kept.add(was[i]); }
+    kept.add(point);
+    return History(kept: kept);
+}
+
+/// The history's points held in memory, oldest first: a list the caller does not change.
+export fun points(history: History): List<Point> { return history.kept; }
+
+/// How many points the history holds in memory.
+export fun size(history: History): Int { return history.kept.length; }

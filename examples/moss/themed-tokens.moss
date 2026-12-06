@@ -1,0 +1,19 @@
+// Themed tokens: a value stated once per theme. A declaration that reads one is restated under the theme by the
+// compiler, as if a `@dark` block did it. Compiled CSS: themed-tokens.css.
+tokens {
+    ink: #1b2130
+    line: #e4e7ec
+    edge: 1px solid line
+}
+
+tokens @dark {
+    ink: #e6e9ef
+    line: #2d323c
+}
+
+style card {
+    color: ink
+    border: edge
+    padding: 8px
+    :hover { color: line }
+}

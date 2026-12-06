@@ -50,8 +50,9 @@ public static class MossDiagnostics
 
     public static readonly MossDiagnosticDescriptor InvalidNesting = Error("LF1013",
         "invalid nesting",
-        "A style may contain declarations, state blocks (:hover) and breakpoint blocks (@compact); a breakpoint " +
-        "block may contain state blocks; nothing else nests.");
+        "A style may contain declarations, state blocks (:hover), breakpoint and platform blocks (@compact, " +
+        "@macos), variants and `when` blocks; a variant, an option and a `when` may contain declarations, state " +
+        "blocks and breakpoint or platform blocks; a breakpoint block may contain state blocks; nothing else nests.");
 
     public static readonly MossDiagnosticDescriptor UnknownState = Error("LF1014",
         "unknown state",
@@ -164,6 +165,68 @@ public static class MossDiagnostics
         "MOSS tokens are untyped. A CSS custom property has one exported token sequence, so context-dependent " +
         "names and compound property mappings cannot be rewritten or flattened without an explicit valid view.");
 
+    public static readonly MossDiagnosticDescriptor DuplicateVariant = Error("LF1126",
+        "duplicate variant",
+        "A variant name identifies one input of a style. A child style inherits its parent's variants through " +
+        "`extends` and may add its own, but cannot declare one of the same name again.");
+
+    public static readonly MossDiagnosticDescriptor InvalidVariantName = Error("LF1127",
+        "invalid variant or option name",
+        "Variant and option names are plain names: not a style property, not one of the words `variant`, `when`, " +
+        "`and`, `default`, and without a dot, which separates a variant from its option in `when`.");
+
+    public static readonly MossDiagnosticDescriptor DuplicateVariantOption = Error("LF1128",
+        "duplicate variant option",
+        "A choice lists each option once and gives each at most one block.");
+
+    public static readonly MossDiagnosticDescriptor UnknownVariantOption = Error("LF1129",
+        "unknown variant option",
+        "An option block, or a `variant.option` term of a `when`, names an option listed in the variant's header.");
+
+    public static readonly MossDiagnosticDescriptor UnknownVariant = Error("LF1130",
+        "unknown variant",
+        "A `when` names variants of the same style, declared in it or inherited through `extends`.");
+
+    public static readonly MossDiagnosticDescriptor InvalidWhenTerm = Error("LF1131",
+        "invalid `when` term",
+        "A yes/no variant is named alone (`selected`), a choice with one option (`size.small`), and each variant " +
+        "appears once: two options of one choice are never active together.");
+
+    public static readonly MossDiagnosticDescriptor InvalidVariantDefault = Error("LF1132",
+        "more than one default option",
+        "A choice has exactly one default: its first option, or the single option marked `default`.");
+
+    public static readonly MossDiagnosticDescriptor DuplicateCombination = Error("LF1133",
+        "duplicate combination",
+        "Each combination of variants has one `when` block in a style; two blocks for the same combination would " +
+        "split one value in two places.");
+
+    public static readonly MossDiagnosticDescriptor PlatformWithoutWebAttribute = new MossDiagnosticDescriptor(
+        "LF1134", LfSeverity.Info, "platform block without a web attribute",
+        "Hosts set `data-platform` and `data-form-factor` on the root element; none tells Windows 10 from " +
+        "Windows 11. The block applies natively; its CSS rule waits for `data-platform-version` on the root.");
+
+    public static readonly MossDiagnosticDescriptor UnknownAncestorStyle = Error("LF1140",
+        "unknown style in an ancestor term",
+        "`when in name(…)` holds while an ancestor element has the style `name` of the same file.");
+
+    public static readonly MossDiagnosticDescriptor InvalidPageRule = Error("LF1141",
+        "invalid page rule",
+        "A `page` section holds rules for elements by their tag (`button`, `td`), for every element (`*`) and " +
+        "for the page's pseudo-elements (`::scrollbar`). They have no variants; a `when` in them takes ancestor " +
+        "terms only.");
+
+    public static readonly MossDiagnosticDescriptor InvalidThemedToken = Error("LF1142",
+        "invalid themed token",
+        "`tokens @dark { }` and `tokens @light { }` restate tokens that a plain `tokens { }` block declares. A " +
+        "declaration that reads one says a value for each theme; inside a breakpoint or a platform block that " +
+        "cannot be emitted, and the theme's value is written in a theme block instead.");
+
+    public static readonly MossDiagnosticDescriptor UnknownPseudoElement = Error("LF1143",
+        "unknown pseudo-element",
+        "The pseudo-elements are ::before, ::after, ::placeholder, ::selection, ::marker and the scrollbar's " +
+        "parts (::scrollbar, ::scrollbar-thumb, ::scrollbar-track, ::scrollbar-corner, ::scrollbar-button).");
+
     public static ImmutableArray<MossDiagnosticDescriptor> All { get; } = ImmutableArray.Create(
         UnexpectedCharacter, UnterminatedString, UnterminatedComment, InvalidHexColor, UnknownUnit, InvalidNumber,
         ExpectedToken,
@@ -172,7 +235,9 @@ public static class MossDiagnostics
         UnknownFunction, UnknownBreakpoint, InvalidBreakpoints, DuplicateProperty, UnknownKeyframes,
         InvalidKeyframes, InvalidArithmetic, Tier2Property, NotAnimatable, UnknownAppliedStyle,
         ConditionalComposition, OverlappingComposition, UnreviewedCompositionMapping, TokenCssNameCollision,
-        CssTokenExport);
+        CssTokenExport, DuplicateVariant, InvalidVariantName, DuplicateVariantOption, UnknownVariantOption,
+        UnknownVariant, InvalidWhenTerm, InvalidVariantDefault, DuplicateCombination, PlatformWithoutWebAttribute,
+        UnknownAncestorStyle, InvalidPageRule, InvalidThemedToken, UnknownPseudoElement);
 
     private static MossDiagnosticDescriptor Error(string code, string title, string why) =>
         new MossDiagnosticDescriptor(code, LfSeverity.Error, title, why);

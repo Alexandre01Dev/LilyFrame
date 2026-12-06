@@ -1,0 +1,20 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;
+@layer lf-elements{
+*{box-sizing:border-box;}
+.lfm-app-52f0d8.lfm-app-dragging-0f11d9 *{-webkit-user-select:none;user-select:none;}
+html,body{margin:0;height:100%;}
+body{background:#f5f6f8;font:13px/1.4 Arial, sans-serif;color:#1b2130;}
+button{font:inherit;color:inherit;}
+button:hover{opacity:0.8;}
+html{color-scheme:light;}
+html:where(:root)[data-theme=dark]{color-scheme:dark;}
+@media (prefers-color-scheme:dark){
+html:where(:root):not([data-theme]){color-scheme:dark;}
+}
+::-webkit-scrollbar{width:10px;height:10px;}
+::-webkit-scrollbar-thumb{background:#c9ced8;}
+::-webkit-scrollbar-thumb:hover{background:#a3abba;}
+}
+@layer lf-variants.v0{
+.lf-77827fc5f5d3{cursor:grabbing;}
+}

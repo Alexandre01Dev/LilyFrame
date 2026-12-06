@@ -67,6 +67,7 @@ name = "lilyframe_host"
 version = "0.1.0"
 dependencies = [
  "frog-memory",
+ "libc",
  "lilyframe_compiler",
  "lilyframe_svg",
  "lilyframe_truetype",

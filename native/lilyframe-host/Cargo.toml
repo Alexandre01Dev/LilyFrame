@@ -21,6 +21,11 @@ lilyframe_truetype = { path = "../lilyframe-truetype" }
 # key sits in an agent cargo's own git does not reach, build with CARGO_NET_GIT_FETCH_WITH_CLI=true.
 frog-memory = { git = "ssh://git@192.168.0.78/alexandre/frog-memory.git", rev = "59dd4db9dd7ef16b1aa697a95a5d9ad7952aab4d" }
 
+# openat and O_NOFOLLOW for std.system's files (src/froglet/process_files.rs): their values differ by system and
+# architecture.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [profile.release]
 panic = "unwind"
 

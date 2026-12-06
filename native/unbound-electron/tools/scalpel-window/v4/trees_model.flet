@@ -1,0 +1,870 @@
+/// The running trees worth dissecting, for Scalpel v4's model: a port of tools/scalpel-ui.cjs's part "the trees
+/// running now" and "the running trees' memory" (findTrees, bundleOf, treeName, treeLabel, kindLabel, tagsOf,
+/// frogLightAs, withBridges, memoryOf, byMemory, selfRootOf), with the same names and the same text.
+///
+/// v1 reads a `ps -axww -o pid=,ppid=,rss=,command=` table; here the table is std.system's processes (sample.flet's
+/// `Process`, the same fields), so that the model stays pure: whoever lists the processes hands them in. A row of v1's
+/// table is a process whose command line, trimmed, is not empty (ps's regular expression needs one); its RSS is the
+/// process's `rss` (bytes: ps's kilobytes times 1024), 0 where the system did not give it.
+///
+/// No regular expression: each of v1's is matched by hand below, beside it. Paths are POSIX's (v1 runs Node's `path`
+/// of the platform; the tests are Linux's and macOS's).
+///
+/// v1's `isElectron(bundle)` reads the disk (an .app's Electron Framework, a folder's app.asar); a page reads no file,
+/// so `electron` lists the bundles known to be Electron's (none known: every app with helpers of its own bundle is
+/// Chromium's, but VS Code, told by its command line).
+import sample.{Process};
+include i18n as i18n;
+
+// ---- The records. ----
+
+/// A tree running now (v1's findTrees' objects): its top process's pid, its kind (unbound-electron, froglight,
+/// electron, chromium, or pid for one opened by its pid), its name and label, how many processes it has and their RSS
+/// in bytes, whether a FrogLight tree is native (null for other kinds and for scalpel's own), an app's bundle (Electron
+/// and Chromium apps), whether it is VS Code, its FrogLight processes, the processes its GPU memory is in, whether its
+/// FrogLight windows run on the JS bridge (null until said), its processes' pids, its CPU now (ps's %CPU summed; null
+/// until said), whether it is scalpel's own, and the roots of the trees listed apart below it, which its sample leaves
+/// out (v1's `except`: none here is v1's missing member; never Scalpel's own processes), and its Node processes
+/// (`node`, said beside a FrogLight tree as long as it has one: a FrogLight window without the JS bridge library may
+/// still have Node beside it).
+export record TreeInfo {
+    pid: Int, kind: String, name: String, label: String, processes: Int, rss: Int, native: Bool?, bundle: String?,
+    vscode: Bool, froglights: List<Int>, gpuPids: List<Int>, jsBridge: Bool?, pids: List<Int>, cpu: Float?,
+    self: Bool, except: List<Int>, node: List<Int>
+}
+
+/// What the system read of a process's memory for the list (std.system's `Memory`): its footprint and, for the
+/// processes asked, what of it is the GPU's, and on Windows its private working set (what of it is in RAM now), in
+/// bytes.
+export record Memory { pid: Int, footprint: Int, gpu: Int?, resident: Int? }
+
+/// The trees' memory as the model keeps it (v1's `state.memory`): each process's footprint and the GPU's part of it in
+/// the GPU processes read, in bytes by pid, when it came (`at`, ms since 1970) and when the GPU's parts were all read
+/// (`gpuAt`), and the private working sets read (Windows'; none elsewhere).
+export record MemoryState {
+    footprint: Map<Int, Int>, gpu: Map<Int, Int>, at: Int, gpuAt: Int, resident: Map<Int, Int>
+}
+
+/// A tree's memory (v1's memoryOf): its footprint, what of it is the GPU's, the rest, and what of it is in RAM now
+/// (the sum of its processes' private working sets; null where the system does not say it), in bytes.
+export record TreeMemory { total: Int, gpu: Int, ram: Int, inRam: Int? }
+
+/// A process's figure (a pid and a number): ps's %CPU for withCpu.
+export record PidValue { pid: Int, value: Float }
+
+/// How often the list reads its trees' footprints, at most, in seconds (v1's MEMORY_EVERY).
+export fun MEMORY_EVERY(): Int { return 10; }
+
+/// How often it reads again what of them is the GPU's, in seconds (v1's GPU_EVERY).
+export fun GPU_EVERY(): Int { return 30; }
+
+/// The kinds, in the order the list shows them (v1's KINDS).
+export fun KINDS(): List<String> { return ["unbound-electron", "froglight", "electron", "chromium", "pid"]; }
+
+/// FrogLight said as what it runs: an unbound-electron app's windows (v1's ON_FROGLIGHT).
+export fun ON_FROGLIGHT(): String { return "unbound-electron (FrogLight)"; }
+
+/// A tree opened by its pid alone (v1's treeForPid's fallback): kind pid, named `pid <pid>`.
+export fun pidTree(pid: Int): TreeInfo {
+    const none: List<Int> = [];
+    return TreeInfo(pid: pid, kind: "pid", name: "pid " + str(pid), label: "", processes: 0, rss: 0, native: null,
+        bundle: null, vscode: false, froglights: none, gpuPids: none, jsBridge: null, pids: none, cpu: null,
+        self: false, except: none, node: none);
+}
+
+// ---- Characters, as a regular expression reads them. ----
+
+/// Whether a character is JavaScript's \s: the ASCII spaces, the no-break spaces, Unicode's spaces and line breaks.
+export fun isSpace(c: String): Bool {
+    if (c.length != 1) { return false; }
+    return SPACES.contains(c);
+}
+
+/// JavaScript's \s, every character of it.
+const SPACES = " \t\n\r                 　﻿";
+
+/// Whether a character is \w: a letter, a digit or an underscore (ASCII).
+fun isWord(c: String): Bool {
+    if (c.length != 1) { return false; }
+    return WORD.contains(c);
+}
+
+const WORD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_";
+
+/// The character at `i`, "" past either end.
+fun at(s: String, i: Int): String {
+    if (i < 0 || i >= s.length) { return ""; }
+    return s.substring(i, 1);
+}
+
+/// `s` from `i` to its end.
+fun from(s: String, i: Int): String {
+    if (i >= s.length) { return ""; }
+    return s.substring(i, s.length - i);
+}
+
+/// `s` up to `i`.
+fun upTo(s: String, i: Int): String {
+    if (i <= 0) { return ""; }
+    if (i >= s.length) { return s; }
+    return s.substring(0, i);
+}
+
+/// The first place of `needle` in `s` at or after `start`, -1 where there is none.
+export fun indexFrom(s: String, needle: String, start: Int): Int {
+    if (start > s.length) { return -1; }
+    const found = from(s, start).indexOf(needle);
+    if (found < 0) { return -1; }
+    return found + start;
+}
+
+/// Whether `i` is the end of `s` or a space: (\s|$).
+fun endsWord(s: String, i: Int): Bool { return i >= s.length || isSpace(at(s, i)); }
+
+/// Whether `needle` occurs in `s` followed by a space or the end: /needle(\s|$)/.
+fun occursEnding(s: String, needle: String): Bool {
+    var i = s.indexOf(needle);
+    while (i >= 0) {
+        if (endsWord(s, i + needle.length)) { return true; }
+        i = indexFrom(s, needle, i + 1);
+    }
+    return false;
+}
+
+/// Whether `needle` occurs in `s` after a space and before a space or the end: /\sneedle(\s|$)/.
+fun spacedWord(s: String, needle: String): Bool {
+    var i = s.indexOf(needle);
+    while (i >= 0) {
+        if (i > 0 && isSpace(at(s, i - 1)) && endsWord(s, i + needle.length)) { return true; }
+        i = indexFrom(s, needle, i + 1);
+    }
+    return false;
+}
+
+/// Where `s` first has a space then an option (`-x`, `--x`): /\s--?\w/'s place, -1 where it has none.
+fun optionAt(s: String): Int {
+    var i = 0;
+    while (i + 2 < s.length) {
+        if (isSpace(at(s, i)) && at(s, i + 1) == "-") {
+            if (isWord(at(s, i + 2))) { return i; }
+            if (at(s, i + 2) == "-" && isWord(at(s, i + 3))) { return i; }
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// `s` before its first option: v1's `s.split(/\s--?\w/)[0]`.
+fun beforeOption(s: String): String {
+    const i = optionAt(s);
+    if (i < 0) { return s; }
+    return upTo(s, i);
+}
+
+/// `s` without the spaces at its ends (JavaScript's trim).
+export fun jsTrim(s: String): String {
+    var a = 0;
+    var b = s.length;
+    while (a < b && isSpace(at(s, a))) { a += 1; }
+    while (b > a && isSpace(at(s, b - 1))) { b -= 1; }
+    return s.substring(a, b - a);
+}
+
+/// `s`'s first word: up to its first space.
+fun firstWord(s: String): String {
+    var i = 0;
+    while (i < s.length && !isSpace(at(s, i))) { i += 1; }
+    return upTo(s, i);
+}
+
+/// Whether a command's program is one of `names` (any case), its path before it or none: /^(\S*\/)?(a|b)(\s|$)/i.
+fun programIs(command: String, names: List<String>): Bool {
+    const word = firstWord(command).toLower();
+    for (name in names) {
+        if (word == name) { return true; }
+        if (word.endsWith("/" + name)) { return true; }
+    }
+    return false;
+}
+
+/// Shells, `env`, and Windows' cmd and console host: a tree leaves them out (v1's WRAPPER).
+export fun isWrapper(command: String): Bool {
+    return programIs(command, ["sh", "bash", "zsh", "env", "cmd", "conhost"]);
+}
+
+/// A Node process: its program is node (nodejs, node.exe), by its path or not.
+export fun isNode(command: String): Bool {
+    const word = firstWord(command).toLower();
+    var name = word;
+    var slash = name.indexOf("/");
+    while (slash >= 0) {
+        name = name.substring(slash + 1, name.length - slash - 1);
+        slash = name.indexOf("/");
+    }
+    var back = name.indexOf("\\");
+    while (back >= 0) {
+        name = name.substring(back + 1, name.length - back - 1);
+        back = name.indexOf("\\");
+    }
+    return name == "node" || name == "nodejs" || name == "node.exe";
+}
+
+/// VS Code, by its command line (v1's VSCODE).
+export fun isVsCode(command: String): Bool {
+    if (command.contains("Visual Studio Code") || command.contains("VSCodium") || command.contains("Code - OSS") || command.contains("Code - Insiders")) { return true; }
+    if (occursEnding(command, "/MacOS/Code")) { return true; }
+    if (occursEnding(command, "/Microsoft VS Code/Code") || occursEnding(command, "/Microsoft VS Code Insiders/Code")) { return true; }
+    for (start in ["/usr/share/code/code", "/usr/share/code-insiders/code", "/opt/code/code", "/opt/code-insiders/code"]) {
+        if (command.startsWith(start) && endsWord(command, start.length)) { return true; }
+    }
+    return false;
+}
+
+/// /(^|\/)froglight(\s|$)/i: a FrogLight process.
+fun isFrogLight(command: String): Bool {
+    const lower = command.toLower();
+    var i = lower.indexOf("froglight");
+    while (i >= 0) {
+        if ((i == 0 || at(lower, i - 1) == "/") && endsWord(lower, i + 9)) { return true; }
+        i = indexFrom(lower, "froglight", i + 1);
+    }
+    return false;
+}
+
+/// The last two parts of a path ('a/b/c' is 'b/c').
+fun shortPath(p: String): String {
+    var parts: List<String> = [];
+    var rest = p;
+    var slash = rest.indexOf("/");
+    while (slash >= 0) {
+        if (slash > 0) { parts.add(upTo(rest, slash)); }
+        rest = from(rest, slash + 1);
+        slash = rest.indexOf("/");
+    }
+    if (rest.length > 0) { parts.add(rest); }
+    if (parts.length == 0) { return ""; }
+    if (parts.length == 1) { return parts[0]; }
+    return parts[parts.length - 2] + "/" + parts[parts.length - 1];
+}
+
+/// A path's folder, as Node's path.posix.dirname says it.
+export fun dirname(p: String): String {
+    if (p.length == 0) { return "."; }
+    const rooted = at(p, 0) == "/";
+    var end = -1;
+    var matchedSlash = true;
+    var i = p.length - 1;
+    while (i >= 1) {
+        if (at(p, i) == "/") {
+            if (!matchedSlash) {
+                end = i;
+                break;
+            }
+        } else {
+            matchedSlash = false;
+        }
+        i -= 1;
+    }
+    if (end == -1) {
+        if (rooted) { return "/"; }
+        return ".";
+    }
+    if (rooted && end == 1) { return "//"; }
+    return upTo(p, end);
+}
+
+/// The value of an option written `--name=value` or `--name value`: /--name[= ](\S+)/'s, "" where there is none.
+fun optionValue(command: String, name: String): String {
+    var i = command.indexOf(name);
+    while (i >= 0) {
+        const sep = at(command, i + name.length);
+        if ((sep == "=" || sep == " ") && i + name.length + 1 < command.length && !isSpace(at(command, i + name.length + 1))) {
+            return firstWord(from(command, i + name.length + 1));
+        }
+        i = indexFrom(command, name, i + 1);
+    }
+    return "";
+}
+
+// ---- The trees running now. ----
+
+/// Where an executable's own files are: its .app bundle, or its folder.
+export fun bundleOf(command: String): String {
+    const exe = jsTrim(beforeOption(command));
+    const app = exe.indexOf(".app/");
+    if (app >= 0 && !upTo(exe, app).contains("\n") && !upTo(exe, app).contains("\r")) { return upTo(exe, app + 4); }
+    return dirname(exe);
+}
+
+/// An app's name from its command line: its .app bundle's (`/X.app/Contents/MacOS/`), "" when it has none.
+fun appBundleName(command: String): String {
+    var p = command.indexOf("/");
+    while (p >= 0) {
+        const q = indexFrom(command, "/", p + 1);
+        if (q < 0) { return ""; }
+        const seg = command.substring(p + 1, q - p - 1);
+        if (seg.length > 4 && seg.endsWith(".app") && from(command, q).startsWith("/Contents/MacOS/")) {
+            return upTo(seg, seg.length - 4);
+        }
+        p = q;
+    }
+    return "";
+}
+
+/// The last part of a path (v1's `split('/').pop()`).
+fun lastPart(p: String): String {
+    var rest = p;
+    var slash = rest.indexOf("/");
+    while (slash >= 0) {
+        rest = from(rest, slash + 1);
+        slash = rest.indexOf("/");
+    }
+    return rest;
+}
+
+/// What a tree is called, from its top process's command line.
+export fun treeName(kind: String, command: String, pid: Int, native: Bool): String {
+    if (kind == "electron" || kind == "chromium") {
+        var name = appBundleName(command);
+        if (name == "") { name = lastPart(beforeOption(command)); }
+        return name + " " + str(pid);
+    }
+    if (kind == "froglight" && !native) { return ON_FROGLIGHT() + " " + str(pid); }
+    if (kind == "unbound-electron") { return "unbound-electron " + str(pid); }
+    if (kind == "froglight") { return "FrogLight " + str(pid); }
+    if (kind == "pid") { return "process " + str(pid); }
+    return "undefined " + str(pid);
+}
+
+/// A FrogLight window is native unless unbound-electron started it (it then links to its main process: --electron).
+export fun nativeFrogLight(command: String): Bool {
+    var i = command.indexOf("--electron");
+    while (i >= 0) {
+        const sep = at(command, i + 10);
+        if (i > 0 && isSpace(at(command, i - 1)) && (sep == "=" || sep == " ")) { return false; }
+        i = indexFrom(command, "--electron", i + 1);
+    }
+    return true;
+}
+
+/// The script unbound-electron runs: what follows `unbound-electron.js` and its spaces, up to the next space (or the
+/// next `unbound-electron.js `): v1's `(command.split(/unbound-electron\.js\s+/)[1] || '').split(/\s+/)[0]`.
+fun unboundScript(command: String): String {
+    const needle = "unbound-electron.js";
+    var i = command.indexOf(needle);
+    while (i >= 0 && !(i + needle.length < command.length && isSpace(at(command, i + needle.length)))) {
+        i = indexFrom(command, needle, i + 1);
+    }
+    if (i < 0) { return ""; }
+    var j = i + needle.length;
+    while (j < command.length && isSpace(at(command, j))) { j += 1; }
+    const rest = from(command, j);
+    // (The next match ends the part: split's second piece.)
+    var k = rest.indexOf(needle);
+    while (k >= 0 && !(k + needle.length < rest.length && isSpace(at(rest, k + needle.length)))) {
+        k = indexFrom(rest, needle, k + 1);
+    }
+    var part = rest;
+    if (k >= 0) { part = upTo(rest, k); }
+    return firstWord(part);
+}
+
+/// What it runs: unbound-electron's app, FrogLight's site and page, an Electron app's data folder.
+export fun treeLabel(kind: String, command: String): String {
+    if (kind == "unbound-electron") { return shortPath(unboundScript(command)); }
+    if (kind == "froglight") {
+        var parts: List<String> = [];
+        const site = optionValue(command, "--site");
+        if (site != "") {
+            const short = shortPath(site);
+            if (short != "") { parts.add(short); }
+        }
+        const page = optionValue(command, "--page");
+        if (page != "") {
+            var p = page;
+            const q = p.indexOf("?");
+            if (q >= 0) { p = upTo(p, q); }
+            if (p != "") { parts.add(p); }
+        }
+        return joined(parts, " · ");
+    }
+    const data = optionValue(command, "--user-data-dir");
+    if (data != "") { return "data " + shortPath(data); }
+    return "";
+}
+
+/// Texts joined with a separator.
+export fun joined(parts: List<String>, by: String): String {
+    var out = "";
+    for (i in 0..parts.length) {
+        if (i > 0) { out = out + by; }
+        out = out + parts[i];
+    }
+    return out;
+}
+
+/// Whether a tree is said not to be native (v1's `t.native === false`): false while unknown (null).
+export fun notNative(t: TreeInfo): Bool {
+    const native = t.native;
+    if (native == null) { return false; }
+    const known: Bool = native;
+    return !known;
+}
+
+/// A tree's kind, said: FrogLight's as what it runs (scalpel's own, FrogLight).
+export fun kindLabel(t: TreeInfo): String {
+    if (t.kind == "froglight" && notNative(t) && !t.self) { return ON_FROGLIGHT(); }
+    if (t.kind == "unbound-electron") { return ON_FROGLIGHT(); }
+    if (t.kind == "froglight") { return "FrogLight"; }
+    if (t.kind == "electron") { return "Electron"; }
+    if (t.kind == "chromium") { return "Chromium"; }
+    if (t.kind == "pid") { return "process"; }
+    if (t.kind == "picked") { return "picked by hand"; }
+    return t.kind;
+}
+
+/// A tree's kind in the interface's language where it is a word, not a name (v1's kindText).
+export fun kindText(t: TreeInfo, dict: Map<String, String>): String {
+    const label = kindLabel(t);
+    if (label == "process" || label == "picked by hand") { return i18n.tr(dict, label, noVars()); }
+    return label;
+}
+
+fun noVars(): Map<String, String> {
+    const none: Map<String, String> = {};
+    return none;
+}
+
+/// Whether a tree's FrogLight windows run on the JS bridge, said; "" when unknown.
+fun bridgeText(t: TreeInfo): String {
+    const bridge = t.jsBridge;
+    if (bridge == null) { return ""; }
+    const mapped: Bool = bridge;
+    if (mapped) { return "JS bridge"; }
+    return "without the JS bridge library";
+}
+
+/// What a tree is beside its kind: scalpel's own (self), a FrogLight's native, and whether it is on the JS bridge.
+export fun tagsOf(t: TreeInfo): List<String> {
+    var out: List<String> = [];
+    if (t.kind != "froglight" && t.kind != "unbound-electron") { return out; }
+    if (t.self) {
+        out.add("self");
+    } else if (t.kind == "froglight" && !notNative(t)) {
+        out.add("native");
+    }
+    const bridge = bridgeText(t);
+    if (bridge != "") { out.add(bridge); }
+    // (Not v1's: Node beside FrogLight, said as long as a FrogLight tree has a Node process. An unbound-electron tree
+    // is Node's by what it is: its kind says it.)
+    if (t.kind == "froglight" && t.node.length > 0) { out.add("Node"); }
+    return out;
+}
+
+/// What a tree's FrogLight processes are called in it: an unbound-electron app's windows, or native ones; "" for a
+/// tree that has none (v1's null).
+export fun frogLightAs(t: TreeInfo, dict: Map<String, String>): String {
+    if (t.kind != "froglight" && t.kind != "unbound-electron") { return ""; }
+    var base = "FrogLight";
+    if (t.kind == "unbound-electron" || (notNative(t) && !t.self)) { base = ON_FROGLIGHT(); }
+    var parts: List<String> = [];
+    parts.add(base);
+    for (tag in tagsOf(t)) { parts.add(i18n.tr(dict, tag, noVars())); }
+    return joined(parts, " · ");
+}
+
+/// Trees told whether their FrogLight windows run on the JS bridge: `mapped` the pids mapping it (std.system's
+/// bridges' pids, v1's bridgeMapped).
+export fun withBridges(trees: List<TreeInfo>, mapped: List<Int>): List<TreeInfo> {
+    var out: List<TreeInfo> = [];
+    for (t in trees) {
+        if (t.froglights.length > 0) {
+            var bridged = false;
+            for (pid in t.froglights) {
+                if (mapped.contains(pid)) { bridged = true; }
+            }
+            out.add(t with { jsBridge: bridged });
+        } else {
+            out.add(t);
+        }
+    }
+    return out;
+}
+
+/// The trees with their CPU now: each process's figure (ps's %CPU, 100 is one core) summed over a tree's processes;
+/// the trees as they were when no process has one (v1's withCpu).
+export fun withCpu(trees: List<TreeInfo>, cpu: List<PidValue>): List<TreeInfo> {
+    if (cpu.length == 0) { return trees; }
+    var byPid: Map<Int, Float> = {};
+    for (c in cpu) { byPid[c.pid] = c.value; }
+    var out: List<TreeInfo> = [];
+    for (t in trees) {
+        var sum = 0.0;
+        for (pid in t.pids) { sum = sum + byPid.get(pid, 0.0); }
+        out.add(t with { cpu: sum });
+    }
+    return out;
+}
+
+/// A row of the table: v1's parse of a ps line.
+record PsRow { pid: Int, ppid: Int, rss: Int, command: String }
+
+/// A pid's children's rows (their places), in the table's order.
+fun childrenOf(pid: Int, first: Map<Int, Int>, next: List<Int>): List<Int> {
+    var out: List<Int> = [];
+    var i = first.get(pid, -1);
+    while (i >= 0) {
+        out.add(i);
+        i = next[i];
+    }
+    return out;
+}
+
+/// Where scalpel's own tree starts, its main process `self` given: the `node tools/scalpel.cjs` that started it,
+/// shells between them skipped, else `self` itself.
+fun selfRootOf(rows: List<PsRow>, at: Map<Int, Int>, self: Int): Int {
+    var root = self;
+    var seen: Map<Int, Bool> = {};
+    seen[self] = true;
+    var p = rows[at[self]].ppid;
+    while (p > 1 && at.containsKey(p) && !seen.containsKey(p)) {
+        seen[p] = true;
+        const command = rows[at[p]].command;
+        if (!isWrapper(command)) {
+            if (namesScalpel(command)) {
+                root = p;
+            } else {
+                break;
+            }
+        }
+        p = rows[at[p]].ppid;
+    }
+    return root;
+}
+
+/// /(^|[\s/])scalpel\.cjs(\s|$)/
+fun namesScalpel(command: String): Bool {
+    var i = command.indexOf("scalpel.cjs");
+    while (i >= 0) {
+        if ((i == 0 || at(command, i - 1) == "/" || isSpace(at(command, i - 1))) && endsWord(command, i + 11)) { return true; }
+        i = indexFrom(command, "scalpel.cjs", i + 1);
+    }
+    return false;
+}
+
+/// An executable's bundle has helpers of its own below `pid` (a child whose command has --type= and starts with
+/// the bundle and a slash).
+fun hasHelpers(rows: List<PsRow>, children: List<Int>, bundle: String): Bool {
+    for (i in children) {
+        const c = rows[i];
+        if (c.command.contains("--type=") && c.command.startsWith(bundle + "/")) { return true; }
+    }
+    return false;
+}
+
+/// A process's kind of tree, null when it starts none.
+fun kindOf(r: PsRow, rows: List<PsRow>, first: Map<Int, Int>, next: List<Int>, electron: List<String>): String? {
+    if (r.command.contains("utility-child.cjs")) { return null; }
+    var i = r.command.indexOf("unbound-electron.js");
+    while (i >= 0) {
+        if (endsWord(r.command, i + 19)) { return "unbound-electron"; }
+        i = indexFrom(r.command, "unbound-electron.js", i + 1);
+    }
+    if (isFrogLight(r.command)) { return "froglight"; }
+    if (r.pid > 1 && !r.command.contains("--type=")) {
+        const bundle = bundleOf(r.command);
+        if (bundle != "." && bundle != "/" && hasHelpers(rows, childrenOf(r.pid, first, next), bundle)) {
+            if (isVsCode(r.command)) { return "electron"; }
+            if (electron.contains(bundle)) { return "electron"; }
+            return "chromium";
+        }
+    }
+    return null;
+}
+
+
+fun kindRank(kind: String): Int { return KINDS().indexOf(kind); }
+
+fun selfRank(t: TreeInfo): Int {
+    if (t.self) { return 1; }
+    return 0;
+}
+
+/// 0 to n - 1: the places of n items, which a sort orders.
+fun indices(n: Int): List<Int> {
+    var out: List<Int> = [];
+    for (i in 0..n) { out.add(i); }
+    return out;
+}
+
+/// -1, 0 or 1 (a difference of bytes may not fit a comparator's answer as it is).
+fun sign(n: Int): Int {
+    if (n < 0) { return -1; }
+    if (n > 0) { return 1; }
+    return 0;
+}
+
+/// The trees worth dissecting among the machine's processes: unbound-electron's main processes, Electron and Chromium
+/// apps' (a process with Chromium helpers of its own bundle below it), and FrogLight windows that are no part of one
+/// of those; scalpel's own (`self`: the window's own main process, 0 for none) listed last, as a FrogLight one, from
+/// the launcher that started it. Each with its kind, name, label, processes (shells and `env`s left out) and RSS;
+/// unbound's first, then FrogLight's, Electron's, Chromium's, the biggest first. `electron`: the bundles known to be
+/// Electron's (see the file's head).
+export fun findTrees(table: List<Process>, self: Int, electron: List<String>): List<TreeInfo> {
+    var rows: List<PsRow> = [];
+    for (p in table) {
+        const command = jsTrim(p.command);
+        if (command != "") { rows.add(PsRow(pid: p.pid, ppid: p.ppid, rss: p.rss ?? 0, command: command)); }
+    }
+    // (Rows by their place: `at` a pid's row, `first` a pid's first child's and `next` each row's next sibling's,
+    // -1 for none, in the table's order. Ints only: the C backend keeps no map of lists.)
+    var at: Map<Int, Int> = {};
+    var first: Map<Int, Int> = {};
+    var last: Map<Int, Int> = {};
+    var next: List<Int> = [];
+    for (i in 0..rows.length) {
+        const r = rows[i];
+        at[r.pid] = i;
+        next.add(-1);
+        if (last.containsKey(r.ppid)) {
+            next[last[r.ppid]] = i;
+        } else {
+            first[r.ppid] = i;
+        }
+        last[r.ppid] = i;
+    }
+    // (The kinds by pid, in the table's order, as v1's Map keeps them.)
+    var kindPids: List<Int> = [];
+    var kindNames: List<String> = [];
+    for (r in rows) {
+        const kind = kindOf(r, rows, first, next, electron);
+        if (kind != null) {
+            const k: String = kind;
+            const was = kindPids.indexOf(r.pid);
+            if (was >= 0) {
+                kindNames[was] = k;
+            } else {
+                kindPids.add(r.pid);
+                kindNames.add(k);
+            }
+        }
+    }
+    // (Scalpel's own tree: from the launcher that started its main process, if one did.)
+    var selfRoot = 0;
+    if (at.containsKey(self)) { selfRoot = selfRootOf(rows, at, self); }
+    if (selfRoot != 0) {
+        const mine = kindPids.indexOf(self);
+        if (mine >= 0) {
+            kindPids.removeAt(mine);
+            kindNames.removeAt(mine);
+        }
+        const root = kindPids.indexOf(selfRoot);
+        if (root >= 0) {
+            kindNames[root] = "froglight";
+        } else {
+            kindPids.add(selfRoot);
+            kindNames.add("froglight");
+        }
+    }
+    var kinds: Map<Int, String> = {};
+    for (i in 0..kindPids.length) { kinds[kindPids[i]] = kindNames[i]; }
+    // (Inside another tree, a tree is part of it; but scalpel's own is listed wherever it runs, and so is an app it
+    // started on unbound-electron, though it runs below scalpel.)
+    var roots: Map<Int, Bool> = {};
+    for (pid in kindPids) {
+        var inside = false;
+        if (pid != selfRoot) {
+            var seen: Map<Int, Bool> = {};
+            seen[pid] = true;
+            var p = rows[at[pid]].ppid;
+            while (p > 1 && at.containsKey(p) && !seen.containsKey(p)) {
+                if (p == selfRoot && kinds[pid] == "unbound-electron") { break; }
+                if (kinds.containsKey(p)) {
+                    inside = true;
+                    break;
+                }
+                seen[p] = true;
+                p = rows[at[p]].ppid;
+            }
+        }
+        if (!inside) { roots[pid] = true; }
+    }
+    var trees: List<TreeInfo> = [];
+    for (i in 0..kindPids.length) {
+        const pid = kindPids[i];
+        const kind = kindNames[i];
+        if (!roots.containsKey(pid)) { continue; }
+        const command = rows[at[pid]].command;
+        const mine = pid == selfRoot;
+        // (A tree's processes stop at another tree listed: the roots met are the ones its sample leaves out.)
+        var all: List<PsRow> = [];
+        var cut: List<Int> = [];
+        var seen: Map<Int, Bool> = {};
+        // (A stack, its top at `top`: an Int each, which the native backend keys a map with.)
+        var stack: List<Int> = [pid];
+        var top = 1;
+        while (top > 0) {
+            top -= 1;
+            const p = stack[top];
+            if (seen.containsKey(p)) { continue; }
+            seen[p] = true;
+            if (p != pid && roots.containsKey(p)) {
+                cut.add(p);
+                continue;
+            }
+            if (at.containsKey(p)) {
+                const row = rows[at[p]];
+                if (!isWrapper(row.command)) { all.add(row); }
+            }
+            if (first.containsKey(p)) {
+                for (ci in childrenOf(p, first, next)) {
+                    const c = rows[ci];
+                    if (top < stack.length) {
+                        stack[top] = c.pid;
+                    } else {
+                        stack.add(c.pid);
+                    }
+                    top += 1;
+                }
+            }
+        }
+        // (Scalpel's own tree lists every process of it, Scalpel's own and what it runs included: v1 left out the ps,
+        // lsof and footprint it ran, which come and go; here they are shown while they run.)
+        const list = all;
+        // (Its own Bool beside the nullable one: the C backend compares no null Bool with a literal.)
+        var native: Bool? = null;
+        var nativeOrUnknown = true;
+        if (kind == "froglight" && !mine) {
+            nativeOrUnknown = nativeFrogLight(command);
+            native = nativeOrUnknown;
+        }
+        var bundle: String? = null;
+        if (kind == "electron" || kind == "chromium") { bundle = bundleOf(command); }
+        const vscode = kind == "electron" && isVsCode(command);
+        var froglights: List<Int> = [];
+        for (r in list) {
+            if (isFrogLight(r.command)) { froglights.add(r.pid); }
+        }
+        var node: List<Int> = [];
+        for (r in list) {
+            if (isNode(r.command)) { node.add(r.pid); }
+        }
+        var gpuPids: List<Int> = [];
+        var pids: List<Int> = [];
+        var rss = 0;
+        for (r in list) {
+            if (r.pid == pid || spacedWord(r.command, "--type=gpu-process") || froglights.contains(r.pid)) { gpuPids.add(r.pid); }
+            pids.add(r.pid);
+            rss += r.rss;
+        }
+        var name = "";
+        var label = "";
+        if (mine) {
+            name = "Scalpel " + str(pid);
+            // (What its main process runs: v1's unbound-electron's script; v4's FrogLight, the page's site and page.)
+            var selfKind = "unbound-electron";
+            if (isFrogLight(rows[at[self]].command)) { selfKind = "froglight"; }
+            label = treeLabel(selfKind, rows[at[self]].command);
+        } else {
+            name = treeName(kind, command, pid, nativeOrUnknown);
+            label = treeLabel(kind, command);
+        }
+        var except: List<Int> = [];
+        for (x in cut) { except.add(x); }
+        except.sort();
+        trees.add(TreeInfo(pid: pid, kind: kind, name: name, label: label, processes: list.length, rss: rss,
+            native: native, bundle: bundle, vscode: vscode, froglights: froglights, gpuPids: gpuPids, jsBridge: null,
+            pids: pids, cpu: null, self: mine, except: except, node: node));
+    }
+    // (A total order, ties by their place: list.sort is stable as V8's sort is.)
+    var order = indices(trees.length);
+    order.sort(fun(a: Int, b: Int): Int {
+        const x = trees[a];
+        const y = trees[b];
+        if (selfRank(x) != selfRank(y)) { return selfRank(x) - selfRank(y); }
+        if (kindRank(x.kind) != kindRank(y.kind)) { return kindRank(x.kind) - kindRank(y.kind); }
+        if (y.rss != x.rss) { return sign(y.rss - x.rss); }
+        return a - b;
+    });
+    var out: List<TreeInfo> = [];
+    for (k in order) { out.add(trees[k]); }
+    return out;
+}
+
+// ---- The running trees' memory. ----
+
+/// A tree's memory from the last read: its footprint, what of it is the GPU's, the rest; null before any read, or when
+/// the read knows none of its processes.
+export fun memoryOf(t: TreeInfo, memory: MemoryState?): TreeMemory? {
+    if (memory == null) { return null; }
+    const m: MemoryState = memory;
+    var known = 0;
+    var total = 0;
+    for (pid in t.pids) {
+        if (m.footprint.containsKey(pid)) {
+            known += 1;
+            total += m.footprint[pid];
+        }
+    }
+    if (known == 0) { return null; }
+    var gpu = 0;
+    for (pid in t.gpuPids) { gpu += m.gpu.get(pid, 0); }
+    if (gpu > total) { gpu = total; }
+    var inRam: Int? = null;
+    var resident = 0;
+    var told = false;
+    for (pid in t.pids) {
+        if (m.resident.containsKey(pid)) {
+            told = true;
+            resident += m.resident[pid];
+        }
+    }
+    if (told) { inRam = resident; }
+    return TreeMemory(total: total, gpu: gpu, ram: total - gpu, inRam: inRam);
+}
+
+/// What the list sorts a tree by: what of it is in RAM now where the system says it, else its memory without the
+/// GPU's once read, its RSS until then.
+fun sizeOf(t: TreeInfo, memory: MemoryState?): Int {
+    const m = memoryOf(t, memory);
+    if (m != null) {
+        const known: TreeMemory = m;
+        const inRam = known.inRam;
+        if (inRam != null) {
+            const bytes: Int = inRam;
+            return bytes;
+        }
+        return known.ram;
+    }
+    return t.rss;
+}
+
+/// The trees in findTrees' order, the biggest first by their memory without the GPU's once read (by RSS until then).
+export fun byMemory(trees: List<TreeInfo>, memory: MemoryState?): List<TreeInfo> {
+    var sizes: List<Int> = [];
+    for (t in trees) { sizes.add(sizeOf(t, memory)); }
+    var order = indices(trees.length);
+    order.sort(fun(a: Int, b: Int): Int {
+        const x = trees[a];
+        const y = trees[b];
+        if (selfRank(x) != selfRank(y)) { return selfRank(x) - selfRank(y); }
+        if (kindRank(x.kind) != kindRank(y.kind)) { return kindRank(x.kind) - kindRank(y.kind); }
+        if (sizes[b] != sizes[a]) { return sign(sizes[b] - sizes[a]); }
+        return a - b;
+    });
+    var out: List<TreeInfo> = [];
+    for (k in order) { out.add(trees[k]); }
+    return out;
+}
+
+/// The pids a tree's memory is read for (v1's `t.pids || [t.pid]`: a tree with no pids given, its top process).
+export fun pidsOf(t: TreeInfo): List<Int> {
+    if (t.pids.length > 0) { return t.pids; }
+    return [t.pid];
+}
+
+/// The pids a tree's GPU memory is read for (v1's `t.gpuPids || [t.pid]`).
+export fun gpuPidsOf(t: TreeInfo): List<Int> {
+    if (t.gpuPids.length > 0) { return t.gpuPids; }
+    return [t.pid];
+}

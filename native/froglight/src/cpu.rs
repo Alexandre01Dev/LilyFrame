@@ -1513,7 +1513,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         for note in notes {
             eprintln!("{note}");
         }
-        crate::froglet_world(script, args.site.as_deref(), &grants, Some(channels))
+        crate::froglet_world(script, args.site.as_deref(), &grants, Some(channels), args.app)
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
     } else {

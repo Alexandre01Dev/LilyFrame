@@ -2,10 +2,10 @@
   "name": "Scalpel",
   "short_name": "Scalpel",
   "description": "What the memory of a tree of processes is made of.",
-  "start_url": "index.html",
+  "start_url": "scalpel.html",
   "display": "standalone",
+  "display_override": ["window-controls-overlay"],
   "background_color": "#14161b",
-  "theme_color": "#14161b",
   "icons": [
     { "src": "icons/scalpel-16.png", "type": "image/png", "sizes": "16x16" },
     { "src": "icons/scalpel-32.png", "type": "image/png", "sizes": "32x32" },

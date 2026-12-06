@@ -5,7 +5,9 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body>
     <header>
@@ -13,7 +15,7 @@ dump:
       <div class="glow on instant" id="glow-b" style="background: linear-gradient(100deg, var(--accent) 0%, transparent 62%)">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
           <span class="crumb last" data-depth="0">
@@ -493,7 +495,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Or a pid:"
-                  <input inputmode="numeric" placeholder="12345" id="z1-pid" data-pane="1" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z1-pid" data-pane="1" value="">
                   <button class="tool" id="z1-pidgo" data-pidgo="1">
                     "Open"
     <footer>
@@ -526,6 +528,7 @@ dump:
           <kbd>
             "q"
           "quit"
+    <div id="shield">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -596,7 +599,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -656,7 +659,9 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — Claude 6312"
-    <link rel="manifest" href="../manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body>
     <header>
@@ -664,7 +669,7 @@ dump:
       <div class="glow" id="glow-b" style="background: linear-gradient(100deg, var(--accent) 0%, transparent 62%)">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
           <button class="back" data-back="0" title="Back to running trees (q)">
@@ -1667,6 +1672,7 @@ dump:
           <kbd>
             "q"
           "back"
+    <div id="shield">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -1737,7 +1743,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -1796,7 +1802,9 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -1804,7 +1812,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -3172,7 +3180,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-row" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:633px;top:8px;width:14px;height:672px">
@@ -3222,6 +3230,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -3292,7 +3301,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -3350,15 +3359,17 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
-  <body class="multi dragging drag-row">
+  <body class="multi">
     <header>
       <div class="glow" id="glow-a" style="">
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -3427,7 +3438,7 @@ dump:
               "la suivante, au clavier"
       <div class="tools" data-r="tools" id="bar-tools">
     <div id="tiling">
-      <section class="zone narrow compact tiny" id="z1" data-zone="1" style="left:calc(8px + 0% - 0px);top:calc(8px + 0% - 0px);width:calc(31.01266% - 8.96203px);height:calc(100% - 16px)">
+      <section class="zone narrow" id="z1" data-zone="1" style="left:calc(8px + 0% - 0px);top:calc(8px + 0% - 0px);width:calc(31.01266% - 8.96203px);height:calc(100% - 16px);transition:none">
         <div class="zin">
           <div class="zhead">
             <div class="glow" id="z1-glow-a" style="">
@@ -4315,7 +4326,7 @@ dump:
                 <span class="col-bar">
                   <div class="track">
                     <div class="fill" style="width:0.01%;background:var(--accent)">
-      <section class="zone entering focused" id="z2" data-zone="2" style="left:calc(12px + 31.01266% - 4.96203px);top:calc(8px + 0% - 0px);width:calc(68.98734% - 15.03797px);height:calc(100% - 16px)">
+      <section class="zone entering narrow focused" id="z2" data-zone="2" style="left:calc(12px + 31.01266% - 4.96203px);top:calc(8px + 0% - 0px);width:calc(68.98734% - 15.03797px);height:calc(100% - 16px);transition:none">
         <div class="zin">
           <div class="zhead">
             <div class="glow" id="z2-glow-a" style="">
@@ -4726,7 +4737,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-row dragging" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:393px;top:8px;width:14px;height:672px">
@@ -4776,6 +4787,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="row">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -4846,7 +4858,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -4905,7 +4917,9 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -4913,7 +4927,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -6281,7 +6295,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-row" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:393px;top:8px;width:14px;height:672px">
@@ -6331,6 +6345,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -6401,7 +6416,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -6460,15 +6475,17 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
-  <body class="multi moving">
+  <body class="multi">
     <header>
       <div class="glow" id="glow-a" style="">
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -7836,7 +7853,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-column" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:337px;width:1264px;height:14px">
@@ -7891,6 +7908,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="move">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -7961,7 +7979,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -8020,7 +8038,9 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -8028,7 +8048,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -9396,7 +9416,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-column" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:337px;width:1264px;height:14px">
@@ -9451,6 +9471,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -9521,7 +9542,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -9579,7 +9600,9 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — running trees"
-    <link rel="manifest" href="../manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -9587,7 +9610,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -10955,7 +10978,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-column" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:337px;width:1264px;height:14px">
@@ -11010,6 +11033,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -11080,7 +11104,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content
@@ -11140,7 +11164,9 @@ dump:
     <meta charset="utf-8">
     <title>
       "Scalpel — Claude 6312"
-    <link rel="manifest" href="../manifest.json">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="scalpel.css">
   <body class="multi">
     <header>
@@ -11148,7 +11174,7 @@ dump:
       <div class="glow" id="glow-b" style="">
       <div class="top">
         <div class="brand">
-          <img class="mark" src="../icons/scalpel-64.png" alt="">
+          <img class="mark" src="icons/scalpel-64.png" alt="">
           "Scalpel"
         <div class="crumbs" data-r="crumbs" id="bar-crumbs">
         <div class="status" data-r="status" id="bar-status">
@@ -12516,7 +12542,7 @@ dump:
                 <div class="pidrow">
                   <span class="muted">
                     "Ou un pid :"
-                  <input inputmode="numeric" placeholder="12345" id="z2-pid" data-pane="2" value="">
+                  <input inputmode="numeric" aria-label="Process id" placeholder="12345" id="z2-pid" data-pane="2" value="">
                   <button class="tool" id="z2-pidgo" data-pidgo="2">
                     "Ouvrir"
       <div id="gutter-" class="gutter split-column" data-path="" data-box="8,8,1264,672" title="glisser pour redimensionner, double-clic pour partager à parts égales" style="left:8px;top:337px;width:1264px;height:14px">
@@ -12587,6 +12613,7 @@ dump:
           <kbd>
             "⌃"
           "glisser-déplacer"
+    <div id="shield" class="">
     <template id="t-zone">
       #content
         <section class="zone">
@@ -12657,7 +12684,7 @@ dump:
             <div class="list">
             <div class="pidrow">
               <span class="muted">
-              <input inputmode="numeric" placeholder="12345">
+              <input inputmode="numeric" aria-label="Process id" placeholder="12345">
               <button class="tool pidgo">
     <template id="t-item">
       #content

@@ -1,0 +1,16 @@
+// Platform blocks: one sheet for every host. The hosts set data-platform and data-form-factor on the root element.
+// Compiled CSS: platforms.css.
+style toolbar {
+    height: 40px
+    @macos { height: 52px }
+    @android { height: 56px }
+    @mobile {
+        height: 48px
+        :hover { background: #f3f3f3 }
+    }
+}
+
+// Shown in a browser only.
+style install {
+    @native { display: none }
+}

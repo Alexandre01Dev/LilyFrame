@@ -33,7 +33,8 @@ fn library(name: &str) -> Option<PathBuf> {
         .expect("frog runs");
     assert!(status.success(), "frog build --lib failed");
     let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
-    Some(out.join(format!("logic.{ext}")))
+    let _ = ext;
+    Some(shared_library(&out, "logic"))
 }
 
 /// The `__lily_load` tree of an HTML page, as the host's live site writes it (ids in the tree's order, the document 0).
@@ -178,14 +179,41 @@ fn attributes_in_name_order(line: &str) -> String {
     out
 }
 
+/// The lines of a dump without the templates a .fletx build puts in the page (`<template id="fx-…">` and what they
+/// hold) and without its script and link tags: the clone patterns and how the page is served, not what it shows. A native build's page holds its native entry's (scalpel.native.fletx)
+/// and the web build's its own; what is shown from them is compared.
+fn without_fletx_templates<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut kept = Vec::new();
+    let mut skipping: Option<usize> = None;
+    for line in lines {
+        let indent = line.len() - line.trim_start().len();
+        if let Some(depth) = skipping {
+            if indent > depth {
+                continue;
+            }
+            skipping = None;
+        }
+        if line.trim_start().starts_with("<template id=\"fx-") {
+            skipping = Some(indent);
+            continue;
+        }
+        // (How each page is served, the web's froglet-page.js or the native host: not what it shows.)
+        if line.trim_start().starts_with("<script ") || line.trim_start().starts_with("<link ") {
+            continue;
+        }
+        kept.push(line);
+    }
+    kept
+}
+
 /// Runs a page script natively and compares what it printed with the web build's expected.txt, line for line.
 fn same_as_the_web(lib: &Path, prefix: &str, page: &str, steps: &str, expected: &str) {
     let expected = expected.replace("\r\n", "\n");
     let mut world = FrogletWorld::open(lib, prefix).expect("the library loads");
     assert!(world.is_page_script(), "the library exports no page script");
     let out = run(&mut world, page, steps);
-    let got = out.iter().map(|l| attributes_in_name_order(l)).collect::<Vec<_>>().join("\n") + "\n";
-    let expected = expected.lines().map(attributes_in_name_order).collect::<Vec<_>>().join("\n") + "\n";
+    let got = without_fletx_templates(out.iter().map(|l| l.as_str())).iter().map(|l| attributes_in_name_order(l)).collect::<Vec<_>>().join("\n") + "\n";
+    let expected = without_fletx_templates(expected.lines()).iter().map(|l| attributes_in_name_order(l)).collect::<Vec<_>>().join("\n") + "\n";
     if got != expected {
         let (g, e): (Vec<&str>, Vec<&str>) = (got.lines().collect(), expected.lines().collect());
         let at = g.iter().zip(&e).position(|(a, b)| a != b).unwrap_or(g.len().min(e.len()));
@@ -244,20 +272,13 @@ fn scalpel_v3_leaves_the_same_tree_natively_as_on_the_web() {
         eprintln!("FROG_CLI not set: skipped");
         return;
     };
-    let v3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v3");
-    let out = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v3", std::process::id()));
-    let cc = std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into());
-    let status = Command::new(frog)
-        .args(["build", "--lib", &v3.join("scalpel.flet").to_string_lossy(), "--shared", "-o", &out.to_string_lossy(), "--cc", &cc])
-        .status()
-        .expect("frog runs");
-    assert!(status.success(), "frog build --lib failed");
-    let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let site = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v3", std::process::id()));
+    let cc = PathBuf::from(std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
+    let (lib, page) = build_scalpel_v3(&frog, &site, &cc);
     let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
     let dir = case("scalpel-v3");
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
-    let page = std::fs::read_to_string(v3.join("scalpel.html")).unwrap();
-    same_as_the_web(&out.join(format!("scalpel.{ext}")), "scalpel", &page, &read("steps.json"), &read("expected.txt"));
+    same_as_the_web(&lib, "scalpel", &page, &read("steps.json"), &read("expected.txt"));
 }
 
 /// A C compiler that is `cc` with -DFROGLET_TRACK_ALLOCATIONS: a library it builds counts its Froglet cells
@@ -296,20 +317,12 @@ fn scalpel_v3_keeps_no_more_after_many_moves() {
         eprintln!("FROG_CLI not set: skipped");
         return;
     };
-    let v3 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v3");
     let out = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v3-moves", std::process::id()));
     let cc = counting_compiler(&out, &std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
-    let status = Command::new(frog)
-        .args(["build", "--lib", &v3.join("scalpel.flet").to_string_lossy(), "--shared", "-o", &out.to_string_lossy(), "--cc"])
-        .arg(&cc)
-        .status()
-        .expect("frog runs");
-    assert!(status.success(), "frog build --lib failed");
-    let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let (lib, page) = build_scalpel_v3(&frog, &out.join("site"), &cc);
     let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
     let drags = json::parse(&std::fs::read_to_string(case("scalpel-v3").join("drags.json")).unwrap()).expect("drags.json");
-    let page = std::fs::read_to_string(v3.join("scalpel.html")).unwrap();
-    let mut world = FrogletWorld::open(&out.join(format!("scalpel.{ext}")), "scalpel").expect("the library loads");
+    let mut world = FrogletWorld::open(&lib, "scalpel").expect("the library loads");
     assert!(world.debug_live_cells().is_some(), "the library counts its cells (-DFROGLET_TRACK_ALLOCATIONS)");
     world.call("__lily_load", &load_of(&page)).unwrap();
     world.call("__lily_run", "").unwrap();
@@ -391,4 +404,298 @@ fn std_platform_reads_the_device_the_host_marks_the_page_with() {
     }
     device::set(before);
     eprintln!("{seen:?}");
+}
+
+/// What `frog build --lib <entry> --shared` wrote for the module `name` under `out`: `name.dll`, or `libname.so` /
+/// `libname.dylib` as the C compilers of those systems name a library.
+fn shared_library(out: &Path, name: &str) -> PathBuf {
+    let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let plain = out.join(format!("{name}.{ext}"));
+    if plain.exists() { plain } else { out.join(format!("lib{name}.{ext}")) }
+}
+
+/// Scalpel's window's manifest (its name, icons, and the Window Controls Overlay that makes FrogLight's app window
+/// draw the page's own title bar) and its icons, copied into a site, as the build and the window expect them there.
+fn copy_scalpel_manifest(site: &Path) {
+    let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window");
+    std::fs::copy(window.join("manifest.json"), site.join("manifest.json")).unwrap();
+    std::fs::create_dir_all(site.join("icons")).unwrap();
+    for entry in std::fs::read_dir(window.join("icons")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), site.join("icons").join(entry.file_name())).unwrap();
+    }
+}
+
+/// Scalpel v3's page (native/unbound-electron/tools/scalpel-window/v3: scalpel.html, scalpel.css and its script
+/// scalpel.flet, written by hand) with the model and the main process it shares with v4 (v4's .flet files:
+/// driver.flet, model.flet… and froglet.fletproj, which requests `system`) copied to `site` and built there, the
+/// library under `site/.lily/froglet`. Answers the library and the page.
+fn build_scalpel_v3(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf, String) {
+    let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window");
+    std::fs::create_dir_all(site).unwrap();
+    for (folder, keep) in [
+        ("v4", (|t: &str| (t.ends_with(".flet") && !t.ends_with("_test.flet")) || t == "froglet.fletproj") as fn(&str) -> bool),
+        ("v3", |t: &str| t.ends_with(".flet") || t.ends_with(".html") || t.ends_with(".css")),
+    ] {
+        for entry in std::fs::read_dir(window.join(folder)).unwrap() {
+            let entry = entry.unwrap();
+            if keep(&entry.file_name().to_string_lossy()) {
+                std::fs::copy(entry.path(), site.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    copy_scalpel_manifest(site);
+    let out = site.join(".lily/froglet");
+    let status = Command::new(frog)
+        .args(["build", "--lib", &site.join("scalpel.flet").to_string_lossy(), "--shared", "--name", "scalpel", "-o", &out.to_string_lossy(), "--cc"])
+        .arg(cc)
+        .status()
+        .expect("frog runs");
+    assert!(status.success(), "frog build --lib failed for v3");
+    (shared_library(&out, "scalpel"), std::fs::read_to_string(site.join("scalpel.html")).unwrap())
+}
+
+/// Scalpel v4's sources (native/unbound-electron/tools/scalpel-window/v4: components in .fletx, the look in
+/// scalpel.moss, no HTML and no CSS file; its froglet.fletproj, which requests `system`) copied to `site` and built there: the build writes the page (scalpel.html)
+/// and the style sheet beside the entry, and the library under `site/.lily/froglet`. Answers the library and the page.
+fn build_scalpel_v4(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf, String) {
+    let v4 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v4");
+    std::fs::create_dir_all(site).unwrap();
+    for entry in std::fs::read_dir(&v4).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        // (Only the sources: a page or a style sheet a previous build left beside them is not one.)
+        if text.ends_with(".fletx") || text.ends_with(".flet") || text.ends_with(".moss") || text == "froglet.fletproj" {
+            std::fs::copy(entry.path(), site.join(&name)).unwrap();
+        }
+    }
+    copy_scalpel_manifest(site);
+    let out = site.join(".lily/froglet");
+    let status = Command::new(frog)
+        // (--name: the native entry is scalpel.native.fletx, whose library would be named scalpel_native.)
+        .args(["build", "--lib", &site.join("scalpel.fletx").to_string_lossy(), "--shared", "--name", "scalpel", "-o", &out.to_string_lossy(), "--cc"])
+        .arg(cc)
+        .status()
+        .expect("frog runs");
+    assert!(status.success(), "frog build --lib failed");
+    let page = std::fs::read_to_string(site.join("scalpel.html")).expect("the build wrote the page");
+    assert!(page.contains("<template id=\"fx-"), "the page holds the components' templates");
+    assert!(site.join("scalpel.css").exists(), "the build wrote the style sheet of scalpel.moss");
+    assert!(page.contains("href=\"scalpel.css\""), "the page links the style sheet");
+    assert!(page.contains("<link rel=\"manifest\" href=\"manifest.json\">"), "the page links the app's manifest (its own title bar)");
+    (shared_library(&out, "scalpel"), page)
+}
+
+/// Scalpel v4 (components, state and MOSS styles compiled by frog; no hand-written HTML or CSS) given the messages
+/// scalpel v3's test gives its page (the theme, the words, the panes, the running trees, a tree, French; steps.json is
+/// made from v3's by mksteps.cjs beside it), natively and on the web build: the same tree at each dump. expected.txt
+/// is what the web build printed on dom-run.mjs. Needs FROG_CLI built with LilyFrame's MOSS compiler (and FROG_CC).
+#[test]
+fn scalpel_v4_leaves_the_same_tree_natively_as_on_the_web() {
+    let Some(frog) = std::env::var_os("FROG_CLI") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let site = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v4", std::process::id()));
+    let cc = PathBuf::from(std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
+    let (lib, page) = build_scalpel_v4(&frog, &site, &cc);
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = case("scalpel-v4");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    same_as_the_web(&lib, "scalpel", &page, &read("steps.json"), &read("expected.txt"));
+}
+
+/// Scalpel v4 alone, as FrogLight runs it with `--app --grant froglet-native --grant system`: no main process, no Node.
+/// The page runs Scalpel's model itself (model.flet) and reads this machine through std.system: the running trees are
+/// listed (this test's own process among them, Scalpel's own tree), the first opens on Enter and is sampled, the clock
+/// ticks. Its settings go to a scratch folder. Prints how long each step took. Needs FROG_CLI (and FROG_CC).
+#[test]
+fn scalpel_v4_runs_alone_on_std_system() {
+    let Some(frog) = std::env::var_os("FROG_CLI") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let site = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v4-alone", std::process::id()));
+    let cc = PathBuf::from(std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
+    let (lib, page) = build_scalpel_v4(&frog, &site, &cc);
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut world = FrogletWorld::open(&lib, "scalpel").expect("the library loads");
+    let settings = site.join("settings");
+    world.grant_system_with(lilyframe_host::froglet::process::SystemAccess::with(Some(settings.clone()), PathBuf::from("/proc")));
+    let started = std::time::Instant::now();
+    let steps = r#"[{"advance": 1500}, {"dump": true}]"#;
+    let listed = run(&mut world, &page, steps);
+    let first = started.elapsed();
+    let failed = |l: &&String| l.starts_with("error") || l.contains("console.error") || l.contains("FLET");
+    assert!(!listed.iter().any(|l| failed(&l)), "the page failed: {}", listed.iter().filter(failed).take(5).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(!listed.iter().any(|l| l.contains("message ready")), "the page waited for a main process: it was not given std.system");
+    let items = listed.iter().filter(|l| l.contains("data-pick=")).count();
+    assert!(items > 0, "no running tree is listed:\n{}", listed.iter().rev().take(40).cloned().collect::<Vec<_>>().join("\n"));
+    // (Enter opens the selected tree; its sample is read on the next turn, the clock then ticks.)
+    let mut now = 1500.0;
+    let mut out = Vec::new();
+    let mut seen = world.transcript().len();
+    let mut take = |world: &FrogletWorld, out: &mut Vec<String>| {
+        let lines = world.transcript();
+        out.extend(lines[seen..].iter().cloned());
+        seen = lines.len();
+    };
+    let opened = std::time::Instant::now();
+    for step in json::parse(r#"[{"event": "keydown", "target": "body", "init": {"key": "Enter"}}, {"advance": 2500}, {"dump": true}]"#).unwrap().array() {
+        apply(&mut world, step, &mut now, &mut out, &mut take);
+    }
+    let sampled = opened.elapsed();
+    assert!(!out.iter().any(|l| failed(&l)), "the tree failed: {}", out.iter().filter(failed).take(5).cloned().collect::<Vec<_>>().join("\n"));
+    let rows = out.iter().filter(|l| l.contains("data-id=")).count();
+    assert!(rows > 0, "no tree is shown:\n{}", out.iter().rev().take(60).cloned().collect::<Vec<_>>().join("\n"));
+    eprintln!("scalpel v4 alone: {items} running trees listed in {first:?} (build excluded), a tree of {rows} rows opened and sampled in {sampled:?}; {:?}", world.dom_counts());
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+/// Scalpel v3 with no main process: granted std.system (FrogLight's `--app --grant system`), its page runs the
+/// driver it shares with v4 (driver.flet: the model, the panes, the effects), which hands it each view as JSON as
+/// main.cjs did. It lists this machine's running trees (its own among them), opens one on Enter and samples it, with
+/// no Node and no `ready` message to a main process. Needs FROG_CLI (and FROG_CC).
+#[test]
+fn scalpel_v3_runs_alone_on_std_system() {
+    let Some(frog) = std::env::var_os("FROG_CLI") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let site = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v3-alone", std::process::id()));
+    let cc = PathBuf::from(std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
+    let (lib, page) = build_scalpel_v3(&frog, &site, &cc);
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut world = FrogletWorld::open(&lib, "scalpel").expect("the library loads");
+    let settings = site.join("settings");
+    world.grant_system_with(lilyframe_host::froglet::process::SystemAccess::with(Some(settings.clone()), PathBuf::from("/proc")));
+    let started = std::time::Instant::now();
+    let listed = run(&mut world, &page, r#"[{"advance": 1500}, {"dump": true}]"#);
+    let first = started.elapsed();
+    let failed = |l: &&String| l.starts_with("error") || l.contains("console.error") || l.contains("FLET");
+    assert!(!listed.iter().any(|l| failed(&l)), "the page failed: {}", listed.iter().filter(failed).take(5).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(!listed.iter().any(|l| l.contains("message ready")), "the page waited for a main process: it was not given std.system");
+    let items = listed.iter().filter(|l| l.contains("data-pick=")).count();
+    assert!(items > 0, "no running tree is listed:\n{}", listed.iter().rev().take(40).cloned().collect::<Vec<_>>().join("\n"));
+    let mut now = 1500.0;
+    let mut out = Vec::new();
+    let mut seen = world.transcript().len();
+    let mut take = |world: &FrogletWorld, out: &mut Vec<String>| {
+        let lines = world.transcript();
+        out.extend(lines[seen..].iter().cloned());
+        seen = lines.len();
+    };
+    let opened = std::time::Instant::now();
+    for step in json::parse(r#"[{"event": "keydown", "target": "body", "init": {"key": "Enter"}}, {"advance": 2500}, {"dump": true}]"#).unwrap().array() {
+        apply(&mut world, step, &mut now, &mut out, &mut take);
+    }
+    let sampled = opened.elapsed();
+    assert!(!out.iter().any(|l| failed(&l)), "the tree failed: {}", out.iter().filter(failed).take(5).cloned().collect::<Vec<_>>().join("\n"));
+    let rows = out.iter().filter(|l| l.contains("data-id=")).count();
+    assert!(rows > 0, "no tree is shown:\n{}", out.iter().rev().take(60).cloned().collect::<Vec<_>>().join("\n"));
+    eprintln!("scalpel v3 alone: {items} running-tree lines listed in {first:?} (build excluded), a tree of {rows} rows opened and sampled in {sampled:?}; {:?}", world.dom_counts());
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+/// What scalpel v3 (a page, a style sheet and a script written by hand) and scalpel v4 (components) cost in this
+/// host, on the same recorded messages: the library's size, the time from the library's load to the first view shown,
+/// the time of the whole run, and what each keeps at the end and after 200 more samples of the same tree (nodes,
+/// listeners, timers, Froglet cells). Printed, for the handover; the only assertions are that v4 does not grow with
+/// the samples. No window is opened here: frames, pixels and the process's memory are FrogLight's to measure.
+/// Needs FROG_CLI built with LilyFrame's MOSS compiler (and FROG_CC).
+#[test]
+fn scalpel_v4_against_v3_what_each_costs() {
+    let Some(frog) = std::env::var_os("FROG_CLI") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-costs", std::process::id()));
+    let cc = counting_compiler(&base, &std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
+    let (lib3, page3) = build_scalpel_v3(&frog, &base.join("v3"), &cc);
+    let (lib4, page4) = build_scalpel_v4(&frog, &base.join("v4"), &cc);
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+
+    let steps3 = std::fs::read_to_string(case("scalpel-v3").join("steps.json")).unwrap();
+    let steps4 = std::fs::read_to_string(case("scalpel-v4").join("steps.json")).unwrap();
+    // The last view of a tree in the recorded messages: sent again 200 times with its number going up, as a tree
+    // sampled every second is.
+    let recorded = json::parse(&steps4).expect("steps.json");
+    let sample = recorded
+        .array()
+        .iter()
+        .filter_map(|s| s.get("message"))
+        .filter(|m| m.array()[0].str() == Some("view") && m.array()[1].str().is_some_and(|p| p.contains("\"screen\":\"tree\"")))
+        .last()
+        .map(|m| m.array()[1].str().unwrap().to_string())
+        .expect("a tree's view among the steps");
+
+    let mut report = Vec::new();
+    for (name, lib, page, steps) in [("v3", lib3, page3, steps3), ("v4", lib4, page4, steps4)] {
+        let size = std::fs::metadata(&lib).map(|m| m.len()).unwrap_or(0);
+        let start = std::time::Instant::now();
+        let mut world = FrogletWorld::open(&lib, "scalpel").expect("the library loads");
+        world.call("__lily_load", &load_of(&page)).unwrap();
+        world.call("__lily_run", "").unwrap();
+        let (mut now, mut lines) = (0.0f64, Vec::new());
+        let mut skip = |_: &FrogletWorld, _: &mut Vec<String>| {};
+        let all = json::parse(&steps).expect("steps.json");
+        let mut first_view = None;
+        for step in all.array() {
+            apply(&mut world, step, &mut now, &mut lines, &mut skip);
+            world.call("__lily_mutations", "").unwrap();
+            let is_view = step.get("message").is_some_and(|m| m.array()[0].str() == Some("view"));
+            if is_view && first_view.is_none() {
+                // (v4 applies its state at the next flush: the turn of the clock that follows counts in it.)
+                apply(&mut world, &json::parse("{\"advance\":0}").unwrap(), &mut now, &mut lines, &mut skip);
+                first_view = Some(start.elapsed());
+            }
+        }
+        let whole = start.elapsed();
+        let counts = |world: &FrogletWorld| {
+            let mut c = world.dom_counts();
+            c.push(("froglet cells", world.debug_live_cells().unwrap_or(0) as usize));
+            c
+        };
+        let at_end = counts(&world);
+        let again = std::time::Instant::now();
+        let mut peaks: Vec<usize> = vec![0; at_end.len()];
+        for seq in 0..200 {
+            // (Numbered on, as the main process does, or the page would take the view for an old one.)
+            let payload = sample.replacen("\"seq\":", &format!("\"seq\":{},\"was\":", 1000 + seq), 1);
+            let message = json::parse(&format!("{{\"message\":[\"view\",{}]}}", json::quote(&payload))).unwrap();
+            apply(&mut world, &message, &mut now, &mut lines, &mut skip);
+            apply(&mut world, &json::parse("{\"advance\":0}").unwrap(), &mut now, &mut lines, &mut skip);
+            world.call("__lily_mutations", "").unwrap();
+            if seq >= 100 {
+                for (i, c) in counts(&world).iter().enumerate() {
+                    peaks[i] = peaks[i].max(c.1);
+                }
+            }
+            lines.clear();
+        }
+        let samples = again.elapsed();
+        let after = counts(&world);
+        eprintln!(
+            "scalpel {name}: library {size} bytes; first view after {:.2} ms; the recorded run {:.2} ms; 200 samples {:.2} ms ({:.1} us each)",
+            first_view.unwrap_or(whole).as_secs_f64() * 1000.0,
+            whole.as_secs_f64() * 1000.0,
+            samples.as_secs_f64() * 1000.0,
+            samples.as_secs_f64() * 1_000_000.0 / 200.0
+        );
+        for (i, &(what, at)) in at_end.iter().enumerate() {
+            eprintln!("  {what:>18}: {at} after the recorded run, {} after 200 samples (peak of the last 100: {})", after[i].1, peaks[i]);
+        }
+        report.push((name, at_end, after));
+    }
+    // v4 keeps no more after 200 samples of the same tree than after the first hundred of them: what a sample makes
+    // (effects, closures, nodes) is let go when the next one replaces it.
+    let (_, at_end, after) = &report[1];
+    for (i, &(what, end)) in at_end.iter().enumerate() {
+        if matches!(what, "nodes" | "detached") {
+            continue;
+        }
+        let now = after[i].1;
+        assert!(now <= end + end / 10 + 64, "scalpel v4 grows with the samples: {what} was {end}, is {now} after 200 samples");
+    }
 }

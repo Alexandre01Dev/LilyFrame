@@ -1,0 +1,148 @@
+/// What Scalpel's model says is on screen (tools/scalpel-ui.cjs's `view`), as typed records: the View of a pane and
+/// its parts, the panes' tiling, the theme and the words. No DOM here, so that the model (model.flet), which builds
+/// them, and the pages, which draw them (v4's shared.fletx decodes main.cjs's JSON into them), share them.
+///
+/// json.decode reads only the records of its own file: the page's decoding of what main.cjs sends is here.
+include std.json as json;
+
+export record Status { busy: Bool, at: String?, auto: Bool, every: Int, mark: String?, gone: Bool }
+
+export record TreeItem {
+    index: Int, n: Int, kind: String, kindLabel: String, tags: List<String>, native: Bool?, self: Bool?,
+    unbound: Bool?, pid: Int, name: String, label: String, processes: Int, rss: Float, ram: Float?, total: Float?,
+    cpu: Float?, selected: Bool, inRam: Float?
+}
+
+export record Trees {
+    listed: Bool, forCompare: String?, typing: String?, items: List<TreeItem>, cpu: Bool, promptSelected: Bool
+}
+
+/// A small graph: the last samples' heights (0 to 1, null where not measured), and its figures as text.
+export record Spark { heights: List<Float?>, low: String?, high: String?, last: String? }
+
+export record Measure {
+    key: String, label: String, text: String, whole: String?, selected: Bool, measured: Bool, spark: Spark?
+}
+
+export record Trend { spark: Spark?, points: Int?, span: String?, hint: String? }
+
+export record Group { key: String, label: String, mb: Float, share: Float }
+
+export record TableGroup { key: String, label: String }
+export record TableLine { role: String, count: Int, total: Float, values: List<Float>, ram: Float? }
+export record RoleTable { groups: List<TableGroup>, rows: List<TableLine>, all: TableLine, ram: Bool }
+
+export record SinceGroup { key: String, label: String, delta: Float? }
+export record Since { at: String, total: Float?, groups: List<SinceGroup> }
+
+/// A FrogLight window's frames, as the tree's summary says them (scalpel-ui.cjs, windowBrief).
+export record FrameWindow {
+    who: String, label: String?, size: String?, stale: Bool?, age: Float?, fps: Float?, over60: Int?, p99: Float?,
+    worst: Float?, js: Float?, footprint: Float?, spark: Spark?
+}
+
+export record Picked { asked: Int, read: Int }
+
+export record Row {
+    id: String, depth: Int, label: String, note: String, kind: String, group: String?, pid: Int?, mb: Float?,
+    text: String, share: Float, delta: Float?, deltaText: String?, isNew: Bool, spark: Spark?, open: Bool, leaf: Bool,
+    selected: Bool, shortcut: Int?
+}
+
+/// A tree being sampled: its name alone (the model sends no more).
+export record TreeLoading { name: String, loading: Bool? }
+
+/// A tree sampled. (Its lists are always sent: the C backend reads no optional list.)
+export record Tree {
+    name: String, kind: String?, kindLabel: String?, tags: List<String>, label: String?, unbound: Bool?,
+    gone: Bool?, loading: Bool?, pivot: String?, measure: String?, unit: String?, about: String?, measured: Bool?,
+    measures: List<Measure>, trend: Trend?, machine: String?, totalText: String?, ram: Float?, whole: Float?,
+    processes: Int?, groups: List<Group>, tables: Bool?, table: RoleTable?, heaps: Int?, windows: List<FrameWindow>,
+    framesOffered: Bool?, picked: Picked?, rows: List<Row>, since: Since?
+}
+
+/// A report, as the model says it (scalpel-ui.cjs, reportScreen): the reader's, each place it comes from with its
+/// file's name and its line's text.
+export record RefView { file: Int, line: Int, name: String?, text: String? }
+export record ReportExample { label: String, hint: String }
+export record ReportLabels { lines: String, line: String? }
+export record ReportFile { name: String, kind: String, lines: Int }
+export record ReportNote { level: String, text: String?, file: Int?, line: Int?, name: String? }
+export record ReportStatement { text: String, tone: String, refs: List<RefView> }
+export record ReportRow { cells: List<String>, share: Int, tone: String, depth: Int, refs: List<RefView> }
+export record ReportTable {
+    title: String, columns: List<String>, kinds: List<String>, bars: Bool, more: String?, rows: List<ReportRow>
+}
+export record ReportSeries {
+    name: String, first: String, highest: String, last: String, change: String, spark: List<Int>, refs: List<RefView>
+}
+export record ReportSection {
+    id: String, title: String, statements: List<ReportStatement>, tables: List<ReportTable>, series: List<ReportSeries>
+}
+export record ReportView {
+    title: String, subtitle: String, example: ReportExample?, labels: ReportLabels?, files: List<ReportFile>,
+    notes: List<ReportNote>, sections: List<ReportSection>
+}
+
+/// A Tracy capture, as the model says it (scalpel-ui.cjs, tracyScreen): its views as tabs, the time line or the
+/// reader's sections of the view chosen.
+export record TracyTab { key: String, n: Int, label: String, selected: Bool, empty: Bool }
+export record TracyNote { level: String, text: String }
+export record Tick { left: String, text: String }
+export record Frame { column: Int, left: String, height: Int, slow: Bool, title: String }
+export record TimelineRow { thread: String, depth: Int }
+export record Block {
+    index: Int, row: Int, left: String, width: String, label: String, kind: String, title: String, picked: Bool
+}
+export record Timeline {
+    from: String, to: String, span: String, holds: String, dropped: String?, ticks: List<Tick>, frames: List<Frame>,
+    rows: List<TimelineRow>, blocks: List<Block>
+}
+export record TracyView {
+    example: ReportExample?, tabs: List<TracyTab>, notes: List<TracyNote>, timeline: Timeline?, report: ReportView?
+}
+
+export record View {
+    screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
+    tint: List<String>, trees: Trees?, tree: Json?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
+    unbound: Json?, report: ReportView?, tracy: TracyView?
+}
+
+export record ViewMessage { pane: Int, seq: Int, view: View }
+
+/// The panes' tree (scalpel-tiles.cjs): a pane, or a split of two in a direction at a ratio.
+export record TileNode { pane: Int?, dir: String?, ratio: Float?, a: TileNode?, b: TileNode? }
+export record Tiles { tree: TileNode?, shape: String?, focused: Int, panes: List<Int> }
+
+export record Theme { theme: String, system: String }
+export record Lang { lang: String, langs: List<String>, names: Map<String, String>, dict: Map<String, String> }
+
+/// A pane's view as main.cjs sent it to v3's page: the View with its tree in it (v4 draws the two apart).
+export record ViewOut {
+    screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
+    tint: List<String>, trees: Trees?, tree: Tree?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
+    unbound: Json?, report: ReportView?, tracy: TracyView?
+}
+
+export record ViewOutMessage { pane: Int, seq: Int, view: ViewOut }
+
+// ---- Written as JSON (driver.flet's views for v3's page, which reads them as main.cjs sent them). ----
+
+export fun encodeView(pane: Int, seq: Int, v: View, tree: Tree?): String {
+    const out = ViewOut(screen: v.screen, lang: v.lang, crumbs: v.crumbs, status: v.status, message: v.message,
+        keys: v.keys, tint: v.tint, trees: v.trees, tree: tree, saved: v.saved, compare: v.compare, split: v.split,
+        pick: v.pick, unbound: v.unbound, report: v.report, tracy: v.tracy);
+    return json.encode<ViewOutMessage>(ViewOutMessage(pane: pane, seq: seq, view: out));
+}
+export fun encodeTiles(t: Tiles): String { return json.encode<Tiles>(t); }
+export fun encodeTheme(t: Theme): String { return json.encode<Theme>(t); }
+export fun encodeLang(l: Lang): String { return json.encode<Lang>(l); }
+
+// ---- Read from JSON (shared.fletx's applyView, applyTiles, applyTheme, applyLang). ----
+
+export fun decodeViewMessage(text: String): ViewMessage { return json.decode<ViewMessage>(text); }
+export fun decodeTreeLoading(found: Json): TreeLoading { return json.decode<TreeLoading>(found); }
+export fun decodeTree(found: Json): Tree { return json.decode<Tree>(found); }
+export fun decodeTiles(text: String): Tiles { return json.decode<Tiles>(text); }
+export fun decodeTheme(text: String): Theme { return json.decode<Theme>(text); }
+export fun decodeLang(text: String): Lang { return json.decode<Lang>(text); }

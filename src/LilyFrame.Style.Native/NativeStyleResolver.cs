@@ -161,6 +161,15 @@ public static class NativeStyleResolver
             return new NativeStyleTree(null, diagnostics.ToImmutableArray(), viewport);
         }
 
+        if (!styles.Styles.PageRules.IsDefaultOrEmpty)
+        {
+            ResolvedPageRule rule = styles.Styles.PageRules[0];
+            diagnostics.Add(NativeStyleDiagnostics.At(NativeStyleDiagnostics.UnsupportedCondition,
+                styles.Styles.Source.Locate(rule.Span),
+                $"$: the sheet's `page` rules ({string.Join(", ", rule.Selectors)} …) select elements by their tag",
+                "natively a node has one style and the page's defaults are PageDefaults"));
+        }
+
         Validator validator = new Validator(styles.Styles, options, diagnostics);
         validator.Visit(root, null, "$");
         if (diagnostics.Any(diagnostic => diagnostic.IsError))
@@ -175,10 +184,29 @@ public static class NativeStyleResolver
 
     /// <summary>The declarations active at a viewport width and state set, in ascending CSS precedence.</summary>
     public static ImmutableArray<ResolvedDeclaration> ActiveDeclarations(ResolvedStyleSheet sheet,
-        ResolvedStyle style, double viewportWidth, NativeStates states, string platform = "")
+        ResolvedStyle style, double viewportWidth, NativeStates states, string platform = "") =>
+        ActiveDeclarations(sheet, style, viewportWidth, states, platform, null);
+
+    /// <summary>
+    /// The declarations active at a viewport width, a state set and an assignment of the style's variants, in
+    /// ascending precedence, as the layered CSS orders them: the base, then each active variant in declaration
+    /// order, then each matching <c>when</c> in declaration order; inside each, the order of the conditions. A
+    /// variant left out of <paramref name="variantValues"/> has its default value.
+    /// </summary>
+    /// <example>
+    /// For <c>style s { width: 1px; :hover { width: 2px } variant on { width: 3px } }</c>, with the pointer over the
+    /// node and <c>on</c> = <c>"true"</c>, the widths come in the order 1px, 2px, 3px: the variant's last, so it
+    /// wins over the base's <c>:hover</c>. Blocks only a browser decides (<c>::after</c>, <c>:first-child</c>,
+    /// <c>when in …</c>) are left out.
+    /// </example>
+    /// <exception cref="ArgumentException">A variant or a value does not exist in the style.</exception>
+    public static ImmutableArray<ResolvedDeclaration> ActiveDeclarations(ResolvedStyleSheet sheet,
+        ResolvedStyle style, double viewportWidth, NativeStates states, string platform,
+        IReadOnlyDictionary<string, string>? variantValues)
     {
         ArgumentNullException.ThrowIfNull(sheet);
         ArgumentNullException.ThrowIfNull(style);
+        ArgumentNullException.ThrowIfNull(platform);
         // Base and breakpoint blocks are single-class rules (specificity 0,1,0) emitted before the state rules
         // (0,2,0); among state rules, those outside any breakpoint come first, each group in state order.
         Breakpoint? breakpoint = sheet.Breakpoints.FirstOrDefault(candidate => candidate.Contains(viewportWidth));
@@ -190,7 +218,8 @@ public static class NativeStyleResolver
 
         // Platform blocks ([platform] .class, 0,2,0) come before the state rules they tie with; their own states
         // (0,3,0) after everything, as the web's cascade orders them (AtomicCssEmitter).
-        string[] platforms = [.. MossPlatforms.Names.Where(name => MossPlatforms.Matches(name, platform))];
+        // Themes are among them: `light` unless the host names `dark` (there is no system colour scheme here).
+        string[] platforms = [.. MossPlatforms.ActiveNames(platform)];
         conditions.AddRange(platforms.Select(name => new StyleCondition(null, null, name)));
         IEnumerable<StyleState> active = StyleStates.InOrder.Where(state => states.HasFlag(Flag(state))).ToArray();
         conditions.AddRange(active.Select(state => new StyleCondition(null, state)));
@@ -201,17 +230,46 @@ public static class NativeStyleResolver
 
         conditions.AddRange(platforms.SelectMany(name => active.Select(state => new StyleCondition(null, state, name))));
 
-        return conditions
-            .Select(style.Get)
+        IEnumerable<ResolvedDeclaration> Active(ImmutableArray<ResolvedBlock> blocks) => conditions
+            .Select(condition => blocks.FirstOrDefault(block => block.Condition == condition))
             .OfType<ResolvedBlock>()
-            .SelectMany(block => block.Declarations.OrderBy(declaration => declaration.Property.Order))
-            .ToImmutableArray();
+            .SelectMany(block => block.Declarations.OrderBy(declaration => declaration.Property.Order));
+
+        if (!style.HasVariants)
+        {
+            if (variantValues is { Count: > 0 })
+            {
+                throw new ArgumentException($"Style `{style.Name}` has no variants.", nameof(variantValues));
+            }
+
+            return Active(style.Blocks).ToImmutableArray();
+        }
+
+        // Each layer wins over the ones before it whatever its conditions: a variant's base over the base's :hover.
+        ImmutableDictionary<string, string> values = style.CompleteVariantValues(variantValues, out string? error)
+            ?? throw new ArgumentException(error, nameof(variantValues));
+        ImmutableArray<ResolvedDeclaration>.Builder declarations =
+            ImmutableArray.CreateBuilder<ResolvedDeclaration>();
+        declarations.AddRange(Active(style.Blocks));
+        foreach (ResolvedVariant variant in style.Variants)
+        {
+            declarations.AddRange(Active(variant.BlocksFor(values[variant.Name])));
+        }
+
+        foreach (ResolvedCombination combination in style.Combinations.Where(item => item.Matches(values)))
+        {
+            declarations.AddRange(Active(combination.Blocks));
+        }
+
+        return declarations.ToImmutable();
     }
 
     private static NativeStates Flag(StyleState state) => state switch
     {
         StyleState.Hover => NativeStates.Hover,
         StyleState.Focus => NativeStates.Focus,
+        // Natively there is one focus: the real `:focus` is approximated by it.
+        StyleState.Focused => NativeStates.Focus,
         StyleState.Active => NativeStates.Active,
         _ => NativeStates.Disabled,
     };
@@ -432,8 +490,24 @@ public static class NativeStyleResolver
         public static void ValidateStyle(ResolvedStyleSheet sheet, ResolvedStyle style, NodeRole role, string path,
             NativeStyleOptions options, List<LfDiagnostic> diagnostics)
         {
-            foreach (ResolvedBlock block in style.Blocks)
+            // The base's blocks, and every block a variant, an option or a `when` can add: any of them can apply.
+            IEnumerable<ResolvedBlock> blocks = style.Blocks
+                .Concat(style.Variants.SelectMany(variant => variant.Blocks
+                    .Concat(variant.Options.SelectMany(option => option.Blocks))))
+                .Concat(style.Combinations.SelectMany(combination => combination.Blocks));
+            foreach (ResolvedBlock block in blocks)
             {
+                if (block.Condition.IsWebOnly && !block.Declarations.IsEmpty)
+                {
+                    // Reported once for the block; its declarations never apply natively.
+                    diagnostics.Add(NativeStyleDiagnostics.At(NativeStyleDiagnostics.UnsupportedCondition,
+                        sheet.Source.Locate(block.Declarations[0].Span),
+                        $"{path}: style `{style.Name}` under {block.Condition.Key}: only a browser evaluates this "
+                        + "condition",
+                        "keep it for the web, or express it with a variant the host turns on"));
+                    continue;
+                }
+
                 foreach (ResolvedDeclaration declaration in block.Declarations)
                 {
                     (MossDiagnosticDescriptor Descriptor, string Message, string Help)? problem =
@@ -468,6 +542,22 @@ public static class NativeStyleResolver
             }
 
             StyleValue value = declaration.Value;
+            if (value is RawCssValue raw)
+            {
+                return (NativeStyleDiagnostics.UnsupportedValue,
+                    $"`{name}: {raw.Css}` is resolved by the browser at run time",
+                    "var(), env(), calc() and the CSS-wide keywords have no native value; give the styles of " +
+                    "native pages a value known at build time");
+            }
+
+            if (value is KeywordValue reported
+                && NativePropertyMap.IsReported(declaration.Property.Name, reported.Keyword))
+            {
+                return (NativeStyleDiagnostics.UnsupportedValue,
+                    $"`{name}: {reported.Keyword}` has no native equivalent yet",
+                    "use a value the native renderer has, or keep this style on web pages only");
+            }
+
             if (role == NodeRole.TextBlock && declaration.Property.Name == "display"
                 && value is KeywordValue { Keyword: "flex" })
             {

@@ -1,0 +1,23 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;
+@layer lf-base{
+.lf-0427c1467c74{width:12px;}
+.lf-63db52eb6f42{overflow:auto;}
+.lf-a7e14b1b653f{position:relative;}
+.lf-69e79fac98e7::-webkit-scrollbar{width:10px;}
+.lf-9f581348a891::-webkit-scrollbar{height:10px;}
+.lf-75cffbdee44f::-webkit-scrollbar-thumb{background:#c9ced8;}
+.lf-12cf804447d7::-webkit-scrollbar-thumb{border-radius:5px;}
+.lf-b0f297ecacc7::-webkit-scrollbar-thumb:hover{background:#a3abba;}
+.lf-56f79344a999::after{width:4px;}
+.lf-086a396ef393::after{height:40px;}
+.lf-e1a14326de3b::after{opacity:0;}
+.lf-8776ad40149a::after{position:absolute;}
+.lf-ba60c2edeb89::after{top:50%;}
+.lf-2f2b90b010a3::after{left:50%;}
+.lf-93f97b0c590f::after{content:"";}
+.lf-9eb8311bee75::placeholder{color:#9aa2b2;}
+.lf-cae69c770d3e:hover::after{opacity:1;}
+}
+@layer lf-variants.v0{
+.lf-199d9479ebaf::after{opacity:1;}
+}

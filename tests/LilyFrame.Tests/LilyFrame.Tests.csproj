@@ -19,6 +19,8 @@
           CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../examples/MossPreview/showcase.moss" Link="Fixtures/showcase.moss"
           CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../native/unbound-electron/tools/scalpel-window/v3/scalpel.css" Link="Fixtures/scalpel-v3.css"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\LilyFrame.Model\LilyFrame.Model.csproj" />

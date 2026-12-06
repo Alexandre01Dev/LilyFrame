@@ -30,11 +30,12 @@ public static class NativeStyleDiagnostics
         "measured block of text. The two would align and size the text differently.");
 
     /// <summary>A value has no native equivalent (baseline alignment, a percentage radius, an absolute gradient
-    /// stop).</summary>
+    /// stop, a keyword the native renderer lacks, a value the browser resolves at run time).</summary>
     public static readonly MossDiagnosticDescriptor UnsupportedValue = Error("LF1204",
         "value without a native equivalent",
         "The native renderer has no equal meaning for this value yet (no text baselines, single-radius corners, " +
-        "gradient stops resolved before layout).");
+        "gradient stops resolved before layout, no inline or grid boxes, no content-sized keywords, no custom " +
+        "properties or environment variables).");
 
     /// <summary>A <c>ch</c> length is used without host font metrics.</summary>
     public static readonly MossDiagnosticDescriptor FontMetricsRequired = Error("LF1205",
@@ -44,6 +45,13 @@ public static class NativeStyleDiagnostics
 
     // LF1206 (vertical margins in a block container) is retired: LilyFrame.Layout and the Rust core now collapse
     // block margins as CSS does, so the two targets agree and nothing needs rejecting. The code is not reused.
+
+    /// <summary>A block applies under a condition, or a rule to elements, that only a browser can decide.</summary>
+    public static readonly MossDiagnosticDescriptor UnsupportedCondition = Error("LF1207",
+        "condition without a native meaning",
+        "Structural conditions (:first-child), attribute conditions, pseudo-elements (::after), ancestor terms " +
+        "(`when in …`) and `page` rules are selectors a browser evaluates on its document. The native resolver " +
+        "has one style per node and does not evaluate them: it reports them instead of dropping them.");
 
     /// <summary>A node kind has no shared web/native mapping yet.</summary>
     public static readonly MossDiagnosticDescriptor UnsupportedKind = Error("LF4001",
@@ -71,7 +79,7 @@ public static class NativeStyleDiagnostics
     /// <summary>The complete catalogue.</summary>
     public static ImmutableArray<MossDiagnosticDescriptor> All { get; } = ImmutableArray.Create(
         WebOnlyProperty, InlineRunProperty, TextFlexContainer, UnsupportedValue, FontMetricsRequired,
-        UnsupportedKind, UnknownStyle, MultipleStyles, InvalidTree);
+        UnsupportedCondition, UnsupportedKind, UnknownStyle, MultipleStyles, InvalidTree);
 
     internal static LfDiagnostic At(MossDiagnosticDescriptor descriptor, SourceLocation location, string message,
         string? help) =>

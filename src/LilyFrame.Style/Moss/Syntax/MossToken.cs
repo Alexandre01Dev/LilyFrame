@@ -21,6 +21,17 @@ public enum MossTokenKind
     Minus,
     Star,
     Slash,
+
+    /// <summary><c>|</c>, between the options of a choice variant.</summary>
+    Pipe,
+
+    /// <summary><c>[</c>, opening an attribute condition (<c>[hidden] { … }</c>).</summary>
+    LBracket,
+
+    RBracket,
+
+    /// <summary><c>=</c>, between an attribute and its value.</summary>
+    Equals,
     Newline,
     Comment,
     Bad,

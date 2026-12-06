@@ -1,0 +1,35 @@
+// Pseudo-elements. A state goes outside (`:hover { ::after { … } }`); only the scrollbar's parts take a state of
+// their own. Compiled CSS: pseudo-elements.css.
+style gutter {
+    position: relative
+    width: 12px
+    ::after {
+        content: ""
+        position: absolute
+        left: 50%
+        top: 50%
+        width: 4px
+        height: 40px
+        opacity: 0
+    }
+    :hover {
+        ::after { opacity: 1 }
+    }
+    variant dragging {
+        ::after { opacity: 1 }
+    }
+}
+
+style field {
+    ::placeholder { color: #9aa2b2 }
+}
+
+style list {
+    overflow: auto
+    ::scrollbar { width: 10px; height: 10px }
+    ::scrollbar-thumb {
+        background: #c9ced8
+        radius: 5px
+        :hover { background: #a3abba }
+    }
+}

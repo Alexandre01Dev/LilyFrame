@@ -1,0 +1,18 @@
+/// Scalpel v4's window: the whole application, with no HTML file and no CSS file. Its screens are components
+/// (frame.fletx, trees.fletx, tree.fletx, reportpane.fletx, tracypane.fletx), its look is scalpel.moss, its state is
+/// shared.fletx's store; `frog build` writes the page (scalpel.html), the style sheet (scalpel.css) and the library or
+/// the JavaScript.
+///
+/// Natively: `frog build --lib v4/scalpel.fletx -o .lily/froglet --shared`, then `node tools/scalpel.cjs --window
+/// --v4` (scalpel.native.fletx stands for this file there: a C library exports no Node). For a browser: `frog build
+/// --target web v4 -o <folder>`. Built for a browser, source.web.fletx stands for source.fletx: the site follows no
+/// process and reads the files the person chooses or drops.
+include std.dom;
+import frame.{Header, Tiling, Footer, startWindow};
+
+/// The application: the window's three parts (start appends them to the body itself).
+export fun App(): Node {
+    return <div><Header/><Tiling/><Footer/></div>;
+}
+
+export fun start() { startWindow(); }

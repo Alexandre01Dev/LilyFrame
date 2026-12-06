@@ -1,0 +1,225 @@
+// The tiling's tests. Every expected value was computed by running tools/scalpel-tiles.cjs, the JavaScript module this
+// one ports, on the same trees.
+include tiles as t;
+import view.{TileNode};
+
+/// A tree written as the JavaScript tests print it: a pane's id, or a split's "dir:ratio(a,b)"; "null" for none.
+fun show(node: TileNode?): String {
+    if (node == null) { return "null"; }
+    const n: TileNode = node;
+    const someId = n.pane;
+    if (someId != null) {
+        const id: Int = someId;
+        return str(id);
+    }
+    const ratio = n.ratio ?? 0.0;
+    return (n.dir ?? "") + ":" + str(ratio) + "(" + show(n.a) + "," + show(n.b) + ")";
+}
+
+fun showIds(list: List<Int>): String {
+    var out = "";
+    for (v in list) {
+        if (out != "") { out = out + ","; }
+        out = out + str(v);
+    }
+    return out;
+}
+
+fun showId(id: Int?): String {
+    if (id == null) { return "null"; }
+    const v: Int = id;
+    return str(v);
+}
+
+/// Whether two shares are the same, to the last bits a product may round differently.
+fun same(a: Float, b: Float): Bool { return a - b < 0.000000001 && b - a < 0.000000001; }
+
+fun sameRect(r: t.Rect, pane: Int, x: Float, y: Float, w: Float, h: Float): Bool {
+    return r.pane == pane && same(r.x, x) && same(r.y, y) && same(r.w, w) && same(r.h, h);
+}
+
+/// An infinity, made by overflowing (a Float divided by zero is an error, and there is no literal for it).
+fun infinity(): Float {
+    var x = 1.0;
+    for (i in 0..400) { x = x * 10.0; }
+    return x;
+}
+
+/// Pane 1 on the left, 2 above 3 on the right: row:0.5(1,column:0.5(2,3)).
+fun three(): TileNode { return t.split(t.split(t.leaf(1), 1, 2, "row"), 2, 3, "column"); }
+
+/// Three side by side: row:0.5(1,row:0.5(2,3)).
+fun rows(): TileNode { return t.split(t.split(t.leaf(1), 1, 2, "row"), 2, 3, "row"); }
+
+/// Two rows of two, the top one split at 0.3, the bottom one at 0.6.
+fun grid(): TileNode {
+    const top = TileNode(pane: null, dir: "row", ratio: 0.3, a: t.leaf(1), b: t.leaf(2));
+    const bottom = TileNode(pane: null, dir: "row", ratio: 0.6, a: t.leaf(3), b: t.leaf(4));
+    return TileNode(pane: null, dir: "column", ratio: 0.5, a: top, b: bottom);
+}
+
+fun testLeafAndIsLeaf() {
+    assert(t.isLeaf(t.leaf(4)), "a leaf is a leaf");
+    assert(!t.isLeaf(three()), "a split is not a leaf");
+    assert(!t.isLeaf(null), "no node is not a leaf");
+    assert(same(t.minRatio(), 0.12) && same(t.maxRatio(), 0.88), "MIN and MAX");
+}
+
+fun testSplitInEachDirection() {
+    assert(show(three()) == "row:0.5(1,column:0.5(2,3))", show(three()));
+    assert(showIds(t.ids(three())) == "1,2,3", showIds(t.ids(three())));
+    const before = t.split(t.leaf(1), 1, 2, "column", true);
+    assert(show(before) == "column:0.5(2,1)", show(before));
+    const odd = t.split(t.leaf(1), 1, 2, "diagonal");
+    assert(show(odd) == "row:0.5(1,2)", show(odd));
+    assert(show(t.split(null, 1, 2, "row")) == "2", "a split of no tree is the new pane");
+    assert(show(t.split(three(), 9, 4, "row")) == "row:0.5(1,column:0.5(2,3))", "an unknown pane is not split");
+    assert(t.ids(t.split(null, 1, 2, "row")).length == 1, "one pane");
+}
+
+fun testSplitFor() {
+    assert(t.splitFor(800.0, 600.0) == "row", "wider than tall");
+    assert(t.splitFor(600.0, 800.0) == "column", "taller than wide");
+    assert(t.splitFor(500.0, 500.0) == "row", "square");
+}
+
+fun testRemoveGivesTheSiblingItsPlace() {
+    assert(show(t.remove(three(), 2)) == "row:0.5(1,3)", show(t.remove(three(), 2)));
+    assert(show(t.remove(three(), 1)) == "column:0.5(2,3)", show(t.remove(three(), 1)));
+    assert(show(t.remove(t.leaf(1), 1)) == "null", "the last pane gone");
+    assert(show(t.remove(three(), 9)) == show(three()), "an unknown pane");
+}
+
+fun testAt() {
+    assert(show(t.at(three(), "")) == "row:0.5(1,column:0.5(2,3))", "the top");
+    assert(show(t.at(three(), "b")) == "column:0.5(2,3)", "the right");
+    assert(show(t.at(three(), "a")) == "null", "a pane is not a split");
+    assert(show(t.at(three(), "bb")) == "null", "a pane at the end");
+    assert(show(t.at(three(), "ab")) == "null", "past a pane");
+}
+
+fun testResizeIsClamped() {
+    assert(show(t.resize(three(), "", 0.99)) == "row:0.88(1,column:0.5(2,3))", show(t.resize(three(), "", 0.99)));
+    assert(show(t.resize(three(), "b", 0.01)) == "row:0.5(1,column:0.12(2,3))", show(t.resize(three(), "b", 0.01)));
+    assert(show(t.resize(three(), "b", 0.3)) == "row:0.5(1,column:0.3(2,3))", show(t.resize(three(), "b", 0.3)));
+    assert(show(t.resize(three(), "", infinity())) == "row:0.5(1,column:0.5(2,3))", "an infinity is a half");
+    assert(show(t.resize(three(), "", infinity() - infinity())) == "row:0.5(1,column:0.5(2,3))", "NaN is a half");
+    assert(show(t.resize(three(), "a", 0.3)) == "row:0.5(1,column:0.5(2,3))", "a pane has no ratio");
+}
+
+fun testRectsOfThreePanes() {
+    const all = t.rectList(three());
+    assert(all.length == 3, "three places");
+    assert(sameRect(all[0], 1, 0.0, 0.0, 0.5, 1.0), str(all[0]));
+    assert(sameRect(all[1], 2, 0.5, 0.0, 0.5, 0.5), str(all[1]));
+    assert(sameRect(all[2], 3, 0.5, 0.5, 0.5, 0.5), str(all[2]));
+    const resized = t.rects(t.resize(three(), "b", 0.3));
+    assert(resized.length == 3 && resized.containsKey(3), "by id");
+    assert(sameRect(resized[2], 2, 0.5, 0.0, 0.5, 0.3), str(resized[2]));
+    assert(sameRect(resized[3], 3, 0.5, 0.3, 0.5, 0.7), str(resized[3]));
+    const g = t.rectList(grid());
+    assert(sameRect(g[1], 2, 0.3, 0.0, 0.7, 0.5), str(g[1]));
+    assert(sameRect(g[3], 4, 0.6, 0.5, 0.4, 0.5), str(g[3]));
+    const one = t.rectOf(three(), 3);
+    assert(one != null, "pane 3 has a place");
+    assert(t.rectOf(three(), 9) == null, "an unknown pane has none");
+    assert(t.rectList(null).length == 0, "no tree, no place");
+}
+
+fun testNeighborInFourDirections() {
+    const tree = three();
+    assert(showId(t.neighbor(tree, 1, "left")) == "null", "1 left");
+    assert(showId(t.neighbor(tree, 1, "right")) == "2", "1 right");
+    assert(showId(t.neighbor(tree, 1, "up")) == "null", "1 up");
+    assert(showId(t.neighbor(tree, 1, "down")) == "null", "1 down");
+    assert(showId(t.neighbor(tree, 2, "left")) == "1", "2 left");
+    assert(showId(t.neighbor(tree, 2, "right")) == "null", "2 right");
+    assert(showId(t.neighbor(tree, 2, "up")) == "null", "2 up");
+    assert(showId(t.neighbor(tree, 2, "down")) == "3", "2 down");
+    assert(showId(t.neighbor(tree, 3, "left")) == "1", "3 left");
+    assert(showId(t.neighbor(tree, 3, "up")) == "2", "3 up");
+    assert(showId(t.neighbor(tree, 3, "down")) == "null", "3 down");
+    assert(showId(t.neighbor(tree, 2, "sideways")) == "null", "an unknown direction");
+    assert(showId(t.neighbor(tree, 9, "left")) == "null", "an unknown pane");
+}
+
+fun testNeighborTakesTheOneMostAlong() {
+    const g = grid();
+    assert(showId(t.neighbor(g, 1, "down")) == "3", "1 down");
+    assert(showId(t.neighbor(g, 2, "down")) == "4", "2 down: 4 runs along it more than 3");
+    assert(showId(t.neighbor(g, 3, "up")) == "1", "3 up");
+    assert(showId(t.neighbor(g, 4, "up")) == "2", "4 up");
+    assert(showId(t.neighbor(g, 1, "up")) == "null", "1 up");
+    assert(showId(t.neighbor(g, 4, "left")) == "3", "4 left");
+    assert(showId(t.neighbor(g, 3, "left")) == "null", "3 left");
+}
+
+fun testPathOf() {
+    assert((t.pathOf(three(), 1) ?? "null") == "a", "1");
+    assert((t.pathOf(three(), 2) ?? "null") == "ba", "2");
+    assert((t.pathOf(three(), 3) ?? "null") == "bb", "3");
+    assert(t.pathOf(three(), 9) == null, "an unknown pane");
+    assert((t.pathOf(t.leaf(5), 5) ?? "null") == "", "the top");
+}
+
+fun testNudge() {
+    const tree = three();
+    assert(show(t.nudge(tree, 1, "left")) == "row:0.45(1,column:0.5(2,3))", show(t.nudge(tree, 1, "left")));
+    assert(show(t.nudge(tree, 1, "right")) == "row:0.55(1,column:0.5(2,3))", show(t.nudge(tree, 1, "right")));
+    assert(show(t.nudge(tree, 1, "up")) == "row:0.5(1,column:0.5(2,3))", "no divider that way");
+    assert(show(t.nudge(tree, 2, "left")) == "row:0.45(1,column:0.5(2,3))", show(t.nudge(tree, 2, "left")));
+    assert(show(t.nudge(tree, 2, "up")) == "row:0.5(1,column:0.45(2,3))", show(t.nudge(tree, 2, "up")));
+    assert(show(t.nudge(tree, 2, "down")) == "row:0.5(1,column:0.55(2,3))", show(t.nudge(tree, 2, "down")));
+    assert(show(t.nudge(tree, 3, "up")) == "row:0.5(1,column:0.45(2,3))", show(t.nudge(tree, 3, "up")));
+    assert(show(t.nudge(tree, 3, "right")) == "row:0.55(1,column:0.5(2,3))", show(t.nudge(tree, 3, "right")));
+    // (The divider on the side asked, even when a nearer one is on the other side.)
+    const r = rows();
+    assert(show(t.nudge(r, 2, "left")) == "row:0.45(1,row:0.5(2,3))", show(t.nudge(r, 2, "left")));
+    assert(show(t.nudge(r, 2, "right")) == "row:0.5(1,row:0.55(2,3))", show(t.nudge(r, 2, "right")));
+    assert(show(t.nudge(r, 3, "right")) == "row:0.5(1,row:0.55(2,3))", show(t.nudge(r, 3, "right")));
+    assert(show(t.nudge(r, 3, "left", 0.5)) == "row:0.5(1,row:0.12(2,3))", show(t.nudge(r, 3, "left", 0.5)));
+    assert(show(t.nudge(r, 1, "right", 0.2)) == "row:0.7(1,row:0.5(2,3))", show(t.nudge(r, 1, "right", 0.2)));
+    assert(show(t.nudge(r, 9, "right")) == show(r), "an unknown pane");
+}
+
+fun testSwap() {
+    assert(show(t.swap(three(), 1, 3)) == "row:0.5(3,column:0.5(2,1))", show(t.swap(three(), 1, 3)));
+    assert(show(t.swap(null, 1, 3)) == "null", "no tree");
+}
+
+fun testMove() {
+    const tree = three();
+    assert(show(t.move(tree, 1, 3, "center")) == "row:0.5(3,column:0.5(2,1))", "center swaps");
+    assert(show(t.move(tree, 1, 3, "left")) == "column:0.5(2,row:0.5(1,3))", show(t.move(tree, 1, 3, "left")));
+    assert(show(t.move(tree, 1, 3, "right")) == "column:0.5(2,row:0.5(3,1))", show(t.move(tree, 1, 3, "right")));
+    assert(show(t.move(tree, 1, 3, "top")) == "column:0.5(2,column:0.5(1,3))", show(t.move(tree, 1, 3, "top")));
+    assert(show(t.move(tree, 1, 3, "bottom")) == "column:0.5(2,column:0.5(3,1))", show(t.move(tree, 1, 3, "bottom")));
+    assert(show(t.move(tree, 3, 2, "left")) == "row:0.5(1,row:0.5(3,2))", show(t.move(tree, 3, 2, "left")));
+    assert(show(t.move(tree, 1, 3, "middle")) == show(tree), "an unknown side");
+    assert(show(t.move(tree, 2, 2, "left")) == show(tree), "a pane onto itself");
+    assert(show(t.move(tree, 9, 2, "left")) == show(tree), "an unknown pane");
+}
+
+/// A tree as it might be read from anywhere: a split with no known direction and a ratio out of range, a split with
+/// no ratio, and pane 1 twice.
+fun messy(): TileNode {
+    const inner = TileNode(pane: null, dir: "row", ratio: 0.4, a: t.leaf(1), b: t.leaf(7));
+    const right = TileNode(pane: null, dir: "column", ratio: null, a: t.leaf(2), b: inner);
+    return TileNode(pane: null, dir: "diag", ratio: 5.0, a: t.leaf(1), b: right);
+}
+
+fun testNormalize() {
+    assert(show(t.normalize(messy())) == "row:0.88(1,column:0.5(2,7))", show(t.normalize(messy())));
+    var known: List<Int> = [1, 2];
+    assert(show(t.normalizeKnown(messy(), known)) == "row:0.88(1,2)", show(t.normalizeKnown(messy(), known)));
+    var none: List<Int> = [5];
+    assert(show(t.normalizeKnown(messy(), none)) == "null", "no known pane");
+    assert(show(t.normalize(null)) == "null", "no tree");
+}
+
+fun testShape() {
+    assert(t.shape(null) == "", "no tree");
+    assert(t.shape(t.leaf(4)) == "4", "a pane");
+    assert(t.shape(three()) == "row(1,column(2,3))", t.shape(three()));
+    assert(t.shape(grid()) == "column(row(1,2),row(3,4))", t.shape(grid()));
+}

@@ -1,0 +1,16 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;
+@layer lf-base{
+.lf-d42140caa375{padding:8px 12px;}
+.lf-6f8a9ba345b4:hover{background:#eeeeee;}
+}
+@layer lf-variants.v0{
+.lf-042fe94ad8f1{background:#ddddee;}
+.lf-cbc1d2ac8a4b:hover{background:#ccccdd;}
+}
+@layer lf-variants.v1{
+.lf-0b9734bdca12{padding:12px 16px;}
+.lf-ea0a29283187{padding:4px 8px;}
+}
+@layer lf-combos.c0{
+.lf-305e64462575{font-weight:600;}
+}

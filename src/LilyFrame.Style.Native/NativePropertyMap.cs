@@ -42,6 +42,11 @@ internal delegate void NativeApply(NativeStyleBuilder builder, StyleValue value,
 /// the browser's result field by field (for example <c>ellipsis: true</c> writes <c>overflow</c> as CSS does).
 /// The table is checked against the registry when the type loads: a Tier 1 property without a mapping, or a
 /// mapping without a Tier 1 property, is a programming error.
+/// <para>
+/// A registry keyword the native renderer cannot honour is listed in <see cref="ReportedKeywords"/>, never
+/// approximated: validation reports it (LF1204) before any mapping runs, as it does for a run-time value
+/// (<see cref="RawCssValue"/>). No mapping is applied to a value validation has not accepted.
+/// </para>
 /// </summary>
 public static class NativePropertyMap
 {
@@ -64,7 +69,33 @@ public static class NativePropertyMap
         ("move", NativeCursor.Move), ("grab", NativeCursor.Grab), ("grabbing", NativeCursor.Grabbing),
         ("not-allowed", NativeCursor.NotAllowed), ("wait", NativeCursor.Wait),
         ("crosshair", NativeCursor.Crosshair), ("ew-resize", NativeCursor.EwResize),
-        ("ns-resize", NativeCursor.NsResize), ("help", NativeCursor.Help));
+        ("ns-resize", NativeCursor.NsResize), ("help", NativeCursor.Help), ("auto", NativeCursor.Auto));
+
+    private static readonly ImmutableArray<string> INTRINSIC_SIZES = ImmutableArray.Create(
+        "max-content", "min-content", "fit-content");
+
+    /// <summary>
+    /// Registry keywords of native-supported properties that have no equal native meaning yet, by registry name:
+    /// the display types the layout engine does not have (inline boxes, grid, contents), the cursors the hosts do
+    /// not expose, the sizes that depend on content measurement. Validation reports each with LF1204.
+    /// </summary>
+    public static ImmutableSortedDictionary<string, ImmutableArray<string>> ReportedKeywords { get; } =
+        new Dictionary<string, ImmutableArray<string>>
+        {
+            ["display"] = ImmutableArray.Create("inline-block", "inline-flex", "grid", "inline", "inline-grid",
+                "contents"),
+            ["cursor"] = ImmutableArray.Create("none", "context-menu", "progress", "cell", "vertical-text", "alias",
+                "copy", "no-drop", "e-resize", "n-resize", "ne-resize", "nw-resize", "s-resize", "se-resize",
+                "sw-resize", "w-resize", "nesw-resize", "nwse-resize", "col-resize", "row-resize", "all-scroll",
+                "zoom-in", "zoom-out"),
+            ["basis"] = INTRINSIC_SIZES,
+            ["width"] = INTRINSIC_SIZES,
+            ["height"] = INTRINSIC_SIZES,
+            ["minWidth"] = INTRINSIC_SIZES,
+            ["maxWidth"] = INTRINSIC_SIZES,
+            ["minHeight"] = INTRINSIC_SIZES,
+            ["maxHeight"] = INTRINSIC_SIZES,
+        }.ToImmutableSortedDictionary(StringComparer.Ordinal);
 
     private static readonly ImmutableDictionary<string, NativeTextAlign> TEXT_ALIGN = Keywords(
         ("left", NativeTextAlign.Left), ("right", NativeTextAlign.Right), ("center", NativeTextAlign.Center),
@@ -134,7 +165,7 @@ public static class NativePropertyMap
             StrokeValue stroke = (StrokeValue)v;
             b.BorderStyle = LINE_STYLE[stroke.LineStyle];
             b.BorderWidth = stroke.IsNone ? 0 : l.Points(stroke.Width);
-            b.BorderColor = stroke.IsNone ? null : stroke.Color;
+            b.BorderColor = stroke.IsNone ? null : StrokeColor(stroke);
         }),
         Map("radius", NativeChannel.Box, false, (b, v, l) =>
         {
@@ -190,7 +221,7 @@ public static class NativePropertyMap
             StrokeValue stroke = (StrokeValue)v;
             b.OutlineStyle = LINE_STYLE[stroke.LineStyle];
             b.OutlineWidth = stroke.IsNone ? 0 : l.Points(stroke.Width);
-            b.OutlineColor = stroke.IsNone ? null : stroke.Color;
+            b.OutlineColor = stroke.IsNone ? null : StrokeColor(stroke);
             if (stroke.Offset is { } offset)
             {
                 b.OutlineOffset = l.Points(offset);
@@ -209,19 +240,21 @@ public static class NativePropertyMap
         // Check() has verified that every mapping names a registry property, so Find never returns null here.
         MAPPINGS.OrderBy(mapping => PropertyRegistry.Find(mapping.Name)!.Order).ToImmutableArray();
 
-    /// <summary>The native keywords of each keyword property, for completeness checks against the registry.
-    /// </summary>
+    /// <summary>The keywords the native side has decided about for each keyword property, honoured or reported
+    /// (<see cref="ReportedKeywords"/>), for completeness checks against the registry.</summary>
     public static ImmutableSortedDictionary<string, ImmutableArray<string>> KeywordsByProperty { get; } =
         new Dictionary<string, ImmutableArray<string>>
         {
-            ["display"] = DISPLAY.Keys.Order(StringComparer.Ordinal).ToImmutableArray(),
+            ["display"] = DISPLAY.Keys.Concat(ReportedKeywords["display"]).Order(StringComparer.Ordinal)
+                .ToImmutableArray(),
             ["direction"] = DIRECTION.Keys.Order(StringComparer.Ordinal).ToImmutableArray(),
             ["wrap"] = WRAP.Keys.Order(StringComparer.Ordinal).ToImmutableArray(),
             ["justify"] = NativeKeywordAlignment.JustifyKeywords,
             ["align"] = NativeKeywordAlignment.AlignKeywords,
             ["alignSelf"] = NativeKeywordAlignment.AlignSelfKeywords,
             ["overflow"] = OVERFLOW.Keys.Order(StringComparer.Ordinal).ToImmutableArray(),
-            ["cursor"] = CURSOR.Keys.Order(StringComparer.Ordinal).ToImmutableArray(),
+            ["cursor"] = CURSOR.Keys.Concat(ReportedKeywords["cursor"]).Order(StringComparer.Ordinal)
+                .ToImmutableArray(),
             ["textAlign"] = TEXT_ALIGN.Keys.Order(StringComparer.Ordinal).ToImmutableArray(),
         }.ToImmutableSortedDictionary(StringComparer.Ordinal);
 
@@ -232,6 +265,21 @@ public static class NativePropertyMap
 
     internal static Color? NamedColor(string keyword) =>
         NamedColors.TryGetValue(keyword, out Color color) ? color : null;
+
+    /// <summary>Whether <paramref name="keyword"/> is a keyword of <paramref name="property"/> (registry name)
+    /// that validation reports instead of applying.</summary>
+    internal static bool IsReported(string property, string keyword) =>
+        ReportedKeywords.TryGetValue(property, out ImmutableArray<string> keywords)
+        && keywords.Contains(keyword, StringComparer.Ordinal);
+
+    // A border or outline colour: null stands for currentColor, which Build resolves against the node's final
+    // text colour, as CSS computes it.
+    private static Color? StrokeColor(StrokeValue stroke) => stroke.ColorName switch
+    {
+        null => stroke.Color,
+        "currentColor" => null,
+        { } name => NamedColor(name) ?? throw Unexpected("stroke colour", stroke),
+    };
 
     private static ImmutableDictionary<string, NativePropertyMapping> Check(
         ImmutableArray<NativePropertyMapping> mappings)
@@ -273,13 +321,21 @@ public static class NativePropertyMap
         _ => throw Unexpected("size", value),
     };
 
-    private static NativeBackground Background(NativeStyleBuilder builder, StyleValue value) => value switch
+    private static NativeBackground? Background(NativeStyleBuilder builder, StyleValue value) => value switch
     {
         ColorValue color => new NativeBackground(color.Color, null),
+        // CSS `background: none`: no image and the initial, transparent colour; natively, no background.
+        KeywordValue { Keyword: "none" } => null,
         KeywordValue { Keyword: "currentColor" } => new NativeBackground(builder.Color, null),
         KeywordValue keyword => new NativeBackground(NamedColor(keyword.Keyword)
             ?? throw Unexpected("background", value), null),
-        LinearGradientValue gradient => new NativeBackground(null, NativeGradients.Resolve(gradient)),
+        LinearGradientValue gradient => new NativeBackground(null, NativeGradients.Resolve(gradient,
+            stop => stop.ColorName switch
+            {
+                null => stop.Color,
+                "currentColor" => builder.Color,
+                { } name => NamedColor(name) ?? throw Unexpected("background", value),
+            })),
         _ => throw Unexpected("background", value),
     };
 

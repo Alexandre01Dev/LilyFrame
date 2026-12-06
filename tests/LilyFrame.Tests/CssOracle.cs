@@ -500,7 +500,8 @@ internal static class CssOracle
                 {
                     color = Color;
                 }
-                else if (token.StartsWith('#') || token.StartsWith("rgba(", StringComparison.Ordinal))
+                else if (token.StartsWith('#') || token.StartsWith("rgba(", StringComparison.Ordinal)
+                         || NAMED.ContainsKey(token))
                 {
                     color = ParseColor(token);
                 }
@@ -545,7 +546,7 @@ internal static class CssOracle
                 double? position = tokens.Count == 2
                     ? tokens[1].EndsWith('%') ? Num(tokens[1][..^1]) / 100 : Absolute(tokens[1], FontSize)
                     : null;
-                return (ParseColor(tokens[0]), position);
+                return (tokens[0] == "currentColor" ? Color : ParseColor(tokens[0]), position);
             }).ToList();
             // CSS Images 3 colour-stop fix-up, written independently of the resolver.
             double?[] positions = stops.Select(stop => stop.Position).ToArray();

@@ -1,0 +1,73 @@
+/* The hand-written sheet that forms.moss replaces: every selector form of the Scalpel inspector's sheet that typed
+   MOSS did not have before, on a small page. tests/browser/moss-forms.mjs compares the two in a browser. */
+:root {
+  --ink: #1b2130; --paper: #ffffff; --back: #f5f6f8; --line: #e4e7ec; --accent: #3d63dd; --muted: #6a7386;
+  --soft: #f9fafb; --mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
+}
+:root[data-theme="dark"] {
+  --ink: #e6e9ef; --paper: #1c1f26; --back: #14161b; --line: #2d323c; --accent: #7b9bff; --muted: #9aa3b5;
+  --soft: #20242c;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --ink: #e6e9ef; --paper: #1c1f26; --back: #14161b; --line: #2d323c; --accent: #7b9bff; --muted: #9aa3b5;
+    --soft: #20242c;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--back); color: var(--ink); font: 13px/1.4 Arial, sans-serif; }
+button { font: inherit; color: inherit; }
+:root { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { color-scheme: dark; } }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #c9ced8; border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: #a3abba; }
+body.dragging * { user-select: none; }
+
+.top { display: flex; padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 6px) - 6px); }
+.pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; opacity: 0.72; position: relative; }
+.pane.focused { opacity: 1; border-color: var(--tint); }
+.pane .tintbar { position: absolute; left: 0; top: 0; right: 0; height: 3px; opacity: 0.35; background: var(--tint); }
+.pane.focused .tintbar { opacity: 1; }
+.row { display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 26px; cursor: pointer; }
+.row:hover { background: var(--soft); }
+.row.sel { background: var(--soft); }
+.pane.focused .row.sel { background: #dfe7fb; box-shadow: inset 3px 0 0 var(--tint); }
+.row .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row:hover .label { color: var(--accent); }
+.seg { display: flex; height: 24px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { padding: 0 9px; border: 0; background: none; font-size: 12px; color: var(--muted); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[data-value="default"] { font-style: italic; }
+.seg button.on { color: var(--accent); }
+.seg button:hover:not(.on) { background: var(--soft); color: var(--ink); }
+.spark { display: flex; height: 12px; width: 60px; }
+.spark i { flex: 1; height: 10px; background: var(--accent); opacity: 0.4; margin-left: 2px; }
+.spark i:last-child { opacity: 1; }
+.spark i:first-child { margin-left: 0; }
+.stext { border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; outline: none; background: var(--paper); color: var(--ink); }
+.stext:focus { border-color: var(--accent); }
+.stext[readonly] { background: transparent; border-style: dashed; color: var(--muted); }
+.stext[readonly]:focus { border-color: var(--line); }
+.stext::placeholder { color: #9aa2b2; }
+.gutter { position: relative; flex: none; width: 12px; height: 60px; }
+.gutter::after { content: ""; position: absolute; left: 50%; top: 50%; width: 4px; height: 40px; margin: -20px 0 0 -2px; border-radius: 2px; background: var(--line); opacity: 0; transition: opacity 0.15s ease; }
+.gutter:hover::after, .gutter.dragging::after { opacity: 1; }
+.lang { position: relative; }
+.langmenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 200px; padding: 5px; background: var(--paper); border: 1px solid var(--line); border-radius: 9px; }
+.langmenu[hidden] { display: none; }
+.pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--soft); color: var(--muted); white-space: nowrap; }
+.pill.live { background: #e8eefc; color: var(--accent); }
+body.slim .pill:not(.live) { display: none; }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
+.busy .dot { animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.25; } }
+.key { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--soft); }
+.scroller { width: 120px; height: 40px; overflow: scroll; }
+.tall { height: 200px; width: 300px; }
+@media (prefers-reduced-motion: reduce) {
+  .gutter::after { transition: none; }
+  .busy .dot { animation: none; }
+}

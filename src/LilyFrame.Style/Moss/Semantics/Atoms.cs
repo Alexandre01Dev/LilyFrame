@@ -44,10 +44,27 @@ public sealed record FunctionAtom(string Name, ImmutableArray<ImmutableArray<Ato
         $"{Name}({string.Join(", ", Arguments.Select(argument => string.Join(" ", argument.Select(a => a.Text))))})";
 }
 
+/// <summary>
+/// CSS text the browser resolves at run time: <c>var()</c>, <c>env()</c>, a <c>calc()</c> (or <c>min()</c>,
+/// <c>max()</c>, <c>clamp()</c>) the build cannot evaluate, or a colour function with such an argument. The text is
+/// composed by <see cref="ValueExpander"/> from checked parts, never copied from the source. A value that contains
+/// one is not checked against its property's grammar (<see cref="Values.RawCssValue"/>).
+/// </summary>
+public sealed record RawAtom(string Css, TextSpan Span) : Atom(Span)
+{
+    public override string Text => Css;
+}
+
 /// <summary>An expanded value: comma-separated items of space-separated atoms.</summary>
 public sealed record AtomList(ImmutableArray<ImmutableArray<Atom>> Items, TextSpan Span)
 {
     public string Text => string.Join(", ", Items.Select(item => string.Join(" ", item.Select(atom => atom.Text))));
 
     public bool IsSingle => Items.Length == 1 && Items[0].Length == 1;
+
+    /// <summary>Whether a run-time atom occurs anywhere in the value, function arguments included.</summary>
+    public bool ContainsRaw => Items.Any(item => item.Any(IsOrContainsRaw));
+
+    private static bool IsOrContainsRaw(Atom atom) => atom is RawAtom
+        || atom is FunctionAtom function && function.Arguments.Any(argument => argument.Any(IsOrContainsRaw));
 }

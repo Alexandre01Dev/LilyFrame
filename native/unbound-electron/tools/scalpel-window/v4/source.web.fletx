@@ -1,0 +1,100 @@
+/// Scalpel v4 as a site: source.fletx's part in a browser. A page reaches no process, so nothing here is live: the
+/// screens of running trees are not compiled in, and what the site shows is a report of the files the person chooses
+/// or drops, read in the page by Scalpel's reader (tools/scalpel-report, Froglet compiled to JavaScript with the
+/// rest). No file leaves the page.
+///
+/// The page runtime reads the files (an `<input type="file" data-froglet-files>`, a drop on `data-froglet-drop`) and
+/// hands each as a `file` message ({name, text}), then `files` with their count; `file-refused` names one it did not
+/// read (larger than the reader takes). Before any file, the site shows the example the window shows (the files of
+/// tools/scalpel-report/example, which tools/scalpel-site.cjs writes as the module site_example), said to be one.
+/// A binary Tracy capture is not read: only its JSON export is, until a converter runs in the page.
+include std.dom;
+include std.json as json;
+include "scalpel.moss" as s;
+include shared as m;
+include view as mv;
+include reportpane as report;
+import reportpane.{reportNodes};
+include scalpel_report as reader;
+include site_example as example;
+
+record Dropped { name: String, text: String }
+
+var names: List<String> = [];
+var texts: List<String> = [];
+
+store {
+    refused: String = ""
+    binary: String = ""
+}
+
+/// False: this build follows no process.
+export fun live(): Bool { return false; }
+
+/// What stands where the live screens are natively: the place to choose or drop files, then the report read.
+export fun screenNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    out.add(<div class={s.drop} data-froglet-drop="1">
+        <span>{m.tr("Drop a report's files here (a trace, logs, a memory report), or choose them")}</span>
+        <input class={s.pick} type="file" multiple data-froglet-files="1" aria-label={m.tr("Choose files")}/>
+        {if (refused() != "") <span data-refused="1">{m.tr1("Not read (too large): {name}", "name", refused())}</span>}
+        {if (binary() != "") <span data-refused="1">{m.tr1("Not read: {name} is a binary Tracy capture; open its JSON export (Tracy's csvexport or the capture's Export) instead", "name", binary())}</span>}
+    </div>);
+    if (m.shapeOf(pane) != "report" && m.shapeOf(pane) != "") { reportNodes(pane, out); }
+    return out;
+}
+
+/// Whether a character is printable ASCII.
+fun printable(c: String): Bool {
+    return c.length == 1 && " !\"#\$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~".contains(c);
+}
+
+/// Whether a text is a binary Tracy capture, by its first bytes (74 72 FD 50, 74 6C 5A 04, 74 5A 73 74), read as text:
+/// a byte that is not text is not printable.
+fun isTracyBinary(text: String): Bool {
+    if (text.length < 4) { return false; }
+    if (text.startsWith("tZst")) { return true; }
+    if (text.startsWith("tr") && text.substring(3, 1) == "P" && !printable(text.substring(2, 1))) { return true; }
+    return text.startsWith("tlZ") && !printable(text.substring(3, 1));
+}
+
+/// A file read by the page: kept until the batch's end.
+fun keep(payload: String) {
+    const file = json.decode<Dropped>(payload);
+    if (isTracyBinary(file.text)) {
+        setBinary(file.name);
+        return;
+    }
+    names.add(file.name);
+    texts.add(file.text);
+}
+
+/// The batch's end: the report of the files kept, then none kept.
+fun readKept() {
+    if (names.length > 0) {
+        setRefused("");
+        setBinary("");
+        m.showReport(1, report.fromReader(reader.read(names, texts), null));
+    }
+    const noNames: List<String> = [];
+    const noTexts: List<String> = [];
+    names = noNames;
+    texts = noTexts;
+}
+
+export fun startSource() {
+    // (One pane, the report's, as the main process would say it.)
+    m.applyTiles("{\"tree\":{\"pane\":1},\"focused\":1,\"panes\":[1]}");
+    m.applyView("{\"pane\":1,\"seq\":1,\"view\":{\"screen\":\"report\",\"lang\":\"en\",\"crumbs\":[\"Scalpel\"],\"status\":{\"busy\":false,\"at\":null,\"auto\":false,\"every\":5,\"mark\":null,\"gone\":false},\"message\":null,\"keys\":[],\"tint\":[\"accent\"]}}");
+    // (The example, until the first file: said to be one.)
+    const said = mv.ReportExample(label: m.tr("Example"), hint: m.tr("This is an example, not your data. Drop a trace, logs or a black box report here, or choose them."));
+    m.showReport(1, report.fromReader(reader.read(example.exampleNames(), example.exampleTexts()), said));
+    onMessage(fun(channel: String, payload: String) {
+        if (channel == "file") { keep(payload); }
+        if (channel == "file-refused") { setRefused(payload); }
+        if (channel == "files") { readKept(); }
+    });
+}
+
+/// A key the source takes: none in a browser.
+export fun sourceKey(name: String) { }

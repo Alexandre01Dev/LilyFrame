@@ -511,6 +511,8 @@ public sealed class NativeStyleResolverTests
             { "LF1204", "style s { radius: 50% }", box },
             { "LF1204", "style s { background: linear-gradient(90deg, #000000 10px, #ffffff) }", box },
             { "LF1205", "style s { max-width: 60ch }", box },
+            { "LF1207", "style s { :first-child { width: 1px } }", box },
+            { "LF1207", "page { div { width: 1px } }\nstyle s { }", box },
             { "LF4001", "style s { }", new Node(NodeKind.Button).WithProp("text", PropValue.From("Go")) },
             { "LF4002", "style s { }", new Node(NodeKind.Box).WithStyles("missing") },
             { "LF4003", "style s { }\nstyle t { }", new Node(NodeKind.Box).WithStyles("s", "t") },

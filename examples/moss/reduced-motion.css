@@ -1,0 +1,19 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;
+@layer lf-base{
+.lf-2bc6f3f8695b{opacity:0;}
+.lf-48f5b38d7d56{transition:opacity 350ms ease;}
+.lf-b6543784c3f7{animation:lf-kf-spin 1000ms linear 0ms infinite normal none;}
+@media (prefers-reduced-motion:reduce){
+:root .lf-e8722bd2af34{transition:none;}
+}
+@media (prefers-reduced-motion:reduce){
+:root .lf-f134ba8c9ee2{animation:none;}
+}
+}
+@layer lf-variants.v0{
+.lf-2e1568d1219e{opacity:0.2;}
+}
+@keyframes lf-kf-spin{
+0%{transform:rotate(0deg);}
+100%{transform:rotate(360deg);}
+}

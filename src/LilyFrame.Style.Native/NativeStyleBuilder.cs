@@ -220,7 +220,9 @@ internal static class NativeKeywordAlignment
 /// <summary>CSS Images 3 §3.5.3 colour-stop fix-up for percentage (or zero) stop positions.</summary>
 internal static class NativeGradients
 {
-    public static NativeLinearGradient Resolve(LinearGradientValue gradient)
+    /// <param name="gradient">The gradient, its stop positions percentages or zero.</param>
+    /// <param name="color">The colour of a stop; a named stop (<c>currentColor</c>) depends on the node.</param>
+    public static NativeLinearGradient Resolve(LinearGradientValue gradient, Func<GradientStop, Color> color)
     {
         int count = gradient.Stops.Length;
         double?[] positions = new double?[count];
@@ -272,7 +274,7 @@ internal static class NativeGradients
         }
 
         return new NativeLinearGradient(gradient.Angle.Degrees, gradient.Stops
-            .Select((stop, index) => new NativeGradientStop(stop.Color, offsets[index]))
+            .Select((stop, index) => new NativeGradientStop(color(stop), offsets[index]))
             .ToImmutableArray());
     }
 }
