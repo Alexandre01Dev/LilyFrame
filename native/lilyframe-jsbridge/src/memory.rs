@@ -168,7 +168,8 @@ pub(crate) fn apply(world: &crate::world::World) {
             granted >> 20
         );
     }
-    if granted == before || granted == 0 {
+    // (Nothing granted beyond the limit there: a world without one gets none, `grant`'s 0 then being its 0.)
+    if granted == before {
         return;
     }
     let (_, stack) = world.limits.get();
@@ -220,9 +221,24 @@ mod tests {
         assert_eq!(parse_size("1g"), Some(1 << 30));
         assert_eq!(parse_size("512k"), Some(512 << 10));
         assert_eq!(parse_size("402653184"), Some(402_653_184));
-        for bad in ["", "M", "0", "0M", "-1M", "1.5G", "384MB", "384 M", "abc", "99999999999999999999G", "17179869184G"] {
+        for bad in ["", "M", "0", "0M", "-1M", "+5M", "+402653184", "1.5G", "384MB", "384 M", "abc", "99999999999999999999G", "17179869184G"] {
             assert_eq!(parse_size(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_declarations_memory_is_a_whole_positive_number_or_a_size() {
+        let asked = |text: &str| requested(&crate::caps::Capabilities::parse(text).expect(text));
+        assert_eq!(asked(r#"{"scripts": {"memory": 402653184}}"#), Some(402_653_184));
+        assert_eq!(asked(r#"{"scripts": {"memory": "384M"}}"#), Some(384 << 20));
+        assert_eq!(asked("capability scripts memory=384M"), Some(384 << 20));
+        assert_eq!(asked(r#"{"scripts": {"memory": 1}}"#), Some(1));
+        for bad in ["0.5", "0", "-1", "-1048576", "1048576.5", "1e30", "true", "null", "[1]"] {
+            assert_eq!(asked(&format!(r#"{{"scripts": {{"memory": {bad}}}}}"#)), None, "{bad}");
+        }
+        assert_eq!(asked(r#"{"scripts": {}}"#), None);
+        assert_eq!(asked(r#"{"scripts": true}"#), None);
+        assert_eq!(asked(r#"{"net": "*"}"#), None);
     }
 
     #[test]
@@ -251,6 +267,9 @@ mod tests {
         assert_eq!(f.room(), Some(0));
         f.publish(30, 5);
         assert_eq!(f.in_use(), 75);
+        f.publish(5, 12);
+        assert_eq!(f.in_use(), 82, "a measure that grew adds what it grew by");
+        f.publish(12, 5);
         assert_eq!(f.in_use_with(5, 20), 90);
         f.give(70);
         f.add(3);
