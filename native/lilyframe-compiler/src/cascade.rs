@@ -13,6 +13,7 @@ use crate::validity;
 use std::cmp::Ordering;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 #[path = "cascade_inspect.rs"]
@@ -65,6 +66,24 @@ impl Entry {
     /// The rule as diagnostics name it: `<sheet>: <selectors>`.
     fn source(&self) -> RuleSource<'_> {
         RuleSource(self)
+    }
+
+    /// The rule's declarations (`edited`, the inspector's edits of them when set) as the cascade weighs them: in `found`,
+    /// or in `generated` with its pseudo-element's name.
+    fn push_found(&self, at: usize, edited: Option<&[(i32, Rc<Declaration>)]>, found: &mut Vec<Found>, generated: &mut Vec<(String, Found)>) {
+        let count = edited.map_or(self.declarations.len(), <[_]>::len);
+        for k in 0..count {
+            let (i, declaration) = match edited {
+                Some(list) => (list[k].0 as usize, &list[k].1),
+                None => (k, &self.declarations[k]),
+            };
+            let item = self.found(at, i, declaration);
+            if let Some(name) = self.selector.pseudo_element() {
+                generated.push((name.to_string(), item));
+                continue;
+            }
+            found.push(item);
+        }
     }
 
     /// The rule's declaration `index` (`declaration`, the inspector's edit of it when there is one) as the cascade
@@ -465,25 +484,42 @@ fn positional_of(compound: &selector::Compound) -> (bool, bool) {
             if p.name == "has" {
                 continue;
             }
-            if let Some(list) = &p.selectors {
-                for complex in &list.selectors {
-                    let mut inner = false;
-                    for compound in complex.compounds.iter() {
-                        let (a, b) = positional_of(compound);
-                        inner |= a;
-                        unbounded |= b;
-                    }
-                    let siblings = complex.combinators.iter().any(|&c| c == b'+' || c == b'~');
-                    if complex.compounds.len() > 1 && (inner || siblings) {
-                        unbounded = true;
-                    } else {
-                        positional |= inner;
-                    }
-                }
+            for complex in p.selectors.iter().flat_map(|list| &list.selectors) {
+                let (a, b) = positional_in_list(complex);
+                positional |= a;
+                unbounded |= b;
             }
         }
     }
     (positional, unbounded)
+}
+
+/// What a selector in a pseudo-class's list adds to its compound's `positional_of`: positional when one of its compounds
+/// is (a single compound), unbounded when it has more than one compound and one of them is positional or a sibling
+/// combinator, or a compound of it is unbounded.
+fn positional_in_list(complex: &Complex) -> (bool, bool) {
+    let (mut inner, mut unbounded) = (false, false);
+    for compound in complex.compounds.iter() {
+        let (a, b) = positional_of(compound);
+        inner |= a;
+        unbounded |= b;
+    }
+    let siblings = complex.combinators.iter().any(|&c| c == b'+' || c == b'~');
+    if complex.compounds.len() > 1 && (inner || siblings) {
+        (false, true)
+    } else {
+        (inner, unbounded)
+    }
+}
+
+/// LF_TRACE_RULES=1: the rules a style sheet's change added and removed.
+fn trace_rules(added: &[Rc<Entry>], removed: &[Rc<Entry>]) {
+    for e in added {
+        eprintln!("trace: rule added {}", e.source());
+    }
+    for e in removed {
+        eprintln!("trace: rule removed {}", e.source());
+    }
 }
 
 /// Whether a rule's declarations name one of these @keyframes in an animation (`animation`, `animation-name`, their
@@ -540,6 +576,156 @@ fn reach_of_rule(selector: &Complex) -> Invalidation {
         }
     }
     subject
+}
+
+/// What compound `i` of an entry's selector adds to the positional reach (`Cascade::positional_reach`): Break when it
+/// reaches every element and subtree (a selector list with a combinator), nothing more to add.
+fn add_positional(p: &mut Positional, entry: &Entry, i: usize) -> ControlFlow<()> {
+    let s = &entry.selector;
+    let n = s.compounds.len();
+    let (positional, unbounded) = positional_of(&s.compounds[i]);
+    if unbounded {
+        if std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
+            eprintln!("positional: every subtree (a selector list with a combinator) from {}", entry.source());
+        }
+        p.element.all = true;
+        p.subtree.all = true;
+        return ControlFlow::Break(());
+    }
+    let after_sibling = i > 0 && matches!(s.combinators[i - 1], b'+' | b'~');
+    if !positional && !after_sibling {
+        return ControlFlow::Continue(());
+    }
+    let keys = keys_of(&s.compounds[i]);
+    let subject = i == n - 1;
+    let under = !subject && s.combinators[i..].iter().all(|c| matches!(c, b' ' | b'>'));
+    if !subject && !under {
+        // (A sibling combinator after it: the sibling it reaches is the compound past that combinator, itself taken by
+        // its own turn of the loop.)
+        return ControlFlow::Continue(());
+    }
+    // Naming nothing: the compound of the children's parent may name what that parent is.
+    if keys.all
+        && let Some(parent) = parent_keys(s, i)
+    {
+        if subject { p.children_of.add(&parent) } else { p.subtrees_of.add(&parent) }
+        return ControlFlow::Continue(());
+    }
+    // Under a compound that names what it is: only the elements with such an ancestor. (A compound before a descendant
+    // or child combinator is an ancestor of every element the compounds after it match: of the next one's, and of that
+    // one's siblings and what is under them.)
+    if let Some(ancestor) = named_ancestor(s, i) {
+        let reach = p.scoped.at(&ancestor);
+        if subject { reach.0.add(&keys) } else { reach.1.add(&keys) }
+        return ControlFlow::Continue(());
+    }
+    // LF_TRACE_POSITIONAL=1: the rules that reach every child (or subtree) of any element.
+    if keys.all && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
+        eprintln!("positional: every {} from {}", if subject { "child" } else { "subtree" }, entry.source());
+    }
+    // LF_TRACE_POSITIONAL=1: the rules that reach the subtree of every element of a type.
+    if !subject && !keys.tags.is_empty() && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
+        eprintln!("positional: the subtrees of {:?} from {}", keys.tags, entry.source());
+    }
+    if subject { p.element.add(&keys) } else { p.subtree.add(&keys) }
+    ControlFlow::Continue(())
+}
+
+/// The keys of the compound of the children's parent for compound `i` (past the sibling combinators on its left, the
+/// one before a child combinator), when it names what that parent is.
+fn parent_keys(s: &Complex, i: usize) -> Option<Invalidation> {
+    let mut j = i;
+    while j > 0 && matches!(s.combinators[j - 1], b'+' | b'~') {
+        j -= 1;
+    }
+    if j > 0 && s.combinators[j - 1] == b'>' {
+        let parent = keys_of(&s.compounds[j - 1]);
+        if !parent.all {
+            return Some(parent);
+        }
+    }
+    None
+}
+
+/// An element's `style` attribute's declarations, added to what the cascade sorts (`precedence`).
+fn push_inline(found: &mut Vec<Found>, declarations: Vec<Declaration>) {
+    let source: Rc<str> = Rc::from("style attribute");
+    for (i, declaration) in declarations.into_iter().enumerate() {
+        let important = declaration.important;
+        found.push(Found {
+            rank: if important { 4 } else { 2 },
+            layer: unlayered(),
+            reverse: important,
+            specificity: Specificity::default(),
+            order: i32::MAX,
+            index: i as i32,
+            entry: u32::MAX,
+            value: Cascaded { declaration: Rc::new(declaration), source: source.clone() },
+        });
+    }
+}
+
+/// A selector's compounds before its subject that name a state, directly or in a list (`Cascade::state_reach`): each
+/// added to `found` as a selector of its own, with whether a sibling combinator follows it. True when a list in one names
+/// a state on an ancestor of what it matches (`state_on_ancestor`): then any element's state may restyle anything.
+fn state_ancestors_of(selector: &Complex, found: &mut Vec<(Complex, bool)>) -> bool {
+    let mut unbounded = false;
+    for (c, compound) in selector.compounds.iter().enumerate() {
+        let nested_lists = || {
+            compound.parts.iter().filter_map(|p| match p {
+                Simple::Pseudo(pseudo) => pseudo.selectors.as_ref(),
+                _ => None,
+            })
+        };
+        let direct = compound.parts.iter().any(|p| matches!(p, Simple::Pseudo(pseudo) if pseudo.selectors.is_none() && selector::is_state(&pseudo.name)));
+        let nested = nested_lists().any(|list| list.selectors.iter().any(selector::uses_state));
+        if nested && nested_lists().any(|list| list.selectors.iter().any(state_on_ancestor)) {
+            unbounded = true;
+        }
+        if !(direct || nested) || c == selector.compounds.len() - 1 {
+            continue;
+        }
+        let siblings = selector.combinators[c..].iter().any(|&k| k != b' ' && k != b'>');
+        found.push((Complex { compounds: Box::new([compound.clone()]), combinators: Box::new([]), specificity: Specificity::default() }, siblings));
+    }
+    unbounded
+}
+
+/// What a change of `element`'s state can restyle (its next siblings and what is under them, what is under it): the
+/// state compounds (`state_ancestors_of`) it matches with the element in every state, and in none, either side of the
+/// change.
+fn state_reach_of(dom: &Dom, element: ElementId, ancestors: &[(Complex, bool)]) -> (bool, bool) {
+    let mut reach = (false, false);
+    let saved = selector::state();
+    for in_state in [true, false] {
+        let e = in_state.then_some(element);
+        selector::set_state(MatchState { focused: e, focus_visible: in_state, hovered: e, active: e, any_state: false });
+        for (compound, siblings) in ancestors {
+            let mut why = None;
+            if selector::matches(dom, compound, element, &mut why) != Match::No {
+                reach = if *siblings { (true, true) } else { (true, reach.1) };
+            }
+        }
+    }
+    selector::set_state(saved);
+    reach
+}
+
+/// Whether a rule may match the element in some state (`RuleIndex::may_match`): its ancestor filter (`ancestors`, the
+/// element's, found once) passed and its selector not failing. A step for the rule and for each name its filter asks
+/// for, as in `Cascade::cascade`: None past the budget.
+fn may_match_rule(entry: &Entry, dom: &Dom, element: ElementId, ancestors: &mut Option<Rc<selector::AncestorFilter>>) -> Option<bool> {
+    if !selector::spend(1 + entry.ancestor_keys.len() as u64, &mut None) {
+        return None;
+    }
+    if !entry.ancestor_keys.is_empty() {
+        let filter = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
+        if entry.ancestor_keys.iter().any(|&key| !filter.may_contain(key)) {
+            return Some(false);
+        }
+    }
+    let mut why = None;
+    Some(selector::matches(dom, &entry.selector, element, &mut why) != Match::No)
 }
 
 /// The nearest compound before compound `i` that names what it is and is an ancestor of the elements compound `i`
@@ -623,6 +809,29 @@ fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector:
             Simple::Type(_) => {}
         }
     }
+}
+
+/// The rules naming each id, class, attribute and pseudo-class (by kind, as `compound_features` gives them), each rule
+/// once per name: what `Cascade::invalidation` looks up.
+fn invalidation_index(entries: &[Rc<Entry>]) -> [Lists; 4] {
+    let mut index: [HashMap<selector::Name, Vec<u32>>; 4] = Default::default();
+    let mut found = Vec::new();
+    for (i, entry) in entries.iter().enumerate() {
+        if entry.unknown.is_some() {
+            continue;
+        }
+        for compound in entry.selector.compounds.iter() {
+            found.clear();
+            compound_features(compound, &mut found, &mut false);
+            for (kind, name) in found.drain(..) {
+                let rules = index[kind as usize - 1].entry(name).or_default();
+                if rules.last() != Some(&(i as u32)) {
+                    rules.push(i as u32);
+                }
+            }
+        }
+    }
+    index.map(Lists::new)
 }
 
 fn unlayered() -> Rc<[i32]> {
@@ -851,17 +1060,7 @@ impl Cascade {
                     }
                 }
                 Rule::Block { name, prelude, rules } if name == "layer" => {
-                    let n = if prelude.is_empty() {
-                        let n = format!("\0anonymous{}", self.anonymous);
-                        self.anonymous += 1;
-                        n
-                    } else {
-                        prelude.trim().to_string()
-                    };
-                    let full = match layer_name {
-                        None => n,
-                        Some(l) => format!("{l}.{n}"),
-                    };
+                    let full = self.block_layer_name(prelude, layer_name);
                     // A layer named too deep: the block is dropped, its rules with it.
                     let Some(path) = self.register(&full) else { continue };
                     self.flatten(rules, origin, source, &direct_rules(&path), Some(&full), unknown);
@@ -870,17 +1069,7 @@ impl Cascade {
                     let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@{name}"));
                     self.flatten(rules, origin, source, layer, layer_name, Some(&why));
                 }
-                Rule::Block { name, prelude, rules } if name == "keyframes" || name == "-webkit-keyframes" => {
-                    // The last @keyframes of a name wins (CSS Animations 1 §4); its keyframes are read per element.
-                    let frames = rules
-                        .iter()
-                        .filter_map(|r| match r {
-                            Rule::Style { selectors, declarations } => Some((selectors.clone(), declarations.clone())),
-                            _ => None,
-                        })
-                        .collect();
-                    self.keyframes.insert(prelude.trim().trim_matches(['"', '\'']).to_string(), frames);
-                }
+                Rule::Block { name, prelude, rules } if name == "keyframes" || name == "-webkit-keyframes" => self.add_keyframes(prelude, rules),
                 Rule::Block { .. } => {}
                 Rule::At { name, prelude } if name == "layer" => {
                     for n in prelude.split(',').map(str::trim).filter(|n| !n.is_empty()) {
@@ -897,24 +1086,52 @@ impl Cascade {
                 }
                 Rule::At { .. } => {}
                 Rule::FontFace { declarations } => self.font_face(declarations),
-                Rule::CounterStyle { name, descriptors } => {
-                    // A name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not decimal or disc.
-                    let name = name.trim();
-                    let lower = crate::compiler::lower_invariant(name);
-                    if !name.is_empty()
-                        && !name.contains(' ')
-                        && !matches!(
-                            lower.as_str(),
-                            "none" | "decimal" | "disc" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer"
-                        )
-                    {
-                        match self.counter_styles.iter_mut().find(|(key, _)| key == name) {
-                            Some(entry) => entry.1 = descriptors.clone(),
-                            None => self.counter_styles.push((name.to_string(), descriptors.clone())),
-                        }
-                    }
-                }
+                Rule::CounterStyle { name, descriptors } => self.add_counter_style(name, descriptors),
             }
+        }
+    }
+
+    /// An @layer block's full name: its own (an anonymous one numbered) after its parent layer's.
+    fn block_layer_name(&mut self, prelude: &str, layer_name: Option<&str>) -> String {
+        let n = if prelude.is_empty() {
+            let n = format!("\0anonymous{}", self.anonymous);
+            self.anonymous += 1;
+            n
+        } else {
+            prelude.trim().to_string()
+        };
+        match layer_name {
+            None => n,
+            Some(l) => format!("{l}.{n}"),
+        }
+    }
+
+    /// An @keyframes rule: the last of a name wins (CSS Animations 1 §4); its keyframes are read per element.
+    fn add_keyframes(&mut self, prelude: &str, rules: &[Rule]) {
+        let frames = rules
+            .iter()
+            .filter_map(|r| match r {
+                Rule::Style { selectors, declarations } => Some((selectors.clone(), declarations.clone())),
+                _ => None,
+            })
+            .collect();
+        self.keyframes.insert(prelude.trim().trim_matches(['"', '\'']).to_string(), frames);
+    }
+
+    /// An @counter-style rule of a name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not
+    /// decimal or disc. The last of a name wins.
+    fn add_counter_style(&mut self, name: &str, descriptors: &[Declaration]) {
+        let name = name.trim();
+        let lower = crate::compiler::lower_invariant(name);
+        if name.is_empty()
+            || name.contains(' ')
+            || matches!(lower.as_str(), "none" | "decimal" | "disc" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer")
+        {
+            return;
+        }
+        match self.counter_styles.iter_mut().find(|(key, _)| key == name) {
+            Some(entry) => entry.1 = descriptors.to_vec(),
+            None => self.counter_styles.push((name.to_string(), descriptors.to_vec())),
         }
     }
 
@@ -1058,40 +1275,7 @@ impl Cascade {
             // (Every rule it names still there: the rules only grow, and clear the cache when they do.)
             && cached_found.iter().all(|&(at, i)| self.entries.get(at as usize).is_some_and(|e| (i as usize) < e.declarations.len()))
         {
-            if !selector::spend(1, &mut None) {
-                return Vec::new();
-            }
-            pseudo.extend(cached_pseudo.iter().cloned());
-            let entries = &self.entries;
-            let cached = cached_found.iter().map(|&(at, index)| {
-                let entry = &entries[at as usize];
-                entry.found(at as usize, index as usize, &entry.declarations[index as usize])
-            });
-            let Some(inline) = inline_style else {
-                return cached.map(|f| f.value).collect();
-            };
-            let decls = css_parser::parse_declarations(inline);
-            if decls.is_empty() {
-                return cached.map(|f| f.value).collect();
-            }
-            let mut found: Vec<Found> = Vec::with_capacity(cached_found.len() + decls.len());
-            found.extend(cached);
-            let source: Rc<str> = Rc::from("style attribute");
-            for (i, declaration) in decls.into_iter().enumerate() {
-                let important = declaration.important;
-                found.push(Found {
-                    rank: if important { 4 } else { 2 },
-                    layer: unlayered(),
-                    reverse: important,
-                    specificity: Specificity::default(),
-                    order: i32::MAX,
-                    index: i as i32,
-                    entry: u32::MAX,
-                    value: Cascaded { declaration: Rc::new(declaration), source: source.clone() },
-                });
-            }
-            found.sort_by(precedence);
-            return found.into_iter().map(|f| f.value).collect();
+            return self.cached_cascade(cached_found, cached_pseudo, inline_style, pseudo);
         }
         let mut found: Vec<Found> = Vec::new();
         let mut generated: Vec<(String, Found)> = Vec::new();
@@ -1111,18 +1295,7 @@ impl Cascade {
                 exhausted = true;
                 break;
             }
-            if !keys.is_empty() {
-                let filter = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
-                if keys.iter().any(|&key| !filter.may_contain(key)) {
-                    continue;
-                }
-            }
-            let conditions = self.entries[candidate].conditions.clone();
-            if !conditions.is_empty() && !self.holds(&conditions) {
-                continue;
-            }
-            // The browser's stylesheet styles HTML (and SVG, MathML) elements, not an XML page's foreign ones.
-            if self.entries[candidate].origin == Origin::UserAgent && dom[element].is_foreign() {
+            if !self.may_apply(dom, element, candidate, &mut ancestors) {
                 continue;
             }
             let entry = &self.entries[candidate];
@@ -1138,19 +1311,7 @@ impl Cascade {
                 continue;
             }
             let edited = edits.as_deref().map(|t| inspect::applied(&entry.declarations, Some(t), entry.order, &entry.selectors, &entry.sheet));
-            let count = edited.as_ref().map_or(entry.declarations.len(), Vec::len);
-            for k in 0..count {
-                let (i, declaration) = match &edited {
-                    Some(list) => (list[k].0 as usize, &list[k].1),
-                    None => (k, &entry.declarations[k]),
-                };
-                let item = entry.found(candidate, i, declaration);
-                if let Some(name) = entry.selector.pseudo_element() {
-                    generated.push((name.to_string(), item));
-                    continue;
-                }
-                found.push(item);
-            }
+            entry.push_found(candidate, edited.as_deref(), &mut found, &mut generated);
         }
         generated.sort_by(|a, b| precedence(&a.1, &b.1));
         let pseudo_sorted: Vec<(String, Cascaded)> = generated.into_iter().map(|(n, f)| (n, f.value)).collect();
@@ -1161,24 +1322,56 @@ impl Cascade {
             self.matched_rules.insert(element, (cur_state, sheet_found, sheet_pseudo));
         }
         if let Some(inline) = inline_style {
-            let source: Rc<str> = Rc::from("style attribute");
-            for (i, declaration) in css_parser::parse_declarations(inline).into_iter().enumerate() {
-                let important = declaration.important;
-                found.push(Found {
-                    rank: if important { 4 } else { 2 },
-                    layer: unlayered(),
-                    reverse: important,
-                    specificity: Specificity::default(),
-                    order: i32::MAX,
-                    index: i as i32,
-                    entry: u32::MAX,
-                    value: Cascaded { declaration: Rc::new(declaration), source: source.clone() },
-                });
-            }
+            push_inline(&mut found, css_parser::parse_declarations(inline));
         }
         found.sort_by(precedence);
         pseudo.extend(pseudo_sorted);
         found.into_iter().map(|f| f.value).collect()
+    }
+
+    /// The cascade from the rules the element matched before in the same state (`matched_rules`), its inline style's
+    /// declarations added; nothing past the matching's budget.
+    fn cached_cascade(&self, cached_found: &[(u32, u32)], cached_pseudo: &[(String, Cascaded)], inline_style: Option<&str>, pseudo: &mut Vec<(String, Cascaded)>) -> Vec<Cascaded> {
+        if !selector::spend(1, &mut None) {
+            return Vec::new();
+        }
+        pseudo.extend(cached_pseudo.iter().cloned());
+        let entries = &self.entries;
+        let cached = cached_found.iter().map(|&(at, index)| {
+            let entry = &entries[at as usize];
+            entry.found(at as usize, index as usize, &entry.declarations[index as usize])
+        });
+        let Some(inline) = inline_style else {
+            return cached.map(|f| f.value).collect();
+        };
+        let decls = css_parser::parse_declarations(inline);
+        if decls.is_empty() {
+            return cached.map(|f| f.value).collect();
+        }
+        let mut found: Vec<Found> = Vec::with_capacity(cached_found.len() + decls.len());
+        found.extend(cached);
+        push_inline(&mut found, decls);
+        found.sort_by(precedence);
+        found.into_iter().map(|f| f.value).collect()
+    }
+
+    /// Whether rule `candidate` may apply to the element before its selector is matched: the ancestor filter (the
+    /// element's ancestors' keys, `ancestors`, found once) holds every key it needs, its conditions hold, and it is not
+    /// the browser's stylesheet's on a foreign element (that styles HTML, SVG and MathML elements, not an XML page's
+    /// others).
+    fn may_apply(&mut self, dom: &Dom, element: ElementId, candidate: usize, ancestors: &mut Option<Rc<selector::AncestorFilter>>) -> bool {
+        let keys = &self.entries[candidate].ancestor_keys;
+        if !keys.is_empty() {
+            let filter = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
+            if keys.iter().any(|&key| !filter.may_contain(key)) {
+                return false;
+            }
+        }
+        let conditions = self.entries[candidate].conditions.clone();
+        if !conditions.is_empty() && !self.holds(&conditions) {
+            return false;
+        }
+        !(self.entries[candidate].origin == Origin::UserAgent && dom[element].is_foreign())
     }
 
     // Layers: each named layer gets a path of indices (its parent's, then its rank among its siblings); a layer's
@@ -1248,13 +1441,7 @@ impl Cascade {
                 let Ok(read) = self.condition(rest[3..].trim(), 0) else { return Some(false) };
                 condition = read;
             }
-            let both = if type_matches == Some(false) || condition == Some(false) {
-                Some(false)
-            } else if type_matches.is_none() || condition.is_none() {
-                None
-            } else {
-                Some(true)
-            };
+            let both = join_known(false, type_matches, condition);
             return if not { both.map(|b| !b) } else { both };
         }
         self.condition(query, 0).unwrap_or(Some(false))
@@ -1269,45 +1456,7 @@ impl Cascade {
         if text.starts_with("not ") || text.starts_with("not(") {
             return Ok(self.condition(&text[3..], nesting + 1)?.map(|b| !b));
         }
-        let b = text.as_bytes();
-        let mut parts: Vec<&str> = Vec::new();
-        let mut joins: Vec<&str> = Vec::new();
-        let mut i = 0;
-        while i < b.len() {
-            while let Some(c) = text[i..].chars().next().filter(|c| c.is_whitespace()) {
-                i += c.len_utf8();
-            }
-            if i >= b.len() {
-                break;
-            }
-            if b[i] != b'(' {
-                let word = match text[i..].find(' ') {
-                    Some(s) => &text[i..i + s],
-                    None => &text[i..],
-                };
-                if word == "and" || word == "or" {
-                    joins.push(word);
-                    i += word.len();
-                    continue;
-                }
-                return Ok(Some(false));
-            }
-            let mut depth = 0;
-            let start = i;
-            while i < b.len() {
-                if b[i] == b'(' {
-                    depth += 1;
-                } else if b[i] == b')' {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                i += 1;
-            }
-            parts.push(&text[start + 1..i.min(b.len())]);
-            i += 1;
-        }
+        let Some((parts, joins)) = condition_parts(text) else { return Ok(Some(false)) };
         let distinct: HashSet<&str> = joins.iter().copied().collect();
         if parts.is_empty() || distinct.len() > 1 {
             return Ok(Some(false));
@@ -1317,51 +1466,41 @@ impl Cascade {
         for part in parts {
             let inner = part.trim();
             let value = if inner.starts_with('(') || inner.starts_with("not") { self.condition(inner, nesting + 1)? } else { self.feature(inner) };
-            result = if is_or {
-                if result == Some(true) || value == Some(true) {
-                    Some(true)
-                } else if result.is_none() || value.is_none() {
-                    None
-                } else {
-                    Some(false)
-                }
-            } else if result == Some(false) || value == Some(false) {
-                Some(false)
-            } else if result.is_none() || value.is_none() {
-                None
-            } else {
-                Some(true)
-            };
+            result = join_known(is_or, result, value);
         }
         Ok(result)
     }
 
+    /// A range feature (`width >= 600px`, `400px < width <= 700px`): the name on either side of the first comparison,
+    /// false when its value or a bound is unknown.
+    fn range_feature(&self, left: &str, op: &str, right: &str, op2: Option<(&str, &str)>) -> bool {
+        let name_left = left.chars().next().is_some_and(char::is_alphabetic);
+        let name = if name_left { left } else { right };
+        let actual = self.dimension(name);
+        let bound = self.media_length(if name_left { right } else { left });
+        let (Some(actual), Some(bound)) = (actual, bound) else { return false };
+        let effective = if name_left {
+            op
+        } else {
+            match op {
+                "<" => ">",
+                "<=" => ">=",
+                ">" => "<",
+                ">=" => "<=",
+                _ => op,
+            }
+        };
+        let mut result = compare(actual, effective, bound);
+        if let Some((op2, right2)) = op2 {
+            let upper = self.media_length(right2.trim());
+            result &= upper.is_some_and(|u| compare(actual, op2, u));
+        }
+        result
+    }
+
     fn feature(&self, feature: &str) -> Option<bool> {
         if let Some((left, op, right, op2)) = media_range(feature) {
-            let left = left.trim();
-            let right = right.trim();
-            let name_left = left.chars().next().is_some_and(char::is_alphabetic);
-            let name = if name_left { left } else { right };
-            let actual = self.dimension(name);
-            let bound = self.media_length(if name_left { right } else { left });
-            let (Some(actual), Some(bound)) = (actual, bound) else { return Some(false) };
-            let effective = if name_left {
-                op
-            } else {
-                match op {
-                    "<" => ">",
-                    "<=" => ">=",
-                    ">" => "<",
-                    ">=" => "<=",
-                    _ => op,
-                }
-            };
-            let mut result = compare(actual, effective, bound);
-            if let Some((op2, right2)) = op2 {
-                let upper = self.media_length(right2.trim());
-                result &= upper.is_some_and(|u| compare(actual, op2, u));
-            }
-            return Some(result);
+            return Some(self.range_feature(left.trim(), op, right.trim(), op2));
         }
         let colon = feature.find(':');
         let key = colon.map_or(feature, |c| &feature[..c]).trim();
@@ -1371,13 +1510,7 @@ impl Cascade {
             let actual = if bare.ends_with("width") { self.viewport.width } else { self.viewport.height };
             let Some(value) = value else { return Some(actual > 0.0) };
             let Some(length) = self.media_length(value) else { return Some(false) };
-            return Some(if key.starts_with("min-") {
-                actual >= length
-            } else if key.starts_with("max-") {
-                actual <= length
-            } else {
-                (actual - length).abs() < 1e-9
-            });
+            return Some(min_max(key, actual, length));
         }
         if bare == "aspect-ratio" {
             if let Some(value) = value {
@@ -1385,14 +1518,7 @@ impl Cascade {
                 let Some(a) = parse_double(ratio[0]) else { return Some(false) };
                 let b = if ratio.len() > 1 { parse_double(ratio[1]).unwrap_or(1.0) } else { 1.0 };
                 let actual = self.viewport.width / self.viewport.height;
-                let wanted = a / b;
-                return Some(if key.starts_with("min-") {
-                    actual >= wanted
-                } else if key.starts_with("max-") {
-                    actual <= wanted
-                } else {
-                    (actual - wanted).abs() < 1e-9
-                });
+                return Some(min_max(key, actual, a / b));
             }
         }
         Some(match (key, value) {
@@ -1650,28 +1776,7 @@ impl Cascade {
             let mut found = Vec::new();
             let mut unbounded = false;
             for i in rules {
-                let selector = &self.entries[i].selector;
-                for (c, compound) in selector.compounds.iter().enumerate() {
-                    let nested_lists = || {
-                        compound.parts.iter().filter_map(|p| match p {
-                            Simple::Pseudo(pseudo) => pseudo.selectors.as_ref(),
-                            _ => None,
-                        })
-                    };
-                    let direct = compound
-                        .parts
-                        .iter()
-                        .any(|p| matches!(p, Simple::Pseudo(pseudo) if pseudo.selectors.is_none() && selector::is_state(&pseudo.name)));
-                    let nested = nested_lists().any(|list| list.selectors.iter().any(selector::uses_state));
-                    if nested && nested_lists().any(|list| list.selectors.iter().any(state_on_ancestor)) {
-                        unbounded = true;
-                    }
-                    if !(direct || nested) || c == selector.compounds.len() - 1 {
-                        continue;
-                    }
-                    let siblings = selector.combinators[c..].iter().any(|&k| k != b' ' && k != b'>');
-                    found.push((Complex { compounds: Box::new([compound.clone()]), combinators: Box::new([]), specificity: Specificity::default() }, siblings));
-                }
+                unbounded |= state_ancestors_of(&self.entries[i].selector, &mut found);
             }
             self.state_ancestors = Some(found);
             self.state_reach_unbounded = unbounded;
@@ -1682,23 +1787,8 @@ impl Cascade {
         if let Some(&known) = self.state_reach.get(&element) {
             return known;
         }
-        let mut reach = (false, false);
         let ancestors = self.state_ancestors.as_ref().unwrap();
-        if !ancestors.is_empty() {
-            let saved = selector::state();
-            // Matched with the element in every state, and in none: either side of the change.
-            for in_state in [true, false] {
-                let e = in_state.then_some(element);
-                selector::set_state(MatchState { focused: e, focus_visible: in_state, hovered: e, active: e, any_state: false });
-                for (compound, siblings) in ancestors {
-                    let mut why = None;
-                    if selector::matches(dom, compound, element, &mut why) != Match::No {
-                        reach = if *siblings { (true, true) } else { (true, reach.1) };
-                    }
-                }
-            }
-            selector::set_state(saved);
-        }
+        let reach = if ancestors.is_empty() { (false, false) } else { state_reach_of(dom, element, ancestors) };
         self.state_reach.insert(element, reach);
         reach
     }
@@ -1720,66 +1810,10 @@ impl Cascade {
             if entry.unknown.is_some() {
                 continue;
             }
-            let s = &entry.selector;
-            let n = s.compounds.len();
-            for i in 0..n {
-                let (positional, unbounded) = positional_of(&s.compounds[i]);
-                if unbounded {
-                    if std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
-                        eprintln!("positional: every subtree (a selector list with a combinator) from {}", entry.source());
-                    }
-                    p.element.all = true;
-                    p.subtree.all = true;
+            for i in 0..entry.selector.compounds.len() {
+                if add_positional(&mut p, entry, i).is_break() {
                     break 'entries;
                 }
-                let after_sibling = i > 0 && matches!(s.combinators[i - 1], b'+' | b'~');
-                if !positional && !after_sibling {
-                    continue;
-                }
-                let keys = keys_of(&s.compounds[i]);
-                let subject = i == n - 1;
-                let under = !subject && s.combinators[i..].iter().all(|c| matches!(c, b' ' | b'>'));
-                if !subject && !under {
-                    // (A sibling combinator after it: the sibling it reaches is the compound past that combinator,
-                    // itself taken by its own turn of this loop.)
-                    continue;
-                }
-                if keys.all {
-                    // Naming nothing: the compound of the children's parent (past the sibling combinators on its left,
-                    // the one before a child combinator) may name what that parent is.
-                    let mut j = i;
-                    while j > 0 && matches!(s.combinators[j - 1], b'+' | b'~') {
-                        j -= 1;
-                    }
-                    if j > 0 && s.combinators[j - 1] == b'>' {
-                        let parent = keys_of(&s.compounds[j - 1]);
-                        if !parent.all {
-                            if subject { p.children_of.add(&parent) } else { p.subtrees_of.add(&parent) }
-                            continue;
-                        }
-                    }
-                }
-                // Under a compound that names what it is: only the elements with such an ancestor. (A compound before a
-                // descendant or child combinator is an ancestor of every element the compounds after it match: of the
-                // next one's, and of that one's siblings and what is under them.)
-                if let Some(ancestor) = named_ancestor(s, i) {
-                    let reach = p.scoped.at(&ancestor);
-                    if subject { reach.0.add(&keys) } else { reach.1.add(&keys) }
-                    continue;
-                }
-                if keys.all {
-                    // LF_TRACE_POSITIONAL=1: the rules that reach every child (or subtree) of any element.
-                    if std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
-                        eprintln!("positional: every {} from {}", if subject { "child" } else { "subtree" }, entry.source());
-                    }
-                }
-                // LF_TRACE_POSITIONAL=1: the rules that reach the subtree of every element of a type.
-                if !subject && !keys.tags.is_empty() && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
-                    eprintln!("positional: the subtrees of {:?} from {}", keys.tags, entry.source());
-                }
-                if subject { p.element.add(&keys) } else { p.subtree.add(&keys) }
-                // (A sibling combinator after it: the sibling it reaches is the compound past that combinator, itself
-                // taken by its own turn of this loop.)
             }
         }
         let p = Rc::new(p);
@@ -1795,24 +1829,7 @@ impl Cascade {
     /// `:nth-child(2 of .a)`), anything around it.
     pub fn invalidation(&mut self, features: &[(u8, String)]) -> Invalidation {
         if self.invalidation_index.is_none() {
-            let mut index: [HashMap<selector::Name, Vec<u32>>; 4] = Default::default();
-            let mut found = Vec::new();
-            for (i, entry) in self.entries.iter().enumerate() {
-                if entry.unknown.is_some() {
-                    continue;
-                }
-                for compound in entry.selector.compounds.iter() {
-                    found.clear();
-                    compound_features(compound, &mut found, &mut false);
-                    for (kind, name) in found.drain(..) {
-                        let rules = index[kind as usize - 1].entry(name).or_default();
-                        if rules.last() != Some(&(i as u32)) {
-                            rules.push(i as u32);
-                        }
-                    }
-                }
-            }
-            self.invalidation_index = Some(index.map(Lists::new));
+            self.invalidation_index = Some(invalidation_index(&self.entries));
         }
         let mut out = Invalidation::default();
         for (kind, name) in features {
@@ -1868,15 +1885,9 @@ impl Cascade {
             .collect();
         if !changed.is_empty() {
             out.inline_animation = true;
-            for e in self.entries.iter().chain(&before.entries) {
-                match names_animation(e, &changed) {
-                    Some(true) | None => out.add(&reach_of_rule(&e.selector)),
-                    Some(false) => {}
-                }
-                if out.all {
-                    why_all(&format!("@keyframes named (or perhaps, through var()) by a rule whose subject and ancestors name nothing: {}", e.source()));
-                    return out;
-                }
+            if let Some(e) = self.add_animating_rules(before, &changed, &mut out) {
+                why_all(&format!("@keyframes named (or perhaps, through var()) by a rule whose subject and ancestors name nothing: {}", e.source()));
+                return out;
             }
         }
         let (new, old) = (&self.entries, &before.entries);
@@ -1908,12 +1919,7 @@ impl Cascade {
             );
         }
         if std::env::var_os("LF_TRACE_RULES").is_some() {
-            for e in new[first..new.len() - last].iter() {
-                eprintln!("trace: rule added {}", e.source());
-            }
-            for e in old[first..old.len() - last].iter() {
-                eprintln!("trace: rule removed {}", e.source());
-            }
+            trace_rules(&new[first..new.len() - last], &old[first..old.len() - last]);
         }
         for e in new[first..new.len() - last].iter().chain(&old[first..old.len() - last]) {
             out.add(&reach_of_rule(&e.selector));
@@ -1923,6 +1929,21 @@ impl Cascade {
             }
         }
         out
+    }
+
+    /// What the rules of either cascade whose animations name one of the `changed` @keyframes (or perhaps do, through
+    /// var()) reach, added to `out`; the rule that made it every element, if one did (nothing added after it).
+    fn add_animating_rules<'a>(&'a self, before: &'a Cascade, changed: &[&str], out: &mut Invalidation) -> Option<&'a Rc<Entry>> {
+        for e in self.entries.iter().chain(&before.entries) {
+            match names_animation(e, changed) {
+                Some(true) | None => out.add(&reach_of_rule(&e.selector)),
+                Some(false) => {}
+            }
+            if out.all {
+                return Some(e);
+            }
+        }
+        None
     }
 
     /// What a change of one id, class, attribute or pseudo-class reaches, from the rules naming it.
@@ -2034,6 +2055,81 @@ fn resolution(key: &str, value: &str) -> bool {
     }
 }
 
+/// A `min-` feature's value at least the wanted one, a `max-` one's at most, another's equal to it.
+fn min_max(key: &str, actual: f64, wanted: f64) -> bool {
+    if key.starts_with("min-") {
+        actual >= wanted
+    } else if key.starts_with("max-") {
+        actual <= wanted
+    } else {
+        (actual - wanted).abs() < 1e-9
+    }
+}
+
+/// A condition's parts in parentheses (their text inside them) and the `and` or `or` words between them; None when
+/// another word is there.
+fn condition_parts(text: &str) -> Option<(Vec<&str>, Vec<&str>)> {
+    let b = text.as_bytes();
+    let mut parts: Vec<&str> = Vec::new();
+    let mut joins: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        while let Some(c) = text[i..].chars().next().filter(|c| c.is_whitespace()) {
+            i += c.len_utf8();
+        }
+        if i >= b.len() {
+            break;
+        }
+        if b[i] != b'(' {
+            let word = match text[i..].find(' ') {
+                Some(s) => &text[i..i + s],
+                None => &text[i..],
+            };
+            if word != "and" && word != "or" {
+                return None;
+            }
+            joins.push(word);
+            i += word.len();
+            continue;
+        }
+        let start = i;
+        i = closing_parenthesis(b, i);
+        parts.push(&text[start + 1..i.min(b.len())]);
+        i += 1;
+    }
+    Some((parts, joins))
+}
+
+/// The index of the `)` closing the `(` at `start`, or the end.
+fn closing_parenthesis(b: &[u8], start: usize) -> usize {
+    let mut depth = 0;
+    let mut i = start;
+    while i < b.len() {
+        if b[i] == b'(' {
+            depth += 1;
+        } else if b[i] == b')' {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Three-valued `or` (`is_or`) or `and` of the result so far and the next part's (None: unknown).
+fn join_known(is_or: bool, result: Option<bool>, value: Option<bool>) -> Option<bool> {
+    let decisive = Some(is_or);
+    if result == decisive || value == decisive {
+        decisive
+    } else if result.is_none() || value.is_none() {
+        None
+    } else {
+        Some(!is_or)
+    }
+}
+
 fn compare(a: f64, op: &str, b: f64) -> bool {
     match op {
         "<" => a < b,
@@ -2081,39 +2177,9 @@ pub fn css_unescape(address: &str) -> String {
 /// and where the match ends.
 fn import_prelude(prelude: &str) -> Option<(String, usize)> {
     let b = prelude.as_bytes();
-    let mut i = 0;
-    while let Some(c) = prelude[i..].chars().next().filter(|c| c.is_whitespace()) {
-        i += c.len_utf8();
-    }
-    let skip_ws = |mut j: usize| {
-        while let Some(c) = prelude[j..].chars().next().filter(|c| c.is_whitespace()) {
-            j += c.len_utf8();
-        }
-        j
-    };
+    let i = skip_white(prelude, 0);
     if b.len() >= i + 4 && b[i..i + 4].eq_ignore_ascii_case(b"url(") {
-        let mut j = skip_ws(i + 4);
-        let quote = if j < b.len() && (b[j] == b'\'' || b[j] == b'"') { Some(b[j]) } else { None };
-        if quote.is_some() {
-            j += 1;
-        }
-        let start = j;
-        while j < b.len() && !matches!(b[j], b'\'' | b'"' | b')') {
-            j += 1;
-        }
-        let url = prelude[start..j].to_string();
-        if let Some(q) = quote {
-            if j < b.len() && b[j] == q {
-                j += 1;
-            } else {
-                return None;
-            }
-        }
-        let j = skip_ws(j);
-        if j < b.len() && b[j] == b')' {
-            return Some((url, j + 1));
-        }
-        return None;
+        return import_url(prelude, i + 4);
     }
     if i < b.len() && (b[i] == b'\'' || b[i] == b'"') {
         let q = b[i];
@@ -2125,6 +2191,41 @@ fn import_prelude(prelude: &str) -> Option<(String, usize)> {
         if j < b.len() && b[j] == q {
             return Some((prelude[start..j].to_string(), j + 1));
         }
+    }
+    None
+}
+
+/// The index of the first character from `j` that is not white space.
+fn skip_white(text: &str, mut j: usize) -> usize {
+    while let Some(c) = text[j..].chars().next().filter(|c| c.is_whitespace()) {
+        j += c.len_utf8();
+    }
+    j
+}
+
+/// An @import's `url(…)` from just past its `url(`: the address (quoted or not) and the index past the `)`.
+fn import_url(prelude: &str, from: usize) -> Option<(String, usize)> {
+    let b = prelude.as_bytes();
+    let mut j = skip_white(prelude, from);
+    let quote = if j < b.len() && (b[j] == b'\'' || b[j] == b'"') { Some(b[j]) } else { None };
+    if quote.is_some() {
+        j += 1;
+    }
+    let start = j;
+    while j < b.len() && !matches!(b[j], b'\'' | b'"' | b')') {
+        j += 1;
+    }
+    let url = prelude[start..j].to_string();
+    if let Some(q) = quote {
+        if j < b.len() && b[j] == q {
+            j += 1;
+        } else {
+            return None;
+        }
+    }
+    let j = skip_white(prelude, j);
+    if j < b.len() && b[j] == b')' {
+        return Some((url, j + 1));
     }
     None
 }
@@ -2309,6 +2410,20 @@ fn supports_at(condition: &str, nesting: usize) -> Result<bool, TooDeep> {
     if tb.len() > 3 && tb[..3].eq_ignore_ascii_case(b"not") && text[3..].chars().next().is_some_and(|c| c.is_whitespace() || c == '(') {
         return Ok(!supports_at(&text[3..], nesting + 1)?);
     }
+    let Some((parts, joins)) = supports_parts(text) else { return Ok(false) };
+    let distinct: HashSet<&String> = joins.iter().collect();
+    if parts.is_empty() || distinct.len() > 1 {
+        return Ok(false);
+    }
+    let is_or = joins.first().map(String::as_str) == Some("or");
+    let tested = parts.iter().map(|part| supports_part(part, nesting)).collect::<Result<Vec<bool>, TooDeep>>()?;
+    Ok(if is_or { tested.iter().any(|&t| t) } else { tested.iter().all(|&t| t) })
+}
+
+/// An @supports condition's parts (a function with its name, or what is inside bare parentheses) and the `and` or `or`
+/// words between them; None when a part has no parenthesis.
+fn supports_parts(text: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let tb = text.as_bytes();
     let mut parts: Vec<String> = Vec::new();
     let mut joins: Vec<String> = Vec::new();
     let mut i = 0;
@@ -2319,54 +2434,39 @@ fn supports_at(condition: &str, nesting: usize) -> Result<bool, TooDeep> {
         if i >= tb.len() {
             break;
         }
-        let Some(open) = text[i..].find('(').map(|p| p + i) else { return Ok(false) };
+        let open = text[i..].find('(').map(|p| p + i)?;
         let word = text[i..open].trim().lower_invariant();
         if word == "and" || word == "or" {
             joins.push(word);
             i = open;
             continue;
         }
-        let mut depth = 0;
-        let mut end = open;
-        while end < tb.len() {
-            if tb[end] == b'(' {
-                depth += 1;
-            } else if tb[end] == b')' {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            end += 1;
-        }
+        let end = closing_parenthesis(tb, open);
         let inside = &text[open + 1..end.min(tb.len())];
         parts.push(if word.is_empty() { inside.to_string() } else { format!("{word}({inside})") });
         i = end + 1;
     }
-    let distinct: HashSet<&String> = joins.iter().collect();
-    if parts.is_empty() || distinct.len() > 1 {
+    Some((parts, joins))
+}
+
+/// One part of an @supports condition: `selector()`, a nested condition, or a declaration (`font-tech()` and
+/// `font-format()` false).
+fn supports_part(part: &str, nesting: usize) -> Result<bool, TooDeep> {
+    let p = part.trim();
+    let lower = p.to_ascii_lowercase();
+    if lower.starts_with("selector(") {
+        return Ok(p.len() >= 10 && selector::parse(&p[9..p.len() - 1], false).is_ok());
+    }
+    if lower.starts_with("font-tech(") || lower.starts_with("font-format(") {
         return Ok(false);
     }
-    let is_or = joins.first().map(String::as_str) == Some("or");
-    let test = |part: &String| -> Result<bool, TooDeep> {
-        let p = part.trim();
-        let lower = p.to_ascii_lowercase();
-        if lower.starts_with("selector(") {
-            return Ok(p.len() >= 10 && selector::parse(&p[9..p.len() - 1], false).is_ok());
-        }
-        if lower.starts_with("font-tech(") || lower.starts_with("font-format(") {
-            return Ok(false);
-        }
-        if p.starts_with('(') || lower.starts_with("not") {
-            return supports_at(p, nesting + 1);
-        }
-        let Some(colon) = p.find(':') else { return Ok(false) };
-        let property = p[..colon].trim().lower_invariant();
-        let value = p[colon + 1..].trim().lower_invariant();
-        Ok(property.starts_with("--") || validity::is_valid(&property, &value))
-    };
-    let tested = parts.iter().map(test).collect::<Result<Vec<bool>, TooDeep>>()?;
-    Ok(if is_or { tested.iter().any(|&t| t) } else { tested.iter().all(|&t| t) })
+    if p.starts_with('(') || lower.starts_with("not") {
+        return supports_at(p, nesting + 1);
+    }
+    let Some(colon) = p.find(':') else { return Ok(false) };
+    let property = p[..colon].trim().lower_invariant();
+    let value = p[colon + 1..].trim().lower_invariant();
+    Ok(property.starts_with("--") || validity::is_valid(&property, &value))
 }
 
 /// Whether a selector names a state on a compound before its last one (an ancestor's or a sibling's state), or in a
@@ -2513,24 +2613,12 @@ impl RuleIndex {
         let mut ancestors = None;
         selector::with_state(state, || {
             let mut try_bucket = |bucket: Option<&[u32]>| {
-                if let Some(bucket) = bucket {
-                    for &i in bucket {
-                        let i = i as usize;
-                        let entry = &entries[self.rules[i]];
-                        // A step for the rule and for each name its filter asks for, as in `Cascade::cascade`.
-                        if !selector::spend(1 + entry.ancestor_keys.len() as u64, &mut None) {
-                            break;
-                        }
-                        if !entry.ancestor_keys.is_empty() {
-                            let filter = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
-                            if entry.ancestor_keys.iter().any(|&key| !filter.may_contain(key)) {
-                                continue;
-                            }
-                        }
-                        let mut why = None;
-                        if selector::matches(dom, &entry.selector, element, &mut why) != Match::No {
-                            found.push(i);
-                        }
+                for &i in bucket.unwrap_or_default() {
+                    let i = i as usize;
+                    match may_match_rule(&entries[self.rules[i]], dom, element, &mut ancestors) {
+                        None => break,
+                        Some(true) => found.push(i),
+                        Some(false) => {}
                     }
                 }
             };
