@@ -1,0 +1,1146 @@
+/// One sample of a tree of processes, for Scalpel v4: which processes a tree is made of and what each one is (a port of
+/// tools/measure-tree.cjs's `roleOf`, `labelOf`, `tree`, `picked`, `rowsOf`, `described`), what each one's memory is
+/// made of (tools/scalpel.cjs's `GROUPS`, `groupOf`, `groupBytes`, `dissect`), the heaps and window files of a stats
+/// folder (`readHeaps`, `readWindows`, `heapFoldersOf`) and the sample itself (`collectAsync`, here `collect`). The
+/// records are sample.flet's.
+///
+/// Every function but `collect` is pure: it takes what the machine said as records (sample.flet's mirrors of
+/// std.system's) and answers records, so that it is tested without the machine. `collect` alone reads the machine,
+/// through std.system (a host grant): the processes, the environments' two stats variables, the footprints and the
+/// stats folders' files, in that order, as collectAsync reads them.
+///
+/// v1 reads `ps` tables and matches them with regular expressions. Froglet has none: each expression is matched by
+/// hand, below the function that uses it, written beside it, with JavaScript's own meaning (`\s` its whitespace, `\w`
+/// a letter, a digit or `_`, `/i` ASCII letters only, `.` anything but a line end). Where std.system's records say
+/// something better than a table's text, the port takes it (said where it does).
+include std.json as json;
+include std.system as system;
+include model.sample as s;
+include model.hardware as hw;
+
+// ---- Text, matched by hand. ----
+
+/// JavaScript's whitespace (a regular expression's `\s`, String.prototype.trim's): tab, line feed, vertical tab, form
+/// feed, carriage return, space, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF.
+/// (Froglet's strings have no \u escape: the characters themselves are in the literal.)
+fun spaces(): String { return "\t\n\r                  　﻿"; }
+
+/// The line ends a regular expression's `.` does not match: line feed, carriage return, U+2028, U+2029.
+fun lineEnds(): String { return "\n\r  "; }
+
+/// Whether the one character `c` is in `set`.
+fun oneOf(c: String, set: String): Bool { return c.length == 1 && set.contains(c); }
+
+/// The character of `text` at `i` (a UTF-16 unit), "" past its end.
+fun charAt(text: String, i: Int): String {
+    if (i < 0 || i >= text.length) { return ""; }
+    return text.substring(i, 1);
+}
+
+/// Whether `text` has JavaScript whitespace at `i`.
+fun spaceAt(text: String, i: Int): Bool { return oneOf(charAt(text, i), spaces()); }
+
+/// Whether `text` has whitespace at `i`, or ends there: a regular expression's `(\s|$)` after a match.
+fun spaceOrEnd(text: String, i: Int): Bool { return i == text.length || spaceAt(text, i); }
+
+/// Whether `text` has a `\w` character at `i`: a letter or digit of ASCII, or `_`.
+fun wordAt(text: String, i: Int): Bool {
+    return oneOf(charAt(text, i), "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+}
+
+/// Whether `text` has an ASCII digit at `i`.
+fun digitAt(text: String, i: Int): Bool { return oneOf(charAt(text, i), "0123456789"); }
+
+/// Whether `text` holds `word` at `at`.
+fun isAt(text: String, at: Int, word: String): Bool {
+    if (at < 0 || at + word.length > text.length) { return false; }
+    return text.substring(at, word.length) == word;
+}
+
+/// An ASCII capital letter as its small letter; any other character as it is (what JavaScript's `/i` folds, without
+/// the `u` flag, for the words matched here: ASCII letters only).
+fun asciiLower(c: String): String {
+    const at = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(c);
+    if (c.length != 1 || at < 0) { return c; }
+    return "abcdefghijklmnopqrstuvwxyz".substring(at, 1);
+}
+
+/// Whether `text` holds `lower` (small ASCII letters and other characters) at `at`, whatever the case of its ASCII
+/// letters.
+fun isAtIgnoringCase(text: String, at: Int, lower: String): Bool {
+    if (at < 0 || at + lower.length > text.length) { return false; }
+    for (i in 0..lower.length) {
+        if (asciiLower(charAt(text, at + i)) != charAt(lower, i)) { return false; }
+    }
+    return true;
+}
+
+/// Where `word` is in `text` at `from` or after it, -1 where it is not.
+fun indexFrom(text: String, word: String, from: Int): Int {
+    if (from > text.length) { return -1; }
+    const at = text.substring(from, text.length - from).indexOf(word);
+    if (at < 0) { return -1; }
+    return from + at;
+}
+
+/// Whether `text` holds `word` followed by a word boundary (`word\b`, `word` ending with a `\w` character): the next
+/// character is not one, or there is none.
+fun hasWordEnding(text: String, word: String): Bool {
+    var at = text.indexOf(word);
+    while (at >= 0) {
+        if (!wordAt(text, at + word.length)) { return true; }
+        at = indexFrom(text, word, at + 1);
+    }
+    return false;
+}
+
+/// Whether `text` holds `word` right after one of the characters of `before` (or at its start, when `start`), and
+/// right before whitespace or its end: `(^|[before])word(\s|$)`.
+fun hasCommandWord(text: String, word: String, before: String, start: Bool): Bool {
+    var at = text.indexOf(word);
+    while (at >= 0) {
+        const opens = (at == 0 && start) || (at > 0 && oneOf(charAt(text, at - 1), before));
+        if (opens && spaceOrEnd(text, at + word.length)) { return true; }
+        at = indexFrom(text, word, at + 1);
+    }
+    return false;
+}
+
+/// `text` without JavaScript's whitespace at either end (String.prototype.trim: Froglet's trim takes .NET's set,
+/// which differs by U+0085 and U+FEFF).
+fun jsTrim(text: String): String {
+    var from = 0;
+    var to = text.length;
+    while (from < to && spaceAt(text, from)) { from = from + 1; }
+    while (to > from && spaceAt(text, to - 1)) { to = to - 1; }
+    return text.substring(from, to - from);
+}
+
+/// What follows the last `/` of `text`, all of it when it has none (`text.split('/').pop()`).
+fun afterLastSlash(text: String): String {
+    var at = text.indexOf("/");
+    var last = -1;
+    while (at >= 0) {
+        last = at;
+        at = indexFrom(text, "/", at + 1);
+    }
+    return text.substring(last + 1, text.length - last - 1);
+}
+
+/// The end of the run of non-whitespace characters of `text` that starts at `from` (`\S+`'s, greedy).
+fun nonSpaceEnd(text: String, from: Int): Int {
+    var end = from;
+    while (end < text.length && !spaceAt(text, end)) { end = end + 1; }
+    return end;
+}
+
+/// A command up to its first option: what comes before the first whitespace followed by `-` or `--` and a `\w`
+/// character (`command.split(/\s--?\w/)[0]`), the whole command when it has none.
+fun headOf(command: String): String {
+    for (i in 0..command.length) {
+        if (spaceAt(command, i) && charAt(command, i + 1) == "-") {
+            if (wordAt(command, i + 2) || (charAt(command, i + 2) == "-" && wordAt(command, i + 3))) {
+                return command.substring(0, i);
+            }
+        }
+    }
+    return command;
+}
+
+// ---- Roles and labels (measure-tree.cjs). ----
+
+/// What VS Code's utility processes are, by the module each one starts (VSCODE_ESM_ENTRYPOINT in its environment):
+/// measure-tree.cjs's VSCODE_UTILITIES, null for a module it does not name.
+fun vscodeUtility(entry: String): String? {
+    if (entry == "vs/workbench/api/node/extensionHostProcess") { return "extension host"; }
+    if (entry == "vs/code/electron-utility/sharedProcess/sharedProcessMain") { return "shared process"; }
+    if (entry == "vs/platform/terminal/node/ptyHostMain") { return "pty host"; }
+    if (entry == "vs/platform/agentHost/node/agentHostMain") { return "agent host"; }
+    if (entry == "vs/platform/files/node/watcher/watcherMain") { return "file watcher"; }
+    return null;
+}
+
+/// Whether a command is a language server's: `--node-ipc\b`, or `ServerMain(\.js)?\s.*--stdio\b` (`.*` within one
+/// line).
+fun isLanguageServer(command: String): Bool {
+    if (hasWordEnding(command, "--node-ipc")) { return true; }
+    var at = command.indexOf("ServerMain");
+    while (at >= 0) {
+        var from = -1;
+        const end = at + "ServerMain".length;
+        if (isAt(command, end, ".js") && spaceAt(command, end + 3)) {
+            from = end + 4;
+        } else if (spaceAt(command, end)) {
+            from = end + 1;
+        }
+        if (from >= 0) {
+            // (`.*` stops at a line end: --stdio is looked for on the rest of the line only.)
+            var stop = from;
+            while (stop < command.length && !oneOf(charAt(command, stop), lineEnds())) { stop = stop + 1; }
+            var flag = indexFrom(command, "--stdio", from);
+            while (flag >= 0 && flag + "--stdio".length <= stop) {
+                if (!wordAt(command, flag + "--stdio".length)) { return true; }
+                flag = indexFrom(command, "--stdio", flag + 1);
+            }
+        }
+        at = indexFrom(command, "ServerMain", at + 1);
+    }
+    return false;
+}
+
+/// The value of the first `--type=` of a command that has one or more `[\w-]` characters after it (`--type=([\w-]+)`),
+/// null when none has.
+fun typeOf(command: String): String? {
+    var at = command.indexOf("--type=");
+    while (at >= 0) {
+        const from = at + "--type=".length;
+        var end = from;
+        while (wordAt(command, end) || charAt(command, end) == "-") { end = end + 1; }
+        if (end > from) { return command.substring(from, end - from); }
+        at = indexFrom(command, "--type=", at + 1);
+    }
+    return null;
+}
+
+/// A process's role, from its command line and the module VS Code says it runs (VSCODE_ESM_ENTRYPOINT's value, "" for
+/// none): Chromium's helpers by their --type (and the network service by its sub-type), FrogLight's windows, scalpel's
+/// launcher, unbound-electron's main process, TypeScript's servers, a language server, a utility process (Electron's
+/// or unbound-electron's) by what it runs when VS Code says so, crashpad, and the main process (`main`, `isTop`: the
+/// process the others are below); otherwise its executable's name, or "other".
+///
+/// FrogLight, which v1 calls a window whatever it does, is told apart here, Scalpel v4 being a FrogLight listed with
+/// the rest: "inspector" for its inspector's window (`--inspector-window`), "view host" for a WebContentsView's page
+/// host (`--view-out <socket>`, as unbound-electron's lib/electron/windows.cjs `_spawn` starts it), "window" for any
+/// other (an app's window, Scalpel's own); a Windows command line (`"C:\x\froglight.exe" …`) is FrogLight's too.
+///
+/// v1 reads the module from the process's environment text; std.system answers only the two stats variables of an
+/// environment today, so a tree read through it has none, and VS Code's utility processes are "utility" (its
+/// extension host, a "Helper (Plugin)", stays "extension host").
+export fun roleOf(command: String, isTop: Bool, entry: String): String {
+    if (isFrogLight(command)) {
+        // (v1 calls every FrogLight a window. Scalpel v4 lists its own process, a FrogLight too, beside the ones it
+        // measures, so the two FrogLights that are not an app's window are told apart: the inspector's window,
+        // FrogLight started again by its own inspector, and a WebContentsView's page host, which unbound-electron's
+        // lib/electron/windows.cjs `_spawn` starts with the socket its view's window reaches it through.)
+        if (hasOption(command, "--inspector-window")) { return "inspector"; }
+        if (hasOption(command, "--view-out")) { return "view host"; }
+        return "window";
+    }
+    // (scalpel's launcher, above its window's main process, unbound-electron's: that one is the main, wherever it is.)
+    if (hasCommandWord(command, "scalpel.cjs", spaces() + "/", true)) { return "launcher"; }
+    if (hasCommandWord(command, "unbound-electron.js", "/", true) && !command.contains("utility-child.cjs")) { return "main"; }
+    if (hasWordEnding(command, "--type=renderer")) { return "renderer"; }
+    if (hasWordEnding(command, "--type=gpu-process")) { return "gpu"; }
+    if (hasWordEnding(command, "--utility-sub-type=network.mojom.NetworkService")) { return "network"; }
+    // (TypeScript's servers, which VS Code's TypeScript extension forks with Electron's Plugin helper or Node.)
+    if (hasCommandWordBoundary(command, "tsserver.js")) { return "tsserver"; }
+    if (hasCommandWordBoundary(command, "typingsInstaller.js")) { return "typings installer"; }
+    if (isLanguageServer(command)) { return "language server"; }
+    const utility = hasWordEnding(command, "--type=utility") || hasWordEnding(command, "utility-child.cjs") || command.contains("Helper (Plugin)");
+    if (utility && entry != "") {
+        const known = vscodeUtility(entry);
+        if (known != null) {
+            const role: String = known;
+            return role;
+        }
+        return "utility " + afterLastSlash(entry);
+    }
+    if (command.contains("Helper (Plugin)")) { return "extension host"; }
+    if (utility) { return "utility"; }
+    const type = typeOf(command);
+    if (type != null) {
+        const named: String = type;
+        return named;
+    }
+    if (command.contains("crashpad_handler")) { return "crashpad"; }
+    if (isTop) { return "main"; }
+    const name = afterLastSlash(headOf(command));
+    if (name == "") { return "other"; }
+    return name;
+}
+
+/// Whether a command line has the option `name` as a word of its own: after whitespace, before whitespace, `=` or its
+/// end (`\s--name(\s|=|$)`).
+fun hasOption(command: String, name: String): Bool {
+    var at = command.indexOf(name);
+    while (at >= 0) {
+        const end = at + name.length;
+        if (at > 0 && spaceAt(command, at - 1) && (spaceOrEnd(command, end) || charAt(command, end) == "=")) { return true; }
+        at = indexFrom(command, name, at + 1);
+    }
+    return false;
+}
+
+/// The value of a command line's option `name` (`\s--name(=|\s+)(\S+)`, the first that has one), "" when it has none.
+fun optionValue(command: String, name: String): String {
+    var at = command.indexOf(name);
+    while (at >= 0) {
+        const end = at + name.length;
+        if (at > 0 && spaceAt(command, at - 1)) {
+            var from = -1;
+            if (charAt(command, end) == "=") {
+                from = end + 1;
+            } else if (spaceAt(command, end)) {
+                from = end;
+                while (spaceAt(command, from)) { from = from + 1; }
+            }
+            if (from >= 0 && from < command.length && !spaceAt(command, from)) {
+                return command.substring(from, nonSpaceEnd(command, from) - from);
+            }
+        }
+        at = indexFrom(command, name, at + 1);
+    }
+    return "";
+}
+
+/// Whether a command line is FrogLight's as v1 knows one (`(^|\/)froglight(\s|$)`, ASCII letters in any case).
+fun isFrogLightV1(command: String): Bool {
+    for (i in 0..command.length) {
+        if (isAtIgnoringCase(command, i, "froglight") && (i == 0 || charAt(command, i - 1) == "/") && spaceOrEnd(command, i + 9)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether a command line is FrogLight's: v1's test, and Windows' command lines too, which v1 did not know
+/// (`(^|[\/\\"])froglight(\.exe)?"?(\s|$)`, ASCII letters in any case: `"C:\x\froglight.exe" --site …`). Scalpel v4
+/// itself is a FrogLight, on Windows too.
+fun isFrogLight(command: String): Bool {
+    for (i in 0..command.length) {
+        if (isAtIgnoringCase(command, i, "froglight") && (i == 0 || oneOf(charAt(command, i - 1), "/\\\""))) {
+            // (Its end: after "froglight", ".exe" or neither, then a quote or none.)
+            const exe = isAtIgnoringCase(command, i + 9, ".exe");
+            if (spaceOrEnd(command, i + 9) || (charAt(command, i + 9) == "\"" && spaceOrEnd(command, i + 10))) { return true; }
+            if (exe && (spaceOrEnd(command, i + 13) || (charAt(command, i + 13) == "\"" && spaceOrEnd(command, i + 14)))) { return true; }
+        }
+    }
+    return false;
+}
+
+/// Whether `text` holds `word` right after a `/` or a `\` and followed by a word boundary (`[\/\\]word\b`).
+fun hasCommandWordBoundary(text: String, word: String): Bool {
+    var at = text.indexOf(word);
+    while (at >= 0) {
+        if (at > 0 && oneOf(charAt(text, at - 1), "/\\") && !wordAt(text, at + word.length)) { return true; }
+        at = indexFrom(text, word, at + 1);
+    }
+    return false;
+}
+
+/// The last two `/`-separated parts of a path (`split('/').slice(-2).join('/')`).
+fun lastTwoParts(path: String): String {
+    var at = path.indexOf("/");
+    var last = -1;
+    var before = -1;
+    while (at >= 0) {
+        before = last;
+        last = at;
+        at = indexFrom(path, "/", at + 1);
+    }
+    if (last < 0 || before < 0) { return path; }
+    return path.substring(before + 1, path.length - before - 1);
+}
+
+/// The options a label says (`--(type|utility-sub-type|inspect(?:-brk)?)=(\S+)`, every match, left to right), each as
+/// `name=value`.
+fun labelOptions(command: String): List<String> {
+    const names: List<String> = ["type", "utility-sub-type", "inspect-brk", "inspect"];
+    const out: List<String> = [];
+    var i = 0;
+    while (i < command.length) {
+        var next = i + 1;
+        if (isAt(command, i, "--")) {
+            var found = false;
+            for (name in names) {
+                if (!found && isAt(command, i + 2 + name.length, "=") && isAt(command, i + 2, name)) {
+                    const from = i + 3 + name.length;
+                    const end = nonSpaceEnd(command, from);
+                    if (end > from) {
+                        out.add(name + "=" + command.substring(from, end - from));
+                        next = end;
+                        found = true;
+                    }
+                }
+            }
+        }
+        i = next;
+    }
+    return out;
+}
+
+/// A short label for a process: what VS Code or the app says it is on its command line (the module a utility-child
+/// runs, its --type, --utility-sub-type, --inspect and --inspect-brk, --nolazy), else its executable's name (60
+/// characters at most). A FrogLight started as an application (`--app-name Scalpel`, as Scalpel v4 itself is) is
+/// labelled with its name: v1 has no such FrogLight and says "froglight" for every one.
+export fun labelOf(command: String): String {
+    if (isFrogLight(command)) {
+        const app = optionValue(command, "--app-name");
+        if (app != "") {
+            if (app.length > 60) { return app.substring(0, 60); }
+            return app;
+        }
+    }
+    const bits: List<String> = [];
+    // /utility-child\.cjs\s+(\S+)/
+    var at = command.indexOf("utility-child.cjs");
+    while (at >= 0) {
+        const after = at + "utility-child.cjs".length;
+        var from = after;
+        while (spaceAt(command, from)) { from = from + 1; }
+        if (from > after && from < command.length) {
+            bits.add(lastTwoParts(command.substring(from, nonSpaceEnd(command, from) - from)));
+            at = -1;
+        } else {
+            at = indexFrom(command, "utility-child.cjs", at + 1);
+        }
+    }
+    for (bit in labelOptions(command)) { bits.add(bit); }
+    if (command.contains("--nolazy")) { bits.add("--nolazy"); }
+    if (bits.length > 0) {
+        var text = "";
+        for (i in 0..bits.length) {
+            if (i > 0) { text = text + " "; }
+            text = text + bits[i];
+        }
+        if (text != "") { return text; }
+    }
+    // (A FrogLight v1 did not know, Windows', is "froglight" as v1 says the others: not its whole path, which has no /.)
+    if (isFrogLight(command) && !isFrogLightV1(command)) { return "froglight"; }
+    const name = afterLastSlash(headOf(command));
+    if (name.length > 60) { return name.substring(0, 60); }
+    return name;
+}
+
+/// Whether a command only starts another: a shell, `env`, or Windows' cmd and console host
+/// (`^(\S*\/)?(sh|bash|zsh|env|cmd|conhost)(\s|$)/i`).
+fun isWrapper(command: String): Bool {
+    const token = command.substring(0, nonSpaceEnd(command, 0));
+    const wrappers: List<String> = ["sh", "bash", "zsh", "env", "cmd", "conhost"];
+    for (name in wrappers) {
+        const at = token.length - name.length;
+        if (at >= 0 && isAtIgnoringCase(token, at, name) && (at == 0 || charAt(token, at - 1) == "/")) { return true; }
+    }
+    return false;
+}
+
+/// The processes of a table as measure-tree.cjs's rows: each with its command line without whitespace at either end.
+/// One whose command line is empty (Windows refuses another user's, or a protected process's) is said by its
+/// executable, else by its name in brackets as std.system's Linux reader says a kernel's (`[name]`); one with none of
+/// them is left out, as a `ps` line with no command does not make one of v1's rows. (v1 read `ps`, which always gives
+/// a command; leaving such a process out would leave out every process below it too.)
+export fun rowsOf(processes: List<s.Process>): List<s.Process> {
+    const out: List<s.Process> = [];
+    for (p in processes) {
+        var command = jsTrim(p.command);
+        if (command == "") { command = jsTrim(p.executable); }
+        if (command == "" && jsTrim(p.name) != "") { command = "[" + jsTrim(p.name) + "]"; }
+        if (command != "") {
+            out.add(s.Process(
+                pid: p.pid, ppid: p.ppid, started: p.started, cpuNs: p.cpuNs, rss: p.rss, privateBytes: p.privateBytes,
+                threads: p.threads, name: p.name, executable: p.executable, command: command,
+                privateWorkingSet: p.privateWorkingSet
+            ));
+        }
+    }
+    return out;
+}
+
+/// The module VS Code says a process runs: the value of its first VSCODE_ESM_ENTRYPOINT among `environments`, "" when
+/// it has none (or an empty one: v1's `(\S+)` needs one character).
+fun entryOf(environments: List<s.Variable>, pid: Int): String {
+    for (v in environments) {
+        if (v.pid == pid && v.name == "VSCODE_ESM_ENTRYPOINT" && v.value != "") { return v.value; }
+    }
+    return "";
+}
+
+/// `kept` (rows of the table `rows`) with their roles and labels. The main process: a kept process none of whose
+/// ancestors was kept (v1's walk up the parents, which stops at pid 0 or 1 or at a pid the table does not have; here
+/// it also stops after as many steps as the table has rows, where a loop of parents would make v1's run forever).
+export fun described(rows: List<s.Process>, kept: List<s.Process>, environments: List<s.Variable>): List<s.Described> {
+    const keptPids: Map<Int, Bool> = {};
+    for (r in kept) { keptPids[r.pid] = true; }
+    const parent: Map<Int, Int> = {};
+    for (r in rows) { parent[r.pid] = r.ppid; }
+    const out: List<s.Described> = [];
+    for (r in kept) {
+        var top = true;
+        var p = r.ppid;
+        var steps = 0;
+        while (top && p != 0 && p != 1 && steps <= rows.length) {
+            if (keptPids.containsKey(p)) {
+                top = false;
+            } else if (parent.containsKey(p)) {
+                p = parent[p];
+            } else {
+                p = 0;
+            }
+            steps = steps + 1;
+        }
+        out.add(s.Described(pid: r.pid, ppid: r.ppid, command: r.command, role: roleOf(r.command, top, entryOf(environments, r.pid)), label: labelOf(r.command)));
+    }
+    return out;
+}
+
+/// The processes of a table below `pid` (and `pid` itself), in the table's order, shells and `env` left out;
+/// `environments` the variables of their environments (std.system's `environments`); `except` pids whose own trees are
+/// left out (a tree running below this one but counted apart); `own` this program's own process (std.system's
+/// `pid()`, 0 for none), which is never left out when it is below `pid`: neither by `except` (the own process and
+/// what runs below it stay, even inside a tree left out) nor as a wrapper.
+///
+/// v1's scalpel-cli passes its own pid in `except` to hide itself; Scalpel v4 lists its own process as any other, and
+/// `except` keeps its other use only.
+export fun tree(processes: List<s.Process>, pid: Int, environments: List<s.Variable>, except: List<Int>, own: Int): List<s.Described> {
+    const rows = rowsOf(processes);
+    const parent: Map<Int, Int> = {};
+    for (r in rows) { parent[r.pid] = r.ppid; }
+    const inside: Map<Int, Bool> = {};
+    inside[pid] = true;
+    const out: Map<Int, Bool> = {};
+    for (p in except) {
+        if (p != pid && p != own) { out[p] = true; }
+    }
+    // (The own process, when it is below `pid` however `except` cuts the way to it: in from the start, its own
+    // processes then found below it as any others are.)
+    if (own != 0 && own != pid && parent.containsKey(own)) {
+        var p = parent[own];
+        var steps = 0;
+        while (p != pid && parent.containsKey(p) && steps <= rows.length) {
+            p = parent[p];
+            steps = steps + 1;
+        }
+        if (p == pid) { inside[own] = true; }
+    }
+    var grew = true;
+    while (grew) {
+        grew = false;
+        for (r in rows) {
+            if (inside.containsKey(r.ppid) && !inside.containsKey(r.pid) && !out.containsKey(r.pid)) {
+                inside[r.pid] = true;
+                grew = true;
+            }
+        }
+    }
+    const kept: List<s.Process> = [];
+    for (r in rows) {
+        if (inside.containsKey(r.pid) && (r.pid == own || !isWrapper(r.command))) { kept.add(r); }
+    }
+    return described(rows, kept, environments);
+}
+
+/// The processes `pids` of a table, those still running, in the table's order, described as a tree's are: the main
+/// role for one with no picked ancestor (a hand-picked set of processes, from any trees).
+export fun picked(processes: List<s.Process>, pids: List<Int>, environments: List<s.Variable>): List<s.Described> {
+    const rows = rowsOf(processes);
+    const wanted: Map<Int, Bool> = {};
+    for (p in pids) { wanted[p] = true; }
+    const kept: List<s.Process> = [];
+    for (r in rows) {
+        if (wanted.containsKey(r.pid)) { kept.add(r); }
+    }
+    return described(rows, kept, environments);
+}
+
+// ---- Groups (scalpel.cjs). ----
+
+/// What a footprint category is part of, in the order the tables show them.
+export fun GROUPS(): List<s.GroupDef> {
+    return [
+        s.GroupDef(key: "js", label: "JS heap"),
+        s.GroupDef(key: "dom", label: "DOM"),
+        s.GroupDef(key: "native", label: "native heap"),
+        s.GroupDef(key: "graphics", label: "graphics"),
+        s.GroupDef(key: "code", label: "code & data"),
+        s.GroupDef(key: "files", label: "mapped files"),
+        s.GroupDef(key: "stacks", label: "stacks"),
+        s.GroupDef(key: "tables", label: "page tables"),
+        s.GroupDef(key: "other", label: "other")
+    ];
+}
+
+/// The key of the group a footprint category is part of: macOS's footprint categories (its VM tags, its graphics and
+/// libraries' names, the kernel's "physical footprint" std.system gives, which is "other"), then those Windows and
+/// Linux give (scalpel-proc.cjs's and std.system's: "V8 heap", "PartitionAlloc", "malloc …", "GPU dedicated memory",
+/// "Stack", "mapped file", "page table", "library data"…). Each test is v1's regular expression, in v1's order.
+export fun groupOf(category: String): String {
+    const c = category;
+    if (c == "App-Specific Tag 16" || c == "V8 heap") { return "js"; }
+    if (c == "App-Specific Tag 13") { return "dom"; }
+    // /^malloc/i
+    if (isAtIgnoringCase(c, 0, "malloc") || c == "App-Specific Tag 14" || c == "App-Specific Tag 15" || c == "PartitionAlloc") {
+        return "native";
+    }
+    // /graphics|IOSurface|IOAccelerator|CoreAnimation|^CG |CoreGraphics|CoreImage|Image IO|CoreUI|ColorSync|^GPU (dedicated|shared) memory$/
+    const graphics: List<String> = ["graphics", "IOSurface", "IOAccelerator", "CoreAnimation", "CoreGraphics", "CoreImage", "Image IO", "CoreUI", "ColorSync"];
+    for (word in graphics) {
+        if (c.contains(word)) { return "graphics"; }
+    }
+    if (c.startsWith("CG ") || c == "GPU dedicated memory" || c == "GPU shared memory" || c == "GPU memory (committed)") { return "graphics"; }
+    // (Windows' GPU memory a process references, others' shared allocations included: clean, so never counted.)
+    if (c.startsWith("GPU dedicated memory referenced") || c.startsWith("GPU shared memory referenced")) { return "graphics"; }
+    // /^__|dyld|^OS Alloc Once$|^Kernel Alloc Once$|^library data$/
+    if (c.startsWith("__") || c.contains("dyld") || c == "OS Alloc Once" || c == "Kernel Alloc Once" || c == "library data") {
+        return "code";
+    }
+    if (c == "mapped file") { return "files"; }
+    if (c.startsWith("Stack")) { return "stacks"; }
+    if (c == "page table") { return "tables"; }
+    return "other";
+}
+
+/// A process's footprint by group, in bytes: every group's key, 0 where it holds nothing.
+export fun groupBytes(categories: List<s.Category>): Map<String, Int> {
+    const out: Map<String, Int> = {};
+    for (g in GROUPS()) { out[g.key] = 0; }
+    for (c in categories) {
+        const key = groupOf(c.category);
+        out[key] = out[key] + c.dirty;
+    }
+    return out;
+}
+
+/// A process's footprint, in bytes: its categories' dirty bytes. (v1 takes macOS's footprint from its head line, and
+/// scalpel-proc.cjs's sum off a Mac; std.system gives the categories only, macOS's as one, "physical footprint", so
+/// the sum is the footprint everywhere.)
+export fun footprintOf(categories: List<s.Category>): Int {
+    var sum = 0;
+    for (c in categories) { sum = sum + c.dirty; }
+    return sum;
+}
+
+// ---- The stats folders' files (lib/heap-stats.cjs, native/froglight/src/window_stats.rs). ----
+
+/// Whether a file name is an isolate's heap file: `^\d+-\d+\.json$`.
+fun isHeapFile(name: String): Bool {
+    var i = 0;
+    while (digitAt(name, i)) { i = i + 1; }
+    if (i == 0 || charAt(name, i) != "-") { return false; }
+    const from = i + 1;
+    i = from;
+    while (digitAt(name, i)) { i = i + 1; }
+    return i > from && name.length == i + 5 && isAt(name, i, ".json");
+}
+
+/// Whether a file name is a FrogLight window's file: `^\d+-window\.json$`.
+fun isWindowFile(name: String): Bool {
+    var i = 0;
+    while (digitAt(name, i)) { i = i + 1; }
+    return i > 0 && name.length == i + 12 && isAt(name, i, "-window.json");
+}
+
+/// An object's member, null when it has none or `j` is no object.
+fun member(j: Json?, name: String): Json? {
+    if (j == null) { return null; }
+    const o: Json = j;
+    if (!o.isObject) { return null; }
+    return o.get(name);
+}
+
+/// An object's member when it is an object itself, else null.
+fun objectIn(j: Json?, name: String): Json? {
+    const m = member(j, name);
+    if (m == null) { return null; }
+    const v: Json = m;
+    if (!v.isObject) { return null; }
+    return v;
+}
+
+/// An object's member when it is a number (v1's `isNum`), else null.
+fun floatIn(j: Json?, name: String): Float? {
+    const m = member(j, name);
+    if (m == null) { return null; }
+    const v: Json = m;
+    if (!v.isNumber) { return null; }
+    return v.float;
+}
+
+/// Whether a JSON value is a whole number (JavaScript's Number.isInteger: `12.0` is one; one past 64 bits is not).
+fun isWhole(v: Json): Bool { return v.isNumber && Float(v.int) == v.float; }
+
+/// An object's member when it is a whole number, else null.
+fun intIn(j: Json?, name: String): Int? {
+    const m = member(j, name);
+    if (m == null) { return null; }
+    const v: Json = m;
+    if (!isWhole(v)) { return null; }
+    return v.int;
+}
+
+/// An object's member when it is a whole number, else 0.
+fun intOr0(j: Json?, name: String): Int {
+    const v = intIn(j, name);
+    if (v == null) { return 0; }
+    const known: Int = v;
+    return known;
+}
+
+/// An object's member when it is a string, else null.
+fun textIn(j: Json?, name: String): String? {
+    const m = member(j, name);
+    if (m == null) { return null; }
+    const v: Json = m;
+    if (!v.isString) { return null; }
+    return v.text;
+}
+
+/// An object's member when it is an array, its elements; else none.
+fun itemsIn(j: Json?, name: String): List<Json> {
+    const m = member(j, name);
+    if (m == null) {
+        const none: List<Json> = [];
+        return none;
+    }
+    const v: Json = m;
+    return v.items();
+}
+
+/// Whether a JSON value is false, as JavaScript tests it: null, false, 0 and "" are; any object or array is not.
+fun truthy(j: Json?): Bool {
+    if (j == null) { return false; }
+    const v: Json = j;
+    if (v.isNull) { return false; }
+    if (v.isString) { return v.text != ""; }
+    if (v.isNumber) { return v.float != 0.0; }
+    if (v.isObject || v.isArray) { return true; }
+    return v.text == "true";
+}
+
+/// The spaces of a heap (`spaces`, an array of `{name, size, used, physical}`): each object, its numbers 0 where they
+/// are not whole numbers, its name "" where it is no string.
+fun spacesIn(j: Json?, name: String): List<s.HeapSpace> {
+    const out: List<s.HeapSpace> = [];
+    for (x in itemsIn(j, name)) {
+        if (x.isObject) {
+            var named = "";
+            const text = textIn(x, "name");
+            if (text != null) { named = text; }
+            out.add(s.HeapSpace(name: named, size: intOr0(x, "size"), used: intOr0(x, "used"), physical: intOr0(x, "physical")));
+        }
+    }
+    return out;
+}
+
+/// An isolate's heap file as a record, or null when it is no object or its pid is no whole number (v1 keeps such a
+/// file, but `dissect` drops it, as no process has its pid; one that is no object at all makes v1's sort throw).
+export fun heapStatsOf(j: Json): s.HeapStats? {
+    if (!j.isObject) { return null; }
+    const pid = intIn(j, "pid");
+    if (pid == null) { return null; }
+    const h = objectIn(j, "heap");
+    const totals = s.HeapTotals(
+        total: intOr0(h, "total"), used: intOr0(h, "used"), physical: intOr0(h, "physical"),
+        malloced: intOr0(h, "malloced"), external: intIn(h, "external"), limit: intOr0(h, "limit"),
+        contexts: intOr0(h, "contexts")
+    );
+    const known: Int = pid;
+    return s.HeapStats(pid: known, thread: intIn(j, "thread"), what: textIn(j, "what"), at: intIn(j, "at"), heap: totals, spaces: spacesIn(j, "spaces"));
+}
+
+/// Values at percentiles (`work_ms`, `gap_ms`), null when the member is no object.
+fun percentilesIn(j: Json?, name: String): s.Percentiles? {
+    const p = objectIn(j, name);
+    if (p == null) { return null; }
+    return s.Percentiles(count: intIn(p, "count"), p50: floatIn(p, "p50"), p90: floatIn(p, "p90"), p99: floatIn(p, "p99"), max: floatIn(p, "max"));
+}
+
+/// One of the slowest frames: what the file says of it, its stages beside its work. Anything that is no object is a
+/// frame of which nothing is known, drawn (v1's frameRow reads such an element so).
+fun slowFrameOf(f: Json): s.SlowFrame {
+    var drawn = true;
+    const d = member(f, "drawn");
+    if (d != null) {
+        const said: Json = d;
+        // (v1's `drawn !== false`: only false says it was not drawn.)
+        if (!said.isString && !said.isNumber && !said.isNull && !said.isObject && !said.isArray && said.text == "false") { drawn = false; }
+    }
+    return s.SlowFrame(
+        frame: intIn(f, "frame"), at_s: floatIn(f, "at_s"), work: floatIn(f, "work"), events: intIn(f, "events"),
+        input: floatIn(f, "input"), steps: floatIn(f, "steps"), scripts: floatIn(f, "scripts"), view: floatIn(f, "view"),
+        draw: floatIn(f, "draw"), present: floatIn(f, "present"), drawn: drawn
+    );
+}
+
+/// The slowest frames of a member (an array): every element but null (v1's frameRow throws on one).
+fun slowestIn(j: Json?, name: String): List<s.SlowFrame> {
+    const out: List<s.SlowFrame> = [];
+    for (f in itemsIn(j, name)) {
+        if (!f.isNull) { out.add(slowFrameOf(f)); }
+    }
+    return out;
+}
+
+/// The JS bridge's worlds: each object of the array.
+fun worldsIn(j: Json?): List<s.World> {
+    const out: List<s.World> = [];
+    for (x in itemsIn(j, "worlds")) {
+        if (x.isObject) {
+            const h = objectIn(x, "heap");
+            var heap: s.WorldHeap? = null;
+            if (h != null) {
+                heap = s.WorldHeap(
+                    total: intIn(h, "total"), used: intIn(h, "used"), physical: intIn(h, "physical"), malloced: intIn(h, "malloced"),
+                    external: intIn(h, "external"), limit: intIn(h, "limit"), contexts: intIn(h, "contexts"), detached: intIn(h, "detached")
+                );
+            }
+            const c = objectIn(x, "code");
+            var code: s.WorldCode? = null;
+            if (c != null) { code = s.WorldCode(code: intIn(c, "code"), bytecode: intIn(c, "bytecode"), sources: intIn(c, "sources")); }
+            out.add(s.World(world: textIn(x, "world"), label: textIn(x, "label"), heap: heap, code: code, spaces: spacesIn(x, "spaces")));
+        }
+    }
+    return out;
+}
+
+/// A FrogLight window's file as a record, or null when it is not one readWindows keeps: an object whose `what` is
+/// "froglight", whose pid is a whole number and whose `frames` is there (not false, 0, "" or null). Every other part
+/// is null where it is no object (an older FrogLight, an older bridge), or not a number where a number is read.
+export fun windowStatsOf(j: Json): s.WindowStats? {
+    if (!j.isObject || textIn(j, "what") != "froglight") { return null; }
+    const pid = intIn(j, "pid");
+    if (pid == null || !truthy(member(j, "frames"))) { return null; }
+    const frames = s.WindowFrames(presented: intIn(member(j, "frames"), "presented"), skipped: intIn(member(j, "frames"), "skipped"));
+    var size: s.WindowSize? = null;
+    const w = objectIn(j, "window");
+    if (w != null) { size = s.WindowSize(width: intIn(w, "width"), height: intIn(w, "height"), scale: floatIn(w, "scale")); }
+    var interval: s.WindowInterval? = null;
+    const i = objectIn(j, "interval");
+    if (i != null) {
+        var stages: s.Stages? = null;
+        const st = objectIn(i, "stages_ms");
+        if (st != null) {
+            stages = s.Stages(input: floatIn(st, "input"), steps: floatIn(st, "steps"), scripts: floatIn(st, "scripts"), view: floatIn(st, "view"), draw: floatIn(st, "draw"), present: floatIn(st, "present"));
+        }
+        interval = s.WindowInterval(
+            seconds: floatIn(i, "seconds"), presented: intIn(i, "presented"), skipped: intIn(i, "skipped"),
+            over_16_7: intIn(i, "over_16_7"), over_33: intIn(i, "over_33"), work_ms: percentilesIn(i, "work_ms"),
+            gap_ms: percentilesIn(i, "gap_ms"), stages_ms: stages, slowest: slowestIn(i, "slowest")
+        );
+    }
+    var gpu: s.WindowGpu? = null;
+    const g = objectIn(j, "gpu");
+    if (g != null) {
+        gpu = s.WindowGpu(
+            layer_targets: intIn(g, "layer_targets"), layer_target_bytes: intIn(g, "layer_target_bytes"), images: intIn(g, "images"),
+            image_bytes: intIn(g, "image_bytes"), glyph_faces: intIn(g, "glyph_faces"), glyphs: intIn(g, "glyphs")
+        );
+    }
+    var process: s.WindowProcess? = null;
+    const p = objectIn(j, "process");
+    if (p != null) { process = s.WindowProcess(footprint: intIn(p, "footprint"), resident: intIn(p, "resident")); }
+    var js: s.WindowJs? = null;
+    const b = objectIn(j, "js");
+    if (b != null) {
+        var engine: String? = null;
+        const e = textIn(b, "engine");
+        if (e != null && e != "") { engine = e; }
+        js = s.WindowJs(engine: engine, at: intIn(b, "at"), worlds: worldsIn(b));
+    }
+    const known: Int = pid;
+    return s.WindowStats(
+        pid: known, what: "froglight", at: intIn(j, "at"), started: intIn(j, "started"), window: size, frames: frames,
+        interval: interval, slowest: slowestIn(j, "slowest"), gpu: gpu, process: process, js: js
+    );
+}
+
+/// A stable sort's order of `pids` (each with its `threads`, -1 for none): the indices, by pid, then by thread, one
+/// without a thread last of its pid (v1's comparator, `a.pid - b.pid || a.thread - b.thread`, made total).
+fun sorted(pids: List<Int>, threads: List<Int>): List<Int> {
+    const order: List<Int> = [];
+    for (i in 0..pids.length) { order.add(i); }
+    // (list.sort is stable: equal ones keep their order.)
+    order.sort(fun(a: Int, b: Int): Int {
+        if (before(pids, threads, a, b)) { return -1; }
+        if (before(pids, threads, b, a)) { return 1; }
+        return 0;
+    });
+    return order;
+}
+
+/// Whether the element `a` goes strictly before `b` in `sorted`'s order.
+fun before(pids: List<Int>, threads: List<Int>, a: Int, b: Int): Bool {
+    if (pids[a] != pids[b]) { return pids[a] < pids[b]; }
+    // (A heap that says no thread goes after those of its pid that do: v1's comparator gave no order there, its NaN
+    // telling none, so what it gave was its sort's accident; this order is total, so any stable sort gives it.)
+    if (threads[b] < 0) { return threads[a] >= 0; }
+    if (threads[a] < 0) { return false; }
+    return threads[a] < threads[b];
+}
+
+/// The heaps the isolates of a stats folder wrote (std.system's `stats(folder)`: its files by name, each as its JSON),
+/// by pid then thread: the files named `<pid>-<thread>.json`, those that heapStatsOf takes.
+export fun readHeaps(files: Map<String, Json>): List<s.HeapStats> {
+    const found: List<s.HeapStats> = [];
+    const pids: List<Int> = [];
+    const threads: List<Int> = [];
+    for (name in files) {
+        if (isHeapFile(name)) {
+            const h = heapStatsOf(files[name]);
+            if (h != null) {
+                const heap: s.HeapStats = h;
+                found.add(heap);
+                pids.add(heap.pid);
+                var thread = -1;
+                if (heap.thread != null) { thread = heap.thread; }
+                threads.add(thread);
+            }
+        }
+    }
+    const out: List<s.HeapStats> = [];
+    for (i in sorted(pids, threads)) { out.add(found[i]); }
+    return out;
+}
+
+/// What the FrogLight windows of a stats folder say they do (std.system's `stats(folder)`), by pid: the files named
+/// `<pid>-window.json` that windowStatsOf takes (FrogLight's, `what: "froglight"`).
+export fun readWindows(files: Map<String, Json>): List<s.WindowStats> {
+    const found: List<s.WindowStats> = [];
+    const pids: List<Int> = [];
+    const threads: List<Int> = [];
+    for (name in files) {
+        if (isWindowFile(name)) {
+            const w = windowStatsOf(files[name]);
+            if (w != null) {
+                const window: s.WindowStats = w;
+                found.add(window);
+                pids.add(window.pid);
+                threads.add(-1);
+            }
+        }
+    }
+    const out: List<s.WindowStats> = [];
+    for (i in sorted(pids, threads)) { out.add(found[i]); }
+    return out;
+}
+
+/// Every stats folder the environments of `pids` name (UNBOUND_ELECTRON_HEAP_STATS, FROGLIGHT_STATS: where a running
+/// tree's isolates write their heaps and its FrogLight windows their frames), once each, in the environments' order.
+/// v1 reads them from a `ps -E` table, where a value ends at its first whitespace; std.system gives each value whole,
+/// so a folder with a space in its path is read whole here (v1 cut it). An empty value names no folder.
+export fun heapFoldersOf(environments: List<s.Variable>, pids: List<Int>): List<String> {
+    const wanted: Map<Int, Bool> = {};
+    for (p in pids) { wanted[p] = true; }
+    const folders: List<String> = [];
+    for (v in environments) {
+        if (wanted.containsKey(v.pid) && (v.name == "UNBOUND_ELECTRON_HEAP_STATS" || v.name == "FROGLIGHT_STATS") && v.value != "" && !folders.contains(v.value)) {
+            folders.add(v.value);
+        }
+    }
+    return folders;
+}
+
+/// The first of those folders, or null.
+export fun heapFolderOf(environments: List<s.Variable>, pids: List<Int>): String? {
+    const folders = heapFoldersOf(environments, pids);
+    if (folders.length == 0) { return null; }
+    return folders[0];
+}
+
+// ---- A sample (scalpel.cjs). ----
+
+/// The processes of a tree (`list`: tree's or picked's) with their footprints (std.system's, by pid: a process with
+/// none, gone meanwhile, is left out; a pid given twice, its last), the heaps of their isolates, and their FrogLight
+/// windows (readWindows'), one each at most, only of a process read now, so that a file left by a window gone is not
+/// shown (one still there but no longer written is: its `at` says how old it is).
+export fun dissect(list: List<s.Described>, footprints: List<s.Footprint>, heaps: List<s.HeapStats>, windows: List<s.WindowStats>): s.Sample {
+    const at: Map<Int, Int> = {};
+    for (i in 0..footprints.length) { at[footprints[i].pid] = i; }
+    const processes: List<s.SampleProcess> = [];
+    const pids: Map<Int, Bool> = {};
+    for (p in list) {
+        if (at.containsKey(p.pid)) {
+            const f = footprints[at[p.pid]];
+            processes.add(s.SampleProcess(
+                pid: p.pid, role: p.role, label: p.label, footprint: footprintOf(f.categories), groups: groupBytes(f.categories),
+                categories: f.categories, hardware: null, ram: null
+            ));
+            pids[p.pid] = true;
+        }
+    }
+    const mine: List<s.HeapStats> = [];
+    for (h in heaps) {
+        if (pids.containsKey(h.pid)) { mine.add(h); }
+    }
+    const seen: Map<Int, Bool> = {};
+    const shown: List<s.WindowStats> = [];
+    for (w in windows) {
+        if (pids.containsKey(w.pid) && !seen.containsKey(w.pid)) {
+            seen[w.pid] = true;
+            shown.add(w);
+        }
+    }
+    return s.Sample(processes: processes, heaps: mine, windows: shown, hardware: null);
+}
+
+/// A sample with what its processes took of the machine between two reads (scalpel-hardware.cjs's `attach`, without
+/// its reads and its wait, which are the caller's: hardware.flet's `leftToWait`, `readingOf`, `rates`): each process's
+/// rates (null when the later read did not have it), and the sample's own figures with the machine.
+export fun attach(sample: s.Sample, rates: hw.Rates, machine: hw.MachineInfo?): s.Sample {
+    const processes: List<s.SampleProcess> = [];
+    for (p in sample.processes) {
+        processes.add(s.SampleProcess(
+            pid: p.pid, role: p.role, label: p.label, footprint: p.footprint, groups: p.groups, categories: p.categories,
+            hardware: hw.hardwareOf(rates, p.pid), ram: p.ram
+        ));
+    }
+    return s.Sample(processes: processes, heaps: sample.heaps, windows: sample.windows, hardware: hw.sampleHardware(rates, machine));
+}
+
+/// The pids of a list of described processes.
+fun pidsOf(list: List<s.Described>): List<Int> {
+    const out: List<Int> = [];
+    for (p in list) { out.add(p.pid); }
+    return out;
+}
+
+/// Every process running now, through std.system, as sample.flet's records (the list of trees reads them too).
+export fun processesNow(): List<s.Process> {
+    const processes: List<s.Process> = [];
+    for (p in system.processes()) {
+        var command = p.command;
+        // (Windows' rows, told by their executable's path: said as ps says a command, as scalpel-proc.cjs did, for
+        // the roles, labels and trees read from commands.)
+        if (p.executable.contains("\\") || command.startsWith("\"") || command.contains(":\\")) {
+            command = windowsCommand(p.command, p.executable, p.name);
+        }
+        processes.add(s.Process(
+            pid: p.pid, ppid: p.ppid, started: p.started, cpuNs: p.cpuNs, rss: p.rss, privateBytes: p.privateBytes,
+            threads: p.threads, name: p.name, executable: p.executable, command: command,
+            privateWorkingSet: p.privateWorkingSet
+        ));
+    }
+    return processes;
+}
+
+/// `text` with its backslashes forward and the `\\?\` prefix of a long path gone.
+fun forwardSlashes(text: String): String { return text.replace("\\\\?\\", "").replace("\\", "/"); }
+
+/// `text`'s runs of spaces (any of `spaces()`) made one space, its ends trimmed.
+fun oneSpaced(text: String): String {
+    var out = "";
+    var space = false;
+    for (i in 0..text.length) {
+        const c = charAt(text, i);
+        if (oneOf(c, spaces())) {
+            space = true;
+        } else {
+            if (space && out.length > 0) { out = out + " "; }
+            space = false;
+            out = out + c;
+        }
+    }
+    return out;
+}
+
+/// A Windows command line as ps would say it (scalpel-proc.cjs's windowsCommand): the program's path (the `\\?\`
+/// prefix dropped) with forward slashes and without .exe, then its arguments, their backslashes forward and their
+/// quotes gone; the executable's path, else its name, for a process whose command line Windows does not give
+/// (another user's, a protected one).
+export fun windowsCommand(line: String, exe: String, name: String): String {
+    var text = jsTrim(line);
+    if (text == "") {
+        if (exe != "") {
+            text = "\"" + exe + "\"";
+        } else if (name != "") {
+            text = "\"" + name + "\"";
+        }
+    }
+    var program = text;
+    var rest = "";
+    if (text.startsWith("\"")) {
+        const end = indexFrom(text, "\"", 1);
+        if (end < 0) {
+            program = text.substring(1, text.length - 1);
+        } else {
+            program = text.substring(1, end - 1);
+            rest = text.substring(end + 1, text.length - end - 1);
+        }
+    } else {
+        var i = 0;
+        while (i < text.length && !spaceAt(text, i)) { i += 1; }
+        program = text.substring(0, i);
+        rest = text.substring(i, text.length - i);
+    }
+    program = forwardSlashes(program);
+    if (program.length >= 4 && isAtIgnoringCase(program, program.length - 4, ".exe")) {
+        program = program.substring(0, program.length - 4);
+    }
+    rest = oneSpaced(forwardSlashes(rest.replace("\"", "")));
+    if (rest == "") { return program; }
+    return program + " " + rest;
+}
+
+/// One sample, read now through std.system (the one function here that reads the machine): the tree below `pid`
+/// (without the trees of `except`; with this program's own process, std.system's `pid()`, whenever it is below
+/// `pid`: see `tree`), or, when `picks` is given, those processes wherever they are (a hand-picked set,
+/// `pid` then unused); each with its role, label, footprint, groups and categories; the heaps and FrogLight windows of
+/// the stats folders `heapFolders` (null: those the processes' environments name; none: no heap). A folder std.system
+/// refuses (one no environment named, or not a folder) gives nothing, as a folder v1 cannot read.
+///
+/// v1's collectAsync, synchronous: std.system answers each read whole. The environments are read for the tree's
+/// processes only (std.system takes pids), so the tree is described twice: once to know its pids, once with their
+/// environments (which name the module a VS Code utility runs, should std.system answer it). The hardware (v1's
+/// `hardware: true`) is the caller's, as it needs a wait between two reads: `attach`.
+export fun collect(pid: Int, picks: List<Int>?, except: List<Int>, heapFolders: List<String>?): s.Sample {
+    const processes = processesNow();
+    const own = system.pid();
+    const none: List<s.Variable> = [];
+    var list: List<s.Described> = [];
+    if (picks != null) {
+        list = picked(processes, picks, none);
+    } else {
+        list = tree(processes, pid, none, except, own);
+    }
+    const environments: List<s.Variable> = [];
+    if (list.length > 0) {
+        for (v in system.environments(pidsOf(list))) { environments.add(s.Variable(pid: v.pid, name: v.name, value: v.value)); }
+    }
+    if (picks != null) {
+        list = picked(processes, picks, environments);
+    } else {
+        list = tree(processes, pid, environments, except, own);
+    }
+    const footprints: List<s.Footprint> = [];
+    if (list.length > 0) {
+        for (f in system.footprints(pidsOf(list))) {
+            const categories: List<s.Category> = [];
+            for (c in f.categories) { categories.add(s.Category(category: c.category, dirty: c.dirty, clean: c.clean, regions: c.regions)); }
+            footprints.add(s.Footprint(pid: f.pid, name: f.name, categories: categories));
+        }
+    }
+    var folders = heapFoldersOf(environments, pidsOf(list));
+    if (heapFolders != null) { folders = heapFolders; }
+    const heaps: List<s.HeapStats> = [];
+    const windows: List<s.WindowStats> = [];
+    for (folder in folders) {
+        try {
+            const files = system.stats(folder);
+            for (h in readHeaps(files)) { heaps.add(h); }
+            for (w in readWindows(files)) { windows.add(w); }
+        } catch (e: Error) {
+            // (Nothing from a folder that cannot be read, as v1's readHeaps and readWindows.)
+        }
+    }
+    return withRam(dissect(list, footprints, heaps, windows), processes);
+}
+
+/// A sample with each process's private working set (what of it is in RAM now) from the table `processes`, where the
+/// system says it (Windows).
+export fun withRam(sample: s.Sample, processes: List<s.Process>): s.Sample {
+    const ram: Map<Int, Int> = {};
+    for (p in processes) {
+        const ws = p.privateWorkingSet;
+        if (ws != null) {
+            const bytes: Int = ws;
+            ram[p.pid] = bytes;
+        }
+    }
+    if (ram.length == 0) { return sample; }
+    const out: List<s.SampleProcess> = [];
+    for (p in sample.processes) {
+        var known: Int? = null;
+        if (ram.containsKey(p.pid)) { known = ram[p.pid]; }
+        out.add(p with { ram: known });
+    }
+    return sample with { processes: out };
+}

@@ -1,0 +1,188 @@
+/// i18n.flet's tests. Every expected value is what tools/scalpel-i18n.cjs gives for the same call (run with node),
+/// with v1's `within(lang, () => tr(...))` written as tr() over dictionary(lang).
+include i18n.i18n as i;
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+
+/// The unbreakable space French puts before its colons (U+00A0), which Froglet strings have no escape for.
+fun nb(): String { return " "; }
+
+fun none(): Map<String, String> {
+    var out: Map<String, String> = {};
+    return out;
+}
+
+fun one(name: String, value: String): Map<String, String> {
+    var out: Map<String, String> = {};
+    out[name] = value;
+    return out;
+}
+
+fun two(a: String, av: String, b: String, bv: String): Map<String, String> {
+    var out = one(a, av);
+    out[b] = bv;
+    return out;
+}
+
+/// `text` in `lang`, as v1's within(lang, () => tr(text, vars)) says it.
+fun trIn(lang: String, text: String, vars: Map<String, String>): String { return i.tr(i.dictionary(lang), text, vars); }
+
+fun testLangsAndTheirNames() {
+    const langs = i.LANGS();
+    eqi(langs.length, 5);
+    eq(langs[0], "en");
+    eq(langs[1], "fr");
+    eq(langs[2], "es");
+    eq(langs[3], "de");
+    eq(langs[4], "pt");
+    const names = i.NAMES();
+    eqi(names.length, 5);
+    eq(names["en"], "English");
+    eq(names["fr"], "Français");
+    eq(names["es"], "Español");
+    eq(names["de"], "Deutsch");
+    eq(names["pt"], "Português");
+}
+
+fun testLangOfKeepsAKnownLanguageAndFallsBackToEnglish() {
+    eq(i.langOf("en"), "en");
+    eq(i.langOf("fr"), "fr");
+    eq(i.langOf("es"), "es");
+    eq(i.langOf("de"), "de");
+    eq(i.langOf("pt"), "pt");
+    eq(i.langOf("fr-FR"), "en");
+    eq(i.langOf(""), "en");
+    eq(i.langOf("xx"), "en");
+    eq(i.langOf("FR"), "en");
+}
+
+fun testLangOfLocaleTakesTheLanguageBeforeTheRegion() {
+    eq(i.langOfLocale("fr-FR"), "fr");
+    eq(i.langOfLocale("pt_BR"), "pt");
+    eq(i.langOfLocale("de"), "de");
+    eq(i.langOfLocale("ES-es"), "es");
+    eq(i.langOfLocale("en-US"), "en");
+    eq(i.langOfLocale("zh-CN"), "en");
+    eq(i.langOfLocale(""), "en");
+}
+
+fun testNextLangGoesRoundInLangsOrder() {
+    eq(i.nextLang("en"), "fr");
+    eq(i.nextLang("fr"), "es");
+    eq(i.nextLang("es"), "de");
+    eq(i.nextLang("de"), "pt");
+    eq(i.nextLang("pt"), "en");
+    eq(i.nextLang("xx"), "fr");
+}
+
+fun testDictionaryHasEveryRowAndNoneForEnglish() {
+    eqi(i.dictionary("en").length, 0);
+    eqi(i.dictionary("xx").length, 0);
+    eqi(i.dictionary("fr").length, 619);
+    eqi(i.dictionary("es").length, 619);
+    eqi(i.dictionary("de").length, 619);
+    eqi(i.dictionary("pt").length, 619);
+    eq(i.dictionary("de")["Dark"], "Dunkel");
+    eq(i.dictionary("pt")["/ types one: a name, a role, an app or a pid"], "/ digita um: um nome, um papel, um app ou um pid");
+    eq(i.dictionary("es")["Bytes received and sent per second on each process's sockets that are open now."],
+        "Bytes recibidos y enviados por segundo en los sockets abiertos de cada proceso.");
+    eq(i.dictionary("de")["passes"], "übergibt");
+    eq(i.dictionary("fr")["nothing matches \"{filter}\""], "rien ne correspond à \"{filter}\"");
+}
+
+fun testTrInEnglish() {
+    eq(trIn("en", "all", none()), "all");
+    eq(trIn("en", "a sample every {n} s", one("n", "5")), "a sample every 5 s");
+    eq(trIn("en", "compare {name} with:", one("name", "Slack")), "compare Slack with:");
+    eq(trIn("en", "More FrogLight arguments: {problem}", one("problem", "bad")), "More FrogLight arguments: bad");
+    eq(trIn("en", "CPU: ps's recent average, 100% is one core", none()), "CPU: ps's recent average, 100% is one core");
+}
+
+fun testTrInFrench() {
+    eq(trIn("fr", "all", none()), "tous");
+    eq(trIn("fr", "a sample every {n} s", one("n", "5")), "une mesure toutes les 5 s");
+    eq(trIn("fr", "compare {name} with:", one("name", "Slack")), "comparer Slack avec${nb()}:");
+    eq(trIn("fr", "More FrogLight arguments: {problem}", one("problem", "bad")), "Autres arguments de FrogLight${nb()}: bad");
+    eq(trIn("fr", "CPU: ps's recent average, 100% is one core", none()), "CPU${nb()}: la moyenne récente de ps, 100${nb()}% est un cœur");
+}
+
+fun testTrInSpanish() {
+    eq(trIn("es", "all", none()), "todos");
+    eq(trIn("es", "a sample every {n} s", one("n", "5")), "una medición cada 5 s");
+    eq(trIn("es", "compare {name} with:", one("name", "Slack")), "comparar Slack con:");
+    eq(trIn("es", "More FrogLight arguments: {problem}", one("problem", "bad")), "Más argumentos de FrogLight: bad");
+    eq(trIn("es", "CPU: ps's recent average, 100% is one core", none()), "CPU: el promedio reciente de ps, 100${nb()}% es un núcleo");
+}
+
+fun testTrInGerman() {
+    eq(trIn("de", "all", none()), "alle");
+    eq(trIn("de", "a sample every {n} s", one("n", "5")), "eine Messung alle 5 s");
+    eq(trIn("de", "compare {name} with:", one("name", "Slack")), "Slack vergleichen mit:");
+    eq(trIn("de", "More FrogLight arguments: {problem}", one("problem", "bad")), "Weitere FrogLight-Argumente: bad");
+    eq(trIn("de", "CPU: ps's recent average, 100% is one core", none()), "CPU: der jüngste Durchschnitt von ps, 100${nb()}% ist ein Kern");
+}
+
+fun testTrInPortuguese() {
+    eq(trIn("pt", "all", none()), "todos");
+    eq(trIn("pt", "a sample every {n} s", one("n", "5")), "uma medição a cada 5 s");
+    eq(trIn("pt", "compare {name} with:", one("name", "Slack")), "comparar Slack com:");
+    eq(trIn("pt", "More FrogLight arguments: {problem}", one("problem", "bad")), "Mais argumentos do FrogLight: bad");
+    eq(trIn("pt", "CPU: ps's recent average, 100% is one core", none()), "CPU: a média recente do ps, 100% é um núcleo");
+}
+
+fun testTrFallsBackToEnglishForAnUnknownTextOrLanguage() {
+    // v1's within() runs in langOf(lang), so "xx" and "fr-FR" say their words in English.
+    eq(trIn("fr", "no such text {x}", one("x", "here")), "no such text here");
+    eq(trIn("de", "no such text {x}", one("x", "here")), "no such text here");
+    eq(trIn("xx", "all", none()), "all");
+    eq(trIn("xx", "a sample every {n} s", one("n", "5")), "a sample every 5 s");
+    eq(trIn("fr-FR", "all", none()), "all");
+}
+
+fun testTrnPicksOneOrManyAndFillsN() {
+    const frames = ["en", "0 frames", "1 frame", "2 frames", "fr", "0 images", "1 image", "2 images",
+        "es", "0 fotogramas", "1 fotograma", "2 fotogramas", "de", "0 Frames", "1 Frame", "2 Frames",
+        "pt", "0 quadros", "1 quadro", "2 quadros"];
+    var at = 0;
+    while (at < frames.length) {
+        const dict = i.dictionary(frames[at]);
+        var n = 0;
+        while (n < 3) {
+            eq(i.trn(dict, n, "{n} frame", "{n} frames", none()), frames[at + 1 + n]);
+            n = n + 1;
+        }
+        at = at + 4;
+    }
+}
+
+fun testTrnWithMoreVars() {
+    const vars = two("used", "1.5", "total", "4.0");
+    const single = "{used} MB live of {total} MB in {n} world";
+    const plural = "{used} MB live of {total} MB in {n} worlds";
+    eq(i.trn(i.dictionary("fr"), 3, single, plural, vars), "1.5 MB vivants sur 4.0 MB dans 3 mondes");
+    eq(i.trn(i.dictionary("en"), 1, single, plural, vars), "1.5 MB live of 4.0 MB in 1 world");
+    // v1 spreads `vars` after {n}, so an n of their own wins.
+    eq(i.trn(i.dictionary("en"), 2, "{n} frame", "{n} frames", one("n", "two")), "two frames");
+    eq(i.trn(i.dictionary("es"), 2, "one {n} thing", "{n} things", none()), "2 things");
+}
+
+fun testFillPlaceholders() {
+    eq(i.fill("{a} {b} {a}", one("a", "1")), "1 {b} 1");
+    eq(i.fill("{{n}}", one("n", "N")), "{N}");
+    eq(i.fill("{ n} {} {n-1} x{", one("n", "N")), "{ n} {} {n-1} x{");
+    eq(i.fill("{n}", one("n", "{n}")), "{n}");
+    eq(i.fill("a_b {a_b} {A9}", two("a_b", "u", "A9", "v")), "a_b u v");
+    eq(i.fill("no braces", none()), "no braces");
+    eq(i.fill("{é} {n}", two("é", "E", "n", "N")), "{é} N");
+    eq(i.fill("}{n}{", one("n", "N")), "}N{");
+    eq(i.fill("", none()), "");
+}
+
+fun testColonIsFrenchWithAnUnbreakableSpace() {
+    eq(i.colon("en"), ": ");
+    eq(i.colon("fr"), "${nb()}: ");
+    eq(i.colon("es"), ": ");
+    eq(i.colon("de"), ": ");
+    eq(i.colon("pt"), ": ");
+}

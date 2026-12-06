@@ -414,36 +414,55 @@ fn shared_library(out: &Path, name: &str) -> PathBuf {
     if plain.exists() { plain } else { out.join(format!("lib{name}.{ext}")) }
 }
 
-/// Scalpel's window's manifest (its name, icons, and the Window Controls Overlay that makes FrogLight's app window
-/// draw the page's own title bar) and its icons, copied into a site, as the build and the window expect them there.
-fn copy_scalpel_manifest(site: &Path) {
-    let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window");
-    std::fs::copy(window.join("manifest.json"), site.join("manifest.json")).unwrap();
-    std::fs::create_dir_all(site.join("icons")).unwrap();
-    for entry in std::fs::read_dir(window.join("icons")).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), site.join("icons").join(entry.file_name())).unwrap();
-    }
+/// The folder of Scalpel v4's project (`project.pad`, `src/`, `styles/`, `public/`, `tests/`).
+fn scalpel_v4_project() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v4")
 }
 
-/// Scalpel v3's page (native/unbound-electron/tools/scalpel-window/v3: scalpel.html, scalpel.css and its script
-/// scalpel.flet, written by hand) with the model and the main process it shares with v4 (v4's .flet files:
-/// driver.flet, model.flet… and froglet.fletproj, which requests `system`) copied to `site` and built there, the
-/// library under `site/.lily/froglet`. Answers the library and the page.
-fn build_scalpel_v3(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf, String) {
-    let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window");
-    std::fs::create_dir_all(site).unwrap();
-    for (folder, keep) in [
-        ("v4", (|t: &str| (t.ends_with(".flet") && !t.ends_with("_test.flet")) || t == "froglet.fletproj") as fn(&str) -> bool),
-        ("v3", |t: &str| t.ends_with(".flet") || t.ends_with(".html") || t.ends_with(".css")),
-    ] {
-        for entry in std::fs::read_dir(window.join(folder)).unwrap() {
-            let entry = entry.unwrap();
-            if keep(&entry.file_name().to_string_lossy()) {
-                std::fs::copy(entry.path(), site.join(entry.file_name())).unwrap();
+/// Copies the files of `from` that `keep` accepts (by their path relative to `from`) into `to`, sub-folders kept.
+fn copy_tree(from: &Path, to: &Path, keep: &dyn Fn(&Path) -> bool) {
+    fn walk(root: &Path, folder: &Path, to: &Path, keep: &dyn Fn(&Path) -> bool) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            if path.is_dir() {
+                walk(root, &path, to, keep);
+            } else if keep(&relative) {
+                let target = to.join(&relative);
+                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                std::fs::copy(&path, target).unwrap();
             }
         }
     }
+    walk(from, from, to, keep);
+}
+
+/// Scalpel's window's manifest (its name, icons, and the Window Controls Overlay that makes FrogLight's app window
+/// draw the page's own title bar) and its icons: v4's public files, copied into a site as v4's build copies them.
+fn copy_scalpel_manifest(site: &Path) {
+    copy_tree(&scalpel_v4_project().join("public"), site, &|_| true);
+}
+
+/// Scalpel v3's page (native/unbound-electron/tools/scalpel-window/v3: scalpel.html, scalpel.css and its script
+/// scalpel.flet, written by hand) with the model and the main process it shares with v4 (v4's src/model,
+/// src/platform…, imported as `platform.driver`, `model.view`; and v4's project.pad, which requests `system`, without
+/// its folders, so that dotted paths resolve from the site) copied to `site` and built there, the library under
+/// `site/.lily/froglet`. Answers the library and the page.
+fn build_scalpel_v3(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf, String) {
+    let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window");
+    let v4 = scalpel_v4_project();
+    std::fs::create_dir_all(site).unwrap();
+    copy_tree(&v4.join("src"), site, &|path| path.components().count() > 1 && path.extension().is_some_and(|e| e == "flet"));
+    let pad = std::fs::read_to_string(v4.join("project.pad")).unwrap();
+    let pad: String = pad
+        .lines()
+        .filter(|line| !["sources", "site", "public"].iter().any(|key| line.trim_start().starts_with(&format!("{key} "))))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(site.join("project.pad"), pad).unwrap();
+    copy_tree(&window.join("v3"), site, &|path| {
+        path.components().count() == 1 && path.extension().is_some_and(|e| e == "flet" || e == "html" || e == "css")
+    });
     copy_scalpel_manifest(site);
     let out = site.join(".lily/froglet");
     let status = Command::new(frog)
@@ -455,36 +474,34 @@ fn build_scalpel_v3(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf,
     (shared_library(&out, "scalpel"), std::fs::read_to_string(site.join("scalpel.html")).unwrap())
 }
 
-/// Scalpel v4's sources (native/unbound-electron/tools/scalpel-window/v4: components in .fletx, the look in
-/// scalpel.moss, no HTML and no CSS file; its froglet.fletproj, which requests `system`) copied to `site` and built there: the build writes the page (scalpel.html)
-/// and the style sheet beside the entry, and the library under `site/.lily/froglet`. Answers the library and the page.
-fn build_scalpel_v4(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf, String) {
-    let v4 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v4");
-    std::fs::create_dir_all(site).unwrap();
-    for entry in std::fs::read_dir(&v4).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        let text = name.to_string_lossy();
-        // (Only the sources: a page or a style sheet a previous build left beside them is not one.)
-        if text.ends_with(".fletx") || text.ends_with(".flet") || text.ends_with(".moss") || text == "froglet.fletproj" {
-            std::fs::copy(entry.path(), site.join(&name)).unwrap();
-        }
-    }
-    copy_scalpel_manifest(site);
-    let out = site.join(".lily/froglet");
+/// Scalpel v4's project (native/unbound-electron/tools/scalpel-window/v4: components in src/**.fletx, the look in
+/// styles/scalpel.moss, no HTML and no CSS file; its project.pad, which requests `system` and names the folders)
+/// copied to `folder` and built there with the one command its project.pad gives, which writes the whole site in
+/// `folder/dist`: the page, its style sheet, the library under dist/.lily/froglet, the manifest and the icons.
+/// Answers the library and the page.
+fn build_scalpel_v4(frog: &std::ffi::OsStr, folder: &Path, cc: &Path) -> (PathBuf, String) {
+    std::fs::create_dir_all(folder).unwrap();
+    // (Only the sources: a site a previous build left in dist/ is not one.)
+    copy_tree(&scalpel_v4_project(), folder, &|path| !path.starts_with("dist"));
     let status = Command::new(frog)
-        // (--name: the native entry is scalpel.native.fletx, whose library would be named scalpel_native.)
-        .args(["build", "--lib", &site.join("scalpel.fletx").to_string_lossy(), "--shared", "--name", "scalpel", "-o", &out.to_string_lossy(), "--cc"])
+        .current_dir(folder)
+        .args(["build", "--lib", "src/scalpel.fletx", "--shared", "--cc"])
         .arg(cc)
         .status()
         .expect("frog runs");
     assert!(status.success(), "frog build --lib failed");
-    let page = std::fs::read_to_string(site.join("scalpel.html")).expect("the build wrote the page");
+    let site = folder.join("dist");
+    let page = std::fs::read_to_string(site.join("scalpel.html")).expect("the build wrote the page in dist/");
     assert!(page.contains("<template id=\"fx-"), "the page holds the components' templates");
     assert!(site.join("scalpel.css").exists(), "the build wrote the style sheet of scalpel.moss");
     assert!(page.contains("href=\"scalpel.css\""), "the page links the style sheet");
     assert!(page.contains("<link rel=\"manifest\" href=\"manifest.json\">"), "the page links the app's manifest (its own title bar)");
-    (shared_library(&out, "scalpel"), page)
+    assert!(site.join("manifest.json").exists() && site.join("icons/scalpel-256.png").exists(), "the build copied public/");
+    assert!(
+        page.contains("<meta name=\"theme-color\" content=\"#1c1f26\" media=\"(prefers-color-scheme: dark)\">"),
+        "the page carries the dark theme colour"
+    );
+    (shared_library(&site.join(".lily/froglet"), "scalpel"), page)
 }
 
 /// Scalpel v4 (components, state and MOSS styles compiled by frog; no hand-written HTML or CSS) given the messages

@@ -1,0 +1,218 @@
+/// Scalpel v4, the running trees (v3's drawTrees and item): the list of what runs, each tree with its kind and tags,
+/// its processes, its CPU and its memory, the button to start it again on unbound-electron, and the field to open a
+/// pid. A line is drawn again only when its tree changed; the words follow the language.
+include std.dom;
+include std.json as json;
+include "../../styles/scalpel.moss" as s;
+include app.shared as m;
+include model.view as mv;
+import model.figures.{mb};
+
+fun badgeKind(kind: String): BadgeKind {
+    if (kind == "electron") { return BadgeKind.electron; }
+    if (kind == "froglight") { return BadgeKind.froglight; }
+    if (kind == "unbound-electron") { return BadgeKind.unbound; }
+    if (kind == "chromium") { return BadgeKind.chromium; }
+    if (kind == "picked") { return BadgeKind.picked; }
+    return BadgeKind.pid;
+}
+
+/// A tree's kind as its badge says it: FrogLight that is not native runs unbound-electron.
+fun itemKind(it: mv.TreeItem): String {
+    if (it.kind == "froglight" && !(it.native ?? false)) { return "unbound-electron"; }
+    return it.kind;
+}
+
+export fun tagKind(t: String): TagKind {
+    if (t == "native") { return TagKind.native; }
+    if (t == "self") { return TagKind.self; }
+    if (t.contains("bridge")) { return TagKind.bridge; }
+    return TagKind.plain;
+}
+
+/// v1's tags beside a kind's badge.
+export fun tagNodes(tags: List<String>, tiny: Bool, out: List<Node>) {
+    for (t in tags) { out.add(<span class={s.tag(kind: tagKind(t), hidden: tiny)}>{m.tr(t)}</span>); }
+}
+
+fun kindNodes(pane: Int, it: mv.TreeItem): List<Node> {
+    var out: List<Node> = [];
+    out.add(<span class={s.badge(kind: badgeKind(itemKind(it)))}>{it.kindLabel}</span>);
+    const none: List<String> = [];
+    tagNodes(it.tags, m.placeOf(pane).tiny, out);
+    return out;
+}
+
+fun cpuText(it: mv.TreeItem): String {
+    const cpu = it.cpu;
+    if (cpu == null) { return "–"; }
+    const value: Float = cpu;
+    return value.toFixed(1) + "%";
+}
+
+fun memNodes(it: mv.TreeItem, narrow: Bool): List<Node> {
+    var out: List<Node> = [];
+    const ram = it.ram;
+    if (ram == null) {
+        out.add(<span class={s.memValue(narrow: narrow)}>{mb(it.rss) + " MB"}</span>);
+        out.add(<span class={s.rss}>RSS</span>);
+    } else {
+        const inRam = it.inRam;
+        if (inRam != null) {
+            // (Windows: what is in RAM now first, as Task Manager's Memory column; the commit charge after it.)
+            const now: Float = inRam;
+            out.add(<span class={s.memValue(narrow: narrow)} title={m.tr("In RAM now: the private working set, Task Manager's Memory column")}>{mb(now) + " MB"}</span>);
+            out.add(<span class={s.memWhole} title={m.tr("Committed: the commit charge, what Windows has promised these processes, in RAM or in the page file, with GPU memory")}>{"(" + m.tr("committed") + " " + mb(it.total ?? 0.0) + ")"}</span>);
+            return out;
+        }
+        const value: Float = ram;
+        out.add(<span class={s.memValue(narrow: narrow)}>{mb(value) + " MB"}</span>);
+        out.add(<span class={s.memWhole} title={m.tr("With GPU memory")}>{"(" + mb(it.total ?? 0.0) + ")"}</span>);
+    }
+    return out;
+}
+
+/// "{n} processes", the number in bold where the language puts it.
+fun procsNodes(count: Int): List<Node> {
+    var out: List<Node> = [];
+    var said = m.tr("{n} processes");
+    if (count == 1) { said = m.tr("{n} process"); }
+    const at = said.indexOf("{n}");
+    if (at < 0) {
+        out.add(document.createTextNode(said));
+        return out;
+    }
+    if (at > 0) { out.add(document.createTextNode(said.substring(0, at))); }
+    out.add(<b class={s.procsNum}>{str(count)}</b>);
+    out.add(document.createTextNode(said.substring(at + 3, said.length - at - 3)));
+    return out;
+}
+
+fun pick(pane: Int, index: Int) {
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"pick\",\"index\":" + str(index) + "}");
+}
+
+fun unbound(pane: Int, index: Int) {
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"unbound\",\"index\":" + str(index) + "}");
+}
+
+fun goNodes(pane: Int, it: mv.TreeItem): List<Node> {
+    var out: List<Node> = [];
+    if (it.unbound ?? false) {
+        const index = it.index;
+        out.add(<button class={s.tool(mini: true)} data-unbound={str(index)} title={m.tr("Start it again on unbound-electron, beside itself (experimental)")}
+            onClick={fun(e: Event) { e.stopPropagation(); unbound(pane, index); }}>{m.tr("Unbound")}<span class={s.tag(kind: TagKind.exp, hidden: m.placeOf(pane).tiny)}>{m.tr("exp")}</span></button>);
+    }
+    return out;
+}
+
+/// A tree of the list.
+fun Item(pane: Int, it: mv.TreeItem): Node {
+    const index = it.index;
+    const place = m.placeOf(pane);
+    const narrow = place.narrow;
+    const self = it.self ?? false;
+    const hasGo = it.unbound ?? false;
+    return <div class={s.item(selected: it.selected, narrow: narrow)} data-pick={str(index)} onClick={fun(e: Event) { pick(pane, index); }}>
+        <span class={s.itemN}>{if (it.n <= 9) str(it.n) else ""}</span>
+        <span class={s.kind(narrow: narrow)}>{kindNodes(pane, it)}</span>
+        <span class={s.itemName(self: self, narrow: narrow, go: narrow && hasGo, tinyGo: place.tiny && hasGo)}>{it.name}</span>
+        <span class={s.br(narrow: narrow)}></span>
+        <span class={s.itemLabel(narrow: narrow, hidden: place.tiny)}>{it.label}</span>
+        <span class={s.procs(narrow: narrow, tiny: place.tiny)}>{procsNodes(it.processes)}</span>
+        {if (m.treesHeadOf(pane).cpu) <span class={s.cpu(narrow: narrow)}>{cpuText(it)}</span>}
+        <span class={s.mem(narrow: narrow)}>{memNodes(it, narrow)}</span>
+        <span class={s.go(narrow: narrow)}>{goNodes(pane, it)}</span>
+    </div>;
+}
+
+fun title(pane: Int): String {
+    const head = m.treesHeadOf(pane);
+    if (head.forCompare != "") { return m.tr1("Compare {name} with…", "name", head.forCompare); }
+    return m.tr("Running trees");
+}
+
+fun sub(pane: Int): String {
+    var text = m.tr("Memory: the footprint without GPU memory; in gold, with it (the same RAM on a Mac)");
+    if (m.treesHeadOf(pane).cpu) { text = text + " · " + m.tr("CPU: ps's recent average, 100% is one core"); }
+    return text;
+}
+
+fun none(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const head = m.treesHeadOf(pane);
+    if (head.count > 0) { return out; }
+    var text = m.tr("Listing the processes…");
+    if (head.listed) {
+        text = m.tr("Nothing running worth dissecting: no unbound-electron, VS Code, FrogLight or Electron app. Type a pid below.");
+    }
+    out.add(<div class={s.empty}>{text}</div>);
+    return out;
+}
+
+// ---- The pid field: its digits kept by the logic, which writes the field's value; Enter opens what is typed. ----
+
+var typed: Map<String, String> = {};
+
+fun typedOf(pane: Int): String {
+    if (typed.containsKey(m.at(pane))) { return typed.get(m.at(pane), ""); }
+    return m.treesHeadOf(pane).typing;
+}
+
+fun openPid(pane: Int) {
+    const pid = m.digitsOf(typedOf(pane));
+    if (pid > 0) {
+        m.focusPane(pane);
+        m.sendTo(pane, "{\"type\":\"open\",\"pid\":" + str(pid) + "}");
+    }
+}
+
+fun onPidKey(pane: Int, e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    if (e.key == "Enter") {
+        e.preventDefault();
+        openPid(pane);
+    } else if (e.key == "Escape") {
+        target.blur();
+    } else if (e.key == "Backspace") {
+        e.preventDefault();
+        var t = typedOf(pane);
+        if (t.length > 0) { t = t.substring(0, t.length - 1); }
+        typed[m.at(pane)] = t;
+        target.value = t;
+    }
+}
+
+fun onTyped(pane: Int, e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    e.preventDefault();
+    var t = typedOf(pane);
+    const data = e.data ?? "";
+    var i = 0;
+    while (i < data.length) {
+        const c = data.substring(i, 1);
+        if ("0123456789".contains(c) && c.length == 1 && t.length < 10) { t = t + c; }
+        i += 1;
+    }
+    typed[m.at(pane)] = t;
+    target.value = t;
+}
+
+export fun TreesScreen(pane: Int): Node {
+    const id = "z" + str(pane);
+    const input = <input class={s.pidInput} inputmode="numeric" placeholder="12345" id={id + "-pid"} data-pane={str(pane)}
+        onKeyDown={fun(e: Event) { onPidKey(pane, e); }} onBeforeInput={fun(e: Event) { onTyped(pane, e); }}/>;
+    input.setAttribute("value", typedOf(pane));
+    return <div class={s.card}>
+        <div class={s.cardTitle(compact: m.placeOf(pane).compact)}>{title(pane)}<span class={s.sub}>{sub(pane)}</span></div>
+        <div class={s.cardBody(trees: true)}>
+            <div class={s.list} id={id + "-list"}>{none(pane)}{for (it in m.itemsOf(pane)) key(str(it.index)) <Item pane={pane} it={it}/>}</div>
+            <div class={s.pidRow(compact: m.placeOf(pane).compact)}><span class={s.muted}>{m.tr("Or a pid:")}</span>{input}<button class={s.tool} id={id + "-pidgo"} data-pidgo={str(pane)}
+                onClick={fun(e: Event) { openPid(pane); }}>{m.tr("Open")}</button></div>
+        </div>
+    </div>;
+}

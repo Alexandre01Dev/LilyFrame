@@ -1,0 +1,140 @@
+/// Scalpel v4, a Tracy capture (v3's tracyview.flet): what the model sends for its screen (tools/scalpel-ui.cjs,
+/// tracyScreen). Its views as tabs; the time line (a ruler, the frames as bars, a row a thread and a depth, each zone
+/// a block placed in shares of the width); the other views are the reader's sections, drawn as a report's.
+///
+/// A tab pressed sends `tracy-tab`, a block `tracy-block`, a frame `tracy-frame`, the time line's keys their key.
+include std.dom;
+include std.json as json;
+include "../../styles/scalpel.moss" as s;
+include app.shared as m;
+include model.view as mv;
+import panes.reportpane.{sectionCards};
+
+fun press(pane: Int, input: String) {
+    m.focusPane(pane);
+    m.sendTo(pane, input);
+}
+
+fun Tab(pane: Int, tab: mv.TracyTab): Node {
+    const key = tab.key;
+    return <button class={s.tracyTab(lit: tab.selected, empty: tab.empty)} data-tracy-tab={key}
+        onClick={fun(e: Event) { press(pane, "{\"type\":\"tracy-tab\",\"tab\":" + json.quote(key) + "}"); }}><kbd class={s.tracyKbd}>{str(tab.n)}</kbd><span>{tab.label}</span></button>;
+}
+
+fun noteTone(level: String): TracyNoteTone {
+    if (level == "warning") { return TracyNoteTone.warning; }
+    if (level == "error") { return TracyNoteTone.error; }
+    return TracyNoteTone.info;
+}
+
+fun notesOf(t: mv.TracyView): List<mv.TracyNote> {
+    const none: List<mv.TracyNote> = [];
+    const all: List<mv.TracyNote> = t.notes;
+    return all;
+}
+
+fun headNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const t = m.tracyOf(pane);
+    const example = t.example;
+    if (example != null) {
+        const said: mv.ReportExample = example;
+        out.add(<div class={s.rexample}><span class={s.rexampleBadge}>{said.label}</span><span>{said.hint}</span></div>);
+    }
+    var tabs: List<Node> = [];
+    for (tab in t.tabs) { tabs.add(<Tab pane={pane} tab={tab}/>); }
+    out.add(<div class={s.tracyTabs}>{tabs}</div>);
+    for (n in notesOf(t)) { out.add(<div class={s.tracyNote(tone: noteTone(n.level))}>{n.text}</div>); }
+    return out;
+}
+
+fun TabsCard(pane: Int): Node { return <div class={s.card}>{headNodes(pane)}</div>; }
+
+fun keyButton(pane: Int, key: String, label: String): Node {
+    return <button class={s.tool(timeline: true)} data-key={key} onClick={fun(e: Event) { press(pane, json.quote(key)); }}>{label}</button>;
+}
+
+fun blockKind(kind: String): TlBlockKind {
+    if (kind == "many") { return TlBlockKind.many; }
+    if (kind == "lock-wait") { return TlBlockKind.lockWait; }
+    if (kind == "lock-hold") { return TlBlockKind.lockHold; }
+    return TlBlockKind.zone;
+}
+
+fun timelineNodes(pane: Int, tl: mv.Timeline): List<Node> {
+    var out: List<Node> = [];
+    const narrow = m.placeOf(pane).narrow;
+    var keys: List<Node> = [];
+    keys.add(keyButton(pane, "left", "←"));
+    keys.add(keyButton(pane, "-", "−"));
+    keys.add(keyButton(pane, "0", "0"));
+    keys.add(keyButton(pane, "+", "+"));
+    keys.add(keyButton(pane, "right", "→"));
+    out.add(<div class={s.cardTitle}><span>{tl.from + " → " + tl.to}</span><span class={s.sub}>{tl.span + " · " + tl.holds}</span><span class={s.tlKeys}>{keys}</span></div>);
+    const dropped = tl.dropped ?? "";
+    if (dropped != "") { out.add(<div class={s.tracyNote(tone: TracyNoteTone.warning)}>{dropped}</div>); }
+    var lines: List<Node> = [];
+    // The ruler and the frames share the rows' width: the label column is left empty beside them.
+    var ticks: List<Node> = [];
+    for (tick in tl.ticks) {
+        const mark = <span class={s.tlTick}>{tick.text}</span>;
+        mark.setAttribute("style", "left: " + tick.left + ";");
+        ticks.add(mark);
+    }
+    lines.add(<div class={s.tlLine(kind: TlLineKind.ruler)}><span class={s.tlLabel(narrow: narrow)}></span><div class={s.tlTrack(ruler: true)}>{ticks}</div></div>);
+    if (tl.frames.length > 0) {
+        var bars: List<Node> = [];
+        for (f in tl.frames) {
+            const column = f.column;
+            const bar = <button class={s.tlFrame(slow: f.slow)} title={f.title} data-tracy-frame={str(column)}
+                onClick={fun(e: Event) { press(pane, "{\"type\":\"tracy-frame\",\"column\":" + str(column) + "}"); }}></button>;
+            bar.setAttribute("style", "left: " + f.left + "; height: " + str(f.height) + "%;");
+            bars.add(bar);
+        }
+        lines.add(<div class={s.tlLine(kind: TlLineKind.frames)}><span class={s.tlLabel(narrow: narrow)}>frames</span><div class={s.tlTrack}>{bars}</div></div>);
+    }
+    // A row's blocks, then the row.
+    var tracks: List<List<Node>> = [];
+    for (row in tl.rows) {
+        var none: List<Node> = [];
+        tracks.add(none);
+    }
+    for (b in tl.blocks) {
+        if (b.row >= 0 && b.row < tracks.length) {
+            const index = b.index;
+            const block = <button class={s.tlBlock(kind: blockKind(b.kind), picked: b.picked)} title={b.title} data-tracy-block={str(index)}
+                onClick={fun(e: Event) { press(pane, "{\"type\":\"tracy-block\",\"index\":" + str(index) + "}"); }}>{b.label}</button>;
+            block.setAttribute("style", "left: " + b.left + "; width: " + b.width + ";");
+            tracks[b.row].add(block);
+        }
+    }
+    var i = 0;
+    for (row in tl.rows) {
+        var kind = TlLineKind.row;
+        if (row.depth == 0) { kind = TlLineKind.thread; }
+        lines.add(<div class={s.tlLine(kind: kind)}><span class={s.tlLabel(narrow: narrow)}>{row.thread}</span><div class={s.tlTrack}>{tracks[i]}</div></div>);
+        i += 1;
+    }
+    out.add(<div class={s.tlBody}>{lines}</div>);
+    return out;
+}
+
+fun TimelineCard(pane: Int): Node {
+    var out: List<Node> = [];
+    const found = m.tracyOf(pane).timeline;
+    if (found != null) { out = timelineNodes(pane, found); }
+    return <div class={s.card}>{out}</div>;
+}
+
+/// A capture's screen, put in `out` (its pane's main): its tabs, then the time line or the view's sections. Drawn
+/// again from nothing when the capture's view changes (the pane's shape says it).
+export fun tracyNodes(pane: Int, out: List<Node>) {
+    const t = m.tracyOf(pane);
+    out.add(<TabsCard pane={pane}/>);
+    if (t.timeline != null) { out.add(<TimelineCard pane={pane}/>); }
+    const r = t.report;
+    if (r != null) {
+        const found: mv.ReportView = r;
+        sectionCards(pane, found, out);
+    }
+}

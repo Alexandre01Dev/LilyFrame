@@ -1,0 +1,1518 @@
+/// Tests of sampling.flet. The expected values are tools/measure-tree.cjs's and tools/scalpel.cjs's own, computed by
+/// running them on the same tables, environments, footprints and stats files (a generator script outside the
+/// repository), except where a test says it checks what v4 does on purpose otherwise: FrogLight's inspector and page
+/// host roles, an application FrogLight's label, the own process `tree` keeps (each computed by the generator from v1's
+/// functions with the rule sampling.flet states), and the files and tables v1 would throw on or loop over.
+include std.json as json;
+include model.sample as s;
+include model.sampling as sl;
+include model.hardware as hw;
+
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+fun eqs(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+
+/// A process of a table: its pid, its parent's and its command line (its name and executable unused here).
+fun proc(pid: Int, ppid: Int, command: String): s.Process {
+    return s.Process(pid: pid, ppid: ppid, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "", executable: "", command: command, privateWorkingSet: null);
+}
+
+/// A list of pids (a typed list, even when empty).
+fun ints(values: List<Int>): List<Int> { return values; }
+
+fun noInts(): List<Int> {
+    const none: List<Int> = [];
+    return none;
+}
+
+fun noVariables(): List<s.Variable> {
+    const none: List<s.Variable> = [];
+    return none;
+}
+
+fun noCategories(): List<s.Category> {
+    const none: List<s.Category> = [];
+    return none;
+}
+
+/// The categories of `all` from `from` up to `to`.
+fun slice(all: List<s.Category>, from: Int, to: Int): List<s.Category> {
+    const out: List<s.Category> = [];
+    for (i in from..to) { out.add(all[i]); }
+    return out;
+}
+
+/// Texts joined by `between`.
+fun joined(texts: List<String>, between: String): String {
+    var text = "";
+    for (i in 0..texts.length) {
+        if (i > 0) { text = text + between; }
+        text = text + texts[i];
+    }
+    return text;
+}
+
+fun saidTexts(texts: List<String>): String { return joined(texts, ","); }
+
+/// A whole number, or "-" for none.
+fun it(v: Int?): String {
+    if (v == null) { return "-"; }
+    const known: Int = v;
+    return str(known);
+}
+
+/// A Float as JavaScript's String writes it (a whole one without ".0"), or "-" for none.
+fun fl(v: Float?): String {
+    if (v == null) { return "-"; }
+    const known: Float = v;
+    const whole = Int(known);
+    if (Float(whole) == known) { return str(whole); }
+    return str(known);
+}
+
+fun tx(v: String?): String {
+    if (v == null) { return "-"; }
+    const known: String = v;
+    return known;
+}
+
+fun saidRows(rows: List<s.Process>): String {
+    const lines: List<String> = [];
+    for (r in rows) { lines.add(str(r.pid) + " " + str(r.ppid) + " " + r.command); }
+    return joined(lines, "\n");
+}
+
+fun saidList(list: List<s.Described>): String {
+    const lines: List<String> = [];
+    for (p in list) { lines.add(str(p.pid) + " " + str(p.ppid) + " " + p.role + "|" + p.label); }
+    return joined(lines, "\n");
+}
+
+fun saidGroups(groups: List<s.GroupDef>): String {
+    const parts: List<String> = [];
+    for (g in groups) { parts.add(g.key + ":" + g.label); }
+    return joined(parts, ",");
+}
+
+fun saidGroupBytes(bytes: Map<String, Int>): String {
+    const parts: List<String> = [];
+    for (g in sl.GROUPS()) { parts.add(g.key + "=" + str(bytes[g.key])); }
+    eqi(bytes.length, sl.GROUPS().length);
+    return joined(parts, ",");
+}
+
+fun saidSpaces(spaces: List<s.HeapSpace>): String {
+    const parts: List<String> = [];
+    for (x in spaces) { parts.add(x.name + ":" + str(x.size) + "/" + str(x.used) + "/" + str(x.physical)); }
+    return joined(parts, ";");
+}
+
+fun saidHeaps(heaps: List<s.HeapStats>): String {
+    const lines: List<String> = [];
+    for (h in heaps) {
+        const t = h.heap;
+        lines.add(str(h.pid) + " " + it(h.thread) + " " + tx(h.what) + " " + it(h.at) + " " + str(t.total) + "/" + str(t.used) + "/" +
+            str(t.physical) + "/" + str(t.malloced) + "/" + it(t.external) + "/" + str(t.limit) + "/" + str(t.contexts) +
+            " [" + saidSpaces(h.spaces) + "]");
+    }
+    return joined(lines, "\n");
+}
+
+fun saidPercentiles(p: s.Percentiles?): String {
+    if (p == null) { return "-"; }
+    const k: s.Percentiles = p;
+    return it(k.count) + "/" + fl(k.p50) + "/" + fl(k.p90) + "/" + fl(k.p99) + "/" + fl(k.max);
+}
+
+fun saidFrames(frames: List<s.SlowFrame>): String {
+    const parts: List<String> = [];
+    for (f in frames) {
+        parts.add(it(f.frame) + "@" + fl(f.at_s) + ":" + fl(f.work) + ":" + it(f.events) + ":" + fl(f.input) + "/" + fl(f.steps) + "/" +
+            fl(f.scripts) + "/" + fl(f.view) + "/" + fl(f.draw) + "/" + fl(f.present) + ":" + str(f.drawn));
+    }
+    return "[" + joined(parts, ";") + "]";
+}
+
+fun saidWorld(x: s.World): String {
+    var heap = "-";
+    const hOr = x.heap;
+    if (hOr != null) {
+        const h: s.WorldHeap = hOr;
+        heap = it(h.total) + "/" + it(h.used) + "/" + it(h.physical) + "/" + it(h.malloced) + "/" + it(h.external) + "/" + it(h.limit) + "/" + it(h.contexts) + "/" + it(h.detached);
+    }
+    var code = "-";
+    const cOr = x.code;
+    if (cOr != null) {
+        const c: s.WorldCode = cOr;
+        code = it(c.code) + "/" + it(c.bytecode) + "/" + it(c.sources);
+    }
+    return tx(x.world) + "|" + tx(x.label) + "|" + heap + "|" + code + "|" + saidSpaces(x.spaces);
+}
+
+fun saidWindow(w: s.WindowStats): String {
+    const parts: List<String> = [str(w.pid) + " " + w.what + " " + it(w.at) + " " + it(w.started)];
+    const sizeOr = w.window;
+    if (sizeOr != null) {
+        const size: s.WindowSize = sizeOr;
+        parts.add("size " + it(size.width) + "x" + it(size.height) + "@" + fl(size.scale));
+    } else {
+        parts.add("size -");
+    }
+    parts.add("frames " + it(w.frames.presented) + "/" + it(w.frames.skipped));
+    const iOr = w.interval;
+    if (iOr != null) {
+        const i: s.WindowInterval = iOr;
+        var stages = "-";
+        const stOr = i.stages_ms;
+        if (stOr != null) {
+            const st: s.Stages = stOr;
+            stages = fl(st.input) + "/" + fl(st.steps) + "/" + fl(st.scripts) + "/" + fl(st.view) + "/" + fl(st.draw) + "/" + fl(st.present);
+        }
+        parts.add("interval " + fl(i.seconds) + " " + it(i.presented) + "/" + it(i.skipped) + " " + it(i.over_16_7) + "/" + it(i.over_33) +
+            " work " + saidPercentiles(i.work_ms) + " gap " + saidPercentiles(i.gap_ms) + " stages " + stages + " slowest " + saidFrames(i.slowest));
+    } else {
+        parts.add("interval -");
+    }
+    parts.add("slowest " + saidFrames(w.slowest));
+    const gOr = w.gpu;
+    if (gOr != null) {
+        const g: s.WindowGpu = gOr;
+        parts.add("gpu " + it(g.layer_targets) + "/" + it(g.layer_target_bytes) + "/" + it(g.images) + "/" + it(g.image_bytes) + "/" + it(g.glyph_faces) + "/" + it(g.glyphs));
+    } else {
+        parts.add("gpu -");
+    }
+    const pOr = w.process;
+    if (pOr != null) {
+        const p: s.WindowProcess = pOr;
+        parts.add("process " + it(p.footprint) + "/" + it(p.resident));
+    } else {
+        parts.add("process -");
+    }
+    const jsOr = w.js;
+    if (jsOr != null) {
+        const js: s.WindowJs = jsOr;
+        const worlds: List<String> = [];
+        for (x in js.worlds) { worlds.add(saidWorld(x)); }
+        parts.add("js " + tx(js.engine) + " " + it(js.at) + " [" + joined(worlds, ";") + "]");
+    } else {
+        parts.add("js -");
+    }
+    return joined(parts, " · ");
+}
+
+fun saidWindows(windows: List<s.WindowStats>): String {
+    const lines: List<String> = [];
+    for (w in windows) { lines.add(saidWindow(w)); }
+    return joined(lines, "\n");
+}
+
+fun saidProcesses(sample: s.Sample): String {
+    const lines: List<String> = [];
+    for (p in sample.processes) {
+        const cats: List<String> = [];
+        for (c in p.categories) { cats.add(c.category + ":" + str(c.dirty)); }
+        lines.add(str(p.pid) + " " + p.role + "|" + p.label + " " + str(p.footprint) + " " + saidGroupBytes(p.groups) + " [" + joined(cats, ";") + "]");
+        assert(p.hardware == null, "no hardware before attach");
+    }
+    assert(sample.hardware == null, "no hardware before attach");
+    return joined(lines, "\n");
+}
+
+// ---- Generated (gen-sampling.cjs): v1's answers on the same inputs. ----
+
+/// The table of every generated test: VS Code's tree, unbound-electron's and FrogLight's, Chromium's.
+fun table(): List<s.Process> {
+    return [
+        proc(1, 0, "/sbin/launchd"),
+        proc(100, 1, "/bin/zsh -l"),
+        proc(200, 100, "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"),
+        proc(201, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (GPU).app/Contents/MacOS/Code Helper (GPU) --type=gpu-process --user-data-dir=/Users/me/Library/Application Support/Code --gpu-preferences=WAAAAAAAAAAgAAAEAAAAAAAAAAAAAAAAAABgAAEAAAA4AAAAAAAAAAAAAAAEAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA== --shared-files --seatbelt-client=31"),
+        proc(202, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=network --user-data-dir=/Users/me/Library/Application Support/Code --shared-files"),
+        proc(203, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer) --type=renderer --user-data-dir=/Users/me/Library/Application Support/Code --standard-schemes=vscode-webview,vscode-file --enable-sandbox --app-path=/Applications/Visual Studio Code.app/Contents/Resources/app --enable-blink-features=HighlightAPI --renderer-client-id=4 --time-ticks-at-unix-epoch=-1733400000000000 --vscode-window-config=vscode:abc"),
+        proc(204, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --inspect-port=0 --user-data-dir=/Users/me/Library/Application Support/Code"),
+        proc(205, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none"),
+        proc(206, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --pty"),
+        proc(207, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --watcher"),
+        proc(208, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --other"),
+        proc(209, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=audio.mojom.AudioService --lang=en-US --service-sandbox-type=audio"),
+        proc(210, 204, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --max-old-space-size=3072 /Users/me/.vscode/extensions/node_modules/typescript/lib/tsserver.js --serverMode partialSemantic --useInferredProjectPerProjectRoot --disableAutomaticTypingAcquisition"),
+        proc(211, 204, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Applications/Visual Studio Code.app/Contents/Resources/app/extensions/node_modules/typescript/lib/typingsInstaller.js --globalTypingsCacheLocation /Users/me/Library/Caches/typescript/5.7"),
+        proc(212, 204, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Applications/Visual Studio Code.app/Contents/Resources/app/extensions/json-language-features/server/dist/node/jsonServerMain --node-ipc --clientProcessId=204"),
+        proc(213, 204, "/usr/local/bin/node /Users/me/.vscode/extensions/dbaeumer.vscode-eslint/server/out/eslintServerMain.js --stdio"),
+        proc(214, 204, "/opt/bin/cssServerMain --max-old-space-size=100 --stdio"),
+        proc(215, 204, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Users/me/.vscode/extensions/ms-python.python/out/client/extension.js"),
+        proc(216, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler --monitor-self-annotation=ptype=crashpad-handler --database=/Users/me/Library/Application Support/Code/Crashpad --url=appcenter://code"),
+        proc(217, 200, "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=zygote --no-zygote-sandbox"),
+        proc(218, 200, "/bin/sh -c git status"),
+        proc(219, 218, "/usr/bin/git status --porcelain"),
+        proc(220, 200, "/usr/bin/env NODE_OPTIONS=x node x.js"),
+        proc(221, 220, "node /Users/me/x.js --inspect-brk=9229 --nolazy"),
+        proc(222, 200, "/usr/bin/python3 -m http.server 8000"),
+        proc(223, 200, "/opt/tool -x"),
+        proc(224, 200, "C:\\Program Files\\Windows\\cmd.exe /c x"),
+        proc(225, 200, "   /usr/bin/padded   --flag   "),
+        proc(300, 1, "node /home/me/lilyframe/native/unbound-electron/bin/unbound-electron.js /home/me/app"),
+        proc(301, 300, "node /home/me/lilyframe/native/unbound-electron/lib/utility-child.cjs /home/me/app/out/vs/workbench/api/node/extensionHostProcess.js --inspect=9230"),
+        proc(302, 300, "/home/me/lilyframe/target/release/froglight --electron ws://127.0.0.1:9000/x --app"),
+        proc(303, 300, "/home/me/Apps/FrogLight\t--site /x"),
+        proc(304, 300, "node /home/me/lilyframe/native/unbound-electron/lib/utility-child.cjs   mod.js"),
+        proc(305, 300, "node /home/me/x/unbound-electron.js utility-child.cjs"),
+        proc(306, 300, "node tools/scalpel.cjs --window"),
+        proc(307, 306, "C:\\lilyframe\\target\\release\\froglight.exe --electron x"),
+        proc(308, 302, "froglight"),
+        proc(311, 300, "\"C:\\Users\\me\\lilyframe\\target\\release\\froglight.exe\" --site C:\\x --view-out \\\\.\\pipe\\view-3"),
+        proc(312, 300, "C:\\lilyframe\\FrogLight.EXE --app --app-name Scalpel"),
+        proc(309, 300, "/home/me/lilyframe/target/release/froglight --site /tmp/s --page index.html --electron ws://127.0.0.1:9000/x --electron-window 2 --size 800x600 --view-out /tmp/u/view-2.sock"),
+        proc(310, 302, "/home/me/lilyframe/target/release/froglight --inspector-window --size 900x700"),
+        proc(500, 1, "/home/me/lilyframe/target/release/froglight --site /home/me/v4/build --page scalpel.html --app --grant froglet-native --grant system --app-name Scalpel --icon /home/me/v4/icon.png"),
+        proc(501, 500, "/bin/sh -c froglight --inspector-window"),
+        proc(502, 501, "froglight --inspector-window"),
+        proc(400, 1, "/opt/google/chrome/chrome"),
+        proc(401, 400, "/opt/google/chrome/chrome --type=zygote --no-zygote-sandbox"),
+        proc(402, 401, "/opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=407 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --lang=en-US --num-raster-threads=4 --renderer-client-id=7"),
+        proc(403, 400, "/opt/google/chrome/chrome --type=gpu-process --crashpad-handler-pid=407 --gpu-preferences=UAAAAAAAAAAgAAAEAAAAAAAAAAAAAAAAAABgAAEAAAA4AAAAAAAAAAAAAAAEAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= --shared-files"),
+        proc(404, 400, "/opt/google/chrome/chrome --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=service"),
+        proc(405, 400, "/opt/google/chrome/chrome --type=renderer2"),
+        proc(406, 400, "/opt/google/chrome/chrome --type=gpu-process-x"),
+        proc(407, 400, "/opt/google/chrome/chrome_crashpad_handler --monitor-self --monitor-self-annotation=ptype=crashpad-handler"),
+        proc(408, 400, "/usr/bin/BASH -c x"),
+        proc(409, 400, "/usr/bin/sh"),
+        proc(410, 400, "/usr/bin/fish -c x"),
+        proc(411, 400, "conhost.exe 0xffffffff"),
+        proc(412, 400, "   "),
+        proc(413, 412, "/usr/bin/orphan"),
+        proc(414, 400, "zshrc-thing --x"),
+        proc(415, 400, "ENV"),
+        proc(416, 400, "Env\tFOO=1 /usr/bin/y"),
+        proc(417, 416, "/usr/bin/y"),
+        proc(418, 400, "/opt/google/chrome/chrome --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US"),
+        proc(419, 400, "/opt/google/chrome/chrome --type=broker"),
+        proc(420, 400, "/opt/google/chrome/chrome --type= --type=__a-b.c")
+    ];
+}
+
+/// The module VS Code says each of the table's utility processes runs.
+fun entries(): List<s.Variable> {
+    return [
+        s.Variable(pid: 204, name: "HOME", value: "/Users/me"), s.Variable(pid: 204, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/workbench/api/node/extensionHostProcess"),
+        s.Variable(pid: 205, name: "HOME", value: "/Users/me"), s.Variable(pid: 205, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/code/electron-utility/sharedProcess/sharedProcessMain"),
+        s.Variable(pid: 206, name: "HOME", value: "/Users/me"), s.Variable(pid: 206, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/platform/terminal/node/ptyHostMain"),
+        s.Variable(pid: 207, name: "HOME", value: "/Users/me"), s.Variable(pid: 207, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/platform/files/node/watcher/watcherMain"),
+        s.Variable(pid: 208, name: "HOME", value: "/Users/me"), s.Variable(pid: 208, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/some/other/thingMain"),
+        s.Variable(pid: 210, name: "HOME", value: "/Users/me"), s.Variable(pid: 210, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/workbench/api/node/extensionHostProcess"),
+        s.Variable(pid: 301, name: "HOME", value: "/Users/me"), s.Variable(pid: 301, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/workbench/api/node/extensionHostProcess"),
+        s.Variable(pid: 404, name: "HOME", value: "/Users/me"), s.Variable(pid: 404, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/platform/agentHost/node/agentHostMain")
+    ];
+}
+
+fun testRowsOfKeepsEachCommandTrimmedAndLeavesOutAnEmptyOne() {
+    eqs(saidRows(sl.rowsOf(table())), "1 0 /sbin/launchd\n100 1 /bin/zsh -l\n200 100 /Applications/Visual Studio Code.app/Contents/MacOS/Electron\n201 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (GPU).app/Contents/MacOS/Code Helper (GPU) --type=gpu-process --user-data-dir=/Users/me/Library/Application Support/Code --gpu-preferences=WAAAAAAAAAAgAAAEAAAAAAAAAAAAAAAAAABgAAEAAAA4AAAAAAAAAAAAAAAEAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA== --shared-files --seatbelt-client=31\n202 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=network --user-data-dir=/Users/me/Library/Application Support/Code --shared-files\n203 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer) --type=renderer --user-data-dir=/Users/me/Library/Application Support/Code --standard-schemes=vscode-webview,vscode-file --enable-sandbox --app-path=/Applications/Visual Studio Code.app/Contents/Resources/app --enable-blink-features=HighlightAPI --renderer-client-id=4 --time-ticks-at-unix-epoch=-1733400000000000 --vscode-window-config=vscode:abc\n204 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --inspect-port=0 --user-data-dir=/Users/me/Library/Application Support/Code\n205 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none\n206 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --pty\n207 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --watcher\n208 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --other\n209 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=audio.mojom.AudioService --lang=en-US --service-sandbox-type=audio\n210 204 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --max-old-space-size=3072 /Users/me/.vscode/extensions/node_modules/typescript/lib/tsserver.js --serverMode partialSemantic --useInferredProjectPerProjectRoot --disableAutomaticTypingAcquisition\n211 204 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Applications/Visual Studio Code.app/Contents/Resources/app/extensions/node_modules/typescript/lib/typingsInstaller.js --globalTypingsCacheLocation /Users/me/Library/Caches/typescript/5.7\n212 204 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Applications/Visual Studio Code.app/Contents/Resources/app/extensions/json-language-features/server/dist/node/jsonServerMain --node-ipc --clientProcessId=204\n213 204 /usr/local/bin/node /Users/me/.vscode/extensions/dbaeumer.vscode-eslint/server/out/eslintServerMain.js --stdio\n214 204 /opt/bin/cssServerMain --max-old-space-size=100 --stdio\n215 204 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Users/me/.vscode/extensions/ms-python.python/out/client/extension.js\n216 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler --monitor-self-annotation=ptype=crashpad-handler --database=/Users/me/Library/Application Support/Code/Crashpad --url=appcenter://code\n217 200 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=zygote --no-zygote-sandbox\n218 200 /bin/sh -c git status\n219 218 /usr/bin/git status --porcelain\n220 200 /usr/bin/env NODE_OPTIONS=x node x.js\n221 220 node /Users/me/x.js --inspect-brk=9229 --nolazy\n222 200 /usr/bin/python3 -m http.server 8000\n223 200 /opt/tool -x\n224 200 C:\\Program Files\\Windows\\cmd.exe /c x\n225 200 /usr/bin/padded   --flag\n300 1 node /home/me/lilyframe/native/unbound-electron/bin/unbound-electron.js /home/me/app\n301 300 node /home/me/lilyframe/native/unbound-electron/lib/utility-child.cjs /home/me/app/out/vs/workbench/api/node/extensionHostProcess.js --inspect=9230\n302 300 /home/me/lilyframe/target/release/froglight --electron ws://127.0.0.1:9000/x --app\n303 300 /home/me/Apps/FrogLight\t--site /x\n304 300 node /home/me/lilyframe/native/unbound-electron/lib/utility-child.cjs   mod.js\n305 300 node /home/me/x/unbound-electron.js utility-child.cjs\n306 300 node tools/scalpel.cjs --window\n307 306 C:\\lilyframe\\target\\release\\froglight.exe --electron x\n308 302 froglight\n311 300 \"C:\\Users\\me\\lilyframe\\target\\release\\froglight.exe\" --site C:\\x --view-out \\\\.\\pipe\\view-3\n312 300 C:\\lilyframe\\FrogLight.EXE --app --app-name Scalpel\n309 300 /home/me/lilyframe/target/release/froglight --site /tmp/s --page index.html --electron ws://127.0.0.1:9000/x --electron-window 2 --size 800x600 --view-out /tmp/u/view-2.sock\n310 302 /home/me/lilyframe/target/release/froglight --inspector-window --size 900x700\n500 1 /home/me/lilyframe/target/release/froglight --site /home/me/v4/build --page scalpel.html --app --grant froglet-native --grant system --app-name Scalpel --icon /home/me/v4/icon.png\n501 500 /bin/sh -c froglight --inspector-window\n502 501 froglight --inspector-window\n400 1 /opt/google/chrome/chrome\n401 400 /opt/google/chrome/chrome --type=zygote --no-zygote-sandbox\n402 401 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=407 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --lang=en-US --num-raster-threads=4 --renderer-client-id=7\n403 400 /opt/google/chrome/chrome --type=gpu-process --crashpad-handler-pid=407 --gpu-preferences=UAAAAAAAAAAgAAAEAAAAAAAAAAAAAAAAAABgAAEAAAA4AAAAAAAAAAAAAAAEAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= --shared-files\n404 400 /opt/google/chrome/chrome --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=service\n405 400 /opt/google/chrome/chrome --type=renderer2\n406 400 /opt/google/chrome/chrome --type=gpu-process-x\n407 400 /opt/google/chrome/chrome_crashpad_handler --monitor-self --monitor-self-annotation=ptype=crashpad-handler\n408 400 /usr/bin/BASH -c x\n409 400 /usr/bin/sh\n410 400 /usr/bin/fish -c x\n411 400 conhost.exe 0xffffffff\n413 412 /usr/bin/orphan\n414 400 zshrc-thing --x\n415 400 ENV\n416 400 Env\tFOO=1 /usr/bin/y\n417 416 /usr/bin/y\n418 400 /opt/google/chrome/chrome --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US\n419 400 /opt/google/chrome/chrome --type=broker\n420 400 /opt/google/chrome/chrome --type= --type=__a-b.c");
+}
+
+fun testTreeVSCodesTree() {
+    eqs(saidList(sl.tree(table(), 200, entries(), noInts(), 0)), "200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n204 200 extension host|type=utility utility-sub-type=node.mojom.NodeService\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n210 204 tsserver|Code Helper (Plugin)\n211 204 typings installer|typingsInstaller.js\n212 204 language server|jsonServerMain\n213 204 language server|eslintServerMain.js\n214 204 language server|cssServerMain\n215 204 extension host|extension.js\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  ");
+}
+
+fun testTreeVSCodesTreeWithoutItsExtensionHost() {
+    eqs(saidList(sl.tree(table(), 200, entries(), ints([204]), 0)), "200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  ");
+}
+
+fun testTreeATreeKeepsItsRootWhenExceptNamesIt() {
+    eqs(saidList(sl.tree(table(), 200, entries(), ints([200, 218]), 0)), "200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n204 200 extension host|type=utility utility-sub-type=node.mojom.NodeService\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n210 204 tsserver|Code Helper (Plugin)\n211 204 typings installer|typingsInstaller.js\n212 204 language server|jsonServerMain\n213 204 language server|eslintServerMain.js\n214 204 language server|cssServerMain\n215 204 extension host|extension.js\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  ");
+}
+
+fun testTreeTheWholeMachine() {
+    eqs(saidList(sl.tree(table(), 1, entries(), noInts(), 0)), "1 0 main|launchd\n200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n204 200 extension host|type=utility utility-sub-type=node.mojom.NodeService\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n210 204 tsserver|Code Helper (Plugin)\n211 204 typings installer|typingsInstaller.js\n212 204 language server|jsonServerMain\n213 204 language server|eslintServerMain.js\n214 204 language server|cssServerMain\n215 204 extension host|extension.js\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  \n300 1 main|app\n301 300 extension host|node/extensionHostProcess.js inspect=9230\n302 300 window|froglight\n303 300 window|FrogLight\n304 300 utility|mod.js\n305 300 utility|unbound-electron.js utility-child.cjs\n306 300 launcher|scalpel.cjs\n307 306 window|froglight\n308 302 window|froglight\n311 300 view host|froglight\n312 300 window|Scalpel\n309 300 view host|froglight\n310 302 inspector|froglight\n500 1 window|Scalpel\n502 501 inspector|froglight\n400 1 main|chrome\n401 400 zygote|type=zygote\n402 401 renderer|type=renderer\n403 400 gpu|type=gpu-process\n404 400 agent host|type=utility utility-sub-type=storage.mojom.StorageService\n405 400 renderer2|type=renderer2\n406 400 gpu|type=gpu-process-x\n407 400 crashpad|chrome_crashpad_handler\n410 400 fish|fish\n411 400 conhost.exe 0xffffffff|conhost.exe 0xffffffff\n414 400 zshrc-thing|zshrc-thing\n417 416 y|y\n418 400 network|type=utility utility-sub-type=network.mojom.NetworkService\n419 400 broker|type=broker\n420 400 __a-b|type=__a-b.c");
+}
+
+fun testTreeUnboundElectronsTree() {
+    eqs(saidList(sl.tree(table(), 300, entries(), noInts(), 0)), "300 1 main|app\n301 300 extension host|node/extensionHostProcess.js inspect=9230\n302 300 window|froglight\n303 300 window|FrogLight\n304 300 utility|mod.js\n305 300 utility|unbound-electron.js utility-child.cjs\n306 300 launcher|scalpel.cjs\n307 306 window|froglight\n308 302 window|froglight\n311 300 view host|froglight\n312 300 window|Scalpel\n309 300 view host|froglight\n310 302 inspector|froglight");
+}
+
+fun testTreeChromiumsTree() {
+    eqs(saidList(sl.tree(table(), 400, entries(), noInts(), 0)), "400 1 main|chrome\n401 400 zygote|type=zygote\n402 401 renderer|type=renderer\n403 400 gpu|type=gpu-process\n404 400 agent host|type=utility utility-sub-type=storage.mojom.StorageService\n405 400 renderer2|type=renderer2\n406 400 gpu|type=gpu-process-x\n407 400 crashpad|chrome_crashpad_handler\n410 400 fish|fish\n411 400 conhost.exe 0xffffffff|conhost.exe 0xffffffff\n414 400 zshrc-thing|zshrc-thing\n417 416 y|y\n418 400 network|type=utility utility-sub-type=network.mojom.NetworkService\n419 400 broker|type=broker\n420 400 __a-b|type=__a-b.c");
+}
+
+fun testTreeATreeBelowAPidNotInTheTable() {
+    eqs(saidList(sl.tree(table(), 412, entries(), noInts(), 0)), "413 412 main|orphan");
+}
+
+fun testTreeATreeBelowALeaf() {
+    eqs(saidList(sl.tree(table(), 219, entries(), noInts(), 0)), "219 218 main|git status");
+}
+
+fun testTreeATreeBelowAWrapper() {
+    eqs(saidList(sl.tree(table(), 218, entries(), noInts(), 0)), "219 218 main|git status");
+}
+
+fun testTreeScalpelsOwnTree() {
+    eqs(saidList(sl.tree(table(), 500, entries(), noInts(), 0)), "500 1 window|Scalpel\n502 501 inspector|froglight");
+}
+
+fun testTreeTheOwnProcessInATreeLeftOutStays() {
+    eqs(saidList(sl.tree(table(), 200, entries(), ints([218]), 219)), "200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n204 200 extension host|type=utility utility-sub-type=node.mojom.NodeService\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n210 204 tsserver|Code Helper (Plugin)\n211 204 typings installer|typingsInstaller.js\n212 204 language server|jsonServerMain\n213 204 language server|eslintServerMain.js\n214 204 language server|cssServerMain\n215 204 extension host|extension.js\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  ");
+}
+
+fun testTreeTheOwnProcessNamedInExceptStays() {
+    eqs(saidList(sl.tree(table(), 200, entries(), ints([204, 219]), 219)), "200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  ");
+}
+
+fun testTreeTheOwnProcessStaysThoughAWrapper() {
+    eqs(saidList(sl.tree(table(), 200, entries(), noInts(), 218)), "200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n204 200 extension host|type=utility utility-sub-type=node.mojom.NodeService\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n210 204 tsserver|Code Helper (Plugin)\n211 204 typings installer|typingsInstaller.js\n212 204 language server|jsonServerMain\n213 204 language server|eslintServerMain.js\n214 204 language server|cssServerMain\n215 204 extension host|extension.js\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n218 200 sh|sh\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  ");
+}
+
+fun testTreeTheOwnProcessAndItsOwnStayBelowATreeLeftOut() {
+    eqs(saidList(sl.tree(table(), 1, entries(), ints([500]), 500)), "1 0 main|launchd\n200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n204 200 extension host|type=utility utility-sub-type=node.mojom.NodeService\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n210 204 tsserver|Code Helper (Plugin)\n211 204 typings installer|typingsInstaller.js\n212 204 language server|jsonServerMain\n213 204 language server|eslintServerMain.js\n214 204 language server|cssServerMain\n215 204 extension host|extension.js\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  \n300 1 main|app\n301 300 extension host|node/extensionHostProcess.js inspect=9230\n302 300 window|froglight\n303 300 window|FrogLight\n304 300 utility|mod.js\n305 300 utility|unbound-electron.js utility-child.cjs\n306 300 launcher|scalpel.cjs\n307 306 window|froglight\n308 302 window|froglight\n311 300 view host|froglight\n312 300 window|Scalpel\n309 300 view host|froglight\n310 302 inspector|froglight\n500 1 window|Scalpel\n502 501 inspector|froglight\n400 1 main|chrome\n401 400 zygote|type=zygote\n402 401 renderer|type=renderer\n403 400 gpu|type=gpu-process\n404 400 agent host|type=utility utility-sub-type=storage.mojom.StorageService\n405 400 renderer2|type=renderer2\n406 400 gpu|type=gpu-process-x\n407 400 crashpad|chrome_crashpad_handler\n410 400 fish|fish\n411 400 conhost.exe 0xffffffff|conhost.exe 0xffffffff\n414 400 zshrc-thing|zshrc-thing\n417 416 y|y\n418 400 network|type=utility utility-sub-type=network.mojom.NetworkService\n419 400 broker|type=broker\n420 400 __a-b|type=__a-b.c");
+}
+
+fun testTreeTheOwnProcessBelowAnotherTreeAddsNothing() {
+    eqs(saidList(sl.tree(table(), 200, entries(), ints([204]), 500)), "200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  ");
+}
+
+fun testTreeTheOwnProcessAsTheRoot() {
+    eqs(saidList(sl.tree(table(), 500, entries(), ints([500]), 500)), "500 1 window|Scalpel\n502 501 inspector|froglight");
+}
+
+fun testTreeTheOwnProcessBelowAWrapperLeftOut() {
+    eqs(saidList(sl.tree(table(), 500, entries(), ints([501]), 502)), "500 1 window|Scalpel\n502 501 inspector|froglight");
+}
+
+fun testTreeTheOwnProcessNotInTheTable() {
+    eqs(saidList(sl.tree(table(), 200, entries(), ints([204]), 777)), "200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n205 200 shared process|type=utility utility-sub-type=node.mojom.NodeService\n206 200 pty host|type=utility utility-sub-type=node.mojom.NodeService\n207 200 file watcher|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility thingMain|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  ");
+}
+
+fun testTreeWithoutEnvironmentsSaysVSCodesUtilitiesAsUtilities() {
+    eqs(saidList(sl.tree(table(), 200, noVariables(), noInts(), 0)), "200 100 main|Electron\n201 200 gpu|type=gpu-process\n202 200 network|type=utility utility-sub-type=network.mojom.NetworkService\n203 200 renderer|type=renderer\n204 200 extension host|type=utility utility-sub-type=node.mojom.NodeService\n205 200 utility|type=utility utility-sub-type=node.mojom.NodeService\n206 200 utility|type=utility utility-sub-type=node.mojom.NodeService\n207 200 utility|type=utility utility-sub-type=node.mojom.NodeService\n208 200 utility|type=utility utility-sub-type=node.mojom.NodeService\n209 200 utility|type=utility utility-sub-type=audio.mojom.AudioService\n210 204 tsserver|Code Helper (Plugin)\n211 204 typings installer|typingsInstaller.js\n212 204 language server|jsonServerMain\n213 204 language server|eslintServerMain.js\n214 204 language server|cssServerMain\n215 204 extension host|extension.js\n216 200 crashpad|chrome_crashpad_handler\n217 200 zygote|type=zygote\n219 218 git status|git status\n221 220 x.js|inspect-brk=9229 --nolazy\n222 200 python3|python3\n223 200 tool|tool\n224 200 c x|c x\n225 200 padded  |padded  ");
+}
+
+fun testPickedProcessesFromSeveralTrees() {
+    eqs(saidList(sl.picked(table(), ints([203, 219, 999, 204, 210, 302, 401, 402, 309, 310, 500, 502]), entries())), "203 200 renderer|type=renderer\n204 200 extension host|type=utility utility-sub-type=node.mojom.NodeService\n210 204 tsserver|Code Helper (Plugin)\n219 218 main|git status\n302 300 window|froglight\n309 300 view host|froglight\n310 302 inspector|froglight\n500 1 window|Scalpel\n502 501 inspector|froglight\n401 400 zygote|type=zygote\n402 401 renderer|type=renderer");
+}
+
+fun testPickedProcessesTopWhenNoAncestorIsPicked() {
+    eqs(saidList(sl.picked(table(), ints([219, 413, 1]), entries())), "1 0 main|launchd\n219 218 main|git status\n413 412 main|orphan");
+}
+
+fun testNothingPicked() {
+    eqs(saidList(sl.picked(table(), noInts(), entries())), "");
+}
+
+fun testRoleOfEachCommand() {
+    eqs(sl.roleOf("", false, ""), "other");
+    eqs(sl.roleOf("", true, ""), "main");
+    eqs(sl.roleOf("   ", false, ""), "   ");
+    eqs(sl.roleOf("   ", true, ""), "main");
+    eqs(sl.roleOf("x", false, ""), "x");
+    eqs(sl.roleOf("x", true, ""), "main");
+    eqs(sl.roleOf("/usr/bin/app", false, ""), "app");
+    eqs(sl.roleOf("/usr/bin/app", true, ""), "main");
+    eqs(sl.roleOf("/usr/bin/app --flag", false, ""), "app");
+    eqs(sl.roleOf("/usr/bin/app --flag", true, ""), "main");
+    eqs(sl.roleOf("/usr/bin/app -f", false, ""), "app");
+    eqs(sl.roleOf("/usr/bin/app -f", true, ""), "main");
+    eqs(sl.roleOf("/usr/bin/app -", false, ""), "app -");
+    eqs(sl.roleOf("/usr/bin/app -", true, ""), "main");
+    eqs(sl.roleOf("/usr/bin/app --", false, ""), "app --");
+    eqs(sl.roleOf("/usr/bin/app --", true, ""), "main");
+    eqs(sl.roleOf("/usr/bin/app ---x", false, ""), "app ---x");
+    eqs(sl.roleOf("/usr/bin/app ---x", true, ""), "main");
+    eqs(sl.roleOf("/usr/bin/app\t-x", false, ""), "app");
+    eqs(sl.roleOf("/usr/bin/app\t-x", true, ""), "main");
+    eqs(sl.roleOf("froglight", false, ""), "window");
+    eqs(sl.roleOf("froglight", true, ""), "window");
+    eqs(sl.roleOf("FROGLIGHT", false, ""), "window");
+    eqs(sl.roleOf("FROGLIGHT", true, ""), "window");
+    eqs(sl.roleOf("FrogLight --x", false, ""), "window");
+    eqs(sl.roleOf("FrogLight --x", true, ""), "window");
+    eqs(sl.roleOf("/x/froglight", false, ""), "window");
+    eqs(sl.roleOf("/x/froglight", true, ""), "window");
+    eqs(sl.roleOf("/x/froglightd", false, ""), "froglightd");
+    eqs(sl.roleOf("/x/froglightd", true, ""), "main");
+    eqs(sl.roleOf("froglight\tx", false, ""), "window");
+    eqs(sl.roleOf("froglight\tx", true, ""), "window");
+    eqs(sl.roleOf("a froglight", false, ""), "a froglight");
+    eqs(sl.roleOf("a froglight", true, ""), "main");
+    eqs(sl.roleOf("a/froglight x", false, ""), "window");
+    eqs(sl.roleOf("a/froglight x", true, ""), "window");
+    eqs(sl.roleOf("/x/fro glight", false, ""), "fro glight");
+    eqs(sl.roleOf("/x/fro glight", true, ""), "main");
+    eqs(sl.roleOf("node scalpel.cjs", false, ""), "launcher");
+    eqs(sl.roleOf("node scalpel.cjs", true, ""), "launcher");
+    eqs(sl.roleOf("node\tscalpel.cjs", false, ""), "launcher");
+    eqs(sl.roleOf("node\tscalpel.cjs", true, ""), "launcher");
+    eqs(sl.roleOf("scalpel.cjs", false, ""), "launcher");
+    eqs(sl.roleOf("scalpel.cjs", true, ""), "launcher");
+    eqs(sl.roleOf("xscalpel.cjs", false, ""), "xscalpel.cjs");
+    eqs(sl.roleOf("xscalpel.cjs", true, ""), "main");
+    eqs(sl.roleOf("node /t/scalpel.cjs --menu", false, ""), "launcher");
+    eqs(sl.roleOf("node /t/scalpel.cjs --menu", true, ""), "launcher");
+    eqs(sl.roleOf("node /t/scalpel.cjsx", false, ""), "scalpel.cjsx");
+    eqs(sl.roleOf("node /t/scalpel.cjsx", true, ""), "main");
+    eqs(sl.roleOf("node /t/scalpel.cjs\n", false, ""), "launcher");
+    eqs(sl.roleOf("node /t/scalpel.cjs\n", true, ""), "launcher");
+    eqs(sl.roleOf("node /x/unbound-electron.js", false, ""), "main");
+    eqs(sl.roleOf("node /x/unbound-electron.js", true, ""), "main");
+    eqs(sl.roleOf("unbound-electron.js", false, ""), "main");
+    eqs(sl.roleOf("unbound-electron.js", true, ""), "main");
+    eqs(sl.roleOf("node unbound-electron.js", false, ""), "node unbound-electron.js");
+    eqs(sl.roleOf("node unbound-electron.js", true, ""), "main");
+    eqs(sl.roleOf("node /x/unbound-electron.jsx", false, ""), "unbound-electron.jsx");
+    eqs(sl.roleOf("node /x/unbound-electron.jsx", true, ""), "main");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", false, ""), "utility");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", false, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", true, ""), "utility");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/unbound-electron.js /x/utility-child.cjs m.js", true, "a/"), "utility ");
+    eqs(sl.roleOf("x --type=renderer", false, ""), "renderer");
+    eqs(sl.roleOf("x --type=renderer", true, ""), "renderer");
+    eqs(sl.roleOf("x --type=rendererx", false, ""), "rendererx");
+    eqs(sl.roleOf("x --type=rendererx", true, ""), "rendererx");
+    eqs(sl.roleOf("x --type=renderer-x", false, ""), "renderer");
+    eqs(sl.roleOf("x --type=renderer-x", true, ""), "renderer");
+    eqs(sl.roleOf("x --type=renderer.x", false, ""), "renderer");
+    eqs(sl.roleOf("x --type=renderer.x", true, ""), "renderer");
+    eqs(sl.roleOf("x --type=gpu-process", false, ""), "gpu");
+    eqs(sl.roleOf("x --type=gpu-process", true, ""), "gpu");
+    eqs(sl.roleOf("x --type=gpu-process_x", false, ""), "gpu-process_x");
+    eqs(sl.roleOf("x --type=gpu-process_x", true, ""), "gpu-process_x");
+    eqs(sl.roleOf("x --type=gpu-process=1", false, ""), "gpu");
+    eqs(sl.roleOf("x --type=gpu-process=1", true, ""), "gpu");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", false, ""), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", false, "vs/workbench/api/node/extensionHostProcess"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", false, "vs/platform/agentHost/node/agentHostMain"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", false, "vs/some/thingMain"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", false, "thing"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", false, "a/"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", true, ""), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", true, "vs/workbench/api/node/extensionHostProcess"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", true, "vs/platform/agentHost/node/agentHostMain"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", true, "vs/some/thingMain"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", true, "thing"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService", true, "a/"), "network");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", false, ""), "x");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", false, "vs/workbench/api/node/extensionHostProcess"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", false, "vs/platform/agentHost/node/agentHostMain"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", false, "vs/some/thingMain"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", false, "thing"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", false, "a/"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", true, ""), "main");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", true, "vs/workbench/api/node/extensionHostProcess"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", true, "vs/platform/agentHost/node/agentHostMain"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", true, "vs/some/thingMain"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", true, "thing"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=network.mojom.NetworkService2", true, "a/"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", false, ""), "x");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", false, "vs/workbench/api/node/extensionHostProcess"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", false, "vs/platform/agentHost/node/agentHostMain"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", false, "vs/some/thingMain"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", false, "thing"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", false, "a/"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", true, ""), "main");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", true, "vs/workbench/api/node/extensionHostProcess"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", true, "vs/platform/agentHost/node/agentHostMain"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", true, "vs/some/thingMain"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", true, "thing"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=networkXmojom.NetworkService", true, "a/"), "main");
+    eqs(sl.roleOf("node /x/tsserver.js", false, ""), "tsserver");
+    eqs(sl.roleOf("node /x/tsserver.js", true, ""), "tsserver");
+    eqs(sl.roleOf("node \\x\\tsserver.js", false, ""), "tsserver");
+    eqs(sl.roleOf("node \\x\\tsserver.js", true, ""), "tsserver");
+    eqs(sl.roleOf("node tsserver.js", false, ""), "node tsserver.js");
+    eqs(sl.roleOf("node tsserver.js", true, ""), "main");
+    eqs(sl.roleOf("node /x/tsserver.jsx", false, ""), "tsserver.jsx");
+    eqs(sl.roleOf("node /x/tsserver.jsx", true, ""), "main");
+    eqs(sl.roleOf("node /x/tsserver.js.map", false, ""), "tsserver");
+    eqs(sl.roleOf("node /x/tsserver.js.map", true, ""), "tsserver");
+    eqs(sl.roleOf("node /x/typingsInstaller.js --x", false, ""), "typings installer");
+    eqs(sl.roleOf("node /x/typingsInstaller.js --x", true, ""), "typings installer");
+    eqs(sl.roleOf("node /x/typingsInstaller.js2", false, ""), "typingsInstaller.js2");
+    eqs(sl.roleOf("node /x/typingsInstaller.js2", true, ""), "main");
+    eqs(sl.roleOf("node x.js --node-ipc", false, ""), "language server");
+    eqs(sl.roleOf("node x.js --node-ipc", true, ""), "language server");
+    eqs(sl.roleOf("node x.js --node-ipcx", false, ""), "node x.js");
+    eqs(sl.roleOf("node x.js --node-ipcx", true, ""), "main");
+    eqs(sl.roleOf("node x.js --node-ipc=3", false, ""), "language server");
+    eqs(sl.roleOf("node x.js --node-ipc=3", true, ""), "language server");
+    eqs(sl.roleOf("ServerMain --stdio", false, ""), "language server");
+    eqs(sl.roleOf("ServerMain --stdio", true, ""), "language server");
+    eqs(sl.roleOf("xServerMain.js --stdio", false, ""), "language server");
+    eqs(sl.roleOf("xServerMain.js --stdio", true, ""), "language server");
+    eqs(sl.roleOf("ServerMain.js\t--stdio", false, ""), "language server");
+    eqs(sl.roleOf("ServerMain.js\t--stdio", true, ""), "language server");
+    eqs(sl.roleOf("ServerMain.jsx --stdio", false, ""), "ServerMain.jsx");
+    eqs(sl.roleOf("ServerMain.jsx --stdio", true, ""), "main");
+    eqs(sl.roleOf("ServerMain --stdiox", false, ""), "ServerMain");
+    eqs(sl.roleOf("ServerMain --stdiox", true, ""), "main");
+    eqs(sl.roleOf("ServerMain --stdio-x", false, ""), "language server");
+    eqs(sl.roleOf("ServerMain --stdio-x", true, ""), "language server");
+    eqs(sl.roleOf("ServerMain --a\n --stdio", false, ""), "ServerMain");
+    eqs(sl.roleOf("ServerMain --a\n --stdio", true, ""), "main");
+    eqs(sl.roleOf("ServerMain\n--stdio", false, ""), "language server");
+    eqs(sl.roleOf("ServerMain\n--stdio", true, ""), "language server");
+    eqs(sl.roleOf("ServerMain.js\n--stdio", false, ""), "language server");
+    eqs(sl.roleOf("ServerMain.js\n--stdio", true, ""), "language server");
+    eqs(sl.roleOf("ServerMain --stdio", false, ""), "language server");
+    eqs(sl.roleOf("ServerMain --stdio", true, ""), "language server");
+    eqs(sl.roleOf("ServerMain --stdio ", false, ""), "language server");
+    eqs(sl.roleOf("ServerMain --stdio ", true, ""), "language server");
+    eqs(sl.roleOf("ServerMain x y --stdio", false, ""), "ServerMain x y");
+    eqs(sl.roleOf("ServerMain x y --stdio", true, ""), "main");
+    eqs(sl.roleOf("ServerMain.js --x ServerMain --stdio", false, ""), "language server");
+    eqs(sl.roleOf("ServerMain.js --x ServerMain --stdio", true, ""), "language server");
+    eqs(sl.roleOf("ServerMain --x --stdioy --stdio", false, ""), "language server");
+    eqs(sl.roleOf("ServerMain --x --stdioy --stdio", true, ""), "language server");
+    eqs(sl.roleOf("x --type=utility", false, ""), "utility");
+    eqs(sl.roleOf("x --type=utility", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("x --type=utility", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("x --type=utility", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("x --type=utility", false, "thing"), "utility thing");
+    eqs(sl.roleOf("x --type=utility", false, "a/"), "utility ");
+    eqs(sl.roleOf("x --type=utility", true, ""), "utility");
+    eqs(sl.roleOf("x --type=utility", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("x --type=utility", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("x --type=utility", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("x --type=utility", true, "thing"), "utility thing");
+    eqs(sl.roleOf("x --type=utility", true, "a/"), "utility ");
+    eqs(sl.roleOf("x --type=utilityx", false, ""), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", false, "vs/workbench/api/node/extensionHostProcess"), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", false, "vs/platform/agentHost/node/agentHostMain"), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", false, "vs/some/thingMain"), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", false, "thing"), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", false, "a/"), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", true, ""), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", true, "vs/workbench/api/node/extensionHostProcess"), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", true, "vs/platform/agentHost/node/agentHostMain"), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", true, "vs/some/thingMain"), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", true, "thing"), "utilityx");
+    eqs(sl.roleOf("x --type=utilityx", true, "a/"), "utilityx");
+    eqs(sl.roleOf("x --type=utility-x", false, ""), "utility");
+    eqs(sl.roleOf("x --type=utility-x", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("x --type=utility-x", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("x --type=utility-x", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("x --type=utility-x", false, "thing"), "utility thing");
+    eqs(sl.roleOf("x --type=utility-x", false, "a/"), "utility ");
+    eqs(sl.roleOf("x --type=utility-x", true, ""), "utility");
+    eqs(sl.roleOf("x --type=utility-x", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("x --type=utility-x", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("x --type=utility-x", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("x --type=utility-x", true, "thing"), "utility thing");
+    eqs(sl.roleOf("x --type=utility-x", true, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs", false, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs", false, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs", true, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs", true, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", false, ""), "utility-child.cjsx");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", false, "vs/workbench/api/node/extensionHostProcess"), "utility-child.cjsx");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", false, "vs/platform/agentHost/node/agentHostMain"), "utility-child.cjsx");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", false, "vs/some/thingMain"), "utility-child.cjsx");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", false, "thing"), "utility-child.cjsx");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", false, "a/"), "utility-child.cjsx");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", true, ""), "main");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", true, "vs/workbench/api/node/extensionHostProcess"), "main");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", true, "vs/platform/agentHost/node/agentHostMain"), "main");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", true, "vs/some/thingMain"), "main");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", true, "thing"), "main");
+    eqs(sl.roleOf("node /x/utility-child.cjsx", true, "a/"), "main");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", false, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", false, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", true, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs.map m", true, "a/"), "utility ");
+    eqs(sl.roleOf("Code Helper (Plugin)", false, ""), "extension host");
+    eqs(sl.roleOf("Code Helper (Plugin)", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("Code Helper (Plugin)", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("Code Helper (Plugin)", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("Code Helper (Plugin)", false, "thing"), "utility thing");
+    eqs(sl.roleOf("Code Helper (Plugin)", false, "a/"), "utility ");
+    eqs(sl.roleOf("Code Helper (Plugin)", true, ""), "extension host");
+    eqs(sl.roleOf("Code Helper (Plugin)", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("Code Helper (Plugin)", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("Code Helper (Plugin)", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("Code Helper (Plugin)", true, "thing"), "utility thing");
+    eqs(sl.roleOf("Code Helper (Plugin)", true, "a/"), "utility ");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", false, ""), "extension host");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", false, "thing"), "utility thing");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", false, "a/"), "utility ");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", true, ""), "extension host");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", true, "thing"), "utility thing");
+    eqs(sl.roleOf("Code Helper (Plugin) /x/y.js", true, "a/"), "utility ");
+    eqs(sl.roleOf("Code Helper (plugin)", false, ""), "Code Helper (plugin)");
+    eqs(sl.roleOf("Code Helper (plugin)", true, ""), "main");
+    eqs(sl.roleOf("x --type=zygote", false, ""), "zygote");
+    eqs(sl.roleOf("x --type=zygote", true, ""), "zygote");
+    eqs(sl.roleOf("x --type=", false, ""), "x");
+    eqs(sl.roleOf("x --type=", true, ""), "main");
+    eqs(sl.roleOf("x --type= --type=a", false, ""), "a");
+    eqs(sl.roleOf("x --type= --type=a", true, ""), "a");
+    eqs(sl.roleOf("x --type=__a-b.c", false, ""), "__a-b");
+    eqs(sl.roleOf("x --type=__a-b.c", true, ""), "__a-b");
+    eqs(sl.roleOf("x --type==a", false, ""), "x");
+    eqs(sl.roleOf("x --type==a", true, ""), "main");
+    eqs(sl.roleOf("x ---type=a", false, ""), "a");
+    eqs(sl.roleOf("x ---type=a", true, ""), "a");
+    eqs(sl.roleOf("x --typex=a", false, ""), "x");
+    eqs(sl.roleOf("x --typex=a", true, ""), "main");
+    eqs(sl.roleOf("/x/chrome_crashpad_handler --database=/y", false, ""), "crashpad");
+    eqs(sl.roleOf("/x/chrome_crashpad_handler --database=/y", true, ""), "crashpad");
+    eqs(sl.roleOf("crashpad_handler", false, ""), "crashpad");
+    eqs(sl.roleOf("crashpad_handler", true, ""), "crashpad");
+    eqs(sl.roleOf("/x/crashpad --x", false, ""), "crashpad");
+    eqs(sl.roleOf("/x/crashpad --x", true, ""), "main");
+    eqs(sl.roleOf("C:\\a\\b.exe /c x", false, ""), "c x");
+    eqs(sl.roleOf("C:\\a\\b.exe /c x", true, ""), "main");
+    eqs(sl.roleOf("/a/b/", false, ""), "other");
+    eqs(sl.roleOf("/a/b/", true, ""), "main");
+    eqs(sl.roleOf("/a/b/ --x", false, ""), "other");
+    eqs(sl.roleOf("/a/b/ --x", true, ""), "main");
+    eqs(sl.roleOf(" -x", false, ""), "other");
+    eqs(sl.roleOf(" -x", true, ""), "main");
+    eqs(sl.roleOf("a -1", false, ""), "a");
+    eqs(sl.roleOf("a -1", true, ""), "main");
+    eqs(sl.roleOf("a --1", false, ""), "a");
+    eqs(sl.roleOf("a --1", true, ""), "main");
+    eqs(sl.roleOf("a -x", false, ""), "a");
+    eqs(sl.roleOf("a -x", true, ""), "main");
+    eqs(sl.roleOf("a　-x", false, ""), "a");
+    eqs(sl.roleOf("a　-x", true, ""), "main");
+    eqs(sl.roleOf("a﻿-x", false, ""), "a");
+    eqs(sl.roleOf("a﻿-x", true, ""), "main");
+    eqs(sl.roleOf("a-x", false, ""), "a-x");
+    eqs(sl.roleOf("a-x", true, ""), "main");
+    eqs(sl.roleOf("a-x", false, ""), "a");
+    eqs(sl.roleOf("a-x", true, ""), "main");
+    eqs(sl.roleOf("/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false, ""), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    eqs(sl.roleOf("/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true, ""), "main");
+    eqs(sl.roleOf("/x/ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé --y", false, ""), "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé");
+    eqs(sl.roleOf("/x/ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé --y", true, ""), "main");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", false, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", false, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", true, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs a/b/c/d.js x", true, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", false, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", false, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", true, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs\t/m.js", true, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", false, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", false, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", true, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs m.js", true, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", false, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", false, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", true, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs  ", true, "a/"), "utility ");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", false, ""), "utility");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", false, "a/"), "utility ");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", true, ""), "utility");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node utility-child.cjs　a//b", true, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", false, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", false, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", true, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs utility-child.cjs a/b", true, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", false, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", false, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", false, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", false, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", false, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", false, "a/"), "utility ");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", true, ""), "utility");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", true, "vs/workbench/api/node/extensionHostProcess"), "extension host");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", true, "vs/platform/agentHost/node/agentHostMain"), "agent host");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", true, "vs/some/thingMain"), "utility thingMain");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", true, "thing"), "utility thing");
+    eqs(sl.roleOf("node /x/utility-child.cjs.x y/z", true, "a/"), "utility ");
+    eqs(sl.roleOf("x --type=a --type=b", false, ""), "a");
+    eqs(sl.roleOf("x --type=a --type=b", true, ""), "a");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", false, ""), "x");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", false, "vs/workbench/api/node/extensionHostProcess"), "x");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", false, "vs/platform/agentHost/node/agentHostMain"), "x");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", false, "vs/some/thingMain"), "x");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", false, "thing"), "x");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", false, "a/"), "x");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", true, ""), "main");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", true, "vs/workbench/api/node/extensionHostProcess"), "main");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", true, "vs/platform/agentHost/node/agentHostMain"), "main");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", true, "vs/some/thingMain"), "main");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", true, "thing"), "main");
+    eqs(sl.roleOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x", true, "a/"), "main");
+    eqs(sl.roleOf("x ---type=x", false, ""), "x");
+    eqs(sl.roleOf("x ---type=x", true, ""), "x");
+    eqs(sl.roleOf("x --type==x", false, ""), "x");
+    eqs(sl.roleOf("x --type==x", true, ""), "main");
+    eqs(sl.roleOf("x --typeX=1", false, ""), "x");
+    eqs(sl.roleOf("x --typeX=1", true, ""), "main");
+    eqs(sl.roleOf("x --type=a--type=b", false, ""), "a--type");
+    eqs(sl.roleOf("x --type=a--type=b", true, ""), "a--type");
+    eqs(sl.roleOf("froglight --view-out", false, ""), "view host");
+    eqs(sl.roleOf("froglight --view-out", true, ""), "view host");
+    eqs(sl.roleOf("froglight --view-outx", false, ""), "window");
+    eqs(sl.roleOf("froglight --view-outx", true, ""), "window");
+    eqs(sl.roleOf("froglight --view-out=/x", false, ""), "view host");
+    eqs(sl.roleOf("froglight --view-out=/x", true, ""), "view host");
+    eqs(sl.roleOf("froglight\t--view-out\t/x", false, ""), "view host");
+    eqs(sl.roleOf("froglight\t--view-out\t/x", true, ""), "view host");
+    eqs(sl.roleOf("froglight --x--view-out", false, ""), "window");
+    eqs(sl.roleOf("froglight --x--view-out", true, ""), "window");
+    eqs(sl.roleOf("froglight --inspector-window=1", false, ""), "inspector");
+    eqs(sl.roleOf("froglight --inspector-window=1", true, ""), "inspector");
+    eqs(sl.roleOf("froglight --view-out /s --inspector-window", false, ""), "inspector");
+    eqs(sl.roleOf("froglight --view-out /s --inspector-window", true, ""), "inspector");
+    eqs(sl.roleOf("/x/froglight --app-name Scalpel", false, ""), "window");
+    eqs(sl.roleOf("/x/froglight --app-name Scalpel", true, ""), "window");
+    eqs(sl.roleOf("/x/froglight --app-name", false, ""), "window");
+    eqs(sl.roleOf("/x/froglight --app-name", true, ""), "window");
+    eqs(sl.roleOf("/x/froglight --app-name  My App", false, ""), "window");
+    eqs(sl.roleOf("/x/froglight --app-name  My App", true, ""), "window");
+    eqs(sl.roleOf("/x/froglight --app-name=Scal --app-name Other", false, ""), "window");
+    eqs(sl.roleOf("/x/froglight --app-name=Scal --app-name Other", true, ""), "window");
+    eqs(sl.roleOf("/x/froglight --app-name= --app-name Other", false, ""), "window");
+    eqs(sl.roleOf("/x/froglight --app-name= --app-name Other", true, ""), "window");
+    eqs(sl.roleOf("/x/froglight x--app-name Y", false, ""), "window");
+    eqs(sl.roleOf("/x/froglight x--app-name Y", true, ""), "window");
+    eqs(sl.roleOf("node /x/a.js --app-name X", false, ""), "a.js");
+    eqs(sl.roleOf("node /x/a.js --app-name X", true, ""), "main");
+    eqs(sl.roleOf("/x/FrogLight --app-name nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn", false, ""), "window");
+    eqs(sl.roleOf("/x/FrogLight --app-name nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn", true, ""), "window");
+    eqs(sl.roleOf("froglight --app-name Z", false, ""), "window");
+    eqs(sl.roleOf("froglight --app-name Z", true, ""), "window");
+    eqs(sl.roleOf("C:\\x\\froglight.exe", false, ""), "window");
+    eqs(sl.roleOf("C:\\x\\froglight.exe", true, ""), "window");
+    eqs(sl.roleOf("\"C:\\x\\froglight.exe\" --site x", false, ""), "window");
+    eqs(sl.roleOf("\"C:\\x\\froglight.exe\" --site x", true, ""), "window");
+    eqs(sl.roleOf("\"C:\\x\\froglight\" --x", false, ""), "window");
+    eqs(sl.roleOf("\"C:\\x\\froglight\" --x", true, ""), "window");
+    eqs(sl.roleOf("C:\\x\\froglight.exe\"", false, ""), "window");
+    eqs(sl.roleOf("C:\\x\\froglight.exe\"", true, ""), "window");
+    eqs(sl.roleOf("C:\\x\\froglight.exex", false, ""), "C:\\x\\froglight.exex");
+    eqs(sl.roleOf("C:\\x\\froglight.exex", true, ""), "main");
+    eqs(sl.roleOf("C:\\x\\froglight.ex", false, ""), "C:\\x\\froglight.ex");
+    eqs(sl.roleOf("C:\\x\\froglight.ex", true, ""), "main");
+    eqs(sl.roleOf("C:\\x\\froglight.exe --type=renderer", false, ""), "window");
+    eqs(sl.roleOf("C:\\x\\froglight.exe --type=renderer", true, ""), "window");
+    eqs(sl.roleOf("C:\\x\\froglight.exe --inspector-window", false, ""), "inspector");
+    eqs(sl.roleOf("C:\\x\\froglight.exe --inspector-window", true, ""), "inspector");
+    eqs(sl.roleOf("C:\\x\\froglight.exe.exe", false, ""), "C:\\x\\froglight.exe.exe");
+    eqs(sl.roleOf("C:\\x\\froglight.exe.exe", true, ""), "main");
+    eqs(sl.roleOf("\"froglight\"", false, ""), "window");
+    eqs(sl.roleOf("\"froglight\"", true, ""), "window");
+    eqs(sl.roleOf("x\"froglight", false, ""), "window");
+    eqs(sl.roleOf("x\"froglight", true, ""), "window");
+    eqs(sl.roleOf("froglight\"\"", false, ""), "froglight\"\"");
+    eqs(sl.roleOf("froglight\"\"", true, ""), "main");
+    eqs(sl.roleOf("x --inspect=", false, ""), "x");
+    eqs(sl.roleOf("x --inspect=", true, ""), "main");
+    eqs(sl.roleOf("x --inspect-brk= --inspect=9", false, ""), "x");
+    eqs(sl.roleOf("x --inspect-brk= --inspect=9", true, ""), "main");
+    eqs(sl.roleOf("x --nolazy", false, ""), "x");
+    eqs(sl.roleOf("x --nolazy", true, ""), "main");
+    eqs(sl.roleOf("x --nolazyx", false, ""), "x");
+    eqs(sl.roleOf("x --nolazyx", true, ""), "main");
+    eqs(sl.roleOf("x --type=a --nolazy", false, ""), "a");
+    eqs(sl.roleOf("x --type=a --nolazy", true, ""), "a");
+    eqs(sl.roleOf("x--type=y", false, ""), "y");
+    eqs(sl.roleOf("x--type=y", true, ""), "y");
+    eqs(sl.roleOf("x --utility-sub-type=a b", false, ""), "x");
+    eqs(sl.roleOf("x --utility-sub-type=a b", false, "vs/workbench/api/node/extensionHostProcess"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=a b", false, "vs/platform/agentHost/node/agentHostMain"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=a b", false, "vs/some/thingMain"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=a b", false, "thing"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=a b", false, "a/"), "x");
+    eqs(sl.roleOf("x --utility-sub-type=a b", true, ""), "main");
+    eqs(sl.roleOf("x --utility-sub-type=a b", true, "vs/workbench/api/node/extensionHostProcess"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=a b", true, "vs/platform/agentHost/node/agentHostMain"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=a b", true, "vs/some/thingMain"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=a b", true, "thing"), "main");
+    eqs(sl.roleOf("x --utility-sub-type=a b", true, "a/"), "main");
+}
+
+fun testLabelOfEachCommand() {
+    eqs(sl.labelOf(""), "");
+    eqs(sl.labelOf("   "), "   ");
+    eqs(sl.labelOf("x"), "x");
+    eqs(sl.labelOf("/usr/bin/app"), "app");
+    eqs(sl.labelOf("/usr/bin/app --flag"), "app");
+    eqs(sl.labelOf("/usr/bin/app -f"), "app");
+    eqs(sl.labelOf("/usr/bin/app -"), "app -");
+    eqs(sl.labelOf("/usr/bin/app --"), "app --");
+    eqs(sl.labelOf("/usr/bin/app ---x"), "app ---x");
+    eqs(sl.labelOf("/usr/bin/app\t-x"), "app");
+    eqs(sl.labelOf("froglight"), "froglight");
+    eqs(sl.labelOf("FROGLIGHT"), "FROGLIGHT");
+    eqs(sl.labelOf("FrogLight --x"), "FrogLight");
+    eqs(sl.labelOf("/x/froglight"), "froglight");
+    eqs(sl.labelOf("/x/froglightd"), "froglightd");
+    eqs(sl.labelOf("froglight\tx"), "froglight\tx");
+    eqs(sl.labelOf("a froglight"), "a froglight");
+    eqs(sl.labelOf("a/froglight x"), "froglight x");
+    eqs(sl.labelOf("/x/fro glight"), "fro glight");
+    eqs(sl.labelOf("node scalpel.cjs"), "node scalpel.cjs");
+    eqs(sl.labelOf("node\tscalpel.cjs"), "node\tscalpel.cjs");
+    eqs(sl.labelOf("scalpel.cjs"), "scalpel.cjs");
+    eqs(sl.labelOf("xscalpel.cjs"), "xscalpel.cjs");
+    eqs(sl.labelOf("node /t/scalpel.cjs --menu"), "scalpel.cjs");
+    eqs(sl.labelOf("node /t/scalpel.cjsx"), "scalpel.cjsx");
+    eqs(sl.labelOf("node /t/scalpel.cjs\n"), "scalpel.cjs\n");
+    eqs(sl.labelOf("node /x/unbound-electron.js"), "unbound-electron.js");
+    eqs(sl.labelOf("unbound-electron.js"), "unbound-electron.js");
+    eqs(sl.labelOf("node unbound-electron.js"), "node unbound-electron.js");
+    eqs(sl.labelOf("node /x/unbound-electron.jsx"), "unbound-electron.jsx");
+    eqs(sl.labelOf("node /x/unbound-electron.js /x/utility-child.cjs m.js"), "m.js");
+    eqs(sl.labelOf("x --type=renderer"), "type=renderer");
+    eqs(sl.labelOf("x --type=rendererx"), "type=rendererx");
+    eqs(sl.labelOf("x --type=renderer-x"), "type=renderer-x");
+    eqs(sl.labelOf("x --type=renderer.x"), "type=renderer.x");
+    eqs(sl.labelOf("x --type=gpu-process"), "type=gpu-process");
+    eqs(sl.labelOf("x --type=gpu-process_x"), "type=gpu-process_x");
+    eqs(sl.labelOf("x --type=gpu-process=1"), "type=gpu-process=1");
+    eqs(sl.labelOf("x --utility-sub-type=network.mojom.NetworkService"), "utility-sub-type=network.mojom.NetworkService");
+    eqs(sl.labelOf("x --utility-sub-type=network.mojom.NetworkService2"), "utility-sub-type=network.mojom.NetworkService2");
+    eqs(sl.labelOf("x --utility-sub-type=networkXmojom.NetworkService"), "utility-sub-type=networkXmojom.NetworkService");
+    eqs(sl.labelOf("node /x/tsserver.js"), "tsserver.js");
+    eqs(sl.labelOf("node \\x\\tsserver.js"), "node \\x\\tsserver.js");
+    eqs(sl.labelOf("node tsserver.js"), "node tsserver.js");
+    eqs(sl.labelOf("node /x/tsserver.jsx"), "tsserver.jsx");
+    eqs(sl.labelOf("node /x/tsserver.js.map"), "tsserver.js.map");
+    eqs(sl.labelOf("node /x/typingsInstaller.js --x"), "typingsInstaller.js");
+    eqs(sl.labelOf("node /x/typingsInstaller.js2"), "typingsInstaller.js2");
+    eqs(sl.labelOf("node x.js --node-ipc"), "node x.js");
+    eqs(sl.labelOf("node x.js --node-ipcx"), "node x.js");
+    eqs(sl.labelOf("node x.js --node-ipc=3"), "node x.js");
+    eqs(sl.labelOf("ServerMain --stdio"), "ServerMain");
+    eqs(sl.labelOf("xServerMain.js --stdio"), "xServerMain.js");
+    eqs(sl.labelOf("ServerMain.js\t--stdio"), "ServerMain.js");
+    eqs(sl.labelOf("ServerMain.jsx --stdio"), "ServerMain.jsx");
+    eqs(sl.labelOf("ServerMain --stdiox"), "ServerMain");
+    eqs(sl.labelOf("ServerMain --stdio-x"), "ServerMain");
+    eqs(sl.labelOf("ServerMain --a\n --stdio"), "ServerMain");
+    eqs(sl.labelOf("ServerMain\n--stdio"), "ServerMain");
+    eqs(sl.labelOf("ServerMain.js\n--stdio"), "ServerMain.js");
+    eqs(sl.labelOf("ServerMain --stdio"), "ServerMain");
+    eqs(sl.labelOf("ServerMain --stdio "), "ServerMain");
+    eqs(sl.labelOf("ServerMain x y --stdio"), "ServerMain x y");
+    eqs(sl.labelOf("ServerMain.js --x ServerMain --stdio"), "ServerMain.js");
+    eqs(sl.labelOf("ServerMain --x --stdioy --stdio"), "ServerMain");
+    eqs(sl.labelOf("x --type=utility"), "type=utility");
+    eqs(sl.labelOf("x --type=utilityx"), "type=utilityx");
+    eqs(sl.labelOf("x --type=utility-x"), "type=utility-x");
+    eqs(sl.labelOf("node /x/utility-child.cjs"), "utility-child.cjs");
+    eqs(sl.labelOf("node /x/utility-child.cjsx"), "utility-child.cjsx");
+    eqs(sl.labelOf("node /x/utility-child.cjs.map m"), "utility-child.cjs.map m");
+    eqs(sl.labelOf("Code Helper (Plugin)"), "Code Helper (Plugin)");
+    eqs(sl.labelOf("Code Helper (Plugin) /x/y.js"), "y.js");
+    eqs(sl.labelOf("Code Helper (plugin)"), "Code Helper (plugin)");
+    eqs(sl.labelOf("x --type=zygote"), "type=zygote");
+    eqs(sl.labelOf("x --type="), "x");
+    eqs(sl.labelOf("x --type= --type=a"), "type=a");
+    eqs(sl.labelOf("x --type=__a-b.c"), "type=__a-b.c");
+    eqs(sl.labelOf("x --type==a"), "type==a");
+    eqs(sl.labelOf("x ---type=a"), "type=a");
+    eqs(sl.labelOf("x --typex=a"), "x");
+    eqs(sl.labelOf("/x/chrome_crashpad_handler --database=/y"), "chrome_crashpad_handler");
+    eqs(sl.labelOf("crashpad_handler"), "crashpad_handler");
+    eqs(sl.labelOf("/x/crashpad --x"), "crashpad");
+    eqs(sl.labelOf("C:\\a\\b.exe /c x"), "c x");
+    eqs(sl.labelOf("/a/b/"), "");
+    eqs(sl.labelOf("/a/b/ --x"), "");
+    eqs(sl.labelOf(" -x"), "");
+    eqs(sl.labelOf("a -1"), "a");
+    eqs(sl.labelOf("a --1"), "a");
+    eqs(sl.labelOf("a -x"), "a");
+    eqs(sl.labelOf("a　-x"), "a");
+    eqs(sl.labelOf("a﻿-x"), "a");
+    eqs(sl.labelOf("a-x"), "a-x");
+    eqs(sl.labelOf("a-x"), "a");
+    eqs(sl.labelOf("/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    eqs(sl.labelOf("/x/ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé --y"), "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé");
+    eqs(sl.labelOf("node /x/utility-child.cjs a/b/c/d.js x"), "c/d.js");
+    eqs(sl.labelOf("node /x/utility-child.cjs\t/m.js"), "/m.js");
+    eqs(sl.labelOf("node /x/utility-child.cjs m.js"), "m.js");
+    eqs(sl.labelOf("node /x/utility-child.cjs  "), "utility-child.cjs  ");
+    eqs(sl.labelOf("node utility-child.cjs　a//b"), "/b");
+    eqs(sl.labelOf("node /x/utility-child.cjs utility-child.cjs a/b"), "utility-child.cjs");
+    eqs(sl.labelOf("node /x/utility-child.cjs.x y/z"), "z");
+    eqs(sl.labelOf("x --type=a --type=b"), "type=a type=b");
+    eqs(sl.labelOf("x --inspect-brk=1 --inspect=2 --inspect-brk --utility-sub-type=x"), "inspect-brk=1 inspect=2 utility-sub-type=x");
+    eqs(sl.labelOf("x ---type=x"), "type=x");
+    eqs(sl.labelOf("x --type==x"), "type==x");
+    eqs(sl.labelOf("x --typeX=1"), "x");
+    eqs(sl.labelOf("x --type=a--type=b"), "type=a--type=b");
+    eqs(sl.labelOf("froglight --view-out"), "froglight");
+    eqs(sl.labelOf("froglight --view-outx"), "froglight");
+    eqs(sl.labelOf("froglight --view-out=/x"), "froglight");
+    eqs(sl.labelOf("froglight\t--view-out\t/x"), "froglight");
+    eqs(sl.labelOf("froglight --x--view-out"), "froglight");
+    eqs(sl.labelOf("froglight --inspector-window=1"), "froglight");
+    eqs(sl.labelOf("froglight --view-out /s --inspector-window"), "froglight");
+    eqs(sl.labelOf("/x/froglight --app-name Scalpel"), "Scalpel");
+    eqs(sl.labelOf("/x/froglight --app-name"), "froglight");
+    eqs(sl.labelOf("/x/froglight --app-name  My App"), "My");
+    eqs(sl.labelOf("/x/froglight --app-name=Scal --app-name Other"), "Scal");
+    eqs(sl.labelOf("/x/froglight --app-name= --app-name Other"), "Other");
+    eqs(sl.labelOf("/x/froglight x--app-name Y"), "froglight x--app-name Y");
+    eqs(sl.labelOf("node /x/a.js --app-name X"), "a.js");
+    eqs(sl.labelOf("/x/FrogLight --app-name nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"), "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn");
+    eqs(sl.labelOf("froglight --app-name Z"), "Z");
+    eqs(sl.labelOf("C:\\x\\froglight.exe"), "froglight");
+    eqs(sl.labelOf("\"C:\\x\\froglight.exe\" --site x"), "froglight");
+    eqs(sl.labelOf("\"C:\\x\\froglight\" --x"), "froglight");
+    eqs(sl.labelOf("C:\\x\\froglight.exe\""), "froglight");
+    eqs(sl.labelOf("C:\\x\\froglight.exex"), "C:\\x\\froglight.exex");
+    eqs(sl.labelOf("C:\\x\\froglight.ex"), "C:\\x\\froglight.ex");
+    eqs(sl.labelOf("C:\\x\\froglight.exe --type=renderer"), "type=renderer");
+    eqs(sl.labelOf("C:\\x\\froglight.exe --inspector-window"), "froglight");
+    eqs(sl.labelOf("C:\\x\\froglight.exe.exe"), "C:\\x\\froglight.exe.exe");
+    eqs(sl.labelOf("\"froglight\""), "froglight");
+    eqs(sl.labelOf("x\"froglight"), "froglight");
+    eqs(sl.labelOf("froglight\"\""), "froglight\"\"");
+    eqs(sl.labelOf("x --inspect="), "x");
+    eqs(sl.labelOf("x --inspect-brk= --inspect=9"), "inspect=9");
+    eqs(sl.labelOf("x --nolazy"), "--nolazy");
+    eqs(sl.labelOf("x --nolazyx"), "--nolazy");
+    eqs(sl.labelOf("x --type=a --nolazy"), "type=a --nolazy");
+    eqs(sl.labelOf("x--type=y"), "type=y");
+    eqs(sl.labelOf("x --utility-sub-type=a b"), "utility-sub-type=a");
+    eqs(sl.labelOf("/sbin/launchd"), "launchd");
+    eqs(sl.labelOf("/bin/zsh -l"), "zsh");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/MacOS/Electron"), "Electron");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (GPU).app/Contents/MacOS/Code Helper (GPU) --type=gpu-process --user-data-dir=/Users/me/Library/Application Support/Code --gpu-preferences=WAAAAAAAAAAgAAAEAAAAAAAAAAAAAAAAAABgAAEAAAA4AAAAAAAAAAAAAAAEAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA== --shared-files --seatbelt-client=31"), "type=gpu-process");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=network --user-data-dir=/Users/me/Library/Application Support/Code --shared-files"), "type=utility utility-sub-type=network.mojom.NetworkService");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer) --type=renderer --user-data-dir=/Users/me/Library/Application Support/Code --standard-schemes=vscode-webview,vscode-file --enable-sandbox --app-path=/Applications/Visual Studio Code.app/Contents/Resources/app --enable-blink-features=HighlightAPI --renderer-client-id=4 --time-ticks-at-unix-epoch=-1733400000000000 --vscode-window-config=vscode:abc"), "type=renderer");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --inspect-port=0 --user-data-dir=/Users/me/Library/Application Support/Code"), "type=utility utility-sub-type=node.mojom.NodeService");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none"), "type=utility utility-sub-type=node.mojom.NodeService");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --lang=en-US --service-sandbox-type=none --pty"), "type=utility utility-sub-type=node.mojom.NodeService");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --watcher"), "type=utility utility-sub-type=node.mojom.NodeService");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=node.mojom.NodeService --other"), "type=utility utility-sub-type=node.mojom.NodeService");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=utility --utility-sub-type=audio.mojom.AudioService --lang=en-US --service-sandbox-type=audio"), "type=utility utility-sub-type=audio.mojom.AudioService");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) --max-old-space-size=3072 /Users/me/.vscode/extensions/node_modules/typescript/lib/tsserver.js --serverMode partialSemantic --useInferredProjectPerProjectRoot --disableAutomaticTypingAcquisition"), "Code Helper (Plugin)");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Applications/Visual Studio Code.app/Contents/Resources/app/extensions/node_modules/typescript/lib/typingsInstaller.js --globalTypingsCacheLocation /Users/me/Library/Caches/typescript/5.7"), "typingsInstaller.js");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Applications/Visual Studio Code.app/Contents/Resources/app/extensions/json-language-features/server/dist/node/jsonServerMain --node-ipc --clientProcessId=204"), "jsonServerMain");
+    eqs(sl.labelOf("/usr/local/bin/node /Users/me/.vscode/extensions/dbaeumer.vscode-eslint/server/out/eslintServerMain.js --stdio"), "eslintServerMain.js");
+    eqs(sl.labelOf("/opt/bin/cssServerMain --max-old-space-size=100 --stdio"), "cssServerMain");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin) /Users/me/.vscode/extensions/ms-python.python/out/client/extension.js"), "extension.js");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Electron Framework.framework/Helpers/chrome_crashpad_handler --monitor-self-annotation=ptype=crashpad-handler --database=/Users/me/Library/Application Support/Code/Crashpad --url=appcenter://code"), "chrome_crashpad_handler");
+    eqs(sl.labelOf("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper --type=zygote --no-zygote-sandbox"), "type=zygote");
+    eqs(sl.labelOf("/bin/sh -c git status"), "sh");
+    eqs(sl.labelOf("/usr/bin/git status --porcelain"), "git status");
+    eqs(sl.labelOf("/usr/bin/env NODE_OPTIONS=x node x.js"), "env NODE_OPTIONS=x node x.js");
+    eqs(sl.labelOf("node /Users/me/x.js --inspect-brk=9229 --nolazy"), "inspect-brk=9229 --nolazy");
+    eqs(sl.labelOf("/usr/bin/python3 -m http.server 8000"), "python3");
+    eqs(sl.labelOf("/opt/tool -x"), "tool");
+    eqs(sl.labelOf("C:\\Program Files\\Windows\\cmd.exe /c x"), "c x");
+    eqs(sl.labelOf("   /usr/bin/padded   --flag   "), "padded  ");
+    eqs(sl.labelOf("node /home/me/lilyframe/native/unbound-electron/bin/unbound-electron.js /home/me/app"), "app");
+    eqs(sl.labelOf("node /home/me/lilyframe/native/unbound-electron/lib/utility-child.cjs /home/me/app/out/vs/workbench/api/node/extensionHostProcess.js --inspect=9230"), "node/extensionHostProcess.js inspect=9230");
+    eqs(sl.labelOf("/home/me/lilyframe/target/release/froglight --electron ws://127.0.0.1:9000/x --app"), "froglight");
+    eqs(sl.labelOf("/home/me/Apps/FrogLight\t--site /x"), "FrogLight");
+    eqs(sl.labelOf("node /home/me/lilyframe/native/unbound-electron/lib/utility-child.cjs   mod.js"), "mod.js");
+    eqs(sl.labelOf("node /home/me/x/unbound-electron.js utility-child.cjs"), "unbound-electron.js utility-child.cjs");
+    eqs(sl.labelOf("node tools/scalpel.cjs --window"), "scalpel.cjs");
+    eqs(sl.labelOf("C:\\lilyframe\\target\\release\\froglight.exe --electron x"), "froglight");
+    eqs(sl.labelOf("froglight"), "froglight");
+    eqs(sl.labelOf("\"C:\\Users\\me\\lilyframe\\target\\release\\froglight.exe\" --site C:\\x --view-out \\\\.\\pipe\\view-3"), "froglight");
+    eqs(sl.labelOf("C:\\lilyframe\\FrogLight.EXE --app --app-name Scalpel"), "Scalpel");
+    eqs(sl.labelOf("/home/me/lilyframe/target/release/froglight --site /tmp/s --page index.html --electron ws://127.0.0.1:9000/x --electron-window 2 --size 800x600 --view-out /tmp/u/view-2.sock"), "froglight");
+    eqs(sl.labelOf("/home/me/lilyframe/target/release/froglight --inspector-window --size 900x700"), "froglight");
+    eqs(sl.labelOf("/home/me/lilyframe/target/release/froglight --site /home/me/v4/build --page scalpel.html --app --grant froglet-native --grant system --app-name Scalpel --icon /home/me/v4/icon.png"), "Scalpel");
+    eqs(sl.labelOf("/bin/sh -c froglight --inspector-window"), "sh");
+    eqs(sl.labelOf("froglight --inspector-window"), "froglight");
+    eqs(sl.labelOf("/opt/google/chrome/chrome"), "chrome");
+    eqs(sl.labelOf("/opt/google/chrome/chrome --type=zygote --no-zygote-sandbox"), "type=zygote");
+    eqs(sl.labelOf("/opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=407 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --lang=en-US --num-raster-threads=4 --renderer-client-id=7"), "type=renderer");
+    eqs(sl.labelOf("/opt/google/chrome/chrome --type=gpu-process --crashpad-handler-pid=407 --gpu-preferences=UAAAAAAAAAAgAAAEAAAAAAAAAAAAAAAAAABgAAEAAAA4AAAAAAAAAAAAAAAEAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= --shared-files"), "type=gpu-process");
+    eqs(sl.labelOf("/opt/google/chrome/chrome --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=service"), "type=utility utility-sub-type=storage.mojom.StorageService");
+    eqs(sl.labelOf("/opt/google/chrome/chrome --type=renderer2"), "type=renderer2");
+    eqs(sl.labelOf("/opt/google/chrome/chrome --type=gpu-process-x"), "type=gpu-process-x");
+    eqs(sl.labelOf("/opt/google/chrome/chrome_crashpad_handler --monitor-self --monitor-self-annotation=ptype=crashpad-handler"), "chrome_crashpad_handler");
+    eqs(sl.labelOf("/usr/bin/BASH -c x"), "BASH");
+    eqs(sl.labelOf("/usr/bin/sh"), "sh");
+    eqs(sl.labelOf("/usr/bin/fish -c x"), "fish");
+    eqs(sl.labelOf("conhost.exe 0xffffffff"), "conhost.exe 0xffffffff");
+    eqs(sl.labelOf("   "), "   ");
+    eqs(sl.labelOf("/usr/bin/orphan"), "orphan");
+    eqs(sl.labelOf("zshrc-thing --x"), "zshrc-thing");
+    eqs(sl.labelOf("ENV"), "ENV");
+    eqs(sl.labelOf("Env\tFOO=1 /usr/bin/y"), "y");
+    eqs(sl.labelOf("/usr/bin/y"), "y");
+    eqs(sl.labelOf("/opt/google/chrome/chrome --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US"), "type=utility utility-sub-type=network.mojom.NetworkService");
+    eqs(sl.labelOf("/opt/google/chrome/chrome --type=broker"), "type=broker");
+    eqs(sl.labelOf("/opt/google/chrome/chrome --type= --type=__a-b.c"), "type=__a-b.c");
+}
+
+fun testGroupOfEachCategory() {
+    eqs(sl.groupOf("App-Specific Tag 16"), "js");
+    eqs(sl.groupOf("V8 heap"), "js");
+    eqs(sl.groupOf("v8 heap"), "other");
+    eqs(sl.groupOf("App-Specific Tag 13"), "dom");
+    eqs(sl.groupOf("App-Specific Tag 14"), "native");
+    eqs(sl.groupOf("App-Specific Tag 15"), "native");
+    eqs(sl.groupOf("App-Specific Tag 12"), "other");
+    eqs(sl.groupOf("App-Specific Tag 160"), "other");
+    eqs(sl.groupOf("PartitionAlloc"), "native");
+    eqs(sl.groupOf("partitionalloc"), "other");
+    eqs(sl.groupOf("malloc heap"), "native");
+    eqs(sl.groupOf("malloc arena"), "native");
+    eqs(sl.groupOf("MALLOC_TINY"), "native");
+    eqs(sl.groupOf("MALLOC_SMALL"), "native");
+    eqs(sl.groupOf("Malloc"), "native");
+    eqs(sl.groupOf("xmalloc"), "other");
+    eqs(sl.groupOf("malloc"), "native");
+    eqs(sl.groupOf("mallo"), "other");
+    eqs(sl.groupOf("graphics (GPU driver)"), "graphics");
+    eqs(sl.groupOf("IOSurface"), "graphics");
+    eqs(sl.groupOf("IOAccelerator"), "graphics");
+    eqs(sl.groupOf("IOAccelerator (graphics)"), "graphics");
+    eqs(sl.groupOf("Owned physical footprint (unmapped) (graphics)"), "graphics");
+    eqs(sl.groupOf("CoreAnimation"), "graphics");
+    eqs(sl.groupOf("CG image"), "graphics");
+    eqs(sl.groupOf("CG raster data"), "graphics");
+    eqs(sl.groupOf("CGx"), "other");
+    eqs(sl.groupOf("cg image"), "other");
+    eqs(sl.groupOf("CoreGraphics"), "graphics");
+    eqs(sl.groupOf("CoreImage"), "graphics");
+    eqs(sl.groupOf("Image IO"), "graphics");
+    eqs(sl.groupOf("CoreUI image data"), "graphics");
+    eqs(sl.groupOf("ColorSync"), "graphics");
+    eqs(sl.groupOf("GPU dedicated memory"), "graphics");
+    eqs(sl.groupOf("GPU shared memory"), "graphics");
+    eqs(sl.groupOf("GPU dedicated memory x"), "other");
+    eqs(sl.groupOf("GPU memory"), "other");
+    eqs(sl.groupOf("Graphics"), "other");
+    eqs(sl.groupOf("__DATA"), "code");
+    eqs(sl.groupOf("__DATA_CONST"), "code");
+    eqs(sl.groupOf("__AUTH_CONST"), "code");
+    eqs(sl.groupOf("_DATA"), "other");
+    eqs(sl.groupOf("dyld private memory"), "code");
+    eqs(sl.groupOf("OS Alloc Once"), "code");
+    eqs(sl.groupOf("Kernel Alloc Once"), "code");
+    eqs(sl.groupOf("OS Alloc Once x"), "other");
+    eqs(sl.groupOf("library data"), "code");
+    eqs(sl.groupOf("library data x"), "other");
+    eqs(sl.groupOf("mapped file"), "files");
+    eqs(sl.groupOf("mapped files"), "other");
+    eqs(sl.groupOf("Stack"), "stacks");
+    eqs(sl.groupOf("Stack Guard"), "stacks");
+    eqs(sl.groupOf("stack"), "other");
+    eqs(sl.groupOf("page table"), "tables");
+    eqs(sl.groupOf("page tables"), "other");
+    eqs(sl.groupOf("physical footprint"), "other");
+    eqs(sl.groupOf("private memory"), "other");
+    eqs(sl.groupOf("anonymous"), "other");
+    eqs(sl.groupOf("shared memory"), "other");
+    eqs(sl.groupOf("anon: foo"), "other");
+    eqs(sl.groupOf("[heap]"), "other");
+    eqs(sl.groupOf(""), "other");
+    eqs(sl.groupOf("SQLite page cache"), "other");
+    eqs(sl.groupOf("Activity Tracing"), "other");
+    eqs(sl.groupOf("Foundation"), "other");
+    eqs(sl.groupOf("IOKit"), "other");
+    eqs(sl.groupOf("untagged (\"VM_ALLOCATE\")"), "other");
+    eqs(sl.groupOf("Performance tool data"), "other");
+    eqs(sl.groupOf("Memory Tag 255"), "other");
+}
+
+fun testGroupsAreV1sInV1sOrder() {
+    eqs(saidGroups(sl.GROUPS()), "js:JS heap,dom:DOM,native:native heap,graphics:graphics,code:code & data,files:mapped files,stacks:stacks,tables:page tables,other:other");
+}
+
+fun testGroupBytesSumsEachGroupsDirtyBytes() {
+    eqs(saidGroupBytes(sl.groupBytes(categories())), "js=3001,dom=4003,native=102030,graphics=404046,code=299019,files=49006,stacks=103003,tables=54004,other=1397092");
+    eqs(saidGroupBytes(sl.groupBytes(noCategories())), "js=0,dom=0,native=0,graphics=0,code=0,files=0,stacks=0,tables=0,other=0");
+}
+
+/// Every category of testGroupOfEachCategory, with bytes.
+fun categories(): List<s.Category> {
+    return [
+        s.Category(category: "App-Specific Tag 16", dirty: 1000, clean: 0, regions: 0),
+        s.Category(category: "V8 heap", dirty: 2001, clean: 3, regions: 1),
+        s.Category(category: "v8 heap", dirty: 3002, clean: 6, regions: 2),
+        s.Category(category: "App-Specific Tag 13", dirty: 4003, clean: 9, regions: 3),
+        s.Category(category: "App-Specific Tag 14", dirty: 5004, clean: 12, regions: 4),
+        s.Category(category: "App-Specific Tag 15", dirty: 6005, clean: 15, regions: 0),
+        s.Category(category: "App-Specific Tag 12", dirty: 7006, clean: 18, regions: 1),
+        s.Category(category: "App-Specific Tag 160", dirty: 8000, clean: 21, regions: 2),
+        s.Category(category: "PartitionAlloc", dirty: 9001, clean: 24, regions: 3),
+        s.Category(category: "partitionalloc", dirty: 10002, clean: 27, regions: 4),
+        s.Category(category: "malloc heap", dirty: 11003, clean: 30, regions: 0),
+        s.Category(category: "malloc arena", dirty: 12004, clean: 33, regions: 1),
+        s.Category(category: "MALLOC_TINY", dirty: 13005, clean: 36, regions: 2),
+        s.Category(category: "MALLOC_SMALL", dirty: 14006, clean: 39, regions: 3),
+        s.Category(category: "Malloc", dirty: 15000, clean: 42, regions: 4),
+        s.Category(category: "xmalloc", dirty: 16001, clean: 45, regions: 0),
+        s.Category(category: "malloc", dirty: 17002, clean: 48, regions: 1),
+        s.Category(category: "mallo", dirty: 18003, clean: 51, regions: 2),
+        s.Category(category: "graphics (GPU driver)", dirty: 19004, clean: 54, regions: 3),
+        s.Category(category: "IOSurface", dirty: 20005, clean: 57, regions: 4),
+        s.Category(category: "IOAccelerator", dirty: 21006, clean: 60, regions: 0),
+        s.Category(category: "IOAccelerator (graphics)", dirty: 22000, clean: 63, regions: 1),
+        s.Category(category: "Owned physical footprint (unmapped) (graphics)", dirty: 23001, clean: 66, regions: 2),
+        s.Category(category: "CoreAnimation", dirty: 24002, clean: 69, regions: 3),
+        s.Category(category: "CG image", dirty: 25003, clean: 72, regions: 4),
+        s.Category(category: "CG raster data", dirty: 26004, clean: 75, regions: 0),
+        s.Category(category: "CGx", dirty: 27005, clean: 78, regions: 1),
+        s.Category(category: "cg image", dirty: 28006, clean: 81, regions: 2),
+        s.Category(category: "CoreGraphics", dirty: 29000, clean: 84, regions: 3),
+        s.Category(category: "CoreImage", dirty: 30001, clean: 87, regions: 4),
+        s.Category(category: "Image IO", dirty: 31002, clean: 90, regions: 0),
+        s.Category(category: "CoreUI image data", dirty: 32003, clean: 93, regions: 1),
+        s.Category(category: "ColorSync", dirty: 33004, clean: 96, regions: 2),
+        s.Category(category: "GPU dedicated memory", dirty: 34005, clean: 99, regions: 3),
+        s.Category(category: "GPU shared memory", dirty: 35006, clean: 102, regions: 4),
+        s.Category(category: "GPU dedicated memory x", dirty: 36000, clean: 105, regions: 0),
+        s.Category(category: "GPU memory", dirty: 37001, clean: 108, regions: 1),
+        s.Category(category: "Graphics", dirty: 38002, clean: 111, regions: 2),
+        s.Category(category: "__DATA", dirty: 39003, clean: 114, regions: 3),
+        s.Category(category: "__DATA_CONST", dirty: 40004, clean: 117, regions: 4),
+        s.Category(category: "__AUTH_CONST", dirty: 41005, clean: 120, regions: 0),
+        s.Category(category: "_DATA", dirty: 42006, clean: 123, regions: 1),
+        s.Category(category: "dyld private memory", dirty: 43000, clean: 126, regions: 2),
+        s.Category(category: "OS Alloc Once", dirty: 44001, clean: 129, regions: 3),
+        s.Category(category: "Kernel Alloc Once", dirty: 45002, clean: 132, regions: 4),
+        s.Category(category: "OS Alloc Once x", dirty: 46003, clean: 135, regions: 0),
+        s.Category(category: "library data", dirty: 47004, clean: 138, regions: 1),
+        s.Category(category: "library data x", dirty: 48005, clean: 141, regions: 2),
+        s.Category(category: "mapped file", dirty: 49006, clean: 144, regions: 3),
+        s.Category(category: "mapped files", dirty: 50000, clean: 147, regions: 4),
+        s.Category(category: "Stack", dirty: 51001, clean: 150, regions: 0),
+        s.Category(category: "Stack Guard", dirty: 52002, clean: 153, regions: 1),
+        s.Category(category: "stack", dirty: 53003, clean: 156, regions: 2),
+        s.Category(category: "page table", dirty: 54004, clean: 159, regions: 3),
+        s.Category(category: "page tables", dirty: 55005, clean: 162, regions: 4),
+        s.Category(category: "physical footprint", dirty: 56006, clean: 165, regions: 0),
+        s.Category(category: "private memory", dirty: 57000, clean: 168, regions: 1),
+        s.Category(category: "anonymous", dirty: 58001, clean: 171, regions: 2),
+        s.Category(category: "shared memory", dirty: 59002, clean: 174, regions: 3),
+        s.Category(category: "anon: foo", dirty: 60003, clean: 177, regions: 4),
+        s.Category(category: "[heap]", dirty: 61004, clean: 180, regions: 0),
+        s.Category(category: "", dirty: 62005, clean: 183, regions: 1),
+        s.Category(category: "SQLite page cache", dirty: 63006, clean: 186, regions: 2),
+        s.Category(category: "Activity Tracing", dirty: 64000, clean: 189, regions: 3),
+        s.Category(category: "Foundation", dirty: 65001, clean: 192, regions: 4),
+        s.Category(category: "IOKit", dirty: 66002, clean: 195, regions: 0),
+        s.Category(category: "untagged (\"VM_ALLOCATE\")", dirty: 67003, clean: 198, regions: 1),
+        s.Category(category: "Performance tool data", dirty: 68004, clean: 201, regions: 2),
+        s.Category(category: "Memory Tag 255", dirty: 69005, clean: 204, regions: 3)
+    ];
+}
+
+/// Stats variables of several processes, one of another tree, one not a stats variable.
+fun statsVariables(): List<s.Variable> {
+    return [
+        s.Variable(pid: 204, name: "UNBOUND_ELECTRON_HEAP_STATS", value: "/tmp/heaps-a"),
+        s.Variable(pid: 204, name: "FROGLIGHT_STATS", value: "/tmp/heaps-a"),
+        s.Variable(pid: 203, name: "FROGLIGHT_STATS", value: "/tmp/frames-b"),
+        s.Variable(pid: 999, name: "UNBOUND_ELECTRON_HEAP_STATS", value: "/tmp/not-mine"),
+        s.Variable(pid: 205, name: "UNBOUND_ELECTRON_HEAP_STATS", value: "/tmp/heaps-c"),
+        s.Variable(pid: 205, name: "FROGLIGHT_STATS", value: "/tmp/frames-b"),
+        s.Variable(pid: 206, name: "HOME", value: "/tmp/home"),
+        s.Variable(pid: 207, name: "UNBOUND_ELECTRON_HEAP_STATS", value: "/tmp/heaps-a")
+    ];
+}
+
+fun testHeapFoldersOfNamesEachFolderOnce() {
+    eqs(saidTexts(sl.heapFoldersOf(statsVariables(), ints([204, 203, 205, 206, 207]))), "/tmp/heaps-a,/tmp/frames-b,/tmp/heaps-c");
+    eqs(sl.heapFolderOf(statsVariables(), ints([204, 203, 205, 206, 207])) ?? "(none)", "/tmp/heaps-a");
+    eqs(saidTexts(sl.heapFoldersOf(statsVariables(), ints([203]))), "/tmp/frames-b");
+    eqs(sl.heapFolderOf(statsVariables(), ints([203])) ?? "(none)", "/tmp/frames-b");
+    eqs(saidTexts(sl.heapFoldersOf(statsVariables(), ints([206]))), "");
+    eqs(sl.heapFolderOf(statsVariables(), ints([206])) ?? "(none)", "(none)");
+    eqs(saidTexts(sl.heapFoldersOf(statsVariables(), noInts())), "");
+    eqs(sl.heapFolderOf(statsVariables(), noInts()) ?? "(none)", "(none)");
+    eqs(saidTexts(sl.heapFoldersOf(statsVariables(), ints([999, 204]))), "/tmp/heaps-a,/tmp/not-mine");
+    eqs(sl.heapFolderOf(statsVariables(), ints([999, 204])) ?? "(none)", "/tmp/heaps-a");
+    eqs(saidTexts(sl.heapFoldersOf(statsVariables(), ints([205, 204]))), "/tmp/heaps-a,/tmp/heaps-c,/tmp/frames-b");
+    eqs(sl.heapFolderOf(statsVariables(), ints([205, 204])) ?? "(none)", "/tmp/heaps-a");
+}
+
+/// The files of a stats folder, in the order the folder listed them to v1 (std.system gives them by name).
+fun statsFiles(): Map<String, Json> {
+    const files: Map<String, Json> = {};
+    files["203-3.json"] = json.parse("{\"pid\":203,\"thread\":3,\"what\":\"worker\",\"at\":1733400000203,\"heap\":{\"total\":6000000,\"used\":3000000,\"physical\":3004096,\"malloced\":8192,\"external\":null,\"limit\":4345298944,\"contexts\":1},\"spaces\":[{\"name\":\"old_space\",\"size\":3000000,\"used\":1500000,\"physical\":3000000},{\"name\":\"new_large_object_space\",\"size\":0,\"used\":0,\"physical\":0},{\"name\":\"code_space\",\"size\":262144,\"used\":100000,\"physical\":262144}]}");
+    files["203-7.json"] = json.parse("{\"pid\":203,\"thread\":7,\"what\":\"/x/y/module.js\",\"at\":1733400000203,\"heap\":{\"total\":4000000,\"used\":2000000,\"physical\":2004096,\"malloced\":8192,\"external\":null,\"limit\":4345298944,\"contexts\":1},\"spaces\":[{\"name\":\"old_space\",\"size\":2000000,\"used\":1000000,\"physical\":2000000},{\"name\":\"new_large_object_space\",\"size\":0,\"used\":0,\"physical\":0},{\"name\":\"code_space\",\"size\":262144,\"used\":100000,\"physical\":262144}]}");
+    files["203-window.json"] = json.parse("{\"pid\":203,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"frames\":{\"presented\":120,\"skipped\":30}}");
+    files["204-0.json"] = json.parse("{\"pid\":204,\"thread\":0,\"what\":\"main\",\"at\":1733400000204,\"heap\":{\"total\":20000000,\"used\":10000000,\"physical\":10004096,\"malloced\":8192,\"external\":1024,\"limit\":4345298944,\"contexts\":1},\"spaces\":[{\"name\":\"old_space\",\"size\":10000000,\"used\":5000000,\"physical\":10000000},{\"name\":\"new_large_object_space\",\"size\":0,\"used\":0,\"physical\":0},{\"name\":\"code_space\",\"size\":262144,\"used\":100000,\"physical\":262144}]}");
+    files["204-1.json"] = json.parse("{\"pid\":204,\"thread\":1,\"what\":\"vs/workbench/api/node/extensionHostProcess\",\"at\":1733400000204,\"heap\":{\"total\":100000000,\"used\":50000000,\"physical\":50004096,\"malloced\":8192,\"external\":1024,\"limit\":4345298944,\"contexts\":1},\"spaces\":[{\"name\":\"old_space\",\"size\":50000000,\"used\":25000000,\"physical\":50000000},{\"name\":\"new_large_object_space\",\"size\":0,\"used\":0,\"physical\":0},{\"name\":\"code_space\",\"size\":262144,\"used\":100000,\"physical\":262144}]}");
+    files["204-window.json"] = json.parse("{\"pid\":204,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":{\"presented\":120,\"skipped\":30},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["205-2.json"] = json.parse("{\"pid\":205,\"thread\":2,\"what\":\"utility\",\"at\":1733400000205,\"heap\":{\"total\":10,\"used\":5,\"physical\":7.5,\"malloced\":1,\"limit\":2,\"contexts\":1},\"spaces\":[{\"name\":\"old_space\",\"size\":4000000,\"used\":2000000,\"physical\":4000000},{\"name\":\"new_large_object_space\",\"size\":0,\"used\":0,\"physical\":0},{\"name\":\"code_space\",\"size\":262144,\"used\":100000,\"physical\":262144}]}");
+    files["205-window.json"] = json.parse("{\"pid\":205,\"what\":\"electron\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":{\"presented\":120,\"skipped\":30},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["206-1.json"] = json.parse("{\"pid\":206,\"thread\":1,\"what\":\"bare\"}");
+    files["206-window.json"] = json.parse("{\"pid\":206,\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":{\"presented\":120,\"skipped\":30},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["207-.json"] = json.parse("{\"pid\":207,\"thread\":2,\"what\":\"no thread in the name\",\"at\":1733400000207,\"heap\":{\"total\":2,\"used\":1,\"physical\":4097,\"malloced\":8192,\"external\":null,\"limit\":4345298944,\"contexts\":1},\"spaces\":[{\"name\":\"old_space\",\"size\":1,\"used\":0,\"physical\":1},{\"name\":\"new_large_object_space\",\"size\":0,\"used\":0,\"physical\":0},{\"name\":\"code_space\",\"size\":262144,\"used\":100000,\"physical\":262144}]}");
+    files["207-1.json.tmp"] = json.parse("{\"pid\":207,\"thread\":1,\"what\":\"partial\",\"at\":1733400000207,\"heap\":{\"total\":2,\"used\":1,\"physical\":4097,\"malloced\":8192,\"external\":null,\"limit\":4345298944,\"contexts\":1},\"spaces\":[{\"name\":\"old_space\",\"size\":1,\"used\":0,\"physical\":1},{\"name\":\"new_large_object_space\",\"size\":0,\"used\":0,\"physical\":0},{\"name\":\"code_space\",\"size\":262144,\"used\":100000,\"physical\":262144}]}");
+    files["207-window.json"] = json.parse("{\"pid\":\"207\",\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":{\"presented\":120,\"skipped\":30},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["208-window.json"] = json.parse("{\"pid\":208.5,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":{\"presented\":120,\"skipped\":30},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["209-window.json"] = json.parse("{\"pid\":209,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["210-window.json"] = json.parse("{\"pid\":210,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":0,\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["211-window.json"] = json.parse("{\"pid\":211,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":\"yes\",\"interval\":{\"seconds\":0},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["212-window.json"] = json.parse("{\"pid\":212,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":\"wide\"},\"frames\":{},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"worlds\":\"none\"}}");
+    files["213-window.json"] = json.parse("{\"pid\":204,\"what\":\"froglight\",\"at\":1733400009999,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":{\"presented\":120,\"skipped\":30},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["214-window.json.partial"] = json.parse("{\"pid\":214,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":{\"presented\":120,\"skipped\":30},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["215-windows.json"] = json.parse("{\"pid\":215,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":{\"presented\":120,\"skipped\":30},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["9999-1.json"] = json.parse("{\"pid\":9999,\"thread\":1,\"what\":\"gone\",\"at\":1733400009999,\"heap\":{\"total\":2000000,\"used\":1000000,\"physical\":1004096,\"malloced\":8192,\"external\":null,\"limit\":4345298944,\"contexts\":1},\"spaces\":[{\"name\":\"old_space\",\"size\":1000000,\"used\":500000,\"physical\":1000000},{\"name\":\"new_large_object_space\",\"size\":0,\"used\":0,\"physical\":0},{\"name\":\"code_space\",\"size\":262144,\"used\":100000,\"physical\":262144}]}");
+    files["9999-window.json"] = json.parse("{\"pid\":9999,\"what\":\"froglight\",\"at\":1733400002000,\"started\":1733400000000,\"window\":{\"width\":1280,\"height\":800,\"scale\":2},\"frames\":{\"presented\":120,\"skipped\":30},\"interval\":{\"seconds\":2.003,\"presented\":118,\"skipped\":2,\"over_16_7\":3,\"over_33\":1,\"work_ms\":{\"count\":120,\"p50\":1.25,\"p90\":4.5,\"p99\":17.75,\"max\":40.5},\"gap_ms\":{\"count\":117,\"p50\":16.5,\"p90\":17,\"p99\":33.25,\"max\":50},\"stages_ms\":{\"input\":1.5,\"steps\":0,\"scripts\":120.25,\"view\":30.5,\"draw\":12,\"present\":3.75},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true},{\"frame\":60,\"at_s\":1.5,\"work\":17.75,\"events\":0,\"input\":0.5,\"steps\":0,\"scripts\":16.75,\"view\":0.25,\"draw\":0.25,\"present\":0,\"drawn\":false}]},\"slowest\":[{\"frame\":50,\"at_s\":1.25,\"work\":40.5,\"events\":2,\"input\":0.5,\"steps\":0,\"scripts\":39,\"view\":0.5,\"draw\":0.25,\"present\":0.25,\"drawn\":true}],\"gpu\":{\"layer_targets\":3,\"layer_target_bytes\":12582912,\"images\":7,\"image_bytes\":1048576,\"glyph_faces\":2,\"glyphs\":340},\"process\":{\"footprint\":104857600,\"resident\":157286400},\"js\":{\"engine\":\"v8\",\"at\":1733400001999,\"worlds\":[{\"world\":\"page\",\"label\":\"\",\"heap\":{\"total\":4194304,\"used\":2097152,\"physical\":4194304,\"malloced\":65536,\"external\":1024,\"limit\":4345298944,\"contexts\":1,\"detached\":0},\"code\":{\"code\":1000,\"bytecode\":2000,\"sources\":3000},\"spaces\":[{\"name\":\"old_space\",\"size\":100,\"used\":50,\"physical\":100}]},{\"world\":\"worker\",\"label\":\"indexer\",\"heap\":{\"used\":12345}},null,\"not a world\"]}}");
+    files["x-1.json"] = json.parse("{\"pid\":207,\"thread\":1,\"what\":\"misnamed\",\"at\":1733400000207,\"heap\":{\"total\":2,\"used\":1,\"physical\":4097,\"malloced\":8192,\"external\":null,\"limit\":4345298944,\"contexts\":1},\"spaces\":[{\"name\":\"old_space\",\"size\":1,\"used\":0,\"physical\":1},{\"name\":\"new_large_object_space\",\"size\":0,\"used\":0,\"physical\":0},{\"name\":\"code_space\",\"size\":262144,\"used\":100000,\"physical\":262144}]}");
+    return files;
+}
+
+fun testReadHeapsKeepsTheHeapFilesByPidThenThread() {
+    eqs(saidHeaps(sl.readHeaps(statsFiles())), "203 3 worker 1733400000203 6000000/3000000/3004096/8192/-/4345298944/1 [old_space:3000000/1500000/3000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]\n203 7 /x/y/module.js 1733400000203 4000000/2000000/2004096/8192/-/4345298944/1 [old_space:2000000/1000000/2000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]\n204 0 main 1733400000204 20000000/10000000/10004096/8192/1024/4345298944/1 [old_space:10000000/5000000/10000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]\n204 1 vs/workbench/api/node/extensionHostProcess 1733400000204 100000000/50000000/50004096/8192/1024/4345298944/1 [old_space:50000000/25000000/50000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]\n205 2 utility 1733400000205 10/5/0/1/-/2/1 [old_space:4000000/2000000/4000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]\n206 1 bare - 0/0/0/0/-/0/0 []\n9999 1 gone 1733400009999 2000000/1000000/1004096/8192/-/4345298944/1 [old_space:1000000/500000/1000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]");
+}
+
+fun testReadWindowsKeepsFrogLightsWindowFilesByPid() {
+    eqs(saidWindows(sl.readWindows(statsFiles())), "203 froglight 1733400002000 1733400000000 · size - · frames 120/30 · interval - · slowest [] · gpu - · process - · js -\n204 froglight 1733400002000 1733400000000 · size 1280x800@2 · frames 120/30 · interval 2.003 118/2 3/1 work 120/1.25/4.5/17.75/40.5 gap 117/16.5/17/33.25/50 stages 1.5/0/120.25/30.5/12/3.75 slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true;60@1.5:17.75:0:0.5/0/16.75/0.25/0.25/0:false] · slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true] · gpu 3/12582912/7/1048576/2/340 · process 104857600/157286400 · js v8 1733400001999 [page||4194304/2097152/4194304/65536/1024/4345298944/1/0|1000/2000/3000|old_space:100/50/100;worker|indexer|-/12345/-/-/-/-/-/-|-|]\n204 froglight 1733400009999 1733400000000 · size 1280x800@2 · frames 120/30 · interval 2.003 118/2 3/1 work 120/1.25/4.5/17.75/40.5 gap 117/16.5/17/33.25/50 stages 1.5/0/120.25/30.5/12/3.75 slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true;60@1.5:17.75:0:0.5/0/16.75/0.25/0.25/0:false] · slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true] · gpu 3/12582912/7/1048576/2/340 · process 104857600/157286400 · js v8 1733400001999 [page||4194304/2097152/4194304/65536/1024/4345298944/1/0|1000/2000/3000|old_space:100/50/100;worker|indexer|-/12345/-/-/-/-/-/-|-|]\n211 froglight 1733400002000 1733400000000 · size 1280x800@2 · frames -/- · interval 0 -/- -/- work - gap - stages - slowest [] · slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true] · gpu 3/12582912/7/1048576/2/340 · process 104857600/157286400 · js v8 1733400001999 [page||4194304/2097152/4194304/65536/1024/4345298944/1/0|1000/2000/3000|old_space:100/50/100;worker|indexer|-/12345/-/-/-/-/-/-|-|]\n212 froglight 1733400002000 1733400000000 · size -x-@- · frames -/- · interval 2.003 118/2 3/1 work 120/1.25/4.5/17.75/40.5 gap 117/16.5/17/33.25/50 stages 1.5/0/120.25/30.5/12/3.75 slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true;60@1.5:17.75:0:0.5/0/16.75/0.25/0.25/0:false] · slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true] · gpu 3/12582912/7/1048576/2/340 · process 104857600/157286400 · js - - []\n9999 froglight 1733400002000 1733400000000 · size 1280x800@2 · frames 120/30 · interval 2.003 118/2 3/1 work 120/1.25/4.5/17.75/40.5 gap 117/16.5/17/33.25/50 stages 1.5/0/120.25/30.5/12/3.75 slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true;60@1.5:17.75:0:0.5/0/16.75/0.25/0.25/0:false] · slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true] · gpu 3/12582912/7/1048576/2/340 · process 104857600/157286400 · js v8 1733400001999 [page||4194304/2097152/4194304/65536/1024/4345298944/1/0|1000/2000/3000|old_space:100/50/100;worker|indexer|-/12345/-/-/-/-/-/-|-|]");
+}
+
+/// Footprints of some of VS Code's processes, one of a process gone, one pid given twice (its last counts).
+fun footprints(): List<s.Footprint> {
+    const all = categories();
+    return [
+        s.Footprint(pid: 203, name: "Code Helper (Renderer)", categories: slice(all, 0, 20)),
+        s.Footprint(pid: 204, name: "Code Helper (Plugin)", categories: slice(all, 20, 45)),
+        s.Footprint(pid: 219, name: "git", categories: slice(all, 0, 0)),
+        s.Footprint(pid: 9999, name: "gone", categories: slice(all, 1, 3)),
+        s.Footprint(pid: 200, name: "Electron", categories: slice(all, 45, 69)),
+        s.Footprint(pid: 203, name: "Code Helper (Renderer)", categories: slice(all, 5, 9))
+    ];
+}
+
+fun testDissectKeepsTheProcessesReadAndTheirHeapsAndWindows() {
+    const sample = sl.dissect(sl.tree(table(), 200, entries(), noInts(), 0), footprints(), sl.readHeaps(statsFiles()), sl.readWindows(statsFiles()));
+    eqs(saidProcesses(sample), "200 main|Electron 1380075 js=0,dom=0,native=0,graphics=0,code=47004,files=49006,stacks=103003,tables=54004,other=1127058 [OS Alloc Once x:46003;library data:47004;library data x:48005;mapped file:49006;mapped files:50000;Stack:51001;Stack Guard:52002;stack:53003;page table:54004;page tables:55005;physical footprint:56006;private memory:57000;anonymous:58001;shared memory:59002;anon: foo:60003;[heap]:61004;:62005;SQLite page cache:63006;Activity Tracing:64000;Foundation:65001;IOKit:66002;untagged (\"VM_ALLOCATE\"):67003;Performance tool data:68004;Memory Tag 255:69005]\n203 renderer|type=renderer 30012 js=0,dom=0,native=15006,graphics=0,code=0,files=0,stacks=0,tables=0,other=15006 [App-Specific Tag 15:6005;App-Specific Tag 12:7006;App-Specific Tag 160:8000;PartitionAlloc:9001]\n204 extension host|type=utility utility-sub-type=node.mojom.NodeService 825072 js=0,dom=0,native=0,graphics=365037,code=252015,files=0,stacks=0,tables=0,other=208020 [IOAccelerator:21006;IOAccelerator (graphics):22000;Owned physical footprint (unmapped) (graphics):23001;CoreAnimation:24002;CG image:25003;CG raster data:26004;CGx:27005;cg image:28006;CoreGraphics:29000;CoreImage:30001;Image IO:31002;CoreUI image data:32003;ColorSync:33004;GPU dedicated memory:34005;GPU shared memory:35006;GPU dedicated memory x:36000;GPU memory:37001;Graphics:38002;__DATA:39003;__DATA_CONST:40004;__AUTH_CONST:41005;_DATA:42006;dyld private memory:43000;OS Alloc Once:44001;Kernel Alloc Once:45002]\n219 git status|git status 0 js=0,dom=0,native=0,graphics=0,code=0,files=0,stacks=0,tables=0,other=0 []");
+    eqs(saidHeaps(sample.heaps), "203 3 worker 1733400000203 6000000/3000000/3004096/8192/-/4345298944/1 [old_space:3000000/1500000/3000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]\n203 7 /x/y/module.js 1733400000203 4000000/2000000/2004096/8192/-/4345298944/1 [old_space:2000000/1000000/2000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]\n204 0 main 1733400000204 20000000/10000000/10004096/8192/1024/4345298944/1 [old_space:10000000/5000000/10000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]\n204 1 vs/workbench/api/node/extensionHostProcess 1733400000204 100000000/50000000/50004096/8192/1024/4345298944/1 [old_space:50000000/25000000/50000000;new_large_object_space:0/0/0;code_space:262144/100000/262144]");
+    eqs(saidWindows(sample.windows), "203 froglight 1733400002000 1733400000000 · size - · frames 120/30 · interval - · slowest [] · gpu - · process - · js -\n204 froglight 1733400002000 1733400000000 · size 1280x800@2 · frames 120/30 · interval 2.003 118/2 3/1 work 120/1.25/4.5/17.75/40.5 gap 117/16.5/17/33.25/50 stages 1.5/0/120.25/30.5/12/3.75 slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true;60@1.5:17.75:0:0.5/0/16.75/0.25/0.25/0:false] · slowest [50@1.25:40.5:2:0.5/0/39/0.5/0.25/0.25:true] · gpu 3/12582912/7/1048576/2/340 · process 104857600/157286400 · js v8 1733400001999 [page||4194304/2097152/4194304/65536/1024/4345298944/1/0|1000/2000/3000|old_space:100/50/100;worker|indexer|-/12345/-/-/-/-/-/-|-|]");
+    eqi(sample.windows.length, 2);
+}
+
+fun testDissectWithoutWindowsHasNone() {
+    const one: List<s.Footprint> = [s.Footprint(pid: 401, name: "chrome", categories: [s.Category(category: "V8 heap", dirty: 5, clean: 0, regions: 1)])];
+    const sample = sl.dissect(sl.tree(table(), 400, entries(), noInts(), 0), one, sl.readHeaps(statsFiles()), sl.readWindows(statsFiles()));
+    eqs(saidProcesses(sample), "401 zygote|type=zygote 5 js=5,dom=0,native=0,graphics=0,code=0,files=0,stacks=0,tables=0,other=0 [V8 heap:5]");
+    eqi(sample.heaps.length, 0);
+    eqi(sample.windows.length, 0);
+    assert(true, "v1 has no windows member");
+}
+
+// ---- What v4 does where v1 throws, loops, or reads a table's text (hand-written expectations). ----
+
+fun testAHeapFileThatIsNoObjectOrHasNoWholePidIsLeftOut() {
+    // (v1 keeps them, and its sort then throws on the first; dissect drops the others, as no process has their pid.)
+    const files: Map<String, Json> = {};
+    files["1-1.json"] = json.parse("null");
+    files["2-1.json"] = json.parse("[1, 2]");
+    files["3-1.json"] = json.parse("{\"pid\": \"3\", \"thread\": 1}");
+    files["4-1.json"] = json.parse("{\"pid\": 4.5, \"thread\": 1}");
+    files["5-1.json"] = json.parse("{\"pid\": 5, \"heap\": 7, \"spaces\": {\"name\": \"x\"}}");
+    files["6-1.json"] = json.parse("{\"pid\": 6.0, \"thread\": 1.5, \"what\": 9, \"spaces\": [{\"name\": 1, \"size\": 2.5}, 3]}");
+    eqs(saidHeaps(sl.readHeaps(files)), "5 - - - 0/0/0/0/-/0/0 []\n6 - - - 0/0/0/0/-/0/0 [:0/0/0]");
+    assert(sl.heapStatsOf(json.parse("12")) == null, "a number is no heap");
+}
+
+fun testHeapsWithoutAThreadGoLastOfTheirPidInTheirOrder() {
+    const files: Map<String, Json> = {};
+    files["7-2.json"] = json.parse("{\"pid\": 7, \"thread\": 2, \"what\": \"a\"}");
+    files["7-9.json"] = json.parse("{\"pid\": 7, \"what\": \"b\"}");
+    files["7-1.json"] = json.parse("{\"pid\": 7, \"thread\": 1, \"what\": \"c\"}");
+    files["3-1.json"] = json.parse("{\"pid\": 3, \"thread\": 1, \"what\": \"d\"}");
+    // (v1's comparator gave no order between a thread and none (NaN): its answer, d,a,b,c, was its sort's accident.
+    // v4's order is total: by pid, then thread, one without a thread last of its pid.)
+    const whats: List<String> = [];
+    for (h in sl.readHeaps(files)) { whats.add(tx(h.what)); }
+    eqs(joined(whats, ","), "d,c,a,b");
+    files["7-8.json"] = json.parse("{\"pid\": 7, \"what\": \"e\"}");
+    const again: List<String> = [];
+    for (h in sl.readHeaps(files)) { again.add(tx(h.what)); }
+    eqs(joined(again, ","), "d,c,a,b,e");
+}
+
+fun testAWindowFileThatIsNoObjectIsLeftOut() {
+    assert(sl.windowStatsOf(json.parse("null")) == null, "null");
+    assert(sl.windowStatsOf(json.parse("\"froglight\"")) == null, "a string");
+    assert(sl.windowStatsOf(json.parse("[{\"what\": \"froglight\", \"pid\": 1, \"frames\": {}}]")) == null, "an array");
+}
+
+fun testASlowFrameIsDrawnUnlessItSaysFalse() {
+    const w = sl.windowStatsOf(json.parse("{\"what\": \"froglight\", \"pid\": 1, \"frames\": true, \"slowest\": [5, null, {\"drawn\": \"false\"}, {\"drawn\": false, \"work\": \"3\"}, {\"drawn\": 0}]}"));
+    assert(w != null, "a window");
+    const window: s.WindowStats = w;
+    // (v1's frameRow: a number is a frame of which nothing is known; null is left out, where v1 throws.)
+    eqs(saidFrames(window.slowest), "[-@-:-:-:-/-/-/-/-/-:true;-@-:-:-:-/-/-/-/-/-:true;-@-:-:-:-/-/-/-/-/-:false;-@-:-:-:-/-/-/-/-/-:true]");
+    eqs(it(window.frames.presented), "-");
+}
+
+fun testALoopOfParentsEnds() {
+    // (v1's walk up the parents never ends for 603 alone: 601's parent is 602, 602's is 601; with 602 picked too it
+    // ends, at 602.)
+    const looped: List<s.Process> = [proc(601, 602, "/bin/a"), proc(602, 601, "/bin/b"), proc(603, 601, "/bin/c")];
+    eqs(saidList(sl.picked(looped, ints([603]), noVariables())), "603 601 main|c");
+    eqs(saidList(sl.picked(looped, ints([603, 602]), noVariables())), "602 601 b|b\n603 601 c|c");
+    eqs(saidList(sl.tree(looped, 601, noVariables(), noInts(), 0)), "601 602 a|a\n602 601 b|b\n603 601 c|c");
+    eqs(saidList(sl.tree(looped, 700, noVariables(), noInts(), 603)), "");
+}
+
+fun testAVSCodeModuleComesFromItsOwnProcessOnly() {
+    const vars: List<s.Variable> = [
+        s.Variable(pid: 2, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/platform/terminal/node/ptyHostMain"),
+        s.Variable(pid: 1, name: "VSCODE_ESM_ENTRYPOINT", value: ""),
+        s.Variable(pid: 1, name: "VSCODE_ESM_ENTRYPOINT", value: "vs/x/yMain")
+    ];
+    const rows: List<s.Process> = [proc(1, 0, "/x/Code Helper --type=utility"), proc(2, 1, "/x/Code Helper --type=utility")];
+    // (An empty value names no module, as v1's `(\S+)` needs a character: the next one does.)
+    eqs(saidList(sl.tree(rows, 1, vars, noInts(), 0)), "1 0 utility yMain|type=utility\n2 1 pty host|type=utility");
+}
+
+fun testAStatsFolderWithASpaceIsNamedWhole() {
+    // (v1 reads `ps -E`'s text, where the folder ends at its first space; std.system gives the value whole.)
+    const vars: List<s.Variable> = [s.Variable(pid: 1, name: "FROGLIGHT_STATS", value: "/Users/me/Library/Application Support/x"), s.Variable(pid: 1, name: "UNBOUND_ELECTRON_HEAP_STATS", value: "")];
+    eqs(saidTexts(sl.heapFoldersOf(vars, ints([1]))), "/Users/me/Library/Application Support/x");
+}
+
+fun testTheFootprintIsTheCategoriesDirtyBytes() {
+    eqi(sl.footprintOf(categories()), 2415204);
+    eqi(sl.footprintOf(noCategories()), 0);
+    const one: List<s.Category> = [s.Category(category: "physical footprint", dirty: 123456789, clean: 0, regions: 0)];
+    eqi(sl.footprintOf(one), 123456789);
+    eqs(saidGroupBytes(sl.groupBytes(one)), "js=0,dom=0,native=0,graphics=0,code=0,files=0,stacks=0,tables=0,other=123456789");
+}
+
+fun testAttachGivesEachProcessItsRatesAndTheSampleItsOwn() {
+    const one: List<s.Footprint> = [
+        s.Footprint(pid: 203, name: "r", categories: slice(categories(), 0, 2)),
+        s.Footprint(pid: 204, name: "p", categories: slice(categories(), 2, 3))
+    ];
+    const sample = sl.dissect(sl.tree(table(), 200, entries(), noInts(), 0), one, sl.readHeaps(statsFiles()), sl.readWindows(statsFiles()));
+    const before = hw.readingOf(1000, [hw.Counters(pid: 203, cpuNs: 0, threads: 4, diskRead: 0, diskWritten: 0, gpuNs: null)]);
+    const after = hw.readingOf(3000, [hw.Counters(pid: 203, cpuNs: 1000000000, threads: 5, diskRead: 4096, diskWritten: 0, gpuNs: null)]);
+    const machine = hw.MachineInfo(cpu: "CPU", cores: 8, performance: null, efficiency: null, memory: 17179869184, gpu: null, gpuCores: null);
+    const got = sl.attach(sample, hw.rates(before, after), machine);
+    eqi(got.processes.length, 2);
+    eqi(got.heaps.length, sample.heaps.length);
+    eqi(got.windows.length, sample.windows.length);
+    const r = got.processes[0].hardware;
+    assert(r != null, "203 was read twice");
+    const rates: hw.Hardware = r;
+    assert(rates.cpu == 0.5, "half a core");
+    eqi(rates.threads ?? -1, 5);
+    assert(got.processes[1].hardware == null, "204 was not read");
+    const mine = got.hardware;
+    assert(mine != null, "the sample's own");
+    const own: hw.SampleHardware = mine;
+    assert(own.seconds == 2.0, "two seconds");
+    eqs(tx(own.machine?.cpu), "CPU");
+    eqi(got.processes[0].footprint, sample.processes[0].footprint);
+}
+
+fun testAProcessWithNoCommandLineIsSaidByItsExecutableOrItsName() {
+    // (Windows refuses another user's command line: v1, reading ps, always had one.)
+    const rows: List<s.Process> = [
+        s.Process(pid: 2, ppid: 1, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "svchost.exe", executable: "C:\\Windows\\System32\\svchost.exe", command: "", privateWorkingSet: null),
+        s.Process(pid: 3, ppid: 2, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "System", executable: " ", command: "  ", privateWorkingSet: null),
+        s.Process(pid: 4, ppid: 3, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "", executable: "", command: "", privateWorkingSet: null),
+        s.Process(pid: 5, ppid: 3, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "child", executable: "/bin/child", command: "/bin/child --x", privateWorkingSet: null)
+    ];
+    eqs(saidRows(sl.rowsOf(rows)), "2 1 C:\\Windows\\System32\\svchost.exe\n3 2 [System]\n5 3 /bin/child --x");
+    // (What runs below them is in their tree.)
+    eqs(saidList(sl.tree(rows, 2, noVariables(), noInts(), 0)), "2 1 main|C:\\Windows\\System32\\svchost.exe\n3 2 [System]|[System]\n5 3 child|child");
+}
+
+/// Windows' command lines said as ps says one (scalpel-proc.cjs's windowsCommand, its tests' cases), so that a
+/// Chromium's, an Electron app's or VS Code's tree is told from its commands on Windows as elsewhere.
+fun testWindowsCommandsAreSaidAsPsSaysThem() {
+    eqs(sl.windowsCommand("\"C:\\Users\\a\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe\" --type=renderer --lang=fr", "", ""), "C:/Users/a/AppData/Local/Discord/app-1.0.9/Discord --type=renderer --lang=fr");
+    eqs(sl.windowsCommand("C:\\tools\\froglight.exe --site \"C:\\sites\\my site\" --page index.html", "", ""), "C:/tools/froglight --site C:/sites/my site --page index.html");
+    eqs(sl.windowsCommand("\\\\?\\C:\\Windows\\system32\\conhost.exe 0x4", "", ""), "C:/Windows/system32/conhost 0x4");
+    eqs(sl.windowsCommand("", "C:\\Program Files\\App\\App.exe", "App.exe"), "C:/Program Files/App/App");
+    eqs(sl.windowsCommand("", "", "System"), "System");
+    eqs(sl.windowsCommand("\"C:\\Program Files\\Microsoft VS Code\\Code.EXE\"  --type=utility", "", ""), "C:/Program Files/Microsoft VS Code/Code --type=utility");
+}
+
+/// A sample takes each process's private working set from the table (Windows'), and stays as it was where the table
+/// has none (macOS, Linux).
+fun testWithRamTakesThePrivateWorkingSets() {
+    const noHeaps: List<s.HeapStats> = [];
+    const noWindows: List<s.WindowStats> = [];
+    const noCategories: List<s.Category> = [];
+    const groups: Map<String, Int> = {};
+    const sample = s.Sample(processes: [
+        s.SampleProcess(pid: 1, role: "main", label: "a", footprint: 10, groups: groups, categories: noCategories, hardware: null, ram: null),
+        s.SampleProcess(pid: 2, role: "gpu", label: "b", footprint: 20, groups: groups, categories: noCategories, hardware: null, ram: null)
+    ], heaps: noHeaps, windows: noWindows, hardware: null);
+    const table = [proc(1, 0, "a") with { privateWorkingSet: 4096 }, proc(2, 1, "b")];
+    const got = sl.withRam(sample, table);
+    eqi(got.processes[0].ram ?? -1, 4096);
+    assert(got.processes[1].ram == null, "none said");
+    const none = sl.withRam(sample, [proc(1, 0, "a"), proc(2, 1, "b")]);
+    assert(none.processes[0].ram == null, "nothing on macOS");
+}

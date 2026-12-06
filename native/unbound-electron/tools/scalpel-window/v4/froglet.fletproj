@@ -1,2 +1,0 @@
-include std
-capability system "Scalpel shows the processes running on this machine and the memory each holds."

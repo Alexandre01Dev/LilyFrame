@@ -1,0 +1,1324 @@
+/// A sample as a tree, for Scalpel v4's model: a port of tools/scalpel-ui.cjs's parts "a sample as a tree, as spark
+/// shows one", "the same tree sized by what it takes of the machine beyond memory" and "how each measure went"
+/// (buildTree, measureTree, valueOf, partsOf, noteOf, heldBy, rootNote, flatten, bytesById, valuesById, opened,
+/// closed, openedAll, pointOf, seriesOf, sparkOf, spanText, trendOf, hardwareSummary), of the pieces of a tree's
+/// screen made from it (groupsOf, roleTable, a FrogLight window's brief) and of scalpel.cjs's summarize for one
+/// sample. Same names, same text; the words in the language of `dict` (i18n.flet's dictionary).
+///
+/// What differs from v1, for the native C backend:
+/// - a node's missing `note`, `group` and `pid` are "", "" and 0 (v1's undefined, which its view turns into '', null
+///   and null);
+/// - "by id" maps are maps of Floats; a history point's maps have no entry where v1 has null (history.flet);
+/// - the groups (scalpel.cjs's GROUPS, groupOf, nameOf) are declared here as well as in sampling.flet, which includes
+///   std.system and so cannot be part of a program that does not read the machine (the model's tests).
+import model.sample.{Sample, SampleProcess, HeapStats, HeapSpace, WindowStats, WindowInterval, WindowSize, WindowProcess, WindowJs, WorldHeap, SlowFrame, Percentiles, GroupDef};
+include model.hardware as hw;
+include model.history as sh;
+include i18n.i18n as i18n;
+import model.view.{Spark, Group, TableGroup, TableLine, RoleTable, SinceGroup, Since, FrameWindow};
+// (Records by their names: the C backend has no `alias.Record?`, only an imported `Record?`.)
+import model.hardware.{Hardware, MachineInfo, MeasureDef, SampleHardware};
+import model.history.{FramePoint, History, PidPoint, Point};
+
+// ---- Groups (scalpel.cjs). ----
+
+/// What a footprint category is part of, in the order the tables show them (sampling.flet's GROUPS).
+export fun GROUPS(): List<GroupDef> {
+    return [
+        GroupDef(key: "js", label: "JS heap"),
+        GroupDef(key: "dom", label: "DOM"),
+        GroupDef(key: "native", label: "native heap"),
+        GroupDef(key: "graphics", label: "graphics"),
+        GroupDef(key: "code", label: "code & data"),
+        GroupDef(key: "files", label: "mapped files"),
+        GroupDef(key: "stacks", label: "stacks"),
+        GroupDef(key: "tables", label: "page tables"),
+        GroupDef(key: "other", label: "other")
+    ];
+}
+
+/// The key of the group a footprint category is part of (scalpel.cjs's groupOf; sampling.flet's).
+export fun groupOf(category: String): String {
+    const c = category;
+    if (c == "App-Specific Tag 16" || c == "V8 heap") { return "js"; }
+    if (c == "App-Specific Tag 13") { return "dom"; }
+    if (c.toLower().startsWith("malloc") || c == "App-Specific Tag 14" || c == "App-Specific Tag 15" || c == "PartitionAlloc") {
+        return "native";
+    }
+    const graphics: List<String> = ["graphics", "IOSurface", "IOAccelerator", "CoreAnimation", "CoreGraphics", "CoreImage", "Image IO", "CoreUI", "ColorSync"];
+    for (word in graphics) {
+        if (c.contains(word)) { return "graphics"; }
+    }
+    if (c.startsWith("CG ") || c == "GPU dedicated memory" || c == "GPU shared memory" || c == "GPU memory (committed)") { return "graphics"; }
+    // (Windows' GPU memory a process references, others' shared allocations included: clean, so never counted.)
+    if (c.startsWith("GPU dedicated memory referenced") || c.startsWith("GPU shared memory referenced")) { return "graphics"; }
+    if (c.startsWith("__") || c.contains("dyld") || c == "OS Alloc Once" || c == "Kernel Alloc Once" || c == "library data") {
+        return "code";
+    }
+    if (c == "mapped file") { return "files"; }
+    if (c.startsWith("Stack")) { return "stacks"; }
+    if (c == "page table") { return "tables"; }
+    return "other";
+}
+
+/// What a category is, said: the VM tags Chromium and V8 give their pages by what puts them there (scalpel.cjs's
+/// nameOf).
+export fun nameOf(category: String): String {
+    if (category == "App-Specific Tag 16") { return "V8 heap [tag 16]"; }
+    if (category == "App-Specific Tag 15") { return "Chromium [tag 15]"; }
+    if (category == "App-Specific Tag 14") { return "PartitionAlloc [tag 14]"; }
+    if (category == "App-Specific Tag 13") { return "Oilpan (DOM) [tag 13]"; }
+    if (category == "Owned physical footprint (unmapped) (graphics)") { return "GPU memory, unmapped"; }
+    if (category == "IOAccelerator (graphics)") { return "GPU memory, mapped"; }
+    return category;
+}
+
+const V8_TAG = "App-Specific Tag 16";
+
+// ---- Words and figures. ----
+
+fun noVars(): Map<String, String> {
+    const none: Map<String, String> = {};
+    return none;
+}
+
+/// An English text in the language of `dict`.
+fun tr(dict: Map<String, String>, text: String): String { return i18n.tr(dict, text, noVars()); }
+
+/// An English text in the language of `dict`, its placeholder `name` filled with `value`.
+fun tr1(dict: Map<String, String>, text: String, name: String, value: String): String {
+    var vars: Map<String, String> = {};
+    vars[name] = value;
+    return i18n.tr(dict, text, vars);
+}
+
+fun tr2(dict: Map<String, String>, text: String, a: String, av: String, b: String, bv: String): String {
+    var vars: Map<String, String> = {};
+    vars[a] = av;
+    vars[b] = bv;
+    return i18n.tr(dict, text, vars);
+}
+
+/// Bytes in MB (v1's MB).
+export fun MB(bytes: Float): Float { return bytes / hw.MIB(); }
+
+/// A number as JavaScript's String writes it (a whole one without decimals).
+export fun jsNumber(v: Float): String {
+    const t = Int(v);
+    if (Float(t) == v) { return str(t); }
+    return str(v);
+}
+
+/// The measures' keys, in their tabs' order (v1's MEASURE_KEYS).
+export fun MEASURE_KEYS(): List<String> {
+    var out: List<String> = [];
+    for (m in hw.MEASURES()) { out.add(m.key); }
+    return out;
+}
+
+/// A measure by its key, memory for one scalpel does not know (v1's measureOf).
+export fun measureOf(key: String): MeasureDef {
+    const all = hw.MEASURES();
+    for (m in all) {
+        if (m.key == key) { return m; }
+    }
+    return all[0];
+}
+
+/// A measure's unit in the interface's language where it is a word (v1's unitText).
+export fun unitText(key: String, dict: Map<String, String>): String {
+    const unit = measureOf(key).unit;
+    if (unit == "per s" || unit == "threads") { return tr(dict, unit); }
+    return unit;
+}
+
+/// A measure's value said with its unit where the number alone does not say it (MB).
+export fun withUnit(key: String, v: Float?): String {
+    var unit = "";
+    if (measureOf(key).unit == "MB" && v != null) { unit = " MB"; }
+    return hw.format(key, v) + unit;
+}
+
+fun clamp(v: Float, lo: Float, hi: Float): Float {
+    if (v < lo) { return lo; }
+    if (v > hi) { return hi; }
+    return v;
+}
+
+// ---- Sorting. ----
+
+/// 0 to n - 1: the places of n items, which a sort orders.
+fun indices(n: Int): List<Int> {
+    var out: List<Int> = [];
+    for (i in 0..n) { out.add(i); }
+    return out;
+}
+
+
+/// Each text's rank in ordinal order (JavaScript's `<` on Strings), equal texts the same rank.
+fun ranks(texts: List<String>): List<Int> {
+    const set = SortedSet<String>();
+    for (t in texts) { set.add(t); }
+    var rankOf: Map<String, Int> = {};
+    var r = 0;
+    for (t in set) {
+        rankOf[t] = r;
+        r += 1;
+    }
+    var out: List<Int> = [];
+    for (t in texts) { out.add(rankOf[t]); }
+    return out;
+}
+
+/// Nodes the biggest first, by label for a tie (v1's byBytes and byValue: `b.value - a.value || (a.label < b.label ?
+/// -1 : 1)`).
+fun byValue(nodes: List<TreeNode>): List<TreeNode> {
+    if (nodes.length < 2) { return nodes; }
+    var labels: List<String> = [];
+    for (n in nodes) { labels.add(n.label); }
+    const rank = ranks(labels);
+    // (A total order, ties by their place: list.sort is stable as V8's sort is.)
+    var order = indices(nodes.length);
+    order.sort(fun(a: Int, b: Int): Int {
+        const d = nodes[b].value - nodes[a].value;
+        if (d < 0.0) { return -1; }
+        if (d > 0.0) { return 1; }
+        if (rank[a] != rank[b]) { return rank[a] - rank[b]; }
+        return a - b;
+    });
+    var out: List<TreeNode> = [];
+    for (k in order) { out.add(nodes[k]); }
+    return out;
+}
+
+// ---- A sample as a tree. ----
+
+/// A node of a tree: its id (its path, so that it keeps it from one sample to the next), its label, its note ("" for
+/// none), its kind (tree, role, process, group, category, isolate, space, beyond, part), its group ("" for none), its
+/// process (0 for none), its bytes (memory's) and its value (the measure's), its children the biggest first.
+export record TreeNode {
+    id: String, label: String, note: String, kind: String, group: String, pid: Int, bytes: Int, value: Float,
+    children: List<TreeNode>
+}
+
+fun node(id: String, label: String, note: String, kind: String, group: String, pid: Int, bytes: Int, children: List<TreeNode>): TreeNode {
+    return TreeNode(id: id, label: label, note: note, kind: kind, group: group, pid: pid, bytes: bytes, value: Float(bytes),
+        children: children);
+}
+
+fun noNodes(): List<TreeNode> {
+    const none: List<TreeNode> = [];
+    return none;
+}
+
+/// A V8 space's name, said ('old_space' is 'old', 'new_large_object_space' 'new large').
+fun spaceName(s: String): String {
+    var t = s;
+    if (t.endsWith("_space")) { t = t.substring(0, t.length - 6); }
+    if (t == "new_large_object") { t = "new large"; }
+    return t.replace("_", " ");
+}
+
+fun lastPart(p: String): String {
+    var rest = p;
+    var slash = rest.indexOf("/");
+    while (slash >= 0) {
+        rest = rest.substring(slash + 1, rest.length - slash - 1);
+        slash = rest.indexOf("/");
+    }
+    return rest;
+}
+
+fun threadText(h: HeapStats): String {
+    const t = h.thread;
+    if (t == null) { return "null"; }
+    const known: Int = t;
+    return str(known);
+}
+
+fun isolateName(h: HeapStats, dict: Map<String, String>): String {
+    var what = "isolate";
+    const w = h.what;
+    if (w != null && w != "") { what = w; }
+    const name = lastPart(what);
+    const thread = h.thread ?? 0;
+    if (thread != 0) { return tr2(dict, "{name} (thread {n})", "name", name, "n", str(thread)); }
+    return name;
+}
+
+fun live(bytes: Int, dict: Map<String, String>): String {
+    return tr1(dict, "{mb} live", "mb", fixed(MB(Float(bytes)), 1));
+}
+
+/// The isolates' heaps under a process's V8 pages: each isolate, its spaces, and the V8 pages no heap holds.
+fun isolateNodes(base: String, heaps: List<HeapStats>, bytes: Int, dict: Map<String, String>): List<TreeNode> {
+    var nodes: List<TreeNode> = [];
+    var held = 0;
+    for (h in heaps) {
+        const id = base + "/i:" + threadText(h);
+        var spaces: List<TreeNode> = [];
+        for (s in h.spaces) {
+            if (s.physical > 0) {
+                spaces.add(node(id + "/s:" + s.name, spaceName(s.name), live(s.used, dict), "space", "js", h.pid, s.physical, noNodes()));
+            }
+        }
+        nodes.add(node(id, isolateName(h, dict), live(h.heap.used, dict), "isolate", "js", h.pid, h.heap.physical, byValue(spaces)));
+        held += h.heap.physical;
+    }
+    const beyond = bytes - held;
+    if (heaps.length > 0 && beyond >= 65536) {
+        nodes.add(node(base + "/beyond", tr(dict, "V8 pages no heap holds"), tr(dict, "reserved, or not given back yet"), "beyond", "js", heaps[0].pid, beyond, noNodes()));
+    }
+    return byValue(nodes);
+}
+
+fun heapsOf(heaps: List<HeapStats>, pid: Int): List<HeapStats> {
+    var out: List<HeapStats> = [];
+    for (h in heaps) {
+        if (h.pid == pid) { out.add(h); }
+    }
+    return out;
+}
+
+fun categoryNodes(base: String, p: SampleProcess, key: String, heaps: List<HeapStats>, dict: Map<String, String>): List<TreeNode> {
+    var out: List<TreeNode> = [];
+    for (c in p.categories) {
+        if (c.dirty > 0 && groupOf(c.category) == key) {
+            const id = base + "/c:" + c.category;
+            var mine: List<HeapStats> = [];
+            if (c.category == V8_TAG) { mine = heapsOf(heaps, p.pid); }
+            out.add(node(id, nameOf(c.category), "", "category", key, p.pid, c.dirty, isolateNodes(id, mine, c.dirty, dict)));
+        }
+    }
+    return byValue(out);
+}
+
+/// What a process is called in a tree: FrogLight's as what they run (frogLightAs), the others their label.
+export fun labelOf(p: SampleProcess, froglight: String): String {
+    if (froglight != "" && p.label == "froglight") { return froglight; }
+    return p.label;
+}
+
+fun processNode(base: String, p: SampleProcess, heaps: List<HeapStats>, label: String, dict: Map<String, String>): TreeNode {
+    const id = base + "/p:" + str(p.pid);
+    var groups: List<TreeNode> = [];
+    for (g in GROUPS()) {
+        const bytes = p.groups.get(g.key, 0);
+        if (bytes > 0) {
+            const gid = id + "/g:" + g.key;
+            groups.add(node(gid, tr(dict, g.label), "", "group", g.key, p.pid, bytes, categoryNodes(gid, p, g.key, heaps, dict)));
+        }
+    }
+    return node(id, label, "", "process", "", p.pid, p.footprint, byValue(groups));
+}
+
+/// A role's processes, in the order the sample has them.
+record RoleList { role: String, processes: List<SampleProcess> }
+
+fun rolesOf(processes: List<SampleProcess>): List<RoleList> {
+    var out: List<RoleList> = [];
+    var at: Map<String, Int> = {};
+    for (p in processes) {
+        if (!at.containsKey(p.role)) {
+            at[p.role] = out.length;
+            const fresh: List<SampleProcess> = [];
+            out.add(RoleList(role: p.role, processes: fresh));
+        }
+        out[at[p.role]].processes.add(p);
+    }
+    return out;
+}
+
+/// A category's holders, in the order they come.
+record Holder { p: SampleProcess, bytes: Int }
+record CategoryHolders { category: String, holders: List<Holder> }
+
+/// A sample as a tree of nodes, each node's children biggest first. `pivot` 'role': the tree, its roles, their
+/// processes, each process's groups, their categories, and the V8 pages' isolates and spaces. 'group': the tree, its
+/// groups, their categories, the processes holding each. `froglight`: what FrogLight's processes are called
+/// (frogLightAs; "" for their command's name). Another measure than memory: measureTree.
+export fun buildTree(sample: Sample, pivot: String, name: String, froglight: String, measure: String, dict: Map<String, String>): TreeNode {
+    if (measure != "memory") { return measureTree(sample, measure, pivot, name, froglight, dict); }
+    const processes = sample.processes;
+    const heaps = sample.heaps;
+    var total = 0;
+    for (p in processes) { total += p.footprint; }
+    var children: List<TreeNode> = [];
+    if (pivot == "group") {
+        for (g in GROUPS()) {
+            var categories: List<CategoryHolders> = [];
+            var at: Map<String, Int> = {};
+            for (p in processes) {
+                for (c in p.categories) {
+                    if (c.dirty <= 0 || groupOf(c.category) != g.key) { continue; }
+                    if (!at.containsKey(c.category)) {
+                        at[c.category] = categories.length;
+                        const fresh: List<Holder> = [];
+                        categories.add(CategoryHolders(category: c.category, holders: fresh));
+                    }
+                    categories[at[c.category]].holders.add(Holder(p: p, bytes: c.dirty));
+                }
+            }
+            if (categories.length == 0) { continue; }
+            const gid = "g:" + g.key;
+            var kids: List<TreeNode> = [];
+            var sum = 0;
+            for (ch in categories) {
+                const cid = gid + "/c:" + ch.category;
+                var holders: List<TreeNode> = [];
+                var bytes = 0;
+                for (h in ch.holders) {
+                    const hid = cid + "/p:" + str(h.p.pid);
+                    var below = noNodes();
+                    if (ch.category == V8_TAG) { below = isolateNodes(hid, heapsOf(heaps, h.p.pid), h.bytes, dict); }
+                    holders.add(node(hid, h.p.role + " · " + str(h.p.pid) + " " + labelOf(h.p, froglight), "", "process", g.key, h.p.pid, h.bytes, below));
+                    bytes += h.bytes;
+                }
+                kids.add(node(cid, nameOf(ch.category), "", "category", g.key, 0, bytes, byValue(holders)));
+                sum += bytes;
+            }
+            children.add(node(gid, tr(dict, g.label), "", "group", g.key, 0, sum, byValue(kids)));
+        }
+    } else {
+        for (r in rolesOf(processes)) {
+            const rid = "r:" + r.role;
+            var note = "";
+            if (r.processes.length > 1) { note = tr1(dict, "{n} processes", "n", str(r.processes.length)); }
+            var kids: List<TreeNode> = [];
+            var bytes = 0;
+            for (p in r.processes) {
+                kids.add(processNode(rid, p, heaps, str(p.pid) + " " + labelOf(p, froglight), dict));
+                bytes += p.footprint;
+            }
+            children.add(node(rid, r.role, note, "role", "", 0, bytes, byValue(kids)));
+        }
+    }
+    const rootNoteText = i18n.trn(dict, processes.length, "{n} process", "{n} processes", noVars());
+    return node("", name, rootNoteText, "tree", "", 0, total, byValue(children));
+}
+
+// ---- The same tree sized by what it takes of the machine beyond memory. ----
+
+/// A process's GPU memory, in bytes: its footprint's GPU categories (scalpel-hardware.cjs's gpuMemoryOf).
+fun vramOf(p: SampleProcess): Int {
+    var bytes = 0;
+    for (c in p.categories) {
+        if (c.dirty > 0 && hw.isVram(c.category)) { bytes += c.dirty; }
+    }
+    return bytes;
+}
+
+fun intF(v: Int?): Float? {
+    if (v == null) { return null; }
+    const known: Int = v;
+    return Float(known);
+}
+
+/// What a process takes of a measure, in scalpel-hardware.cjs's units (bytes, cores busy, the GPU's share, watts,
+/// bytes per second, threads); null where it was not measured.
+export fun valueOf(measure: String, p: SampleProcess): Float? {
+    if (measure == "memory") { return Float(p.footprint); }
+    if (measure == "vram") { return Float(vramOf(p)); }
+    if (measure == "ram") { return intF(p.ram); }
+    const found = p.hardware;
+    if (found == null) { return null; }
+    const h: Hardware = found;
+    if (measure == "cpu") { return h.cpu; }
+    if (measure == "gpu") { return h.gpu; }
+    if (measure == "energy") { return h.energy; }
+    if (measure == "disk") {
+        const read = h.diskRead;
+        if (read == null) { return null; }
+        const r: Float = read;
+        return r + (h.diskWrite ?? 0.0);
+    }
+    if (measure == "network") { return h.netIn + h.netOut; }
+    if (measure == "threads") { return intF(h.threads); }
+    return null;
+}
+
+/// A part of a process's measure: its key, its label, its value.
+export record Part { key: String, label: String, value: Float }
+
+/// A process's parts of a measure: none for the GPU's time, which is one.
+export fun partsOf(measure: String, p: SampleProcess, dict: Map<String, String>): List<Part> {
+    var out: List<Part> = [];
+    if (measure == "vram") {
+        for (c in p.categories) {
+            if (c.dirty > 0 && hw.isVram(c.category)) { out.add(Part(key: c.category, label: nameOf(c.category), value: Float(c.dirty))); }
+        }
+        return out;
+    }
+    const found = p.hardware;
+    if (found == null) { return out; }
+    const h: Hardware = found;
+    if (measure == "cpu") {
+        const cpu = h.cpu;
+        const cpuP = h.cpuP;
+        if (cpu != null && cpuP != null) {
+            const all: Float = cpu;
+            const perf: Float = cpuP;
+            var eff = all - perf;
+            if (eff < 0.0) { eff = 0.0; }
+            out.add(Part(key: "p", label: tr(dict, "performance cores"), value: perf));
+            out.add(Part(key: "e", label: tr(dict, "efficiency cores"), value: eff));
+        }
+    } else if (measure == "energy") {
+        const energy = h.energy;
+        const energyP = h.energyP;
+        if (energy != null && energyP != null) {
+            const all: Float = energy;
+            const perf: Float = energyP;
+            var eff = all - perf;
+            if (eff < 0.0) { eff = 0.0; }
+            out.add(Part(key: "p", label: tr(dict, "on the performance cores"), value: perf));
+            out.add(Part(key: "e", label: tr(dict, "on the efficiency cores"), value: eff));
+        }
+    } else if (measure == "disk") {
+        const read = h.diskRead;
+        if (read != null) {
+            const r: Float = read;
+            out.add(Part(key: "read", label: tr(dict, "read"), value: r));
+            out.add(Part(key: "write", label: tr(dict, "written"), value: h.diskWrite ?? 0.0));
+        }
+    } else if (measure == "network") {
+        out.add(Part(key: "in", label: tr(dict, "received"), value: h.netIn));
+        out.add(Part(key: "out", label: tr(dict, "sent"), value: h.netOut));
+    } else if (measure == "threads") {
+        const threads = h.threads;
+        if (threads != null) {
+            const t: Int = threads;
+            const running = h.running ?? 0;
+            var waiting = t - running;
+            if (waiting < 0) { waiting = 0; }
+            out.add(Part(key: "running", label: tr(dict, "running"), value: Float(running)));
+            out.add(Part(key: "waiting", label: tr(dict, "waiting"), value: Float(waiting)));
+        }
+    }
+    return out;
+}
+
+fun bytesText(v: Int?): String { return hw.bytesText(intF(v)); }
+
+/// What a process's line says beside its value.
+export fun noteOf(measure: String, p: SampleProcess, dict: Map<String, String>): String {
+    if (measure == "vram" || measure == "ram") { return ""; }
+    const found = p.hardware;
+    if (found == null) { return tr(dict, "not measured"); }
+    const h: Hardware = found;
+    const unreadable = tr(dict, "macOS gives it only for your own processes");
+    if (measure == "cpu") {
+        if (h.cpu == null) { return unreadable; }
+        var threads = "null";
+        const t = h.threads;
+        if (t != null) {
+            const known: Int = t;
+            threads = str(known);
+        }
+        var parts: List<String> = [];
+        parts.add(tr1(dict, "{n} threads", "n", threads));
+        const wakeups = h.wakeups;
+        if (wakeups != null) {
+            const w: Float = wakeups;
+            parts.add(tr1(dict, "{n} wakeups/s", "n", str(hw.jsRound(w))));
+        }
+        const ipc = h.ipc;
+        if (ipc != null && ipc != 0.0) {
+            const i: Float = ipc;
+            parts.add("IPC " + fixed(i, 2));
+        }
+        return join(parts, " · ");
+    }
+    if (measure == "gpu") {
+        if (h.totals.gpu != 0.0) { return tr1(dict, "{s} s of GPU so far", "s", fixed(h.totals.gpu, 1)); }
+        return tr(dict, "no GPU work");
+    }
+    if (measure == "energy") {
+        if (h.energy == null) { return unreadable; }
+        const total = h.totals.energy ?? 0.0;
+        return tr1(dict, "{j} J so far", "j", fixed(total, 1));
+    }
+    if (measure == "disk") {
+        if (h.diskRead == null) { return unreadable; }
+        return tr2(dict, "{read} read, {written} written so far", "read", bytesText(h.totals.diskRead), "written", bytesText(h.totals.diskWrite));
+    }
+    if (measure == "network") {
+        return tr2(dict, "{in} in, {out} out on its open sockets", "in", bytesText(h.totals.netIn), "out", bytesText(h.totals.netOut));
+    }
+    if (measure == "threads") {
+        if (h.threads == null) { return unreadable; }
+        return "";
+    }
+    return "";
+}
+
+/// v.toFixed(digits), typed: the C backend gives toFixed's text an untyped kind, which a list of texts refuses.
+fun fixed(v: Float, digits: Int): String {
+    const text: String = v.toFixed(digits);
+    return text;
+}
+
+fun join(parts: List<String>, by: String): String {
+    var out = "";
+    for (i in 0..parts.length) {
+        if (i > 0) { out = out + by; }
+        out = out + parts[i];
+    }
+    return out;
+}
+
+/// A sample's total of a measure, over its processes (one not measured counts as nothing).
+export fun totalOf(sample: Sample, measure: String): Float {
+    var sum = 0.0;
+    for (p in sample.processes) { sum = sum + (valueOf(measure, p) ?? 0.0); }
+    return sum;
+}
+
+/// Whether a sample says anything of a measure (one of its processes measured in it).
+export fun measuredIn(sample: Sample, measure: String): Bool {
+    for (p in sample.processes) {
+        if (valueOf(measure, p) != null) { return true; }
+    }
+    return false;
+}
+
+/// A sample's memory: `whole` its processes' footprint, `gpu` what of it is the GPU's (null when no process has
+/// categories), `ram` the rest, in bytes.
+export record Held { whole: Int, gpu: Int?, ram: Int }
+
+export fun heldBy(sample: Sample): Held {
+    var whole = 0;
+    var categorized = false;
+    for (p in sample.processes) {
+        whole += p.footprint;
+        if (p.categories.length > 0) { categorized = true; }
+    }
+    if (!categorized) { return Held(whole: whole, gpu: null, ram: whole); }
+    var gpu = 0;
+    for (p in sample.processes) { gpu += vramOf(p); }
+    if (gpu > whole) { gpu = whole; }
+    return Held(whole: whole, gpu: gpu, ram: whole - gpu);
+}
+
+/// What the whole tree's line says, for a measure: the machine around it.
+export fun rootNote(sample: Sample, measure: String, total: Float, dict: Map<String, String>): String {
+    const n = i18n.trn(dict, sample.processes.length, "{n} process", "{n} processes", noVars());
+    const found = sample.hardware;
+    if (found == null) { return n; }
+    const h: SampleHardware = found;
+    if (measure == "cpu") {
+        const machine = h.machine;
+        if (machine != null) {
+            const m: MachineInfo = machine;
+            const cores = m.cores ?? 0;
+            if (cores != 0) {
+                const pct = fixed(total / Float(cores) * 100.0, 1);
+                return n + " · " + tr2(dict, "{pct}% of the machine's {n} cores", "pct", pct, "n", str(cores));
+            }
+        }
+    }
+    if (measure == "gpu") {
+        const busy = h.gpuBusy;
+        if (busy != null) {
+            const b: Float = busy;
+            return n + " · " + tr1(dict, "the GPU {pct}% busy, every app", "pct", str(hw.jsRound(b * 100.0)));
+        }
+    }
+    if (measure == "vram") {
+        const inUse = h.gpuInUse ?? 0.0;
+        if (inUse != 0.0) { return n + " · " + tr1(dict, "{bytes} in use by the GPU, every app", "bytes", hw.bytesText(inUse)); }
+    }
+    return n;
+}
+
+fun partNode(id: String, label: String, note: String, kind: String, pid: Int, value: Float, children: List<TreeNode>): TreeNode {
+    return TreeNode(id: id, label: label, note: note, kind: kind, group: "", pid: pid, bytes: 0, value: value, children: children);
+}
+
+record PartHolder { p: SampleProcess, value: Float }
+record PartHolders { key: String, label: String, holders: List<PartHolder> }
+
+/// The tree sized by `measure`: by role, the tree, its roles, their processes and each one's parts; by part (pivot
+/// 'group'), the parts first and the processes in each, or the processes alone for a measure in one part. The ids are
+/// the memory tree's, so that what is open stays open from one to another.
+export fun measureTree(sample: Sample, measure: String, pivot: String, name: String, froglight: String, dict: Map<String, String>): TreeNode {
+    const processes = sample.processes;
+    var total = 0.0;
+    for (p in processes) { total = total + (valueOf(measure, p) ?? 0.0); }
+    var children: List<TreeNode> = [];
+    if (pivot == "group") {
+        var byPart: List<PartHolders> = [];
+        var at: Map<String, Int> = {};
+        var whole: List<SampleProcess> = [];
+        for (p in processes) {
+            const list = partsOf(measure, p, dict);
+            if (list.length == 0) { whole.add(p); }
+            for (x in list) {
+                if (!at.containsKey(x.key)) {
+                    at[x.key] = byPart.length;
+                    const fresh: List<PartHolder> = [];
+                    byPart.add(PartHolders(key: x.key, label: x.label, holders: fresh));
+                }
+                byPart[at[x.key]].holders.add(PartHolder(p: p, value: x.value));
+            }
+        }
+        for (part in byPart) {
+            const id = "x:" + part.key;
+            var kids: List<TreeNode> = [];
+            var sum = 0.0;
+            for (h in part.holders) {
+                kids.add(holderNode(id, h.p, h.value, measure, froglight, dict));
+                sum = sum + h.value;
+            }
+            children.add(partNode(id, part.label, "", "part", 0, sum, byValue(kids)));
+        }
+        if (byPart.length == 0) {
+            for (p in whole) { children.add(holderNode("", p, valueOf(measure, p) ?? 0.0, measure, froglight, dict)); }
+        } else {
+            var some = false;
+            var sum = 0.0;
+            var kids: List<TreeNode> = [];
+            for (p in whole) {
+                const v = valueOf(measure, p) ?? 0.0;
+                sum = sum + v;
+                if (v > 0.0) {
+                    some = true;
+                    kids.add(holderNode("x:", p, v, measure, froglight, dict));
+                }
+            }
+            if (some) { children.add(partNode("x:", tr(dict, "not split"), "", "part", 0, sum, byValue(kids))); }
+        }
+    } else {
+        for (r in rolesOf(processes)) {
+            const rid = "r:" + r.role;
+            var note = "";
+            if (r.processes.length > 1) { note = tr1(dict, "{n} processes", "n", str(r.processes.length)); }
+            var kids: List<TreeNode> = [];
+            var sum = 0.0;
+            for (p in r.processes) {
+                const v = valueOf(measure, p) ?? 0.0;
+                const pid = rid + "/p:" + str(p.pid);
+                var parts: List<TreeNode> = [];
+                for (x in partsOf(measure, p, dict)) {
+                    if (x.value > 0.0) { parts.add(partNode(pid + "/x:" + x.key, x.label, "", "part", p.pid, x.value, noNodes())); }
+                }
+                kids.add(partNode(pid, str(p.pid) + " " + labelOf(p, froglight), noteOf(measure, p, dict), "process", p.pid, v, byValue(parts)));
+                sum = sum + v;
+            }
+            children.add(partNode(rid, r.role, note, "role", 0, sum, byValue(kids)));
+        }
+    }
+    return partNode("", name, rootNote(sample, measure, total, dict), "tree", 0, total, byValue(children));
+}
+
+fun holderNode(base: String, p: SampleProcess, value: Float, measure: String, froglight: String, dict: Map<String, String>): TreeNode {
+    return partNode(base + "/p:" + str(p.pid), p.role + " · " + str(p.pid) + " " + labelOf(p, froglight), noteOf(measure, p, dict), "process", p.pid, value, noNodes());
+}
+
+// ---- Rows. ----
+
+/// A row of a tree as shown: its node, its depth, whether it is open, its parent's id (`hasParent` false for the
+/// root, v1's null).
+export record FlatRow { node: TreeNode, depth: Int, open: Bool, parent: String, hasParent: Bool }
+
+fun walk(n: TreeNode, depth: Int, parent: String, hasParent: Bool, open: Map<String, Bool>, rows: List<FlatRow>) {
+    const opened = n.children.length > 0 && open.containsKey(n.id);
+    rows.add(FlatRow(node: n, depth: depth, open: opened, parent: parent, hasParent: hasParent));
+    if (opened) {
+        for (c in n.children) { walk(c, depth + 1, n.id, true, open, rows); }
+    }
+}
+
+/// The rows a tree shows with these nodes open: depth first, a closed node's children left out.
+export fun flatten(root: TreeNode, open: List<String>): List<FlatRow> {
+    var isOpen: Map<String, Bool> = {};
+    for (id in open) { isOpen[id] = true; }
+    var rows: List<FlatRow> = [];
+    walk(root, 0, "", false, isOpen, rows);
+    return rows;
+}
+
+fun collectBytes(n: TreeNode, out: Map<String, Float>, bytes: Bool) {
+    if (bytes) {
+        out[n.id] = Float(n.bytes);
+    } else {
+        out[n.id] = n.value;
+    }
+    for (c in n.children) { collectBytes(c, out, bytes); }
+}
+
+/// Every node's bytes by id, for the difference against a mark.
+export fun bytesById(root: TreeNode): Map<String, Float> {
+    var out: Map<String, Float> = {};
+    collectBytes(root, out, true);
+    return out;
+}
+
+/// Every node's value by id (its measure's), for the difference against a mark.
+export fun valuesById(root: TreeNode): Map<String, Float> {
+    var out: Map<String, Float> = {};
+    collectBytes(root, out, false);
+    return out;
+}
+
+/// A node opened, and the only child of each opened node after it (a role with one process opens to its groups).
+export fun opened(open: List<String>, n: TreeNode): List<String> {
+    var next: List<String> = [];
+    for (id in open) {
+        if (!next.contains(id)) { next.add(id); }
+    }
+    var at = n;
+    var going = at.children.length > 0;
+    while (going) {
+        if (!next.contains(at.id)) { next.add(at.id); }
+        if (at.children.length == 1) {
+            at = at.children[0];
+            going = at.children.length > 0;
+        } else {
+            going = false;
+        }
+    }
+    return next;
+}
+
+export fun closed(open: List<String>, n: TreeNode): List<String> {
+    var next: List<String> = [];
+    for (id in open) {
+        if (id != n.id) { next.add(id); }
+    }
+    return next;
+}
+
+fun openBelow(n: TreeNode, next: List<String>, seen: Map<String, Bool>) {
+    if (n.children.length > 0 && !seen.containsKey(n.id)) {
+        seen[n.id] = true;
+        next.add(n.id);
+    }
+    for (c in n.children) { openBelow(c, next, seen); }
+}
+
+/// A node and everything below it opened.
+export fun openedAll(open: List<String>, n: TreeNode): List<String> {
+    var next: List<String> = [];
+    var seen: Map<String, Bool> = {};
+    for (id in open) {
+        if (!seen.containsKey(id)) {
+            seen[id] = true;
+            next.add(id);
+        }
+    }
+    openBelow(n, next, seen);
+    return next;
+}
+
+// ---- How each measure went: the last samples, drawn as small graphs. ----
+
+fun isNum(v: Float?): Bool {
+    if (v == null) { return false; }
+    const k: Float = v;
+    return k - k == 0.0;
+}
+
+/// What a window's last interval adds to the history: its frames a second, its p99 work, the frames over 16.7 ms.
+fun intervalPoint(w: WindowStats): FramePoint {
+    const found = w.interval;
+    if (found == null) { return FramePoint(pid: w.pid, fps: null, p99: null, over: null); }
+    const i: WindowInterval = found;
+    const seconds = i.seconds ?? 0.0;
+    if (!(seconds > 0.0)) { return FramePoint(pid: w.pid, fps: null, p99: null, over: null); }
+    var fps: Float? = null;
+    const presented = i.presented;
+    if (presented != null) {
+        const n: Int = presented;
+        fps = Float(n) / seconds;
+    }
+    var p99: Float? = null;
+    const work = i.work_ms;
+    if (work != null) {
+        const pw: Percentiles = work;
+        if ((pw.count ?? 0) != 0) { p99 = pw.p99; }
+    }
+    return FramePoint(pid: w.pid, fps: fps, p99: p99, over: intF(i.over_16_7));
+}
+
+/// What one sample says of every measure, kept to draw how it went: the tree's totals, each process's (and its role),
+/// memory's groups, each FrogLight window's last interval.
+export fun pointOf(sample: Sample, at: Int): Point {
+    var totals: Map<String, Float> = {};
+    const keys = MEASURE_KEYS();
+    for (key in keys) {
+        if (measuredIn(sample, key)) { totals[key] = totalOf(sample, key); }
+    }
+    // (By pid, the smallest first, as a JavaScript object keeps integer keys; a pid twice keeps its last.)
+    var byPidAt: Map<Int, Int> = {};
+    var points: List<PidPoint> = [];
+    for (p in sample.processes) {
+        var values: Map<String, Float> = {};
+        for (key in keys) {
+            const v = valueOf(key, p);
+            if (v != null) {
+                const known: Float = v;
+                values[key] = known;
+            }
+        }
+        const point = PidPoint(pid: p.pid, role: p.role, values: values);
+        if (byPidAt.containsKey(p.pid)) {
+            points[byPidAt[p.pid]] = point;
+        } else {
+            byPidAt[p.pid] = points.length;
+            points.add(point);
+        }
+    }
+    var order = indices(points.length);
+    order.sort(fun(a: Int, b: Int): Int {
+        if (points[a].pid != points[b].pid) { return points[a].pid - points[b].pid; }
+        return a - b;
+    });
+    var byPid: List<PidPoint> = [];
+    for (k in order) { byPid.add(points[k]); }
+    var groups: Map<String, Float> = {};
+    for (g in GROUPS()) {
+        var sum = 0;
+        for (p in sample.processes) { sum += p.groups.get(g.key, 0); }
+        groups[g.key] = Float(sum);
+    }
+    var frames: List<FramePoint> = [];
+    for (w in sample.windows) { frames.add(intervalPoint(w)); }
+    return Point(at: at, totals: totals, byPid: byPid, groups: groups, frames: frames);
+}
+
+/// The sum of the values known, null when none is.
+fun sumKnown(values: List<Float?>): Float? {
+    var any = false;
+    var sum = 0.0;
+    for (v in values) {
+        if (v != null) {
+            const k: Float = v;
+            any = true;
+            sum = sum + k;
+        }
+    }
+    if (!any) { return null; }
+    return sum;
+}
+
+fun valueAt(h: Point, pid: Int, measure: String): Float? {
+    for (x in h.byPid) {
+        if (x.pid == pid) { return x.values.get(measure); }
+    }
+    return null;
+}
+
+/// Whether an id is a process's line of the tree, by role or alone: /^(r:[^/]+)?\/p:\d+$/.
+fun processLine(id: String): Bool {
+    var rest = id;
+    if (rest.startsWith("r:")) {
+        const slash = rest.indexOf("/");
+        if (slash <= 2) { return false; }
+        rest = rest.substring(slash, rest.length - slash);
+    }
+    if (!rest.startsWith("/p:") || rest.length == 3) { return false; }
+    const digits = rest.substring(3, rest.length - 3);
+    for (i in 0..digits.length) {
+        if (!"0123456789".contains(digits.substring(i, 1))) { return false; }
+    }
+    return true;
+}
+
+/// A row's values over the history, oldest first, or none (an empty list: v1's null) for a row that is a piece of something else (a category, a
+/// part, a process under a part): only the tree, its roles, its processes and memory's groups have one.
+export fun seriesOf(kept: History, measure: String, n: TreeNode): List<Float?> {
+    const history = sh.points(kept);
+    var out: List<Float?> = [];
+    if (n.kind == "tree") {
+        for (h in history) { out.add(h.totals.get(measure)); }
+        return out;
+    }
+    if (n.kind == "role") {
+        const role = n.id.substring(2, n.id.length - 2);
+        for (h in history) {
+            var values: List<Float?> = [];
+            for (x in h.byPid) {
+                if (x.role == role) { values.add(x.values.get(measure)); }
+            }
+            out.add(sumKnown(values));
+        }
+        return out;
+    }
+    if (n.kind == "process" && processLine(n.id)) {
+        for (h in history) { out.add(valueAt(h, n.pid, measure)); }
+        return out;
+    }
+    if (n.kind == "group" && measure == "memory" && n.id.startsWith("g:") && n.id.length > 2 && !n.id.substring(2, n.id.length - 2).contains("/")) {
+        const key = n.id.substring(2, n.id.length - 2);
+        for (h in history) { out.add(h.groups.get(key)); }
+        return out;
+    }
+    // (v1's null: no series, which draws no spark either.)
+    return out;
+}
+
+/// Below what span a measure's graph stays flat rather than make noise look like a climb (v1's SPAN).
+fun spanOf(measure: String): Float {
+    if (measure == "memory" || measure == "vram" || measure == "ram") { return hw.MIB(); }
+    if (measure == "threads") { return 2.0; }
+    if (measure == "cpu") { return 0.05; }
+    if (measure == "gpu") { return 0.02; }
+    if (measure == "energy") { return 0.1; }
+    if (measure == "disk") { return 64.0 * 1024.0; }
+    if (measure == "network") { return 4.0 * 1024.0; }
+    return 0.0;
+}
+
+/// A series as a small graph: each value's height between 0 and 1 (null where it was not measured), and the bottom and
+/// top it is drawn between, said; null with fewer than two values. Amounts held are drawn from their lowest to their
+/// highest; rates from nothing.
+export fun sparkOf(measure: String, series: List<Float?>): Spark? {
+    const all = series;
+    var known: List<Float> = [];
+    for (v in all) {
+        if (v != null) {
+            const k: Float = v;
+            known.add(k);
+        }
+    }
+    if (known.length < 2) { return null; }
+    var max = known[0];
+    var min = known[0];
+    for (v in known) {
+        if (v > max) { max = v; }
+        if (v < min) { min = v; }
+    }
+    var low = 0.0;
+    if (measure == "memory" || measure == "vram" || measure == "ram" || measure == "threads") { low = min; }
+    var span = max - low;
+    if (spanOf(measure) > span) { span = spanOf(measure); }
+    if (span == 0.0) { span = 1.0; }
+    var heights: List<Float?> = [];
+    for (v in all) {
+        if (v == null) {
+            heights.add(null);
+        } else {
+            const k: Float = v;
+            heights.add(clamp((k - low) / span, 0.0, 1.0));
+        }
+    }
+    return Spark(heights: heights, low: withUnit(measure, low), high: withUnit(measure, low + span), last: withUnit(measure, known[known.length - 1]));
+}
+
+/// How long a history goes back, said: 'the last 2 min 10 s'.
+export fun spanText(kept: History, dict: Map<String, String>): String {
+    const history = sh.points(kept);
+    if (history.length < 2) { return ""; }
+    const seconds = hw.jsRound(Float(history[history.length - 1].at - history[0].at) / 1000.0);
+    const m = floorDiv(seconds, 60);
+    const rest = seconds - m * 60;
+    var span = str(seconds) + " s";
+    if (m != 0) {
+        span = str(m) + " min";
+        if (rest != 0) { span = span + " " + str(rest) + " s"; }
+    }
+    return tr1(dict, "the last {span}", "span", span);
+}
+
+fun floorDiv(a: Int, b: Int): Int {
+    const q = a / b;
+    if (q * b > a) { return q - 1; }
+    return q;
+}
+
+/// The tree's total of a measure over its history: the graph, how far back it goes, and what to do with too few
+/// samples.
+export record TrendOf { spark: Spark?, points: Int, span: String, hint: String }
+
+export fun trendOf(history: History, measure: String, dict: Map<String, String>): TrendOf {
+    var series: List<Float?> = [];
+    for (h in sh.points(history)) { series.add(h.totals.get(measure)); }
+    const spark = sparkOf(measure, series);
+    var hint = "";
+    if (spark == null) { hint = tr(dict, "its graph starts at the second sample: r samples again, a every few seconds"); }
+    return TrendOf(spark: spark, points: sh.size(history), span: spanText(history, dict), hint: hint);
+}
+
+/// What each process of a sample took of the machine, for the JSON (v1's hardwareSummary): its seconds, machine and
+/// GPU state, each measure's total but memory's (none where nothing was measured), and each process's figures.
+export record ProcessHardware { pid: Int, role: String, label: String, vram: Int, hardware: Hardware? }
+export record HardwareSummary {
+    seconds: Float, machine: MachineInfo?, gpuBusy: Float?, gpuInUse: Float?, totals: Map<String, Float>,
+    processes: List<ProcessHardware>
+}
+
+export fun hardwareSummary(sample: Sample?): HardwareSummary? {
+    if (sample == null) { return null; }
+    const s: Sample = sample;
+    const found = s.hardware;
+    if (found == null) { return null; }
+    const h: SampleHardware = found;
+    var totals: Map<String, Float> = {};
+    for (key in MEASURE_KEYS()) {
+        if (key != "memory" && measuredIn(s, key)) { totals[key] = totalOf(s, key); }
+    }
+    var processes: List<ProcessHardware> = [];
+    for (p in s.processes) {
+        processes.add(ProcessHardware(pid: p.pid, role: p.role, label: p.label, vram: vramOf(p), hardware: p.hardware));
+    }
+    return HardwareSummary(seconds: h.seconds, machine: h.machine, gpuBusy: h.gpuBusy, gpuInUse: h.gpuInUse, totals: totals, processes: processes);
+}
+
+// ---- One sample summarized (scalpel.cjs's summarize, for one sample: its medians are its values). ----
+
+export record RoleSummary { role: String, count: Int, footprint: Float, groups: Map<String, Float>, ram: Float? }
+export record Summary {
+    processes: Int, footprint: Float, groups: Map<String, Float>, roles: List<RoleSummary>, ram: Float?
+}
+
+/// What of processes is in RAM now, in MB: the sum of their private working sets, null when none says it.
+fun ramOf(processes: List<SampleProcess>): Float? {
+    var sum = 0;
+    var told = false;
+    for (p in processes) {
+        const r = p.ram;
+        if (r != null) {
+            const bytes: Int = r;
+            sum += bytes;
+            told = true;
+        }
+    }
+    if (!told) { return null; }
+    return MB(Float(sum));
+}
+
+/// A sample in MB: the whole tree's footprint and each group of it; each role's count, footprint and groups; what of
+/// the tree and of each role is in RAM now (null where the system does not say it).
+export fun summarize(sample: Sample): Summary {
+    var footprint = 0;
+    var groups: Map<String, Float> = {};
+    for (g in GROUPS()) {
+        var sum = 0;
+        for (p in sample.processes) { sum += p.groups.get(g.key, 0); }
+        groups[g.key] = MB(Float(sum));
+    }
+    for (p in sample.processes) { footprint += p.footprint; }
+    var roles: List<RoleSummary> = [];
+    for (r in rolesOf(sample.processes)) {
+        var fp = 0;
+        for (p in r.processes) { fp += p.footprint; }
+        var rg: Map<String, Float> = {};
+        for (g in GROUPS()) {
+            var sum = 0;
+            for (p in r.processes) { sum += p.groups.get(g.key, 0); }
+            rg[g.key] = MB(Float(sum));
+        }
+        roles.add(RoleSummary(role: r.role, count: r.processes.length, footprint: MB(Float(fp)), groups: rg, ram: ramOf(r.processes)));
+    }
+    return Summary(processes: sample.processes.length, footprint: MB(Float(footprint)), groups: groups, roles: roles,
+        ram: ramOf(sample.processes));
+}
+
+/// A summary's groups, each with its MB and share, in GROUPS' order (so that a group keeps its colour).
+export fun groupsOf(r: Summary, dict: Map<String, String>): List<Group> {
+    var out: List<Group> = [];
+    for (g in GROUPS()) {
+        const mb = r.groups.get(g.key, 0.0);
+        if (mb >= 0.05) {
+            var share = 0.0;
+            if (r.footprint != 0.0) { share = mb / r.footprint; }
+            out.add(Group(key: g.key, label: tr(dict, g.label), mb: mb, share: share));
+        }
+    }
+    return out;
+}
+
+/// The role table: a row per role (biggest first), a column per group of half a MB or more, the whole tree last; what
+/// is in RAM now beside each total where the system says it (`ram`).
+export fun roleTable(r: Summary, dict: Map<String, String>): RoleTable {
+    var used: List<GroupDef> = [];
+    for (g in GROUPS()) {
+        if (r.groups.get(g.key, 0.0) >= 0.5) { used.add(g); }
+    }
+    var heads: List<TableGroup> = [];
+    for (g in used) { heads.add(TableGroup(key: g.key, label: tr(dict, g.label))); }
+    const roles = r.roles;
+    var order = indices(roles.length);
+    order.sort(fun(a: Int, b: Int): Int {
+        const d = roles[b].footprint - roles[a].footprint;
+        if (d < 0.0) { return -1; }
+        if (d > 0.0) { return 1; }
+        return a - b;
+    });
+    var rows: List<TableLine> = [];
+    for (k in order) {
+        const v = roles[k];
+        var values: List<Float> = [];
+        for (g in used) { values.add(v.groups.get(g.key, 0.0)); }
+        rows.add(TableLine(role: v.role, count: v.count, total: v.footprint, values: values, ram: v.ram));
+    }
+    var all: List<Float> = [];
+    for (g in used) { all.add(r.groups.get(g.key, 0.0)); }
+    return RoleTable(groups: heads, rows: rows, all: TableLine(role: tr(dict, "all"), count: r.processes, total: r.footprint, values: all, ram: r.ram),
+        ram: r.ram != null);
+}
+
+/// What changed since the mark, by group (the tree's `since`): `at` the mark's time, said.
+export fun sinceOf(now: Summary, before: Summary, at: String, dict: Map<String, String>): Since {
+    var groups: List<SinceGroup> = [];
+    for (g in GROUPS()) {
+        const a = now.groups.get(g.key, 0.0);
+        const b = before.groups.get(g.key, 0.0);
+        if (a >= 0.05 || b >= 0.05) { groups.add(SinceGroup(key: g.key, label: tr(dict, g.label), delta: a - b)); }
+    }
+    return Since(at: at, total: now.footprint - before.footprint, groups: groups);
+}
+
+// ---- A FrogLight window, in a few numbers (windowOf and windowBrief). ----
+
+/// A window file older than this when sampled (three files missed): the window has stopped writing it.
+const STALE = 6000;
+
+fun processOf(sample: Sample, pid: Int): SampleProcess? {
+    for (p in sample.processes) {
+        if (p.pid == pid) { return p; }
+    }
+    return null;
+}
+
+/// A frame's work: its own, else its stages summed.
+fun workOf(f: SlowFrame): Float {
+    const work = f.work;
+    if (isNum(work)) {
+        const w: Float = work ?? 0.0;
+        return w;
+    }
+    var sum = 0.0;
+    for (v in [f.input, f.steps, f.scripts, f.view, f.draw, f.present]) {
+        if (isNum(v)) { sum = sum + (v ?? 0.0); }
+    }
+    return sum;
+}
+
+/// A series as a small graph from 0, `floor` its least top, its values said in frames a second.
+fun fpsSpark(series: List<Float?>, dict: Map<String, String>): Spark? {
+    var known: List<Float> = [];
+    for (v in series) {
+        if (isNum(v)) { known.add(v ?? 0.0); }
+    }
+    if (known.length < 2) { return null; }
+    var top = 1.0;
+    for (v in known) {
+        if (v > top) { top = v; }
+    }
+    var heights: List<Float?> = [];
+    for (v in series) {
+        if (isNum(v)) {
+            heights.add(clamp((v ?? 0.0) / top, 0.0, 1.0));
+        } else {
+            heights.add(null);
+        }
+    }
+    return Spark(heights: heights, low: tr1(dict, "{n} frames/s", "n", fixed(0.0, 1)), high: tr1(dict, "{n} frames/s", "n", fixed(top, 1)), last: tr1(dict, "{n} frames/s", "n", fixed(known[known.length - 1], 1)));
+}
+
+fun showInt(v: Int?): String {
+    if (v == null) { return "null"; }
+    const k: Int = v;
+    return str(k);
+}
+
+/// A window of a slot's sample as the tree's summary says it (v1's windowBrief of windowOf): who it is, its size, how
+/// old its file is, how fast it drew over its last interval, its slowest frame, its JS beside its footprint, its
+/// frames a second over the history. `at` when the sample was taken (ms since 1970).
+export fun windowBrief(w: WindowStats, sample: Sample, at: Int, history: History, froglight: String, dict: Map<String, String>): FrameWindow {
+    const p = processOf(sample, w.pid);
+    var who = tr(dict, "window") + " " + str(w.pid);
+    var label = "froglight";
+    var footprint: Float? = null;
+    if (p != null) {
+        const known: SampleProcess = p;
+        who = known.role + " " + str(w.pid);
+        label = labelOf(known, froglight);
+        footprint = MB(Float(known.footprint));
+    } else {
+        const process = w.process;
+        if (process != null) {
+            const wp: WindowProcess = process;
+            const fp = wp.footprint;
+            if (fp != null) {
+                const k: Int = fp;
+                footprint = MB(Float(k));
+            }
+        }
+    }
+    var size: String? = null;
+    const found = w.window;
+    if (found != null) {
+        const win: WindowSize = found;
+        const width = win.width;
+        if (width != null) {
+            const wd: Int = width;
+            var text = str(wd) + " × " + showInt(win.height);
+            const scale = win.scale;
+            if (scale != null) {
+                const sc: Float = scale;
+                if (isNum(sc) && sc != 1.0) { text = text + " @" + jsNumber(sc) + "x"; }
+            }
+            size = text;
+        }
+    }
+    var age: Float? = null;
+    var stale = false;
+    const written = w.at;
+    if (written != null) {
+        const wAt: Int = written;
+        var a = at - wAt;
+        if (a < 0) { a = 0; }
+        age = Float(a) / 1000.0;
+        stale = a > STALE;
+    }
+    var fps: Float? = null;
+    var over60: Int? = null;
+    var p99: Float? = null;
+    const interval = w.interval;
+    if (interval != null) {
+        const i: WindowInterval = interval;
+        const seconds = i.seconds ?? 0.0;
+        const presented = i.presented;
+        if (seconds > 0.0 && presented != null) {
+            const n: Int = presented;
+            fps = Float(n) / seconds;
+        }
+        over60 = i.over_16_7;
+        const work = i.work_ms;
+        if (work != null) {
+            const pw: Percentiles = work;
+            if ((pw.count ?? 0) > 0) { p99 = pw.p99; }
+        }
+    }
+    var worst: Float? = null;
+    if (w.slowest.length > 0) { worst = workOf(w.slowest[0]); }
+    var js: Float? = null;
+    const jsFound = w.js;
+    if (jsFound != null) {
+        const bridge: WindowJs = jsFound;
+        var used = 0;
+        var worlds = 0;
+        for (x in bridge.worlds) {
+            const heapFound = x.heap;
+            if (heapFound != null) {
+                const heap: WorldHeap = heapFound;
+                worlds += 1;
+                used += heap.used ?? 0;
+            }
+        }
+        if (worlds > 0) { js = MB(Float(used)); }
+    }
+    var series: List<Float?> = [];
+    for (h in sh.points(history)) {
+        var v: Float? = null;
+        for (f in h.frames) {
+            if (f.pid == w.pid) { v = f.fps; }
+        }
+        series.add(v);
+    }
+    return FrameWindow(who: who, label: label, size: size, stale: stale, age: age, fps: fps, over60: over60, p99: p99,
+        worst: worst, js: js, footprint: footprint, spark: fpsSpark(series, dict));
+}
