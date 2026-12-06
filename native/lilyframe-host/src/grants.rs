@@ -641,6 +641,9 @@ mod tests {
         let page = "capability pty\ncapability net *\ncapability storage app=x\ncapability scripts memory=384M\n";
         assert_eq!(frame_lines(page), "capability scripts memory=384M\n");
         assert_eq!(frame_lines("capability pty\ncapability net *\n"), "", "no grant: the host's limit");
+        // (Never storage, however it is declared: an iframe's world, an opaque origin's among them, has none.)
+        assert_eq!(frame_lines("capability storage\ncapability storage app=x quota=1\n"), "");
+        assert_eq!(frame_lines(r#"{"storage": {"memory": true}, "scripts": {"memory": 402653184}}"#), "", "JSON: no line, the host's limit");
         assert_eq!(frame_lines("# capability scripts memory=1G\ncapability   scripts memory=2G ; \n"), "capability   scripts memory=2G\n");
         // A host's own declaration (the C ABI's) passes it to the bridge as any of the bridge's capabilities.
         let (_, bridge) = declared("capability scripts memory=384M\n").unwrap();
