@@ -28,11 +28,17 @@ pub const LOCK: &str = "frog.lock";
 pub const NATIVE_INDEX: &str = ".frog/native/index.json";
 /// The JS bridge's package.
 pub const JSBRIDGE: &str = "lilyframe.jsbridge";
+/// The JS bridge built on V8 instead of QuickJS: the same C API and the same library name (`lilyframe_jsbridge`), so a
+/// project lists it or `lilyframe.jsbridge`, never both.
+pub const JSBRIDGE_V8: &str = "lilyframe.jsbridge_v8";
 /// The web view's package.
 pub const WEBVIEW: &str = "lilyframe.webview";
 
 /// The packages' names before they were named `owner.name`, read while frog keeps them as aliases.
 const OLD_NAMES: [(&str, &str); 2] = [(JSBRIDGE, "lilyframe_jsbridge"), (WEBVIEW, "lilyframe_webview")];
+
+/// Packages of which a project may list one only: two builds of one module.
+const EXCLUSIVE: [&[&str]; 1] = [&[JSBRIDGE, JSBRIDGE_V8]];
 
 /// A package's name before `owner.name` (`lilyframe_jsbridge` for `lilyframe.jsbridge`), when it had another.
 pub fn old_name(package: &str) -> Option<&'static str> {
@@ -228,12 +234,20 @@ pub struct ProjectModules {
     pub warnings: Vec<String>,
     /// The project's `blackbox` line, when it has one ([`blackbox`]).
     pub blackbox: Option<Blackbox>,
+    /// What the project asks that cannot be done as it stands (two builds of one module listed): neither is turned on,
+    /// and a host stops rather than choose for it.
+    pub errors: Vec<String>,
 }
 
 impl ProjectModules {
     /// The module of `package` (its `owner.name`), when the project turned it on, under that name or its old one.
     pub fn get(&self, package: &str) -> Option<&Module> {
         self.installed.iter().find(|m| m.package == package)
+    }
+
+    /// The JS bridge the project turned on: `lilyframe.jsbridge` or `lilyframe.jsbridge_v8` (one at most).
+    pub fn bridge(&self) -> Option<&Module> {
+        self.get(JSBRIDGE).or_else(|| self.get(JSBRIDGE_V8))
     }
 }
 
@@ -294,6 +308,21 @@ pub fn load_project(folder: &Path, available: &[&str]) -> ProjectModules {
             out.warnings.push(format!("{name} has no native library for {platform}: the application's own copy is used"));
         }
         out.installed.push(Module { package: package.to_string(), listed_as: name.to_string(), native });
+    }
+    // Two builds of one module: an error that names both, and neither on.
+    for group in EXCLUSIVE {
+        let both: Vec<&str> = group
+            .iter()
+            .copied()
+            .filter(|p| listed.contains(*p) || old_name(p).is_some_and(|old| listed.contains(old)))
+            .collect();
+        if both.len() > 1 {
+            out.errors.push(format!(
+                "{} are both in {source}: a project uses one of them only; remove one (frog remove <name>)",
+                both.join(" and ")
+            ));
+            out.installed.retain(|m| !both.contains(&m.package.as_str()));
+        }
     }
     for name in &listed {
         let known = available.iter().any(|p| *p == name.as_str() || old_name(p) == Some(name.as_str()));
@@ -602,6 +631,63 @@ mod tests {
         }
         assert_eq!(indexed_native_folder(&root, "not json", JSBRIDGE, &platform), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_v8_bridge_is_the_projects_bridge_when_it_is_the_one_listed() {
+        // The V8 build ships the same library name, lilyframe_jsbridge, in its own package.
+        let library = format!(".frog/packages/{JSBRIDGE_V8}/native/{}/{}", platform(), library_file("lilyframe_jsbridge"));
+        let root = pad_project("v8", &[JSBRIDGE_V8], &[(JSBRIDGE_V8, "lilyframe_jsbridge", &library)]);
+        shipped(&root, JSBRIDGE_V8, "lilyframe_jsbridge");
+        let loaded = load_project(&root, &[JSBRIDGE, JSBRIDGE_V8, WEBVIEW]);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert!(loaded.get(JSBRIDGE).is_none());
+        let bridge = loaded.bridge().expect("the V8 bridge is on");
+        assert_eq!(bridge.package, JSBRIDGE_V8);
+        assert!(bridge.library("lilyframe_jsbridge").unwrap().is_file());
+        // An application not built with it says so, and turns no bridge on.
+        let loaded = load_project(&root, &[JSBRIDGE, WEBVIEW]);
+        assert!(loaded.bridge().is_none());
+        assert_eq!(loaded.warnings, ["lilyframe.jsbridge_v8 is in frog.lock but this application is not built with it"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn both_js_bridges_in_one_project_are_an_error_that_names_them_and_neither_is_on() {
+        let quickjs = format!(".frog/packages/{JSBRIDGE}/native/{}/{}", platform(), library_file("lilyframe_jsbridge"));
+        let v8 = format!(".frog/packages/{JSBRIDGE_V8}/native/{}/{}", platform(), library_file("lilyframe_jsbridge"));
+        let root = pad_project(
+            "both-bridges",
+            &[JSBRIDGE, JSBRIDGE_V8, WEBVIEW],
+            &[(JSBRIDGE, "lilyframe_jsbridge", &quickjs), (JSBRIDGE_V8, "lilyframe_jsbridge", &v8)],
+        );
+        shipped(&root, JSBRIDGE, "lilyframe_jsbridge");
+        shipped(&root, JSBRIDGE_V8, "lilyframe_jsbridge");
+        std::fs::create_dir_all(root.join(".frog/packages").join(WEBVIEW)).unwrap();
+        let loaded = load_project(&root, &[JSBRIDGE, JSBRIDGE_V8, WEBVIEW]);
+        assert_eq!(
+            loaded.errors,
+            ["lilyframe.jsbridge and lilyframe.jsbridge_v8 are both in frog.lock: a project uses one of them only; \
+              remove one (frog remove <name>)"]
+        );
+        assert!(loaded.bridge().is_none() && loaded.get(JSBRIDGE).is_none() && loaded.get(JSBRIDGE_V8).is_none());
+        assert!(loaded.get(WEBVIEW).is_some(), "the other modules are not concerned");
+        // The same under the line format, the QuickJS bridge listed by its old name; and in an application not built
+        // with V8: still an error, not a silent choice of the bridge it has.
+        let old = temp("both-bridges-old");
+        std::fs::write(old.join(MANIFEST), "dependency lilyframe_jsbridge ^0.1.0\ndependency lilyframe.jsbridge_v8 ^0.1.0\n").unwrap();
+        for name in ["lilyframe_jsbridge", JSBRIDGE_V8] {
+            std::fs::create_dir_all(old.join(".frog/packages").join(name)).unwrap();
+        }
+        let loaded = load_project(&old, &[JSBRIDGE]);
+        assert_eq!(
+            loaded.errors,
+            ["lilyframe.jsbridge and lilyframe.jsbridge_v8 are both in froglet.fletproj: a project uses one of them only; \
+              remove one (frog remove <name>)"]
+        );
+        assert!(loaded.bridge().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&old);
     }
 
     #[test]

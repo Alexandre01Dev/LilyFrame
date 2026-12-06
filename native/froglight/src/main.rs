@@ -1894,10 +1894,15 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         .map(|f| {
             lilyframe_host::project::load_project(
                 std::path::Path::new(f),
-                &[lilyframe_host::project::JSBRIDGE, lilyframe_host::project::WEBVIEW],
+                &[lilyframe_host::project::JSBRIDGE, lilyframe_host::project::JSBRIDGE_V8, lilyframe_host::project::WEBVIEW],
             )
         })
         .unwrap_or_default();
+    // A project that lists two builds of one module (the QuickJS and the V8 bridge) is refused, not chosen for.
+    if !modules.errors.is_empty() {
+        let root = modules.project.as_deref().map(|r| r.display().to_string()).unwrap_or_default();
+        return Err(format!("the project in {root}: {}", modules.errors.join("; ")));
+    }
     // The project's `blackbox on|off [hitch <ms>]` line: before the page records anything of its own.
     if let Some(b) = modules.blackbox {
         lilyframe_host::blackbox::configure(Some(b.enabled), b.hitch_ms.unwrap_or(0.0));
