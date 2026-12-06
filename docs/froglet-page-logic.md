@@ -61,6 +61,11 @@ by `handle`, `timer`, `message`) still runs, for the pages written for it, but n
   goes on, as a browser reports a listener's exception.
 - **Nodes out of the page.** The host cannot see which handles the script still holds: past 50,000 nodes out of the
   page, the ones out the longest are let go at the end of a call (a later use fails with FLET3304).
+- **Boxes from the layout.** `clientWidth`/`Height`, `scrollLeft`/`Top`, `offsetLeft`/`Top`/`Width`/`Height` and
+  `getBoundingClientRect()` are answered from the layout the JS bridge reads (`scripts.rs` `layout`); 0 for an element
+  without a box. The DOMRect is no object of its own: it is the element's handle under another type, and each of its
+  members (`left`/`x`, `top`/`y`, `width`, `height`, `right`, `bottom`, ops 142 to 147) reads the box as drawn at that
+  moment (transforms included, in the viewport's pixels, rounded), where a browser's DOMRect keeps a snapshot.
 - **Selectors.** `*`, types, `#id`, `.class`, attribute tests, `:first-child`, `:last-child`, `:only-child`,
   `:empty`, `:checked`, `:disabled`, `:enabled`, `:not()`, the four combinators and lists; others are refused.
 
