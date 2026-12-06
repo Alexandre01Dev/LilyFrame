@@ -2501,7 +2501,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                     Some((w, h)) => Rect::new(0.0, 0.0, w / z, h / z),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
                 };
-                let bounds = inspector.split(bounds);
+                let bounds = inspector.split(bounds, z);
                 // (On a phone, what the system's bars leave of the window.)
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 let bounds = android::page_bounds(bounds, z);
@@ -3337,7 +3337,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
         };
         // The inspector open: the page has what it leaves of the window.
-        let bounds = inspector.split(bounds);
+        let bounds = inspector.split(bounds, zoom);
         // On a phone, what the system's bars leave of it (drawn at its place: android::begin_page); a page laid out under
         // them (viewport-fit=cover) compiled again when their insets, its env(safe-area-inset-*), change.
         #[cfg(any(target_os = "android", target_os = "ios"))]

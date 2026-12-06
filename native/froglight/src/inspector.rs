@@ -169,9 +169,13 @@ pub struct Panel {
     /// Its width docked at the right, its height at the bottom, in points.
     width: f32,
     height: f32,
-    /// The window's bounds last split, and the panel's part of them (empty when closed).
+    /// The window's bounds last split, and the panel's part of them (empty when closed), in the list's units: the
+    /// window's points over the page's zoom, which the host draws the list at (`split`).
     window: Rect,
     place: Rect,
+    /// The window's points per unit of the list (the page's zoom where the host draws the list zoomed): the pointer
+    /// comes in the window's points and is divided by it before it meets the panel's places.
+    zoom: f32,
     /// The site of a page without scripts, opened for the changes.
     site: Option<LiveSite>,
     /// The UI's folder (written once).
@@ -279,6 +283,7 @@ impl Panel {
             height: 320.0,
             window: Rect::new(0.0, 0.0, 0.0, 0.0),
             place: Rect::new(0.0, 0.0, 0.0, 0.0),
+            zoom: 1.0,
             site: None,
             folder: None,
             swallow_release: false,
@@ -377,8 +382,11 @@ impl Panel {
 
     /// The window's bounds (`bounds`, the page's when the panel is closed) split: the page's part. The panel's is kept.
     /// In device mode the page's bounds are the device's size at the origin: `begin_page` draws it at its place.
-    pub fn split(&mut self, bounds: Rect) -> Rect {
+    /// `bounds` are in the list's units, the window's points over `zoom` (the page's zoom where the host draws the list
+    /// zoomed, 1 where it does not): the pointer, in the window's points, is divided by it.
+    pub fn split(&mut self, bounds: Rect, zoom: f32) -> Rect {
         self.window = bounds;
+        self.zoom = if zoom > 0.0 { zoom } else { 1.0 };
         let area = if !self.open || self.window_ui.is_some() {
             self.place = Rect::new(0.0, 0.0, 0.0, 0.0);
             bounds
@@ -409,12 +417,28 @@ impl Panel {
     }
 
     /// A point of the window as the page sees it: in device mode, within the device at its scale (the pointer handed
-    /// to the page goes through it); elsewhere, the same point.
+    /// to the page goes through it); elsewhere, the same point. Either way in the window's points, as `View::pointer`
+    /// takes them (the view divides them by its zoom).
     pub fn page_point(&self, at: (f32, f32)) -> (f32, f32) {
         match self.stage {
-            Some(st) => ((at.0 - st.page.x) / st.scale, (at.1 - st.page.y) / st.scale),
+            Some(_) => self.view_point(self.list_point(at)),
             None => at,
         }
+    }
+
+    /// A point of the window (its points) in the list's units, those of the panel's places.
+    fn list_point(&self, at: (f32, f32)) -> (f32, f32) {
+        (at.0 / self.zoom, at.1 / self.zoom)
+    }
+
+    /// A point of the list (its units) as `View::pointer` takes it: in device mode, within the device at its scale; in
+    /// the window's points (the view divides them by its zoom).
+    fn view_point(&self, at: (f32, f32)) -> (f32, f32) {
+        let at = match self.stage {
+            Some(st) => ((at.0 - st.page.x) / st.scale, (at.1 - st.page.y) / st.scale),
+            None => at,
+        };
+        (at.0 * self.zoom, at.1 * self.zoom)
     }
 
     /// Before the page's frame: in device mode, the stage drawn (its backdrop, the device's shadow and canvas) and the
@@ -466,14 +490,22 @@ impl Panel {
 
     /// Whether the point (window coordinates) is on the panel.
     pub fn hit(&self, x: f32, y: f32) -> bool {
+        let (x, y) = self.list_point((x, y));
+        self.covers(x, y)
+    }
+
+    /// Whether the point (the list's units) is on the panel.
+    fn covers(&self, x: f32, y: f32) -> bool {
         self.open && (!self.place.is_empty() && self.place.contains(x, y) || self.bar_place().is_some_and(|b| b.contains(x, y)))
     }
 
-    /// Whether the point is on device mode's stage but not on the page: the page does not hear it (nor its wheel).
+    /// Whether the point (the list's units) is on device mode's stage but not on the page: the page does not hear it
+    /// (nor its wheel).
     fn off_device(&self, x: f32, y: f32) -> bool {
         self.stage.is_some_and(|st| st.room.contains(x, y) && !st.page.contains(x, y))
     }
 
+    /// Whether the point (the list's units) is on the panel's edge.
     fn on_edge(&self, x: f32, y: f32) -> bool {
         if !self.open || self.place.is_empty() {
             return false;
@@ -570,6 +602,9 @@ impl Panel {
         if !self.open {
             return route;
         }
+        // In the list's units from here, those the panel, its UI's page and the stage are placed and drawn in.
+        let (x, y) = self.list_point((p.x, p.y));
+        let p = Pointer { x, y, ..p };
         // The edge: dragged to resize the panel.
         if let Some((start, size)) = self.resizing {
             match p.kind {
@@ -665,10 +700,10 @@ impl Panel {
             }
         }
         // Pick mode, over the page: what is under the pointer highlighted, a press selecting it.
-        if self.inspector.pick && !self.hit(p.x, p.y) && matches!(p.kind, PointerKind::Move | PointerKind::Down) {
+        if self.inspector.pick && !self.covers(p.x, p.y) && matches!(p.kind, PointerKind::Move | PointerKind::Down) {
             let press = p.kind == PointerKind::Down;
             if !self.off_device(p.x, p.y) {
-                let (x, y) = self.page_point((p.x, p.y));
+                let (x, y) = self.view_point((p.x, p.y));
                 self.inspector.pick_pointer(view, x, y, press);
             }
             if press {
@@ -725,7 +760,8 @@ impl Panel {
     /// edge, a device handle), and then all of it is; false (nothing sent) otherwise.
     pub fn scripted_drag(&mut self, host: &mut dyn Host, view: &View, from: (f32, f32), to: (f32, f32)) -> bool {
         let at = |kind, (x, y): (f32, f32)| Pointer { kind, x, y, button: 0, notches: 0.0, shift: false };
-        if !self.hit(from.0, from.1) && !self.on_edge(from.0, from.1) && self.stage.is_none_or(|st| handle_at(&st, from.0, from.1).is_none()) {
+        let (fx, fy) = self.list_point(from);
+        if !self.covers(fx, fy) && !self.on_edge(fx, fy) && self.stage.is_none_or(|st| handle_at(&st, fx, fy).is_none()) {
             return false;
         }
         self.pointer(host, view, at(PointerKind::Move, from), 0);
@@ -747,10 +783,11 @@ impl Panel {
 
     /// A trackpad's scroll at `at`: the UI's when it is over it.
     pub fn precise_scroll(&mut self, host: &mut dyn Host, at: (f32, f32), delta: (f64, f64), phase: u8, momentum: u8, mods: i32) -> bool {
+        let at = self.list_point(at);
         if self.off_device(at.0, at.1) {
             return true;
         }
-        if !self.hit(at.0, at.1) {
+        if !self.covers(at.0, at.1) {
             return false;
         }
         if let Some(pages) = self.pages.as_mut() {
@@ -762,10 +799,11 @@ impl Panel {
 
     /// A wheel's notches at `at`: the UI's when it is over it.
     pub fn wheel(&mut self, host: &mut dyn Host, at: (f32, f32), notches: f32, mods: i32) -> bool {
+        let at = self.list_point(at);
         if self.off_device(at.0, at.1) {
             return true;
         }
-        if !self.hit(at.0, at.1) {
+        if !self.covers(at.0, at.1) {
             return false;
         }
         if let Some(pages) = self.pages.as_mut()
@@ -785,6 +823,7 @@ impl Panel {
         }
         self.over_edge = false;
         self.over_handle = None;
+        let at = self.list_point(at);
         let bar = self.bar.as_mut().is_some_and(|b| !b.leave(at));
         let ui = self.pages.as_mut().is_some_and(|p| !p.leave(at));
         bar || ui
@@ -1387,7 +1426,7 @@ mod tests {
     fn a_closed_panel_leaves_the_window_to_the_page() {
         let mut p = panel(false);
         let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
-        assert_eq!(p.split(window), window);
+        assert_eq!(p.split(window, 1.0), window);
         assert!(!p.hit(1100.0, 400.0));
     }
 
@@ -1426,14 +1465,14 @@ mod tests {
         let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
         p.window_ui = Some(window_ui());
         assert!(p.detached());
-        assert_eq!(p.split(window), window);
+        assert_eq!(p.split(window, 1.0), window);
         assert!(!p.hit(1100.0, 400.0) && !p.on_edge(740.0, 300.0));
         // Closed, the window and the endpoint go with it; docked again, the panel has its side back.
         p.server = Some(AgentServer::bind(0).unwrap());
         p.set_open(false);
         assert!(!p.detached() && p.server.is_none());
         p.set_open(true);
-        assert_eq!(p.split(window), Rect::new(0.0, 0.0, 740.0, 800.0));
+        assert_eq!(p.split(window, 1.0), Rect::new(0.0, 0.0, 740.0, 800.0));
     }
 
     #[test]
@@ -1625,17 +1664,17 @@ mod tests {
     fn docked_at_the_right_or_the_bottom_the_page_has_the_rest() {
         let mut p = panel(true);
         let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
-        let page = p.split(window);
+        let page = p.split(window, 1.0);
         assert_eq!(page, Rect::new(0.0, 0.0, 740.0, 800.0));
         assert!(p.hit(1000.0, 10.0) && !p.hit(700.0, 10.0));
         assert!(p.on_edge(740.0, 300.0) && !p.on_edge(760.0, 300.0));
         p.dock = Dock::Bottom;
-        let page = p.split(window);
+        let page = p.split(window, 1.0);
         assert_eq!(page, Rect::new(0.0, 0.0, 1200.0, 480.0));
         assert!(p.hit(10.0, 700.0) && !p.hit(10.0, 400.0));
         // A small window: the page keeps some room, the panel too.
         p.dock = Dock::Right;
-        let page = p.split(Rect::new(0.0, 0.0, 500.0, 300.0));
+        let page = p.split(Rect::new(0.0, 0.0, 500.0, 300.0), 1.0);
         assert!(page.w >= MIN_PAGE - 0.5 && page.w < 500.0, "{page:?}");
     }
 
@@ -1667,7 +1706,7 @@ mod tests {
     fn the_edge_is_dragged_and_pick_mode_keeps_its_release() {
         let mut p = panel(true);
         let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
-        p.split(window);
+        p.split(window, 1.0);
         let host: &mut dyn Host = &mut host::FakeHost;
         let mut opened = lilyframe_host::open_site(&page_dir("edge"), "index.html", 740.0, 800.0, None).unwrap();
         // Laid out and drawn once, so that what is under the pointer is known.
@@ -1679,7 +1718,7 @@ mod tests {
         assert!(p.pointer(host, view, at(PointerKind::Down, 741.0, 300.0), 0).taken);
         assert!(p.pointer(host, view, at(PointerKind::Move, 641.0, 300.0), 0).taken);
         assert!(p.pointer(host, view, at(PointerKind::Up, 641.0, 300.0), 0).taken);
-        assert_eq!(p.split(window).w, 640.0, "100 points wider");
+        assert_eq!(p.split(window, 1.0).w, 640.0, "100 points wider");
         // Pick mode: a press on the page selects, and neither it nor its release is the page's.
         p.inspector.set_pick(true);
         assert!(p.pointer(host, view, at(PointerKind::Move, 50.0, 30.0), 0).taken);
@@ -1690,6 +1729,54 @@ mod tests {
         let events = p.inspector.take_events();
         assert!(events.iter().any(|e| e.contains("\"picked\"")), "{events:?}");
         let _ = std::fs::remove_dir_all(page_dir("edge"));
+    }
+
+    /// The page zoomed (Ctrl and the wheel, `--zoom`): the host draws the list zoomed, so the panel is placed in the
+    /// window's points over the zoom, and the pointer comes in the window's points. Its edge, its part of the window and
+    /// pick mode follow the pointer where they are drawn: at 125 % the edge drawn at the window's x 625 is the list's
+    /// 500, at 80 % the one drawn at 832 is the list's 1040.
+    #[test]
+    fn the_panel_and_pick_mode_read_the_pointer_where_they_are_drawn_at_any_zoom() {
+        use lilyframe_host::json::Json;
+        let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        let host: &mut dyn Host = &mut host::FakeHost;
+        let at = |kind, (x, y): (f32, f32)| Pointer { kind, x, y, button: 0, notches: 0.0, shift: false };
+        for zoom in [1.0f32, 1.25, 0.8] {
+            let mut p = panel(true);
+            let list = Rect::new(0.0, 0.0, window.w / zoom, window.h / zoom);
+            let page = p.split(list, zoom);
+            let mut opened = lilyframe_host::open_site(&page_dir("zoom"), "index.html", page.w as f64, page.h as f64, None).unwrap();
+            opened.view.set_zoom(zoom);
+            opened.view.frame(host, &mut DrawList::new(), page, zoom).unwrap();
+            let view = &opened.view;
+            let drawn = |x: f32, y: f32| (x * zoom, y * zoom);
+            let z = zoom * 100.0;
+            // The panel's part of the window, and the page's beside it.
+            assert!(p.hit(drawn(page.w + 10.0, 300.0).0, drawn(page.w + 10.0, 300.0).1), "at {z}%: the panel");
+            assert!(!p.hit(drawn(page.w - 10.0, 300.0).0, drawn(page.w - 10.0, 300.0).1), "at {z}%: the page");
+            assert!(!p.wheel(host, drawn(page.w - 10.0, 300.0), 1.0, 0), "at {z}%: the page's wheel");
+            // The edge: the resize cursor over it, dragged 100 of the window's points (100 / zoom of the list's).
+            assert!(!p.pointer(host, view, at(PointerKind::Move, drawn(page.w - 30.0, 300.0)), 0).taken);
+            assert!(p.cursor().is_none(), "at {z}%: off the edge");
+            let edge = drawn(page.w, 300.0);
+            assert!(!p.pointer(host, view, at(PointerKind::Move, edge), 0).taken);
+            assert!(matches!(p.cursor(), Some(CursorShape::Keyword(CURSOR_COL_RESIZE))), "at {z}%: on the edge");
+            assert!(p.pointer(host, view, at(PointerKind::Down, edge), 0).taken);
+            assert!(p.pointer(host, view, at(PointerKind::Move, (edge.0 - 100.0, edge.1)), 0).taken);
+            assert!(p.pointer(host, view, at(PointerKind::Up, (edge.0 - 100.0, edge.1)), 0).taken);
+            let narrower = p.split(list, zoom).w;
+            assert!((narrower - (page.w - 100.0 / zoom)).abs() < 0.01, "at {z}%: {narrower} for {}", page.w);
+            // Pick mode: the press picks what is drawn under it, at its point in the page's units.
+            p.inspector.set_pick(true);
+            assert!(p.pointer(host, view, at(PointerKind::Move, drawn(150.0, 50.0)), 0).taken);
+            assert!(p.inspector.highlight.is_some(), "at {z}%: the box under the pointer");
+            assert!(p.pointer(host, view, at(PointerKind::Down, drawn(150.0, 50.0)), 0).taken);
+            let events: Vec<Json> = p.inspector.take_events().iter().map(|e| lilyframe_host::json::parse(e).unwrap()).collect();
+            let picked = events.iter().find(|e| e.get("event").and_then(Json::str) == Some("picked")).expect("picked");
+            let (x, y) = (picked.get("x").and_then(Json::num).unwrap(), picked.get("y").and_then(Json::num).unwrap());
+            assert!((x - 150.0).abs() < 0.01 && (y - 50.0).abs() < 0.01, "at {z}%: picked at ({x}, {y})");
+        }
+        let _ = std::fs::remove_dir_all(page_dir("zoom"));
     }
 
     /// A device in Responsive at `w`×`h`, at 100 % (its handles show).
@@ -1758,10 +1845,10 @@ mod tests {
     fn in_device_mode_the_page_is_laid_out_at_its_size_and_hears_the_pointer_within_it() {
         let mut p = panel(true);
         let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
-        assert_eq!(p.split(window), Rect::new(0.0, 0.0, 740.0, 800.0));
+        assert_eq!(p.split(window, 1.0), Rect::new(0.0, 0.0, 740.0, 800.0));
         assert_eq!(p.page_point((100.0, 100.0)), (100.0, 100.0), "outside device mode the same point");
         p.inspector.change_device(|d| d.on = true);
-        assert_eq!(p.split(window), Rect::new(0.0, 0.0, 393.0, 852.0), "the device's size, drawn at its place");
+        assert_eq!(p.split(window, 1.0), Rect::new(0.0, 0.0, 393.0, 852.0), "the device's size, drawn at its place");
         let st = p.stage().unwrap();
         let (x, y) = p.page_point((st.page.x + 39.3 * st.scale, st.page.y + 85.2 * st.scale));
         assert!((x - 39.3).abs() < 0.01 && (y - 85.2).abs() < 0.01, "({x}, {y})");
@@ -1780,7 +1867,7 @@ mod tests {
         assert_eq!((list.items.last().unwrap().matrix, list.items.last().unwrap().clip), (0, -1), "matrix and clip popped");
         // Closed, device mode ends (and comes back with the inspector, from what was remembered).
         p.set_open(false);
-        assert_eq!(p.split(window), window);
+        assert_eq!(p.split(window, 1.0), window);
         assert!(p.stage().is_none());
     }
 
@@ -1804,7 +1891,7 @@ mod tests {
         let mut p = panel(true);
         let window = Rect::new(0.0, 0.0, 1200.0, 800.0);
         responsive(&mut p, 400.0, 300.0);
-        p.split(window);
+        p.split(window, 1.0);
         let host: &mut dyn Host = &mut host::FakeHost;
         let mut opened = lilyframe_host::open_site(&page_dir("device"), "index.html", 400.0, 300.0, None).unwrap();
         opened.view.frame(host, &mut DrawList::new(), Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
@@ -1825,7 +1912,7 @@ mod tests {
         assert_eq!((p.inspector.device.width, p.inspector.device.height), (450.0, 300.0));
         assert!(p.pointer(host, view, at(PointerKind::Up, page.right() + 30.0, my), 0).taken);
         assert!(p.sizing.is_none());
-        p.split(window);
+        p.split(window, 1.0);
         let page = p.stage().unwrap().page;
         assert_eq!(page.w, 450.0);
         // The corner: both.
@@ -1836,7 +1923,7 @@ mod tests {
         assert_eq!((p.inspector.device.width, p.inspector.device.height), (430.0, 340.0));
         let events = p.inspector.take_events();
         assert!(events.iter().any(|e| e.contains("\"width\":430") && e.contains("\"height\":340")), "{events:?}");
-        p.split(window);
+        p.split(window, 1.0);
         let page = p.stage().unwrap().page;
         // The stage around the page is not the page's, nor its wheel...
         let r = p.pointer(host, view, at(PointerKind::Move, page.x - 15.0, my), 0);
@@ -1858,7 +1945,16 @@ mod tests {
     fn page_dir(test: &str) -> String {
         let dir = std::env::temp_dir().join(format!("froglight-inspector-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("index.html"), "<!doctype html><body style=\"margin:0\"><div id=a style=\"width:200px;height:100px\"></div></body>").unwrap();
+        // A face of this machine's for the page's text (the host's default is Windows' Times, absent elsewhere).
+        let face = ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+            .into_iter()
+            .find(|f| std::path::Path::new(f).exists())
+            .map_or(String::new(), |f| {
+                std::fs::copy(f, dir.join("face.ttf")).unwrap();
+                "<style>@font-face { font-family: lf-test; src: url(face.ttf); } html { font-family: lf-test; }</style>".to_string()
+            });
+        let page = format!("<!doctype html><head>{face}</head><body style=\"margin:0\"><div id=a style=\"width:200px;height:100px\"></div></body>");
+        std::fs::write(dir.join("index.html"), page).unwrap();
         dir.to_string_lossy().into_owned()
     }
 

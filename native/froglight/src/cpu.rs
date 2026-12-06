@@ -1876,7 +1876,8 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         let frame_started = Instant::now();
         let bounds = Rect::new(0.0, 0.0, frame.w as f32 / scale, frame.h as f32 / scale);
         // The inspector open: the page has what it leaves of the window.
-        let bounds = inspector.split(bounds);
+        // (The window's points: this renderer does not draw the list zoomed.)
+        let bounds = inspector.split(bounds, 1.0);
         let frames = view.frames;
         // The scripted steps, as main.rs runs them: one every other frame from the second, each after its wait.
         if frames >= 2

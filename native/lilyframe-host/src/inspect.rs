@@ -1850,11 +1850,14 @@ impl Inspector {
     // Pick mode and the overlay.
 
     /// The pointer moved (`press`: pressed) over the page in pick mode: what is under it is highlighted (`hovered`), a
-    /// press selects it (`picked`) and ends pick mode. True when the event is the inspector's, not the page's.
+    /// press selects it (`picked`) and ends pick mode. True when the event is the inspector's, not the page's. The point
+    /// is the window's, as `View::pointer` takes it: in the page's units once unzoomed (and unmagnified by a pinch), as
+    /// the page's own events are.
     pub fn pick_pointer(&mut self, view: &View, x: f32, y: f32, press: bool) -> bool {
         if !self.pick {
             return false;
         }
+        let (x, y) = view.page_point(x, y);
         let node = view.node_at(x, y).and_then(|p| self.node_for(view, p));
         self.quiet = false;
         if node != self.highlight {
