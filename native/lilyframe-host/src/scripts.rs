@@ -788,13 +788,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // `web_frame`: the network's, as Chromium's cookie store is every frame's. Never for an opaque origin's page, a
             // sandbox's without allow-same-origin: its address's cookies are not its, and its bridge refuses document.cookie
             // as Chromium does, `opaque_cookies`.)
-            if !page || (data.frame && data.web_frame.is_none()) || opaque_cookies(data.frame, &view.origin) {
+            if cookies_refused(page, data.frame, data.web_frame.is_some(), &view.origin) {
                 return None;
             }
             crate::electron::cookie(arg, None)
         }
         "cookie.set" => {
-            if !page || (data.frame && data.web_frame.is_none()) || opaque_cookies(data.frame, &view.origin) {
+            if cookies_refused(page, data.frame, data.web_frame.is_some(), &view.origin) {
                 return None;
             }
             let (url, line) = arg.split_once('\n')?;
@@ -2415,8 +2415,31 @@ fn opaque_cookies(frame: bool, origin: &str) -> bool {
     frame && origin.is_empty()
 }
 
+/// Whether a page's `cookie.get` and `cookie.set` are refused: asked by another realm than the page's (`page` false: a
+/// worker's), by an iframe's page the main process did not load as a frame of its own (`web_frame` false: no cookie
+/// store of its own), or by an iframe's page of an opaque origin (`opaque_cookies`), even one the main process loaded:
+/// an Electron window's sandboxed iframe of the web, whose address's cookies are another origin's.
+fn cookies_refused(page: bool, frame: bool, web_frame: bool, origin: &str) -> bool {
+    !page || (frame && !web_frame) || opaque_cookies(frame, origin)
+}
+
 #[cfg(test)]
 mod tests {
+    /// An Electron window's page from the web and its iframes: `cookie.get` and `cookie.set` are its own window's and
+    /// its web frames' (their origin's cookies), and refused to a sandboxed iframe of the web (an opaque origin, `View::origin`
+    /// ""), though the main process loaded it as a frame of its own; to an iframe it did not load; to a worker.
+    #[test]
+    fn an_electron_windows_sandboxed_web_frame_gets_no_cookie_and_sets_none() {
+        // (page, frame, web_frame, origin)
+        assert!(!super::cookies_refused(true, false, false, "https://page.example"), "the window's page");
+        assert!(!super::cookies_refused(true, true, true, "https://other.example"), "a web frame of its own origin");
+        assert!(super::cookies_refused(true, true, true, ""), "a sandboxed web frame, without allow-same-origin");
+        assert!(super::cookies_refused(true, true, false, ""), "a sandboxed frame not of the web");
+        assert!(super::cookies_refused(true, true, false, "https://page.example"), "a frame the main process did not load");
+        assert!(super::cookies_refused(false, false, false, "https://page.example"), "a worker of the page");
+        assert!(super::cookies_refused(false, true, true, "https://other.example"), "a worker of a web frame");
+    }
+
     /// An iframe's page of an opaque origin (a sandbox without allow-same-origin, a data: page: `View::origin` "") is
     /// loaded saying so, and never given its address's cookies; a frame of its page's origin, of another, and a top page
     /// are not.

@@ -589,7 +589,8 @@ const SUBRESOURCE = {
  * network (lib/electron/network.cjs), its cookies the session's.
  *
  * `context` is the requester: { webContents, frame (an iframe's WebFrameMain: `details.frame`; its page's main frame
- * without one), resourceType, initiator (the page's address), fromPage (a page's own
+ * without one), resourceType, initiator (the page's address), opaque (the frame's origin is opaque: requests made
+ * from `null`), fromPage (a page's own
  * fetch: the headers it may not set left out), onRedirect(url, status) (false cancels) }; the webContents's session's
  * webRequest listeners see the request first, as Electron's do. A page's fetch also gives `credentials` ('omit',
  * 'same-origin', 'include') and `mode` ('cors', 'no-cors', 'same-origin', 'navigate'): another origin's answer is
@@ -654,7 +655,10 @@ async function respondOnce(url, init = {}, redirects = 0) {
   const resourceType = (context && context.resourceType) || 'other';
   const fromPage = !!(context && context.fromPage);
   const initiator = (context && context.initiator) || '';
-  const pageOrigin = network.originOf(initiator);
+  // (A frame of an opaque origin, a sandbox's without allow-same-origin (`context.opaque`): its requests made from the
+  // origin `null`, as Chromium's, every address another origin's: same-origin credentials send no cookie, CORS asks
+  // the answer to allow `null`, a same-origin mode fails.)
+  const pageOrigin = context && context.opaque ? 'null' : network.originOf(initiator);
   const crossOrigin = !!pageOrigin && parsed.origin !== pageOrigin;
   // (What the request is for: a page's fetch its own mode, destination `empty`; a navigation `navigate` (loadPage);
   // a file the page names the mode and destination Blink fetches it with, by its type.)

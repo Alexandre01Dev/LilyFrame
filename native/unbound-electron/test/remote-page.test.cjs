@@ -534,6 +534,58 @@ test("an iframe of a page from the web is a subframe as Electron has it: its eve
   assert.deepEqual(out.refused, { error: 'not an address of the web' });
 });
 
+test("a sandboxed iframe of a page from the web (an opaque origin) reads and sets no cookie and asks from the origin null", () => {
+  const out = probe(`
+    const { BrowserWindow, session } = require('electron');
+    const page = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>page</p>'); });
+    // (The frame's site: its document, and /data, which says the Cookie and Origin it was asked with, allowing the
+    // origin null as a server that serves sandboxed frames does.)
+    const other = await new Promise((resolve) => {
+      const server = http.createServer((req, res) => {
+        if (req.url === '/data') {
+          res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': req.headers.origin || '*' });
+          res.end(JSON.stringify({ cookie: req.headers.cookie || '', origin: req.headers.origin || '' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<p>frame</p>');
+      });
+      server.listen(0, '::', () => { server.unref(); resolve('http://localhost:' + server.address().port); });
+    });
+    const win = new BrowserWindow({ show: false });
+    const wc = win.webContents;
+    wc._url = page + '/index.html';
+    await session.defaultSession.cookies.set({ url: other + '/', name: 'session', value: 'secret' });
+    const ask = (msg) => new Promise((resolve) => win._request(msg, (a) => resolve(a)));
+    const seen = async (frame) => {
+      const a = JSON.parse(await ask({ t: 'protocol-fetch', frame, request: { url: other + '/data', method: 'GET', headers: {}, credentials: 'same-origin', mode: 'cors' } }));
+      return JSON.parse(Buffer.from(a.body64, 'base64').toString('utf8'));
+    };
+    const of = async (opaque) => {
+      const loaded = JSON.parse(await ask(Object.assign({ t: 'frame-load', url: other + '/frame', name: '', parent: 0 }, opaque ? { opaque: true } : {})));
+      const frame = wc._subframe(loaded.frame);
+      const out = {
+        origin: frame.origin === other ? 'OTHER' : frame.origin,
+        get: JSON.parse(await ask({ t: 'cookie-get', url: loaded.url, frame: loaded.frame })),
+        set: await ask({ t: 'cookie-set', url: loaded.url, cookie: 'forged=1; Path=/', frame: loaded.frame }),
+        fetch: await seen(loaded.frame),
+      };
+      win._windowEvent({ ev: 'frame-gone', frame: loaded.frame });
+      return out;
+    };
+    const opaque = await of(true);
+    const kept = (await session.defaultSession.cookies.get({ url: other + '/' })).map((c) => c.name).sort();
+    const sameOrigin = await of(false);
+    return { opaque, kept, sameOrigin };`);
+  assert.equal(out.error, undefined, out.error);
+  // (Chromium: document.cookie a SecurityError, which the window's bridge throws first; the main process's own check
+  // gives nothing and keeps nothing. A fetch from origin null: another origin's request, no same-origin cookie.)
+  assert.deepEqual(out.opaque, { origin: 'null', get: '', set: '0', fetch: { cookie: '', origin: 'null' } });
+  assert.deepEqual(out.kept, ['session'], 'the opaque frame set nothing');
+  // The same frame without its sandbox (allow-same-origin): its origin's cookies, read, set and sent.
+  assert.deepEqual(out.sameOrigin, { origin: 'OTHER', get: 'session=secret', set: '1', fetch: { cookie: 'session=secret; forged=1', origin: '' } });
+});
+
 // ---- The live test: a page from the web in a FrogLight window ----
 
 /** The fixture app's `REMOTE` report, its page in the window or (`view`) in a WebContentsView of it. */

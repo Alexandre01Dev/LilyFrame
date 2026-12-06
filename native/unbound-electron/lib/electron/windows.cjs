@@ -1221,10 +1221,13 @@ class BrowserWindow extends EventEmitter {
   _request(msg, answer) {
     const wc = this.webContents;
     // (Asked by an iframe the window loaded through this process (`frame-load`): as that frame's, its address the
-    // initiator, its origin its cookies', as each frame asks Chromium's network as itself.)
+    // initiator, its origin its cookies', as each frame asks Chromium's network as itself. A frame of an opaque origin,
+    // a sandbox's without allow-same-origin (`frame-load`'s opaque): its requests made from the origin `null`, as
+    // Chromium's, so that no same-origin credentials go with them; its script reads and sets no cookie.)
     const frame = msg && msg.frame ? wc._subframe(msg.frame) : null;
     const initiator = frame ? frame.url : wc._url;
-    const by = frame ? { frame } : {};
+    const opaque = !!(frame && frame._opaque);
+    const by = frame ? (opaque ? { frame, opaque } : { frame }) : {};
     switch (msg && msg.t) {
       case 'sendSync':
         wc._sendSync(msg, answer);
@@ -1241,10 +1244,16 @@ class BrowserWindow extends EventEmitter {
         protocolFetch(msg.request || {}, { webContents: wc, resourceType: 'xhr', initiator, fromPage: true, ...by }).then(answer, (e) => answer(JSON.stringify({ status: 500, statusText: 'Internal Server Error', headers: {}, body: String(e && e.message) })));
         break;
       case 'cookie-get':
-        // (A page from the web reading document.cookie: its session's cookies for its address, HttpOnly ones left out.)
-        answer(JSON.stringify(wc.session.cookies.header(pageCookieURL(wc, msg.url, frame), { http: false })));
+        // (A page from the web reading document.cookie: its session's cookies for its address, HttpOnly ones left out.
+        // None for a frame of an opaque origin: its address's cookies are not its, as Chromium's document.cookie is a
+        // SecurityError there; the window's bridge refuses it first, this is the main process's own check.)
+        answer(JSON.stringify(opaque ? '' : wc.session.cookies.header(pageCookieURL(wc, msg.url, frame), { http: false })));
         break;
       case 'cookie-set':
+        if (opaque) {
+          answer('0');
+          break;
+        }
         wc.session.cookies.setFromHeader(pageCookieURL(wc, msg.url, frame), String(msg.cookie || ''), { http: false });
         answer('1');
         break;
@@ -1285,6 +1294,8 @@ class BrowserWindow extends EventEmitter {
     const parent = (msg.parent && wc._subframe(msg.parent)) || wc.mainFrame;
     const navigation = this._navigation;
     const frame = subframe(wc, parent, String(msg.name || ''), url);
+    // (Its sandbox, without allow-same-origin: an opaque origin, `null`, for its cookies and its requests, `_request`.)
+    if (msg.opaque === true) frame._opaque = true;
     wc._subframes.push(frame);
     emitNative(wc, 'frame-created', cancelable(), { frame });
     const details = (to) => ({ url: to, isSameDocument: false, isMainFrame: false, frame, initiator: parent });
@@ -2162,7 +2173,8 @@ function subframe(wc, parent, name, url) {
     },
     name,
     get origin() {
-      return frameOrigin(frame._url);
+      // (A sandboxed frame's, without allow-same-origin: "null", as WebFrameMain's origin serializes an opaque one.)
+      return frame._opaque ? 'null' : frameOrigin(frame._url);
     },
     parent,
     get top() {

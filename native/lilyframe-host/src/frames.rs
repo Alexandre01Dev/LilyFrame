@@ -434,11 +434,13 @@ impl View {
         // id and its parent's origin from its query (`location.search` was '').
         let rest = iframe.source.as_deref().and_then(|s| s.find(['?', '#']).map(|i| &s[i..])).unwrap_or("");
         // An iframe of a page from the web: its document the main process's to load, as a frame of its own (once: a
-        // frame compiled again for a new size keeps the document it loaded).
+        // frame compiled again for a new size keeps the document it loaded). Its sandbox goes with it: a frame of an
+        // opaque origin is one for the main process too (no cookie of its address for its script, its requests from the
+        // origin `null`), as Chromium's network service makes a sandboxed frame's requests.
         if f.web.is_none()
             && let Some(address) = web_address(iframe)
         {
-            match crate::electron::load_frame(&address, iframe.name.as_deref().unwrap_or("")) {
+            match crate::electron::load_frame(&address, iframe.name.as_deref().unwrap_or(""), is_opaque(f.opaque)) {
                 Ok(loaded) => f.web = Some(loaded),
                 Err(e) => {
                     f.error = Some(format!("{address}: {e}"));
@@ -498,7 +500,7 @@ impl View {
                 // for a data: URL's document; this page's for a srcdoc (about:), as a browser's; else its own address's
                 // (a file's: "null").
                 let about = opened.dom.as_ref().is_none_or(|d| d.href.starts_with("about:"));
-                if f.opaque != Some(false) {
+                if is_opaque(f.opaque) {
                     view.origin = String::new();
                 } else if about {
                     view.origin = self.origin.clone();
@@ -916,8 +918,14 @@ pub fn serialized(origin: &str) -> &str {
     if origin.is_empty() { "null" } else { origin }
 }
 
+/// Whether a frame's origin is opaque: its record says so (a `sandbox` without `allow-same-origin`, a data: URL's
+/// document), or does not say (an older bundle), as `Frame::opaque`.
+pub(crate) fn is_opaque(opaque: Option<bool>) -> bool {
+    opaque != Some(false)
+}
+
 pub(crate) fn withholds(around_withheld: bool, opaque: Option<bool>) -> bool {
-    around_withheld || opaque != Some(false)
+    around_withheld || is_opaque(opaque)
 }
 
 #[cfg(test)]
