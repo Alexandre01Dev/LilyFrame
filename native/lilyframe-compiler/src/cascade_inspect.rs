@@ -147,6 +147,145 @@ fn overridden(found: &[(&str, usize)]) -> Vec<bool> {
     out
 }
 
+/// A matched rule as the inspector shows it, the edits in force (`table`) shown on its declarations, and its place among
+/// the others (the precedence of a normal declaration of it).
+fn rule_of(entry: &super::Entry, table: Option<&EditTable>) -> (MatchedRule, Found) {
+    let s = entry.selector.specificity;
+    let mut declarations: Vec<MatchedDeclaration> = entry
+        .declarations
+        .iter()
+        .enumerate()
+        .map(|(i, d)| MatchedDeclaration {
+            property: d.property.clone(),
+            value: d.value.clone(),
+            important: d.important,
+            index: i as i32,
+            overridden: false,
+            disabled: false,
+            edited: false,
+        })
+        .collect();
+    if let Some(table) = table {
+        show_edits(&mut declarations, table, entry);
+    }
+    let rule = MatchedRule {
+        order: entry.order,
+        sheet: entry.sheet.to_string(),
+        selectors: entry.selectors.to_string(),
+        specificity: (s.ids, s.classes, s.types),
+        origin: if entry.origin == Origin::UserAgent { "user-agent" } else { "author" },
+        layer: entry.layer.to_vec(),
+        conditions: entry.conditions.to_vec(),
+        pseudo: entry.selector.pseudo_element().map(str::to_string),
+        declarations,
+    };
+    let key = Found {
+        rank: if entry.origin == Origin::UserAgent { 0 } else { 1 },
+        layer: entry.layer.clone(),
+        reverse: false,
+        specificity: s,
+        order: entry.order,
+        index: 0,
+        entry: u32::MAX,
+        value: super::Cascaded { declaration: Rc::new(Declaration { property: String::new(), value: String::new(), important: false }), source: entry.sheet.clone() },
+    };
+    (rule, key)
+}
+
+/// The rule's edits in `table` on its declarations: switched off, changed, or added.
+fn show_edits(declarations: &mut Vec<MatchedDeclaration>, table: &EditTable, entry: &super::Entry) {
+    for (index, edit) in rule_edits(table, entry.order, &entry.selectors, &entry.sheet) {
+        let at = declarations.iter().position(|d| d.index == index);
+        match (at, edit) {
+            (Some(at), DeclarationEdit::Disabled) => declarations[at].disabled = true,
+            (Some(at), DeclarationEdit::Value(d)) => {
+                let m = &mut declarations[at];
+                (m.property, m.value, m.important, m.edited) = (d.property.clone(), d.value.clone(), d.important, true);
+            }
+            (None, DeclarationEdit::Value(d)) => declarations.push(MatchedDeclaration {
+                property: d.property.clone(),
+                value: d.value.clone(),
+                important: d.important,
+                index,
+                overridden: false,
+                disabled: false,
+                edited: true,
+            }),
+            _ => {}
+        }
+    }
+}
+
+/// The element's style attribute as one more rule, and its place among the others.
+fn inline_rule(inline: &str) -> (MatchedRule, Found) {
+    let declarations: Vec<MatchedDeclaration> = css_parser::parse_declarations(inline)
+        .into_iter()
+        .enumerate()
+        .map(|(i, d)| MatchedDeclaration { property: d.property, value: d.value, important: d.important, index: i as i32, overridden: false, disabled: false, edited: false })
+        .collect();
+    let rule = MatchedRule {
+        order: i32::MAX,
+        sheet: "style attribute".into(),
+        selectors: "element.style".into(),
+        specificity: (0, 0, 0),
+        origin: "inline",
+        layer: Vec::new(),
+        conditions: Vec::new(),
+        pseudo: None,
+        declarations,
+    };
+    let key = Found {
+        rank: 2,
+        layer: unlayered(),
+        reverse: false,
+        specificity: Default::default(),
+        order: i32::MAX,
+        index: 0,
+        entry: u32::MAX,
+        value: super::Cascaded { declaration: Rc::new(Declaration { property: String::new(), value: String::new(), important: false }), source: Rc::from("style attribute") },
+    };
+    (rule, key)
+}
+
+/// Each declaration of the matched rules marked overridden or not.
+fn mark_overridden(rules: &mut [(MatchedRule, Found)]) {
+    // Each declaration applied, in the cascade's order (importance, layers and origins as the cascade ranks
+    // them), for the element and for each pseudo-element apart: what a later one sets is overridden.
+    let mut applied: Vec<(Found, usize, usize)> = Vec::new();
+    for (r, (rule, key)) in rules.iter().enumerate() {
+        for (d, decl) in rule.declarations.iter().enumerate() {
+            if decl.disabled {
+                continue;
+            }
+            let rank = match (rule.origin, decl.important) {
+                ("user-agent", false) => 0,
+                ("user-agent", true) => 5,
+                ("inline", false) => 2,
+                ("inline", true) => 4,
+                (_, false) => 1,
+                (_, true) => 3,
+            };
+            let found = Found { rank, reverse: decl.important, index: decl.index, ..key.clone() };
+            applied.push((found, r, d));
+        }
+    }
+    applied.sort_by(|a, b| precedence(&a.0, &b.0));
+    let mut groups: HashMap<Option<String>, Vec<(&str, usize)>> = HashMap::new();
+    for (k, (_, r, d)) in applied.iter().enumerate() {
+        groups.entry(rules[*r].0.pseudo.clone()).or_default().push((rules[*r].0.declarations[*d].property.as_str(), k));
+    }
+    let mut beaten = vec![false; applied.len()];
+    for list in groups.values() {
+        for (i, over) in overridden(list).into_iter().enumerate() {
+            beaten[list[i].1] = over;
+        }
+    }
+    let marks: Vec<(usize, usize, bool)> = applied.iter().zip(beaten).map(|((_, r, d), b)| (*r, *d, b)).collect();
+    for (r, d, b) in marks {
+        rules[r].0.declarations[d].overridden = b;
+    }
+}
+
 impl Cascade {
     /// The rules that match `element` (its own style attribute `inline_style` as one more), highest precedence first,
     /// each declaration said overridden or not, with the edits in force (`set_edits`) shown: switched off, changed or
@@ -171,65 +310,7 @@ impl Cascade {
                 if selector::matches(dom, &entry.selector, element, &mut why) != Match::Yes || entry.unknown.is_some() {
                     continue;
                 }
-                let s = entry.selector.specificity;
-                let mut declarations: Vec<MatchedDeclaration> = entry
-                    .declarations
-                    .iter()
-                    .enumerate()
-                    .map(|(i, d)| MatchedDeclaration {
-                        property: d.property.clone(),
-                        value: d.value.clone(),
-                        important: d.important,
-                        index: i as i32,
-                        overridden: false,
-                        disabled: false,
-                        edited: false,
-                    })
-                    .collect();
-                if let Some(table) = edits.as_deref() {
-                    for (index, edit) in rule_edits(table, entry.order, &entry.selectors, &entry.sheet) {
-                        let at = declarations.iter().position(|d| d.index == index);
-                        match (at, edit) {
-                            (Some(at), DeclarationEdit::Disabled) => declarations[at].disabled = true,
-                            (Some(at), DeclarationEdit::Value(d)) => {
-                                let m = &mut declarations[at];
-                                (m.property, m.value, m.important, m.edited) = (d.property.clone(), d.value.clone(), d.important, true);
-                            }
-                            (None, DeclarationEdit::Value(d)) => declarations.push(MatchedDeclaration {
-                                property: d.property.clone(),
-                                value: d.value.clone(),
-                                important: d.important,
-                                index,
-                                overridden: false,
-                                disabled: false,
-                                edited: true,
-                            }),
-                            _ => {}
-                        }
-                    }
-                }
-                let rule = MatchedRule {
-                    order: entry.order,
-                    sheet: entry.sheet.to_string(),
-                    selectors: entry.selectors.to_string(),
-                    specificity: (s.ids, s.classes, s.types),
-                    origin: if entry.origin == Origin::UserAgent { "user-agent" } else { "author" },
-                    layer: entry.layer.to_vec(),
-                    conditions: entry.conditions.to_vec(),
-                    pseudo: entry.selector.pseudo_element().map(str::to_string),
-                    declarations,
-                };
-                // (Its place among the others: the precedence of a normal declaration of it.)
-                let key = Found {
-                    rank: if entry.origin == Origin::UserAgent { 0 } else { 1 },
-                    layer: entry.layer.clone(),
-                    reverse: false,
-                    specificity: s,
-                    order: entry.order,
-                    index: 0,
-                    entry: u32::MAX,
-                    value: super::Cascaded { declaration: Rc::new(Declaration { property: String::new(), value: String::new(), important: false }), source: entry.sheet.clone() },
-                };
+                let (rule, key) = rule_of(&entry, edits.as_deref());
                 // A selector list matched by several of its selectors: once, with the highest specificity.
                 match rules.iter_mut().find(|(r, _)| r.order == rule.order && r.selectors == rule.selectors && r.pseudo == rule.pseudo) {
                     Some(known) if precedence(&known.1, &key) == std::cmp::Ordering::Less => *known = (rule, key),
@@ -238,69 +319,9 @@ impl Cascade {
                 }
             }
             if let Some(inline) = inline_style {
-                let declarations: Vec<MatchedDeclaration> = css_parser::parse_declarations(inline)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, d)| MatchedDeclaration { property: d.property, value: d.value, important: d.important, index: i as i32, overridden: false, disabled: false, edited: false })
-                    .collect();
-                let rule = MatchedRule {
-                    order: i32::MAX,
-                    sheet: "style attribute".into(),
-                    selectors: "element.style".into(),
-                    specificity: (0, 0, 0),
-                    origin: "inline",
-                    layer: Vec::new(),
-                    conditions: Vec::new(),
-                    pseudo: None,
-                    declarations,
-                };
-                let key = Found {
-                    rank: 2,
-                    layer: unlayered(),
-                    reverse: false,
-                    specificity: Default::default(),
-                    order: i32::MAX,
-                    index: 0,
-                    entry: u32::MAX,
-                    value: super::Cascaded { declaration: Rc::new(Declaration { property: String::new(), value: String::new(), important: false }), source: Rc::from("style attribute") },
-                };
-                rules.push((rule, key));
+                rules.push(inline_rule(inline));
             }
-            // Each declaration applied, in the cascade's order (importance, layers and origins as the cascade ranks
-            // them), for the element and for each pseudo-element apart: what a later one sets is overridden.
-            let mut applied: Vec<(Found, usize, usize)> = Vec::new();
-            for (r, (rule, key)) in rules.iter().enumerate() {
-                for (d, decl) in rule.declarations.iter().enumerate() {
-                    if decl.disabled {
-                        continue;
-                    }
-                    let rank = match (rule.origin, decl.important) {
-                        ("user-agent", false) => 0,
-                        ("user-agent", true) => 5,
-                        ("inline", false) => 2,
-                        ("inline", true) => 4,
-                        (_, false) => 1,
-                        (_, true) => 3,
-                    };
-                    let found = Found { rank, reverse: decl.important, index: decl.index, ..key.clone() };
-                    applied.push((found, r, d));
-                }
-            }
-            applied.sort_by(|a, b| precedence(&a.0, &b.0));
-            let mut groups: HashMap<Option<String>, Vec<(&str, usize)>> = HashMap::new();
-            for (k, (_, r, d)) in applied.iter().enumerate() {
-                groups.entry(rules[*r].0.pseudo.clone()).or_default().push((rules[*r].0.declarations[*d].property.as_str(), k));
-            }
-            let mut beaten = vec![false; applied.len()];
-            for list in groups.values() {
-                for (i, over) in overridden(list).into_iter().enumerate() {
-                    beaten[list[i].1] = over;
-                }
-            }
-            let marks: Vec<(usize, usize, bool)> = applied.iter().zip(beaten).map(|((_, r, d), b)| (*r, *d, b)).collect();
-            for (r, d, b) in marks {
-                rules[r].0.declarations[d].overridden = b;
-            }
+            mark_overridden(&mut rules);
             // Highest precedence first, the element's own rules before its pseudo-elements'.
             rules.sort_by(|a, b| {
                 a.0.pseudo
