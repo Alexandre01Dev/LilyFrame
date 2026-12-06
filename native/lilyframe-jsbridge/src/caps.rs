@@ -160,6 +160,18 @@ impl Capabilities {
         self.granted.retain(|(n, _)| n != name);
     }
 
+    /// A capability taken away by the bridge itself, after the host declared it (sealed or not: it only narrows), as
+    /// `capability <name> off` would: whether it was granted. The `storage` of an opaque origin's page (lib.rs's
+    /// `__lily_load`).
+    pub fn withdraw(&mut self, name: &str) -> bool {
+        let was = self.granted(name);
+        self.remove(name);
+        if !self.removed.iter().any(|n| n == name) {
+            self.removed.push(name.to_string());
+        }
+        was
+    }
+
     /// `other`'s capabilities over these, name by name.
     pub fn merge(&mut self, other: Capabilities) {
         for (name, value) in other.granted {

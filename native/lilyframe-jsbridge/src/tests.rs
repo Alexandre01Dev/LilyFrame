@@ -9,6 +9,9 @@ mod wtf8;
 /// Messages between a page and an iframe's page in a world of the host's.
 mod frame_messages;
 
+/// An opaque origin's page: no storage, no cookies, no caches (SecurityError, as Chromium's).
+mod opaque_storage;
+
 /// Web Animations (0867-animations.js).
 mod web_animations;
 

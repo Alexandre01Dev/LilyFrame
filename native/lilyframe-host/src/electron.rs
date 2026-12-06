@@ -210,15 +210,27 @@ pub struct LoadedFrame {
 /// process as Chromium loads a subframe's: through the window's session (its `webRequest` listeners see a request of
 /// type `subFrame`, its cookies go with it), its redirects followed, the frame made in its frame tree (its
 /// `frame-created`, `did-start-navigation`, `did-frame-navigate`). The frame it is in is `in_frame`'s (the page's main
-/// frame outside it). Err with why it shows nothing (the network's error, or no main process).
-pub fn load_frame(url: &str, name: &str) -> Result<LoadedFrame, String> {
+/// frame outside it). `opaque`: its origin is opaque (a `sandbox` without `allow-same-origin`, frames.rs's `opaque`),
+/// which the main process keeps for the frame: no cookie of its address read or set by its script, and its requests
+/// made from the origin `null`, as Chromium makes a sandboxed frame's. Err with why it shows nothing (the network's
+/// error, or no main process).
+pub fn load_frame(url: &str, name: &str, opaque: bool) -> Result<LoadedFrame, String> {
     if !network_page() {
         return Err("not a page from the web".into());
     }
     let parent = current_frame().map_or(0, |f| f.id);
-    let asked = format!("{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}}}", crate::json::quote(url), crate::json::quote(name));
-    let answer = request(&asked).ok_or("the main process did not answer")?;
+    let answer = request(&frame_load_request(url, name, parent, opaque)).ok_or("the main process did not answer")?;
     loaded_frame(&answer)
+}
+
+/// What `load_frame` asks of the main process.
+fn frame_load_request(url: &str, name: &str, parent: u64, opaque: bool) -> String {
+    format!(
+        "{{\"t\":\"frame-load\",\"url\":{},\"name\":{},\"parent\":{parent}{}}}",
+        crate::json::quote(url),
+        crate::json::quote(name),
+        if opaque { ",\"opaque\":true" } else { "" }
+    )
 }
 
 /// The main process's answer to `frame-load` read: `{frame, url, file, root, base, status}`, or `{error}`.
@@ -943,6 +955,19 @@ mod tests {
         assert!(read_frame(&mut input).is_err());
         let mut input = std::io::Cursor::new(((MAX_FRAME + 1) as u32).to_le_bytes().to_vec());
         assert!(read_frame(&mut input).is_err());
+    }
+
+    /// A sandboxed iframe's page (an opaque origin) is loaded as one: the main process is told, and keeps it for the
+    /// frame's cookies and requests (unbound-electron's windows.cjs).
+    #[test]
+    fn a_frame_load_says_when_the_frames_origin_is_opaque() {
+        assert_eq!(
+            frame_load_request("https://other.example/f?a=\"b\"", "challenge", 7, true),
+            r#"{"t":"frame-load","url":"https://other.example/f?a=\"b\"","name":"challenge","parent":7,"opaque":true}"#
+        );
+        assert_eq!(frame_load_request("https://other.example/", "", 0, false), r#"{"t":"frame-load","url":"https://other.example/","name":"","parent":0}"#);
+        assert!(crate::frames::is_opaque(Some(true)) && crate::frames::is_opaque(None), "a record that does not say: opaque");
+        assert!(!crate::frames::is_opaque(Some(false)));
     }
 
     #[test]

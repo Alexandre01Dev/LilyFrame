@@ -379,6 +379,18 @@ pub fn load_href(json: &str) -> Option<String> {
 /// Whether a `__lily_load` message says, at its first level, `"network": true`: the page is one from the web whose
 /// network is its app's (an Electron app's main process, lilyframe-host's electron.rs). False when it says it twice.
 pub fn load_network(json: &str) -> bool {
+    load_flag(json, "network")
+}
+
+/// Whether a `__lily_load` message says, at its first level, `"opaque": true`: the page's origin is opaque (an iframe's
+/// page in a sandbox without allow-same-origin, a data: page; lilyframe-host's scripts.rs), whatever its address says.
+/// Its world then has no storage (`IdbWorld::host_loaded` given no address). False when it says it twice.
+pub fn load_opaque(json: &str) -> bool {
+    load_flag(json, "opaque")
+}
+
+/// Whether a `__lily_load` message says `"<key>": true` at its first level, once.
+fn load_flag(json: &str, key: &str) -> bool {
     let b = json.as_bytes();
     let mut p = 0;
     let ws = |p: &mut usize| {
@@ -404,7 +416,7 @@ pub fn load_network(json: &str) -> bool {
         }
         p += 1;
         ws(&mut p);
-        if k == "network" {
+        if k == key {
             if network.is_some() {
                 return false;
             }
