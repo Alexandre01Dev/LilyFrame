@@ -9,6 +9,9 @@ mod wtf8;
 /// Messages between a page and an iframe's page in a world of the host's.
 mod frame_messages;
 
+/// The memory a page's scripts may use, its workers' with it, and a site's grant of more (memory.rs).
+mod memory_grant;
+
 /// Web Animations (0867-animations.js).
 mod web_animations;
 

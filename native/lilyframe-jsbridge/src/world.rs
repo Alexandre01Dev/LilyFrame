@@ -49,8 +49,13 @@ pub struct World {
     /// reads it (`lfjs_calling_realm`: a worker's), and the host's answer (`lfjs_result`), kept for the worker.
     pub serving: Cell<Option<(i32, i32)>>,
     pub served: RefCell<Option<String>>,
-    /// The engine's memory limit and stack size the world was made with: its workers get the same.
+    /// The engine's memory limit and stack size the world was made with (the limit as a grant raised it): its workers
+    /// get the same.
     pub limits: Cell<(usize, usize)>,
+    /// The memory it shares with its page's other worlds against one limit (memory.rs): a page's own, a worker's its
+    /// page's. Set before its engine is made (`new_world`, a worker's setup) and never replaced after: the engine's
+    /// allocator holds it by its address.
+    pub memory: RefCell<std::sync::Arc<crate::memory::Family>>,
     /// How deep the host's entries into the world are (`lfjs_call`, `lfjs_run_jobs`): a worker's requests are served at
     /// the outermost only, never inside a host call.
     pub entries: Cell<u32>,
@@ -77,6 +82,7 @@ impl World {
             serving: Cell::new(None),
             served: RefCell::new(None),
             limits: Cell::new((0, 0)),
+            memory: RefCell::new(crate::memory::Family::new(0)),
             entries: Cell::new(0),
         }))
     }
@@ -146,6 +152,8 @@ impl World {
             Ok(mut declared) => {
                 restrict_by_override(&mut declared, env.as_deref());
                 *self.caps.borrow_mut() = declared;
+                // (`capability scripts memory=…`: the world's and its workers' limit raised.)
+                crate::memory::apply(self);
                 0
             }
             Err(e) => {

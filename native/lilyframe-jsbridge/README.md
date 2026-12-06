@@ -46,6 +46,12 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
 - `storage`: IndexedDB (below). `{"storage": {"app": "<application>", "quota": 104857600}}` (the application's data
   folder, made by the bridge), `{"dir": "<absolute folder>"}`, `{"memory": true}` or `capability storage` alone
   (memory only); the page's realm alone (no worker's, no iframe's).
+- `scripts`: the memory the page's scripts may use, its world's and all its workers' together (`src/memory.rs`): the
+  host's limit (64 MB in FrogLight and the C# host) unless a site raises it, `capability scripts memory=384M` (bytes,
+  or a whole number of K, M or G; `{"scripts": {"memory": 402653184}}`). 512 MB at most: a larger value is brought
+  down to it and said on the error stream; a grant never lowers the host's limit, and a world without one
+  (`LFJS_MEMORY_MB=0`) keeps none. Workers count against it: a page cannot multiply its memory by starting workers.
+  An iframe's page gets this line and no other capability (lilyframe-host's `grants::frame_lines`), so never more.
 - Next: crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
   starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
   natively, per-world state in `World::slot`).
@@ -581,7 +587,8 @@ reads and changes the module's bytes first):
   (a `messageerror` if it is taken after all).
   `src/wasm.js` hands that park and claim to its realm's DOM natively (`__dom.wasm()`), never on a global. `compile` and `instantiate` compile in the call (V8 compiles lazily: about
   1.3 ms for vscode-oniguruma's 456 KB), so the entry's time budget covers it and nothing waits on V8's threads.
-- The world's limits (`LFJS_MEMORY_MB`; 0 lifts them, as VsCompiled's launcher does), after the audit of 2026-11-25:
+- The world's limits (`LFJS_MEMORY_MB`; 0 lifts them, as VsCompiled's launcher does; a site's `capability scripts
+  memory=` raises the memory limit up to 512 MB, shared with the world's workers), after the audit of 2026-11-25:
   - a module of more than `LFJS_WASM_MODULE_MB` (64 MB by default) or a quarter of the world's memory is a
     `CompileError`; a module counts for three times its bytes while it lives (its bytes, code and metadata);
   - every memory is reserved at its maximum (V8 commits pages only as it grows, but nothing outside a module sees it

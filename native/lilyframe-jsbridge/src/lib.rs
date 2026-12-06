@@ -14,6 +14,8 @@ pub mod image;
 pub mod wasm;
 mod json;
 pub mod latin1;
+/// The memory a page's world and its workers share, and a site's grant of more (`capability scripts memory=…`).
+pub mod memory;
 mod net;
 mod world;
 /// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
@@ -101,7 +103,8 @@ use v8world::*;
 #[cfg(not(feature = "v8"))]
 unsafe extern "C" {
     fn lilyjs_engine_version() -> *const c_char;
-    fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize) -> *mut Lfjs;
+    fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize, family: *const c_void) -> *mut Lfjs;
+    fn lilyjs_set_memory_limit(js: *mut Lfjs, memory_limit: usize);
     fn lilyjs_free(js: *mut Lfjs);
     fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32);
     fn lilyjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int;
@@ -374,8 +377,12 @@ pub(crate) unsafe fn new_world(
         // passes the rest to the host's callback (world.rs).
         let world = world::World::new(host, user);
         (*world).limits.set((memory_limit, stack_size));
+        // Its memory, against its limit: a page's own (a family of its own), a worker's its page's (`setup`).
+        *(*world).memory.borrow_mut() = memory::Family::new(memory_limit);
         setup(&*world);
-        let js = lilyjs_new(Some(world::shim), world.cast(), memory_limit, stack_size);
+        // (No limit, nothing to count: no allocator of the family's.)
+        let family = if memory_limit > 0 { std::sync::Arc::as_ptr(&(*world).memory.borrow()) as *const c_void } else { std::ptr::null() };
+        let js = lilyjs_new(Some(world::shim), world.cast(), memory_limit, stack_size, family);
         if js.is_null() {
             // (A world made in its page's hub leaves it: lfjs_new_in_port_hub.)
             if !(*world).is_worker()

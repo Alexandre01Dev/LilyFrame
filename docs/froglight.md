@@ -88,6 +88,9 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   approved, and `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins),
   `--net *` (every origin but the local network), `--net off` (none, whatever the manifest says). `fetch`,
   `XMLHttpRequest` and `WebSocket` then go over the system's HTTP stack, in the bridge (no code in FrogLight).
+- **Scripts' memory**: a page's scripts, its workers included, have 64 MB together. The project's `froglet.fletproj`
+  asks for more with `capability scripts memory=384M`, granted once approved: 512 MB at most (a larger value is
+  brought down to it, and said); the page's iframes get the same, never more (`native/lilyframe-jsbridge/src/memory.rs`).
 - **User agent**: `--user-agent <value>` is the user's own user agent for every page of the run, as Chromium's
   `--user-agent` switch (content_switches.cc, `kUserAgent`): `navigator.userAgent`, `navigator.appVersion` (past the
   first `/`, as Blink's) and the `user-agent` header of the page's requests (`fetch`, `XMLHttpRequest`), unless the

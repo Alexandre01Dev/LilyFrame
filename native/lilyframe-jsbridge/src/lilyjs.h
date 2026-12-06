@@ -49,8 +49,13 @@ LILYJS_API int lilyjs_abi_version(void);
 /* The QuickJS version, e.g. "0.18.0". */
 LILYJS_API const char *lilyjs_engine_version(void);
 
-/* A new world; memory_limit and stack_size in bytes (0: QuickJS's defaults). NULL when QuickJS cannot start. */
-LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit, size_t stack_size);
+/* A new world; memory_limit and stack_size in bytes (0: QuickJS's defaults). family: the memory it shares with its
+   page's other worlds (src/memory.rs's Family, alive as long as the world: every allocation of its engine counted
+   there, refused past its limit), or NULL for none. NULL when QuickJS cannot start. */
+LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit, size_t stack_size, const void *family);
+
+/* The world's memory limit, changed after it was made (a site's grant: src/memory.rs). */
+LILYJS_API void lilyjs_set_memory_limit(lilyjs *js, size_t memory_limit);
 
 LILYJS_API void lilyjs_free(lilyjs *js);
 

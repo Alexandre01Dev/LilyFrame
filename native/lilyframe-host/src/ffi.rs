@@ -1675,11 +1675,13 @@ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOpt
                 (Some(path), true) => match crate::jsbridge::load(path) {
                     Ok(api) => {
                         let world = crate::jsbridge::World::open(api, &bridge_text, Some(clipboard_op));
-                        // The page's iframes: each in a world of the same bridge, granted nothing (C3), sharing the
-                        // page's ports (MessagePorts pass between them in their messages).
+                        // The page's iframes: each in a world of the same bridge, granted nothing (C3) but the page's
+                        // scripts' memory (`frame_lines`: the page's, never more), sharing the page's ports
+                        // (MessagePorts pass between them in their messages).
                         let hub = world.as_ref().and_then(|w| w.port_hub());
+                        let frame_caps = crate::grants::frame_lines(&bridge_text);
                         view.worlds = Some(std::rc::Rc::new(move || {
-                            crate::jsbridge::World::open_in(api, "", Some(clipboard_op), hub).map(|w| Box::new(w) as Box<dyn crate::scripts::JsWorld>)
+                            crate::jsbridge::World::open_in(api, &frame_caps, Some(clipboard_op), hub).map(|w| Box::new(w) as Box<dyn crate::scripts::JsWorld>)
                         }));
                         world.map(|w| {
                             refused = w.capabilities_refused;

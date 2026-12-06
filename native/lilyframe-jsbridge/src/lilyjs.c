@@ -1568,7 +1568,137 @@ LILYJS_API int lilyjs_abi_version(void) { return LILYJS_ABI_VERSION; }
 
 LILYJS_API const char *lilyjs_engine_version(void) { return JS_GetVersion(); }
 
-LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit, size_t stack_size)
+/* ---- The memory a world shares with its page's other worlds (src/memory.rs's Family: a page's world and its
+   workers). Every allocation of the engine is counted there, as the system's allocator sized it, and refused when it
+   would pass the family's limit: a page cannot multiply its memory by starting workers. ---- */
+
+extern int lilyjs_family_take(const void *family, size_t n);
+extern void lilyjs_family_add(const void *family, size_t n);
+extern void lilyjs_family_give(const void *family, size_t n);
+
+#if defined(_WIN32)
+#  include <malloc.h>
+#  define family_usable(p) _msize((void *)(p))
+#elif defined(__APPLE__)
+#  include <malloc/malloc.h>
+#  define family_usable(p) malloc_size(p)
+#else
+#  include <malloc.h>
+#  define family_usable(p) malloc_usable_size((void *)(p))
+#endif
+
+/* size bytes (zeroed or not), counted first; what the allocator gave beyond them counted after. */
+static void *family_alloc(const void *family, size_t size, int zeroed)
+{
+    if (!lilyjs_family_take(family, size))
+        return NULL;
+    void *p = zeroed ? calloc(1, size) : malloc(size);
+    if (p == NULL) {
+        lilyjs_family_give(family, size);
+        return NULL;
+    }
+    size_t usable = family_usable(p);
+    if (usable > size)
+        lilyjs_family_add(family, usable - size);
+    else if (usable < size)
+        lilyjs_family_give(family, size - usable);
+    return p;
+}
+
+static void family_release(const void *family, void *p)
+{
+    if (p == NULL)
+        return;
+    lilyjs_family_give(family, family_usable(p));
+    free(p);
+}
+
+/* What a block counts for is its usable size: a growth is counted (and may be refused) before it is made. */
+static void *family_resize(const void *family, void *p, size_t size)
+{
+    if (p == NULL)
+        return size ? family_alloc(family, size, 0) : NULL;
+    if (size == 0) {
+        family_release(family, p);
+        return NULL;
+    }
+    size_t old = family_usable(p);
+    if (size > old && !lilyjs_family_take(family, size - old))
+        return NULL;
+    void *q = realloc(p, size);
+    size_t counted = size > old ? size : old;
+    if (q == NULL) {
+        if (size > old)
+            lilyjs_family_give(family, size - old);
+        return NULL;
+    }
+    size_t now = family_usable(q);
+    if (now > counted)
+        lilyjs_family_add(family, now - counted);
+    else if (now < counted)
+        lilyjs_family_give(family, counted - now);
+    return q;
+}
+
+static size_t family_usable_size(const void *ptr) { return ptr ? family_usable(ptr) : 0; }
+
+#ifndef LILYJS_BELLARD
+static void *family_calloc_ng(void *opaque, size_t count, size_t size)
+{
+    if (size != 0 && count > SIZE_MAX / size)
+        return NULL;
+    return family_alloc(opaque, count * size, 1);
+}
+static void *family_malloc_ng(void *opaque, size_t size) { return family_alloc(opaque, size, 0); }
+static void family_free_ng(void *opaque, void *ptr) { family_release(opaque, ptr); }
+static void *family_realloc_ng(void *opaque, void *ptr, size_t size) { return family_resize(opaque, ptr, size); }
+/* (quickjs-ng counts the runtime's own size and checks its limit around these: js_malloc_rt.) */
+static const JSMallocFunctions family_functions = {
+    family_calloc_ng, family_malloc_ng, family_free_ng, family_realloc_ng, family_usable_size,
+};
+#else
+/* Bellard's QuickJS leaves the runtime's count and limit to its allocator (its js_def_malloc's, kept here). */
+#  define FAMILY_OVERHEAD 8
+static void *family_malloc_b(JSMallocState *s, size_t size)
+{
+    if (s->malloc_size + size > s->malloc_limit)
+        return NULL;
+    void *p = family_alloc(s->opaque, size, 0);
+    if (p == NULL)
+        return NULL;
+    s->malloc_count++;
+    s->malloc_size += family_usable(p) + FAMILY_OVERHEAD;
+    return p;
+}
+static void family_free_b(JSMallocState *s, void *ptr)
+{
+    if (ptr == NULL)
+        return;
+    s->malloc_count--;
+    s->malloc_size -= family_usable(ptr) + FAMILY_OVERHEAD;
+    family_release(s->opaque, ptr);
+}
+static void *family_realloc_b(JSMallocState *s, void *ptr, size_t size)
+{
+    if (ptr == NULL)
+        return size ? family_malloc_b(s, size) : NULL;
+    size_t old = family_usable(ptr);
+    if (size == 0) {
+        family_free_b(s, ptr);
+        return NULL;
+    }
+    if (s->malloc_size + size - old > s->malloc_limit)
+        return NULL;
+    void *q = family_resize(s->opaque, ptr, size);
+    if (q == NULL)
+        return NULL;
+    s->malloc_size += family_usable(q) - old;
+    return q;
+}
+static const JSMallocFunctions family_functions = { family_malloc_b, family_free_b, family_realloc_b, family_usable_size };
+#endif
+
+LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit, size_t stack_size, const void *family)
 {
     if (host == NULL)
         return NULL;
@@ -1578,7 +1708,7 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
     js->host = host;
     js->user = user;
     js->result = JS_UNDEFINED;
-    js->rt = JS_NewRuntime();
+    js->rt = family ? JS_NewRuntime2(&family_functions, (void *)family) : JS_NewRuntime();
     if (js->rt == NULL) {
         free(js);
         return NULL;
@@ -1604,6 +1734,12 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
     js->entries = JS_UNDEFINED;
     install_globals(js, js->ctx, LILYJS_REALM_MAIN);
     return js;
+}
+
+LILYJS_API void lilyjs_set_memory_limit(lilyjs *js, size_t memory_limit)
+{
+    if (js != NULL)
+        JS_SetMemoryLimit(js->rt, memory_limit);
 }
 
 LILYJS_API void lilyjs_free(lilyjs *js)
