@@ -131,70 +131,13 @@ pub fn inflate_reserving(data: &[u8], reserve: usize, limit: usize) -> Result<Ve
     loop {
         let last = bits.take(1)?;
         match bits.take(2)? {
-            0 => {
-                bits.align();
-                let len = bits.take(16)? as usize;
-                let nlen = bits.take(16)? as usize;
-                if len != !nlen & 0xFFFF {
-                    return Err(InflateError("stored block length mismatch"));
-                }
-                // The bit buffer is empty after aligning and two 16-bit reads.
-                let start = bits.at;
-                let end = start.checked_add(len).filter(|&e| e <= data.len()).ok_or(InflateError("truncated stored block"))?;
-                if out.len() + len > limit {
-                    return Err(InflateError("more than its size"));
-                }
-                out.extend_from_slice(&data[start..end]);
-                bits.at = end;
-            }
+            0 => stored_block(&mut bits, data, &mut out, limit)?,
             1 => {
-                let mut lengths = [0u8; 288];
-                lengths[..144].fill(8);
-                lengths[144..256].fill(9);
-                lengths[256..280].fill(7);
-                lengths[280..].fill(8);
-                let literal = Huffman::new(&lengths)?;
-                let distance = Huffman::new(&[5u8; 30])?;
+                let (literal, distance) = fixed_codes()?;
                 block(&mut bits, &mut out, &literal, &distance, limit)?;
             }
             2 => {
-                let hlit = bits.take(5)? as usize + 257;
-                let hdist = bits.take(5)? as usize + 1;
-                let hclen = bits.take(4)? as usize + 4;
-                const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
-                let mut code_lengths = [0u8; 19];
-                for &i in ORDER.iter().take(hclen) {
-                    code_lengths[i] = bits.take(3)? as u8;
-                }
-                let codes = Huffman::new(&code_lengths)?;
-                let mut lengths = vec![0u8; hlit + hdist];
-                let mut i = 0;
-                while i < hlit + hdist {
-                    let symbol = codes.decode(&mut bits)?;
-                    match symbol {
-                        0..=15 => {
-                            lengths[i] = symbol as u8;
-                            i += 1;
-                        }
-                        16 => {
-                            let previous = *lengths.get(i.wrapping_sub(1)).ok_or(InflateError("repeat with no length"))?;
-                            for _ in 0..3 + bits.take(2)? {
-                                *lengths.get_mut(i).ok_or(InflateError("too many lengths"))? = previous;
-                                i += 1;
-                            }
-                        }
-                        17 | 18 => {
-                            let n = if symbol == 17 { 3 + bits.take(3)? } else { 11 + bits.take(7)? };
-                            for _ in 0..n {
-                                *lengths.get_mut(i).ok_or(InflateError("too many lengths"))? = 0;
-                                i += 1;
-                            }
-                        }
-                        _ => return Err(InflateError("invalid code length symbol")),
-                    }
-                }
-                let literal = Huffman::new(&lengths[..hlit])?;
-                let distance = Huffman::new(&lengths[hlit..])?;
+                let (literal, distance) = dynamic_codes(&mut bits)?;
                 block(&mut bits, &mut out, &literal, &distance, limit)?;
             }
             _ => return Err(InflateError("invalid block type")),
@@ -205,6 +148,80 @@ pub fn inflate_reserving(data: &[u8], reserve: usize, limit: usize) -> Result<Ve
     }
 }
 
+/// A stored block (RFC 1951 section 3.2.4): its length and the length's complement, then its bytes, appended to `out`.
+fn stored_block(bits: &mut Bits, data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<(), InflateError> {
+    bits.align();
+    let len = bits.take(16)? as usize;
+    let nlen = bits.take(16)? as usize;
+    if len != !nlen & 0xFFFF {
+        return Err(InflateError("stored block length mismatch"));
+    }
+    // The bit buffer is empty after aligning and two 16-bit reads.
+    let start = bits.at;
+    let end = start.checked_add(len).filter(|&e| e <= data.len()).ok_or(InflateError("truncated stored block"))?;
+    if out.len() + len > limit {
+        return Err(InflateError("more than its size"));
+    }
+    out.extend_from_slice(&data[start..end]);
+    bits.at = end;
+    Ok(())
+}
+
+/// The fixed Huffman codes (RFC 1951 section 3.2.6): literal/length and distance.
+fn fixed_codes() -> Result<(Huffman, Huffman), InflateError> {
+    let mut lengths = [0u8; 288];
+    lengths[..144].fill(8);
+    lengths[144..256].fill(9);
+    lengths[256..280].fill(7);
+    lengths[280..].fill(8);
+    let literal = Huffman::new(&lengths)?;
+    let distance = Huffman::new(&[5u8; 30])?;
+    Ok((literal, distance))
+}
+
+/// A dynamic block's Huffman codes (RFC 1951 section 3.2.7): the code length code, then the literal/length and
+/// distance code lengths it codes, with their repeats.
+fn dynamic_codes(bits: &mut Bits) -> Result<(Huffman, Huffman), InflateError> {
+    let hlit = bits.take(5)? as usize + 257;
+    let hdist = bits.take(5)? as usize + 1;
+    let hclen = bits.take(4)? as usize + 4;
+    const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    let mut code_lengths = [0u8; 19];
+    for &i in ORDER.iter().take(hclen) {
+        code_lengths[i] = bits.take(3)? as u8;
+    }
+    let codes = Huffman::new(&code_lengths)?;
+    let mut lengths = vec![0u8; hlit + hdist];
+    let mut i = 0;
+    while i < hlit + hdist {
+        let symbol = codes.decode(bits)?;
+        match symbol {
+            0..=15 => {
+                lengths[i] = symbol as u8;
+                i += 1;
+            }
+            16 => {
+                let previous = *lengths.get(i.wrapping_sub(1)).ok_or(InflateError("repeat with no length"))?;
+                for _ in 0..3 + bits.take(2)? {
+                    *lengths.get_mut(i).ok_or(InflateError("too many lengths"))? = previous;
+                    i += 1;
+                }
+            }
+            17 | 18 => {
+                let n = if symbol == 17 { 3 + bits.take(3)? } else { 11 + bits.take(7)? };
+                for _ in 0..n {
+                    *lengths.get_mut(i).ok_or(InflateError("too many lengths"))? = 0;
+                    i += 1;
+                }
+            }
+            _ => return Err(InflateError("invalid code length symbol")),
+        }
+    }
+    let literal = Huffman::new(&lengths[..hlit])?;
+    let distance = Huffman::new(&lengths[hlit..])?;
+    Ok((literal, distance))
+}
+
 fn block(bits: &mut Bits, out: &mut Vec<u8>, literal: &Huffman, distance: &Huffman, limit: usize) -> Result<(), InflateError> {
     loop {
         let symbol = literal.decode(bits)?;
@@ -212,33 +229,37 @@ fn block(bits: &mut Bits, out: &mut Vec<u8>, literal: &Huffman, distance: &Huffm
             0..=255 if out.len() >= limit => return Err(InflateError("more than its size")),
             0..=255 => out.push(symbol as u8),
             256 => return Ok(()),
-            257..=285 => {
-                let i = (symbol - 257) as usize;
-                let len = LENGTH_BASE[i] as usize + bits.take(LENGTH_EXTRA[i] as u32)? as usize;
-                let d = distance.decode(bits)? as usize;
-                if d >= 30 {
-                    return Err(InflateError("invalid distance symbol"));
-                }
-                let dist = DIST_BASE[d] as usize + bits.take(DIST_EXTRA[d] as u32)? as usize;
-                if dist > out.len() {
-                    return Err(InflateError("distance before the start"));
-                }
-                if out.len() + len > limit {
-                    return Err(InflateError("more than its size"));
-                }
-                let start = out.len() - dist;
-                if dist >= len {
-                    out.extend_from_within(start..start + len);
-                } else {
-                    for k in 0..len {
-                        let byte = out[start + k];
-                        out.push(byte);
-                    }
-                }
-            }
+            257..=285 => back_reference(bits, out, (symbol - 257) as usize, distance, limit)?,
             _ => return Err(InflateError("invalid literal/length symbol")),
         }
     }
+}
+
+/// A length/distance pair (RFC 1951 section 3.2.5), length code `i` already read: its extra bits, its distance, then
+/// the bytes it repeats appended to `out`.
+fn back_reference(bits: &mut Bits, out: &mut Vec<u8>, i: usize, distance: &Huffman, limit: usize) -> Result<(), InflateError> {
+    let len = LENGTH_BASE[i] as usize + bits.take(LENGTH_EXTRA[i] as u32)? as usize;
+    let d = distance.decode(bits)? as usize;
+    if d >= 30 {
+        return Err(InflateError("invalid distance symbol"));
+    }
+    let dist = DIST_BASE[d] as usize + bits.take(DIST_EXTRA[d] as u32)? as usize;
+    if dist > out.len() {
+        return Err(InflateError("distance before the start"));
+    }
+    if out.len() + len > limit {
+        return Err(InflateError("more than its size"));
+    }
+    let start = out.len() - dist;
+    if dist >= len {
+        out.extend_from_within(start..start + len);
+    } else {
+        for k in 0..len {
+            let byte = out[start + k];
+            out.push(byte);
+        }
+    }
+    Ok(())
 }
 
 /// Decodes a zlib stream (a 2-byte header, DEFLATE, an Adler-32 that is checked) of at most `limit` bytes (`inflate`).
