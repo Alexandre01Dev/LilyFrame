@@ -1,5 +1,5 @@
 //! The web view module (`lilyframe_webview.dll`, ABI `lfwv_*`: the platform's web view off screen, its pictures as
-//! straight RGBA), loaded at run time from its Frog package (`frog add lilyframe_webview`) as on the C# host:
+//! straight RGBA), loaded at run time from its Frog package (`frog add lilyframe.webview`):
 //! `<iframe data-lily-webview>` and iframes at web addresses are shown by it, each picture a texture drawn in the
 //! iframe's content box (`Host::frame_texture`), the pointer given to it (`Host::frame_pointer`). A view starts the
 //! first time its iframe is drawn (before, nothing is spent). No .NET, no crate.

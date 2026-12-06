@@ -746,7 +746,7 @@ start-up](#choosing-the-network-at-start-up) once per process and returns a `Chr
 `SocketsHttpHandler`:
 
 1. `LILYFRAME_NETWORK=system` or `cronet`; anything else is an error.
-2. The project's `froglet.fletproj` lists `dependency lilyframe_cronet` and has it installed: the package manifest's
+2. The project lists `lilyframe.cronet` (a `froglet.fletproj`: `dependency lilyframe_cronet`) and has it installed: its
    `native` line for this platform names the library (relative, inside the package, links resolved: the same checks
    as the other consumers).
 3. `LILYFRAME_CRONET=<library>`.

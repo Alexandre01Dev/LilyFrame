@@ -386,12 +386,19 @@ the JS bridge (`lilyframe_jsbridge.dll`,
 ABI `lfjs_*`: QuickJS-ng and the emulated DOM) at run time; it is an optional module, and nothing is linked at build
 time. Where it comes from:
 
-- **A project** (`froglet.fletproj` at or above `--project <folder>`, else the site's folder, else the bundle's):
-  only what the project lists and has installed is turned on, as on the FrogEngine C# host (`LilyModules.LoadProject`).
-  `frog add lilyframe_jsbridge` puts the package in `.frog/packages/lilyframe_jsbridge/`, and its manifest's
-  `native lilyframe_jsbridge <rid> <path>` line names this platform's library, loaded from there. Not listed: the
-  scripts do not run (`scripts: … need the JS bridge (frog add lilyframe_jsbridge)`). Listed but not installed, or a
-  package without this platform's library: the C# host's warnings. Shared code: `lilyframe_host::project`.
+- **A project** (`project.pad` or `froglet.fletproj` at or above `--project <folder>`): only what the project lists
+  and has installed is turned on. `frog add lilyframe.jsbridge` puts the package in
+  `.frog/packages/lilyframe.jsbridge/`; FrogLight reads what `frog install` resolved, never `project.pad` itself: the
+  packages the project requires (`frog.lock`) and this platform's library of each (`.frog/native/index.json`), loaded
+  from the package's folder. A `froglet.fletproj` project (the line format, while frog keeps the old names as
+  aliases) lists `dependency lilyframe_jsbridge`, and the package's own manifest has a
+  `native lilyframe_jsbridge <rid> <path>` line. Both manifests in one folder: the modules are `project.pad`'s, with a
+  warning; a package listed under both names is taken under `lilyframe.jsbridge`, with a warning. The bridge built on
+  V8, `lilyframe.jsbridge_v8` (the same C API and library name), is taken the same way instead; a project that lists
+  both bridges is refused at start with an error naming the two, never given one of them. Not listed: the
+  scripts do not run (`scripts: … need the JS bridge (frog add lilyframe.jsbridge)`). Listed but not installed, or a
+  package without this platform's library: a warning. The `capability` and `blackbox` lines are read from
+  `froglet.fletproj` only, which `project.pad` has no form for yet. Shared code: `lilyframe_host::project`.
 - **No project**: `FROG_JSBRIDGE`, beside the executable, then the bridge's own build.
 
 Checked with the real `frog publish` (a folder registry), `frog add` and `frog remove` on a sample project: the
@@ -433,7 +440,7 @@ script runs from the package's library after `frog add`, not before nor after `f
 - `FROG_TRACE_COMPILES=1` prints each batch's kinds of change, how long compiling it in place took (the compiler's part
   apart), how many nodes are new and sent again, the process's private bytes; and, when a page is compiled again, why.
 
-## The web view (`frog add lilyframe_webview`)
+## The web view (`frog add lilyframe.webview`)
 
 `froglight/src/webview.rs` loads `lilyframe_webview.dll` (ABI `lfwv_*`, with WebView2Loader.dll beside it) the same way:
 the project's package (`native lilyframe_webview <rid> <path>`), else `FROG_WEBVIEW` or beside froglight without a project.
@@ -459,7 +466,7 @@ shows those natively: next section). A view starts the first time its iframe is 
 Checked: a page with a `srcdoc` and a site-file web view iframe, 100.0000 % of the pixels as Edge 158; after a click in
 one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a node before its iframes, repoints one,
 removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
-the script); the real `frog add lilyframe_webview` / `frog remove` turn it on and off.
+the script); the real `frog add lilyframe.webview` / `frog remove` turn it on and off.
 
 ## Transforms, transitions and animations
 

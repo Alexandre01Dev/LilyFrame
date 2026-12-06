@@ -13,7 +13,7 @@ Electron is a trademark of the OpenJS Foundation.
 The layer serves any Electron app. VS Code's desktop workbench is the one it was measured against, and nothing in
 `lib/` knows about VS Code: its launcher script is in `tools/`, which the package leaves out. An Electron app installs
 unbound-electron as a Frog package, `frog add unbound_electron`, the way a project installs the JS bridge with
-`frog add lilyframe_jsbridge` ([below](#as-a-frog-package-any-electron-app)).
+`frog add lilyframe.jsbridge` ([below](#as-a-frog-package-any-electron-app)).
 
 | Milestone | State |
 | --- | --- |

@@ -1,5 +1,5 @@
 //! The JS bridge (`lilyframe_jsbridge.dll`, ABI `lfjs_*`), loaded at run time like Engine.dll when a page has scripts:
-//! an optional module, `frog add lilyframe_jsbridge`, as for the C# host (a project's package, `choose`). No .NET, no
+//! an optional module, `frog add lilyframe.jsbridge` (a project's package, `choose`). No .NET, no
 //! crate. The loader and the worlds are lilyframe-host's (`jsbridge`, the same the C ABI's live pages use); FrogLight
 //! decides where the library comes from, what the page's world is granted and gives the window's clipboard.
 
@@ -144,8 +144,9 @@ fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
 }
 
 /// The project's word on the bridge, before the first world (`lilyframe_host::project::load_project`): listed and
-/// installed, the package's library (the application's own copy when the package has none for this platform); not
-/// listed, none; no project, looked for as before. True unless the project leaves the bridge out.
+/// installed (`lilyframe.jsbridge`, or `lilyframe.jsbridge_v8`: the same library name), the package's library (the
+/// application's own copy when the package has none for this platform); not listed, none; no project, looked for as
+/// before. True unless the project leaves the bridge out. (A project listing both is refused before: `run`.)
 pub fn choose(modules: &lilyframe_host::project::ProjectModules) -> bool {
     let Some(root) = &modules.project else {
         return true;
@@ -155,7 +156,7 @@ pub fn choose(modules: &lilyframe_host::project::ProjectModules) -> bool {
     for warning in &modules.warnings {
         eprintln!("froglight: {warning}");
     }
-    match modules.get(lilyframe_host::project::JSBRIDGE) {
+    match modules.bridge() {
         Some(module) => {
             if let Some(file) = module.library("lilyframe_jsbridge") {
                 let _ = SOURCE.set(Source::File(file));
