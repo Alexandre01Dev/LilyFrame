@@ -161,8 +161,17 @@ pub fn within_site(root: &str, address: &str) -> Option<String> {
 /// As `within_site`, its links followed into the granted folders only (`inside_site_granted`).
 pub fn within_site_granted(root: &str, address: &str, granted: &[PathBuf]) -> Option<String> {
     let rest = match address.trim().strip_prefix("file:") {
-        // file:///C:/x and file:/C:/x are this machine's; file://server/share is a share.
-        Some(rest) => rest.strip_prefix("//").map_or(Some(rest), |r| r.strip_prefix('/').map(|p| p))?.to_owned(),
+        // file:///C:/x and file:/C:/x are this machine's; file://server/share is a share. Off Windows file:///tmp/x is
+        // the absolute /tmp/x (its `/` given back), as file:/tmp/x and file:////tmp/x (what `file:///` and a Unix path
+        // make) are.
+        Some(rest) => {
+            let local = rest.strip_prefix("//").map_or(Some(rest), |r| r.strip_prefix('/'))?;
+            if cfg!(windows) || local.starts_with('/') || !rest.starts_with("//") {
+                local.to_owned()
+            } else {
+                format!("/{local}")
+            }
+        }
         // (An application's own scheme, when the window is an Electron app's: its main process says which file.)
         None if address.contains("://") => return lilyframe_compiler::site::scheme_file(address),
         None => address.to_owned(),
@@ -170,6 +179,11 @@ pub fn within_site_granted(root: &str, address: &str, granted: &[PathBuf]) -> Op
     let rest = rest.split(['?', '#']).next().unwrap_or("");
     let path = lilyframe_compiler::site::unescape(rest);
     let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
+    // Off Windows an absolute path only (`/tmp/x`, or the compiler's `\tmp\x`): `full_path` would root a relative one
+    // (`tmp/site/x` as `\tmp\site\x`). On Windows one without its drive is outside every site already.
+    if !cfg!(windows) && !path.starts_with(['/', '\\']) {
+        return None;
+    }
     inside_site_granted(root, path, granted)
 }
 
@@ -575,7 +589,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         not(windows),
-        ignore = "Windows' paths: drives, their case, shares, backslashes; within_site reads file:///tmp/x as a relative path elsewhere (to fix in the runtime, then make this test portable)"
+        ignore = "Windows' paths: drives, their case, shares, backslashes (off Windows: a_pages_addresses_stay_in_its_site_off_windows)"
     )]
     fn a_pages_addresses_stay_in_its_site() {
         // A site's folder is one that is there (a root the system does not resolve holds nothing: within-root-unc, R5).
@@ -613,6 +627,78 @@ mod tests {
         }
         // A site that is not there holds nothing.
         assert_eq!(within_site(r"C:\Users\no-such-user\site", "file:///C:/Users/no-such-user/site/a.js"), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Off Windows: a page's address (`file:///tmp/site/x`, or the path) names one of its site's files, or none: never a
+    /// file above the site by `..` however written, in a folder whose name only starts like it, through a link leading
+    /// out, on a share, in another case (Linux), nor the site's folder itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_pages_addresses_stay_in_its_site_off_windows() {
+        let base = std::env::temp_dir().join(format!("lf-files-site-unix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for dir in ["site/out", "site-other", "secret"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        std::fs::write(base.join("secret").join("key.txt"), b"SECRET").unwrap();
+        let base = std::fs::canonicalize(&base).unwrap();
+        let site = base.join("site").to_string_lossy().into_owned();
+        let full = |p: &str| Some(lilyframe_compiler::site::full_path(p));
+        let url = format!("file://{site}");
+        assert!(url.starts_with("file:///"));
+        let inside = |a: &str| within_site(&site, a);
+        assert_eq!(inside(&format!("{url}/out/nls.json")), full(&format!("{site}/out/nls.json")), "file:///tmp/x is absolute");
+        assert_eq!(inside(&format!("file:{site}/out/nls.json")), full(&format!("{site}/out/nls.json")), "file:/tmp/x too");
+        let four = format!("file:///{site}/out/nls.json");
+        assert_eq!(inside(&four), full(&format!("{site}/out/nls.json")), "file:////tmp/x too (file:/// and a Unix path)");
+        assert_eq!(inside(&format!("{url}/a.js?x#y")), full(&format!("{site}/a.js")), "a query and a fragment cut");
+        assert_eq!(inside(&format!("{url}/out/../a.js")), full(&format!("{site}/a.js")), "a .. that stays inside");
+        assert_eq!(inside(&format!("{site}/a.js")), full(&format!("{site}/a.js")), "the path itself");
+        let mut outside = vec![
+            format!("{url}/../secret/key.txt"),
+            format!("{url}/out/../../secret/key.txt"),
+            format!("{url}/%2e%2e/secret/key.txt"),
+            format!("{url}/..%2Fsecret/key.txt"),
+            format!("{url}/..%5Csecret%5Ckey.txt"),
+            format!("{url}-other/a.js"),
+            format!("{url}x"),
+            url.clone(),
+            format!("{url}/"),
+            format!("{site}/../secret/key.txt"),
+            "file:///etc/hosts".to_string(),
+            "/etc/hosts".to_string(),
+            "file://server/share/site/a.js".to_string(),
+            "file:////server/share/a.js".to_string(),
+            "//server/share/a.js".to_string(),
+            "https://example.com/a.js".to_string(),
+            "a.js".to_string(),
+            format!("{}/a.js", &site[1..]),
+            format!("file:{}/a.js", &site[1..]),
+            String::new(),
+        ];
+        // Another case: another folder on Linux (on macOS, by default, the same one).
+        if cfg!(target_os = "linux") {
+            std::fs::create_dir_all(base.join("Site")).unwrap();
+            std::fs::write(base.join("Site").join("a.js"), b"SECRET").unwrap();
+            outside.push(format!("{}/Site/a.js", base.to_string_lossy()));
+            outside.push(format!("file://{}/Site/a.js", base.to_string_lossy()));
+        }
+        // A link of the site leading out of it: not followed; one that stays inside: the site's.
+        if std::os::unix::fs::symlink(base.join("secret"), base.join("site").join("link")).is_ok() {
+            outside.push(format!("{url}/link/key.txt"));
+            outside.push(format!("{url}/link/new.txt"));
+        }
+        if std::os::unix::fs::symlink(base.join("site").join("out"), base.join("site").join("again")).is_ok() {
+            let again = format!("{site}/again/nls.json");
+            assert_eq!(inside(&format!("file://{again}")), full(&again), "a link that stays inside");
+        }
+        for address in &outside {
+            assert_eq!(inside(address), None, "{address}");
+        }
+        // A site that is not there holds nothing.
+        let missing = base.join("missing").to_string_lossy().into_owned();
+        assert_eq!(within_site(&missing, &format!("file://{missing}/a.js")), None);
         let _ = std::fs::remove_dir_all(&base);
     }
 
