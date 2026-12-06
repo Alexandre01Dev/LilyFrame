@@ -1,0 +1,2361 @@
+// Scalpel v4's look, in typed MOSS: v3's style sheet (v3/scalpel.css, v1's), rule for rule. What v3 says of an
+// element by its tag (`body`, `button`, `table`, `th`, the scrollbars) is the page section; every other element of
+// the window's components (scalpel.fletx, tools.fletx, trees.fletx, tree.fletx, reportpane.fletx, tracypane.fletx)
+// takes one style by name, with its variants as arguments. What v3 says with a class on the element (`.sel`, `.on`)
+// is a variant; what it says with a class on an ancestor (`.zone.compact …`, `body.multi …`, `body.slim …`) is a
+// variant too, passed down by the components (the pane's size, the window's), or a `when in …` where an ancestor
+// decides (`.zone.compact td`, `.keys button.hint:hover kbd`). The colours are tokens, stated once per theme.
+
+tokens {
+    bg: #f5f6f8
+    panel: #ffffff
+    panel2: #f9fafb
+    text: #1b2130
+    muted: #6a7386
+    faint: #9aa2b2
+    line: #e4e7ec
+    line2: #eef0f3
+    accent: #3d63dd
+    accentSoft: #e8eefc
+    sel: #dfe7fb
+    track: #eef0f4
+    up: #c2412d
+    down: #1f8a4c
+    warnBg: #fff6e0
+    warn: #8a5a00
+    whole: #a35f00
+    gJs: #e08a00
+    gDom: #7c4ddb
+    gNative: #2f6fe0
+    gGraphics: #12a07a
+    gCode: #5f6f86
+    gFiles: #0f97b5
+    gStacks: #d3437d
+    gTables: #6a9a12
+    gOther: #a0a7b4
+    kUnbound: #3d63dd
+    kFroglight: #12a07a
+    kElectron: #7c4ddb
+    kChromium: #c2560f
+    kPid: #5f6f86
+    kPicked: #b5651d
+    sbThumb: #c9ced8
+    sbThumbHover: #a3abba
+    sbThumbActive: #8c95a6
+    ringA: #1aa7ec
+    ringB: #0fc48a
+    ringOff: #d5dae2
+    ringShadow: rgba(16, 22, 36, 0.12)
+    dropBg: rgba(26, 167, 236, 0.13)
+    dropEdge: rgba(26, 167, 236, 0.32)
+    gapBg: #e7eaef
+    badgeInk: #ffffff
+    glowOn: 0.2
+    menuShadow: 0 10px 30px rgba(16, 22, 36, 0.14), 0 1px 3px rgba(16, 22, 36, 0.08)
+
+    ui: "-apple-system", BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif
+    mono: "SF Mono", Menlo, Monaco, Consolas, monospace
+}
+
+tokens @dark {
+    bg: #14161b
+    panel: #1c1f26
+    panel2: #20242c
+    text: #e6e9ef
+    muted: #9aa3b5
+    faint: #6d7586
+    line: #2d323c
+    line2: #262a33
+    accent: #7b9bff
+    accentSoft: #263255
+    sel: #2a3557
+    track: #262a33
+    up: #ff8a73
+    down: #5fd08f
+    warnBg: #3a2f14
+    warn: #f3c86b
+    whole: #f2b13a
+    gJs: #f5a524
+    gDom: #a585ff
+    gNative: #64a0ff
+    gGraphics: #3fd0a4
+    gCode: #93a3bb
+    gFiles: #3cc4e2
+    gStacks: #ff74aa
+    gTables: #a6d64a
+    gOther: #737b8a
+    kUnbound: #7b9bff
+    kFroglight: #3fd0a4
+    kElectron: #a585ff
+    kChromium: #f0894a
+    kPid: #93a3bb
+    kPicked: #e8a15a
+    sbThumb: #3a404c
+    sbThumbHover: #525a69
+    sbThumbActive: #646d7e
+    ringA: #33ccff
+    ringB: #00ff99
+    ringOff: #363b46
+    ringShadow: rgba(0, 0, 0, 0.5)
+    dropBg: rgba(51, 204, 255, 0.14)
+    dropEdge: rgba(51, 204, 255, 0.35)
+    gapBg: #0d0f13
+    badgeInk: #10131a
+    glowOn: 0.3
+    menuShadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4)
+}
+
+@keyframes pulse { 50% { opacity: 0.25 } }
+@keyframes zoneIn {
+    from { opacity: 0; transform: scale(0.92) }
+    to { opacity: 1; transform: scale(1) }
+}
+@keyframes zoneOut {
+    from { opacity: 1; transform: scale(1) }
+    to { opacity: 0; transform: scale(0.92) }
+}
+
+// ---- The page: what v3 says of elements by their tag. ----
+
+page {
+    * { box-sizing: border-box }
+    html, body {
+        margin: 0
+        height: 100%
+    }
+    body {
+        background: bg
+        color: text
+        font: 13px 1.4 ui
+        display: flex
+        direction: column
+        overflow: hidden
+    }
+    button {
+        font: inherit
+        color: inherit
+        when in header { app-region: no-drag }
+    }
+    input { when in header { app-region: no-drag } }
+    html {
+        color-scheme: light
+        @dark { color-scheme: dark }
+    }
+    // The scrollbars: the same thin bar on every platform, in the theme's colours.
+    ::scrollbar {
+        width: 10px
+        height: 10px
+    }
+    ::scrollbar-track { background: transparent }
+    ::scrollbar-corner { background: transparent }
+    ::scrollbar-thumb {
+        background: sbThumb
+        border: 2px solid transparent
+        radius: 5px
+        background-clip: padding-box
+        :hover {
+            background: sbThumbHover
+            background-clip: padding-box
+        }
+        :active {
+            background: sbThumbActive
+            background-clip: padding-box
+        }
+    }
+    table {
+        border-collapse: collapse
+        width: 100%
+    }
+    th {
+        text-align: right
+        font-weight: 500
+        color: muted
+        font-size: 12px
+        padding: 4px 8px
+        border-bottom: 1px solid line
+        white-space: nowrap
+        when in zone(compact) { padding: 4px 6px }
+    }
+    td {
+        padding: 4px 8px
+        border-bottom: 1px solid line2
+        when in zone(compact) { padding: 4px 6px }
+    }
+}
+
+// ---- The bar on top: the window's title bar too. A press on it drags the window, but on what is pressed for
+// something else. ----
+
+style header {
+    flex: none
+    background: panel
+    border-bottom: 1px solid line
+    padding: 10px 18px 10px
+    app-region: drag
+    position: relative
+    z-index: 10
+    variant slim {
+        padding-left: 12px
+        padding-right: 12px
+    }
+}
+
+// The glow: where one is, as a gradient behind a bar. Two layers: the new one fades in over the old.
+style glow {
+    position: absolute
+    left: 0
+    top: 0
+    right: 0
+    bottom: 0
+    z-index: 0
+    pointer-events: none
+    opacity: 0
+    transition: opacity 350ms ease
+    variant lit { opacity: glowOn }
+    variant instant { transition: none }
+    variant tint: none | accent | warn | unbound | froglight | electron | chromium | pid | picked {
+        accent { background: linear-gradient(100deg, accent 0%, transparent 62%) }
+        warn { background: linear-gradient(100deg, warn 0%, transparent 62%) }
+        unbound { background: linear-gradient(100deg, kUnbound 0%, transparent 62%) }
+        froglight { background: linear-gradient(100deg, kFroglight 0%, transparent 62%) }
+        electron { background: linear-gradient(100deg, kElectron 0%, transparent 62%) }
+        chromium { background: linear-gradient(100deg, kChromium 0%, transparent 62%) }
+        pid { background: linear-gradient(100deg, kPid 0%, transparent 62%) }
+        picked { background: linear-gradient(100deg, kPicked 0%, transparent 62%) }
+    }
+}
+
+// (The first row keeps clear of the window's buttons: env(titlebar-area-*) says where they are.)
+style top {
+    display: flex
+    align: center
+    gap: 14px
+    min-height: 28px
+    padding-top: 0
+    padding-bottom: 0
+    padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))
+    padding-left: calc(env(titlebar-area-x, 6px) - 6px)
+    position: relative
+    z-index: 2
+    variant slim { gap: 8px }
+}
+
+style brand {
+    font-weight: 700
+    font-size: 15px
+    letter-spacing: -0.01em
+    display: flex
+    align: center
+    gap: 8px
+    // (A slim window: the brand its mark, nothing in the bar squeezed but the crumbs.)
+    variant slim {
+        font-size: 0
+        gap: 0
+        shrink: 0
+    }
+}
+
+style mark {
+    width: 24px
+    height: 24px
+    margin: 0 -2px 0 -4px
+}
+
+style crumbs {
+    display: flex
+    align: center
+    gap: 6px
+    color: muted
+    min-width: 0
+    flex: 1
+    overflow: hidden
+    white-space: nowrap
+    variant hidden { display: none }
+    variant zone { margin-left: -6px }
+    variant slim { shrink: 1 }
+}
+
+style crumb {
+    padding: 2px 6px
+    radius: 5px
+    cursor: pointer
+    :hover {
+        background: line2
+        color: text
+    }
+    when in header { app-region: no-drag }
+    variant last {
+        color: text
+        font-weight: 600
+        cursor: default
+        :hover { background: none }
+    }
+    variant compact { display: none }
+    when last and in header { app-region: drag }
+    when last and compact {
+        display: inline
+        min-width: 0
+        overflow: hidden
+        text-overflow: ellipsis
+    }
+}
+
+style sep {
+    color: faint
+    variant compact { display: none }
+}
+
+// Back, before the crumbs wherever there is somewhere to go back to.
+style back {
+    flex: none
+    width: 20px
+    height: 24px
+    margin-right: -6px
+    padding: 0
+    border: 0
+    radius: 6px
+    background: none
+    color: muted
+    display: flex
+    align: center
+    justify: center
+    cursor: pointer
+    :hover {
+        background: line2
+        color: text
+    }
+    :active { transform: translateX(-1px) }
+}
+
+style backIcon {
+    width: 14px
+    height: 14px
+}
+
+style status {
+    display: flex
+    gap: 6px
+    align: center
+    flex: none
+    variant hidden { display: none }
+}
+
+style pill {
+    font-size: 12px
+    padding: 2px 9px
+    radius: 999px
+    background: line2
+    color: muted
+    white-space: nowrap
+    variant tone: plain | busy | live | gone | mark {
+        busy {
+            background: accentSoft
+            color: accent
+        }
+        live {
+            background: accentSoft
+            color: accent
+        }
+        gone {
+            background: up
+            color: #ffffff
+        }
+        mark {
+            background: warnBg
+            color: warn
+        }
+    }
+    variant compact { }
+    variant slim { }
+    when tone.plain and compact { display: none }
+    when tone.busy and compact {
+        font-size: 0
+        padding: 2px 6px
+    }
+    when tone.live and slim { display: none }
+}
+
+style dot {
+    display: inline-block
+    width: 7px
+    height: 7px
+    radius: 50%
+    background: currentColor
+    margin-right: 5px
+    vertical-align: 1px
+    variant busy { animation: pulse 1s ease-in-out infinite }
+    variant compact { }
+    when busy and compact { margin-right: 0 }
+}
+
+style topgap {
+    display: none
+    variant multi {
+        display: block
+        flex: 1
+    }
+}
+
+// Splitting the pane with the keys: side by side or one above the other.
+style splits {
+    flex: none
+    display: flex
+    height: 24px
+    border: 1px solid line
+    radius: 6px
+    background: panel
+    overflow: hidden
+    variant thin { display: none }
+}
+
+style splitButton {
+    width: 30px
+    height: 100%
+    padding: 0
+    border: 0
+    background: none
+    color: muted
+    display: flex
+    align: center
+    justify: center
+    cursor: pointer
+    :not-first { border-left: 1px solid line }
+    :hover {
+        background: line2
+        color: text
+    }
+}
+
+style splitIcon {
+    width: 15px
+    height: 15px
+    flex: none
+}
+
+// The theme: auto, light or dark, each with its disc.
+style themeSeg {
+    display: flex
+    border: 1px solid line
+    radius: 6px
+    overflow: hidden
+    height: 24px
+    margin-left: 6px
+    variant slim {
+        margin-left: 0
+        shrink: 0
+    }
+}
+
+style themeWord {
+    variant slim { display: none }
+}
+
+style themeButton {
+    border: 0
+    background: panel
+    padding: 0 9px
+    cursor: pointer
+    font-size: 12px
+    color: muted
+    display: flex
+    align: center
+    gap: 5px
+    :not-first { border-left: 1px solid line }
+    variant lit {
+        background: accentSoft
+        color: accent
+        font-weight: 600
+    }
+}
+
+style disc {
+    width: 10px
+    height: 10px
+    radius: 50%
+    border: 1.5px solid currentColor
+    flex: none
+    variant shade: none | half | full {
+        half { background: linear-gradient(90deg, currentColor 50%, transparent 50%) }
+        full { background: currentColor }
+    }
+}
+
+// The language: a button with the current one's code, a menu of them, each in its own words.
+style lang {
+    position: relative
+    flex: none
+}
+
+style langButton {
+    height: 24px
+    display: flex
+    align: center
+    gap: 5px
+    padding: 0 8px 0 7px
+    border: 1px solid line
+    radius: 6px
+    background: panel
+    color: muted
+    font-size: 12px
+    cursor: pointer
+    :hover {
+        border-color: faint
+        color: text
+    }
+    [aria-expanded=true] {
+        border-color: faint
+        color: text
+    }
+}
+
+style langIcon {
+    width: 13px
+    height: 13px
+    flex: none
+}
+
+style langCode {
+    font-weight: 600
+    letter-spacing: 0.02em
+}
+
+style caret {
+    font-size: 8px
+    color: faint
+    margin-left: 1px
+}
+
+style langMenu {
+    position: absolute
+    right: 0
+    top: calc(100% + 6px)
+    z-index: 20
+    min-width: 200px
+    padding: 5px
+    background: panel
+    border: 1px solid line
+    radius: 9px
+    shadow: menuShadow
+    app-region: no-drag
+    [hidden] { display: none }
+}
+
+style menuItem {
+    display: flex
+    width: 100%
+    align: center
+    gap: 10px
+    border: 0
+    background: none
+    padding: 6px 9px
+    radius: 6px
+    cursor: pointer
+    text-align: left
+    :hover {
+        background: line2
+        outline: none
+    }
+    :focused {
+        background: line2
+        outline: none
+    }
+    variant lit {
+        color: accent
+        font-weight: 600
+    }
+}
+
+style menuCode {
+    font: 10.5px mono
+    color: faint
+    width: 18px
+    variant lit { color: accent }
+}
+
+style menuCheck {
+    margin-left: auto
+    width: 12px
+    text-align: right
+}
+
+style menuFoot {
+    margin: 4px 0 0
+    padding: 7px 9px 3px
+    border-top: 1px solid line2
+    color: faint
+    font-size: 11.5px
+}
+
+style menuKbd {
+    font: 10.5px mono
+    color: muted
+    border: 1px solid line
+    border-bottom-width: 2px
+    radius: 4px
+    padding: 0 4px
+    background: panel2
+    margin-right: 5px
+}
+
+// ---- A pane's toolbar. ----
+
+style tools {
+    display: flex
+    gap: 5px
+    margin-top: 9px
+    wrap: wrap
+    align: center
+    position: relative
+    z-index: 1
+    variant hidden { display: none }
+    variant zone { margin-top: 7px }
+    variant compact { gap: 4px }
+}
+
+style tool {
+    border: 1px solid line
+    background: panel
+    radius: 6px
+    padding: 3px 8px
+    cursor: pointer
+    display: flex
+    align: center
+    gap: 6px
+    height: 26px
+    :hover { border-color: faint }
+    [disabled] {
+        opacity: 0.45
+        cursor: default
+    }
+    variant lit {
+        background: accentSoft
+        border-color: accent
+        color: accent
+    }
+    variant primary {
+        background: accent
+        border-color: accent
+        color: #ffffff
+    }
+    variant mini {
+        height: 22px
+        padding: 1px 7px
+        font-size: 12px
+        gap: 5px
+    }
+    variant compact {
+        padding: 3px 7px
+        gap: 4px
+    }
+    variant tiny {
+        padding: 2px 6px
+        font-size: 12.5px
+    }
+    variant hideDisabled { display: none }
+    variant explain {
+        margin-left: auto
+        alignSelf: center
+    }
+    variant timeline {
+        min-width: 28px
+        justify: center
+    }
+}
+
+style toolKbd {
+    font: 11px mono
+    color: muted
+    border: 1px solid line
+    border-bottom-width: 2px
+    radius: 4px
+    padding: 0 4px
+    background: panel2
+    variant primary {
+        background: transparent
+        color: #ffffff
+        border-color: rgba(255, 255, 255, 0.5)
+    }
+    variant compact { display: none }
+}
+
+style toolIcon {
+    width: 13px
+    height: 13px
+    flex: none
+    margin-right: -1px
+}
+
+style tag {
+    flex: none
+    font-size: 10.5px
+    font-weight: 600
+    padding: 1px 6px
+    radius: 999px
+    border: 1px solid line
+    color: muted
+    white-space: nowrap
+    variant kind: plain | native | bridge | self | exp {
+        native {
+            border-color: kFroglight
+            color: kFroglight
+        }
+        bridge {
+            border-color: gJs
+            color: gJs
+        }
+        self {
+            border-color: accent
+            color: accent
+            background: accentSoft
+        }
+        exp {
+            border-color: warn
+            color: warn
+            background: warnBg
+            text-transform: uppercase
+            letter-spacing: 0.04em
+            font-size: 9.5px
+        }
+    }
+    variant hidden { display: none }
+}
+
+style stepper {
+    display: flex
+    align: center
+    border: 1px solid line
+    radius: 6px
+    height: 26px
+}
+
+style stepButton {
+    border: 0
+    background: none
+    width: 24px
+    height: 24px
+    cursor: pointer
+    color: muted
+}
+
+style stepEvery {
+    padding: 0 4px
+    color: muted
+    font-size: 12px
+    white-space: nowrap
+}
+
+style seg {
+    display: flex
+    border: 1px solid line
+    radius: 6px
+    overflow: hidden
+    height: 26px
+}
+
+style segButton {
+    border: 0
+    background: panel
+    padding: 0 10px
+    cursor: pointer
+    :not-first { border-left: 1px solid line }
+    variant lit {
+        background: accentSoft
+        color: accent
+        font-weight: 600
+    }
+}
+
+style gap {
+    flex: 1
+    variant compact { display: none }
+}
+
+style muted { color: muted }
+
+style faint { color: faint }
+
+// ---- The panes: the window shared as a tiling window manager shares a screen; one pane alone fills it unframed. ----
+
+style tiling {
+    flex: 1
+    min-height: 0
+    position: relative
+    background: bg
+    variant multi { background: gapBg }
+}
+
+style zone {
+    position: absolute
+    left: 0
+    top: 0
+    right: 0
+    bottom: 0
+    display: flex
+    transition: left 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), top 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), width 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), height 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), opacity 200ms ease
+    variant multi {
+        right: auto
+        bottom: auto
+        padding: 2px
+        radius: 12px
+        background: ringOff
+    }
+    variant focused { }
+    variant entering {
+        animation: zoneIn 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03) both
+        @reduced-motion { animation: none }
+    }
+    variant compact { }
+    // (A divider dragged: the panes follow the pointer frame by frame.)
+    variant instant { transition: none }
+    // (A pane closed: it fades out where it was, under the others.)
+    variant leaving {
+        animation: zoneOut 180ms ease-in both
+        pointer-events: none
+        z-index: 0
+        @reduced-motion { animation: none }
+    }
+    // (A pane carried: over the others, following the pointer without delay, shrunk around where it was taken as it
+    // is picked up; let go, set down where it was and growing back into its place from its top left corner.)
+    variant lifted {
+        z-index: 30
+        transition: none
+        pointer-events: none
+    }
+    variant lifting { }
+    variant landingFrom {
+        z-index: 30
+        transition: none
+        pointer-events: none
+        transform-origin: 0 0
+    }
+    variant landing {
+        z-index: 30
+        transform-origin: 0 0
+        transition: left 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), top 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), width 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), height 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03), transform 260ms cubic-bezier(0.1, 0.9, 0.2, 1.03)
+        @reduced-motion { transition: none }
+    }
+    when multi and focused {
+        background: linear-gradient(135deg, ringA, ringB)
+        shadow: 0 6px 20px ringShadow
+    }
+    when multi and lifted { shadow: 0 22px 60px rgba(0, 0, 0, 0.38) }
+    when lifted and lifting {
+        transition: transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1)
+        @reduced-motion { transition: none }
+    }
+    @reduced-motion { transition: none }
+}
+
+style zin {
+    flex: 1
+    min-width: 0
+    min-height: 0
+    display: flex
+    direction: column
+    overflow: hidden
+    position: relative
+    background: bg
+    variant multi { radius: 10px }
+}
+
+style zhead {
+    display: none
+    variant multi {
+        display: block
+        flex: none
+        position: relative
+        overflow: hidden
+        background: panel
+        border-bottom: 1px solid line
+        padding: 8px 10px 8px 12px
+    }
+    variant compact { padding: 7px 8px 7px 10px }
+}
+
+style ztop {
+    display: flex
+    align: center
+    gap: 10px
+    min-height: 24px
+    position: relative
+    z-index: 1
+    variant compact { gap: 8px }
+}
+
+style zgrip {
+    flex: none
+    width: 16px
+    height: 24px
+    margin: 0 -4px 0 -4px
+    padding: 0
+    border: 0
+    radius: 5px
+    background: none
+    color: faint
+    display: flex
+    align: center
+    justify: center
+    cursor: grab
+    :hover {
+        background: line2
+        color: text
+    }
+}
+
+style gripIcon {
+    width: 8px
+    height: 14px
+}
+
+style zclose {
+    flex: none
+    width: 24px
+    height: 24px
+    margin-left: -4px
+    padding: 0
+    border: 0
+    radius: 6px
+    background: none
+    color: faint
+    display: flex
+    align: center
+    justify: center
+    cursor: pointer
+    :hover {
+        background: line2
+        color: text
+    }
+}
+
+style closeIcon {
+    width: 14px
+    height: 14px
+}
+
+style messageBox { }
+
+style message {
+    margin: 12px 18px 0
+    padding: 7px 12px
+    radius: 7px
+    background: accentSoft
+    color: text
+    flex: none
+    variant zone { margin: 10px 14px 0 }
+    variant compact { margin: 8px 10px 0 }
+}
+
+style main {
+    flex: 1
+    min-height: 0
+    overflow: auto
+    padding: 14px 18px 18px
+    variant multi { padding: 12px 14px 14px }
+    variant compact { padding: 10px }
+}
+
+// The dividers: in the gaps, pressed and dragged to share the space again; a handle where the pointer is.
+style gutter {
+    position: absolute
+    z-index: 5
+    cursor: row-resize
+    ::after {
+        content: ""
+        position: absolute
+        left: 50%
+        top: 50%
+        radius: 3px
+        background: ringA
+        opacity: 0
+        transition: opacity 150ms ease
+        width: 40px
+        height: 4px
+        margin: -2px 0 0 -20px
+    }
+    :hover {
+        ::after { opacity: 1 }
+    }
+    variant row {
+        cursor: col-resize
+        ::after {
+            width: 4px
+            height: 40px
+            margin: -20px 0 0 -2px
+        }
+    }
+    variant dragging {
+        ::after { opacity: 1 }
+    }
+}
+
+// Where a pane carried would land (frame.fletx's carry): its place in the layout that drop makes, in the ring's colours.
+style paneDrop {
+    position: absolute
+    z-index: 6
+    display: none
+    align: center
+    justify: center
+    box-sizing: border-box
+    border: 2px solid ringA
+    radius: 12px
+    background: dropBg
+    shadow: 0 0 0 4px dropEdge, 0 10px 30px ringShadow
+    pointer-events: none
+    transition: left 140ms ease-out, top 140ms ease-out, width 140ms ease-out, height 140ms ease-out
+    @reduced-motion { transition: none }
+    variant shown { display: flex }
+    // (Appearing: put where it would land at once, then following the pointer's drops.)
+    variant snap { transition: none }
+    // (Its words where the pane carried does not hide them.)
+    variant at: middle | top | bottom {
+        top {
+            align: flex-start
+            padding-top: 12px
+        }
+        bottom {
+            align: flex-end
+            padding-bottom: 12px
+        }
+    }
+}
+
+// What the drop says: the swap's arrows or an arrow to the side, and what letting go does.
+style dropChip {
+    display: flex
+    align: center
+    gap: 7px
+    padding: 6px 12px
+    radius: 999px
+    background: panel
+    border: 1px solid line
+    color: text
+    font-size: 12.5px
+    font-weight: 600
+    shadow: 0 4px 14px ringShadow
+    white-space: nowrap
+}
+
+style dropChipIcon {
+    width: 14px
+    height: 14px
+    color: ringA
+    flex: none
+}
+
+// ---- The keys. ----
+
+style footer {
+    flex: none
+    border-top: 1px solid line
+    background: panel
+    padding: 7px 18px
+}
+
+style keys {
+    display: flex
+    wrap: wrap
+    gap: 2px 4px
+    color: muted
+    font-size: 12px
+    margin: 0 -7px
+}
+
+// A hint: a button when it is one key, else what it says with a button for each of its keys.
+style hint {
+    color: faint
+    font-size: 12px
+    display: inline-flex
+    align: center
+    white-space: nowrap
+    padding: 2px 7px
+    radius: 6px
+    variant button {
+        font: 12px 1.4 ui
+        color: muted
+        background: none
+        border: 0
+        margin: 0
+        cursor: pointer
+        :hover {
+            background: accentSoft
+            color: accent
+        }
+        :active { transform: translateY(1px) }
+    }
+}
+
+style hk {
+    font: 12px 1.4 ui
+    color: muted
+    background: none
+    border: 0
+    margin: 0 2px 0 0
+    cursor: pointer
+    padding: 1px
+    radius: 5px
+    display: inline-flex
+    :hover {
+        background: accentSoft
+        color: accent
+    }
+    :active { transform: translateY(1px) }
+    variant last { margin-right: 5px }
+}
+
+style keyKbd {
+    font: 11px mono
+    color: muted
+    border: 1px solid line
+    border-bottom-width: 2px
+    radius: 4px
+    padding: 0 4px
+    background: panel2
+    margin-right: 2px
+    variant last { margin-right: 5px }
+    variant inside { margin-right: 0 }
+    when in hint(button):hover {
+        color: accent
+        border-color: accent
+    }
+    when in hk:hover {
+        color: accent
+        border-color: accent
+    }
+}
+
+// ---- A card, and the running trees. ----
+
+style card {
+    background: panel
+    border: 1px solid line
+    radius: 10px
+    margin-bottom: 12px
+}
+
+style cardTitle {
+    padding: 10px 14px 0
+    font-weight: 600
+    display: flex
+    align: baseline
+    gap: 8px
+    variant compact {
+        padding: 9px 10px 0
+        wrap: wrap
+        row-gap: 2px
+    }
+}
+
+style sub {
+    font-weight: 400
+    color: muted
+}
+
+style cardBody {
+    padding: 10px 14px 12px
+    variant trees { padding: 8px 0 0 }
+    variant compact {
+        padding: 8px 10px 10px
+        overflow-x: auto
+    }
+}
+
+style list { }
+
+style empty {
+    padding: 28px
+    text-align: center
+    color: muted
+}
+
+style item {
+    display: flex
+    align: center
+    gap: 14px
+    padding: 10px 14px
+    border-bottom: 1px solid line2
+    cursor: pointer
+    :hover { background: panel2 }
+    variant narrow {
+        wrap: wrap
+        gap: 3px 10px
+        padding: 8px 12px
+        position: relative
+    }
+    variant selected {
+        background: sel
+        :hover { background: sel }
+    }
+}
+
+style itemN {
+    width: 20px
+    flex: none
+    font: 11px mono
+    color: faint
+    text-align: center
+}
+
+style kind {
+    width: 236px
+    flex: none
+    display: flex
+    align: center
+    gap: 5px
+    min-width: 0
+    variant narrow { width: auto }
+}
+
+style badge {
+    flex: none
+    font-size: 11px
+    font-weight: 600
+    padding: 2px 8px
+    radius: 999px
+    color: badgeInk
+    white-space: nowrap
+    background: kPid
+    variant kind: pid | electron | froglight | unbound | chromium | picked {
+        electron { background: kElectron }
+        froglight { background: kFroglight }
+        unbound { background: kUnbound }
+        chromium { background: kChromium }
+        picked { background: kPicked }
+    }
+}
+
+style itemName {
+    font-weight: 600
+    min-width: 150px
+    variant self { color: muted }
+    variant narrow {
+        flex: 1 1 0
+        min-width: 0
+        overflow: hidden
+        text-overflow: ellipsis
+        white-space: nowrap
+    }
+    variant go { margin-right: 112px }
+    variant tinyGo { margin-right: 76px }
+}
+
+style br {
+    display: none
+    variant narrow {
+        display: block
+        flex: 0 0 100%
+        height: 0
+    }
+}
+
+style itemLabel {
+    color: muted
+    flex: 1
+    min-width: 0
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+    variant narrow {
+        flex: 1 1 0
+        margin-left: 30px
+        font-size: 12px
+    }
+    variant hidden { display: none }
+}
+
+style procs {
+    width: 110px
+    flex: none
+    text-align: right
+    color: muted
+    variant narrow {
+        width: auto
+        font-size: 12px
+    }
+    variant tiny {
+        flex: 1 1 0
+        margin-left: 30px
+        text-align: left
+    }
+}
+
+style procsNum {
+    font-family: mono
+    font-size: 12px
+    text-align: right
+    white-space: nowrap
+    width: auto
+    font-weight: 600
+    color: text
+    margin-right: 3px
+}
+
+style cpu {
+    font-family: mono
+    font-size: 12px
+    text-align: right
+    white-space: nowrap
+    width: 64px
+    flex: none
+    color: muted
+    variant narrow {
+        width: auto
+        font-size: 12px
+    }
+}
+
+style mem {
+    font-family: mono
+    font-size: 12px
+    text-align: right
+    width: 140px
+    flex: none
+    display: flex
+    align: baseline
+    white-space: nowrap
+    variant narrow { width: auto }
+}
+
+style memValue {
+    width: 74px
+    text-align: right
+    variant narrow { width: auto }
+}
+
+style rss {
+    margin-left: 5px
+    color: faint
+    font-size: 11px
+}
+
+style memWhole {
+    margin-left: 5px
+    color: whole
+    font-weight: 500
+}
+
+style go {
+    flex: none
+    width: 124px
+    display: flex
+    justify: flex-end
+    variant narrow {
+        position: absolute
+        right: 12px
+        top: 6px
+        width: auto
+    }
+}
+
+style pidRow {
+    display: flex
+    gap: 8px
+    align: center
+    padding: 12px 14px
+    variant compact {
+        wrap: wrap
+        padding: 10px 12px
+    }
+}
+
+style pidInput {
+    font: 13px mono
+    width: 140px
+    padding: 5px 9px
+    radius: 6px
+    border: 1px solid line
+    background: panel2
+    color: text
+    outline: none
+    :focused { border-color: accent }
+}
+
+// ---- A tree: the measures, what the measure is, the summary. ----
+
+style measures {
+    display: flex
+    gap: 6px
+    wrap: wrap
+    margin-bottom: 12px
+    variant compact { gap: 5px }
+}
+
+style measure {
+    flex: 1 1 0
+    border: 1px solid line
+    background: panel
+    radius: 8px
+    padding: 5px 11px 6px
+    cursor: pointer
+    text-align: left
+    min-width: 92px
+    :hover { border-color: faint }
+    variant lit {
+        background: accentSoft
+        border-color: accent
+    }
+    variant withWhole { grow: 1.6 }
+    variant compact {
+        min-width: 84px
+        padding: 4px 9px 5px
+    }
+    variant tiny {
+        min-width: 72px
+        padding: 4px 8px 5px
+    }
+}
+
+style ml {
+    display: block
+    font-size: 11.5px
+    color: muted
+    variant lit {
+        color: accent
+        font-weight: 600
+    }
+    variant tiny {
+        white-space: nowrap
+        overflow: hidden
+        text-overflow: ellipsis
+    }
+}
+
+style mv {
+    display: block
+    font: 600 13px mono
+    margin-top: 1px
+    variant off {
+        color: faint
+        font-weight: 400
+    }
+    variant withWhole { }
+}
+
+style nw {
+    when in mv(withWhole) {
+        display: inline-block
+        white-space: nowrap
+    }
+}
+
+style mvWhole {
+    color: whole
+    font-weight: 500
+    font-size: 11.5px
+    margin-left: 4px
+    when in mv(withWhole) {
+        display: inline-block
+        white-space: nowrap
+    }
+}
+
+// Small graphs: the last samples, a bar each, the newest on the right.
+style spark {
+    display: flex
+    align: flex-end
+    justify: flex-end
+    gap: 1px
+    height: 16px
+    variant place: row | measure | trend | brief {
+        measure {
+            height: 14px
+            margin-top: 5px
+            color: faint
+        }
+        trend {
+            height: 52px
+            color: accent
+        }
+        brief {
+            width: 140px
+            height: 18px
+            color: accent
+        }
+    }
+    variant lit { color: accent }
+    variant hidden { display: none }
+    variant hue: none | accent | native | js | dom | graphics | files | stacks | tables | code | other {
+        accent { color: accent }
+        native { color: gNative }
+        js { color: gJs }
+        dom { color: gDom }
+        graphics { color: gGraphics }
+        files { color: gFiles }
+        stacks { color: gStacks }
+        tables { color: gTables }
+        code { color: gCode }
+        other { color: gOther }
+    }
+}
+
+style bar {
+    flex: 1 1 0
+    min-width: 1px
+    background: currentColor
+    opacity: 0.45
+    radius: 1px 1px 0 0
+    :last-child { opacity: 1 }
+    variant kind: bar | e | n {
+        e {
+            background: line
+            opacity: 1
+            height: 2px
+            radius: 0
+        }
+        n { background: none }
+    }
+    variant last { opacity: 1 }
+}
+
+style about {
+    color: muted
+    margin: -4px 2px 12px
+    max-width: 900px
+    variant hidden { display: none }
+}
+
+style aboutLabel {
+    color: text
+    font-weight: 600
+}
+
+style summary {
+    display: flex
+    gap: 22px
+    align: center
+    padding: 14px
+    variant narrow {
+        wrap: wrap
+        gap: 14px 22px
+    }
+    variant compact {
+        direction: column
+        align: stretch
+        gap: 12px
+        padding: 12px 10px
+    }
+}
+
+style total {
+    flex: none
+    min-width: 150px
+    variant narrow { min-width: 0 }
+}
+
+style big {
+    font-size: 30px
+    font-weight: 650
+    letter-spacing: -0.02em
+    line-height: 1.1
+    variant compact { font-size: 26px }
+}
+
+style bigUnit {
+    font-size: 14px
+    font-weight: 500
+    color: muted
+    margin-left: 3px
+}
+
+style bigWhole {
+    color: whole
+    font-size: 0.5em
+    font-weight: 600
+    letter-spacing: 0
+    margin-left: 7px
+}
+
+style what {
+    color: muted
+    margin-top: 3px
+}
+
+style whatTags {
+    margin-top: 5px
+    display: flex
+    gap: 5px
+    wrap: wrap
+}
+
+style stackWrap {
+    flex: 1
+    min-width: 0
+    variant compact { width: 100% }
+}
+
+style stack {
+    display: flex
+    height: 16px
+    radius: 5px
+    overflow: hidden
+    background: track
+}
+
+style stackPart {
+    height: 100%
+    background: accent
+    :not-first { border-left: 1px solid panel }
+    variant hue: accent | native | js | dom | graphics | files | stacks | tables | code | other {
+        native { background: gNative }
+        js { background: gJs }
+        dom { background: gDom }
+        graphics { background: gGraphics }
+        files { background: gFiles }
+        stacks { background: gStacks }
+        tables { background: gTables }
+        code { background: gCode }
+        other { background: gOther }
+    }
+}
+
+style legend {
+    display: flex
+    wrap: wrap
+    gap: 4px 16px
+    margin-top: 9px
+    variant flush { margin: 0 }
+}
+
+style legendEntry { white-space: nowrap }
+
+style sw {
+    display: inline-block
+    width: 9px
+    height: 9px
+    radius: 2px
+    margin-right: 6px
+    vertical-align: 0
+    background: accent
+    variant hue: accent | native | js | dom | graphics | files | stacks | tables | code | other {
+        native { background: gNative }
+        js { background: gJs }
+        dom { background: gDom }
+        graphics { background: gGraphics }
+        files { background: gFiles }
+        stacks { background: gStacks }
+        tables { background: gTables }
+        code { background: gCode }
+        other { background: gOther }
+    }
+}
+
+style legendFigure {
+    font-weight: 600
+    font-family: mono
+    font-size: 12px
+    margin-left: 4px
+}
+
+style legendShare {
+    font-style: normal
+    color: faint
+    font-family: mono
+    font-size: 11px
+    margin-left: 4px
+}
+
+style machine {
+    color: muted
+    font-size: 12px
+    margin-top: 6px
+}
+
+style trendcol {
+    flex: none
+    width: 260px
+    alignSelf: stretch
+    display: flex
+    direction: column
+    justify: flex-end
+    border-left: 1px solid line2
+    padding-left: 18px
+    variant narrow {
+        flex: 1 1 100%
+        width: auto
+        border-left: 0
+        padding-left: 0
+        border-top: 1px solid line2
+        padding-top: 10px
+    }
+}
+
+style trendHead {
+    color: muted
+    font-size: 12px
+    margin-bottom: 6px
+    display: flex
+    justify: space-between
+    gap: 8px
+}
+
+style trendLast {
+    color: text
+    font: 600 12px mono
+}
+
+style trendWait {
+    color: faint
+    font-size: 12px
+}
+
+style trendAxis {
+    display: flex
+    justify: space-between
+    gap: 8px
+    color: faint
+    font-size: 11px
+    margin-top: 4px
+    white-space: nowrap
+}
+
+style delta {
+    variant up { color: up }
+    variant down { color: down }
+}
+
+// The frames: a line a window.
+style brief {
+    display: flex
+    gap: 6px 16px
+    align: center
+    wrap: wrap
+    :not-first {
+        margin-top: 8px
+        padding-top: 8px
+        border-top: 1px solid line2
+    }
+}
+
+style who { font-weight: 600 }
+
+style stale {
+    color: warn
+    background: warnBg
+    radius: 5px
+    padding: 1px 7px
+    font-size: 12px
+}
+
+style sinceTotal {
+    font-weight: 600
+    font-family: mono
+    font-size: 12px
+    margin-left: 0
+}
+
+// ---- Tables (the page section has table, th and td). ----
+
+style table {
+    variant compact {
+        width: max-content
+        min-width: 100%
+    }
+}
+
+style tr { }
+
+style th {
+    variant alignLeft { text-align: left }
+}
+
+style td {
+    variant alignLeft { text-align: left }
+    variant num {
+        font-family: mono
+        font-size: 12px
+        text-align: right
+        white-space: nowrap
+    }
+    variant muted { color: muted }
+    variant faint { color: faint }
+    variant all {
+        font-weight: 600
+        border-bottom: 0
+        border-top: 1px solid line
+    }
+}
+
+style tdTotal { font-weight: 700 }
+
+// ---- A tree's rows. ----
+
+style treeHead {
+    display: flex
+    align: center
+    gap: 10px
+    padding: 0 14px
+    color: muted
+    font-size: 12px
+    height: 30px
+    border-bottom: 1px solid line
+    variant compact {
+        gap: 8px
+        padding: 0 10px
+    }
+}
+
+style headWhat {
+    flex: 1
+    variant narrow {
+        min-width: 0
+        overflow: hidden
+        text-overflow: ellipsis
+        white-space: nowrap
+    }
+}
+
+style row {
+    display: flex
+    align: center
+    gap: 10px
+    padding: 0 14px
+    height: 26px
+    cursor: pointer
+    border-bottom: 1px solid line2
+    :hover { background: panel2 }
+    variant compact {
+        gap: 8px
+        padding: 0 10px
+    }
+    variant selected {
+        background: sel
+        :hover { background: sel }
+    }
+}
+
+style rowWhat {
+    flex: 1
+    min-width: 0
+    display: flex
+    align: center
+    white-space: nowrap
+    overflow: hidden
+}
+
+style twisty {
+    width: 18px
+    flex: none
+    color: muted
+    font-size: 13px
+    text-align: center
+}
+
+style rowKey {
+    font: 10px mono
+    color: faint
+    border: 1px solid line
+    radius: 3px
+    padding: 0 3px
+    margin-right: 6px
+}
+
+style rowLabel {
+    overflow: hidden
+    text-overflow: ellipsis
+    variant weight: plain | bold | group {
+        bold { font-weight: 600 }
+        group { font-weight: 550 }
+    }
+}
+
+style note {
+    color: faint
+    margin-left: 8px
+    font-size: 12px
+    overflow: hidden
+    text-overflow: ellipsis
+}
+
+style numCol {
+    font-family: mono
+    font-size: 12px
+    text-align: right
+    white-space: nowrap
+    flex: none
+    variant col: mb | value | share | delta {
+        mb { width: 74px }
+        value { width: 92px }
+        share {
+            width: 54px
+            color: muted
+        }
+        delta { width: 70px }
+    }
+    variant compact { }
+    variant tiny { }
+    when col.mb and compact { width: 58px }
+    when col.share and tiny { display: none }
+}
+
+style colBar {
+    width: 190px
+    flex: none
+    variant narrow { width: 84px }
+    variant compact { display: none }
+}
+
+style colTrend {
+    width: 96px
+    flex: none
+    variant alignRight { text-align: right }
+    variant narrow { width: 60px }
+    variant compact { display: none }
+}
+
+style track {
+    height: 8px
+    radius: 4px
+    background: track
+    overflow: hidden
+}
+
+style fill {
+    height: 100%
+    radius: 4px
+    background: accent
+    min-width: 1px
+    variant hue: accent | native | js | dom | graphics | files | stacks | tables | code | other {
+        native { background: gNative }
+        js { background: gJs }
+        dom { background: gDom }
+        graphics { background: gGraphics }
+        files { background: gFiles }
+        stacks { background: gStacks }
+        tables { background: gTables }
+        code { background: gCode }
+        other { background: gOther }
+    }
+}
+
+// ---- A report (reportpane.fletx): files read in place of a running tree. ----
+
+style rexample {
+    display: flex
+    align: baseline
+    gap: 10px
+    padding: 9px 14px
+    border-bottom: 1px solid line
+    radius: 10px 10px 0 0
+    background: warnBg
+    color: warn
+}
+
+style rexampleBadge {
+    flex: none
+    font-size: 11px
+    font-weight: 700
+    text-transform: uppercase
+    letter-spacing: 0.06em
+    padding: 2px 8px
+    radius: 999px
+    border: 1px solid warn
+}
+
+style rtitle { font-size: 15px }
+
+style rfiles {
+    padding: 10px 14px 12px
+    display: flex
+    wrap: wrap
+    gap: 6px 8px
+    variant compact {
+        padding: 8px 10px 10px
+        overflow-x: auto
+    }
+}
+
+style rfile {
+    display: flex
+    align: baseline
+    gap: 6px
+    padding: 3px 9px
+    border: 1px solid line
+    radius: 999px
+    background: panel2
+    font-size: 12px
+}
+
+style rkind { color: accent }
+
+style rnotes {
+    padding: 0 14px 12px
+    variant compact {
+        padding: 8px 10px 10px
+        overflow-x: auto
+    }
+}
+
+// A statement (or a note): its dot, its words, where it comes from.
+style rst {
+    display: flex
+    align: baseline
+    gap: 8px
+    padding: 3px 0
+    variant note { }
+}
+
+style rdot {
+    flex: none
+    width: 7px
+    height: 7px
+    radius: 50%
+    background: line
+    alignSelf: center
+    variant tone: none | info | debug | warning | error {
+        info { background: accent }
+        warning { background: warn }
+        error { background: up }
+    }
+}
+
+style rtext {
+    flex: 1
+    min-width: 0
+    variant tone: info | debug | warning | error { }
+    variant note { }
+    when tone.error {
+        color: up
+        font-weight: 600
+    }
+    when tone.debug and not note { color: muted }
+    when tone.warning and note { color: warn }
+}
+
+style rrefs {
+    flex: none
+    display: flex
+    align: center
+    gap: 4px
+    min-width: 0
+    variant place: statement | row | series {
+        statement {
+            max-width: 46%
+            wrap: wrap
+            justify: flex-end
+        }
+        row {
+            width: 224px
+            justify: flex-end
+            overflow: hidden
+        }
+    }
+    variant narrow { }
+    when place.row and narrow { width: 96px }
+}
+
+style rref {
+    font-family: mono
+    font-size: 11px
+    padding: 1px 6px
+    border: 1px solid line
+    radius: 5px
+    background: panel2
+    color: muted
+    cursor: pointer
+    white-space: nowrap
+    :hover {
+        color: accent
+        border-color: accent
+    }
+}
+
+style rmore {
+    font-size: 11px
+    color: faint
+}
+
+style rseries {
+    display: flex
+    align: center
+    gap: 12px
+    padding: 6px 0
+    border-top: 1px solid line2
+}
+
+style rname {
+    font-family: mono
+    font-size: 12px
+    width: 150px
+    flex: none
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+}
+
+style rspark {
+    display: flex
+    align: flex-end
+    gap: 1px
+    height: 26px
+    flex: 1
+    min-width: 60px
+}
+
+style rbar {
+    flex: 1
+    min-height: 2px
+    radius: 1px
+    background: accent
+}
+
+style num {
+    font-family: mono
+    font-size: 12px
+    text-align: right
+    white-space: nowrap
+    variant change { color: up }
+}
+
+style rhigh {
+    color: muted
+    font-size: 12px
+    white-space: nowrap
+    variant compact { display: none }
+}
+
+style rtable {
+    margin-top: 12px
+    border-top: 1px solid line2
+    padding-top: 8px
+}
+
+style rtableTitle {
+    font-weight: 600
+    margin-bottom: 4px
+}
+
+style rrow {
+    display: flex
+    align: baseline
+    gap: 12px
+    padding: 4px 0
+    border-bottom: 1px solid line2
+    variant head {
+        color: muted
+        font-size: 12px
+    }
+}
+
+style rcell {
+    min-width: 0
+    overflow-wrap: anywhere
+    variant kind: wide | short | num {
+        wide { flex: 1 1 0 }
+        short {
+            flex: none
+            width: 104px
+            white-space: nowrap
+            overflow: hidden
+            text-overflow: ellipsis
+        }
+        num {
+            flex: none
+            width: 112px
+            font-family: mono
+            font-size: 12px
+            text-align: right
+            white-space: nowrap
+        }
+    }
+    variant tone: info | warning | error { }
+    variant first { }
+    when tone.warning and first { color: warn }
+    when tone.error and first {
+        color: up
+        font-weight: 600
+    }
+}
+
+style rcolBar {
+    width: 96px
+    flex: none
+    alignSelf: center
+    variant compact { display: none }
+}
+
+style reportFill {
+    height: 100%
+    radius: 4px
+    background: accent
+    min-width: 1px
+    variant tone: info | warning | error {
+        warning { background: warn }
+        error { background: up }
+    }
+}
+
+style rmoreRows {
+    padding: 6px 0 0
+    font-size: 12px
+    color: muted
+}
+
+// ---- A Tracy capture (tracypane.fletx): its views as tabs, its time line. ----
+
+style tracyTabs {
+    display: flex
+    wrap: wrap
+    gap: 4px
+    padding: 8px 10px
+}
+
+style tracyTab {
+    display: inline-flex
+    align: center
+    gap: 6px
+    padding: 5px 10px
+    border: 1px solid transparent
+    radius: 7px
+    background: none
+    color: muted
+    font: inherit
+    cursor: pointer
+    :hover {
+        background: accentSoft
+        color: accent
+    }
+    variant lit {
+        border-color: line
+        background: panel2
+        color: text
+        font-weight: 600
+    }
+    variant empty { color: faint }
+}
+
+style tracyKbd {
+    font-family: mono
+    font-size: 10px
+    padding: 0 4px
+    border: 1px solid line
+    radius: 4px
+    color: faint
+}
+
+// (A note's tone colours its words in v3 only when they are in their own element: here they are not, as there.)
+style tracyNote {
+    display: flex
+    align: baseline
+    gap: 8px
+    padding: 4px 14px 8px
+    variant tone: info | warning | error { }
+}
+
+style tlKeys {
+    margin-left: auto
+    display: flex
+    gap: 4px
+}
+
+// (v3's `.tl-body { padding-top: 6px }` weighs less than its `.card .body`: the body's 10 pixels stay.)
+style tlBody {
+    padding: 10px 14px 12px
+    overflow: hidden
+}
+
+style tlLine {
+    display: flex
+    align: stretch
+    height: 18px
+    margin-bottom: 2px
+    variant kind: row | thread | ruler | frames {
+        thread { margin-top: 8px }
+        ruler { height: 16px }
+        frames { height: 34px }
+    }
+}
+
+style tlLabel {
+    flex: none
+    width: 124px
+    padding-right: 8px
+    font-size: 12px
+    color: muted
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: ellipsis
+    alignSelf: center
+    variant narrow { width: 76px }
+}
+
+style tlTrack {
+    position: relative
+    flex: 1
+    min-width: 0
+    background: panel2
+    radius: 3px
+    overflow: hidden
+    variant ruler {
+        background: none
+        overflow: visible
+    }
+}
+
+style tlTick {
+    position: absolute
+    top: 0
+    font-family: mono
+    font-size: 10px
+    color: faint
+    border-left: 1px solid line
+    padding-left: 3px
+    white-space: nowrap
+}
+
+style tlFrame {
+    position: absolute
+    bottom: 0
+    width: 3px
+    min-height: 2px
+    padding: 0
+    border: 0
+    radius: 1px
+    background: gCode
+    cursor: pointer
+    variant slow { background: up }
+}
+
+style tlBlock {
+    position: absolute
+    top: 0
+    bottom: 0
+    min-width: 2px
+    padding: 0 4px
+    border: 0
+    border-right: 1px solid panel
+    radius: 2px
+    background: accent
+    color: #ffffff
+    font: 11px 18px ui
+    text-align: left
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: clip
+    cursor: pointer
+    :hover { outline: 2px solid text offset -2px }
+    variant kind: zone | many | lockWait | lockHold {
+        many { background: gOther }
+        lockWait { background: up }
+        lockHold { background: warn }
+    }
+    variant picked { outline: 2px solid text offset -2px }
+}
+
+// ---- Choosing or dropping files (the site: source.web.fletx). ----
+
+style drop {
+    display: flex
+    direction: column
+    align: center
+    gap: 10px
+    padding: 28px 14px
+    margin-bottom: 12px
+    radius: 10px
+    border: 1px dashed line
+    background: panel2
+    color: muted
+}
+
+style pick {
+    font: 13px ui
+    color: text
+}

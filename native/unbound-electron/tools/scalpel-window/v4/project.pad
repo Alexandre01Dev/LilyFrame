@@ -1,0 +1,18 @@
+// Scalpel v4: what the memory of a tree of processes is made of, in Froglet, hosted by FrogLight.
+// `frog build --lib src/scalpel.fletx --shared --cc <cc>` writes the whole site in dist/: the page, its style sheet,
+// the library under dist/.lily/froglet, and public/'s files (the app's manifest, its icons).
+project scalpel {
+    include std
+    capability system "Scalpel shows the processes running on this machine and the memory each holds."
+
+    sources = "src"
+    site    = "dist"
+    public  = "public"
+
+    // The page's <meta name="theme-color">, one per colour scheme: the window's caption band follows the theme.
+    app {
+        title            = "Scalpel"
+        theme-color      = "#ffffff"
+        theme-color-dark = "#1c1f26"
+    }
+}

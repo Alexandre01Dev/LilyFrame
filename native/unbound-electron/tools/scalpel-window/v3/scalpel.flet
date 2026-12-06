@@ -20,9 +20,9 @@ include std.dom;
 include std.json as json;
 include reportview as reportview;
 include tracyview as tracyview;
-include driver as driver;
-include view as vw;
-import view.{View, Tree, Tiles, Theme, Lang};
+include platform.driver as driver;
+include model.view as vw;
+import model.view.{View, Tree, Tiles, Theme, Lang};
 
 // ---- Figures. ----
 

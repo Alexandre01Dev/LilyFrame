@@ -1,6 +1,0 @@
-/// Scalpel v4's entry natively: scalpel.fletx without its App, which a C library cannot export (a Node has no C
-/// mapping); the host calls start, which lays the window out.
-include std.dom;
-import frame.{startWindow};
-
-export fun start() { startWindow(); }

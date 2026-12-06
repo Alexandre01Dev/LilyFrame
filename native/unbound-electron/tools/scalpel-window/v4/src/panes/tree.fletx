@@ -1,0 +1,754 @@
+/// Scalpel v4, a tree (v3's drawTree): the measures to choose from, what the measure is, the total with what makes it
+/// (a stack, its legend, its history), the difference since the mark, the table by role and group, the frames of its
+/// FrogLight windows, and the tree's rows, each with its value, its share and its bar (and its history and its
+/// difference when there are some). A row is drawn again only when it changed; a measure clicked asks the model for it.
+include std.dom;
+include std.json as json;
+include "../../styles/scalpel.moss" as s;
+include app.shared as m;
+include model.view as mv;
+import model.figures.{mb, mb1, pct, fixed};
+import panes.trees.{tagNodes};
+
+// ---- Colours: a group's (memory), a first-level row's (another measure), a kind's. ----
+
+const PARTS = ["native", "js", "dom", "graphics", "files", "stacks", "tables", "code", "other"];
+
+fun part(i: Int): String { return PARTS[i % PARTS.length]; }
+
+fun hue(key: String): FillHue {
+    if (key == "native") { return FillHue.native; }
+    if (key == "js") { return FillHue.js; }
+    if (key == "dom") { return FillHue.dom; }
+    if (key == "graphics") { return FillHue.graphics; }
+    if (key == "files") { return FillHue.files; }
+    if (key == "stacks") { return FillHue.stacks; }
+    if (key == "tables") { return FillHue.tables; }
+    if (key == "code") { return FillHue.code; }
+    if (key == "other") { return FillHue.other; }
+    return FillHue.accent;
+}
+
+fun swHue(key: String): SwHue {
+    if (key == "native") { return SwHue.native; }
+    if (key == "js") { return SwHue.js; }
+    if (key == "dom") { return SwHue.dom; }
+    if (key == "graphics") { return SwHue.graphics; }
+    if (key == "files") { return SwHue.files; }
+    if (key == "stacks") { return SwHue.stacks; }
+    if (key == "tables") { return SwHue.tables; }
+    if (key == "code") { return SwHue.code; }
+    if (key == "other") { return SwHue.other; }
+    return SwHue.accent;
+}
+
+fun partHue(key: String): StackPartHue {
+    if (key == "native") { return StackPartHue.native; }
+    if (key == "js") { return StackPartHue.js; }
+    if (key == "dom") { return StackPartHue.dom; }
+    if (key == "graphics") { return StackPartHue.graphics; }
+    if (key == "files") { return StackPartHue.files; }
+    if (key == "stacks") { return StackPartHue.stacks; }
+    if (key == "tables") { return StackPartHue.tables; }
+    if (key == "code") { return StackPartHue.code; }
+    if (key == "other") { return StackPartHue.other; }
+    return StackPartHue.accent;
+}
+
+fun sparkHue(key: String): SparkHue {
+    if (key == "native") { return SparkHue.native; }
+    if (key == "js") { return SparkHue.js; }
+    if (key == "dom") { return SparkHue.dom; }
+    if (key == "graphics") { return SparkHue.graphics; }
+    if (key == "files") { return SparkHue.files; }
+    if (key == "stacks") { return SparkHue.stacks; }
+    if (key == "tables") { return SparkHue.tables; }
+    if (key == "code") { return SparkHue.code; }
+    if (key == "other") { return SparkHue.other; }
+    return SparkHue.accent;
+}
+
+fun badgeKind(kind: String): BadgeKind {
+    if (kind == "electron") { return BadgeKind.electron; }
+    if (kind == "froglight") { return BadgeKind.froglight; }
+    if (kind == "unbound-electron") { return BadgeKind.unbound; }
+    if (kind == "chromium") { return BadgeKind.chromium; }
+    if (kind == "picked") { return BadgeKind.picked; }
+    return BadgeKind.pid;
+}
+
+// ---- Small graphs (v3's spark): a bar each of the last samples, oldest first; a gap for one not measured; none yet,
+// an empty one, so that what is beside it does not move when the second sample comes. ----
+
+/// A graph's slots, filled from the right: `e` empty, `n` not measured, else the bar's height.
+fun sparkSlots(sp: mv.Spark?, slots: Int): List<String> {
+    if (sp == null) { return emptySlots(slots); }
+    return slotsOf(sp, slots);
+}
+
+fun emptySlots(slots: Int): List<String> {
+    var out: List<String> = [];
+    var i = 0;
+    while (i < slots) {
+        out.add("e");
+        i += 1;
+    }
+    return out;
+}
+
+/// A bar's height, at least 6 %. (Apart: the C backend calls no method on a number read from a list of optional
+/// numbers.)
+fun heightOf(share: Float): String {
+    var v = share * 100.0;
+    if (v < 6.0) { v = 6.0; }
+    return v.toFixed(1) + "%";
+}
+
+fun slotsOf(sp: mv.Spark, slots: Int): List<String> {
+    var out: List<String> = [];
+    const count = sp.heights.length;
+    var from = count - slots;
+    if (from < 0) { from = 0; }
+    var i = 0;
+    while (i < slots - (count - from)) {
+        out.add("e");
+        i += 1;
+    }
+    // (Read in a for: the C backend indexes no list of optional numbers.)
+    var at = 0;
+    for (h in sp.heights) {
+        if (at >= from) {
+            if (h == null) {
+                out.add("n");
+            } else {
+                const v: Float = h;
+                out.add(heightOf(v));
+            }
+        }
+        at += 1;
+    }
+    return out;
+}
+
+fun sparkTitle(sp: mv.Spark?): String? {
+    if (sp == null) { return null; }
+    const known: mv.Spark = sp;
+    var t = m.tr("drawn from {low} to {high}; now {last}");
+    t = m.fill(m.fill(m.fill(t, "low", known.low ?? ""), "high", known.high ?? ""), "last", known.last ?? "");
+    return t;
+}
+
+fun sparkBars(sp: mv.Spark?, slots: Int): List<Node> {
+    var out: List<Node> = [];
+    const all = sparkSlots(sp, slots);
+    var i = 0;
+    for (slot in all) {
+        const last = i == all.length - 1;
+        if (slot == "e") {
+            out.add(<i class={s.bar(kind: BarKind.e, last: last)}></i>);
+        } else if (slot == "n") {
+            out.add(<i class={s.bar(kind: BarKind.n, last: last)}></i>);
+        } else {
+            const bar = <i class={s.bar(last: last)}></i>;
+            bar.setAttribute("style", "height:" + slot);
+            out.add(bar);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// ---- The measures: what the tree is sized by. ----
+
+fun chooseMeasure(pane: Int, key: String) {
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"measure\",\"key\":" + json.quote(key) + "}");
+}
+
+fun measureTitle(x: mv.Measure): String {
+    if (x.measured) {
+        var said = x.label.toLower();
+        if (m.lang() == "de") { said = x.label; }
+        return m.tr1("Size the tree by {measure}", "measure", said);
+    }
+    return m.tr("Not measured in this sample: macOS only, and only for your own processes");
+}
+
+fun mvNodes(x: mv.Measure): List<Node> {
+    var out: List<Node> = [];
+    const whole = x.whole;
+    if (whole == null) {
+        out.add(document.createTextNode(x.text));
+    } else {
+        out.add(<span class={s.nw}>{x.text}</span>);
+        const said: String = "(" + (x.whole ?? "") + ")";
+        out.add(<span class={s.mvWhole}>{said}</span>);
+    }
+    return out;
+}
+
+fun MeasureButton(pane: Int, x: mv.Measure): Node {
+    const key = x.key;
+    const place = m.placeOf(pane);
+    const withWhole = x.whole != null;
+    return <button class={s.measure(lit: x.selected, withWhole: withWhole, compact: place.compact, tiny: place.tiny)} data-measure={key} title={measureTitle(x)}
+        onClick={fun(e: Event) { chooseMeasure(pane, key); }}><span class={s.ml(lit: x.selected, tiny: place.tiny)}>{x.label}</span><span class={s.mv(off: !x.measured, withWhole: withWhole)}>{mvNodes(x)}</span><span class={s.spark(place: SparkPlace.measure, lit: x.selected, hidden: place.tiny || place.short)} title={sparkTitle(x.spark)}>{sparkBars(x.spark, 24)}</span></button>;
+}
+
+fun measures(pane: Int): List<mv.Measure> {
+    const noneOut: List<mv.Measure> = [];
+    const out: List<mv.Measure> = m.cardsOf(pane).measures;
+    return out;
+}
+
+// ---- The summary: the total, what makes it, its history. ----
+
+fun whatText(t: mv.Tree, memory: Bool): String {
+    const procs = m.trn(t.processes ?? 0, "{n} process", "{n} processes");
+    var said = procs;
+    if (memory) {
+        if (t.whole != null) {
+            said = m.tr1("footprint of {procs} without GPU memory; in gold, with it", "procs", procs);
+        } else {
+            said = m.tr1("footprint of {procs}", "procs", procs);
+        }
+    }
+    if ((t.label ?? "") != "") { said = said + " · " + (t.label ?? ""); }
+    return said;
+}
+
+fun whatNodes(t: mv.Tree, tiny: Bool): List<Node> {
+    var out: List<Node> = [];
+    const noneTags: List<String> = [];
+    const tags: List<String> = t.tags;
+    if (tags.length > 0) {
+        var kind = t.kind ?? "";
+        var plain = true;
+        for (g in tags) {
+            if (g == "native" || g == "self") { plain = false; }
+        }
+        if (kind == "froglight" && plain) { kind = "unbound-electron"; }
+        var line: List<Node> = [];
+        line.add(<span class={s.badge(kind: badgeKind(kind))}>{t.kindLabel ?? ""}</span>);
+        tagNodes(tags, tiny, line);
+        out.add(<div class={s.whatTags}>{line}</div>);
+    }
+    return out;
+}
+
+fun bigNodes(t: mv.Tree, memory: Bool): List<Node> {
+    var out: List<Node> = [];
+    if (memory) {
+        out.add(document.createTextNode(mb1(t.ram ?? 0.0)));
+        out.add(<small class={s.bigUnit}>MB</small>);
+        const whole = t.whole;
+        if (whole != null) {
+            const value: Float = whole;
+            out.add(<span class={s.bigWhole} title={m.tr("With GPU memory")}>{"(" + mb1(value) + ")"}</span>);
+        }
+    } else {
+        out.add(document.createTextNode(t.totalText ?? ""));
+        if ((t.unit ?? "") == "MB") { out.add(<small class={s.bigUnit}>MB</small>); }
+    }
+    return out;
+}
+
+fun legendEntry(key: String, label: String, figure: String, share: String): Node {
+    return <span class={s.legendEntry}><span class={s.sw(hue: swHue(key))}></span>{label}<b class={s.legendFigure}>{figure}</b><i class={s.legendShare}>{share}</i></span>;
+}
+
+fun stackPart(share: Float, key: String, label: String, next: Bool): Node {
+    const part = <div class={s.stackPart(hue: partHue(key))} title={label}></div>;
+    part.setAttribute("style", "width:" + fixed(share * 100.0, 3) + "%");
+    return part;
+}
+
+fun groupsOf(t: mv.Tree): List<mv.Group> {
+    const noneOut: List<mv.Group> = [];
+    const out: List<mv.Group> = t.groups;
+    return out;
+}
+
+fun stackNodes(t: mv.Tree, rows: List<mv.Row>, memory: Bool): List<Node> {
+    var out: List<Node> = [];
+    if (memory) {
+        for (g in groupsOf(t)) { out.add(stackPart(g.share, g.key, g.label, out.length > 0)); }
+        return out;
+    }
+    var i = 0;
+    for (r in rows) {
+        if (r.depth == 1) {
+            out.add(stackPart(r.share, part(i), r.label, i > 0));
+            i += 1;
+        }
+    }
+    return out;
+}
+
+fun legendNodes(t: mv.Tree, rows: List<mv.Row>, memory: Bool): List<Node> {
+    if (memory) { return groupLegend(t); }
+    var out: List<Node> = [];
+    var i = 0;
+    for (r in rows) {
+        if (r.depth == 1) {
+            out.add(legendEntry(part(i), r.label, r.text, pct(r.share)));
+            i += 1;
+        }
+    }
+    return out;
+}
+
+/// The groups' legend, from the largest down; equal ones in their order.
+fun groupLegend(t: mv.Tree): List<Node> {
+    var out: List<Node> = [];
+    const groups = groupsOf(t);
+    // (Picked largest first, the first of equal ones first.)
+    var order: List<Int> = [];
+    var taken: List<Bool> = [];
+    for (g in groups) { taken.add(false); }
+    var round = 0;
+    while (round < groups.length) {
+        var best = -1;
+        var j = 0;
+        while (j < groups.length) {
+            if (!taken[j]) {
+                if (best < 0) {
+                    best = j;
+                } else {
+                    // (Read into typed locals first: the web build compares two records' Float fields read
+                    // through a list's index wrongly.)
+                    const here: Float = groups[j].mb;
+                    const top: Float = groups[best].mb;
+                    if (here > top) { best = j; }
+                }
+            }
+            j += 1;
+        }
+        taken[best] = true;
+        order.add(best);
+        round += 1;
+    }
+    for (k in order) {
+        const g = groups[k];
+        out.add(legendEntry(g.key, g.label, mb1(g.mb), pct(g.share)));
+    }
+    return out;
+}
+
+fun machineNodes(t: mv.Tree, memory: Bool): List<Node> {
+    var out: List<Node> = [];
+    if (memory) { return out; }
+    if ((t.machine ?? "") != "") { out.add(<div class={s.machine}>{t.machine ?? ""}</div>); }
+    if (!(t.measured ?? true)) {
+        out.add(<div class={s.machine}>{m.tr("Not measured in this sample: macOS gives it only for your own processes, and only on macOS.")}</div>);
+    }
+    return out;
+}
+
+fun trendNodes(pane: Int, t: mv.Tree): List<Node> {
+    var out: List<Node> = [];
+    const found = t.trend;
+    if (found == null) { return out; }
+    const trend: mv.Trend = found;
+    const place = m.placeOf(pane);
+    const sp = trend.spark;
+    if (sp == null) {
+        out.add(<div class={s.trendcol(narrow: place.narrow)}><div class={s.trendHead}>{m.tr("How it went")}</div><div class={s.trendWait}>{trend.hint ?? ""}</div></div>);
+        return out;
+    }
+    const spark: mv.Spark = sp;
+    out.add(<div class={s.trendcol(narrow: place.narrow)}><div class={s.trendHead}><span>{m.tr("How it went")}</span><b class={s.trendLast}>{spark.last ?? ""}</b></div><span class={s.spark(place: SparkPlace.trend)} title={sparkTitle(sp)}>{sparkBars(sp, 60)}</span><div class={s.trendAxis}><span>{trend.span ?? ""}</span><span>{(spark.low ?? "") + " – " + (spark.high ?? "")}</span><span>{m.tr("now")}</span></div></div>);
+    return out;
+}
+
+fun summaryInner(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const t = m.cardsOf(pane);
+    const memory = (t.measure ?? "") == "memory";
+    const place = m.placeOf(pane);
+    const rows = m.rowsOf(pane);
+    out.add(<div class={s.summary(narrow: place.narrow, compact: place.compact)}><div class={s.total(narrow: place.narrow)}><div class={s.big(compact: place.compact)}>{bigNodes(t, memory)}</div><div class={s.what}>{whatText(t, memory)}{whatNodes(t, place.tiny)}</div></div><div class={s.stackWrap(compact: place.compact)}><div class={s.stack}>{stackNodes(t, rows, memory)}</div><div class={s.legend}>{legendNodes(t, rows, memory)}</div>{machineNodes(t, memory)}</div>{trendNodes(pane, t)}</div>);
+    return out;
+}
+
+fun SummaryCard(pane: Int): Node { return <div class={s.card}>{summaryInner(pane)}</div>; }
+
+// ---- Since the mark; by role and group; the frames. ----
+
+/// A difference as v1's delta() draws it: new, nothing, a dot below 0.05 MB, else signed in red or green.
+fun deltaNodes(v: Float?, isNew: Bool, out: List<Node>) {
+    if (isNew) {
+        out.add(<span class={s.delta(up: true)}>{m.tr("new")}</span>);
+        return;
+    }
+    if (v == null) { return; }
+    const d: Float = v;
+    var a: Float = d;
+    if (d < 0.0) { a = 0.0 - d; }
+    if (a < 0.05) {
+        out.add(<span class={s.faint}>·</span>);
+        return;
+    }
+    if (d > 0.0) {
+        out.add(<span class={s.delta(up: true)}>{"+" + a.toFixed(1)}</span>);
+    } else {
+        out.add(<span class={s.delta(down: true)}>{"−" + a.toFixed(1)}</span>);
+    }
+}
+
+fun sinceInner(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const t = m.cardsOf(pane);
+    const found = t.since;
+    if ((t.measure ?? "") != "memory" || found == null) { return out; }
+    const since: mv.Since = found;
+    var chips: List<Node> = [];
+    var total: List<Node> = [];
+    total.add(document.createTextNode(m.tr("total") + " "));
+    deltaNodes(since.total, false, total);
+    chips.add(<span><b class={s.sinceTotal}>{total}</b> MB</span>);
+    var moved = 0;
+    for (g in since.groups) {
+        var d = g.delta ?? 0.0;
+        if (d < 0.0) { d = 0.0 - d; }
+        if (d >= 0.05) {
+            var figure: List<Node> = [];
+            deltaNodes(g.delta, false, figure);
+            chips.add(<span><span class={s.sw(hue: swHue(g.key))}></span>{g.label + " "}<b class={s.legendFigure}>{figure}</b></span>);
+            moved += 1;
+        }
+    }
+    if (moved == 0) { chips.add(<span class={s.muted}>{m.tr("no group moved by 0.05 MB or more")}</span>); }
+    const compact = m.placeOf(pane).compact;
+    out.add(<div class={s.cardTitle(compact: compact)}>{m.tr("Since the mark")}<span class={s.sub}>{since.at}</span></div>);
+    out.add(<div class={s.cardBody(compact: compact)}><div class={s.legend(flush: true)}>{chips}</div></div>);
+    return out;
+}
+
+fun tableLine(line: mv.TableLine, all: Bool, compact: Bool, ram: Bool): Node {
+    var cells: List<Node> = [];
+    if (ram) {
+        // (Windows: what is in RAM now beside the commit charge, the total.)
+        const now = line.ram;
+        if (now == null) {
+            cells.add(<td class={s.td(num: true, faint: true, all: all)}>–</td>);
+        } else {
+            const known: Float = now;
+            cells.add(<td class={s.td(num: true, all: all)}>{mb(known)}</td>);
+        }
+    }
+    var i = 3;
+    for (x in line.values) {
+        if (x < 0.5) {
+            cells.add(<td class={s.td(num: true, faint: true, all: all)}>·</td>);
+        } else {
+            cells.add(<td class={s.td(num: true, all: all)}>{mb(x)}</td>);
+        }
+        i += 1;
+    }
+    const row = <tr class={s.tr}><td class={s.td(alignLeft: true, all: all)}>{line.role}</td><td class={s.td(num: true, muted: true, all: all)}>{str(line.count)}</td><td class={s.td(num: true, all: all)}><b class={s.tdTotal}>{mb(line.total)}</b></td>{cells}</tr>;
+    return row;
+}
+
+fun tableInner(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const t = m.cardsOf(pane);
+    const found = t.table;
+    const measure = t.measure ?? "";
+    if ((measure != "memory" && measure != "ram") || !(t.tables ?? false) || found == null) { return out; }
+    const table: mv.RoleTable = found;
+    const compact = m.placeOf(pane).compact;
+    var heads: List<Node> = [];
+    var column = 3;
+    for (g in table.groups) {
+        heads.add(<th class={s.th}><span class={s.sw(hue: swHue(g.key))}></span>{g.label}</th>);
+        column += 1;
+    }
+    var lines: List<Node> = [];
+    for (r in table.rows) { lines.add(tableLine(r, false, compact, table.ram)); }
+    lines.add(tableLine(table.all, true, compact, table.ram));
+    var ramHead: List<Node> = [];
+    if (table.ram) { ramHead.add(<th class={s.th}>{m.tr("in RAM now")}</th>); }
+    out.add(<div class={s.cardTitle(compact: compact)}>{m.tr("By role and group")}<span class={s.sub}>MB</span></div>);
+    out.add(<div class={s.cardBody(compact: compact)}><table class={s.table(compact: compact)}><tbody><tr class={s.tr}><th class={s.th(alignLeft: true)}>{m.tr("role")}</th><th class={s.th}>×</th><th class={s.th}>{m.tr("total")}</th>{ramHead}{heads}</tr>{lines}</tbody></table></div>);
+    return out;
+}
+
+// ---- The rows: each kept and changed in place as samples come. ----
+
+fun rowsHeading(t: mv.Tree, memory: Bool): String {
+    const role = (t.pivot ?? "") == "role";
+    if (memory) {
+        if (role) { return m.tr("By role, process, group and category"); }
+        return m.tr("By group, category and process");
+    }
+    if (role) { return m.tr("By role, process and part"); }
+    return m.tr("By part and process");
+}
+
+fun twisty(r: mv.Row): String {
+    if (r.leaf) { return ""; }
+    if (r.open) { return "▾"; }
+    return "▸";
+}
+
+fun toggle(pane: Int, id: String) {
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"toggle\",\"id\":" + json.quote(id) + "}");
+}
+
+fun process(pane: Int, pid: Int) {
+    if (pid > 0) { m.sendTo(pane, "{\"type\":\"process\",\"pid\":" + str(pid) + "}"); }
+}
+
+fun labelWeight(kind: String): RowLabelWeight {
+    if (kind == "tree" || kind == "role") { return RowLabelWeight.bold; }
+    if (kind == "group") { return RowLabelWeight.group; }
+    return RowLabelWeight.plain;
+}
+
+/// A row's colour: memory's, its group's; another measure's, that of the first-level row it is under.
+fun rowHue(pane: Int, r: mv.Row, memory: Bool): String {
+    if (memory) { return r.group ?? ""; }
+    var top = 0;
+    var i = 0;
+    for (x in m.rowsOf(pane)) {
+        if (x.depth == 1) {
+            if (x.id == r.id || r.id.startsWith(x.id + "/")) { top = i + 1; }
+            i += 1;
+        }
+    }
+    if (top == 0) { return ""; }
+    return part(top - 1);
+}
+
+fun valueOf(r: mv.Row, memory: Bool): String {
+    if (memory) { return mb1(r.mb ?? 0.0); }
+    return r.text;
+}
+
+fun RowView(pane: Int, r: mv.Row, memory: Bool, trends: Bool, marked: Bool): Node {
+    const id = r.id;
+    const pid = r.pid ?? 0;
+    var pidText = "";
+    if (pid != 0) { pidText = str(pid); }
+    const place = m.placeOf(pane);
+    const colour = rowHue(pane, r, memory);
+    const shortcut = r.shortcut ?? 0;
+    var col = NumColCol.value;
+    if (memory) { col = NumColCol.mb; }
+    var deltaCol = NumColCol.value;
+    if (memory) { deltaCol = NumColCol.delta; }
+    const what = <span class={s.rowWhat}><span class={s.twisty}>{twisty(r)}</span>{if (shortcut > 0 && shortcut <= 9) <span class={s.rowKey}>{str(shortcut)}</span>}<span class={s.rowLabel(weight: labelWeight(r.kind))}>{r.label}</span>{if (r.note != "") <span class={s.note}>{r.note}</span>}</span>;
+    what.setAttribute("style", "padding-left:" + str(r.depth * 18) + "px");
+    const fill = <div class={s.fill(hue: hue(colour))}></div>;
+    fill.setAttribute("style", "width:" + fixed(r.share * 100.0, 2) + "%");
+    var extra: List<Node> = [];
+    if (trends) {
+        if (r.spark != null) {
+            extra.add(<span class={s.colTrend(narrow: place.narrow, compact: place.compact)}><span class={s.spark(hue: sparkHue(colour))} title={sparkTitle(r.spark)}>{sparkBars(r.spark, 24)}</span></span>);
+        } else {
+            extra.add(<span class={s.colTrend(narrow: place.narrow, compact: place.compact)}></span>);
+        }
+    }
+    if (marked) {
+        var d: List<Node> = [];
+        if (memory) {
+            deltaNodes(r.delta, r.isNew, d);
+        } else if (r.deltaText != null) {
+            if (r.isNew) {
+                d.add(<span class={s.delta(up: true)}>{m.tr("new")}</span>);
+            } else if ((r.deltaText ?? "") == "·") {
+                d.add(<span class={s.faint}>·</span>);
+            } else if ((r.delta ?? 0.0) > 0.0) {
+                d.add(<span class={s.delta(up: true)}>{r.deltaText ?? ""}</span>);
+            } else {
+                d.add(<span class={s.delta(down: true)}>{r.deltaText ?? ""}</span>);
+            }
+        }
+        extra.add(<span class={s.numCol(col: deltaCol, compact: place.compact)}>{d}</span>);
+    }
+    return <div class={s.row(selected: r.selected, compact: place.compact)} data-id={id} data-pid={pidText}
+        onClick={fun(e: Event) { toggle(pane, id); }} onDblClick={fun(e: Event) { process(pane, pid); }}>{what}<span class={s.numCol(col: col, compact: place.compact)}>{valueOf(r, memory)}</span><span class={s.numCol(col: NumColCol.share, tiny: place.tiny)}>{pct(r.share)}</span><span class={s.colBar(narrow: place.narrow, compact: place.compact)}><div class={s.track}>{fill}</div></span>{extra}</div>;
+}
+
+fun hasTrends(pane: Int): Bool {
+    for (r in m.rowsOf(pane)) {
+        if (r.spark != null) { return true; }
+    }
+    return false;
+}
+
+fun isMarked(pane: Int): Bool {
+    for (r in m.rowsOf(pane)) {
+        if (r.deltaText != null) { return true; }
+    }
+    return false;
+}
+
+fun headNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const t = m.cardsOf(pane);
+    const memory = (t.measure ?? "") == "memory";
+    const place = m.placeOf(pane);
+    var col = NumColCol.value;
+    var unit = t.unit ?? "";
+    if (memory) {
+        col = NumColCol.mb;
+        unit = "MB";
+    }
+    out.add(<span class={s.headWhat(narrow: place.narrow)}>{rowsHeading(t, memory)}</span>);
+    out.add(<span class={s.numCol(col: col, compact: place.compact)}>{unit}</span>);
+    out.add(<span class={s.numCol(col: NumColCol.share, tiny: place.tiny)}>{m.tr("share")}</span>);
+    out.add(<span class={s.colBar(narrow: place.narrow, compact: place.compact)}></span>);
+    if (hasTrends(pane)) { out.add(<span class={s.colTrend(narrow: place.narrow, compact: place.compact, alignRight: true)}>{m.tr("how it went")}</span>); }
+    if (isMarked(pane)) {
+        var deltaCol = NumColCol.value;
+        if (memory) { deltaCol = NumColCol.delta; }
+        out.add(<span class={s.numCol(col: deltaCol, compact: place.compact)}>{"Δ " + m.tr("mark")}</span>);
+    }
+    return out;
+}
+
+fun rowKey(r: mv.Row): String { return r.id; }
+
+fun memoryOf(pane: Int): Bool { return (m.cardsOf(pane).measure ?? "") == "memory"; }
+
+fun Measures(pane: Int): Node {
+    return <div class={s.measures(compact: m.placeOf(pane).compact)}>{for (x in measures(pane)) key(x.key) <MeasureButton pane={pane} x={x}/>}</div>;
+}
+
+fun About(pane: Int): Node {
+    return <div class={s.about(hidden: m.placeOf(pane).tiny || m.placeOf(pane).short)}><b class={s.aboutLabel}>{aboutLabel(pane)}</b>{aboutText(pane)}</div>;
+}
+
+fun aboutLabel(pane: Int): String {
+    var label = "";
+    for (x in measures(pane)) {
+        if (x.selected) { label = x.label; }
+    }
+    return label;
+}
+
+fun aboutText(pane: Int): String { return m.colon() + (m.cardsOf(pane).about ?? ""); }
+
+fun SinceCard(pane: Int): Node { return <div class={s.card}>{sinceInner(pane)}</div>; }
+
+fun TableCard(pane: Int): Node { return <div class={s.card}>{tableInner(pane)}</div>; }
+
+fun RowsCard(pane: Int): Node {
+    const id = "z" + str(pane);
+    return <div class={s.card} id={id + "-rows"}><div class={s.treeHead(compact: m.placeOf(pane).compact)}>{headNodes(pane)}</div>{for (r in m.rowsOf(pane)) key(rowKey(r)) <RowView pane={pane} r={r} memory={memoryOf(pane)} trends={hasTrends(pane)} marked={isMarked(pane)}/>}</div>;
+}
+
+// ---- The frames: what its FrogLight windows say they draw (v3's framesCard). ----
+
+/// A duration in milliseconds as v1 writes it: whole from 100, one decimal from 10, two below.
+fun msText(v: Float?): String {
+    if (v == null) { return "–"; }
+    const x: Float = v;
+    if (x >= 100.0) { return x.toFixed(0); }
+    if (x >= 10.0) { return x.toFixed(1); }
+    return x.toFixed(2);
+}
+
+/// How long ago, in seconds or minutes and seconds.
+fun agoText(v: Float?): String {
+    if (v == null) { return "–"; }
+    const secs: Float = v;
+    if (secs < 60.0) {
+        if (secs < 10.0) { return secs.toFixed(1) + " s"; }
+        return secs.toFixed(0) + " s";
+    }
+    const whole = Int(secs);
+    const rest = Int(secs - Float((whole / 60) * 60) + 0.5);
+    if (rest > 0) { return str(whole / 60) + " min " + str(rest) + " s"; }
+    return str(whole / 60) + " min";
+}
+
+fun chip(out: List<Node>, label: String, value: String) {
+    out.add(<span class={s.legendEntry}>{label}<b class={s.legendFigure}>{value}</b></span>);
+}
+
+fun briefNode(pane: Int, w: mv.FrameWindow, first: Bool): Node {
+    var line: List<Node> = [];
+    line.add(<span class={s.who}>{w.who}</span>);
+    const label = w.label ?? "";
+    if (label != "froglight") { line.add(<span class={s.muted}>{label}</span>); }
+    const size = w.size ?? "";
+    if (size != "") { line.add(<span class={s.muted}>{size}</span>); }
+    var chips: List<Node> = [];
+    const fps = w.fps;
+    if (fps != null) {
+        const v: Float = fps;
+        chip(chips, m.tr("frames/s"), v.toFixed(1));
+    }
+    const over = w.over60;
+    if (over != null) { chip(chips, m.tr("over 16.7 ms"), str(over)); }
+    if (w.p99 != null) { chip(chips, m.tr("work p99"), msText(w.p99) + " ms"); }
+    if (w.worst != null) { chip(chips, m.tr("slowest"), msText(w.worst) + " ms"); }
+    const js = w.js;
+    if (js != null) {
+        const v: Float = js;
+        const footprint = w.footprint;
+        if (footprint != null) {
+            const all: Float = footprint;
+            chip(chips, "JS", m.fill(m.fill(m.tr("{mb} of {of} MB"), "mb", mb1(v)), "of", mb1(all)));
+        } else {
+            chip(chips, "JS", mb1(v) + " MB");
+        }
+    }
+    line.add(<span class={s.legend(flush: true)}>{chips}</span>);
+    if (w.spark != null) { line.add(<span class={s.spark(place: SparkPlace.brief)} title={sparkTitle(w.spark)}>{sparkBars(w.spark, 30)}</span>); }
+    if (w.stale ?? false) { line.add(<span class={s.stale}>{m.tr1("file {ago} old", "ago", agoText(w.age))}</span>); }
+    return <div class={s.brief}>{line}</div>;
+}
+
+fun framesInner(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const noneWindows: List<mv.FrameWindow> = [];
+    const windows: List<mv.FrameWindow> = m.cardsOf(pane).windows;
+    var sub = m.tr("what its FrogLight windows say they draw, over the last two seconds");
+    if (windows.length == 1) { sub = m.tr("what its FrogLight window says it draws, over the last two seconds"); }
+    const compact = m.placeOf(pane).compact;
+    out.add(<div class={s.cardTitle(compact: compact)}>{m.tr("Frames")}<span class={s.sub}>{sub}</span><button class={s.tool(mini: true, explain: true)} data-key="f"
+        onClick={fun(e: Event) { m.focusPane(pane); m.sendTo(pane, json.quote("f")); }}>{m.tr("Open")}<kbd class={s.toolKbd}>f</kbd></button></div>);
+    var lines: List<Node> = [];
+    var first = true;
+    for (w in windows) {
+        lines.add(briefNode(pane, w, first));
+        first = false;
+    }
+    out.add(<div class={s.cardBody(compact: compact)}>{lines}</div>);
+    return out;
+}
+
+fun FramesCard(pane: Int): Node { return <div class={s.card}>{framesInner(pane)}</div>; }
+
+fun emptyCard(text: String): Node { return <div class={s.card}><div class={s.empty}>{text}</div></div>; }
+
+/// A tree's screen, put in `out` (its pane's main): the cards its shape says (m.shapeOf: which are there), each
+/// following its own part of the view.
+export fun treeNodes(pane: Int, out: List<Node>) {
+    const t = m.cardsOf(pane);
+    if (t.loading ?? false) {
+        out.add(emptyCard(m.tr1("Sampling {name}: one footprint call per process…", "name", t.name)));
+        return;
+    }
+    out.add(<Measures pane={pane}/>);
+    if (t.about != null) { out.add(<About pane={pane}/>); }
+    out.add(<SummaryCard pane={pane}/>);
+    const memory = (t.measure ?? "") == "memory";
+    if (memory && t.since != null) { out.add(<SinceCard pane={pane}/>); }
+    if (memory && (t.tables ?? false) && t.table != null) { out.add(<TableCard pane={pane}/>); }
+    if (m.windowsOf(t).length > 0) { out.add(<FramesCard pane={pane}/>); }
+    out.add(<RowsCard pane={pane}/>);
+    if (t.gone ?? false) { out.add(emptyCard(m.tr("This tree is gone: its last sample is shown."))); }
+    const found = t.picked;
+    if (found != null) {
+        const picked: mv.Picked = found;
+        if (picked.read < picked.asked) {
+            out.add(emptyCard(m.fill(m.fill(m.tr("{read} of the {asked} processes picked were read: the others are gone, or footprint may not read them (only your own processes)."), "read", str(picked.read)), "asked", str(picked.asked))));
+        }
+    }
+}

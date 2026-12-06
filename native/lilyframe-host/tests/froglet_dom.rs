@@ -414,36 +414,55 @@ fn shared_library(out: &Path, name: &str) -> PathBuf {
     if plain.exists() { plain } else { out.join(format!("lib{name}.{ext}")) }
 }
 
-/// Scalpel's window's manifest (its name, icons, and the Window Controls Overlay that makes FrogLight's app window
-/// draw the page's own title bar) and its icons, copied into a site, as the build and the window expect them there.
-fn copy_scalpel_manifest(site: &Path) {
-    let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window");
-    std::fs::copy(window.join("manifest.json"), site.join("manifest.json")).unwrap();
-    std::fs::create_dir_all(site.join("icons")).unwrap();
-    for entry in std::fs::read_dir(window.join("icons")).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), site.join("icons").join(entry.file_name())).unwrap();
-    }
+/// The folder of Scalpel v4's project (`project.pad`, `src/`, `styles/`, `public/`, `tests/`).
+fn scalpel_v4_project() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v4")
 }
 
-/// Scalpel v3's page (native/unbound-electron/tools/scalpel-window/v3: scalpel.html, scalpel.css and its script
-/// scalpel.flet, written by hand) with the model and the main process it shares with v4 (v4's .flet files:
-/// driver.flet, model.flet… and froglet.fletproj, which requests `system`) copied to `site` and built there, the
-/// library under `site/.lily/froglet`. Answers the library and the page.
-fn build_scalpel_v3(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf, String) {
-    let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window");
-    std::fs::create_dir_all(site).unwrap();
-    for (folder, keep) in [
-        ("v4", (|t: &str| (t.ends_with(".flet") && !t.ends_with("_test.flet")) || t == "froglet.fletproj") as fn(&str) -> bool),
-        ("v3", |t: &str| t.ends_with(".flet") || t.ends_with(".html") || t.ends_with(".css")),
-    ] {
-        for entry in std::fs::read_dir(window.join(folder)).unwrap() {
-            let entry = entry.unwrap();
-            if keep(&entry.file_name().to_string_lossy()) {
-                std::fs::copy(entry.path(), site.join(entry.file_name())).unwrap();
+/// Copies the files of `from` that `keep` accepts (by their path relative to `from`) into `to`, sub-folders kept.
+fn copy_tree(from: &Path, to: &Path, keep: &dyn Fn(&Path) -> bool) {
+    fn walk(root: &Path, folder: &Path, to: &Path, keep: &dyn Fn(&Path) -> bool) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            if path.is_dir() {
+                walk(root, &path, to, keep);
+            } else if keep(&relative) {
+                let target = to.join(&relative);
+                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                std::fs::copy(&path, target).unwrap();
             }
         }
     }
+    walk(from, from, to, keep);
+}
+
+/// Scalpel's window's manifest (its name, icons, and the Window Controls Overlay that makes FrogLight's app window
+/// draw the page's own title bar) and its icons: v4's public files, copied into a site as v4's build copies them.
+fn copy_scalpel_manifest(site: &Path) {
+    copy_tree(&scalpel_v4_project().join("public"), site, &|_| true);
+}
+
+/// Scalpel v3's page (native/unbound-electron/tools/scalpel-window/v3: scalpel.html, scalpel.css and its script
+/// scalpel.flet, written by hand) with the model and the main process it shares with v4 (v4's src/model,
+/// src/platform…, imported as `platform.driver`, `model.view`; and v4's project.pad, which requests `system`, without
+/// its folders, so that dotted paths resolve from the site) copied to `site` and built there, the library under
+/// `site/.lily/froglet`. Answers the library and the page.
+fn build_scalpel_v3(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf, String) {
+    let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window");
+    let v4 = scalpel_v4_project();
+    std::fs::create_dir_all(site).unwrap();
+    copy_tree(&v4.join("src"), site, &|path| path.components().count() > 1 && path.extension().is_some_and(|e| e == "flet"));
+    let pad = std::fs::read_to_string(v4.join("project.pad")).unwrap();
+    let pad: String = pad
+        .lines()
+        .filter(|line| !["sources", "site", "public"].iter().any(|key| line.trim_start().starts_with(&format!("{key} "))))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(site.join("project.pad"), pad).unwrap();
+    copy_tree(&window.join("v3"), site, &|path| {
+        path.components().count() == 1 && path.extension().is_some_and(|e| e == "flet" || e == "html" || e == "css")
+    });
     copy_scalpel_manifest(site);
     let out = site.join(".lily/froglet");
     let status = Command::new(frog)
@@ -455,36 +474,34 @@ fn build_scalpel_v3(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf,
     (shared_library(&out, "scalpel"), std::fs::read_to_string(site.join("scalpel.html")).unwrap())
 }
 
-/// Scalpel v4's sources (native/unbound-electron/tools/scalpel-window/v4: components in .fletx, the look in
-/// scalpel.moss, no HTML and no CSS file; its froglet.fletproj, which requests `system`) copied to `site` and built there: the build writes the page (scalpel.html)
-/// and the style sheet beside the entry, and the library under `site/.lily/froglet`. Answers the library and the page.
-fn build_scalpel_v4(frog: &std::ffi::OsStr, site: &Path, cc: &Path) -> (PathBuf, String) {
-    let v4 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../unbound-electron/tools/scalpel-window/v4");
-    std::fs::create_dir_all(site).unwrap();
-    for entry in std::fs::read_dir(&v4).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        let text = name.to_string_lossy();
-        // (Only the sources: a page or a style sheet a previous build left beside them is not one.)
-        if text.ends_with(".fletx") || text.ends_with(".flet") || text.ends_with(".moss") || text == "froglet.fletproj" {
-            std::fs::copy(entry.path(), site.join(&name)).unwrap();
-        }
-    }
-    copy_scalpel_manifest(site);
-    let out = site.join(".lily/froglet");
+/// Scalpel v4's project (native/unbound-electron/tools/scalpel-window/v4: components in src/**.fletx, the look in
+/// styles/scalpel.moss, no HTML and no CSS file; its project.pad, which requests `system` and names the folders)
+/// copied to `folder` and built there with the one command its project.pad gives, which writes the whole site in
+/// `folder/dist`: the page, its style sheet, the library under dist/.lily/froglet, the manifest and the icons.
+/// Answers the library and the page.
+fn build_scalpel_v4(frog: &std::ffi::OsStr, folder: &Path, cc: &Path) -> (PathBuf, String) {
+    std::fs::create_dir_all(folder).unwrap();
+    // (Only the sources: a site a previous build left in dist/ is not one.)
+    copy_tree(&scalpel_v4_project(), folder, &|path| !path.starts_with("dist"));
     let status = Command::new(frog)
-        // (--name: the native entry is scalpel.native.fletx, whose library would be named scalpel_native.)
-        .args(["build", "--lib", &site.join("scalpel.fletx").to_string_lossy(), "--shared", "--name", "scalpel", "-o", &out.to_string_lossy(), "--cc"])
+        .current_dir(folder)
+        .args(["build", "--lib", "src/scalpel.fletx", "--shared", "--cc"])
         .arg(cc)
         .status()
         .expect("frog runs");
     assert!(status.success(), "frog build --lib failed");
-    let page = std::fs::read_to_string(site.join("scalpel.html")).expect("the build wrote the page");
+    let site = folder.join("dist");
+    let page = std::fs::read_to_string(site.join("scalpel.html")).expect("the build wrote the page in dist/");
     assert!(page.contains("<template id=\"fx-"), "the page holds the components' templates");
     assert!(site.join("scalpel.css").exists(), "the build wrote the style sheet of scalpel.moss");
     assert!(page.contains("href=\"scalpel.css\""), "the page links the style sheet");
     assert!(page.contains("<link rel=\"manifest\" href=\"manifest.json\">"), "the page links the app's manifest (its own title bar)");
-    (shared_library(&out, "scalpel"), page)
+    assert!(site.join("manifest.json").exists() && site.join("icons/scalpel-256.png").exists(), "the build copied public/");
+    assert!(
+        page.contains("<meta name=\"theme-color\" content=\"#1c1f26\" media=\"(prefers-color-scheme: dark)\">"),
+        "the page carries the dark theme colour"
+    );
+    (shared_library(&site.join(".lily/froglet"), "scalpel"), page)
 }
 
 /// Scalpel v4 (components, state and MOSS styles compiled by frog; no hand-written HTML or CSS) given the messages
@@ -550,6 +567,93 @@ fn scalpel_v4_runs_alone_on_std_system() {
     let rows = out.iter().filter(|l| l.contains("data-id=")).count();
     assert!(rows > 0, "no tree is shown:\n{}", out.iter().rev().take(60).cloned().collect::<Vec<_>>().join("\n"));
     eprintln!("scalpel v4 alone: {items} running trees listed in {first:?} (build excluded), a tree of {rows} rows opened and sampled in {sampled:?}; {:?}", world.dom_counts());
+    let _ = std::fs::remove_dir_all(&site);
+}
+
+/// Scalpel v4's panes moved as v3 moves them, alone on std.system: two panes side by side, pane 1 taken by its grip
+/// and carried over the middle of pane 2 follows the pointer, shrunk, pane 2 already in pane 1's place and the drop
+/// saying the two are swapped; let go, pane 1 is set down where it was carried, then given its place, which it grows
+/// back into; the divider dragged moves the panes at once and keeps its share once let go. Needs FROG_CLI (and
+/// FROG_CC).
+#[test]
+fn scalpel_v4_carries_a_pane_and_lands_it() {
+    let Some(frog) = std::env::var_os("FROG_CLI") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let site = std::env::temp_dir().join(format!("lfh-froglet-dom-{}-scalpel-v4-moves", std::process::id()));
+    let cc = PathBuf::from(std::env::var("FROG_CC").unwrap_or_else(|_| "gcc".into()));
+    let (lib, page) = build_scalpel_v4(&frog, &site, &cc);
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut world = FrogletWorld::open(&lib, "scalpel").expect("the library loads");
+    world.grant_system_with(lilyframe_host::froglet::process::SystemAccess::with(Some(site.join("settings")), PathBuf::from("/proc")));
+    let mut all = run(&mut world, &page, r#"[{"advance": 1500}, {"event": "click", "target": "[data-split=\"row\"]", "init": {}}, {"advance": 400}]"#);
+    let mut now = 1900.0;
+    let mut seen = world.transcript().len();
+    // (Each phase's steps, then the page dumped: the lines of that dump.)
+    let mut phase = |world: &mut FrogletWorld, steps: &str, all: &mut Vec<String>| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut take = |world: &FrogletWorld, out: &mut Vec<String>| {
+            let lines = world.transcript();
+            out.extend(lines[seen..].iter().cloned());
+            seen = lines.len();
+        };
+        for step in json::parse(steps).unwrap().array() {
+            apply(world, step, &mut now, &mut out, &mut take);
+        }
+        apply(world, &json::parse(r#"{"dump": true}"#).unwrap(), &mut now, &mut out, &mut take);
+        all.extend(out.iter().cloned());
+        let at = out.iter().rposition(|l| l == "dump:").unwrap_or(0);
+        out.split_off(at)
+    };
+    let style = |dump: &[String], id: &str| -> String {
+        let line = dump.iter().find(|l| l.contains(&format!("id=\"{id}\""))).unwrap_or_else(|| panic!("no {id}:\n{}", dump.join("\n")));
+        line.split(" style=\"").nth(1).map_or(String::new(), |s| s.split('"').next().unwrap_or("").to_string())
+    };
+    let two = phase(&mut world, "[]", &mut all);
+    assert!(style(&two, "z2").starts_with("left:calc(12px + 50%"), "two panes side by side: {}", style(&two, "z2"));
+    let left = style(&two, "z1");
+
+    // Taken by its grip, carried over the middle of pane 2.
+    let carried = phase(
+        &mut world,
+        r#"[{"event": "pointerdown", "target": "[data-zgrip=\"1\"]", "init": {"clientX": 20, "clientY": 20, "button": 0}},
+            {"event": "pointermove", "target": "body", "init": {"clientX": 26, "clientY": 24}},
+            {"event": "pointermove", "target": "body", "init": {"clientX": 500, "clientY": 300}},
+            {"event": "pointermove", "target": "body", "init": {"clientX": 960, "clientY": 400}}]"#,
+        &mut all,
+    );
+    let held = style(&carried, "z1");
+    assert!(held.contains("transform:translate(") && held.contains(") scale(0."), "pane 1 follows the pointer, shrunk: {held}");
+    assert_eq!(style(&carried, "z2"), left, "pane 2 laid out where the swap puts it, in pane 1's place");
+    assert!(style(&carried, "drop").starts_with("left:"), "the drop is where pane 1 would land");
+    assert!(carried.iter().any(|l| l.contains("Swap the two panes")), "the drop says the two are swapped");
+
+    // Let go: set down where it was carried, then growing into its place.
+    let down = phase(&mut world, r#"[{"event": "pointerup", "target": "body", "init": {"clientX": 960, "clientY": 400, "button": 0}}]"#, &mut all);
+    let set_down = style(&down, "z1");
+    assert!(set_down.contains("transform-origin:0 0;transform:scale(0."), "set down where it was carried: {set_down}");
+    let landed = phase(&mut world, r#"[{"advance": 100}]"#, &mut all);
+    let placed = style(&landed, "z1");
+    assert!(placed.starts_with("left:calc(12px + 50%") && !placed.contains("transform"), "pane 1 in pane 2's place: {placed}");
+    assert_eq!(style(&landed, "z2"), left);
+    assert!(!landed.iter().any(|l| l.contains("Swap the two panes")), "the drop gone");
+    let after = phase(&mut world, r#"[{"advance": 400}]"#, &mut all);
+    assert_eq!(style(&after, "z1"), placed, "and kept there");
+
+    // The divider dragged: the panes follow at once; let go, they keep its share.
+    let dragged = phase(
+        &mut world,
+        r#"[{"event": "pointerdown", "target": "[data-path=\"\"]", "init": {"clientX": 640, "clientY": 300, "button": 0}},
+            {"event": "pointermove", "target": "body", "init": {"clientX": 900, "clientY": 300}}]"#,
+        &mut all,
+    );
+    assert!(style(&dragged, "z2").contains("width:calc(70.6%"), "the left pane follows the divider: {}", style(&dragged, "z2"));
+    let released = phase(&mut world, r#"[{"event": "pointerup", "target": "body", "init": {"clientX": 900, "clientY": 300, "button": 0}}, {"advance": 400}]"#, &mut all);
+    assert!(style(&released, "z2").contains("width:calc(70.6%"), "its share kept: {}", style(&released, "z2"));
+
+    let failed = |l: &&String| l.starts_with("error") || l.starts_with("missing:") || l.contains("console.error") || l.contains("FLET");
+    assert!(!all.iter().any(|l| failed(&l)), "the page failed: {}", all.iter().filter(failed).take(5).cloned().collect::<Vec<_>>().join("\n"));
     let _ = std::fs::remove_dir_all(&site);
 }
 
