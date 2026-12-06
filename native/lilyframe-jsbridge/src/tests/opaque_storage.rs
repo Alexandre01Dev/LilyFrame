@@ -118,3 +118,54 @@ fn the_opaque_word_is_the_hosts_first_loads() {
         assert!(!crate::idb::load_opaque(nothing), "{nothing:?}");
     }
 }
+
+/// Whether the world's capabilities grant `name` now.
+fn granted(w: &World, name: &str) -> bool {
+    crate::world::World::of(w.js).expect("a world").caps().granted(name)
+}
+
+/// The origin IndexedDB gives the world's page (`IdbWorld::top_origin`: None, no storage of any origin).
+fn idb_origin(w: &World) -> Option<String> {
+    let dom = unsafe { crate::lilyjs_dom(w.js) } as *mut crate::dom::ffi::DomWorld;
+    assert!(!dom.is_null());
+    unsafe { (*dom).idb.top_origin.clone() }
+}
+
+/// Defence in depth, one: a host that declares `storage` for an opaque origin's world (FrogLight and the C# host give
+/// an iframe's world none; a host that did, or a page's own world loaded opaque) has it withdrawn by the bridge at the
+/// load that says so, before any script runs; what the page's DOM reads of its capabilities says none either. A world
+/// whose load is not opaque keeps it.
+#[test]
+fn an_opaque_origins_world_never_has_the_storage_capability_even_when_the_host_declares_it() {
+    let w = World::granted("capability storage");
+    assert!(granted(&w, "storage"), "declared");
+    w.call("__lily_load", &frame_load("https://other.example/frame.html", true));
+    assert!(!granted(&w, "storage"), "withdrawn at the opaque load");
+    w.call("__lily_run", "");
+    assert!(!granted(&w, "storage"));
+    // (A later load does not give it back, opaque or not.)
+    w.call("__lily_load", &frame_load("https://other.example/frame.html", false));
+    assert!(!granted(&w, "storage"));
+    let w = loaded(&frame_load("https://other.example/frame.html", false));
+    assert!(granted(&w, "storage"), "not opaque: kept");
+    assert!(crate::world::World::of(w.js).unwrap().withdraw("storage"));
+    assert!(!crate::world::World::of(w.js).unwrap().withdraw("storage"), "withdrawn once");
+}
+
+/// Defence in depth, two: IndexedDB's origin for an opaque page is the opaque marker (no origin), never its address's,
+/// even when the world keeps a storage capability (the guard above taken away: the pin alone holds); a later load of
+/// that address, not opaque, does not turn it into that origin. A frame of an origin of its own has its address's.
+#[test]
+fn indexeddbs_origin_for_an_opaque_page_is_none_never_its_addresss() {
+    let w = loaded(&frame_load("https://other.example/frame.html", true));
+    assert_eq!(idb_origin(&w), None);
+    // (The world given its storage again, as a host bug or a later change might: the pin still refuses.)
+    crate::world::World::of(w.js).unwrap().declare_after_seal_for_tests("capability storage");
+    assert!(granted(&w, "storage"));
+    assert!(w.eval("try { indexedDB.open('db'); 'opened' } catch (e) { e.name }").starts_with("SecurityError"));
+    w.call("__lily_load", &frame_load("https://other.example/frame.html", false));
+    assert_eq!(idb_origin(&w), None, "a later load of its address: still none");
+    let w = loaded(&frame_load("https://other.example/frame.html", false));
+    assert_eq!(idb_origin(&w).as_deref(), Some("https://other.example"));
+    assert_eq!(w.eval("typeof indexedDB.open('db')"), "object");
+}

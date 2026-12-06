@@ -136,6 +136,17 @@ impl World {
         self.caps.borrow()
     }
 
+    /// A capability the bridge takes away after the host declared it (`Capabilities::withdraw`): whether it was granted.
+    pub fn withdraw(&self, name: &str) -> bool {
+        self.caps.borrow_mut().withdraw(name)
+    }
+
+    /// Tests only: capabilities granted after the seal, as no host can (a guard's test with the other guard taken away).
+    #[cfg(test)]
+    pub fn declare_after_seal_for_tests(&self, text: &str) {
+        self.caps.borrow_mut().merge(Capabilities::parse(text).expect("capabilities"));
+    }
+
     /// The host's declaration (`lfjs_set_capabilities`): 0 taken, -1 malformed, -2 too late (sealed).
     pub fn declare(&self, text: &str) -> c_int {
         if self.sealed.get() {
