@@ -145,43 +145,44 @@ pub fn scan_number(s: &[u8], i: usize, exponent: bool) -> Option<usize> {
         j += 1;
     }
     let digits = j;
-    while j < s.len() && s[j].is_ascii_digit() {
-        j += 1;
-    }
+    j = digits_end(s, j);
     if j > digits {
         if j < s.len() && s[j] == b'.' {
-            j += 1;
-            while j < s.len() && s[j].is_ascii_digit() {
-                j += 1;
-            }
+            j = digits_end(s, j + 1);
         }
     } else {
         if j >= s.len() || s[j] != b'.' {
             return None;
         }
-        j += 1;
-        let frac = j;
-        while j < s.len() && s[j].is_ascii_digit() {
-            j += 1;
-        }
+        let frac = j + 1;
+        j = digits_end(s, frac);
         if j == frac {
             return None;
         }
     }
     if exponent && j < s.len() && s[j] == b'e' {
-        let mut k = j + 1;
-        if k < s.len() && (s[k] == b'+' || s[k] == b'-') {
-            k += 1;
-        }
-        let e = k;
-        while k < s.len() && s[k].is_ascii_digit() {
-            k += 1;
-        }
-        if k > e {
-            j = k;
-        }
+        j = exponent_end(s, j);
     }
     Some(j)
+}
+
+/// The end of the run of ASCII digits from `j`.
+fn digits_end(s: &[u8], mut j: usize) -> usize {
+    while j < s.len() && s[j].is_ascii_digit() {
+        j += 1;
+    }
+    j
+}
+
+/// The end of an exponent from its `e` at `j` (a sign, then digits); `j` itself when no digit follows.
+fn exponent_end(s: &[u8], j: usize) -> usize {
+    let mut k = j + 1;
+    if k < s.len() && (s[k] == b'+' || s[k] == b'-') {
+        k += 1;
+    }
+    let e = k;
+    k = digits_end(s, e);
+    if k > e { k } else { j }
 }
 
 fn is_length(t: &str) -> bool {
@@ -217,13 +218,7 @@ fn calls_unresolved(value: &str) -> bool {
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            quote @ (b'"' | b'\'') => {
-                i += 1;
-                while i < b.len() && b[i] != quote {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-            }
+            quote @ (b'"' | b'\'') => i = past_string(b, i + 1, quote),
             c if ident(c) => {
                 let start = i;
                 while i < b.len() && ident(b[i]) {
@@ -241,6 +236,14 @@ fn calls_unresolved(value: &str) -> bool {
         }
     }
     false
+}
+
+/// The index past a string's closing `quote`, from `i` just past its opening one (escapes skipped).
+fn past_string(b: &[u8], mut i: usize, quote: u8) -> usize {
+    while i < b.len() && b[i] != quote {
+        i += if b[i] == b'\\' { 2 } else { 1 };
+    }
+    i + 1
 }
 
 /// Whether the browser keeps `property: value`, the value lowercased as the cascade and `@supports` give it.
@@ -283,26 +286,37 @@ pub fn is_valid(property: &str, value: &str) -> bool {
         return tokens.iter().all(|t| keywords.contains(t));
     }
     if LENGTH_PROPERTIES.contains(&property) {
-        return tokens.len() <= 4
-            && tokens.iter().all(|t| {
-                (is_length(t) && allowed(property, t))
-                    || matches!(
-                        *t,
-                        "auto" | "none" | "max-content" | "min-content" | "fit-content" | "stretch" | "normal"
-                            | "-webkit-fill-available" | "-webkit-fit-content" | "-webkit-min-content" | "-webkit-max-content"
-                            | "thin" | "medium" | "thick" | "content"
-                    )
-            });
+        return lengths_valid(property, &tokens);
     }
     if NUMBER_PROPERTIES.contains(&property) {
-        return tokens.len() == 1
-            // A negative zero is zero (line-height: -0, -0px, -0em are valid in Edge 158, as lengths' are).
-            && (!tokens[0].starts_with('-') || is_zero(tokens[0]) || property == "order" || property == "z-index")
-            && (is_number(tokens[0])
-                || (property == "line-height" && (tokens[0] == "normal" || is_length(tokens[0])))
-                || (property == "z-index" && tokens[0] == "auto"));
+        return number_valid(property, &tokens);
     }
     OTHER_PROPERTIES.contains(&property)
+}
+
+/// A length property's value (`tokens`): one to four lengths it allows, or its keywords.
+fn lengths_valid(property: &str, tokens: &[&str]) -> bool {
+    tokens.len() <= 4
+        && tokens.iter().all(|t| {
+            (is_length(t) && allowed(property, t))
+                || matches!(
+                    *t,
+                    "auto" | "none" | "max-content" | "min-content" | "fit-content" | "stretch" | "normal"
+                        | "-webkit-fill-available" | "-webkit-fit-content" | "-webkit-min-content" | "-webkit-max-content"
+                        | "thin" | "medium" | "thick" | "content"
+                )
+        })
+}
+
+/// A number property's value (`tokens`): one number, not negative unless an order or a z-index; a line height's may be
+/// normal or a length, a z-index auto.
+fn number_valid(property: &str, tokens: &[&str]) -> bool {
+    tokens.len() == 1
+        // A negative zero is zero (line-height: -0, -0px, -0em are valid in Edge 158, as lengths' are).
+        && (!tokens[0].starts_with('-') || is_zero(tokens[0]) || property == "order" || property == "z-index")
+        && (is_number(tokens[0])
+            || (property == "line-height" && (tokens[0] == "normal" || is_length(tokens[0])))
+            || (property == "z-index" && tokens[0] == "auto"))
 }
 
 /// A negative length only where CSS takes one; a negative zero is zero.
@@ -359,28 +373,6 @@ pub fn alignment_groups(value: &str) -> Option<Vec<String>> {
 /// `unsafe` only before a position, align-content's baseline only first, no baseline on justify-content, left and right
 /// on justify-content only. None for the other properties.
 fn alignment_valid(property: &str, value: &str) -> Option<bool> {
-    const SELF_POSITIONS: &[&str] = &["start", "end", "center", "self-start", "self-end", "flex-start", "flex-end", "anchor-center"];
-    const CONTENT_POSITIONS: &[&str] = &["start", "end", "center", "flex-start", "flex-end"];
-    const DISTRIBUTIONS: &[&str] = &["space-between", "space-around", "space-evenly", "stretch"];
-    fn positioned(value: &str, positions: &[&str], extra: &[&str]) -> bool {
-        let words: Vec<&str> = value.split_whitespace().collect();
-        match words[..] {
-            [position] => positions.contains(&position) || extra.contains(&position),
-            ["safe" | "unsafe", position] => positions.contains(&position) || extra.contains(&position),
-            _ => false,
-        }
-    }
-    fn self_alignment(value: &str, auto: bool) -> bool {
-        matches!(value, "normal" | "stretch" | "baseline" | "first baseline" | "last baseline")
-            || (auto && value == "auto")
-            || positioned(value, SELF_POSITIONS, &[])
-    }
-    fn content_alignment(value: &str, justify: bool) -> bool {
-        value == "normal"
-            || (!justify && (value == "baseline" || value == "first baseline"))
-            || DISTRIBUTIONS.contains(&value)
-            || positioned(value, CONTENT_POSITIONS, if justify { &["left", "right"] } else { &[] })
-    }
     let groups = || alignment_groups(value);
     let justify_words = |group: &str, own: bool| {
         let keywords = keywords(if own { "justify-self" } else { "justify-items" }).unwrap_or_default();
@@ -404,6 +396,35 @@ fn alignment_valid(property: &str, value: &str) -> Option<bool> {
     })
 }
 
+const SELF_POSITIONS: &[&str] = &["start", "end", "center", "self-start", "self-end", "flex-start", "flex-end", "anchor-center"];
+const CONTENT_POSITIONS: &[&str] = &["start", "end", "center", "flex-start", "flex-end"];
+const DISTRIBUTIONS: &[&str] = &["space-between", "space-around", "space-evenly", "stretch"];
+
+/// One of `positions` or `extra`, after an overflow position (safe, unsafe) or not.
+fn positioned(value: &str, positions: &[&str], extra: &[&str]) -> bool {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    match words[..] {
+        [position] => positions.contains(&position) || extra.contains(&position),
+        ["safe" | "unsafe", position] => positions.contains(&position) || extra.contains(&position),
+        _ => false,
+    }
+}
+
+/// An align-items value (`auto`: an align-self one).
+fn self_alignment(value: &str, auto: bool) -> bool {
+    matches!(value, "normal" | "stretch" | "baseline" | "first baseline" | "last baseline")
+        || (auto && value == "auto")
+        || positioned(value, SELF_POSITIONS, &[])
+}
+
+/// An align-content value (`justify`: a justify-content one).
+fn content_alignment(value: &str, justify: bool) -> bool {
+    value == "normal"
+        || (!justify && (value == "baseline" || value == "first baseline"))
+        || DISTRIBUTIONS.contains(&value)
+        || positioned(value, CONTENT_POSITIONS, if justify { &["left", "right"] } else { &[] })
+}
+
 fn known(property: &str) -> bool {
     keywords(property).is_some()
         || LENGTH_PROPERTIES.contains(&property)
@@ -423,16 +444,9 @@ pub fn auto_repeat_valid(value: &str) -> bool {
             continue;
         }
         if token.starts_with("repeat(") && token.ends_with(')') {
-            let inner = &token[7..token.len() - 1];
-            let Some(comma) = top_level_comma(inner) else { return false };
-            let count = inner[..comma].trim();
-            if count == "auto-fill" || count == "auto-fit" {
-                autos += 1;
-            }
-            for track in top_level_tokens(&inner[comma + 1..]) {
-                if !track.starts_with('[') && !fixed_size(&track) {
-                    return false;
-                }
+            match fixed_repeat(&token[7..token.len() - 1]) {
+                Some(auto) => autos += usize::from(auto),
+                None => return false,
             }
             continue;
         }
@@ -441,6 +455,20 @@ pub fn auto_repeat_valid(value: &str) -> bool {
         }
     }
     autos <= 1
+}
+
+/// A repeat()'s argument (`inner`) whose tracks are all of fixed sizes: whether its count is an auto-repeat; None when
+/// it has no comma or a track is not fixed.
+fn fixed_repeat(inner: &str) -> Option<bool> {
+    let comma = top_level_comma(inner)?;
+    let count = inner[..comma].trim();
+    let auto = count == "auto-fill" || count == "auto-fit";
+    for track in top_level_tokens(&inner[comma + 1..]) {
+        if !track.starts_with('[') && !fixed_size(&track) {
+            return None;
+        }
+    }
+    Some(auto)
 }
 
 fn fixed_breadth(t: &str) -> bool {
