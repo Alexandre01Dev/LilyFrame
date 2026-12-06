@@ -1778,7 +1778,7 @@ fn transform_source_of(c: &Computed, transform: UiTransform) -> Option<Box<super
 
 /// A filter that draws (even brightness(1) or opacity() alone): a filtered layer, an empty filter at least, so its text
 /// is drawn in grayscale as Edge draws it.
-fn filter_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
+pub(super) fn filter_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
     match c.filter.as_deref() {
         Some(f) if f.drawn => Some(f.to_filter(c.color).unwrap_or_default()),
         Some(f) => f.to_filter(c.color),
@@ -1787,14 +1787,14 @@ fn filter_of(c: &Computed) -> Option<crate::filter::NodeFilter> {
 }
 
 /// Its backdrop-filter's layer and opacity.
-fn backdrop_of(c: &Computed) -> Option<Box<crate::node::Backdrop>> {
+pub(super) fn backdrop_of(c: &Computed) -> Option<Box<crate::node::Backdrop>> {
     c.backdrop_filter
         .as_deref()
         .map(|f| Box::new(crate::node::Backdrop { filter: f.to_filter(c.color).unwrap_or_default(), opacity: f.opacity }))
 }
 
 /// background-clip as the host paints it (text: as border-box, reported).
-fn background_clip_of(c: &Computed) -> u8 {
+pub(super) fn background_clip_of(c: &Computed) -> u8 {
     match c.background_clip.as_deref() {
         Some("padding-box") => crate::node::BACKGROUND_CLIP_PADDING_BOX,
         Some("content-box") => crate::node::BACKGROUND_CLIP_CONTENT_BOX,
