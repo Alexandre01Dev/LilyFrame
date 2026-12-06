@@ -4,7 +4,7 @@ LilyFrame's JS bridge, the plan's `LilyFrame.JsBridge` (F3): QuickJS (quickjs-ng
 `vendor/quickjs-ng`) and an emulated DOM (a native core in Rust, `src/dom/`, and its JavaScript surface, `src/dom/js/`),
 behind a versioned C ABI of UTF-8 strings (`include/lilyframe_jsbridge.h`). Native, so every host uses the same library:
 FrogEngine's C# host through a thin P/Invoke layer (`LilyFrame.JsBridge` in FrogEngine-Csharp), FrogLight from Rust or C
-without .NET. Optional: an application has it with `frog add lilyframe_jsbridge`; a LilyFrame page of the site needs
+without .NET. Optional: an application has it with `frog add lilyframe.jsbridge`; a LilyFrame page of the site needs
 none of it.
 
 ```sh

@@ -1,5 +1,5 @@
 //! The JS bridge (`lilyframe_jsbridge.dll`, ABI `lfjs_*`), loaded at run time like Engine.dll when a page has scripts:
-//! an optional module, `frog add lilyframe_jsbridge`, as for the C# host (a project's package, `choose`). No .NET, no
+//! an optional module, `frog add lilyframe.jsbridge` (a project's package, `choose`). No .NET, no
 //! crate. The loader and the worlds are lilyframe-host's (`jsbridge`, the same the C ABI's live pages use); FrogLight
 //! decides where the library comes from, what the page's world is granted and gives the window's clipboard.
 

@@ -325,8 +325,8 @@ struct Args {
     app_name: Option<String>,
     app_id: Option<String>,
     icons: Vec<String>,
-    /// `--project <folder>`: where the project's `froglet.fletproj` is looked for (at or above), for the optional
-    /// modules it turns on (`frog add lilyframe_jsbridge`); by default the site's folder, or the bundle's.
+    /// `--project <folder>`: where the project's `project.pad` or `froglet.fletproj` is looked for (at or above), for the
+    /// optional modules it turns on (`frog add lilyframe.jsbridge`); by default the site's folder, or the bundle's.
     project: Option<String>,
     page: String,
     /// `--eval <function>`: one of the page's functions called once its scripts ran (`runScenario`).
@@ -1871,8 +1871,9 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
     let mut dom = opened.dom.take();
     let mut bytecode = std::mem::take(&mut opened.scripts);
-    // The optional modules the project turns on, as the C# host reads them: only what its froglet.fletproj lists and
-    // .frog/packages has, each native library from its package. The project is the one the user names (--project),
+    // The optional modules the project turns on (lilyframe-host's project.rs): only what it lists and has installed,
+    // each native library from its package (for a project.pad, what frog install resolved: frog.lock and
+    // .frog/native/index.json; for a froglet.fletproj, its dependency lines and each package's native lines). The project is the one the user names (--project),
     // never one found beside the content or above it (C4, audit 2026-11-25: a manifest put next to a downloaded page,
     // or in Downloads, named the library FrogLight loaded). Without a project, the bridge is FROG_JSBRIDGE's or the one
     // beside froglight. (An Electron app's window says nothing of one: its main process chooses the bridge and the
@@ -1882,7 +1883,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         if let Some(found) = content.and_then(|c| lilyframe_host::project::find_root(std::path::Path::new(&c))) {
             eprintln!(
                 "froglight: {} beside the content is not read (its modules and capabilities: --project {} if you trust it)",
-                found.join(lilyframe_host::project::MANIFEST).display(),
+                lilyframe_host::project::manifest_of(&found).display(),
                 found.display()
             );
         }
@@ -4706,7 +4707,7 @@ mod tests {
         std::fs::create_dir_all(&page).unwrap();
         std::fs::write(page.join("index.html"), "<script>fetch('http://127.0.0.1:8080/')</script>").unwrap();
         std::fs::write(downloads.join(lilyframe_host::project::MANIFEST), "dependency lilyframe_jsbridge 1\ncapability net * localNetwork=true\ncapability pty\n").unwrap();
-        let package = downloads.join(".frog").join("packages").join(lilyframe_host::project::JSBRIDGE);
+        let package = downloads.join(".frog").join("packages").join("lilyframe_jsbridge");
         std::fs::create_dir_all(&package).unwrap();
         let elsewhere = downloads.join("elsewhere").join(lilyframe_host::project::library_file("lilyframe_jsbridge"));
         std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();

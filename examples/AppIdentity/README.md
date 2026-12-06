@@ -30,7 +30,7 @@ native/froglight/target/release/froglight --site examples/AppIdentity --app \
   --app-name "Lily Sample" --app-id dev.lily.Sample --icon my-icon-32.png --icon my-icon-256.png
 ```
 
-The page's script needs the JS bridge (`frog add lilyframe_jsbridge`, or `FROG_JSBRIDGE`). Without it the title
+The page's script needs the JS bridge (`frog add lilyframe.jsbridge`, or `FROG_JSBRIDGE`). Without it the title
 stays "Lily Identity". The name and the icon need an engine with `engine_set_app_identity` and
 `window_set_icon_rgba`; an older engine opens the window as before.
 
