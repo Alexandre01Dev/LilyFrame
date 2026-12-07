@@ -662,7 +662,10 @@ export fun applyTiles(text: String) { showTiles(decodeTiles(text)); }
 export fun showTiles(tiles: Tiles) {
     lastTiles = [tiles];
     if (!carrying) { previewPane = 0; }
-    if (!pinHeld) { pinPath = ""; }
+    if (!pinHeld) {
+        pinPath = "";
+        pinActive = false;
+    }
     setFocused(tiles.focused);
     if (str(tiles.panes) != str(panes())) {
         var gone: List<Int> = [];
@@ -726,9 +729,11 @@ var previewPane = 0;
 var previewTarget = 0;
 var previewSide = "";
 var carrying = false;
+// (The root split's path is "": a divider is pinned when `pinActive` says so, not when its path is not empty.)
 var pinPath = "";
 var pinRatio = 0.5;
 var pinHeld = false;
+var pinActive = false;
 
 /// A pane carried over `target`, on its `side` (0: over none): the panes laid out as that drop would leave them.
 export fun carryOver(pane: Int, target: Int, side: String) {
@@ -752,6 +757,7 @@ export fun letGo(dropped: Bool) {
 /// A divider dragged: its split's share as the pointer has it, until it is let go and the tree comes back.
 export fun pinShare(path: String, ratio: Float) {
     pinHeld = true;
+    pinActive = true;
     pinPath = path;
     pinRatio = ratio;
     layout();
@@ -785,7 +791,7 @@ export fun layout() {
     var out: Map<String, Place> = {};
     var guts: List<Gutter> = [];
     var tree = tiles.tree;
-    if (pinPath != "" && tl.at(tree, pinPath) != null) { tree = tl.resize(tree, pinPath, pinRatio); }
+    if (pinActive && tl.at(tree, pinPath) != null) { tree = tl.resize(tree, pinPath, pinRatio); }
     if (previewPane != 0) { tree = tl.move(tree, previewPane, previewTarget, previewSide); }
     if (!multi || tree == null) {
         for (p in tiles.panes) {
