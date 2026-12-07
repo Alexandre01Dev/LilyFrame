@@ -1460,7 +1460,12 @@ style spark {
     justify: flex-end
     gap: 1px
     height: 16px
-    variant place: row | measure | trend | brief {
+    variant place: row | measure | trend | brief | tile {
+        tile {
+            height: 26px
+            color: accent
+            padding-top: 4px
+        }
         measure {
             height: 14px
             margin-top: 5px
@@ -1756,7 +1761,9 @@ style table {
     }
 }
 
-style tr { }
+style tr {
+    variant selected { background: sel }
+}
 
 style th {
     variant alignLeft { text-align: left }
@@ -2749,4 +2756,544 @@ style tvDot {
         }
         many { background: gOther }
     }
+}
+
+// ---- The screens of a tree's detail and of two trees (panes/pick.fletx, detail.fletx, compare.fletx, unbound.fletx):
+// v1's index.html rules for the pick list, the figure tiles, the frames' bars, the comparison, the split and the
+// unbound confirmation. ----
+
+style pkBar {
+    display: flex
+    align: center
+    gap: 12px
+    padding: 12px 14px
+    border-bottom: 1px solid line
+    wrap: wrap
+}
+
+style pkInput {
+    font: 13px ui
+    width: 280px
+    max-width: 100%
+    padding: 6px 10px
+    radius: 6px
+    border: 1px solid line
+    background: panel2
+    color: text
+    outline: none
+    :focused { border-color: accent }
+}
+
+style pkCount {
+    color: muted
+    variant tiny { display: none }
+}
+
+style pkBold {
+    color: text
+    font-weight: 600
+}
+
+style pkGroup {
+    display: flex
+    align: center
+    padding: 12px 14px 5px
+    font-size: 11.5px
+    font-weight: 600
+    color: muted
+    border-bottom: 1px solid line2
+}
+
+style pkDot {
+    display: inline-block
+    width: 9px
+    height: 9px
+    radius: 999px
+    margin-right: 6px
+    background: faint
+    variant kind: none | electron | froglight | unbound | chromium | picked | pid {
+        electron { background: kElectron }
+        froglight { background: kFroglight }
+        unbound { background: kUnbound }
+        chromium { background: kChromium }
+        picked { background: kPicked }
+        pid { background: kPid }
+    }
+}
+
+style pkGroupNote {
+    font-style: normal
+    font-weight: 400
+    color: faint
+    margin-left: 8px
+}
+
+style pkRow {
+    display: flex
+    align: center
+    gap: 12px
+    padding: 5px 14px
+    border-bottom: 1px solid line2
+    cursor: pointer
+    :hover { background: panel2 }
+    variant selected {
+        background: sel
+        :hover { background: sel }
+    }
+    variant compact { gap: 8px }
+}
+
+style pkBox {
+    flex: none
+    width: 15px
+    height: 15px
+    radius: 4px
+    border: 1.5px solid faint
+    display: flex
+    align: center
+    justify: center
+    font-size: 11px
+    font-weight: 700
+    color: transparent
+    variant ticked {
+        background: accent
+        border-color: accent
+        color: #ffffff
+    }
+}
+
+style pkPid {
+    width: 62px
+    flex: none
+    color: muted
+    font-family: mono
+    font-size: 12px
+    text-align: right
+}
+
+style pkProg {
+    flex: 0 1 380px
+    min-width: 0
+    font-weight: 500
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+}
+
+style pkRole {
+    flex: 1
+    min-width: 0
+    color: muted
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+    variant tiny { display: none }
+}
+
+style pkRss {
+    width: 84px
+    flex: none
+    font-family: mono
+    font-size: 12px
+    text-align: right
+    white-space: nowrap
+}
+
+style pkBarCol {
+    width: 110px
+    flex: none
+    variant compact { display: none }
+}
+
+style pkMore {
+    padding: 10px 14px
+    color: faint
+    font-size: 12px
+}
+
+// A definition list: what a table's columns are (v1's .columns).
+style colsList {
+    display: flex
+    direction: column
+    gap: 3px
+    margin: 0 0 10px
+    padding: 8px 10px
+    radius: 7px
+    background: panel2
+    border: 1px solid line2
+    font-size: 12px
+}
+
+style colsTerm { font-weight: 600 }
+
+style colsDesc {
+    color: muted
+    margin-bottom: 4px
+}
+
+style notYours {
+    margin: 0 0 10px
+    padding: 7px 11px
+    radius: 7px
+    background: warnBg
+    color: warn
+    font-size: 12.5px
+}
+
+// A figure with what says it (v1's .tile): its label, its value, its details, its gauge and graph, what it is.
+style tiles {
+    display: flex
+    wrap: wrap
+    gap: 10px
+}
+
+style tile {
+    flex: 1 1 236px
+    max-width: 100%
+    border: 1px solid line2
+    background: panel2
+    radius: 9px
+    padding: 10px 12px
+    display: flex
+    direction: column
+    gap: 7px
+    min-width: 0
+}
+
+style tileLabel {
+    color: muted
+    font-size: 12px
+}
+
+style tileValue {
+    font-size: 22px
+    font-weight: 650
+    letter-spacing: -0.01em
+    line-height: 1.1
+    white-space: nowrap
+    variant idle {
+        color: faint
+        font-weight: 500
+    }
+}
+
+style tileDetails {
+    display: flex
+    direction: column
+    gap: 1px
+    min-height: 40px
+}
+
+style tileDetail {
+    color: muted
+    font-size: 12px
+    line-height: 1.35
+}
+
+style tileAbout {
+    color: faint
+    font-size: 11.5px
+    line-height: 1.4
+    border-top: 1px solid line
+    padding-top: 7px
+}
+
+style gaugeWrap {
+    display: flex
+    direction: column
+    gap: 3px
+}
+
+style gauge {
+    display: flex
+    height: 8px
+    radius: 4px
+    background: track
+    overflow: hidden
+}
+
+style gaugeSeg {
+    height: 100%
+    background: accent
+    :not-first { border-left: 1px solid panel }
+    variant part: all | performance | efficiency | running {
+        performance { background: gNative }
+        efficiency { background: gGraphics }
+        running { background: gDom }
+    }
+}
+
+style gaugeOf {
+    color: faint
+    font-size: 11px
+    white-space: nowrap
+}
+
+style gaugeFigure {
+    color: muted
+    font: 600 11px mono
+    margin-right: 4px
+}
+
+// The frames: a window's card, its stages and its slowest frames (v1's .fbar, .miss, .ftitle).
+style fTitle {
+    display: flex
+    align: baseline
+    gap: 8px
+    font-weight: 600
+    padding: 16px 0 6px
+}
+
+style fStagesHead {
+    display: flex
+    justify: space-between
+    color: muted
+    font-size: 12px
+    margin-bottom: 6px
+}
+
+style fStages { margin: 12px 0 2px }
+
+style fBar {
+    position: relative
+    height: 10px
+    radius: 3px
+    background: track
+    min-width: 120px
+}
+
+style fStack {
+    display: flex
+    height: 100%
+    radius: 3px
+    overflow: hidden
+    min-width: 2px
+}
+
+style fSeg {
+    height: 100%
+    background: gOther
+    :not-first { border-left: 1px solid panel }
+    variant stage: input | steps | scripts | view | draw | present {
+        input { background: gFiles }
+        steps { background: gTables }
+        scripts { background: gJs }
+        view { background: gDom }
+        draw { background: gGraphics }
+        present { background: gNative }
+    }
+}
+
+style fBudget {
+    position: absolute
+    top: -3px
+    bottom: -3px
+    width: 0
+    border-left: 1.5px dashed up
+    opacity: 0.8
+}
+
+style miss {
+    display: inline-block
+    font: 600 10.5px mono
+    padding: 1px 6px
+    radius: 4px
+    white-space: nowrap
+    variant kind: soft | hard | quiet {
+        soft {
+            color: up
+            border: 1px solid up
+        }
+        hard {
+            background: up
+            color: panel
+        }
+        quiet {
+            color: faint
+            border: 1px solid line
+            font-weight: 500
+        }
+    }
+}
+
+// The comparison and the split.
+style cmpBarCol {
+    width: 140px
+    variant compact { display: none }
+}
+
+style splitBox {
+    flex: 1
+    min-height: 0
+    display: flex
+    gap: 12px
+    variant column { direction: column }
+}
+
+style splitSide {
+    flex: 1 1 0
+    min-width: 0
+    min-height: 0
+    display: flex
+    direction: column
+    background: panel
+    border: 1px solid line
+    radius: 10px
+    overflow: hidden
+    opacity: 0.72
+    transition: opacity 0.2s ease
+    position: relative
+    variant focused {
+        opacity: 1
+        border-color: accent
+    }
+    variant tint: accent | unbound | froglight | electron | chromium | pid | picked {
+        unbound { border-top: 3px solid kUnbound }
+        froglight { border-top: 3px solid kFroglight }
+        electron { border-top: 3px solid kElectron }
+        chromium { border-top: 3px solid kChromium }
+        pid { border-top: 3px solid kPid }
+        picked { border-top: 3px solid kPicked }
+        accent { border-top: 3px solid accent }
+    }
+}
+
+style splitHead {
+    display: flex
+    align: center
+    gap: 12px
+    padding: 12px 14px 10px
+    border-bottom: 1px solid line
+    cursor: pointer
+}
+
+style splitTag {
+    flex: none
+    font: 600 10.5px mono
+    color: accent
+    border: 1px solid accent
+    radius: 4px
+    padding: 1px 5px
+}
+
+style splitName {
+    min-width: 0
+    flex: 1
+    font-weight: 650
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+}
+
+style splitBig {
+    font-size: 24px
+    font-weight: 650
+    letter-spacing: -0.02em
+    line-height: 1.1
+    white-space: nowrap
+}
+
+style splitScroll {
+    flex: 1
+    min-height: 0
+    overflow: auto
+    padding: 8px
+}
+
+// The unbound confirmation (v1's .caution, .plan, .actions).
+style caution {
+    display: flex
+    gap: 12px
+    padding: 14px
+    background: warnBg
+    border-bottom: 1px solid line
+    radius: 10px 10px 0 0
+}
+
+style cautionSign {
+    flex: none
+    width: 22px
+    height: 22px
+    radius: 999px
+    background: warn
+    color: warnBg
+    font-weight: 700
+    display: flex
+    align: center
+    justify: center
+}
+
+style cautionTitle {
+    margin: 0 0 4px
+    font-size: 14px
+    color: warn
+}
+
+style cautionText {
+    margin: 0
+    max-width: 760px
+}
+
+style plan {
+    padding: 6px 14px 4px
+    display: flex
+    wrap: wrap
+    gap: 0 28px
+}
+
+style planCol {
+    flex: 1 1 320px
+    min-width: 0
+}
+
+style planHead {
+    font-size: 12px
+    font-weight: 600
+    color: muted
+    text-transform: uppercase
+    letter-spacing: 0.05em
+    margin: 10px 0 6px
+}
+
+style planItem { margin: 0 0 6px }
+
+style actions {
+    display: flex
+    gap: 8px
+    align: center
+    padding: 10px 14px 14px
+}
+
+style problem {
+    color: up
+    padding: 0 14px 12px
+}
+
+style command {
+    margin: 6px 14px 12px
+    padding: 8px 11px
+    radius: 7px
+    background: panel2
+    border: 1px solid line2
+    font: 12.5px mono
+}
+
+style needCard {
+    display: flex
+    direction: column
+    gap: 8px
+    padding: 18px 20px
+}
+
+style needTitle {
+    margin: 0
+    font-size: 15px
+    font-weight: 650
+}
+
+style needText {
+    margin: 0
+    color: muted
+    max-width: 720px
+    line-height: 1.5
 }

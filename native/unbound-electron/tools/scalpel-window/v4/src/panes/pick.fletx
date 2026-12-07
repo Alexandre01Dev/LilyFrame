@@ -1,0 +1,197 @@
+/// Scalpel v4, the pick screen (v1's drawPick): every process of the machine, to tick by hand and open as a tree or
+/// compare with another: a filter field, a count of what is ticked, the processes grouped by the tree they are part of
+/// (its processes first, main first), each with its pid, its program, its role and its RSS. A click ticks a process;
+/// the keys (space, a, /, enter) are the model's.
+include std.dom;
+include std.json as json;
+include "../../styles/scalpel.moss" as s;
+include app.shared as m;
+include model.view as mv;
+import model.figures.{mb1, widthOf};
+import panes.tree.{emptyCard};
+
+fun dotKind(kind: String?): PkDotKind {
+    if (kind == null) { return PkDotKind.none; }
+    const k: String = kind;
+    if (k == "electron") { return PkDotKind.electron; }
+    if (k == "froglight") { return PkDotKind.froglight; }
+    if (k == "unbound-electron") { return PkDotKind.unbound; }
+    if (k == "chromium") { return PkDotKind.chromium; }
+    if (k == "picked") { return PkDotKind.picked; }
+    return PkDotKind.pid;
+}
+
+fun check(pane: Int, pid: Int) {
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"check\",\"pid\":" + str(pid) + "}");
+}
+
+fun title(pane: Int): String {
+    const p = m.pickOf(pane);
+    const name = p.forCompare;
+    if (name != null) { return m.tr1("Processes to compare {name} with", "name", name); }
+    return m.tr("Pick processes");
+}
+
+fun countNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const p = m.pickOf(pane);
+    if (p.picked.count == 0) {
+        out.add(<span class={s.pkCount(tiny: m.placeOf(pane).tiny)}>{m.tr("none picked yet: a click or space ticks a process")}</span>);
+        return out;
+    }
+    var said = m.tr("{n} picked · {mb} MB RSS");
+    const n = said.indexOf("{n}");
+    const mbAt = said.indexOf("{mb}");
+    if (n < 0 || mbAt < 0 || n > mbAt) {
+        out.add(<span class={s.pkCount(tiny: false)}>{m.fill(m.fill(said, "n", str(p.picked.count)), "mb", mb1(p.picked.rss))}</span>);
+        return out;
+    }
+    // (The two figures in bold, where the language puts them.)
+    var parts: List<Node> = [];
+    if (n > 0) { parts.add(document.createTextNode(said.substring(0, n))); }
+    parts.add(<b class={s.pkBold}>{str(p.picked.count)}</b>);
+    parts.add(document.createTextNode(said.substring(n + 3, mbAt - n - 3)));
+    parts.add(<b class={s.pkBold}>{mb1(p.picked.rss)}</b>);
+    parts.add(document.createTextNode(said.substring(mbAt + 4, said.length - mbAt - 4)));
+    out.add(<span class={s.pkCount(tiny: false)}>{parts}</span>);
+    return out;
+}
+
+fun rowNode(pane: Int, r: mv.PickRow, widest: Float): Node {
+    const pid = r.pid;
+    const place = m.placeOf(pane);
+    var share = 0.0;
+    if (widest > 0.0) { share = r.rss / widest; }
+    const fill = <div class={s.fill}></div>;
+    fill.setAttribute("style", "width:" + widthOf(share));
+    var tick = "";
+    if (r.ticked) { tick = "✓"; }
+    return <div class={s.pkRow(selected: r.selected, compact: place.compact)} data-tick={str(pid)} onClick={fun(e: Event) { check(pane, pid); }}>
+        <span class={s.pkBox(ticked: r.ticked)}>{tick}</span>
+        <span class={s.pkPid}>{str(pid)}</span>
+        <span class={s.pkProg}>{r.program}</span>
+        <span class={s.pkRole(tiny: place.tiny)}>{r.role}</span>
+        <span class={s.pkRss}>{mb1(r.rss) + " MB"}</span>
+        <span class={s.pkBarCol(compact: place.compact)}><div class={s.track}>{fill}</div></span>
+    </div>;
+}
+
+fun groupNode(r: mv.PickRow): Node {
+    var name = m.tr("Other processes");
+    var note = m.tr("in no tree scalpel knows");
+    const tree = r.tree;
+    if (tree != null) {
+        name = tree;
+        note = m.tr("its processes, main first");
+    }
+    return <div class={s.pkGroup}><span class={s.pkDot(kind: dotKind(r.kind))}></span>{name}<i class={s.pkGroupNote}>{note}</i></div>;
+}
+
+fun listNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const p = m.pickOf(pane);
+    var widest = 0.001;
+    for (r in p.rows) {
+        if (r.rss > widest) { widest = r.rss; }
+    }
+    var last = "";
+    var started = false;
+    for (r in p.rows) {
+        const tree = r.tree ?? "";
+        if (!started || tree != last) { out.add(groupNode(r)); }
+        started = true;
+        last = tree;
+        out.add(rowNode(pane, r, widest));
+    }
+    if (p.rows.length == 0) {
+        var text = m.tr("No process to pick.");
+        if (!p.listed) {
+            text = m.tr("Listing every process.");
+        } else if (p.filter != "") {
+            text = m.tr1("Nothing matches \"{filter}\": Esc clears the filter.", "filter", p.filter);
+        }
+        out.add(<div class={s.empty}>{text}</div>);
+    }
+    return out;
+}
+
+fun moreNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const p = m.pickOf(pane);
+    if (p.more > 0) { out.add(<div class={s.pkMore}>{m.tr1(". and {n} more: the filter narrows them", "n", str(p.more))}</div>); }
+    return out;
+}
+
+fun totalNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const p = m.pickOf(pane);
+    if (p.listed) { out.add(<span class={s.muted}>{m.fill(m.fill(m.tr("{n} of {total}"), "n", str(p.matching)), "total", str(p.total))}</span>); }
+    return out;
+}
+
+// ---- The filter field: its text kept here (a field's own text cannot be read back), sent to the model as it changes. ----
+
+var typed: Map<String, String> = {};
+
+fun typedOf(pane: Int): String { return typed.get(m.at(pane), ""); }
+
+fun sendFilter(pane: Int, text: String) {
+    typed[m.at(pane)] = text;
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"filter\",\"text\":" + json.quote(text) + "}");
+}
+
+fun onFilterKey(pane: Int, e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    if (e.key == "Enter") {
+        e.preventDefault();
+        target.blur();
+    } else if (e.key == "Escape") {
+        e.preventDefault();
+        target.value = "";
+        sendFilter(pane, "");
+        target.blur();
+    } else if (e.key == "Backspace") {
+        e.preventDefault();
+        var t = typedOf(pane);
+        if (t.length > 0) { t = t.substring(0, t.length - 1); }
+        target.value = t;
+        sendFilter(pane, t);
+    }
+}
+
+fun onFilterText(pane: Int, e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    e.preventDefault();
+    var t = typedOf(pane) + (e.data ?? "");
+    if (t.length > 40) { t = t.substring(0, 40); }
+    target.value = t;
+    sendFilter(pane, t);
+}
+
+/// The field follows what the model says the filter is (a key typed or cleared it): nothing is drawn.
+fun follow(pane: Int, input: Element): List<Node> {
+    const none: List<Node> = [];
+    const filter = m.pickOf(pane).filter;
+    if (typedOf(pane) != filter) {
+        typed[m.at(pane)] = filter;
+        input.value = filter;
+    }
+    return none;
+}
+export fun PickScreen(pane: Int): Node {
+    const id = "z" + str(pane);
+    const input = <input class={s.pkInput} placeholder={m.tr("Filter by name, role, tree or pid") + "  ( / )"} id={id + "-filter"} data-pane={str(pane)} autocomplete="off" spellcheck="false"
+        onKeyDown={fun(e: Event) { onFilterKey(pane, e); }} onBeforeInput={fun(e: Event) { onFilterText(pane, e); }}/>;
+    return <div class={s.card}>
+        <div class={s.cardTitle(compact: m.placeOf(pane).compact)}>{title(pane)}<span class={s.sub}>{m.tr("from any tree or app · RSS, a quick guide: their footprint is read once they are opened")}</span></div>
+        <div class={s.cardBody(trees: true)}>
+            <div class={s.pkBar}>{input}{totalNodes(pane)}<span class={s.gap}></span>{countNodes(pane)}{follow(pane, input)}</div>
+            <div id={id + "-plist"}>{listNodes(pane)}</div>
+            {moreNodes(pane)}
+        </div>
+    </div>;
+}

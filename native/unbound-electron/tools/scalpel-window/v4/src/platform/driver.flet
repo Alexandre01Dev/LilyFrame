@@ -10,6 +10,7 @@ include std.system as system;
 include model.model as md;
 include model.trees_model as tm;
 include model.sampling as sl;
+include model.procs as pr;
 include model.tiles as tl;
 include i18n.i18n as i18n;
 include model.hardware as hw;
@@ -18,7 +19,7 @@ import model.hardware.{Counters, Machine, MachineInfo, Reading};
 import model.sample.{Sample};
 import model.tiles.{Rect};
 import model.trees_model.{Memory};
-import model.view.{View, Tree, TileNode, Tiles, Theme, Lang};
+import model.view.{View, Tree, TileNode, Tiles, Theme, Lang, ReportView, ReportFile, ReportNote, ReportSection};
 
 // ---- What the page draws with (`start`). ----
 
@@ -26,6 +27,16 @@ var drawView: fun(Int, View, Tree?): Void = fun(pane: Int, view: View, tree: Tre
 var drawTiles: fun(Tiles): Void = fun(tiles: Tiles): Void {};
 var drawLang: fun(Lang): Void = fun(lang: Lang): Void {};
 var drawTheme: fun(Theme): Void = fun(theme: Theme): Void {};
+/// The example a report effect shows (its argument: whether it is the Tracy capture): made by the page, which has the
+/// reader (panes/reportpane.fletx) and the example's files.
+var makeExample: fun(Bool): ReportView = fun(tracy: Bool): ReportView { return emptyReport(); };
+
+fun emptyReport(): ReportView {
+    const noFiles: List<ReportFile> = [];
+    const noNotes: List<ReportNote> = [];
+    const noSections: List<ReportSection> = [];
+    return ReportView(title: "", subtitle: "", example: null, labels: null, files: noFiles, notes: noNotes, sections: noSections);
+}
 
 // ---- The window's state: the model, the panes' tiling, what is left to do. ----
 
@@ -118,6 +129,12 @@ fun drain() {
     draining = false;
 }
 
+/// A text in the window's language.
+fun said(text: String): String {
+    const none: Map<String, String> = {};
+    return i18n.tr(current().dict, text, none);
+}
+
 /// An effect run through std.system (main.cjs's apply and scalpel-ui's perform, for what v4 has ported).
 fun perform(e: Effect) {
     try {
@@ -134,15 +151,31 @@ fun perform(e: Effect) {
             var memory: List<Memory> = [];
             for (x in system.memory(e.pids, e.gpu)) { memory.add(Memory(pid: x.pid, footprint: x.footprint, gpu: x.gpu, resident: x.resident)); }
             dispatch(e.pane, md.memoryInput(memory));
+        } else if (e.kind == "processes") {
+            const found = sl.processesNow();
+            const noElectron: List<String> = [];
+            dispatch(e.pane, md.processesInput(pr.processRows(found, tm.findTrees(found, system.pid(), noElectron))));
         } else if (e.kind == "sample") {
-            const sample = withHardware(e.pid, sl.collect(e.pid, null, e.except, null));
+            var picks: List<Int>? = null;
+            if (e.pids.length > 0) { picks = e.pids; }
+            const sample = withHardware(e.pid, sl.collect(e.pid, picks, e.except, null));
             dispatch(e.pane, md.sampleInput(e.slot, e.pid, sample, nowMs()));
         } else if (e.kind == "pane") {
             openPane(e.pane, e.give);
         } else if (e.kind == "quit") {
             closePane(e.pane);
+        } else if (e.kind == "load-report") {
+            // (The example: a report read by the same reader a browser's page has, in the language of the window.)
+            var title = said("example report");
+            if (e.tracy) { title = said("Tracy: example capture"); }
+            dispatch(e.pane, md.reportInput(makeExample(e.tracy), title, e.tracy));
+        } else if (e.kind == "unbound-probe") {
+            // (An app's bundle is files, and std.system reads none: the screen says what it can and cannot do from here.)
+            dispatch(e.pane, md.probeInput(e.pid, said("This window only reads the machine, so it cannot read the app's files nor start a program: the run is started from the Node window.")));
+        } else if (e.kind == "open-report" || e.kind == "save") {
+            // (The model asks neither of a window that chose no file: std.system has no dialog and writes no file.)
+            dispatch(e.pane, md.errorInput("report", said("This window cannot choose a file: it only reads the machine. Open the web version (drop the files on its page) or the Node window to read a report.")));
         }
-        // (processes, unbound-probe, open-report, load-report, save: not ported natively yet; the model says what.)
     } catch (error: Error) {
         dispatch(e.pane, md.errorInput(e.kind, error.message));
     }
@@ -299,7 +332,13 @@ fun inputOf(j: Json): Input? {
     if (j.isString) { return md.keyInput(j.text); }
     if (!j.isObject) { return null; }
     const type = textOf(j, "type");
-    if (type == "toggle") { return md.toggleInput(textOf(j, "id")); }
+    if (type == "toggle") {
+        if (j.has("slot")) { return md.splitToggleInput(textOf(j, "slot"), textOf(j, "id")); }
+        return md.toggleInput(textOf(j, "id"));
+    }
+    if (type == "filter") { return md.filterInput(textOf(j, "text")); }
+    if (type == "check") { return md.checkInput(intOf(j, "pid")); }
+    if (type == "focus") { return md.focusInput(textOf(j, "slot")); }
     if (type == "open") { return md.openInput(intOf(j, "pid")); }
     if (type == "process") { return md.processInput(intOf(j, "pid")); }
     if (type == "measure") { return md.measureInput(textOf(j, "key")); }
@@ -357,7 +396,8 @@ export fun available(): Bool { return system.available(); }
 
 /// The window's start, as its own main process: the language and theme kept as settings read, the first pane on the
 /// running trees, the clock's tick each second. The page draws through the four functions given.
-export fun drive(view: fun(Int, View, Tree?): Void, tiles: fun(Tiles): Void, lang: fun(Lang): Void, theme: fun(Theme): Void) {
+export fun drive(view: fun(Int, View, Tree?): Void, tiles: fun(Tiles): Void, lang: fun(Lang): Void, theme: fun(Theme): Void, example: fun(Bool): ReportView) {
+    makeExample = example;
     drawView = view;
     drawTiles = tiles;
     drawLang = lang;
@@ -377,7 +417,8 @@ export fun drive(view: fun(Int, View, Tree?): Void, tiles: fun(Tiles): Void, lan
     // (system "": the page does not know the system's scheme; with no data-theme its style sheet follows it, as
     // the host compiles the page for the system's scheme.)
     drawTheme(Theme(theme: shown, system: ""));
-    held = md.initial(md.options(language, offsetMinutes) with { now: nowMs(), system: systemName() });
+    // (A window granted `system` reads the machine and the settings, and nothing else: no file chosen nor written.)
+    held = md.initial(md.options(language, offsetMinutes) with { now: nowMs(), system: systemName(), files: false });
     showLang();
     openPane(0, null);
     setInterval(fun() { took(md.tick(current(), nowMs())); }, 1000);

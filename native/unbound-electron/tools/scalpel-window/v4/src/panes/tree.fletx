@@ -16,7 +16,7 @@ const PARTS = ["native", "js", "dom", "graphics", "files", "stacks", "tables", "
 
 fun part(i: Int): String { return PARTS[i % PARTS.length]; }
 
-fun hue(key: String): FillHue {
+export fun hue(key: String): FillHue {
     if (key == "native") { return FillHue.native; }
     if (key == "js") { return FillHue.js; }
     if (key == "dom") { return FillHue.dom; }
@@ -29,7 +29,7 @@ fun hue(key: String): FillHue {
     return FillHue.accent;
 }
 
-fun swHue(key: String): SwHue {
+export fun swHue(key: String): SwHue {
     if (key == "native") { return SwHue.native; }
     if (key == "js") { return SwHue.js; }
     if (key == "dom") { return SwHue.dom; }
@@ -42,7 +42,7 @@ fun swHue(key: String): SwHue {
     return SwHue.accent;
 }
 
-fun partHue(key: String): StackPartHue {
+export fun partHue(key: String): StackPartHue {
     if (key == "native") { return StackPartHue.native; }
     if (key == "js") { return StackPartHue.js; }
     if (key == "dom") { return StackPartHue.dom; }
@@ -68,7 +68,7 @@ fun sparkHue(key: String): SparkHue {
     return SparkHue.accent;
 }
 
-fun badgeKind(kind: String): BadgeKind {
+export fun badgeKind(kind: String): BadgeKind {
     if (kind == "electron") { return BadgeKind.electron; }
     if (kind == "froglight") { return BadgeKind.froglight; }
     if (kind == "unbound-electron") { return BadgeKind.unbound; }
@@ -130,7 +130,7 @@ fun slotsOf(sp: mv.Spark, slots: Int): List<String> {
     return out;
 }
 
-fun sparkTitle(sp: mv.Spark?): String? {
+export fun sparkTitle(sp: mv.Spark?): String? {
     if (sp == null) { return null; }
     const known: mv.Spark = sp;
     var t = m.tr("drawn from {low} to {high}; now {last}");
@@ -138,7 +138,7 @@ fun sparkTitle(sp: mv.Spark?): String? {
     return t;
 }
 
-fun sparkBars(sp: mv.Spark?, slots: Int): List<Node> {
+export fun sparkBars(sp: mv.Spark?, slots: Int): List<Node> {
     var out: List<Node> = [];
     const all = sparkSlots(sp, slots);
     var i = 0;
@@ -253,11 +253,11 @@ fun bigNodes(t: mv.Tree, memory: Bool): List<Node> {
     return out;
 }
 
-fun legendEntry(key: String, label: String, figure: String, share: String): Node {
+export fun legendEntry(key: String, label: String, figure: String, share: String): Node {
     return <span class={s.legendEntry}><span class={s.sw(hue: swHue(key))}></span>{label}<b class={s.legendFigure}>{figure}</b><i class={s.legendShare}>{share}</i></span>;
 }
 
-fun stackPart(share: Float, key: String, label: String, next: Bool): Node {
+export fun stackPart(share: Float, key: String, label: String, next: Bool): Node {
     const part = <div class={s.stackPart(hue: partHue(key))} title={label}></div>;
     part.setAttribute("style", "width:" + fixed(share * 100.0, 3) + "%");
     return part;
@@ -299,7 +299,7 @@ fun legendNodes(t: mv.Tree, rows: List<mv.Row>, memory: Bool): List<Node> {
 }
 
 /// The groups' legend, from the largest down; equal ones in their order.
-fun groupLegend(t: mv.Tree): List<Node> {
+export fun groupLegend(t: mv.Tree): List<Node> {
     var out: List<Node> = [];
     const groups = groupsOf(t);
     // (Picked largest first, the first of equal ones first.)
@@ -376,7 +376,7 @@ fun SummaryCard(pane: Int): Node { return <div class={s.card}>{summaryInner(pane
 // ---- Since the mark; by role and group; the frames. ----
 
 /// A difference as v1's delta() draws it: new, nothing, a dot below 0.05 MB, else signed in red or green.
-fun deltaNodes(v: Float?, isNew: Bool, out: List<Node>) {
+export fun deltaNodes(v: Float?, isNew: Bool, out: List<Node>) {
     if (isNew) {
         out.add(<span class={s.delta(up: true)}>{m.tr("new")}</span>);
         return;
@@ -653,7 +653,7 @@ fun msText(v: Float?): String {
 }
 
 /// How long ago, in seconds or minutes and seconds.
-fun agoText(v: Float?): String {
+export fun agoText(v: Float?): String {
     if (v == null) { return "–"; }
     const secs: Float = v;
     if (secs < 60.0) {
@@ -725,7 +725,7 @@ fun framesInner(pane: Int): List<Node> {
 
 fun FramesCard(pane: Int): Node { return <div class={s.card}>{framesInner(pane)}</div>; }
 
-fun emptyCard(text: String): Node { return <div class={s.card}><div class={s.empty}>{text}</div></div>; }
+export fun emptyCard(text: String): Node { return <div class={s.card}><div class={s.empty}>{text}</div></div>; }
 
 /// A tree's screen, put in `out` (its pane's main): the cards its shape says (m.shapeOf: which are there), each
 /// following its own part of the view.

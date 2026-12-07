@@ -94,7 +94,7 @@ export fun processRows(table: List<s.Process>, trees: List<TreeInfo>): List<s.Pr
     }
     var rows: List<s.ProcRow> = [];
     for (p in sl.rowsOf(table)) {
-        if (p.pid > 1 && !sl.isWrapper(p.command)) {
+        if (p.pid > 1 && !tm.isWrapper(p.command)) {
             var order = trees.length;
             var tree: String? = null;
             var app: String? = null;

@@ -7,6 +7,7 @@ import model.view.{CmpRow, CmpHardware, CompareView};
 include model.tree_model as tt;
 include model.hardware as hw;
 include i18n.i18n as i18n;
+include model.lists as ls;
 
 fun noVars(): Map<String, String> {
     const none: Map<String, String> = {};
@@ -76,7 +77,7 @@ export fun compareView(aName: String, bName: String, a: Sample?, b: Sample?, wai
     const noRows: List<CmpRow> = [];
     const noHardware: List<CmpHardware> = [];
     if (a == null || b == null) {
-        return CompareView(loading: true, waiting: waiting, names: [aName, bName], processes: [0, 0], rows: noRows, roles: noRows,
+        return CompareView(loading: true, waiting: waiting, names: ls.s2(aName, bName), processes: ls.n2(0, 0), rows: noRows, roles: noRows,
             total: null, categories: noRows, hardware: noHardware);
     }
     const sa: Sample = a;
@@ -124,7 +125,7 @@ export fun compareView(aName: String, bName: String, a: Sample?, b: Sample?, wai
             hardware.add(CmpHardware(key: m.key, label: tr(dict, m.label), about: tr(dict, m.about), aText: aText, bText: bText, ratio: ratio));
         }
     }
-    return CompareView(loading: false, waiting: "", names: [aName, bName], processes: [ra.processes, rb.processes], rows: rows,
+    return CompareView(loading: false, waiting: "", names: ls.s2(aName, bName), processes: ls.n2(ra.processes, rb.processes), rows: rows,
         roles: orderByMax(roles), total: row(tr(dict, "total"), ra.footprint, rb.footprint, null, null),
         categories: orderByMax(categories), hardware: hardware);
 }
