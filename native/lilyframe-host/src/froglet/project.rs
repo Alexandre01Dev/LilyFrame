@@ -1046,8 +1046,9 @@ mod tests {
         assert!(argv(&format!("{sum}\nfrogengine.kit@1.0.0")).is_err(), "the lines the other way round");
         assert!(argv(&format!("\n{sum}")).is_err());
         // Another window's file is not this window's: only what this window's dialog returned.
-        new.picked.clear();
-        assert!(argv(&format!("{kit}\n{sum}")).unwrap_err().contains("registry"));
+        let (other, _) = access("install-other", Mode::New);
+        let why = args_of(&other, "extensions-install", &format!("{kit}\n{sum}")).unwrap_err();
+        assert!(why.contains("registry"), "{why}");
     }
 
     #[test]
