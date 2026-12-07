@@ -514,7 +514,10 @@ export fun cpuTimes(found: List<Process>): Map<Int, Int> {
     var out: Map<Int, Int> = {};
     for (p in found) {
         const spent = p.cpuNs;
-        if (spent != null) { out[p.pid] = spent; }
+        if (spent != null) {
+            const time: Int = spent;
+            out[p.pid] = time;
+        }
     }
     return out;
 }
