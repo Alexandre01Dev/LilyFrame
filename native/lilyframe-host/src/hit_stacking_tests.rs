@@ -196,12 +196,15 @@ fn many_nodes_in_the_box_cost_one_look_each() {
     }
     body.push_str("</a><div id=menu style='width:100px;background:white'><a href=#x class=item id=one>One</a></div></div>");
     let o = open("cost", &body);
-    let start = std::time::Instant::now();
-    for _ in 0..5 {
+    // The fastest of seven rounds (3 hit tests each): a busy machine slows some rounds, never all of them, whereas a
+    // hit test that looks at every leaf at every level (36 ms) is slow in every one.
+    let mut each = f64::MAX;
+    for _ in 0..7 {
+        let start = std::time::Instant::now();
         // (A leaf of the box, the nearest with an id that reacts to the pointer being the box.)
         assert_eq!(found(&o.view, 300.0, 200.0), ["i", "i", "block"]);
+        each = each.min(start.elapsed().as_secs_f64() * 1000.0 / 3.0);
     }
-    let each = start.elapsed().as_secs_f64() * 1000.0 / 15.0;
     eprintln!("cost: depth {depth}, leaves {leaves}: {each:.2} ms a hit test");
     assert!(each < 8.0, "{each:.2} ms a hit test");
 }
