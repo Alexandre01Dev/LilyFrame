@@ -361,11 +361,12 @@ pub fn operate(access: &mut ProjectAccess, verb: &str, argument: &str) -> Result
         return Ok(match verb {
             "available" => "true".to_owned(),
             "context" => format!(
-                "{{\"mode\":{},\"directory\":{},\"folder\":{},\"name\":{}}}",
+                "{{\"mode\":{},\"directory\":{},\"folder\":{},\"name\":{},\"project\":{}}}",
                 quote(access.mode.name()),
                 quote(&access.directory.to_string_lossy()),
                 quote(&access.folder),
-                quote(&access.name)
+                quote(&access.name),
+                access.project().is_some()
             ),
             "pick-folder" => {
                 if access.mode != Mode::New {
@@ -595,6 +596,7 @@ mod tests {
         assert_eq!(context.get("mode").and_then(|m| m.str()), Some("new"));
         assert_eq!(context.get("folder").and_then(|m| m.str()), Some("demo"));
         assert_eq!(context.get("name").and_then(|m| m.str()), Some("Demo"));
+        assert_eq!(context.get("project").and_then(|m| m.boolean()), Some(false), "a window to create has no project yet");
         assert!(!new.close_requested());
         operate(&mut new, "close", "").unwrap();
         assert!(new.close_requested());

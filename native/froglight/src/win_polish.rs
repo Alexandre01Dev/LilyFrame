@@ -4,10 +4,12 @@
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::view::{CursorShape, WindowBorder};
 
-pub const DEFAULT_LIGHT_ACTIVE_BORDER: u32 = 0x1D6B_43FF;
-pub const DEFAULT_LIGHT_INACTIVE_BORDER: u32 = 0xC3CC_C0FF;
-pub const DEFAULT_DARK_ACTIVE_BORDER: u32 = 0x8FD3_A8FF;
-pub const DEFAULT_DARK_INACTIVE_BORDER: u32 = 0x3F4B_41FF;
+/// What a window gets when its page says nothing (`--lf-window-border`...): a thin neutral gray, no brand colour. An app
+/// that wants its accent asks for it in its style (the project window sets Froglet's green).
+pub const DEFAULT_LIGHT_ACTIVE_BORDER: u32 = 0xA9AF_B6FF;
+pub const DEFAULT_LIGHT_INACTIVE_BORDER: u32 = 0xD3D7_DBFF;
+pub const DEFAULT_DARK_ACTIVE_BORDER: u32 = 0x5E64_6BFF;
+pub const DEFAULT_DARK_INACTIVE_BORDER: u32 = 0x3A3F_45FF;
 pub const DEFAULT_RADIUS_CSS: f32 = 10.0;
 
 /// Converts `0xRRGGBBAA` to Win32 `COLORREF` (`0x00BBGGRR`).
@@ -481,11 +483,14 @@ mod tests {
     #[test]
     fn resolves_froglet_default_and_moss_override_borders() {
         let (la, li, lr) = resolve_border_style(WindowBorder::default(), false);
-        assert_eq!((la, li, lr), (0x1D6B_43FF, 0xC3CC_C0FF, 10.0));
+        assert_eq!((la, li, lr), (DEFAULT_LIGHT_ACTIVE_BORDER, DEFAULT_LIGHT_INACTIVE_BORDER, 10.0));
 
         let (da, di, dr) = resolve_border_style(WindowBorder::default(), true);
-        assert_eq!((da, di, dr), (0x8FD3_A8FF, 0x3F4B_41FF, 10.0));
+        assert_eq!((da, di, dr), (DEFAULT_DARK_ACTIVE_BORDER, DEFAULT_DARK_INACTIVE_BORDER, 10.0));
 
+        // A page that asks for Froglet's green has it, active and inactive, light and dark.
+        let green = WindowBorder { active: Some(0x1D6B_43FF), inactive: Some(0xC3CC_C0FF), radius: None };
+        assert_eq!(resolve_border_style(green, false), (0x1D6B_43FF, 0xC3CC_C0FF, 10.0));
         let custom = WindowBorder {
             active: Some(0x1122_33FF),
             inactive: Some(0x4455_66FF),
@@ -499,8 +504,8 @@ mod tests {
         let custom = WindowBorder::default();
         assert_eq!(fallback_border(custom, false, true, false, false), None);
         assert_eq!(fallback_border(custom, false, true, true, true), None);
-        assert_eq!(fallback_border(custom, false, true, true, false), Some((0x1D6B_43FF, 10.0)));
-        assert_eq!(fallback_border(custom, true, false, true, false), Some((0x3F4B_41FF, 10.0)));
+        assert_eq!(fallback_border(custom, false, true, true, false), Some((DEFAULT_LIGHT_ACTIVE_BORDER, 10.0)));
+        assert_eq!(fallback_border(custom, true, false, true, false), Some((DEFAULT_DARK_INACTIVE_BORDER, 10.0)));
     }
 
     #[test]
