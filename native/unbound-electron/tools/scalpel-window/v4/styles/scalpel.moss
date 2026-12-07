@@ -2364,3 +2364,119 @@ style pick {
     font: 13px ui
     color: text
 }
+
+/// The site's welcome: the mark, one line saying what it is, a drop zone, and the example kept discreet below.
+style welcome {
+    display: flex
+    direction: column
+    align: center
+    justify: center
+    gap: 14px
+    min-height: 100%
+    padding: 48px 20px
+    text-align: center
+}
+
+style welcomeMark {
+    width: 72px
+    height: 72px
+    radius: 18px
+}
+
+style welcomeTitle {
+    margin: 0
+    font-size: 30px
+    font-weight: 700
+    color: text
+}
+
+style welcomeLead {
+    margin: 0
+    max-width: 460px
+    font-size: 14px
+    line-height: 1.55
+    color: muted
+}
+
+style dropZone {
+    display: flex
+    direction: column
+    align: center
+    gap: 8px
+    width: 100%
+    max-width: 520px
+    margin-top: 10px
+    padding: 34px 24px
+    radius: 16px
+    border: 2px dashed line
+    background: panel
+    color: muted
+    :hover {
+        border-color: accent
+        background: panel2
+    }
+}
+
+style dropIcon {
+    width: 38px
+    height: 38px
+    color: accent
+}
+
+style dropText {
+    font-size: 16px
+    font-weight: 600
+    color: text
+}
+
+style dropHint {
+    font-size: 12.5px
+    color: faint
+}
+
+style chooseButton {
+    margin-top: 10px
+    padding: 8px 20px
+    radius: 10px
+    background: accent
+    color: #ffffff
+    font-size: 13px
+    font-weight: 600
+    cursor: pointer
+    :hover { opacity: 0.9 }
+}
+
+/// The input behind the "Choose files" button: kept in the page (a label opens it), not seen.
+style hiddenInput {
+    position: absolute
+    width: 1px
+    height: 1px
+    opacity: 0
+}
+
+/// Once a report is shown: a slim bar to read another one.
+style dropBar {
+    display: flex
+    align: center
+    wrap: wrap
+    gap: 10px
+    margin-bottom: 12px
+    padding: 8px 12px
+    radius: 10px
+    border: 1px dashed line
+    background: panel2
+    color: muted
+    font-size: 12.5px
+}
+
+/// The discreet link: the example, for whoever has no file at hand.
+style exampleLink {
+    border: 0
+    background: none
+    padding: 4px 8px
+    font: 12px ui
+    color: faint
+    text-decoration: underline
+    cursor: pointer
+    :hover { color: text }
+}

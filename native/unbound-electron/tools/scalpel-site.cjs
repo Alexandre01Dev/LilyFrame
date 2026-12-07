@@ -50,19 +50,21 @@ function literal(text) {
 }
 
 /**
- * The example the site shows before any file is opened (tools/scalpel-report/example, the files the window's example
- * is read from), as a module the build writes: its names and texts, read by the same reader in the page.
+ * The two examples the site can show (tools/scalpel-report/example: a black box report; example-tracy: a Tracy capture's
+ * JSON export), as a module the build writes: their names and texts, read by the same reader in the page.
  */
 function exampleModule(tools) {
-  const folder = path.join(tools, 'scalpel-report', 'example');
-  const names = fs.readdirSync(folder).filter((name) => fs.statSync(path.join(folder, name)).isFile()).sort();
-  const texts = names.map((name) => fs.readFileSync(path.join(folder, name), 'utf8'));
-  return [
-    '/// The example report\'s files (tools/scalpel-report/example), written by tools/scalpel-site.cjs: generated, not a source.',
-    `export fun exampleNames(): List<String> { return [${names.map(literal).join(', ')}]; }`,
-    `export fun exampleTexts(): List<String> { return [${texts.map(literal).join(', ')}]; }`,
-    '',
-  ].join('\n');
+  const out = ['/// The examples\' files (tools/scalpel-report/example and example-tracy), written by tools/scalpel-site.cjs: generated, not a source.'];
+  for (const [prefix, folderName] of [['example', 'example'], ['tracy', 'example-tracy']]) {
+    const folder = path.join(tools, 'scalpel-report', folderName);
+    const names = fs.readdirSync(folder).filter((name) => fs.statSync(path.join(folder, name)).isFile()).sort();
+    const texts = names.map((name) => fs.readFileSync(path.join(folder, name), 'utf8'));
+    const cap = prefix[0].toUpperCase() + prefix.slice(1);
+    out.push(`export fun ${prefix}Names(): List<String> { return [${names.map(literal).join(', ')}]; }`);
+    out.push(`export fun ${prefix}Texts(): List<String> { return [${texts.map(literal).join(', ')}]; }`);
+  }
+  out.push('');
+  return out.join('\n');
 }
 
 function build(output, frog) {
