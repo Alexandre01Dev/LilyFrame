@@ -21,6 +21,7 @@ include panes.reportpane as report;
 import panes.reportpane.{reportNodes};
 include scalpel_report as reader;
 include site_example as example;
+import platform.tracyviz.{TracyViz, hasTrace, resetTracy};
 include model.tiles as tl;
 include i18n.i18n as i18n;
 import model.view.{Tiles, TileNode, Lang};
@@ -88,6 +89,7 @@ export fun screenNodes(pane: Int): List<Node> {
         return out;
     }
     out.add(dropBar());
+    if (hasTrace()) { out.add(<TracyViz/>); }
     if (shape != "report" && shape != "") { reportNodes(pane, out); }
     return out;
 }
@@ -122,8 +124,9 @@ fun readKept() {
     if (names.length > 0) {
         setRefused("");
         setBinary("");
+        resetTracy();
         crumb = if (names.length == 1) names[0] else str(names.length) + " " + m.tr("files");
-        showEverywhere(report.fromReader(reader.read(names, texts), null));
+        showEverywhere(report.fromReader(reader.open(names, texts), null));
     }
     const noNames: List<String> = [];
     const noTexts: List<String> = [];
@@ -188,9 +191,10 @@ fun showEverywhere(view: mv.ReportView) {
 }
 
 fun showTracyExample() {
+    resetTracy();
     crumb = m.tr("Tracy example");
     const said = mv.ReportExample(label: m.tr("Example"), hint: m.tr("This is an example, not your data. Drop a Tracy export, a trace, logs or a black box report here, or choose them."));
-    showEverywhere(report.fromReader(reader.read(example.tracyNames(), example.tracyTexts()), said));
+    showEverywhere(report.fromReader(reader.open(example.tracyNames(), example.tracyTexts()), said));
 }
 
 fun splitPane(from: Int, dir: String) {

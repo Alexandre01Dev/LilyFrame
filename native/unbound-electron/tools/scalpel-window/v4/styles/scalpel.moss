@@ -2480,3 +2480,273 @@ style exampleLink {
     cursor: pointer
     :hover { color: text }
 }
+
+/// ---- The site's Tracy time line (platform/tracyviz.fletx): figures, an overview, the frames, a lane a thread, a detail. ----
+
+style tv {
+    display: flex
+    direction: column
+    gap: 14px
+    margin-bottom: 14px
+    padding: 18px 20px 20px
+    radius: 16px
+    border: 1px solid line
+    background: panel
+}
+
+style tvHead {
+    display: flex
+    align: center
+    wrap: wrap
+    gap: 8px
+}
+
+style tvTitle {
+    margin-right: auto
+    font-size: 16px
+    font-weight: 700
+    color: text
+}
+
+style tvRange {
+    padding: 4px 10px
+    radius: 8px
+    background: panel2
+    font: 12px 18px mono
+    color: muted
+}
+
+style tvKpis {
+    display: flex
+    wrap: wrap
+    gap: 10px
+}
+
+style tvKpi {
+    display: flex
+    direction: column
+    gap: 2px
+    min-width: 128px
+    padding: 10px 16px
+    radius: 12px
+    border: 1px solid line2
+    background: panel2
+    variant bad {
+        border-color: up
+        background: warnBg
+    }
+}
+
+style tvKpiNum {
+    font: 24px 28px mono
+    font-weight: 700
+    color: text
+    variant bad { color: up }
+}
+
+style tvKpiLabel {
+    font-size: 11.5px
+    color: muted
+}
+
+style tvOverview {
+    position: relative
+    height: 68px
+    radius: 10px
+    background: track
+    overflow: hidden
+    cursor: pointer
+}
+
+style tvOvBar {
+    position: absolute
+    bottom: 0
+    min-width: 3px
+    radius: 2px 2px 0 0
+    background: gNative
+    opacity: 0.5
+    variant slow {
+        background: up
+        opacity: 1
+    }
+}
+
+style tvBrush {
+    position: absolute
+    top: 0
+    bottom: 0
+    min-width: 8px
+    radius: 8px
+    border: 2px solid ringA
+    background: dropBg
+}
+
+style tvRuler {
+    position: relative
+    height: 20px
+    margin-left: 132px
+    border-bottom: 1px solid line
+}
+
+style tvTick {
+    position: absolute
+    top: 0
+    bottom: 0
+    padding-left: 5px
+    border-left: 1px solid line
+    font: 11px 18px mono
+    color: muted
+    white-space: nowrap
+}
+
+style tvLane {
+    display: flex
+    align: center
+    gap: 12px
+    min-height: 26px
+    variant frames { min-height: 70px }
+    variant thread { margin-top: 10px }
+}
+
+style tvThread {
+    width: 120px
+    flex: none
+    overflow: hidden
+    text-align: right
+    text-overflow: ellipsis
+    white-space: nowrap
+    font-size: 12px
+    font-weight: 700
+    color: text
+}
+
+style tvTrack {
+    position: relative
+    flex: 1
+    height: 24px
+    radius: 6px
+    background: panel2
+    variant frames {
+        height: 70px
+        radius: 10px
+    }
+}
+
+style tvFrame {
+    position: absolute
+    bottom: 0
+    min-width: 6px
+    padding: 0
+    border: 0
+    radius: 3px 3px 0 0
+    background: gNative
+    opacity: 0.55
+    cursor: pointer
+    :hover { opacity: 1 }
+    variant slow {
+        background: up
+        opacity: 1
+    }
+}
+
+style tvBudget {
+    position: absolute
+    left: 0
+    right: 0
+    height: 0
+    border-top: 1px dashed up
+}
+
+style tvLimit {
+    position: absolute
+    right: 8px
+    padding: 1px 6px
+    radius: 6px
+    background: warnBg
+    font: 10.5px 16px mono
+    color: up
+}
+
+style tvBlock {
+    position: absolute
+    top: 1px
+    bottom: 1px
+    min-width: 3px
+    padding: 0 5px
+    border: 0
+    border-right: 1px solid panel
+    radius: 5px
+    background: accent
+    color: #ffffff
+    font: 11.5px 22px ui
+    font-weight: 600
+    text-align: left
+    white-space: nowrap
+    overflow: hidden
+    cursor: pointer
+    :hover { outline: 2px solid text offset -2px }
+    variant hue: h0 | h1 | h2 | h3 | h4 | h5 | h6 | h7 {
+        h0 { background: gNative }
+        h1 { background: gGraphics }
+        h2 { background: gJs }
+        h3 { background: gDom }
+        h4 { background: gFiles }
+        h5 { background: gStacks }
+        h6 { background: gTables }
+        h7 { background: kChromium }
+    }
+    variant many { background: gOther }
+    variant heavy { outline: 2px solid up offset -2px }
+}
+
+style tvDetail {
+    display: flex
+    align: center
+    wrap: wrap
+    gap: 6px 12px
+    min-height: 44px
+    padding: 11px 14px
+    radius: 12px
+    border: 1px solid line2
+    background: panel2
+}
+
+style tvDetailName {
+    font-size: 14px
+    font-weight: 700
+    color: text
+}
+
+style tvDetailRest {
+    font: 12px 18px mono
+    color: muted
+}
+
+style tvLegend {
+    display: flex
+    wrap: wrap
+    gap: 6px 18px
+    font-size: 11.5px
+    color: muted
+}
+
+style tvKey {
+    display: flex
+    align: center
+    gap: 6px
+}
+
+style tvDot {
+    width: 11px
+    height: 11px
+    radius: 3px
+    background: gNative
+    variant kind: normal | slow | heavy | many {
+        slow { background: up }
+        heavy {
+            background: panel
+            border: 2px solid up
+        }
+        many { background: gOther }
+    }
+}
