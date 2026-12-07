@@ -532,6 +532,8 @@ struct ProjectWindowArgs {
     folder: String,
     name: String,
     result: Option<String>,
+    /// `--project-root`: the project the browser's `library-add` adds to (the one frog found around its folder).
+    root: Option<String>,
 }
 
 impl ProjectWindowArgs {
@@ -545,7 +547,7 @@ impl ProjectWindowArgs {
         let mode = match Mode::parse(self.mode.as_deref().unwrap_or("new")) {
             Some(mode) => mode,
             None => {
-                eprintln!("froglight: --project-mode is new or config: `project` not granted");
+                eprintln!("froglight: --project-mode is new, config or browse: `project` not granted");
                 return None;
             }
         };
@@ -554,7 +556,9 @@ impl ProjectWindowArgs {
             None => std::env::current_dir().unwrap_or_default(),
         };
         let result = self.result.as_ref().map(std::path::PathBuf::from);
-        match ProjectAccess::new(std::path::Path::new(frog), &directory, mode, &self.folder, &self.name, result) {
+        let access = ProjectAccess::new(std::path::Path::new(frog), &directory, mode, &self.folder, &self.name, result)
+            .and_then(|a| a.with_project_root(self.root.as_deref().map(std::path::Path::new)));
+        match access {
             Ok(access) => Some(access),
             Err(why) => {
                 eprintln!("{why} `project` not granted");
@@ -1000,6 +1004,7 @@ fn parse() -> Result<Args, String> {
             "--project-folder" => a.project_window.folder = value(&mut i)?,
             "--project-name" => a.project_window.name = value(&mut i)?,
             "--project-result" => a.project_window.result = Some(value(&mut i)?),
+            "--project-root" => a.project_window.root = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
             "--capture-steps" => {
