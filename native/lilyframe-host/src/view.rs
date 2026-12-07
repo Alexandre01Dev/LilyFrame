@@ -423,6 +423,8 @@ pub struct View {
     pub(crate) date_text_rgba: u32,
     pub(crate) date_typing: lilyframe_compiler::dates::DateTyping,
     pub(crate) form_inputs: Vec<(usize, String)>,
+    // The text the user typed into fields (not a date input's), for a Froglet page's input handlers.
+    pub(crate) field_inputs: Vec<(usize, String)>,
     pub(crate) dates_touched: Vec<usize>,
     // The open picker of a date or time input (date_picker.rs).
     pub(crate) date_picker: Option<Box<crate::date_picker::OpenPicker>>,
@@ -1009,6 +1011,7 @@ impl View {
             date_text_rgba: 0,
             date_typing: Default::default(),
             form_inputs: Vec::new(),
+            field_inputs: Vec::new(),
             dates_touched: Vec::new(),
             date_picker: None,
             editing: None,
@@ -5376,6 +5379,21 @@ impl View {
             field.caret = end.min(len);
         }
         self.field_changed(n);
+    }
+
+    /// A field the user edited: shown as ield_changed does, and its value kept for the page's input handlers.
+    pub(crate) fn field_edited(&mut self, n: usize) {
+        self.field_changed(n);
+        if let Some(value) = self.fields.get(&n).map(|f| f.value_string()) {
+            if self.field_inputs.last() != Some(&(n, value.clone())) {
+                self.field_inputs.push((n, value));
+            }
+        }
+    }
+
+    /// The text the user typed into fields since the last call, each field's node and its whole value.
+    pub fn take_field_inputs(&mut self) -> Vec<(usize, String)> {
+        std::mem::take(&mut self.field_inputs)
     }
 
     /// A field's value changed: its text leaf shows it, in its colour.

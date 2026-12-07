@@ -236,6 +236,7 @@ fn capture(
         list.clear();
         view.take_css_events();
         view.take_form_inputs();
+        view.take_field_inputs();
         host.images.begin_frame();
         view.frame(host, list, bounds, s).map_err(|err| format!("the core refused the page: {}", err.0))?;
         unsafe { (e.engine_bind_render_target)(fbo, fb_w, fb_h) };

@@ -1509,7 +1509,7 @@ impl View {
         if let Some(f) = self.fields.get_mut(&n)
             && f.type_text(&c.to_string())
         {
-            self.field_changed(n);
+            self.field_edited(n);
         }
     }
 
@@ -1673,7 +1673,7 @@ impl View {
             self.swallow_text = true;
         }
         if self.fields.get(&n).is_some_and(|f| f.changed) {
-            self.field_changed(n);
+            self.field_edited(n);
         }
         self.show_caret();
         true
@@ -1714,7 +1714,7 @@ impl View {
                 f.type_text(&c.to_string());
             }
         }
-        self.field_changed(n);
+        self.field_edited(n);
         true
     }
 
@@ -1739,7 +1739,7 @@ impl View {
                 f.type_text(&c.to_string());
             }
         }
-        self.field_changed(n);
+        self.field_edited(n);
     }
 }
 

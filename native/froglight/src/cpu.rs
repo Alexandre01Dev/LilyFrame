@@ -1939,6 +1939,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         if world.is_none() {
             view.take_css_events();
             view.take_form_inputs();
+            view.take_field_inputs();
         }
         if let Some(w) = world.as_mut() {
             match scripts.as_mut() {
@@ -1947,6 +1948,11 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                     s.css_events(w, &mut view, &events);
                     for (n, value) in view.take_form_inputs() {
                         s.form_input(w, &mut view, n, &value);
+                    }
+                    for (n, value) in view.take_field_inputs() {
+                        if !lilyframe_host::scripts::JsWorld::runs_host_scripts(&*w) {
+                            s.text_field_input(w, &mut view, n, &value);
+                        }
                     }
                     let size = (bounds.w as f64, bounds.h as f64);
                     if script_viewport != Some(size) {

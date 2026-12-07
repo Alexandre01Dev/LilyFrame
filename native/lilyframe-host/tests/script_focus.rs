@@ -127,3 +127,20 @@ fn a_field_focused_on_a_laid_out_page_is_focused_at_once() {
     scripts.post_message(&mut world, &mut opened.view, "\"focus\"");
     assert!(focused_field(&opened.view).is_some(), "the field has the focus");
 }
+/// What the user types into a field is kept for the page's input handlers: the field's node and its whole value after
+/// each edit, and nothing for a value a script set.
+#[test]
+fn the_text_typed_into_a_field_is_kept_for_the_pages_input_handlers() {
+    let (_site, mut opened, mut scripts, mut world) = opened("typed");
+    scripts.post_message(&mut world, &mut opened.view, "\"focus\"");
+    let field = focused_field(&opened.view).expect("the field has the focus");
+    assert!(opened.view.take_field_inputs().is_empty(), "nothing typed yet");
+    // (A key makes the view take the focus the page gave as its editing field, as the first one of the user would.)
+    opened.view.key(&mut FakeHost, lilyframe_host::keys::END, lilyframe_host::keys::PRESS, 0);
+    opened.view.text(&mut FakeHost, 'a' as u32);
+    opened.view.text(&mut FakeHost, 'b' as u32);
+    assert_eq!(opened.view.take_field_inputs(), vec![(field, "a".to_string()), (field, "ab".to_string())]);
+    opened.view.text(&mut FakeHost, 'c' as u32);
+    assert_eq!(opened.view.take_field_inputs(), vec![(field, "abc".to_string())]);
+    assert!(opened.view.take_field_inputs().is_empty(), "each edit is taken once");
+}

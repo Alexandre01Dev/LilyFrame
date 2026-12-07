@@ -295,6 +295,7 @@ impl LiveScripts {
             // Without scripts, nobody hears them.
             view.take_css_events();
             view.take_form_inputs();
+            view.take_field_inputs();
             return;
         };
         match self.scripts.as_mut() {
@@ -306,6 +307,12 @@ impl LiveScripts {
                 s.css_events(w, view, &events);
                 for (n, value) in view.take_form_inputs() {
                     s.form_input(w, view, n, &value);
+                }
+                // (A Froglet page's logic hears what was typed into its fields; a JS page reads the field when it asks.)
+                for (n, value) in view.take_field_inputs() {
+                    if !w.runs_host_scripts() {
+                        s.text_field_input(w, view, n, &value);
+                    }
                 }
                 if self.viewport != Some(size) {
                     if self.viewport.is_some() {
