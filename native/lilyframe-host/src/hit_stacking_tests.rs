@@ -206,7 +206,8 @@ fn many_nodes_in_the_box_cost_one_look_each() {
         each = each.min(start.elapsed().as_secs_f64() * 1000.0 / 3.0);
     }
     eprintln!("cost: depth {depth}, leaves {leaves}: {each:.2} ms a hit test");
-    assert!(each < 8.0, "{each:.2} ms a hit test");
+    // (5 ms measured, the regression 36 ms: the bound sits between, with room for a slower machine.)
+    assert!(each < 15.0, "{each:.2} ms a hit test");
 }
 
 /// What `node_at` and `deepest_at` (a script's pointer events, the iframe a pointer goes to) find at a point.
