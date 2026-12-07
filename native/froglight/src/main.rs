@@ -564,6 +564,22 @@ impl ProjectWindowArgs {
     }
 }
 
+/// The access std.project's host is given: only with `--grant project` (by name), only for an app (`--app`), and
+/// only for the one frog `--project-frog` names (`ProjectWindowArgs::access`). None otherwise, saying why.
+fn project_access(
+    grants: &lilyframe_host::grants::Grants,
+    app: bool,
+    project: Option<&ProjectWindowArgs>,
+) -> Option<lilyframe_host::froglet::project::ProjectAccess> {
+    if !grants.project {
+        return None;
+    }
+    if !app {
+        eprintln!("froglight: `project` is for an app (--app), not a site's page: the page does not run frog");
+        return None;
+    }
+    project.and_then(ProjectWindowArgs::access)
+}
 /// The page's Froglet logic as its world: the library its site's build put in `<site>/.lily/froglet/` (lilyframe-host's
 /// froglet.rs), loaded only when `froglet-native` is granted. None, said on the standard error, otherwise: not granted,
 /// no site folder (a bundle carries no native code), no library or a broken one.
@@ -612,13 +628,9 @@ fn froglet_world(
             }
             // std.project (op 191): frog's project window has the frog that opened it run a fixed list of its
             // commands. An app's only, by name only, with the frog given on the command line.
-            if grants.project && !app {
-                eprintln!("froglight: `project` is for an app (--app), not a site's page: the page does not run frog");
-            } else if grants.project {
-                if let Some(access) = project.and_then(ProjectWindowArgs::access) {
-                    world.grant_project(access);
-                    eprintln!("froglet: the page may run frog's project commands (--grant project)");
-                }
+            if let Some(access) = project_access(grants, app, project) {
+                world.grant_project(access);
+                eprintln!("froglet: the page may run frog's project commands (--grant project)");
             }
             let stats = world.stats();
             eprintln!(
@@ -4761,6 +4773,36 @@ mod tests {
         std::fs::write(&other, b"").unwrap();
         given.frog = Some(other.to_string_lossy().into_owned());
         assert!(given.access().is_none(), "granted another program");
+    }
+
+    /// `--grant project` is refused without the grant, without `--app`, without the frog to run, and for any program
+    /// that is not a file named frog; it never reaches a folder other than the one given.
+    #[test]
+    fn the_project_grant_is_refused_without_the_grant_the_app_or_the_frog() {
+        let dir = std::env::temp_dir().join(format!("froglight-project-grant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frog = dir.join(if cfg!(windows) { "frog.exe" } else { "frog" });
+        std::fs::write(&frog, b"").unwrap();
+        let window = super::ProjectWindowArgs {
+            frog: Some(frog.to_string_lossy().into_owned()),
+            directory: Some(dir.to_string_lossy().into_owned()),
+            mode: Some("config".into()),
+            ..Default::default()
+        };
+        let granted = lilyframe_host::grants::Grants { project: true, ..Default::default() };
+        let not_granted = lilyframe_host::grants::Grants::default();
+        assert!(super::project_access(&granted, true, Some(&window)).is_some(), "an app granted project, given a frog");
+        assert!(super::project_access(&not_granted, true, Some(&window)).is_none(), "refused without --grant project");
+        assert!(super::project_access(&granted, false, Some(&window)).is_none(), "refused without --app");
+        assert!(super::project_access(&granted, true, None).is_none(), "refused without --project-frog");
+        assert!(super::project_access(&granted, true, Some(&super::ProjectWindowArgs::default())).is_none());
+        let other = super::ProjectWindowArgs { frog: Some(dir.join("sh.exe").to_string_lossy().into_owned()), ..window.clone() };
+        assert!(super::project_access(&granted, true, Some(&other)).is_none(), "another program");
+        let missing_dir = super::ProjectWindowArgs { directory: Some(dir.join("nowhere").to_string_lossy().into_owned()), ..window.clone() };
+        assert!(super::project_access(&granted, true, Some(&missing_dir)).is_none(), "a folder that does not exist");
+        let dashed = super::ProjectWindowArgs { folder: "--evil".into(), ..window.clone() };
+        assert!(super::project_access(&granted, true, Some(&dashed)).is_none(), "a folder that is an option");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `--electron`: the page's network an Electron renderer's (every origin, the local network, no web page's limits).
