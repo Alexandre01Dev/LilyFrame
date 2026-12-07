@@ -583,6 +583,22 @@ fun testElectronIsToldByItsRenderersAppPath() {
     same(kinds, ["electron Discord.exe 100", "chromium msedge.exe 200", "chromium steamwebhelper.exe 300"]);
 }
 
+/// The list's CPU, natively: the CPU time spent between two lists over the time between them, 100 for one core.
+fun testTheListsCpuIsTheRateBetweenTwoReads() {
+    const now = [
+        Process(pid: 10, ppid: 1, started: null, cpuNs: 3000000000, rss: null, privateBytes: null, threads: null, name: "a", executable: "a", command: "/a", privateWorkingSet: null),
+        Process(pid: 11, ppid: 1, started: null, cpuNs: 9000000000, rss: null, privateBytes: null, threads: null, name: "b", executable: "b", command: "/b", privateWorkingSet: null),
+        Process(pid: 12, ppid: 1, started: null, cpuNs: null, rss: null, privateBytes: null, threads: null, name: "c", executable: "c", command: "/c", privateWorkingSet: null)
+    ];
+    var before: Map<Int, Int> = {};
+    before[10] = 2000000000;
+    before[12] = 1;
+    const rates = tm.cpuRates(now, before, 2000);
+    // pid 10: a billion ns in two seconds = half a core; 11 is new and 12 gave no time: no figure.
+    same([str(rates.length), str(rates[0].pid), str(rates[0].value > 49.99 && rates[0].value < 50.01)], ["1", "10", "true"]);
+    same([str(tm.cpuRates(now, before, 0).length), str(tm.cpuTimes(now).length)], ["0", "2"]);
+}
+
 fun testFindTreesAsV1WithScalpelsOwnProcessesAll() {
     // (big.)
     same(treeInfos(tm.findTrees(table0(), 900, ["/Applications/Slack.app"])), [

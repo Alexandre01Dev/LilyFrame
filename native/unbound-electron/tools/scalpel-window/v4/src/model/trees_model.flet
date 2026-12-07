@@ -492,6 +492,33 @@ export fun withBridges(trees: List<TreeInfo>, mapped: List<Int>): List<TreeInfo>
     return out;
 }
 
+/// Each process's CPU as ps's %CPU says it (100 is one core), natively from std.system's CPU time: the nanoseconds it
+/// spent since the list before (`before`, by pid), over the milliseconds between the two reads. None for a process the
+/// list before did not have, for one that gave no CPU time, and for all of them when no time passed.
+export fun cpuRates(found: List<Process>, before: Map<Int, Int>, wallMs: Int): List<PidValue> {
+    var out: List<PidValue> = [];
+    if (wallMs <= 0) { return out; }
+    for (p in found) {
+        const spent = p.cpuNs;
+        if (spent != null && before.containsKey(p.pid)) {
+            const now: Int = spent;
+            const was = before.get(p.pid, now);
+            out.add(PidValue(pid: p.pid, value: Float(now - was) / (Float(wallMs) * 10000.0)));
+        }
+    }
+    return out;
+}
+
+/// The CPU time of every process that gave one, by pid: what the next list's cpuRates compares with.
+export fun cpuTimes(found: List<Process>): Map<Int, Int> {
+    var out: Map<Int, Int> = {};
+    for (p in found) {
+        const spent = p.cpuNs;
+        if (spent != null) { out[p.pid] = spent; }
+    }
+    return out;
+}
+
 /// The trees with their CPU now: each process's figure (ps's %CPU, 100 is one core) summed over a tree's processes;
 /// the trees as they were when no process has one (v1's withCpu).
 export fun withCpu(trees: List<TreeInfo>, cpu: List<PidValue>): List<TreeInfo> {
