@@ -11,8 +11,9 @@
 /// of the platform; the tests are Linux's and macOS's).
 ///
 /// v1's `isElectron(bundle)` reads the disk (an .app's Electron Framework, a folder's app.asar); a page reads no file,
-/// so `electron` lists the bundles known to be Electron's (none known: every app with helpers of its own bundle is
-/// Chromium's, but VS Code, told by its command line).
+/// so `electron` lists the bundles known to be Electron's, and an app is also Electron's when one of its helpers says
+/// so on its command line: Electron starts its renderers with `--app-path=<...>/app.asar`, which no Chromium app (Edge,
+/// WebView2, a CEF host such as Steam's) does. VS Code is told by its command line.
 import model.sample.{Process};
 include i18n.i18n as i18n;
 
@@ -491,6 +492,36 @@ export fun withBridges(trees: List<TreeInfo>, mapped: List<Int>): List<TreeInfo>
     return out;
 }
 
+/// Each process's CPU as ps's %CPU says it (100 is one core), natively from std.system's CPU time: the nanoseconds it
+/// spent since the list before (`before`, by pid), over the milliseconds between the two reads. None for a process the
+/// list before did not have, for one that gave no CPU time, and for all of them when no time passed.
+export fun cpuRates(found: List<Process>, before: Map<Int, Int>, wallMs: Int): List<PidValue> {
+    var out: List<PidValue> = [];
+    if (wallMs <= 0) { return out; }
+    for (p in found) {
+        const spent = p.cpuNs;
+        if (spent != null && before.containsKey(p.pid)) {
+            const now: Int = spent;
+            const was = before.get(p.pid, now);
+            out.add(PidValue(pid: p.pid, value: Float(now - was) / (Float(wallMs) * 10000.0)));
+        }
+    }
+    return out;
+}
+
+/// The CPU time of every process that gave one, by pid: what the next list's cpuRates compares with.
+export fun cpuTimes(found: List<Process>): Map<Int, Int> {
+    var out: Map<Int, Int> = {};
+    for (p in found) {
+        const spent = p.cpuNs;
+        if (spent != null) {
+            const time: Int = spent;
+            out[p.pid] = time;
+        }
+    }
+    return out;
+}
+
 /// The trees with their CPU now: each process's figure (ps's %CPU, 100 is one core) summed over a tree's processes;
 /// the trees as they were when no process has one (v1's withCpu).
 export fun withCpu(trees: List<TreeInfo>, cpu: List<PidValue>): List<TreeInfo> {
@@ -554,6 +585,15 @@ fun namesScalpel(command: String): Bool {
 
 /// An executable's bundle has helpers of its own below `pid` (a child whose command has --type= and starts with
 /// the bundle and a slash).
+/// Whether a helper of the app carries Electron's own option: `--app-path=` (or an `app.asar`) on a `--type=` process.
+fun hasAppPath(rows: List<PsRow>, children: List<Int>): Bool {
+    for (i in children) {
+        const c = rows[i].command;
+        if (c.contains("--type=") && (c.contains("--app-path=") || c.contains("app.asar"))) { return true; }
+    }
+    return false;
+}
+
 fun hasHelpers(rows: List<PsRow>, children: List<Int>, bundle: String): Bool {
     for (i in children) {
         const c = rows[i];
@@ -576,6 +616,7 @@ fun kindOf(r: PsRow, rows: List<PsRow>, first: Map<Int, Int>, next: List<Int>, e
         if (bundle != "." && bundle != "/" && hasHelpers(rows, childrenOf(r.pid, first, next), bundle)) {
             if (isVsCode(r.command)) { return "electron"; }
             if (electron.contains(bundle)) { return "electron"; }
+            if (hasAppPath(rows, childrenOf(r.pid, first, next))) { return "electron"; }
             return "chromium";
         }
     }

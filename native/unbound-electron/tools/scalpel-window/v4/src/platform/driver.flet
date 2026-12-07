@@ -45,6 +45,10 @@ var offsetMinutes = 0;
 /// are its processes' rates since the tree's sample before (scalpel-hardware.cjs read twice a second apart; here the
 /// samples are the reads, so a tree's first sample has none). The machine, read once.
 var readings: Map<Int, Reading> = {};
+/// The processes' CPU time at the list before, by pid, and when that list was read (0 before the first): the next
+/// list's CPU column is the rate since (v1 had it at once from ps; the first list here has none, its trees say "-").
+var listCpu: Map<Int, Int> = {};
+var listAt = 0;
 var machineRead = false;
 var machine: MachineInfo? = null;
 
@@ -119,7 +123,13 @@ fun perform(e: Effect) {
     try {
         if (e.kind == "list") {
             const noElectron: List<String> = [];
-            dispatch(e.pane, md.treesInput(tm.findTrees(sl.processesNow(), system.pid(), noElectron)));
+            const found = sl.processesNow();
+            const read = nowMs();
+            var rates = tm.cpuRates(found, listCpu, 0);
+            if (listAt > 0) { rates = tm.cpuRates(found, listCpu, read - listAt); }
+            listCpu = tm.cpuTimes(found);
+            listAt = read;
+            dispatch(e.pane, md.treesInput(tm.withCpu(tm.findTrees(found, system.pid(), noElectron), rates)));
         } else if (e.kind == "memory") {
             var memory: List<Memory> = [];
             for (x in system.memory(e.pids, e.gpu)) { memory.add(Memory(pid: x.pid, footprint: x.footprint, gpu: x.gpu, resident: x.resident)); }

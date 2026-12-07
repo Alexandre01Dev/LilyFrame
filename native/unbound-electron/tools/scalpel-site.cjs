@@ -10,8 +10,8 @@
 // The output is a folder any file server can serve (index.html is the page). `frog` is FROG_CLI, --frog, or `frog`
 // on the PATH; it must be built with LilyFrame's MOSS compiler (LILYFRAME_ROOT), or the build says FLET1280.
 //
-// Why the sources are gathered in one folder first: Froglet finds a module by its name under the entry's folder, and
-// the reader's modules live in tools/scalpel-report. The copy is a build step, not a source.
+// Why the project is copied first: Froglet finds a module by its name under the project's sources folder, and the
+// reader's modules live in tools/scalpel-report. The copy is a build step, not a source.
 'use strict';
 const fs = require('node:fs');
 const os = require('node:os');
@@ -23,20 +23,12 @@ function fail(message) {
   process.exit(1);
 }
 
-/** The sources of the site, as [name, file]: v4's own, then the reader's modules (never its tests). */
-function sources(tools) {
+/** The reader's modules, as [name, file]: scalpel-report's, never its tests. They go in the project's sources folder. */
+function readerSources(tools) {
   const out = new Map();
   const reader = path.join(tools, 'scalpel-report');
   for (const name of fs.readdirSync(reader).sort()) {
     if (/\.flet$/.test(name) && !/_test\.flet$/.test(name)) out.set(name, path.join(reader, name));
-  }
-  const v4 = path.join(tools, 'scalpel-window', 'v4');
-  for (const name of fs.readdirSync(v4).sort()) {
-    if (!/\.(fletx|flet|moss)$/.test(name)) continue;
-    const stem = name.replace(/(\.(web|native|mobile|tablet|desktop))?\.(fletx|flet|moss)$/, '');
-    // A module of the window named as one of the reader's would hide it.
-    if (out.has(`${stem}.flet`)) fail(`${name} has the name of the reader's module ${stem}.flet`);
-    out.set(name, path.join(v4, name));
   }
   return out;
 }
@@ -58,27 +50,39 @@ function literal(text) {
 }
 
 /**
- * The example the site shows before any file is opened (tools/scalpel-report/example, the files the window's example
- * is read from), as a module the build writes: its names and texts, read by the same reader in the page.
+ * The two examples the site can show (tools/scalpel-report/example: a black box report; example-tracy: a Tracy capture's
+ * JSON export), as a module the build writes: their names and texts, read by the same reader in the page.
  */
 function exampleModule(tools) {
-  const folder = path.join(tools, 'scalpel-report', 'example');
-  const names = fs.readdirSync(folder).filter((name) => fs.statSync(path.join(folder, name)).isFile()).sort();
-  const texts = names.map((name) => fs.readFileSync(path.join(folder, name), 'utf8'));
-  return [
-    '/// The example report\'s files (tools/scalpel-report/example), written by tools/scalpel-site.cjs: generated, not a source.',
-    `export fun exampleNames(): List<String> { return [${names.map(literal).join(', ')}]; }`,
-    `export fun exampleTexts(): List<String> { return [${texts.map(literal).join(', ')}]; }`,
-    '',
-  ].join('\n');
+  const out = ['/// The examples\' files (tools/scalpel-report/example and example-tracy), written by tools/scalpel-site.cjs: generated, not a source.'];
+  for (const [prefix, folderName] of [['example', 'example'], ['tracy', 'example-tracy']]) {
+    const folder = path.join(tools, 'scalpel-report', folderName);
+    const names = fs.readdirSync(folder).filter((name) => fs.statSync(path.join(folder, name)).isFile()).sort();
+    const texts = names.map((name) => fs.readFileSync(path.join(folder, name), 'utf8'));
+    const cap = prefix[0].toUpperCase() + prefix.slice(1);
+    out.push(`export fun ${prefix}Names(): List<String> { return [${names.map(literal).join(', ')}]; }`);
+    out.push(`export fun ${prefix}Texts(): List<String> { return [${texts.map(literal).join(', ')}]; }`);
+  }
+  out.push('');
+  return out.join('\n');
 }
 
 function build(output, frog) {
   const tools = __dirname;
   const gathered = fs.mkdtempSync(path.join(os.tmpdir(), 'scalpel-site-'));
   try {
-    for (const [name, file] of sources(tools)) fs.copyFileSync(file, path.join(gathered, name));
-    fs.writeFileSync(path.join(gathered, 'site_example.flet'), exampleModule(tools));
+    // v4 is a project (project.pad: sources = "src", styles/, public/); its tests stay out of the site.
+    const v4 = path.join(tools, 'scalpel-window', 'v4');
+    for (const entry of ['project.pad', 'src', 'styles', 'public']) {
+      fs.cpSync(path.join(v4, entry), path.join(gathered, entry), { recursive: true });
+    }
+    const sourcesFolder = path.join(gathered, 'src');
+    for (const [name, file] of readerSources(tools)) {
+      // A module of the window named as one of the reader's would hide it.
+      if (fs.existsSync(path.join(sourcesFolder, name))) fail(`${name} is both the window's and the reader's`);
+      fs.copyFileSync(file, path.join(sourcesFolder, name));
+    }
+    fs.writeFileSync(path.join(sourcesFolder, 'site_example.flet'), exampleModule(tools));
     fs.rmSync(output, { recursive: true, force: true });
     fs.mkdirSync(output, { recursive: true });
     const run = spawnSync(frog, ['build', '--target', 'web', gathered, '-o', output], { encoding: 'utf8' });
@@ -87,13 +91,26 @@ function build(output, frog) {
   } finally {
     fs.rmSync(gathered, { recursive: true, force: true });
   }
-  // The page a file server answers for the folder itself.
+  // A project's build mirrors its folders: the page, its style sheet and script under src/, the manifest and the icons
+  // under public/, the page runtime at the root. A site is one folder: src/ and public/ are brought to the root, the
+  // runtime's address (../froglet-page.js) follows, and the page is the one a file server answers for the folder.
+  for (const folder of ['src', 'public']) {
+    const from = path.join(output, folder);
+    if (!fs.existsSync(from)) continue;
+    fs.cpSync(from, output, { recursive: true });
+    fs.rmSync(from, { recursive: true, force: true });
+  }
+  fs.rmSync(path.join(output, 'project.pad'), { force: true });
   const page = path.join(output, 'scalpel.html');
   if (!fs.existsSync(page)) fail('the build wrote no scalpel.html (is scalpel.fletx still the application?)');
+  fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace('../froglet-page.js', 'froglet-page.js'));
   fs.renameSync(page, path.join(output, 'index.html'));
-  // The brand's mark, which the bar shows as the window does (../icons/ from the page: the site's icons/).
-  fs.mkdirSync(path.join(output, 'icons'), { recursive: true });
-  fs.copyFileSync(path.join(tools, 'scalpel-window', 'icons', 'scalpel-64.png'), path.join(output, 'icons', 'scalpel-64.png'));
+  // The brand's mark, which the bar shows as the window does: the project's public/icons, else the tool's own.
+  const mark = path.join(output, 'icons', 'scalpel-64.png');
+  if (!fs.existsSync(mark)) {
+    fs.mkdirSync(path.join(output, 'icons'), { recursive: true });
+    fs.copyFileSync(path.join(tools, 'scalpel-window', 'icons', 'scalpel-64.png'), mark);
+  }
   return weigh(output);
 }
 
@@ -112,4 +129,4 @@ if (require.main === module) {
   process.stdout.write(`${String(total).padStart(9)}  in ${files.length} files\n`);
 }
 
-module.exports = { build, sources };
+module.exports = { build, readerSources };

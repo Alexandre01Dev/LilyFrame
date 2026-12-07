@@ -28,8 +28,9 @@ store {
     lifting: Int = 0
     landingFrom: Int = 0
     landing: Int = 0
-    /// The divider dragged (its split's path): the panes follow it frame by frame, without their transition.
-    dividing: String = ""
+    /// The divider dragged (its split's path; "-" for none, as the root split's path is ""): the panes follow it frame by
+    /// frame, without their transition.
+    dividing: String = "-"
     /// The drop: shown, put in place at once as it appears (`snap`), its words at the top or the bottom rather than
     /// in the middle (where the pane carried would hide them), the side it is of the pane under the pointer.
     dropOn: Bool = false
@@ -274,7 +275,7 @@ fun Pane(pane: Int): Node {
     const glowKey = id + "-glow";
     const zone = <section class={s.zone(multi: !m.single(), focused: !m.single() && m.focused() == pane, entering: entering,
             compact: m.placeOf(pane).compact, lifted: lifted() == pane, lifting: lifting() == pane,
-            landingFrom: landingFrom() == pane, landing: landing() == pane, instant: dividing() != "",
+            landingFrom: landingFrom() == pane, landing: landing() == pane, instant: dividing() != "-",
             leaving: m.leaving().contains(pane))} id={id} data-zone={str(pane)}
         onClick={fun(e: Event) { focusOnClick(pane); }}>
         <div class={s.zin(multi: !m.single())}>
@@ -342,6 +343,8 @@ fun yesNo(b: Bool): String {
 /// A divider dragged: its split's path and direction, its split's box in the tiling (x, y, w, h), the share the
 /// pointer gives it (-1 until it moves).
 var dragPath = "";
+/// (The root split's path is "": whether a divider is held is its own flag.)
+var dragging = false;
 var dragRow = true;
 var dragBox: List<Int> = [];
 var dragRatio = -1.0;
@@ -407,6 +410,7 @@ fun dragStart(g: Element) {
     dragPath = g.getAttribute("data-path") ?? "";
     dragRow = g.getAttribute("data-row") == "1";
     dragRatio = -1.0;
+    dragging = true;
     setDividing(dragPath);
 }
 
@@ -435,10 +439,11 @@ fun dragEnd() {
     const path = dragPath;
     const ratio = dragRatio;
     dragPath = "";
+    dragging = false;
     const none: List<Int> = [];
     dragBox = none;
     m.unpinShare();
-    setDividing("");
+    setDividing("-");
     if (ratio >= 0.0) { m.sendTiles("\"op\":\"resize\",\"path\":" + json.quote(path) + ",\"ratio\":" + shareText(ratio)); }
 }
 
@@ -759,7 +764,7 @@ fun onPointerDown(e: Event) {
 fun onPointerMove(e: Event) {
     if (movePane != 0) {
         moveTo(e.clientX, e.clientY);
-    } else if (dragPath != "") {
+    } else if (dragging) {
         dragTo(e.clientX, e.clientY);
     }
 }
@@ -767,7 +772,7 @@ fun onPointerMove(e: Event) {
 fun onPointerUp(e: Event) {
     if (movePane != 0) {
         moveEnd(false);
-    } else if (dragPath != "") {
+    } else if (dragging) {
         dragEnd();
     }
 }
@@ -775,7 +780,7 @@ fun onPointerUp(e: Event) {
 fun onPointerCancel(e: Event) {
     if (movePane != 0) {
         moveEnd(true);
-    } else if (dragPath != "") {
+    } else if (dragging) {
         dragEnd();
     }
 }

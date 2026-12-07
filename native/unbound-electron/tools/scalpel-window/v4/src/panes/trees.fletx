@@ -112,7 +112,9 @@ fun goNodes(pane: Int, it: mv.TreeItem): List<Node> {
 fun Item(pane: Int, it: mv.TreeItem): Node {
     const index = it.index;
     const place = m.placeOf(pane);
-    const narrow = place.narrow;
+    // (The wide line's columns want about 1020 px: under 1040 the list takes the narrow two-line layout, whatever the
+    // pane's own size class says.)
+    const narrow = place.narrow || place.w < 1040;
     const self = it.self ?? false;
     const hasGo = it.unbound ?? false;
     return <div class={s.item(selected: it.selected, narrow: narrow)} data-pick={str(index)} onClick={fun(e: Event) { pick(pane, index); }}>

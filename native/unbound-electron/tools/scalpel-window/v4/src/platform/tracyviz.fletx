@@ -1,0 +1,379 @@
+/// Scalpel v4 on the web: a trace as a time line a person can read at a glance and then look into.
+///
+/// The reader (tools/scalpel-report) answers a window of the trace: the zones as blocks on rows (a row a thread and a
+/// depth), the longest frame starting in each column. From it this draws, top to bottom:
+///   - an overview of the whole trace, one bar a frame (red where the frame is slow: three times the median, as the
+///     report says it), with the window it zooms on; a press on it moves the window there;
+///   - a ruler for the window, the frames of the window (a press on one zooms to it, a dashed line marks the slow
+///     limit), then a lane a thread: its zones as blocks, coloured by name, outlined red when one zone is as long as a
+///     whole median frame;
+///   - a detail line: what the block under the pointer is (its name, its time, its thread, where it starts, where it
+///     is read from).
+/// Zoom, pan and reset are buttons; the window is the page's own state, the reader being asked again for each.
+include std.dom;
+include std.json as json;
+include "../../styles/scalpel.moss" as s;
+include app.shared as m;
+include scalpel_report as reader;
+
+record Lane { thread: String, depth: Int }
+record Win {
+    first: Int, last: Int, from: Int, to: Int, columns: Int, zones: Int, dropped: Int, rows: List<Lane>,
+    blocks: List<List<Json>>, frames: List<Int>
+}
+record Zone { row: Int, x: Int, w: Int, count: Int, name: String, cat: String, dur: Int, source: String }
+
+const COLUMNS = 1000;
+/// The narrowest window, in microseconds: a zone of a microsecond is still a pixel there.
+const NARROWEST = 2000;
+
+store {
+    winFrom: Int = 0
+    winTo: Int = 0
+}
+
+fun load(from: Int, to: Int): Win { return json.decode<Win>(reader.timeline(from, to, COLUMNS)); }
+
+/// Whether the files opened hold a trace with zones: then there is a time line.
+export fun hasTrace(): Bool { return load(0, 0).zones > 0; }
+
+/// New files: the window is the whole trace again.
+export fun resetTracy() {
+    setWinFrom(0);
+    setWinTo(0);
+}
+
+// ---- Figures. ----
+
+fun percent(part: Int, whole: Int): String {
+    if (whole <= 0) { return "0%"; }
+    return (Float(part) * 100.0 / Float(whole)).toFixed(3) + "%";
+}
+
+fun msText(ns: Int): String {
+    const v = Float(ns) / 1000000.0;
+    if (v < 10.0) { return v.toFixed(2) + " ms"; }
+    return v.toFixed(1) + " ms";
+}
+
+fun timeText(us: Int): String { return "+" + (Float(us) / 1000000.0).toFixed(3) + " s"; }
+
+fun frameList(frames: List<Int>): List<Int> {
+    var out: List<Int> = [];
+    for (f in frames) {
+        if (f > 0) { out.add(f); }
+    }
+    return out;
+}
+
+/// The middle value: the one with half of the values under it (counted, the list needs no order).
+fun median(values: List<Int>): Int {
+    const half = values.length / 2;
+    for (v in values) {
+        var below = 0;
+        var upTo = 0;
+        for (w in values) {
+            if (w < v) { below += 1; }
+            if (w <= v) { upTo += 1; }
+        }
+        if (below <= half && half < upTo) { return v; }
+    }
+    return 0;
+}
+
+/// What a frame bar's full height stands for: a frame and a half of the slow limit, so that the ordinary frames show
+/// and the slow ones are cut at the top; the longest frame when no limit.
+fun scaleTop(frames: List<Int>, limit: Int): Int {
+    if (limit <= 0) { return highest(frames) + 1; }
+    return limit * 5 / 4;
+}
+
+fun highest(values: List<Int>): Int {
+    var top = 0;
+    for (v in values) {
+        if (v > top) { top = v; }
+    }
+    return top;
+}
+
+/// The step of a ruler of about six marks over `span` microseconds: 1, 2 or 5 times a power of ten.
+fun niceStep(span: Int): Int {
+    const raw = span / 6;
+    var power = 1;
+    while (power * 10 <= raw) { power = power * 10; }
+    if (raw >= 5 * power) { return 5 * power; }
+    if (raw >= 2 * power) { return 2 * power; }
+    return power;
+}
+
+fun hueOf(name: String): TvBlockHue {
+    const lower = name.toLower();
+    var sum = lower.length * 7;
+    for (i in 0..lower.length) {
+        sum += "abcdefghijklmnopqrstuvwxyz0123456789_".indexOf(lower.substring(i, 1)) + 1;
+    }
+    const pick = sum % 8;
+    if (pick == 0) { return TvBlockHue.h0; }
+    if (pick == 1) { return TvBlockHue.h1; }
+    if (pick == 2) { return TvBlockHue.h2; }
+    if (pick == 3) { return TvBlockHue.h3; }
+    if (pick == 4) { return TvBlockHue.h4; }
+    if (pick == 5) { return TvBlockHue.h5; }
+    if (pick == 6) { return TvBlockHue.h6; }
+    return TvBlockHue.h7;
+}
+
+// ---- The window: zoom, pan, reset, and the presses that move it. ----
+
+fun moveTo(a: Int, b: Int) {
+    const all = load(0, 0);
+    var span = b - a;
+    if (span < NARROWEST) { span = NARROWEST; }
+    const total = all.last - all.first;
+    if (span >= total) {
+        setWinFrom(all.first);
+        setWinTo(all.last);
+        return;
+    }
+    var from = a;
+    if (from < all.first) { from = all.first; }
+    if (from + span > all.last) { from = all.last - span; }
+    setWinFrom(from);
+    setWinTo(from + span);
+}
+
+fun current(all: Win): List<Int> {
+    var from = winFrom();
+    var to = winTo();
+    if (to <= from) {
+        from = all.first;
+        to = all.last;
+    }
+    const range: List<Int> = [from, to];
+    return range;
+}
+
+fun zoomBy(num: Int, den: Int) {
+    const all = load(0, 0);
+    const range = current(all);
+    const centre = (range[0] + range[1]) / 2;
+    const span = (range[1] - range[0]) * num / den;
+    moveTo(centre - span / 2, centre + span / 2);
+}
+
+fun pan(num: Int, den: Int) {
+    const all = load(0, 0);
+    const range = current(all);
+    const shift = (range[1] - range[0]) * num / den;
+    moveTo(range[0] + shift, range[1] + shift);
+}
+
+fun showAll() {
+    resetTracy();
+}
+
+/// A press on the overview: the window, as wide as it is, centred where the press is.
+fun onOverview(e: Event) {
+    const target = e.target;
+    if (target == null) { return; }
+    const found = target.closest("[data-tv-overview]");
+    if (found == null) { return; }
+    const box: Element = found;
+    const r = box.getBoundingClientRect();
+    if (r.width <= 0) { return; }
+    const all = load(0, 0);
+    const range = current(all);
+    const centre = all.first + (e.clientX - r.left) * (all.last - all.first) / r.width;
+    const half = (range[1] - range[0]) / 2;
+    moveTo(centre - half, centre + half);
+}
+
+/// The detail, written where it stands (a block under the pointer is no reason to draw the time line again).
+fun showDetail(name: String, rest: String) {
+    const title = document.getElementById("tv-detail-name");
+    if (title != null) { title.textContent = name; }
+    const line = document.getElementById("tv-detail-rest");
+    if (line != null) { line.textContent = rest; }
+}
+
+fun threadAt(rows: List<Lane>, index: Int): String {
+    var i = index;
+    while (i >= 0) {
+        if (rows[i].thread != "") { return rows[i].thread; }
+        i -= 1;
+    }
+    return "";
+}
+
+fun zoneOf(b: List<Json>): Zone {
+    return Zone(row: b[0].int, x: b[1].int, w: b[2].int, count: b[3].int, name: b[4].text, cat: b[5].text, dur: b[6].int, source: b[7].text);
+}
+
+// ---- The parts. ----
+
+fun Button(label: String, hint: String, press: fun(): Void): Node {
+    return <button class={s.tool(mini: true)} title={hint} onClick={fun(e: Event) { press(); }}>{label}</button>;
+}
+
+fun Kpi(num: String, label: String, bad: Bool): Node {
+    return <div class={s.tvKpi(bad: bad)}><span class={s.tvKpiNum(bad: bad)}>{num}</span><span class={s.tvKpiLabel}>{label}</span></div>;
+}
+
+fun Key(kind: TvDotKind, text: String): Node {
+    return <span class={s.tvKey}><span class={s.tvDot(kind: kind)}></span>{text}</span>;
+}
+
+fun overviewNodes(all: Win, from: Int, to: Int, limit: Int): Node {
+    const top = scaleTop(all.frames, limit);
+    var bars: List<Node> = [];
+    for (c in 0..all.columns) {
+        const f = all.frames[c];
+        if (f > 0) {
+            const bar = <span class={s.tvOvBar(slow: limit > 0 && f >= limit)}></span>;
+            var h = f * 100 / top;
+            if (h < 14) { h = 14; }
+            if (h > 100) { h = 100; }
+            bar.setAttribute("style", "left: " + percent(c, all.columns) + "; width: 0.5%; height: " + str(h) + "%;");
+            bars.add(bar);
+        }
+    }
+    const brush = <span class={s.tvBrush}></span>;
+    brush.setAttribute("style", "left: " + percent(from - all.first, all.last - all.first) + "; width: " + percent(to - from, all.last - all.first) + ";");
+    return <div class={s.tvOverview} data-tv-overview="1" title={m.tr("The whole trace: press to move the window")} onClick={fun(e: Event) { onOverview(e); }}>{bars}{brush}</div>;
+}
+
+fun rulerNodes(from: Int, to: Int): Node {
+    var ticks: List<Node> = [];
+    const step = niceStep(to - from);
+    var t = (from / step) * step;
+    if (t < from) { t += step; }
+    while (t <= to) {
+        const mark = <span class={s.tvTick}>{timeText(t)}</span>;
+        mark.setAttribute("style", "left: " + percent(t - from, to - from) + ";");
+        ticks.add(mark);
+        t += step;
+    }
+    return <div class={s.tvRuler}>{ticks}</div>;
+}
+
+fun framesNodes(win: Win, limit: Int): Node {
+    const top = scaleTop(win.frames, limit);
+    var bars: List<Node> = [];
+    for (c in 0..win.columns) {
+        const f = win.frames[c];
+        if (f > 0) {
+            const column = c;
+            const slow = limit > 0 && f >= limit;
+            const bar = <button class={s.tvFrame(slow: slow)} title={msText(f) + " " + m.tr("frame at") + " " + timeText(win.from + c * (win.to - win.from) / win.columns)}
+                onClick={fun(e: Event) {
+                    const at = win.from + column * (win.to - win.from) / win.columns;
+                    const span = f / 1000;
+                    moveTo(at - span, at + 2 * span);
+                }}></button>;
+            var h = f * 100 / top;
+            if (h < 14) { h = 14; }
+            if (h > 100) { h = 100; }
+            bar.setAttribute("style", "left: " + percent(c, win.columns) + "; width: " + percent(1, win.columns) + "; height: " + str(h) + "%;");
+            bars.add(bar);
+        }
+    }
+    if (limit > 0) {
+        const line = <span class={s.tvBudget}></span>;
+        line.setAttribute("style", "bottom: " + str(limit * 100 / top) + "%;");
+        bars.add(line);
+        const tag = <span class={s.tvLimit}>{m.tr("slow limit") + " " + msText(limit)}</span>;
+        tag.setAttribute("style", "bottom: calc(" + str(limit * 100 / top) + "% + 3px);");
+        bars.add(tag);
+    }
+    return <div class={s.tvLane(frames: true)}><span class={s.tvThread}>{m.tr("frames")}</span><div class={s.tvTrack(frames: true)}>{bars}</div></div>;
+}
+
+fun nameOf(z: Zone): String {
+    if (z.count > 1) { return str(z.count) + " " + m.tr("zones together"); }
+    return z.name;
+}
+
+fun restOf(z: Zone, thread: String, win: Win): String {
+    var text = msText(z.dur) + "  ·  " + thread + "  ·  " + timeText(win.from + z.x * (win.to - win.from) / win.columns);
+    if (z.count > 1) { text = text + "  ·  " + m.tr("first") + ": " + z.name; }
+    if (z.source != "") { text = text + "  ·  " + z.source; }
+    return text;
+}
+
+fun lanesNodes(win: Win, median: Int): List<Node> {
+    var tracks: List<List<Node>> = [];
+    for (row in win.rows) {
+        var none: List<Node> = [];
+        tracks.add(none);
+    }
+    for (b in win.blocks) {
+        const z = zoneOf(b);
+        if (z.row >= 0 && z.row < tracks.length) {
+            const thread = threadAt(win.rows, z.row);
+            const head = nameOf(z);
+            const rest = restOf(z, thread, win);
+            var label = z.name;
+            if (z.count > 1) { label = str(z.count) + "×"; }
+            const block = <button class={s.tvBlock(hue: hueOf(z.name), many: z.count > 1, heavy: z.count == 1 && median > 0 && z.dur >= median)} title={head + "  " + rest}
+                onMouseOver={fun(e: Event) { showDetail(head, rest); }} onClick={fun(e: Event) { showDetail(head, rest); }}>{label}</button>;
+            block.setAttribute("style", "left: " + percent(z.x, win.columns) + "; width: " + percent(z.w, win.columns) + ";");
+            tracks[z.row].add(block);
+        }
+    }
+    var out: List<Node> = [];
+    var i = 0;
+    for (row in win.rows) {
+        out.add(<div class={s.tvLane(thread: row.depth == 0)}><span class={s.tvThread}>{row.thread}</span><div class={s.tvTrack}>{tracks[i]}</div></div>);
+        i += 1;
+    }
+    return out;
+}
+
+/// Everything the time line shows: read in the markup below (`{content()}`), so that a new window draws it again.
+fun content(): List<Node> {
+    const all = load(0, 0);
+    const range = current(all);
+    const from = range[0];
+    const to = range[1];
+    const win = load(from, to);
+    const whole = frameList(all.frames);
+    const mid = median(whole);
+    const limit = mid * 3;
+    var slow = 0;
+    for (f in whole) {
+        if (limit > 0 && f >= limit) { slow += 1; }
+    }
+    var out: List<Node> = [];
+    out.add(<div class={s.tvHead}>
+        <span class={s.tvTitle}>{m.tr("Time line")}</span>
+        <span class={s.tvRange}>{timeText(from) + " → " + timeText(to)}</span>
+        {Button("←", m.tr("Earlier"), fun() { pan(-1, 4); })}
+        {Button("−", m.tr("Zoom out"), fun() { zoomBy(2, 1); })}
+        {Button("+", m.tr("Zoom in"), fun() { zoomBy(1, 2); })}
+        {Button("→", m.tr("Later"), fun() { pan(1, 4); })}
+        {Button(m.tr("All"), m.tr("The whole trace"), fun() { showAll(); })}
+    </div>);
+    out.add(<div class={s.tvKpis}>
+        {Kpi(str(whole.length), m.tr("frames"), false)}
+        {Kpi(msText(mid), m.tr("median frame"), false)}
+        {Kpi(msText(highest(whole)), m.tr("slowest frame"), slow > 0)}
+        {Kpi(str(slow), m.tr("slow frames"), slow > 0)}
+    </div>);
+    out.add(overviewNodes(all, from, to, limit));
+    out.add(rulerNodes(from, to));
+    out.add(framesNodes(win, limit));
+    for (lane in lanesNodes(win, mid)) { out.add(lane); }
+    out.add(<div class={s.tvDetail}><span class={s.tvDetailName} id="tv-detail-name">{m.tr("Point at a block")}</span><span class={s.tvDetailRest} id="tv-detail-rest">{m.tr("Press a frame to zoom to it, or the overview to move the window.")}</span></div>);
+    out.add(<div class={s.tvLegend}>
+        {Key(TvDotKind.normal, m.tr("a frame or a zone"))}
+        {Key(TvDotKind.slow, m.tr("a slow frame (three times the median); dashed line: that limit"))}
+        {Key(TvDotKind.heavy, m.tr("one zone as long as a whole median frame"))}
+        {Key(TvDotKind.many, m.tr("many zones too short to tell apart"))}
+    </div>);
+    return out;
+}
+
+/// The time line of the trace opened.
+export fun TracyViz(): Node {
+    return <div class={s.tv} id="tracy-viz">{content()}</div>;
+}

@@ -8,6 +8,10 @@
 /// read (larger than the reader takes). Before any file, the site shows the example the window shows (the files of
 /// tools/scalpel-report/example, which tools/scalpel-site.cjs writes as the module site_example), said to be one.
 /// A binary Tracy capture is not read: only its JSON export is, until a converter runs in the page.
+///
+/// A browser has no main process, so the page answers what the window sends itself: the panes (a window's tiling: split,
+/// close, move, resize, each pane showing the report), the language and its menu, and the keys of the toolbar (`o` opens
+/// the file chooser, `e` shows the example again).
 include std.dom;
 include std.json as json;
 include "../../styles/scalpel.moss" as s;
@@ -17,6 +21,10 @@ include panes.reportpane as report;
 import panes.reportpane.{reportNodes};
 include scalpel_report as reader;
 include site_example as example;
+import platform.tracyviz.{TracyViz, hasTrace, resetTracy};
+include model.tiles as tl;
+include i18n.i18n as i18n;
+import model.view.{Tiles, TileNode, Lang};
 
 record Dropped { name: String, text: String }
 
@@ -31,16 +39,58 @@ store {
 /// False: this build follows no process.
 export fun live(): Bool { return false; }
 
-/// What stands where the live screens are natively: the place to choose or drop files, then the report read.
+/// The notes under the drop zone: a file refused, a binary Tracy capture.
+fun notes(): List<Node> {
+    var out: List<Node> = [];
+    if (refused() != "") { out.add(<span class={s.dropHint} data-refused="1">{m.tr1("Not read (too large): {name}", "name", refused())}</span>); }
+    if (binary() != "") { out.add(<span class={s.dropHint} data-refused="1">{m.tr1("Not read: {name} is a binary Tracy capture; open its JSON export (Tracy's csvexport or the capture's Export) instead", "name", binary())}</span>); }
+    return out;
+}
+
+/// The button that opens the file chooser: a label around the input, which a click on it opens.
+fun chooser(): Node {
+    return <label class={s.chooseButton}>{m.tr("Choose files")}<input class={s.hiddenInput} type="file" multiple data-froglet-files="1" aria-label={m.tr("Choose files")}/></label>;
+}
+
+/// Before any report: the welcome, nothing else.
+fun welcome(): Node {
+    return <div class={s.welcome}>
+        <img class={s.welcomeMark} src="icons/scalpel-128.png" alt=""/>
+        <h1 class={s.welcomeTitle}>Scalpel</h1>
+        <p class={s.welcomeLead}>{m.tr("Read what a black box report or a Tracy capture says: the slow frames, the memory, the logs. Nothing leaves this page.")}</p>
+        <div class={s.dropZone} data-froglet-drop="1">
+            <svg class={s.dropIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="M7.5 8.5L12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
+            <span class={s.dropText}>{m.tr("Drop a report's files here")}</span>
+            <span class={s.dropHint}>{m.tr("a Tracy export, a trace, logs, a memory report")}</span>
+            {chooser()}
+            {notes()}
+        </div>
+        <button class={s.exampleLink} data-example="1" onClick={fun(e: Event) { showTracyExample(); }}>{m.tr("Show a Tracy example")}</button>
+    </div>;
+}
+
+/// With a report shown: a slim bar to read another one.
+fun dropBar(): Node {
+    return <div class={s.dropBar} data-froglet-drop="1">
+        <span>{m.tr("Drop files to read another report")}</span>
+        {chooser()}
+        <button class={s.exampleLink} data-example="1" onClick={fun(e: Event) { showTracyExample(); }}>{m.tr("Show a Tracy example")}</button>
+        {notes()}
+    </div>;
+}
+
+/// What stands where the live screens are natively: the welcome, then the report read.
 export fun screenNodes(pane: Int): List<Node> {
     var out: List<Node> = [];
-    out.add(<div class={s.drop} data-froglet-drop="1">
-        <span>{m.tr("Drop a report's files here (a trace, logs, a memory report), or choose them")}</span>
-        <input class={s.pick} type="file" multiple data-froglet-files="1" aria-label={m.tr("Choose files")}/>
-        {if (refused() != "") <span data-refused="1">{m.tr1("Not read (too large): {name}", "name", refused())}</span>}
-        {if (binary() != "") <span data-refused="1">{m.tr1("Not read: {name} is a binary Tracy capture; open its JSON export (Tracy's csvexport or the capture's Export) instead", "name", binary())}</span>}
-    </div>);
-    if (m.shapeOf(pane) != "report" && m.shapeOf(pane) != "") { reportNodes(pane, out); }
+    // (The shape is read first, on every draw: it is what changes when a report is shown, which draws this again.)
+    const shape = m.shapeOf(pane);
+    if (shown == null) {
+        out.add(welcome());
+        return out;
+    }
+    out.add(dropBar());
+    if (hasTrace()) { out.add(<TracyViz/>); }
+    if (shape != "report" && shape != "") { reportNodes(pane, out); }
     return out;
 }
 
@@ -74,7 +124,9 @@ fun readKept() {
     if (names.length > 0) {
         setRefused("");
         setBinary("");
-        m.showReport(1, report.fromReader(reader.read(names, texts), null));
+        resetTracy();
+        crumb = if (names.length == 1) names[0] else str(names.length) + " " + m.tr("files");
+        showEverywhere(report.fromReader(reader.open(names, texts), null));
     }
     const noNames: List<String> = [];
     const noTexts: List<String> = [];
@@ -82,13 +134,172 @@ fun readKept() {
     texts = noTexts;
 }
 
+// ---- The page's own main process: panes, language, keys. ----
+
+var layout: TileNode? = null;
+var focusedPane = 1;
+var nextPane = 2;
+var language = "en";
+var crumb = "";
+var shown: mv.ReportView? = null;
+
+fun textOf(j: Json, name: String): String {
+    const v = j.get(name);
+    if (v == null) { return ""; }
+    const known: Json = v;
+    return known.text;
+}
+
+fun intOf(j: Json, name: String): Int {
+    const v = j.get(name);
+    if (v == null) { return 0; }
+    const known: Json = v;
+    return known.int;
+}
+
+fun crumbsJson(): String {
+    if (shown == null) { return "[]"; }
+    return "[" + json.quote(crumb) + "]";
+}
+
+/// The toolbar's keys: none on the welcome; with a report, open (the chooser is given the focus) and the example.
+fun keysJson(): String {
+    if (shown == null) { return "[]"; }
+    return "[[\"o\"," + json.quote(m.tr("open a report")) + "],[\"e\"," + json.quote(m.tr("Tracy example")) + "]]";
+}
+
+/// A pane's view as the main process would send it: the report screen, with the keys a site has (open, example).
+fun viewJson(pane: Int): String {
+    return "{\"pane\":" + str(pane) + ",\"seq\":1,\"view\":{\"screen\":\"report\",\"lang\":" + json.quote(language) +
+        ",\"crumbs\":" + crumbsJson() + ",\"status\":{\"busy\":false,\"at\":null,\"auto\":false,\"every\":5,\"mark\":null,\"gone\":false}," +
+        "\"message\":null,\"keys\":" + keysJson() + ",\"tint\":[\"accent\"]}}";
+}
+
+fun showTiles() {
+    const ids = tl.ids(layout);
+    if (!ids.contains(focusedPane) && ids.length > 0) { focusedPane = ids[0]; }
+    m.showTiles(Tiles(tree: layout, shape: tl.shape(layout), focused: focusedPane, panes: ids));
+}
+
+/// A report shown in every pane (the site has one set of files, as it has one file chooser).
+fun showEverywhere(view: mv.ReportView) {
+    shown = view;
+    for (id in tl.ids(layout)) {
+        m.applyView(viewJson(id));
+        m.showReport(id, view);
+    }
+}
+
+fun showTracyExample() {
+    resetTracy();
+    crumb = m.tr("Tracy example");
+    const said = mv.ReportExample(label: m.tr("Example"), hint: m.tr("This is an example, not your data. Drop a Tracy export, a trace, logs or a black box report here, or choose them."));
+    showEverywhere(report.fromReader(reader.open(example.tracyNames(), example.tracyTexts()), said));
+}
+
+fun splitPane(from: Int, dir: String) {
+    const id = nextPane;
+    nextPane = nextPane + 1;
+    var way = dir;
+    if (way != "column" && way != "row") { way = tl.splitFor(Float(window.innerWidth), Float(window.innerHeight) - 120.0); }
+    layout = tl.split(layout, from, id, way);
+    focusedPane = id;
+    showTiles();
+    m.applyView(viewJson(id));
+    if (shown != null) {
+        const view: mv.ReportView = shown;
+        m.showReport(id, view);
+    }
+}
+
+fun closePane(id: Int) {
+    if (tl.ids(layout).length <= 1) { return; }
+    layout = tl.remove(layout, id);
+    showTiles();
+}
+
+fun tilesInput(pane: Int, input: Json) {
+    const op = textOf(input, "op");
+    if (op == "focus") {
+        if (tl.has(layout, pane) && pane != focusedPane) {
+            focusedPane = pane;
+            showTiles();
+        }
+    } else if (op == "move") {
+        const next = tl.neighbor(layout, focusedPane, textOf(input, "direction"));
+        if (next != null) {
+            focusedPane = next;
+            showTiles();
+        }
+    } else if (op == "nudge") {
+        layout = tl.nudge(layout, focusedPane, textOf(input, "direction"));
+        showTiles();
+    } else if (op == "resize") {
+        const path = textOf(input, "path");
+        const ratio = input.get("ratio");
+        if (ratio != null && tl.at(layout, path) != null) {
+            const r: Json = ratio;
+            layout = tl.resize(layout, path, r.float);
+            showTiles();
+        }
+    } else if (op == "split") {
+        if (tl.has(layout, pane)) { splitPane(pane, textOf(input, "dir")); }
+    } else if (op == "close") {
+        if (tl.has(layout, pane)) { closePane(pane); }
+    } else if (op == "place") {
+        const target = intOf(input, "target");
+        if (tl.has(layout, pane) && tl.has(layout, target)) {
+            layout = tl.move(layout, pane, target, textOf(input, "side"));
+            focusedPane = pane;
+            showTiles();
+        }
+    }
+}
+
+fun setLanguage(code: String) {
+    language = i18n.langOf(code);
+    m.showLang(Lang(lang: language, langs: i18n.LANGS(), names: i18n.NAMES(), dict: i18n.dictionary(language)));
+    for (id in tl.ids(layout)) { m.applyView(viewJson(id)); }
+}
+
+/// What the window sends: an input to a pane (`{"pane":?,"input":?}`), a key of the toolbar, the theme (the page keeps it).
+fun answer(channel: String, payload: String) {
+    if (channel != "input") { return; }
+    const message = json.parse(payload);
+    const pane = intOf(message, "pane");
+    const raw = message.get("input");
+    if (raw == null) { return; }
+    const input: Json = raw;
+    if (input.isString) {
+        if (input.text == "o") {
+            const chooser = document.querySelector("input[data-froglet-files]");
+            // (An element cannot be clicked from Froglet: the chooser is brought in view and given the focus, Enter or Space opens it.)
+            if (chooser != null) {
+                chooser.focus();
+                chooser.scrollIntoView();
+            }
+        } else if (input.text == "e") {
+            showTracyExample();
+        }
+        return;
+    }
+    if (!input.isObject) { return; }
+    const type = textOf(input, "type");
+    if (type == "tiles") {
+        var at = pane;
+        if (input.has("pane")) { at = intOf(input, "pane"); }
+        tilesInput(at, input);
+    } else if (type == "lang") {
+        setLanguage(textOf(input, "lang"));
+    }
+}
+
 export fun startSource() {
-    // (One pane, the report's, as the main process would say it.)
-    m.applyTiles("{\"tree\":{\"pane\":1},\"focused\":1,\"panes\":[1]}");
-    m.applyView("{\"pane\":1,\"seq\":1,\"view\":{\"screen\":\"report\",\"lang\":\"en\",\"crumbs\":[\"Scalpel\"],\"status\":{\"busy\":false,\"at\":null,\"auto\":false,\"every\":5,\"mark\":null,\"gone\":false},\"message\":null,\"keys\":[],\"tint\":[\"accent\"]}}");
-    // (The example, until the first file: said to be one.)
-    const said = mv.ReportExample(label: m.tr("Example"), hint: m.tr("This is an example, not your data. Drop a trace, logs or a black box report here, or choose them."));
-    m.showReport(1, report.fromReader(reader.read(example.exampleNames(), example.exampleTexts()), said));
+    layout = tl.leaf(1);
+    m.answerLocally(fun(channel: String, payload: String) { answer(channel, payload); });
+    setLanguage("en");
+    showTiles();
+    m.applyView(viewJson(1));
     onMessage(fun(channel: String, payload: String) {
         if (channel == "file") { keep(payload); }
         if (channel == "file-refused") { setRefused(payload); }
