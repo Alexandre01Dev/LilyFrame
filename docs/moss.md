@@ -492,6 +492,10 @@ reported natively (`LF1201`). Their MOSS name is the CSS name (camelCase works t
   or dash and gap lengths, space-separated (`5 4`: a plain number is SVG's user unit, a CSS pixel);
   `paint-order` `normal`, or the one or two parts painted first (`stroke`, `markers fill`: the third follows), so a
   label stroked in the page's colour stays readable over the lines under it (`paint-order: stroke`).
+- The window's frame (host options, tokens or root properties; FrogLight on Windows, see `docs/froglight.md`):
+  `window-border`, `window-border-inactive` (colours) and `window-radius` (a length). **Off by default**: a page that
+  gives none of them has the system's own window frame (standard title bar, border, corners and shadow, exactly as a
+  native app with nothing configured). Only an app that writes them gets a custom border or rounding; each works alone.
 
 - `font` has no slash, which is division in MOSS: `font: [style] [weight] size [line-height] family, family…`;
   `font: 600 13px 1.4 Inter, sans-serif` emits `font:600 13px/1.4 Inter, sans-serif`.

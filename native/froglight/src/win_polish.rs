@@ -1,16 +1,19 @@
-//! Windows window polish: Win11 DWM rounded borders + active/inactive Froglet accent (with Win10 rounded-region +
-//! border fallback) and complete Win32 `LoadCursorW` mapping for CSS/MOSS `cursor:` keywords.
+//! Windows window polish, only for an app that asks for it: a window gets the system's own frame (title bar, border,
+//! corner rounding, shadow, as any native or Tauri app's) unless its MOSS/CSS says otherwise (`window-border`,
+//! `window-border-inactive`, `window-radius`, or a Window Controls Overlay for a frameless window). Nothing asked, nothing
+//! set: no DWM attribute, no region, no drawn border. Also the complete Win32 `LoadCursorW` mapping for `cursor:` keywords.
 
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::view::{CursorShape, WindowBorder};
 
-/// What a window gets when its page says nothing (`--lf-window-border`...): a thin neutral gray, no brand colour. An app
-/// that wants its accent asks for it in its style (the project window sets Froglet's green).
-pub const DEFAULT_LIGHT_ACTIVE_BORDER: u32 = 0xA9AF_B6FF;
-pub const DEFAULT_LIGHT_INACTIVE_BORDER: u32 = 0xD3D7_DBFF;
-pub const DEFAULT_DARK_ACTIVE_BORDER: u32 = 0x5E64_6BFF;
-pub const DEFAULT_DARK_INACTIVE_BORDER: u32 = 0x3A3F_45FF;
-pub const DEFAULT_RADIUS_CSS: f32 = 10.0;
+/// `DWMWCP_DEFAULT`, `DWMWCP_DONOTROUND`, `DWMWCP_ROUND`, `DWMWCP_ROUNDSMALL`.
+pub const CORNER_DEFAULT: u32 = 0;
+pub const CORNER_DO_NOT_ROUND: u32 = 1;
+pub const CORNER_ROUND: u32 = 2;
+pub const CORNER_ROUND_SMALL: u32 = 3;
+/// `DWMWA_COLOR_DEFAULT` (the system's border colour) and `DWMWA_COLOR_NONE` (no border).
+pub const COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
+pub const COLOR_NONE: u32 = 0xFFFF_FFFE;
 
 /// Converts `0xRRGGBBAA` to Win32 `COLORREF` (`0x00BBGGRR`).
 pub fn rgba_to_colorref(rgba: u32) -> u32 {
@@ -20,26 +23,56 @@ pub fn rgba_to_colorref(rgba: u32) -> u32 {
     (b << 16) | (g << 8) | r
 }
 
-/// Resolves `(active_rgba, inactive_rgba, radius_css)` combining MOSS/CSS `WindowBorder` hints with Froglet defaults.
-pub fn resolve_border_style(border: WindowBorder, dark: bool) -> (u32, u32, f32) {
-    let active = border.active.unwrap_or(if dark {
-        DEFAULT_DARK_ACTIVE_BORDER
-    } else {
-        DEFAULT_LIGHT_ACTIVE_BORDER
-    });
-    let inactive = border.inactive.unwrap_or(if dark {
-        DEFAULT_DARK_INACTIVE_BORDER
-    } else {
-        DEFAULT_LIGHT_INACTIVE_BORDER
-    });
-    let radius = border.radius.unwrap_or(DEFAULT_RADIUS_CSS).max(0.0);
-    (active, inactive, radius)
+/// The border colour (`0xRRGGBBAA`) to show now: the one the app asked for, active or not (`None`: the system's).
+pub fn border_color(border: WindowBorder, active: bool) -> Option<u32> {
+    if active { border.active } else { border.inactive }
 }
 
-/// Border `(rgba, radius_css)` to draw in `DrawList` when Win10 fallback is active and the window is not maximized.
+/// What the app asked for, window by window; the default is [`DwmPlan::default`], which sets nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DwmPlan {
+    /// `DWMWA_WINDOW_CORNER_PREFERENCE`, only when the app gave a `window-radius`.
+    pub corner: Option<u32>,
+    /// `DWMWA_BORDER_COLOR` (a `COLORREF`, or [`COLOR_NONE`]), only when the app gave a colour for this state.
+    pub border: Option<u32>,
+    /// One pixel of the frame extended into the client area, which gives a frameless window the system's shadow.
+    pub shadow: bool,
+}
+
+impl DwmPlan {
+    pub fn is_noop(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The Windows 11 attributes a window gets: none for a window whose app asked for nothing and kept the system's frame.
+pub fn dwm_plan(state: &FrameChromeState) -> DwmPlan {
+    let corner = state.border.radius.map(|radius| {
+        if state.maximized || radius <= 0.0 {
+            CORNER_DO_NOT_ROUND
+        } else if radius <= 5.0 {
+            CORNER_ROUND_SMALL
+        } else {
+            CORNER_ROUND
+        }
+    });
+    let border = border_color(state.border, state.active).map(|rgba| {
+        if (rgba & 0xFF) == 0 { COLOR_NONE } else { rgba_to_colorref(rgba) }
+    });
+    DwmPlan { corner, border, shadow: state.titled }
+}
+
+/// Windows 10: the diameter (device pixels) of the rounded region the window is cut to, `Some(0)` when it is square
+/// (maximized, or a zero radius), `None` when the app did not ask for a radius.
+pub fn region_diameter(state: &FrameChromeState) -> Option<i32> {
+    let radius = state.border.radius?.max(0.0);
+    Some(if state.maximized || radius <= 0.0 { 0 } else { ((radius * state.scale.max(1.0) * 2.0).round() as i32).max(2) })
+}
+
+/// Border `(rgba, radius_css)` to draw in `DrawList` when Win10 fallback is active, the window is not maximized and the
+/// app asked for a colour (for this state; its radius is 0 when it gave none).
 pub fn fallback_border(
     border: WindowBorder,
-    dark: bool,
     active: bool,
     win10_fallback: bool,
     maximized: bool,
@@ -47,25 +80,24 @@ pub fn fallback_border(
     if !win10_fallback || maximized {
         return None;
     }
-    let (active_rgba, inactive_rgba, radius) = resolve_border_style(border, dark);
-    Some((if active { active_rgba } else { inactive_rgba }, radius))
+    let rgba = border_color(border, active)?;
+    Some((rgba, border.radius.unwrap_or(0.0).max(0.0)))
 }
 
-/// Appends a 1px crisp rounded border inside the frame when Win10 fallback applies.
+/// Appends a 1px crisp rounded border inside the frame when Win10 fallback applies and the app asked for a border.
 pub fn draw_fallback_border(
     list: &mut DrawList,
     width_css: f32,
     height_css: f32,
     scale: f32,
     border: WindowBorder,
-    dark: bool,
     active: bool,
     maximized: bool,
 ) {
     if !is_win10_fallback() {
         return;
     }
-    let Some((rgba, radius)) = fallback_border(border, dark, active, true, maximized) else {
+    let Some((rgba, radius)) = fallback_border(border, active, true, maximized) else {
         return;
     };
     if (rgba & 0xFF) == 0 || width_css <= 2.0 || height_css <= 2.0 {
@@ -74,7 +106,6 @@ pub fn draw_fallback_border(
     let thickness = (1.0 / scale.max(1.0)).max(0.5);
     list.ring(Rect::new(0.0, 0.0, width_css, height_css), rgba, thickness, radius);
 }
-
 /// Maps `CursorShape` to a Win32 `IDC_*` standard cursor resource ID (`None` only for CSS `cursor: none`).
 pub fn cursor_resource_id(shape: CursorShape) -> Option<u16> {
     let keyword = match shape {
@@ -101,7 +132,6 @@ pub fn cursor_resource_id(shape: CursorShape) -> Option<u16> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameChromeState {
-    pub dark: bool,
     pub active: bool,
     pub maximized: bool,
     pub titled: bool,
@@ -179,7 +209,6 @@ mod imp {
         fn GetCurrentThreadId() -> u32;
     }
 
-    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const GWLP_WNDPROC: i32 = -4;
@@ -257,6 +286,7 @@ mod imp {
         fallback_cursor: Option<u8>,
         last_chrome: Option<FrameChromeState>,
         shadow_extended: bool,
+        applied: bool,
         rgn_size: Option<(i32, i32, i32, bool)>,
     }
 
@@ -268,6 +298,7 @@ mod imp {
                 fallback_cursor: None,
                 last_chrome: None,
                 shadow_extended: false,
+                applied: false,
                 rgn_size: None,
             })
         };
@@ -351,37 +382,38 @@ mod imp {
         }
     }
 
+    thread_local! {
+        static DWM_CALLS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// How many DWM attributes this thread has set (tests: a plain window has none).
+    #[cfg(test)]
+    pub fn dwm_calls() -> u32 {
+        DWM_CALLS.with(Cell::get)
+    }
+
+    fn set_attribute(hwnd: Hwnd, attribute: u32, value: u32) {
+        DWM_CALLS.with(|c| c.set(c.get() + 1));
+        unsafe { DwmSetWindowAttribute(hwnd, attribute, &value as *const u32 as *const c_void, 4) };
+    }
+
     fn apply_frame_inner(hwnd: Hwnd, state: FrameChromeState) {
         if hwnd.is_null() {
             return;
         }
-        let dark_val: u32 = u32::from(state.dark);
-        unsafe {
-            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_val as *const u32 as *const c_void, 4);
-        }
-
-        let (active_rgba, inactive_rgba, radius) = super::resolve_border_style(state.border, state.dark);
-        let border_rgba = if state.active { active_rgba } else { inactive_rgba };
-
+        // An app that asked for nothing keeps the system's frame: not one call is made. (Once something was applied, a page
+        // that stops asking, a live reload, takes the system's values back.)
+        let applied = HOOK.with(|cell| cell.borrow().applied);
         if is_win11() {
-            let corner_pref: u32 = if state.maximized || radius <= 0.0 {
-                1 // DWMWCP_DONOTROUND
-            } else if radius <= 5.0 {
-                3 // DWMWCP_ROUNDSMALL
-            } else {
-                2 // DWMWCP_ROUND
-            };
-            // Note: DWMWA_BORDER_COLOR takes COLORREF; 0xFFFF_FFFE disables custom border when transparent.
-            let colorref: u32 = if (border_rgba & 0xFF) == 0 {
-                0xFFFF_FFFE
-            } else {
-                super::rgba_to_colorref(border_rgba)
-            };
-            unsafe {
-                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner_pref as *const u32 as *const c_void, 4);
-                DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &colorref as *const u32 as *const c_void, 4);
+            let plan = super::dwm_plan(&state);
+            if plan.is_noop() && !applied {
+                return;
             }
-            if state.titled {
+            let corner = plan.corner.unwrap_or(super::CORNER_DEFAULT);
+            let colorref = plan.border.unwrap_or(super::COLOR_DEFAULT);
+            set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, corner);
+            set_attribute(hwnd, DWMWA_BORDER_COLOR, colorref);
+            if plan.shadow {
                 let need_shadow = HOOK.with(|cell| {
                     let mut st = cell.borrow_mut();
                     let need = !st.shadow_extended;
@@ -398,8 +430,20 @@ mod imp {
                     unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) };
                 }
             }
+            HOOK.with(|cell| cell.borrow_mut().applied = !plan.is_noop());
         } else {
-            // Windows 10 fallback: rounded SetWindowRgn + DrawList 1px border (drawn by draw_fallback_border).
+            // Windows 10: a rounded SetWindowRgn when the app asked for a radius (its border is drawn by draw_fallback_border).
+            let Some(diameter) = super::region_diameter(&state) else {
+                if applied {
+                    HOOK.with(|cell| {
+                        let mut st = cell.borrow_mut();
+                        st.applied = false;
+                        st.rgn_size = None;
+                    });
+                    unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) };
+                }
+                return;
+            };
             let mut rc = [0i32; 4];
             let (rw, rh) = if state.titled && state.fb_w > 0 && state.fb_h > 0 {
                 (state.fb_w, state.fb_h)
@@ -408,14 +452,10 @@ mod imp {
             } else {
                 (state.fb_w, state.fb_h)
             };
-            let diameter = if state.maximized || radius <= 0.0 {
-                0
-            } else {
-                ((radius * state.scale.max(1.0) * 2.0).round() as i32).max(2)
-            };
             let key = (rw, rh, diameter, state.maximized);
             let changed = HOOK.with(|cell| {
                 let mut st = cell.borrow_mut();
+                st.applied = true;
                 if st.rgn_size == Some(key) {
                     false
                 } else {
@@ -438,7 +478,6 @@ mod imp {
             }
         }
     }
-
     pub fn apply_frame(hwnd: Hwnd, state: FrameChromeState) {
         if hwnd.is_null() {
             return;
@@ -458,6 +497,8 @@ mod imp {
     }
 }
 
+#[cfg(all(windows, test))]
+pub use imp::dwm_calls;
 #[cfg(windows)]
 pub use imp::{
     apply_cursor_keyword_now, apply_cursor_shape, apply_frame, find_new_thread_window, install_hook,
@@ -480,34 +521,127 @@ mod tests {
         assert_eq!(rgba_to_colorref(0xFF00_80FF), 0x0080_00FF);
     }
 
+    const GREEN: u32 = 0x1D6B_43FF;
+    const GRAY: u32 = 0xC3CC_C0FF;
+
+    fn state(border: WindowBorder) -> FrameChromeState {
+        FrameChromeState { active: true, fb_w: 800, fb_h: 600, scale: 1.0, border, ..FrameChromeState::default() }
+    }
+
     #[test]
-    fn resolves_froglet_default_and_moss_override_borders() {
-        let (la, li, lr) = resolve_border_style(WindowBorder::default(), false);
-        assert_eq!((la, li, lr), (DEFAULT_LIGHT_ACTIVE_BORDER, DEFAULT_LIGHT_INACTIVE_BORDER, 10.0));
+    fn an_app_that_asks_for_nothing_gets_no_polish() {
+        let plain = WindowBorder::default();
+        for active in [true, false] {
+            for maximized in [true, false] {
+                let st = FrameChromeState { active, maximized, ..state(plain) };
+                // Windows 11: no corner preference, no border attribute, no shadow trick.
+                assert_eq!(dwm_plan(&st), DwmPlan { corner: None, border: None, shadow: false });
+                assert!(dwm_plan(&st).is_noop());
+                // Windows 10: no region, no drawn border.
+                assert_eq!(region_diameter(&st), None);
+                assert_eq!(fallback_border(plain, active, true, maximized), None);
+            }
+        }
+        let mut list = DrawList::default();
+        draw_fallback_border(&mut list, 800.0, 600.0, 1.0, plain, true, false);
+        assert!(list.items.is_empty(), "nothing is drawn around a plain window");
+    }
 
-        let (da, di, dr) = resolve_border_style(WindowBorder::default(), true);
-        assert_eq!((da, di, dr), (DEFAULT_DARK_ACTIVE_BORDER, DEFAULT_DARK_INACTIVE_BORDER, 10.0));
+    #[test]
+    fn each_option_still_works_alone() {
+        // window-border alone: the colour, active and inactive each as asked, the corners the system's.
+        let green = state(WindowBorder { active: Some(GREEN), inactive: None, radius: None });
+        assert_eq!(dwm_plan(&green), DwmPlan { corner: None, border: Some(0x0043_6B1D), shadow: false });
+        let green_off = FrameChromeState { active: false, ..green };
+        assert!(dwm_plan(&green_off).is_noop(), "no inactive colour asked: the system's");
+        // window-border-inactive alone.
+        let gray = WindowBorder { active: None, inactive: Some(GRAY), radius: None };
+        assert_eq!(dwm_plan(&FrameChromeState { active: false, ..state(gray) }).border, Some(rgba_to_colorref(GRAY)));
+        assert_eq!(dwm_plan(&state(gray)).border, None);
+        // A transparent colour is no border.
+        let clear = state(WindowBorder { active: Some(0x1D6B_4300), inactive: None, radius: None });
+        assert_eq!(dwm_plan(&clear).border, Some(COLOR_NONE));
+        // window-radius alone: round, round-small, square; the colour the system's. Win10: the region's diameter.
+        let radius = |r: f32| state(WindowBorder { active: None, inactive: None, radius: Some(r) });
+        assert_eq!(dwm_plan(&radius(10.0)), DwmPlan { corner: Some(CORNER_ROUND), border: None, shadow: false });
+        assert_eq!(dwm_plan(&radius(4.0)).corner, Some(CORNER_ROUND_SMALL));
+        assert_eq!(dwm_plan(&radius(0.0)).corner, Some(CORNER_DO_NOT_ROUND));
+        assert_eq!(region_diameter(&radius(10.0)), Some(20));
+        assert_eq!(region_diameter(&FrameChromeState { scale: 2.0, ..radius(10.0) }), Some(40));
+        assert_eq!(region_diameter(&radius(0.0)), Some(0));
+        // Maximized: square, whatever the radius.
+        assert_eq!(dwm_plan(&FrameChromeState { maximized: true, ..radius(10.0) }).corner, Some(CORNER_DO_NOT_ROUND));
+        assert_eq!(region_diameter(&FrameChromeState { maximized: true, ..radius(10.0) }), Some(0));
+        // A frameless window (a Window Controls Overlay) has the system's shadow, with nothing else set.
+        let frameless = FrameChromeState { titled: true, ..state(WindowBorder::default()) };
+        assert_eq!(dwm_plan(&frameless), DwmPlan { corner: None, border: None, shadow: true });
+    }
 
-        // A page that asks for Froglet's green has it, active and inactive, light and dark.
-        let green = WindowBorder { active: Some(0x1D6B_43FF), inactive: Some(0xC3CC_C0FF), radius: None };
-        assert_eq!(resolve_border_style(green, false), (0x1D6B_43FF, 0xC3CC_C0FF, 10.0));
-        let custom = WindowBorder {
-            active: Some(0x1122_33FF),
-            inactive: Some(0x4455_66FF),
-            radius: Some(12.0),
+    #[test]
+    fn the_project_window_s_options_together() {
+        let border = WindowBorder { active: Some(GREEN), inactive: Some(GRAY), radius: Some(10.0) };
+        let on = FrameChromeState { titled: true, ..state(border) };
+        assert_eq!(dwm_plan(&on), DwmPlan { corner: Some(CORNER_ROUND), border: Some(0x0043_6B1D), shadow: true });
+        let off = FrameChromeState { active: false, ..on };
+        assert_eq!(dwm_plan(&off).border, Some(rgba_to_colorref(GRAY)));
+        // Win10: the drawn 1px border, hidden when maximized.
+        assert_eq!(fallback_border(border, true, true, false), Some((GREEN, 10.0)));
+        assert_eq!(fallback_border(border, false, true, false), Some((GRAY, 10.0)));
+        assert_eq!(fallback_border(border, true, true, true), None);
+        assert_eq!(fallback_border(border, true, false, false), None);
+        let mut list = DrawList::default();
+        draw_fallback_border(&mut list, 800.0, 600.0, 1.0, border, true, false);
+        // (the ring is drawn on Windows 10 only: is_win10_fallback)
+        assert_eq!(list.items.is_empty(), !is_win10_fallback());
+    }
+
+    /// A real window: an app that asks for nothing has no DWM attribute set (its corner preference stays the system's),
+    /// and one that asks for them has them set; asking for nothing again takes them back.
+    #[cfg(windows)]
+    #[test]
+    fn a_real_window_gets_dwm_attributes_only_when_asked() {
+        use std::ffi::c_void;
+        type Hwnd = *mut c_void;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Hwnd, menu: *mut c_void, inst: *mut c_void, param: *mut c_void) -> Hwnd;
+            fn DestroyWindow(hwnd: Hwnd) -> i32;
+        }
+        #[link(name = "dwmapi")]
+        unsafe extern "system" {
+            fn DwmGetWindowAttribute(hwnd: Hwnd, attr: u32, value: *mut c_void, size: u32) -> i32;
+        }
+        let corner_of = |hwnd: Hwnd| {
+            let mut v = u32::MAX;
+            let hr = unsafe { DwmGetWindowAttribute(hwnd, 33, &mut v as *mut u32 as *mut c_void, 4) };
+            assert_eq!(hr, 0, "DwmGetWindowAttribute(corner)");
+            v
         };
-        assert_eq!(resolve_border_style(custom, false), (0x1122_33FF, 0x4455_66FF, 12.0));
-    }
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let hwnd = unsafe {
+            CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0x00CF_0000, 0, 0, 300, 200, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        assert!(!hwnd.is_null());
+        let before = corner_of(hwnd);
+        assert_eq!(before, CORNER_DEFAULT, "a new window has the system's corner preference");
 
-    #[test]
-    fn fallback_border_applies_only_when_win10_and_unmaximized() {
-        let custom = WindowBorder::default();
-        assert_eq!(fallback_border(custom, false, true, false, false), None);
-        assert_eq!(fallback_border(custom, false, true, true, true), None);
-        assert_eq!(fallback_border(custom, false, true, true, false), Some((DEFAULT_LIGHT_ACTIVE_BORDER, 10.0)));
-        assert_eq!(fallback_border(custom, true, false, true, false), Some((DEFAULT_DARK_INACTIVE_BORDER, 10.0)));
+        for active in [true, false, true] {
+            apply_frame(hwnd as _, FrameChromeState { active, ..state(WindowBorder::default()) });
+        }
+        assert_eq!(dwm_calls(), 0, "no ask: not one DWM attribute set");
+        assert_eq!(corner_of(hwnd), CORNER_DEFAULT);
+        if !is_win10_fallback() {
+            let border = WindowBorder { active: Some(GREEN), inactive: Some(GRAY), radius: Some(10.0) };
+            apply_frame(hwnd as _, state(border));
+            assert_eq!(dwm_calls(), 2, "asked: the corner and the border colour set");
+            assert_eq!(corner_of(hwnd), CORNER_ROUND);
+            apply_frame(hwnd as _, FrameChromeState { active: false, ..state(border) });
+            assert_eq!(dwm_calls(), 4, "inactive: the inactive colour");
+            apply_frame(hwnd as _, state(WindowBorder::default()));
+            assert_eq!(dwm_calls(), 6, "no more ask: the system's values given back");
+            assert_eq!(corner_of(hwnd), CORNER_DEFAULT);
+        }        unsafe { DestroyWindow(hwnd) };
     }
-
     #[test]
     fn maps_css_cursor_keywords_to_win32_resources() {
         assert_eq!(cursor_resource_id(CursorShape::Default), Some(32512));

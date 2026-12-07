@@ -3997,7 +3997,6 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             win_polish::apply_frame(
                 main_hwnd,
                 win_polish::FrameChromeState {
-                    dark: theme.dark(),
                     active,
                     maximized,
                     titled,
@@ -4009,7 +4008,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             );
             let logical_w = fb_w as f32 / draw_scale.max(0.01);
             let logical_h = fb_h as f32 / draw_scale.max(0.01);
-            win_polish::draw_fallback_border(&mut list, logical_w, logical_h, draw_scale, view.window_border, theme.dark(), active, maximized);
+            win_polish::draw_fallback_border(&mut list, logical_w, logical_h, draw_scale, view.window_border, active, maximized);
         }
         let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
         if view.frames <= 2 || view.frames == 10 {

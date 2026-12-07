@@ -94,10 +94,16 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   (`LILYFRAME_DIALOG_ANSWER` answers it in tests). The grant restricts that bridge only: the window's native code is
   trusted, with the user's rights.
 - **A window's border** (`--lf-window-border`, `--lf-window-border-inactive`, `--lf-window-radius`, in MOSS
-  `window-border`, `window-border-inactive`, `window-radius` among the tokens): a page that says nothing gets a thin
-  neutral gray (a lighter one when the window is not active) with rounded corners; an app asks for its accent (the
-  project window asks for Froglet's green). Hidden when the window is maximized; DWM on Windows 11, a drawn one on
-  Windows 10.
+  `window-border`, `window-border-inactive`, `window-radius` among the tokens): **by default a window has the system's
+  own frame**, as any native or Tauri app's with nothing configured: the standard title bar, the OS border, the corners
+  and the shadow Windows gives it, no accent line, and not one DWM attribute or region set by FrogLight (a dark title bar
+  is not forced either). A window is frameless only when its manifest asks (`display_override:
+  ["window-controls-overlay"]`). The border is an option: an app that gives `window-border` (active) and/or
+  `window-border-inactive` has that colour, 1px, in that state (the system's colour for a state it gave none for), one
+  that gives `window-radius` has those corners (0 for square); each key works alone and the others stay the system's.
+  The project window asks for all three, Froglet's green and a muted gray. Hidden when the window is maximized; DWM
+  on Windows 11, a drawn one on Windows 10 (a region for the radius). A page that stops asking (a reload) gets the
+  system's values back. Tests: `win_polish.rs` (no ask, no polish, in the plan and on a real window; each option).
 - **Typing into a field**: a Froglet page's `onInput` hears it (an `input` event with the field's whole value).
 - **Network**: by default the page's scripts reach only its own site. The project's `froglet.fletproj` asks for more with
   `capability net <origin>…` lines (the bridge's capabilities: `native/lilyframe-jsbridge/src/caps.rs`), granted once

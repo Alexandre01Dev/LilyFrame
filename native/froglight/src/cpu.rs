@@ -2048,7 +2048,6 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         crate::win_polish::apply_frame(
             hwnd,
             crate::win_polish::FrameChromeState {
-                dark: theme.dark(),
                 active: active_win,
                 maximized: maximized_win,
                 titled,
@@ -2064,7 +2063,6 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
             frame.h as f32 / scale.max(0.01),
             scale,
             view.window_border,
-            theme.dark(),
             active_win,
             maximized_win,
         );
