@@ -169,6 +169,20 @@ impl ProjectAccess {
 
 }
 
+/// A dialog answered without a person (`LILYFRAME_DIALOG_ANSWER`, as the page dialogs: tests, headless checks): the first path
+/// it lists, or none (empty: cancelled). None when the variable is not set: the system's dialog is shown.
+fn scripted_dialog() -> Option<Option<PathBuf>> {
+    let answer = std::env::var_os("LILYFRAME_DIALOG_ANSWER")?;
+    Some(std::env::split_paths(&answer).find(|p| !p.as_os_str().is_empty()))
+}
+
+fn choose(options: &crate::desktop::OpenOptions) -> Option<PathBuf> {
+    match scripted_dialog() {
+        Some(answer) => answer,
+        None => crate::desktop::open_dialog(options).and_then(|paths| paths.into_iter().next()),
+    }
+}
+
 /// Whether `text` is a safe extension or IDE id: lowercase ASCII letters, digits and `-`.
 fn is_safe_id(text: &str) -> bool {
     !text.is_empty()
@@ -382,10 +396,7 @@ pub fn operate(access: &mut ProjectAccess, verb: &str, argument: &str) -> Result
                     button: Some("Select folder".to_owned()),
                     default_path,
                 };
-                crate::desktop::open_dialog(&options)
-                    .and_then(|paths| paths.into_iter().next())
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
+                choose(&options).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
             }
             "pick-extension" => {
                 let options = crate::desktop::OpenOptions {
@@ -396,10 +407,7 @@ pub fn operate(access: &mut ProjectAccess, verb: &str, argument: &str) -> Result
                     button: Some("Select".to_owned()),
                     default_path: None,
                 };
-                let chosen = crate::desktop::open_dialog(&options)
-                    .and_then(|paths| paths.into_iter().next())
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let chosen = choose(&options).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                 if !chosen.is_empty() && chosen.to_ascii_lowercase().ends_with(".frogpkg") && !access.picked.contains(&chosen) {
                     access.picked.push(chosen.clone());
                 }

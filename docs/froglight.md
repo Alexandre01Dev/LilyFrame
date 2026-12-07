@@ -83,13 +83,22 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   for the window's life, carried to the windows it opens and kept for the app's next starts; `user` adds the user's own folder (`$HOME`,
   `%USERPROFILE%` on Windows), as desktop VS Code reads every folder its user can. Neither reaches past the rules
   below (LilyFrame's own folders, what runs at the next start).
-- **frog's project window** (`--grant project`, an app's only, by name only): with `--app --grant
-  froglet-native,project`, the page's Froglet logic may have the frog given by `--project-frog <absolute path>` run a
-  fixed list of its commands (`config schema`, `config list --json`, `config apply --json`, `new --from-json --json`),
-  for `--project-mode new|config`, in `--project-dir <folder>` (`--project-folder`, `--project-name`,
-  `--project-result <file>`: what `frog new --gui` / `frog config --gui` pass; lilyframe-host's
-  `froglet/project.rs`). The grant restricts that bridge only: the window's native code is trusted, with the user's
-  rights.
+- **frog's project window** (`--grant project`, an app's only, by name only; the user answered Q25 yes on 2026-12-07):
+  with `--app --grant froglet-native,project`, the page's Froglet logic may have the frog given by `--project-frog
+  <absolute path>` run a fixed list of its commands, for `--project-mode new|config|browse`, in `--project-dir
+  <folder>` (`--project-folder`, `--project-name`, `--project-root <project>` for the library `add`,
+  `--project-result <file>`: what `frog new --gui`, `frog config --gui` and `frog install --gui` pass; lilyframe-host's
+  `froglet/project.rs` holds the whole list: the settings, the catalogue, the extension store, the registry's search and
+  info, `frog add`). Refused without the grant, without `--app`, without the frog, for another program, for a verb or
+  an argument off the list; an extension comes from the registry or a file the user chose in the dialog
+  (`LILYFRAME_DIALOG_ANSWER` answers it in tests). The grant restricts that bridge only: the window's native code is
+  trusted, with the user's rights.
+- **A window's border** (`--lf-window-border`, `--lf-window-border-inactive`, `--lf-window-radius`, in MOSS
+  `window-border`, `window-border-inactive`, `window-radius` among the tokens): a page that says nothing gets a thin
+  neutral gray (a lighter one when the window is not active) with rounded corners; an app asks for its accent (the
+  project window asks for Froglet's green). Hidden when the window is maximized; DWM on Windows 11, a drawn one on
+  Windows 10.
+- **Typing into a field**: a Froglet page's `onInput` hears it (an `input` event with the field's whole value).
 - **Network**: by default the page's scripts reach only its own site. The project's `froglet.fletproj` asks for more with
   `capability net <origin>…` lines (the bridge's capabilities: `native/lilyframe-jsbridge/src/caps.rs`), granted once
   approved, and `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins),
