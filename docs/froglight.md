@@ -89,10 +89,17 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   <folder>` (`--project-folder`, `--project-name`, `--project-root <project>` for the library `add`,
   `--project-result <file>`: what `frog new --gui`, `frog config --gui` and `frog install --gui` pass; lilyframe-host's
   `froglet/project.rs` holds the whole list: the settings, the catalogue, the extension store, the registry's search and
-  info, `frog add`). Refused without the grant, without `--app`, without the frog, for another program, for a verb or
-  an argument off the list; an extension comes from the registry or a file the user chose in the dialog
-  (`LILYFRAME_DIALOG_ANSWER` answers it in tests). The grant restricts that bridge only: the window's native code is
-  trusted, with the user's rights.
+  info, `frog add`). Refused without the grant, without `--app`, without the frog (on Windows a file named `frog.exe`
+  only), for another program, for a verb or an argument off the list. A creation runs `frog new --from-json --json
+  --base-dir <dir> [folder]`, `<dir>` the launcher's `--project-dir` or a folder chosen in the folder dialog (the page's
+  `location` only picks between them, any other is refused, and neither it nor `trustGenerator` reaches frog). An
+  extension is installed from a registry release `owner.name@1.2.3` or a file the user chose in the file dialog, and
+  updated one at a time, each with the integrity `inspect` (or `update --check`) showed, as `--expect-integrity`
+  (`LILYFRAME_DIALOG_ANSWER` answers the dialogs in tests). A run is bounded: input 64 KiB, output 4 MiB each of
+  standard output and error (the page's budget is charged by the answer's length), 120 s (then frog and what it
+  started are stopped), 1.5 s of waiting for the output of a frog that has exited (an IDE it started may keep the
+  pipes), a result file of 8 MiB. The grant restricts that bridge only: the window's native code is trusted, with the
+  user's rights.
 - **A window's border** (`--lf-window-border`, `--lf-window-border-inactive`, `--lf-window-radius`, in MOSS
   `window-border`, `window-border-inactive`, `window-radius` among the tokens): **by default a window has the system's
   own frame**, as any native or Tauri app's with nothing configured: the standard title bar, the OS border, the corners
