@@ -117,7 +117,7 @@ fun jsTrim(text: String): String {
 }
 
 /// What follows the last `/` of `text`, all of it when it has none (`text.split('/').pop()`).
-fun afterLastSlash(text: String): String {
+export fun afterLastSlash(text: String): String {
     var at = text.indexOf("/");
     var last = -1;
     while (at >= 0) {
@@ -136,7 +136,7 @@ fun nonSpaceEnd(text: String, from: Int): Int {
 
 /// A command up to its first option: what comes before the first whitespace followed by `-` or `--` and a `\w`
 /// character (`command.split(/\s--?\w/)[0]`), the whole command when it has none.
-fun headOf(command: String): String {
+export fun headOf(command: String): String {
     for (i in 0..command.length) {
         if (spaceAt(command, i) && charAt(command, i + 1) == "-") {
             if (wordAt(command, i + 2) || (charAt(command, i + 2) == "-" && wordAt(command, i + 3))) {

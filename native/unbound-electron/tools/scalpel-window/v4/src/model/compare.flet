@@ -1,0 +1,130 @@
+/// Two trees side by side, for Scalpel v4's model (tools/scalpel-ui.cjs's `compareView`): the groups, the roles and the
+/// categories of the first against the second's, in MB, with the difference (the second less the first), and what each
+/// takes of the machine beyond memory. Pure: two samples in, the view's records out.
+import model.sample.{Sample, SampleProcess, Category};
+import model.tree_model.{Summary, RoleSummary};
+import model.view.{CmpRow, CmpHardware, CompareView};
+include model.tree_model as tt;
+include model.hardware as hw;
+include i18n.i18n as i18n;
+
+fun noVars(): Map<String, String> {
+    const none: Map<String, String> = {};
+    return none;
+}
+
+fun tr(dict: Map<String, String>, text: String): String { return i18n.tr(dict, text, noVars()); }
+
+fun row(label: String, x: Float, y: Float, key: String?, group: String?): CmpRow {
+    var pct: Float? = null;
+    if (x >= 0.5) { pct = (y - x) / x * 100.0; }
+    return CmpRow(key: key, label: label, a: x, b: y, delta: y - x, pct: pct, group: group);
+}
+
+fun orderByMax(rows: List<CmpRow>): List<CmpRow> {
+    var order: List<Int> = [];
+    for (i in 0..rows.length) { order.add(i); }
+    order.sort(fun(p: Int, q: Int): Int {
+        var x = rows[p].a;
+        if (rows[p].b > x) { x = rows[p].b; }
+        var y = rows[q].a;
+        if (rows[q].b > y) { y = rows[q].b; }
+        if (x != y) {
+            if (x > y) { return -1; }
+            return 1;
+        }
+        return p - q;
+    });
+    var out: List<CmpRow> = [];
+    for (k in order) { out.add(rows[k]); }
+    return out;
+}
+
+/// A sample's dirty bytes by category, in MB, the categories in the order they were met.
+fun categoriesOf(sample: Sample, names: List<String>): Map<String, Float> {
+    var bytes: Map<String, Int> = {};
+    for (p in sample.processes) {
+        for (c in p.categories) {
+            if (c.dirty > 0) {
+                if (!names.contains(c.category)) { names.add(c.category); }
+                bytes[c.category] = bytes.get(c.category, 0) + c.dirty;
+            }
+        }
+    }
+    var out: Map<String, Float> = {};
+    for (name in names) { out[name] = tt.MB(Float(bytes.get(name, 0))); }
+    return out;
+}
+
+fun roleFootprint(r: Summary, role: String): Float {
+    for (x in r.roles) {
+        if (x.role == role) { return x.footprint; }
+    }
+    return 0.0;
+}
+
+fun groupLabel(key: String, dict: Map<String, String>): String {
+    for (g in tt.GROUPS()) {
+        if (g.key == key) { return tr(dict, g.label); }
+    }
+    return "";
+}
+
+/// The comparison of two samples (`a` and `b`, the trees named `aName` and `bName`); loading, with `waiting` said, until
+/// both are there.
+export fun compareView(aName: String, bName: String, a: Sample?, b: Sample?, waiting: String, dict: Map<String, String>): CompareView {
+    const noRows: List<CmpRow> = [];
+    const noHardware: List<CmpHardware> = [];
+    if (a == null || b == null) {
+        return CompareView(loading: true, waiting: waiting, names: [aName, bName], processes: [0, 0], rows: noRows, roles: noRows,
+            total: null, categories: noRows, hardware: noHardware);
+    }
+    const sa: Sample = a;
+    const sb: Sample = b;
+    const ra = tt.summarize(sa);
+    const rb = tt.summarize(sb);
+    var rows: List<CmpRow> = [];
+    for (g in tt.GROUPS()) {
+        const x = ra.groups.get(g.key, 0.0);
+        const y = rb.groups.get(g.key, 0.0);
+        if (x >= 0.5 || y >= 0.5) { rows.add(row(tr(dict, g.label), x, y, g.key, null)); }
+    }
+    var names: List<String> = [];
+    for (r in ra.roles) { names.add(r.role); }
+    for (r in rb.roles) {
+        if (!names.contains(r.role)) { names.add(r.role); }
+    }
+    var roles: List<CmpRow> = [];
+    for (name in names) { roles.add(row(name, roleFootprint(ra, name), roleFootprint(rb, name), null, null)); }
+    var cats: List<String> = [];
+    const ca = categoriesOf(sa, cats);
+    const cb = categoriesOf(sb, cats);
+    var categories: List<CmpRow> = [];
+    for (c in cats) {
+        const x = ca.get(c, 0.0);
+        const y = cb.get(c, 0.0);
+        if (x >= 0.5 || y >= 0.5) {
+            const key = tt.groupOf(c);
+            categories.add(row(tt.nameOf(c), x, y, key, groupLabel(key, dict)));
+        }
+    }
+    var hardware: List<CmpHardware> = [];
+    for (m in hw.MEASURES()) {
+        if (m.key != "memory") {
+            const x = tt.totalOf(sa, m.key);
+            const y = tt.totalOf(sb, m.key);
+            const mx = tt.measuredIn(sa, m.key);
+            const my = tt.measuredIn(sb, m.key);
+            var aText = "–";
+            if (mx) { aText = tt.withUnit(m.key, x); }
+            var bText = "–";
+            if (my) { bText = tt.withUnit(m.key, y); }
+            var ratio: Float? = null;
+            if (mx && my && x > 0.0) { ratio = y / x; }
+            hardware.add(CmpHardware(key: m.key, label: tr(dict, m.label), about: tr(dict, m.about), aText: aText, bText: bText, ratio: ratio));
+        }
+    }
+    return CompareView(loading: false, waiting: "", names: [aName, bName], processes: [ra.processes, rb.processes], rows: rows,
+        roles: orderByMax(roles), total: row(tr(dict, "total"), ra.footprint, rb.footprint, null, null),
+        categories: orderByMax(categories), hardware: hardware);
+}

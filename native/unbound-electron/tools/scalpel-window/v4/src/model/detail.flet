@@ -1,0 +1,841 @@
+/// A tree's detail screens, for Scalpel v4's model (tools/scalpel-ui.cjs): one process (`processView`: its footprint
+/// by group and category, what it takes of the machine beyond memory, its V8 heaps), the heaps of every isolate
+/// (`heapsView`) and the frames of the FrogLight windows (`framesView`, `windowOf`). Pure: a sample, its history and the
+/// mark in, the view's records out, its words in the language of `dict`. Same names, same text as v1.
+import model.sample.{Sample, SampleProcess, Category, HeapStats, HeapSpace, WindowStats, WindowInterval, WindowGpu, WindowProcess, WindowJs, World, WorldHeap, WorldCode, SlowFrame, Percentiles, Stages, WindowSize};
+import model.hardware.{Hardware, Totals};
+import model.history.{History, Point, PidPoint, FramePoint};
+import model.view.{Spark, Group, Trend, Tile, Gauge, GaugeSegment, ColumnAbout, CategoryRow, SpaceRow, IsolateRow, ProcessView, HeapsView, StageSlice, FrameLine, FrameTable, WorldLine, WindowView, FramesView};
+include model.tree_model as tt;
+include model.hardware as hw;
+include model.history as sh;
+include i18n.i18n as i18n;
+import model.figures.{mb1, pct};
+
+// ---- Words. ----
+
+fun noVars(): Map<String, String> {
+    const none: Map<String, String> = {};
+    return none;
+}
+
+fun tr(dict: Map<String, String>, text: String): String { return i18n.tr(dict, text, noVars()); }
+
+fun tr1(dict: Map<String, String>, text: String, name: String, value: String): String {
+    var vars: Map<String, String> = {};
+    vars[name] = value;
+    return i18n.tr(dict, text, vars);
+}
+
+fun tr2(dict: Map<String, String>, text: String, a: String, av: String, b: String, bv: String): String {
+    var vars: Map<String, String> = {};
+    vars[a] = av;
+    vars[b] = bv;
+    return i18n.tr(dict, text, vars);
+}
+
+/// "1 frame" or "{n} frames", the number filled.
+fun trn(dict: Map<String, String>, n: Int, one: String, many: String): String {
+    if (n == 1) { return tr1(dict, one, "n", str(n)); }
+    return tr1(dict, many, "n", str(n));
+}
+
+/// What the heaps screen says when no isolate wrote its heap.
+export fun HEAPS_HINT(): String {
+    return "No V8 heaps: they are written by the isolates of an app started with UNBOUND_ELECTRON_HEAP_STATS=<folder> (scalpel --case sets it; Electron does not write them).";
+}
+
+/// What the frames screen says when no FrogLight window wrote its file.
+export fun FRAMES_HINT(): String {
+    return "No FrogLight window says how it draws: a FrogLight window writes <pid>-window.json every two seconds when it is started with FROGLIGHT_STATS=<folder> (unbound-electron gives it the folder of UNBOUND_ELECTRON_HEAP_STATS, which scalpel --case sets).";
+}
+
+/// Each text's rank in ordinal order (JavaScript's < on Strings), equal texts the same rank.
+fun ranks(texts: List<String>): List<Int> {
+    const set = SortedSet<String>();
+    for (t in texts) { set.add(t); }
+    var rankOf: Map<String, Int> = {};
+    var r = 0;
+    for (t in set) {
+        rankOf[t] = r;
+        r += 1;
+    }
+    var out: List<Int> = [];
+    for (t in texts) { out.add(rankOf[t]); }
+    return out;
+}
+
+fun joined(parts: List<String>, by: String): String {
+    var out = "";
+    for (i in 0..parts.length) {
+        if (i > 0) { out = out + by; }
+        out = out + parts[i];
+    }
+    return out;
+}
+
+fun lastPart(text: String): String {
+    var last = -1;
+    var at = text.indexOf("/");
+    while (at >= 0) {
+        last = at;
+        const next = text.substring(at + 1, text.length - at - 1).indexOf("/");
+        if (next < 0) {
+            at = -1;
+        } else {
+            at = at + 1 + next;
+        }
+    }
+    return text.substring(last + 1, text.length - last - 1);
+}
+
+// ---- Heaps. ----
+
+/// A V8 space as its name reads best: 'old_space' is 'old', 'new_large_object_space' 'new large'.
+export fun spaceName(name: String): String {
+    var s = name;
+    if (s.endsWith("_space")) { s = s.substring(0, s.length - 6); }
+    if (s == "new_large_object") { s = "new large"; }
+    return s.replace("_", " ");
+}
+
+fun isolateName(h: HeapStats, dict: Map<String, String>): String {
+    var what = "isolate";
+    if (h.what != null) {
+        const w: String = h.what ?? "";
+        if (w != "") { what = w; }
+    }
+    const name = lastPart(what);
+    const thread = h.thread ?? 0;
+    if (thread != 0) { return tr2(dict, "{name} (thread {n})", "name", name, "n", str(thread)); }
+    return name;
+}
+
+/// The role of each pid of a sample (its processes').
+fun roleOfPid(sample: Sample): Map<Int, String> {
+    var out: Map<Int, String> = {};
+    for (p in sample.processes) { out[p.pid] = p.role; }
+    return out;
+}
+
+/// The isolates of `heaps`, each with its spaces that hold some memory, the biggest first.
+export fun isolatesOf(heaps: List<HeapStats>, roles: Map<Int, String>, dict: Map<String, String>): List<IsolateRow> {
+    var out: List<IsolateRow> = [];
+    for (h in heaps) {
+        var role = tr(dict, "process");
+        if (roles.containsKey(h.pid)) { role = roles[h.pid]; }
+        var spaces: List<HeapSpace> = [];
+        for (sp in h.spaces) {
+            if (sp.physical > 0) { spaces.add(sp); }
+        }
+        var order: List<Int> = [];
+        for (i in 0..spaces.length) { order.add(i); }
+        order.sort(fun(a: Int, b: Int): Int {
+            if (spaces[a].physical != spaces[b].physical) {
+                if (spaces[a].physical > spaces[b].physical) { return -1; }
+                return 1;
+            }
+            return a - b;
+        });
+        var rows: List<SpaceRow> = [];
+        for (k in order) {
+            rows.add(SpaceRow(name: spaceName(spaces[k].name), physical: tt.MB(Float(spaces[k].physical)), used: tt.MB(Float(spaces[k].used))));
+        }
+        out.add(IsolateRow(who: role + " " + str(h.pid), name: isolateName(h, dict), physical: tt.MB(Float(h.heap.physical)),
+            used: tt.MB(Float(h.heap.used)), spaces: rows));
+    }
+    return out;
+}
+
+/// The heaps screen: every isolate of the sample, or what says why there is none.
+export fun heapsView(sample: Sample?, sel: Int, dict: Map<String, String>): HeapsView {
+    const none: List<IsolateRow> = [];
+    if (sample == null) { return HeapsView(isolates: none, hint: tr(dict, HEAPS_HINT()), sel: sel); }
+    const known: Sample = sample;
+    const rows = isolatesOf(known.heaps, roleOfPid(known), dict);
+    var hint: String? = null;
+    if (known.heaps.length == 0) { hint = tr(dict, HEAPS_HINT()); }
+    return HeapsView(isolates: rows, hint: hint, sel: sel);
+}
+
+// ---- A process. ----
+
+/// What the columns of a process's categories are, in words.
+fun CATEGORY_ABOUT(): List<List<String>> {
+    return [
+        ["dirty", "pages it wrote: only it holds them, so they are its footprint (with the compressed and swapped ones). The number that matters."],
+        ["clean", "pages read from a file (code, mapped files) and left as they were: the system can drop them and read them again, so they cost nothing."],
+        ["reclaimable", "pages it marked purgeable: the system may take them back when memory runs short."],
+        ["regions", "how many separate memory ranges of that kind it has mapped: a count, not a size."]
+    ];
+}
+
+export fun columnsOf(dict: Map<String, String>): List<ColumnAbout> {
+    var out: List<ColumnAbout> = [];
+    for (pair in CATEGORY_ABOUT()) { out.add(ColumnAbout(key: pair[0], name: tr(dict, pair[0]), about: tr(dict, pair[1]))); }
+    return out;
+}
+
+/// What each line of a process's hardware is, in words.
+fun hardwareAbout(key: String): String {
+    if (key == "cpu") { return "How busy it kept the CPU over the last second: 100% is one core fully busy, so it can pass 100%. Performance and efficiency cores are the two kinds of core of Apple silicon. So far: its CPU time since it started."; }
+    if (key == "threads") { return "Running: on a core at that instant. Wakeups: times per second something (a timer, an event) woke the CPU for it; many keep the CPU from resting. IPC: instructions done per CPU cycle, higher is more work for the same time."; }
+    if (key == "gpu") { return "The share of the GPU's time spent on its work over the last second. So far: its GPU time since it started."; }
+    if (key == "vram") { return "Memory it holds for the GPU: textures, buffers, surfaces. On Apple silicon it is the same RAM, already counted in its footprint."; }
+    if (key == "energy") { return "The power its CPU work drew over the last second, as macOS estimates it; the GPU and the screen are not in it. So far: joules since it started."; }
+    if (key == "disk") { return "Real storage work: bytes read from and written to the disk, per second and since it started. Reads the cache answered are not in it."; }
+    if (key == "network") { return "Bytes received and sent on its sockets that are open now, per second and in all; closed sockets are no longer counted."; }
+    if (key == "neural") { return "Memory it holds on the Neural Engine, Apple silicon's machine-learning unit."; }
+    return "";
+}
+
+fun gpuBytesOf(p: SampleProcess): Int {
+    var bytes = 0;
+    for (c in p.categories) {
+        if (c.dirty > 0 && hw.isVram(c.category)) { bytes += c.dirty; }
+    }
+    return bytes;
+}
+
+fun ceilOf(v: Float): Int {
+    var c = Int(v);
+    if (Float(c) < v - 0.000000001) { c += 1; }
+    return c;
+}
+
+fun clampF(v: Float, lo: Float, hi: Float): Float {
+    if (v < lo) { return lo; }
+    if (v > hi) { return hi; }
+    return v;
+}
+
+fun segment(part: String, share: Float): GaugeSegment { return GaugeSegment(part: part, share: share); }
+
+/// How full a process's line is, as a gauge: its segments' shares and what the whole is. CPU: of one core, or of as many
+/// as it keeps busy, each kind of core a segment; threads: the running ones; GPU: of its time; GPU memory: of its
+/// footprint; energy, disk and network: of the whole tree's.
+fun gaugeOf(key: String, p: SampleProcess, h: Hardware, sample: Sample, dict: Map<String, String>): Gauge? {
+    if (key == "cpu") {
+        const cpu = h.cpu ?? 0.0;
+        var cores = ceilOf(cpu);
+        if (cores < 1) { cores = 1; }
+        var segments: List<GaugeSegment> = [];
+        if (h.cpuP != null) {
+            const perf = h.cpuP ?? 0.0;
+            var efficiency = cpu - perf;
+            if (efficiency < 0.0) { efficiency = 0.0; }
+            segments.add(segment("performance", perf / Float(cores)));
+            segments.add(segment("efficiency", efficiency / Float(cores)));
+        } else {
+            segments.add(segment("all", cpu / Float(cores)));
+        }
+        var whole = tr(dict, "of one core");
+        if (cores != 1) { whole = tr1(dict, "of {n} cores", "n", str(cores)); }
+        return Gauge(segments: segments, whole: whole);
+    }
+    if (key == "threads") {
+        const threads = h.threads ?? 0;
+        if (threads == 0) { return null; }
+        const running = h.running ?? 0;
+        return Gauge(segments: [segment("running", Float(running) / Float(threads))], whole: tr(dict, "running"));
+    }
+    if (key == "gpu") { return Gauge(segments: [segment("all", clampF(h.gpu, 0.0, 1.0))], whole: tr(dict, "of the GPU's time")); }
+    if (key == "vram") {
+        if (p.footprint == 0) { return null; }
+        return Gauge(segments: [segment("all", Float(gpuBytesOf(p)) / Float(p.footprint))], whole: tr(dict, "of its footprint"));
+    }
+    if (key == "energy" || key == "disk" || key == "network") {
+        if (sample.processes.length < 2) { return null; }
+        const v = tt.valueOf(key, p);
+        if (v == null) { return null; }
+        const total = tt.totalOf(sample, key);
+        var share = 0.0;
+        if (total != 0.0) { share = (v ?? 0.0) / total; }
+        return Gauge(segments: [segment("all", share)], whole: tr(dict, "of the tree's"));
+    }
+    return null;
+}
+
+fun seriesOf(history: History, pid: Int, key: String): List<Float?> {
+    var out: List<Float?> = [];
+    for (h in sh.points(history)) {
+        var v: Float? = null;
+        for (x in h.byPid) {
+            if (x.pid == pid) { v = x.values.get(key); }
+        }
+        out.add(v);
+    }
+    return out;
+}
+
+fun tile(dict: Map<String, String>, key: String, label: String, value: String, details: List<String>, text: Bool): Tile {
+    var kept: List<String> = [];
+    for (d in details) {
+        if (d != "") { kept.add(d); }
+    }
+    return Tile(key: key, label: tr(dict, label), value: value, details: kept, about: "", idle: false, gauge: null, spark: null);
+}
+
+fun soFar(dict: Map<String, String>, seconds: Float): String { return tr1(dict, "{s} s so far", "s", seconds.toFixed(1)); }
+
+/// What a process takes of the machine beyond memory, a line each (v1's hardwareLines with their gauges and graphs):
+/// its CPU, threads, GPU, GPU memory, energy, disk, network and Neural Engine where the system says them.
+export fun hardwareTiles(p: SampleProcess, sample: Sample, history: History, dict: Map<String, String>): List<Tile> {
+    var lines: List<Tile> = [];
+    const vramText = hw.bytesText(Float(gpuBytesOf(p)));
+    const vram = tile(dict, "vram", "GPU memory", vramText, [tr(dict, "footprint's GPU categories")], false);
+    const known = p.hardware;
+    if (known == null) {
+        lines.add(vram);
+    } else {
+        const h: Hardware = known;
+        if (h.cpu != null) {
+            var details: List<String> = [];
+            const cpu = h.cpu ?? 0.0;
+            if (h.cpuP != null) {
+                const perf = h.cpuP ?? 0.0;
+                var efficiency = cpu - perf;
+                if (efficiency < 0.0) { efficiency = 0.0; }
+                details.add(tr2(dict, "performance cores {p}, efficiency cores {e}", "p", hw.format("cpu", perf), "e", hw.format("cpu", efficiency)));
+            }
+            if (h.totals.cpu != null) { details.add(soFar(dict, h.totals.cpu ?? 0.0)); }
+            lines.add(tile(dict, "cpu", "CPU", hw.format("cpu", cpu), details, false));
+        }
+        if (h.threads != null) {
+            const threads = h.threads ?? 0;
+            var details: List<String> = [];
+            if (h.running != null) { details.add(tr1(dict, "{n} running", "n", str(h.running ?? 0))); }
+            if (h.wakeups != null) { details.add(tr1(dict, "{n} wakeups/s", "n", str(hw.jsRound(h.wakeups ?? 0.0)))); }
+            if (h.ipc != null && (h.ipc ?? 0.0) != 0.0) { details.add(tr1(dict, "IPC {ipc} (instructions per cycle)", "ipc", (h.ipc ?? 0.0).toFixed(2))); }
+            lines.add(tile(dict, "threads", "Threads", str(threads), details, false));
+        }
+        lines.add(tile(dict, "gpu", "GPU", hw.format("gpu", h.gpu), [soFar(dict, h.totals.gpu)], false));
+        lines.add(vram);
+        if (h.energy != null) {
+            var details: List<String> = [tr(dict, "its CPU's")];
+            if (h.energyP != null) { details.add(tr1(dict, "{w} on the performance cores", "w", hw.format("energy", h.energyP))); }
+            if (h.totals.energy != null) { details.add(tr1(dict, "{j} J so far", "j", (h.totals.energy ?? 0.0).toFixed(1))); }
+            lines.add(tile(dict, "energy", "Energy", hw.format("energy", h.energy), details, false));
+        }
+        if (h.diskRead != null) {
+            const read = h.diskRead ?? 0.0;
+            const written = h.diskWrite ?? 0.0;
+            var details: List<String> = [tr2(dict, "read {read}, written {written}", "read", hw.perSecond(read), "written", hw.perSecond(written))];
+            details.add(tr2(dict, "{read} read, {written} written so far", "read", hw.bytesText(Float(h.totals.diskRead ?? 0)), "written", hw.bytesText(Float(h.totals.diskWrite ?? 0))));
+            lines.add(tile(dict, "disk", "Disk", hw.perSecond(read + written), details, false));
+        }
+        var net: List<String> = [tr2(dict, "in {in}, out {out}", "in", hw.perSecond(h.netIn), "out", hw.perSecond(h.netOut))];
+        net.add(tr2(dict, "{in} in, {out} out on its open sockets", "in", hw.bytesText(Float(h.totals.netIn)), "out", hw.bytesText(Float(h.totals.netOut))));
+        lines.add(tile(dict, "network", "Network", hw.perSecond(h.netIn + h.netOut), net, false));
+        if (h.neural != null && (h.neural ?? 0) != 0) {
+            lines.add(tile(dict, "neural", "Neural Engine", hw.bytesText(Float(h.neural ?? 0)), [tr(dict, "of its memory")], false));
+        }
+    }
+    var out: List<Tile> = [];
+    for (l in lines) {
+        const key = l.key;
+        var gauge: Gauge? = null;
+        if (known != null && key != "neural") { gauge = gaugeOf(key, p, known, sample, dict); }
+        var spark: Spark? = null;
+        var idle = false;
+        if (tt.MEASURE_KEYS().contains(key)) {
+            spark = tt.sparkOf(key, seriesOf(history, p.pid, key));
+            if (key != "threads") {
+                const v = tt.valueOf(key, p);
+                idle = v == null || (v ?? 0.0) == 0.0;
+            }
+        }
+        out.add(l with { about: tr(dict, hardwareAbout(key)), gauge: gauge, spark: spark, idle: idle });
+    }
+    return out;
+}
+
+/// A process's screen from the sample (`gone` when it is not in it): its footprint by group, its categories biggest
+/// first (against the mark's when there is one), its hardware, its isolates' heaps and its graph.
+export fun processView(sample: Sample?, history: History, mark: Sample?, pid: Int, sel: Int, explain: Bool, froglight: String, dict: Map<String, String>): ProcessView {
+    const noGroups: List<Group> = [];
+    const noRows: List<CategoryRow> = [];
+    const noHeaps: List<IsolateRow> = [];
+    const noTiles: List<Tile> = [];
+    const columns = columnsOf(dict);
+    const gone = ProcessView(pid: pid, gone: true, role: "", label: "", footprint: 0.0, groups: noGroups, marked: false,
+        rows: noRows, heaps: noHeaps, trend: null, note: null, hardware: noTiles, columns: columns, explain: explain);
+    if (sample == null) { return gone; }
+    const all: Sample = sample;
+    var found: SampleProcess? = null;
+    for (x in all.processes) {
+        if (x.pid == pid) { found = x; }
+    }
+    if (found == null) { return gone; }
+    const p: SampleProcess = found;
+    var was: Map<String, Int> = {};
+    var marked = false;
+    if (mark != null) {
+        const before: Sample = mark;
+        for (x in before.processes) {
+            if (x.pid == pid) {
+                marked = true;
+                for (c in x.categories) { was[c.category] = c.dirty; }
+            }
+        }
+    }
+    var names: List<String> = [];
+    for (c in p.categories) { names.add(c.category); }
+    const rank = ranks(names);
+    var order: List<Int> = [];
+    for (i in 0..p.categories.length) { order.add(i); }
+    order.sort(fun(a: Int, b: Int): Int {
+        const x = p.categories[a];
+        const y = p.categories[b];
+        if (x.dirty != y.dirty) {
+            if (x.dirty > y.dirty) { return -1; }
+            return 1;
+        }
+        if (x.clean != y.clean) {
+            if (x.clean > y.clean) { return -1; }
+            return 1;
+        }
+        if (rank[a] != rank[b]) { return rank[a] - rank[b]; }
+        return a - b;
+    });
+    var rows: List<CategoryRow> = [];
+    for (i in 0..order.length) {
+        const c = p.categories[order[i]];
+        const group = tt.groupOf(c.category);
+        var share = 0.0;
+        if (p.footprint != 0) { share = Float(c.dirty) / Float(p.footprint); }
+        var delta: Float? = null;
+        if (marked) { delta = tt.MB(Float(c.dirty - was.get(c.category, 0))); }
+        var groupLabel = group;
+        for (g in tt.GROUPS()) {
+            if (g.key == group) { groupLabel = tr(dict, g.label); }
+        }
+        rows.add(CategoryRow(category: c.category, name: tt.nameOf(c.category), group: group, groupLabel: groupLabel,
+            dirty: tt.MB(Float(c.dirty)), share: share, clean: tt.MB(Float(c.clean)), regions: c.regions, delta: delta,
+            selected: i == sel));
+    }
+    var groups: List<Group> = [];
+    for (g in tt.GROUPS()) {
+        const bytes = p.groups.get(g.key, 0);
+        if (bytes > 0) {
+            var share = 0.0;
+            if (p.footprint != 0) { share = Float(bytes) / Float(p.footprint); }
+            groups.add(Group(key: g.key, label: tr(dict, g.label), mb: tt.MB(Float(bytes)), share: share));
+        }
+    }
+    var gorder: List<Int> = [];
+    for (i in 0..groups.length) { gorder.add(i); }
+    gorder.sort(fun(a: Int, b: Int): Int {
+        if (groups[a].mb != groups[b].mb) {
+            if (groups[a].mb > groups[b].mb) { return -1; }
+            return 1;
+        }
+        return a - b;
+    });
+    var sorted: List<Group> = [];
+    for (k in gorder) { sorted.add(groups[k]); }
+    var mine: List<HeapStats> = [];
+    for (h in all.heaps) {
+        if (h.pid == pid) { mine.add(h); }
+    }
+    const tiles = hardwareTiles(p, all, history, dict);
+    var note: String? = null;
+    if (p.hardware != null && (p.hardware ?? hwNone()).cpu == null) {
+        note = tr(dict, "macOS gives its CPU, threads, energy and disk only for your own processes");
+    }
+    const spark = tt.sparkOf("memory", seriesOf(history, pid, "memory"));
+    const trend = Trend(spark: spark, points: sh.size(history), span: tt.spanText(history, dict), hint: tr(dict, "its graph starts at the second sample"));
+    return ProcessView(pid: pid, gone: false, role: p.role, label: tt.labelOf(p, froglight), footprint: tt.MB(Float(p.footprint)),
+        groups: sorted, marked: marked, rows: rows, heaps: isolatesOf(mine, roleOfPid(all), dict), trend: trend, note: note,
+        hardware: tiles, columns: columns, explain: explain);
+}
+
+fun hwNone(): Hardware {
+    return Hardware(pid: 0, cpu: null, cpuP: null, threads: null, running: null, wakeups: null, ipc: null, gpu: 0.0,
+        energy: null, energyP: null, diskRead: null, diskWrite: null, netIn: 0.0, netOut: 0.0, neural: null,
+        totals: Totals(cpu: null, gpu: 0.0, energy: null, diskRead: null, diskWrite: null, netIn: 0, netOut: 0));
+}
+
+// ---- A FrogLight window's frames. ----
+
+fun STAGES(): List<List<String>> {
+    return [
+        ["input", "the window's input: its events given to the page's scripts and to the view"],
+        ["steps", "the scripted steps"],
+        ["scripts", "the scripts' frame: their timers and tasks, and the page compiled again for what they changed"],
+        ["view", "the view's frame: restyled, laid out, its draw list made"],
+        ["draw", "drawing it"],
+        ["present", "presenting it"]
+    ];
+}
+
+fun FRAME_ABOUT(): List<List<String>> {
+    return [
+        ["drawn, not drawn", "frames presented, and frames laid out but not drawn (the picture on screen had not changed, or the window was hidden)"],
+        ["work", "a frame's time from its input to its present: every stage, not the wait before it"],
+        ["gap", "the time between two presents: what the eye sees (500 ms is two frames a second)"],
+        ["over 16.7 ms", "frames that worked longer than a 60 Hz frame lasts: one missed at 60 Hz (over 33.3 ms, at 30 Hz too)"],
+        ["at s", "when the frame was done, in seconds since the window started"],
+        ["events", "the input events the frame handled"]
+    ];
+}
+
+fun stageOf(s: Stages, key: String): Float? {
+    if (key == "input") { return s.input; }
+    if (key == "steps") { return s.steps; }
+    if (key == "scripts") { return s.scripts; }
+    if (key == "view") { return s.view; }
+    if (key == "draw") { return s.draw; }
+    return s.present;
+}
+
+fun frameStage(f: SlowFrame, key: String): Float? {
+    if (key == "input") { return f.input; }
+    if (key == "steps") { return f.steps; }
+    if (key == "scripts") { return f.scripts; }
+    if (key == "view") { return f.view; }
+    if (key == "draw") { return f.draw; }
+    return f.present;
+}
+
+/// Milliseconds said to the precision they deserve.
+export fun msText(v: Float?): String {
+    if (v == null) { return "–"; }
+    const k: Float = v ?? 0.0;
+    if (k >= 100.0) { return k.toFixed(0); }
+    if (k >= 10.0) { return k.toFixed(1); }
+    return k.toFixed(2);
+}
+
+/// A time ago, said: 4.2 s, 12 s, 3 min 5 s.
+export fun agoText(seconds: Float): String {
+    if (seconds < 60.0) {
+        if (seconds < 10.0) { return seconds.toFixed(1) + " s"; }
+        return seconds.toFixed(0) + " s";
+    }
+    const m = Int(seconds / 60.0);
+    const rest = hw.jsRound(seconds - Float(m * 60));
+    if (rest != 0) { return str(m) + " min " + str(rest) + " s"; }
+    return str(m) + " min";
+}
+
+fun frameWork(f: SlowFrame): Float {
+    if (f.work != null) { return f.work ?? 0.0; }
+    var sum = 0.0;
+    for (pair in STAGES()) { sum = sum + (frameStage(f, pair[0]) ?? 0.0); }
+    return sum;
+}
+
+fun frameLine(f: SlowFrame, selected: Bool, dict: Map<String, String>): FrameLine {
+    const work = frameWork(f);
+    var missed = 0;
+    if (work > 1000.0 / 30.0) {
+        missed = 30;
+    } else if (work > 1000.0 / 60.0) {
+        missed = 60;
+    }
+    var stages: List<StageSlice> = [];
+    for (pair in STAGES()) {
+        const ms = frameStage(f, pair[0]);
+        if (ms != null) {
+            var share = 0.0;
+            if (work > 0.0) { share = (ms ?? 0.0) / work; }
+            stages.add(StageSlice(key: pair[0], ms: ms ?? 0.0, share: share, about: ""));
+        }
+    }
+    return FrameLine(frame: f.frame, at: f.at_s, work: work, events: f.events, drawn: f.drawn, missed: missed, stages: stages,
+        selected: selected);
+}
+
+fun table(title: String, sub: String, frames: List<SlowFrame>, start: Int, sel: Int, dict: Map<String, String>): FrameTable {
+    var rows: List<FrameLine> = [];
+    for (k in 0..frames.length) { rows.add(frameLine(frames[k], start + k == sel, dict)); }
+    return FrameTable(title: title, sub: sub, rows: rows);
+}
+
+fun percentilesOf(p: Percentiles?): Percentiles? {
+    if (p == null) { return null; }
+    const known: Percentiles = p;
+    if ((known.count ?? 0) > 0) { return known; }
+    return null;
+}
+
+/// A series of milliseconds as a small graph from 0, `floor` its least top.
+fun msSpark(series: List<Float?>, floor: Float): Spark? {
+    var known: List<Float> = [];
+    for (v in series) {
+        if (v != null) { known.add(v); }
+    }
+    if (known.length < 2) { return null; }
+    var top = floor;
+    for (v in known) {
+        if (v > top) { top = v; }
+    }
+    var heights: List<Float?> = [];
+    for (v in series) {
+        if (v == null) {
+            heights.add(null);
+        } else {
+            heights.add(clampF((v ?? 0.0) / top, 0.0, 1.0));
+        }
+    }
+    return Spark(heights: heights, low: msText(0.0) + " ms", high: msText(top) + " ms", last: msText(known[known.length - 1]) + " ms");
+}
+
+fun p99Series(history: History, pid: Int): List<Float?> {
+    var out: List<Float?> = [];
+    for (h in sh.points(history)) {
+        var v: Float? = null;
+        for (f in h.frames) {
+            if (f.pid == pid) { v = f.p99; }
+        }
+        out.add(v);
+    }
+    return out;
+}
+
+fun plainTile(dict: Map<String, String>, key: String, label: String, value: String, details: List<String>, about: String, idle: Bool, spark: Spark?): Tile {
+    var kept: List<String> = [];
+    for (d in details) {
+        if (d != "") { kept.add(d); }
+    }
+    return Tile(key: key, label: label, value: value, details: kept, about: about, idle: idle, gauge: null, spark: spark);
+}
+
+fun aboutOf(key: String, dict: Map<String, String>): String {
+    for (pair in FRAME_ABOUT()) {
+        if (pair[0] == key) { return tr(dict, pair[1]); }
+    }
+    return "";
+}
+
+fun intText(v: Int?): String {
+    if (v == null) { return "-"; }
+    return str(v ?? 0);
+}
+
+/// One FrogLight window as the Frames screen shows it, from its file, its process in the sample (its role and the
+/// footprint scalpel read), when the sample was taken and the slot's history; `start` the number of frame rows before
+/// it and `sel` the row selected. What the file does not say after `frames` is left out.
+export fun windowView(w: WindowStats, sample: Sample, at: Int, history: History, froglight: String, start: Int, sel: Int, dict: Map<String, String>): WindowView {
+    const brief = tt.windowBrief(w, sample, at, history, froglight, dict);
+    var tiles: List<Tile> = [];
+    var stages: List<StageSlice> = [];
+    var stagesWork = 0.0;
+    var tables: List<FrameTable> = [];
+    var recentCount = 0;
+    const found = w.interval;
+    if (found != null) {
+        const i: WindowInterval = found;
+        const seconds = i.seconds ?? 0.0;
+        var label = tr(dict, "Frames a second");
+        if (i.seconds != null) { label = tr1(dict, "Frames a second, the last {s} s", "s", seconds.toFixed(1)); }
+        var fps = "-";
+        if (seconds > 0.0 && i.presented != null) { fps = (Float(i.presented ?? 0) / seconds).toFixed(1); }
+        var worked = "";
+        const stagesFound = i.stages_ms;
+        var stageTotal = 0.0;
+        if (stagesFound != null) {
+            const sm: Stages = stagesFound;
+            for (pair in STAGES()) { stageTotal = stageTotal + (stageOf(sm, pair[0]) ?? 0.0); }
+            if (seconds > 0.0) { worked = tr1(dict, "working {pct} of the time", "pct", pct(stageTotal / (seconds * 1000.0))); }
+        }
+        var since = "";
+        const presented = w.frames.presented;
+        if (presented != null) {
+            since = tr2(dict, "since it started: {drawn} drawn, {not} not", "drawn", str(presented ?? 0), "not", intText(w.frames.skipped));
+        }
+        tiles.add(plainTile(dict, "fps", label, fps, [tr2(dict, "{drawn} drawn, {not} not", "drawn", intText(i.presented), "not", intText(i.skipped)), worked, since],
+            aboutOf("drawn, not drawn", dict), false, brief.spark));
+        var over30 = "";
+        if (i.over_33 != null) { over30 = tr1(dict, "{n} over 33.3 ms", "n", str(i.over_33 ?? 0)); }
+        tiles.add(plainTile(dict, "over", tr(dict, "Over 16.7 ms"), intText(i.over_16_7), [over30, tr(dict, "frames that missed a 60 Hz frame"), tr(dict, "over the last interval")],
+            aboutOf("over 16.7 ms", dict), (i.over_16_7 ?? 0) == 0, null));
+        const work = percentilesOf(i.work_ms);
+        if (work != null) {
+            const pw: Percentiles = work;
+            tiles.add(plainTile(dict, "work", tr(dict, "Work, p99"), msText(pw.p99) + " ms",
+                ["p50 " + msText(pw.p50) + " · p90 " + msText(pw.p90) + " ms", "max " + msText(pw.max) + " ms", trn(dict, pw.count ?? 0, "{n} frame", "{n} frames")],
+                aboutOf("work", dict), false, msSpark(p99Series(history, w.pid), 1000.0 / 60.0)));
+        }
+        const gap = percentilesOf(i.gap_ms);
+        if (gap != null) {
+            const pg: Percentiles = gap;
+            tiles.add(plainTile(dict, "gap", tr(dict, "Gap between presents, p50"), msText(pg.p50) + " ms",
+                ["p90 " + msText(pg.p90) + " · p99 " + msText(pg.p99) + " ms", "max " + msText(pg.max) + " ms", trn(dict, pg.count ?? 0, "{n} gap", "{n} gaps")],
+                aboutOf("gap", dict), false, null));
+        }
+        if (stagesFound != null) {
+            const sm: Stages = stagesFound;
+            for (pair in STAGES()) {
+                const ms = stageOf(sm, pair[0]);
+                if (ms != null) {
+                    var share = 0.0;
+                    if (stageTotal > 0.0) { share = (ms ?? 0.0) / stageTotal; }
+                    stages.add(StageSlice(key: pair[0], ms: ms ?? 0.0, share: share, about: tr(dict, pair[1])));
+                }
+            }
+            stagesWork = stageTotal;
+        }
+        recentCount = i.slowest.length;
+        var title = tr(dict, "The slowest of the last interval");
+        if (i.seconds != null) { title = tr1(dict, "The slowest of the last {s} s", "s", seconds.toFixed(1)); }
+        if (i.slowest.length > 0) {
+            tables.add(table(title, tr(dict, "each with its stages, slowest first · the dashed line is 16.7 ms"), i.slowest, start, sel, dict));
+        }
+    }
+    if (w.slowest.length > 0) {
+        tables.add(table(tr(dict, "The slowest since it started"), tr(dict, "the worst frames it has had"), w.slowest, start + recentCount, sel, dict));
+    }
+    const gpu = w.gpu;
+    if (gpu != null) {
+        const g: WindowGpu = gpu;
+        const layerMB = g.layer_target_bytes;
+        const imageMB = g.image_bytes;
+        var held = 0.0;
+        if (layerMB != null) { held = held + tt.MB(Float(layerMB ?? 0)); }
+        if (imageMB != null) { held = held + tt.MB(Float(imageMB ?? 0)); }
+        var layers = "";
+        if (g.layer_targets != null) {
+            layers = trn(dict, g.layer_targets ?? 0, "{n} layer target", "{n} layer targets");
+            if (layerMB != null) { layers = layers + " · " + mb1(tt.MB(Float(layerMB ?? 0))) + " MB"; }
+        }
+        var images = "";
+        if (g.images != null) {
+            images = trn(dict, g.images ?? 0, "{n} image", "{n} images");
+            if (imageMB != null) { images = images + " · " + mb1(tt.MB(Float(imageMB ?? 0))) + " MB"; }
+        }
+        var glyphs = "";
+        if (g.glyphs != null) {
+            if (g.glyph_faces == null) {
+                glyphs = tr1(dict, "{n} glyphs", "n", str(g.glyphs ?? 0));
+            } else {
+                glyphs = tr2(dict, "{n} glyphs in {faces} faces", "n", str(g.glyphs ?? 0), "faces", str(g.glyph_faces ?? 0));
+            }
+        }
+        tiles.add(plainTile(dict, "gpu", tr(dict, "On the GPU"), mb1(held) + " MB", [layers, images, glyphs],
+            tr(dict, "the textures its layers are drawn into, the images it made textures of, the glyphs it rasterized"), false, null));
+    }
+    var worlds: List<WorldLine> = [];
+    var used = 0;
+    var total = 0;
+    var engine = "";
+    const js = w.js;
+    if (js != null) {
+        const bridge: WindowJs = js;
+        engine = bridge.engine ?? "";
+        for (x in bridge.worlds) {
+            const heap = x.heap;
+            if (heap != null) {
+                const hp: WorldHeap = heap;
+                used += hp.used ?? 0;
+                total += hp.total ?? 0;
+            }
+        }
+        for (x in bridge.worlds) {
+            const heap = x.heap;
+            if (heap != null) {
+                const hp: WorldHeap = heap;
+                var name = x.world ?? "world";
+                if (x.label != null && (x.label ?? "") != "") { name = (x.world ?? "") + " · " + (x.label ?? ""); }
+                var external: Float? = null;
+                if (hp.external != null) { external = tt.MB(Float(hp.external ?? 0)); }
+                var code: Float? = null;
+                const cd = x.code;
+                if (cd != null) {
+                    const wc: WorldCode = cd;
+                    code = tt.MB(Float((wc.code ?? 0) + (wc.bytecode ?? 0)));
+                }
+                var share = 0.0;
+                if (used > 0) { share = Float(hp.used ?? 0) / Float(used); }
+                worlds.add(WorldLine(name: name, used: tt.MB(Float(hp.used ?? 0)), total: tt.MB(Float(hp.total ?? 0)), external: external, code: code, share: share));
+            }
+        }
+    }
+    var footprint: Float? = brief.footprint;
+    if (worlds.length > 0) {
+        var gauge: Gauge? = null;
+        if (footprint != null) {
+            const all: Float = footprint;
+            if (all > 0.0) {
+                gauge = Gauge(segments: [segment("all", tt.MB(Float(used)) / all)], whole: tr1(dict, "of its {mb} MB footprint", "mb", mb1(all)));
+            }
+        }
+        var details: List<String> = [tr2(dict, "live, of {mb} MB in {worlds}", "mb", mb1(tt.MB(Float(total))), "worlds", trn(dict, worlds.length, "{n} world", "{n} worlds"))];
+        if (engine != "") { details.add(tr1(dict, "engine: {engine}", "engine", engine)); }
+        var t = plainTile(dict, "js", tr(dict, "JS heaps"), mb1(tt.MB(Float(used))) + " MB", details,
+            tr(dict, "the JS bridge's heaps: the page's world and each worker's, beside the footprint scalpel read of the process"), false, null);
+        tiles.add(t with { gauge: gauge });
+    } else if (footprint != null) {
+        var resident = "";
+        const proc = w.process;
+        if (proc != null) {
+            const wp: WindowProcess = proc;
+            if (wp.resident != null) { resident = tr1(dict, "{mb} MB resident", "mb", mb1(tt.MB(Float(wp.resident ?? 0)))); }
+        }
+        tiles.add(plainTile(dict, "footprint", tr(dict, "Footprint"), mb1(footprint) + " MB", [resident, tr(dict, "no JS heaps in its file: an older JS bridge")], "", false, null));
+    }
+    var sub = brief.size ?? "";
+    if (w.at != null && w.started != null) {
+        var up = Float((w.at ?? 0) - (w.started ?? 0)) / 1000.0;
+        if (up < 0.0) { up = 0.0; }
+        const upText = tr1(dict, "up {ago}", "ago", agoText(up));
+        if (sub == "") {
+            sub = upText;
+        } else {
+            sub = sub + " · " + upText;
+        }
+    }
+    var stale: String? = null;
+    if (brief.stale ?? false) { stale = tr1(dict, "its file is {ago} old: the window no longer writes it", "ago", agoText(brief.age ?? 0.0)); }
+    var label = "";
+    if (brief.label != "froglight") { label = brief.label; }
+    if (worlds.length < 2) {
+        const none: List<WorldLine> = [];
+        worlds = none;
+    }
+    return WindowView(pid: w.pid, who: brief.who, label: label, sub: sub, stale: stale, tiles: tiles, stages: stages,
+        stagesWork: stagesWork, worlds: worlds, tables: tables);
+}
+
+/// How many frame rows the windows' tables hold, as the selection moves through them.
+export fun frameRows(sample: Sample?): Int {
+    if (sample == null) { return 0; }
+    const known: Sample = sample;
+    var n = 0;
+    for (w in known.windows) {
+        const i = w.interval;
+        if (i != null) {
+            const interval: WindowInterval = i;
+            n += interval.slowest.length;
+        }
+        n += w.slowest.length;
+    }
+    return n;
+}
+
+/// The Frames screen: each FrogLight window of the sample, or what says why there is none.
+export fun framesView(sample: Sample?, at: Int, history: History, froglight: String, sel: Int, explain: Bool, dict: Map<String, String>): FramesView {
+    var windows: List<WindowView> = [];
+    var start = 0;
+    if (sample != null) {
+        const known: Sample = sample;
+        for (w in known.windows) {
+            windows.add(windowView(w, known, at, history, froglight, start, sel, dict));
+            const i = w.interval;
+            if (i != null) {
+                const interval: WindowInterval = i;
+                start += interval.slowest.length;
+            }
+            start += w.slowest.length;
+        }
+    }
+    var hint: String? = null;
+    if (windows.length == 0) { hint = tr(dict, FRAMES_HINT()); }
+    var columns: List<ColumnAbout> = [];
+    for (pair in FRAME_ABOUT()) {
+        if (pair[0] == "at s" || pair[0] == "events") { columns.add(ColumnAbout(key: pair[0], name: tr(dict, pair[0]), about: tr(dict, pair[1]))); }
+    }
+    for (pair in STAGES()) { columns.add(ColumnAbout(key: pair[0], name: pair[0], about: tr(dict, pair[1]))); }
+    return FramesView(windows: windows, hint: hint, explain: explain, columns: columns);
+}

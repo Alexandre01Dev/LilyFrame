@@ -24,7 +24,7 @@
 /// - `s` (save) asks for a `save` effect with the file's name only: the JSON it saves (scalpel.cjs's resultOf, the
 ///   pane's view) needs a JSON writer, which Froglet has not;
 /// - a tree's View has no `tree` JSON: `treeView` returns the tree as view.flet's `Tree` record.
-import model.sample.{Sample, SampleProcess, WindowInterval};
+import model.sample.{Sample, SampleProcess, WindowInterval, ProcRow};
 // (Records by their names: the C backend has no `alias.Record?`, only an imported `Record?`.)
 import model.trees_model.{TreeInfo, Memory, MemoryState, TreeMemory};
 import model.tree_model.{TreeNode, FlatRow, Summary};
@@ -34,16 +34,23 @@ include model.trees_model as tm;
 include model.tree_model as tt;
 include model.history as sh;
 include model.hardware as hw;
+include model.pick as pk;
+include model.detail as dt;
+include model.compare as cp;
 include i18n.i18n as i18n;
-import model.view.{View, Status, Trees, TreeItem, Tree, Measure, Trend, Row, Spark, Group, RoleTable, Since, FrameWindow, Picked};
+import model.view.{View, Status, Trees, TreeItem, Tree, Measure, Trend, Row, Spark, Group, RoleTable, Since, FrameWindow, Picked, ReportView, PickView, ProcessView, HeapsView, FramesView, CompareView, SplitView, SplitSide, UnboundView};
 
 // ---- The state. ----
 
 /// A screen of a pane's stack (v1's screens): its name, its selection (an index; a tree's is `node`, a node's id),
 /// a pid being typed (trees: null when none is), whether the list is for a comparison, a process screen's pid, an
 /// unbound screen's app.
+/// The pick screen's filter (and whether it is being typed), its ticks, an unbound screen's problem, a split's side in
+/// focus and each side's selected line and open lines, a report screen's title.
 export record Screen {
-    name: String, sel: Int, node: String, typing: String?, forCompare: Bool, pid: Int, app: String
+    name: String, sel: Int, node: String, typing: String?, forCompare: Bool, pid: Int, app: String, filter: String,
+    filtering: Bool, picked: List<Int>, problem: String, focus: String, nodeA: String, openA: List<String>,
+    nodeB: String, openB: List<String>
 }
 
 /// A tree opened (v1's slot): what the list said of it, its name (a pid's tree is named by its program once sampled),
@@ -78,14 +85,15 @@ export record Pane {
     id: Int, screens: List<Screen>, trees: List<TreeInfo>, listed: Bool, memory: MemoryState?,
     memoryAsked: String, listing: Bool, listedAt: Int, every: Int, auto: Bool, a: Slot?, b: Slot?, mark: Mark?,
     pivot: String, measure: String, open: List<String>, tables: Bool, explain: Bool, busy: Int, message: String?,
-    now: Int, lang: String, quit: Bool, effects: List<Effect>
+    now: Int, lang: String, quit: Bool, effects: List<Effect>, procs: List<ProcRow>, procsListed: Bool,
+    report: ReportView?
 }
 
 /// What the window was started with: its language, the clock (ms since 1970) and the local time's offset from UTC
 /// (std.system's clock), auto's interval in seconds, whether a tree can go to a pane of its own (n), and the file `s`
 /// saves to ("" for a name of its own: the tree's and the sample's time).
 export record Options {
-    lang: String, now: Int, offsetMinutes: Int, every: Int, panes: Bool, json: String, system: String
+    lang: String, now: Int, offsetMinutes: Int, every: Int, panes: Bool, json: String, system: String, files: Bool
 }
 
 /// A language's dictionary, built once.
@@ -105,7 +113,8 @@ export record Model {
 export record Input {
     type: String, key: String, id: String, index: Int, pid: Int, depth: Int, lang: String, measure: String,
     now: Int, slot: String, at: Int, sample: Sample?, trees: List<TreeInfo>, memory: List<Memory>,
-    effect: String, message: String, file: String, give: Slot?
+    effect: String, message: String, file: String, give: Slot?, rows: List<ProcRow>, text: String, report: ReportView?,
+    title: String, tracy: Bool
 }
 
 /// What a pane's functions read of the window: the language's dictionary, the language, the options.
@@ -116,8 +125,10 @@ record Ctx { dict: Map<String, String>, lang: String, options: Options }
 fun input(type: String): Input {
     const noTrees: List<TreeInfo> = [];
     const noMemory: List<Memory> = [];
+    const noRows: List<ProcRow> = [];
     return Input(type: type, key: "", id: "", index: 0, pid: 0, depth: 0, lang: "", measure: "", now: 0, slot: "",
-        at: 0, sample: null, trees: noTrees, memory: noMemory, effect: "", message: "", file: "", give: null);
+        at: 0, sample: null, trees: noTrees, memory: noMemory, effect: "", message: "", file: "", give: null, rows: noRows,
+        text: "", report: null, title: "", tracy: false);
 }
 
 /// A key, by its name ('up', 'enter', 'q', 'L', '1'…).
@@ -158,6 +169,23 @@ export fun adoptInput(give: Slot): Input { return input("adopt") with { give: gi
 export fun unboundInput(index: Int): Input { return input("unbound") with { index: index }; }
 /// The language chosen (the page's picker).
 export fun langInput(lang: String): Input { return input("lang") with { lang: lang }; }
+/// Every process listed, for the pick screen (procs.flet's processRows).
+export fun processesInput(rows: List<ProcRow>): Input { return input("processes") with { rows: rows }; }
+/// The pick screen's filter, typed in its field.
+export fun filterInput(text: String): Input { return input("filter") with { text: text }; }
+/// A process of the pick screen clicked: ticked, or not any more.
+export fun checkInput(pid: Int): Input { return input("check") with { pid: pid }; }
+/// A split's side given the keys (a click in it).
+export fun focusInput(slot: String): Input { return input("focus") with { slot: slot }; }
+/// A line of a split's side selected and opened or closed (a click in it).
+export fun splitToggleInput(slot: String, id: String): Input { return input("toggle") with { slot: slot, id: id }; }
+/// An unbound app's bundle read, or what kept it from being: `text` says it, "" when it was.
+export fun probeInput(pid: Int, text: String): Input { return input("unbound-probe") with { pid: pid, text: text }; }
+/// A report read, to show: its view, what it is called (a file's name, or the example's), and whether it is a Tracy
+/// capture (`tracy`).
+export fun reportInput(view: ReportView, title: String, tracy: Bool): Input {
+    return input("report") with { report: view, title: title, tracy: tracy };
+}
 
 // ---- Effects, made. ----
 
@@ -266,7 +294,9 @@ fun ask(s: Pane, e: Effect): Pane {
 }
 
 fun screen(name: String): Screen {
-    return Screen(name: name, sel: 0, node: "", typing: null, forCompare: false, pid: 0, app: "");
+    const none: List<Int> = [];
+    return Screen(name: name, sel: 0, node: "", typing: null, forCompare: false, pid: 0, app: "", filter: "",
+        filtering: false, picked: none, problem: "", focus: "a", nodeA: "", openA: [""], nodeB: "", openB: [""]);
 }
 
 fun quit(s: Pane): Pane { return ask(s with { quit: true }, effect("quit")); }
@@ -337,7 +367,10 @@ fun sample(s: Pane, slot: String): Pane {
     const found = slotNamed(s, slot);
     if (found == null) { return s; }
     const x: Slot = found;
-    const next = ask(s, effect("sample") with { slot: slot, pid: x.tree.pid, except: x.tree.except });
+    var asked = effect("sample") with { slot: slot, pid: x.tree.pid, except: x.tree.except };
+    // (A hand-picked set is sampled as those pids, wherever they are.)
+    if (x.tree.kind == "picked") { asked = asked with { pids: x.tree.pids }; }
+    const next = ask(s, asked);
     return next with { busy: next.busy + 1 };
 }
 
@@ -388,13 +421,20 @@ fun save(s: Pane, c: Ctx): Pane {
     if (a == null) { return s; }
     const x: Slot = a;
     if (x.sample == null) { return s; }
+    if (!c.options.files) { return s with { message: tr(c, "This window only reads the machine: it cannot write a file. Save the sample from the Node window (node tools/scalpel.cjs --window).") }; }
     var file = c.options.json;
     if (file == "") { file = "scalpel-" + fileName(x.name) + "-" + stamp(x.at, c.options.offsetMinutes) + ".json"; }
     return ask(s, effect("save") with { file: file });
 }
 
 /// o: the files of a report are asked for, the example shown meanwhile.
-fun openReport(s: Pane): Pane {
+fun openReport(s: Pane, c: Ctx): Pane {
+    if (!c.options.files) {
+        // (No dialog here: the example is shown meanwhile, as v1 does, with what to do said.)
+        const sorry = s with { message: tr(c, "This window cannot choose a file: it only reads the machine. Open the web version (drop the files on its page) or the Node window to read a report.") };
+        if (here(s).name == "report") { return sorry; }
+        return ask(sorry with { busy: sorry.busy + 1 }, effect("load-report") with { example: true });
+    }
     const asked = ask(s with { message: null }, effect("open-report"));
     return ask(asked with { busy: asked.busy + 1 }, effect("load-report") with { example: true });
 }
@@ -429,7 +469,8 @@ fun offerUnbound(s: Pane, c: Ctx, found: TreeInfo?): Pane {
     if (found == null) { return s with { message: tr(c, "x starts an Electron app on unbound-electron: select one") }; }
     const t: TreeInfo = found;
     if (!unboundOffered(t)) { return s with { message: whyNotUnbound(t, c) }; }
-    const next = push(s, screen("unbound") with { app: appName(t) });
+    // (The screen keeps the app's pid and its bundle's path, in `node`: what the effect and the view say.)
+    const next = push(s, screen("unbound") with { app: appName(t), pid: t.pid, node: t.bundle ?? "" });
     return ask(next, effect("unbound-probe") with { pid: t.pid, bundle: t.bundle ?? "" });
 }
 
@@ -469,7 +510,7 @@ fun actionKey(s: Pane, c: Ctx, key: String): Pane? {
         return s with { mark: null, message: tr(c, "mark cleared") };
     }
     if (key == "s") { return save(s, c); }
-    if (key == "o") { return openReport(s); }
+    if (key == "o") { return openReport(s, c); }
     return null;
 }
 
@@ -549,7 +590,7 @@ fun treesKey(s: Pane, c: Ctx, key: String): Pane {
     }
     if (key == "o") {
         if (sc.forCompare) { return s; }
-        return openReport(s);
+        return openReport(s, c);
     }
     if (key == "t") {
         if (sc.forCompare) { return s; }
@@ -560,6 +601,235 @@ fun treesKey(s: Pane, c: Ctx, key: String): Pane {
     return s;
 }
 
+// ---- The pick screen: processes ticked by hand (v1's pickKey, confirmPick). ----
+
+/// The processes the pick screen lists: the filter's matches, the first of them.
+fun pickRows(s: Pane): List<ProcRow> { return pk.shown(s.procs, here(s).filter); }
+
+fun onePid(pid: Int): List<Int> {
+    var out: List<Int> = [];
+    out.add(pid);
+    return out;
+}
+
+fun pidsOfRows(rows: List<ProcRow>): List<Int> {
+    var out: List<Int> = [];
+    for (r in rows) { out.add(r.pid); }
+    return out;
+}
+
+/// The pick confirmed: the ticked processes (else the selected one) opened as a tree, or compared with the first.
+fun confirmPick(s: Pane, c: Ctx): Pane {
+    const sc = here(s);
+    const shown = pickRows(s);
+    var pids = sc.picked;
+    if (pids.length == 0 && sc.sel < shown.length) { pids = [shown[sc.sel].pid]; }
+    const rows = pk.rowsOf(s.procs, pids);
+    if (rows.length == 0) { return s with { message: tr(c, "nothing picked: space ticks a process") }; }
+    const a = s.a;
+    if (sc.forCompare && a != null) {
+        const x: Slot = a;
+        var keep: List<Screen> = [];
+        for (g in s.screens) {
+            if (g.name != "pick" && !(g.name == "trees" && g.forCompare)) { keep.add(g); }
+        }
+        keep.add(screen("compare"));
+        return sample(s with { b: slotOf(pk.pickedTree(rows, x.name, c.dict)), screens: keep, message: null }, "b");
+    }
+    const ticked = patchHere(s, sc with { picked: pidsOfRows(rows), filtering: false });
+    const next = push(ticked with { a: slotOf(pk.pickedTree(rows, "", c.dict)), b: null, mark: null, auto: true, open: [""] }, screen("tree"));
+    return sample(next, "a");
+}
+
+fun pickKey(s0: Pane, c: Ctx, key: String): Pane {
+    var s = s0;
+    var sc = here(s);
+    if (sc.filtering) {
+        if (key == "enter") { return patchHere(s, sc with { filtering: false }); }
+        if (key == "escape") { return patchHere(s, sc with { filtering: false, filter: "", sel: 0 }); }
+        if (key == "backspace") {
+            var less = sc.filter;
+            if (less.length > 0) { less = less.substring(0, less.length - 1); }
+            return patchHere(s, sc with { filter: less, sel: 0 });
+        }
+        if (key == "space" || key.length == 1) {
+            var more = sc.filter + key;
+            if (key == "space") { more = sc.filter + " "; }
+            if (more.length > 40) { more = more.substring(0, 40); }
+            return patchHere(s, sc with { filter: more, sel: 0 });
+        }
+        if (key != "up" && key != "down") { return s; }
+        s = patchHere(s, sc with { filtering: false });
+        sc = here(s);
+    }
+    const shown = pickRows(s);
+    var last = shown.length - 1;
+    if (last < 0) { last = 0; }
+    if (key == "up" || key == "k") { return patchHere(s, sc with { sel: clampI(sc.sel - 1, 0, last) }); }
+    if (key == "down" || key == "j") { return patchHere(s, sc with { sel: clampI(sc.sel + 1, 0, last) }); }
+    if (key == "pageup") { return patchHere(s, sc with { sel: clampI(sc.sel - 10, 0, last) }); }
+    if (key == "pagedown") { return patchHere(s, sc with { sel: clampI(sc.sel + 10, 0, last) }); }
+    if (key == "home") { return patchHere(s, sc with { sel: 0 }); }
+    if (key == "end") { return patchHere(s, sc with { sel: last }); }
+    if (key == "space") {
+        if (sc.sel >= shown.length) { return s; }
+        const pid = shown[sc.sel].pid;
+        return patchHere(s, sc with { picked: pk.ticked(sc.picked, onePid(pid), !sc.picked.contains(pid)) });
+    }
+    if (key == "a") {
+        const pids = pidsOfRows(shown);
+        return patchHere(s, sc with { picked: pk.ticked(sc.picked, pids, !pk.allTicked(sc.picked, pids)) });
+    }
+    if (key == "enter" || key == "right") { return confirmPick(s, c); }
+    if (key == "/") { return patchHere(s, sc with { filtering: true }); }
+    if (key == "r") { return ask(s, effect("processes")); }
+    if (key == "escape") {
+        if (sc.filter != "") { return patchHere(s, sc with { filter: "", sel: 0 }); }
+        return pop(s);
+    }
+    if (key == "q" || key == "left") { return pop(s); }
+    return s;
+}
+
+/// The list of processes came: the selection kept within it.
+fun onProcesses(s: Pane, e: Input): Pane {
+    const next = s with { procs: e.rows, procsListed: true };
+    const sc = here(next);
+    if (sc.name != "pick") { return next; }
+    var last = pickRows(next).length - 1;
+    if (last < 0) { last = 0; }
+    return patchHere(next, sc with { sel: clampI(sc.sel, 0, last) });
+}
+
+/// The filter typed in the pick screen's field.
+fun onFilter(s: Pane, e: Input): Pane {
+    const sc = here(s);
+    if (sc.name != "pick") { return s; }
+    var text = e.text;
+    if (text.length > 40) { text = text.substring(0, 40); }
+    return patchHere(s, sc with { filter: text, sel: 0 });
+}
+
+/// A click on a process of the pick: ticked or not, and selected.
+fun onCheck(s: Pane, e: Input): Pane {
+    const sc = here(s);
+    if (sc.name != "pick") { return s; }
+    const shown = pickRows(s);
+    for (i in 0..shown.length) {
+        if (shown[i].pid == e.pid) {
+            return patchHere(s, sc with { sel: i, picked: pk.ticked(sc.picked, onePid(e.pid), !sc.picked.contains(e.pid)) });
+        }
+    }
+    return s;
+}
+
+// ---- Two trees side by side, each its own: the split (v1's splitOf, paneState, inPane, splitKey). ----
+
+/// The split of a comparison: its two trees side by side, a apart from b, each with its lines and its selection.
+fun splitOf(s: Pane): Pane {
+    if (s.a == null || s.b == null) { return s; }
+    return push(s, screen("split") with { focus: "a", nodeA: "", openA: s.open, nodeB: "", openB: [""] });
+}
+
+/// A side of the split as the tree screen it shows: its slot as a, its lines and selection; the mark is a's alone.
+fun paneState(s: Pane, slot: String): Pane {
+    const sc = here(s);
+    var x = s.a;
+    var node = sc.nodeA;
+    var open = sc.openA;
+    var mark = s.mark;
+    if (slot == "b") {
+        x = s.b;
+        node = sc.nodeB;
+        open = sc.openB;
+        mark = null;
+    }
+    var screens: List<Screen> = [];
+    for (i in 0..s.screens.length - 1) { screens.add(s.screens[i]); }
+    screens.add(screen("tree") with { node: node });
+    return s with { a: x, open: open, mark: mark, screens: screens };
+}
+
+/// `f` (a tree screen's state to another) applied to a side, which is then the one in focus: its lines and selection
+/// kept, and what both share (the pivot, the measure, the message). A new pivot closes both sides' lines; what would
+/// leave the tree screen (a process, the heaps) does nothing here.
+fun inPane(s: Pane, slot: String, f: fun(Pane): Pane): Pane {
+    const sc = here(s);
+    const x = slotNamed(s, slot);
+    if (x == null) { return patchHere(s, sc with { focus: slot }); }
+    const known: Slot = x;
+    if (known.sample == null) { return patchHere(s, sc with { focus: slot }); }
+    const out = f(paneState(s, slot));
+    const o = here(out);
+    if (out.screens.length != s.screens.length || o.name != "tree") { return patchHere(s, sc with { focus: slot }); }
+    const shared = s with { pivot: out.pivot, measure: out.measure, message: out.message };
+    var updated = sc with { focus: slot };
+    if (out.pivot != s.pivot) {
+        updated = updated with { nodeA: "", openA: [""], nodeB: "", openB: [""] };
+    } else if (slot == "a") {
+        updated = updated with { nodeA: o.node, openA: out.open };
+    } else {
+        updated = updated with { nodeB: o.node, openB: out.open };
+    }
+    return patchHere(shared, updated);
+}
+
+fun isPaneKey(key: String): Bool {
+    const keys: List<String> = ["up", "k", "down", "j", "pageup", "pagedown", "home", "end", "enter", "space", "right", "l", "left", "e", "g", "v", "V"];
+    return keys.contains(key) || isShortcut(key);
+}
+
+fun splitKey(s: Pane, c: Ctx, key: String): Pane {
+    const sc = here(s);
+    if (isBack(key) || key == "w") { return pop(s); }
+    var other = "a";
+    if (sc.focus == "a") { other = "b"; }
+    if (key == "tab") { return patchHere(s, sc with { focus: other }); }
+    if (key == "n") {
+        const x = slotNamed(s, sc.focus);
+        if (x == null) { return s; }
+        const known: Slot = x;
+        return inNewPane(s, c, known);
+    }
+    if (isPaneKey(key)) { return inPane(s, sc.focus, fun(p: Pane): Pane { return treeKey(p, c, key); }); }
+    return orSelf(actionKey(s, c, key), s);
+}
+
+/// A line of a split's side clicked: that side in focus, the line selected and opened or closed.
+fun splitToggle(s: Pane, c: Ctx, e: Input): Pane {
+    if (e.slot != "a" && e.slot != "b") { return s; }
+    return inPane(s, e.slot, fun(p: Pane): Pane { return onEvent(p, c, toggleInput(e.id)); });
+}
+
+// ---- An unbound run offered (v1's unboundKey, onUnbound's probe). ----
+
+fun unboundKey(s: Pane, c: Ctx, key: String): Pane {
+    if (isBack(key) || key == "left") { return pop(s); }
+    if (key == "x" || key == "enter") {
+        return s with { message: tr(c, "Starting the run needs a program started and its files read: this window only reads the machine. Start it from the Node window (node tools/scalpel.cjs --window), then x on the app.") };
+    }
+    return s;
+}
+
+/// What the effect that read the app's bundle found: nothing, or why it cannot start.
+fun onProbe(s: Pane, e: Input): Pane {
+    const sc = here(s);
+    if (sc.name != "unbound" || sc.pid != e.pid) { return s; }
+    return patchHere(s, sc with { problem: e.text });
+}
+
+/// A report read: shown as a screen over the one shown (a report's `o` again replaces it).
+fun onReport(s: Pane, c: Ctx, e: Input): Pane {
+    var busy = s.busy - 1;
+    if (busy < 0) { busy = 0; }
+    const got = e.report;
+    if (got == null) { return s with { busy: busy }; }
+    var message = s.message;
+    if (c.options.files) { message = null; }
+    const shown = s with { busy: busy, report: got };
+    if (here(shown).name == "report") { return patchHere(shown, here(shown) with { app: e.title }) with { message: message }; }
+    return push(shown, screen("report") with { app: e.title }) with { message: message };
+}
 /// The tree a pane's slot a shows, null before its first sample.
 fun treeOf(s: Pane, c: Ctx): TreeNode? {
     const found = s.a;
@@ -736,7 +1006,9 @@ fun scrollKey(s: Pane, c: Ctx, key: String, count: Int): Pane {
 }
 
 /// Whether a screen is being typed into (a pid): its keys are letters then, L too.
-fun typingIn(sc: Screen): Bool { return (sc.name == "trees" || sc.name == "unbound") && sc.typing != null; }
+fun typingIn(sc: Screen): Bool {
+    return ((sc.name == "trees" || sc.name == "unbound") && sc.typing != null) || (sc.name == "pick" && sc.filtering);
+}
 
 /// The interface in another language: the window says it in it (Model's update).
 fun inLang(s: Pane, lang: String): Pane { return s with { lang: i18n.langOf(lang), message: null }; }
@@ -749,11 +1021,19 @@ fun onKey(s: Pane, c: Ctx, key: String): Pane {
     if (name == "trees") { return treesKey(s, c, key); }
     if (name == "tree") { return treeKey(s, c, key); }
     if (name == "process" || name == "heaps" || name == "frames") { return scrollKey(s, c, key, rowCount(s)); }
+    if (name == "pick") { return pickKey(s, c, key); }
     if (name == "compare") {
         if (isBack(key) || key == "left") { return pop(s); }
-        // (w, the split view, is not ported.)
-        if (key == "w") { return s; }
+        if (key == "w") { return splitOf(s); }
         return orSelf(actionKey(s, c, key), s);
+    }
+    if (name == "split") { return splitKey(s, c, key); }
+    if (name == "unbound") { return unboundKey(s, c, key); }
+    if (name == "report") {
+        if (isBack(key) || key == "left") { return pop(s); }
+        if (key == "o") { return openReport(s, c); }
+        if (key == "t") { return openTracy(s); }
+        return s;
     }
     if (isBack(key) || key == "left") { return pop(s); }
     return s;
@@ -951,6 +1231,16 @@ fun onEvent(s: Pane, c: Ctx, e: Input): Pane {
     if (t == "sample") { return onSample(s, c, e); }
     if (t == "tick") { return onTick(s, e); }
     if (t == "saved") { return s with { message: tr1(c, "saved {file}", "file", e.file) }; }
+    if (t == "processes") { return onProcesses(s, e); }
+    if (t == "filter") { return onFilter(s, e); }
+    if (t == "check") { return onCheck(s, e); }
+    if (t == "unbound-probe") { return onProbe(s, e); }
+    if (t == "report") { return onReport(s, c, e); }
+    if (t == "focus") {
+        const sc = here(s);
+        if (sc.name == "split" && (e.slot == "a" || e.slot == "b")) { return patchHere(s, sc with { focus: e.slot }); }
+        return s;
+    }
     if (t == "error") { return onError(s, e); }
     if (t == "open") {
         if (e.pid <= 0) { return s; }
@@ -983,6 +1273,7 @@ fun onEvent(s: Pane, c: Ctx, e: Input): Pane {
         return sample(next, "a");
     }
     if (t == "toggle") {
+        if (here(s).name == "split") { return splitToggle(s, c, e); }
         if (here(s).name != "tree") { return s; }
         const found = treeOf(s, c);
         if (found == null) { return s; }
@@ -1047,7 +1338,7 @@ fun onEvent(s: Pane, c: Ctx, e: Input): Pane {
 /// A window's options: its language and the local time's offset (std.system's clock), the rest v1's defaults (auto
 /// every 5 s, panes on, no --json file).
 export fun options(lang: String, offsetMinutes: Int): Options {
-    return Options(lang: lang, now: 0, offsetMinutes: offsetMinutes, every: 5, panes: true, json: "", system: "");
+    return Options(lang: lang, now: 0, offsetMinutes: offsetMinutes, every: 5, panes: true, json: "", system: "", files: true);
 }
 
 /// The window's model, with no pane yet (addPane adds the first).
@@ -1063,12 +1354,13 @@ export fun initial(o: Options): Model {
 fun newPaneState(model: Model, id: Int): Pane {
     const noTrees: List<TreeInfo> = [];
     const noEffects: List<Effect> = [];
+    const noRows: List<ProcRow> = [];
     const o = model.options;
     // (On Windows, what is in RAM now first, as Task Manager's Memory column: hw.measureKeysOn's first.)
     return Pane(id: id, screens: [screen("trees")], trees: noTrees, listed: false, memory: null, memoryAsked: "",
         listing: false, listedAt: model.now, every: o.every, auto: false, a: null, b: null, mark: null, pivot: "role",
         measure: hw.measureKeysOn(o.system)[0], open: [""], tables: true, explain: false, busy: 0, message: null, now: model.now,
-        lang: model.lang, quit: false, effects: noEffects);
+        lang: model.lang, quit: false, effects: noEffects, procs: noRows, procsListed: false, report: null);
 }
 
 fun ctxOf(model: Model): Ctx { return Ctx(dict: model.dict, lang: model.lang, options: model.options); }
@@ -1251,6 +1543,12 @@ fun crumbs(s: Pane, c: Ctx): List<String> {
             out.add(tr(c, "split view"));
         } else if (n == "unbound") {
             out.add(tr1(c, "{app} on unbound-electron", "app", sc.app));
+        } else if (n == "report") {
+            if (sc.app != "") {
+                out.add(sc.app);
+            } else {
+                out.add(tr(c, "report"));
+            }
         }
     }
     return out;
@@ -1394,7 +1692,53 @@ fun keysOf(s: Pane, c: Ctx): List<List<String>> {
         compared.add(k("q", tr(c, "back")));
         return compared;
     }
-    // (A screen not ported: the language, and back.)
+    if (sc.name == "pick") {
+        if (sc.filtering) {
+            var typed: List<List<String>> = [];
+            typed.add(k("a-z", tr(c, "filter")));
+            typed.add(k("⏎", tr(c, "done")));
+            typed.add(k("esc", tr(c, "clear")));
+            return typed;
+        }
+        var pick: List<List<String>> = [];
+        pick.add(k("↑↓", tr(c, "move")));
+        pick.add(k("space", tr(c, "tick")));
+        pick.add(k("a", tr(c, "all")));
+        if (sc.forCompare) {
+            pick.add(k("⏎", tr(c, "compare")));
+        } else {
+            pick.add(k("⏎", tr(c, "open")));
+        }
+        pick.add(k("/", tr(c, "filter")));
+        pick.add(k("r", tr(c, "list again")));
+        pick.add(lang);
+        pick.add(k("q", tr(c, "back")));
+        return pick;
+    }
+    if (sc.name == "split") {
+        var split: List<List<String>> = [];
+        split.add(k("tab", tr(c, "other side")));
+        split.add(k("↑↓", tr(c, "move")));
+        split.add(k("⏎ →", tr(c, "open")));
+        split.add(k("←", tr(c, "close")));
+        split.add(k("e", tr(c, "open all")));
+        split.add(k("v V", tr(c, "measure")));
+        split.add(k("g", tr(c, "group")));
+        if (c.options.panes) { split.add(k("n", tr(c, "new pane"))); }
+        split.add(k("r", tr(c, "sample both")));
+        split.add(lang);
+        split.add(k("w", tr(c, "back")));
+        return split;
+    }
+    if (sc.name == "report") {
+        var report: List<List<String>> = [];
+        report.add(k("o", tr(c, "open a report")));
+        report.add(k("t", tr(c, "Tracy")));
+        report.add(lang);
+        report.add(k("q", tr(c, "back")));
+        return report;
+    }
+    // (A screen with no keys of its own: the language, and back.)
     var other: List<List<String>> = [];
     other.add(lang);
     other.add(k("q", tr(c, "back")));
@@ -1497,9 +1841,149 @@ export fun view(model: Model, pane: Int): View {
     const sc = here(s);
     var trees: Trees? = null;
     if (sc.name == "trees") { trees = treesView(s, c); }
+    var pick: PickView? = null;
+    if (sc.name == "pick") { pick = pickView(s); }
+    var process: ProcessView? = null;
+    if (sc.name == "process") {
+        process = dt.processView(sampleOf(s.a), historyOf(s.a), markSampleOf(s), sc.pid, sc.sel, s.explain, froglightOf(s, c), c.dict);
+    }
+    var heaps: HeapsView? = null;
+    if (sc.name == "heaps") { heaps = dt.heapsView(sampleOf(s.a), sc.sel, c.dict); }
+    var frames: FramesView? = null;
+    if (sc.name == "frames") {
+        frames = dt.framesView(sampleOf(s.a), atOf(s.a), historyOf(s.a), froglightOf(s, c), sc.sel, s.explain, c.dict);
+    }
+    var compare: CompareView? = null;
+    if (sc.name == "compare") {
+        compare = cp.compareView(nameOf(s.a), nameOf(s.b), sampleOf(s.a), sampleOf(s.b), waitingFor(s, c), c.dict);
+    }
+    var split: SplitView? = null;
+    if (sc.name == "split") { split = splitView(s, c); }
+    var unbound: UnboundView? = null;
+    if (sc.name == "unbound") { unbound = unboundView(s, c); }
+    var report: ReportView? = null;
+    if (sc.name == "report") { report = s.report; }
     return View(screen: sc.name, lang: model.lang, crumbs: crumbs(s, c), status: statusOf(s, c), message: s.message,
-        keys: keysOf(s, c), tint: tintsOf(s), trees: trees, tree: null, saved: null, compare: null, split: null,
-        pick: null, unbound: null, report: null, tracy: null);
+        keys: keysOf(s, c), tint: tintsOf(s), trees: trees, tree: null, saved: null, compare: compare, split: split,
+        pick: pick, unbound: unbound, process: process, heaps: heaps, frames: frames, report: report, tracy: null);
+}
+
+fun sampleOf(x: Slot?): Sample? {
+    if (x == null) { return null; }
+    const known: Slot = x;
+    return known.sample;
+}
+
+fun historyOf(x: Slot?): History {
+    if (x == null) { return sh.empty(); }
+    const known: Slot = x;
+    return known.history;
+}
+
+fun atOf(x: Slot?): Int {
+    if (x == null) { return 0; }
+    const known: Slot = x;
+    return known.at;
+}
+
+fun nameOf(x: Slot?): String {
+    if (x == null) { return "…"; }
+    const known: Slot = x;
+    return known.name;
+}
+
+/// The mark's sample, null when there is none.
+fun markSampleOf(s: Pane): Sample? {
+    const m = s.mark;
+    if (m == null) { return null; }
+    const known: Mark = m;
+    return known.sample;
+}
+
+/// What a tree's FrogLight processes are called in it ("" for a pane with no tree).
+fun froglightOf(s: Pane, c: Ctx): String {
+    const a = s.a;
+    if (a == null) { return ""; }
+    const known: Slot = a;
+    return tm.frogLightAs(known.tree, c.dict);
+}
+
+fun pickView(s: Pane): PickView {
+    const sc = here(s);
+    var forCompare: String? = null;
+    if (sc.forCompare) { forCompare = nameOf(s.a); }
+    return pk.view(s.procs, s.procsListed, forCompare, sc.filter, sc.filtering, sc.picked, sc.sel);
+}
+
+/// What the comparison waits for, said.
+fun waitingFor(s: Pane, c: Ctx): String {
+    const a = s.a;
+    if (a == null || sampleOf(s.a) == null) { return tr1(c, "sampling {name}…", "name", nameOf(s.a)); }
+    return tr1(c, "sampling {name}…", "name", nameOf(s.b));
+}
+
+/// The split's two trees, each as the tree screen draws it, the one in focus said.
+fun splitView(s: Pane, c: Ctx): SplitView {
+    const sc = here(s);
+    var sides: List<SplitSide> = [];
+    for (slot in ["a", "b"]) {
+        var x = s.a;
+        if (slot == "b") { x = s.b; }
+        var tint = orAccent(tintOf(x));
+        sides.add(SplitSide(slot: slot, focused: sc.focus == slot, tint: tint, tree: treeOfPane(paneState(s, slot), c)));
+    }
+    return SplitView(focus: sc.focus, sides: sides);
+}
+
+/// The last two names of a path.
+fun shortPath(path: String): String {
+    var kept: List<String> = [];
+    var part = "";
+    const slashed = path.replace("\\", "/") + "/";
+    for (i in 0..slashed.length) {
+        const ch = slashed.substring(i, 1);
+        if (ch == "/") {
+            if (part != "") { kept.add(part); }
+            part = "";
+        } else {
+            part = part + ch;
+        }
+    }
+    if (kept.length >= 2) { return kept[kept.length - 2] + "/" + kept[kept.length - 1]; }
+    if (kept.length == 1) { return kept[0]; }
+    return "";
+}
+
+fun tr2(c: Ctx, text: String, a: String, av: String, b: String, bv: String): String {
+    var vars: Map<String, String> = {};
+    vars[a] = av;
+    vars[b] = bv;
+    return i18n.tr(c.dict, text, vars);
+}
+
+/// The confirmation of an unbound run: the warning, what it does, its limits, why it cannot start from here.
+fun unboundView(s: Pane, c: Ctx): UnboundView {
+    const sc = here(s);
+    const t = treeForPid(s, sc.pid);
+    var scratch = tr1(c, "It gets a scratch home folder: it starts signed out, with a profile of its own; {app}'s own data is neither read nor changed.", "app", sc.app);
+    if (t.vscode) {
+        scratch = tr1(c, "It runs as a portable VS Code in a scratch folder: its own user data, extensions and shared data, no extension installed, no updates, no telemetry; {app}'s own data and ~/.vscode are neither read nor changed.", "app", sc.app);
+    }
+    const steps = [
+        tr1(c, "Its code is read from {path}…", "path", shortPath(sc.node)),
+        scratch,
+        tr2(c, "{app} keeps running as it is; both trees are sampled side by side, every {n} s. The comparison is rough: one is in use, the other on its first screen.", "app", sc.app, "n", str(s.every)),
+        tr(c, "Leaving the comparison stops the run and deletes its scratch folder.")
+    ];
+    const limits = [
+        tr(c, "unbound-electron covers part of Electron's API: an app that needs what it lacks may fail to start, or show less."),
+        tr(c, "Native modules built for Electron load only if they use Node-API.")
+    ];
+    var problem: String? = null;
+    if (sc.problem != "") { problem = sc.problem; }
+    return UnboundView(app: sc.app, pid: sc.pid, bundle: sc.node, title: tr(c, "Experimental: not the best way to optimize an application"),
+        warning: tr(c, "The app's JavaScript backend still runs (its main process, in Node): only the interface is compiled, its windows FrogLight's instead of Chromium's. For the best performance possible, develop the backend in Froglet."),
+        steps: steps, limits: limits, problem: problem, command: "node tools/scalpel.cjs --window");
 }
 
 fun loadingTree(name: String): Tree {
