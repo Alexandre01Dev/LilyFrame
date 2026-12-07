@@ -1526,7 +1526,12 @@ impl FrogletWorld {
                 self.spend(SYSTEM_CALL_WORK)?;
                 let Some(access) = self.project.as_mut() else { unreachable!("std.project was granted just above") };
                 match super::project::operate(access, &t1, &t2) {
-                    Ok(text) => Answer::Text(Some(text)),
+                    // (As std.system's: the answer's length is work, so that one turn cannot have frog's 4 MB (up to
+                    // 24 MB once escaped) read again and again.)
+                    Ok(text) => {
+                        self.spend(text.len() as u64 / 64)?;
+                        Answer::Text(Some(text))
+                    }
                     Err(why) => return refuse(why),
                 }
             }
@@ -2895,6 +2900,32 @@ mod tests {
         assert!(!w.project_close_requested());
         assert_eq!(ask(&mut w, 191, 0, 0, 0, t("close"), t("")).0, 0);
         assert!(w.project_close_requested());
+    }
+
+    /// A std.project call costs its fixed work and its answer's length (as std.system's): frog's output is not free for
+    /// the page that asks again and again.
+    #[cfg(unix)]
+    #[test]
+    fn std_project_charges_the_length_of_its_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut w = world(PAGE);
+        let dir = std::env::temp_dir().join(format!("lilyframe-dom-project-work-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frog = dir.join("frog");
+        std::fs::write(&frog, "#!/bin/sh\nhead -c 640000 /dev/zero | tr '\\0' x\n").unwrap();
+        std::fs::set_permissions(&frog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let access = super::super::project::ProjectAccess::new(&frog, &dir, super::super::project::Mode::Config, "", "", None).unwrap();
+        w.grant_project(access);
+        let (status, _, text, _) = ask(&mut w, 191, 0, 0, 0, t("schema"), t(""));
+        assert_eq!(status, 0);
+        let length = text.unwrap().len() as u64;
+        assert!(length > 640_000, "the answer is the 640000 bytes of output, quoted");
+        let work = w.dom.as_ref().unwrap().work.get();
+        // (What a call that runs nothing and answers "true" costs, for the part that is not the answer's.)
+        assert_eq!(ask(&mut w, 191, 0, 0, 0, t("available"), t("")).0, 0);
+        let fixed = w.dom.as_ref().unwrap().work.get();
+        assert_eq!(work - fixed, length / 64, "the answer's length is charged by 64 bytes");
+        assert!(fixed >= super::SYSTEM_CALL_WORK);
     }
 
     #[test]
