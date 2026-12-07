@@ -11,8 +11,9 @@
 /// of the platform; the tests are Linux's and macOS's).
 ///
 /// v1's `isElectron(bundle)` reads the disk (an .app's Electron Framework, a folder's app.asar); a page reads no file,
-/// so `electron` lists the bundles known to be Electron's (none known: every app with helpers of its own bundle is
-/// Chromium's, but VS Code, told by its command line).
+/// so `electron` lists the bundles known to be Electron's, and an app is also Electron's when one of its helpers says
+/// so on its command line: Electron starts its renderers with `--app-path=<...>/app.asar`, which no Chromium app (Edge,
+/// WebView2, a CEF host such as Steam's) does. VS Code is told by its command line.
 import model.sample.{Process};
 include i18n.i18n as i18n;
 
@@ -554,6 +555,15 @@ fun namesScalpel(command: String): Bool {
 
 /// An executable's bundle has helpers of its own below `pid` (a child whose command has --type= and starts with
 /// the bundle and a slash).
+/// Whether a helper of the app carries Electron's own option: `--app-path=` (or an `app.asar`) on a `--type=` process.
+fun hasAppPath(rows: List<PsRow>, children: List<Int>): Bool {
+    for (i in children) {
+        const c = rows[i].command;
+        if (c.contains("--type=") && (c.contains("--app-path=") || c.contains("app.asar"))) { return true; }
+    }
+    return false;
+}
+
 fun hasHelpers(rows: List<PsRow>, children: List<Int>, bundle: String): Bool {
     for (i in children) {
         const c = rows[i];
@@ -576,6 +586,7 @@ fun kindOf(r: PsRow, rows: List<PsRow>, first: Map<Int, Int>, next: List<Int>, e
         if (bundle != "." && bundle != "/" && hasHelpers(rows, childrenOf(r.pid, first, next), bundle)) {
             if (isVsCode(r.command)) { return "electron"; }
             if (electron.contains(bundle)) { return "electron"; }
+            if (hasAppPath(rows, childrenOf(r.pid, first, next))) { return "electron"; }
             return "chromium";
         }
     }

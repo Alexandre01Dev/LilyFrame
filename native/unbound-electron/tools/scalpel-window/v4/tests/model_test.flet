@@ -565,6 +565,24 @@ fun noWindowStats(): List<WindowStats> {
     return none;
 }
 
+/// Windows' Electron apps are told from Chromium ones by their renderers' `--app-path=`: the page reads no disk.
+fun testElectronIsToldByItsRenderersAppPath() {
+    const rows = [
+        p(1, 0, 1000, "C:/Windows/System32/smss.exe"),
+        p(100, 1, 9000, "C:/Users/me/AppData/Local/Discord/app-1.0.9271/Discord.exe"),
+        p(101, 100, 3000, "C:/Users/me/AppData/Local/Discord/app-1.0.9271/Discord.exe --type=gpu-process"),
+        p(102, 100, 4000, "C:/Users/me/AppData/Local/Discord/app-1.0.9271/Discord.exe --type=renderer --app-path=C:/Users/me/AppData/Local/Discord/app-1.0.9271/resources/app.asar --enable-sandbox"),
+        p(200, 1, 8000, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"),
+        p(201, 200, 2000, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe --type=renderer --lang=en-US"),
+        p(300, 1, 7000, "C:/Program Files (x86)/Steam/bin/cef/cef.win64/steamwebhelper.exe"),
+        p(301, 300, 2500, "C:/Program Files (x86)/Steam/bin/cef/cef.win64/steamwebhelper.exe --type=renderer --lang=en-US")
+    ];
+    var kinds: List<String> = [];
+    const known: List<String> = [];
+    for (t in tm.findTrees(rows, 0, known)) { kinds.add(t.kind + " " + t.name); }
+    same(kinds, ["electron Discord.exe 100", "chromium msedge.exe 200", "chromium steamwebhelper.exe 300"]);
+}
+
 fun testFindTreesAsV1WithScalpelsOwnProcessesAll() {
     // (big.)
     same(treeInfos(tm.findTrees(table0(), 900, ["/Applications/Slack.app"])), [
