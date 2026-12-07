@@ -107,9 +107,9 @@ fun listNodes(pane: Int): List<Node> {
     if (p.rows.length == 0) {
         var text = m.tr("No process to pick.");
         if (!p.listed) {
-            text = m.tr("Listing every process.");
+            text = m.tr("Listing every process…");
         } else if (p.filter != "") {
-            text = m.tr1("Nothing matches \"{filter}\": Esc clears the filter.", "filter", p.filter);
+            text = m.tr1("Nothing matches “{filter}”: Esc clears the filter.", "filter", p.filter);
         }
         out.add(<div class={s.empty}>{text}</div>);
     }
@@ -119,7 +119,7 @@ fun listNodes(pane: Int): List<Node> {
 fun moreNodes(pane: Int): List<Node> {
     var out: List<Node> = [];
     const p = m.pickOf(pane);
-    if (p.more > 0) { out.add(<div class={s.pkMore}>{m.tr1(". and {n} more: the filter narrows them", "n", str(p.more))}</div>); }
+    if (p.more > 0) { out.add(<div class={s.pkMore}>{m.tr1("… and {n} more: the filter narrows them", "n", str(p.more))}</div>); }
     return out;
 }
 

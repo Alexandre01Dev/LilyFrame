@@ -377,10 +377,14 @@ fun toolsFrom(v: View): List<Tool> {
         return t;
     }
     if (screen == "report" || v.saved != null) {
-        // (A site's report has no main process behind it, so no keys: no tool either.)
+        // (A site's report has no main process behind it, so no keys but those it answers itself: open, the example, a
+        // comparison and its split view, the two screens a page cannot have; a window's: open and the Tracy example.)
         if (!offers(v, "o")) { return t; }
         tool(t, "o", keyLabel(v, "o"), false, false);
-        if (offers(v, "c")) { tool(t, "c", keyLabel(v, "c"), false, false); }
+        const extra: List<String> = ["e", "t", "c", "w", "s", "x"];
+        for (key in extra) {
+            if (offers(v, key)) { tool(t, key, keyLabel(v, key), false, false); }
+        }
         return t;
     }
     if (screen == "trees") {
