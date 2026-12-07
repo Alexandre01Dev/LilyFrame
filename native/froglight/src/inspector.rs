@@ -1529,7 +1529,13 @@ mod tests {
         let mut q = panel(true);
         q.server = Some(AgentServer::bind(0).unwrap());
         let mut w = window_ui();
-        w.child = std::process::Command::new("/usr/bin/true").spawn().ok();
+        // (A program that ends at once: `true`, which Windows has not.)
+        w.child = if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/C", "exit", "0"]).spawn().ok()
+        } else {
+            std::process::Command::new("/usr/bin/true").spawn().ok()
+        };
+        assert!(w.child.is_some(), "the stand-in program did not start");
         q.window_ui = Some(w);
         poll_until(&mut q, "its end seen", |q| q.window_ui.as_ref().unwrap().failed);
         // While it is detached, the endpoint is looked at often.

@@ -4806,6 +4806,97 @@ mod tests {
         assert!(super::project_access(&granted, true, Some(&missing_dir)).is_none(), "a folder that does not exist");
         let dashed = super::ProjectWindowArgs { folder: "--evil".into(), ..window.clone() };
         assert!(super::project_access(&granted, true, Some(&dashed)).is_none(), "a folder that is an option");
+        // Only `project` by name grants it: the other grants (and all of them) do not.
+        let others = lilyframe_host::grants::Grants { system: true, froglet_native: true, pty: true, ..Default::default() };
+        assert!(super::project_access(&others, true, Some(&window)).is_none(), "granted by the other grants");
+        assert!(super::project_access(&others, false, Some(&window)).is_none());
+        assert!(super::project_access(&not_granted, false, Some(&window)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What `--project-*` options give the access: the mode (new when not said), the folder it runs in (the process's
+    /// when not said), the new project's folder, the name, whether a project is open (`--project-root`); each is
+    /// read back from the page's `context`, and an option that is not one grants nothing.
+    #[test]
+    fn the_project_options_are_what_the_page_is_told() {
+        let dir = std::env::temp_dir().join(format!("froglight-project-context-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frog = dir.join(if cfg!(windows) { "frog.exe" } else { "frog" });
+        std::fs::write(&frog, b"").unwrap();
+        let file = dir.join("a-file");
+        std::fs::write(&file, b"").unwrap();
+        let context = |window: &super::ProjectWindowArgs| {
+            let mut access = window.access()?;
+            let text = lilyframe_host::froglet::project::operate(&mut access, "context", "").unwrap();
+            lilyframe_host::json::parse(&text)
+        };
+        let field = |json: &lilyframe_host::json::Json, key: &str| json.get(key).and_then(|v| v.str()).map(str::to_owned);
+        let base = super::ProjectWindowArgs {
+            frog: Some(frog.to_string_lossy().into_owned()),
+            directory: Some(dir.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let said = context(&base).unwrap();
+        assert_eq!(field(&said, "mode").as_deref(), Some("new"), "a window with no mode creates");
+        assert_eq!(field(&said, "directory"), Some(dir.to_string_lossy().into_owned()));
+        assert_eq!((field(&said, "folder").as_deref(), field(&said, "name").as_deref()), (Some(""), Some("")));
+        assert_eq!(said.get("project").and_then(|p| p.boolean()), Some(false));
+        let full = super::ProjectWindowArgs {
+            mode: Some("browse".into()),
+            folder: "demo".into(),
+            name: "Demo".into(),
+            root: Some(dir.to_string_lossy().into_owned()),
+            result: Some(dir.join("result.jsonl").to_string_lossy().into_owned()),
+            ..base.clone()
+        };
+        let said = context(&full).unwrap();
+        assert_eq!(field(&said, "mode").as_deref(), Some("browse"));
+        assert_eq!((field(&said, "folder").as_deref(), field(&said, "name").as_deref()), (Some("demo"), Some("Demo")));
+        assert_eq!(said.get("project").and_then(|p| p.boolean()), Some(true), "the browser was opened in a project");
+        for mode in ["new", "config", "browse"] {
+            let window = super::ProjectWindowArgs { mode: Some(mode.into()), ..base.clone() };
+            assert_eq!(field(&context(&window).unwrap(), "mode").as_deref(), Some(mode));
+        }
+        for mode in ["", "New", "CONFIG", "x", "browse ", "create"] {
+            let window = super::ProjectWindowArgs { mode: Some(mode.into()), ..base.clone() };
+            assert!(window.access().is_none(), "{mode:?}");
+        }
+        let here = super::ProjectWindowArgs { directory: None, ..base.clone() };
+        assert_eq!(field(&context(&here).unwrap(), "directory"), Some(std::env::current_dir().unwrap().to_string_lossy().into_owned()));
+        for root in [file.to_string_lossy().into_owned(), "relative".to_owned(), dir.join("nowhere").to_string_lossy().into_owned()] {
+            let window = super::ProjectWindowArgs { root: Some(root.clone()), ..base.clone() };
+            assert!(window.access().is_none(), "a project root that is not a folder: {root}");
+        }
+        for directory in [file.to_string_lossy().into_owned(), "relative".to_owned()] {
+            let window = super::ProjectWindowArgs { directory: Some(directory.clone()), ..base.clone() };
+            assert!(window.access().is_none(), "a folder that is not one: {directory}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The result file the launcher gave (`--project-result`) is where a successful run is written (Unix: a stand-in
+    /// frog; on Windows frog's own window tests run the real one).
+    #[cfg(unix)]
+    #[test]
+    fn a_successful_run_is_written_to_the_result_file_the_launcher_gave() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("froglight-project-result-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frog = dir.join("frog");
+        std::fs::write(&frog, "#!/bin/sh\ncat\n").unwrap();
+        std::fs::set_permissions(&frog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let result = dir.join("result.jsonl");
+        let window = super::ProjectWindowArgs {
+            frog: Some(frog.to_string_lossy().into_owned()),
+            directory: Some(dir.to_string_lossy().into_owned()),
+            mode: Some("config".into()),
+            result: Some(result.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let mut access = window.access().unwrap();
+        lilyframe_host::froglet::project::operate(&mut access, "apply", "[1]").unwrap();
+        let text = std::fs::read_to_string(&result).unwrap();
+        assert!(text.contains("\"verb\":\"apply\"") && text.contains("\"input\":\"[1]\""), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
