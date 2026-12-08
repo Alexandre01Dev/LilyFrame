@@ -1,0 +1,188 @@
+/// A report as Scalpel's reader says it (tools/scalpel-report: JSON text) made the model's records (view.flet's ReportView).
+/// Pure, so that it is tested on the virtual machine and built natively: the page's reportpane.fletx and the native window
+/// call it with the words "lines" and "line" in the window's language.
+include std.json as json;
+include model.view as mv;
+
+// ---- The site: the reader's report made the model's (scalpel-ui.cjs, reportScreen and reportSpark). ----
+//
+// The reader (tools/scalpel-report) answers a report as JSON text. It is walked as a document, not decoded into
+// records, and its arrays are read by index, not as a list of `Json`: a native library keeps neither a list of
+// records read from JSON nor a list of its values, and the report is made into the model's records within this one
+// call (a `Json` lives only until the call from the host returns).
+
+fun textOf(j: Json, name: String): String {
+    const v = j.get(name);
+    if (v == null) { return ""; }
+    const known: Json = v;
+    return known.text;
+}
+
+fun intOf(j: Json, name: String): Int {
+    const v = j.get(name);
+    if (v == null) { return 0; }
+    const known: Json = v;
+    return known.int;
+}
+
+/// An object's member that is an array (an empty one where it has none).
+fun arrayOf(j: Json, name: String): Json {
+    const v = j.get(name);
+    if (v == null) { return json.parse("[]"); }
+    const known: Json = v;
+    return known;
+}
+
+/// An array's element (an empty object where it has none).
+fun elementAt(a: Json, i: Int): Json {
+    const v = a.at(i);
+    if (v == null) { return json.parse("{}"); }
+    const known: Json = v;
+    return known;
+}
+
+/// Where a line comes from: its file's name (from the files the report lists) and its number.
+fun refView(files: List<String>, file: Int, line: Int): mv.RefView {
+    var name = "";
+    if (file >= 0 && file < files.length) { name = files[file]; }
+    return mv.RefView(file: file, line: line, name: name, text: null);
+}
+
+fun refViews(files: List<String>, refs: Json): List<mv.RefView> {
+    var out: List<mv.RefView> = [];
+    for (i in 0..refs.length) {
+        const r = elementAt(refs, i);
+        out.add(refView(files, intOf(r, "file"), intOf(r, "line")));
+    }
+    return out;
+}
+
+/// How wide each column is drawn: figures, a short text (a time, a level), or a text that takes what is left.
+fun kindsOf(columns: List<String>, numeric: List<Bool>, widest: List<Int>): List<String> {
+    var out: List<String> = [];
+    var i = 0;
+    while (i < columns.length) {
+        var isNumber = false;
+        if (i < numeric.length) { isNumber = numeric[i]; }
+        if (isNumber) {
+            out.add("num");
+        } else {
+            var short = columns[i].length <= 14;
+            if (i < widest.length && widest[i] > 14) { short = false; }
+            if (short) { out.add("short"); } else { out.add("wide"); }
+        }
+        i += 1;
+    }
+    return out;
+}
+
+/// A share in thousandths as a whole percentage, rounded as JavaScript's Math.round rounds.
+fun percent(share: Int): Int {
+    var v = share;
+    if (v < 0) { v = 0; }
+    var p = (v + 5) / 10;
+    if (p > 100) { p = 100; }
+    return p;
+}
+
+/// A series' values as heights from 0 to 100, at most 60 of them, for the page's bars.
+fun sparkOf(values: List<Int>): List<Int> {
+    var out: List<Int> = [];
+    if (values.length == 0) { return out; }
+    const step = (values.length + 59) / 60;
+    var kept: List<Int> = [];
+    var i = 0;
+    while (i < values.length) {
+        if (i % step == 0 || i == values.length - 1) { kept.add(values[i]); }
+        i += 1;
+    }
+    var lo = kept[0];
+    var hi = kept[0];
+    for (x in kept) {
+        if (x < lo) { lo = x; }
+        if (x > hi) { hi = x; }
+    }
+    for (x in kept) {
+        if (hi > lo) { out.add(Int((Float(x - lo) / Float(hi - lo)) * 100.0 + 0.5)); } else { out.add(50); }
+    }
+    return out;
+}
+
+fun stringsOf(j: Json, name: String): List<String> {
+    var out: List<String> = [];
+    const a = arrayOf(j, name);
+    for (i in 0..a.length) { out.add(elementAt(a, i).text); }
+    return out;
+}
+
+fun tableView(files: List<String>, t: Json): mv.ReportTable {
+    var bars = false;
+    var rows: List<mv.ReportRow> = [];
+    var widest: List<Int> = [];
+    const source = arrayOf(t, "rows");
+    for (k in 0..source.length) {
+        const r = elementAt(source, k);
+        const share = intOf(r, "share");
+        if (share >= 0) { bars = true; }
+        const cells = stringsOf(r, "cells");
+        for (c in 0..cells.length) {
+            if (c >= widest.length) { widest.add(0); }
+            if (cells[c].length > widest[c]) { widest[c] = cells[c].length; }
+        }
+        rows.add(mv.ReportRow(cells: cells, share: percent(share), tone: textOf(r, "tone"), depth: intOf(r, "depth"), refs: refViews(files, arrayOf(r, "refs"))));
+    }
+    var numeric: List<Bool> = [];
+    const flags = arrayOf(t, "numeric");
+    for (i in 0..flags.length) { numeric.add(elementAt(flags, i).bool); }
+    const columns = stringsOf(t, "columns");
+    return mv.ReportTable(title: textOf(t, "title"), columns: columns, kinds: kindsOf(columns, numeric, widest), bars: bars, more: textOf(t, "more"), rows: rows);
+}
+
+fun sectionView(files: List<String>, x: Json): mv.ReportSection {
+    var statements: List<mv.ReportStatement> = [];
+    const said = arrayOf(x, "statements");
+    for (i in 0..said.length) {
+        const st = elementAt(said, i);
+        statements.add(mv.ReportStatement(text: textOf(st, "text"), tone: textOf(st, "tone"), refs: refViews(files, arrayOf(st, "refs"))));
+    }
+    var tables: List<mv.ReportTable> = [];
+    const drawn = arrayOf(x, "tables");
+    for (i in 0..drawn.length) { tables.add(tableView(files, elementAt(drawn, i))); }
+    var series: List<mv.ReportSeries> = [];
+    const lines = arrayOf(x, "series");
+    for (i in 0..lines.length) {
+        const v = elementAt(lines, i);
+        var values: List<Int> = [];
+        const numbers = arrayOf(v, "values");
+        for (k in 0..numbers.length) { values.add(elementAt(numbers, k).int); }
+        series.add(mv.ReportSeries(name: textOf(v, "name"), first: textOf(v, "first"), highest: textOf(v, "highest"), last: textOf(v, "last"),
+            change: textOf(v, "change"), spark: sparkOf(values), refs: refViews(files, arrayOf(v, "refs"))));
+    }
+    return mv.ReportSection(id: textOf(x, "id"), title: textOf(x, "title"), statements: statements, tables: tables, series: series);
+}
+
+/// The reader's report (its JSON) as the model says it.
+export fun fromReader(text: String, example: mv.ReportExample?, lines: String, line: String): mv.ReportView {
+    const r = json.parse(text);
+    var files: List<mv.ReportFile> = [];
+    var names: List<String> = [];
+    const listed = arrayOf(r, "files");
+    for (i in 0..listed.length) {
+        const f = elementAt(listed, i);
+        const name = textOf(f, "name");
+        names.add(name);
+        files.add(mv.ReportFile(name: name, kind: textOf(f, "kind"), lines: intOf(f, "lines")));
+    }
+    var notes: List<mv.ReportNote> = [];
+    const said = arrayOf(r, "notes");
+    for (i in 0..said.length) {
+        const n = elementAt(said, i);
+        const place = refView(names, intOf(n, "file"), intOf(n, "line"));
+        notes.add(mv.ReportNote(level: textOf(n, "level"), text: textOf(n, "text"), file: place.file, line: place.line, name: place.name));
+    }
+    var sections: List<mv.ReportSection> = [];
+    const parts = arrayOf(r, "sections");
+    for (i in 0..parts.length) { sections.add(sectionView(names, elementAt(parts, i))); }
+    return mv.ReportView(title: textOf(r, "title"), subtitle: textOf(r, "subtitle"), example: example,
+        labels: mv.ReportLabels(lines: lines, line: line), files: files, notes: notes, sections: sections);
+}
