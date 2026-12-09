@@ -9466,6 +9466,8 @@ fn sticky_boxes_lay_out_as_edge_does() {
     let mut pushed = sticky(Some(20.0), None, None, None);
     pushed.layout.inset.right = Length::Points(0.0);
     pushed.layout.margin.left = Length::Auto;
+    let mut percent_bottom = sticky(None, None, None, None);
+    percent_bottom.layout.inset.bottom = Length::Percent(10.0);
     type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
     let cases: Vec<Case> = vec![
         (
@@ -9507,6 +9509,38 @@ fn sticky_boxes_lay_out_as_edge_does() {
                 [0.0, 0.0, 185.0, 25.0],
                 [0.0, 15.0, 185.0, 10.0],
                 [0.0, 25.0, 185.0, 300.0],
+            ],
+        ),
+        // Its containing block is the scroller itself: as far as what it holds reaches, not its height (Chromium
+        // takes the scroll container's scrollable overflow; WPT css-position `sticky/position-sticky-large-top`).
+        (
+            "top past the scroller's height, within its content",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, sticky(None, Some(150.0), None, None)),
+                (c, block_of(None, Some(300.0))),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 150.0, 185.0, 10.0],
+                [0.0, 10.0, 185.0, 300.0],
+            ],
+        ),
+        // A percentage is of the scrollport (100 high), not of the scroller's 460 of content (WPT css-position
+        // `sticky/position-sticky-top-and-bottom-003`).
+        (
+            "a percentage bottom",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block_of(None, Some(150.0))),
+                (c, percent_bottom),
+                (c, block_of(None, Some(300.0))),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 185.0, 150.0],
+                [0.0, 80.0, 185.0, 10.0],
+                [0.0, 160.0, 185.0, 300.0],
             ],
         ),
         (

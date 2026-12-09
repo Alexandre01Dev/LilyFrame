@@ -2795,15 +2795,31 @@ impl UiDocument {
         rect: Rect,
         laid_out: &crate::flex::pass::BoxRecord,
     ) -> (f64, f64) {
-        let Some(parent) = self
-            .placement
-            .iter()
-            .rev()
-            .find(|placement| !placement.contents)
-        else {
+        // Its containing block: an inline box it is in is not one (Chromium `LayoutObject::ContainingBlock`).
+        let Some(parent) = self.placement.iter().rev().find(|placement| {
+            !placement.contents && !inline_box(&self.styles[placement.slot as usize].layout)
+        }) else {
             return (0.0, 0.0);
         };
-        let block = self.content_box(parent.slot, parent.rect);
+        let children = self
+            .engine
+            .children_of(self.engine.record(parent.record))
+            .iter()
+            .map(|&record| {
+                let child = self.engine.record(record);
+                let (x, y, width, height) = flex::pass::frame::physical_rect(
+                    (child.x, child.y, child.width, child.height),
+                    parent.frame,
+                    (parent.rect.width, parent.rect.height),
+                );
+                let rect = Rect { x: parent.rect.x + x, y: parent.rect.y + y, width, height };
+                (rect, child.margins)
+            });
+        let block = sticky_container(
+            &self.styles[parent.slot as usize].layout,
+            self.content_box(parent.slot, parent.rect),
+            children,
+        );
         // Each axis sticks to the nearest scroll container that scrolls on that axis (Blink:
         // `LayoutObject::ContainingScrollContainerLayer(PhysicalAxis)`, core/layout/layout_object.cc, and
         // `FragmentBuilder::PropagateStickyDescendants`: a single-axis scroller consumes its axis only).
@@ -3820,9 +3836,34 @@ impl UiDocument {
                 }
             };
             if self.styles[slot as usize].layout.position == flex::Position::Sticky
-                && let Some(parent) = self.boxes().parent(slot)
+                && let Some(mut parent) = self.boxes().parent(slot)
             {
-                let block = self.content_box(parent, absolute[parent as usize]);
+                while inline_box(&self.styles[parent as usize].layout)
+                    && let Some(above) = self.boxes().parent(parent)
+                {
+                    parent = above;
+                }
+                let origin = absolute[parent as usize];
+                let boxes = self.boxes();
+                let children = std::iter::successors(boxes.first_child(parent), |&child| {
+                    boxes.next_sibling(child)
+                })
+                .map(|child| {
+                    let node = layout.node(flex::NodeId(tree_ids[child as usize]));
+                    let bounds = node.bounds;
+                    let rect = Rect {
+                        x: origin.x + bounds.x,
+                        y: origin.y + bounds.y,
+                        width: bounds.width,
+                        height: bounds.height,
+                    };
+                    (rect, node.margins)
+                });
+                let block = sticky_container(
+                    &self.styles[parent as usize].layout,
+                    self.content_box(parent, origin),
+                    children,
+                );
                 let mut view = absolute[root as usize];
                 let (mut found_x, mut found_y) = (false, false);
                 let mut above = Some(parent);
@@ -4153,6 +4194,41 @@ fn staged_id_is_live(slots: &[Slot], epoch: u64, id: NodeId) -> bool {
             .is_some_and(|slot| slot.generation == id.generation && slot.node.is_some())
 }
 
+/// The rectangle a sticky box stays in: its parent's content box (`content`), or, on an axis its parent scrolls, as far
+/// as the parent's children reach there, an in-flow child's end margin with it (the parent's scrollable overflow less
+/// its padding; Chromium 158 `LayoutBoxModelObject::ComputeStickyPositionConstraints`, layout_box_model_object.cc,
+/// takes the sticky container's `ScrollableOverflowRect` when it is the scroll container, whose in-flow bounds
+/// `BoxFragmentBuilder::AddChildInternal`, box_fragment_builder.cc, gives the children's margin boxes, end margins no
+/// less than 0; Edge 158, WPT css-position `sticky/position-sticky-large-top`: `top: 200px` in a 200 high scroller
+/// holding 250 of content is at 200). `children` are its children's border boxes, in `content`'s coordinates, and
+/// margins. What the children's own descendants reach is not counted.
+fn sticky_container(
+    style: &flex::Style,
+    content: Rect,
+    children: impl Iterator<Item = (Rect, flex::Edges)>,
+) -> Rect {
+    let (scrolls_x, scrolls_y) = (style.overflow.scrollable(), style.overflow_y().scrollable());
+    if !scrolls_x && !scrolls_y {
+        return content;
+    }
+    let (mut right, mut bottom) = (content.x + content.width, content.y + content.height);
+    for (rect, margins) in children {
+        right = right.max(rect.x + rect.width + margins.right.max(0.0));
+        bottom = bottom.max(rect.y + rect.height + margins.bottom.max(0.0));
+    }
+    Rect {
+        width: if scrolls_x { right - content.x } else { content.width },
+        height: if scrolls_y { bottom - content.y } else { content.height },
+        ..content
+    }
+}
+
+/// An inline box (`display: inline`: an inline-level box whose inner display is a block's, not an inline-block's):
+/// no containing block of its own.
+fn inline_box(style: &flex::Style) -> bool {
+    style.inline && style.display == flex::Display::Block
+}
+
 /// The committed node named by `id`, if it is live in `slots`.
 /// How far a sticky box moves from where it is laid out (CSS Positioned Layout 3 §3.4, as Edge 158 at a scroll of 0):
 /// each side whose inset is set keeps its border box that far inside `view` (its nearest scrollport less its scroll
@@ -4175,17 +4251,21 @@ fn sticky_shift(
         right: if style.margin.right.is_auto() { 0.0 } else { margins.right },
         bottom: if style.margin.bottom.is_auto() { 0.0 } else { margins.bottom },
     };
+    // A percentage inset is of the scrollport, not of the containing block (Chromium 158
+    // `ComputeStickyPositionConstraints`, layout_box_model_object.cc: `MinimumValueForLength` of the constraining
+    // rectangle's size; Edge 158, WPT css-position `sticky/position-sticky-top-and-bottom-003`: `bottom: 10%` in a
+    // 250 high scroller holding 500 is 25).
     let dx = sticky_axis_shift(
-        style.inset.left.resolve(Some(block.width)),
-        style.inset.right.resolve(Some(block.width)),
+        style.inset.left.resolve(Some(view.width)),
+        style.inset.right.resolve(Some(view.width)),
         (rect.x, rect.width),
         (view.x, view.width),
         (block.x, block.width),
         (margins.left, margins.right),
     );
     let dy = sticky_axis_shift(
-        style.inset.top.resolve(Some(block.height)),
-        style.inset.bottom.resolve(Some(block.height)),
+        style.inset.top.resolve(Some(view.height)),
+        style.inset.bottom.resolve(Some(view.height)),
         (rect.y, rect.height),
         (view.y, view.height),
         (block.y, block.height),
