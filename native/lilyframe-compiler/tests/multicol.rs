@@ -175,7 +175,10 @@ fn a_restyle_gives_the_page_compiled_in_that_state_or_at_that_width() {
 #[test]
 fn the_record_is_laid_out_as_the_c_header_says() {
     let header = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../lilyframe-ui/include/lilyframe_ui.h")).unwrap();
-    assert!(header.contains("} lf_ui_multicol;           /* size 32 */"));
+    // Since document ABI 50 the core's record is 40 bytes, column_height at 32; the compiler writes the first 32 (the
+    // host reads them and leaves column_height at 0, auto).
+    assert!(header.contains("} lf_ui_multicol;           /* size 40 */"));
+    assert!(header.contains("double column_height;   /* offset 32"));
     assert_eq!(core::mem::size_of::<UiMulticol>(), 32);
     assert_eq!(core::mem::offset_of!(UiMulticol, column_width), 8);
     assert_eq!(core::mem::offset_of!(UiMulticol, rule_width), 16);
