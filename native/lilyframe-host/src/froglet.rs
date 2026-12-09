@@ -1054,6 +1054,7 @@ impl FrogletWorld {
             }
         }
         if let Some(v) = html_id {
+            self.note_id(e, &v);
             self.by_html_id.entry(v.clone()).or_insert(e);
             self.html_id.insert(e, v);
         }
@@ -1574,6 +1575,7 @@ impl FrogletWorld {
                         }
                         self.html_id.remove(&element);
                         if let Some(new) = value.clone() {
+                            self.note_id(element, &new);
                             self.by_html_id.entry(new.clone()).or_insert(element);
                             self.html_id.insert(element, new);
                         }

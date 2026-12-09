@@ -227,6 +227,10 @@ pub struct DomState {
     measures: Vec<crate::blackbox::Span>,
     /// The `trace.*` calls of the current call into the logic (`MAX_TRACE_OPS`).
     trace_ops: u32,
+    /// The elements that were given each `id` value, in the page or not: getElementById's candidates
+    /// (`FrogletWorld::by_id`), so that it no longer walks the whole page. An entry may be stale (the element let go,
+    /// its id changed, taken out of the page): each candidate is checked when asked, and the stale ones dropped.
+    ids: HashMap<String, Vec<i32>>,
 }
 
 impl DomState {
@@ -400,6 +404,94 @@ impl FrogletWorld {
         self.dom.as_mut().expect("a page script's world")
     }
 
+    /// `e` was given the `id` `value` (made with it, or set): one of getElementById's candidates for it from now on.
+    /// Nothing without a page script's state.
+    pub(super) fn note_id(&mut self, e: i32, value: &str) {
+        let Some(dom) = self.dom.as_mut() else { return };
+        let list = dom.ids.entry(value.to_string()).or_default();
+        if !list.contains(&e) {
+            list.push(e);
+        }
+    }
+
+    /// getElementById: the first element in the page's order whose `id` is `id`, or none.
+    ///
+    /// It was a walk of the whole page at each call (tadpole asks some 400 a render of its graph, on a page of 28,000
+    /// nodes: 11 million steps, 0.4 s, and past `MAX_DOM_WORK` on a larger file). The elements given each id are
+    /// noted as they get it (`note_id`); a call checks those, as a browser's id map answers, and walks the page only
+    /// when none of them is in it, noting every id the walk meets (an id the host gave the page before the logic
+    /// started, or one never there: as costly as before).
+    fn by_id(&mut self, id: &str) -> Result<Option<i32>, Fail> {
+        let Some(top) = self.page_top() else { return Ok(None) };
+        let noted = self.dom.as_ref().and_then(|d| d.ids.get(id)).cloned().unwrap_or_default();
+        self.spend(1 + noted.len() as u64)?;
+        let still: Vec<i32> = noted.into_iter().filter(|&e| self.is_element(e) && self.attr(e, "id") == Some(id)).collect();
+        let in_page: Vec<i32> = still.iter().copied().filter(|&e| e != top && self.top_of(e) == top).collect();
+        if let Some(dom) = self.dom.as_mut() {
+            if still.is_empty() {
+                dom.ids.remove(id);
+            } else {
+                dom.ids.insert(id.to_string(), still);
+            }
+        }
+        let found = match in_page.len() {
+            0 => {
+                let mut first = None;
+                let mut met = Vec::new();
+                for n in self.under(top)? {
+                    if self.is_element(n)
+                        && let Some(v) = self.attr(n, "id")
+                    {
+                        if first.is_none() && v == id {
+                            first = Some(n);
+                        }
+                        met.push((n, v.to_string()));
+                    }
+                }
+                for (n, v) in met {
+                    self.note_id(n, &v);
+                }
+                first
+            }
+            1 => Some(in_page[0]),
+            // (Two elements of one id: the first in the page's order, as in a browser.)
+            _ => in_page.into_iter().min_by_key(|&e| self.path_of(e)),
+        };
+        #[cfg(test)]
+        assert_eq!(found, self.by_id_walking(top, id), "getElementById({id:?}) answered from the noted ids as the walk does");
+        Ok(found)
+    }
+
+    /// Where `e` is in its tree: the index of each node of its path among its parent's children, from the top.
+    fn path_of(&self, e: i32) -> Vec<usize> {
+        let mut path = Vec::new();
+        let mut at = e;
+        while let Some(parent) = self.nodes.get(&at).and_then(|n| n.parent) {
+            path.push(self.nodes.get(&parent).and_then(|p| p.children.iter().position(|&c| c == at)).unwrap_or(0));
+            at = parent;
+            if path.len() > MAX_DOM_DEPTH * 4 {
+                break;
+            }
+        }
+        path.reverse();
+        path
+    }
+
+    /// getElementById as it was, a walk of the page (uncounted): what `by_id` must answer, checked in the tests.
+    #[cfg(test)]
+    fn by_id_walking(&self, top: i32, id: &str) -> Option<i32> {
+        let mut stack: Vec<i32> = self.nodes.get(&top).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
+        while let Some(n) = stack.pop() {
+            if self.is_element(n) && self.attr(n, "id") == Some(id) {
+                return Some(n);
+            }
+            if let Some(node) = self.nodes.get(&n) {
+                stack.extend(node.children.iter().rev().copied());
+            }
+        }
+        None
+    }
+
     /// Whether one more `trace.mark` or `trace.measure` of this call records (`MAX_TRACE_OPS`).
     fn trace_budget(&mut self) -> bool {
         let dom = self.dom();
@@ -546,7 +638,11 @@ impl FrogletWorld {
             return bound("The page made all the nodes it may.");
         }
         self.next_node += 1;
+        let html_id = node.attrs.iter().find(|(k, _)| k == "id").map(|(_, v)| v.clone());
         self.nodes.insert(id, node);
+        if let Some(v) = html_id {
+            self.note_id(id, &v);
+        }
         Ok(id)
     }
 
@@ -604,6 +700,11 @@ impl FrogletWorld {
                 }
                 (None, None) => return,
             }
+        }
+        if name == "id"
+            && let Some(v) = value
+        {
+            self.note_id(e, v);
         }
         if self.in_page(e) {
             let v = value.map_or_else(|| "null".to_string(), json::quote);
@@ -943,9 +1044,7 @@ impl FrogletWorld {
                 Answer::Nothing
             }
             10 => {
-                let Some(top) = self.page_top() else { return Ok(Answer::Node(None)) };
-                let found = self.under(top)?.into_iter().find(|&n| self.is_element(n) && self.attr(n, "id") == Some(t1.as_str()));
-                Answer::Node(found.map(handle))
+                Answer::Node(self.by_id(&t1)?.map(handle))
             }
             11 | 12 => {
                 let Some(top) = self.page_top() else { return Ok(Answer::Node(None)) };
@@ -2833,6 +2932,63 @@ mod tests {
 
     fn t(text: &str) -> Option<&[u8]> {
         Some(text.as_bytes())
+    }
+
+    /// getElementById (op 10) as a browser answers it, whatever gave the id and wherever the element went: every
+    /// answer is also checked against the walk of the page it replaced (`by_id`'s test-only assertion).
+    #[test]
+    fn get_element_by_id_follows_ids_set_changed_removed_and_moved() {
+        let mut w = world(PAGE);
+        let by_id = |w: &mut FrogletWorld, id: &str| ask(w, 10, DOCUMENT, 0, 0, t(id), None).1;
+        let body = ask(&mut w, 14, DOCUMENT, 0, 0, None, None).1;
+        // An id the page came with.
+        assert_eq!(by_id(&mut w, "a"), handle(7));
+        assert_eq!(by_id(&mut w, "nothing"), 0);
+        // An element made with an id: not found before it is in the page, found once it is.
+        let made = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None).1;
+        assert_eq!(ask(&mut w, 48, made, 0, 0, t("id"), t("m")).0, 0);
+        assert_eq!(by_id(&mut w, "m"), 0);
+        assert_eq!(ask(&mut w, 52, body, made, 0, None, None).0, 0);
+        assert_eq!(by_id(&mut w, "m"), made);
+        // Its id changed (the id property, op 43): the old one finds nothing, the new one finds it.
+        assert_eq!(ask(&mut w, 43, made, 0, 0, t("n"), None).0, 0);
+        assert_eq!(by_id(&mut w, "m"), 0);
+        assert_eq!(by_id(&mut w, "n"), made);
+        // Two elements of one id: the first in the page's order, also when the second was given it first.
+        let early = ask(&mut w, 13, DOCUMENT, -1, -1, t("p"), None).1;
+        assert_eq!(ask(&mut w, 48, early, 0, 0, t("id"), t("n")).0, 0);
+        assert_eq!(ask(&mut w, 53, body, early, 0, None, None).0, 0);
+        assert_eq!(by_id(&mut w, "n"), early);
+        // Taken out of the page: the other one again; its id removed: nothing.
+        assert_eq!(ask(&mut w, 54, early, 0, 0, None, None).0, 0);
+        assert_eq!(by_id(&mut w, "n"), made);
+        assert_eq!(ask(&mut w, 49, made, 0, 0, t("id"), None).0, 0);
+        assert_eq!(by_id(&mut w, "n"), 0);
+        // A deep copy of an element with an id, put in the page: found, the original being out of it.
+        assert_eq!(ask(&mut w, 52, body, early, 0, None, None).0, 0);
+        let copy = ask(&mut w, 71, early, 0, 1, None, None).1;
+        assert_eq!(ask(&mut w, 54, early, 0, 0, None, None).0, 0);
+        assert_eq!(ask(&mut w, 52, body, copy, 0, None, None).0, 0);
+        assert_eq!(by_id(&mut w, "n"), copy);
+    }
+
+    /// A page of 20,000 elements: getElementById asks a few steps of work, not a walk of the page (tadpole's ~400 a
+    /// render of its graph went past `MAX_DOM_WORK` on a large file).
+    #[test]
+    fn get_element_by_id_does_not_walk_a_large_page() {
+        let mut w = world(PAGE);
+        let body = ask(&mut w, 14, DOCUMENT, 0, 0, None, None).1;
+        let mut last = 0;
+        for i in 0..20_000 {
+            let e = ask(&mut w, 13, DOCUMENT, -1, -1, t("i"), None).1;
+            assert_eq!(ask(&mut w, 48, e, 0, 0, t("id"), t(&format!("e{i}"))).0, 0);
+            assert_eq!(ask(&mut w, 52, body, e, 0, None, None).0, 0);
+            last = e;
+        }
+        let (status, found, ..) = ask(&mut w, 10, DOCUMENT, 0, 0, t("e19999"), None);
+        assert_eq!((status, found), (0, last));
+        let work = w.dom.as_ref().unwrap().work.get();
+        assert!(work < 100, "getElementById asked {work} steps of work");
     }
 
     const PAGE: &str = r##"{"document":{"i":0,"t":"#document","a":{},"c":[{"i":1,"t":"html","a":{},"c":[
