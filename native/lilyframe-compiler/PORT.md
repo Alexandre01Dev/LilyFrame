@@ -132,6 +132,21 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
   `column-height` / `column-wrap` (`lf_ui_multicol` 40 bytes), `scrollbar-gutter`, `overflow-clip-margin`, the
   `hidden` border sides, the fonts' x-height: none is written, the core of 48 refusing their bits.
 
+## To write: document ABI 49 (the core's `lily/core-lot49`)
+
+- `text_flags` bits 16 and 17: `text-orientation` (0 mixed, 1 upright, 2 sideways; inherited); bit 18:
+  `text-combine-upright: all`.
+- `lf_ui_multicol` is 40 bytes and `lf_ui_op` 1168: `column_height` (double at 32, points, 0 auto);
+  `LF_UI_MULTICOL_WRAP_NOWRAP` / `_WRAP` (bits 5 and 6) in `flags` for `column-wrap`;
+  `LF_UI_MULTICOL_AVOID_BREAK_BEFORE` / `_AFTER` (bits 7 and 8) for `break-before` / `break-after: avoid` (or
+  `avoid-column`).
+- `overflow` bits 12 and 13: `scrollbar-gutter: stable` and `both-edges` (with `stable` only); bits 14 and 15:
+  `overflow-clip-margin`'s box (padding, content, border); bits 16 to 31: its length in 64ths of a pixel (clamp
+  past 1 023.98 px).
+- `table_layout` bits 12 to 15: `border-style: hidden` on the top, right, bottom, left side (any box).
+- Text ABI 3: `lf_ui_font_metrics` is 48 bytes, `x_height` at 40 (from `OS/2.sxHeight` when its version is 2 or
+  more, else the ink height of "x"; 0 when unknown). Text ABI 2 is refused with document ABI 49.
+
 ## Written: document ABI 47 (compiler-rs on `lily/compilers-abi45`, the C# on `lf-lily-compilers-abi45`; the core's `lily/core-abi47`; it was numbered 45)
 
 The core reads four new members of `lf_ui_style` (976 bytes; `lf_ui_op` 1160: `semantics` 1056, `extras` 1060,

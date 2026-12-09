@@ -33,6 +33,7 @@ fn font() -> Arc<Font> {
     let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
     glyphs.extend(('a'..='z').map(|letter| (letter as u32, 7.0 + (letter as u32 % 3) as f64)));
     let metrics = FontMetrics {
+        x_height: 0.0,
         pixel_size: 16.0,
         ascent: 12.0,
         descent: -4.0,
@@ -161,6 +162,8 @@ fn text_page(font: u32) -> Scenario {
                     text: Some(Text {
                         font,
                         style: TextStyle {
+                            orientation: crate::text::TextOrientation::Mixed,
+                            combine_upright: false,
                             font_size: 16.0,
                             line_height: crate::text::LineHeight::Normal,
                             letter_spacing: 0.0,

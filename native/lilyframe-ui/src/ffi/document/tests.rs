@@ -343,7 +343,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 49);
+    assert_eq!(lf_ui_document_abi_version(), 50);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -358,10 +358,11 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // shorter, 38 styles 8 bytes shorter, 39 no font size of 0, 40 no `calc()` lengths, 41 no MathML (operations 64 bytes shorter), 42 the identity
     // transformation none and no outlines, 43 operations 32 bytes shorter (no columns), 44 styles 8 bytes shorter (no
     // `orphans`, `widows` or baseline flags), 45 boxes 32 bytes shorter (no drawn box), 46 the core's lot of 45 before its audit's
-    // follow-ups, 47 no text-align-last, overflow-y or the lot of fields of 48, 48 no compressible form controls.
+    // follow-ups, 47 no text-align-last, overflow-y or the lot of fields of 48, 48 no compressible form controls, 49 columns records 8 bytes
+    // shorter (lot 49: column-height, scrollbar-gutter, overflow-clip-margin, text ABI 3).
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -2561,7 +2562,7 @@ fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
     }
     // 25 pairs less visible beside the three scrolling values, either way round.
     assert_eq!(accepted_pairs, 19);
-    for malformed in [6 << 8, 1 | 7 << 8, 1 << 12, 5, 1 | 1 << 16] {
+    for malformed in [6 << 8, 1 | 7 << 8, 1 << 13, 5, 1 | 3 << 14] {
         assert!(
             decode_style(&RawStyle { overflow: malformed, ..base }, FIELD_ALL, semantic_fields::ALL).is_none(),
             "{malformed:#x}"
@@ -2666,4 +2667,73 @@ fn float_side_carries_initial_letter() {
     for malformed in [63u32 << 8 | 1 << 24, 192 << 8, 3 << 24, 1 | 192 << 8 | 3 << 24, 2 | 64 << 8 | 1 << 24, 3] {
         assert!(decode(malformed).is_none(), "{malformed:#x}");
     }
+}
+
+/// Lot 48, the last fields. `overflow`'s bits 12 to 31: `scrollbar-gutter` and `overflow-clip-margin`;
+/// `table_layout`'s bits 12 to 15: `border-style: hidden` sides; `text_flags`' bits 16 to 18: `text-orientation` and
+/// `text-combine-upright`; `lf_ui_multicol`'s `column_height` and `column-wrap` flags. Each decodes and encodes back,
+/// and its malformed values are refused.
+#[test]
+fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
+    use crate::flex::{ClipMarginEdge, ColumnWrap, OverflowClipMargin, ScrollbarGutter, multicol_flags};
+    use crate::text::TextOrientation;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let decode = |raw: &RawStyle| decode_style(raw, FIELD_ALL, semantic_fields::ALL);
+    // scrollbar-gutter: stable (bit 12), both-edges (bit 13, with stable only).
+    let stable = decode(&RawStyle { overflow: 2 | 1 << 12, ..base }).unwrap();
+    assert_eq!(stable.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: false });
+    let both = decode(&RawStyle { overflow: 3 << 12, ..base }).unwrap();
+    assert_eq!(both.layout.scrollbar_gutter, ScrollbarGutter { stable: true, both_edges: true });
+    assert_eq!(raw_style(&both).overflow, 3 << 12);
+    // overflow-clip-margin: content-box 20px (1 280 64ths); border-box, the longest length.
+    let word = 4 | 1 << 14 | 1_280 << 16;
+    let clip = decode(&RawStyle { overflow: word, ..base }).unwrap();
+    assert_eq!(
+        clip.layout.overflow_clip_margin,
+        OverflowClipMargin { edge: ClipMarginEdge::ContentBox, length_64ths: 1_280 }
+    );
+    assert_eq!(raw_style(&clip).overflow, word);
+    let longest = 4 | 2 << 14 | 0xffff << 16;
+    assert_eq!(raw_style(&decode(&RawStyle { overflow: longest, ..base }).unwrap()).overflow, longest);
+    // border-style: hidden, side by side, on any box.
+    for sides in 0..16u32 {
+        let style = decode(&RawStyle { table_layout: sides << 12, ..base }).unwrap();
+        assert_eq!(style.layout.table.hidden_borders, sides as u8);
+        assert_eq!(raw_style(&style).table_layout, sides << 12);
+    }
+    let fixed = decode(&RawStyle { table_layout: 1 | 0b1010 << 12, ..base }).unwrap();
+    assert!(fixed.layout.table.fixed && fixed.layout.table.hidden_borders == 0b1010);
+    assert!(decode(&RawStyle { table_layout: 1 << 16, ..base }).is_none());
+    assert!(decode(&RawStyle { table_layout: 1 << 10, ..base }).is_none());
+    // text-orientation and text-combine-upright, on a text leaf.
+    let text = RawStyle { content_kind: 3, font: 1, font_size: 16.0, ..base };
+    for (flags, orientation, combine) in [
+        (0u32, TextOrientation::Mixed, false),
+        (1 << 16, TextOrientation::Upright, false),
+        (2 << 16 | 1 << 18, TextOrientation::Sideways, true),
+        (1 << 18 | 1, TextOrientation::Mixed, true),
+    ] {
+        let style = decode(&RawStyle { text_flags: flags, ..text }).unwrap();
+        let set = style.strut.unwrap().style;
+        assert_eq!((set.orientation, set.combine_upright), (orientation, combine), "{flags:#x}");
+        assert_eq!(raw_style(&style).text_flags, flags);
+    }
+    for malformed in [3u32 << 16, 1 << 19, 1 << 31] {
+        assert!(decode(&RawStyle { text_flags: malformed, ..text }).is_none(), "{malformed:#x}");
+    }
+    // column-height and column-wrap.
+    let columns = |height: f64, flags: u32| {
+        decode_multicol(&RawMulticol { column_count: 2, column_height: height, flags, ..RawMulticol::default() })
+    };
+    let wrapped = columns(240.5, multicol_flags::WRAP_WRAP).unwrap();
+    assert_eq!((wrapped.height, wrapped.wrap()), (240.5, ColumnWrap::Wrap));
+    assert_eq!(columns(0.0, multicol_flags::WRAP_NOWRAP).unwrap().wrap(), ColumnWrap::NoWrap);
+    assert_eq!(columns(-0.0, 0).unwrap().wrap(), ColumnWrap::Auto);
+    for height in [-1.0, f64::NAN, f64::INFINITY, 1e300] {
+        assert!(columns(height, 0).is_none(), "{height}");
+    }
+    assert!(columns(10.0, multicol_flags::WRAP).is_none());
+    let avoid = columns(0.0, multicol_flags::AVOID_BREAK_BEFORE | multicol_flags::AVOID_BREAK_AFTER).unwrap();
+    assert_eq!(avoid.flags, 0b1_1000_0000);
+    assert!(columns(0.0, 1 << 9).is_none());
 }

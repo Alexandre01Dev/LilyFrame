@@ -13,6 +13,7 @@ use crate::retained::{DisplayList, Text, fields, semantic_fields};
 use crate::test_alloc::allocations;
 
 const METRICS: RawFontMetrics = RawFontMetrics {
+    x_height: 0.0,
     pixel_size: 16.0,
     ascent: 12.0,
     descent: -4.0,
@@ -64,6 +65,8 @@ fn text_style(font: u32, start: u32, length: u32) -> Style {
         text: Some(Text {
             font,
             style: crate::text::TextStyle {
+                orientation: crate::text::TextOrientation::Mixed,
+                combine_upright: false,
                 font_size: 16.0,
                 line_height: crate::text::LineHeight::Normal,
                 letter_spacing: 0.0,
@@ -1013,6 +1016,7 @@ fn f5_huge_transformations_give_finite_paint_values() {
 /// A valid multi-column record: three columns 100 wide at least, a solid rule.
 fn columns_record() -> RawMulticol {
     RawMulticol {
+        column_height: 0.0,
         column_count: 3,
         flags: 0,
         column_width: 100.0,
@@ -1035,6 +1039,7 @@ fn abi44_a_multicol_record_crosses_the_abi() {
     let root_id = doc.inserted[0];
     let node = NodeId::from_parts(root_id.document, root_id.slot, root_id.generation);
     let expected = crate::flex::Multicol {
+        height: 0.0,
         count: 3,
         width: 100.0,
         flags: 0,
@@ -1095,7 +1100,7 @@ fn abi44_hostile_multicol_records_are_refused_and_commit_nothing() {
         RawMulticol { rule_style: crate::flex::column_rule::LAST + 1, ..good },
         RawMulticol { rule_style: u32::MAX, ..good },
     ];
-    for bit in 5..32 {
+    for bit in 9..32 {
         records.push(RawMulticol { flags: 1 << bit, ..good });
     }
     let mut cases = Vec::new();
@@ -1157,7 +1162,7 @@ fn abi44_extreme_columns_lay_out_and_paint_within_bounds() {
         (1e8, 0.0, RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() }),
         (300.0, 0.0, RawMulticol { column_count: 0, column_width: crate::layout::MAX_COORDINATE, ..columns_record() }),
         (300.0, 0.0, RawMulticol { column_count: 0, column_width: 1e-300, ..columns_record() }),
-        (300.0, 0.0, RawMulticol { column_count: 0, column_width: 0.0, flags: multicol_flags::ALL, ..columns_record() }),
+        (300.0, 0.0, RawMulticol { column_count: 0, column_width: 0.0, flags: multicol_flags::ALL & !multicol_flags::WRAP_WRAP, ..columns_record() }),
         (300.0, 1e8, RawMulticol { column_count: 2, flags: multicol_flags::FILL_AUTO, ..columns_record() }),
         (300.0, 0.0, RawMulticol { column_count: 4, rule_width: crate::layout::MAX_COORDINATE, ..columns_record() }),
         (300.0, 1e8, RawMulticol { column_count: 3, ..columns_record() }),
@@ -1252,6 +1257,7 @@ fn abi44_seeded_hostile_columns_never_panic_across_the_abi() {
             style.rgba = 0xff;
             let record = match random.below(6) {
                 0 => RawMulticol {
+                    column_height: 0.0,
                     column_count: random.next() as u32,
                     flags: random.next() as u32,
                     column_width: f64::from_bits(random.next() << 31 | random.next()),
@@ -1261,6 +1267,7 @@ fn abi44_seeded_hostile_columns_never_panic_across_the_abi() {
                 },
                 1 | 2 => RawMulticol::default(),
                 _ => RawMulticol {
+                    column_height: 0.0,
                     column_count: random.below(6) as u32,
                     flags: random.below(32) as u32,
                     column_width: [0.0, 30.0, 100.0, 1e12][random.below(4) as usize],

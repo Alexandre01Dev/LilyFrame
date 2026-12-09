@@ -58,7 +58,7 @@ _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bo
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
 _Static_assert(sizeof(lf_ui_tree_node) == 48 && offsetof(lf_ui_tree_node, label_length) == 44, "tree node layout");
 _Static_assert(sizeof(lf_ui_tree_info) == 16 && offsetof(lf_ui_tree_info, text_bytes) == 12, "tree info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 49u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 50u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
 _Static_assert(offsetof(lf_ui_style, paint_flags) == 684 && LF_UI_PAINT_FLAG_OUTLINE == 1u && LF_UI_PAINT_OUTLINE == 9u, "outlines (document ABI 43)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
 _Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
@@ -69,6 +69,7 @@ _Static_assert(offsetof(lf_ui_style, z_index_kind) == 580 && offsetof(lf_ui_styl
 _Static_assert(offsetof(lf_ui_style, white_space) == 568 && offsetof(lf_ui_style, text_align) == 572 && offsetof(lf_ui_style, line_height_unit) == 576 && LF_UI_WHITE_SPACE_NOWRAP == 1u && LF_UI_TEXT_ALIGN_JUSTIFY == 3u && LF_UI_LINE_HEIGHT_LENGTH == 2u, "text (document ABI 11)");
 _Static_assert(LF_UI_TEXT_ALIGN_LAST_SHIFT == 8u && LF_UI_TEXT_ALIGN_LAST_AUTO == 0u && LF_UI_TEXT_ALIGN_LAST_START == 1u && LF_UI_TEXT_ALIGN_LAST_END == 2u && LF_UI_TEXT_ALIGN_LAST_CENTER == 3u && LF_UI_TEXT_ALIGN_LAST_JUSTIFY == 4u, "text-align-last in text_align");
 _Static_assert(LF_UI_OVERFLOW_Y_SHIFT == 8u && LF_UI_TABLE_TRACK_COLLAPSED == 0x100u, "overflow-y and collapsed tracks (lot 48)");
+_Static_assert(LF_UI_MULTICOL_AVOID_BREAK_BEFORE == 128u && LF_UI_MULTICOL_AVOID_BREAK_AFTER == 256u, "avoid breaks (document ABI 49)");
 _Static_assert(LF_UI_ALIGN_SAFE == 0x100u && LF_UI_JUSTIFY_BASELINE == 7u && LF_UI_JUSTIFY_LAST_BASELINE == 8u && LF_UI_ALIGN_CONTENT_BASELINE == 7u && LF_UI_ALIGN_CONTENT_LAST_BASELINE == 8u && LF_UI_FLEX_LINE_COUNT_SHIFT == 16u, "safe, content baselines, flex-line-count (lot 48)");
 _Static_assert(LF_UI_INITIAL_LETTER_SIZE_SHIFT == 8u && LF_UI_INITIAL_LETTER_SINK_SHIFT == 24u, "initial-letter in float_side (lot 48)");
 _Static_assert(LF_UI_CONTAIN_COMPRESSIBLE == 0x100u && (LF_UI_CONTAIN_COMPRESSIBLE & LF_UI_CONTAIN_SIZE) == 0u, "a compressible form control (document ABI 49)");
@@ -94,8 +95,8 @@ _Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, 
 _Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
 _Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
 _Static_assert(sizeof(lf_ui_size) == 16, "size layout");
-_Static_assert(sizeof(lf_ui_op) == 1160 && _Alignof(lf_ui_op) == 8, "op size/alignment");
-_Static_assert(offsetof(lf_ui_op, multicol) == 1128 && sizeof(lf_ui_multicol) == 32 && offsetof(lf_ui_multicol, column_width) == 8 && offsetof(lf_ui_multicol, rule_style) == 28 && LF_UI_EXTRA_MULTICOL == 2u && LF_UI_PAINT_COLUMN_RULE == 10u && LF_UI_RULE_OUTSET == 9u && LF_UI_MULTICOL_BREAK_AFTER == 16u, "columns (document ABI 44)");
+_Static_assert(sizeof(lf_ui_op) == 1168 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, multicol) == 1128 && sizeof(lf_ui_multicol) == 40 && offsetof(lf_ui_multicol, column_height) == 32 && LF_UI_MULTICOL_WRAP_WRAP == 64u && offsetof(lf_ui_multicol, column_width) == 8 && offsetof(lf_ui_multicol, rule_style) == 28 && LF_UI_EXTRA_MULTICOL == 2u && LF_UI_PAINT_COLUMN_RULE == 10u && LF_UI_RULE_OUTSET == 9u && LF_UI_MULTICOL_BREAK_AFTER == 16u, "columns (document ABI 44)");
 _Static_assert(offsetof(lf_ui_op, extras) == 1060 && offsetof(lf_ui_op, math) == 1064 && sizeof(lf_ui_math) == 64, "op math (document ABI 42; 45 moved it)");
 _Static_assert(offsetof(lf_ui_op, semantics) == 1056, "op semantics");
 _Static_assert(offsetof(lf_ui_op, target) == 8 && offsetof(lf_ui_op, parent) == 32, "op refs");
@@ -113,9 +114,11 @@ _Static_assert(offsetof(lf_ui_pointer_event, local_x) == 48 && offsetof(lf_ui_po
 _Static_assert(sizeof(lf_ui_point) == 16 && sizeof(lf_ui_pointer_result) == 24, "point/result layout");
 _Static_assert(offsetof(lf_ui_pointer_result, path_count) == 16, "pointer result path count");
 _Static_assert(offsetof(lf_ui_pointer_result, count) == 8, "pointer result count offset");
-_Static_assert(sizeof(lf_ui_font_metrics) == 40 && offsetof(lf_ui_font_metrics, missing_advance) == 32, "font metrics layout");
+_Static_assert(sizeof(lf_ui_font_metrics) == 48 && offsetof(lf_ui_font_metrics, missing_advance) == 32 && offsetof(lf_ui_font_metrics, x_height) == 40, "font metrics layout (text ABI 3)");
 _Static_assert(sizeof(lf_ui_glyph_advance) == 16 && offsetof(lf_ui_glyph_advance, advance) == 8, "glyph advance layout");
-_Static_assert(sizeof(lf_ui_kern_pair) == 16 && offsetof(lf_ui_kern_pair, right) == 4 && offsetof(lf_ui_kern_pair, adjustment) == 8 && LF_UI_TEXT_ABI_VERSION == 2u, "kerning pair layout (text ABI 2)");
+_Static_assert(sizeof(lf_ui_kern_pair) == 16 && offsetof(lf_ui_kern_pair, right) == 4 && offsetof(lf_ui_kern_pair, adjustment) == 8 && LF_UI_TEXT_ABI_VERSION == 3u, "kerning pair layout (text ABI 3)");
+_Static_assert(LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS == 0x20000u && LF_UI_TEXT_FLAGS_TEXT_COMBINE_UPRIGHT_ALL == 0x40000u, "text-orientation, text-combine-upright (lot 48)");
+_Static_assert(LF_UI_OVERFLOW_GUTTER_STABLE == 0x1000u && LF_UI_OVERFLOW_CLIP_MARGIN_SHIFT == 16u && LF_UI_BORDER_HIDDEN_LEFT == 0x8000u, "gutter, clip margin, hidden borders (lot 48)");
 _Static_assert(sizeof(lf_ui_text_style) == 24 && offsetof(lf_ui_text_style, letter_spacing) == 16, "text style layout");
 
 static int same_rect(lf_ui_rect a, lf_ui_rect b)

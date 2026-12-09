@@ -83,6 +83,7 @@ fn read(path: &str) -> Vec<Recorded> {
                     open.entry(handle).or_default().renumbered = true;
                 }
                 let metrics = FontMetrics {
+                    x_height: 0.0,
                     pixel_size: reader.f64(),
                     ascent: reader.f64(),
                     descent: reader.f64(),

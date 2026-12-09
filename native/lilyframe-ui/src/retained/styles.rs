@@ -179,7 +179,7 @@ impl Fingerprint {
     }
 
     fn text(&mut self, style: &TextStyle) {
-        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, indent, kerning, wrap, bidi } = style;
+        let TextStyle { font_size, line_height, letter_spacing, word_spacing, white_space, align, align_last, indent, kerning, wrap, bidi, orientation, combine_upright } = style;
         self.number(*font_size);
         self.variant(line_height);
         match *line_height {
@@ -199,6 +199,8 @@ impl Fingerprint {
         self.variant(overflow);
         self.variant(word_break);
         self.variant(bidi);
+        self.variant(orientation);
+        self.word(u64::from(*combine_upright));
     }
 
     fn layout(&mut self, layout: &flex::Style) {
@@ -258,6 +260,8 @@ impl Fingerprint {
             flex_line_count,
             initial_letter,
             overflow_y,
+            scrollbar_gutter,
+            overflow_clip_margin,
         } = layout;
         self.variant(display);
         self.variant(direction);
@@ -311,8 +315,14 @@ impl Fingerprint {
             | flex::VerticalAlign::Top
             | flex::VerticalAlign::Bottom => {}
         }
-        let flex::TableStyle { fixed, collapse, spacing_x, spacing_y, caption_bottom, track_collapsed, column_span, row_span } = *table;
-        self.word(u64::from(fixed) | u64::from(collapse) << 1 | u64::from(caption_bottom) << 2 | u64::from(track_collapsed) << 3);
+        let flex::TableStyle { fixed, collapse, spacing_x, spacing_y, caption_bottom, track_collapsed, hidden_borders, column_span, row_span } = *table;
+        self.word(
+            u64::from(fixed)
+                | u64::from(collapse) << 1
+                | u64::from(caption_bottom) << 2
+                | u64::from(track_collapsed) << 3
+                | u64::from(hidden_borders) << 8,
+        );
         self.number(spacing_x);
         self.number(spacing_y);
         self.word(u64::from(column_span) << 32 | u64::from(row_span));
@@ -342,6 +352,11 @@ impl Fingerprint {
             print.word(u64::from(letter.size_64ths) << 8 | u64::from(letter.sink));
         });
         self.optional(overflow_y, |print, axis| print.variant(axis));
+        // Document ABI 49.
+        let flex::ScrollbarGutter { stable, both_edges } = *scrollbar_gutter;
+        let flex::OverflowClipMargin { edge, length_64ths } = *overflow_clip_margin;
+        self.word(u64::from(stable) | u64::from(both_edges) << 1 | u64::from(length_64ths) << 16);
+        self.variant(&edge);
     }
 
     fn style(&mut self, style: &Style) {
@@ -423,10 +438,11 @@ impl Fingerprint {
             }
         });
         self.optional(multicol, |print, multicol| {
-            let flex::Multicol { count, width, flags, rule_width, rule_rgba, rule_style } = *multicol;
+            let flex::Multicol { count, width, flags, rule_width, rule_rgba, rule_style, height } = *multicol;
             print.word(u64::from(count) << 32 | u64::from(flags));
             print.number(width);
             print.number(rule_width);
+            print.number(height);
             print.word(u64::from(rule_rgba) << 32 | u64::from(rule_style));
         });
     }

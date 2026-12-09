@@ -16,7 +16,7 @@ use crate::text::{self, Font, FontError, FontMetrics, LineHeight, TextError, Tex
 /// Version of the text structures and exports, checked by `lf_ui_text_font_create`.
 /// Version 2: kerning. `lf_ui_text_font_create_kerned` takes a font's kerning pairs (`lf_ui_kern_pair`) with its
 /// glyphs; version 1 is refused.
-pub(crate) const TEXT_ABI_VERSION: u32 = 2;
+pub(crate) const TEXT_ABI_VERSION: u32 = 3;
 
 const INVALID_COUNT: u32 = 2;
 const ALLOCATION_FAILED: u32 = 9;
@@ -42,6 +42,8 @@ pub struct RawFontMetrics {
     pub descent: f64,
     pub line_gap: f64,
     pub missing_advance: f64,
+    /// Text ABI 3: the lowercase x's height, `>= 0`, 0 when unknown.
+    pub x_height: f64,
 }
 
 /// `lf_ui_glyph_advance`.
@@ -72,7 +74,7 @@ pub struct RawTextStyle {
 }
 
 const _: () = {
-    assert!(size_of::<RawFontMetrics>() == 40);
+    assert!(size_of::<RawFontMetrics>() == 48);
     assert!(size_of::<RawGlyphAdvance>() == 16);
     assert!(size_of::<RawKernPair>() == 16);
     assert!(size_of::<RawTextStyle>() == 24);
@@ -210,6 +212,7 @@ pub unsafe extern "C" fn lf_ui_text_font_create_kerned(
                 descent: metrics.descent,
                 line_gap: metrics.line_gap,
                 missing_advance: metrics.missing_advance,
+                x_height: metrics.x_height,
             },
             &advances,
             &kerning,
@@ -370,3 +373,44 @@ fn decode_request(raw: &RawMeasureRequest) -> Option<MeasureRequest> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod x_height_tests {
+    use super::*;
+
+    /// Text ABI 3 reads a 48-byte metrics record with the font's x-height; text ABI 1, 2 and 4 are refused; a negative or NaN x-height is an
+    /// invalid font.
+    #[test]
+    fn fonts_take_an_x_height_from_text_abi_3_and_text_abi_2_is_refused() {
+        let create = |abi: u32, metrics: *const RawFontMetrics| {
+            let mut font = std::ptr::null_mut();
+            // SAFETY: live records of the size each version reads, no glyphs.
+            let status = unsafe { lf_ui_text_font_create(abi, metrics, std::ptr::null(), 0, &mut font) };
+            let x_height = (status == OK).then(|| {
+                // SAFETY: a font just created.
+                let height = unsafe { &*font }.font.x_height();
+                // SAFETY: created here, destroyed once.
+                unsafe { lf_ui_text_font_destroy(font) };
+                height
+            });
+            (status, x_height)
+        };
+        let three = RawFontMetrics {
+            pixel_size: 16.0,
+            ascent: 12.0,
+            descent: -4.0,
+            line_gap: 0.0,
+            missing_advance: 0.0,
+            x_height: 8.5,
+        };
+        assert_eq!(create(3, &three), (OK, Some(Some(8.5))));
+        assert_eq!(create(3, &RawFontMetrics { x_height: 0.0, ..three }), (OK, Some(None)));
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(create(3, &RawFontMetrics { x_height: bad, ..three }).0, INVALID_FONT, "{bad}");
+        }
+        // Text ABI 2 (40-byte metrics) and 1 are refused since document ABI 49, before any record is read.
+        assert_eq!(create(2, &three).0, ABI_MISMATCH);
+        assert_eq!(create(1, &three).0, ABI_MISMATCH);
+        assert_eq!(create(4, &three).0, ABI_MISMATCH);
+    }
+}

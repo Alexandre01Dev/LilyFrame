@@ -20,7 +20,10 @@ use crate::style::Style;
 /// 46: `lf_ui_box` ends with the box where it is drawn, through the transformations (`LayoutBox::drawn_*`, 264 bytes).
 /// 49: the style's `contain` word's `LF_UI_CONTAIN_COMPRESSIBLE` (bit 8, no CSS value): a form control's percentage
 /// width compresses in a min-content width; the compiler writes it in the style it compiles, the host passes it on.
-pub const DOCUMENT_ABI: u32 = 49;
+/// 50: text-orientation, text-combine-upright, column-height (`lf_ui_multicol` 40 bytes, `lf_ui_op` 1168),
+/// column-wrap and avoid-break flags, scrollbar-gutter, overflow-clip-margin, hidden borders; text ABI 3. The host
+/// sends their initial values until the compilers write them.
+pub const DOCUMENT_ABI: u32 = 50;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.
@@ -30,7 +33,7 @@ pub const MAX_OPERATIONS: usize = 10_000;
 pub const DOCUMENT_MAX_NODES: u32 = 1 << 20;
 /// `LF_UI_MEASURE_EXACTLY`: the side the core fixed.
 pub const MEASURE_EXACTLY: u32 = 1;
-pub const TEXT_ABI: u32 = 2;
+pub const TEXT_ABI: u32 = 3;
 
 pub const OK: u32 = 0;
 pub const BUFFER_TOO_SMALL: u32 = 7;
@@ -143,6 +146,8 @@ pub struct Multicol {
     pub rule_width: f64,
     pub rule_rgba: u32,
     pub rule_style: u32,
+    /// `column-height` (document ABI 49): 0 is auto.
+    pub column_height: f64,
 }
 
 /// `lf_ui_math` (document ABI 42): a MathML box's kind (`LF_UI_MATH_*`, 0 for none), flags and parameters in
@@ -163,7 +168,7 @@ impl Op {
 }
 
 /// `LF_UI_MULTICOL_*` bits (document ABI 44): a container's fill, a child's span and breaks.
-pub const MULTICOL_FLAGS: u32 = 0b1_1111;
+pub const MULTICOL_FLAGS: u32 = 0b1_1111_1111;
 /// `LF_UI_MULTICOL_MAX_COUNT`.
 pub const MULTICOL_MAX_COUNT: u32 = 65535;
 /// `LF_UI_RULE_OUTSET`, the last rule style.
@@ -178,6 +183,8 @@ impl Multicol {
             && self.flags & !MULTICOL_FLAGS == 0
             && width(self.column_width)
             && width(self.rule_width)
+            && width(self.column_height)
+            && self.flags & 0b110_0000 != 0b110_0000
             && self.rule_style <= RULE_STYLE_LAST
     }
 
@@ -425,6 +432,8 @@ pub struct FontMetrics {
     pub descent: f64,
     pub line_gap: f64,
     pub missing_advance: f64,
+    /// Text ABI 3: the lowercase x's height, 0 when unknown.
+    pub x_height: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -484,9 +493,9 @@ pub type MeasureFn = Option<unsafe extern "C" fn(*mut c_void, *const MeasureRequ
 const _: () = {
     assert!(size_of::<NodeId>() == 16);
     assert!(size_of::<NodeRef>() == 24);
-    assert!(size_of::<Op>() == 1160);
+    assert!(size_of::<Op>() == 1168);
     assert!(std::mem::offset_of!(Op, multicol) == 1128);
-    assert!(size_of::<Multicol>() == 32);
+    assert!(size_of::<Multicol>() == 40);
     assert!(size_of::<Math>() == 64);
     assert!(core::mem::offset_of!(Op, style) == 80);
     assert!(core::mem::offset_of!(Op, semantics) == 1056);
@@ -507,7 +516,7 @@ const _: () = {
     assert!(size_of::<TreeNode>() == 48);
     assert!(size_of::<TreeInfo>() == 16);
     assert!(size_of::<Style>() == crate::style::STYLE_SIZE);
-    assert!(size_of::<FontMetrics>() == 40);
+    assert!(size_of::<FontMetrics>() == 48);
     assert!(size_of::<GlyphAdvance>() == 16);
     assert!(size_of::<KernPair>() == 16);
     assert!(size_of::<TextStyleRaw>() == 24);

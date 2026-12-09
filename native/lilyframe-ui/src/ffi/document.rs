@@ -14,7 +14,7 @@ use std::slice;
 use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::Direction;
-use crate::flex::{MATH_PARAMS, MathKind, MathStyle, math_flags};
+use crate::flex::{ClipMarginEdge, OverflowClipMargin, ScrollbarGutter, MATH_PARAMS, MathKind, MathStyle, math_flags};
 use crate::flex::Multicol;
 use crate::flex::{BaselineEdge, InlineBaseline};
 use crate::flex::{
@@ -31,7 +31,7 @@ use crate::retained::{
     access, cursor, extras, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{
-    FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextIndent, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
+    FontKerning, LineHeight, OverflowWrap, TextAlign, TextAlignLast, TextIndent, TextOrientation, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
     WordBreak,
 };
 
@@ -163,7 +163,11 @@ pub use pointer::{
 /// Version 49: no member changes; the style's `contain` word's bit 8 (`LF_UI_CONTAIN_COMPRESSIBLE`, no CSS value) is a
 /// form control whose inline size does not come from its content (`flex::Style::compressible`): with a percentage
 /// `width`, its min-content width is nothing and its min-content contribution its border and padding.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 49;
+/// Version 50: text-orientation and text-combine-upright (`text_flags` bits 16 to 18), column-height
+/// (`lf_ui_multicol` 40 bytes, `lf_ui_op` 1168) and the flags column-wrap, avoid-break-before and -after, the
+/// overflow word's scrollbar-gutter and overflow-clip-margin, `table_layout`'s hidden borders; with text ABI 3 (the
+/// fonts' x-height).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 50;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [
@@ -227,6 +231,8 @@ pub struct RawMulticol {
     pub rule_rgba: u32,
     /// `LF_UI_RULE_*` (`flex::column_rule`).
     pub rule_style: u32,
+    /// `column-height` in points (document ABI 49), finite and not negative: 0 is auto.
+    pub column_height: f64,
 }
 
 /// A box's columns from their raw record: a count within its limit, known flags and rule style, finite sizes not
@@ -242,6 +248,7 @@ fn decode_multicol(raw: &RawMulticol) -> Option<Multicol> {
         rule_width: size(raw.rule_width),
         rule_rgba: raw.rule_rgba,
         rule_style: raw.rule_style,
+        height: size(raw.column_height),
     };
     multicol.is_valid().then_some(multicol)
 }
@@ -284,6 +291,8 @@ const TABLE_LAYOUT_AUTO: u32 = 0;
 const TABLE_LAYOUT_FIXED: u32 = 1;
 /// `LF_UI_TABLE_TRACK_COLLAPSED`: `table_layout`'s bit 8.
 const TABLE_TRACK_COLLAPSED: u32 = 1 << 8;
+/// `LF_UI_BORDER_HIDDEN_*`: `table_layout`'s bits 12 to 15, a `border-style: hidden` side each (document ABI 49).
+const TABLE_HIDDEN_BORDERS: u32 = 0xf << 12;
 const BORDER_SEPARATE: u32 = 0;
 const BORDER_COLLAPSE: u32 = 1;
 const CAPTION_TOP: u32 = 0;
@@ -940,9 +949,9 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 1160);
+    assert!(size_of::<RawOperation>() == 1168);
     assert!(std::mem::offset_of!(RawOperation, multicol) == 1128);
-    assert!(size_of::<RawMulticol>() == 32);
+    assert!(size_of::<RawMulticol>() == 40);
     assert!(std::mem::offset_of!(RawMulticol, column_width) == 8);
     assert!(std::mem::offset_of!(RawMulticol, rule_style) == 28);
     assert!(std::mem::offset_of!(RawOperation, semantics) == 1056);
@@ -2068,7 +2077,8 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     field!(
         fields::OVERFLOW,
         {
-            (layout.overflow, layout.overflow_y) = overflow_axes(raw.overflow)?;
+            (layout.overflow, layout.overflow_y) = overflow_axes(raw.overflow & OVERFLOW_AXES)?;
+            (layout.scrollbar_gutter, layout.overflow_clip_margin) = overflow_extras(raw.overflow)?;
             layout.scrollbar_width = raw.scrollbar_width;
         },
         raw.overflow == 0 && raw.scrollbar_width.to_bits() == 0
@@ -2216,6 +2226,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             kerning: *FONT_KERNINGS.get(raw.font_kerning as usize)?,
             wrap: text_wrap(raw.text_flags)?,
             bidi: *UNICODE_BIDIS.get(((raw.text_flags & TEXT_FLAGS_UNICODE_BIDI) >> 4) as usize)?,
+            // 3 in the orientation's bits is malformed.
+            orientation: *TEXT_ORIENTATIONS.get(((raw.text_flags & TEXT_FLAGS_ORIENTATION) >> 16) as usize)?,
+            combine_upright: raw.text_flags & TEXT_FLAGS_COMBINE_UPRIGHT != 0,
         })
     };
     field!(
@@ -2388,6 +2401,12 @@ fn text_indent(raw: &RawLength) -> Option<TextIndent> {
 const TEXT_FLAGS_OVERFLOW_WRAP: u32 = 0b11;
 const TEXT_FLAGS_WORD_BREAK: u32 = 0b1100;
 const TEXT_FLAGS_UNICODE_BIDI: u32 = 0b111_0000;
+/// Lot 48: `text-orientation` in bits 16 and 17 (`LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_*`), `text-combine-upright: all` in
+/// bit 18.
+const TEXT_FLAGS_ORIENTATION: u32 = 0b11 << 16;
+const TEXT_FLAGS_COMBINE_UPRIGHT: u32 = 1 << 18;
+const TEXT_ORIENTATIONS: [TextOrientation; 3] =
+    [TextOrientation::Mixed, TextOrientation::Upright, TextOrientation::Sideways];
 const UNICODE_BIDIS: [UnicodeBidi; 6] = [
     UnicodeBidi::Normal,
     UnicodeBidi::Embed,
@@ -2400,7 +2419,14 @@ const OVERFLOW_WRAPS: [OverflowWrap; 3] = [OverflowWrap::Normal, OverflowWrap::B
 const WORD_BREAKS: [WordBreak; 4] = [WordBreak::Normal, WordBreak::BreakAll, WordBreak::KeepAll, WordBreak::BreakWord];
 
 fn text_wrap(flags: u32) -> Option<TextWrap> {
-    if flags & !(TEXT_FLAGS_OVERFLOW_WRAP | TEXT_FLAGS_WORD_BREAK | TEXT_FLAGS_UNICODE_BIDI) != 0 {
+    if flags
+        & !(TEXT_FLAGS_OVERFLOW_WRAP
+            | TEXT_FLAGS_WORD_BREAK
+            | TEXT_FLAGS_UNICODE_BIDI
+            | TEXT_FLAGS_ORIENTATION
+            | TEXT_FLAGS_COMBINE_UPRIGHT)
+        != 0
+    {
         return None;
     }
     Some(TextWrap {
@@ -2409,11 +2435,16 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
     })
 }
 
-fn text_flags(wrap: TextWrap, bidi: UnicodeBidi) -> u32 {
-    let overflow = OVERFLOW_WRAPS.iter().position(|value| *value == wrap.overflow).unwrap_or(0) as u32;
-    let word_break = WORD_BREAKS.iter().position(|value| *value == wrap.word_break).unwrap_or(0) as u32;
-    let bidi = UNICODE_BIDIS.iter().position(|value| *value == bidi).unwrap_or(0) as u32;
-    overflow | word_break << 2 | bidi << 4
+fn text_flags(text: &TextStyle) -> u32 {
+    let overflow = OVERFLOW_WRAPS.iter().position(|value| *value == text.wrap.overflow).unwrap_or(0) as u32;
+    let word_break = WORD_BREAKS.iter().position(|value| *value == text.wrap.word_break).unwrap_or(0) as u32;
+    let bidi = UNICODE_BIDIS.iter().position(|value| *value == text.bidi).unwrap_or(0) as u32;
+    let orientation = TEXT_ORIENTATIONS.iter().position(|value| *value == text.orientation).unwrap_or(0) as u32;
+    overflow
+        | word_break << 2
+        | bidi << 4
+        | orientation << 16
+        | if text.combine_upright { TEXT_FLAGS_COMBINE_UPRIGHT } else { 0 }
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -2476,8 +2507,13 @@ fn table(raw: &RawStyle) -> Option<TableStyle> {
     };
     (raw.column_span <= MAX_COLUMN_SPAN && raw.row_span <= MAX_ROW_SPAN).then_some(())?;
     Some(TableStyle {
-        fixed: flag(raw.table_layout & !TABLE_TRACK_COLLAPSED, TABLE_LAYOUT_AUTO, TABLE_LAYOUT_FIXED)?,
+        fixed: flag(
+            raw.table_layout & !(TABLE_TRACK_COLLAPSED | TABLE_HIDDEN_BORDERS),
+            TABLE_LAYOUT_AUTO,
+            TABLE_LAYOUT_FIXED,
+        )?,
         track_collapsed: raw.table_layout & TABLE_TRACK_COLLAPSED != 0,
+        hidden_borders: ((raw.table_layout & TABLE_HIDDEN_BORDERS) >> 12) as u8,
         collapse: flag(raw.border_collapse, BORDER_SEPARATE, BORDER_COLLAPSE)?,
         spacing_x: raw.border_spacing_x,
         spacing_y: raw.border_spacing_y,
@@ -2694,6 +2730,38 @@ fn position(value: u32) -> Option<Position> {
 /// `SingleAxisScrollContainers` stable): `visible` beside `hidden`, `scroll` or `auto` computes to `auto`, so that
 /// pair is malformed; `clip` beside them stays `clip` (a container that scrolls along one axis only). A bit above
 /// bit 11 is malformed.
+/// The overflow word's axes (bits 0 to 11); the bits above are `overflow_extras`.
+const OVERFLOW_AXES: u32 = 0xfff;
+/// Lot 48: `scrollbar-gutter: stable` (bit 12) and `both-edges` (bit 13, with 12 only); `overflow-clip-margin`'s box
+/// (bits 14 and 15: padding, content, border; 3 is malformed) and length in 64ths of a pixel (bits 16 to 31).
+const OVERFLOW_GUTTER_STABLE: u32 = 1 << 12;
+const OVERFLOW_GUTTER_BOTH_EDGES: u32 = 1 << 13;
+const CLIP_MARGIN_EDGES: [ClipMarginEdge; 3] =
+    [ClipMarginEdge::PaddingBox, ClipMarginEdge::ContentBox, ClipMarginEdge::BorderBox];
+
+fn overflow_extras(word: u32) -> Option<(ScrollbarGutter, OverflowClipMargin)> {
+    let gutter = ScrollbarGutter {
+        stable: word & OVERFLOW_GUTTER_STABLE != 0,
+        both_edges: word & OVERFLOW_GUTTER_BOTH_EDGES != 0,
+    };
+    if gutter.both_edges && !gutter.stable {
+        return None;
+    }
+    let margin = OverflowClipMargin {
+        edge: *CLIP_MARGIN_EDGES.get(((word >> 14) & 0b11) as usize)?,
+        length_64ths: (word >> 16) as u16,
+    };
+    Some((gutter, margin))
+}
+
+fn overflow_extras_word(gutter: ScrollbarGutter, margin: OverflowClipMargin) -> u32 {
+    let edge = CLIP_MARGIN_EDGES.iter().position(|edge| *edge == margin.edge).unwrap_or(0) as u32;
+    (if gutter.stable { OVERFLOW_GUTTER_STABLE } else { 0 })
+        | (if gutter.both_edges { OVERFLOW_GUTTER_BOTH_EDGES } else { 0 })
+        | edge << 14
+        | u32::from(margin.length_64ths) << 16
+}
+
 fn overflow_axes(word: u32) -> Option<(Overflow, Option<Overflow>)> {
     let x = overflow(word & 0xff)?;
     let y = match word >> 8 {
@@ -3022,6 +3090,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             ];
             index(layout.overflow, &axes)
                 | layout.overflow_y.filter(|y| *y != layout.overflow).map_or(0, |y| (index(y, &axes) + 1) << 8)
+                | overflow_extras_word(layout.scrollbar_gutter, layout.overflow_clip_margin)
         },
         box_sizing: index(
             layout.box_sizing,
@@ -3134,7 +3203,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             TABLE_LAYOUT_FIXED
         } else {
             TABLE_LAYOUT_AUTO
-        } | if layout.table.track_collapsed { TABLE_TRACK_COLLAPSED } else { 0 },
+        } | if layout.table.track_collapsed { TABLE_TRACK_COLLAPSED } else { 0 }
+            | u32::from(layout.table.hidden_borders & 0xf) << 12,
         border_collapse: if layout.table.collapse {
             BORDER_COLLAPSE
         } else {
@@ -3220,7 +3290,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             FontKerning::Normal => 1,
             FontKerning::None => 2,
         }),
-        text_flags: text.map_or(0, |(_, text)| text_flags(text.wrap, text.bidi)),
+        text_flags: text.map_or(0, |(_, text)| text_flags(&text)),
         orphans: if layout.orphans == 2 { 0 } else { layout.orphans },
         widows: if layout.widows == 2 { 0 } else { layout.widows },
         baseline_flags: baseline_flags(layout.inline_baseline),

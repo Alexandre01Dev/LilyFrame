@@ -932,6 +932,8 @@ impl Node {
                     rule_width: r.f64()?,
                     rule_rgba: r.u32()?,
                     rule_style: r.u32()?,
+                    // Not in the bundles' records yet (document ABI 49): auto.
+                    column_height: 0.0,
                 };
                 // A record the core would refuse (the whole batch with it) is left out: the box laid out without columns.
                 self.multicol = m.valid().then_some(m);

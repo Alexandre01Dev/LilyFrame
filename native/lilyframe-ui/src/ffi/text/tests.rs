@@ -11,6 +11,7 @@ use crate::retained::{fields, semantic_fields};
 use crate::test_alloc::allocations;
 
 const METRICS: RawFontMetrics = RawFontMetrics {
+    x_height: 0.0,
     pixel_size: 16.0,
     ascent: 12.0,
     descent: -4.0,
@@ -113,9 +114,9 @@ const UNWRITTEN: RawSize = RawSize {
 
 #[test]
 fn fonts_are_created_strictly_and_measure_as_frogengine_does_on_one_line() {
-    assert_eq!(lf_ui_text_abi_version(), 2);
-    // Another text ABI version (1: no kerning) is refused, and nothing is written.
-    for version in [0, 1, 3] {
+    assert_eq!(lf_ui_text_abi_version(), 3);
+    // Another text ABI version (1: no kerning, 2: no x-height) is refused, and nothing is written.
+    for version in [0, 1, 2, 4] {
         let mut font = 0x10 as *mut UiTextFont;
         // SAFETY: live local buffers.
         let status = unsafe { lf_ui_text_font_create(version, &METRICS, null(), 0, &mut font) };

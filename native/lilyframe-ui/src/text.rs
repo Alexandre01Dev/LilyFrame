@@ -80,6 +80,9 @@ pub struct FontMetrics {
     pub line_gap: f64,
     /// The advance of a character the font has no glyph for (0 matches FrogEngine, which skips it).
     pub missing_advance: f64,
+    /// The height of its lowercase x above the baseline (text ABI 3), 0 when the host does not know it: what
+    /// `vertical-align: middle` centres on. Kept; no layout reads it yet (document ABI 49).
+    pub x_height: f64,
 }
 
 /// What is wrong with a font description.
@@ -157,6 +160,7 @@ impl Font {
             || !(metrics.descent.is_finite() && metrics.descent <= 0.0)
             || !finite_nonnegative(metrics.line_gap)
             || !finite_nonnegative(metrics.missing_advance)
+            || !finite_nonnegative(metrics.x_height)
         {
             return Err(FontError::InvalidMetrics);
         }
@@ -227,6 +231,11 @@ impl Font {
         self.metrics
     }
 
+    /// The height of the font's lowercase x at its pixel size, when its host gave it (text ABI 3).
+    pub fn x_height(&self) -> Option<f64> {
+        (self.metrics.x_height > 0.0).then_some(self.metrics.x_height)
+    }
+
     /// The glyph table, in increasing codepoint order, as [`Font::new`] takes it.
     #[cfg(feature = "record")]
     pub fn glyphs(&self) -> Vec<(u32, f64)> {
@@ -277,6 +286,9 @@ pub struct TextStyle {
     pub wrap: TextWrap,
     /// An inline box's CSS `unicode-bidi` (document ABI 41, with its strut): what it opens for the bidi algorithm.
     pub bidi: UnicodeBidi,
+    /// CSS `text-orientation` and `text-combine-upright: all` (document ABI 49): decoded and kept, read by no layout yet.
+    pub orientation: TextOrientation,
+    pub combine_upright: bool,
 }
 
 /// CSS `unicode-bidi` (CSS Writing Modes 3 §2.2): what an inline box opens for the bidi algorithm in its direction,
@@ -486,6 +498,16 @@ impl TextAlignLast {
             (true, TextAlignLast::Justify) => TextAlign::Justify,
         }
     }
+}
+
+/// CSS `text-orientation` (CSS Writing Modes 3 §5.1), inherited: how a vertical line sets its characters. Decoded
+/// and kept (document ABI 49); no layout reads it yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextOrientation {
+    #[default]
+    Mixed,
+    Upright,
+    Sideways,
 }
 
 impl TextStyle {

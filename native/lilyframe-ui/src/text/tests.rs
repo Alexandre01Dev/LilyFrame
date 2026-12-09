@@ -20,6 +20,7 @@ fn font() -> &'static Font {
 }
 
 const METRICS: FontMetrics = FontMetrics {
+    x_height: 0.0,
     pixel_size: 16.0,
     ascent: 12.0,
     descent: -4.0,
@@ -28,6 +29,8 @@ const METRICS: FontMetrics = FontMetrics {
 };
 
 const STYLE: TextStyle = TextStyle {
+    orientation: crate::text::TextOrientation::Mixed,
+    combine_upright: false,
     font_size: 16.0,
     line_height: LineHeight::Normal,
     letter_spacing: 0.0,

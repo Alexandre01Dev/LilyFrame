@@ -23,6 +23,7 @@ fn font() -> Arc<Font> {
         glyphs.extend(('א'..='ת').map(|letter| (letter as u32, 8.0)));
         glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
         let metrics = FontMetrics {
+            x_height: 0.0,
             pixel_size: 16.0,
             ascent: 12.0,
             descent: -4.0,
@@ -34,6 +35,8 @@ fn font() -> Arc<Font> {
 }
 
 const SET: TextStyle = TextStyle {
+    orientation: crate::text::TextOrientation::Mixed,
+    combine_upright: false,
     font_size: 16.0,
     line_height: crate::text::LineHeight::Normal,
     letter_spacing: 0.0,
@@ -11673,6 +11676,7 @@ fn fonts_are_removed_and_replaced_once_no_node_names_them() {
         let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 5.0)];
         glyphs.extend(('a'..='z').map(|letter| (letter as u32, 10.0)));
         let metrics = FontMetrics {
+            x_height: 0.0,
             pixel_size: 16.0,
             ascent: 12.0,
             descent: -4.0,
@@ -13850,7 +13854,7 @@ fn text_in_a_right_to_left_line_is_painted_in_visual_order() {
     glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
     glyphs.extend([(0x5BC, 0.0), (0x5D0, 10.0), (0x5D1, 11.0), (0x5D2, 12.0)]);
     glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
-    let metrics = FontMetrics { pixel_size: 16.0, ascent: 12.0, descent: -4.0, line_gap: 2.0, missing_advance: 0.0 };
+    let metrics = FontMetrics { pixel_size: 16.0, ascent: 12.0, descent: -4.0, line_gap: 2.0, missing_advance: 0.0, x_height: 0.0 };
     let hebrew = Arc::new(Font::new(metrics, &glyphs).unwrap());
     for (rtl, string, expected) in [
         // "abc def" (52) right-aligned in 300: from 248, Latin left to right.
@@ -15072,7 +15076,7 @@ fn invalid_multicol_records_are_refused_by_the_rust_api() {
     let edge = Multicol {
         count: Multicol::MAX_COUNT,
         width: crate::layout::MAX_COORDINATE,
-        flags: multicol_flags::ALL,
+        flags: multicol_flags::ALL & !multicol_flags::WRAP_WRAP,
         rule_width: crate::layout::MAX_COORDINATE,
         rule_style: column_rule::LAST,
         ..good

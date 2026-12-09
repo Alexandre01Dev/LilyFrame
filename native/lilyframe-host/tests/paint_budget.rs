@@ -41,8 +41,18 @@ fn hostile_page() -> String {
     page
 }
 
+fn on_own_stack(test: fn()) {
+    let stack = if cfg!(debug_assertions) { 8 << 20 } else { 2 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(test).expect("a test thread").join().expect("the test passed");
+}
+
 #[test]
 fn a_refused_display_list_is_kept_nowhere_and_not_read_again_at_its_revision() {
+    // The hostile page's hundred nested boxes go deeper than a debug build's 2 MiB test thread.
+    on_own_stack(a_refused_display_list_is_kept_nowhere_and_not_read_again_at_its_revision_body);
+}
+
+fn a_refused_display_list_is_kept_nowhere_and_not_read_again_at_its_revision_body() {
     let Some(mut view) = open(&hostile_page(), "hostile") else {
         return;
     };
@@ -59,6 +69,11 @@ fn a_refused_display_list_is_kept_nowhere_and_not_read_again_at_its_revision() {
 
 #[test]
 fn a_page_within_the_budget_paints() {
+    // The hostile page's hundred nested boxes go deeper than a debug build's 2 MiB test thread.
+    on_own_stack(a_page_within_the_budget_paints_body);
+}
+
+fn a_page_within_the_budget_paints_body() {
     let page = hostile_page().replace("position:fixed", "position:relative");
     let Some(mut view) = open(&page, "within") else {
         return;

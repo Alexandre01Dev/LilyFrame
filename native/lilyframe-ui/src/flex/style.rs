@@ -286,6 +286,40 @@ pub struct Multicol {
     pub rule_width: f64,
     pub rule_rgba: u32,
     pub rule_style: u32,
+    /// `column-height` in points (document ABI 49): 0 is `auto`. Decoded and kept; no layout reads it yet.
+    pub height: f64,
+}
+
+/// CSS `scrollbar-gutter` (CSS Overflow 3 §6.2): room kept for a scrollbar that is not there; on both edges too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollbarGutter {
+    pub stable: bool,
+    pub both_edges: bool,
+}
+
+/// CSS `overflow-clip-margin` (CSS Overflow 4 §3.2): how far past its box a box clipped on both axes still draws;
+/// the length in 64ths of a pixel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OverflowClipMargin {
+    pub edge: ClipMarginEdge,
+    pub length_64ths: u16,
+}
+
+/// The box `overflow-clip-margin` is measured from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipMarginEdge {
+    #[default]
+    PaddingBox,
+    ContentBox,
+    BorderBox,
+}
+
+/// CSS `column-wrap` (document ABI 49), from [`multicol_flags::WRAP_NOWRAP`] and [`multicol_flags::WRAP_WRAP`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnWrap {
+    Auto,
+    NoWrap,
+    Wrap,
 }
 
 impl Multicol {
@@ -317,6 +351,17 @@ impl Multicol {
             && self.rule_style <= column_rule::LAST
             && size(self.width)
             && size(self.rule_width)
+            && size(self.height)
+            && self.flags & multicol_flags::WRAP != multicol_flags::WRAP
+    }
+
+    /// `column-wrap`: its flag, `auto` without one.
+    pub fn wrap(&self) -> ColumnWrap {
+        match self.flags & multicol_flags::WRAP {
+            multicol_flags::WRAP_NOWRAP => ColumnWrap::NoWrap,
+            multicol_flags::WRAP_WRAP => ColumnWrap::Wrap,
+            _ => ColumnWrap::Auto,
+        }
     }
 }
 
@@ -331,7 +376,17 @@ pub mod multicol_flags {
     /// A child's `break-before: column` (or `page`, `always`), and its `break-after`.
     pub const BREAK_BEFORE: u32 = 1 << 3;
     pub const BREAK_AFTER: u32 = 1 << 4;
-    pub const ALL: u32 = FILL_AUTO | SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER;
+    /// The container's `column-wrap` (document ABI 49): `nowrap` or `wrap`, neither for `auto`; both is malformed.
+    pub const WRAP_NOWRAP: u32 = 1 << 5;
+    pub const WRAP_WRAP: u32 = 1 << 6;
+    pub const WRAP: u32 = WRAP_NOWRAP | WRAP_WRAP;
+    /// A child's `break-before` and `break-after: avoid` (or `avoid-column`; document ABI 49): a break there is
+    /// taken only when no better one fits (Blink 158: `JoinFragmentainerBreakValues`, `CalculateBreakAppealBefore`).
+    /// Decoded and kept; the columns do not read them yet.
+    pub const AVOID_BREAK_BEFORE: u32 = 1 << 7;
+    pub const AVOID_BREAK_AFTER: u32 = 1 << 8;
+    pub const ALL: u32 =
+        FILL_AUTO | SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER | WRAP | AVOID_BREAK_BEFORE | AVOID_BREAK_AFTER;
 }
 
 /// [`Multicol::rule_style`] values (`LF_UI_RULE_*`, CSS `column-rule-style`), in CSS's order.
@@ -434,6 +489,9 @@ pub struct TableStyle {
     /// cells are not drawn (CSS 2 §17.5.5). The table layout makes such a column 0 wide and such a row 0 high
     /// (`pass/table.rs`).
     pub track_collapsed: bool,
+    /// `border-style: hidden` on each side (bit 0 top, 1 right, 2 bottom, 3 left), which wins every conflict of
+    /// collapsed borders and draws nothing (CSS 2 §17.6.2.1). Decoded and kept (document ABI 49); no layout reads it yet.
+    pub hidden_borders: u8,
     /// A cell's `colspan` (a column's or a column group's `span`) and `rowspan`; 0 is 1.
     pub column_span: u32,
     pub row_span: u32,
@@ -842,6 +900,9 @@ pub struct Style {
     /// other, CSS Overflow 3 §3.1). In a vertical frame's view of the style (`pass/frame.rs`) `overflow` is the
     /// inline axis's value and this the block axis's.
     pub overflow_y: Option<Overflow>,
+    /// CSS `scrollbar-gutter` and `overflow-clip-margin` (document ABI 49): decoded and kept, read by no layout yet.
+    pub scrollbar_gutter: ScrollbarGutter,
+    pub overflow_clip_margin: OverflowClipMargin,
     /// The width of the box's scrollbars: `overflow-y: scroll` reserves the vertical bar's from the width,
     /// `overflow-x: scroll` the horizontal bar's from the height, `auto` on an axis whose content overflows. Given sizes
     /// keep their size and the content box shrinks; automatic sizes grow by it.
@@ -1003,6 +1064,8 @@ impl Style {
         inset: EdgeLengths::AUTO,
         overflow: Overflow::Visible,
         overflow_y: None,
+        scrollbar_gutter: ScrollbarGutter { stable: false, both_edges: false },
+        overflow_clip_margin: OverflowClipMargin { edge: ClipMarginEdge::PaddingBox, length_64ths: 0 },
         scrollbar_width: 0.0,
         inline: false,
         vertical_align: VerticalAlign::Baseline,
@@ -1013,6 +1076,7 @@ impl Style {
             spacing_y: 0.0,
             caption_bottom: false,
             track_collapsed: false,
+            hidden_borders: 0,
             column_span: 0,
             row_span: 0,
         },

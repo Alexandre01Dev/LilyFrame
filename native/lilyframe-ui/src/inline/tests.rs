@@ -14,6 +14,7 @@ fn font() -> &'static Font {
         glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
         glyphs.extend("、が字平水漢線".chars().map(|c| (c as u32, 16.0)));
         let metrics = FontMetrics {
+            x_height: 0.0,
             pixel_size: 16.0,
             ascent: 12.0,
             descent: -4.0,
@@ -25,6 +26,8 @@ fn font() -> &'static Font {
 }
 
 const STYLE: TextStyle = TextStyle {
+    orientation: crate::text::TextOrientation::Mixed,
+    combine_upright: false,
     font_size: 16.0,
     line_height: LineHeight::Normal,
     letter_spacing: 0.0,
