@@ -1989,14 +1989,19 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         cfg!(target_os = "macos") && electron_start.is_none() && capture.is_none() && !args.hidden && !window_motion::hidden_by_env();
     let title = match electron_start.as_ref().and_then(|s| s.title.clone()) {
         Some(t) => t,
-        None => format!(
-        "FrogLight — {}",
-        opened
-            .meta
-            .get("site")
-            .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
-            .unwrap_or_else(|| bundle.to_owned())
-        ),
+        // An app's own window is titled by the app it was started as (a browser's PWA window shows the app, not the
+        // folder it was installed in); the page's `<title>` replaces it as a script sets one.
+        None => match (args.app, args.app_name.as_ref()) {
+            (true, Some(name)) => name.clone(),
+            _ => format!(
+                "FrogLight — {}",
+                opened
+                    .meta
+                    .get("site")
+                    .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
+                    .unwrap_or_else(|| bundle.to_owned())
+            ),
+        },
     };
     // (The page's file: a query or a fragment is its address's only.)
     let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
