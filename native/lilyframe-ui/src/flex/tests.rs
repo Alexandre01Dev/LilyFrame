@@ -2493,6 +2493,60 @@ fn a_fixed_box_does_not_give_the_root_a_scrollbar() {
     assert_eq!(lay_out(Position::Absolute), 85.0);
 }
 
+/// An absolute box with no width (or no height) is an empty rectangle: it adds nothing to its scroll container's
+/// scrollable overflow, however far it reaches in the other axis (Chromium `ScrollableOverflowCalculator::AddOverflow`
+/// leaves an empty child rectangle out; Edge 158, WPT CSS2 `positioning/abspos-zero-width-001`). With a child that
+/// has a size it counts again.
+#[test]
+fn an_empty_absolute_box_adds_no_scrollable_overflow() {
+    let lay_out = |width: f64, child: Option<f64>| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            width: p(100.0),
+            height: p(100.0),
+            overflow: Overflow::Auto,
+            scrollbar_width: 15.0,
+            ..Style::default()
+        });
+        let in_flow = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    height: p(10.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Absolute,
+                    width: p(width),
+                    height: p(300.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        if let Some(child) = child {
+            tree.add(
+                absolute,
+                block(Style {
+                    width: p(child),
+                    height: p(300.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        }
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, in_flow).width
+    };
+    assert_eq!(lay_out(0.0, None), 100.0);
+    assert_eq!(lay_out(5.0, None), 85.0);
+    assert_eq!(lay_out(0.0, Some(5.0)), 85.0);
+}
+
 /// A content keyword limits an absolute box's height between its insets too (Edge 158, WPT css-position
 /// `position-absolute-fit-content`): `top: 0; bottom: 0` in a 200 high block around a 100 high child, `max-height:
 /// fit-content` makes it 100 high; in a 50 high block, `min-height: max-content` makes it 100.

@@ -2817,6 +2817,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 continue;
             }
             let (reach_x, reach_y) = self.reach(&child, 0, fixed_inside);
+            // An out-of-flow box with nothing to show in one axis (no width or no height, its descendants' too) is an
+            // empty rectangle: it adds nothing (Chromium `ScrollableOverflowCalculator::AddOverflow` unites the
+            // children's rectangles and an empty one is left out; Edge 158, WPT CSS2 `positioning/abspos-zero-width-
+            // 001`: a `width: 0; height: 2000px` absolute box gives the page no scrollbar).
+            if !in_flow && (reach_x - child.x <= EPSILON || reach_y - child.y <= EPSILON) {
+                continue;
+            }
             right = f64::max(right, reach_x);
             bottom = f64::max(bottom, reach_y);
             left = f64::min(left, child.x);
@@ -2985,6 +2992,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 continue;
             }
             let (child_right, child_bottom) = self.reach(&child, depth + 1, fixed_inside);
+            // An empty out-of-flow box adds nothing (as in `overflows`).
+            if (child_right - child.x <= EPSILON || child_bottom - child.y <= EPSILON)
+                && self.source.style(self.source_of(child.node)).position.out_of_flow()
+            {
+                continue;
+            }
             right = f64::max(right, child_right);
             bottom = f64::max(bottom, child_bottom);
         }
