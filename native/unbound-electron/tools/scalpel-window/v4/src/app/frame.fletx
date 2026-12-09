@@ -37,6 +37,12 @@ store {
     dropSnap: Bool = false
     dropAt: String = ""
     dropSide: String = ""
+    /// Where the drop is (in the tiling): its left, top, width and height, given to the drop's element by the render
+    /// (`dropStyle`), so that the element the tiling draws again keeps them (0 wide: none yet).
+    dropLeft: Int = 0
+    dropTop: Int = 0
+    dropWidth: Int = 0
+    dropHeight: Int = 0
 }
 
 fun noGlow(): Glow {
@@ -593,11 +599,10 @@ fun carry() {
     boxT = slot.y + 2;
     boxW = slot.w - 4;
     boxH = slot.h - 4;
-    const d = document.getElementById("drop");
-    if (d != null) {
-        const drop: Element = d;
-        drop.setAttribute("style", "left:" + str(boxL) + "px;top:" + str(boxT) + "px;width:" + str(boxW) + "px;height:" + str(boxH) + "px");
-    }
+    setDropLeft(boxL);
+    setDropTop(boxT);
+    setDropWidth(boxW);
+    setDropHeight(boxH);
     setDropSide(side);
     if (!dropOn()) {
         // (Appearing: put there at once, then following the pointer's drops.)
@@ -615,6 +620,17 @@ fun dropPlace(at: String): PaneDropAt {
     if (at == "top") { return PaneDropAt.top; }
     if (at == "bottom") { return PaneDropAt.bottom; }
     return PaneDropAt.middle;
+}
+
+/// The drop's box as its style: none until a pane is carried over another.
+fun dropStyle(): Map<String, String> {
+    var style: Map<String, String> = {};
+    if (dropWidth() <= 0) { return style; }
+    style["left"] = str(dropLeft()) + "px";
+    style["top"] = str(dropTop()) + "px";
+    style["width"] = str(dropWidth()) + "px";
+    style["height"] = str(dropHeight()) + "px";
+    return style;
 }
 
 /// The drop's words: the swap's arrows, or an arrow to the side, and what letting go does.
@@ -786,7 +802,7 @@ fun onPointerCancel(e: Event) {
 }
 
 export fun Tiling(): Node {
-    return <div class={s.tiling(multi: !m.single())} id="tiling">{for (p in m.shownPanes()) key(str(p)) <Pane pane={p}/>}{for (g in m.gutterPaths()) key(g) <GutterBar path={g}/>}<div class={s.paneDrop(shown: dropOn(), snap: dropSnap(), at: dropPlace(dropAt()))} id="drop">{dropChips(dropSide())}</div></div>;
+    return <div class={s.tiling(multi: !m.single())} id="tiling">{for (p in m.shownPanes()) key(str(p)) <Pane pane={p}/>}{for (g in m.gutterPaths()) key(g) <GutterBar path={g}/>}<div class={s.paneDrop(shown: dropOn(), snap: dropSnap(), at: dropPlace(dropAt()))} id="drop" style={dropStyle()}>{dropChips(dropSide())}</div></div>;
 }
 
 // ---- The footer: the keys of the pane that has them (v3's drawFoot and hint), the window's own when there are
