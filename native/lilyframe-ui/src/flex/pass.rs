@@ -7680,6 +7680,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let right = style.inset.right.resolve(Some(cb_width));
         let top = style.inset.top.resolve(Some(cb_height));
         let bottom = style.inset.bottom.resolve(Some(cb_height));
+        // Insets that leave the inset-modified containing block a negative size: the weaker one, the end's (its
+        // default bias is the start, whatever the alignment), gives way until that size is zero (CSS Position 3
+        // §4.1; Chromium 158 `ComputeInsetModifiedContainingBlock` with `ResizeIMCBInOneAxis`, layout/absolute_utils.cc;
+        // Edge 158, WPT css-position `position-absolute-with-negative-sized-imcb`: `inset: 18px` in a 20 box leaves
+        // a box with `margin: -10px` 20 wide at 8, and an 18 box with auto margins at 9 above its top inset).
+        let clamp = |size: f64, start: Option<f64>, end: Option<f64>| match (start, end) {
+            (Some(start), Some(end)) if size - start - end < 0.0 => Some(size - start),
+            _ => end,
+        };
+        let right = clamp(cb_width, left, right);
+        let bottom = clamp(cb_height, top, bottom);
         let mut forced_width = None;
         let mut forced_height = None;
         // A replaced box is sized as an inline one, not stretched between its insets (CSS 2.1 §10.3.8, §10.6.5, as

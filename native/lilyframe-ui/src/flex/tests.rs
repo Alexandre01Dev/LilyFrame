@@ -5344,3 +5344,49 @@ fn a_block_measured_for_its_width_stays_in_its_parent_s_formatting_context() {
         [[0.0, 0.0, 25.0, 0.0], [0.0, 0.0, 25.0, 79.0]]
     );
 }
+
+/// Insets that leave an absolute box's inset-modified containing block a negative size give way at the end until it
+/// is zero, and the margin box is then aligned in it by `justify-self` / `align-self` (Edge 158, WPT css-position
+/// `position-absolute-with-negative-sized-imcb`, in a 20 square: `inset: 18px; margin: -10px` is 20 square at 8;
+/// `inset: 25px`, 10 square, `place-self: unsafe center` is at 20, `safe center` at 25, and `normal` at 25).
+#[test]
+fn a_negative_inset_modified_containing_block_gives_way_at_the_end() {
+    let lay_out = |inset: f64, size: Length, margin: f64, center: bool, safe: bool| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            width: p(20.0),
+            height: p(20.0),
+            ..Style::default()
+        });
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Absolute,
+                    inset: EdgeLengths::all(p(inset)),
+                    margin: EdgeLengths::all(p(margin)),
+                    width: size,
+                    height: size,
+                    justify_self: JustifyAlign {
+                        value: if center { Justify::Center } else { Justify::Normal },
+                        safe,
+                    },
+                    align_self: if center { Align::Center } else { Align::Normal },
+                    align_self_safe: safe,
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, absolute);
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    assert_eq!(lay_out(18.0, Length::Auto, -10.0, false, false), (8.0, 8.0, 20.0, 20.0));
+    // `place-self: unsafe center` overflowing its zero-sized room: Edge 158 puts it at 20 (centred on the room, not
+    // moved back). The core has no `unsafe` apart from the default overflow alignment, which moves an overflowing box
+    // back inside its containing block (`abspos_aligned_start`): it is at 15 here until the style tells them apart.
+    assert_eq!(lay_out(25.0, p(10.0), 0.0, true, false), (15.0, 15.0, 10.0, 10.0));
+    assert_eq!(lay_out(25.0, p(10.0), 0.0, true, true), (25.0, 25.0, 10.0, 10.0));
+    assert_eq!(lay_out(25.0, p(10.0), 0.0, false, false), (25.0, 25.0, 10.0, 10.0));
+}
