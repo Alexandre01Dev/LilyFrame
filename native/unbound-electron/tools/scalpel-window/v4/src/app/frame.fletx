@@ -582,20 +582,32 @@ fun carry() {
     }
     moveTarget = target;
     moveSide = side;
+    // (Over the place it was taken from: that place shown too, letting go there puts it back.)
+    const own = m.at(movePane);
+    var home = false;
+    if (target == 0 && startPlaces.containsKey(own)) {
+        const b = startPlaces[own];
+        home = movePX >= b.x && movePY >= b.y && movePX < b.x + b.w && movePY < b.y + b.h;
+    }
     var key = "";
     if (target != 0) { key = str(target) + " " + side; }
+    if (home) { key = "home"; }
     if (key == moveShown) {
         placeChip();
         return;
     }
     moveShown = key;
     m.carryOver(movePane, target, side);
-    if (target == 0) {
+    if (target == 0 && !home) {
         setDropOn(false);
         return;
     }
-    // (Where it would land: its place in the layout that drop makes.)
-    const slot = m.placeOf(movePane);
+    // (Where it would land: its place in the layout that drop makes, or the place it was taken from.)
+    var slot = m.placeOf(movePane);
+    if (home) {
+        slot = startPlaces[own];
+        side = "home";
+    }
     boxL = slot.x + 2;
     boxT = slot.y + 2;
     boxW = slot.w - 4;
@@ -640,6 +652,10 @@ fun Drop(): Node {
 fun dropChips(side: String): List<Node> {
     var out: List<Node> = [];
     if (side == "") { return out; }
+    if (side == "home") {
+        out.add(<span class={s.dropChip}><svg class={s.dropChipIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.5L3 7.5l3 3M3.5 7.5h6a3.5 3.5 0 0 1 0 7H8"/></svg>{m.tr("Put the pane back")}</span>);
+        return out;
+    }
     if (side == "center") {
         out.add(<span class={s.dropChip}><svg class={s.dropChipIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5h10M10 3l2.5 2.5L10 8M13.5 10.5h-10M6 8l-2.5 2.5L6 13"/></svg>{m.tr("Swap the two panes")}</span>);
         return out;
