@@ -128,26 +128,27 @@ pub struct SheetInput {
     pub media: Option<String>,
 }
 
-/// Texts a cascade gathered stylesheet by stylesheet (warnings, unsupported features): each state holds those its own
-/// stylesheet added, and the ones before it through `prev`, shared. Copied whole into each state, the seed and its
-/// snapshots held a quadratic amount: 1,200 stylesheets with a warning each, 705 MB (the second-pass audit of
-/// sheet-reload 9e5ca33, S5).
-struct Gathered {
-    prev: Option<Rc<Gathered>>,
-    own: Vec<String>,
+/// What a cascade gathered stylesheet by stylesheet (warnings, unsupported features, the layers it registered): each
+/// state holds what its own stylesheet added, and what came before it through `prev`, shared. Copied whole into each
+/// state, the seed and its snapshots held a quadratic amount: 1,200 stylesheets with a warning each, 705 MB (the
+/// second-pass audit of sheet-reload 9e5ca33, S5); 600 stylesheets of 200 layers each, 72 million layer entries (the
+/// audit of main's merge 2, S5).
+struct Gathered<T: Clone> {
+    prev: Option<Rc<Gathered<T>>>,
+    own: Vec<T>,
 }
 
-impl Gathered {
+impl<T: Clone> Gathered<T> {
     /// A link holding `own` after `prev` (`prev` itself when there is nothing to add).
-    fn after(prev: &Option<Rc<Gathered>>, own: Vec<String>) -> Option<Rc<Gathered>> {
+    fn after(prev: &Option<Rc<Gathered<T>>>, own: Vec<T>) -> Option<Rc<Gathered<T>>> {
         if own.is_empty() {
             return prev.clone();
         }
         Some(Rc::new(Gathered { prev: prev.clone(), own }))
     }
 
-    /// Every text of the chain, from the first stylesheet's on.
-    fn all(last: &Option<Rc<Gathered>>) -> Vec<String> {
+    /// Everything of the chain, from the first stylesheet's on.
+    fn all(last: &Option<Rc<Gathered<T>>>) -> Vec<T> {
         let mut links = Vec::new();
         let mut at = last.as_deref();
         while let Some(link) = at {
@@ -158,7 +159,7 @@ impl Gathered {
     }
 }
 
-impl Drop for Gathered {
+impl<T: Clone> Drop for Gathered<T> {
     /// (A long chain dropped link by link, not by recursion.)
     fn drop(&mut self) {
         let mut next = self.prev.take();
@@ -174,18 +175,24 @@ impl Drop for Gathered {
 /// A cascade's state once a stylesheet is added (shared by the seed and its snapshots: `Rc`).
 struct SheetState {
     entries: usize,
-    /// Each layer's id by its parent's (0: the top) and its own segment of the name: the names' prefixes kept whole as
-    /// keys cost 50 to 70 times a name (audit of 2026-11-25, N1-bis).
-    layer_ids: HashMap<(u32, String), u32>,
-    /// Each layer's path and how many layers it holds, by its id (0: the top, an empty path).
-    layer_paths: Vec<(Rc<[i32]>, i32)>,
+    /// The layers registered so far, each by its parent's id and its own segment (`Cascade::register`): the tables are
+    /// made again from them, in the same order.
+    layers: Option<Rc<Gathered<(u32, String)>>>,
     anonymous: i32,
     order: i32,
-    unsupported: Option<Rc<Gathered>>,
-    warnings: Option<Rc<Gathered>>,
+    unsupported: Option<Rc<Gathered<String>>>,
+    warnings: Option<Rc<Gathered<String>>>,
     /// How many of the cascade's @font-face faces it had (they are only added to).
     font_faces: usize,
+    /// How many layers, warnings and unsupported features the states up to this one hold (`SEED_HELD_AT_MOST`).
+    held: usize,
 }
+
+/// At most this many layers, warnings and unsupported features held by a seed's states: past it, the seed keeps
+/// nothing of the page's stylesheets (each compilation parses them again, as without a seed), and says why
+/// (`CascadeSeed::dropped`). The states hold each once since the audit of main's merge 2 (S5), so this is what the page
+/// itself declares; a bound all the same.
+const SEED_HELD_AT_MOST: usize = if cfg!(test) { 20_000 } else { 1 << 22 };
 
 /// What a page's stylesheets made in its cascade, kept from one compilation of the page to the next (a page compiled
 /// again after its scripts changed its DOM): the same stylesheets are not parsed again, nor their rules indexed. A
@@ -202,6 +209,8 @@ pub struct CascadeSeed {
     conditional: Option<Rc<RuleIndex>>,
     /// How many compilations started from it.
     pub reused: u32,
+    /// Why it keeps nothing, when it was given more than it keeps (`SEED_HELD_AT_MOST`).
+    pub dropped: Option<&'static str>,
 }
 
 /// What a seed says of the cascade last made from it (`CascadeSeed::snapshot`), kept with that cascade when a
@@ -248,6 +257,10 @@ pub struct Cascade {
     layer_ids: HashMap<(u32, String), u32>,
     /// Each layer's path and how many layers it holds, by its id (0: the top, an empty path).
     layer_paths: Vec<(Rc<[i32]>, i32)>,
+    /// Each layer registered, in order (its parent's id and its segment): what a seed's states keep of the tables.
+    layer_journal: Vec<(u32, String)>,
+    /// Each unsupported feature, in the order it was first met: what a seed's states keep (no walk of the set).
+    unsupported_journal: Vec<String>,
     anonymous: i32,
     order: i32,
     stateful: Option<Rc<RuleIndex>>,
@@ -883,6 +896,8 @@ impl Cascade {
             entries: Vec::new(),
             layer_ids: HashMap::new(),
             layer_paths: vec![(Rc::from(Vec::new()), 0)],
+            layer_journal: Vec::new(),
+            unsupported_journal: Vec::new(),
             anonymous: 0,
             order: 0,
             stateful: None,
@@ -919,11 +934,13 @@ impl Cascade {
         if common > 0 {
             let at = &seed.states[common - 1];
             self.entries = seed.entries[..at.entries].to_vec();
-            self.layer_ids = at.layer_ids.clone();
-            self.layer_paths = at.layer_paths.clone();
+            for (parent, segment) in Gathered::all(&at.layers) {
+                self.add_layer(parent, segment);
+            }
             self.anonymous = at.anonymous;
             self.order = at.order;
-            self.unsupported = Gathered::all(&at.unsupported).into_iter().collect();
+            self.unsupported_journal = Gathered::all(&at.unsupported);
+            self.unsupported = self.unsupported_journal.iter().cloned().collect();
             self.warnings = Gathered::all(&at.warnings);
             // The faces of the stylesheets it shares, as when they were added (else the fonts would seem to change).
             self.font_faces = seed.font_faces[..at.font_faces].to_vec();
@@ -933,32 +950,45 @@ impl Cascade {
             seed.reused += 1;
         }
         let mut states = seed.states[..common].to_vec();
-        // (What each stylesheet adds to the warnings and to the unsupported features, linked to what was before it.)
-        let (mut warned, mut unsupported) = match states.last() {
-            Some(at) => (at.warnings.clone(), at.unsupported.clone()),
-            None => (None, None),
+        // (What each stylesheet adds to the warnings, the unsupported features and the layers, linked to what was before
+        // it: the journals' ends, no walk of what is there.)
+        let (mut warned, mut unsupported, mut layers, mut held) = match states.last() {
+            Some(at) => (at.warnings.clone(), at.unsupported.clone(), at.layers.clone(), at.held),
+            None => (None, None, None, 0),
         };
-        let mut seen: HashSet<String> = self.unsupported.clone();
         for i in &inputs[common..] {
-            let warnings_before = self.warnings.len();
+            let (warnings_before, unsupported_before, layers_before) = (self.warnings.len(), self.unsupported_journal.len(), self.layer_journal.len());
             self.add(&i.css, i.origin, &i.source, i.media.as_deref(), None);
-            warned = Gathered::after(&warned, self.warnings.get(warnings_before..).map_or_else(|| self.warnings.clone(), <[String]>::to_vec));
-            let new: Vec<String> = self.unsupported.iter().filter(|u| !seen.contains(*u)).cloned().collect();
-            seen.extend(new.iter().cloned());
-            unsupported = Gathered::after(&unsupported, new);
+            let new_warnings = self.warnings.get(warnings_before..).map_or_else(|| self.warnings.clone(), <[String]>::to_vec);
+            let new_unsupported = self.unsupported_journal[unsupported_before..].to_vec();
+            let new_layers = self.layer_journal[layers_before..].to_vec();
+            held += new_warnings.len() + new_unsupported.len() + new_layers.len();
+            warned = Gathered::after(&warned, new_warnings);
+            unsupported = Gathered::after(&unsupported, new_unsupported);
+            layers = Gathered::after(&layers, new_layers);
             states.push(Rc::new(SheetState {
                 entries: self.entries.len(),
-                layer_ids: self.layer_ids.clone(),
-                layer_paths: self.layer_paths.clone(),
+                layers: layers.clone(),
                 anonymous: self.anonymous,
                 order: self.order,
                 unsupported: unsupported.clone(),
                 warnings: warned.clone(),
                 font_faces: self.font_faces.len(),
+                held,
             }));
         }
         if common < inputs.len() || common < seed.inputs.len() {
             (seed.index, seed.stateful, seed.conditional) = (None, None, None);
+        }
+        // Past the budget the seed keeps nothing (the next compilation parses the page's stylesheets again).
+        if held > SEED_HELD_AT_MOST {
+            if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+                eprintln!("trace: sheets: the cascade's seed keeps nothing: {held} layers, warnings and unsupported features (at most {SEED_HELD_AT_MOST})");
+            }
+            (seed.inputs, seed.states, seed.entries, seed.font_faces) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            (seed.index, seed.stateful, seed.conditional) = (None, None, None);
+            seed.dropped = Some("the page's stylesheets declare more layers, warnings and unsupported features than a seed keeps");
+            return;
         }
         seed.inputs = inputs;
         seed.states = states;
@@ -1082,7 +1112,7 @@ impl Cascade {
                 }
                 Rule::At { name, prelude } if name == "import" => self.import(prelude, origin, layer_name),
                 Rule::At { name, .. } if name == "property" => {
-                    self.unsupported.insert("@property (registered custom properties)".into());
+                    self.note_unsupported("@property (registered custom properties)".into());
                 }
                 Rule::At { .. } => {}
                 Rule::FontFace { declarations } => self.font_face(declarations),
@@ -1194,7 +1224,7 @@ impl Cascade {
         let list = match selector::parse(selectors, false) {
             Ok(list) => list,
             Err(selector::ParseError::Unsupported(u)) => {
-                self.unsupported.insert(format!("{u} ({selectors})"));
+                self.note_unsupported(format!("{u} ({selectors})"));
                 return;
             }
             Err(selector::ParseError::Invalid(i)) => {
@@ -1255,7 +1285,7 @@ impl Cascade {
         }
         let css = self.load.as_ref().and_then(|load| load(&url));
         let Some(css) = css else {
-            self.unsupported.insert(format!("a stylesheet the compiler cannot load ({url})"));
+            self.note_unsupported(format!("a stylesheet the compiler cannot load ({url})"));
             return;
         };
         let media = if rest.is_empty() { None } else { Some(rest.as_str()) };
@@ -1307,7 +1337,7 @@ impl Cascade {
             if m == Match::Unknown || entry.unknown.is_some() {
                 let reason = why.or_else(|| entry.unknown.as_deref().map(str::to_string)).unwrap_or_default();
                 let text = format!("{reason} ({})", entry.source());
-                self.unsupported.insert(text);
+                self.note_unsupported(text);
                 continue;
             }
             let edited = edits.as_deref().map(|t| inspect::applied(&entry.declarations, Some(t), entry.order, &entry.selectors, &entry.sheet));
@@ -1390,19 +1420,32 @@ impl Cascade {
         for segment in name.split('.') {
             id = match self.layer_ids.get(&(id, segment.to_string())) {
                 Some(&known) => known,
-                None => {
-                    let parent = &mut self.layer_paths[id as usize];
-                    let index = parent.1;
-                    parent.1 += 1;
-                    let path: Rc<[i32]> = parent.0.iter().copied().chain(std::iter::once(index)).collect();
-                    let new = self.layer_paths.len() as u32;
-                    self.layer_paths.push((path, 0));
-                    self.layer_ids.insert((id, segment.to_string()), new);
-                    new
-                }
+                None => self.add_layer(id, segment.to_string()),
             };
         }
         Some(self.layer_paths[id as usize].0.clone())
+    }
+
+    /// A new layer under `parent` (its id), named `segment` there: its id. Journalled, for a seed's states (`add_all`
+    /// makes the tables again from the journal, in the same order).
+    fn add_layer(&mut self, parent: u32, segment: String) -> u32 {
+        let above = &mut self.layer_paths[parent as usize];
+        let index = above.1;
+        above.1 += 1;
+        let path: Rc<[i32]> = above.0.iter().copied().chain(std::iter::once(index)).collect();
+        let new = self.layer_paths.len() as u32;
+        self.layer_paths.push((path, 0));
+        self.layer_ids.insert((parent, segment.clone()), new);
+        self.layer_journal.push((parent, segment));
+        new
+    }
+
+    /// An unsupported feature met: noted once, in order (`unsupported_journal`).
+    fn note_unsupported(&mut self, feature: String) {
+        if !self.unsupported.contains(&feature) {
+            self.unsupported_journal.push(feature.clone());
+            self.unsupported.insert(feature);
+        }
     }
 
     // Media queries (Media Queries level 4, the parts a static screen answers): true, false, or None when unknown.
@@ -2643,21 +2686,76 @@ mod tests {
 
     /// The texts a seed's states hold of their own (each once, however many states share them).
     fn gathered_held(seed: &CascadeSeed) -> usize {
-        let mut seen: HashSet<*const Gathered> = HashSet::new();
-        let mut held = 0;
-        for state in &seed.states {
-            for chain in [&state.warnings, &state.unsupported] {
-                let mut at = chain.as_ref();
-                while let Some(link) = at {
-                    if !seen.insert(Rc::as_ptr(link)) {
-                        break;
-                    }
-                    held += link.own.len();
-                    at = link.prev.as_ref();
+        fn count<T: Clone>(chain: &Option<Rc<Gathered<T>>>, seen: &mut HashSet<usize>) -> usize {
+            let mut held = 0;
+            let mut at = chain.as_ref();
+            while let Some(link) = at {
+                if !seen.insert(Rc::as_ptr(link) as usize) {
+                    break;
                 }
+                held += link.own.len();
+                at = link.prev.as_ref();
             }
+            held
         }
-        held
+        let mut seen: HashSet<usize> = HashSet::new();
+        seed.states.iter().map(|state| count(&state.warnings, &mut seen) + count(&state.unsupported, &mut seen) + count(&state.layers, &mut seen)).sum()
+    }
+
+    /// The audit of main's merge 2, S5: 600 stylesheets of 200 layers each made the seed's states hold 72 million layer
+    /// entries (each state the tables whole). Each layer is held once now, by the state of the stylesheet that
+    /// registered it; a cascade made again from the seed has the same layers, ids and order as one made whole; past
+    /// SEED_HELD_AT_MOST (20,000 in tests) the seed keeps nothing and says why, the cascades still right.
+    #[test]
+    fn a_seeds_states_hold_each_layer_once_and_the_seed_keeps_nothing_past_its_budget() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let sheet = |i: usize, layers: usize| {
+            let mut css = String::new();
+            for k in 0..layers {
+                css.push_str(&format!("@layer s{i}l{k}.inner {{ .x{i}-{k} {{ color: red }} }} "));
+            }
+            css.push_str(&format!("@layer {{ .anon{i} {{ color: blue }} }} p:bogus{i} {{ color: red }} ns{i}|p {{ color: green }} nsdup|q {{ color: green }}"));
+            SheetInput { css: css.into(), origin: Origin::Author, source: format!("s{i}.css"), media: None }
+        };
+        let (n, layers) = (60, 20);
+        let inputs: Vec<SheetInput> = (0..n).map(|i| sheet(i, layers)).collect();
+        let seed = RefCell::new(CascadeSeed::default());
+        let mut first = Cascade::new(media, None);
+        first.add_all(inputs.clone(), Some(&seed));
+        assert_eq!(first.layer_journal.len(), n * (layers * 2 + 1), "two layers each (a.inner), and an anonymous one a stylesheet");
+        let held = gathered_held(&seed.borrow());
+        assert_eq!(held, first.layer_journal.len() + first.warnings.len() + first.unsupported.len(), "each held once, not {held}");
+        assert_eq!(seed.borrow().states.last().unwrap().held, held);
+        // The last stylesheet changed: the layers made again from the seed are those of a cascade made whole.
+        let mut changed = inputs.clone();
+        changed[n - 1] = sheet(999, 3);
+        let mut again = Cascade::new(media, None);
+        again.add_all(changed.clone(), Some(&seed));
+        let mut whole = Cascade::new(media, None);
+        whole.add_all(changed.clone(), None);
+        assert_eq!(again.layer_ids, whole.layer_ids);
+        assert_eq!(again.layer_paths, whole.layer_paths);
+        assert_eq!(again.layer_journal, whole.layer_journal);
+        assert_eq!((again.anonymous, again.order), (whole.anonymous, whole.order));
+        assert_eq!(again.unsupported_journal, whole.unsupported_journal);
+        assert_eq!(again.warnings, whole.warnings);
+        assert!(seed.borrow().dropped.is_none());
+        // Past the budget: the seed keeps nothing, says why; a cascade made after it is still the whole one's.
+        let many: Vec<SheetInput> = (0..400).map(|i| sheet(i, 30)).collect();
+        let big = RefCell::new(CascadeSeed::default());
+        // (A seed that holds states first: past the budget they go too.)
+        Cascade::new(media, None).add_all(many[..10].to_vec(), Some(&big));
+        assert!(!big.borrow().states.is_empty() && big.borrow().dropped.is_none());
+        let mut over = Cascade::new(media, None);
+        over.add_all(many.clone(), Some(&big));
+        assert!(big.borrow().dropped.is_some());
+        assert!(big.borrow().states.is_empty() && big.borrow().inputs.is_empty());
+        let mut after = Cascade::new(media, None);
+        after.add_all(many.clone(), Some(&big));
+        let mut alone = Cascade::new(media, None);
+        alone.add_all(many, None);
+        assert_eq!(after.layer_paths, alone.layer_paths);
+        assert_eq!(after.warnings, alone.warnings);
     }
 
     /// The second-pass audit of sheet-reload 9e5ca33, S5: 1,200 stylesheets with a warning each (and an unsupported
@@ -2692,7 +2790,7 @@ mod tests {
         assert_eq!(again.unsupported, whole.unsupported);
         assert_eq!(gathered_held(&seed.borrow()), again.warnings.len() + again.unsupported.len());
         // A chain of many links drops without a deep recursion.
-        let mut long: Option<Rc<Gathered>> = None;
+        let mut long: Option<Rc<Gathered<String>>> = None;
         for i in 0..200_000 {
             long = Gathered::after(&long, vec![i.to_string()]);
         }
