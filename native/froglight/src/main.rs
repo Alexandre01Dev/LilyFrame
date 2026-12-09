@@ -4209,7 +4209,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             let scripts_idle = if args.capture_steps.is_some() {
                 world.is_none() || scenario_done || started.elapsed().as_secs() >= 60
             } else {
-                (world.is_none() || scripts.as_ref().is_some_and(|s| !s.wakes_within(soon))) && !view.frame_timers_due_within(soon)
+                (world.is_none() || scripts.as_ref().is_some_and(|s| !s.wakes_within_page_time(&view, soon.as_millis() as f64)))
+                    && !view.frame_timers_due_within(soon)
                     || started.elapsed().as_secs() >= 10
             };
             // (A web view without its page or picture yet keeps it waiting up to 15 s.)

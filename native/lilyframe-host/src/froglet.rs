@@ -1129,7 +1129,10 @@ impl FrogletWorld {
         }
         if let Some(v) = html_id {
             self.note_id(e, &v);
-            self.by_html_id.entry(v.clone()).or_insert(e);
+            // (A template's contents are inert: a page's `byId` finds the copy it made of them, never the original.)
+            if !self.in_template(e) {
+                self.by_html_id.entry(v.clone()).or_insert(e);
+            }
             self.html_id.insert(e, v);
         }
         if !handlers.is_empty() {
@@ -1174,7 +1177,8 @@ impl FrogletWorld {
                 self.by_html_id.remove(&v);
                 // (Another element of that id, as getElementById finds it: the first in the tree's order.)
                 if let Some(root) = self.root
-                    && let Some(other) = self.subtree(root).into_iter().find(|o| self.html_id.get(o) == Some(&v))
+                    && let Some(other) =
+                        self.subtree(root).into_iter().find(|o| self.html_id.get(o) == Some(&v) && !self.in_template(*o))
                 {
                     self.by_html_id.insert(v, other);
                 }
@@ -1286,6 +1290,20 @@ impl FrogletWorld {
 
     fn tag(&self, e: i32) -> &str {
         self.nodes.get(&e).and_then(|n| n.tag.as_deref()).unwrap_or("")
+    }
+
+    /// Whether `e` is inside a `<template>`: its contents are inert (a browser keeps them in the template's `content`
+    /// fragment, out of the document), so `document.getElementById` and this world's `byId` never find them — the copy
+    /// the page made of the content is the one it means, and the only one drawn.
+    fn in_template(&self, e: i32) -> bool {
+        let mut up = self.nodes.get(&e).and_then(|n| n.parent);
+        while let Some(p) = up {
+            if self.tag(p) == "template" {
+                return true;
+            }
+            up = self.nodes.get(&p).and_then(|n| n.parent);
+        }
+        false
     }
 
     /// Whether markup may be put in `e`: an element of the page, none of `REFUSED_PARENTS`.
@@ -1650,7 +1668,9 @@ impl FrogletWorld {
                         self.html_id.remove(&element);
                         if let Some(new) = value.clone() {
                             self.note_id(element, &new);
-                            self.by_html_id.entry(new.clone()).or_insert(element);
+                            if !self.in_template(element) {
+                                self.by_html_id.entry(new.clone()).or_insert(element);
+                            }
                             self.html_id.insert(element, new);
                         }
                     } else if let Some(kind) = name.strip_prefix("data-on-") {
@@ -2097,6 +2117,13 @@ impl JsWorld for FrogletWorld {
     /// No JS: an Electron preload has nothing to run in (the page's `send` reaches the main process itself).
     fn runs_host_scripts(&self) -> bool {
         false
+    }
+
+    /// Answers of a `fetch:` transport waiting in the inbox, or a request of one still on the wire: the frame's pump
+    /// must run for them even when a timer is the next thing due (the pump is what takes the answers), and a capture
+    /// waits for them as it waits for a timer.
+    fn pending(&self) -> bool {
+        self.channels.as_ref().is_some_and(|c| c.has_arrivals() || c.in_flight())
     }
 }
 
