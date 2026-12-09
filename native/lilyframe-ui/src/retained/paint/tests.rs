@@ -18941,6 +18941,290 @@ fn a_perpendicular_column_item_takes_its_own_intrinsic_inline_size() {
     assert_eq!(rects[2][3], 100.0, "{rects:?}");
 }
 
+/// A line that does not fit beside a float goes below it only in a container that wraps its lines (Chromium 158
+/// `inline/inline_layout_algorithm.cc`, `InlineLayoutAlgorithm::Layout`: `Node().Style().ShouldWrapLine()`). Edge
+/// 158, WPT css-overflow `text-overflow-006`: in a `white-space: pre` block 100 wide, 80 of text beside a 40 wide
+/// right float stays on the float's line, and the block is one line high; a block that wraps puts it below.
+#[test]
+fn a_line_stays_beside_a_float_in_a_container_that_does_not_wrap() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    let lay_out = |white_space: WhiteSpace| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let set = TextStyle { white_space, ..SET };
+        let mut block = sized(100.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: set });
+        let mut float = sized(40.0, 18.0);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Right;
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "abcdefghij"));
+        if let Some(leaf) = leaf.text.as_mut() {
+            leaf.style = set;
+        }
+        let ids = apply(
+            &mut document,
+            &[insert(None, block), insert(Some(0), float), insert(Some(0), leaf)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        // The block's height and the text's top (its 16 px content area, 1 below its 18 px line's top).
+        (rects[0].3, rects[2].1)
+    };
+    assert_eq!(lay_out(WhiteSpace::Pre), (18.0, 1.0));
+    assert_eq!(lay_out(WhiteSpace::Normal), (36.0, 19.0));
+}
+
+/// The lines of the inline-box tests below: a 300 wide static block with the test font (lines of 18, letters 8 wide,
+/// a space 4), "ab", a break, "cd " and a span that holds "ef", a break, "gh", `absolute` and " ij". Returns the
+/// absolute box's rectangle; `relative_span` says which of the block and the span is positioned.
+fn absolute_in_a_span(relative_span: bool, absolute: Style) -> (f64, f64, f64, f64) {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.layout.margin.left = Length::Points(50.0);
+    block.layout.position = if relative_span { Position::Static } else { Position::Relative };
+    block.strut = Some(Strut { font, style: SET });
+    let mut span = inline_level(Style::default());
+    span.layout.display = Display::Block;
+    span.layout.position = if relative_span { Position::Relative } else { Position::Static };
+    span.strut = Some(Strut { font, style: SET });
+    let leaf = |text: &mut String, string: &str| {
+        let mut leaf = inline_level(text_leaf(Style::default(), font, text, string));
+        leaf.layout.display = Display::Block;
+        leaf
+    };
+    let line_break = || {
+        let mut line_break = inline_level(Style::default());
+        line_break.layout.display = Display::Block;
+        line_break.strut = Some(Strut { font, style: SET });
+        line_break.line_break = true;
+        line_break
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), block),
+            insert(Some(1), leaf(&mut text, "ab")),
+            insert(Some(1), line_break()),
+            insert(Some(1), leaf(&mut text, "cd ")),
+            insert(Some(1), span),
+            insert(Some(5), leaf(&mut text, "ef")),
+            insert(Some(5), line_break()),
+            insert(Some(5), leaf(&mut text, "gh")),
+            insert(Some(5), absolute),
+            insert(Some(5), leaf(&mut text, " ij")),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (50.0, 0.0, 300.0, 54.0), "three lines");
+    rects[9]
+}
+
+/// An absolute box inside an inline box is laid out in its containing block with its insets, not left at its static
+/// position (Edge 158, WPT css-overflow `line-clamp/line-clamp-with-abspos-015`, `-016`, `-024`). A positioned inline
+/// box is that containing block (CSS 2.1 §10.1; Chromium 158 `out_of_flow_layout_part.cc`,
+/// `OutOfFlowLayoutPart::AddInlineContainingBlockInfo`): from its first fragment's start (20 into the second line,
+/// whose content area is from 19) to its last fragment's end (36 into the third line, down to 53). Else an ancestor
+/// is: the relative block, its corner at 50, 0.
+#[test]
+fn an_absolute_box_in_an_inline_box_is_laid_out_in_its_containing_block() {
+    use crate::flex::Position;
+    let absolute = |inline: bool, insets: [Length; 4]| {
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let [left, top, right, bottom] = insets;
+        absolute.layout.inset = EdgeLengths { left, top, right, bottom };
+        absolute
+    };
+    let (auto, at) = (Length::Auto, Length::Points);
+    for inline in [false, true] {
+        // The relative span's box: from (50 + 20, 19) to (50 + 36, 53).
+        let rect = absolute_in_a_span(true, absolute(inline, [at(3.0), at(5.0), auto, auto]));
+        assert_eq!(rect, (73.0, 24.0, 10.0, 10.0), "inline: {inline}");
+        let rect = absolute_in_a_span(true, absolute(inline, [auto, auto, at(0.0), at(1.0)]));
+        assert_eq!(rect, (76.0, 42.0, 10.0, 10.0), "inline: {inline}");
+        // The relative block's.
+        let rect = absolute_in_a_span(false, absolute(inline, [at(3.0), at(5.0), auto, auto]));
+        assert_eq!(rect, (53.0, 5.0, 10.0, 10.0), "inline: {inline}");
+        let rect = absolute_in_a_span(false, absolute(inline, [auto, auto, at(0.0), at(1.0)]));
+        assert_eq!(rect, (340.0, 43.0, 10.0, 10.0), "inline: {inline}");
+    }
+    // Without insets, its static position either way: after "gh" and the space of " ij" on the third line when it is
+    // inline-level (as an absolute box after a text's end), below that line at the block's start when it is
+    // block-level.
+    for relative_span in [false, true] {
+        let rect = absolute_in_a_span(relative_span, absolute(true, [auto; 4]));
+        assert_eq!(rect, (70.0, 36.0, 10.0, 10.0), "relative span: {relative_span}");
+        let rect = absolute_in_a_span(relative_span, absolute(false, [auto; 4]));
+        assert_eq!(rect, (50.0, 54.0, 10.0, 10.0), "relative span: {relative_span}");
+    }
+}
+
+/// A positioned inline box that is on no line (alone in its block, empty: the run has no line box, css-inline-3
+/// "invisible line boxes") gives no box to an absolute box in it: that one stays at its static position whatever its
+/// insets, the block's corner here (Edge 158, WPT css-position `nested-inline-abspos-child`: `top: 0; left: 0` in an
+/// empty relative span nested in empty spans, at the block's place; css-inline `empty-span-scroll`), not at the
+/// initial containing block's. An empty box on a line with text has a fragment there, and is a containing block.
+#[test]
+fn an_absolute_box_in_an_empty_positioned_inline_box_stays_at_its_static_position() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for with_text in [false, true] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.layout.margin.left = Length::Points(50.0);
+        block.strut = Some(Strut { font, style: SET });
+        let mut first = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+        first.layout.display = Display::Block;
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        span.layout.position = Position::Relative;
+        span.strut = Some(Strut { font, style: SET });
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inset = EdgeLengths {
+            left: Length::Points(0.0),
+            top: Length::Points(0.0),
+            right: Length::Auto,
+            bottom: Length::Auto,
+        };
+        let mut mutations = vec![insert(None, root), insert(Some(0), block)];
+        if with_text {
+            mutations.push(insert(Some(1), first));
+        }
+        mutations.push(insert(Some(1), span));
+        mutations.push(insert(Some(mutations.len() - 1), absolute));
+        let ids = apply(&mut document, &mutations, &text);
+        let rects = rects_of(&document, &ids);
+        let (absolute, span) = (rects[rects.len() - 1], rects[rects.len() - 2]);
+        if with_text {
+            // At the span's fragment after "ab", its corner.
+            assert_eq!((absolute.0, absolute.1), (span.0, span.1));
+            assert!(absolute.0 > 50.0);
+        } else {
+            assert_eq!((absolute.0, absolute.1), (50.0, rects[1].1));
+        }
+    }
+}
+
+/// A float after a text that ends with a newline its `white-space` keeps is on the next line, as after a `<br>`
+/// (Chromium 158 `inline/line_breaker.cc`, `LineBreaker::HandleForcedLineBreak`: the line is done at the break;
+/// Edge 158, WPT css-overflow `line-clamp/line-clamp-with-floats-003`, `line-clamp-with-abspos-025`): after "ab\n" it
+/// is at 18 and "cd" goes beside it; after "ab" with collapsing white space, at the first line's top. A float too
+/// wide for the block is there too, the next line below it when the lines wrap (`line-clamp-auto-015`, pre-wrap:
+/// not below where it sent that line).
+#[test]
+fn a_float_after_a_kept_newline_is_on_the_next_line() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    for (white_space, width, top, height) in [
+        (WhiteSpace::Pre, 10.0, 18.0, 36.0),
+        (WhiteSpace::PreWrap, 10.0, 18.0, 36.0),
+        (WhiteSpace::Normal, 10.0, 0.0, 18.0),
+        (WhiteSpace::PreWrap, 400.0, 18.0, 46.0),
+        // Lines that do not wrap stay beside it, overflowing (`InlineLayoutAlgorithm::Layout`).
+        (WhiteSpace::Pre, 400.0, 18.0, 36.0),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut first = inline_level(text_leaf(Style::default(), font, &mut text, "ab\n"));
+        first.text.as_mut().unwrap().style.white_space = white_space;
+        let mut float = sized(width, 10.0);
+        float.layout.display = Display::Block;
+        float.layout.position = Position::Static;
+        float.layout.float = Float::Left;
+        let after = inline_level(text_leaf(Style::default(), font, &mut text, "cd"));
+        let ids = apply(
+            &mut document,
+            &[insert(None, block), insert(Some(0), first), insert(Some(0), float), insert(Some(0), after)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].0, rects[2].1), (0.0, top), "{white_space:?} {width}");
+        assert_eq!(rects[0].3, height, "{white_space:?} {width}");
+    }
+}
+
+/// What comes after a run's last forced break and makes no line (end edges, an empty inline box, collapsed white
+/// space) is on no line box, as Chromium's line breaker makes none there (`inline/line_breaker.cc`,
+/// `LineBreaker::BreakLine`; css-inline-3 "invisible line boxes"). Edge 158 then reports
+/// - an inline box that opened on an earlier line down to the last line it has text on, though its end edge is on
+///   none (WPT css-overflow `line-clamp/line-clamp-with-abspos-017`: `Line 3 <span>hidden<br>fdg<br> </span>` is two
+///   lines tall): here it opens on the first line and has "gh" on the third, the box from 1 to 53;
+/// - an empty inline box there at the run's bottom, not at its top (WPT css-overflow `line-clamp/line-clamp-037`:
+///   `Line 5 <br><span></span>` at 160 under five lines of 32): here at 54.
+#[test]
+fn inline_boxes_after_the_last_break_of_a_run() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let span = || {
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        span.layout.position = Position::Static;
+        span.strut = Some(Strut { font, style: SET });
+        span
+    };
+    let line_break = || {
+        let mut line_break = span();
+        line_break.line_break = true;
+        line_break
+    };
+    let mut leaf = |string: &str| inline_level(text_leaf(Style::default(), font, &mut text, string));
+    let operations = [
+        insert(None, block),
+        insert(Some(0), leaf("ab ")),
+        // 2: opens on the first line, holds "cd" and "gh" on the next two, closes after the last break.
+        insert(Some(0), span()),
+        insert(Some(2), leaf("ef")),
+        insert(Some(2), line_break()),
+        insert(Some(2), leaf("cd")),
+        insert(Some(2), line_break()),
+        insert(Some(2), leaf("gh")),
+        insert(Some(2), line_break()),
+        insert(Some(2), leaf(" ")),
+        // 10: empty, after the last break.
+        insert(Some(0), span()),
+        insert(Some(0), leaf(" ")),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[0], (0.0, 0.0, 300.0, 54.0), "three lines");
+    assert_eq!(rects[2], (0.0, 1.0, 36.0, 52.0), "from the first line to the third");
+    assert_eq!(rects[10], (0.0, 54.0, 0.0, 0.0), "below the last line");
+}
+
 /// A line holding nothing but an atomic inline still holds its container's strut (CSS 2.1 §10.8: the strut is on every
 /// line box; Edge 158, WPT css-writing-modes `range-input-appearance-native-horizontal`: a range input, its baseline
 /// on its border box's bottom, ends its line the strut's descent below that, not at its margin box). A box 16 high

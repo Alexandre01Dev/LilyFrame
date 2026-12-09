@@ -5092,3 +5092,201 @@ fn a_compressible_flex_item_s_content_size_suggestion_is_nothing() {
         assert_eq!(bounds(&layout, ids[0]).width, width, "compressible: {compressible}");
     }
 }
+
+/// The end padding of a scroll container goes after its in-flow children's bounds (Chromium 158
+/// `box_fragment_builder.cc`, `BoxFragmentBuilder::AddChild`): a block child's bottom margin there is the margin it
+/// collapses into with its last descendants', and its box is where `position: relative` found it. Edge 158, WPT
+/// css-overflow `overflow-negative-margin-dynamic`: a 100 high `overflow: auto` box with 10 of bottom padding, around
+/// a child with a bottom margin of 10 around a 100 high block with a bottom margin of -20, has no scrollbar;
+/// `scrollable-overflow-padding`: a 200 wide child with a right margin of 50 moved 1000 to the left overflows a 100
+/// wide box (a horizontal scrollbar), and one moved 1000 up with a bottom margin overflows it down.
+#[test]
+fn a_scroll_container_s_end_padding_follows_its_in_flow_children_s_bounds() {
+    let scroller = |extra: Style| {
+        block(scrolling(
+            Overflow::Auto,
+            Style {
+                width: p(100.0),
+                height: p(100.0),
+                box_sizing: BoxSizing::BorderBox,
+                ..extra
+            },
+        ))
+    };
+    let mut tree = FlexTree::new(block(container(400.0, 400.0)));
+    let outer = tree
+        .add(
+            NodeId::ROOT,
+            scroller(Style {
+                padding: vertical(0.0, 10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let child = tree
+        .add(
+            outer,
+            block(Style {
+                margin: vertical(0.0, 10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    tree.add(
+        child,
+        block(Style {
+            height: p(100.0),
+            margin: vertical(0.0, -20.0),
+            ..Style::default()
+        }),
+    )
+    .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, child).width, 100.0);
+    // Moved away by `position: relative`, with an end margin: the bounds stay where the box was.
+    let moved = |width: Length, height: f64, margin: EdgeLengths, inset: EdgeLengths| {
+        let mut tree = FlexTree::new(block(container(400.0, 400.0)));
+        let outer = tree.add(NodeId::ROOT, scroller(Style::default())).unwrap();
+        tree.add(
+            outer,
+            block(Style {
+                width,
+                height: p(height),
+                margin,
+                position: Position::Relative,
+                inset,
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let probe = tree
+            .add(
+                outer,
+                block(Style {
+                    position: Position::Absolute,
+                    inset: EdgeLengths {
+                        left: p(0.0),
+                        top: p(0.0),
+                        right: p(0.0),
+                        bottom: p(0.0),
+                    },
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let rect = bounds(&layout, probe);
+        (rect.width, rect.height)
+    };
+    let auto = EdgeLengths {
+        left: Length::Auto,
+        top: Length::Auto,
+        right: Length::Auto,
+        bottom: Length::Auto,
+    };
+    // 60 wide with a right margin of 50: 110 of bounds in 100, a horizontal scrollbar takes 15 of the height.
+    let right = EdgeLengths {
+        right: p(50.0),
+        ..EdgeLengths::ZERO
+    };
+    let left = EdgeLengths {
+        left: p(-1000.0),
+        ..auto
+    };
+    assert_eq!(moved(p(60.0), 0.0, right, left), (100.0, 85.0));
+    assert_eq!(moved(p(50.0), 0.0, right, left), (100.0, 100.0));
+    // 60 high with a bottom margin of 50, moved 1000 up: a vertical scrollbar.
+    let up = EdgeLengths {
+        top: p(-1000.0),
+        ..auto
+    };
+    assert_eq!(moved(p(0.0), 60.0, vertical(0.0, 50.0), up), (85.0, 100.0));
+    assert_eq!(moved(p(0.0), 50.0, vertical(0.0, 50.0), up), (100.0, 100.0));
+}
+
+/// An `overflow: auto` box whose content does not show takes no scrollbar: no horizontal one while its padding box
+/// has no height (Chromium 158 `paint_layer_scrollable_area.cc`, `ComputeScrollbarExistence`). Edge 158, WPT
+/// css-overflow `scrollbar-empty-002`: an automatic height around an empty relative block holding a 300 x 300
+/// absolute box, in 300 of width, has the vertical scrollbar (its content is 285 wide) and stays 0 high.
+#[test]
+fn an_auto_scrollbar_needs_a_box_that_shows_its_content() {
+    let mut tree = FlexTree::new(block(Style {
+        width: p(300.0),
+        ..Style::default()
+    }));
+    let scroller = tree
+        .add(NodeId::ROOT, block(scrolling(Overflow::Auto, Style::default())))
+        .unwrap();
+    let relative = tree
+        .add(
+            scroller,
+            block(Style {
+                height: p(0.0),
+                position: Position::Relative,
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    tree.add(
+        relative,
+        block(Style {
+            position: Position::Absolute,
+            ..container(300.0, 300.0)
+        }),
+    )
+    .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(
+        boxes(&layout, &[scroller, relative]),
+        [[0.0, 0.0, 300.0, 0.0], [0.0, 0.0, 285.0, 0.0]]
+    );
+}
+
+/// A block keeps the block formatting context its parent hands it while its size is measured: a `width:
+/// max-content` block around a float is not as high as the float, even when measuring its width lays a box out (an
+/// `overflow: auto` descendant, for its scrollbar). Edge 158, WPT css-overflow
+/// `max-content-with-float-scrollable-descendant`: the block is 25 wide (10 of content and the 15 px scrollbar of
+/// the 79 high scroller around 80 of content) and 0 high.
+#[test]
+fn a_block_measured_for_its_width_stays_in_its_parent_s_formatting_context() {
+    let mut tree = FlexTree::new(block(Style {
+        width: p(300.0),
+        ..Style::default()
+    }));
+    let outer = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                width: Length::MaxContent,
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let float = tree
+        .add(
+            outer,
+            block(Style {
+                float: Float::Left,
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let scroller = tree
+        .add(
+            float,
+            block(scrolling(
+                Overflow::Auto,
+                Style {
+                    height: p(79.0),
+                    ..Style::default()
+                },
+            )),
+        )
+        .unwrap();
+    tree.add(scroller, block(container(10.0, 80.0))).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(
+        boxes(&layout, &[outer, float]),
+        [[0.0, 0.0, 25.0, 0.0], [0.0, 0.0, 25.0, 79.0]]
+    );
+}

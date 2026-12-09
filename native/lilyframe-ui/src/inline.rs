@@ -1041,6 +1041,8 @@ enum Piece<'s> {
         height: f64,
         baseline: f64,
         place: Place,
+        /// Whether a line may break before and after it (its parent's `white-space` wraps).
+        breaks: bool,
     },
     /// An inline box's start edge, glued to what follows it, with its own font's extent.
     Open {
@@ -1319,6 +1321,33 @@ impl<'s, S: Source> Cursor<'s, S> {
     }
 
     /// Move past `node` (not entering it): to its next sibling within the run, or to its inline box's end edge.
+    /// Whether a line may break before and after the atomic inline `node`: as its parent's `white-space` says
+    /// (Chromium 158 `inline/line_breaker.cc`, `LineBreaker::HandleAtomicInline`: `auto_wrap_` is the style's the
+    /// atomic inline is in). A style's `white-space` is its texts': the parent's first text among its first children
+    /// in the run tells (a bounded look: without one there, the line may break).
+    fn wraps_around(&self, node: u32) -> bool {
+        self.wraps_in(self.source.parent(node).filter(|&parent| parent != self.run.container))
+    }
+
+    /// Whether the inline box `parent` wraps its lines (`None`: the run's container).
+    fn wraps_in(&self, parent: Option<u32>) -> bool {
+        const LOOK: usize = 16;
+        let mut sibling = match parent {
+            Some(parent) => self.source.first_child(parent),
+            None => Some(self.run.first),
+        };
+        for _ in 0..LOOK {
+            let Some(at) = sibling.filter(|&at| Some(at) != self.run.end) else {
+                break;
+            };
+            if let Item::Text { style, .. } = self.source.item(at) {
+                return style.white_space.wraps();
+            }
+            sibling = self.source.next_sibling(at);
+        }
+        true
+    }
+
     fn finish(&mut self, node: u32) {
         if let Some(next) = self.source.next_sibling(node) {
             self.node = (Some(next) != self.run.end).then_some(next);
@@ -1624,6 +1653,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         height,
                         baseline,
                         place,
+                        breaks: self.wraps_around(node),
                     });
                 }
                 Item::Block { width, height } => {
@@ -1946,14 +1976,22 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let extent = Extent::NONE.with(ascent, descent, place);
                     (width, extent, false, Some(node))
                 }
+                // An atomic inline whose parent does not wrap offers no break before or after it: it joins what is
+                // around it as a word does (Chromium 158 `inline/line_breaker.cc`, `HandleAtomicInline`: no break
+                // after it without `auto_wrap_`; Edge 158, WPT css-overflow `text-overflow-026`).
                 Some(Piece::Atomic {
                     width,
                     height,
                     baseline,
                     place,
+                    breaks,
                     ..
-                }) if !word && !atomic => {
-                    atomic = true;
+                }) if !atomic && (!breaks || !word) => {
+                    if breaks {
+                        atomic = true;
+                    } else {
+                        word = true;
+                    }
                     at.content = true;
                     let extent = Extent::NONE.with(baseline, height - baseline, place);
                     (width, extent, false, None)
@@ -2230,7 +2268,23 @@ impl<'s, S: Source> Breaker<'s, S> {
                             let (closes, edges, edges_extent, after) = self.closes(&from);
                             if closes > 0 {
                                 if let Some((sink, offset, share, line)) = place.as_mut() {
-                                    let x = *offset + width + *share * spaces as f64;
+                                    // `pre-wrap` spaces hang there with their width, inside their boxes: the edges
+                                    // come after them (Chromium 158 `inline/line_breaker.cc`,
+                                    // `LineBreaker::HandleTrailingSpaces`: the spaces stay an item of their own
+                                    // width; Edge 158, WPT css-overflow `line-clamp/block-ellipsis-032`).
+                                    let hang = match pending {
+                                        Some((space, node))
+                                            if matches!(
+                                                self.source.item(node),
+                                                Item::Text { style, .. }
+                                                    if matches!(style.white_space, text::WhiteSpace::PreWrap)
+                                            ) =>
+                                        {
+                                            space
+                                        }
+                                        _ => 0.0,
+                                    };
+                                    let x = *offset + width + hang + *share * spaces as f64;
                                     self.emit(&from, closes, x, *line, &mut **sink, snap);
                                 }
                                 width += snap.before(None, 0.0) + edges;
@@ -2507,7 +2561,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                 break (line, width, left, below);
             };
             match below {
-                Some(below) if line.width - line.hanging > width + FIT_EPSILON && below > *top => {
+                // A container that does not wrap its lines keeps the line where it is, overflowing beside the
+                // floats (Chromium 158 `inline/inline_layout_algorithm.cc`, `InlineLayoutAlgorithm::Layout`: the
+                // next layout opportunity is tried only when `Node().Style().ShouldWrapLine()`; Edge 158, WPT
+                // css-overflow `text-overflow-006`).
+                Some(below)
+                    if line.width - line.hanging > width + FIT_EPSILON
+                        && below > *top
+                        && Cursor::new(self.source, self.run, self.em).wraps_in(None) =>
+                {
                     *top = below
                 }
                 _ => return Some((line, left, width)),

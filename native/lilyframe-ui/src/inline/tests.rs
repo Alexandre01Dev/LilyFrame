@@ -1385,3 +1385,80 @@ fn the_last_line_goes_where_text_align_last_says() {
     assert_eq!(lay_out(&one, TextAlign::Justify, TextAlignLast::Auto), [0.0, 20.0]);
     assert_eq!(lay_out(&one, TextAlign::Start, TextAlignLast::End), [4.0, 24.0]);
 }
+
+/// No line breaks before or after an atomic inline whose parent does not wrap (Chromium 158 `line_breaker.cc`,
+/// `HandleAtomicInline`; Edge 158, WPT css-overflow `text-overflow-009`, `text-overflow-026`,
+/// `text-overflow-ellipsis-003`): the parent's texts hold its `white-space`. In a nowrap block 30 wide, a box, "ab"
+/// and two boxes stay on one line; an inline box that wraps, inside it, breaks around its own boxes.
+#[test]
+fn a_line_does_not_break_around_an_atomic_inline_in_a_parent_that_does_not_wrap() {
+    let mut tree = Tree::new();
+    tree.add(0, Node::Text(" ", NOWRAP));
+    let first = tree.add(0, Node::Atomic(20.0, 10.0, 10.0));
+    let ab = tree.add(0, Node::Text("ab", NOWRAP));
+    let second = tree.add(0, Node::Atomic(20.0, 10.0, 10.0));
+    let third = tree.add(0, Node::Atomic(20.0, 10.0, 10.0));
+    let (lines, collect) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(lines.count, 1);
+    assert_eq!(
+        collect.atomics.iter().map(|&(node, x, _)| (node, x)).collect::<Vec<_>>(),
+        [(first, 0.0), (second, 36.0), (third, 56.0)]
+    );
+    assert_eq!(collect.words[0].2, 20.0);
+    assert_eq!(collect.words[0].0, ab);
+    assert_eq!(lines.widest, 76.0);
+    // Its min-content width is the whole line's.
+    let breaker = Breaker {
+        source: &tree,
+        run: Run {
+            container: 0,
+            first: tree.first_child(0).unwrap(),
+            end: None,
+        },
+        width: 30.0,
+        shape: None,
+        strut: None,
+        align: TextAlign::Start,
+        align_last: Default::default(),
+        em: Em::default(),
+        indent: 0.0,
+        rtl: false,
+    };
+    assert_eq!(breaker.widest_segment(), 76.0);
+    // A span whose text wraps, in the nowrap block: the line breaks between the span's two boxes, not between the
+    // block's own.
+    let mut tree = Tree::new();
+    tree.add(0, Node::Text(" ", NOWRAP));
+    let outer = tree.add(0, Node::Atomic(20.0, 10.0, 10.0));
+    let other = tree.add(0, Node::Atomic(20.0, 10.0, 10.0));
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Text(" ", STYLE));
+    let inner = tree.add(span, Node::Atomic(20.0, 10.0, 10.0));
+    let last = tree.add(span, Node::Atomic(20.0, 10.0, 10.0));
+    let (lines, collect) = lay_out(&tree, 30.0, None, TextAlign::Start);
+    assert_eq!(lines.count, 3);
+    assert_eq!(
+        collect.atomics.iter().map(|&(node, x, _)| (node, x)).collect::<Vec<_>>(),
+        [(outer, 0.0), (other, 20.0), (inner, 0.0), (last, 0.0)]
+    );
+}
+
+/// `pre-wrap` spaces that hang at the end of a line they break are still in their inline box: its end edge comes
+/// after them, past the line's width if need be, though they take no room in the line (CSS Text 3 §4.1.3; Chromium
+/// 158 `inline/line_breaker.cc`, `LineBreaker::HandleTrailingSpaces`: the spaces stay in their item, which hangs;
+/// Edge 158, WPT css-overflow `line-clamp/block-ellipsis-032`: a span of eight `pre-wrap` spaces before the word that
+/// wraps is eight spaces wide). Collapsible spaces there are gone, and the edge is right after the word.
+#[test]
+fn hanging_kept_spaces_are_inside_their_inline_box() {
+    for (style, close) in [(kept(WhiteSpace::PreWrap), 28.0), (STYLE, 16.0)] {
+        let mut tree = Tree::new();
+        let ab = tree.add(0, Node::Text("ab", STYLE));
+        let spaces = tree.add(0, Node::Boxed(0.0, 0.0));
+        tree.add(spaces, Node::Text("   ", style));
+        let rest = tree.add(0, Node::Text("cdefgh", STYLE));
+        let (lines, collect) = lay_out(&tree, 40.0, None, TextAlign::Start);
+        assert_eq!(collect.words, [word(ab, "ab", 0.0, 13.0), word(rest, "cdefgh", 0.0, 31.0)]);
+        assert_eq!(collect.edges, [(spaces, true, 16.0, 13.0), (spaces, false, close, 13.0)]);
+        assert_eq!((lines.count, lines.widest), (2, 48.0));
+    }
+}
