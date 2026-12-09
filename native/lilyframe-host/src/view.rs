@@ -158,6 +158,11 @@ pub trait Host: Textures {
     fn has_image(&self, key: &str) -> bool;
     /// Whether an address is an SVG (drawn at the size it is shown at).
     fn is_svg(&self, address: &str) -> bool;
+    /// What an inline svg filling a box of `width`×`height` CSS pixels draws past it when its overflow is visible
+    /// ([x0, y0, x1, y1] in CSS pixels from its corner, `Images::svg_overflow`); None when it draws within its box.
+    fn svg_overflow(&self, _address: &str, _width: f32, _height: f32) -> Option<[f64; 4]> {
+        None
+    }
     fn clipboard_set(&mut self, text: &str);
     fn clipboard_get(&mut self) -> Option<String>;
     /// The picture of an iframe's page when the host shows that iframe itself (the web view module; later a nested view
@@ -4096,6 +4101,32 @@ impl View {
         self.wake = Some(Instant::now());
     }
 
+    /// A size `w`×`h` painted in node `n`'s box as it is laid out, in CSS pixels: less the scale of the axis-aligned
+    /// transforms of the node and its ancestors, which the core bakes into the rectangles it paints, up to the nearest
+    /// one that turns (that one, and what is above it, a matrix the draw list applies: `paint_node`). Rounded to a
+    /// 1/1000th, the key's text stable. (Not from the laid-out box against the painted one: a box of 1×1 px is snapped
+    /// to a pixel either way.)
+    fn laid_out_size(&self, n: usize, w: f32, h: f32) -> (f32, f32) {
+        let (mut sx, mut sy) = (1.0f64, 1.0f64);
+        let mut at = Some(n);
+        while let Some(p) = at {
+            let style = &self.page.nodes[p].style;
+            if style.transformed() {
+                let t = style.transform();
+                if t[1] != 0.0 || t[2] != 0.0 || t[0] <= 0.0 || t[3] <= 0.0 {
+                    break;
+                }
+                (sx, sy) = (sx * t[0], sy * t[3]);
+            }
+            at = self.page.nodes[p].parent;
+        }
+        if (sx - 1.0).abs() < 1e-6 && (sy - 1.0).abs() < 1e-6 {
+            return (w, h);
+        }
+        let less = |v: f32, s: f64| ((f64::from(v) / s * 1000.0).round() / 1000.0) as f32;
+        (less(w, sx), less(h, sy))
+    }
+
     fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
         // Its background layers, the lowest first (`Image::under`), then its picture.
         let mut images: Vec<crate::page::Image> = Vec::new();
@@ -4151,7 +4182,7 @@ impl View {
             let parent = self.page.nodes[n].parent.unwrap_or(n);
             let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
             let area = paint::inset(border, &self.page.nodes[n].style, width, !image.is_background);
-            let clip = if image.is_background { canvas.unwrap_or(border) } else { area };
+            let mut clip = if image.is_background { canvas.unwrap_or(border) } else { area };
             let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
             if area.w <= 0.0 || area.h <= 0.0 {
                 continue;
@@ -4190,10 +4221,10 @@ impl View {
             }
             let mut key = image.address.clone();
             let mut sized = false;
-            let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
-            let start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
-            let end_x = if repeat_x { clip.x + clip.w } else { start_x + w };
-            let end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
+            let mut start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
+            let mut start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
+            let mut end_x = if repeat_x { clip.x + clip.w } else { start_x + w };
+            let mut end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
             // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
             let (mut band, mut band_vertical, mut local) = (0i32, false, false);
             if let Some(gradient) = &gradient {
@@ -4247,8 +4278,32 @@ impl View {
             } else if host.is_svg(&image.address) {
                 let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
                 // Its pixels and the CSS size of the box it fills: an svg with no view box nor size is drawn in that box, a
-                // user unit to a CSS pixel.
-                let at_size = format!("{}|{pw}x{ph}|{w}x{h}", image.address);
+                // user unit to a CSS pixel. That size is the box's as laid out: an ancestor's scale (an axis-aligned
+                // transform, which the core bakes into the rectangles it paints) changes its pixels, not its user units
+                // (Tadpole's graph, scaled by its zoom, drew its wires at full size and cut).
+                let (cw, ch) = self.laid_out_size(n, w, h);
+                let mut at_size = format!("{}|{pw}x{ph}|{cw}x{ch}", image.address);
+                // An inline svg whose overflow is visible (the compiler writes it on its root): what it draws past its box
+                // drawn too, its raster covering that area and not cut at the box (Tadpole's graph draws its wires in an
+                // svg of 1×1 px). Its ancestors' clips still cut it.
+                if !image.is_background
+                    && !mask
+                    && !repeat_x
+                    && !repeat_y
+                    && let Some(a) = host.svg_overflow(&image.address, cw, ch)
+                {
+                    let (kx, ky) = (w / cw, h / ch);
+                    let (ax, ay) = (x + a[0] as f32 * kx, y + a[1] as f32 * ky);
+                    let (aw, ah) = ((a[2] - a[0]) as f32 * kx, (a[3] - a[1]) as f32 * ky);
+                    let (apw, aph) = (round(aw * density).max(1.0) as u32, round(ah * density).max(1.0) as u32);
+                    let past = format!("{}|{apw}x{aph}|{cw}x{ch}|@{},{},{},{}", image.address, a[0], a[1], a[2], a[3]);
+                    if apw <= 8192 && aph <= 8192 && host.has_image(&past) {
+                        at_size = past;
+                        (x, y, w, h) = (ax, ay, aw, ah);
+                        (start_x, start_y, end_x, end_y) = (ax, ay, ax + aw, ay + ah);
+                        clip = Rect::new(ax, ay, aw, ah);
+                    }
+                }
                 if host.has_image(&at_size) {
                     (key, sized) = (at_size, true);
                 }

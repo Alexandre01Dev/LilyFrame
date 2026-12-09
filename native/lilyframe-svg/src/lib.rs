@@ -976,17 +976,83 @@ pub fn render(svg: &str, width: u32, height: u32) -> Option<Vec<u8>> {
 /// pixels of the box it fills: an inline svg sized by CSS, a user unit to a CSS pixel), else from the pixels (the C#
 /// LilySvg.Render, 0e5a24f9).
 pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewport_height: f64) -> Option<Vec<u8>> {
-    render_counted(svg, width, height, viewport_width, viewport_height).map(|(rgba, _)| rgba)
+    render_counted(svg, width, height, viewport_width, viewport_height, None).map(|(rgba, _)| rgba)
+}
+
+/// As `render_in` for an svg whose overflow is visible (`overflow_area`): its user space from `area` ([x0, y0, x1, y1],
+/// user units, which may reach past its box) drawn into `width`×`height` pixels, its lengths in percent still of
+/// `viewport_width`×`viewport_height`.
+pub fn render_area(svg: &str, width: u32, height: u32, viewport_width: f64, viewport_height: f64, area: [f64; 4]) -> Option<Vec<u8>> {
+    if !(area[2] > area[0] && area[3] > area[1]) {
+        return None;
+    }
+    render_counted(svg, width, height, viewport_width, viewport_height, Some(area)).map(|(rgba, _)| rgba)
+}
+
+/// What an inline svg whose overflow is visible (`overflow="visible"` or `auto` on its root, as the compiler writes CSS's
+/// overflow there) draws past its box of `viewport_width`×`viewport_height` CSS pixels, a user unit to a CSS pixel:
+/// the box and its content's bounds, its strokes' widths around them, as [x0, y0, x1, y1] in user units (the box's corner
+/// at 0, 0). None when its overflow is hidden (svg.css: `svg:not(:root) { overflow: hidden }`), when it has a view box
+/// (its user units are not the box's pixels: drawn in its box, as before), or when nothing reaches past the box.
+/// Tadpole's graph draws its wires in an svg of 1×1 px whose overflow is visible.
+pub fn overflow_area(svg: &str, viewport_width: f64, viewport_height: f64) -> Option<[f64; 4]> {
+    let root = load(svg)?;
+    let visible = matches!(root.attr("overflow").map(str::trim), Some("visible") | Some("auto"));
+    if !visible || view_box(&root).is_some() || !(viewport_width > 0.0 && viewport_height > 0.0) {
+        return None;
+    }
+    let rules = rules(&root);
+    let mut all = Vec::new();
+    root.descendants(&mut all);
+    let mut ids: HashMap<&str, &Element> = HashMap::new();
+    for e in &all {
+        if let Some(id) = e.attr("id") {
+            ids.entry(id).or_insert(e);
+        }
+    }
+    let context = Context {
+        rules: &rules,
+        ids: &ids,
+        legacy_stroke: false,
+        nesting: std::cell::Cell::new(0),
+        drawn_depth: std::cell::Cell::new(0),
+        in_instance: std::cell::Cell::new(0),
+        instanced: std::cell::Cell::new(0),
+        painted: std::cell::Cell::new(0),
+        root: &root,
+        msaa: false,
+        auto_msaa: false,
+    };
+    let b = context.object_bbox(&root, v2(viewport_width as f32, viewport_height as f32), 0)?;
+    // Around the geometry, the widest stroke's reach: half its width, twice that for a miter join at the default limit
+    // of 4, and a pixel of antialiasing.
+    let widest = all.iter().filter_map(|e| length(get(&properties(e, &rules), "stroke-width"))).fold(1.0f64, f64::max);
+    let pad = (2.0 * widest + 1.0) as f32;
+    let area = [
+        f64::from(b[0] - pad).min(0.0).floor(),
+        f64::from(b[1] - pad).min(0.0).floor(),
+        f64::from(b[2] + pad).max(viewport_width).ceil(),
+        f64::from(b[3] + pad).max(viewport_height).ceil(),
+    ];
+    let past = area[0] < 0.0 || area[1] < 0.0 || area[2] > viewport_width || area[3] > viewport_height;
+    (past && area.iter().all(|v| v.is_finite())).then_some(area)
 }
 
 /// As `render`, with how much of `MAX_INSTANCED` and of `MAX_PAINTED` the drawing took (`MAX_INSTANCED` when its
 /// instances stopped there): for the tests of the budgets.
 #[doc(hidden)]
 pub fn render_with_budgets(svg: &str, width: u32, height: u32) -> Option<(Vec<u8>, (u32, u64))> {
-    render_counted(svg, width, height, 0.0, 0.0)
+    render_counted(svg, width, height, 0.0, 0.0, None)
 }
 
-fn render_counted(svg: &str, width: u32, height: u32, viewport_width: f64, viewport_height: f64) -> Option<(Vec<u8>, (u32, u64))> {
+fn render_counted(
+    svg: &str,
+    width: u32,
+    height: u32,
+    viewport_width: f64,
+    viewport_height: f64,
+    area: Option<[f64; 4]>,
+) -> Option<(Vec<u8>, (u32, u64))> {
     if width == 0 || height == 0 || width > 8192 || height > 8192 {
         return None;
     }
@@ -1001,10 +1067,14 @@ fn render_counted(svg: &str, width: u32, height: u32, viewport_width: f64, viewp
     if b[2] <= 0.0 || b[3] <= 0.0 {
         return None;
     }
-    // The view box into the pixels: stretched for none, else contained and centred (xMidYMid meet).
+    // The view box into the pixels: stretched for none, else contained and centred (xMidYMid meet). An area past the box
+    // (`render_area`): that area stretched into the pixels, which have its proportions.
     let (mut sx, mut sy) = (w / b[2], h / b[3]);
     let (mut tx, mut ty) = (0.0, 0.0);
-    if !root.attr("preserveAspectRatio").is_some_and(|v| v.trim().starts_with("none")) {
+    if let Some(a) = area {
+        (sx, sy) = (w / (a[2] - a[0]), h / (a[3] - a[1]));
+        (tx, ty) = (-a[0] * sx + b[0] * sx, -a[1] * sy + b[1] * sy);
+    } else if !root.attr("preserveAspectRatio").is_some_and(|v| v.trim().starts_with("none")) {
         let s = sx.min(sy);
         tx = (w - b[2] * s) / 2.0;
         ty = (h - b[3] * s) / 2.0;
@@ -2786,6 +2856,33 @@ mod tests {
         assert_eq!(pixel(&render(line, 4, 4).unwrap(), 4, 1, 1), [255, 0, 0, 255]);
         let current = "<svg width='4' height='4' color='#0000ff'><rect width='4' height='4' fill='currentColor'/></svg>";
         assert_eq!(pixel(&render(current, 4, 4).unwrap(), 4, 1, 1), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn an_svg_whose_overflow_is_visible_draws_past_its_box() {
+        // Tadpole's graph: wires in an svg of 1×1 px whose overflow is visible.
+        let wire = "<svg xmlns='http://www.w3.org/2000/svg' overflow='visible'><path d='M10 10 L50 30' stroke='#ff0000' stroke-width='4'/></svg>";
+        let area = overflow_area(wire, 1.0, 1.0).expect("past its box");
+        // Its box's corner, and the path's ends, its stroke's reach around them.
+        assert!(area[0] <= 0.0 && area[1] <= 0.0, "{area:?}");
+        assert!(area[2] >= 52.0 && area[3] >= 32.0 && area[2] <= 60.0 && area[3] <= 40.0, "{area:?}");
+        let (w, h) = ((area[2] - area[0]) as u32, (area[3] - area[1]) as u32);
+        let rgba = render_area(wire, w, h, 1.0, 1.0, area).unwrap();
+        // The middle of the path, at (30, 20) in user units, is drawn where it falls in the area.
+        let (x, y) = ((30.0 - area[0]) as usize, (20.0 - area[1]) as usize);
+        assert_eq!(pixel(&rgba, w as usize, x, y), [255, 0, 0, 255]);
+        // Twice the pixels: the same picture, twice as fine.
+        let fine = render_area(wire, 2 * w, 2 * h, 1.0, 1.0, area).unwrap();
+        assert_eq!(pixel(&fine, 2 * w as usize, 2 * x, 2 * y), [255, 0, 0, 255]);
+        // Hidden (svg.css's default, no attribute), with a view box, or all within its box: drawn in its box, as before.
+        assert_eq!(overflow_area(&wire.replace(" overflow='visible'", ""), 1.0, 1.0), None);
+        assert_eq!(overflow_area(&wire.replace("overflow='visible'", "overflow='hidden'"), 1.0, 1.0), None);
+        assert_eq!(overflow_area(&wire.replace("overflow='visible'", "overflow='visible' viewBox='0 0 1 1'"), 1.0, 1.0), None);
+        assert_eq!(overflow_area(wire, 100.0, 100.0), None);
+        // Its corner past its box too (a path above and left of it).
+        let up = "<svg xmlns='http://www.w3.org/2000/svg' overflow='visible'><path d='M-20 -10 L5 5' stroke='#ff0000'/></svg>";
+        let area = overflow_area(up, 10.0, 10.0).expect("past its box");
+        assert!(area[0] <= -21.0 && area[1] <= -11.0 && area[2] >= 10.0 && area[3] >= 10.0, "{area:?}");
     }
 
     #[test]

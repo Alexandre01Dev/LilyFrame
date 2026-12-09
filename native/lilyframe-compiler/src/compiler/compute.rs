@@ -300,6 +300,15 @@ impl Compilation {
         // The page's fill on the svg, from the cascade (presentation attributes lose to it).
         let inline = self.dom[svg].attr("style").map(str::to_string);
         let cascaded = self.cascade.cascade(&self.dom, svg, inline.as_deref(), &mut Vec::new());
+        // Its overflow from the page's rules: hidden unless they say otherwise (svg.css: `svg:not(:root) { overflow:
+        // hidden }`); visible (or auto) written on its root, where the SVG engine and the host read it, which then draw
+        // what reaches past its box (Tadpole's graph draws its wires in an svg of 1×1 px).
+        let overflow_visible = cascaded
+            .iter()
+            .rev()
+            .find(|d| matches!(d.declaration.property.as_str(), "overflow" | "overflow-x" | "overflow-y"))
+            .and_then(|d| d.declaration.value.split_whitespace().next().map(str::to_ascii_lowercase))
+            .is_some_and(|v| v == "visible" || v == "auto");
         // A value naming the page's custom properties (fill="var(--bs-secondary-color)", Bootstrap's theme colours) takes
         // their values here, as Edge resolves them: the SVG renderer reads plain colours (the C# host's 0e5a24f9).
         let custom = c.custom.clone();
@@ -444,6 +453,13 @@ impl Compilation {
             markup.push('>');
         }
         write(&self.dom, by_id, svg, true, svg, &color, &root_style, &referenced, &custom, &page_styles, &mut markup);
+        if overflow_visible {
+            // (First among its attributes: the page's rules win over its own overflow attribute.)
+            const ROOT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"";
+            if let Some(rest) = markup.strip_prefix(ROOT) {
+                markup = format!("{ROOT} overflow=\"visible\"{rest}");
+            }
+        }
         let address = format!("data:image/svg+xml,{}", escape_data_string(&markup));
         let mut image = Image::new(&address);
         image.size = "100% 100%".into();

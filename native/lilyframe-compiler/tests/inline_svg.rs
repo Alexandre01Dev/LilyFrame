@@ -41,6 +41,22 @@ fn a_custom_property_in_a_presentation_attribute_takes_its_value() {
 }
 
 #[test]
+fn an_svg_whose_overflow_the_page_makes_visible_says_so_on_its_root() {
+    // Tadpole's graph: its wires in an svg of 1×1 px, `overflow: visible`, drawn past its box (svg.css hides it otherwise).
+    let page = |css: &str| {
+        markup(&format!(
+            "<!DOCTYPE html><html><head><style>{css}</style></head>\
+             <body><svg class=\"w\"><path d=\"M10,10 L250,90\" stroke=\"red\"/></svg></body></html>"
+        ))
+    };
+    let root = |m: &str| m[..m.find('>').unwrap()].to_string();
+    assert!(root(&page(".w { width: 1px; height: 1px; overflow: visible }")).contains("overflow=\"visible\""));
+    assert!(root(&page(".w { overflow-x: auto }")).contains("overflow=\"visible\""));
+    assert!(!root(&page(".w { width: 1px; height: 1px }")).contains("overflow"));
+    assert!(!root(&page(".w { overflow: visible } svg.w { overflow: hidden }")).contains("overflow"));
+}
+
+#[test]
 fn an_svg_holding_text_takes_the_pages_font() {
     // The C# host's InlineSvgTests.AnSvgHoldingTextTakesThePagesFont.
     let text = markup(

@@ -236,6 +236,8 @@ pub struct ImageStore {
     /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size (300×150
     /// for one with none).
     svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
+    /// What an inline svg whose overflow is visible draws past its box, by `address|WxH` (`svg_overflow`).
+    svg_overflows: RefCell<HashMap<String, Option<[f64; 4]>>>,
     /// The folder an SVG image named by its address is read from (`set_root`: the site's, or the bundle's): none, no
     /// file is read.
     root: Option<String>,
@@ -356,6 +358,7 @@ impl ImageStore {
             textures: 0,
             texture_bytes: 0,
             svg_texts: RefCell::new(HashMap::new()),
+            svg_overflows: RefCell::new(HashMap::new()),
             root: None,
             rendering: HashMap::new(),
             settling: HashMap::new(),
@@ -433,6 +436,26 @@ impl ImageStore {
     pub fn set_root(&mut self, root: Option<&str>) {
         self.root = root.and_then(crate::files::site_root);
         self.svg_texts.borrow_mut().clear();
+        self.svg_overflows.borrow_mut().clear();
+    }
+
+    /// What the svg at `address`, filling a box of `width`×`height` CSS pixels, draws past that box when its overflow is
+    /// visible ([x0, y0, x1, y1] in CSS pixels from its corner: `svg::overflow_area`); None when it draws within it.
+    /// Kept by address and size: a page's icons are asked at every frame.
+    pub fn svg_overflow(&self, address: &str, width: f32, height: f32) -> Option<[f64; 4]> {
+        let key = format!("{address}|{width}x{height}");
+        if let Some(known) = self.svg_overflows.borrow().get(&key) {
+            return *known;
+        }
+        let (text, _) = self.svg_of(address)?;
+        let area = crate::svg::overflow_area(&text, f64::from(width), f64::from(height));
+        let mut all = self.svg_overflows.borrow_mut();
+        // (Bounded: a page resized live asks for a size at each frame.)
+        if all.len() >= 4096 {
+            all.clear();
+        }
+        all.insert(key, area);
+        area
     }
 
     /// An SVG image's bytes by its address: a `data:` URL's own; a file's only inside the root (`files::within_site`:
@@ -884,8 +907,12 @@ impl ImageStore {
         if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
-        // One with no view box nor size takes its user units from the box it fills.
-        let mut rgba = crate::svg::render_in(&text, w, h, vw, vh)?;
+        // One with no view box nor size takes its user units from the box it fills; one whose overflow is visible covers
+        // the area of them its key names, past that box.
+        let mut rgba = match svg_area(key).1 {
+            Some(area) => crate::svg::render_area(&text, w, h, vw, vh, area)?,
+            None => crate::svg::render_in(&text, w, h, vw, vh)?,
+        };
         if let Some((rw, rh, r)) = rounded {
             crate::paint::round_corners(&mut rgba, w as usize, h as usize, rw, rh, r);
         }
@@ -1051,6 +1078,7 @@ impl ImageStore {
 /// An SVG image's key: its address, the pixels it is drawn at and the CSS size of the box it fills (`address|PWxPH|WxH`;
 /// `address|PWxPH` and the bare address too).
 fn svg_key(key: &str) -> (&str, Option<(u32, u32)>, Option<(f64, f64)>) {
+    let key = svg_area(key).0;
     let pixels = |s: &str| -> Option<(u32, u32)> {
         let (w, h) = s.split_once('x')?;
         (s.bytes().all(|b| b.is_ascii_digit() || b == b'x')).then_some(())?;
@@ -1071,6 +1099,23 @@ fn svg_key(key: &str) -> (&str, Option<(u32, u32)>, Option<(f64, f64)>) {
         }
     }
     (key, None, None)
+}
+
+/// An SVG image's key whose overflow is visible (`address|PWxPH|WxH|@x0,y0,x1,y1`: its pixels cover that area of its user
+/// space, past its box, `Images::svg_overflow`): the key before the area, and the area; else the key and None.
+pub(crate) fn svg_area(key: &str) -> (&str, Option<[f64; 4]>) {
+    if let Some((rest, last)) = key.rsplit_once('|')
+        && let Some(numbers) = last.strip_prefix('@')
+    {
+        let v: Vec<f64> = numbers.split(',').filter_map(|n| n.parse().ok()).collect();
+        if let [x0, y0, x1, y1] = v[..]
+            && x1 > x0
+            && y1 > y0
+        {
+            return (rest, Some([x0, y0, x1, y1]));
+        }
+    }
+    (key, None)
 }
 
 /// A gradient raster's key's gradient (`address|PWxPH|WxH`, a dither after it or not): its address.
@@ -1166,6 +1211,35 @@ pub fn downscale(rgba: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<u
 
 #[cfg(test)]
 mod tests {
+    /// An inline svg whose overflow is visible (Tadpole's wires, in an svg of 1×1 px): the store says what it draws past
+    /// its box, and a key naming that area is drawn over all of it; its key's address, pixels and box are read as before.
+    #[test]
+    fn an_svg_whose_overflow_is_visible_is_drawn_over_the_area_past_its_box() {
+        let address = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' overflow='visible'>\
+                       <path d='M10 10 L50 30' stroke='%23ff0000' stroke-width='4'/></svg>";
+        let store_texts = std::collections::HashMap::new();
+        let mut store = super::ImageStore::new(store_texts);
+        let area = store.svg_overflow(address, 1.0, 1.0).expect("drawn past its box");
+        assert_eq!(store.svg_overflow(address, 1.0, 1.0), Some(area), "kept");
+        let (w, h) = ((area[2] - area[0]) as u32, (area[3] - area[1]) as u32);
+        let key = format!("{address}|{w}x{h}|1x1|@{},{},{},{}", area[0], area[1], area[2], area[3]);
+        assert_eq!(super::svg_key(&key), (address, Some((w, h)), Some((1.0, 1.0))));
+        assert_eq!(super::svg_area(&key), (format!("{address}|{w}x{h}|1x1").as_str(), Some(area)));
+        assert!(store.has(&key));
+        let mut drawn: Option<(u32, u32, Vec<u8>)> = None;
+        let mut upload = |_: &str, tw: u32, th: u32, rgba: &[u8]| {
+            drawn = Some((tw, th, rgba.to_vec()));
+            1
+        };
+        assert!(store.image(&key, None, (w as f32, h as f32), &mut upload).is_some());
+        let (tw, th, rgba) = drawn.expect("uploaded");
+        assert_eq!((tw, th), (w, h));
+        let (x, y) = ((30.0 - area[0]) as usize, (20.0 - area[1]) as usize);
+        assert_eq!(&rgba[(y * tw as usize + x) * 4..][..4], &[255, 0, 0, 255]);
+        // One whose overflow is hidden draws within its box.
+        assert_eq!(store.svg_overflow(&address.replace(" overflow='visible'", ""), 1.0, 1.0), None);
+    }
+
     #[test]
     fn a_box_filter_keeps_flat_colours_and_averages_edges() {
         let mut rgba = vec![0u8; 4 * 4 * 4];

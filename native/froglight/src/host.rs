@@ -652,6 +652,10 @@ impl Host for EngineHost<'_> {
         self.images.is_svg(address)
     }
 
+    fn svg_overflow(&self, address: &str, width: f32, height: f32) -> Option<[f64; 4]> {
+        self.images.svg_overflow(address, width, height)
+    }
+
     fn clipboard_set(&mut self, text: &str) {
         // SAFETY: the string lives through the call.
         unsafe { (self.e.glfw_set_clipboard)(self.window, c(text).as_ptr()) }

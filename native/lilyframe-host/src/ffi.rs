@@ -1095,6 +1095,10 @@ impl Host for Bridge<'_> {
         self.images.is_svg(address)
     }
 
+    fn svg_overflow(&self, address: &str, width: f32, height: f32) -> Option<[f64; 4]> {
+        self.images.svg_overflow(address, width, height)
+    }
+
     fn clipboard_set(&mut self, text: &str) {
         clipboard_set(self.host, text);
     }
