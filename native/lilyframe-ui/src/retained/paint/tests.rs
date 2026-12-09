@@ -612,6 +612,37 @@ fn text_alignment_is_paint_and_nowrap_keeps_one_line() {
 }
 
 #[test]
+fn a_text_run_covers_the_white_space_its_line_keeps() {
+    // A code line (`white-space: pre`): its indent, the spaces between its tokens and after them are in its run, so its
+    // decorations go under them as Edge draws them (Tadpole's underlined code lines). Its glyphs are where they were.
+    use crate::text::WhiteSpace;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut leaf = text_leaf(sized(200.0, 50.0), font, &mut text, " ab  cd ");
+    leaf.text.as_mut().unwrap().style.white_space = WhiteSpace::Pre;
+    apply(&mut document, &[insert(None, sized(300.0, 100.0)), insert(Some(0), leaf)], &text);
+    let list = document.display_list();
+    let PaintCommand::Text { line, glyph_count, .. } = list.commands[0] else {
+        panic!("{:?}", list.commands);
+    };
+    // A space is 4 wide, a letter 8: from the indent's start to the last space's end.
+    assert_eq!((line.x, line.width, glyph_count), (0.0, 48.0, 4));
+    let xs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+    assert_eq!(xs, vec![4.0, 12.0, 28.0, 36.0]);
+
+    // Collapsible white space (`normal`): the space between words is in the run, the one a line ends with is not (it
+    // hangs: Edge draws no decoration under it), nor the one it starts with (it goes).
+    let (mut document, font) = self::document();
+    let mut text = String::new();
+    let leaf = text_leaf(sized(200.0, 50.0), font, &mut text, " ab  cd ");
+    apply(&mut document, &[insert(None, sized(300.0, 100.0)), insert(Some(0), leaf)], &text);
+    let PaintCommand::Text { line, .. } = document.display_list().commands[0] else {
+        panic!("{:?}", document.display_list().commands);
+    };
+    assert_eq!((line.x, line.width), (0.0, 36.0));
+}
+
+#[test]
 fn text_changes_are_transactional_and_the_same_string_changes_nothing() {
     let (mut document, font) = document();
     let mut text = String::new();
@@ -2034,11 +2065,12 @@ fn a_block_lays_inline_boxes_out_in_lines() {
             _ => None,
         })
         .collect();
+    // " ef"'s run covers its space (from 56: `Sink::space`), its decorations drawn under it as Edge draws them.
     assert_eq!(
         lines,
         [
             (ids[1], rect(0.0, 17.0, 36.0, 18.0), 30.0),
-            (ids[3], rect(60.0, 17.0, 16.0, 18.0), 30.0),
+            (ids[3], rect(56.0, 17.0, 20.0, 18.0), 30.0),
             (ids[5], rect(0.0, 35.0, 16.0, 18.0), 48.0),
         ]
     );

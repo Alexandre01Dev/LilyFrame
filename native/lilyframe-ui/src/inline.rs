@@ -295,6 +295,10 @@ pub(crate) struct Run {
 pub(crate) trait Sink {
     /// A word of a text run: its glyphs start at `x` on the line, on `baseline` (from the run's top).
     fn word(&mut self, _node: u32, _text: &str, _x: f64, _width: f64, _baseline: f64) {}
+    /// White space of a text run the line keeps, `width` wide from `x`, on `baseline` (the piece's before it, the line's
+    /// first): the painter's text run covers it, so a decoration is drawn under it as Edge draws it (an underline under
+    /// a code line's indent and between its tokens). Not given in a line the bidi algorithm reorders.
+    fn space(&mut self, _node: u32, _x: f64, _width: f64, _baseline: f64) {}
     /// An atomic inline's margin box, its top-left corner at (`x`, `top`).
     fn atomic(&mut self, _node: u32, _x: f64, _top: f64) {}
 
@@ -2303,6 +2307,13 @@ impl<'s, S: Source> Breaker<'s, S> {
                         // Each collapsed space so far, this one's included, takes its share of a justified line.
                         let shares = (spaces + usize::from(spaced)) as f64;
                         let x = *offset + width + space_gap + space + *share * shares;
+                        // The collapsed space itself, with its share (`Sink::space`: its text's decorations go under it).
+                        if spaced && let Some((_, node)) = pending {
+                            let from = *offset + width + space_gap + *share * spaces as f64;
+                            if x > from {
+                                sink.space(node, from, x - from, line.baseline);
+                            }
+                        }
                         // The edges that waited after the space: there, before what follows them.
                         if let Some((from, count)) = waiting {
                             self.emit(&from, count, x, *line, &mut **sink, after_space);
@@ -2479,6 +2490,8 @@ impl<'s, S: Source> Breaker<'s, S> {
     ) {
         let mut cursor = from.clone();
         let (mut x, mut snap) = (x, snap);
+        // The baseline of the last piece that has one: a space's (its piece does not know its place).
+        let mut last_baseline = line.baseline;
         for _ in 0..pieces {
             match cursor.next() {
                 Some(Piece::Word {
@@ -2489,7 +2502,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                     ..
                 }) => {
                     x += snap.before(Some(node), width);
-                    sink.word(node, text, x, width, line.baseline_of(place));
+                    last_baseline = line.baseline_of(place);
+                    sink.word(node, text, x, width, last_baseline);
                     x += width;
                 }
                 Some(Piece::Atomic {
@@ -2507,17 +2521,25 @@ impl<'s, S: Source> Breaker<'s, S> {
                     node, width, place, ..
                 }) => {
                     x += snap.before(None, width);
-                    sink.open_sized(node, x, line.baseline_of(place), width);
+                    last_baseline = line.baseline_of(place);
+                    sink.open_sized(node, x, last_baseline, width);
                     x += width;
                 }
                 Some(Piece::Close {
                     node, width, place, ..
                 }) => {
                     x += snap.before(None, width);
-                    sink.close_sized(node, x, line.baseline_of(place), width);
+                    last_baseline = line.baseline_of(place);
+                    sink.close_sized(node, x, last_baseline, width);
                     x += width;
                 }
-                Some(Piece::Space { node, width, .. }) => x += snap.before(Some(node), width) + width,
+                Some(Piece::Space { node, width, .. }) => {
+                    x += snap.before(Some(node), width);
+                    if width > 0.0 {
+                        sink.space(node, x, width, last_baseline);
+                    }
+                    x += width;
+                }
                 _ => {}
             }
         }

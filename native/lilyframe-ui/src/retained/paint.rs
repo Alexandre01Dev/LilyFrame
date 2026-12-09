@@ -1969,6 +1969,18 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
         self.flush();
     }
 
+    /// White space the line keeps: the text run it is in covers it (a run of its own when it is all its leaf has on the
+    /// line), so the host draws the leaf's decorations under it as Edge does (`Text::line`). It has no glyph.
+    fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+        match self.current {
+            Some((slot, _, _, ref mut end, _)) if slot == node => *end = end.max(x + width),
+            _ => {
+                self.flush();
+                self.current = Some((node, baseline, x, x + width, self.out.counts.glyphs));
+            }
+        }
+    }
+
     fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
         let document = self.document;
         if self.anchor.is_none() {
@@ -1979,13 +1991,16 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
                 .filter(|first| first.is_finite())
                 .map(|first| first - moved - baseline);
         }
+        let glyphs = self.out.counts.glyphs;
         match self.current {
-            Some((slot, line, _, ref mut end, _)) if slot == node && line == baseline => {
+            // (A run of white space so far, `space`, takes its word's baseline.)
+            Some((slot, ref mut line, _, ref mut end, first)) if slot == node && (*line == baseline || first == glyphs) => {
+                *line = baseline;
                 *end = x + width;
             }
             _ => {
                 self.flush();
-                self.current = Some((node, baseline, x, x + width, self.out.counts.glyphs));
+                self.current = Some((node, baseline, x, x + width, glyphs));
             }
         }
         let style = &document.styles[node as usize];
@@ -2882,6 +2897,9 @@ impl<'a> ShiftSink<'a> {
 impl Sink for ShiftSink<'_> {
     fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
         self.inner.word(node, text, x + self.dx, width, baseline + self.dy);
+    }
+    fn space(&mut self, node: u32, x: f64, width: f64, baseline: f64) {
+        self.inner.space(node, x + self.dx, width, baseline + self.dy);
     }
     fn atomic(&mut self, node: u32, x: f64, top: f64) {
         self.inner.atomic(node, x + self.dx, top + self.dy);
