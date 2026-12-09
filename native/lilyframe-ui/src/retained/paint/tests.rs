@@ -19504,3 +19504,61 @@ fn a_box_over_many_columns_is_walked_within_its_budget() {
         assert_eq!(second.3, first.3 + past, "budget {budget:?}: {rects:?}");
     }
 }
+
+/// A percentage height in a cell resolves against the cell's height only when the cell has a height of its own;
+/// in a cell of automatic height it is `auto` (Chromium 158 `ComputeCellBlockSize`; Edge 158, WPT CSS2 `blocks-025`:
+/// a `height: 20%` block under an 80 high one in such a cell is 0 high).
+#[test]
+fn a_percentage_height_in_a_cell_of_automatic_height_is_auto() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let mut percent = Style::default();
+    percent.layout.display = Display::Block;
+    percent.layout.width = Length::Points(20.0);
+    percent.layout.height = Length::Percent(20.0);
+    let mut fixed = percent;
+    fixed.layout.height = Length::Points(80.0);
+    let mut cells = [0usize; 2];
+    let mut blocks = [0usize; 2];
+    for (index, height) in [Length::Auto, Length::Points(100.0)].into_iter().enumerate() {
+        let table = tables.table(0, 0.0);
+        let row = tables.part(table, Display::TableRow);
+        let mut cell = Style::default();
+        cell.layout.display = Display::TableCell;
+        cell.layout.height = height;
+        cells[index] = tables.add(row, cell);
+        tables.add(cells[index], fixed);
+        blocks[index] = tables.add(cells[index], percent);
+    }
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(cells[0]).3, at(blocks[0]).3), (80.0, 0.0));
+    assert_eq!((at(cells[1]).3, at(blocks[1]).3), (100.0, 20.0));
+}
+
+/// A cell's `width` is its max-content width, not a floor: a table without room narrows its cells towards their
+/// content's min-content width (Chromium 158 `CreateCellInlineConstraint`; Edge 158, WPT CSS2 `margin-collapse-154`).
+/// Two `width: 80px` cells holding "ab" in 100: 50 each; with room, 80 each.
+#[test]
+fn a_cell_s_width_is_not_its_minimum() {
+    let (_, font) = document();
+    for (room, expected) in [(100.0, 50.0), (400.0, 80.0)] {
+        let mut tables = Tables::new(font, room);
+        let table = tables.table(0, 0.0);
+        let row = tables.part(table, Display::TableRow);
+        let mut cells = [0usize; 2];
+        for cell in &mut cells {
+            *cell = tables.cell(row, "ab", 0, 0);
+            tables.operations[*cell] = {
+                let mut style = Style::default();
+                style.layout.display = Display::TableCell;
+                style.layout.width = Length::Points(80.0);
+                insert(Some(row), style)
+            };
+        }
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!(at(table).2, 2.0 * expected);
+        assert_eq!((at(cells[0]).2, at(cells[1]).2), (expected, expected));
+    }
+}
