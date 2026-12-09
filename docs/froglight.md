@@ -260,7 +260,7 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **The start-up snapshot** (`snapshot.rs`): a page with scripts (VS Code: 2.6 s of script before its first frame) is
   shown at once as it last was, its DOM compiled into a picture-only bundle once it settled and when the window
   closed, one per site, page (with its query: each folder VS Code opens has its own, a new one none) and window size,
-  the 32 most recently written kept; it gives way when the page has settled, at a key or a press, the window resized,
+  the 32 most recently written kept; it gives way when the page has caught up with it and stopped growing (a live page, its clock or spinner changing it, is not waited for to hold still), at a key or a press, the window resized,
   or after 20 s. A capture never uses it; `FROGLIGHT_STARTUP_SNAPSHOT=0` turns it off.
 - **Comparing pictures**: `froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]` compares the engine's BMP
   captures and PNG screenshots over their common area: the share of identical pixels, the share within 8, the mean

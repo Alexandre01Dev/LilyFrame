@@ -2388,9 +2388,11 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             }
         }
     });
-    // The page's node count and since when it has been that (how settled its structure is), and the window the snapshot
-    // was first drawn in.
+    // The page's node count and since when it has been that (how settled its structure is), its most nodes yet and since
+    // when (how far it is still being built: what ends the start-up snapshot), and the window the snapshot was first drawn
+    // in.
     let mut structure = (0usize, Instant::now());
+    let mut grown = (0usize, Instant::now());
     let mut splash_bounds: Option<(f32, f32)> = None;
     let mut snapshot_saved = false;
     // --resident (resident.rs): the window's closing caught (it hides, the page goes on), whether it is hidden now, and
@@ -3910,19 +3912,16 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         if nodes != structure.0 {
             structure = (nodes, Instant::now());
         }
+        if nodes > grown.0 {
+            grown = (nodes, Instant::now());
+        }
         // The start-up snapshot drawn in place of the page until the page has settled, the window is resized, a key or
         // a press comes, or 20 s have gone.
         let mut snapshot_done = None;
         if let Some(sp) = splash.as_mut() {
             let first = *splash_bounds.get_or_insert((bounds.w, bounds.h));
-            // As complete as the snapshot and settled, or settled for a second at half of it: a snapshot taken with more
-            // open (an editor, a list) than the page starts with must not stay over it (VS Code: 1331 nodes against
-            // 906, the snapshot shown its whole 30 s).
-            let of = sp.page.nodes.len();
-            let settled = structure.1.elapsed();
-            let complete = scripts.is_some()
-                && ((nodes * 10 >= of * 9 && settled >= Duration::from_millis(300))
-                    || (nodes * 2 >= of && settled >= Duration::from_secs(1)));
+            // (snapshot::caught_up: the page as complete as the snapshot and no longer growing.)
+            let complete = scripts.is_some() && snapshot::caught_up(nodes, sp.page.nodes.len(), grown.1.elapsed());
             let resized = first != (bounds.w, bounds.h);
             if complete || resized || started.elapsed() >= Duration::from_secs(20) {
                 snapshot_done = Some((sp.page.nodes.len(), resized));

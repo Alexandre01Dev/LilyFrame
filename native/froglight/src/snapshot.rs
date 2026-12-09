@@ -5,7 +5,7 @@
 //! settled the first time and when the window closes, in a cache folder, one file per site, page (with its query) and
 //! window size. At the next start of the same page in a window of the same size, FrogLight opens that bundle (no
 //! scripts: a static page, a few milliseconds) and draws it in place of the page until the page has settled (nine
-//! tenths of the snapshot's nodes and 300 ms without a structural change, or half and a second), a key or a press,
+//! tenths of the snapshot's nodes and 300 ms without growing, or half and a second: `caught_up`), a key or a press,
 //! the window resized, or 20 s gone. A capture never uses it. FROGLIGHT_STARTUP_SNAPSHOT=0 turns it off; LILYFRAME_CACHE sets the cache folder. The folder is the user's own,
 //! checked as the JS code cache's is (private_dir.rs); one that is not is set aside unread, and when it cannot be,
 //! no snapshot is taken or shown.
@@ -105,6 +105,17 @@ pub fn save(live: &mut lilyframe_host::live::LiveSite, path: &Path) -> Result<(u
     Ok((bytes.len(), started.elapsed().as_secs_f64() * 1000.0))
 }
 
+/// Whether the page, at `nodes` nodes, has caught up with the snapshot of `of` nodes drawn in its place, its most nodes
+/// reached `still` ago: as complete and no longer growing for 300 ms, or at half of it and for a second (a snapshot taken
+/// with more open, an editor, a list, than the page starts with must not stay over it: VS Code, 1331 nodes against 906,
+/// the snapshot shown its whole 30 s). Growing, not changing: a live page (a clock, a spinner, a toast that comes and
+/// goes) changes its structure every few hundred milliseconds; waited for to hold still, it stayed hidden under the last
+/// run's picture the whole 20 s, its own already drawn and the presses on it dropped.
+pub fn caught_up(nodes: usize, of: usize, still: std::time::Duration) -> bool {
+    use std::time::Duration;
+    (nodes * 10 >= of * 9 && still >= Duration::from_millis(300)) || (nodes * 2 >= of && still >= Duration::from_secs(1))
+}
+
 /// The snapshots kept: one per folder VS Code opened and window size, about a megabyte each.
 const KEPT: usize = 32;
 
@@ -129,6 +140,19 @@ fn prune(dir: &Path, kept: usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_still_being_built_stays_under_the_snapshot_and_one_that_stopped_growing_does_not() {
+        let ms = std::time::Duration::from_millis;
+        let cases = [
+            super::caught_up(49, 49, ms(0)),
+            super::caught_up(49, 49, ms(300)),
+            super::caught_up(30, 49, ms(900)),
+            super::caught_up(30, 49, ms(1000)),
+            super::caught_up(20, 49, ms(5000)),
+        ];
+        assert_eq!(cases, [false, true, false, true, false]);
+    }
+
     #[test]
     fn each_query_of_a_page_has_its_own_snapshot_and_the_fragment_none() {
         let k = |page: &str| super::key("/site", page, 1300, 820, 7);
