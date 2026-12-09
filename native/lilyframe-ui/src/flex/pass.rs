@@ -608,6 +608,7 @@ struct CommittedEra {
     float_rooms: Vec<float::Room>,
     column_lines: Vec<multicol::ColumnLines>,
     column_shifts: Vec<multicol::LineShift>,
+    column_runs: Vec<multicol::ColumnRun>,
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
     box_fragments: Vec<multicol::BoxFragments>,
@@ -717,10 +718,19 @@ pub(crate) struct Workspace {
     /// by the block's record's children, in their order): where the columns may break between lines.
     line_sets: Vec<multicol::LineSet>,
     line_boxes: Vec<[f64; 2]>,
+    /// The runs of blocks that also hold blocks, laid out inside columns (`multicol::RunExtent`, era-scoped, by the
+    /// block's record's children and the run's first child, in that order): the anonymous block each would be in
+    /// Blink, as tall as its lines (`pending_runs`: those of the blocks being laid out, which their records complete).
+    run_extents: Vec<multicol::RunExtent>,
+    pending_runs: Vec<multicol::RunExtent>,
     /// The blocks the columns broke between lines (`multicol::ColumnLines`, era-scoped, by their placed record's
     /// children, in their order) and where each line went: what the painter moves their lines with.
     column_lines: Vec<multicol::ColumnLines>,
     column_shifts: Vec<multicol::LineShift>,
+    /// The runs between blocks the columns broke between their lines (`multicol::ColumnRun`, era-scoped, by their
+    /// block's placed record's children, in their order, then in the order of their children): where each run's
+    /// lines went, in the frame of its block's `ColumnLines`.
+    column_runs: Vec<multicol::ColumnRun>,
     /// The rows of columns of containers with spanners (`multicol::ColumnRows`, era-scoped, by their record's
     /// children, in their order): where the painter draws their rules.
     column_rows: Vec<multicol::ColumnRows>,
@@ -793,6 +803,7 @@ impl Workspace {
             std::mem::swap(&mut self.float_rooms, &mut committed.float_rooms);
             std::mem::swap(&mut self.column_lines, &mut committed.column_lines);
             std::mem::swap(&mut self.column_shifts, &mut committed.column_shifts);
+            std::mem::swap(&mut self.column_runs, &mut committed.column_runs);
             std::mem::swap(&mut self.column_rows, &mut committed.column_rows);
             std::mem::swap(&mut self.row_boxes, &mut committed.row_boxes);
             std::mem::swap(&mut self.box_fragments, &mut committed.box_fragments);
@@ -802,8 +813,11 @@ impl Workspace {
         self.float_rooms.clear();
         self.line_sets.clear();
         self.line_boxes.clear();
+        self.run_extents.clear();
+        self.pending_runs.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
+        self.column_runs.clear();
         self.column_rows.clear();
         self.row_boxes.clear();
         self.box_fragments.clear();
@@ -907,6 +921,27 @@ impl Workspace {
         let lines = column_lines.get(at).filter(|lines| lines.children == children)?;
         let shifts = column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
         Some((lines.frame, shifts))
+    }
+
+    /// The runs between blocks of a block whose placed record's children are `children` (its layout identity) that the
+    /// columns broke between their lines (`multicol::ColumnRun`, in the order of their children), and the shifts
+    /// their `start` and `count` index. Of the layout identity's `era`: this one or the committed one
+    /// (`CommittedEra`).
+    pub(crate) fn column_runs(
+        &self,
+        era: u64,
+        children: u32,
+    ) -> Option<(&[multicol::ColumnRun], &[multicol::LineShift])> {
+        let (column_runs, column_shifts) = if era == self.era {
+            (&self.column_runs, &self.column_shifts)
+        } else if self.committed.era == Some(era) {
+            (&self.committed.column_runs, &self.committed.column_shifts)
+        } else {
+            return None;
+        };
+        let start = column_runs.partition_point(|run| run.children < children);
+        let end = start + column_runs[start..].partition_point(|run| run.children == children);
+        (end > start).then(|| (&column_runs[start..end], &column_shifts[..]))
     }
 
     /// The fragments of a box the columns placed in several (multicol step 2c), a run for each row of columns it is
@@ -6480,6 +6515,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let columns = columns.map(|(columns, _)| columns);
         let mut own_lines: Option<(Vec<[f64; 2]>, bool)> = None;
         let mut own_moved: Option<multicol::OwnLines> = None;
+        let mut own_runs: Option<multicol::OwnRuns> = None;
         self.columns_depth += u32::from(columns.is_some());
         let available_width = inner_width;
         let inner_width = columns.map_or(inner_width, |columns| columns.width);
@@ -6511,6 +6547,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let floats_at_entry = self.ws.exclusions.len();
         let lines_at_entry = self.ws.float_lines.len();
         let sets_at_entry = self.ws.line_sets.len();
+        let runs_at_entry = self.ws.pending_runs.len();
         self.floats = space;
         let content_left = style.border.left + padding.left;
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
@@ -6752,6 +6789,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     committed = run_top + lines.height - margin;
                     active = after;
                     static_y = committed + active.resolve();
+                    // A run between blocks, inside columns: its anonymous block's extent, from its first line box's
+                    // top to its last's bottom (multicol `RunExtent`).
+                    if self.columns_depth > 0 && (index > 0 || end < child_count) {
+                        let lead = (index..end)
+                            .map(|at| self.ws.children[child_base + at])
+                            .find(|&child| self.inline_level(child))
+                            .unwrap_or(NONE);
+                        self.keep_run((runs_at_entry, node), (index, end, lead), run_top);
+                    }
                 }
                 continue;
             }
@@ -7229,16 +7275,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 own_moved = Some(own);
                 (height, filled, None)
             } else {
-                self.share_columns(
+                let (height, filled, entry, own) = self.share_columns(
                     node,
                     &style,
                     multicol,
                     columns,
-                    (child_base, child_count, result_base),
+                    (child_base, child_count, result_base, runs_at_entry),
                     (content_top, content_left, available_width),
                     inner_height,
                     maximum,
-                )?
+                )?;
+                own_runs = own;
+                (height, filled, entry)
             };
             committed = content_top + columns_height;
             active = MarginSet::ZERO;
@@ -7390,7 +7438,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if own_moved.is_some() {
             // Its lines are found by its record's children (its layout identity), which start where the list of
             // children ends; so does an empty record's made before, with nothing in it: one entry first, that no record
-            // counts, so that none of them is the same (as `multicol::place_pieces`; audit of step 2c, C2).
+            // counts, so that none of them is the same (as `multicol::place_pieces`; audit of step 2c, C2). Its runs
+            // (`own_runs`) need none: they come from `place_pieces`, which makes that entry itself, and every identity
+            // it gives after it holds at least one entry (a split box has children, a cut empty block holds itself).
             if self.ws.record_children.len() >= NONE as usize {
                 return Err(allocation_failed());
             }
@@ -7423,6 +7473,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 start: start as u32,
                 count: own.shifts.len() as u32,
             });
+        }
+        if let Some(own) = own_runs.take() {
+            // Its runs between blocks in its columns (`multicol::place_runs`, their shifts already in the table): its
+            // frame (no shift of its own, the runs carry theirs), then the runs by its layout identity, which is past
+            // every one given so far, so both lists stay in their order.
+            let children = self.ws.records[record as usize].children;
+            let ws = &mut *self.ws;
+            if ws.column_lines.try_reserve(1).is_err() || ws.column_runs.try_reserve(own.runs.len()).is_err() {
+                return Err(allocation_failed());
+            }
+            ws.column_lines.push(multicol::ColumnLines {
+                children,
+                frame: own.frame,
+                start: ws.column_shifts.len() as u32,
+                count: 0,
+            });
+            ws.column_runs.extend(own.runs.iter().map(|&run| multicol::ColumnRun { children, ..run }));
         }
         if style.overflow_y() != Overflow::Visible {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
@@ -7462,6 +7529,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 set.children = children;
             }
         }
+        self.complete_runs((runs_at_entry, node), children);
         // Its own entry of rows (`multicol::share_columns`), completed and moved to the end of the list: its children
         // start past every completed entry's (they were taken last), and the entries after it, of boxes laid out in it
         // since, were completed before it (verification of 939d3e4, C2).
@@ -9399,6 +9467,7 @@ impl Workspace {
                     + vec(&self.float_rooms)
                     + vec(&self.column_lines)
                     + vec(&self.column_shifts)
+                    + vec(&self.column_runs)
                     + vec(&self.column_rows)
                     + vec(&self.row_boxes)
                     + vec(&self.box_fragments)
@@ -9410,6 +9479,7 @@ impl Workspace {
                     + vec(&self.committed.float_rooms)
                     + vec(&self.committed.column_lines)
                     + vec(&self.committed.column_shifts)
+                    + vec(&self.committed.column_runs)
                     + vec(&self.committed.column_rows)
                     + vec(&self.committed.row_boxes)
                     + vec(&self.committed.box_fragments)

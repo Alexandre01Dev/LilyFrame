@@ -15628,6 +15628,65 @@ fn a_container_s_own_lines_are_shared_out_between_its_columns() {
     assert_eq!((rects[5].0, rects[5].1, rects[5].3), (208.0, 2.0, 36.0), "{:?}", rects[5]);
 }
 
+/// Text between blocks in columns (Blink's anonymous blocks, `LayoutBlock::CreateAnonymousChild`): each group of its
+/// lines is drawn in the column the layout put it in, not where the single column had it. Three lines of text, a
+/// paragraph of one line, then five lines of text in three columns are 3 + 3 + 3 lines (60 high): the first text in the
+/// first column, the paragraph and the second text's first two lines in the second, its last three in the third. The
+/// same in a block the columns split between its children: its text in its columns, broken in a column's width.
+#[test]
+fn runs_between_blocks_are_drawn_in_their_columns() {
+    use crate::flex::Multicol;
+    for wrapped in [false, true] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let (paragraph, middle) = column_paragraph(font, &mut text, 1);
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+        container.strut = paragraph.strut;
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let parent = if wrapped {
+            let mut wrapper = paragraph;
+            wrapper.strut = paragraph.strut;
+            operations.push(insert(Some(1), wrapper));
+            2
+        } else {
+            1
+        };
+        let style = middle.text.unwrap().style;
+        let leaf = |text: &mut String, words: usize| {
+            let mut leaf = text_leaf(Style::default(), font, text, &vec!["aaaaaaaaaa"; words].join(" "));
+            if let Some(leaf_text) = leaf.text.as_mut() {
+                leaf_text.style = style;
+            }
+            leaf.layout.display = Display::Block;
+            leaf.layout.inline = true;
+            leaf.layout.shrink = 1.0;
+            leaf
+        };
+        let first = operations.len();
+        operations.push(insert(Some(parent), leaf(&mut text, 3)));
+        let at = operations.len();
+        operations.push(insert(Some(parent), paragraph));
+        operations.push(insert(Some(at), middle));
+        let last = operations.len();
+        operations.push(insert(Some(parent), leaf(&mut text, 5)));
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, 60.0, "wrapped {wrapped}");
+        assert_eq!(drawn_lines(&document, ids[first]), [(0.0, 0.0), (0.0, 20.0), (0.0, 40.0)], "wrapped {wrapped}");
+        assert_eq!(drawn_lines(&document, ids[at + 1]), [(104.0, 0.0)], "wrapped {wrapped}");
+        assert_eq!(
+            drawn_lines(&document, ids[last]),
+            [(104.0, 20.0), (104.0, 40.0), (208.0, 0.0), (208.0, 20.0), (208.0, 40.0)],
+            "wrapped {wrapped}"
+        );
+    }
+}
+
 /// A multi-column container whose own lines went to its columns has the baselines of its columns, not of its single
 /// column: its first baseline is the highest column's first line's, its last the lowest of the columns' last lines' (as
 /// Blink keeps the least first and the greatest last baseline of its column fragments, `PropagateBaselineFromChild`).
@@ -15742,10 +15801,11 @@ fn a_container_s_inline_boxes_are_on_their_content_s_lines() {
     }
 }
 
-/// The audit of 9c75922's mutants: a container's lines are shared out only when its in-flow content is lines alone and
-/// the lines may be cut. Lines with a block among them stay one column, at the container's width (mixed content, not
-/// yet: Blink holds each run in an anonymous block); a run with an atomic inline (painted from its own box, which would
-/// have to move with its line) stays one piece, in the first column.
+/// The audit of 9c75922's mutants: a container's lines are shared out only when the lines may be cut. Lines with a
+/// block after them are a run between blocks, shared out line by line as Blink's anonymous block around them is (six
+/// lines and a block of 20 in three columns 92 wide: three lines a column, the block in the third, 60 high); a run
+/// with an atomic inline (painted from its own box, which would have to move with its line) stays one piece, in the
+/// first column.
 #[test]
 fn a_container_s_lines_stay_whole_beside_a_block_or_an_atomic_inline() {
     // Mixed: six words, then a block.
@@ -15759,9 +15819,14 @@ fn a_container_s_lines_stay_whole_beside_a_block_or_an_atomic_inline() {
         },
     );
     let lines = drawn_lines(&document, ids[2]);
-    assert!(lines.iter().all(|line| line.0 == 0.0), "{lines:?}");
-    assert!(lines.len() < 6, "laid out at the container's width, not a column's: {lines:?}");
-    assert_eq!(rects_of(&document, &ids)[3].2, 300.0);
+    assert_eq!(
+        lines,
+        [(0.0, 0.0), (0.0, 20.0), (0.0, 40.0), (104.0, 0.0), (104.0, 20.0), (104.0, 40.0)],
+        "a column's width, three lines a column"
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[3].0, rects[3].1, rects[3].2), (208.0, 0.0, 92.0), "{rects:?}");
+    assert_eq!(rects[1].3, 60.0, "{rects:?}");
 
     // An inline-block among the words: one piece in the first column.
     let (document, ids) = lines_container(
@@ -19305,5 +19370,103 @@ fn a_line_with_only_an_atomic_inline_holds_its_strut() {
         };
         assert_eq!(rect_of(ids[1]).1, 2.0, "{edge:?}");
         assert_eq!(rect_of(ids[0]).3, line, "{edge:?}: the line's height");
+    }
+}
+
+/// As above, for a container whose lines are a run between blocks (its runs are kept by the same identity): after an
+/// empty decorated block, only the container finds its columns' frame and runs, and its lines are drawn in its columns.
+/// Kills the entry made only for a container of lines alone (this session's mutants, 26/11).
+#[test]
+fn a_container_of_runs_after_an_empty_block_keeps_its_own_identity() {
+    use crate::flex::Multicol;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut empty = static_block(0.0, 10.0);
+    empty.layout.width = Length::Auto;
+    empty.rgba = 0x00ff_00ff;
+    let (block, leaf) = column_paragraph(font, &mut text, 6);
+    let mut after = static_block(0.0, 20.0);
+    after.layout.width = Length::Auto;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    container.strut = block.strut;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), empty), insert(Some(0), container), insert(Some(2), leaf), insert(Some(2), after)],
+        &text,
+    );
+    let fills: Vec<(f64, f64, f64, f64)> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node, rect, .. } if node == ids[1] => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, [(0.0, 0.0, 1000.0, 10.0)]);
+    let columns: Vec<f64> = drawn_lines(&document, ids[3]).iter().map(|line| line.0).collect();
+    assert_eq!(columns, [0.0, 0.0, 0.0, 104.0, 104.0, 104.0]);
+    let identities: Vec<_> =
+        document.slots.iter().filter_map(|slot| slot.node.and_then(|node| node.layout)).collect();
+    let framed = identities.iter().filter(|id| document.engine.column_lines(id.era, id.children).is_some()).count();
+    let with_runs = identities.iter().filter(|id| document.engine.column_runs(id.era, id.children).is_some()).count();
+    assert_eq!((framed, with_runs), (1, 1));
+}
+
+
+/// The audit of main (26/11, fa7cdb1's W1 to W3): `move_run_boxes` walks the columns of a box on several of them
+/// within a budget (twice the columns and the children); past it, the columns between a box's first and last are taken
+/// whole, each to the tallest column's end. Two spans over the columns of a container 115 high with `column-fill:
+/// auto` (five lines of 20 a column): the first on columns 0 to 7, the second on 7 to 15, whose last line is followed
+/// by a line 90 high, the tallest column. Walked, each span's union is exact: its columns' own lines, the middle ones
+/// 100 high. With a budget of 9 (a test's, as real boxes rarely pass theirs), the first (8 columns) is walked, the
+/// second (9) is past it, its union down to the tallest column's end, 10 lower. Kills the budget ignored or never spent
+/// (the second exact) and the fallback always taken (the first 10 taller, or both with the box's own budget).
+#[test]
+fn a_box_over_many_columns_is_walked_within_its_budget() {
+    use crate::flex::pass::multicol::RUN_BOX_WALK_BUDGET;
+    use crate::flex::{Multicol, multicol_flags};
+    let layout = || {
+        lines_container(
+            |container| {
+                container.layout.height = Length::Points(115.0);
+                container.multicol =
+                    Some(Multicol { count: 3, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+            },
+            |font, text| {
+                let (first, first_leaf) = column_span(font, text, 36, 0.0);
+                let (second, second_leaf) = column_span(font, text, 40, 0.0);
+                let (_, mut tall) = column_paragraph(font, text, 1);
+                if let Some(tall_text) = tall.text.as_mut() {
+                    tall_text.style.line_height = crate::text::LineHeight::Length(90.0);
+                }
+                vec![(None, first), (Some(0), first_leaf), (None, second), (Some(2), second_leaf), (None, tall)]
+            },
+        )
+    };
+    for budget in [None, Some(9)] {
+        RUN_BOX_WALK_BUDGET.set(budget);
+        let (document, ids) = layout();
+        RUN_BOX_WALK_BUDGET.set(None);
+        let first: Vec<f64> = drawn_lines(&document, ids[3]).iter().map(|line| line.0).collect();
+        let second: Vec<f64> = drawn_lines(&document, ids[5]).iter().map(|line| line.0).collect();
+        let tall = drawn_lines(&document, ids[6]);
+        assert_eq!((first.len(), second.len()), (36, 40), "budget {budget:?}");
+        assert_eq!((first[0], first[35], second[0], second[39]), (0.0, 728.0, 728.0, 1560.0), "budget {budget:?}");
+        assert_eq!(tall.len(), 1);
+        assert_eq!(tall[0].0, 1560.0, "the tall line after the second span, in its last column");
+        let rects = rects_of(&document, &ids);
+        let (first, second) = (rects[2], rects[4]);
+        assert_eq!((first.0, second.0), (0.0, 728.0), "budget {budget:?}: {rects:?}");
+        assert_eq!(first.0 + first.2, second.0 + second.2 - 832.0, "budget {budget:?}: {rects:?}");
+        assert_eq!(first.1, second.1, "budget {budget:?}: {rects:?}");
+        assert!(first.3 > 90.0 && first.3 <= 100.0, "walked: the middle columns' own lines: {rects:?}");
+        let past = if budget.is_some() { 10.0 } else { 0.0 };
+        assert_eq!(second.3, first.3 + past, "budget {budget:?}: {rects:?}");
     }
 }

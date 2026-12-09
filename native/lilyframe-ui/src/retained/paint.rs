@@ -1140,6 +1140,14 @@ impl UiDocument {
             None => content_box,
         };
         let shifts = moved.map_or(&[][..], |(_, shifts)| shifts);
+        // Its runs between blocks the columns broke between their lines (multicol step 2b): each its own shifts, from
+        // where its first line went (`Workspace::column_runs`, in the order of the runs, by their first child).
+        let (column_runs, all_shifts) = self.slots[slot as usize]
+            .node
+            .and_then(|node| node.layout)
+            .and_then(|identity| self.engine.column_runs(identity.era, identity.children))
+            .unwrap_or((&[], &[]));
+        let mut run_at = 0;
         let level = |child: u32| {
             let layout = &self.styles[child as usize].layout;
             layout.inline && !layout.position.out_of_flow() && layout.display != Display::None
@@ -1239,6 +1247,21 @@ impl UiDocument {
                     _ => 0.0,
                 },
             };
+            // A run the columns broke between its lines starts where its first line went, and each later group of
+            // them moves by its own shift; the others are laid out where the block's lines are. The runs come in the
+            // order of their children, so one step each (a run the layout kept that is not met here holds the later
+            // ones back, drawn as the block's lines are: never more than one look per run).
+            let (shifts, anchor) = match column_runs.get(run_at).filter(|run| run.lead == first) {
+                Some(run) => {
+                    run_at += 1;
+                    let start = run.start as usize;
+                    (
+                        all_shifts.get(start..start + run.count as usize).unwrap_or(&[]),
+                        Some(content_box.y + run.top),
+                    )
+                }
+                None => (shifts, None),
+            };
             if fragments {
                 let mut sink = FragmentPainter {
                     document: self,
@@ -1246,7 +1269,7 @@ impl UiDocument {
                     shifts: Shifts::of(self, slot, content_box),
                     left: content_box.x,
                     containing: content_box.width,
-                    anchor: None,
+                    anchor,
                     open: [OpenBox::NONE; MAX_OPEN],
                     depth: 0,
                     lost: 0,
@@ -1269,7 +1292,7 @@ impl UiDocument {
                 out: &mut *out,
                 shifts: Shifts::of(self, slot, content_box),
                 left: content_box.x,
-                anchor: None,
+                anchor,
                 current: None,
             };
             lay_out_moved(&breaker, &mut sink, shifts, mirror);
