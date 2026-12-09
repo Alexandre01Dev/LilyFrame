@@ -431,8 +431,8 @@ pub struct TableStyle {
     /// `caption-side: bottom` (else `top`), on a caption.
     pub caption_bottom: bool,
     /// `visibility: collapse` on a row, a row group, a column or a column group: its track takes no room and its
-    /// cells are not drawn (CSS 2 §17.5.5). Decoded and kept; the table layout does not read it yet (lot 48,
-    /// wpt-tableaux).
+    /// cells are not drawn (CSS 2 §17.5.5). The table layout makes such a column 0 wide and such a row 0 high
+    /// (`pass/table.rs`).
     pub track_collapsed: bool,
     /// A cell's `colspan` (a column's or a column group's `span`) and `rowspan`; 0 is 1.
     pub column_span: u32,

@@ -79,10 +79,14 @@ pub(super) struct RowSizing {
     /// Its group's height in 64ths once the table's height has been dealt to it, on the group's first row; -1 for
     /// a group that keeps its rows' height.
     group: i64,
+    /// It or its group is `visibility: collapse` (Blink's `TableTypes::Row::is_collapsed`): 0 high once the heights
+    /// are dealt, with no spacing.
+    collapsed: bool,
 }
 
 impl RowSizing {
     const NONE: RowSizing = RowSizing {
+        collapsed: false,
         aligned: false,
         table_height: false,
         below: f64::INFINITY,
@@ -173,10 +177,16 @@ pub(super) struct Column {
     /// An automatic table's column that neither a width nor a cell of its own holds open (Blink's `is_mergeable`): it
     /// is 0 wide and takes no spacing, and the cells that span it are in their other columns.
     mergeable: bool,
+    /// Its column element (or group) is `visibility: collapse` (Blink's `TableTypes::Column::is_collapsed`); `shrunk`
+    /// once its cells were measured with its width and it was made 0 wide (`ComputeLocationsFromColumns`).
+    collapse: bool,
+    shrunk: bool,
 }
 
 impl Column {
     const EMPTY: Column = Column {
+        collapse: false,
+        shrunk: false,
         min: 0.0,
         max: 0.0,
         fixed: f64::NAN,
@@ -654,8 +664,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let spanning = self.ws.table_spans.len();
         for cell in grid.cells..grid.cells + grid.cell_count {
             let entry = self.ws.table_cells[cell];
-            let column = &mut self.ws.table_columns[grid.columns + entry.column as usize];
-            column.mergeable = false;
+            // A spanning cell holds open its first column that does not collapse, its first if all do (Blink's
+            // `EnsureDistributableColumnExists`), not to be hidden in a collapsed column it would merge into; a span
+            // the cell's own measuring walks anyway.
+            let first = grid.columns + entry.column as usize;
+            let open = if entry.columns > 1 && self.ws.table_columns[first].collapse {
+                let last = (first + entry.columns as usize).min(grid.columns + grid.column_count);
+                (first..last).find(|&column| !self.ws.table_columns[column].collapse).unwrap_or(first)
+            } else {
+                first
+            };
+            self.ws.table_columns[open].mergeable = false;
+            let column = &mut self.ws.table_columns[first];
             if entry.columns != 1 {
                 push(&mut self.ws.table_spans, cell as u32)?;
                 continue;
@@ -1483,9 +1503,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else {
             (column, group.unwrap_or(NONE))
         };
+        let collapse = self.source.style(column).table.track_collapsed;
         // (Nothing when `first` is past the columns.)
         for entry in self.ws.table_columns.iter_mut().take(end).skip(first) {
             entry.declare((element, group), width, definite);
+            entry.collapse |= collapse;
         }
     }
 
@@ -1857,10 +1879,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // @158.0.8127.100, BSD).
         let mut x = content_left + spacing_x;
         let mut open = false;
+        // A collapsed column (`visibility: collapse`) is placed so too, as Blink's `shrink_collapsed` does: its cells
+        // are measured with its width, then it is made 0 wide (`shrunk`, below) and the table is as wide as the
+        // columns that are left, at least its captions' minimum (`ComputeTableInlineSize`, `table_layout_algorithm.cc`
+        // @158.0.8127.100; Edge 158, WPT CSS2 `column-visibility-001`: three columns of 66.6, the middle one
+        // collapsed, make a table 133.2 wide whose middle cells are 0 wide).
+        let mut collapsed_columns = false;
         for column in grid.columns..grid.columns + column_count {
             let column = &mut self.ws.table_columns[column];
             if column.mergeable {
                 column.width = 0.0;
+                column.x = x;
+                continue;
+            }
+            if column.collapse {
+                collapsed_columns = true;
                 column.x = x;
                 continue;
             }
@@ -1871,11 +1904,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             column.x = x;
             x += column.width;
         }
-        let grid_width = if column_count > 0 {
+        let mut grid_width = if column_count > 0 {
             x + spacing_x - content_left
         } else {
             0.0
         };
+        // A table its container lays out at a fixed width (an absolutely positioned one, a flex or a grid item) keeps
+        // it, its rows as wide, the columns shrunk at its start (Blink's `IsFixedInlineSize` case of the same; Edge
+        // 158, WPT css-tables `tentative/col-collapse-table-size`).
+        if collapsed_columns {
+            if style.position.out_of_flow() || self.flex_or_grid_item(node) {
+                grid_width = grid_width.max(inner_width);
+            } else {
+                used_width = (grid_width + extra_width + gutter_width).max(grid.captions);
+            }
+        }
         // Captions above the grid, outside the table's border (in CSS, the table's wrapper box), as wide as the
         // table's border box.
         let (child_base, child_count) = self.push_children(node)?;
@@ -1906,6 +1949,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 entry.sizing.percent = percent;
             }
             entry.sizing.constrained = own.is_some() || !entry.sizing.percent.is_nan();
+            entry.sizing.collapsed = row_style.table.track_collapsed;
+        }
+        // A row collapses with its group (Blink's `ComputeRows`, `table_layout_utils.cc` @158.0.8127.100: the section's
+        // `visibility: collapse` or the row's), an anonymous one too.
+        for group in grid.groups..grid.groups + grid.group_count {
+            let Group { node, first_row, row_count } = self.ws.table_groups[group];
+            if node != NONE && self.style(node).table.track_collapsed {
+                for row in &mut self.ws.table_rows[first_row as usize..(first_row + row_count) as usize] {
+                    row.sizing.collapsed = true;
+                }
+            }
         }
         for cell in grid.cells..grid.cells + grid.cell_count {
             let entry = self.ws.table_cells[cell];
@@ -2082,6 +2136,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 clamped
             }
         };
+        // Collapsed rows are 0 high once the heights are dealt, take no spacing, and the grid box is shorter by them
+        // and their spacing (as Blink: `ComputeRows`, `table_layout_algorithm.cc` @158.0.8127.100, and the sections'
+        // `is_first_non_collapsed_row`; Edge 158, WPT CSS2 `row-visibility-001`: two rows of 100, the first collapsed,
+        // make a table 100 high whose second row is at its top).
+        let mut box_height = box_height;
+        let (mut removed, mut visible, mut shown) = (0.0, 0usize, 0.0);
+        for row in &mut self.ws.table_rows[grid.rows..grid.rows + row_count] {
+            if row.sizing.collapsed {
+                removed += row.height + if row_count > 1 { spacing_y } else { 0.0 };
+                row.height = 0.0;
+            } else {
+                visible += 1;
+                shown += row.height;
+            }
+        }
+        if visible < row_count {
+            let content = shown + spacing_y * (visible + 1) as f64;
+            box_height = (box_height - removed).max(content + extra_height + gutter_height);
+        }
+        // The collapsed columns, their cells measured, are 0 wide where they were placed.
+        if collapsed_columns {
+            for column in &mut self.ws.table_columns[grid.columns..grid.columns + column_count] {
+                if column.collapse && !column.mergeable {
+                    (column.width, column.shrunk) = (0.0, true);
+                }
+            }
+        }
         let used_height = top_captions + box_height + bottom_captions;
         let grid_top = top_captions + border.top + padding.top;
         // A grid without columns places its rows without spacing, across the table's content box; their heights were
@@ -2090,13 +2171,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // `tentative/table-rows-with-zero-columns`).
         let no_columns = column_count == 0;
         let (place_x, place_y) = if no_columns { (0.0, 0.0) } else { (spacing_x, spacing_y) };
+        // The spacing goes before each row that does not collapse but the first; a collapsed row is where the next one
+        // would be without it (Blink's `TableSectionLayoutAlgorithm::Layout`, `table_section_layout_algorithm.cc`
+        // @158.0.8127.100; Edge 158, WPT CSS2 `row-visibility-003`: a collapsed last row at its previous row's bottom).
         let mut y = grid_top + place_y;
+        let mut placed = false;
         for row in grid.rows..grid.rows + row_count {
-            self.ws.table_rows[row].y = y;
-            y += self.ws.table_rows[row].height + place_y;
+            let row = &mut self.ws.table_rows[row];
+            if row.sizing.collapsed {
+                row.y = y;
+                continue;
+            }
+            if placed {
+                y += place_y;
+            }
+            row.y = y;
+            y += row.height;
+            placed = true;
         }
-        let rows_bottom = if row_count > 0 {
-            y - place_y
+        let rows_bottom = if placed {
+            y
         } else {
             grid_top
         };
@@ -2295,6 +2389,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let first = grid.columns + cell.column as usize;
         let last = (first + cell.columns as usize).min(grid.columns + grid.column_count);
         let columns = &self.ws.table_columns[first.min(last)..last];
+        // Over a collapsed column, once shrunk: from its first column's left to its last's right, as Blink's
+        // `SetupTableCellConstraintSpaceBuilder` (0 when all collapse; a spacing before the first column left when
+        // the span starts in a collapsed one).
+        if columns.iter().any(|column| column.shrunk) {
+            let (left, right) = (columns[0].x, columns[columns.len() - 1]);
+            return (right.x + right.width - left).max(0.0);
+        }
         let widths: f64 = columns.iter().map(|column| column.width).sum();
         // No spacing around a mergeable column.
         let open = columns.iter().filter(|column| !column.mergeable).count();
@@ -2744,6 +2845,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let last = (cell_entry.row + cell_entry.rows) as usize;
         let rows = &self.ws.table_rows[cell_entry.row as usize..last];
         let height = rows.last().map_or(0.0, |bottom| bottom.y + bottom.height) - rows[0].y;
+        // Down to its last row that does not collapse; none from a collapsed row (Blink's `ComputeCellBlockSize`,
+        // `table_layout_utils.cc` @158.0.8127.100).
+        let height = if rows[0].sizing.collapsed {
+            0.0
+        } else if rows.last().is_some_and(|bottom| bottom.sizing.collapsed) {
+            let bottom = rows.iter().rev().find(|row| !row.sizing.collapsed).unwrap_or(&rows[0]);
+            bottom.y + bottom.height - rows[0].y
+        } else {
+            height
+        };
         // Its children's percentage heights are of its height when it has one of its own (a length), or when its
         // rows made it taller than its content in a table that has a height (a percentage that resolves against
         // nothing too); else they are of nothing, as when it was measured (as Blink: `ComputeCellBlockSize`,
@@ -2795,6 +2906,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // a 100 wide column's empty cell with 60 px side padding is 100 wide, WPT CSS2 `fixed-table-layout-003a01`).
         if self.ws.records[record as usize].width > width + 1e-9 {
             self.ws.records[record as usize].width = width;
+        }
+        // A cell from a collapsed row is 0 high, its padding and borders too (Edge 158, WPT CSS2 `row-visibility-004`:
+        // a cell with 1 px padding, 0 high).
+        if self.ws.table_rows[cell_entry.row as usize].sizing.collapsed {
+            self.ws.records[record as usize].height = 0.0;
         }
         let offset = match cell_entry.align {
             CellAlign::Top => 0.0,
@@ -2964,7 +3080,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         // A column box as wide as nothing is as high as nothing (Edge 158: columns 0 wide over no cell).
         let tall = |width: f64| if width > 0.0 { (bottom - top).max(0.0) } else { 0.0 };
+        // A column whose columns all collapsed has no fragment: 0 by 0 where it would start, at the table's top (Edge
+        // 158, WPT CSS2 `column-visibility-003`, `border-collapse-visibility-collapse-001`).
+        let shrunk = |pass: &Self, first: usize, span: usize| {
+            let end = (first + span).min(grid.columns + grid.column_count);
+            first < end && pass.ws.table_columns[first..end].iter().all(|column| column.shrunk)
+        };
         let own = bounds(self, first, span);
+        let top = if own.is_some() && !shrunk(self, first, span) { top } else { 0.0 };
         let (left, width) = own.unwrap_or((0.0, 0.0));
         let (child_base, child_count) = self.push_children(child)?;
         let base = self.ws.results.len();
@@ -2993,6 +3116,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     self.ws.results.len(),
                     0,
                 )?;
+                // A collapsed column inside a group that keeps its room stays at the group's top (Edge 158, WPT
+                // css-tables `visibility-collapse-colspan-003`: bare `<col>`s sit in an anonymous group).
                 self.ws.results[base + index] =
                     self.place(record, inner_left - left, 0.0, Edges::default(), None, None)?;
                 column += inner_span;
@@ -3012,7 +3137,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
-        let top = if own.is_some() { top } else { 0.0 };
         self.place(record, left, top, Edges::default(), None, None)
     }
 }
