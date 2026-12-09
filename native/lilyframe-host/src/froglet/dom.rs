@@ -917,15 +917,24 @@ impl FrogletWorld {
     }
 
     /// A box's layout as the host gives it (`[x, y, w, h, flags, margins, borders, paddings, client w, h, scroll w, h,
-    /// scroll x, y]`), or nothing before it is laid out.
-    fn layout_of(&self, e: i32) -> Vec<f64> {
+    /// scroll x, y]`), or nothing before it is laid out. What the call changed so far is given to the host first, which
+    /// lays the page out before it answers (a forced reflow, as the JS bridge's `forceLayout`): a box just inserted has
+    /// its size at once (Tadpole measures its graph's nodes right after inserting them, to place them; it read 0 and
+    /// placed them with default sizes). A host that does not reflow (no answer) keeps them for the end of the call.
+    fn layout_of(&mut self, e: i32) -> Vec<f64> {
+        if !self.records.is_empty() {
+            let records = format!("[{}]", self.records);
+            if crate::scripts::host_op("reflow", &records).is_some() {
+                self.records.clear();
+            }
+        }
         crate::scripts::host_op("layout", &e.to_string())
             .and_then(|l| json::parse(&l))
             .map(|l| l.array().iter().map(|v| v.num().unwrap_or(0.0)).collect())
             .unwrap_or_default()
     }
 
-    fn layout_value(&self, e: i32, at: usize) -> i64 {
+    fn layout_value(&mut self, e: i32, at: usize) -> i64 {
         self.layout_of(e).get(at).map_or(0, |v| v.round() as i64)
     }
 
