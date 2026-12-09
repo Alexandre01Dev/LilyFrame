@@ -476,6 +476,8 @@ pub struct View {
     /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
     /// furthest right edge in this frame's commands.
     ellipsis_lines: HashMap<(usize, u32), (f32, f32)>,
+    /// The left edge and width of the clip of each block that ellipsizes, as painted in this frame's commands.
+    ellipsis_clips: HashMap<usize, (f32, f32)>,
     pub(crate) box_drag: Option<(usize, bool, f32, f64)>,
     /// The node the keys scroll from (the last pressed; the C# host's b81b94c1): its innermost box that scrolls that way
     /// moves before the page.
@@ -1040,6 +1042,7 @@ impl View {
             videos: HashMap::new(),
             retired_videos: Vec::new(),
             ellipsis_lines: HashMap::new(),
+            ellipsis_clips: HashMap::new(),
             box_drag: None,
             keys_scroll_from: None,
             precise_phase: (0, 0),
@@ -3103,8 +3106,17 @@ impl View {
         };
         // text-overflow: ellipsis: each ellipsizing block's line ends, by baseline (the C# host's EllipsisCut, 6453d461).
         self.ellipsis_lines.clear();
+        self.ellipsis_clips.clear();
         if self.page.nodes.iter().any(|n| n.text_overflow) {
             for (k, c) in commands.iter().enumerate() {
+                // The block's clip, where it is painted: under a scale the core bakes in, its box is not (`ellipsis_cut`).
+                if c.kind == core::PAINT_PUSH_CLIP
+                    && let Some(o) = owners[k]
+                    && self.page.nodes.get(o).is_some_and(|n| n.text_overflow)
+                {
+                    self.ellipsis_clips.entry(o).or_insert((c.rect.x, c.rect.width));
+                    continue;
+                }
                 if c.kind != core::PAINT_TEXT {
                     continue;
                 }
@@ -3509,6 +3521,22 @@ impl View {
             crate::style::Length::Auto => 0.0,
         };
         let content_left = (b.x + node.style.border()[0] + content_left) as f32;
+        // The runs are where they are painted, the box where it is laid out: under a scale or a translation the core
+        // bakes into the commands (an ancestor's `transform`, Tadpole's zoomed graph) they part, and a title that fits
+        // was cut whole. The block's clip, painted, maps one onto the other.
+        let mut sx = 1.0f32;
+        let (content_left, content_right) = match self.ellipsis_clips.get(&block) {
+            Some(&(clip_x, clip_w)) => {
+                let left = (b.x + node.style.border()[0]) as f32;
+                let width = (b.width - node.style.border()[0] - node.style.border()[2]) as f32;
+                if width > 0.0 && clip_w > 0.0 {
+                    sx = clip_w / width;
+                }
+                let at = |x: f32| clip_x + (x - left) * sx;
+                (at(content_left), at(content_right))
+            }
+            None => (content_left, content_right),
+        };
         let (line_left, line_right) = *self.ellipsis_lines.get(&(block, c.baseline.to_bits()))?;
         if if rtl { line_left >= content_left - 0.01 } else { line_right <= content_right + 0.01 } {
             return None;
@@ -3519,6 +3547,7 @@ impl View {
         let dots = t
             .and_then(|t| lilyframe_compiler::site::text_width(&t.face, t.font_size, "\u{2026}"))
             .unwrap_or_else(|| t.map_or(16.0, |t| t.font_size));
+        let dots = dots * f64::from(sx);
         if rtl {
             return Some((self.bounds.x + content_left + dots as f32, style, Some(dots as f32)));
         }
