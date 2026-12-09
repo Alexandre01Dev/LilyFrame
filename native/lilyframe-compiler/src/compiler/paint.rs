@@ -1265,7 +1265,11 @@ impl Compilation {
             (c.styled_bottom, c.border_color_bottom),
             (c.styled_left, c.border_color_left),
         ];
-        let border = match sides.iter().find(|x| x.0) {
+        // A side that shows first: the core draws no border in a transparent colour, and a triangle made of borders
+        // (`border-left: 10px solid; border-top: 6px solid transparent`, Tadpole's pins) has its transparent sides
+        // first. The sides' own colours travel apart (BORDER_SIDES) whenever they differ.
+        let shows = |x: &&(bool, Option<u32>)| x.0 && x.1.unwrap_or(c.color) & 0xFF != 0;
+        let border = match sides.iter().find(shows).or_else(|| sides.iter().find(|x| x.0)) {
             Some(x) => x.1.unwrap_or(c.color),
             None => styled.iter().find(|x| x.0).map_or(c.color, |x| x.1.unwrap_or(c.color)),
         };

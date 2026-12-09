@@ -60,18 +60,54 @@ pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &B
 }
 
 /// Four bands (top, right, bottom, left widths and colours), square cornered: left and right whole, the top and
-/// bottom rows cut on the corners' diagonals.
+/// bottom rows cut on the corners' diagonals. A left or right band beside a top or bottom one it does not hide (of
+/// another colour, not opaque: a transparent one, as in a triangle drawn with borders) is cut on the diagonal too, as
+/// Chromium cuts every side.
 pub fn ring(list: &mut DrawList, rect: Rect, w: [f32; 4], colors: [u32; 4]) {
     let (right, bottom) = (rect.x + rect.w, rect.y + rect.h);
-    if w[3] > 0.0 {
-        list.rect(Rect::new(rect.x, rect.y, w[3], rect.h), colors[3], 0.0, None);
-    }
-    if w[1] > 0.0 {
-        list.rect(Rect::new(right - w[1], rect.y, w[1], rect.h), colors[1], 0.0, None);
-    }
+    let seen_through = |side: usize, beside: usize| {
+        if colors[beside] != colors[side] && colors[beside] & 0xFF != 0xFF { w[beside] } else { 0.0 }
+    };
+    columns(list, rect.y, bottom, rect.x, w[3], seen_through(3, 0), seen_through(3, 2), true, colors[3]);
+    columns(list, rect.y, bottom, right, w[1], seen_through(1, 0), seen_through(1, 2), false, colors[1]);
     let join = |side: usize, beside: usize| if colors[beside] == colors[side] { 0.0 } else { w[beside] };
     rows(list, rect.x, right, rect.y, w[0], join(0, 3), join(0, 1), true, colors[0]);
     rows(list, rect.x, right, bottom, w[2], join(2, 3), join(2, 1), false, colors[2]);
+}
+
+/// A left (`rightward`: from its outer edge at `edge` inwards) or right band `thickness` wide from `top` to `bottom`:
+/// one rectangle, or columns a pixel wide cut on the diagonals to the top and bottom bands `top_width` and
+/// `bottom_width` tall (`rows` turned a quarter).
+#[allow(clippy::too_many_arguments)]
+fn columns(
+    list: &mut DrawList,
+    top: f32,
+    bottom: f32,
+    edge: f32,
+    thickness: f32,
+    top_width: f32,
+    bottom_width: f32,
+    rightward: bool,
+    color: u32,
+) {
+    if thickness <= 0.0 {
+        return;
+    }
+    if top_width <= 0.0 && bottom_width <= 0.0 {
+        list.rect(Rect::new(if rightward { edge } else { edge - thickness }, top, thickness, bottom - top), color, 0.0, None);
+        return;
+    }
+    let columns = thickness.ceil() as i32;
+    for i in 0..columns {
+        let width = (thickness - i as f32).min(1.0);
+        let t = (i as f32 + 0.5) / thickness;
+        let from = top + (top_width * t).floor();
+        let to = bottom - (bottom_width * t).floor();
+        if to > from {
+            let x = if rightward { edge + i as f32 } else { edge - i as f32 - width };
+            list.rect(Rect::new(x, from, width, to - from), color, 0.0, None);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -320,6 +356,26 @@ mod tests {
         assert_eq!(image_position("center", area, 100.0, 100.0), (50.0, 0.0));
         assert_eq!(image_position("right bottom", area, 100.0, 50.0), (100.0, 50.0));
         assert_eq!(image_position("top", area, 100.0, 50.0), (50.0, 0.0));
+    }
+
+    #[test]
+    fn a_left_border_between_transparent_ones_is_a_triangle() {
+        // Tadpole's pin: `border-left: 10px solid; border-top / bottom: 6px solid transparent` on a box 0 wide.
+        let mut list = DrawList::new();
+        let dark = 0x4B55_63FF;
+        ring(&mut list, Rect::new(0.0, 0.0, 10.0, 12.0), [6.0, 0.0, 6.0, 10.0], [0, 0, 0, dark]);
+        let drawn: Vec<Rect> = list.items.iter().filter(|i| i.rgba == dark).map(|i| i.rect).collect();
+        // A column a pixel wide each, shorter inwards: 12 tall at its outer edge, about a pixel at its point.
+        assert_eq!(drawn.len(), 10, "{drawn:?}");
+        assert_eq!((drawn[0].x, drawn[0].y, drawn[0].h), (0.0, 0.0, 12.0));
+        assert!(drawn.windows(2).all(|p| p[1].h <= p[0].h && p[1].x == p[0].x + 1.0), "{drawn:?}");
+        assert!(drawn[9].h <= 2.0 && (drawn[9].y + drawn[9].h / 2.0 - 6.0).abs() < 0.01, "{drawn:?}");
+
+        // Beside opaque sides it is whole, as before: they are drawn over its corners.
+        let mut list = DrawList::new();
+        ring(&mut list, Rect::new(0.0, 0.0, 10.0, 12.0), [6.0, 0.0, 6.0, 10.0], [0xFF00_00FF, 0, 0xFF00_00FF, dark]);
+        let drawn: Vec<Rect> = list.items.iter().filter(|i| i.rgba == dark).map(|i| i.rect).collect();
+        assert_eq!(drawn, vec![Rect::new(0.0, 0.0, 10.0, 12.0)]);
     }
 
     fn dots(view: Option<Rect>, band: Rect, horizontal: bool, width: f32, dotted: bool) -> Vec<Rect> {
