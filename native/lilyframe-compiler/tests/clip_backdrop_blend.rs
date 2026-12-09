@@ -143,3 +143,19 @@ fn a_pseudo_element_blends_too() {
     );
     assert_eq!(node(&page, "::after").blend, 1);
 }
+
+#[test]
+fn a_pseudo_element_is_clipped_by_its_clip_path_too() {
+    // VS Code's shoulder beside a connected tab: a shadow drawn by ::after, clipped to its box by clip-path: inset(0).
+    let page = page(
+        "<!DOCTYPE html><html><head><style>#a { position: relative; }         #a::after { content: \"\"; position: absolute; inset: 0; box-shadow: 20px 20px 0 10px #f00; clip-path: inset(0); }         #b::before { content: \"\"; display: block; height: 10px; background: #00f; clip-path: circle(4px at 50% 50%); }         #c::after { content: \"\"; position: absolute; inset: 0; background: #0f0; clip-path: none; }         </style></head><body><div id=\"a\">A</div><div id=\"b\">B</div><div id=\"c\">C</div></body></html>",
+    );
+    let pseudo: Vec<&lilyframe_compiler::node::Node> = page.tree.nodes.iter().filter(|n| matches!(n.name.as_deref(), Some("::after" | "::before"))).collect();
+    assert_eq!(pseudo.len(), 3);
+    let inset = pseudo.iter().find(|n| n.shadows.is_some()).unwrap().clip_path.as_ref().expect("the shadowed ::after's clip-path");
+    assert_eq!(inset.kind, INSET);
+    assert!(inset.values[..4].iter().all(|v| *v == px(0.0)));
+    let circle = pseudo.iter().find(|n| n.name.as_deref() == Some("::before")).unwrap().clip_path.as_ref().expect("the ::before's clip-path");
+    assert_eq!((circle.kind, circle.values[0]), (CIRCLE, px(4.0)));
+    assert_eq!(pseudo.iter().filter(|n| n.clip_path.is_none()).count(), 1, "clip-path: none clips nothing");
+}
