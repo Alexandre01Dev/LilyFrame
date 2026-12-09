@@ -144,7 +144,7 @@ fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
 }
 
 /// The project's word on the bridge, before the first world (`lilyframe_host::project::load_project`): listed and
-/// installed (`lilyframe.jsbridge`, or `lilyframe.jsbridge_v8`: the same library name), the package's library (the
+/// installed (`lilyframe.jsbridge`, or `lilyframe.jsbridge_v8`, `_jsc`, `_hermes`: the same library name), the package's library (the
 /// application's own copy when the package has none for this platform); not listed, none; no project, looked for as
 /// before. True unless the project leaves the bridge out. (A project listing both is refused before: `run`.)
 pub fn choose(modules: &lilyframe_host::project::ProjectModules) -> bool {

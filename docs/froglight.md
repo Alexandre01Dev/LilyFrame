@@ -426,8 +426,10 @@ time. Where it comes from:
   aliases) lists `dependency lilyframe_jsbridge`, and the package's own manifest has a
   `native lilyframe_jsbridge <rid> <path>` line. Both manifests in one folder: the modules are `project.pad`'s, with a
   warning; a package listed under both names is taken under `lilyframe.jsbridge`, with a warning. The bridge built on
-  V8, `lilyframe.jsbridge_v8` (the same C API and library name), is taken the same way instead; a project that lists
-  both bridges is refused at start with an error naming the two, never given one of them. Not listed: the
+  V8, `lilyframe.jsbridge_v8`, on JavaScriptCore, `lilyframe.jsbridge_jsc` (its package ships WebKit's
+  JavaScriptCore.dll and ICU beside the bridge or in a `jsc` folder), or on Static Hermes, `lilyframe.jsbridge_hermes`
+  (the same C API and library name), is taken the same way instead; a project that lists two bridges is refused at
+  start with an error naming them, never given one of them. Not listed: the
   scripts do not run (`scripts: … need the JS bridge (frog add lilyframe.jsbridge)`). Listed but not installed, or a
   package without this platform's library: a warning. The `capability` and `blackbox` lines are read from
   `froglet.fletproj` only, which `project.pad` has no form for yet. Shared code: `lilyframe_host::project`.

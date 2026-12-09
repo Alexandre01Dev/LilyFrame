@@ -2025,11 +2025,11 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         .map(|f| {
             lilyframe_host::project::load_project(
                 std::path::Path::new(f),
-                &[lilyframe_host::project::JSBRIDGE, lilyframe_host::project::JSBRIDGE_V8, lilyframe_host::project::WEBVIEW],
+                &[lilyframe_host::project::JSBRIDGES.as_slice(), &[lilyframe_host::project::WEBVIEW]].concat(),
             )
         })
         .unwrap_or_default();
-    // A project that lists two builds of one module (the QuickJS and the V8 bridge) is refused, not chosen for.
+    // A project that lists two builds of one module (two of the QuickJS, V8, JavaScriptCore and Hermes bridges) is refused, not chosen for.
     if !modules.errors.is_empty() {
         let root = modules.project.as_deref().map(|r| r.display().to_string()).unwrap_or_default();
         return Err(format!("the project in {root}: {}", modules.errors.join("; ")));
