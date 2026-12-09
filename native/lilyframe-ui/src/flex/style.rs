@@ -286,7 +286,7 @@ pub struct Multicol {
     pub rule_width: f64,
     pub rule_rgba: u32,
     pub rule_style: u32,
-    /// `column-height` in points (document ABI 49): 0 is `auto`. Decoded and kept; no layout reads it yet.
+    /// `column-height` in points (document ABI 50): 0 is `auto`. Decoded and kept; no layout reads it yet.
     pub height: f64,
 }
 
@@ -314,7 +314,7 @@ pub enum ClipMarginEdge {
     BorderBox,
 }
 
-/// CSS `column-wrap` (document ABI 49), from [`multicol_flags::WRAP_NOWRAP`] and [`multicol_flags::WRAP_WRAP`].
+/// CSS `column-wrap` (document ABI 50), from [`multicol_flags::WRAP_NOWRAP`] and [`multicol_flags::WRAP_WRAP`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnWrap {
     Auto,
@@ -380,7 +380,7 @@ pub mod multicol_flags {
     pub const WRAP_NOWRAP: u32 = 1 << 5;
     pub const WRAP_WRAP: u32 = 1 << 6;
     pub const WRAP: u32 = WRAP_NOWRAP | WRAP_WRAP;
-    /// A child's `break-before` and `break-after: avoid` (or `avoid-column`; document ABI 49): a break there is
+    /// A child's `break-before` and `break-after: avoid` (or `avoid-column`; document ABI 50): a break there is
     /// taken only when no better one fits (Blink 158: `JoinFragmentainerBreakValues`, `CalculateBreakAppealBefore`).
     /// Decoded and kept; the columns do not read them yet.
     pub const AVOID_BREAK_BEFORE: u32 = 1 << 7;
@@ -490,7 +490,7 @@ pub struct TableStyle {
     /// (`pass/table.rs`).
     pub track_collapsed: bool,
     /// `border-style: hidden` on each side (bit 0 top, 1 right, 2 bottom, 3 left), which wins every conflict of
-    /// collapsed borders and draws nothing (CSS 2 §17.6.2.1). Decoded and kept (document ABI 49); no layout reads it yet.
+    /// collapsed borders and draws nothing (CSS 2 §17.6.2.1). Decoded and kept (document ABI 50); no layout reads it yet.
     pub hidden_borders: u8,
     /// A cell's `colspan` (a column's or a column group's `span`) and `rowspan`; 0 is 1.
     pub column_span: u32,
@@ -900,7 +900,7 @@ pub struct Style {
     /// other, CSS Overflow 3 §3.1). In a vertical frame's view of the style (`pass/frame.rs`) `overflow` is the
     /// inline axis's value and this the block axis's.
     pub overflow_y: Option<Overflow>,
-    /// CSS `scrollbar-gutter` and `overflow-clip-margin` (document ABI 49): decoded and kept, read by no layout yet.
+    /// CSS `scrollbar-gutter` and `overflow-clip-margin` (document ABI 50): decoded and kept, read by no layout yet.
     pub scrollbar_gutter: ScrollbarGutter,
     pub overflow_clip_margin: OverflowClipMargin,
     /// The width of the box's scrollbars: `overflow-y: scroll` reserves the vertical bar's from the width,

@@ -408,7 +408,7 @@ mod x_height_tests {
         for bad in [-1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(create(3, &RawFontMetrics { x_height: bad, ..three }).0, INVALID_FONT, "{bad}");
         }
-        // Text ABI 2 (40-byte metrics) and 1 are refused since document ABI 49, before any record is read.
+        // Text ABI 2 (40-byte metrics) and 1 are refused since document ABI 50, before any record is read.
         assert_eq!(create(2, &three).0, ABI_MISMATCH);
         assert_eq!(create(1, &three).0, ABI_MISMATCH);
         assert_eq!(create(4, &three).0, ABI_MISMATCH);

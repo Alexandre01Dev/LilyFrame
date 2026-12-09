@@ -449,12 +449,6 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 47: no member changes. It is 46 with the core's lot of ABI 45 as audited (its follow-ups: a
  * clip's radii, orphans and widows in balanced columns, the stacking-context marker's hit tests, the flipped
  * axis's radii), so that a host knows it has them. Document ABIs 1 to 46 are refused.
- * Document ABI 49 (the core's second lot of fields): text_flags' bits 16 to 18 (text-orientation,
- * text-combine-upright: all); lf_ui_multicol grows to 40 bytes with column_height (lf_ui_op 1168), and its flags
- * take column-wrap (bits 5 and 6) and a child's break-before / break-after: avoid (bits 7 and 8); overflow's bits 12
- * to 31 (scrollbar-gutter, overflow-clip-margin's box and length); table_layout's bits 12 to 15 (border-style:
- * hidden sides); and text ABI 3 (lf_ui_font_metrics 48 bytes with x_height; text ABI 2 is refused). All decoded and
- * kept: the layouts read them as they land. Document ABIs 1 to 48 are refused.
  * Document ABI 48 (the core's lot of fields): no size changes; values in free bits and values of existing words, 0 keeping their
  * meaning: text_align's bits 8 to 11 text-align-last (LF_UI_TEXT_ALIGN_LAST_*, read by the layout); overflow's bits 8
  * to 11 overflow-y plus one (LF_UI_OVERFLOW_Y_SHIFT; visible beside hidden, scroll or auto is malformed);
@@ -468,6 +462,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * (CSS Sizing 3 section 5.2.2; its max-content sizes and a percentage max-width are unchanged). A compiler gives such a
  * control inline-size containment and its intrinsic width as contain_intrinsic_width too. Document ABIs 1 to 48 are
  * refused.
+ * Document ABI 50 (the core's second lot of fields): text_flags' bits 16 to 18 (text-orientation,
+ * text-combine-upright: all); lf_ui_multicol grows to 40 bytes with column_height (lf_ui_op 1168), and its flags
+ * take column-wrap (bits 5 and 6) and a child's break-before / break-after: avoid (bits 7 and 8); overflow's bits 12
+ * to 31 (scrollbar-gutter, overflow-clip-margin's box and length); table_layout's bits 12 to 15 (border-style:
+ * hidden sides); and text ABI 3 (lf_ui_font_metrics 48 bytes with x_height; text ABI 2 is refused). All decoded and
+ * kept: the layouts read them as they land. Document ABIs 1 to 49 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
@@ -680,7 +680,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 /* table_layout's bit 8, on a table-row, a row group, a table-column or a column group only (malformed elsewhere):
  * visibility: collapse, the track takes no room. Decoded and kept; the table layout does not read it yet. */
 #define LF_UI_TABLE_TRACK_COLLAPSED 0x100u
-/* table_layout's bits 12 to 15 (document ABI 49), on any box: border-style: hidden on that side, which wins every conflict of
+/* table_layout's bits 12 to 15 (document ABI 50), on any box: border-style: hidden on that side, which wins every conflict of
  * collapsed borders and draws nothing. Decoded and kept. */
 #define LF_UI_BORDER_HIDDEN_TOP (1u << 12)
 #define LF_UI_BORDER_HIDDEN_RIGHT (1u << 13)
@@ -795,7 +795,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * (CSS Overflow 3: visible beside a scrolling value computes to auto, clip to hidden), another pair is malformed.
  * The second axis is decoded and kept; the layout reads overflow-x for both until its per-axis layout lands. */
 #define LF_UI_OVERFLOW_Y_SHIFT 8u
-/* Document ABI 49, overflow's bits 12 to 31: scrollbar-gutter (STABLE, BOTH_EDGES with STABLE only), overflow-clip-margin's
+/* Document ABI 50, overflow's bits 12 to 31: scrollbar-gutter (STABLE, BOTH_EDGES with STABLE only), overflow-clip-margin's
  * box (bits 14 and 15: padding-box, content-box, border-box; 3 is malformed) and length in 64ths of a pixel (bits 16
  * to 31; a compiler clamps a longer one). Decoded and kept. */
 #define LF_UI_OVERFLOW_GUTTER_STABLE (1u << 12)
@@ -1091,7 +1091,7 @@ typedef struct lf_ui_style {
 #define LF_UI_TEXT_FLAGS_UNICODE_BIDI_BIDI_OVERRIDE 48u
 #define LF_UI_TEXT_FLAGS_UNICODE_BIDI_ISOLATE_OVERRIDE 64u
 #define LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT 80u
-/* Document ABI 49: text-orientation (inherited) in bits 16 and 17, text-combine-upright: all in bit 18. Decoded and kept. */
+/* Document ABI 50: text-orientation (inherited) in bits 16 and 17, text-combine-upright: all in bit 18. Decoded and kept. */
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_MIXED 0u
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT (1u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS (2u << 16)
@@ -1167,7 +1167,7 @@ typedef struct lf_ui_math {
 /* Document ABI 49: a container's column-wrap (neither: auto; both: malformed), and its column-height in lf_ui_multicol. */
 #define LF_UI_MULTICOL_WRAP_NOWRAP (1u << 5)
 #define LF_UI_MULTICOL_WRAP_WRAP (1u << 6)
-/* A child's break-before and break-after: avoid or avoid-column (document ABI 49). Decoded and kept. */
+/* A child's break-before and break-after: avoid or avoid-column (document ABI 50). Decoded and kept. */
 #define LF_UI_MULTICOL_AVOID_BREAK_BEFORE (1u << 7)
 #define LF_UI_MULTICOL_AVOID_BREAK_AFTER (1u << 8)
 #define LF_UI_MULTICOL_MAX_COUNT 65535u
@@ -1188,7 +1188,7 @@ typedef struct lf_ui_multicol {
     double rule_width;      /* offset 16: points, finite, 0 to 1e9 */
     uint32_t rule_rgba;     /* offset 24: straight 0xRRGGBBAA */
     uint32_t rule_style;    /* offset 28: LF_UI_RULE_* */
-    double column_height;   /* offset 32: points, finite, 0 to 1e9; 0 auto (document ABI 49) */
+    double column_height;   /* offset 32: points, finite, 0 to 1e9; 0 auto (document ABI 50) */
 } lf_ui_multicol;           /* size 40 */
 
 typedef struct lf_ui_op {
@@ -1202,7 +1202,7 @@ typedef struct lf_ui_op {
     uint32_t extras;        /* offset 1060: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
     lf_ui_math math;        /* offset 1064: with LF_UI_EXTRA_MATH, else zero */
     lf_ui_multicol multicol; /* offset 1128: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
-} lf_ui_op;                 /* size 1168 (document ABI 49: lf_ui_multicol 40 bytes) */
+} lf_ui_op;                 /* size 1168 (document ABI 50: lf_ui_multicol 40 bytes) */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -1649,8 +1649,8 @@ void lf_ui_document_destroy(lf_ui_document *document);
  * hyphen or a slash; never across text runs or an inline box's edge. lf_ui_text_font_create is a font
  * with no pairs, which sets text as text ABI 1 did. Text ABI 1 is refused.
  */
-/* Text ABI 3 (document ABI 49): lf_ui_font_metrics grows to 48 bytes, x_height at 40 (the lowercase x's height above the
- * baseline at pixel_size, >= 0; 0 when the host does not know it). Text ABI 2 is refused (document ABI 49). */
+/* Text ABI 3 (document ABI 50): lf_ui_font_metrics grows to 48 bytes, x_height at 40 (the lowercase x's height above the
+ * baseline at pixel_size, >= 0; 0 when the host does not know it). Text ABI 2 is refused (document ABI 50). */
 #define LF_UI_TEXT_ABI_VERSION 3u
 #define LF_UI_MAX_KERN_PAIRS (1u << 22)
 #define LF_UI_INVALID_FONT 32u          /* a metric, glyph or kerning pair out of range, unsorted glyphs or pairs, nonzero reserved */

@@ -34,8 +34,8 @@ public sealed class RustUiDocumentTests
         Assert.Equal(32, Unsafe.SizeOf<UiEdges>());
         Assert.Equal(32, Unsafe.SizeOf<UiCorners>());
         Assert.Equal(976, Unsafe.SizeOf<UiStyle>());
-        Assert.Equal(1160, Unsafe.SizeOf<UiOperation>());
-        Assert.Equal(32, Unsafe.SizeOf<UiMulticol>());
+        Assert.Equal(1168, Unsafe.SizeOf<UiOperation>());
+        Assert.Equal(40, Unsafe.SizeOf<UiMulticol>());
         Assert.Equal(8, (int)Marshal.OffsetOf<UiMulticol>(nameof(UiMulticol.ColumnWidth)));
         Assert.Equal(28, (int)Marshal.OffsetOf<UiMulticol>(nameof(UiMulticol.RuleStyle)));
         Assert.Equal(64, Unsafe.SizeOf<UiMath>());
@@ -113,11 +113,11 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(49u, document.DocumentAbiVersion);
+        Assert.Equal(50u, document.DocumentAbiVersion);
         // A document holds more than the flat layout's 10,000 nodes (LF_UI_DOCUMENT_MAX_NODES).
         using (RustUiDocument large = new(Library, 10_001))
         {
-            Assert.Equal(49u, large.DocumentAbiVersion);
+            Assert.Equal(50u, large.DocumentAbiVersion);
         }
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, (1u << 20) + 1));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
@@ -135,16 +135,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(49u, version());
+            Assert.Equal(50u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(49, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(50, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }
@@ -495,14 +495,14 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         byte[] shared = new byte[1200];
-        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1160));
+        Span<UiOperation> operations = MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1168));
         operations[0] = Insert(UiNodeRef.None, 4, 4);
         byte[] before = (byte[])shared.Clone();
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1160)), new UiNodeId[1],
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1168)), new UiNodeId[1],
             MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(864, 176)), out _));
         Assert.Throws<ArgumentException>(() => document.Apply(0,
-            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1160)),
+            MemoryMarshal.Cast<byte, UiOperation>(shared.AsSpan(0, 1168)),
             MemoryMarshal.Cast<byte, UiNodeId>(shared.AsSpan(1040, 16)),
             MemoryMarshal.Cast<byte, UiSceneCommand>(shared.AsSpan(872, 176)), out _));
         Assert.Equal(before, shared);

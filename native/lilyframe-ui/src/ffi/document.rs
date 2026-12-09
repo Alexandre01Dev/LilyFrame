@@ -231,7 +231,7 @@ pub struct RawMulticol {
     pub rule_rgba: u32,
     /// `LF_UI_RULE_*` (`flex::column_rule`).
     pub rule_style: u32,
-    /// `column-height` in points (document ABI 49), finite and not negative: 0 is auto.
+    /// `column-height` in points (document ABI 50), finite and not negative: 0 is auto.
     pub column_height: f64,
 }
 
@@ -291,7 +291,7 @@ const TABLE_LAYOUT_AUTO: u32 = 0;
 const TABLE_LAYOUT_FIXED: u32 = 1;
 /// `LF_UI_TABLE_TRACK_COLLAPSED`: `table_layout`'s bit 8.
 const TABLE_TRACK_COLLAPSED: u32 = 1 << 8;
-/// `LF_UI_BORDER_HIDDEN_*`: `table_layout`'s bits 12 to 15, a `border-style: hidden` side each (document ABI 49).
+/// `LF_UI_BORDER_HIDDEN_*`: `table_layout`'s bits 12 to 15, a `border-style: hidden` side each (document ABI 50).
 const TABLE_HIDDEN_BORDERS: u32 = 0xf << 12;
 const BORDER_SEPARATE: u32 = 0;
 const BORDER_COLLAPSE: u32 = 1;

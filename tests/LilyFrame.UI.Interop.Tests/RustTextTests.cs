@@ -58,7 +58,7 @@ public sealed class RustTextTests
     [Fact]
     public void TextStructuresMatchTheCHeaderLayout()
     {
-        Assert.Equal(40, Unsafe.SizeOf<UiFontMetrics>());
+        Assert.Equal(48, Unsafe.SizeOf<UiFontMetrics>());
         Assert.Equal(16, Unsafe.SizeOf<UiGlyphAdvance>());
         Assert.Equal(24, Unsafe.SizeOf<UiTextStyle>());
         Assert.Equal(8, Marshal.OffsetOf<UiGlyphAdvance>("Advance").ToInt32());
@@ -86,7 +86,7 @@ public sealed class RustTextTests
     {
         (RustTextEngine engine, RustTextFont font) = Open();
         using RustTextEngine owner = engine;
-        Assert.Equal(2u, engine.TextAbiVersion);
+        Assert.Equal(3u, engine.TextAbiVersion);
         // FrogEngine's font_measure_text: the sum of the glyphs' advances, no kerning, a missing glyph skipped.
         foreach (string text in new[] { "Hello", "Hello world", "2026 été", "a\U0001F438b" })
         {

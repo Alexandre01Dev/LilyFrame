@@ -132,7 +132,7 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
   `column-height` / `column-wrap` (`lf_ui_multicol` 40 bytes), `scrollbar-gutter`, `overflow-clip-margin`, the
   `hidden` border sides, the fonts' x-height: none is written, the core of 48 refusing their bits.
 
-## To write: document ABI 49 (the core's `lily/core-lot49`)
+## To write: document ABI 50 (the core's `lily/core-lot49`)
 
 - `text_flags` bits 16 and 17: `text-orientation` (0 mixed, 1 upright, 2 sideways; inherited); bit 18:
   `text-combine-upright: all`.
@@ -145,7 +145,7 @@ reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Te
   past 1 023.98 px).
 - `table_layout` bits 12 to 15: `border-style: hidden` on the top, right, bottom, left side (any box).
 - Text ABI 3: `lf_ui_font_metrics` is 48 bytes, `x_height` at 40 (from `OS/2.sxHeight` when its version is 2 or
-  more, else the ink height of "x"; 0 when unknown). Text ABI 2 is refused with document ABI 49.
+  more, else the ink height of "x"; 0 when unknown). Text ABI 2 is refused with document ABI 50.
 
 ## Written: document ABI 47 (compiler-rs on `lily/compilers-abi45`, the C# on `lf-lily-compilers-abi45`; the core's `lily/core-abi47`; it was numbered 45)
 

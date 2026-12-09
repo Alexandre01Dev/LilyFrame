@@ -352,7 +352,7 @@ impl Fingerprint {
             print.word(u64::from(letter.size_64ths) << 8 | u64::from(letter.sink));
         });
         self.optional(overflow_y, |print, axis| print.variant(axis));
-        // Document ABI 49.
+        // Document ABI 50.
         let flex::ScrollbarGutter { stable, both_edges } = *scrollbar_gutter;
         let flex::OverflowClipMargin { edge, length_64ths } = *overflow_clip_margin;
         self.word(u64::from(stable) | u64::from(both_edges) << 1 | u64::from(length_64ths) << 16);

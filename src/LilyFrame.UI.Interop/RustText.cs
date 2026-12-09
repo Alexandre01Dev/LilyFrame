@@ -29,12 +29,14 @@ public enum UiTextStatus : uint
 }
 
 /// <summary>
-/// A font's line metrics at the pixel size its advances are given at (<c>lf_ui_font_metrics</c>, 40 bytes), with
-/// FreeType's signs, as FrogEngine's <c>Font.GetMetrics()</c> reports them: <see cref="Descent"/> is zero or negative.
+/// A font's line metrics at the pixel size its advances are given at (<c>lf_ui_font_metrics</c>, 48 bytes, text ABI 3),
+/// with FreeType's signs, as FrogEngine's <c>Font.GetMetrics()</c> reports them: <see cref="Descent"/> is zero or negative.
+/// <see cref="XHeight"/> is the lowercase x's height above the baseline at the pixel size, zero or positive: 0 when the
+/// host does not know it.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct UiFontMetrics(double PixelSize, double Ascent, double Descent, double LineGap,
-    double MissingAdvance = 0);
+    double MissingAdvance = 0, double XHeight = 0);
 
 /// <summary>One glyph's advance at the font's pixel size (<c>lf_ui_glyph_advance</c>, 16 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -88,7 +90,7 @@ public readonly record struct UiTextStyle(double FontSize, double LineHeight = 0
 public sealed unsafe class RustTextEngine : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    private const uint EXPECTED_TEXT_ABI_VERSION = 2;
+    private const uint EXPECTED_TEXT_ABI_VERSION = 3;
 
     private readonly Lock _lifetime = new();
     private readonly ModuleHandle _owner;

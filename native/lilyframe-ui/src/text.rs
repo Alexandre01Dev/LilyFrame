@@ -81,7 +81,7 @@ pub struct FontMetrics {
     /// The advance of a character the font has no glyph for (0 matches FrogEngine, which skips it).
     pub missing_advance: f64,
     /// The height of its lowercase x above the baseline (text ABI 3), 0 when the host does not know it: what
-    /// `vertical-align: middle` centres on. Kept; no layout reads it yet (document ABI 49).
+    /// `vertical-align: middle` centres on. Kept; no layout reads it yet (document ABI 50).
     pub x_height: f64,
 }
 
@@ -286,7 +286,7 @@ pub struct TextStyle {
     pub wrap: TextWrap,
     /// An inline box's CSS `unicode-bidi` (document ABI 41, with its strut): what it opens for the bidi algorithm.
     pub bidi: UnicodeBidi,
-    /// CSS `text-orientation` and `text-combine-upright: all` (document ABI 49): decoded and kept, read by no layout yet.
+    /// CSS `text-orientation` and `text-combine-upright: all` (document ABI 50): decoded and kept, read by no layout yet.
     pub orientation: TextOrientation,
     pub combine_upright: bool,
 }
@@ -501,7 +501,7 @@ impl TextAlignLast {
 }
 
 /// CSS `text-orientation` (CSS Writing Modes 3 §5.1), inherited: how a vertical line sets its characters. Decoded
-/// and kept (document ABI 49); no layout reads it yet.
+/// and kept (document ABI 50); no layout reads it yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextOrientation {
     #[default]

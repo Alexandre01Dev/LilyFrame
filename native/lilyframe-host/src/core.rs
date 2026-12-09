@@ -146,7 +146,7 @@ pub struct Multicol {
     pub rule_width: f64,
     pub rule_rgba: u32,
     pub rule_style: u32,
-    /// `column-height` (document ABI 49): 0 is auto.
+    /// `column-height` (document ABI 50): 0 is auto.
     pub column_height: f64,
 }
 

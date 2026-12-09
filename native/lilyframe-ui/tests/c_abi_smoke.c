@@ -69,7 +69,7 @@ _Static_assert(offsetof(lf_ui_style, z_index_kind) == 580 && offsetof(lf_ui_styl
 _Static_assert(offsetof(lf_ui_style, white_space) == 568 && offsetof(lf_ui_style, text_align) == 572 && offsetof(lf_ui_style, line_height_unit) == 576 && LF_UI_WHITE_SPACE_NOWRAP == 1u && LF_UI_TEXT_ALIGN_JUSTIFY == 3u && LF_UI_LINE_HEIGHT_LENGTH == 2u, "text (document ABI 11)");
 _Static_assert(LF_UI_TEXT_ALIGN_LAST_SHIFT == 8u && LF_UI_TEXT_ALIGN_LAST_AUTO == 0u && LF_UI_TEXT_ALIGN_LAST_START == 1u && LF_UI_TEXT_ALIGN_LAST_END == 2u && LF_UI_TEXT_ALIGN_LAST_CENTER == 3u && LF_UI_TEXT_ALIGN_LAST_JUSTIFY == 4u, "text-align-last in text_align");
 _Static_assert(LF_UI_OVERFLOW_Y_SHIFT == 8u && LF_UI_TABLE_TRACK_COLLAPSED == 0x100u, "overflow-y and collapsed tracks (lot 48)");
-_Static_assert(LF_UI_MULTICOL_AVOID_BREAK_BEFORE == 128u && LF_UI_MULTICOL_AVOID_BREAK_AFTER == 256u, "avoid breaks (document ABI 49)");
+_Static_assert(LF_UI_MULTICOL_AVOID_BREAK_BEFORE == 128u && LF_UI_MULTICOL_AVOID_BREAK_AFTER == 256u, "avoid breaks (document ABI 50)");
 _Static_assert(LF_UI_ALIGN_SAFE == 0x100u && LF_UI_JUSTIFY_BASELINE == 7u && LF_UI_JUSTIFY_LAST_BASELINE == 8u && LF_UI_ALIGN_CONTENT_BASELINE == 7u && LF_UI_ALIGN_CONTENT_LAST_BASELINE == 8u && LF_UI_FLEX_LINE_COUNT_SHIFT == 16u, "safe, content baselines, flex-line-count (lot 48)");
 _Static_assert(LF_UI_INITIAL_LETTER_SIZE_SHIFT == 8u && LF_UI_INITIAL_LETTER_SINK_SHIFT == 24u, "initial-letter in float_side (lot 48)");
 _Static_assert(LF_UI_CONTAIN_COMPRESSIBLE == 0x100u && (LF_UI_CONTAIN_COMPRESSIBLE & LF_UI_CONTAIN_SIZE) == 0u, "a compressible form control (document ABI 49)");
