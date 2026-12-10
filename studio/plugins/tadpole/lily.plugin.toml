@@ -6,6 +6,7 @@ runtime = "data"
 
 [contributes]
 modes = ["cablage"]
+rail = 20
 
 [permissions]
 net = []

@@ -97,18 +97,79 @@ style railButton {
     }
     :focus { outline: 2px solid var(acc) }
     variant active {
-        background: var(acc10)
-        border: 1px solid var(acc55)
-        shadow: var(halo-active)
         color: var(text)
+        :hover { background: none }
     }
+}
+
+// Les modes, sur la pilule de l'onglet actif : une seule pilule, qui glisse (ressort) d'un mode à l'autre.
+style railModes {
+    position: relative
+    display: flex
+    direction: column
+    align: center
+    gap: 6px
+    flex: none
+}
+
+style railPill {
+    position: absolute
+    top: 0
+    left: 0
+    width: 66px
+    height: 56px
+    box-sizing: border-box
+    radius: 14px
+    background: var(acc10)
+    border: 1px solid var(acc55)
+    shadow: var(halo-active)
+    pointer-events: none
+    animation: pillSlide 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+@keyframes pillSlide {
+    from { transform: translateY(var(pill-from)) }
+    to { transform: translateY(var(pill-to)) }
+}
+
+// L'icône d'une entrée et sa pastille chiffrée ; l'icône gonfle à 1,08 sous le pointeur.
+style railIconBox {
+    position: relative
+    display: flex
+    flex: none
+}
+
+style railBadge {
+    position: absolute
+    top: -6px
+    right: -9px
+    display: flex
+    align: center
+    justify: center
+    min-width: 16px
+    height: 16px
+    padding: 0 4px
+    box-sizing: border-box
+    radius: 999px
+    background: var(lime)
+    color: #152010
+    font-size: 10px
+    font-weight: 750
+    line-height: 1
+    shadow: 0 0 0 2px var(page)
+    animation: pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
 }
 
 style railIcon {
     width: 20px
     height: 20px
     flex: none
+    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    when in railButton:hover { transform: scale(1.08) }
     variant active { color: var(acc) }
+    @reduced-motion { transition: none }
 }
 
 style railSep {
@@ -159,13 +220,108 @@ style bar {
 style projectPill {
     display: flex
     align: center
-    gap: 10px
+    gap: 9px
     flex: none
     height: 38px
-    padding: 0 14px
+    padding: 0 10px 0 13px
     radius: 999px
     background: var(text7)
     border: 1px solid var(bd)
+    color: var(text)
+    font-family: var(font-ui)
+    cursor: pointer
+    transition: background 150ms ease
+    :hover { background: var(hover) }
+    :focus { outline: 2px solid var(acc) }
+    variant open {
+        background: var(hover)
+        border: 1px solid var(acc35)
+    }
+}
+
+style chevron {
+    display: flex
+    color: var(muted)
+    transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    variant open { transform: rotate(180deg) }
+    @reduced-motion { transition: none }
+}
+
+// Le menu de la pilule projet : opaque (Kassina, e-verre-galaxie), il s'ouvre avec le ressort.
+style menuVeil {
+    position: fixed
+    top: 0
+    right: 0
+    bottom: 0
+    left: 0
+    z-index: 4
+}
+
+style menu {
+    position: fixed
+    top: 54px
+    left: 96px
+    z-index: 5
+    display: flex
+    direction: column
+    gap: 2px
+    width: 240px
+    padding: 8px
+    radius: 16px
+    background: var(solid)
+    border: 1px solid var(bd2)
+    shadow: var(glass-shadow)
+    color: var(text)
+    font-family: var(font-ui)
+    animation: openIn 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style menuLabel {
+    margin: 6px 10px 4px
+    font-size: 10.5px
+    font-weight: 650
+    text-transform: uppercase
+    letter-spacing: 0.11em
+    color: var(muted)
+}
+
+style menuSep {
+    height: 1px
+    margin: 6px 4px
+    background: var(bd)
+}
+
+style menuItem {
+    display: flex
+    align: center
+    gap: 8px
+    min-height: 34px
+    padding: 0 10px
+    radius: 10px
+    border: none
+    background: none
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 13px
+    text-align: left
+    cursor: pointer
+    :hover { background: var(hover) }
+    :focus { outline: 2px solid var(acc) }
+    variant chosen { background: var(acc10) }
+}
+
+style menuCheck {
+    display: flex
+    width: 18px
+    color: var(acc)
+}
+
+style menuText { font-weight: 600 }
+
+style menuMono {
+    font-family: var(font-mono)
+    font-size: 12px
 }
 
 style projectName {
@@ -175,6 +331,9 @@ style projectName {
 }
 
 style branch {
+    display: flex
+    align: center
+    gap: 4px
     font-family: var(font-mono)
     font-size: 11.5px
     color: var(muted)
@@ -242,6 +401,10 @@ style title {
 
 style titleMode {
     font-weight: 700
+}
+
+style titlePage {
+    color: var(muted)
 }
 
 style search {
@@ -334,6 +497,79 @@ style kbd {
     to {
         opacity: 1
         transform: none
+    }
+}
+
+// Une fenêtre ou un menu s'ouvre : de 0,96 à 1, en fondu, le flou se dissipe.
+@keyframes openIn {
+    from {
+        opacity: 0
+        transform: scale(0.96)
+        filter: blur(6px)
+    }
+    to {
+        opacity: 1
+        transform: none
+        filter: none
+    }
+}
+
+// Un panneau ou une ligne entre : fondu montant de 8 px (décalé de 30 ms par élément, par animation-delay).
+@keyframes riseIn {
+    from {
+        opacity: 0
+        transform: translateY(8px)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+// Le mode change : fondu enchaîné et glissement de 12 px. Deux noms : changer de nom relance l'animation.
+@keyframes modeIn {
+    from {
+        opacity: 0
+        transform: translateX(12px)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+@keyframes modeInAgain {
+    from {
+        opacity: 0
+        transform: translateX(12px)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+// La rayure pixel défile : ses points avancent d'une période (8 px).
+@keyframes stripeFlow {
+    from { transform: translateX(-8px) }
+    to { transform: none }
+}
+
+// Le focus : l'anneau s'étend.
+@keyframes focusRing {
+    from { shadow: 0 0 0 0 var(acc55) }
+    to { shadow: 0 0 0 4px var(acc10) }
+}
+
+// L'éclat de Publier : chaque grain file vers l'extérieur et s'éteint.
+@keyframes grainOut {
+    from {
+        opacity: 1
+        transform: translateX(0) scale(1)
+    }
+    to {
+        opacity: 0
+        transform: translateX(34px) scale(0.3)
     }
 }
 
@@ -625,9 +861,20 @@ style btnMark {
 style stripe {
     flex: none
     width: 44px
-    height: 0
+    height: var(stripe-size)
     margin: 2px 8px 10px
-    border-top: var(stripe-size) dotted var(acc)
+    overflow: hidden
+    ::before {
+        content: ""
+        display: block
+        width: 60px
+        height: 0
+        border-top: var(stripe-size) dotted var(acc)
+        animation: stripeFlow 900ms linear infinite
+    }
+    @reduced-motion {
+        ::before { animation: none }
+    }
     variant tab {
         width: 22px
         margin: 2px 0 0
@@ -677,6 +924,9 @@ style stage {
     right: 324px
     bottom: 12px
     z-index: 2
+    animation: modeIn 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    variant alt { animation: modeInAgain 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    @reduced-motion { animation: none }
     display: flex
     align: center
     justify: center
@@ -731,11 +981,23 @@ style moduleItem {
     font-size: 14px
     text-align: left
     cursor: pointer
-    :hover { background: var(hover) }
-    :focus { outline: 2px solid var(acc) }
+    animation: riseIn 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    transition: background 150ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover {
+        background: var(hover)
+        transform: translateX(2px)
+    }
+    :focus {
+        outline: 2px solid var(acc)
+        animation: focusRing 300ms ease-out both
+    }
     variant active {
         background: var(acc11)
         border: 1px solid var(acc35)
+    }
+    @reduced-motion {
+        animation: none
+        transition: none
     }
 }
 
@@ -1304,4 +1566,35 @@ style boardRow {
     wrap: wrap
     align: center
     gap: 12px
+}
+
+// ---- L'éclat de Publier réussi : dix grains lime, chacun sur son bras. ----
+
+style burst {
+    position: absolute
+    top: 50%
+    left: 50%
+    width: 0
+    height: 0
+    pointer-events: none
+}
+
+style grainArm {
+    position: absolute
+    top: 0
+    left: 0
+    width: 0
+    height: 0
+}
+
+style grain {
+    position: absolute
+    top: -3px
+    left: 0
+    width: 6px
+    height: 6px
+    radius: 2px
+    background: var(lime)
+    animation: grainOut 700ms cubic-bezier(0.22, 1, 0.36, 1) both
+    @reduced-motion { display: none }
 }

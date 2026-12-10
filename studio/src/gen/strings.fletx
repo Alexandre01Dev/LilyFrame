@@ -341,6 +341,18 @@ export fun text(key: String): String {
     if (key == "cablage.lane.donnees") {
         return cablageLaneDonnees();
     }
+    if (key == "top.projectMenu") {
+        return topProjectMenu();
+    }
+    if (key == "top.projects") {
+        return topProjects();
+    }
+    if (key == "top.branches") {
+        return topBranches();
+    }
+    if (key == "page.Commandes") {
+        return pageCommandes();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -1440,6 +1452,51 @@ export fun cablageLaneDonnees(): String {
         return "Data";
     }
     return "Données";
+}
+
+/// rail.badge
+export fun railBadge(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (category("en", count) == "one") str(count) + " to see" else str(count) + " to see");
+    }
+    return (if (category("fr", count) == "one") str(count) + " à voir" else str(count) + " à voir");
+}
+
+/// top.projectMenu
+export fun topProjectMenu(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Switch project or branch";
+    }
+    return "Changer de projet ou de branche";
+}
+
+/// top.projects
+export fun topProjects(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Projects";
+    }
+    return "Projets";
+}
+
+/// top.branches
+export fun topBranches(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Branches";
+    }
+    return "Branches";
+}
+
+/// page.Commandes
+export fun pageCommandes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Orders";
+    }
+    return "Commandes";
 }
 
 /// kassina.title

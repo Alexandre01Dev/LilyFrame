@@ -114,5 +114,10 @@
     "cablage.lane.spec": "Spec",
     "cablage.lane.front": "Frontend",
     "cablage.lane.back": "Backend",
-    "cablage.lane.donnees": "Données"
+    "cablage.lane.donnees": "Données",
+    "rail.badge": "{count, plural, one {# à voir} other {# à voir}}",
+    "top.projectMenu": "Changer de projet ou de branche",
+    "top.projects": "Projets",
+    "top.branches": "Branches",
+    "page.Commandes": "Commandes"
 }

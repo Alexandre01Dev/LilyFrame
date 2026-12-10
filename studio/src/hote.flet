@@ -34,10 +34,44 @@ export fun newHote(deliver: fun(String, HostMessage): Int): Hote {
     return Hote(mode: [""], selection: [""], theme: ["dark"], locale: ["fr"], last: [""], heard: [""], deliver: deliver);
 }
 
-/// Les modes des modules, dans l'ordre des modules puis de leurs déclarations.
+/// La place d'un module dans le rail : `rail = 20` dans ses `[contributes]` ; 1000 quand il n'en déclare pas (il
+/// passe alors après les autres, dans l'ordre des modules).
+export fun railOrder(p: PluginInfo): Int {
+    List<String> values = extraList(p, "contributes.rail");
+    if (values.length == 0) {
+        return 1000;
+    }
+    Int out = 0;
+    String text = values[0];
+    for (i in 0..text.length) {
+        Int at = "0123456789".indexOf(text.substring(i, 1));
+        if (at >= 0) {
+            out = out * 10 + at;
+        }
+    }
+    return out;
+}
+
+/// Les modes des modules, dans l'ordre du rail (`railOrder`), puis des modules, puis de leurs déclarations.
 export fun modesOf(plugins: List<PluginInfo>): List<Mode> {
-    List<Mode> out = [];
+    // Le plus petit d'abord ; à égalité, l'ordre des modules (un tri stable par sélection).
+    List<PluginInfo> ranges = [];
+    List<Bool> pris = [];
     for (p in plugins) {
+        pris.add(false);
+    }
+    while (ranges.length < plugins.length) {
+        Int best = -1;
+        for (i in 0..plugins.length) {
+            if (!pris[i] && (best < 0 || railOrder(plugins[i]) < railOrder(plugins[best]))) {
+                best = i;
+            }
+        }
+        pris[best] = true;
+        ranges.add(plugins[best]);
+    }
+    List<Mode> out = [];
+    for (p in ranges) {
         for (m in p.modes) {
             out.add(Mode(id: m, module: p.id));
         }

@@ -6,6 +6,7 @@ runtime = "data"
 
 [contributes]
 modes = ["serveur"]
+rail = 50
 "data.connectors" = ["fichiers", "http"]
 exporters = ["web", "natif"]
 

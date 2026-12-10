@@ -6,6 +6,7 @@ runtime = "data"
 
 [contributes]
 modes = ["design"]
+rail = 30
 presets = ["atelier", "graphite", "carte"]
 
 [permissions]
