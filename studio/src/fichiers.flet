@@ -41,9 +41,9 @@ export fun origine(chemin: String): String {
             "}\n\n" +
             "export fun route(req: Request): Response {\n" +
             "    List<Order> lignes = select(req.query(\"filtre\"));\n" +
-            "    String csv = \"id,client,total,date\n\";\n" +
+            "    String csv = \"id,client,total,date\\n\";\n" +
             "    for (o in lignes) {\n" +
-            "        csv = csv + o.id + \",\" + o.client + \",\" + str(o.total) + \",\" + isoDate(o.date) + \"\n\";\n" +
+            "        csv = csv + o.id + \",\" + o.client + \",\" + str(o.total) + \",\" + isoDate(o.date) + \"\\n\";\n" +
             "    }\n" +
             "    return Response(status: 200, type: \"text/csv\", body: csv);\n" +
             "}\n";

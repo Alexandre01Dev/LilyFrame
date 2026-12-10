@@ -428,6 +428,144 @@ export fun text(key: String): String {
     if (key == "lib.about.accessibilite") {
         return libAboutAccessibilite();
     }
+    if (key == "side.layers") {
+        return sideLayers();
+    }
+    if (key == "side.layerSpec") {
+        return sideLayerSpec();
+    }
+    if (key == "side.layerFront") {
+        return sideLayerFront();
+    }
+    if (key == "side.layerBack") {
+        return sideLayerBack();
+    }
+    if (key == "side.layerData") {
+        return sideLayerData();
+    }
+    if (key == "side.layerAgents") {
+        return sideLayerAgents();
+    }
+    if (key == "side.bricks") {
+        return sideBricks();
+    }
+    if (key == "side.brickHint") {
+        return sideBrickHint();
+    }
+    if (key == "side.brickDrop") {
+        return sideBrickDrop();
+    }
+    if (key == "brick.payment") {
+        return brickPayment();
+    }
+    if (key == "brick.auth") {
+        return brickAuth();
+    }
+    if (key == "brick.export") {
+        return brickExport();
+    }
+    if (key == "side.files") {
+        return sideFiles();
+    }
+    if (key == "side.filesHint") {
+        return sideFilesHint();
+    }
+    if (key == "side.connectors") {
+        return sideConnectors();
+    }
+    if (key == "side.connected") {
+        return sideConnected();
+    }
+    if (key == "side.testMode") {
+        return sideTestMode();
+    }
+    if (key == "side.toConfigure") {
+        return sideToConfigure();
+    }
+    if (key == "side.migrations") {
+        return sideMigrations();
+    }
+    if (key == "side.pending") {
+        return sidePending();
+    }
+    if (key == "side.applied") {
+        return sideApplied();
+    }
+    if (key == "side.load") {
+        return sideLoad();
+    }
+    if (key == "side.memory") {
+        return sideMemory();
+    }
+    if (key == "side.requests") {
+        return sideRequests();
+    }
+    if (key == "side.backups") {
+        return sideBackups();
+    }
+    if (key == "side.lastBackup") {
+        return sideLastBackup();
+    }
+    if (key == "side.nextBackup") {
+        return sideNextBackup();
+    }
+    if (key == "state.working") {
+        return stateWorking();
+    }
+    if (key == "state.done") {
+        return stateDone();
+    }
+    if (key == "state.proposed") {
+        return stateProposed();
+    }
+    if (key == "spec.exportText") {
+        return specExportText();
+    }
+    if (key == "spec.exportCriterion") {
+        return specExportCriterion();
+    }
+    if (key == "inspector.criterion") {
+        return inspectorCriterion();
+    }
+    if (key == "inspector.agent") {
+        return inspectorAgent();
+    }
+    if (key == "inspector.agentFiles") {
+        return inspectorAgentFiles();
+    }
+    if (key == "inspector.pause") {
+        return inspectorPause();
+    }
+    if (key == "inspector.comment") {
+        return inspectorComment();
+    }
+    if (key == "inspector.tests") {
+        return inspectorTests();
+    }
+    if (key == "inspector.links") {
+        return inspectorLinks();
+    }
+    if (key == "inspector.openDesign") {
+        return inspectorOpenDesign();
+    }
+    if (key == "inspector.short") {
+        return inspectorShort();
+    }
+    if (key == "inspector.noneHint") {
+        return inspectorNoneHint();
+    }
+    if (key == "test.filtered") {
+        return testFiltered();
+    }
+    if (key == "test.header") {
+        return testHeader();
+    }
+    if (key == "test.empty") {
+        return testEmpty();
+    }
+    if (key == "test.running") {
+        return testRunning();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -1878,6 +2016,438 @@ export fun libAboutAccessibilite(): String {
         return "A visible focus, contrast kept, nothing forgotten.";
     }
     return "Un focus visible, des contrastes tenus, rien d'oublié.";
+}
+
+/// side.layers
+export fun sideLayers(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Visible layers";
+    }
+    return "Calques visibles";
+}
+
+/// side.layerSpec
+export fun sideLayerSpec(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina spec";
+    }
+    return "Spec Kassina";
+}
+
+/// side.layerFront
+export fun sideLayerFront(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Frontend";
+    }
+    return "Frontend";
+}
+
+/// side.layerBack
+export fun sideLayerBack(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Backend";
+    }
+    return "Backend";
+}
+
+/// side.layerData
+export fun sideLayerData(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Data";
+    }
+    return "Données";
+}
+
+/// side.layerAgents
+export fun sideLayerAgents(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Agents at work";
+    }
+    return "Agents en cours";
+}
+
+/// side.hideLayer
+export fun sideHideLayer(name: String): String {
+    String current = locale();
+    if (current == "en") {
+        return "Hide " + name;
+    }
+    return "Masquer " + name;
+}
+
+/// side.showLayer
+export fun sideShowLayer(name: String): String {
+    String current = locale();
+    if (current == "en") {
+        return "Show " + name;
+    }
+    return "Afficher " + name;
+}
+
+/// side.bricks
+export fun sideBricks(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Spec bricks";
+    }
+    return "Briques de spec";
+}
+
+/// side.brickHint
+export fun sideBrickHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Drag it onto the wiring";
+    }
+    return "Glisse-la sur le câblage";
+}
+
+/// side.brickDrop
+export fun sideBrickDrop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Drop a brick on the wiring: its spec, code and tests arrive together, as a proposal.";
+    }
+    return "Glisse une brique sur le câblage : sa spec, son code et ses tests arrivent ensemble, en proposition.";
+}
+
+/// brick.payment
+export fun brickPayment(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Payment";
+    }
+    return "Paiement";
+}
+
+/// brick.auth
+export fun brickAuth(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Authentication";
+    }
+    return "Authentification";
+}
+
+/// brick.export
+export fun brickExport(): String {
+    String current = locale();
+    if (current == "en") {
+        return "CSV export";
+    }
+    return "Export CSV";
+}
+
+/// side.files
+export fun sideFiles(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Files";
+    }
+    return "Fichiers";
+}
+
+/// side.filesHint
+export fun sideFilesHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Double-click a Wiring node to open its file here.";
+    }
+    return "Double-clique un nœud du Câblage pour ouvrir son fichier ici.";
+}
+
+/// side.connectors
+export fun sideConnectors(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Base connectors";
+    }
+    return "Connecteurs de base";
+}
+
+/// side.connected
+export fun sideConnected(): String {
+    String current = locale();
+    if (current == "en") {
+        return "connected";
+    }
+    return "connecté";
+}
+
+/// side.testMode
+export fun sideTestMode(): String {
+    String current = locale();
+    if (current == "en") {
+        return "test mode";
+    }
+    return "mode test";
+}
+
+/// side.toConfigure
+export fun sideToConfigure(): String {
+    String current = locale();
+    if (current == "en") {
+        return "to configure";
+    }
+    return "à configurer";
+}
+
+/// side.migrations
+export fun sideMigrations(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Migrations";
+    }
+    return "Migrations";
+}
+
+/// side.pending
+export fun sidePending(): String {
+    String current = locale();
+    if (current == "en") {
+        return "pending";
+    }
+    return "en attente";
+}
+
+/// side.applied
+export fun sideApplied(): String {
+    String current = locale();
+    if (current == "en") {
+        return "applied";
+    }
+    return "appliquée";
+}
+
+/// side.load
+export fun sideLoad(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Current load";
+    }
+    return "Charge actuelle";
+}
+
+/// side.memory
+export fun sideMemory(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Memory";
+    }
+    return "Mémoire";
+}
+
+/// side.requests
+export fun sideRequests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Requests";
+    }
+    return "Requêtes";
+}
+
+/// side.backups
+export fun sideBackups(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Backups";
+    }
+    return "Sauvegardes";
+}
+
+/// side.lastBackup
+export fun sideLastBackup(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Last backup";
+    }
+    return "Dernière sauvegarde";
+}
+
+/// side.nextBackup
+export fun sideNextBackup(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Next";
+    }
+    return "Prochaine";
+}
+
+/// state.working
+export fun stateWorking(): String {
+    String current = locale();
+    if (current == "en") {
+        return "In progress";
+    }
+    return "En cours";
+}
+
+/// state.done
+export fun stateDone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Done";
+    }
+    return "Fait";
+}
+
+/// state.proposed
+export fun stateProposed(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Proposed";
+    }
+    return "Proposé";
+}
+
+/// spec.exportText
+export fun specExportText(): String {
+    String current = locale();
+    if (current == "en") {
+        return "On the Orders page, an “Export” button downloads the visible orders as CSV, with the filters applied.";
+    }
+    return "Sur la page Commandes, un bouton « Exporter » télécharge en CSV les commandes visibles, avec les filtres appliqués.";
+}
+
+/// spec.exportCriterion
+export fun specExportCriterion(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The file holds exactly the rows shown, header included, and opens in a spreadsheet.";
+    }
+    return "Le fichier contient exactement les lignes affichées, en-tête compris, et s'ouvre dans un tableur.";
+}
+
+/// inspector.criterion
+export fun inspectorCriterion(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Criterion";
+    }
+    return "Critère";
+}
+
+/// inspector.agent
+export fun inspectorAgent(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Claude Code agent";
+    }
+    return "Agent Claude Code";
+}
+
+/// inspector.agentFiles
+export fun inspectorAgentFiles(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Writes in 2 files";
+    }
+    return "Écrit dans 2 fichiers";
+}
+
+/// inspector.pause
+export fun inspectorPause(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Pause";
+    }
+    return "Pause";
+}
+
+/// inspector.comment
+export fun inspectorComment(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Comment";
+    }
+    return "Commenter";
+}
+
+/// inspector.tests
+export fun inspectorTests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Linked tests";
+    }
+    return "Tests liés";
+}
+
+/// inspector.links
+export fun inspectorLinks(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Links";
+    }
+    return "Liens";
+}
+
+/// inspector.openDesign
+export fun inspectorOpenDesign(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open the page in Design";
+    }
+    return "Ouvrir la page dans Design";
+}
+
+/// inspector.short
+export fun inspectorShort(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Its full sheet comes with the project's Kassina spec.";
+    }
+    return "Sa fiche complète arrive avec la spec Kassina du projet.";
+}
+
+/// inspector.noneHint
+export fun inspectorNoneHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Pick a Wiring node to see its spec, agent, code and tests.";
+    }
+    return "Choisis un nœud du Câblage pour voir sa spec, son agent, son code et ses tests.";
+}
+
+/// test.filtered
+export fun testFiltered(): String {
+    String current = locale();
+    if (current == "en") {
+        return "exports the filtered orders";
+    }
+    return "exporte les commandes filtrées";
+}
+
+/// test.header
+export fun testHeader(): String {
+    String current = locale();
+    if (current == "en") {
+        return "writes the CSV header";
+    }
+    return "écrit l'en-tête CSV";
+}
+
+/// test.empty
+export fun testEmpty(): String {
+    String current = locale();
+    if (current == "en") {
+        return "empty list";
+    }
+    return "liste vide";
+}
+
+/// test.running
+export fun testRunning(): String {
+    String current = locale();
+    if (current == "en") {
+        return "running";
+    }
+    return "en cours";
 }
 
 /// kassina.title
