@@ -7,6 +7,9 @@
 - **maquette sur données de démo** : l'écran est construit et interactif, mais il montre `boutique-demo`, un
   catalogue ou une chaîne jouée ; rien n'est lu dans un projet de l'utilisateur ni écrit dans ses sources.
 
+Les tâches V4 à V6 peuvent continuer d'avancer sur la branche `studio-next` : ce tableau ne compte que ce qui est
+fusionné dans main. Ce qui y avance est relevé au fil de ses fusions.
+
 | Tâche | État | Commits (main) | Ce qui est là | Ce qui manque |
 |---|---|---|---|---|
 | Modules dans les modes | fait, réel | 81dba02c | L'hôte branche un composant par module (`brancher`, `viewModule`) et écoute ses messages (`depuisModule` / `receive`). | Kassina : D1, D2. |
