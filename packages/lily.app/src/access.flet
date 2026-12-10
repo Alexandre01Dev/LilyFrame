@@ -1,0 +1,155 @@
+/// lily.app.access — who may see what: roles, and rules built from roles and Froglet predicates.
+///
+/// A [`Rule`] is a value: [`role`]`("admin")`, [`check`]`(isOwner)` (a function of the [`Access`] being asked), and
+/// their combinations [`allOf`], [`anyOf`], [`not`]. An app file writes `requires admin && isOwner(project)`; the
+/// generator turns it into `allOf(role("admin"), check(isOwnerOfProject))`, so that a role or a predicate that does not
+/// exist is a compile error. [`Rule.allows`] answers for one [`Access`]: the roles of the person, and the object the
+/// question is about (a project, a document), as an id the predicates read.
+///
+/// ```froglet
+/// import lily.app.access.{Access, Rule, role, check, allOf};
+///
+/// fun ownsIt(access: Access): Bool {
+///     return access.subject == access.user;
+/// }
+///
+/// Rule billing = allOf(role("admin"), check(ownsIt));
+/// print(billing.allows(Access.of("pipa", ["admin"], "pipa")));   // true
+/// ```
+
+/// What a rule is asked about: the person, their roles, and the object of the question ("" when none).
+export class Access {
+    var user: String = "";
+    var roles: List<String> = [];
+    var subject: String = "";
+
+    static fun of(user: String, roles: List<String>, subject: String = ""): Access {
+        var access = Access();
+        access.user = user;
+        access.roles = roles;
+        access.subject = subject;
+        return access;
+    }
+
+    /// The same person and roles, asked about another object.
+    fun about(subject: String): Access {
+        return Access.of(this.user, this.roles, subject);
+    }
+
+    fun hasRole(name: String): Bool {
+        return this.roles.contains(name);
+    }
+}
+
+/// 0 always, 1 a role, 2 a predicate, 3 all of, 4 any of, 5 not.
+export class Rule {
+    var kind: Int = 0;
+    var name: String = "";
+    var predicate: fun(Access): Bool;
+    var parts: List<Rule> = [];
+
+    init(kind: Int, predicate: fun(Access): Bool) {
+        this.kind = kind;
+        this.predicate = predicate;
+    }
+
+    /// Whether `access` passes the rule.
+    fun allows(access: Access): Bool {
+        if (this.kind == 1) {
+            return access.hasRole(this.name);
+        }
+        if (this.kind == 2) {
+            return this.predicate(access);
+        }
+        if (this.kind == 3) {
+            for (part in this.parts) {
+                if (!part.allows(access)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (this.kind == 4) {
+            for (part in this.parts) {
+                if (part.allows(access)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (this.kind == 5) {
+            return !this.parts[0].allows(access);
+        }
+        return true;
+    }
+
+    /// The rule as an app file writes it: `admin && isOwner`, `!(guest || banned)`.
+    fun describe(): String {
+        if (this.kind == 1) {
+            return this.name;
+        }
+        if (this.kind == 2) {
+            return this.name + "()";
+        }
+        if (this.kind == 3 || this.kind == 4) {
+            String joiner = if (this.kind == 3) " && " else " || ";
+            String out = "";
+            for (i in 0..this.parts.length) {
+                Rule part = this.parts[i];
+                String text = part.describe();
+                Bool wrap = (part.kind == 3 || part.kind == 4) && part.kind != this.kind;
+                out = out + (if (i > 0) joiner else "") + (if (wrap) "(" + text + ")" else text);
+            }
+            return out;
+        }
+        if (this.kind == 5) {
+            Rule inner = this.parts[0];
+            Bool simple = inner.kind == 1 || inner.kind == 2;
+            return "!" + (if (simple) inner.describe() else "(" + inner.describe() + ")");
+        }
+        return "everyone";
+    }
+}
+
+fun always(access: Access): Bool {
+    return true;
+}
+
+/// The rule everyone passes (a section with no `requires`).
+export fun everyone(): Rule {
+    return Rule(0, always);
+}
+
+/// Passes the people who have the role.
+export fun role(name: String): Rule {
+    var rule = Rule(1, always);
+    rule.name = name;
+    return rule;
+}
+
+/// Passes when the predicate says so; `name` is how [`Rule.describe`] shows it.
+export fun check(predicate: fun(Access): Bool, name: String = "check"): Rule {
+    var rule = Rule(2, predicate);
+    rule.name = name;
+    return rule;
+}
+
+export fun allOf(a: Rule, b: Rule): Rule {
+    var rule = Rule(3, always);
+    rule.parts.add(a);
+    rule.parts.add(b);
+    return rule;
+}
+
+export fun anyOf(a: Rule, b: Rule): Rule {
+    var rule = Rule(4, always);
+    rule.parts.add(a);
+    rule.parts.add(b);
+    return rule;
+}
+
+export fun not(inner: Rule): Rule {
+    var rule = Rule(5, always);
+    rule.parts.add(inner);
+    return rule;
+}

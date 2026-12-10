@@ -1,0 +1,9 @@
+// lily.app: the app model of LilyFrame — one workspace, windows stacked above it (sheet, dialog, drawer, palette),
+// addresses, permissions; the `lily` generator turns an app file (`use lily.app;`) into typed Froglet.
+project lily.app {
+    version     = "0.1.0"
+    froglet     = "0.1"
+    description = "LilyFrame's app model: workspace, overlay stack, addresses, permissions, themes, i18n, UX lints"
+    include std
+    sources = "src"
+}
