@@ -410,6 +410,7 @@ fn read_scrollbar(s: &mut Reader) -> Option<ScrollbarStyle> {
         2 => ScrollbarKind::Windows10,
         3 => ScrollbarKind::MacOS,
         4 => ScrollbarKind::Linux,
+        5 => ScrollbarKind::Fluent,
         _ => ScrollbarKind::Custom,
     };
     let mut f = [0f32; 11];

@@ -13,6 +13,8 @@ pub enum ScrollbarKind {
     MacOS,
     Linux,
     Custom,
+    /// Windows 11's thin overlay bar (`ScrollbarStyle::fluent`), LilyFrame's own on Windows.
+    Fluent,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,9 +169,12 @@ impl ScrollbarStyle {
     /// and Chromium's overlay colour scheme do (`ScrollableArea::RecalculateOverlayScrollbarColorScheme`: the
     /// background's lightness at most a half, light bars). A look a page or its user coloured keeps its colours.
     pub fn follows_background(&self) -> bool {
-        let stock = Self::macos();
-        self.kind == ScrollbarKind::MacOS
-            && (self.thumb, self.thumb_hover, self.thumb_active, self.track_hover, self.track_line)
+        let stock = match self.kind {
+            ScrollbarKind::MacOS => Self::macos(),
+            ScrollbarKind::Fluent => Self::fluent(),
+            _ => return false,
+        };
+        (self.thumb, self.thumb_hover, self.thumb_active, self.track_hover, self.track_line)
                 == (stock.thumb, stock.thumb_hover, stock.thumb_active, stock.track_hover, stock.track_line)
     }
 
@@ -231,7 +236,9 @@ impl ScrollbarStyle {
                 look.arrow_glyph = (self.arrow_glyph * k).round();
                 look.arrow_shape = self.arrow_shape.as_ref().map(|shape| shape.iter().map(|v| v * k).collect());
             } else {
-                (look.width, look.thumb_width, look.thumb_hover_width) = (11.0, 5.0, 8.0);
+                // (An overlay bar thinner already, Windows' Fluent one, stays as thin.)
+                (look.width, look.thumb_width, look.thumb_hover_width) =
+                    (self.width.min(11.0), self.thumb_width.min(5.0), self.thumb_hover_width.min(8.0));
             }
         }
         if let Some(thumb) = spec.thumb {
@@ -245,6 +252,31 @@ impl ScrollbarStyle {
             }
         }
         look
+    }
+
+    /// Windows 11's thin overlay bar, as Edge draws its Fluent overlay scrollbars: no room taken beside the content, a
+    /// 3 px pill along the edge while the page moves, 8 px with a light track under it while the pointer is over it, no
+    /// arrows, gone a second after the last move (a quarter of a second fading). Its colours follow what is behind it
+    /// (light on a dark page), as the macOS look's do. LilyFrame's own bar on Windows (`platform`): a page's
+    /// `scrollbar-width`, `scrollbar-color` and `::-webkit-scrollbar` style it as they style the others (`styled`).
+    pub fn fluent() -> Self {
+        Self {
+            gutter: 0.0,
+            width: 12.0,
+            thumb_width: 3.0,
+            thumb_hover_width: 8.0,
+            thumb_radius: -1.0,
+            centered: false,
+            edge_inset: 2.0,
+            min_thumb: 18.0,
+            track_hover: 0xF9F9F9E6,
+            track_line: 0x0000000F,
+            thumb: 0x00000066,
+            thumb_hover: 0x0000008C,
+            thumb_active: 0x000000A6,
+            hide_after: 1.0,
+            ..Self::base(ScrollbarKind::Fluent)
+        }
     }
 
     pub fn linux() -> Self {
@@ -311,7 +343,9 @@ impl ScrollbarStyle {
         }
     }
 
-    /// The bar of the system this runs on: macOS's and Linux's looks there, Windows 11's on other desktops; none on a
+    /// The bar of the system this runs on: macOS's and Linux's looks there, Windows 11's thin overlay one (`fluent`, no
+    /// more Windows' classic bar with its arrows in a LilyFrame page: `windows11` is Edge's, which a page asks for by
+    /// name, and the WPT runner compares with) on other desktops; none on a
     /// phone (Android, iOS), where a page that wants one says so in its code (`<meta name="scrollbar">`,
     /// `app_window::scrollbar_of`): `mobile`, or a desktop look.
     pub fn platform() -> Self {
@@ -322,7 +356,7 @@ impl ScrollbarStyle {
         } else if cfg!(target_os = "linux") {
             Self::linux()
         } else {
-            Self::windows11()
+            Self::fluent()
         }
     }
 
@@ -334,6 +368,7 @@ impl ScrollbarStyle {
             "macos" | "mac" => Self::macos(),
             "linux" | "gnome" => Self::linux(),
             "custom" => Self::custom(),
+            "fluent" | "thin" | "overlay" => Self::fluent(),
             "mobile" => Self::mobile(),
             "none" | "hidden" => Self::hidden(),
             "platform" | "auto" => Self::platform(),
@@ -385,6 +420,14 @@ pub trait Textures {
 
 impl Scrollbar {
     pub fn new(style: ScrollbarStyle) -> Self {
+        // Windows' Fluent overlay bar is not shown as a page opens (Edge shows it once the page moves or the pointer
+        // comes near): opened as if it had faded already. macOS's flashes, as AppKit's does.
+        let now = Instant::now();
+        let active = if style.kind == ScrollbarKind::Fluent {
+            now.checked_sub(std::time::Duration::from_secs_f64(style.hide_after + 0.25)).unwrap_or(now)
+        } else {
+            now
+        };
         Self {
             style,
             hot: false,
@@ -393,7 +436,7 @@ impl Scrollbar {
             over_arrow: 0,
             pressed_arrow: 0,
             horizontal: false,
-            active: Instant::now(),
+            active,
         }
     }
 

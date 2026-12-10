@@ -120,7 +120,8 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
 
     // The host's own path.
     let mut live = LiveSite::open(&root, page, VIEWPORT, VIEWPORT)?;
-    live.set_gutters(&lilyframe_host::scrollbar::ScrollbarStyle::platform());
+    // (Edge's bar, which the expectations were measured with: not LilyFrame's own overlay one.)
+    live.set_gutters(&lilyframe_host::scrollbar::ScrollbarStyle::windows11());
     let bundle = live.compile()?;
     lap("compiled by the host");
     let node_of: HashMap<i32, i32> = bundle.dom.as_ref().map(|d| d.map.iter().copied().collect()).unwrap_or_default();
