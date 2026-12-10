@@ -280,6 +280,10 @@ pub struct Computed {
     pub background_sizes: Option<Vec<String>>,
     pub background_positions: Option<Vec<String>>,
     pub background_repeats: Option<Vec<String>>,
+    /// Every background layer's origin and clip box (border-box, padding-box, content-box, text; the first on top), as the
+    /// shorthand or the longhands give them; None: padding-box and border-box for every layer.
+    pub background_origins: Option<Vec<String>>,
+    pub background_clips: Option<Vec<String>>,
     /// background-clip's bottom layer (None: border-box).
     pub background_clip: Option<String>,
     pub appearance: String,
@@ -498,6 +502,8 @@ impl Computed {
             background_sizes: None,
             background_positions: None,
             background_repeats: None,
+            background_origins: None,
+            background_clips: None,
             background_clip: None,
             appearance: "none".into(),
             outline_style: "none".into(),

@@ -41,6 +41,17 @@ fn a_custom_property_in_a_presentation_attribute_takes_its_value() {
 }
 
 #[test]
+fn a_stroke_width_the_page_computes_reaches_the_svg_as_a_length() {
+    // Tadpole's wires zoomed out: `min(calc(1.5px * var(--inv, 1)), 8px)`, which the SVG engine does not read (it drew
+    // them a pixel wide, faint).
+    let markup = markup(
+        "<!DOCTYPE html><html><head><style>.g path { stroke-width: min(calc(1.5px * var(--inv, 1)), 8px) }</style></head>\
+         <body><div class=\"g\" style=\"--inv: 4\"><svg width=\"40\" height=\"20\"><path d=\"M0,10 L40,10\" stroke=\"red\"/></svg></div></body></html>",
+    );
+    assert!(markup.contains("stroke-width:6px"), "{markup}");
+}
+
+#[test]
 fn an_svg_whose_overflow_the_page_makes_visible_says_so_on_its_root() {
     // Tadpole's graph: its wires in an svg of 1×1 px, `overflow: visible`, drawn past its box (svg.css hides it otherwise).
     let page = |css: &str| {

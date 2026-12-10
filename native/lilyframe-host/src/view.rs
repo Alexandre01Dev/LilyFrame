@@ -163,6 +163,10 @@ pub trait Host: Textures {
     fn svg_overflow(&self, _address: &str, _width: f32, _height: f32) -> Option<[f64; 4]> {
         None
     }
+    /// Whether an SVG has no view box (`Images::svg_without_view_box`): an area of it can be drawn alone.
+    fn svg_without_view_box(&self, _address: &str) -> bool {
+        false
+    }
     fn clipboard_set(&mut self, text: &str);
     fn clipboard_get(&mut self) -> Option<String>;
     /// The picture of an iframe's page when the host shows that iframe itself (the web view module; later a nested view
@@ -3262,7 +3266,18 @@ impl View {
             // Chromium).
             let marker = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.name.as_deref() == Some("::marker")));
             if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 && !marker {
+                let raw = rect;
                 rect = snap(rect, scale);
+                // A box with a picture shrunk under half a pixel by a scale keeps its size: snapped to nothing, its picture
+                // went with it (Tadpole's wires, an svg of 1×1 px whose overflow is visible, vanished below a 50 % zoom).
+                if c.kind == core::PAINT_FILL
+                    && (rect.w <= 0.0 || rect.h <= 0.0)
+                    && raw.w > 0.0
+                    && raw.h > 0.0
+                    && owner.is_some_and(|n| self.page.nodes[n].image.is_some())
+                {
+                    rect = Rect::new(rect.x, rect.y, raw.w, raw.h);
+                }
             }
             let fixed_here = sideways != 0.0
                 && owner.is_none_or(|n| n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
@@ -3848,11 +3863,31 @@ impl View {
             // at them (a mask layer, `push_rounded_clip`), and so is a picture whose corners differ (one rounds itself
             // alike). Not the canvas's background, painted over the whole window.
             let canvas = self.page.nodes[self.page.root()].children.first() == Some(&n);
+            // Layers with boxes of their own (BACKGROUND_BOXES): each from its origin box, cut at its clip box with its
+            // corners (a gradient border: a padding-box layer over a border-box one).
+            let boxed = !canvas
+                && self.page.nodes[n].background.as_deref().is_some_and(|b| b.layers().len() == self.page.nodes[n].background_boxes.len());
+            if boxed {
+                let (fill, fill_radii, fill_oval) = (rect, radii, oval);
+                let rounded = fill_radii.iter().any(|&r| r > 0.0);
+                let layered = if rounded {
+                    let at = if list.has_matrix() { fill } else { snap(fill, scale) };
+                    match fill_oval {
+                        Some((rx, ry)) => list.push_rounded_clip_xy(at, rx, ry, scale),
+                        None => list.push_rounded_clip(at, fill_radii, scale),
+                    }
+                } else {
+                    list.push_clip(fill);
+                    false
+                };
+                self.paint_boxed_layers(host, list, n, rect, radii, oval, scale);
+                list.pop_rounded_clip(layered);
+            }
             let alike = fill_oval.is_none() && fill_radii.iter().all(|&r| r == fill_radii[0]);
             let rounded = !canvas
                 && fill_radii.iter().any(|&r| r > 0.0)
                 && (self.page.nodes[n].background.is_some() || !alike);
-            let layered = match (clipped.is_some(), rounded) {
+            let layered = if boxed { false } else { match (clipped.is_some(), rounded) {
                 (_, true) => {
                     let at = if list.has_matrix() { fill } else { snap(fill, scale) };
                     match fill_oval {
@@ -3865,9 +3900,14 @@ impl View {
                     false
                 }
                 _ => false,
-            };
-            self.paint_images(host, list, n, rect, fill_radii[0], scale);
-            if clipped.is_some() || rounded {
+            } };
+            if !boxed {
+                self.paint_images(host, list, n, rect, fill_radii[0], scale, true);
+            } else if self.page.nodes[n].image.is_some() {
+                // (Its picture, over them.)
+                self.paint_images(host, list, n, rect, fill_radii[0], scale, false);
+            }
+            if !boxed && (clipped.is_some() || rounded) {
                 list.pop_rounded_clip(layered);
             }
         }
@@ -4053,9 +4093,18 @@ impl View {
     // A background's box inside the border box (background-clip: padding-box, content-box), and by how much its corners
     // shrink: its border, its padding too where it is in pixels (a percentage of padding is left in it).
     fn clip_background(&self, n: usize, rect: Rect) -> (Rect, [f32; 4]) {
+        self.background_box(n, rect, self.page.nodes[n].background_clip)
+    }
+
+    /// One of its boxes, from its border box `rect`: its border box (0, and 3: text), padding box (1) or content box (2),
+    /// and the insets from its border box.
+    fn background_box(&self, n: usize, rect: Rect, which: u8) -> (Rect, [f32; 4]) {
         let node = &self.page.nodes[n];
+        if !matches!(which, 1 | 2) {
+            return (rect, [0.0; 4]);
+        }
         let [mut left, mut top, mut right, mut bottom] = node.style.border();
-        if node.background_clip == 2 {
+        if which == 2 {
             let px = |l: crate::style::Length| if let crate::style::Length::Points(p) = l { p } else { 0.0 };
             let p = node.style.padding();
             (left, top, right, bottom) = (left + px(p[0]), top + px(p[1]), right + px(p[2]), bottom + px(p[3]));
@@ -4221,10 +4270,49 @@ impl View {
         (less(w, sx), less(h, sy))
     }
 
-    fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
+    /// Its background layers that have boxes of their own (`background_boxes`), the lowest first: each from its origin
+    /// box, cut at its clip box, its corners the border box's less the insets beside them (CSS Backgrounds 3 §5.2).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_boxed_layers(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, radii: Corners, oval: Option<(Corners, Corners)>, scale: f32) {
+        let Some(background) = self.page.nodes[n].background.as_deref() else { return };
+        let layers: Vec<crate::page::Image> = background.layers().into_iter().map(|l| crate::page::Image { under: None, ..l.clone() }).collect();
+        let boxes = self.page.nodes[n].background_boxes.clone();
+        let (tile_width, tile_height) =
+            lilyframe_compiler::gradient::raster_tiles(round(self.bounds.w * scale) as i32, round(self.bounds.h * scale) as i32);
+        let placement = Placement { x: -self.bounds.x, y: -self.bounds.y - self.shift(Some(n)), tile_width, tile_height };
+        let count = layers.len();
+        for (i, mut layer) in layers.into_iter().enumerate() {
+            // (The boxes list the top layer first.)
+            let [origin, clip] = boxes[count - 1 - i];
+            layer.origin = origin;
+            let (at, [left, top, right, bottom]) = self.background_box(n, rect, clip);
+            let less = |r: f32, a: f32, b: f32| (r - a.max(b)).max(0.0);
+            let corners = [less(radii[0], left, top), less(radii[1], right, top), less(radii[2], right, bottom), less(radii[3], left, bottom)];
+            let layered = if at == rect {
+                false
+            } else if let Some((rx, ry)) = oval {
+                let (beside, above) = ([left, right, right, left], [top, top, bottom, bottom]);
+                let rx: Corners = std::array::from_fn(|c| (rx[c] - beside[c]).max(0.0));
+                let ry: Corners = std::array::from_fn(|c| (ry[c] - above[c]).max(0.0));
+                list.push_rounded_clip_xy(if list.has_matrix() { at } else { snap(at, scale) }, rx, ry, scale)
+            } else if corners.iter().any(|&r| r > 0.0) {
+                list.push_rounded_clip(if list.has_matrix() { at } else { snap(at, scale) }, corners, scale)
+            } else {
+                list.push_clip(at);
+                false
+            };
+            self.paint_image_list(host, list, n, vec![layer], rect, corners[0], scale, false, Some(placement), None);
+            if at != rect {
+                list.pop_rounded_clip(layered);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32, backgrounds: bool) {
         // Its background layers, the lowest first (`Image::under`), then its picture.
         let mut images: Vec<crate::page::Image> = Vec::new();
-        if let Some(background) = self.page.nodes[n].background.as_deref() {
+        if backgrounds && let Some(background) = self.page.nodes[n].background.as_deref() {
             images.extend(background.layers().into_iter().map(|l| crate::page::Image { under: None, ..l.clone() }));
         }
         if let Some(picture) = self.page.nodes[n].image.as_deref() {
@@ -4275,7 +4363,11 @@ impl View {
             }
             let parent = self.page.nodes[n].parent.unwrap_or(n);
             let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
-            let area = paint::inset(border, &self.page.nodes[n].style, width, !image.is_background);
+            let area = match (image.is_background, image.origin) {
+                (true, 0) => border,
+                (true, 2) => paint::inset(border, &self.page.nodes[n].style, width, true),
+                (background, _) => paint::inset(border, &self.page.nodes[n].style, width, !background),
+            };
             let mut clip = if image.is_background { canvas.unwrap_or(border) } else { area };
             let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
             if area.w <= 0.0 || area.h <= 0.0 {
@@ -4377,6 +4469,10 @@ impl View {
                 // (Tadpole's graph, scaled by its zoom, drew its wires at full size and cut).
                 let (cw, ch) = self.laid_out_size(n, w, h);
                 let mut at_size = format!("{}|{pw}x{ph}|{cw}x{ch}", image.address);
+                // Where its user space's origin is painted, and how many pixels of the page a user unit covers.
+                let (ox, oy, kx, ky) = (x, y, w / cw, h / ch);
+                // The part of its user space it draws: its box, or with its overflow visible what it draws past it.
+                let mut drawn = [0.0, 0.0, f64::from(cw), f64::from(ch)];
                 // An inline svg whose overflow is visible (the compiler writes it on its root): what it draws past its box
                 // drawn too, its raster covering that area and not cut at the box (Tadpole's graph draws its wires in an
                 // svg of 1×1 px). Its ancestors' clips still cut it.
@@ -4386,13 +4482,47 @@ impl View {
                     && !repeat_y
                     && let Some(a) = host.svg_overflow(&image.address, cw, ch)
                 {
-                    let (kx, ky) = (w / cw, h / ch);
+                    drawn = a;
                     let (ax, ay) = (x + a[0] as f32 * kx, y + a[1] as f32 * ky);
                     let (aw, ah) = ((a[2] - a[0]) as f32 * kx, (a[3] - a[1]) as f32 * ky);
                     let (apw, aph) = (round(aw * density).max(1.0) as u32, round(ah * density).max(1.0) as u32);
                     let past = format!("{}|{apw}x{aph}|{cw}x{ch}|@{},{},{},{}", image.address, a[0], a[1], a[2], a[3]);
                     if apw <= 8192 && aph <= 8192 && host.has_image(&past) {
                         at_size = past;
+                        (x, y, w, h) = (ax, ay, aw, ah);
+                        (start_x, start_y, end_x, end_y) = (ax, ay, ax + aw, ay + ah);
+                        clip = Rect::new(ax, ay, aw, ah);
+                    }
+                }
+                // Too large for one texture (8192 px a side, Direct3D 11 at feature level 10's; Tadpole's Files view draws
+                // its call lines in one svg of 1012×11409 px, which was not drawn at all): only what of it is in the
+                // window, an area of its user space on a grid of 512 units (a pan draws it again only past a step).
+                const LARGEST: f32 = 8192.0;
+                const STEP: f64 = 512.0;
+                let (full_w, full_h) = ((drawn[2] - drawn[0]) as f32 * kx * density, (drawn[3] - drawn[1]) as f32 * ky * density);
+                if (full_w > LARGEST || full_h > LARGEST)
+                    && !image.is_background
+                    && !mask
+                    && !repeat_x
+                    && !repeat_y
+                    && !list.has_matrix()
+                    && kx > 0.0
+                    && ky > 0.0
+                    && host.svg_without_view_box(&image.address)
+                {
+                    let view = self.bounds;
+                    let unit = |p: f32, o: f32, k: f32| f64::from((p - o) / k);
+                    let a = [
+                        drawn[0].max((unit(view.x, ox, kx) / STEP).floor() * STEP - STEP),
+                        drawn[1].max((unit(view.y, oy, ky) / STEP).floor() * STEP - STEP),
+                        drawn[2].min((unit(view.x + view.w, ox, kx) / STEP).ceil() * STEP + STEP),
+                        drawn[3].min((unit(view.y + view.h, oy, ky) / STEP).ceil() * STEP + STEP),
+                    ];
+                    let (ax, ay) = (ox + a[0] as f32 * kx, oy + a[1] as f32 * ky);
+                    let (aw, ah) = ((a[2] - a[0]) as f32 * kx, (a[3] - a[1]) as f32 * ky);
+                    let (apw, aph) = (round(aw * density).max(1.0) as u32, round(ah * density).max(1.0) as u32);
+                    let part = format!("{}|{apw}x{aph}|{cw}x{ch}|@{},{},{},{}", image.address, a[0], a[1], a[2], a[3]);                    if a[2] > a[0] && a[3] > a[1] && (apw as f32) <= LARGEST && (aph as f32) <= LARGEST && host.has_image(&part) {
+                        at_size = part;
                         (x, y, w, h) = (ax, ay, aw, ah);
                         (start_x, start_y, end_x, end_y) = (ax, ay, ax + aw, ay + ah);
                         clip = Rect::new(ax, ay, aw, ah);

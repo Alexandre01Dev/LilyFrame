@@ -449,6 +449,10 @@ pub struct Image {
     pub position: String,
     pub repeat: String,
     pub alpha: f64,
+    /// A background layer's origin and clip box (BACKGROUND_CLIP_*: its padding box and its border box unless
+    /// background-origin or background-clip say otherwise; written apart, BACKGROUND_BOXES).
+    pub origin: u8,
+    pub clip: u8,
     /// The background layer under this one (CSS Backgrounds 3 §2.2: the first listed is on top), and so on down.
     pub under: Option<Box<Image>>,
 }
@@ -462,6 +466,8 @@ impl Image {
             position: "0% 0%".into(),
             repeat: "repeat".into(),
             alpha: 1.0,
+            origin: BACKGROUND_CLIP_PADDING_BOX,
+            clip: BACKGROUND_CLIP_BORDER_BOX,
             under: None,
         }
     }

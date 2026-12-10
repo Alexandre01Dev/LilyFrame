@@ -960,6 +960,12 @@ pub fn is_svg(svg: &str) -> bool {
     load(svg).is_some()
 }
 
+/// Whether an svg has no view box: drawn in a box, a user unit is a CSS pixel of it (`render_area` then takes an area
+/// of that box in CSS pixels).
+pub fn has_no_view_box(svg: &str) -> bool {
+    load(svg).is_some_and(|root| view_box(&root).is_none())
+}
+
 /// Whether a text is an SVG document (its first element, past a prolog, is `svg`).
 pub fn is_svg_text(text: &str) -> bool {
     let head: String = text.chars().take(1024).collect::<String>().trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_lowercase();

@@ -337,7 +337,9 @@ impl Compilation {
             let mut parts: Vec<String> = Vec::new();
             for property in SVG_PAGE_PROPERTIES {
                 if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
-                    parts.push(format!("{property}:{}", replace_current_color(&resolved(d.declaration.value.trim(), &custom), &color)));
+                    // Its math evaluated (`min(calc(1.5px * 4), 8px)`: 6px), which the SVG engine does not read.
+                    let value = crate::values::resolve_math(&resolved(d.declaration.value.trim(), &custom));
+                    parts.push(format!("{property}:{}", replace_current_color(&value, &color)));
                 }
             }
             if !parts.is_empty() {
@@ -738,6 +740,14 @@ impl Compilation {
             layer.size = pick(&c.background_sizes, &c.background_size);
             layer.position = pick(&c.background_positions, &c.background_position);
             layer.repeat = pick(&c.background_repeats, &c.background_repeat);
+            let boxed = |b: String| match b.as_str() {
+                "border-box" => crate::node::BACKGROUND_CLIP_BORDER_BOX,
+                "content-box" => crate::node::BACKGROUND_CLIP_CONTENT_BOX,
+                "text" => crate::node::BACKGROUND_CLIP_TEXT,
+                _ => crate::node::BACKGROUND_CLIP_PADDING_BOX,
+            };
+            layer.origin = boxed(pick(&c.background_origins, &"padding-box".to_string()));
+            layer.clip = boxed(pick(&c.background_clips, &c.background_clip.clone().unwrap_or_else(|| "border-box".into())));
             layer.alpha = if c.visible { c.group_opacity() } else { 0.0 };
             layer.under = below.take().map(Box::new);
             below = Some(layer);

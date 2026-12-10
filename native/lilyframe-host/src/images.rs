@@ -238,6 +238,8 @@ pub struct ImageStore {
     svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
     /// What an inline svg whose overflow is visible draws past its box, by `address|WxH` (`svg_overflow`).
     svg_overflows: RefCell<HashMap<String, Option<[f64; 4]>>>,
+    /// Whether an SVG image has no view box, by address (`svg_without_view_box`).
+    svg_plain: RefCell<HashMap<String, bool>>,
     /// The folder an SVG image named by its address is read from (`set_root`: the site's, or the bundle's): none, no
     /// file is read.
     root: Option<String>,
@@ -359,6 +361,7 @@ impl ImageStore {
             texture_bytes: 0,
             svg_texts: RefCell::new(HashMap::new()),
             svg_overflows: RefCell::new(HashMap::new()),
+            svg_plain: RefCell::new(HashMap::new()),
             root: None,
             rendering: HashMap::new(),
             settling: HashMap::new(),
@@ -437,6 +440,22 @@ impl ImageStore {
         self.root = root.and_then(crate::files::site_root);
         self.svg_texts.borrow_mut().clear();
         self.svg_overflows.borrow_mut().clear();
+        self.svg_plain.borrow_mut().clear();
+    }
+
+    /// Whether the svg at `address` has no view box (a user unit a CSS pixel of the box it fills: an area of it can be
+    /// drawn alone, `render_area`). Kept by address.
+    pub fn svg_without_view_box(&self, address: &str) -> bool {
+        if let Some(&known) = self.svg_plain.borrow().get(address) {
+            return known;
+        }
+        let plain = self.svg_of(address).is_some_and(|(text, _)| crate::svg::has_no_view_box(&text));
+        let mut all = self.svg_plain.borrow_mut();
+        if all.len() >= 4096 {
+            all.clear();
+        }
+        all.insert(address.to_owned(), plain);
+        plain
     }
 
     /// What the svg at `address`, filling a box of `width`×`height` CSS pixels, draws past that box when its overflow is
