@@ -365,6 +365,17 @@ fun Window(stack: Stack, views: Views, key: String): Node {
     String kind = kindName(overlay.kind);
     String title = views.text(overlay.titleKey);
     Map<String, String> place = {"z-index": str(depth * 2 + 3)};
+    if (overlay.kind == OverlayKind.Sheet && overlay.sections.length == 0) {
+        return <section class={views.style("window", false, kind)} style={place} id={windowId(name)} role="dialog"
+            aria-modal="true" aria-label={title}>
+            <div class={views.style("windowHead", false, "")}>
+                <h2 class={views.style("windowTitle", false, "")}>{title}</h2>
+                <button class={views.style("button", false, "ghost")} aria-label={views.text("lily.close")}
+                    onClick={fun(e: Event) { close(stack, ""); }}>✕</button>
+            </div>
+            <div class={views.style("sheetContent", false, "")} role="region">{views.content(name)}</div>
+        </section>;
+    }
     if (overlay.kind == OverlayKind.Sheet) {
         return <section class={views.style("window", false, kind)} style={place} id={windowId(name)} role="dialog"
             aria-modal="true" aria-label={title}>

@@ -23,7 +23,7 @@ requires = "admin"
 
 [[contributes.commands]]
 id = "notes.open"
-title = "Ouvrir les notes"
+title = "notes.open"
 opens = "Notes"
 
 [permissions]

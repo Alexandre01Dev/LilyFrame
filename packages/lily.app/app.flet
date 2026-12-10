@@ -17,7 +17,7 @@
 include std.fs as fs;
 include std.json as json;
 include std.cli as cli;
-import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, Diag, parse, quote};
+import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, Diag, parse, quote, titleOf, sectionTitleOf, hasSections};
 import lily.app.check.{check, predicates};
 import lily.app.lint.{lintMoss, lintFletx};
 import lily.app.color.{Oklch, Palette, parseColor, derive};
@@ -91,15 +91,15 @@ fun requiredKeys(app: AppDecl, plugins: List<PluginDecl>): List<String> {
     List<String> keys = ["lily.close", "lily.search", "lily.nothing"];
     for (plugin in plugins) {
         for (command in plugin.commands) {
-            if (command.opens != "" && !keys.contains(command.id)) {
-                keys.add(command.id);
+            if (command.target != "" && !keys.contains(command.title)) {
+                keys.add(command.title);
             }
         }
     }
     for (overlay in app.overlays) {
-        keys.add(overlay.name);
+        keys.add(titleOf(overlay));
         for (section in overlay.sections) {
-            keys.add(overlay.name + "." + section.name);
+            keys.add(sectionTitleOf(overlay, section));
         }
     }
     return keys;
@@ -227,7 +227,7 @@ fun pluginImports(app: AppDecl, plugins: List<PluginDecl>): List<String> {
         }
         List<String> names = [];
         for (overlay in plugin.overlays) {
-            if (overlay.kind == "dialog" || overlay.kind == "drawer") {
+            if (overlay.kind == "dialog" || overlay.kind == "drawer" || (overlay.kind == "sheet" && !hasSections(overlay))) {
                 names.add(overlay.name + "Content");
             }
             for (section in overlay.sections) {

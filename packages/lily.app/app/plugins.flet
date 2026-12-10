@@ -3,39 +3,49 @@
 ///
 /// ```toml
 /// [plugin]                      # or [module]
-/// id = "demo.notes"
-/// version = "0.1.0"
-/// runtime = "froglet"           # froglet | wasm | data | process
-/// module = "plugins.notes"      # froglet: the module holding its components (optional)
+/// id = "kassina"
+/// version = "0.1.5"
+/// runtime = "froglet"           # froglet (its .flet/.fletx module) | wasm | data | process
+/// module = "kassina.app"        # froglet: the module holding its components (optional)
 ///
 /// [contributes]
-/// modes = ["notes"]             # tab ids
-/// panels = ["notes.list"]
-/// commands = ["notes.new"]      # or [[contributes.commands]] id, title, opens = "Notes" | "Parametres.Notes"
+/// modes = ["kassina.spec"]      # tab ids
+/// panels = ["kassina.element"]
 ///
 /// [[contributes.overlays]]      # as an `overlay` of the app file
-/// name = "Notes"
-/// address = "/notes"            # optional
-/// type = "drawer"               # sheet | dialog | drawer | palette
-/// requires = "membre"           # a rule, as after `requires`
-/// sections = ["Liste", "Corbeille"]   # a sheet's
+/// name = "kassina.reglages"     # an id: its type is KassinaReglages, its title the text "kassina.reglages"
+/// type = "sheet"                # sheet | dialog | drawer | palette
+/// address = "/kassina/reglages" # optional
+/// requires = "admin"            # optional: a rule of roles and predicates, as after `requires`
+/// needs = ["tadpole"]           # optional: modules it needs; without one, it and its commands are left out
+/// title = "kassina.reglages"    # optional: its title's text key (the name by default)
+/// shortcut = "Ctrl+Shift+K"     # a palette's
 ///
-/// [[contributes.sections]]      # added to a sheet of the host
-/// sheet = "Parametres"
-/// name = "Notes"
-/// requires = "admin"
+/// [[contributes.sections]]      # added to a sheet, of the host or of a plugin
+/// sheet = "kassina.reglages"
+/// name = "kassina.reglages.modeles"   # its case: Modeles (the sheet's id is dropped); its title: the name
+///
+/// [[contributes.commands]]
+/// id = "kassina.lancer"
+/// title = "kassina.commandes.lancer"  # a text key (the id by default)
+/// opens = "kassina.lancement"         # a window, or "sheet.section", by id or type name
 ///
 /// [permissions]
-/// net = ["api.example.com"]
-/// secrets = ["NOTES_TOKEN"]
-/// roles = ["membre", "admin"]   # every role its rules use, each a role of the app
-/// process = []
+/// net = ["127.0.0.1"]
+/// fs = ["read:spec/", "write:.kassina/"]
+/// secrets = ["KASSINA_TOKEN"]
+/// roles = ["admin"]             # every role its rules use, each a role of the app
+/// process = []                  # the binaries a process plugin starts
+///
+/// [kassina]                     # any other table or key: handed to the host as written
+/// core = "http://127.0.0.1"
 /// ```
 ///
 /// lily checks and merges modes, panels, overlays, sections, commands and permissions, with the app's own rules (known
-/// roles, one address per window, every text in every locale, contrast, UX laws); every other key (inspectors,
-/// canvas.overlays, flux.nodes, design.blocks, presets, spec.bricks, editor.*, ai.providers, exporters, data.*) is kept
-/// as written and handed to the host, not refused.
+/// roles, one address per window, every text in every locale, contrast, UX laws). Every text key a plugin uses is
+/// looked up in its `locales/<locale>.json` (beside its lily.plugin.toml), then in the app's. Every other key
+/// (inspectors, canvas.overlays, flux.nodes, design.blocks, presets, spec.bricks, editor.*, ai.providers, exporters,
+/// data.*, or a table of its own) is kept as written and handed to the host through `plugins()`, not refused.
 
 import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Diag, Parser, Token, tokenize, slugOf};
 import lily.app.toml.{Document, TomlEntry, read};
@@ -43,8 +53,12 @@ import lily.app.toml.{Document, TomlEntry, read};
 /// A command a plugin adds to the palette: what it opens.
 export class CommandDecl {
     var id: String = "";
+    /// Its label's text key: `title`, else its id.
     var title: String = "";
+    /// What it opens as written (an id or a type name, maybe "sheet.section").
     var opens: String = "";
+    /// What it opens as types ("KassinaReglages" or "Parametres.Notes"), once merged; "" when it is left out.
+    var target: String = "";
     var shortcut: String = "";
     var line: Int = 0;
 }
@@ -62,10 +76,11 @@ export class PluginDecl {
     var panels: List<String> = [];
     var commands: List<CommandDecl> = [];
     var overlays: List<OverlayDecl> = [];
-    /// The sheet each of `sections` goes into.
+    /// The sheet each of `sections` goes into, as written.
     var sheets: List<String> = [];
     var sections: List<SectionDecl> = [];
     var net: List<String> = [];
+    var fs: List<String> = [];
     var secrets: List<String> = [];
     var roles: List<String> = [];
     var process: List<String> = [];
@@ -78,6 +93,31 @@ fun diag(file: String, diags: List<Diag>, code: String, message: String, why: St
     var d = Diag(code, message, why, help, line, 1);
     d.file = file;
     diags.add(d);
+}
+
+fun warn(file: String, diags: List<Diag>, code: String, message: String, why: String, help: String, line: Int) {
+    var d = Diag(code, message, why, help, line, 1);
+    d.file = file;
+    d.severity = "warning";
+    diags.add(d);
+}
+
+/// "kassina.reglages" -> "KassinaReglages"; "Notes" stays. Parts are split at '.', '-' and '_'.
+export fun typeNameOf(id: String): String {
+    String out = "";
+    Bool upper = true;
+    List<UInt8> bytes = toUtf8(id);
+    for (i in 0..bytes.length) {
+        Int c = bytes[i];
+        if (c == 46 || c == 45 || c == 95) {
+            upper = true;
+            continue;
+        }
+        String one = id.substring(i, 1);
+        out = out + (if (upper) one.toUpper() else one);
+        upper = false;
+    }
+    return out;
 }
 
 /// A rule written as a string (`"membre && estProprietaire(projet)"`), placed at `line` of the plugin file.
@@ -113,12 +153,34 @@ fun isRead(table: String, key: String): Bool {
         return key == "id" || key == "version" || key == "runtime" || key == "module";
     }
     if (table == "contributes") {
-        return key == "modes" || key == "panels" || key == "commands" || key == "overlays" || key == "sections";
+        return key == "modes" || key == "panels" || key == "commands";
     }
     if (table == "permissions") {
-        return key == "net" || key == "secrets" || key == "roles" || key == "process";
+        return key == "net" || key == "fs" || key == "secrets" || key == "roles" || key == "process";
     }
     return table == "contributes.overlays" || table == "contributes.sections" || table == "contributes.commands";
+}
+
+/// What a key written in the wrong place should be.
+fun misplaced(doc: Document, file: String, diags: List<Diag>) {
+    if (doc.get("contributes", 0, "overlays") != null) {
+        diag(file, diags, "LF2570", "overlays is a list of names in [contributes]",
+            "a window needs its type (sheet, dialog, drawer, palette), and may need an address, a rule, a title",
+            "write one table per window: [[contributes.overlays]] name = \"…\" type = \"sheet\"",
+            doc.line("contributes", 0, "overlays"));
+    }
+    if (doc.get("contributes", 0, "sections") != null) {
+        diag(file, diags, "LF2570", "sections is a list of names in [contributes]",
+            "a section goes into a sheet, which the name alone does not say",
+            "write one table per section: [[contributes.sections]] sheet = \"…\" name = \"…\"",
+            doc.line("contributes", 0, "sections"));
+    }
+    if (doc.get("contributes", 0, "permissions") != null) {
+        diag(file, diags, "LF2570", "permissions are in [contributes]",
+            "permissions are what the plugin asks of the host, not what it adds to it",
+            "move them to a [permissions] table: net = [\"127.0.0.1\"], fs = [\"read:spec/\"], secrets, roles, process",
+            doc.line("contributes", 0, "permissions"));
+    }
 }
 
 /// Reads one lily.plugin.toml.
@@ -137,6 +199,7 @@ export fun readPlugin(text: String, file: String, folder: String, diags: List<Di
             "the header says what the file declares", "start it with [plugin] and id = \"…\", version = \"…\", runtime = \"froglet\"", 1);
         return plugin;
     }
+    misplaced(doc, file, diags);
     plugin.kind = head;
     plugin.id = doc.string(head, 0, "id");
     plugin.version = doc.string(head, 0, "version");
@@ -148,13 +211,15 @@ export fun readPlugin(text: String, file: String, folder: String, diags: List<Di
     for (id in doc.strings("contributes", 0, "commands")) {
         var command = CommandDecl();
         command.id = id;
+        command.title = id;
         command.line = doc.line("contributes", 0, "commands");
         plugin.commands.add(command);
     }
     for (i in 0..doc.count("contributes.commands")) {
         var command = CommandDecl();
         command.id = doc.string("contributes.commands", i, "id");
-        command.title = doc.string("contributes.commands", i, "title");
+        String title = doc.string("contributes.commands", i, "title");
+        command.title = if (title == "") command.id else title;
         command.opens = doc.string("contributes.commands", i, "opens");
         command.shortcut = doc.string("contributes.commands", i, "shortcut");
         command.line = doc.line("contributes.commands", i, "id");
@@ -164,22 +229,27 @@ export fun readPlugin(text: String, file: String, folder: String, diags: List<Di
         String t = "contributes.overlays";
         Int line = doc.line(t, i, "name");
         String rule = doc.string(t, i, "requires");
-        var overlay = OverlayDecl(doc.string(t, i, "name"), doc.string(t, i, "type"),
+        String id = doc.string(t, i, "name");
+        var overlay = OverlayDecl(typeNameOf(id), doc.string(t, i, "type"),
             if (rule == "") RuleExpr(0, "", line, 1) else ruleOf(rule, file, doc.line(t, i, "requires"), diags), line, 1);
         overlay.hasRule = rule != "";
+        String title = doc.string(t, i, "title");
+        overlay.titleKey = if (title != "") title else if (id != overlay.name) id else "";
         overlay.address = doc.string(t, i, "address");
         overlay.shortcut = doc.string(t, i, "shortcut");
         overlay.result = doc.string(t, i, "result");
+        overlay.needs = doc.strings(t, i, "needs");
         overlay.file = file;
         for (name in doc.strings(t, i, "sections")) {
-            var section = SectionDecl(name, RuleExpr(0, "", line, 1), doc.line(t, i, "sections"), 1);
-            section.slug = slugOf(name);
+            var section = SectionDecl(sectionName(id, name), RuleExpr(0, "", line, 1), doc.line(t, i, "sections"), 1);
+            section.slug = slugOf(section.name);
+            section.titleKey = if (name != section.name) name else "";
             section.file = file;
             overlay.sections.add(section);
         }
         if (overlay.kind != "sheet" && overlay.kind != "dialog" && overlay.kind != "drawer" && overlay.kind != "palette") {
-            diag(file, diags, "LF2562", "the overlay '${overlay.name}' has type '${overlay.kind}'",
-                "a window is a sheet, a dialog, a drawer or a palette", "write type = \"drawer\" (or sheet, dialog, palette)",
+            diag(file, diags, "LF2562", "the overlay '${id}' has type '${overlay.kind}'",
+                "a window is a sheet, a dialog, a drawer or a palette", "write type = \"sheet\" (or dialog, drawer, palette)",
                 doc.line(t, i, "type"));
         }
         plugin.overlays.add(overlay);
@@ -188,25 +258,45 @@ export fun readPlugin(text: String, file: String, folder: String, diags: List<Di
         String t = "contributes.sections";
         Int line = doc.line(t, i, "name");
         String rule = doc.string(t, i, "requires");
-        var section = SectionDecl(doc.string(t, i, "name"),
+        String sheet = doc.string(t, i, "sheet");
+        String written = doc.string(t, i, "name");
+        var section = SectionDecl(sectionName(sheet, written),
             if (rule == "") RuleExpr(0, "", line, 1) else ruleOf(rule, file, doc.line(t, i, "requires"), diags), line, 1);
         section.hasRule = rule != "";
+        String title = doc.string(t, i, "title");
+        section.titleKey = if (title != "") title else if (written != section.name) written else "";
         String slug = doc.string(t, i, "address");
         section.slug = if (slug == "") slugOf(section.name) else slug;
         section.file = file;
-        plugin.sheets.add(doc.string(t, i, "sheet"));
+        plugin.sheets.add(sheet);
         plugin.sections.add(section);
     }
     plugin.net = doc.strings("permissions", 0, "net");
+    plugin.fs = doc.strings("permissions", 0, "fs");
     plugin.secrets = doc.strings("permissions", 0, "secrets");
     plugin.roles = doc.strings("permissions", 0, "roles");
     plugin.process = doc.strings("permissions", 0, "process");
+    for (access in plugin.fs) {
+        if (!(access.startsWith("read:") || access.startsWith("write:")) || access.indexOf(":") == access.length - 1) {
+            diag(file, diags, "LF2571", "'${access}' in [permissions] fs is not read:<glob> or write:<glob>",
+                "the host grants reading and writing separately, path by path", "write \"read:spec/\" or \"write:.kassina/**\"",
+                doc.line("permissions", 0, "fs"));
+        }
+    }
     for (e in doc.entries) {
         if (!isRead(e.table, e.key)) {
             plugin.extra.add(e.table + "." + e.key + " = " + e.raw);
         }
     }
     return plugin;
+}
+
+/// A section's case: "kassina.reglages.modeles" in the sheet "kassina.reglages" is Modeles; "Notes" stays.
+fun sectionName(sheet: String, name: String): String {
+    if (sheet != "" && name.startsWith(sheet + ".")) {
+        return typeNameOf(name.substring(sheet.length + 1, name.length - sheet.length - 1));
+    }
+    return typeNameOf(name);
 }
 
 fun rolesOf(rule: RuleExpr, out: List<String>) {
@@ -231,6 +321,17 @@ fun isIdentifier(name: String): Bool {
     return true;
 }
 
+/// The window an id or a type name designates: its index in the app, or -1.
+fun windowOf(app: AppDecl, written: String): Int {
+    for (i in 0..app.overlays.length) {
+        OverlayDecl o = app.overlays[i];
+        if (o.name == written || o.titleKey == written || o.name == typeNameOf(written)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 /// Checks each plugin against the app and the others, then adds its windows and sections to the app, so that
 /// lily.app.check sees one app. What is wrong is reported in the plugin's file.
 export fun merge(app: AppDecl, plugins: List<PluginDecl>, diags: List<Diag>) {
@@ -238,6 +339,11 @@ export fun merge(app: AppDecl, plugins: List<PluginDecl>, diags: List<Diag>) {
     List<String> modes = [];
     List<String> panels = [];
     List<String> commands = [];
+    List<String> present = [];
+    List<String> leftOut = [];
+    for (plugin in plugins) {
+        present.add(plugin.id);
+    }
     for (plugin in plugins) {
         String file = plugin.file;
         if (plugin.kind == "") {
@@ -298,33 +404,50 @@ export fun merge(app: AppDecl, plugins: List<PluginDecl>, diags: List<Diag>) {
         }
         for (overlay in plugin.overlays) {
             if (!isIdentifier(overlay.name)) {
-                diag(file, diags, "LF2562", "the overlay name '${overlay.name}' is not a type name",
-                    "a window's name becomes its type: a capital, then letters and digits", "write name = \"Notes\"", overlay.line);
+                diag(file, diags, "LF2562", "the overlay name '${overlay.name}' does not make a type name",
+                    "a window's name becomes its type: letters and digits, parts joined by '.', '-' or '_'",
+                    "write name = \"kassina.reglages\" or \"Notes\"", overlay.line);
+                continue;
+            }
+            String missing = "";
+            for (need in overlay.needs) {
+                if (!present.contains(need) && missing == "") {
+                    missing = need;
+                }
+            }
+            if (missing != "") {
+                warn(file, diags, "LF2572", "'${titleOf2(overlay)}' needs the module '${missing}', which this app does not carry: left out",
+                    "a window that needs a module is shown only beside it", "add the module to plugins/, or ignore this", overlay.line);
+                leftOut.add(overlay.name);
                 continue;
             }
             app.overlays.add(overlay);
         }
+    }
+    // Sections, once every plugin's windows are in: a plugin may add sections to another's sheet.
+    for (plugin in plugins) {
+        String file = plugin.file;
         for (i in 0..plugin.sections.length) {
             SectionDecl section = plugin.sections[i];
             String sheet = plugin.sheets[i];
-            Bool found = false;
-            for (overlay in app.overlays) {
-                if (overlay.name == sheet) {
-                    found = true;
-                    if (overlay.kind != "sheet") {
-                        diag(file, diags, "LF2567", "'${sheet}' is a ${overlay.kind}, not a sheet",
-                            "sections are added to a sheet", "name a sheet of the host", section.line);
-                    } else if (!isIdentifier(section.name)) {
-                        diag(file, diags, "LF2562", "the section name '${section.name}' is not a type name",
-                            "a section's name becomes a case of its sheet's type", "write name = \"Notes\"", section.line);
-                    } else {
-                        overlay.sections.add(section);
-                    }
+            Int at = windowOf(app, sheet);
+            if (at < 0) {
+                if (leftOut.contains(typeNameOf(sheet))) {
+                    continue;
                 }
+                diag(file, diags, "LF2567", "there is no sheet '${sheet}'", "sections are added to a sheet of the app or of a plugin",
+                    "name a sheet in sheet = \"…\"", section.line);
+                continue;
             }
-            if (!found) {
-                diag(file, diags, "LF2567", "the host has no sheet '${sheet}'", "sections are added to a sheet of the app",
-                    "name one of the app's sheets in sheet = \"…\"", section.line);
+            OverlayDecl overlay = app.overlays[at];
+            if (overlay.kind != "sheet") {
+                diag(file, diags, "LF2567", "'${sheet}' is a ${overlay.kind}, not a sheet",
+                    "sections are added to a sheet", "name a sheet", section.line);
+            } else if (!isIdentifier(section.name)) {
+                diag(file, diags, "LF2562", "the section name '${section.name}' does not make a type name",
+                    "a section's name becomes a case of its sheet's type", "write name = \"${sheet}.notes\"", section.line);
+            } else {
+                overlay.sections.add(section);
             }
         }
     }
@@ -336,29 +459,67 @@ export fun merge(app: AppDecl, plugins: List<PluginDecl>, diags: List<Diag>) {
                     "rename one", command.line);
             }
             commands.add(command.id);
-            if (command.opens != "" && !opensSomething(app, command.opens)) {
+            if (command.opens == "") {
+                continue;
+            }
+            command.target = targetOf(app, command.opens);
+            if (command.target == "") {
+                String window = windowPart(app, command.opens);
+                if (leftOut.contains(typeNameOf(window)) || leftOut.contains(typeNameOf(command.opens))) {
+                    warn(plugin.file, diags, "LF2572", "the command '${command.id}' opens '${command.opens}', left out: it is left out too",
+                        "a command that opens nothing is not offered", "add the module the window needs", command.line);
+                    continue;
+                }
                 diag(plugin.file, diags, "LF2568", "the command '${command.id}' opens '${command.opens}', which does not exist",
-                    "a command opens a window or a section of a sheet", "write opens = \"Window\" or \"Sheet.Section\"", command.line);
+                    "a command opens a window or a section of a sheet, by id or type name",
+                    "write opens = \"kassina.lancement\" or \"kassina.reglages.modeles\"", command.line);
             }
         }
     }
 }
 
-fun opensSomething(app: AppDecl, target: String): Bool {
-    Int dot = target.indexOf(".");
-    String window = if (dot < 0) target else target.substring(0, dot);
-    String section = if (dot < 0) "" else target.substring(dot + 1, target.length - dot - 1);
-    for (overlay in app.overlays) {
-        if (overlay.name == window) {
-            if (section == "") {
-                return true;
-            }
-            for (s in overlay.sections) {
-                if (s.name == section) {
-                    return true;
+fun titleOf2(overlay: OverlayDecl): String {
+    return if (overlay.titleKey != "") overlay.titleKey else overlay.name;
+}
+
+fun windowPart(app: AppDecl, written: String): String {
+    Int dot = lastDot(written);
+    return if (dot < 0) written else written.substring(0, dot);
+}
+
+/// "Window" or "Window.Section" (types) for what a command opens, by id or type name; "" when nothing matches.
+fun targetOf(app: AppDecl, written: String): String {
+    Int whole = windowOf(app, written);
+    if (whole >= 0) {
+        return app.overlays[whole].name;
+    }
+    Int dot = lastDot(written);
+    while (dot > 0) {
+        String window = written.substring(0, dot);
+        String rest = written.substring(dot + 1, written.length - dot - 1);
+        Int at = windowOf(app, window);
+        if (at >= 0) {
+            OverlayDecl o = app.overlays[at];
+            for (s in o.sections) {
+                if (s.name == rest || s.name == typeNameOf(rest) || s.titleKey == written) {
+                    return o.name + "." + s.name;
                 }
             }
+            return "";
+        }
+        dot = lastDot(window);
+    }
+    return "";
+}
+
+/// The index of the last '.' in `text`, or -1.
+fun lastDot(text: String): Int {
+    Int at = -1;
+    List<UInt8> bytes = toUtf8(text);
+    for (i in 0..bytes.length) {
+        if (bytes[i] == 46) {
+            at = i;
         }
     }
-    return false;
+    return at;
 }

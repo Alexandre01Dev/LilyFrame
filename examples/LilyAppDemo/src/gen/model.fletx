@@ -150,8 +150,8 @@ fun noStrings(): List<String> {
 /// The plugins and modules the app carries, as their lily.plugin.toml declared them.
 export fun plugins(): List<PluginInfo> {
     List<PluginInfo> out = [];
-    out.add(PluginInfo(id: "demo.graphe", version: "0.2.0", kind: "module", runtime: "data", modes: ["graphe"], panels: ["demo.graphe"], commands: ["graphe.theme"], net: noStrings(), secrets: noStrings(), process: noStrings(), extra: ["contributes.presets = \"presets/*.json\"", "contributes.canvas.overlays = [\"graphe.minimap\"]", "contributes.flux.nodes = [\"graphe.source\", \"graphe.filtre\"]"]));
-    out.add(PluginInfo(id: "demo.notes", version: "0.1.0", kind: "plugin", runtime: "froglet", modes: ["notes"], panels: ["notes.list"], commands: ["notes.open"], net: ["notes.example.com"], secrets: ["NOTES_TOKEN"], process: noStrings(), extra: ["contributes.inspectors = [\"notes.meta\"]"]));
+    out.add(PluginInfo(id: "demo.graphe", version: "0.2.0", kind: "module", runtime: "data", modes: ["graphe"], panels: ["demo.graphe"], commands: ["graphe.theme"], net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.presets = \"presets/*.json\"", "contributes.canvas.overlays = [\"graphe.minimap\"]", "contributes.flux.nodes = [\"graphe.source\", \"graphe.filtre\"]"]));
+    out.add(PluginInfo(id: "demo.notes", version: "0.1.0", kind: "plugin", runtime: "froglet", modes: ["notes"], panels: ["notes.list"], commands: ["notes.open"], net: ["notes.example.com"], secrets: ["NOTES_TOKEN"], process: noStrings(), fs: noStrings(), extra: ["contributes.inspectors = [\"notes.meta\"]"]));
     return out;
 }
 
