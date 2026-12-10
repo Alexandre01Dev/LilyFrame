@@ -1562,7 +1562,7 @@ fn canvas_fill_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgument
             if spec.1 == 0 { &[][..] } else { std::slice::from_raw_parts(spec.0 as *const f64, spec.1 / 8) },
         )
     };
-    rv.set_bool(crate::canvas2d::fill(out, w, path, spec));
+    rv.set_bool(crate::canvas2d::flatten(path).is_some_and(|polygons| crate::canvas2d::fill(out, w, &polygons, spec)));
 }
 
 /// __dom.canvasImage(px, width, src, srcWidth, spec), as dombind.c's: an image drawn into a canvas's bitmap

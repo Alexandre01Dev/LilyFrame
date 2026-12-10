@@ -245,8 +245,11 @@ pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
     let mut active: Vec<usize> = Vec::new();
     let mut next = 0;
     let mut crossings: Vec<(f64, i32)> = Vec::new();
+    // (The pixels a row's spans touched: only those are painted, not the whole width between the first and the last.)
+    let mut touched: Vec<(usize, usize)> = Vec::new();
     for y in top..bottom {
         let (mut lo, mut hi) = (w, 0usize);
+        touched.clear();
         for sub in 0..SUB {
             let sy = y as f64 + (sub as f64 + 0.5) / SUB as f64;
             while next < edges.len() && edges[next].y0 <= sy {
@@ -270,8 +273,10 @@ pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
                     let (a, b) = (crossings[k].0.max(0.0), crossings[k + 1].0.min(w as f64));
                     if b > a {
                         span(&mut cover, a, b, 1.0 / SUB as f32);
-                        lo = lo.min(a as usize);
-                        hi = hi.max((b.ceil() as usize).min(w));
+                        let (ta, tb) = (a as usize, (b.ceil() as usize).min(w));
+                        lo = lo.min(ta);
+                        hi = hi.max(tb);
+                        touched.push((ta, tb));
                     }
                 }
             }
@@ -282,7 +287,21 @@ pub fn fill(px: &mut [u8], w: usize, path: &[f64], spec: &[f64]) -> bool {
                 px[row + x * 4..row + x * 4 + 4].fill(0);
             }
         }
-        for x in lo..hi {
+        if op == Op::Copy {
+            touched.clear();
+            if lo < hi {
+                touched.push((lo, hi));
+            }
+        }
+        touched.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(touched.len());
+        for &(a, b) in &touched {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        for x in merged.iter().flat_map(|&(a, b)| a..b) {
             let c = cover[x].min(1.0);
             cover[x] = 0.0;
             if c <= 0.0 && op != Op::Copy {
@@ -396,7 +415,181 @@ pub fn image(px: &mut [u8], w: usize, src: &[u8], sw: usize, spec: &[f64]) -> bo
     true
 }
 
-/// dombind.c's `canvasFill` (`fill`): 1 when drawn, else 0.
+/// The polygons (`fill`'s path) a canvas path's commands make, curves flattened to a tenth of a device pixel or so. The
+/// commands, as 0864-canvas.js records them in user space (numbers following each code):
+/// - 0 moveTo x y; 1 lineTo x y; 2 closePath;
+/// - 3 ellipse x y rx ry rotation a0 a1 ccw (arc: rx = ry, rotation 0; joined to the subpath by a line);
+/// - 4 quadraticCurveTo cx cy x y; 5 bezierCurveTo c1x c1y c2x c2y x y; 6 arcTo x1 y1 x2 y2 r;
+/// - 7 the transform the points after it go through (six numbers), after the base;
+/// - 8 the base (six numbers: the context's transform a Path2D is filled through); 9 no current subpath (addPath).
+///
+/// A subpath of fewer than three points is left out. None when the commands are cut short.
+pub fn flatten(cmds: &[f64]) -> Option<Vec<f64>> {
+    struct P {
+        base: [f64; 6],
+        m: [f64; 6],
+        subs: Vec<Vec<f64>>,
+        cur: bool,
+        start: [f64; 4],
+        last: [f64; 2],
+    }
+    impl P {
+        fn through(&self, x: f64, y: f64) -> (f64, f64) {
+            let m = &self.m;
+            (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+        }
+        fn scale(&self) -> f64 {
+            let m = &self.m;
+            let s = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+            if s > 0.0 { s } else { 1.0 }
+        }
+        fn move_to(&mut self, x: f64, y: f64) {
+            let (px, py) = self.through(x, y);
+            self.subs.push(vec![px, py]);
+            self.cur = true;
+            self.start = [px, py, x, y];
+            self.last = [x, y];
+        }
+        fn line_to(&mut self, x: f64, y: f64) {
+            if !self.cur {
+                return self.move_to(x, y);
+            }
+            let (px, py) = self.through(x, y);
+            self.subs.last_mut().unwrap().extend([px, py]);
+            self.last = [x, y];
+        }
+        fn close(&mut self) {
+            if !self.cur {
+                return;
+            }
+            self.subs.push(vec![self.start[0], self.start[1]]);
+            self.last = [self.start[2], self.start[3]];
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn arc(&mut self, x: f64, y: f64, rx: f64, ry: f64, rot: f64, a0: f64, a1: f64, ccw: bool) {
+            use std::f64::consts::{PI, TAU};
+            let mut sweep = a1 - a0;
+            sweep = if !ccw {
+                if sweep >= TAU { TAU } else { sweep.rem_euclid(TAU) }
+            } else if -sweep >= TAU {
+                -TAU
+            } else {
+                -(-sweep).rem_euclid(TAU)
+            };
+            let r = rx.max(ry) * self.scale();
+            let step = if r > 0.25 { 2.0 * (1.0 - 0.1 / r).max(-1.0).acos() } else { PI / 2.0 };
+            let n = (sweep.abs() / step).ceil().clamp(1.0, 8192.0) as usize;
+            let (cr, sr) = (rot.cos(), rot.sin());
+            for k in 0..=n {
+                let a = a0 + sweep * k as f64 / n as f64;
+                let (ex, ey) = (rx * a.cos(), ry * a.sin());
+                self.line_to(x + ex * cr - ey * sr, y + ex * sr + ey * cr);
+            }
+        }
+        fn steps(&self, pts: &[f64]) -> usize {
+            let mut len = 0.0;
+            for i in (2..pts.len()).step_by(2) {
+                len += (pts[i] - pts[i - 2]).hypot(pts[i + 1] - pts[i - 1]);
+            }
+            ((len * self.scale()).sqrt() * 1.5).ceil().clamp(2.0, 1024.0) as usize
+        }
+    }
+    let mut p = P { base: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], subs: Vec::new(), cur: false, start: [0.0; 4], last: [0.0; 2] };
+    let mut at = 0;
+    while at < cmds.len() {
+        let code = cmds[at] as i64;
+        let n = match code {
+            0 | 1 => 2,
+            2 | 9 => 0,
+            3 => 8,
+            4 => 4,
+            5 | 7 | 8 => 6,
+            6 => 5,
+            _ => return None,
+        };
+        let a = cmds.get(at + 1..at + 1 + n)?;
+        at += 1 + n;
+        match code {
+            0 => p.move_to(a[0], a[1]),
+            1 => p.line_to(a[0], a[1]),
+            2 => p.close(),
+            3 => p.arc(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7] != 0.0),
+            4 => {
+                if !p.cur {
+                    p.move_to(a[0], a[1]);
+                }
+                let [x0, y0] = p.last;
+                let steps = p.steps(&[x0, y0, a[0], a[1], a[2], a[3]]);
+                for k in 1..=steps {
+                    let t = k as f64 / steps as f64;
+                    let u = 1.0 - t;
+                    p.line_to(u * u * x0 + 2.0 * u * t * a[0] + t * t * a[2], u * u * y0 + 2.0 * u * t * a[1] + t * t * a[3]);
+                }
+            }
+            5 => {
+                if !p.cur {
+                    p.move_to(a[0], a[1]);
+                }
+                let [x0, y0] = p.last;
+                let steps = p.steps(&[x0, y0, a[0], a[1], a[2], a[3], a[4], a[5]]);
+                for k in 1..=steps {
+                    let t = k as f64 / steps as f64;
+                    let u = 1.0 - t;
+                    let (b0, b1, b2, b3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                    p.line_to(b0 * x0 + b1 * a[0] + b2 * a[2] + b3 * a[4], b0 * y0 + b1 * a[1] + b2 * a[3] + b3 * a[5]);
+                }
+            }
+            6 => {
+                // A line to where the circle of radius r touching both lines starts, then its arc; a line to (x1, y1)
+                // when the points are in line or r is 0.
+                let (x1, y1, x2, y2, r) = (a[0], a[1], a[2], a[3], a[4]);
+                if !p.cur {
+                    p.move_to(x1, y1);
+                }
+                let [x0, y0] = p.last;
+                let (d1x, d1y, d2x, d2y) = (x0 - x1, y0 - y1, x2 - x1, y2 - y1);
+                let (l1, l2) = (d1x.hypot(d1y), d2x.hypot(d2y));
+                let cross = d1x * d2y - d1y * d2x;
+                if l1 == 0.0 || l2 == 0.0 || r == 0.0 || cross.abs() < 1e-12 * l1 * l2 {
+                    p.line_to(x1, y1);
+                    continue;
+                }
+                let half = ((d1x * d2x + d1y * d2y) / (l1 * l2)).clamp(-1.0, 1.0).acos() / 2.0;
+                let (t, h) = (r / half.tan(), r / half.sin());
+                let (ax, ay, bx, by) = (x1 + d1x / l1 * t, y1 + d1y / l1 * t, x1 + d2x / l2 * t, y1 + d2y / l2 * t);
+                let (vx, vy) = (d1x / l1 + d2x / l2, d1y / l1 + d2y / l2);
+                let vl = vx.hypot(vy);
+                let (cx, cy) = (x1 + vx / vl * h, y1 + vy / vl * h);
+                p.line_to(ax, ay);
+                p.arc(cx, cy, r, r, 0.0, (ay - cy).atan2(ax - cx), (by - cy).atan2(bx - cx), cross > 0.0);
+            }
+            7 => {
+                let b = p.base;
+                p.m = [
+                    b[0] * a[0] + b[2] * a[1],
+                    b[1] * a[0] + b[3] * a[1],
+                    b[0] * a[2] + b[2] * a[3],
+                    b[1] * a[2] + b[3] * a[3],
+                    b[0] * a[4] + b[2] * a[5] + b[4],
+                    b[1] * a[4] + b[3] * a[5] + b[5],
+                ];
+            }
+            8 => {
+                p.base = [a[0], a[1], a[2], a[3], a[4], a[5]];
+                p.m = p.base;
+            }
+            _ => p.cur = false,
+        }
+    }
+    let mut out = Vec::with_capacity(p.subs.iter().map(|s| s.len() + 1).sum());
+    for s in p.subs.iter().filter(|s| s.len() >= 6) {
+        out.push((s.len() / 2) as f64);
+        out.extend_from_slice(s);
+    }
+    Some(out)
+}
+
+/// dombind.c's `canvasFill`: the path's commands (`flatten`) filled (`fill`): 1 when drawn, else 0.
 ///
 /// # Safety
 /// Each pointer has its length (or is null with 0); `px` is changed by nothing else during the call and overlaps
@@ -409,7 +602,8 @@ pub unsafe extern "C" fn lfcanvas_fill(px: *mut u8, px_len: usize, w: u32, path:
     let px = unsafe { std::slice::from_raw_parts_mut(px, px_len) };
     let path = if path.is_null() || path_len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(path, path_len) } };
     let spec = unsafe { std::slice::from_raw_parts(spec, spec_len) };
-    fill(px, w as usize, path, spec) as u32
+    let Some(polygons) = flatten(path) else { return 0 };
+    fill(px, w as usize, &polygons, spec) as u32
 }
 
 /// dombind.c's `canvasImage` (`image`): 1 when drawn, else 0.
@@ -446,6 +640,39 @@ mod tests {
             p.extend([cx + r * a.cos(), cy + r * a.sin()]);
         }
         p
+    }
+
+    /// The dot grid at 1080p, in Rust alone: flattening, then filling (run in release, ignored).
+    #[test]
+    #[ignore]
+    fn dot_grid_native_time() {
+        let (w, h) = (1920usize, 1080usize);
+        let mut cmds = vec![7.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        for y in (12..h).step_by(24) {
+            for x in (12..w).step_by(24) {
+                cmds.extend([0.0, x as f64 + 1.5, y as f64, 3.0, x as f64, y as f64, 1.5, 1.5, 0.0, 0.0, std::f64::consts::TAU, 0.0]);
+            }
+        }
+        let mut px = vec![0u8; w * h * 4];
+        let t = std::time::Instant::now();
+        let polygons = flatten(&cmds).unwrap();
+        let flat = t.elapsed();
+        assert!(fill(&mut px, w, &polygons, &[0.0, 1.0, 0.0, 0.0, 255.0, 255.0, 255.0, 0.18]));
+        println!("flatten {:.2} ms, fill {:.2} ms, {} numbers", flat.as_secs_f64() * 1e3, (t.elapsed() - flat).as_secs_f64() * 1e3, polygons.len());
+    }
+
+    #[test]
+    fn commands_are_flattened_through_their_transform() {
+        // A square of 10 scaled by 2 and moved by (5, 0); a lone line left out; an arc closing on itself.
+        let p = flatten(&[7.0, 2.0, 0.0, 0.0, 2.0, 5.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 1.0, 10.0, 10.0, 1.0, 0.0, 10.0, 2.0, 0.0, 50.0, 50.0, 1.0, 60.0, 60.0]).unwrap();
+        assert_eq!(p, vec![4.0, 5.0, 0.0, 25.0, 0.0, 25.0, 20.0, 5.0, 20.0]);
+        let arc = flatten(&[3.0, 10.0, 10.0, 5.0, 5.0, 0.0, 0.0, std::f64::consts::TAU, 0.0]).unwrap();
+        let n = arc[0] as usize;
+        assert!(n > 8 && arc.len() == 1 + 2 * n);
+        assert!(arc[1..].chunks(2).all(|q| ((q[0] - 10.0).hypot(q[1] - 10.0) - 5.0).abs() < 1e-9));
+        // A Path2D's base: its points through the context's transform.
+        assert_eq!(flatten(&[8.0, 1.0, 0.0, 0.0, 1.0, 100.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0]).unwrap(), vec![3.0, 100.0, 0.0, 101.0, 0.0, 101.0, 1.0]);
+        assert!(flatten(&[1.0, 2.0]).is_none());
     }
 
     #[test]

@@ -1898,3 +1898,30 @@ fn draw_image_is_smoothed_as_asked() {
     );
     assert_eq!(r, "0|255|true|true|0,0,0,0,255,255,255,255|0|255");
 }
+
+/// What the dot grid of Kassina's background takes at 1080p and 4K, piece by piece, timed from Rust (the page's clock
+/// does not move in a test world). Run in release, ignored.
+#[test]
+#[ignore]
+fn dot_grid_draw_time() {
+    for (w_, h_) in [(1920, 1080), (3840, 2160)] {
+        let w = World::new();
+        w.call("__lily_load", PAGE);
+        w.call("__lily_run", "");
+        w.eval(&format!(
+            "globalThis.W = {w_}; globalThis.H = {h_}; const c = document.createElement('canvas'); c.width = W; c.height = H; globalThis.d = c.getContext('2d');"
+        ));
+        let time = |code: &str| {
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                w.eval(code);
+            }
+            t.elapsed().as_secs_f64() * 1000.0 / 5.0
+        };
+        let clear = time("d.clearRect(0, 0, W, H);");
+        let path = time("d.beginPath(); for (let y = 12; y < H; y += 24) for (let x = 12; x < W; x += 24) { d.moveTo(x + 1.5, y); d.arc(x, y, 1.5, 0, Math.PI * 2); }");
+        let fill = time("d.fillStyle = 'rgb(255 255 255 / .18)'; d.fill();");
+        let lit = time("d.globalCompositeOperation = 'lighter'; d.fillStyle = 'rgb(120 200 255 / .9)'; for (let k = 0; k < 40; k++) { d.beginPath(); d.arc(12 + 24 * k, 12, 3, 0, Math.PI * 2); d.fill(); } d.globalCompositeOperation = 'source-over';");
+        println!("{w_}x{h_}: clear {clear:.2} ms, path {path:.2} ms, fill {fill:.2} ms, 40 lit {lit:.2} ms, total {:.2} ms", clear + path + fill + lit);
+    }
+}

@@ -97,7 +97,7 @@ fn run(size: &str, frames: usize) -> Option<((usize, usize, Vec<(u8, u8, u8)>), 
     let out = Command::new(env!("CARGO_BIN_EXE_froglight"))
         .arg("--site")
         .arg(&site)
-        .args(["--page", "index.html", "--size", size, "--frames", &(frames + 10).to_string(), "--exit-after", "120", "--capture"])
+        .args(["--page", "index.html", "--size", size, "--frames", &(frames * 4 + 40).to_string(), "--exit-after", "120", "--capture"])
         .arg(dir.join("final.bmp"))
         .env("FROG_JSBRIDGE", bridge)
         .env("FROG_ENGINE", engine)
@@ -138,8 +138,8 @@ fn kassina_s_background_is_drawn_by_the_canvas() {
 #[ignore]
 fn kassina_background_draw_time() {
     for size in ["1920x1080", "3840x2160"] {
-        let Some((_, text)) = run(size, 120) else { return };
-        let line = text.lines().find(|l| l.contains("PROBE done")).unwrap_or("no PROBE line");
+        let Some((_, text)) = run(size, 40) else { return };
+        let line = text.lines().find(|l| l.contains("PROBE done")).unwrap_or(text.lines().last().unwrap_or("no output"));
         println!("{size}: {line}");
     }
 }

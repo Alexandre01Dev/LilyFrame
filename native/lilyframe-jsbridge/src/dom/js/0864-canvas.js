@@ -113,102 +113,27 @@
     overlay: 0, darken: 0, lighten: 0, 'color-dodge': 0, 'color-burn': 0, 'hard-light': 0, 'soft-light': 0, difference: 0,
     exclusion: 0, hue: 0, saturation: 0, color: 0, luminosity: 0 };
 
-  // ---- Paths: subpaths of points in device pixels (a context's path: through its transform as each was added; a
-  // Path2D's in its own space, through the context's transform when it is filled), curves flattened as they are added,
-  // to a quarter of a device pixel or so. `last` is the last point in the space it was given in (arcTo, the curves). ----
+  // ---- Paths: the commands a path is made of, recorded as numbers in user space (canvas2d.rs flatten: 0 moveTo, 1
+  // lineTo, 2 closePath, 3 ellipse, 4 quadratic, 5 bezier, 6 arcTo, 7 the transform the points after it go through, 8 the
+  // base a Path2D is filled through, 9 no current subpath). A context's path records its transform when it changes
+  // (each transform method makes a new array); a Path2D's is its own space. Flattened and filled natively. ----
   const IDENTITY = [1, 0, 0, 1, 0, 0];
-  const newPath = () => ({ subs: [], cur: null, start: null, last: null });
-  const through = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
-  const scaleOf = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
+  const newPath = (m) => ({ cmds: [], m: m || null });
+  const multiply = (t, m) => [t[0] * m[0] + t[2] * m[1], t[1] * m[0] + t[3] * m[1], t[0] * m[2] + t[2] * m[3], t[1] * m[2] + t[3] * m[3],
+    t[0] * m[4] + t[2] * m[5] + t[4], t[1] * m[4] + t[3] * m[5] + t[5]];
+  const fin = Number.isFinite;
   const finiteAll = (...v) => v.every((x) => Number.isFinite(x));
-  function pathMove(p, m, x, y) {
-    const [X, Y] = through(m, x, y);
-    p.cur = [X, Y];
-    p.subs.push(p.cur);
-    p.start = [X, Y, x, y];
-    p.last = [x, y];
-  }
-  function pathLine(p, m, x, y) {
-    if (!p.cur) return pathMove(p, m, x, y);
-    const [X, Y] = through(m, x, y);
-    p.cur.push(X, Y);
-    p.last = [x, y];
-  }
-  function pathClose(p) {
-    if (!p.cur) return;
-    // (The next subpath starts where this one did.)
-    p.cur = [p.start[0], p.start[1]];
-    p.subs.push(p.cur);
-    p.last = [p.start[2], p.start[3]];
-  }
-  // An arc of the ellipse (x, y, rx, ry) turned by rot, from angle a0 to a1 (the HTML Standard's sweep: a whole turn at
-  // most), joined to the subpath by a line.
-  function pathArc(p, m, x, y, rx, ry, rot, a0, a1, ccw) {
-    const TAU = 2 * Math.PI;
-    let sweep = a1 - a0;
-    if (!ccw) sweep = sweep >= TAU ? TAU : ((sweep % TAU) + TAU) % TAU;
-    else sweep = -sweep >= TAU ? -TAU : -((((-sweep) % TAU) + TAU) % TAU);
-    const r = Math.max(rx, ry) * scaleOf(m);
-    const step = r > 0.25 ? 2 * Math.acos(Math.max(-1, 1 - 0.1 / r)) : Math.PI / 2;
-    const n = Math.min(8192, Math.max(1, Math.ceil(Math.abs(sweep) / step)));
-    const cr = Math.cos(rot), sr = Math.sin(rot);
-    for (let k = 0; k <= n; k++) {
-      const a = a0 + (sweep * k) / n, ex = rx * Math.cos(a), ey = ry * Math.sin(a);
-      pathLine(p, m, x + ex * cr - ey * sr, y + ex * sr + ey * cr);
+  // The path's commands from here go through `m`.
+  function pathAt(p, m) {
+    if (p.m !== m) {
+      p.cmds.push(7, m[0], m[1], m[2], m[3], m[4], m[5]);
+      p.m = m;
     }
-  }
-  // How many lines a curve through these points (its control polygon) is drawn with.
-  function curveSteps(m, pts) {
-    let len = 0;
-    for (let i = 2; i < pts.length; i += 2) len += Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]);
-    return Math.min(1024, Math.max(2, Math.ceil(Math.sqrt(len * scaleOf(m)) * 1.5)));
-  }
-  function pathQuadratic(p, m, cx, cy, x, y) {
-    if (!p.cur) pathMove(p, m, cx, cy);
-    const [x0, y0] = p.last;
-    const n = curveSteps(m, [x0, y0, cx, cy, x, y]);
-    for (let k = 1; k <= n; k++) {
-      const t = k / n, u = 1 - t;
-      pathLine(p, m, u * u * x0 + 2 * u * t * cx + t * t * x, u * u * y0 + 2 * u * t * cy + t * t * y);
-    }
-  }
-  function pathBezier(p, m, c1x, c1y, c2x, c2y, x, y) {
-    if (!p.cur) pathMove(p, m, c1x, c1y);
-    const [x0, y0] = p.last;
-    const n = curveSteps(m, [x0, y0, c1x, c1y, c2x, c2y, x, y]);
-    for (let k = 1; k <= n; k++) {
-      const t = k / n, u = 1 - t;
-      pathLine(p, m, u * u * u * x0 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x,
-        u * u * u * y0 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y);
-    }
-  }
-  // arcTo: a line to where the circle of radius r touching both lines (last point to (x1, y1), (x1, y1) to (x2, y2))
-  // starts, then its arc; a line to (x1, y1) when the points are in line or r is 0.
-  function pathArcTo(p, m, x1, y1, x2, y2, r) {
-    if (!p.cur) pathMove(p, m, x1, y1);
-    const [x0, y0] = p.last;
-    const d1x = x0 - x1, d1y = y0 - y1, d2x = x2 - x1, d2y = y2 - y1;
-    const l1 = Math.hypot(d1x, d1y), l2 = Math.hypot(d2x, d2y);
-    const cross = d1x * d2y - d1y * d2x;
-    if (!l1 || !l2 || !r || Math.abs(cross) < 1e-12 * l1 * l2) return pathLine(p, m, x1, y1);
-    const half = Math.acos(Math.max(-1, Math.min(1, (d1x * d2x + d1y * d2y) / (l1 * l2)))) / 2;
-    const t = r / Math.tan(half), h = r / Math.sin(half);
-    const ax = x1 + (d1x / l1) * t, ay = y1 + (d1y / l1) * t, bx = x1 + (d2x / l2) * t, by = y1 + (d2y / l2) * t;
-    const vx = d1x / l1 + d2x / l2, vy = d1y / l1 + d2y / l2, vl = Math.hypot(vx, vy);
-    const cx = x1 + (vx / vl) * h, cy = y1 + (vy / vl) * h;
-    pathLine(p, m, ax, ay);
-    pathArc(p, m, cx, cy, r, r, 0, Math.atan2(ay - cy, ax - cx), Math.atan2(by - cy, bx - cx), cross > 0);
-  }
-  function pathRect(p, m, x, y, w, h) {
-    pathMove(p, m, x, y);
-    pathLine(p, m, x + w, y);
-    pathLine(p, m, x + w, y + h);
-    pathLine(p, m, x, y + h);
-    pathClose(p);
+    return p.cmds;
   }
   // A rectangle with rounded corners: radii as roundRect takes them (a number, or a list of one to four numbers or
   // {x, y} points: top-left, top-right, bottom-right, bottom-left, as CSS's border-radius), each corner an elliptic arc.
-  function pathRoundRect(p, m, x, y, w, h, radii, what) {
+  function pathRoundRect(c, x, y, w, h, radii, what) {
     const list = radii === undefined ? [0] : typeof radii === 'object' && radii !== null && Symbol.iterator in radii ? Array.from(radii) : [radii];
     if (list.length < 1 || list.length > 4) throw new RangeError(`${what}: ${list.length} radii provided. Between one and four radii are necessary.`);
     const pt = (v) => (typeof v === 'object' && v !== null ? [+v.x || 0, +v.y || 0] : [+v, +v]);
@@ -219,44 +144,56 @@
     // (Radii too big for the sides scaled down together, as CSS does.)
     const aw = Math.abs(w), ah = Math.abs(h);
     const k = Math.min(1, aw / (tl[0] + tr[0] || 1), aw / (bl[0] + br[0] || 1), ah / (tl[1] + bl[1] || 1), ah / (tr[1] + br[1] || 1));
-    const c = [tl, tr, br, bl].map(([a, b]) => [a * k, b * k]);
+    const r = [tl, tr, br, bl].map(([a, b]) => [a * k, b * k]);
     const sx = w < 0 ? -1 : 1, sy = h < 0 ? -1 : 1;
     const H = Math.PI / 2;
-    pathMove(p, m, x + sx * c[0][0], y);
-    pathArc(p, m, x + w - sx * c[1][0], y + sy * c[1][1], c[1][0], c[1][1], 0, -H, 0, false);
-    pathArc(p, m, x + w - sx * c[2][0], y + h - sy * c[2][1], c[2][0], c[2][1], 0, 0, H, false);
-    pathArc(p, m, x + sx * c[3][0], y + h - sy * c[3][1], c[3][0], c[3][1], 0, H, 2 * H, false);
-    pathArc(p, m, x + sx * c[0][0], y + sy * c[0][1], c[0][0], c[0][1], 0, 2 * H, 3 * H, false);
-    pathClose(p);
+    c.push(0, x + sx * r[0][0], y);
+    c.push(3, x + w - sx * r[1][0], y + sy * r[1][1], r[1][0], r[1][1], 0, -H, 0, 0);
+    c.push(3, x + w - sx * r[2][0], y + h - sy * r[2][1], r[2][0], r[2][1], 0, 0, H, 0);
+    c.push(3, x + sx * r[3][0], y + h - sy * r[3][1], r[3][0], r[3][1], 0, H, 2 * H, 0);
+    c.push(3, x + sx * r[0][0], y + sy * r[0][1], r[0][0], r[0][1], 0, 2 * H, 3 * H, 0);
+    c.push(2);
   }
   // The methods a context and a Path2D share (CanvasPath), on `pathFor(this)` through `transformFor(this)`.
   function canvasPathMethods(pathFor, transformFor, what) {
+    const at = (self) => pathAt(pathFor(self), transformFor(self));
     return {
-      closePath() { pathClose(pathFor(this)); },
-      moveTo(x, y) { if (finiteAll(+x, +y)) pathMove(pathFor(this), transformFor(this), +x, +y); },
-      lineTo(x, y) { if (finiteAll(+x, +y)) pathLine(pathFor(this), transformFor(this), +x, +y); },
-      quadraticCurveTo(cx, cy, x, y) { if (finiteAll(+cx, +cy, +x, +y)) pathQuadratic(pathFor(this), transformFor(this), +cx, +cy, +x, +y); },
+      closePath() { pathFor(this).cmds.push(2); },
+      moveTo(x, y) { x = +x; y = +y; if (fin(x) && fin(y)) at(this).push(0, x, y); },
+      lineTo(x, y) { x = +x; y = +y; if (fin(x) && fin(y)) at(this).push(1, x, y); },
+      quadraticCurveTo(cx, cy, x, y) {
+        cx = +cx; cy = +cy; x = +x; y = +y;
+        if (fin(cx) && fin(cy) && fin(x) && fin(y)) at(this).push(4, cx, cy, x, y);
+      },
       bezierCurveTo(a, b, c, d, x, y) {
-        if (finiteAll(+a, +b, +c, +d, +x, +y)) pathBezier(pathFor(this), transformFor(this), +a, +b, +c, +d, +x, +y);
+        a = +a; b = +b; c = +c; d = +d; x = +x; y = +y;
+        if (fin(a) && fin(b) && fin(c) && fin(d) && fin(x) && fin(y)) at(this).push(5, a, b, c, d, x, y);
       },
       arc(x, y, r, a0, a1, ccw) {
-        if (!finiteAll(+x, +y, +r, +a0, +a1)) return;
-        if (+r < 0) throw fail('IndexSizeError', `Failed to execute 'arc' on '${what}': The radius provided (${+r}) is negative.`);
-        pathArc(pathFor(this), transformFor(this), +x, +y, +r, +r, 0, +a0, +a1, !!ccw);
+        x = +x; y = +y; r = +r; a0 = +a0; a1 = +a1;
+        if (!(fin(x) && fin(y) && fin(r) && fin(a0) && fin(a1))) return;
+        if (r < 0) throw fail('IndexSizeError', `Failed to execute 'arc' on '${what}': The radius provided (${r}) is negative.`);
+        at(this).push(3, x, y, r, r, 0, a0, a1, ccw ? 1 : 0);
       },
       ellipse(x, y, rx, ry, rot, a0, a1, ccw) {
-        if (!finiteAll(+x, +y, +rx, +ry, +rot, +a0, +a1)) return;
-        if (+rx < 0 || +ry < 0) throw fail('IndexSizeError', `Failed to execute 'ellipse' on '${what}': The ${+rx < 0 ? 'major' : 'minor'}-axis radius provided (${+rx < 0 ? +rx : +ry}) is negative.`);
-        pathArc(pathFor(this), transformFor(this), +x, +y, +rx, +ry, +rot, +a0, +a1, !!ccw);
+        x = +x; y = +y; rx = +rx; ry = +ry; rot = +rot; a0 = +a0; a1 = +a1;
+        if (!(fin(x) && fin(y) && fin(rx) && fin(ry) && fin(rot) && fin(a0) && fin(a1))) return;
+        if (rx < 0 || ry < 0) throw fail('IndexSizeError', `Failed to execute 'ellipse' on '${what}': The ${rx < 0 ? 'major' : 'minor'}-axis radius provided (${rx < 0 ? rx : ry}) is negative.`);
+        at(this).push(3, x, y, rx, ry, rot, a0, a1, ccw ? 1 : 0);
       },
       arcTo(x1, y1, x2, y2, r) {
-        if (!finiteAll(+x1, +y1, +x2, +y2, +r)) return;
-        if (+r < 0) throw fail('IndexSizeError', `Failed to execute 'arcTo' on '${what}': The radius provided (${+r}) is negative.`);
-        pathArcTo(pathFor(this), transformFor(this), +x1, +y1, +x2, +y2, +r);
+        x1 = +x1; y1 = +y1; x2 = +x2; y2 = +y2; r = +r;
+        if (!(fin(x1) && fin(y1) && fin(x2) && fin(y2) && fin(r))) return;
+        if (r < 0) throw fail('IndexSizeError', `Failed to execute 'arcTo' on '${what}': The radius provided (${r}) is negative.`);
+        at(this).push(6, x1, y1, x2, y2, r);
       },
-      rect(x, y, w, h) { if (finiteAll(+x, +y, +w, +h)) pathRect(pathFor(this), transformFor(this), +x, +y, +w, +h); },
+      rect(x, y, w, h) {
+        x = +x; y = +y; w = +w; h = +h;
+        if (fin(x) && fin(y) && fin(w) && fin(h)) at(this).push(0, x, y, 1, x + w, y, 1, x + w, y + h, 1, x, y + h, 2);
+      },
       roundRect(x, y, w, h, radii) {
-        if (finiteAll(+x, +y, +w, +h)) pathRoundRect(pathFor(this), transformFor(this), +x, +y, +w, +h, radii, `Failed to execute 'roundRect' on '${what}'`);
+        x = +x; y = +y; w = +w; h = +h;
+        if (fin(x) && fin(y) && fin(w) && fin(h)) pathRoundRect(at(this), x, y, w, h, radii, `Failed to execute 'roundRect' on '${what}'`);
       },
     };
   }
@@ -277,13 +214,11 @@
   };
   class Path2D {
     constructor(from) {
-      const path = newPath();
       const other = from !== undefined && from !== null && typeof from === 'object' ? path2DSlots.get(from) : undefined;
+      const path = newPath(IDENTITY);
       if (other) {
-        path.subs = other.subs.map((s) => s.slice());
-        path.cur = path.subs.length ? path.subs[path.subs.length - 1] : null;
-        path.start = other.start && other.start.slice();
-        path.last = other.last && other.last.slice();
+        path.cmds = other.cmds.slice();
+        path.m = other.m;
       }
       path2DSlots.set(this, path);
     }
@@ -294,11 +229,18 @@
       const t = transform && typeof transform === 'object'
         ? [transform.a ?? transform.m11 ?? 1, transform.b ?? transform.m12 ?? 0, transform.c ?? transform.m21 ?? 0, transform.d ?? transform.m22 ?? 1, transform.e ?? transform.m41 ?? 0, transform.f ?? transform.m42 ?? 0]
         : IDENTITY;
-      for (const s of add.subs) {
-        const copy = [];
-        for (let i = 0; i < s.length; i += 2) copy.push(...through(t, s[i], s[i + 1]));
-        path.subs.push(copy);
+      // (The other's commands through t: its own transforms after t; then this path's own again.)
+      const c = path.cmds, from = add.cmds;
+      c.push(9, 7, ...t);
+      for (let i = 0; i < from.length;) {
+        const code = from[i];
+        const n = code === 0 || code === 1 ? 2 : code === 2 || code === 9 ? 0 : code === 3 ? 8 : code === 4 ? 4 : code === 6 ? 5 : 6;
+        if (code === 7) c.push(7, ...multiply(t, from.slice(i + 1, i + 7)));
+        else for (let k = 0; k <= n; k++) c.push(from[i + k]);
+        i += 1 + n;
       }
+      const m = path.m || IDENTITY;
+      c.push(9, 7, m[0], m[1], m[2], m[3], m[4], m[5]);
     }
   }
   {
@@ -538,28 +480,14 @@
     return out;
   }
   const nativeCanvas = () => typeof N.canvasFill === 'function' && typeof N.canvasImage === 'function';
-  // Polygons (each a list of device points) filled natively with a paint, by `rule` ('nonzero', 'evenodd').
-  function fillPolygons(s, polygons, rule, style) {
+  // A path's commands (canvas2d.rs flatten) filled natively with a paint, by `rule` ('nonzero', 'evenodd').
+  function fillPath(s, cmds, rule, style) {
     const px = bitmapOf(s);
     if (!px || !nativeCanvas()) return;
     const spec = paintSpec(s, style);
     if (!spec) return;
     spec[2] = rule === 'evenodd' ? 1 : 0;
-    let n = 0;
-    for (const p of polygons) n += 1 + p.length;
-    const path = new Float64Array(n);
-    let i = 0;
-    for (const p of polygons) {
-      path[i++] = p.length >> 1;
-      path.set(p, i);
-      i += p.length;
-    }
-    N.canvasFill(px, s.w, path, new Float64Array(spec));
-  }
-  // A rectangle's corners in device pixels, through the context's transform.
-  function rectPolygon(s, x, y, w, h) {
-    const m = s.state.m;
-    return [...through(m, x, y), ...through(m, x + w, y), ...through(m, x + w, y + h), ...through(m, x, y + h)];
+    N.canvasFill(px, s.w, new Float64Array(cmds), new Float64Array(spec));
   }
 
   // Whether an image at this address may be read back once drawn: data: URLs and the page's own origin (a site's
@@ -773,11 +701,15 @@
       // (A colour drawn source-over: here, as before. A gradient, or another operator: natively, canvas2d.rs.)
       if (typeof style === 'string' && s.state.globalCompositeOperation === 'source-over') fillRectangle(s, +x, +y, +w, +h, canvasColor(style));
       else if (patternImages.has(style)) fillPattern(s, +x, +y, +w, +h, patternImages.get(style));
-      else if (w && h) fillPolygons(s, [rectPolygon(s, +x, +y, +w, +h)], 'nonzero', style);
+      else if (+w && +h) {
+        const m = s.state.m;
+        x = +x; y = +y; w = +w; h = +h;
+        fillPath(s, [7, m[0], m[1], m[2], m[3], m[4], m[5], 0, x, y, 1, x + w, y, 1, x + w, y + h, 1, x, y + h, 2], 'nonzero', style);
+      }
       changed(this);
     },
     strokeRect() {},
-    beginPath() { ctxSlots(this).path = newPath(); },
+    beginPath() { ctxSlots(this).path = null; },
     // The path filled with the fill style, by its rule ('nonzero' or 'evenodd'): the context's, or a Path2D through the
     // transform.
     fill(a, b) {
@@ -786,19 +718,15 @@
       if (a !== undefined && typeof a === 'object' && !given) throw new TypeError("Failed to execute 'fill' on 'CanvasRenderingContext2D': parameter 1 is not of type 'Path2D'.");
       const rule = String(given ? (b ?? 'nonzero') : (a ?? 'nonzero'));
       if (rule !== 'nonzero' && rule !== 'evenodd') throw new TypeError(`Failed to execute 'fill' on 'CanvasRenderingContext2D': The provided value '${rule}' is not a valid enum value of type CanvasFillRule.`);
-      let polygons;
+      let cmds;
       if (given) {
         const m = s.state.m;
-        polygons = given.subs.filter((p) => p.length >= 6).map((p) => {
-          const out = new Array(p.length);
-          for (let i = 0; i < p.length; i += 2) [out[i], out[i + 1]] = through(m, p[i], p[i + 1]);
-          return out;
-        });
+        cmds = [8, m[0], m[1], m[2], m[3], m[4], m[5]].concat(given.cmds);
       } else {
-        polygons = (s.path ? s.path.subs : []).filter((p) => p.length >= 6);
+        cmds = s.path ? s.path.cmds : [];
       }
-      if (!polygons.length) return;
-      fillPolygons(s, polygons, rule, s.state.fillStyle);
+      if (!cmds.length) return;
+      fillPath(s, cmds, rule, s.state.fillStyle);
       changed(this);
     },
     stroke() {}, clip() {},
@@ -1014,7 +942,7 @@
   // (The context's path: through its transform as each piece is added.)
   Object.assign(context2D, canvasPathMethods((ctx) => {
     const s = ctxSlots(ctx);
-    return s.path || (s.path = newPath());
+    return s.path || (s.path = newPath(null));
   }, (ctx) => ctxSlots(ctx).state.m, 'CanvasRenderingContext2D'));
   for (const k of ['fillStyle', 'strokeStyle', 'globalAlpha', 'globalCompositeOperation', 'lineWidth', 'lineCap', 'lineJoin', 'miterLimit',
     'lineDashOffset', 'font', 'textAlign', 'textBaseline', 'direction', 'imageSmoothingEnabled', 'imageSmoothingQuality', 'shadowBlur',
