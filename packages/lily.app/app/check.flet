@@ -1,0 +1,168 @@
+/// lily.app.check — what an app file says that the syntax alone cannot refuse: names twice, unknown roles, two
+/// windows at one address, a palette without a shortcut; and Hick's law on what a person chooses from.
+///
+/// UX and routing rules are errors (D16); `@allow(code, reason: "…")` before the declaration waives one, its reason
+/// mandatory. The codes: LF2530–LF2539 for the model, LF8002 for addresses, LF7001 for Hick's law.
+
+import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Allow, Diag, Slot};
+
+/// More entries than this in one menu is LF7001 (Hick's law: the time to choose grows with the number of choices).
+export fun hickLimit(): Int {
+    return 7;
+}
+
+fun allowed(allows: List<Allow>, code: String): Bool {
+    for (a in allows) {
+        if (a.code == code) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fun report(app: AppDecl, diags: List<Diag>, code: String, message: String, why: String, help: String, line: Int, column: Int) {
+    var d = Diag(code, message, why, help, line, column);
+    d.file = app.file;
+    diags.add(d);
+}
+
+/// The predicates a rule calls (kind 2, or a bare name that is not a role), each once.
+export fun predicates(app: AppDecl): List<String> {
+    List<String> out = [];
+    for (overlay in app.overlays) {
+        if (overlay.hasRule) {
+            collect(overlay.rule, app.roles, out);
+        }
+        for (section in overlay.sections) {
+            if (section.hasRule) {
+                collect(section.rule, app.roles, out);
+            }
+        }
+    }
+    return out;
+}
+
+fun collect(rule: RuleExpr, roles: List<String>, out: List<String>) {
+    if (rule.kind == 2 && !out.contains(rule.name)) {
+        out.add(rule.name);
+    }
+    for (part in rule.parts) {
+        collect(part, roles, out);
+    }
+}
+
+fun checkRule(app: AppDecl, rule: RuleExpr, diags: List<Diag>) {
+    if (rule.kind == 1 && !app.roles.contains(rule.name)) {
+        String known = "";
+        for (i in 0..app.roles.length) {
+            known = known + (if (i > 0) ", " else "") + app.roles[i];
+        }
+        report(app, diags, "LF2531", "'${rule.name}' is not a role of ${app.name}",
+            "a bare name in a rule is a role the app declares; a predicate is called with its arguments",
+            if (known == "") "declare it in roles { ${rule.name} }, or call the predicate: ${rule.name}()"
+            else "use one of ${known}, declare it in roles { … }, or call a predicate: ${rule.name}()",
+            rule.line, rule.column);
+    }
+    if (rule.kind == 2 && app.roles.contains(rule.name)) {
+        report(app, diags, "LF2532", "'${rule.name}' is a role, not a predicate",
+            "a role is written without parentheses", "write ${rule.name}", rule.line, rule.column);
+    }
+    for (part in rule.parts) {
+        checkRule(app, part, diags);
+    }
+}
+
+/// The diagnostics of an app's declaration, after it was read.
+export fun check(app: AppDecl, diags: List<Diag>) {
+    if (app.name == "") {
+        return;
+    }
+    List<String> names = [];
+    List<String> addresses = [];
+    Int palettes = 0;
+    for (overlay in app.overlays) {
+        if (names.contains(overlay.name)) {
+            report(app, diags, "LF2530", "two windows are named '${overlay.name}'", "a window's name is its type in the code",
+                "rename one of them", overlay.line, overlay.column);
+        }
+        names.add(overlay.name);
+        if (app.roles.contains(overlay.name)) {
+            report(app, diags, "LF2530", "'${overlay.name}' is both a role and a window", "names must say one thing",
+                "rename the window or the role", overlay.line, overlay.column);
+        }
+        if (overlay.address != "") {
+            if (addresses.contains(overlay.address) && !allowed(overlay.allows, "route.duplicate")) {
+                report(app, diags, "LF8002", "two windows have the address '${overlay.address}'",
+                    "an address opens one window", "give '${overlay.name}' another address", overlay.line, overlay.column);
+            }
+            addresses.add(overlay.address);
+            if (overlay.kind == "dialog" || overlay.kind == "palette") {
+                report(app, diags, "LF8003", "a ${overlay.kind} has no address",
+                    "a ${overlay.kind} is a moment of the workspace, not a place a link can lead to",
+                    "remove \"${overlay.address}\"", overlay.line, overlay.column);
+            }
+        }
+        if (overlay.hasRule) {
+            checkRule(app, overlay.rule, diags);
+        }
+        if (overlay.kind == "palette") {
+            palettes = palettes + 1;
+            if (overlay.shortcut == "") {
+                report(app, diags, "LF2533", "the palette '${overlay.name}' has no shortcut",
+                    "a palette is opened from the keyboard", "write shortcut \"Ctrl+K\"; in its braces", overlay.line, overlay.column);
+            }
+        }
+        if (overlay.kind == "sheet" && overlay.sections.length == 0) {
+            report(app, diags, "LF2534", "the sheet '${overlay.name}' has no section",
+                "a sheet is a window of sections", "add section Name; or make it a drawer", overlay.line, overlay.column);
+        }
+        if (overlay.kind != "sheet" && overlay.sections.length > 0) {
+            report(app, diags, "LF2534", "only a sheet has sections", "a ${overlay.kind} shows one content",
+                "make '${overlay.name}' a sheet", overlay.line, overlay.column);
+        }
+        List<String> sectionNames = [];
+        List<String> slugs = [];
+        for (section in overlay.sections) {
+            if (sectionNames.contains(section.name)) {
+                report(app, diags, "LF2535", "the section '${section.name}' is declared twice in '${overlay.name}'",
+                    "a section's name is a case of the window's type", "rename one of them", section.line, section.column);
+            }
+            sectionNames.add(section.name);
+            if (slugs.contains(section.slug)) {
+                report(app, diags, "LF8002", "two sections of '${overlay.name}' have the address segment '${section.slug}'",
+                    "an address opens one section", "give one its own segment: section ${section.name} \"other\";",
+                    section.line, section.column);
+            }
+            slugs.add(section.slug);
+            if (section.hasRule) {
+                checkRule(app, section.rule, diags);
+            }
+        }
+        if (overlay.sections.length > hickLimit() && !allowed(overlay.allows, "ux.hick") && !allowed(app.allows, "ux.hick")) {
+            report(app, diags, "LF7001", "the sheet '${overlay.name}' offers ${overlay.sections.length} sections",
+                "Hick's law: past ${hickLimit()} visible choices, choosing takes longer; people scan instead of seeing",
+                "group sections into fewer, split the sheet, or write @allow(ux.hick, reason: \"…\") before it",
+                overlay.line, overlay.column);
+        }
+    }
+    if (palettes > 1) {
+        report(app, diags, "LF2536", "an app has one palette", "one shortcut, one place to find everything",
+            "keep one palette", app.line, 1);
+    }
+    List<String> slots = [];
+    for (slot in app.shell) {
+        if (slots.contains(slot.slot)) {
+            report(app, diags, "LF2537", "the shell has two '${slot.slot}' parts", "each part of the workspace is filled once",
+                "remove one", slot.line, 1);
+        }
+        slots.add(slot.slot);
+    }
+    if (app.shell.length > 0 && !slots.contains("main")) {
+        report(app, diags, "LF2538", "the shell has no main part", "the workspace is what the app is for",
+            "add main Component; to shell { }", app.shellLine, 1);
+    }
+    if (app.locales.length == 0) {
+        report(app, diags, "LF2539", "the app declares no locale", "every text of the app is looked up in its locales",
+            "write locales = [\"fr\"];", app.line, 1);
+    }
+}

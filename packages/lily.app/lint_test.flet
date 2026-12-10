@@ -1,0 +1,66 @@
+import lily.app.syntax.{Diag, AppDecl, parse};
+import lily.app.check.{check};
+import lily.app.lint.{lintMoss, lintFletx, pixels};
+
+fun codes(diags: List<Diag>): String {
+    String out = "";
+    for (d in diags) {
+        out = out + d.code + "@" + str(d.line) + ";";
+    }
+    return out;
+}
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun testFitts() {
+    List<Diag> diags = [];
+    String moss = "style back {\n    width: 20px\n    height: 24px\n    cursor: pointer\n}\n" +
+        "style icon {\n    width: 14px\n}\n" +
+        "// @allow(ux.fitts, reason: \"a dense toolbar for experts\")\nstyle tiny { width: 16px; cursor: pointer }\n" +
+        "style tap {\n    cursor: pointer\n    min-height: 32px\n    @mobile { min-height: 36px }\n}\n";
+    lintMoss("a.moss", moss, diags);
+    want("fitts", codes(diags), "LF7002@2;LF7002@14;");
+    want("px", str(pixels("2.5px")) + str(pixels("50%")), "2-1");
+}
+
+fun testRestorff() {
+    List<Diag> diags = [];
+    String fletx = "export fun Form(): Node {\n    return <div><button class={ui.button(primary: true)}/>\n" +
+        "<button class={ui.button(primary: true)}/></div>;\n}\n\nfun Other(): Node {\n    return <button class={ui.button(primary: true)}/>;\n}\n" +
+        "// @allow(ux.restorff, reason: \"a comparison of two plans\")\nfun Plans(): Node {\n" +
+        "    return <div>{ui.button(primary: true)}{ui.button(primary: true)}</div>;\n}\n";
+    lintFletx("a.fletx", fletx, diags);
+    want("restorff", codes(diags), "LF7003@3;");
+}
+
+fun sections(n: Int, allow: Bool): String {
+    String out = "use lily.app;\napp A {\n    roles { admin }\n    locales = [\"fr\"];\n";
+    if (allow) {
+        out = out + "    @allow(ux.hick, reason: \"settings are long\")\n";
+    }
+    out = out + "    overlay S \"/s\" sheet {\n";
+    for (i in 0..n) {
+        out = out + "        section P${i};\n";
+    }
+    return out + "    }\n}\n";
+}
+
+fun testHickAndModel() {
+    List<Diag> diags = [];
+    check(parse(sections(8, false), "a.flet", diags), diags);
+    want("hick", codes(diags), "LF7001@5;");
+    List<Diag> waived = [];
+    check(parse(sections(8, true), "a.flet", waived), waived);
+    want("waived", codes(waived), "");
+    List<Diag> model = [];
+    String text = "use lily.app;\napp A {\n    roles { admin }\n    locales = [\"fr\"];\n" +
+        "    overlay S \"/s\" sheet { section X requires adm; section X; }\n" +
+        "    overlay T \"/s\" drawer requires admin();\n" +
+        "    overlay P palette;\n}\n";
+    check(parse(text, "a.flet", model), model);
+    want("model", codes(model), "LF2531@5;LF2535@5;LF8002@5;LF8002@6;LF2532@6;LF2533@7;");
+}

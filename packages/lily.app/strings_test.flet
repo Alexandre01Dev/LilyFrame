@@ -1,0 +1,85 @@
+import lily.app.syntax.{Diag};
+import lily.app.strings.{LocaleFile, Strings, Message, Part, Case, Arg, parseMessage, checkStrings, emitStrings, functionName};
+import lily.app.plural.{category};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun file(locale: String, pairs: List<String>): LocaleFile {
+    var f = LocaleFile(locale, "locales/${locale}.json");
+    Int i = 0;
+    while (i + 1 < pairs.length) {
+        f.keys.add(pairs[i]);
+        f.messages.add(pairs[i + 1]);
+        i = i + 2;
+    }
+    return f;
+}
+
+fun codes(diags: List<Diag>): String {
+    String out = "";
+    for (d in diags) {
+        out = out + d.code + ";";
+    }
+    return out;
+}
+
+fun testNames() {
+    want("dotted", functionName("Settings.Billing"), "settingsBilling");
+    want("lily", functionName("lily.close"), "lilyClose");
+    want("dashes", functionName("empty-state_title"), "emptyStateTitle");
+}
+
+fun testMessages() {
+    Message m = parseMessage("{count, plural, =0 {no project} one {# project} other {# projects}} for {who}");
+    want("parsed", m.error, "");
+    want("parts", str(m.parts.length), "3");
+    want("cases", str(m.parts[0].cases.length), "3");
+    want("bad", parseMessage("{count, plural, one {x}").error, "{count, plural, …} is not closed");
+    want("quote", parseMessage("l''app").parts[0].text, "l'app");
+}
+
+fun testChecks() {
+    List<Diag> diags = [];
+    List<LocaleFile> files = [
+        file("fr", ["Settings", "Réglages", "projects", "{n, plural, one {# projet} other {# projets}}", "only.fr", "x"]),
+        file("en", ["Settings", "Settings", "projects", "{count, plural, one {# project} other {# projects}}"])
+    ];
+    List<String> required = ["Settings", "Settings.Billing"];
+    checkStrings(files, required, diags);
+    want("codes", codes(diags), "LF2520;LF2520;LF2521;LF2522;");
+}
+
+fun testPluralRules() {
+    want("fr 0", category("fr", 0), "one");
+    want("fr 2", category("fr", 2), "other");
+    want("en 0", category("en", 0), "other");
+    want("ru 22", category("ru", 22), "few");
+    want("ru 11", category("ru", 11), "many");
+    want("ar 102", category("ar", 102), "other");
+    want("ar 3", category("ar", 3), "few");
+}
+
+fun testEmit() {
+    List<Diag> diags = [];
+    List<LocaleFile> files = [
+        file("fr", ["projects", "{n, plural, =0 {aucun projet} one {# projet} other {# projets}}", "hi", "Bonjour {who}"]),
+        file("en", ["projects", "{n, plural, =0 {no project} one {# project} other {# projects}}", "hi", "Hello {who}"])
+    ];
+    List<String> required = [];
+    Strings strings = checkStrings(files, required, diags);
+    want("no diags", codes(diags), "");
+    String code = emitStrings(strings, "app.flet");
+    if (!code.contains("export fun projects(n: Int): String {")) {
+        panic(code);
+    }
+    if (!code.contains("(if (n == 0) \"no project\" else (if (category(\"en\", n) == \"one\") str(n) + \" project\" else str(n) + \" projects\"))")) {
+        panic(code);
+    }
+    if (!code.contains("export fun hi(who: String): String {")) {
+        panic(code);
+    }
+}

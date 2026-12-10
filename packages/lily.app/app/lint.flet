@@ -1,0 +1,231 @@
+/// lily.app.lint — UX rules read from an app's own files, beside the app file's (Hick's law is in lily.app.check).
+///
+/// - **Fitts's law (LF7002)**: a style a person clicks (`cursor: pointer`) whose height or width is set below 24 px,
+///   or below 44 px inside a touch platform block (`@mobile`, `@android`, `@ios`), in a `.moss` file. Smaller targets
+///   are missed and slow to reach.
+/// - **Von Restorff (LF7003)**: more than one primary button in one component (`primary: true` in a `.fletx`
+///   function). What stands out is remembered; two things standing out cancel each other.
+///
+/// A rule is waived by `// @allow(ux.fitts, reason: "…")` (or `ux.restorff`) on the line before the style or the
+/// function, its reason mandatory (D16).
+
+import lily.app.syntax.{Diag};
+
+fun diag(code: String, message: String, why: String, help: String, file: String, line: Int): Diag {
+    var d = Diag(code, message, why, help, line, 1);
+    d.file = file;
+    return d;
+}
+
+/// The lines of a text, without their line ends.
+export fun lines(text: String): List<String> {
+    List<String> out = [];
+    String rest = text.replace("\r\n", "\n");
+    while (rest.contains("\n")) {
+        Int at = rest.indexOf("\n");
+        out.add(rest.substring(0, at));
+        rest = rest.substring(at + 1, rest.length - at - 1);
+    }
+    out.add(rest);
+    return out;
+}
+
+/// The waiver on the line before `index` ("" when none), and whether it gives a reason.
+fun waiver(all: List<String>, index: Int, code: String): Bool {
+    Int i = index - 1;
+    while (i >= 0 && all[i].trim().startsWith("//")) {
+        String line = all[i];
+        if (line.contains("@allow(" + code) && line.contains("reason:")) {
+            return true;
+        }
+        i = i - 1;
+    }
+    return false;
+}
+
+/// "24px" -> 24, "2.5px" -> 2; -1 for anything else (percentages, auto, var()).
+export fun pixels(value: String): Int {
+    String v = value.trim();
+    if (!v.endsWith("px")) {
+        return -1;
+    }
+    String digits = v.substring(0, v.length - 2);
+    Int dot = digits.indexOf(".");
+    if (dot >= 0) {
+        digits = digits.substring(0, dot);
+    }
+    List<UInt8> bytes = toUtf8(digits);
+    if (bytes.length == 0) {
+        return -1;
+    }
+    Int n = 0;
+    for (i in 0..bytes.length) {
+        Int c = bytes[i];
+        if (c < 48 || c > 57) {
+            return -1;
+        }
+        n = n * 10 + (c - 48);
+    }
+    return n;
+}
+
+class Target {
+    var name: String = "";
+    var line: Int = 0;
+    var pointer: Bool = false;
+    var waived: Bool = false;
+    var small: String = "";
+    var smallLine: Int = 0;
+}
+
+/// Fitts's law over a `.moss` file.
+export fun lintMoss(file: String, text: String, diags: List<Diag>) {
+    List<String> all = lines(text);
+    Int depth = 0;
+    Int touchDepth = -1;
+    var current = Target();
+    Bool inStyle = false;
+    for (i in 0..all.length) {
+        String line = all[i].trim();
+        Int comment = line.indexOf("//");
+        if (comment >= 0) {
+            line = line.substring(0, comment).trim();
+        }
+        if (depth == 0 && line.startsWith("style ")) {
+            String rest = line.substring(6, line.length - 6).trim();
+            Int end = 0;
+            List<UInt8> bytes = toUtf8(rest);
+            while (end < bytes.length && bytes[end] != 32 && bytes[end] != 123) {
+                end = end + 1;
+            }
+            current = Target();
+            current.name = rest.substring(0, end);
+            current.line = i + 1;
+            current.waived = waiver(all, i, "ux.fitts");
+            inStyle = true;
+        }
+        if (inStyle && (line.startsWith("@mobile") || line.startsWith("@android") || line.startsWith("@ios") || line.startsWith("@touch"))) {
+            touchDepth = depth + 1;
+        }
+        // Declarations of the style itself (depth 1) and of its touch blocks.
+        for (decl in declarations(line)) {
+            Int colon = decl.indexOf(":");
+            if (colon <= 0) {
+                continue;
+            }
+            String property = decl.substring(0, colon).trim();
+            String value = decl.substring(colon + 1, decl.length - colon - 1).trim();
+            Int level = depth + opensBefore(line, decl);
+            if (inStyle && level == 1 && property == "cursor" && value == "pointer") {
+                current.pointer = true;
+            }
+            if (inStyle && (property == "height" || property == "width" || property == "min-height" || property == "min-width")) {
+                Int px = pixels(value);
+                Bool touch = touchDepth >= 0 && level >= touchDepth;
+                Int limit = if (touch) 44 else 24;
+                if (px >= 0 && px < limit && (level == 1 || touch) && current.small == "") {
+                    current.small = "${property}: ${value}" + (if (touch) " on touch" else "");
+                    current.smallLine = i + 1;
+                }
+            }
+        }
+        for (b in toUtf8(line)) {
+            if (b == 123) {
+                depth = depth + 1;
+            } else if (b == 125) {
+                depth = depth - 1;
+                if (touchDepth >= 0 && depth < touchDepth) {
+                    touchDepth = -1;
+                }
+                if (depth == 0 && inStyle) {
+                    inStyle = false;
+                    if (current.pointer && current.small != "" && !current.waived) {
+                        diags.add(diag("LF7002", "the style '${current.name}' is clicked but sets ${current.small}",
+                            "Fitts's law: a target under 24 px for a mouse, 44 px for a finger, is missed and slow to reach",
+                            "give it at least 24 px (44 px on touch), with padding or min-height/min-width, or write " +
+                            "// @allow(ux.fitts, reason: \"…\") before the style", file, current.smallLine));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The `name: value` declarations of a line, split at `;`, `{` and `}`.
+fun declarations(line: String): List<String> {
+    List<String> out = [];
+    String current = "";
+    for (b in toUtf8(line)) {
+        if (b == 59 || b == 123 || b == 125) {
+            if (current.trim() != "") {
+                out.add(current.trim());
+            }
+            current = "";
+        } else {
+            List<UInt8> one = [b];
+            current = current + fromUtf8(one);
+        }
+    }
+    if (current.trim() != "") {
+        out.add(current.trim());
+    }
+    return out;
+}
+
+/// How many braces a line opens before `decl` (less those it closes).
+fun opensBefore(line: String, decl: String): Int {
+    Int at = line.indexOf(decl);
+    if (at <= 0) {
+        return 0;
+    }
+    Int level = 0;
+    for (b in toUtf8(line.substring(0, at))) {
+        if (b == 123) {
+            level = level + 1;
+        } else if (b == 125) {
+            level = level - 1;
+        }
+    }
+    return level;
+}
+
+/// Von Restorff over a `.fletx` file: more than one primary button in a component.
+export fun lintFletx(file: String, text: String, diags: List<Diag>) {
+    List<String> all = lines(text);
+    String component = "";
+    Int start = 0;
+    Int count = 0;
+    Int secondLine = 0;
+    Bool waived = false;
+    for (i in 0..all.length + 1) {
+        Bool atEnd = i == all.length;
+        String line = if (atEnd) "" else all[i];
+        Bool begins = !atEnd && (line.startsWith("fun ") || line.startsWith("export fun "));
+        if (begins || atEnd) {
+            if (component != "" && count > 1 && !waived) {
+                diags.add(diag("LF7003", "the component '${component}' has ${count} primary buttons",
+                    "Von Restorff: what stands out is remembered; two things standing out cancel each other",
+                    "keep one primary action per zone, make the others plain, or write " +
+                    "// @allow(ux.restorff, reason: \"…\") before the function", file, secondLine));
+            }
+            if (begins) {
+                String rest = if (line.startsWith("export ")) line.substring(11, line.length - 11) else line.substring(4, line.length - 4);
+                Int paren = rest.indexOf("(");
+                component = if (paren > 0) rest.substring(0, paren) else rest;
+                start = i;
+                count = 0;
+                waived = waiver(all, i, "ux.restorff");
+            }
+            continue;
+        }
+        String rest = line;
+        while (rest.contains("primary: true")) {
+            count = count + 1;
+            if (count == 2) {
+                secondLine = i + 1;
+            }
+            Int at = rest.indexOf("primary: true");
+            rest = rest.substring(at + 13, rest.length - at - 13);
+        }
+    }
+}
