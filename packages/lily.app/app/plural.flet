@@ -4,6 +4,9 @@
 /// does not know. They are here, and not imported from canon.i18n, because an app's code must build for the web,
 /// which canon's modules do not target yet, and because canon is not in a registry an app can depend on; the
 /// generator checks the messages against these same categories.
+///
+/// TODO: import canon.i18n's plural rules in place of these once Alexandre has published the canon.* packages to the
+/// registry (and canon.i18n builds for the web): one source of CLDR's rules, every language it knows.
 
 /// "zero", "one", "two", "few", "many" or "other".
 export fun category(locale: String, n: Int): String {

@@ -273,7 +273,7 @@ fun component(overlay: OverlayDecl, section: SectionDecl): String {
 export fun emitView(app: AppDecl, viewImports: List<String>, from: String, module: String, plugins: List<PluginDecl>): String {
     String out = header(from);
     out = out + "include std.dom;\ninclude std.ui;\ninclude \"theme.moss\" as ui;\n";
-    out = out + "import lily.app.host.{Views, Layer, Command, installKeys};\n";
+    out = out + "import lily.app.host.{Views, Layer, Command, installKeys, installHistory};\n";
     out = out + "import " + module + ".model.{appStack, openByName};\n";
     out = out + "include " + module + ".strings as strings;\n";
     for (line in viewImports) {
@@ -355,8 +355,8 @@ export fun emitView(app: AppDecl, viewImports: List<String>, from: String, modul
             shortcut = overlay.shortcut;
         }
     }
-    out = out + "\n/// Listens to the keyboard: Escape, Tab inside the window on top" + (if (palette != "") ", ${shortcut} for ${palette}" else "") + ".\n" +
-        "export fun startApp() {\n    installKeys(appStack(), views(), " + literal(palette) + ", " + literal(shortcut) + ");\n}\n";
+    out = out + "\n/// Listens to the keyboard: Escape, Tab inside the window on top" + (if (palette != "") ", ${shortcut} for ${palette}" else "") + "; Back in the browser closes the window on top.\n" +
+        "export fun startApp() {\n    installKeys(appStack(), views(), " + literal(palette) + ", " + literal(shortcut) + ");\n    installHistory(appStack());\n}\n";
     return out;
 }
 

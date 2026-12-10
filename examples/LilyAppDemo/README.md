@@ -24,6 +24,12 @@ Dans les composants, tout est typé : `open(Parametres.Facturation)` (une sectio
 chemin) depuis Froglet main 68c04379 ; avec un frog plus ancien, `frog run` sur un fichier qui appelle
 `lily.app.main(cli.args())` fait la même chose.
 
+Dans le navigateur, l'adresse de la pile est le fragment de la page : ouvrir Paramètres mène à
+`demo.html#/parametres/compte`, le bouton Retour du navigateur ferme la fenêtre du dessus, et un lien (ou un
+rechargement) vers `#/parametres/notifications` rouvre la feuille à cette section. Il faut un Froglet qui a
+l'historique de std.dom (main 3ca50a21) ; l'hôte natif de LilyFrame ne tient pas encore d'historique, ses fenêtres
+s'y ferment comme avant (Échap, ✕, le voile).
+
 ## Plugins
 
 Chaque sous-dossier de `plugins/` qui contient un `lily.plugin.toml` est lu par `lily` et fusionné dans l'app :

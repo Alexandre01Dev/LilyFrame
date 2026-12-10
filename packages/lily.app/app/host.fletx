@@ -7,14 +7,16 @@
 /// - Tab and Shift+Tab stay inside the window on top ([`nextFocus`]); opening a window focuses its first field.
 /// - A sheet lists the sections the person may see, with a search; the palette lists every window and section the
 ///   person may open, filtered as they type, ↑ ↓ to move and Enter to open.
-/// - The layer's `data-address` is the stack's address (the highest addressed window): a host that keeps the page's
-///   URL reads it from there, and calls [`follow`] with an address when a link is opened or Back is pressed.
+/// - The layer's `data-address` is the stack's address (the highest addressed window). On the web, [`installHistory`]
+///   keeps the page's URL in step: each window opened is a step of the browser's history, with that address as its
+///   fragment (#/parametres); the browser's Back closes the window on top, and a link to an address opens its windows.
 ///
 /// Only the windows that change are drawn again: each is kept by its name and place, and a sheet's sections, its
 /// content and the palette's list are holes of their own, so typing in a search keeps its field.
 
 include std.dom;
 include std.ui;
+include std.platform as platform;
 import lily.app.access.{Access, Rule};
 import lily.app.overlays.{Stack, Entry, OverlayDef, SectionDef, OverlayKind, AppError, describeError, nextFocus, kindName,
     isEmpty, top, depth, closeTop, selectSection, restore, address, version, visibleSections, mayOpen, find};
@@ -112,9 +114,112 @@ export fun windowId(name: String): String {
     return "lily-w-" + name;
 }
 
-/// Tells the views that the stack changed.
+/// Tells the views that the stack changed, and the browser's history when [`installHistory`] runs.
 export fun refresh(stack: Stack) {
     setShown(version(stack));
+    if (historyDepth[0] >= 0 && !following[0] && !pending[0]) {
+        // At the end of the tick: what one gesture changes (the palette closing, then the window it chose opening) is
+        // one move of the history, never a back() still on its way when the next step is pushed.
+        pending[0] = true;
+        setTimeout(fun() {
+            pending[0] = false;
+            syncHistory(stack);
+        }, 0);
+    }
+}
+
+// The history's state: the depth its current step was made at (-1 before installHistory), and whether a popstate is
+// being followed (the windows it closes must not move the history again).
+var historyDepth: List<Int> = [-1];
+var following: List<Bool> = [false];
+var pending: List<Bool> = [false];
+// Whether the next popstate is the one our own back() causes (a window closed by the person): it only says where the
+// history is, and reopens nothing.
+var ownBack: List<Bool> = [false];
+
+/// Each window opened pushes a step (its state the stack's depth, its URL the stack's address); one closed by the
+/// person (Escape, ✕, the scrim) goes back one step, as Back would have; a section chosen rewrites the step. When the
+/// stack drops by more than one window at once (signing in closes them all), the step is rewritten instead: Back then
+/// goes to the steps before it, whose addresses open their windows again, as a web app's links would.
+fun syncHistory(stack: Stack) {
+    Int last = historyDepth[0];
+    if (last < 0 || following[0]) {
+        return;
+    }
+    Int now = depth(stack);
+    String here = "#" + address(stack);
+    if (now > last) {
+        for (level in (last + 1)..(now + 1)) {
+            history.pushState(str(level), here);
+        }
+    } else if (now == last - 1) {
+        ownBack[0] = true;
+        history.back();
+    } else if (now < last || location.hash != here) {
+        history.replaceState(str(now), here);
+    }
+    historyDepth[0] = now;
+}
+
+/// Ties the stack to the browser's history: the page's fragment is the stack's address (demo.html#/parametres/facturation,
+/// which any static server serves and a reload keeps), a link to one opens its windows, and Back closes the window on
+/// top. Only in a browser (`platform.isWeb()`): LilyFrame's
+/// host keeps no history yet (its windows close with Escape, ✕ and the scrim, as before).
+export fun installHistory(stack: Stack) {
+    if (!platform.isWeb()) {
+        return;
+    }
+    String path = pathOf(location.hash);
+    // The page's own step is the workspace with nothing open; a link to a window adds the steps that open it, so Back
+    // closes it rather than leaving the page.
+    historyDepth[0] = depth(stack);
+    history.replaceState(str(depth(stack)), "#" + address(stack));
+    if (path != "" && path != address(stack)) {
+        follow(stack, path);
+    }
+    window.addEventListener("popstate", fun(e: Event) {
+        String? state = e.state;
+        Int target = if (state == null) 0 else digits(state);
+        if (ownBack[0]) {
+            ownBack[0] = false;
+            historyDepth[0] = depth(stack);
+            if (depth(stack) != target || location.hash != "#" + address(stack)) {
+                history.replaceState(str(depth(stack)), "#" + address(stack));
+            }
+            return;
+        }
+        following[0] = true;
+        if (target > depth(stack)) {
+            // Forward: the step's address says which windows it had.
+            follow(stack, pathOf(location.hash));
+        }
+        while (depth(stack) > target) {
+            close(stack, "");
+        }
+        following[0] = false;
+        historyDepth[0] = depth(stack);
+        if (depth(stack) != target) {
+            // A step that cannot be rebuilt (Forward to a palette, which has no address): the step says what is open.
+            history.replaceState(str(depth(stack)), "#" + address(stack));
+        }
+    });
+}
+
+/// "#/parametres" -> "/parametres"; a fragment that is not an address -> "".
+fun pathOf(hash: String): String {
+    return if (hash.startsWith("#/")) hash.substring(1, hash.length - 1) else "";
+}
+
+/// "12" -> 12; what is not a digit counts as nothing (a state another script pushed).
+fun digits(text: String): Int {
+    Int out = 0;
+    for (i in 0..text.length) {
+        Int at = "0123456789".indexOf(text.substring(i, 1));
+        if (at >= 0) {
+            out = out * 10 + at;
+        }
+    }
+    return out;
 }
 
 /// After a window opened (or failed to): draws it and focuses it. What failed is logged, and false is returned.
@@ -161,7 +266,7 @@ export fun select(stack: Stack, section: String) {
     focusById(navId(top(stack).overlay.name, section));
 }
 
-/// Rebuilds the stack from an address: a link opened, Back pressed.
+/// Rebuilds the stack from an address: a link opened, a step of the history come back to.
 export fun follow(stack: Stack, path: String): Bool {
     String problem = describeError(restore(stack, path));
     refresh(stack);
