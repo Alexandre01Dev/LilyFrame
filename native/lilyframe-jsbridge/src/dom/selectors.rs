@@ -713,6 +713,17 @@ impl Pseudo {
 }
 
 impl Selector {
+    /// The ID when the selector is exactly `#id` (one compound, nothing else in it): what getElementById's index answers.
+    pub fn single_id(&self) -> Option<&str> {
+        let [complex] = self.list.as_slice() else { return None };
+        let [(c, None)] = complex.parts.as_slice() else { return None };
+        let only = c.tag.is_none() && !c.no_namespace && c.classes.is_empty() && c.attrs.is_empty() && c.pseudos.is_empty();
+        match c.ids.as_slice() {
+            [id] if only => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn parse(text: &str) -> Option<Selector> {
         let text = text.replace("\r\n", "\n").replace(['\r', '\x0c'], "\n").replace('\0', "\u{fffd}");
         let chars: Vec<char> = text.chars().collect();
@@ -1092,6 +1103,15 @@ impl Dom {
     /// selector (the surface throws SyntaxError).
     pub fn query(&mut self, root: Id, selector: &str, all: bool) -> Option<Vec<Id>> {
         let parsed = self.parsed_selector(selector)?;
+        // Exactly `#id` under a document's tree (not in quirks mode, where it matches ignoring ASCII case): the index's
+        // elements of that ID under `root`.
+        if let Some(want) = parsed.single_id() {
+            let doc = self.root_of(root);
+            let quirks = self.quirks.get(&doc).copied() == Some(super::treebuilder::QUIRKS);
+            if !quirks && let Some(found) = self.indexed_by_id(root, want, !all) {
+                return Some(found);
+            }
+        }
         let mut out = Vec::new();
         for (n, id) in self.descendants(root).enumerate() {
             // Past the scripts' budget: what was found (the script is stopped as it goes on).

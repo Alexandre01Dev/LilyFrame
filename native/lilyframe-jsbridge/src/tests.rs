@@ -24,6 +24,9 @@ mod console;
 /// The nodes a page's script took out, freed once nothing reaches them (`Dom::reclaim`, 09-host.js's reclaimNodes).
 mod reclaim;
 
+/// getElementById and `#id` queries answered by the native DOM's id index, through every change a script makes.
+mod id_index;
+
 /// The Intl of QuickJS's DOM (V8 has ICU's).
 #[cfg(not(feature = "v8"))]
 mod intl;
