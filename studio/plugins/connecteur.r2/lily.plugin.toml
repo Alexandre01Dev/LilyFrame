@@ -1,0 +1,15 @@
+# Cloudflare R2, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.r2"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "Cloudflare R2"
+role = "Fichiers, sans frais de sortie"
+implements = "froglet.Stockage"
+icon = "logo.svg"
+category = "Fichiers"
+source = "communaute"
+settings = ["bucket", "compte", "secret:cle"]

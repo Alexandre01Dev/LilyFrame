@@ -1,31 +1,37 @@
-/// Le mode Serveur : à gauche les connecteurs de base, les migrations, la charge et les sauvegardes ; au centre
-/// l'architecture de boutique-demo pour l'environnement choisi (Dev, Recette, Prod) : quatre couloirs (Front, API,
-/// Tâches de fond, Données) reliés par des fils, le contrat d'interface et ses réalisations, le déploiement progressif,
-/// les exports récents, le coût estimé et les secrets ; à droite l'inspecteur du service choisi (taille, montée en
-/// charge, export de cette partie seule, alertes, journal).
+/// Le mode Serveur, simple et guidé : ce dont l'appli a besoin pour tourner. Un titre et l'environnement regardé
+/// (Dev, Recette, Prod), quatre onglets (Vue d'ensemble, Connecteurs, Migrations, Journal), une carte « à faire » en
+/// haut quand il y a quelque chose à régler, des tuiles de connecteurs avec leur logo ; le détail d'un connecteur
+/// s'ouvre à droite seulement quand on clique sa tuile. Les connecteurs sont des plugins (connecteurs.flet) : le
+/// catalogue range ce que les plugins déclarent, avec leur catégorie, leur logo et leur origine.
 include std.dom;
+include std.ui;
 include "serveur.moss" as s;
 include gen.strings as t;
+import gen.model.{plugins};
+import connecteurs.{Connecteur, connecteursDe, categories, nombreDans, filtrer, connecteur};
+import icones.{trait};
+import executer.{essaisEnv, choisirEssais, moteurConteneurs, servicesLocaux, basculerLocaux};
 
 store {
-    /// L'environnement montré : "dev", "recette" ou "prod".
+    /// L'environnement regardé : "dev", "recette" ou "prod".
     env: String = "prod"
-    /// Le service choisi (l'inspecteur le montre).
-    service: String = "api"
-    /// La part du trafic sur la version en canari, en pour cent, par environnement.
-    canariProd: Int = 10
-    canariRecette: Int = 50
-    /// L'export en cours ("" aucun) et les exports faits pendant la séance, le plus récent d'abord.
-    exportant: String = ""
-    exportes: List<String> = []
-    /// Le journal de la séance, ajouté au-dessus des lignes de démonstration.
-    journal: List<String> = []
-    /// Les points de restauration sont montrés.
-    restaurer: Bool = false
-    /// Les compteurs défilent de 0 à 100 à l'arrivée.
-    defile: Int = 100
-    /// Les entrées jouent 450 ms à l'arrivée ; ensuite choisir un service ne rejoue rien.
-    entre: Bool = true
+    /// L'onglet : "apercu", "connecteurs", "migrations" ou "journal".
+    onglet: String = "apercu"
+    /// Le connecteur choisi (son tiroir est ouvert), "" pour aucun.
+    choisi: String = ""
+    /// Les connecteurs branchés sur le projet (des ids de plugins), dans l'ordre où on les a branchés.
+    branches: List<String> = ["connecteur.postgresql", "connecteur.redis", "connecteur.s3", "connecteur.resend"]
+    /// La catégorie du catalogue ("" toutes) et sa recherche.
+    categorie: String = ""
+    cherche: String = ""
+    /// Le parcours « Créer mon connecteur » est ouvert, et l'interface qu'il remplace.
+    creer: Bool = false
+    remplace: String = "Stockage"
+    /// La carte « à faire » a été remise à plus tard, la migration appliquée.
+    plusTard: Bool = false
+    migree: Bool = false
+    /// Le détail technique est déplié.
+    detail: Bool = false
 }
 
 fun sv(cle: String): String {
@@ -33,475 +39,552 @@ fun sv(cle: String): String {
 }
 
 fun delai(rang: Int): Map<String, String> {
-    Map<String, String> m = {"animation-delay": str(rang * 35) + "ms"};
+    Map<String, String> m = {"animation-delay": str(rang * 40) + "ms"};
     return m;
 }
 
-/// L'arrivée dans le Serveur : les cartes entrent, les fils se dessinent et les compteurs défilent.
-export fun entrerServeur() {
-    setEntre(true);
-    setTimeout(fun() { setEntre(false); }, 450);
-    setDefile(0);
-    pas();
-}
-
-fun pas() {
-    if (defile() >= 100) {
-        return;
-    }
-    setTimeout(fun() {
-        Int n = defile() + 8;
-        setDefile(if (n > 100) 100 else n);
-        pas();
-    }, 24);
-}
-
-/// Un nombre qui défile jusqu'à sa valeur.
-fun compte(v: Int): String {
-    return str(v * defile() / 100);
-}
-
-// ---- Icônes au trait. ----
-
-fun trace(chemin: String): Node {
-    return <svg class={s.ico} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin}/></svg>;
-}
-
 fun icone(nom: String): Node {
-    if (nom == "code") { return trace("M9 7l-5 5 5 5 M15 7l5 5-5 5"); }
-    if (nom == "fiole") { return trace("M9 3h6 M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3 M7.5 15h9"); }
-    if (nom == "cible") { return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z M12 11.5v1"); }
-    if (nom == "coche") { return trace("M5 12.5l4.5 4.5L19 7"); }
-    if (nom == "alerte") { return trace("M12 4l9 16H3z M12 10v4 M12 17h.01"); }
-    if (nom == "cadenas") { return trace("M6 11h12v10H6z M8 11V8a4 4 0 0 1 8 0v3"); }
-    if (nom == "cloche") { return trace("M6 16V11a6 6 0 0 1 12 0v5l2 2H4z M10 21h4"); }
-    if (nom == "base") { return trace("M5 6c0-1.7 3-3 7-3s7 1.3 7 3-3 3-7 3-7-1.3-7-3z M5 6v12c0 1.7 3 3 7 3s7-1.3 7-3V6 M5 12c0 1.7 3 3 7 3s7-1.3 7-3"); }
-    if (nom == "eclair") { return trace("M13 3L5 14h6l-1 7 8-11h-6z"); }
-    if (nom == "boite") { return trace("M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10"); }
-    if (nom == "ecran") { return trace("M3 5h18v11H3z M8 20h8 M12 16v4"); }
-    if (nom == "mobile") { return trace("M8 3h8v18H8z M11 18h2"); }
-    if (nom == "monte") { return trace("M7 17L17 7 M9 7h8v8"); }
-    if (nom == "nuage") { return trace("M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z"); }
-    if (nom == "prise") { return trace("M9 3v5 M15 3v5 M6 8h12v4a6 6 0 0 1-12 0z M12 18v3"); }
-    if (nom == "plus") { return trace("M12 5v14 M5 12h14"); }
-    if (nom == "jauge") { return trace("M12 3a9 9 0 1 0 9 9h-9z"); }
-    if (nom == "boucle") { return trace("M20 11a8 8 0 1 0-2.3 5.7 M20 4v7h-7"); }
-    if (nom == "telecharger") { return trace("M12 4v11 M7 10l5 5 5-5 M4 20h16"); }
-    if (nom == "migration") { return trace("M4 7h12 M12 3l4 4-4 4 M20 17H8 M12 13l-4 4 4 4"); }
-    if (nom == "docker") { return trace("M3 13h18c0 4-4 7-9 7s-9-3-9-7z M6 13V9h3v4 M9 13V9h3v4 M12 13V9h3v4 M9 9V6h3v3"); }
-    if (nom == "puce") { return trace("M7 7h10v10H7z M10 3v4 M14 3v4 M10 17v4 M14 17v4 M3 10h4 M3 14h4 M17 10h4 M17 14h4"); }
-    if (nom == "paquet") { return trace("M4 8l8-4 8 4v8l-8 4-8-4z M8 6l8 4 M12 12v8"); }
-    if (nom == "git") { return trace("M6 3v12 M6 15a3 3 0 1 0 0 6a3 3 0 1 0 0-6z M18 6a3 3 0 1 0 0 6a3 3 0 1 0 0-6z M18 12c0 4-6 3-10 5"); }
-    if (nom == "horloge") { return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7v5l3 2"); }
-    if (nom == "droite") { return trace("M9 6l6 6-6 6"); }
-    if (nom == "porte") { return trace("M5 21V4h10l4 3v14 M5 21h14 M12 12h.01"); }
-    if (nom == "lettre") { return trace("M3 6h18v12H3z M3 7l9 6 9-6"); }
-    if (nom == "calendrier") { return trace("M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4"); }
-    return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z");
+    return trait(nom, className(s.ic));
 }
 
-// ---- Les services de boutique-demo. ----
-
-/// Un service : son couloir, son titre, sa ligne mono, sa pastille et sa sorte ("ok", "warn", "lock", "plain"),
-/// s'il est seulement prévu, son icône, et sa taille (par instance, répliques, déclencheur).
-record Service {
-    id: String, couloir: String, titre: String, sous: String, badge: String, sorte: String, prevu: Bool,
-    ico: String, instance: String, repliques: String, declencheur: String, routes: String
+fun iconeS(nom: String): Node {
+    return trait(nom, className(s.ic(s: true)));
 }
 
-fun services(): List<Service> {
-    String e = env();
-    String apiBadge = if (e == "prod") "3 → 12 auto" else if (e == "recette") "1 → 3 auto" else sv("oneInstance");
-    List<Service> v = [
-        Service(id: "site", couloir: "front", titre: sv("siteShop"), sous: sv("staticSsr"), badge: "CDN", sorte: "plain", prevu: false,
-            ico: "ecran", instance: "CDN · 42 PoP", repliques: sv("edge"), declencheur: "—", routes: sv("pages6")),
-        Service(id: "api", couloir: "api", titre: "api", sous: "/api/* · " + sv("stateless"), badge: apiBadge, sorte: "up", prevu: false,
-            ico: "eclair", instance: "2 vCPU · 2 Go", repliques: if (e == "prod") "3 à 12" else if (e == "recette") "1 à 3" else "1",
-            declencheur: "CPU 70 % · p95 400 ms", routes: "Froglet · 14 routes"),
-        Service(id: "worker-exports", couloir: "taches", titre: "worker-exports", sous: sv("queueExports"), badge: sv("byQueue"), sorte: "up", prevu: false,
-            ico: "boite", instance: "1 vCPU · 1 Go", repliques: "0 à 6", declencheur: sv("queueDepth"), routes: sv("queueOne")),
-        Service(id: "postgres", couloir: "donnees", titre: "PostgreSQL", sous: sv("primary8"), badge: sv("vertical"), sorte: "plain", prevu: false,
-            ico: "base", instance: "8 vCPU · 32 Go", repliques: "1", declencheur: sv("manual"), routes: "PostgreSQL 16"),
-        Service(id: "back-office", couloir: "front", titre: sv("backOffice"), sous: sv("roleManage"), badge: sv("oneInstance"), sorte: "plain", prevu: false,
-            ico: "porte", instance: "1 vCPU · 1 Go", repliques: "1", declencheur: "—", routes: sv("pages4")),
-        Service(id: "api-admin", couloir: "api", titre: "api-admin", sous: "/admin/* · " + sv("stateless"), badge: "2", sorte: "up", prevu: false,
-            ico: "eclair", instance: "1 vCPU · 1 Go", repliques: "2", declencheur: "CPU 70 %", routes: "Froglet · 9 routes"),
-        Service(id: "worker-mails", couloir: "taches", titre: "worker-mails", sous: sv("queueMails"), badge: "1 → 4", sorte: "up", prevu: false,
-            ico: "lettre", instance: "1 vCPU · 512 Mo", repliques: "1 à 4", declencheur: sv("queueDepth"), routes: sv("queueOne")),
-        Service(id: "repliques", couloir: "donnees", titre: sv("readReplicas"), sous: "PostgreSQL × 2", badge: sv("horizontal"), sorte: "up", prevu: false,
-            ico: "base", instance: "4 vCPU · 16 Go", repliques: "2", declencheur: sv("readLoad"), routes: sv("readOnly")),
-        Service(id: "mobile", couloir: "front", titre: sv("mobileApp"), sous: sv("plannedSameApi"), badge: sv("upcoming"), sorte: "plain", prevu: true,
-            ico: "mobile", instance: "—", repliques: "—", declencheur: "—", routes: sv("planned")),
-        Service(id: "passerelle", couloir: "api", titre: sv("gateway"), sous: "auth · " + sv("limits"), badge: "2", sorte: "up", prevu: false,
-            ico: "cadenas", instance: "1 vCPU · 1 Go", repliques: "2", declencheur: "req/s", routes: sv("gatewayRoutes")),
-        Service(id: "planificateur", couloir: "taches", titre: sv("scheduler"), sous: sv("datedJobs"), badge: sv("oneWithLock"), sorte: "lock", prevu: false,
-            ico: "calendrier", instance: "0,5 vCPU · 256 Mo", repliques: "1", declencheur: "—", routes: sv("jobs5")),
-        Service(id: "redis", couloir: "donnees", titre: "Redis", sous: "sessions · cache", badge: sv("singlePoint"), sorte: "warn", prevu: false,
-            ico: "eclair", instance: "2 vCPU · 4 Go", repliques: "1", declencheur: "—", routes: "Redis 7")
-    ];
-    return v;
+/// L'arrivée dans le Serveur : rien à préparer, les tuiles entrent d'elles-mêmes.
+export fun entrerServeur() {
 }
 
-fun serviceDe(id: String): Service {
-    List<Service> tous = services();
-    for (x in tous) {
-        if (x.id == id) {
-            return x;
+/// Le tiroir de droite est ouvert : le Studio montre sa colonne de droite seulement alors.
+export fun tiroirServeur(): Bool {
+    return choisi() != "";
+}
+
+/// Le nom de l'onglet ouvert, pour le titre de la barre du haut.
+export fun ongletServeur(): String {
+    return sv("tab." + onglet());
+}
+
+// ---- Les connecteurs : ceux que les plugins déclarent, et ce que le projet en fait. ----
+
+fun tous(): List<Connecteur> {
+    return connecteursDe(plugins());
+}
+
+fun estBranche(id: String): Bool {
+    return branches().contains(id);
+}
+
+fun branchesListe(): List<Connecteur> {
+    List<Connecteur> out = [];
+    List<Connecteur> cs = tous();
+    for (id in branches()) {
+        Connecteur? c = connecteur(cs, id);
+        if (c != null) {
+            Connecteur x = c;
+            out.add(x);
         }
     }
-    return tous[1];
+    return out;
 }
 
-// ---- Le panneau de gauche. ----
-
-fun titre(texte: String): Node {
-    return <div class={s.head}><h2 class={s.label}>{texte}</h2><span class={s.stripe} aria-hidden="true"></span></div>;
+/// Ce que boutique-demo fait d'un connecteur : ce qui le remplace en dev, ce qui tourne en prod, l'interface vue par
+/// le code, pourquoi il est là et l'action la plus utile. Un connecteur qu'on vient de brancher est encore à régler.
+record Usage {
+    dev: String,
+    prod: String,
+    via: String,
+    pourquoi: String,
+    action: String,
+    /// Il faut agir en prod (une seule machine).
+    alerte: Bool
 }
 
-fun connecteur(nom: String, tag: String, actif: Bool, rang: Int): Node {
-    return <div class={s.row(sel: actif, enter: entre())} style={delai(rang)}>
-        <span class={s.rowIcon(sel: actif)}>{icone(if (nom == "Redis") "eclair" else if (nom == "PostgreSQL" || nom == "SQLite") "base" else "nuage")}</span>
-        <span class={s.rowName}>{nom}</span>
-        <span class={s.mini(sel: actif)}>{tag}</span>
-    </div>;
+fun usage(c: Connecteur): Usage {
+    String n = c.id.replace("connecteur.", "");
+    if (n == "postgresql" || n == "redis" || n == "s3" || n == "resend") {
+        return Usage(dev: sv("use." + n + ".dev"), prod: sv("use." + n + ".prod"), via: sv("use." + n + ".via"),
+            pourquoi: sv("use." + n + ".why"), action: sv("use." + n + ".cta"), alerte: n == "redis");
+    }
+    String via = c.realise.replace("froglet.", "");
+    return Usage(dev: sv("use.toSet"), prod: sv("use.toSet"), via: via, pourquoi: sv("use.fresh"), action: sv("use.set"),
+        alerte: false);
 }
 
-fun migration(nom: String, faite: Bool, rang: Int): Node {
-    return <div class={s.mRow(enter: entre())} style={delai(rang + 4)}>
-        <span class={s.mono}>{nom}</span>
-        {if (faite) <span class={s.state(ok: true)}>{icone("coche")}{sv("done")}</span>
-            else <span class={s.state}>{sv("toApply")}</span>}
-    </div>;
+fun logo(c: Connecteur): Node {
+    return <img class={s.logo} src={c.logo} alt="" width="44" height="44"/>;
 }
 
-fun ligneValeur(nom: String, valeur: String): Node {
-    return <div class={s.kv}><span>{nom}</span><b class={s.mono}>{valeur}</b></div>;
+fun choisir(id: String) {
+    setChoisi(if (choisi() == id) "" else id);
 }
 
-export fun coteServeur(): Node {
-    Bool dev = env() == "dev";
-    return <div class={s.panel} id="cote-serveur">
-        {titre(sv("connectors"))}
-        <div class={s.list}>
-            {connecteur("PostgreSQL", "prod", !dev, 0)}
-            {connecteur("SQLite", "dev", dev, 1)}
-            {connecteur("Redis", "cache", false, 2)}
-            {connecteur(sv("objectStore"), "S3", false, 3)}
-            <button type="button" class={s.addLink} id="ajouter-connecteur">{icone("plus")}{sv("addConnector")}</button>
-        </div>
-        <p class={s.note}>{sv("connectorsNote")}</p>
-        <span class={s.rule}></span>
-        {titre(sv("migrations"))}
-        <div class={s.card(enter: entre())}>
-            {migration("0007_payments", false, 0)}
-            {migration("0006_orders_idx", true, 1)}
-            {migration("0005_clients", true, 2)}
-        </div>
-        <div class={s.card(enter: entre())} style={delai(3)}>
-            <b class={s.cardTitle}>{icone("jauge")}{sv("load")}</b>
-            {ligneValeur(sv("requests"), compte(420) + " / s")}
-            {ligneValeur(sv("latency"), compte(180) + " ms")}
-            {ligneValeur(sv("apiReplicas"), "3 / 12")}
-        </div>
-        <div class={s.card(enter: entre())} style={delai(4)}>
-            <b class={s.cardTitle}>{icone("boucle")}{sv("backups")}</b>
-            {ligneValeur(sv("last"), sv("today") + " 03:00")}
-            {ligneValeur(sv("retention"), sv("days30"))}
-            <button type="button" class={s.ghost} id="restaurer" aria-expanded={if (restaurer()) "true" else "false"}
-                onClick={fun(e: Event) { setRestaurer(!restaurer()); }}>{icone("telecharger")}{sv("restore")}</button>
-            {if (restaurer()) <div class={s.points}>
-                <span class={s.mono}>{sv("today")} 03:00</span>
-                <span class={s.mono}>{sv("yesterday")} 03:00</span>
-                <span class={s.mono}>8 déc. 03:00</span>
-            </div> else <span></span>}
-        </div>
-    </div>;
+fun aller(o: String) {
+    setOnglet(o);
+    setCreer(false);
 }
 
-// ---- La barre de l'environnement. ----
+// ---- Le haut : titre, environnement, onglets. ----
 
 fun envBtn(id: String, ico: String): Node {
     Bool la = env() == id;
-    return <button type="button" class={s.seg(sel: la)} id={"env-" + id} aria-pressed={if (la) "true" else "false"}
-        onClick={fun(e: Event) { setEnv(id); }}>{icone(ico)}<span>{sv(id)}</span></button>;
+    return <button type="button" class={s.segBtn(sel: la)} id={"env-" + id} aria-pressed={if (la) "true" else "false"}
+        onClick={fun(e: Event) { setEnv(id); }}>{iconeS(ico)}{sv("env." + id)}</button>;
 }
 
-fun prets(): Int {
-    if (env() == "prod") { return 7; }
-    if (env() == "recette") { return 6; }
-    return 5;
-}
-
-fun barre(): Node {
-    Int p = prets();
-    return <div class={s.bar}>
-        <span class={s.barLabel}>{sv("environment")}</span>
-        <div class={s.segs} role="group" aria-label={sv("environment")}>
-            {envBtn("dev", "code")}
-            {envBtn("recette", "fiole")}
-            {envBtn("prod", "cible")}
+fun tete(): Node {
+    return <div class={s.head}>
+        <div class={s.headText}>
+            <h1 class={s.ttl}>{sv("title")}</h1>
+            <p class={s.sub}>{sv("lead")}</p>
         </div>
-        <div class={s.grow}></div>
-        <span class={s.pill(ok: true)} id="services-prets">{icone("coche")}{str(p) + " " + sv("servicesReady")}</span>
-        {if (env() != "dev") <span class={s.pill(warn: true)}>{icone("alerte")}{"1 " + sv("singlePoint")}</span> else <span></span>}
-    </div>;
-}
-
-// ---- Les couloirs. ----
-
-fun carte(x: Service, rang: Int): Node {
-    Bool la = service() == x.id;
-    String ico = if (x.sorte == "warn") "alerte" else if (x.sorte == "lock") "cadenas" else if (x.sorte == "up") "monte" else "";
-    return <button type="button" class={s.svc(sel: la, warn: x.sorte == "warn", planned: x.prevu, enter: entre())} style={delai(rang)}
-        id={"service-" + x.id} aria-pressed={if (la) "true" else "false"} onClick={fun(e: Event) { setService(x.id); }}>
-        <b class={s.svcTitle}>{x.titre}</b>
-        <span class={s.svcSub}>{x.sous}</span>
-        <span class={s.badge(warn: x.sorte == "warn", lock: x.sorte == "lock")}>{if (ico == "") <span></span> else icone(ico)}{x.badge}</span>
-    </button>;
-}
-
-fun fil(rang: Int): Node {
-    return <span class={s.wire(enter: entre())} style={delai(rang + 6)} aria-hidden="true"></span>;
-}
-
-fun enTete(ico: String, nom: String): Node {
-    return <div class={s.laneHead}>{icone(ico)}<span>{nom}</span></div>;
-}
-
-fun couloirs(): Node {
-    List<Service> v = services();
-    List<Node> rangees = [];
-    Int r = 0;
-    while (r < 3) {
-        Int b = r * 4;
-        rangees.add(<div class={s.laneRow}>
-            {carte(v[b], b)}{fil(b)}{carte(v[b + 1], b + 1)}{fil(b + 1)}{carte(v[b + 2], b + 2)}{fil(b + 2)}{carte(v[b + 3], b + 3)}
-        </div>);
-        r = r + 1;
-    }
-    return <div class={s.lanes} id="couloirs">
-        <div class={s.laneRow}>
-            {enTete("ecran", sv("laneFront"))}<span class={s.gapCell}></span>
-            {enTete("eclair", sv("laneApi"))}<span class={s.gapCell}></span>
-            {enTete("boite", sv("laneJobs"))}<span class={s.gapCell}></span>
-            {enTete("base", sv("laneData"))}
-        </div>
-        {rangees}
-    </div>;
-}
-
-// ---- Les cartes du bas. ----
-
-fun contrat(): Node {
-    return <div class={s.block(enter: entre())} style={delai(8)}>
-        <span class={s.blockTitle}>{sv("contract")}</span>
-        <div class={s.contract}>
-            <span class={s.chip(acc: true)}>{icone("code")}interface OrdersRepo</span>
-            <span class={s.muted}>{sv("realizedBy")}</span>
-            <span class={s.chip}>frog-db-postgres 2.1</span>
-            <span class={s.chip(dim: env() != "dev")}>{"frog-db-sqlite 1.4 · dev"}</span>
-            <span class={s.chip}>{sv("memoryTests")}</span>
+        <div class={s.envWrap}>
+            <span class={s.envLbl}>{sv("looking")}</span>
+            <div class={s.seg} role="group" aria-label={sv("envGroup")}>
+                {envBtn("dev", "code")}{envBtn("recette", "fiole")}{envBtn("prod", "globe")}
+            </div>
         </div>
     </div>;
 }
 
-fun canari(): Int {
-    if (env() == "prod") { return canariProd(); }
-    if (env() == "recette") { return canariRecette(); }
-    return 100;
-}
-
-fun etendre() {
-    String e = env();
-    Int c = canari();
-    Int n = if (c < 50) 50 else 100;
-    if (e == "prod") { setCanariProd(n); }
-    if (e == "recette") { setCanariRecette(n); }
-    setJournal(ajoute(journal(), heure() + " " + sv("canaryAt") + " " + str(n) + " %"));
-}
-
-fun heure(): String {
-    return "11:07";
-}
-
-fun ajoute(liste: List<String>, x: String): List<String> {
-    List<String> out = [x];
-    for (v in liste) {
-        out.add(v);
-    }
-    return out;
-}
-
-fun deploiement(): Node {
-    Int c = canari();
-    Map<String, String> largeur = {"width": str(c) + "%"};
-    String stable = if (env() == "prod") "v1.8.2" else if (env() == "recette") "v1.9.0" else "main";
-    String neuve = if (env() == "prod") "v1.9.0" else if (env() == "recette") "v1.9.1-rc" else "a3f2c1";
-    return <div class={s.block(enter: entre())} style={delai(9)} id="deploiement">
-        <span class={s.blockTitle}>{sv("progressive")}</span>
-        <div class={s.step}><span class={s.ok}>{icone("coche")}</span><span class={s.stepText}><b class={s.mono}>{stable}</b>{" " + sv("onReplicas")}</span><span class={s.time}>10:42</span></div>
-        <div class={s.step}>{if (c >= 100) <span class={s.ok}>{icone("coche")}</span> else <span class={s.spin}>{icone("boucle")}</span>}
-            <span class={s.stepText}><b class={s.mono}>{neuve}</b>{if (c >= 100) " " + sv("everywhere") else " " + sv("inCanary") + ", " + str(c) + " % " + sv("ofTraffic")}</span>
-            <span class={s.time}>11:05</span></div>
-        <div class={s.track}><span class={s.fill} style={largeur}></span></div>
-        {if (c < 100) <button type="button" class={s.ghost} id="etendre" onClick={fun(e: Event) { etendre(); }}>{icone("monte")}{sv("widen")}</button> else <span></span>}
-    </div>;
-}
-
-fun exportLigne(texte: String, quand: String, rang: Int): Node {
-    return <div class={s.step(enter: entre())} style={delai(rang)}><span class={s.dim}>{icone("paquet")}</span><span class={s.stepText}>{texte}</span><span class={s.time}>{quand}</span></div>;
-}
-
-fun exportsRecents(): Node {
-    List<Node> lignes = [];
-    for (x in exportes()) {
-        lignes.add(<div class={s.step(fresh: true)}><span class={s.ok}>{icone("coche")}</span><span class={s.stepText}>{x}</span><span class={s.time}>{sv("justNow")}</span></div>);
-    }
-    return <div class={s.block(enter: entre())} style={delai(10)} id="exports-recents">
-        <span class={s.blockTitle}>{sv("recentExports")}</span>
-        {lignes}
-        {exportLigne("api · " + sv("dockerImage"), sv("yesterday"), 11)}
-        {exportLigne(sv("paymentBrick") + " · frogpkg", "8 déc.", 12)}
-        {exportLigne("worker-mails · " + sv("separateRepo"), "5 déc.", 13)}
-    </div>;
-}
-
-fun cout(): Node {
-    String api = if (env() == "prod") "54 à 216 €" else if (env() == "recette") "18 à 54 €" else "0 €";
-    String pg = if (env() == "prod") "138 €" else if (env() == "recette") "46 €" else "0 €";
-    return <div class={s.block(enter: entre())} style={delai(11)}>
-        <span class={s.blockTitle}>{sv("cost")}</span>
-        <div class={s.kv}><span>{"api · " + sv("instances312")}</span><b class={s.mono}>{api}</b></div>
-        <div class={s.kv}><span>{sv("pgAndReplicas")}</span><b class={s.mono}>{pg}</b></div>
-        <p class={s.note}>{sv("costNote")}</p>
-    </div>;
-}
-
-fun secret(nom: String, rang: Int): Node {
-    String e = env();
-    Bool manque = nom == "STRIPE_KEY" && e == "recette";
-    String ou = if (manque) sv("missingInStaging") else if (e == "dev") sv("localEnv") else sv("vault");
-    return <div class={s.kv(enter: entre())} style={delai(rang)} id={"secret-" + nom}>
-        <span class={s.secretName}>{icone("cadenas")}<span class={s.mono}>{nom}</span></span>
-        <span class={s.mini(warn: manque)}>{ou}</span>
-    </div>;
-}
-
-fun secrets(): Node {
-    return <div class={s.block(enter: entre())} style={delai(12)} id="secrets">
-        <span class={s.blockTitle}>{sv("secrets")}</span>
-        {secret("DATABASE_URL", 12)}
-        {secret("REDIS_URL", 13)}
-        {secret("STRIPE_KEY", 14)}
-    </div>;
-}
-
-export fun serveurCanvas(): Node {
-    return <div class={s.canvas} id="serveur">
-        {barre()}
-        <div class={s.scroll}>
-            {couloirs()}
-            {contrat()}
-            <div class={s.cols}>{deploiement()}{exportsRecents()}</div>
-            <div class={s.cols}>{cout()}{secrets()}</div>
-        </div>
-    </div>;
-}
-
-// ---- L'inspecteur du service choisi. ----
-
-fun exporter(id: String, ico: String, nom: String) {
-    if (exportant() != "") {
-        return;
-    }
-    setExportant(id);
-    setTimeout(fun() {
-        setExportes(ajoute(exportes(), serviceDe(service()).titre + " · " + nom));
-        setJournal(ajoute(journal(), heure() + " " + sv("exported") + " " + serviceDe(service()).titre + " · " + nom));
-        setExportant("");
-    }, 1200);
-}
-
-fun boutonExport(id: String, ico: String, nom: String): Node {
-    Bool encours = exportant() == id;
-    return <button type="button" class={s.glass(busy: encours)} id={"exporter-" + id} aria-busy={if (encours) "true" else "false"}
-        onClick={fun(e: Event) { exporter(id, ico, nom); }}>
-        {icone(if (encours) "boucle" else ico)}<span>{nom}</span>
-    </button>;
-}
-
-fun check(ok: Bool, texte: String): Node {
-    return <div class={s.check}><span class={if (ok) s.ok else s.warnIco}>{icone(if (ok) "coche" else "alerte")}</span><span>{texte}</span></div>;
-}
-
-fun pret(x: Service): Node {
-    if (x.id == "api" || x.id == "api-admin" || x.id == "passerelle") {
-        return <div class={s.section}>
-            <span class={s.blockTitle}>{sv("readyToScale")}</span>
-            {check(true, sv("chkStateless"))}
-            {check(true, sv("chkMigrations"))}
-            {check(true, sv("chkReads"))}
-            {check(false, sv("chkRedis"))}
-        </div>;
-    }
-    if (x.id == "redis") {
-        return <div class={s.section}>
-            <span class={s.blockTitle}>{sv("readyToScale")}</span>
-            {check(false, sv("chkRedis"))}
-            {check(true, sv("chkBackups"))}
-        </div>;
-    }
+fun rien(): Node {
     return <span></span>;
 }
 
-fun journalLignes(): List<Node> {
-    List<Node> out = [];
-    for (l in journal()) {
-        out.add(<span class={s.logLine(fresh: true)}>{l}</span>);
-    }
-    out.add(<span class={s.logLine}>11:06 GET /api/orders 200 · 42 ms</span>);
-    out.add(<span class={s.logLine}>11:06 GET /api/orders.csv 200 · 1,2 s</span>);
-    out.add(<span class={s.logLine}>{"11:05 " + sv("replicaReady")}</span>);
-    return out;
+fun ongletBtn(id: String, compteur: Node): Node {
+    Bool la = onglet() == id;
+    return <button type="button" class={s.tab(sel: la)} id={"onglet-" + id} aria-selected={if (la) "true" else "false"}
+        onClick={fun(e: Event) { aller(id); }}>
+        {sv("tab." + id)}{compteur}
+        {souligne(la)}
+    </button>;
 }
 
-export fun inspecteurServeur(): Node {
-    Service x = serviceDe(service());
-    return <div class={s.inspector} id="inspecteur-serveur">
-        <div class={s.compHead}>
-            <span class={s.compIcon}>{icone(x.ico)}</span>
-            <div class={s.compTitle}>
-                <b>{sv("serviceWord") + " " + x.titre}</b>
-                <span class={s.svcSub}>{x.routes}</span>
+fun pastilleMigration(): Node {
+    if (migree()) {
+        return rien();
+    }
+    return <span class={s.chip(w: true)}>1</span>;
+}
+
+/// Le trait d'accent sous l'onglet ouvert.
+fun souligne(la: Bool): Node {
+    if (la) {
+        return <span class={s.tabLine}></span>;
+    }
+    return rien();
+}
+
+fun onglets(): Node {
+    return <nav class={s.tabs} aria-label={sv("sections")}>
+        {ongletBtn("apercu", rien())}
+        {ongletBtn("connecteurs", <span class={s.chip(n: true)}>{str(branches().length)}</span>)}
+        {ongletBtn("migrations", pastilleMigration())}
+        {ongletBtn("journal", rien())}
+    </nav>;
+}
+
+// ---- Vue d'ensemble. ----
+
+fun aFaire(): Node {
+    if (plusTard() || env() != "prod") {
+        return rien();
+    }
+    return <div class={s.hero} id="a-faire">
+        <span class={s.heroIcon(warn: true)}>{icone("alerte")}</span>
+        <div class={s.heroText}>
+            <b class={s.heroTitle}>{sv("todo.title")}</b>
+            <span class={s.heroSay}>{sv("todo.say")}</span>
+        </div>
+        <button type="button" class={s.btn(q: true)} onClick={fun(e: Event) { setPlusTard(true); }}>{sv("later")}</button>
+        <button type="button" class={s.btn(p: true, ok: true)} id="ajouter-replique"
+            onClick={fun(e: Event) { setChoisi("connecteur.redis"); }}>{icone("plus")}{sv("todo.cta")}</button>
+    </div>;
+}
+
+fun tuile(c: Connecteur, rang: Int): Node {
+    Bool la = choisi() == c.id;
+    Usage u = usage(c);
+    Bool alerte = u.alerte && env() == "prod";
+    return <button type="button" class={s.tile(sel: la)} style={delai(rang)} id={"tuile-" + c.id}
+        aria-pressed={if (la) "true" else "false"} onClick={fun(e: Event) { choisir(c.id); }}>
+        <span class={s.tileHead}>
+            {logo(c)}
+            <span class={s.tileText}><span class={s.nm}>{c.nom}</span><span class={s.rl}>{c.role}</span></span>
+        </span>
+        <span class={s.st}><i class={s.dot(w: alerte)}></i>{if (alerte) sv("oneMachine") else sv("plugged")}</span>
+    </button>;
+}
+
+fun branchesGrille(): Node {
+    List<Node> tuiles = [];
+    Int i = 0;
+    for (c in branchesListe()) {
+        tuiles.add(tuile(c, i));
+        i = i + 1;
+    }
+    tuiles.add(<button type="button" class={s.tile(add: true)} style={delai(i)} id="brancher-un-connecteur"
+        onClick={fun(e: Event) { aller("connecteurs"); }}>
+        <span class={s.plus}>{icone("plus")}</span>{sv("plugOne")}
+    </button>);
+    return <div class={s.grid}>{tuiles}</div>;
+}
+
+fun service(nom: String, dit: String, prevu: Bool, rang: Int): Node {
+    return <div class={s.svcCard(planned: prevu)} style={delai(rang)}>
+        <span class={s.st}><i class={s.dot(p: prevu)}></i>{if (prevu) sv("planned") else sv("online")}</span>
+        <b class={s.svcName}>{nom}</b>
+        <span class={s.muted}>{dit}</span>
+    </div>;
+}
+
+fun apercu(): Node {
+    String api = if (env() == "prod") sv("svc.apiProd") else sv("svc.apiOne");
+    return <div class={s.flow}>
+        {aFaire()}
+        <section class={s.sec}>
+            <h2 class={s.secTitle}>{sv("pluggedTitle")}<small class={s.secSmall}>{sv("pluggedSmall")}</small></h2>
+            {branchesGrille()}
+        </section>
+        <section class={s.sec}>
+            <h2 class={s.secTitle}>{sv("running")}<small class={s.secSmall}>{"· " + sv("in") + " " + sv("envName." + env())}</small></h2>
+            <div class={s.svc}>
+                {service(sv("svc.site"), sv("svc.siteSay"), false, 0)}
+                {service("API", api, false, 1)}
+                {service(sv("svc.jobs"), sv("svc.jobsSay"), false, 2)}
+                {service(sv("svc.mobile"), sv("svc.mobileSay"), true, 3)}
             </div>
+        </section>
+        {essais()}
+        <button type="button" class={s.more} id="detail-technique" aria-expanded={if (detail()) "true" else "false"}
+            onClick={fun(e: Event) { setDetail(!detail()); }}>{iconeS("chevron")}{sv("more")}</button>
+        {if (detail()) technique() else rien()}
+    </div>;
+}
+
+/// « Pour tes essais » : un environnement de test complet en un clic. Sur ce PC, les connecteurs démarrent dans des
+/// conteneurs si Docker ou Podman est là ; sinon la carte le dit et propose les deux autres choix.
+fun essai(id: String, ico: String, rang: Int, bas: Node): Node {
+    Bool la = essaisEnv() == id;
+    return <div class={s.step(sel: la)} style={delai(rang)} id={"essai-" + id}>
+        <span class={s.tone(ok: true)}>{icone(ico)}</span>
+        <b class={s.stepTitle}>{sv("try." + id)}</b>
+        <span class={s.muted}>{sv("try." + id + ".say")}</span>
+        {bas}
+    </div>;
+}
+
+fun basLocal(): Node {
+    if (moteurConteneurs() == "") {
+        return <div class={s.tileFoot}>
+            <span class={s.st}><i class={s.dot(w: true)}></i>{sv("try.noEngine")}</span>
+        </div>;
+    }
+    Bool marche = servicesLocaux();
+    return <div class={s.tileFoot}>
+        <span class={s.st}><i class={s.dot(p: !marche)}></i>{if (marche) sv("try.ready") else sv("try.stopped")}</span>
+        <span class={s.grow}></span>
+        <button type="button" class={s.btn(s: true, sm: true)} id="essai-local-basculer"
+            onClick={fun(e: Event) { choisirEssais("L"); basculerLocaux(); }}>{if (marche) sv("try.stop") else sv("try.start")}</button>
+    </div>;
+}
+
+fun basChoix(id: String): Node {
+    return <button type="button" class={s.btn(s: true, sm: true, start: true)} id={"essai-" + id + "-choisir"}
+        onClick={fun(e: Event) { choisirEssais(id); }}>{sv("try." + id + ".cta")}</button>;
+}
+
+fun essais(): Node {
+    return <section class={s.sec}>
+        <h2 class={s.secTitle}>{sv("try.title")}<small class={s.secSmall}>{sv("try.small")}</small></h2>
+        <div class={s.steps}>
+            {essai("L", "puce", 0, basLocal())}
+            {essai("R", "lien", 1, basChoix("R"))}
+            {essai("D", "nuage", 2, basChoix("D"))}
         </div>
-        <div class={s.card}>
-            {ligneValeur(sv("perInstance"), x.instance)}
-            {ligneValeur(sv("replicas"), x.repliques)}
-            {ligneValeur(sv("trigger"), x.declencheur)}
+    </section>;
+}
+
+/// Le détail technique, replié par défaut.
+fun technique(): Node {
+    return <div class={s.list}>
+        <div class={s.line}><span>{sv("tech.scale")}</span><span class={s.lineEnd}>{if (env() == "prod") sv("tech.scaleProd") else sv("tech.scaleOne")}</span></div>
+        <div class={s.line}><span>{sv("tech.cost")}</span><span class={s.lineEnd(mono: true)}>{if (env() == "prod") "48 €" else "0 €"}</span></div>
+        <div class={s.line(last: true)}><span>{sv("tech.backup")}</span><span class={s.lineEnd}>{sv("tech.backupSay")}</span></div>
+    </div>;
+}
+
+// ---- Connecteurs : le catalogue et « Créer mon connecteur ». ----
+
+fun catBtn(id: String, nom: String, n: Int): Node {
+    Bool la = categorie() == id;
+    return <button type="button" class={s.cat(sel: la)} aria-pressed={if (la) "true" else "false"}
+        onClick={fun(e: Event) { setCategorie(id); }}>{nom}<span class={s.catCount}>{str(n)}</span></button>;
+}
+
+fun source(c: Connecteur): Node {
+    if (c.source == "officiel") {
+        return <span class={s.src(o: true)}>{sv("src.officiel")}</span>;
+    }
+    if (c.source == "mien") {
+        return <span class={s.src(m: true)}>{sv("src.mien")}</span>;
+    }
+    return <span class={s.src(c: true)}>{sv("src.communaute")}</span>;
+}
+
+fun etat(c: Connecteur): Node {
+    if (estBranche(c.id)) {
+        return <span class={s.st}><i class={s.dot}></i>{sv("plugged")}</span>;
+    }
+    return <button type="button" class={s.btn(s: true, sm: true, ok: true)} id={"brancher-" + c.id}
+        onClick={fun(e: Event) { brancher(c.id); }}>{iconeS("plus")}{sv("plug")}</button>;
+}
+
+fun fiche(c: Connecteur, rang: Int): Node {
+    return <div class={s.tile(still: true)} style={delai(rang)} id={"catalogue-" + c.id}>
+        <span class={s.tileHead}>
+            {logo(c)}
+            <span class={s.tileText}><span class={s.nm}>{c.nom}</span><span class={s.rl}>{c.role}</span></span>
+        </span>
+        <span class={s.tileFoot}>{source(c)}<span class={s.grow}></span>{etat(c)}</span>
+    </div>;
+}
+
+fun brancher(id: String) {
+    if (estBranche(id)) {
+        return;
+    }
+    List<String> v = [];
+    for (x in branches()) {
+        v.add(x);
+    }
+    v.add(id);
+    setBranches(v);
+}
+
+fun catalogue(): Node {
+    List<Connecteur> cs = tous();
+    List<Node> cats = [catBtn("", sv("all"), cs.length)];
+    for (k in categories(cs)) {
+        cats.add(catBtn(k, k, nombreDans(cs, k)));
+    }
+    List<Node> fiches = [];
+    Int i = 0;
+    for (c in filtrer(cs, categorie(), cherche())) {
+        fiches.add(fiche(c, i));
+        i = i + 1;
+    }
+    return <div class={s.flow}>
+        <div class={s.tools}>
+            <label class={s.search}>{icone("loupe")}
+                <input class={s.searchInput} id="cherche-connecteur" placeholder={sv("searchHint")} value={cherche()}
+                    onInput={fun(e: Event) { setCherche(champ("cherche-connecteur")); }}/>
+            </label>
+            <button type="button" class={s.btn(s: true, push: true)} id="creer-connecteur"
+                onClick={fun(e: Event) { setCreer(true); }}>{icone("code")}{sv("make")}</button>
         </div>
-        {pret(x)}
-        <div class={s.section}>
-            <span class={s.blockTitle}>{sv("exportAlone")}</span>
-            <div class={s.glassGrid}>
-                {boutonExport("docker", "docker", sv("dockerImage"))}
-                {boutonExport("natif", "puce", sv("nativeBinary"))}
+        <div class={s.cats}>{cats}</div>
+        <div class={s.grid}>{fiches}</div>
+    </div>;
+}
+
+fun champ(id: String): String {
+    Element? el = document.getElementById(id);
+    if (el == null) {
+        return "";
+    }
+    Element c = el;
+    return c.value;
+}
+
+fun remplaceBtn(nom: String): Node {
+    Bool la = remplace() == nom;
+    return <button type="button" class={s.segBtn(sel: la)} onClick={fun(e: Event) { setRemplace(nom); }}>{nom}</button>;
+}
+
+fun etape(n: Int, titre: String, dit: String, la: Bool, plus: Node): Node {
+    return <div class={s.step(sel: la)} style={delai(n - 1)}>
+        <span class={s.stepN(sel: la)}>{str(n)}</span>
+        <b class={s.stepTitle}>{titre}</b>
+        <span class={s.muted}>{dit}</span>
+        {plus}
+    </div>;
+}
+
+fun ligneToml(cle: String, valeur: Node): Node {
+    return <span class={s.codeLine}><span class={s.key}>{cle}</span>{" = "}{valeur}</span>;
+}
+
+fun chaine(v: String): Node {
+    return <span class={s.str}>{"\"" + v + "\""}</span>;
+}
+
+/// Le nom proposé pour le connecteur, selon ce qu'il remplace.
+fun nomPropose(): String {
+    if (remplace() == "Paiement") {
+        return "paiement-maison";
+    }
+    if (remplace() == "Autre") {
+        return "mon-connecteur";
+    }
+    return "stockage-ovh";
+}
+
+fun creerConnecteur(): Node {
+    String nom = nomPropose();
+    String itf = if (remplace() == "Autre") "boutique.MonService" else "froglet." + remplace();
+    String cat = if (remplace() == "Paiement") "Paiement" else if (remplace() == "Autre") "Les miens" else "Fichiers";
+    Map<String, String> fond = {"background": "linear-gradient(135deg, #7a8cff, #4b5bd6)"};
+    return <div class={s.sec}>
+        <button type="button" class={s.btn(q: true, start: true)} id="retour-catalogue" onClick={fun(e: Event) { setCreer(false); }}>
+            {icone("gauche")}{sv("back")}
+        </button>
+        <div class={s.headText}>
+            <h2 class={s.makeTitle}>{sv("make.title")}</h2>
+            <p class={s.sub}>{sv("make.lead")}</p>
+        </div>
+        <div class={s.steps}>
+            {etape(1, sv("make.s1"), sv("make.s1say"), true,
+                <div class={s.seg(start: true)}>{remplaceBtn("Stockage")}{remplaceBtn("Paiement")}{remplaceBtn("Autre")}</div>)}
+            {etape(2, sv("make.s2"), sv("make.s2say"), false, rien())}
+            {etape(3, sv("make.s3"), sv("make.s3say"), false, rien())}
+        </div>
+        <div class={s.makeGrid}>
+            <div class={s.code} id="manifeste">
+                <div class={s.codeHead}>{iconeS("fichier")}lily.plugin.toml</div>
+                <span class={s.codeLine}><span class={s.key}>[connector]</span></span>
+                {ligneToml("name", chaine(nom))}
+                {ligneToml("implements", chaine(itf))}
+                {ligneToml("icon", chaine("logo.svg"))}
+                {ligneToml("category", chaine(cat))}
+                {ligneToml("settings", <span>{"["}{chaine("bucket")}{", "}{chaine("region")}{", "}{chaine("secret:cle")}{"]"}</span>)}
             </div>
-            <div class={s.glassGrid}>
-                {boutonExport("frogpkg", "paquet", sv("frogpkg"))}
-                {boutonExport("git", "git", sv("gitRepo"))}
+            <div class={s.card}>
+                <span class={s.row}>
+                    <span class={s.logo} style={fond}></span>
+                    <span class={s.col}><b class={s.cardTitle}>{nom}</b><span class={s.muted}>{sv("make.preview")}</span></span>
+                </span>
+                <p class={s.para}>{sv("make.previewSay")}</p>
+                <button type="button" class={s.btn(p: true, ok: true, start: true)} id="creer-squelette">{icone("baguette")}{sv("make.cta")}</button>
             </div>
-            <p class={s.note}>{sv("exportNote")}</p>
-        </div>
-        <div class={s.section}>
-            <span class={s.blockTitle}>{sv("alerts")}</span>
-            <div class={s.check}><span class={s.dim}>{icone("cloche")}</span><span>{sv("alertP95")}</span></div>
-            <div class={s.check}><span class={s.dim}>{icone("cloche")}</span><span>{sv("alertReplicas")}</span></div>
-        </div>
-        <div class={s.section}>
-            <span class={s.blockTitle}>{sv("log")}</span>
-            <div class={s.log} id="journal">{journalLignes()}</div>
         </div>
     </div>;
+}
+
+fun connecteursOnglet(): Node {
+    if (creer()) {
+        return creerConnecteur();
+    }
+    return catalogue();
+}
+
+// ---- Migrations et journal. ----
+
+fun ligne(ico: Node, texte: Node, fin: String, mono: Bool, rang: Int, derniere: Bool): Node {
+    return <div class={s.line(last: derniere)} style={delai(rang)}>{ico}{texte}<span class={s.lineEnd(mono: mono)}>{fin}</span></div>;
+}
+
+fun carteMigration(): Node {
+    if (migree()) {
+        return rien();
+    }
+    return <div class={s.hero}>
+        <span class={s.heroIcon(acc: true)}>{icone("base")}</span>
+        <div class={s.heroText}>
+            <b class={s.heroTitle}>{sv("mig.title")}</b>
+            <span class={s.heroSay}>{sv("mig.say")}</span>
+        </div>
+        <button type="button" class={s.btn(q: true)} onClick={fun(e: Event) { setChoisi("connecteur.postgresql"); }}>{sv("mig.schema")}</button>
+        <button type="button" class={s.btn(p: true, ok: true)} id="appliquer-migration"
+            onClick={fun(e: Event) { setMigree(true); }}>{sv("mig.apply") + " " + sv("envName." + env())}</button>
+    </div>;
+}
+
+fun migrations(): Node {
+    return <div class={s.sec}>
+        {carteMigration()}
+        <div class={s.list}>
+            {ligne(<span class={s.tone(warn: !migree(), ok: migree())}>{icone(if (migree()) "coche" else "horloge")}</span>,
+                <span class={s.mono}>0007_payments</span>, if (migree()) sv("mig.now") else sv("mig.todo"), false, 0, false)}
+            {ligne(<span class={s.tone(ok: true)}>{icone("coche")}</span>, <span class={s.mono}>0006_orders_idx</span>, sv("mig.yesterday"), false, 1, false)}
+            {ligne(<span class={s.tone(ok: true)}>{icone("coche")}</span>, <span class={s.mono}>0005_clients</span>, sv("mig.dec5"), false, 2, true)}
+        </div>
+    </div>;
+}
+
+fun journal(): Node {
+    return <div class={s.sec}>
+        <div class={s.list}>
+            {ligne(<span class={s.st}><i class={s.dot}></i></span>, <span>{sv("log.export")}</span>, "11:06 · 1,2 s", true, 0, false)}
+            {ligne(<span class={s.st}><i class={s.dot}></i></span>, <span>{sv("log.read")}</span>, "11:06 · 42 ms", true, 1, false)}
+            {ligne(<span class={s.st}><i class={s.dot}></i></span>, <span>{sv("log.start")}</span>, "11:05", true, 2, true)}
+        </div>
+        <button type="button" class={s.more}>{iconeS("code")}{sv("log.raw")}</button>
+    </div>;
+}
+
+fun ongletOuvert(): Node {
+    String o = onglet();
+    if (o == "connecteurs") {
+        return connecteursOnglet();
+    }
+    if (o == "migrations") {
+        return migrations();
+    }
+    if (o == "journal") {
+        return journal();
+    }
+    return apercu();
+}
+
+/// Le panneau du Serveur, au centre (et sur toute la largeur quand aucun connecteur n'est choisi).
+export fun serveurCanvas(): Node {
+    return <main class={s.main} id="serveur">
+        {tete()}
+        {onglets()}
+        {ongletOuvert()}
+    </main>;
+}
+
+/// Le Serveur n'a pas de colonne de gauche : tout est dans le panneau.
+export fun coteServeur(): Node {
+    return rien();
+}
+
+// ---- Le tiroir du connecteur choisi. ----
+
+fun envLigne(ico: String, nom: String, valeur: String): Node {
+    return <div class={s.envRow}>{iconeS(ico)}{nom}<span class={s.envValue}>{valeur}</span></div>;
+}
+
+/// Le détail du connecteur choisi, dans la colonne de droite (ouverte seulement alors).
+export fun inspecteurServeur(): Node {
+    Connecteur? trouve = connecteur(tous(), choisi());
+    if (trouve == null) {
+        return rien();
+    }
+    Connecteur c = trouve;
+    Usage u = usage(c);
+    return <aside class={s.drawer} id="tiroir-connecteur" aria-label={sv("drawer")}>
+        <div class={s.row}>
+            {logo(c)}
+            <div class={className(s.col) + " " + className(s.grow)}>
+                <b class={s.drawerName}>{c.nom}</b>
+                <span class={s.drawerRole}>{c.role}</span>
+            </div>
+            <button type="button" class={s.ib} id="fermer-tiroir" aria-label={sv("close")}
+                onClick={fun(e: Event) { setChoisi(""); }}>{icone("fermer")}</button>
+        </div>
+        <p class={s.why}>{u.pourquoi}</p>
+        <span class={s.lbl}>{sv("byEnv")}</span>
+        <div class={s.stack}>
+            {envLigne("code", sv("env.dev"), u.dev)}
+            {envLigne("globe", sv("env.prod"), u.prod)}
+        </div>
+        <span class={s.lbl}>{sv("usedVia")}</span>
+        <span class={s.chip(a: true)}>{iconeS("code")}{u.via}</span>
+        <div class={s.grow}></div>
+        <button type="button" class={s.btn(p: true, ok: true)}>{u.action}</button>
+        <button type="button" class={s.btn(s: true)} onClick={fun(e: Event) { aller("connecteurs"); setChoisi(""); }}>{sv("swap")}</button>
+    </aside>;
 }

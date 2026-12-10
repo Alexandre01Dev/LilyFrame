@@ -1,0 +1,15 @@
+# File d'attente, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.file-attente"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "File d'attente"
+role = "Tâches différées, relances"
+implements = "froglet.File"
+icon = "logo.svg"
+category = "Cache"
+source = "officiel"
+settings = ["url"]

@@ -14,6 +14,765 @@ export fun locales(): List<String> {
 
 /// The text of a key without arguments, for the host; the key itself when it has none.
 export fun text(key: String): String {
+    if (key == "run.log.preview") {
+        return runLogPreview();
+    }
+    if (key == "top.previewTip") {
+        return topPreviewTip();
+    }
+    if (key == "server.try.D") {
+        return serverTryD();
+    }
+    if (key == "server.try.D.cta") {
+        return serverTryDCta();
+    }
+    if (key == "server.try.D.say") {
+        return serverTryDSay();
+    }
+    if (key == "server.try.L") {
+        return serverTryL();
+    }
+    if (key == "server.try.L.say") {
+        return serverTryLSay();
+    }
+    if (key == "server.try.R") {
+        return serverTryR();
+    }
+    if (key == "server.try.R.cta") {
+        return serverTryRCta();
+    }
+    if (key == "server.try.R.say") {
+        return serverTryRSay();
+    }
+    if (key == "server.try.noEngine") {
+        return serverTryNoEngine();
+    }
+    if (key == "server.try.ready") {
+        return serverTryReady();
+    }
+    if (key == "server.try.small") {
+        return serverTrySmall();
+    }
+    if (key == "server.try.start") {
+        return serverTryStart();
+    }
+    if (key == "server.try.stop") {
+        return serverTryStop();
+    }
+    if (key == "server.try.stopped") {
+        return serverTryStopped();
+    }
+    if (key == "server.try.title") {
+        return serverTryTitle();
+    }
+    if (key == "run.beh.android") {
+        return runBehAndroid();
+    }
+    if (key == "run.beh.desktop") {
+        return runBehDesktop();
+    }
+    if (key == "run.beh.ios") {
+        return runBehIos();
+    }
+    if (key == "run.beh.web") {
+        return runBehWeb();
+    }
+    if (key == "run.box") {
+        return runBox();
+    }
+    if (key == "run.bp.allRequests") {
+        return runBpAllRequests();
+    }
+    if (key == "run.bp.cond") {
+        return runBpCond();
+    }
+    if (key == "run.bp.net") {
+        return runBpNet();
+    }
+    if (key == "run.bp.start") {
+        return runBpStart();
+    }
+    if (key == "run.bp.write") {
+        return runBpWrite();
+    }
+    if (key == "run.bpToggle") {
+        return runBpToggle();
+    }
+    if (key == "run.bps") {
+        return runBps();
+    }
+    if (key == "run.bureau") {
+        return runBureau();
+    }
+    if (key == "run.close") {
+        return runClose();
+    }
+    if (key == "run.console.help") {
+        return runConsoleHelp();
+    }
+    if (key == "run.console.unknown") {
+        return runConsoleUnknown();
+    }
+    if (key == "run.consoleHint") {
+        return runConsoleHint();
+    }
+    if (key == "run.cont") {
+        return runCont();
+    }
+    if (key == "run.dataset") {
+        return runDataset();
+    }
+    if (key == "run.debugBar") {
+        return runDebugBar();
+    }
+    if (key == "run.debugHelp") {
+        return runDebugHelp();
+    }
+    if (key == "run.desktopTitle") {
+        return runDesktopTitle();
+    }
+    if (key == "run.el.bar") {
+        return runElBar();
+    }
+    if (key == "run.el.export") {
+        return runElExport();
+    }
+    if (key == "run.el.kpis") {
+        return runElKpis();
+    }
+    if (key == "run.el.page") {
+        return runElPage();
+    }
+    if (key == "run.el.table") {
+        return runElTable();
+    }
+    if (key == "run.el.title") {
+        return runElTitle();
+    }
+    if (key == "run.engine") {
+        return runEngine();
+    }
+    if (key == "run.engineFrame") {
+        return runEngineFrame();
+    }
+    if (key == "run.env.D") {
+        return runEnvD();
+    }
+    if (key == "run.env.L") {
+        return runEnvL();
+    }
+    if (key == "run.env.R") {
+        return runEnvR();
+    }
+    if (key == "run.envDialog") {
+        return runEnvDialog();
+    }
+    if (key == "run.envLabel") {
+        return runEnvLabel();
+    }
+    if (key == "run.envNote") {
+        return runEnvNote();
+    }
+    if (key == "run.envTitle") {
+        return runEnvTitle();
+    }
+    if (key == "run.explain") {
+        return runExplain();
+    }
+    if (key == "run.export") {
+        return runExport();
+    }
+    if (key == "run.exporting") {
+        return runExporting();
+    }
+    if (key == "run.failSay") {
+        return runFailSay();
+    }
+    if (key == "run.failTitle") {
+        return runFailTitle();
+    }
+    if (key == "run.fix") {
+        return runFix();
+    }
+    if (key == "run.hintMob") {
+        return runHintMob();
+    }
+    if (key == "run.hintWeb") {
+        return runHintWeb();
+    }
+    if (key == "run.kpi.back") {
+        return runKpiBack();
+    }
+    if (key == "run.kpi.new") {
+        return runKpiNew();
+    }
+    if (key == "run.kpi.sales") {
+        return runKpiSales();
+    }
+    if (key == "run.kpi.ship") {
+        return runKpiShip();
+    }
+    if (key == "run.line") {
+        return runLine();
+    }
+    if (key == "run.log.exported") {
+        return runLogExported();
+    }
+    if (key == "run.log.fast") {
+        return runLogFast();
+    }
+    if (key == "run.log.fixed") {
+        return runLogFixed();
+    }
+    if (key == "run.log.paused") {
+        return runLogPaused();
+    }
+    if (key == "run.log.reload") {
+        return runLogReload();
+    }
+    if (key == "run.log.reset") {
+        return runLogReset();
+    }
+    if (key == "run.log.restarted") {
+        return runLogRestarted();
+    }
+    if (key == "run.log.resume") {
+        return runLogResume();
+    }
+    if (key == "run.log.shown") {
+        return runLogShown();
+    }
+    if (key == "run.log.slow") {
+        return runLogSlow();
+    }
+    if (key == "run.log.small") {
+        return runLogSmall();
+    }
+    if (key == "run.log.started") {
+        return runLogStarted();
+    }
+    if (key == "run.log.tests") {
+        return runLogTests();
+    }
+    if (key == "run.mobile") {
+        return runMobile();
+    }
+    if (key == "run.netFast") {
+        return runNetFast();
+    }
+    if (key == "run.netSlow") {
+        return runNetSlow();
+    }
+    if (key == "run.noEngine") {
+        return runNoEngine();
+    }
+    if (key == "run.openDesign") {
+        return runOpenDesign();
+    }
+    if (key == "run.opt.D") {
+        return runOptD();
+    }
+    if (key == "run.opt.D.say") {
+        return runOptDSay();
+    }
+    if (key == "run.opt.L") {
+        return runOptL();
+    }
+    if (key == "run.opt.L.say") {
+        return runOptLSay();
+    }
+    if (key == "run.opt.R") {
+        return runOptR();
+    }
+    if (key == "run.opt.R.say") {
+        return runOptRSay();
+    }
+    if (key == "run.orders") {
+        return runOrders();
+    }
+    if (key == "run.pauseBadge") {
+        return runPauseBadge();
+    }
+    if (key == "run.pausedOverlay") {
+        return runPausedOverlay();
+    }
+    if (key == "run.pausedTitle") {
+        return runPausedTitle();
+    }
+    if (key == "run.perf.advice") {
+        return runPerfAdvice();
+    }
+    if (key == "run.perf.export") {
+        return runPerfExport();
+    }
+    if (key == "run.perf.first") {
+        return runPerfFirst();
+    }
+    if (key == "run.perf.fps") {
+        return runPerfFps();
+    }
+    if (key == "run.perf.frames") {
+        return runPerfFrames();
+    }
+    if (key == "run.perf.tracy") {
+        return runPerfTracy();
+    }
+    if (key == "run.perf.where") {
+        return runPerfWhere();
+    }
+    if (key == "run.pick") {
+        return runPick();
+    }
+    if (key == "run.plat.android") {
+        return runPlatAndroid();
+    }
+    if (key == "run.plat.desktop") {
+        return runPlatDesktop();
+    }
+    if (key == "run.plat.ios") {
+        return runPlatIos();
+    }
+    if (key == "run.plat.web") {
+        return runPlatWeb();
+    }
+    if (key == "run.platGroup") {
+        return runPlatGroup();
+    }
+    if (key == "run.remoteHint") {
+        return runRemoteHint();
+    }
+    if (key == "run.reset") {
+        return runReset();
+    }
+    if (key == "run.restart") {
+        return runRestart();
+    }
+    if (key == "run.seeCode") {
+        return runSeeCode();
+    }
+    if (key == "run.seeCodeEl") {
+        return runSeeCodeEl();
+    }
+    if (key == "run.seeTrace") {
+        return runSeeTrace();
+    }
+    if (key == "run.stack") {
+        return runStack();
+    }
+    if (key == "run.start") {
+        return runStart();
+    }
+    if (key == "run.stat.off") {
+        return runStatOff();
+    }
+    if (key == "run.stat.on") {
+        return runStatOn();
+    }
+    if (key == "run.stat.pause") {
+        return runStatPause();
+    }
+    if (key == "run.step") {
+        return runStep();
+    }
+    if (key == "run.stop") {
+        return runStop();
+    }
+    if (key == "run.stoppedSay") {
+        return runStoppedSay();
+    }
+    if (key == "run.stoppedTitle") {
+        return runStoppedTitle();
+    }
+    if (key == "run.svc.booting") {
+        return runSvcBooting();
+    }
+    if (key == "run.svc.mail") {
+        return runSvcMail();
+    }
+    if (key == "run.svc.ready") {
+        return runSvcReady();
+    }
+    if (key == "run.svc.starting") {
+        return runSvcStarting();
+    }
+    if (key == "run.test.all") {
+        return runTestAll();
+    }
+    if (key == "run.test.back") {
+        return runTestBack();
+    }
+    if (key == "run.test.backAndroid") {
+        return runTestBackAndroid();
+    }
+    if (key == "run.test.backIos") {
+        return runTestBackIos();
+    }
+    if (key == "run.test.backWeb") {
+        return runTestBackWeb();
+    }
+    if (key == "run.test.big") {
+        return runTestBig();
+    }
+    if (key == "run.test.busy") {
+        return runTestBusy();
+    }
+    if (key == "run.test.csv") {
+        return runTestCsv();
+    }
+    if (key == "run.test.of") {
+        return runTestOf();
+    }
+    if (key == "run.test.rerun") {
+        return runTestRerun();
+    }
+    if (key == "run.test.slow") {
+        return runTestSlow();
+    }
+    if (key == "run.tip.android") {
+        return runTipAndroid();
+    }
+    if (key == "run.tip.desktop") {
+        return runTipDesktop();
+    }
+    if (key == "run.tip.ios") {
+        return runTipIos();
+    }
+    if (key == "run.tip.web") {
+        return runTipWeb();
+    }
+    if (key == "run.toast") {
+        return runToast();
+    }
+    if (key == "run.tool.console") {
+        return runToolConsole();
+    }
+    if (key == "run.tool.debug") {
+        return runToolDebug();
+    }
+    if (key == "run.tool.el") {
+        return runToolEl();
+    }
+    if (key == "run.tool.net") {
+        return runToolNet();
+    }
+    if (key == "run.tool.perf") {
+        return runToolPerf();
+    }
+    if (key == "run.tool.tests") {
+        return runToolTests();
+    }
+    if (key == "run.tools") {
+        return runTools();
+    }
+    if (key == "run.values") {
+        return runValues();
+    }
+    if (key == "server.all") {
+        return serverAll();
+    }
+    if (key == "server.back") {
+        return serverBack();
+    }
+    if (key == "server.byEnv") {
+        return serverByEnv();
+    }
+    if (key == "server.close") {
+        return serverClose();
+    }
+    if (key == "server.drawer") {
+        return serverDrawer();
+    }
+    if (key == "server.env.dev") {
+        return serverEnvDev();
+    }
+    if (key == "server.env.prod") {
+        return serverEnvProd();
+    }
+    if (key == "server.env.recette") {
+        return serverEnvRecette();
+    }
+    if (key == "server.envGroup") {
+        return serverEnvGroup();
+    }
+    if (key == "server.envName.dev") {
+        return serverEnvNameDev();
+    }
+    if (key == "server.envName.prod") {
+        return serverEnvNameProd();
+    }
+    if (key == "server.envName.recette") {
+        return serverEnvNameRecette();
+    }
+    if (key == "server.in") {
+        return serverIn();
+    }
+    if (key == "server.later") {
+        return serverLater();
+    }
+    if (key == "server.lead") {
+        return serverLead();
+    }
+    if (key == "server.log.export") {
+        return serverLogExport();
+    }
+    if (key == "server.log.raw") {
+        return serverLogRaw();
+    }
+    if (key == "server.log.read") {
+        return serverLogRead();
+    }
+    if (key == "server.log.start") {
+        return serverLogStart();
+    }
+    if (key == "server.looking") {
+        return serverLooking();
+    }
+    if (key == "server.make") {
+        return serverMake();
+    }
+    if (key == "server.make.cta") {
+        return serverMakeCta();
+    }
+    if (key == "server.make.lead") {
+        return serverMakeLead();
+    }
+    if (key == "server.make.preview") {
+        return serverMakePreview();
+    }
+    if (key == "server.make.previewSay") {
+        return serverMakePreviewSay();
+    }
+    if (key == "server.make.s1") {
+        return serverMakeS1();
+    }
+    if (key == "server.make.s1say") {
+        return serverMakeS1say();
+    }
+    if (key == "server.make.s2") {
+        return serverMakeS2();
+    }
+    if (key == "server.make.s2say") {
+        return serverMakeS2say();
+    }
+    if (key == "server.make.s3") {
+        return serverMakeS3();
+    }
+    if (key == "server.make.s3say") {
+        return serverMakeS3say();
+    }
+    if (key == "server.make.title") {
+        return serverMakeTitle();
+    }
+    if (key == "server.mig.apply") {
+        return serverMigApply();
+    }
+    if (key == "server.mig.dec5") {
+        return serverMigDec5();
+    }
+    if (key == "server.mig.now") {
+        return serverMigNow();
+    }
+    if (key == "server.mig.say") {
+        return serverMigSay();
+    }
+    if (key == "server.mig.schema") {
+        return serverMigSchema();
+    }
+    if (key == "server.mig.title") {
+        return serverMigTitle();
+    }
+    if (key == "server.mig.todo") {
+        return serverMigTodo();
+    }
+    if (key == "server.mig.yesterday") {
+        return serverMigYesterday();
+    }
+    if (key == "server.more") {
+        return serverMore();
+    }
+    if (key == "server.oneMachine") {
+        return serverOneMachine();
+    }
+    if (key == "server.online") {
+        return serverOnline();
+    }
+    if (key == "server.planned") {
+        return serverPlanned();
+    }
+    if (key == "server.plug") {
+        return serverPlug();
+    }
+    if (key == "server.plugOne") {
+        return serverPlugOne();
+    }
+    if (key == "server.plugged") {
+        return serverPlugged();
+    }
+    if (key == "server.pluggedSmall") {
+        return serverPluggedSmall();
+    }
+    if (key == "server.pluggedTitle") {
+        return serverPluggedTitle();
+    }
+    if (key == "server.running") {
+        return serverRunning();
+    }
+    if (key == "server.searchHint") {
+        return serverSearchHint();
+    }
+    if (key == "server.sections") {
+        return serverSections();
+    }
+    if (key == "server.src.communaute") {
+        return serverSrcCommunaute();
+    }
+    if (key == "server.src.mien") {
+        return serverSrcMien();
+    }
+    if (key == "server.src.officiel") {
+        return serverSrcOfficiel();
+    }
+    if (key == "server.svc.apiOne") {
+        return serverSvcApiOne();
+    }
+    if (key == "server.svc.apiProd") {
+        return serverSvcApiProd();
+    }
+    if (key == "server.svc.jobs") {
+        return serverSvcJobs();
+    }
+    if (key == "server.svc.jobsSay") {
+        return serverSvcJobsSay();
+    }
+    if (key == "server.svc.mobile") {
+        return serverSvcMobile();
+    }
+    if (key == "server.svc.mobileSay") {
+        return serverSvcMobileSay();
+    }
+    if (key == "server.svc.site") {
+        return serverSvcSite();
+    }
+    if (key == "server.svc.siteSay") {
+        return serverSvcSiteSay();
+    }
+    if (key == "server.swap") {
+        return serverSwap();
+    }
+    if (key == "server.tab.apercu") {
+        return serverTabApercu();
+    }
+    if (key == "server.tab.connecteurs") {
+        return serverTabConnecteurs();
+    }
+    if (key == "server.tab.journal") {
+        return serverTabJournal();
+    }
+    if (key == "server.tab.migrations") {
+        return serverTabMigrations();
+    }
+    if (key == "server.tech.backup") {
+        return serverTechBackup();
+    }
+    if (key == "server.tech.backupSay") {
+        return serverTechBackupSay();
+    }
+    if (key == "server.tech.cost") {
+        return serverTechCost();
+    }
+    if (key == "server.tech.scale") {
+        return serverTechScale();
+    }
+    if (key == "server.tech.scaleOne") {
+        return serverTechScaleOne();
+    }
+    if (key == "server.tech.scaleProd") {
+        return serverTechScaleProd();
+    }
+    if (key == "server.title") {
+        return serverTitle();
+    }
+    if (key == "server.todo.cta") {
+        return serverTodoCta();
+    }
+    if (key == "server.todo.say") {
+        return serverTodoSay();
+    }
+    if (key == "server.todo.title") {
+        return serverTodoTitle();
+    }
+    if (key == "server.use.fresh") {
+        return serverUseFresh();
+    }
+    if (key == "server.use.postgresql.cta") {
+        return serverUsePostgresqlCta();
+    }
+    if (key == "server.use.postgresql.dev") {
+        return serverUsePostgresqlDev();
+    }
+    if (key == "server.use.postgresql.prod") {
+        return serverUsePostgresqlProd();
+    }
+    if (key == "server.use.postgresql.via") {
+        return serverUsePostgresqlVia();
+    }
+    if (key == "server.use.postgresql.why") {
+        return serverUsePostgresqlWhy();
+    }
+    if (key == "server.use.redis.cta") {
+        return serverUseRedisCta();
+    }
+    if (key == "server.use.redis.dev") {
+        return serverUseRedisDev();
+    }
+    if (key == "server.use.redis.prod") {
+        return serverUseRedisProd();
+    }
+    if (key == "server.use.redis.via") {
+        return serverUseRedisVia();
+    }
+    if (key == "server.use.redis.why") {
+        return serverUseRedisWhy();
+    }
+    if (key == "server.use.resend.cta") {
+        return serverUseResendCta();
+    }
+    if (key == "server.use.resend.dev") {
+        return serverUseResendDev();
+    }
+    if (key == "server.use.resend.prod") {
+        return serverUseResendProd();
+    }
+    if (key == "server.use.resend.via") {
+        return serverUseResendVia();
+    }
+    if (key == "server.use.resend.why") {
+        return serverUseResendWhy();
+    }
+    if (key == "server.use.s3.cta") {
+        return serverUseS3Cta();
+    }
+    if (key == "server.use.s3.dev") {
+        return serverUseS3Dev();
+    }
+    if (key == "server.use.s3.prod") {
+        return serverUseS3Prod();
+    }
+    if (key == "server.use.s3.via") {
+        return serverUseS3Via();
+    }
+    if (key == "server.use.s3.why") {
+        return serverUseS3Why();
+    }
+    if (key == "server.use.set") {
+        return serverUseSet();
+    }
+    if (key == "server.use.toSet") {
+        return serverUseToSet();
+    }
+    if (key == "server.usedVia") {
+        return serverUsedVia();
+    }
     if (key == "lily.close") {
         return lilyClose();
     }
@@ -869,318 +1628,6 @@ export fun text(key: String): String {
     if (key == "design.allApplied") {
         return designAllApplied();
     }
-    if (key == "server.addConnector") {
-        return serverAddConnector();
-    }
-    if (key == "server.alertP95") {
-        return serverAlertP95();
-    }
-    if (key == "server.alertReplicas") {
-        return serverAlertReplicas();
-    }
-    if (key == "server.alerts") {
-        return serverAlerts();
-    }
-    if (key == "server.apiReplicas") {
-        return serverApiReplicas();
-    }
-    if (key == "server.backOffice") {
-        return serverBackOffice();
-    }
-    if (key == "server.backups") {
-        return serverBackups();
-    }
-    if (key == "server.byQueue") {
-        return serverByQueue();
-    }
-    if (key == "server.canaryAt") {
-        return serverCanaryAt();
-    }
-    if (key == "server.chkBackups") {
-        return serverChkBackups();
-    }
-    if (key == "server.chkMigrations") {
-        return serverChkMigrations();
-    }
-    if (key == "server.chkReads") {
-        return serverChkReads();
-    }
-    if (key == "server.chkRedis") {
-        return serverChkRedis();
-    }
-    if (key == "server.chkStateless") {
-        return serverChkStateless();
-    }
-    if (key == "server.connectors") {
-        return serverConnectors();
-    }
-    if (key == "server.connectorsNote") {
-        return serverConnectorsNote();
-    }
-    if (key == "server.contract") {
-        return serverContract();
-    }
-    if (key == "server.cost") {
-        return serverCost();
-    }
-    if (key == "server.costNote") {
-        return serverCostNote();
-    }
-    if (key == "server.datedJobs") {
-        return serverDatedJobs();
-    }
-    if (key == "server.days30") {
-        return serverDays30();
-    }
-    if (key == "server.dockerImage") {
-        return serverDockerImage();
-    }
-    if (key == "server.done") {
-        return serverDone();
-    }
-    if (key == "server.edge") {
-        return serverEdge();
-    }
-    if (key == "server.environment") {
-        return serverEnvironment();
-    }
-    if (key == "server.everywhere") {
-        return serverEverywhere();
-    }
-    if (key == "server.exportAlone") {
-        return serverExportAlone();
-    }
-    if (key == "server.exportNote") {
-        return serverExportNote();
-    }
-    if (key == "server.exported") {
-        return serverExported();
-    }
-    if (key == "server.frogpkg") {
-        return serverFrogpkg();
-    }
-    if (key == "server.gateway") {
-        return serverGateway();
-    }
-    if (key == "server.gatewayRoutes") {
-        return serverGatewayRoutes();
-    }
-    if (key == "server.gitRepo") {
-        return serverGitRepo();
-    }
-    if (key == "server.horizontal") {
-        return serverHorizontal();
-    }
-    if (key == "server.inCanary") {
-        return serverInCanary();
-    }
-    if (key == "server.instances312") {
-        return serverInstances312();
-    }
-    if (key == "server.jobs5") {
-        return serverJobs5();
-    }
-    if (key == "server.justNow") {
-        return serverJustNow();
-    }
-    if (key == "server.laneApi") {
-        return serverLaneApi();
-    }
-    if (key == "server.laneData") {
-        return serverLaneData();
-    }
-    if (key == "server.laneFront") {
-        return serverLaneFront();
-    }
-    if (key == "server.laneJobs") {
-        return serverLaneJobs();
-    }
-    if (key == "server.last") {
-        return serverLast();
-    }
-    if (key == "server.latency") {
-        return serverLatency();
-    }
-    if (key == "server.limits") {
-        return serverLimits();
-    }
-    if (key == "server.load") {
-        return serverLoad();
-    }
-    if (key == "server.localEnv") {
-        return serverLocalEnv();
-    }
-    if (key == "server.log") {
-        return serverLog();
-    }
-    if (key == "server.manual") {
-        return serverManual();
-    }
-    if (key == "server.memoryTests") {
-        return serverMemoryTests();
-    }
-    if (key == "server.migrations") {
-        return serverMigrations();
-    }
-    if (key == "server.missingInStaging") {
-        return serverMissingInStaging();
-    }
-    if (key == "server.mobileApp") {
-        return serverMobileApp();
-    }
-    if (key == "server.nativeBinary") {
-        return serverNativeBinary();
-    }
-    if (key == "server.objectStore") {
-        return serverObjectStore();
-    }
-    if (key == "server.ofTraffic") {
-        return serverOfTraffic();
-    }
-    if (key == "server.onReplicas") {
-        return serverOnReplicas();
-    }
-    if (key == "server.oneInstance") {
-        return serverOneInstance();
-    }
-    if (key == "server.oneWithLock") {
-        return serverOneWithLock();
-    }
-    if (key == "server.pages4") {
-        return serverPages4();
-    }
-    if (key == "server.pages6") {
-        return serverPages6();
-    }
-    if (key == "server.paymentBrick") {
-        return serverPaymentBrick();
-    }
-    if (key == "server.perInstance") {
-        return serverPerInstance();
-    }
-    if (key == "server.pgAndReplicas") {
-        return serverPgAndReplicas();
-    }
-    if (key == "server.planned") {
-        return serverPlanned();
-    }
-    if (key == "server.plannedSameApi") {
-        return serverPlannedSameApi();
-    }
-    if (key == "server.primary8") {
-        return serverPrimary8();
-    }
-    if (key == "server.progressive") {
-        return serverProgressive();
-    }
-    if (key == "server.queueDepth") {
-        return serverQueueDepth();
-    }
-    if (key == "server.queueExports") {
-        return serverQueueExports();
-    }
-    if (key == "server.queueMails") {
-        return serverQueueMails();
-    }
-    if (key == "server.queueOne") {
-        return serverQueueOne();
-    }
-    if (key == "server.readLoad") {
-        return serverReadLoad();
-    }
-    if (key == "server.readOnly") {
-        return serverReadOnly();
-    }
-    if (key == "server.readReplicas") {
-        return serverReadReplicas();
-    }
-    if (key == "server.readyToScale") {
-        return serverReadyToScale();
-    }
-    if (key == "server.realizedBy") {
-        return serverRealizedBy();
-    }
-    if (key == "server.recentExports") {
-        return serverRecentExports();
-    }
-    if (key == "server.replicaReady") {
-        return serverReplicaReady();
-    }
-    if (key == "server.replicas") {
-        return serverReplicas();
-    }
-    if (key == "server.requests") {
-        return serverRequests();
-    }
-    if (key == "server.restore") {
-        return serverRestore();
-    }
-    if (key == "server.retention") {
-        return serverRetention();
-    }
-    if (key == "server.roleManage") {
-        return serverRoleManage();
-    }
-    if (key == "server.scheduler") {
-        return serverScheduler();
-    }
-    if (key == "server.secrets") {
-        return serverSecrets();
-    }
-    if (key == "server.separateRepo") {
-        return serverSeparateRepo();
-    }
-    if (key == "server.serviceWord") {
-        return serverServiceWord();
-    }
-    if (key == "server.servicesReady") {
-        return serverServicesReady();
-    }
-    if (key == "server.singlePoint") {
-        return serverSinglePoint();
-    }
-    if (key == "server.siteShop") {
-        return serverSiteShop();
-    }
-    if (key == "server.stateless") {
-        return serverStateless();
-    }
-    if (key == "server.staticSsr") {
-        return serverStaticSsr();
-    }
-    if (key == "server.toApply") {
-        return serverToApply();
-    }
-    if (key == "server.today") {
-        return serverToday();
-    }
-    if (key == "server.trigger") {
-        return serverTrigger();
-    }
-    if (key == "server.upcoming") {
-        return serverUpcoming();
-    }
-    if (key == "server.vault") {
-        return serverVault();
-    }
-    if (key == "server.vertical") {
-        return serverVertical();
-    }
-    if (key == "server.widen") {
-        return serverWiden();
-    }
-    if (key == "server.yesterday") {
-        return serverYesterday();
-    }
-    if (key == "server.dev") {
-        return serverDev();
-    }
-    if (key == "server.recette") {
-        return serverRecette();
-    }
-    if (key == "server.prod") {
-        return serverProd();
-    }
     if (key == "page.Architecture") {
         return pageArchitecture();
     }
@@ -1607,6 +2054,15 @@ export fun text(key: String): String {
     if (key == "mode.code.hint") {
         return modeCodeHint();
     }
+    if (key == "lily.run.title") {
+        return lilyRunTitle();
+    }
+    if (key == "mode.executer") {
+        return modeExecuter();
+    }
+    if (key == "mode.executer.hint") {
+        return modeExecuterHint();
+    }
     if (key == "lily.server.title") {
         return lilyServerTitle();
     }
@@ -1626,6 +2082,2283 @@ export fun text(key: String): String {
         return modeCablageHint();
     }
     return key;
+}
+
+/// run.log.preview
+export fun runLogPreview(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Preview opened from the top bar";
+    }
+    return "Aperçu ouvert depuis la barre du haut";
+}
+
+/// top.previewTip
+export fun topPreviewTip(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See the app running, on the chosen platform";
+    }
+    return "Voir l'app tourner, sur la plateforme choisie";
+}
+
+/// server.try.D
+export fun serverTryD(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Deploy a dev server";
+    }
+    return "Déployer un serveur de dev";
+}
+
+/// server.try.D.cta
+export fun serverTryDCta(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Choose a host";
+    }
+    return "Choisir un hébergeur";
+}
+
+/// server.try.D.say
+export fun serverTryDSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A throwaway server at the host of your choice, created by its connector, then plugged in here.";
+    }
+    return "Un serveur jetable chez l'hébergeur de ton choix, créé par son connecteur, puis branché ici.";
+}
+
+/// server.try.L
+export fun serverTryL(): String {
+    String current = locale();
+    if (current == "en") {
+        return "On this PC, in one click";
+    }
+    return "Sur ce PC, en un clic";
+}
+
+/// server.try.L.say
+export fun serverTryLSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "PostgreSQL, Redis and the test mailbox start in containers, with demo data.";
+    }
+    return "PostgreSQL, Redis et la boîte e-mail de test démarrent dans des conteneurs, avec des données de démo.";
+}
+
+/// server.try.R
+export fun serverTryR(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Connect to a dev server";
+    }
+    return "Se brancher à un serveur de dev";
+}
+
+/// server.try.R.cta
+export fun serverTryRCta(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Connect";
+    }
+    return "Se brancher";
+}
+
+/// server.try.R.say
+export fun serverTryRSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Use the team's database and cache. Secrets stay in the project vault.";
+    }
+    return "Utilise la base et le cache de l'équipe. Les secrets restent dans le coffre du projet.";
+}
+
+/// server.try.noEngine
+export fun serverTryNoEngine(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Neither Docker nor Podman on this PC: install one to start the containers";
+    }
+    return "Ni Docker ni Podman sur ce PC : installe l'un des deux pour lancer les conteneurs";
+}
+
+/// server.try.ready
+export fun serverTryReady(): String {
+    String current = locale();
+    if (current == "en") {
+        return "3 services ready";
+    }
+    return "3 services prêts";
+}
+
+/// server.try.small
+export fun serverTrySmall(): String {
+    String current = locale();
+    if (current == "en") {
+        return "· a full test environment, nothing to install";
+    }
+    return "· un environnement de test complet, sans rien installer";
+}
+
+/// server.try.start
+export fun serverTryStart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Start";
+    }
+    return "Démarrer";
+}
+
+/// server.try.stop
+export fun serverTryStop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Stop";
+    }
+    return "Arrêter";
+}
+
+/// server.try.stopped
+export fun serverTryStopped(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Services stopped";
+    }
+    return "Services arrêtés";
+}
+
+/// server.try.title
+export fun serverTryTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "For your trials";
+    }
+    return "Pour tes essais";
+}
+
+/// run.beh.android
+export fun runBehAndroid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Back button, Material, the keyboard pushes the page";
+    }
+    return "Bouton retour, Material, le clavier pousse la page";
+}
+
+/// run.beh.desktop
+export fun runBehDesktop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Native window: system menus, local files";
+    }
+    return "Fenêtre native : menus du système, fichiers locaux";
+}
+
+/// run.beh.ios
+export fun runBehIos(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Swipe back, modal sheets, system font";
+    }
+    return "Retour par glissement, feuilles modales, police du système";
+}
+
+/// run.beh.web
+export fun runBehWeb(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Real browser: wheel, hover, keyboard shortcuts";
+    }
+    return "Navigateur réel : molette, survol, raccourcis clavier";
+}
+
+/// run.box
+export fun runBox(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Box";
+    }
+    return "Boîte";
+}
+
+/// run.bp.allRequests
+export fun runBpAllRequests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "every request";
+    }
+    return "toutes les requêtes";
+}
+
+/// run.bp.cond
+export fun runBpCond(): String {
+    String current = locale();
+    if (current == "en") {
+        return "if total above 100";
+    }
+    return "si total supérieur à 100";
+}
+
+/// run.bp.net
+export fun runBpNet(): String {
+    String current = locale();
+    if (current == "en") {
+        return "When a network error happens";
+    }
+    return "Quand une erreur réseau arrive";
+}
+
+/// run.bp.start
+export fun runBpStart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "At the start of the export";
+    }
+    return "Au début de l'export";
+}
+
+/// run.bp.write
+export fun runBpWrite(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Before writing the file";
+    }
+    return "Avant d'écrire le fichier";
+}
+
+/// run.bpToggle
+export fun runBpToggle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Toggle this breakpoint";
+    }
+    return "Activer ce point d'arrêt";
+}
+
+/// run.bps
+export fun runBps(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Breakpoints";
+    }
+    return "Points d'arrêt";
+}
+
+/// run.bureau
+export fun runBureau(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Desktop";
+    }
+    return "Bureau";
+}
+
+/// run.close
+export fun runClose(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Close";
+    }
+    return "Fermer";
+}
+
+/// run.console.help
+export fun runConsoleHelp(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Known values: commandes.taille, filtre, format, enCours, plateforme";
+    }
+    return "Valeurs connues : commandes.taille, filtre, format, enCours, plateforme";
+}
+
+/// run.console.unknown
+export fun runConsoleUnknown(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Unknown value";
+    }
+    return "Je ne connais pas";
+}
+
+/// run.consoleHint
+export fun runConsoleHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Type a Froglet expression, for instance commandes.taille";
+    }
+    return "Tape une expression Froglet, par exemple commandes.taille";
+}
+
+/// run.cont
+export fun runCont(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Continue";
+    }
+    return "Continuer";
+}
+
+/// run.dataset
+export fun runDataset(): String {
+    String current = locale();
+    if (current == "en") {
+        return "“Demo” set · 120 orders";
+    }
+    return "Jeu « démo » · 120 commandes";
+}
+
+/// run.debugBar
+export fun runDebugBar(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Debugging";
+    }
+    return "Débogage";
+}
+
+/// run.debugHelp
+export fun runDebugHelp(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Click in the margin of a file, in Code mode, to add a breakpoint. Then click “Export” in the preview: the app stops here and you see its values.";
+    }
+    return "Clique dans la marge d'un fichier, dans le mode Code, pour ajouter un point d'arrêt. Ensuite clique sur « Exporter » dans l'aperçu : l'app s'arrêtera ici et tu verras ses valeurs.";
+}
+
+/// run.desktopTitle
+export fun runDesktopTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "boutique-demo · window";
+    }
+    return "boutique-demo · fenêtre";
+}
+
+/// run.el.bar
+export fun runElBar(): String {
+    String current = locale();
+    if (current == "en") {
+        return "title bar";
+    }
+    return "barre titre";
+}
+
+/// run.el.export
+export fun runElExport(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export button";
+    }
+    return "bouton Exporter";
+}
+
+/// run.el.kpis
+export fun runElKpis(): String {
+    String current = locale();
+    if (current == "en") {
+        return "four indicators";
+    }
+    return "quatre indicateurs";
+}
+
+/// run.el.page
+export fun runElPage(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Orders page";
+    }
+    return "page Commandes";
+}
+
+/// run.el.table
+export fun runElTable(): String {
+    String current = locale();
+    if (current == "en") {
+        return "orders table";
+    }
+    return "tableau des commandes";
+}
+
+/// run.el.title
+export fun runElTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "title “Orders”";
+    }
+    return "titre « Commandes »";
+}
+
+/// run.engine
+export fun runEngine(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Containers started with";
+    }
+    return "Conteneurs lancés avec";
+}
+
+/// run.engineFrame
+export fun runEngineFrame(): String {
+    String current = locale();
+    if (current == "en") {
+        return "LilyFrame engine";
+    }
+    return "moteur LilyFrame";
+}
+
+/// run.env.D
+export fun runEnvD(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Throwaway server";
+    }
+    return "Serveur jetable";
+}
+
+/// run.env.L
+export fun runEnvL(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Local · containers";
+    }
+    return "Local · conteneurs";
+}
+
+/// run.env.R
+export fun runEnvR(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Dev server · team";
+    }
+    return "Serveur de dev · équipe";
+}
+
+/// run.envDialog
+export fun runEnvDialog(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Test environment";
+    }
+    return "Environnement de test";
+}
+
+/// run.envLabel
+export fun runEnvLabel(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Environment";
+    }
+    return "Environnement";
+}
+
+/// run.envNote
+export fun runEnvNote(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Each connector says how it starts locally and how it connects remotely, in its lily.connector.toml file.";
+    }
+    return "Chaque connecteur dit comment il se lance en local et comment il se branche à distance, dans son fichier lily.connector.toml.";
+}
+
+/// run.envTitle
+export fun runEnvTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Where does the app run while you try it?";
+    }
+    return "Où tourne l'app pendant tes essais ?";
+}
+
+/// run.explain
+export fun runExplain(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Explain with Kassina";
+    }
+    return "Expliquer avec Kassina";
+}
+
+/// run.export
+export fun runExport(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export";
+    }
+    return "Exporter";
+}
+
+/// run.exporting
+export fun runExporting(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Exporting…";
+    }
+    return "Export…";
+}
+
+/// run.failSay
+export fun runFailSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Exporting more than 10,000 orders takes over 5 seconds. Kassina found why.";
+    }
+    return "L'export de plus de 10 000 commandes dépasse 5 secondes. Kassina a trouvé pourquoi.";
+}
+
+/// run.failTitle
+export fun runFailTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A test fails on";
+    }
+    return "Un test ne passe pas sur";
+}
+
+/// run.fix
+export fun runFix(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fix with Kassina";
+    }
+    return "Corriger avec Kassina";
+}
+
+/// run.hintMob
+export fun runHintMob(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Swipe, tap and rotate as on a real phone";
+    }
+    return "Glisse, touche et tourne l'appareil comme sur un vrai téléphone";
+}
+
+/// run.hintWeb
+export fun runHintWeb(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Everything is clickable, as in the real browser";
+    }
+    return "Tout est cliquable, comme dans le vrai navigateur";
+}
+
+/// run.kpi.back
+export fun runKpiBack(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Returns";
+    }
+    return "Retours";
+}
+
+/// run.kpi.new
+export fun runKpiNew(): String {
+    String current = locale();
+    if (current == "en") {
+        return "New";
+    }
+    return "Nouvelles";
+}
+
+/// run.kpi.sales
+export fun runKpiSales(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Sales";
+    }
+    return "Chiffre";
+}
+
+/// run.kpi.ship
+export fun runKpiShip(): String {
+    String current = locale();
+    if (current == "en") {
+        return "To ship";
+    }
+    return "À expédier";
+}
+
+/// run.line
+export fun runLine(): String {
+    String current = locale();
+    if (current == "en") {
+        return "line";
+    }
+    return "ligne";
+}
+
+/// run.log.exported
+export fun runLogExported(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export done: 38 orders, commandes.csv";
+    }
+    return "Export terminé : 38 commandes, commandes.csv";
+}
+
+/// run.log.fast
+export fun runLogFast(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Normal network";
+    }
+    return "Réseau normal";
+}
+
+/// run.log.fixed
+export fun runLogFixed(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina added an index on created_at: exporting 10,000 orders takes 4.1 s";
+    }
+    return "Kassina a ajouté un index sur created_at : l'export de 10 000 commandes prend 4,1 s";
+}
+
+/// run.log.paused
+export fun runLogPaused(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Stopped on the breakpoint, line 18";
+    }
+    return "Arrêt sur le point d'arrêt, ligne 18";
+}
+
+/// run.log.reload
+export fun runLogReload(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Hot reload: ExportButton.fletx";
+    }
+    return "Rechargement à chaud : ExportButton.fletx";
+}
+
+/// run.log.reset
+export fun runLogReset(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Test data reset: 120 orders";
+    }
+    return "Données de test remises : 120 commandes";
+}
+
+/// run.log.restarted
+export fun runLogRestarted(): String {
+    String current = locale();
+    if (current == "en") {
+        return "App restarted, state kept";
+    }
+    return "App relancée, état conservé";
+}
+
+/// run.log.resume
+export fun runLogResume(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Resumed";
+    }
+    return "Reprise";
+}
+
+/// run.log.shown
+export fun runLogShown(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Orders page shown in 180 ms";
+    }
+    return "Page Commandes affichée en 180 ms";
+}
+
+/// run.log.slow
+export fun runLogSlow(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Slow network simulated: 3G, 400 ms latency";
+    }
+    return "Réseau lent simulé : 3G, 400 ms de latence";
+}
+
+/// run.log.small
+export fun runLogSmall(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The Export button is 30 px high, below 44";
+    }
+    return "Le bouton Exporter fait 30 px de haut, en dessous de 44";
+}
+
+/// run.log.started
+export fun runLogStarted(): String {
+    String current = locale();
+    if (current == "en") {
+        return "App started on";
+    }
+    return "App lancée sur";
+}
+
+/// run.log.tests
+export fun runLogTests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tests run again";
+    }
+    return "Tests relancés";
+}
+
+/// run.mobile
+export fun runMobile(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Mobile";
+    }
+    return "Mobile";
+}
+
+/// run.netFast
+export fun runNetFast(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Back to a normal network";
+    }
+    return "Revenir à un réseau normal";
+}
+
+/// run.netSlow
+export fun runNetSlow(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Simulate a slow or cut network";
+    }
+    return "Simuler un réseau lent ou coupé";
+}
+
+/// run.noEngine
+export fun runNoEngine(): String {
+    String current = locale();
+    if (current == "en") {
+        return "I can find neither Docker nor Podman on this PC: the connectors cannot start locally. Install one of them and restart the Studio, or pick a dev server below.";
+    }
+    return "Je ne trouve ni Docker ni Podman sur ce PC : les connecteurs ne peuvent pas démarrer en local. Installe l'un des deux, puis relance le Studio, ou choisis un serveur de dev ci-dessous.";
+}
+
+/// run.openDesign
+export fun runOpenDesign(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open in Design";
+    }
+    return "Ouvrir dans Design";
+}
+
+/// run.opt.D
+export fun runOptD(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Deploy a dev server";
+    }
+    return "Déployer un serveur de dev";
+}
+
+/// run.opt.D.say
+export fun runOptDSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The Studio creates a throwaway server at the host of your choice, through its connector, then plugs it here.";
+    }
+    return "Le Studio crée un serveur jetable chez l'hébergeur de ton choix, via son connecteur, puis le branche ici.";
+}
+
+/// run.opt.L
+export fun runOptL(): String {
+    String current = locale();
+    if (current == "en") {
+        return "On this PC, in one click";
+    }
+    return "Sur ce PC, en un clic";
+}
+
+/// run.opt.L.say
+export fun runOptLSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Each plugged connector starts in a container, with test data. Nothing to install.";
+    }
+    return "Chaque connecteur branché démarre dans un conteneur, avec des données de test. Rien à installer.";
+}
+
+/// run.opt.R
+export fun runOptR(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Connect to a dev server";
+    }
+    return "Se brancher à un serveur de dev";
+}
+
+/// run.opt.R.say
+export fun runOptRSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Use a database and cache already online, for instance the team's. Secrets stay in the project vault.";
+    }
+    return "Utilise une base et un cache déjà en ligne, par exemple celui de l'équipe. Les secrets restent dans le coffre du projet.";
+}
+
+/// run.orders
+export fun runOrders(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Orders";
+    }
+    return "Commandes";
+}
+
+/// run.pauseBadge
+export fun runPauseBadge(): String {
+    String current = locale();
+    if (current == "en") {
+        return "paused";
+    }
+    return "pause";
+}
+
+/// run.pausedOverlay
+export fun runPausedOverlay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Paused in the debugger";
+    }
+    return "En pause dans le débogueur";
+}
+
+/// run.pausedTitle
+export fun runPausedTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The app is paused on your breakpoint";
+    }
+    return "L'app est en pause sur ton point d'arrêt";
+}
+
+/// run.perf.advice
+export fun runPerfAdvice(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The query scans the whole orders table. An index on created_at makes it 7 times faster, as the schema in Wiring suggests.";
+    }
+    return "La requête parcourt toute la table orders. Un index sur created_at la rend 7 fois plus rapide, comme le propose le schéma dans Câblage.";
+}
+
+/// run.perf.export
+export fun runPerfExport(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export";
+    }
+    return "Export";
+}
+
+/// run.perf.first
+export fun runPerfFirst(): String {
+    String current = locale();
+    if (current == "en") {
+        return "First paint";
+    }
+    return "Premier affichage";
+}
+
+/// run.perf.fps
+export fun runPerfFps(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Frames per second";
+    }
+    return "Images par seconde";
+}
+
+/// run.perf.frames
+export fun runPerfFrames(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Frames, seen by Scalpel";
+    }
+    return "Images, vues par Scalpel";
+}
+
+/// run.perf.tracy
+export fun runPerfTracy(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open the full trace in Tracy";
+    }
+    return "Ouvrir la trace complète dans Tracy";
+}
+
+/// run.perf.where
+export fun runPerfWhere(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Where the export time goes";
+    }
+    return "Où passe le temps de l'export";
+}
+
+/// run.pick
+export fun runPick(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Pick an element";
+    }
+    return "Choisir un élément";
+}
+
+/// run.plat.android
+export fun runPlatAndroid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Android";
+    }
+    return "Android";
+}
+
+/// run.plat.desktop
+export fun runPlatDesktop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Desktop";
+    }
+    return "Desktop";
+}
+
+/// run.plat.ios
+export fun runPlatIos(): String {
+    String current = locale();
+    if (current == "en") {
+        return "iOS";
+    }
+    return "iOS";
+}
+
+/// run.plat.web
+export fun runPlatWeb(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Web";
+    }
+    return "Web";
+}
+
+/// run.platGroup
+export fun runPlatGroup(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Platform";
+    }
+    return "Plateforme";
+}
+
+/// run.remoteHint
+export fun runRemoteHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Dev server address, for instance dev.shop.com";
+    }
+    return "Adresse du serveur de dev, par exemple dev.boutique.fr";
+}
+
+/// run.reset
+export fun runReset(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reset the test data";
+    }
+    return "Remettre les données de test";
+}
+
+/// run.restart
+export fun runRestart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Restart";
+    }
+    return "Relancer";
+}
+
+/// run.seeCode
+export fun runSeeCode(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See in Code";
+    }
+    return "Voir dans Code";
+}
+
+/// run.seeCodeEl
+export fun runSeeCodeEl(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See the code";
+    }
+    return "Voir le code";
+}
+
+/// run.seeTrace
+export fun runSeeTrace(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See the trace";
+    }
+    return "Voir la trace";
+}
+
+/// run.stack
+export fun runStack(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Call stack";
+    }
+    return "Chemin d'appel";
+}
+
+/// run.start
+export fun runStart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Start the app";
+    }
+    return "Lancer l'app";
+}
+
+/// run.stat.off
+export fun runStatOff(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Stopped";
+    }
+    return "Arrêtée";
+}
+
+/// run.stat.on
+export fun runStatOn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Running · hot reload";
+    }
+    return "En cours · rechargement à chaud";
+}
+
+/// run.stat.pause
+export fun runStatPause(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Paused";
+    }
+    return "En pause";
+}
+
+/// run.step
+export fun runStep(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Step over";
+    }
+    return "Pas suivant";
+}
+
+/// run.stop
+export fun runStop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Stop";
+    }
+    return "Arrêter";
+}
+
+/// run.stoppedSay
+export fun runStoppedSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Click “Start the app” to start it.";
+    }
+    return "Clique sur « Lancer l'app » pour la démarrer.";
+}
+
+/// run.stoppedTitle
+export fun runStoppedTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The app is stopped";
+    }
+    return "L'app est arrêtée";
+}
+
+/// run.svc.booting
+export fun runSvcBooting(): String {
+    String current = locale();
+    if (current == "en") {
+        return "starting";
+    }
+    return "démarre";
+}
+
+/// run.svc.mail
+export fun runSvcMail(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Test mailbox";
+    }
+    return "Boîte e-mail de test";
+}
+
+/// run.svc.ready
+export fun runSvcReady(): String {
+    String current = locale();
+    if (current == "en") {
+        return "ready";
+    }
+    return "prêt";
+}
+
+/// run.svc.starting
+export fun runSvcStarting(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Starting the containers";
+    }
+    return "Démarrage des conteneurs";
+}
+
+/// run.test.all
+export fun runTestAll(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run on every platform";
+    }
+    return "Lancer sur toutes les plateformes";
+}
+
+/// run.test.back
+export fun runTestBack(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Going back keeps the filter";
+    }
+    return "Le retour arrière garde le filtre";
+}
+
+/// run.test.backAndroid
+export fun runTestBackAndroid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "back button gesture";
+    }
+    return "geste bouton retour";
+}
+
+/// run.test.backIos
+export fun runTestBackIos(): String {
+    String current = locale();
+    if (current == "en") {
+        return "swipe gesture";
+    }
+    return "geste glissement";
+}
+
+/// run.test.backWeb
+export fun runTestBackWeb(): String {
+    String current = locale();
+    if (current == "en") {
+        return "browser Back key";
+    }
+    return "touche Retour du navigateur";
+}
+
+/// run.test.big
+export fun runTestBig(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export of 10,000 orders under 5 s";
+    }
+    return "Export de 10 000 commandes en moins de 5 s";
+}
+
+/// run.test.busy
+export fun runTestBusy(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The button shows the export is running";
+    }
+    return "Le bouton montre que l'export tourne";
+}
+
+/// run.test.csv
+export fun runTestCsv(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export produces a CSV";
+    }
+    return "Exporter produit un CSV";
+}
+
+/// run.test.of
+export fun runTestOf(): String {
+    String current = locale();
+    if (current == "en") {
+        return "passed out of 4, on";
+    }
+    return "réussis sur 4, sur";
+}
+
+/// run.test.rerun
+export fun runTestRerun(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run all again";
+    }
+    return "Tout relancer";
+}
+
+/// run.test.slow
+export fun runTestSlow(): String {
+    String current = locale();
+    if (current == "en") {
+        return "7.9 s, too slow";
+    }
+    return "7,9 s, trop lent";
+}
+
+/// run.tip.android
+export fun runTipAndroid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Mobile, Android variant";
+    }
+    return "Mobile, variante Android";
+}
+
+/// run.tip.desktop
+export fun runTipDesktop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Desktop, Desktop variant";
+    }
+    return "Bureau, variante Desktop";
+}
+
+/// run.tip.ios
+export fun runTipIos(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Mobile, iOS variant";
+    }
+    return "Mobile, variante iOS";
+}
+
+/// run.tip.web
+export fun runTipWeb(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Desktop, Web variant";
+    }
+    return "Bureau, variante Web";
+}
+
+/// run.toast
+export fun runToast(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export ready · commandes.csv";
+    }
+    return "Export prêt · commandes.csv";
+}
+
+/// run.tool.console
+export fun runToolConsole(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Console";
+    }
+    return "Console";
+}
+
+/// run.tool.debug
+export fun runToolDebug(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Debug";
+    }
+    return "Débogage";
+}
+
+/// run.tool.el
+export fun runToolEl(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Elements";
+    }
+    return "Éléments";
+}
+
+/// run.tool.net
+export fun runToolNet(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Network";
+    }
+    return "Réseau";
+}
+
+/// run.tool.perf
+export fun runToolPerf(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Perf";
+    }
+    return "Perf";
+}
+
+/// run.tool.tests
+export fun runToolTests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tests";
+    }
+    return "Tests";
+}
+
+/// run.tools
+export fun runTools(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tools";
+    }
+    return "Outils";
+}
+
+/// run.values
+export fun runValues(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Values right now";
+    }
+    return "Valeurs à cet instant";
+}
+
+/// server.all
+export fun serverAll(): String {
+    String current = locale();
+    if (current == "en") {
+        return "All";
+    }
+    return "Tous";
+}
+
+/// server.back
+export fun serverBack(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Back to the catalog";
+    }
+    return "Retour au catalogue";
+}
+
+/// server.byEnv
+export fun serverByEnv(): String {
+    String current = locale();
+    if (current == "en") {
+        return "By environment";
+    }
+    return "Selon l'environnement";
+}
+
+/// server.close
+export fun serverClose(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Close";
+    }
+    return "Fermer";
+}
+
+/// server.drawer
+export fun serverDrawer(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Connector details";
+    }
+    return "Détail du connecteur";
+}
+
+/// server.env.dev
+export fun serverEnvDev(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Dev";
+    }
+    return "Dev";
+}
+
+/// server.env.prod
+export fun serverEnvProd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Prod";
+    }
+    return "Prod";
+}
+
+/// server.env.recette
+export fun serverEnvRecette(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Staging";
+    }
+    return "Recette";
+}
+
+/// server.envGroup
+export fun serverEnvGroup(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Environment";
+    }
+    return "Environnement";
+}
+
+/// server.envName.dev
+export fun serverEnvNameDev(): String {
+    String current = locale();
+    if (current == "en") {
+        return "dev";
+    }
+    return "dev";
+}
+
+/// server.envName.prod
+export fun serverEnvNameProd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "prod";
+    }
+    return "prod";
+}
+
+/// server.envName.recette
+export fun serverEnvNameRecette(): String {
+    String current = locale();
+    if (current == "en") {
+        return "staging";
+    }
+    return "recette";
+}
+
+/// server.in
+export fun serverIn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "in";
+    }
+    return "en";
+}
+
+/// server.later
+export fun serverLater(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Later";
+    }
+    return "Plus tard";
+}
+
+/// server.lead
+export fun serverLead(): String {
+    String current = locale();
+    if (current == "en") {
+        return "What your app needs to run: its connectors and its services.";
+    }
+    return "Ce dont ton appli a besoin pour tourner : ses connecteurs et ses services.";
+}
+
+/// server.log.export
+export fun serverLogExport(): String {
+    String current = locale();
+    if (current == "en") {
+        return "An order was exported as CSV";
+    }
+    return "Une commande a été exportée en CSV";
+}
+
+/// server.log.raw
+export fun serverLogRaw(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See the raw log";
+    }
+    return "Voir le journal brut";
+}
+
+/// server.log.read
+export fun serverLogRead(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The order list was read";
+    }
+    return "La liste des commandes a été lue";
+}
+
+/// server.log.start
+export fun serverLogStart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "An API instance started";
+    }
+    return "Une instance de l'API a démarré";
+}
+
+/// server.looking
+export fun serverLooking(): String {
+    String current = locale();
+    if (current == "en") {
+        return "You are looking at";
+    }
+    return "Tu regardes";
+}
+
+/// server.make
+export fun serverMake(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Create my connector";
+    }
+    return "Créer mon connecteur";
+}
+
+/// server.make.cta
+export fun serverMakeCta(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Create the skeleton";
+    }
+    return "Créer le squelette";
+}
+
+/// server.make.lead
+export fun serverMakeLead(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A connector is a Froglet interface your code uses, and an adapter that talks to the real service. Three steps.";
+    }
+    return "Un connecteur, c'est une interface Froglet que ton code utilise, et un adaptateur qui parle au vrai service. Trois étapes.";
+}
+
+/// server.make.preview
+export fun serverMakePreview(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Preview in the catalog";
+    }
+    return "Aperçu dans le catalogue";
+}
+
+/// server.make.previewSay
+export fun serverMakePreviewSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Your logo, its name and its settings show like those of the official connectors.";
+    }
+    return "Ton logo, son nom et ses réglages apparaissent comme ceux des connecteurs officiels.";
+}
+
+/// server.make.s1
+export fun serverMakeS1(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Choose what it replaces";
+    }
+    return "Choisis ce qu'il remplace";
+}
+
+/// server.make.s1say
+export fun serverMakeS1say(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Start from an existing interface, for instance Storage, or describe yours.";
+    }
+    return "Pars d'une interface existante, par exemple Stockage, ou décris la tienne.";
+}
+
+/// server.make.s2
+export fun serverMakeS2(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Write the adapter";
+    }
+    return "Écris l'adaptateur";
+}
+
+/// server.make.s2say
+export fun serverMakeS2say(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The Studio creates the skeleton, its tests and a trial page. Kassina can write it with you.";
+    }
+    return "Le Studio crée le squelette, ses tests et une page d'essai. Kassina peut l'écrire avec toi.";
+}
+
+/// server.make.s3
+export fun serverMakeS3(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Share it";
+    }
+    return "Partage-le";
+}
+
+/// server.make.s3say
+export fun serverMakeS3say(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Keep it for this project, for your team, or publish it in the catalog with its logo.";
+    }
+    return "Garde-le pour ce projet, pour ton équipe, ou publie-le dans le catalogue avec son logo.";
+}
+
+/// server.make.title
+export fun serverMakeTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Create your own connector";
+    }
+    return "Créer ton propre connecteur";
+}
+
+/// server.mig.apply
+export fun serverMigApply(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Apply in";
+    }
+    return "Appliquer en";
+}
+
+/// server.mig.dec5
+export fun serverMigDec5(): String {
+    String current = locale();
+    if (current == "en") {
+        return "done on Dec 5";
+    }
+    return "faite le 5 déc.";
+}
+
+/// server.mig.now
+export fun serverMigNow(): String {
+    String current = locale();
+    if (current == "en") {
+        return "done just now";
+    }
+    return "faite à l'instant";
+}
+
+/// server.mig.say
+export fun serverMigSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "0007_payments adds the payments table. It was tested on a copy of the staging data.";
+    }
+    return "0007_payments ajoute la table des paiements. Elle a été testée sur une copie des données de recette.";
+}
+
+/// server.mig.schema
+export fun serverMigSchema(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See the schema";
+    }
+    return "Voir le schéma";
+}
+
+/// server.mig.title
+export fun serverMigTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A migration is waiting";
+    }
+    return "Une migration attend";
+}
+
+/// server.mig.todo
+export fun serverMigTodo(): String {
+    String current = locale();
+    if (current == "en") {
+        return "to apply";
+    }
+    return "à appliquer";
+}
+
+/// server.mig.yesterday
+export fun serverMigYesterday(): String {
+    String current = locale();
+    if (current == "en") {
+        return "done yesterday";
+    }
+    return "faite hier";
+}
+
+/// server.more
+export fun serverMore(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Show the technical details: scaling, cost, backups";
+    }
+    return "Afficher le détail technique : montée en charge, coût, sauvegardes";
+}
+
+/// server.oneMachine
+export fun serverOneMachine(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A single machine";
+    }
+    return "Une seule machine";
+}
+
+/// server.online
+export fun serverOnline(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Online";
+    }
+    return "En ligne";
+}
+
+/// server.planned
+export fun serverPlanned(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Planned";
+    }
+    return "Prévue";
+}
+
+/// server.plug
+export fun serverPlug(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Plug in";
+    }
+    return "Brancher";
+}
+
+/// server.plugOne
+export fun serverPlugOne(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Plug in a connector";
+    }
+    return "Brancher un connecteur";
+}
+
+/// server.plugged
+export fun serverPlugged(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Plugged in";
+    }
+    return "Branché";
+}
+
+/// server.pluggedSmall
+export fun serverPluggedSmall(): String {
+    String current = locale();
+    if (current == "en") {
+        return "· the code only sees interfaces, you can switch at any time";
+    }
+    return "· le code ne voit que des interfaces, tu peux en changer à tout moment";
+}
+
+/// server.pluggedTitle
+export fun serverPluggedTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Plugged-in connectors";
+    }
+    return "Connecteurs branchés";
+}
+
+/// server.running
+export fun serverRunning(): String {
+    String current = locale();
+    if (current == "en") {
+        return "What runs";
+    }
+    return "Ce qui tourne";
+}
+
+/// server.searchHint
+export fun serverSearchHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Search a connector: database, payment, e-mail…";
+    }
+    return "Chercher un connecteur : base de données, paiement, e-mail…";
+}
+
+/// server.sections
+export fun serverSections(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Server sections";
+    }
+    return "Sections du serveur";
+}
+
+/// server.src.communaute
+export fun serverSrcCommunaute(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Community";
+    }
+    return "Communauté";
+}
+
+/// server.src.mien
+export fun serverSrcMien(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Yours";
+    }
+    return "À toi";
+}
+
+/// server.src.officiel
+export fun serverSrcOfficiel(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Official";
+    }
+    return "Officiel";
+}
+
+/// server.svc.apiOne
+export fun serverSvcApiOne(): String {
+    String current = locale();
+    if (current == "en") {
+        return "1 instance";
+    }
+    return "1 instance";
+}
+
+/// server.svc.apiProd
+export fun serverSvcApiProd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "3 instances, up to 12";
+    }
+    return "3 instances, jusqu'à 12";
+}
+
+/// server.svc.jobs
+export fun serverSvcJobs(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Background jobs";
+    }
+    return "Tâches de fond";
+}
+
+/// server.svc.jobsSay
+export fun serverSvcJobsSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Exports and e-mails";
+    }
+    return "Exports et e-mails";
+}
+
+/// server.svc.mobile
+export fun serverSvcMobile(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Mobile app";
+    }
+    return "Appli mobile";
+}
+
+/// server.svc.mobileSay
+export fun serverSvcMobileSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Will use the same API";
+    }
+    return "Utilisera la même API";
+}
+
+/// server.svc.site
+export fun serverSvcSite(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Shop site";
+    }
+    return "Site boutique";
+}
+
+/// server.svc.siteSay
+export fun serverSvcSiteSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Pages and back office";
+    }
+    return "Pages et back-office";
+}
+
+/// server.swap
+export fun serverSwap(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Switch connector";
+    }
+    return "Changer de connecteur";
+}
+
+/// server.tab.apercu
+export fun serverTabApercu(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Overview";
+    }
+    return "Vue d'ensemble";
+}
+
+/// server.tab.connecteurs
+export fun serverTabConnecteurs(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Connectors";
+    }
+    return "Connecteurs";
+}
+
+/// server.tab.journal
+export fun serverTabJournal(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Log";
+    }
+    return "Journal";
+}
+
+/// server.tab.migrations
+export fun serverTabMigrations(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Migrations";
+    }
+    return "Migrations";
+}
+
+/// server.tech.backup
+export fun serverTechBackup(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Backups";
+    }
+    return "Sauvegardes";
+}
+
+/// server.tech.backupSay
+export fun serverTechBackupSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Every night, kept 30 days";
+    }
+    return "Chaque nuit, gardées 30 jours";
+}
+
+/// server.tech.cost
+export fun serverTechCost(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Estimated cost per month";
+    }
+    return "Coût estimé par mois";
+}
+
+/// server.tech.scale
+export fun serverTechScale(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Scaling";
+    }
+    return "Montée en charge";
+}
+
+/// server.tech.scaleOne
+export fun serverTechScaleOne(): String {
+    String current = locale();
+    if (current == "en") {
+        return "1 instance, fixed";
+    }
+    return "1 instance, fixe";
+}
+
+/// server.tech.scaleProd
+export fun serverTechScaleProd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "From 3 to 12 instances with the traffic";
+    }
+    return "De 3 à 12 instances selon le trafic";
+}
+
+/// server.title
+export fun serverTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Server";
+    }
+    return "Serveur";
+}
+
+/// server.todo.cta
+export fun serverTodoCta(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Add a replica";
+    }
+    return "Ajouter une réplique";
+}
+
+/// server.todo.say
+export fun serverTodoSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Redis keeps the sessions on a single machine. If it goes down, every customer is logged out.";
+    }
+    return "Redis garde les sessions sur une seule machine. Si elle tombe, tous les clients sont déconnectés.";
+}
+
+/// server.todo.title
+export fun serverTodoTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "One thing to fix before prod";
+    }
+    return "Une chose à régler avant la prod";
+}
+
+/// server.use.fresh
+export fun serverUseFresh(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Just plugged in: set it for each environment, the code has nothing to change.";
+    }
+    return "Branché à l'instant : règle-le pour chaque environnement, le code n'a rien à changer.";
+}
+
+/// server.use.postgresql.cta
+export fun serverUsePostgresqlCta(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open the schema";
+    }
+    return "Ouvrir le schéma";
+}
+
+/// server.use.postgresql.dev
+export fun serverUsePostgresqlDev(): String {
+    String current = locale();
+    if (current == "en") {
+        return "SQLite";
+    }
+    return "SQLite";
+}
+
+/// server.use.postgresql.prod
+export fun serverUsePostgresqlProd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "PostgreSQL 16";
+    }
+    return "PostgreSQL 16";
+}
+
+/// server.use.postgresql.via
+export fun serverUsePostgresqlVia(): String {
+    String current = locale();
+    if (current == "en") {
+        return "OrdersRepo";
+    }
+    return "OrdersRepo";
+}
+
+/// server.use.postgresql.why
+export fun serverUsePostgresqlWhy(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Keeps the orders, the customers and the products. In dev, SQLite replaces it without changing the code.";
+    }
+    return "Garde les commandes, les clients et les produits. En dev, SQLite le remplace sans rien changer au code.";
+}
+
+/// server.use.redis.cta
+export fun serverUseRedisCta(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Add a replica";
+    }
+    return "Ajouter une réplique";
+}
+
+/// server.use.redis.dev
+export fun serverUseRedisDev(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Memory";
+    }
+    return "Mémoire";
+}
+
+/// server.use.redis.prod
+export fun serverUseRedisProd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Redis · 1 machine";
+    }
+    return "Redis · 1 machine";
+}
+
+/// server.use.redis.via
+export fun serverUseRedisVia(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Sessions";
+    }
+    return "Sessions";
+}
+
+/// server.use.redis.why
+export fun serverUseRedisWhy(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Keeps the sessions of signed-in customers. In prod it runs on a single machine: add a replica.";
+    }
+    return "Garde les sessions des clients connectés. En prod il tourne sur une seule machine : ajoute une réplique.";
+}
+
+/// server.use.resend.cta
+export fun serverUseResendCta(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Send a test e-mail";
+    }
+    return "Envoyer un e-mail de test";
+}
+
+/// server.use.resend.dev
+export fun serverUseResendDev(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Test inbox";
+    }
+    return "Boîte de test";
+}
+
+/// server.use.resend.prod
+export fun serverUseResendProd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Resend";
+    }
+    return "Resend";
+}
+
+/// server.use.resend.via
+export fun serverUseResendVia(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Mailer";
+    }
+    return "Mailer";
+}
+
+/// server.use.resend.why
+export fun serverUseResendWhy(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Sends the order confirmations.";
+    }
+    return "Envoie les confirmations de commande.";
+}
+
+/// server.use.s3.cta
+export fun serverUseS3Cta(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See the files";
+    }
+    return "Voir les fichiers";
+}
+
+/// server.use.s3.dev
+export fun serverUseS3Dev(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Local folder";
+    }
+    return "Dossier local";
+}
+
+/// server.use.s3.prod
+export fun serverUseS3Prod(): String {
+    String current = locale();
+    if (current == "en") {
+        return "S3 · eu-west";
+    }
+    return "S3 · eu-west";
+}
+
+/// server.use.s3.via
+export fun serverUseS3Via(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Stockage";
+    }
+    return "Stockage";
+}
+
+/// server.use.s3.why
+export fun serverUseS3Why(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Keeps the product photos and the CSV exports.";
+    }
+    return "Garde les photos des produits et les exports CSV.";
+}
+
+/// server.use.set
+export fun serverUseSet(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Set up";
+    }
+    return "Régler";
+}
+
+/// server.use.toSet
+export fun serverUseToSet(): String {
+    String current = locale();
+    if (current == "en") {
+        return "To set up";
+    }
+    return "À régler";
+}
+
+/// server.usedVia
+export fun serverUsedVia(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Used by the code through";
+    }
+    return "Utilisé par le code via";
 }
 
 /// lily.close
@@ -4364,942 +7097,6 @@ export fun designAllApplied(): String {
     return "Tout ce qui est appliqué";
 }
 
-/// server.addConnector
-export fun serverAddConnector(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Add a connector";
-    }
-    return "Ajouter un connecteur";
-}
-
-/// server.alertP95
-export fun serverAlertP95(): String {
-    String current = locale();
-    if (current == "en") {
-        return "p95 above 400 ms for 5 min";
-    }
-    return "p95 au-dessus de 400 ms pendant 5 min";
-}
-
-/// server.alertReplicas
-export fun serverAlertReplicas(): String {
-    String current = locale();
-    if (current == "en") {
-        return "More than 10 replicas";
-    }
-    return "Plus de 10 répliques";
-}
-
-/// server.alerts
-export fun serverAlerts(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Alerts";
-    }
-    return "Alertes";
-}
-
-/// server.apiReplicas
-export fun serverApiReplicas(): String {
-    String current = locale();
-    if (current == "en") {
-        return "api replicas";
-    }
-    return "Répliques api";
-}
-
-/// server.backOffice
-export fun serverBackOffice(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Back office";
-    }
-    return "Back-office";
-}
-
-/// server.backups
-export fun serverBackups(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Backups";
-    }
-    return "Sauvegardes";
-}
-
-/// server.byQueue
-export fun serverByQueue(): String {
-    String current = locale();
-    if (current == "en") {
-        return "by queue";
-    }
-    return "selon la file";
-}
-
-/// server.canaryAt
-export fun serverCanaryAt(): String {
-    String current = locale();
-    if (current == "en") {
-        return "canary widened to";
-    }
-    return "canari étendu à";
-}
-
-/// server.chkBackups
-export fun serverChkBackups(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Backed up every hour";
-    }
-    return "Sauvegardé toutes les heures";
-}
-
-/// server.chkMigrations
-export fun serverChkMigrations(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Migrations safe for progressive rollout";
-    }
-    return "Migrations compatibles déploiement progressif";
-}
-
-/// server.chkReads
-export fun serverChkReads(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Reads sent to replicas";
-    }
-    return "Lectures envoyées aux répliques";
-}
-
-/// server.chkRedis
-export fun serverChkRedis(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Single Redis: move to a cluster";
-    }
-    return "Redis seul : passer en cluster";
-}
-
-/// server.chkStateless
-export fun serverChkStateless(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Stateless: sessions in Redis";
-    }
-    return "Sans état : sessions dans Redis";
-}
-
-/// server.connectors
-export fun serverConnectors(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Base connectors";
-    }
-    return "Connecteurs de base";
-}
-
-/// server.connectorsNote
-export fun serverConnectorsNote(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Code only sees Froglet interfaces. Changing database means changing connector.";
-    }
-    return "Le code ne voit que des interfaces Froglet. Changer de base, c'est changer de connecteur.";
-}
-
-/// server.contract
-export fun serverContract(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Contract";
-    }
-    return "Contrat";
-}
-
-/// server.cost
-export fun serverCost(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Estimated cost per month";
-    }
-    return "Coût estimé par mois";
-}
-
-/// server.costNote
-export fun serverCostNote(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Computed from the scaling settings.";
-    }
-    return "Calculé à partir des réglages de montée en charge.";
-}
-
-/// server.datedJobs
-export fun serverDatedJobs(): String {
-    String current = locale();
-    if (current == "en") {
-        return "dated jobs";
-    }
-    return "tâches datées";
-}
-
-/// server.days30
-export fun serverDays30(): String {
-    String current = locale();
-    if (current == "en") {
-        return "30 days";
-    }
-    return "30 jours";
-}
-
-/// server.dockerImage
-export fun serverDockerImage(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Docker image";
-    }
-    return "Image Docker";
-}
-
-/// server.done
-export fun serverDone(): String {
-    String current = locale();
-    if (current == "en") {
-        return "done";
-    }
-    return "faite";
-}
-
-/// server.edge
-export fun serverEdge(): String {
-    String current = locale();
-    if (current == "en") {
-        return "at the edge";
-    }
-    return "en bordure";
-}
-
-/// server.environment
-export fun serverEnvironment(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Environment";
-    }
-    return "Environnement";
-}
-
-/// server.everywhere
-export fun serverEverywhere(): String {
-    String current = locale();
-    if (current == "en") {
-        return "everywhere, 100 % of traffic";
-    }
-    return "partout, 100 % du trafic";
-}
-
-/// server.exportAlone
-export fun serverExportAlone(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Export this part alone";
-    }
-    return "Exporter cette partie seule";
-}
-
-/// server.exportNote
-export fun serverExportNote(): String {
-    String current = locale();
-    if (current == "en") {
-        return "The export carries its Kassina spec, API contract and tests. It plugs in elsewhere as a spec brick.";
-    }
-    return "L'export emporte sa spec Kassina, son contrat d'API et ses tests. Il se rebranche ailleurs comme brique de spec.";
-}
-
-/// server.exported
-export fun serverExported(): String {
-    String current = locale();
-    if (current == "en") {
-        return "exported:";
-    }
-    return "exporté :";
-}
-
-/// server.frogpkg
-export fun serverFrogpkg(): String {
-    String current = locale();
-    if (current == "en") {
-        return "frogpkg package";
-    }
-    return "Paquet frogpkg";
-}
-
-/// server.gateway
-export fun serverGateway(): String {
-    String current = locale();
-    if (current == "en") {
-        return "gateway";
-    }
-    return "passerelle";
-}
-
-/// server.gatewayRoutes
-export fun serverGatewayRoutes(): String {
-    String current = locale();
-    if (current == "en") {
-        return "auth · rate limits";
-    }
-    return "auth · limites de débit";
-}
-
-/// server.gitRepo
-export fun serverGitRepo(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Git repository";
-    }
-    return "Dépôt Git";
-}
-
-/// server.horizontal
-export fun serverHorizontal(): String {
-    String current = locale();
-    if (current == "en") {
-        return "horizontal";
-    }
-    return "horizontal";
-}
-
-/// server.inCanary
-export fun serverInCanary(): String {
-    String current = locale();
-    if (current == "en") {
-        return "in canary";
-    }
-    return "en canari";
-}
-
-/// server.instances312
-export fun serverInstances312(): String {
-    String current = locale();
-    if (current == "en") {
-        return "3 to 12 instances";
-    }
-    return "3 à 12 instances";
-}
-
-/// server.jobs5
-export fun serverJobs5(): String {
-    String current = locale();
-    if (current == "en") {
-        return "5 dated jobs";
-    }
-    return "5 tâches datées";
-}
-
-/// server.justNow
-export fun serverJustNow(): String {
-    String current = locale();
-    if (current == "en") {
-        return "just now";
-    }
-    return "à l'instant";
-}
-
-/// server.laneApi
-export fun serverLaneApi(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Froglet API";
-    }
-    return "API Froglet";
-}
-
-/// server.laneData
-export fun serverLaneData(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Data";
-    }
-    return "Données";
-}
-
-/// server.laneFront
-export fun serverLaneFront(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Front .fletx";
-    }
-    return "Front .fletx";
-}
-
-/// server.laneJobs
-export fun serverLaneJobs(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Background jobs";
-    }
-    return "Tâches de fond";
-}
-
-/// server.last
-export fun serverLast(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Last";
-    }
-    return "Dernière";
-}
-
-/// server.latency
-export fun serverLatency(): String {
-    String current = locale();
-    if (current == "en") {
-        return "p95 latency";
-    }
-    return "Latence p95";
-}
-
-/// server.limits
-export fun serverLimits(): String {
-    String current = locale();
-    if (current == "en") {
-        return "limits";
-    }
-    return "limites";
-}
-
-/// server.load
-export fun serverLoad(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Current load";
-    }
-    return "Charge actuelle";
-}
-
-/// server.localEnv
-export fun serverLocalEnv(): String {
-    String current = locale();
-    if (current == "en") {
-        return "local .env";
-    }
-    return ".env local";
-}
-
-/// server.log
-export fun serverLog(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Log";
-    }
-    return "Journal";
-}
-
-/// server.manual
-export fun serverManual(): String {
-    String current = locale();
-    if (current == "en") {
-        return "manual";
-    }
-    return "à la main";
-}
-
-/// server.memoryTests
-export fun serverMemoryTests(): String {
-    String current = locale();
-    if (current == "en") {
-        return "memory · tests";
-    }
-    return "mémoire · tests";
-}
-
-/// server.migrations
-export fun serverMigrations(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Migrations";
-    }
-    return "Migrations";
-}
-
-/// server.missingInStaging
-export fun serverMissingInStaging(): String {
-    String current = locale();
-    if (current == "en") {
-        return "missing in staging";
-    }
-    return "manquant en recette";
-}
-
-/// server.mobileApp
-export fun serverMobileApp(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Mobile app";
-    }
-    return "Appli mobile";
-}
-
-/// server.nativeBinary
-export fun serverNativeBinary(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Native binary";
-    }
-    return "Binaire natif";
-}
-
-/// server.objectStore
-export fun serverObjectStore(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Object storage";
-    }
-    return "Stockage objets";
-}
-
-/// server.ofTraffic
-export fun serverOfTraffic(): String {
-    String current = locale();
-    if (current == "en") {
-        return "of traffic";
-    }
-    return "du trafic";
-}
-
-/// server.onReplicas
-export fun serverOnReplicas(): String {
-    String current = locale();
-    if (current == "en") {
-        return "on 3 replicas";
-    }
-    return "sur 3 répliques";
-}
-
-/// server.oneInstance
-export fun serverOneInstance(): String {
-    String current = locale();
-    if (current == "en") {
-        return "1 instance";
-    }
-    return "1 instance";
-}
-
-/// server.oneWithLock
-export fun serverOneWithLock(): String {
-    String current = locale();
-    if (current == "en") {
-        return "1, with a lock";
-    }
-    return "1, avec verrou";
-}
-
-/// server.pages4
-export fun serverPages4(): String {
-    String current = locale();
-    if (current == "en") {
-        return "4 pages";
-    }
-    return "4 pages";
-}
-
-/// server.pages6
-export fun serverPages6(): String {
-    String current = locale();
-    if (current == "en") {
-        return "6 pages";
-    }
-    return "6 pages";
-}
-
-/// server.paymentBrick
-export fun serverPaymentBrick(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Payment brick";
-    }
-    return "brique Paiement";
-}
-
-/// server.perInstance
-export fun serverPerInstance(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Per instance";
-    }
-    return "Par instance";
-}
-
-/// server.pgAndReplicas
-export fun serverPgAndReplicas(): String {
-    String current = locale();
-    if (current == "en") {
-        return "PostgreSQL and replicas";
-    }
-    return "PostgreSQL et répliques";
-}
-
-/// server.planned
-export fun serverPlanned(): String {
-    String current = locale();
-    if (current == "en") {
-        return "planned";
-    }
-    return "prévue";
-}
-
-/// server.plannedSameApi
-export fun serverPlannedSameApi(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Planned, same API";
-    }
-    return "Prévue, même API";
-}
-
-/// server.primary8
-export fun serverPrimary8(): String {
-    String current = locale();
-    if (current == "en") {
-        return "primary · 8 vCPU";
-    }
-    return "primaire · 8 vCPU";
-}
-
-/// server.progressive
-export fun serverProgressive(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Progressive rollout";
-    }
-    return "Déploiement progressif";
-}
-
-/// server.queueDepth
-export fun serverQueueDepth(): String {
-    String current = locale();
-    if (current == "en") {
-        return "queue depth";
-    }
-    return "longueur de file";
-}
-
-/// server.queueExports
-export fun serverQueueExports(): String {
-    String current = locale();
-    if (current == "en") {
-        return "exports queue";
-    }
-    return "file exports";
-}
-
-/// server.queueMails
-export fun serverQueueMails(): String {
-    String current = locale();
-    if (current == "en") {
-        return "mail queue";
-    }
-    return "file mails";
-}
-
-/// server.queueOne
-export fun serverQueueOne(): String {
-    String current = locale();
-    if (current == "en") {
-        return "1 queue";
-    }
-    return "1 file";
-}
-
-/// server.readLoad
-export fun serverReadLoad(): String {
-    String current = locale();
-    if (current == "en") {
-        return "read load";
-    }
-    return "charge en lecture";
-}
-
-/// server.readOnly
-export fun serverReadOnly(): String {
-    String current = locale();
-    if (current == "en") {
-        return "read only";
-    }
-    return "lecture seule";
-}
-
-/// server.readReplicas
-export fun serverReadReplicas(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Read replicas";
-    }
-    return "Répliques lecture";
-}
-
-/// server.readyToScale
-export fun serverReadyToScale(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Ready to scale";
-    }
-    return "Prêt à monter en charge";
-}
-
-/// server.realizedBy
-export fun serverRealizedBy(): String {
-    String current = locale();
-    if (current == "en") {
-        return "realized by";
-    }
-    return "réalisé par";
-}
-
-/// server.recentExports
-export fun serverRecentExports(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Recent exports";
-    }
-    return "Exports récents";
-}
-
-/// server.replicaReady
-export fun serverReplicaReady(): String {
-    String current = locale();
-    if (current == "en") {
-        return "replica api-3 ready";
-    }
-    return "réplique api-3 prête";
-}
-
-/// server.replicas
-export fun serverReplicas(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Replicas";
-    }
-    return "Répliques";
-}
-
-/// server.requests
-export fun serverRequests(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Requests";
-    }
-    return "Requêtes";
-}
-
-/// server.restore
-export fun serverRestore(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Restore…";
-    }
-    return "Restaurer…";
-}
-
-/// server.retention
-export fun serverRetention(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Retention";
-    }
-    return "Rétention";
-}
-
-/// server.roleManage
-export fun serverRoleManage(): String {
-    String current = locale();
-    if (current == "en") {
-        return "manager role";
-    }
-    return "rôle gestion";
-}
-
-/// server.scheduler
-export fun serverScheduler(): String {
-    String current = locale();
-    if (current == "en") {
-        return "scheduler";
-    }
-    return "planificateur";
-}
-
-/// server.secrets
-export fun serverSecrets(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Secrets";
-    }
-    return "Secrets";
-}
-
-/// server.separateRepo
-export fun serverSeparateRepo(): String {
-    String current = locale();
-    if (current == "en") {
-        return "separate repository";
-    }
-    return "dépôt séparé";
-}
-
-/// server.serviceWord
-export fun serverServiceWord(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Service";
-    }
-    return "Service";
-}
-
-/// server.servicesReady
-export fun serverServicesReady(): String {
-    String current = locale();
-    if (current == "en") {
-        return "services ready";
-    }
-    return "services prêts";
-}
-
-/// server.singlePoint
-export fun serverSinglePoint(): String {
-    String current = locale();
-    if (current == "en") {
-        return "single point";
-    }
-    return "point unique";
-}
-
-/// server.siteShop
-export fun serverSiteShop(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Shop site";
-    }
-    return "Site boutique";
-}
-
-/// server.stateless
-export fun serverStateless(): String {
-    String current = locale();
-    if (current == "en") {
-        return "stateless";
-    }
-    return "sans état";
-}
-
-/// server.staticSsr
-export fun serverStaticSsr(): String {
-    String current = locale();
-    if (current == "en") {
-        return "static + SSR";
-    }
-    return "statique + SSR";
-}
-
-/// server.toApply
-export fun serverToApply(): String {
-    String current = locale();
-    if (current == "en") {
-        return "to apply";
-    }
-    return "à appliquer";
-}
-
-/// server.today
-export fun serverToday(): String {
-    String current = locale();
-    if (current == "en") {
-        return "today";
-    }
-    return "aujourd'hui";
-}
-
-/// server.trigger
-export fun serverTrigger(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Trigger";
-    }
-    return "Déclencheur";
-}
-
-/// server.upcoming
-export fun serverUpcoming(): String {
-    String current = locale();
-    if (current == "en") {
-        return "upcoming";
-    }
-    return "à venir";
-}
-
-/// server.vault
-export fun serverVault(): String {
-    String current = locale();
-    if (current == "en") {
-        return "vault";
-    }
-    return "coffre";
-}
-
-/// server.vertical
-export fun serverVertical(): String {
-    String current = locale();
-    if (current == "en") {
-        return "vertical";
-    }
-    return "vertical";
-}
-
-/// server.widen
-export fun serverWiden(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Widen the canary";
-    }
-    return "Étendre le canari";
-}
-
-/// server.yesterday
-export fun serverYesterday(): String {
-    String current = locale();
-    if (current == "en") {
-        return "yesterday";
-    }
-    return "hier";
-}
-
-/// server.dev
-export fun serverDev(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Dev";
-    }
-    return "Dev";
-}
-
-/// server.recette
-export fun serverRecette(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Staging";
-    }
-    return "Recette";
-}
-
-/// server.prod
-export fun serverProd(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Prod";
-    }
-    return "Prod";
-}
-
 /// page.Architecture
 export fun pageArchitecture(): String {
     String current = locale();
@@ -6576,6 +8373,33 @@ export fun modeCodeHint(): String {
         return "Edit the app's Froglet, FletX and MOSS.";
     }
     return "Éditer le Froglet, le FletX et le MOSS de l’application.";
+}
+
+/// lily.run.title
+export fun lilyRunTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run";
+    }
+    return "Exécuter";
+}
+
+/// mode.executer
+export fun modeExecuter(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run";
+    }
+    return "Exécuter";
+}
+
+/// mode.executer.hint
+export fun modeExecuterHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Launch the app on a platform, debug it, measure it and test it.";
+    }
+    return "Lancer l’app sur une plateforme, la déboguer, la mesurer et la tester.";
 }
 
 /// lily.server.title

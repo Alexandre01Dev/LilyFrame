@@ -1,11 +1,12 @@
-// Le style du mode Serveur : panneau des connecteurs, barre de l'environnement, couloirs de services reliés par des
-// fils, cartes du bas (contrat, déploiement, exports, coût, secrets) et inspecteur du service. Tout entre au ressort
-// (0.34, 1.56, 0.64, 1) en moins de 450 ms ; rien ne reste à faible opacité ; tout s'arrête sous « moins de mouvement ».
+// Le mode Serveur, simple et guidé : un grand panneau (titre, environnement, quatre onglets), une carte « à faire »
+// en haut quand il y a quelque chose à régler, des tuiles de connecteurs avec leur logo, et le détail d'un connecteur
+// dans un tiroir à droite, seulement quand on en choisit un. Texte de 13 à 14 px au moins, cibles de 44 px.
+// Tout entre au ressort (0.34, 1.56, 0.64, 1) en moins de 500 ms ; tout s'arrête sous « moins de mouvement ».
 
-@keyframes sRise {
+@keyframes svRise {
     from {
         opacity: 0
-        transform: translateY(8px)
+        transform: translateY(12px) scale(0.96)
     }
     to {
         opacity: 1
@@ -13,10 +14,10 @@
     }
 }
 
-@keyframes sSlide {
+@keyframes svHero {
     from {
         opacity: 0
-        transform: translateX(-8px)
+        transform: translateY(10px) scale(0.98)
     }
     to {
         opacity: 1
@@ -24,742 +25,879 @@
     }
 }
 
-@keyframes sDraw {
-    from { transform: scaleX(0) }
-    to { transform: scaleX(1) }
+@keyframes svTab {
+    from { transform: scaleX(0.2) }
+    to { transform: none }
 }
 
-@keyframes sSpin {
-    from { transform: rotate(0deg) }
-    to { transform: rotate(360deg) }
-}
-
-@keyframes sFresh {
-    0% {
+@keyframes svDrawer {
+    from {
         opacity: 0
-        transform: translateY(-6px) scale(0.97)
+        transform: translateX(24px)
     }
-    100% {
+    to {
         opacity: 1
         transform: none
     }
 }
 
-style ico {
-    width: 15px
-    height: 15px
-    flex: none
+@keyframes svPulse {
+    0% { shadow: 0 0 0 0 var(ok55) }
+    70% { shadow: 0 0 0 7px rgba(0, 0, 0, 0) }
+    100% { shadow: 0 0 0 7px rgba(0, 0, 0, 0) }
 }
 
-style grow { flex: 1 }
-
-style mono {
-    font-family: var(font-mono)
-    font-size: 12px
-    font-weight: 500
-    font-variant-numeric: tabular-nums
+@keyframes svRipple {
+    from { shadow: 0 0 0 0 var(ok) }
+    to { shadow: 0 0 0 14px rgba(0, 0, 0, 0) }
 }
 
-style muted {
-    font-size: 12px
-    color: var(muted)
-}
+// ---- Le panneau principal. ----
 
-style note {
-    margin: 6px 8px 0
-    font-size: 12px
-    line-height: 1.45
-    color: var(muted)
-}
-
-// ---- Panneau de gauche. ----
-
-style panel {
+style main {
     display: flex
     direction: column
-    gap: 4px
+    gap: 22px
     flex: 1
+    min-width: 0
+    box-sizing: border-box
+    padding: 26px 32px 28px
+    overflow-y: auto
+    background: var(surf)
+    border: 1px solid var(bd)
+    radius: 18px
+    shadow: inset 0 1px 0 var(hi), var(shadow)
+    backdrop-filter: var(glass-blur)
+    overflow: auto
+    color: var(text)
+    font-family: var(font-ui)
+    letter-spacing: -0.08px
 }
 
 style head {
     display: flex
+    align: end
+    gap: 20px
+}
+
+style headText {
+    flex: 1
+    display: flex
     direction: column
     gap: 6px
-    margin: 4px 8px 6px
 }
 
-style label {
+style ttl {
     margin: 0
-    font-size: 10.5px
+    font-size: 26px
     font-weight: 650
-    text-transform: uppercase
-    letter-spacing: 0.11em
+    letter-spacing: -0.02em
+}
+
+style sub {
+    margin: 0
+    font-size: 14.5px
     color: var(muted)
+    line-height: 1.5
 }
 
-style stripe {
-    display: block
-    width: 30px
-    height: 0
-    border-top: 2px dotted var(acc)
-}
-
-style list {
+style envWrap {
     display: flex
     direction: column
-    gap: 2px
+    gap: 6px
+    align: end
 }
 
-style row {
-    display: flex
-    align: center
-    gap: 10px
-    min-height: 36px
-    padding: 4px 8px
-    radius: 10px
-    border: 1px solid transparent
-    font-size: 13.5px
-    transition: background 150ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
-    :hover {
-        background: var(hover)
-        transform: translateX(2px)
-    }
-    variant enter { animation: sSlide 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    variant sel {
-        background: var(acc10)
-        border: 1px solid var(acc35)
-    }
-    @reduced-motion {
-        animation: none
-        transition: none
-    }
-}
-
-style rowIcon {
-    display: flex
-    align: center
-    justify: center
-    width: 26px
-    height: 26px
-    flex: none
-    radius: 8px
-    background: var(text7)
-    color: var(muted)
-    variant sel {
-        background: var(acc11)
-        color: var(acc)
-    }
-}
-
-style rowName {
-    flex: 1
-    min-width: 0
-    overflow: hidden
-    white-space: nowrap
-    text-overflow: ellipsis
-}
-
-style mini {
-    flex: none
-    padding: 1px 7px
-    radius: 999px
-    border: 1px solid var(bd)
-    font-family: var(font-mono)
-    font-size: 10.5px
-    color: var(muted)
-    variant sel {
-        border: 1px solid var(acc35)
-        color: var(acc)
-    }
-    variant warn {
-        background: var(warn14)
-        border: 1px solid var(warn14)
-        color: var(warn)
-    }
-}
-
-style addLink {
-    display: flex
-    align: center
-    gap: 8px
-    height: 32px
-    padding: 0 10px
-    radius: 10px
-    border: 1px dashed var(bd2)
-    background: none
-    color: var(muted)
-    font-family: var(font-ui)
-    font-size: 12.5px
-    cursor: pointer
-    margin-top: 4px
-    transition: color 150ms ease, border-color 150ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
-    :hover {
-        color: var(acc)
-        border-color: var(acc35)
-        transform: translateY(-1px)
-    }
-    :focus { outline: 2px solid var(acc) }
-    @reduced-motion { transition: none }
-}
-
-style rule {
-    display: block
-    height: 0
-    margin: 10px 8px
-    border-top: 1px solid var(bd)
-}
-
-style card {
-    display: flex
-    direction: column
-    gap: 7px
-    padding: 11px 12px
-    radius: 13px
-    border: 1px solid var(bd)
-    background: var(hover)
-    margin-bottom: 8px
-    variant enter { animation: sRise 340ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    @reduced-motion { animation: none }
-}
-
-style cardTitle {
-    display: flex
-    align: center
-    gap: 7px
+style envLbl {
     font-size: 13px
-    font-weight: 600
-}
-
-style mRow {
-    display: flex
-    align: center
-    justify: space-between
-    gap: 8px
-    variant enter { animation: sSlide 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    @reduced-motion { animation: none }
-}
-
-style state {
-    display: flex
-    align: center
-    gap: 4px
-    flex: none
-    padding: 2px 8px
-    radius: 999px
-    font-size: 11px
-    background: var(warn14)
-    color: var(warn)
-    variant ok {
-        background: var(ok14)
-        color: var(ok)
-    }
-}
-
-style kv {
-    display: flex
-    align: center
-    justify: space-between
-    gap: 10px
-    font-size: 12.5px
     color: var(muted)
-    variant enter { animation: sSlide 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    @reduced-motion { animation: none }
-}
-
-style ghost {
-    display: flex
-    align: center
-    justify: center
-    gap: 7px
-    height: 30px
-    padding: 0 10px
-    radius: 9px
-    border: 1px solid var(bd2)
-    background: none
-    color: var(text)
-    font-family: var(font-ui)
-    font-size: 12.5px
-    cursor: pointer
-    transition: background 150ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
-    :hover {
-        background: var(hover)
-        transform: translateY(-1px)
-    }
-    :active { transform: scale(0.96) }
-    :focus { outline: 2px solid var(acc) }
-    @reduced-motion { transition: none }
-}
-
-style points {
-    display: flex
-    direction: column
-    gap: 4px
-    padding: 6px 8px
-    radius: 9px
-    background: var(text3)
-    color: var(muted)
-    animation: sRise 280ms cubic-bezier(0.34, 1.56, 0.64, 1) both
-    @reduced-motion { animation: none }
-}
-
-// ---- Centre. ----
-
-style canvas {
-    display: flex
-    direction: column
-    gap: 12px
-    flex: 1
-    align-self: stretch
-    min-height: 0
-    min-width: 0
-}
-
-style bar {
-    display: flex
-    align: center
-    gap: 10px
-    flex: none
-    padding: 7px 10px
-    radius: 14px
-    border: 1px solid var(bd)
-    background: var(surf)
-    shadow: var(glass-shadow)
-}
-
-style barLabel {
-    font-size: 12.5px
-    color: var(muted)
-}
-
-style segs {
-    display: flex
-    gap: 2px
-    padding: 3px
-    radius: 11px
-    background: var(text7)
 }
 
 style seg {
     display: flex
+    gap: 2px
+    padding: 4px
+    radius: 13px
+    background: var(text6)
+    shadow: inset 0 0 0 1px var(bd)
+    variant start { align-self: start }
+}
+
+style segBtn {
+    display: flex
     align: center
     gap: 6px
-    height: 28px
-    padding: 0 11px
-    radius: 8px
+    height: 36px
+    padding: 0 14px
+    radius: 10px
     border: 0
-    background: none
+    background: transparent
     color: var(muted)
-    font-family: var(font-ui)
-    font-size: 12.5px
+    font: inherit
+    font-size: 13.5px
     cursor: pointer
-    transition: background 180ms ease, color 150ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    transition: background 200ms cubic-bezier(0.34, 1.56, 0.64, 1), color 150ms ease
     :hover { color: var(text) }
-    :active { transform: scale(0.95) }
-    :focus { outline: 2px solid var(acc) }
     variant sel {
-        background: var(lime)
+        background: var(acc)
         color: var(on-acc)
-        font-weight: 650
+        font-weight: 600
+        :hover { color: var(on-acc) }
     }
     @reduced-motion { transition: none }
 }
 
-style pill {
+// ---- Les onglets. ----
+
+style tabs {
     display: flex
-    align: center
-    gap: 5px
-    flex: none
-    padding: 3px 10px
-    radius: 999px
-    font-size: 12px
-    white-space: nowrap
-    animation: sFresh 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both
-    variant ok {
-        background: var(ok14)
-        color: var(ok)
-    }
-    variant warn {
-        background: var(warn14)
-        color: var(warn)
-    }
-    @reduced-motion { animation: none }
-}
-
-style scroll {
-    display: flex
-    direction: column
-    gap: 12px
-    flex: 1
-    min-height: 0
-    overflow: auto
-    padding: 12px
-    radius: 18px
-    border: 1px solid var(bd)
-    background: var(dot-grid)
-}
-
-style lanes {
-    display: flex
-    direction: column
-    gap: 8px
-}
-
-style laneRow {
-    display: flex
-    align: stretch
-}
-
-style laneHead {
-    display: flex
-    align: center
-    gap: 6px
-    flex: 1
-    min-width: 0
-    padding: 0 2px 2px
-    font-size: 10.5px
-    font-weight: 650
-    text-transform: uppercase
-    letter-spacing: 0.1em
-    color: var(muted)
-    white-space: nowrap
-}
-
-style gapCell {
-    width: 14px
-    flex: none
-}
-
-style wire {
-    display: block
-    width: 14px
-    flex: none
-    height: 0
-    align-self: center
-    border-top: 1px solid var(bd2)
-    transform-origin: left
-    variant enter { animation: sDraw 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    @reduced-motion { animation: none }
-}
-
-style svc {
-    display: flex
-    direction: column
-    align: start
-    gap: 3px
-    flex: 1
-    min-width: 0
-    padding: 9px 10px
-    radius: 12px
-    border: 1px solid var(bd)
-    background: var(surf)
-    color: var(text)
-    font-family: var(font-ui)
-    text-align: left
-    cursor: pointer
-    transition: border-color 160ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), background 160ms ease
-    :hover {
-        transform: translateY(-2px)
-        background: var(elev)
-    }
-    :active { transform: scale(0.97) }
-    :focus { outline: 2px solid var(acc) }
-    variant enter { animation: sRise 340ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    variant warn { border: 1px solid var(warn) }
-    variant planned {
-        border: 1px dashed var(bd2)
-        background: none
-    }
-    variant sel {
-        border: 1px solid var(lime)
-        shadow: 0 0 0 3px var(acc11)
-    }
-    @reduced-motion {
-        animation: none
-        transition: none
-    }
-}
-
-style svcTitle {
-    max-width: 100%
-    overflow: hidden
-    white-space: nowrap
-    text-overflow: ellipsis
-    font-size: 13px
-    font-weight: 600
-}
-
-style svcSub {
-    display: block
-    max-width: 100%
-    overflow: hidden
-    white-space: nowrap
-    text-overflow: ellipsis
-    font-family: var(font-mono)
-    font-size: 11px
-    color: var(muted)
-}
-
-style badge {
-    display: flex
-    align: center
     gap: 4px
-    margin-top: 4px
-    padding: 1px 7px
-    radius: 999px
-    background: var(text7)
-    font-size: 11px
-    color: var(muted)
-    white-space: nowrap
-    variant warn {
-        background: var(warn14)
-        color: var(warn)
-    }
-    variant lock {
-        background: var(acc10)
-        color: var(acc)
-    }
+    border-bottom: 1px solid var(bd)
+    margin-top: -6px
 }
 
-style block {
-    display: flex
-    direction: column
-    gap: 8px
-    flex: 1
-    min-width: 0
-    padding: 12px 14px
-    radius: 14px
-    border: 1px solid var(bd)
-    background: var(surf)
-    variant enter { animation: sRise 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    @reduced-motion { animation: none }
-}
-
-style blockTitle {
-    display: block
-    font-size: 10.5px
-    font-weight: 650
-    text-transform: uppercase
-    letter-spacing: 0.11em
-    color: var(muted)
-}
-
-style contract {
+style tab {
+    position: relative
     display: flex
     align: center
-    wrap: wrap
-    gap: 6px
+    gap: 8px
+    height: 46px
+    padding: 0 16px
+    border: 0
+    background: transparent
+    color: var(muted)
+    font: inherit
+    font-size: 14.5px
+    font-weight: 500
+    cursor: pointer
+    transition: color 200ms ease
+    :hover { color: var(text) }
+    variant sel { color: var(text) }
+    @reduced-motion { transition: none }
+}
+
+// Le trait d'accent sous l'onglet ouvert.
+style tabLine {
+    position: absolute
+    left: 12px
+    right: 12px
+    bottom: -1px
+    height: 3px
+    radius: 3px
+    background: var(acc)
+    animation: svTab 350ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    @reduced-motion { animation: none }
 }
 
 style chip {
     display: flex
     align: center
     gap: 5px
-    padding: 3px 8px
+    font-size: 12.5px
+    padding: 4px 10px
     radius: 8px
-    border: 1px solid var(bd)
-    font-family: var(font-mono)
-    font-size: 11.5px
+    font-weight: 500
     white-space: nowrap
-    transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
-    :hover { transform: translateY(-1px) }
+    variant n {
+        background: var(text7)
+        color: var(muted)
+        shadow: inset 0 0 0 1px var(bd)
+    }
+    variant w {
+        background: var(warn-s)
+        color: var(warn)
+    }
+    variant a {
+        background: var(acc15)
+        color: var(sel-t)
+        shadow: inset 0 0 0 1px var(acc30)
+        font-size: 13px
+        align-self: start
+        font-family: var(font-mono)
+        letter-spacing: 0px
+    }
+}
+
+// ---- La carte « à faire » : une seule action principale. ----
+
+style hero {
+    display: flex
+    align: center
+    gap: 16px
+    padding: 18px 20px
+    radius: 18px
+    background: linear-gradient(135deg, var(acc13), transparent 70%), var(elev)
+    border: 1px solid var(acc35)
+    shadow: inset 0 1px 0 var(hi), 0 18px 40px -26px var(acc)
+    animation: svHero 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style heroIcon {
+    width: 48px
+    height: 48px
+    radius: 15px
+    display: flex
+    align: center
+    justify: center
+    flex: none
+    variant warn {
+        background: var(warn-s)
+        color: var(warn)
+    }
     variant acc {
-        background: var(acc10)
-        border: 1px solid var(acc35)
+        background: var(acc16)
         color: var(acc)
     }
-    variant dim { color: var(muted) }
+}
+
+style heroText {
+    flex: 1
+    display: flex
+    direction: column
+    gap: 4px
+}
+
+style heroTitle {
+    font-size: 16.5px
+    font-weight: 600
+}
+
+style heroSay {
+    font-size: 14.5px
+    color: var(muted)
+    line-height: 1.45
+}
+
+// ---- Les boutons (44 px, 36 en petit). ----
+
+style btn {
+    display: flex
+    align: center
+    justify: center
+    gap: 7px
+    height: 44px
+    flex: none
+    padding: 0 18px
+    radius: 13px
+    border: 0
+    font: inherit
+    font-size: 14px
+    font-weight: 600
+    white-space: nowrap
+    cursor: pointer
+    color: var(text)
+    background: transparent
+    transition: background 150ms ease, shadow 150ms ease, color 150ms ease, transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :active { transform: scale(0.97) }
+    variant p {
+        background: linear-gradient(180deg, var(acc), var(acc-hover))
+        color: var(on-acc)
+        shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 8px 24px -10px var(acc)
+        :hover { transform: translateY(-1.5px) }
+    }
+    variant s {
+        background: var(text7)
+        shadow: inset 0 0 0 1px var(bd), inset 0 1px 0 var(hi)
+        :hover { transform: translateY(-1px) }
+    }
+    variant q {
+        :hover { background: var(hover) }
+    }
+    variant sm {
+        height: 36px
+        font-size: 13px
+        padding: 0 14px
+        radius: 11px
+    }
+    variant start { align-self: start }
+    variant push { margin-left: auto }
+    // L'onde verte d'une action acceptée.
+    variant ok {
+        :active { animation: svRipple 500ms ease-out }
+    }
+    @reduced-motion {
+        transition: none
+        animation: none
+    }
+}
+
+style ib {
+    display: flex
+    align: center
+    justify: center
+    width: 44px
+    height: 44px
+    flex: none
+    radius: 12px
+    border: 0
+    background: transparent
+    color: var(muted)
+    cursor: pointer
+    transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background 150ms ease
+    :hover {
+        background: var(hover)
+        color: var(text)
+    }
+    :active { transform: scale(0.9) }
     @reduced-motion { transition: none }
 }
 
-style cols {
-    display: flex
-    gap: 12px
-    align: stretch
+style ic {
+    width: 18px
+    height: 18px
+    flex: none
+    variant s {
+        width: 15px
+        height: 15px
+    }
 }
 
-style step {
+style more {
     display: flex
     align: center
     gap: 8px
-    font-size: 12.5px
-    variant enter { animation: sSlide 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    variant fresh { animation: sFresh 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
-    @reduced-motion { animation: none }
+    height: 44px
+    padding: 0 6px
+    align-self: start
+    border: 0
+    background: transparent
+    font: inherit
+    font-size: 14px
+    font-weight: 500
+    color: var(muted)
+    cursor: pointer
+    :hover { color: var(text) }
 }
 
-style stepText {
-    flex: 1
-    min-width: 0
-    overflow: hidden
-    white-space: nowrap
-    text-overflow: ellipsis
+// ---- Les sections et les tuiles. ----
+
+style sec {
+    display: flex
+    direction: column
+    gap: 12px
 }
 
-style time {
-    flex: none
-    font-family: var(font-mono)
-    font-size: 11px
+// Une page d'onglet : ses sections bien séparées.
+style flow {
+    display: flex
+    direction: column
+    gap: 28px
+}
+
+style secTitle {
+    margin: 0
+    display: flex
+    align: center
+    gap: 10px
+    font-size: 17px
+    font-weight: 600
+}
+
+style secSmall {
+    font-size: 14px
+    font-weight: 400
     color: var(muted)
 }
 
-style ok {
-    display: flex
-    color: var(ok)
+style grid {
+    display: grid
+    grid: repeat(auto-fill, minmax(240px, 1fr))
+    gap: 14px
 }
 
-style warnIco {
+style tile {
+    position: relative
     display: flex
-    color: var(warn)
-}
-
-style dim {
-    display: flex
-    color: var(muted)
-}
-
-style spin {
-    display: flex
-    color: var(acc)
-    animation: sSpin 1600ms linear infinite
-    @reduced-motion { animation: none }
-}
-
-style track {
-    display: flex
-    height: 5px
-    radius: 999px
-    background: var(text7)
-    overflow: hidden
-}
-
-style fill {
-    display: block
-    height: 100%
-    radius: 999px
-    background: var(lime)
-    transform-origin: left
-    animation: sDraw 700ms cubic-bezier(0.34, 1.56, 0.64, 1) both
-    transition: width 500ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    direction: column
+    gap: 10px
+    min-height: 118px
+    box-sizing: border-box
+    padding: 18px
+    radius: 18px
+    background: var(elev)
+    border: 1px solid var(bd)
+    shadow: inset 0 1px 0 var(hi)
+    color: var(text)
+    font: inherit
+    text-align: left
+    cursor: pointer
+    animation: svRise 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 200ms ease, shadow 200ms ease
+    :hover {
+        transform: translateY(-3px)
+        border-color: var(bd2)
+        shadow: inset 0 1px 0 var(hi), 0 16px 34px -22px rgba(0, 0, 0, 0.7)
+    }
+    :active { transform: scale(0.98) }
+    variant sel {
+        border-color: var(acc)
+        shadow: inset 0 0 0 1px var(acc), 0 0 34px -10px var(acc)
+    }
+    variant still {
+        cursor: default
+        :hover { transform: none }
+        :active { transform: none }
+    }
+    variant add {
+        align: center
+        justify: center
+        border-style: dashed
+        border-color: var(bd2)
+        background: transparent
+        shadow: none
+        color: var(muted)
+        font-size: 14.5px
+        font-weight: 500
+        text-align: center
+        :hover {
+            color: var(text)
+            border-color: var(acc)
+        }
+    }
     @reduced-motion {
         animation: none
         transition: none
     }
 }
 
-style secretName {
-    display: flex
-    align: center
-    gap: 6px
-    color: var(text)
-}
-
-// ---- Inspecteur. ----
-
-style inspector {
-    display: flex
-    direction: column
-    gap: 12px
-    animation: sRise 340ms cubic-bezier(0.34, 1.56, 0.64, 1) both
-    @reduced-motion { animation: none }
-}
-
-style compHead {
-    display: flex
-    align: center
-    gap: 10px
-    margin-top: 4px
-}
-
-style compIcon {
+style plus {
+    width: 44px
+    height: 44px
+    radius: 14px
     display: flex
     align: center
     justify: center
-    width: 32px
-    height: 32px
-    flex: none
-    radius: 10px
-    background: var(acc10)
+    background: var(acc14)
     color: var(acc)
 }
 
-style compTitle {
+style tileHead {
+    display: flex
+    align: center
+    gap: 12px
+}
+
+style tileText {
     display: flex
     direction: column
-    gap: 1px
+    gap: 2px
     min-width: 0
-    font-size: 14px
+    flex: 1
 }
 
-style section {
-    display: flex
-    direction: column
-    gap: 7px
+style logo {
+    width: 44px
+    height: 44px
+    radius: 13px
+    flex: none
+    display: block
+    shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.6)
 }
 
-style check {
+style nm {
+    font-size: 16px
+    font-weight: 600
+}
+
+style rl {
+    font-size: 13.5px
+    color: var(muted)
+    line-height: 1.4
+}
+
+style tileFoot {
     display: flex
     align: center
     gap: 8px
-    font-size: 12.5px
+    margin-top: auto
+    min-width: 0
 }
 
-style glassGrid {
-    display: flex
-    gap: 6px
+style grow {
+    flex: 1
 }
 
-style glass {
+// L'état d'un service ou d'un connecteur : un point qui respire, ambre quand il faut agir, gris quand c'est prévu.
+style st {
     display: flex
     align: center
     gap: 7px
-    flex: 1
-    min-width: 0
-    height: 34px
-    padding: 0 10px
-    radius: 10px
-    border: 1px solid var(bd2)
-    background: var(hi)
-    color: var(text)
-    font-family: var(font-ui)
-    font-size: 12.5px
-    white-space: nowrap
-    cursor: pointer
-    transition: background 150ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 150ms ease
-    :hover {
-        border-color: var(acc35)
-        transform: translateY(-1px)
+    font-size: 13px
+    color: var(muted)
+}
+
+style dot {
+    width: 8px
+    height: 8px
+    radius: 50%
+    flex: none
+    background: var(ok)
+    animation: svPulse 2.4s ease-out infinite
+    variant w {
+        background: var(warn)
+        animation: none
     }
-    :active { transform: scale(0.96) }
-    :focus { outline: 2px solid var(acc) }
-    variant busy {
-        border: 1px solid var(lime)
-        color: var(acc)
+    variant p {
+        background: var(bd2)
+        animation: none
+    }
+    @reduced-motion { animation: none }
+}
+
+style src {
+    font-size: 12px
+    padding: 3px 9px
+    radius: 8px
+    font-weight: 500
+    variant o {
+        background: var(acc14)
+        color: var(sel-t)
+    }
+    variant c {
+        background: var(text7)
+        color: var(muted)
+    }
+    variant m {
+        background: var(warn-s)
+        color: var(warn)
+    }
+}
+
+// Ce qui tourne : quatre cartes.
+style svc {
+    display: grid
+    grid: repeat(4, minmax(0, 1fr))
+    gap: 14px
+}
+
+style svcCard {
+    display: flex
+    direction: column
+    gap: 6px
+    padding: 16px 18px
+    font-size: 14px
+    background: var(elev)
+    border: 1px solid var(bd)
+    radius: 16px
+    shadow: inset 0 1px 0 var(hi)
+    animation: svRise 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    variant planned { border-style: dashed }
+    @reduced-motion { animation: none }
+}
+
+style svcName {
+    font-size: 15px
+    font-weight: 600
+}
+
+style muted {
+    color: var(muted)
+}
+
+// ---- Le catalogue. ----
+
+style tools {
+    display: flex
+    align: center
+    gap: 12px
+}
+
+style search {
+    display: flex
+    align: center
+    gap: 10px
+    flex: 1
+    max-width: 520px
+    height: 48px
+    box-sizing: border-box
+    padding: 0 16px
+    radius: 14px
+    background: var(elev)
+    border: 1px solid var(bd)
+    color: var(muted)
+}
+
+style searchInput {
+    flex: 1
+    border: 0
+    outline: none
+    background: transparent
+    font: inherit
+    font-size: 15px
+    color: var(text)
+}
+
+style cats {
+    display: flex
+    wrap: wrap
+    gap: 8px
+}
+
+style cat {
+    display: flex
+    align: center
+    gap: 8px
+    height: 38px
+    padding: 0 15px
+    radius: 12px
+    border: 1px solid var(bd)
+    background: transparent
+    color: var(muted)
+    font: inherit
+    font-size: 14px
+    cursor: pointer
+    transition: background 200ms cubic-bezier(0.34, 1.56, 0.64, 1), color 150ms ease, border-color 150ms ease
+    :hover {
+        color: var(text)
+        border-color: var(bd2)
+    }
+    variant sel {
+        background: var(acc)
+        color: var(on-acc)
+        border-color: var(acc)
+        font-weight: 600
+        :hover { color: var(on-acc) }
     }
     @reduced-motion { transition: none }
 }
 
-style log {
-    display: flex
-    direction: column
-    gap: 3px
-    padding: 10px 12px
-    radius: 11px
-    background: #0d130f
-    color: #b9c7b4
-    max-height: 150px
-    overflow: auto
+style catCount {
+    font-family: var(font-mono)
+    font-size: 12px
+    opacity: 0.7
 }
 
-style logLine {
-    display: block
-    font-family: var(font-mono)
-    font-size: 11px
-    white-space: nowrap
-    overflow: hidden
-    text-overflow: ellipsis
-    variant fresh {
-        color: #c3e46a
-        animation: sFresh 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+// ---- Créer mon connecteur. ----
+
+style makeTitle {
+    margin: 0
+    font-size: 22px
+    font-weight: 650
+}
+
+style steps {
+    display: grid
+    grid: repeat(3, minmax(0, 1fr))
+    gap: 14px
+}
+
+style step {
+    display: flex
+    direction: column
+    gap: 10px
+    padding: 20px
+    radius: 18px
+    background: var(elev)
+    border: 1px solid var(bd)
+    font-size: 14px
+    line-height: 1.5
+    animation: svRise 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    variant sel {
+        border-color: var(acc)
+        shadow: inset 0 0 0 1px var(acc)
     }
     @reduced-motion { animation: none }
+}
+
+style stepN {
+    width: 34px
+    height: 34px
+    radius: 11px
+    display: flex
+    align: center
+    justify: center
+    font-size: 15px
+    font-weight: 700
+    background: var(acc16)
+    color: var(acc)
+    variant sel {
+        background: var(acc)
+        color: var(on-acc)
+    }
+}
+
+style stepTitle {
+    font-size: 15.5px
+    font-weight: 600
+}
+
+style mono {
+    font-family: var(font-mono)
+    letter-spacing: 0px
+    color: var(text)
+}
+
+style makeGrid {
+    display: grid
+    grid: minmax(0, 1.2fr) minmax(0, 1fr)
+    gap: 14px
+    align: start
+}
+
+style code {
+    display: block
+    radius: 14px
+    background: var(ed)
+    color: var(ed-t)
+    padding: 16px 18px
+    font-family: var(font-mono)
+    font-size: 13px
+    line-height: 1.7
+    letter-spacing: 0px
+}
+
+style codeHead {
+    display: flex
+    align: center
+    gap: 8px
+    margin-bottom: 6px
+    color: var(ed-m)
+    font-family: var(font-ui)
+}
+
+style codeLine {
+    display: block
+    white-space: pre
+}
+
+style key {
+    color: var(ed-k)
+}
+
+style str {
+    color: var(ed-s)
+}
+
+style card {
+    display: flex
+    direction: column
+    gap: 12px
+    padding: 18px
+    font-size: 14px
+    background: var(elev)
+    border: 1px solid var(bd)
+    radius: 16px
+    shadow: inset 0 1px 0 var(hi)
+}
+
+style row {
+    display: flex
+    align: center
+    gap: 12px
+}
+
+style col {
+    display: flex
+    direction: column
+}
+
+style cardTitle {
+    font-size: 15.5px
+    font-weight: 600
+}
+
+style para {
+    margin: 0
+    color: var(muted)
+    line-height: 1.5
+}
+
+// ---- Migrations et journal : des lignes de 56 px. ----
+
+style list {
+    display: flex
+    direction: column
+    padding: 4px 18px
+    background: var(elev)
+    border: 1px solid var(bd)
+    radius: 16px
+    shadow: inset 0 1px 0 var(hi)
+}
+
+style line {
+    display: flex
+    align: center
+    gap: 12px
+    min-height: 56px
+    padding: 0 4px
+    border-bottom: 1px solid var(bd)
+    font-size: 14.5px
+    animation: svRise 400ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    variant last { border-bottom: 0 }
+    @reduced-motion { animation: none }
+}
+
+style lineEnd {
+    margin-left: auto
+    color: var(muted)
+    variant mono {
+        font-family: var(font-mono)
+        letter-spacing: 0px
+    }
+}
+
+style tone {
+    display: flex
+    variant warn { color: var(warn) }
+    variant ok { color: var(ok) }
+}
+
+// ---- Le tiroir du connecteur choisi (dans la colonne de droite du Studio). ----
+
+style drawer {
+    display: flex
+    direction: column
+    gap: 16px
+    flex: 1
+    min-height: 0
+    animation: svDrawer 450ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style drawerName {
+    font-size: 18px
+    font-weight: 650
+}
+
+style drawerRole {
+    font-size: 13.5px
+    color: var(muted)
+}
+
+style why {
+    margin: 0
+    font-size: 14.5px
+    line-height: 1.55
+}
+
+style lbl {
+    font-size: 11.5px
+    letter-spacing: 0.09em
+    text-transform: uppercase
+    color: var(muted)
+    font-weight: 600
+}
+
+style envRow {
+    display: flex
+    align: center
+    gap: 12px
+    min-height: 52px
+    padding: 0 14px
+    radius: 14px
+    background: var(elev)
+    border: 1px solid var(bd)
+    font-size: 14px
+}
+
+style envValue {
+    margin-left: auto
+    font-weight: 600
+}
+
+style stack {
+    display: flex
+    direction: column
+    gap: 8px
 }

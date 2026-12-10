@@ -1,0 +1,15 @@
+# IA via Kassina, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.ia-kassina"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "IA via Kassina"
+role = "Modèles choisis dans Kassina"
+implements = "froglet.Modele"
+icon = "logo.svg"
+category = "IA"
+source = "officiel"
+settings = ["modele"]

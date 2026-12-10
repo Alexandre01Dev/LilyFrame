@@ -1,0 +1,129 @@
+/// Les connecteurs du mode Serveur sont des plugins comme les autres : un dossier plugins/<id>/ avec son
+/// lily.plugin.toml, dont la table [connector] (name, role, implements, icon, category, source, settings) dit ce qu'il
+/// est. lily la lit au chargement et la garde dans PluginInfo.extra (« connector.name = "PostgreSQL" ») : le Studio
+/// n'a aucune liste écrite en dur, il range ce que les plugins déclarent. Le logo est le fichier icon du plugin.
+import lily.app.bridge.{PluginInfo};
+
+export record Connecteur {
+    /// L'id du plugin (connecteur.postgresql).
+    id: String,
+    nom: String,
+    role: String,
+    /// L'interface Froglet que le code de l'appli voit (froglet.Donnees).
+    realise: String,
+    /// L'adresse du logo, depuis la page du Studio.
+    logo: String,
+    categorie: String,
+    /// "officiel", "communaute" ou "mien".
+    source: String,
+    reglages: List<String>
+}
+
+/// La valeur d'une clé de la table [connector], sans ses guillemets ; "" quand le plugin ne la déclare pas.
+export fun valeur(extra: List<String>, cle: String): String {
+    String prefixe = "connector." + cle + " = ";
+    for (ligne in extra) {
+        if (ligne.startsWith(prefixe)) {
+            String v = ligne.substring(prefixe.length).trim();
+            if (v.startsWith("\"") && v.endsWith("\"") && v.length >= 2) {
+                return v.substring(1, v.length - 2);
+            }
+            return v;
+        }
+    }
+    return "";
+}
+
+/// Un tableau TOML de chaînes (["a", "b"]) en liste.
+export fun liste(texte: String): List<String> {
+    List<String> out = [];
+    String reste = texte.trim();
+    if (reste.startsWith("[")) {
+        reste = reste.substring(1);
+    }
+    if (reste.endsWith("]")) {
+        reste = reste.substring(0, reste.length - 1);
+    }
+    Int debut = reste.indexOf("\"");
+    while (debut >= 0) {
+        String apres = reste.substring(debut + 1);
+        Int fin = apres.indexOf("\"");
+        if (fin < 0) {
+            return out;
+        }
+        out.add(apres.substring(0, fin));
+        reste = apres.substring(fin + 1);
+        debut = reste.indexOf("\"");
+    }
+    return out;
+}
+
+/// Les plugins qui déclarent une table [connector], dans l'ordre où lily les lit.
+export fun connecteursDe(plugins: List<PluginInfo>): List<Connecteur> {
+    List<Connecteur> out = [];
+    for (p in plugins) {
+        String nom = valeur(p.extra, "name");
+        if (nom != "") {
+            String icone = valeur(p.extra, "icon");
+            out.add(Connecteur(id: p.id, nom: nom, role: valeur(p.extra, "role"), realise: valeur(p.extra, "implements"),
+                logo: if (icone == "") "" else "../plugins/" + p.id + "/" + icone,
+                categorie: valeur(p.extra, "category"), source: valeur(p.extra, "source"),
+                reglages: liste(valeur(p.extra, "settings"))));
+        }
+    }
+    return out;
+}
+
+/// Les catégories dans l'ordre du catalogue : les connues d'abord, puis celles qu'un plugin apporte, « Les miens » à la fin.
+export fun categories(cs: List<Connecteur>): List<String> {
+    List<String> connues = ["Données", "Cache", "Fichiers", "Paiement", "E-mail", "Connexion", "Recherche", "IA"];
+    List<String> out = [];
+    for (k in connues) {
+        if (nombreDans(cs, k) > 0) {
+            out.add(k);
+        }
+    }
+    for (c in cs) {
+        if (!out.contains(c.categorie) && c.categorie != "Les miens" && c.categorie != "") {
+            out.add(c.categorie);
+        }
+    }
+    if (nombreDans(cs, "Les miens") > 0) {
+        out.add("Les miens");
+    }
+    return out;
+}
+
+export fun nombreDans(cs: List<Connecteur>, categorie: String): Int {
+    Int n = 0;
+    for (c in cs) {
+        if (c.categorie == categorie) {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+/// Le catalogue filtré : une catégorie ("" pour toutes) et une recherche dans le nom, le rôle et la catégorie.
+export fun filtrer(cs: List<Connecteur>, categorie: String, recherche: String): List<Connecteur> {
+    String q = recherche.trim().toLower();
+    List<Connecteur> out = [];
+    for (c in cs) {
+        Bool dansCat = categorie == "" || c.categorie == categorie;
+        Bool trouve = q == "" || (c.nom + " " + c.role + " " + c.categorie).toLower().contains(q);
+        if (dansCat && trouve) {
+            out.add(c);
+        }
+    }
+    return out;
+}
+
+/// Le connecteur d'un id, ou null.
+export fun connecteur(cs: List<Connecteur>, id: String): Connecteur? {
+    for (c in cs) {
+        if (c.id == id) {
+            return c;
+        }
+    }
+    return null;
+}

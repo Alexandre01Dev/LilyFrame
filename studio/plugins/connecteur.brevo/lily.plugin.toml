@@ -1,0 +1,15 @@
+# Brevo, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.brevo"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "Brevo"
+role = "E-mails et SMS"
+implements = "froglet.Mailer"
+icon = "logo.svg"
+category = "E-mail"
+source = "communaute"
+settings = ["secret:cle-api"]
