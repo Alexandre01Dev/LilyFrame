@@ -1,0 +1,103 @@
+/// lily.app.bridge — what a host and the modules and plugins it carries say to each other, typed, and the record of
+/// what each plugin declared (lily writes `plugins()` in the app's model from the lily.plugin.toml files).
+///
+/// A module asks for a window with `RequestOverlay`; the host answers through `request`, which opens it on lily.app's
+/// stack, so the window's rule (roles, predicates) decides as for any other: a plugin never opens what the person in
+/// front of it may not see. Records and enums only, so that it builds for the web as for the VM.
+
+import lily.app.overlays.{Stack, AppError, openWindow};
+
+/// What the host tells a module.
+export enum HostMessage {
+    /// The theme changed: "light" or "dark".
+    Theme(String),
+    /// The locale changed: "fr", "en"…
+    Locale(String),
+    /// Something was selected in the workspace: its id.
+    Select(String),
+    /// Open this (a file, a node…) in the module: its id.
+    Open(String),
+    /// The module's panel has the focus.
+    Focus(String)
+}
+
+/// What a module tells the host.
+export enum ModuleMessage {
+    /// What the module has selected: its id.
+    SelectionChanged(String),
+    /// A proposal (a change, a suggestion) is ready to be shown: its id.
+    ProposalReady(String),
+    /// A run started, progressed or ended: its status as text.
+    RunStatus(String),
+    /// Open a file in the host: its path.
+    OpenFile(String),
+    /// Open a window of the app, at a section ("" for none): its name and the section.
+    RequestOverlay(String, String)
+}
+
+/// What a lily.plugin.toml declared, for the host: the keys lily checked, and the others as written.
+export record PluginInfo {
+    id: String,
+    version: String,
+    /// "plugin" or "module".
+    kind: String,
+    /// froglet, wasm, data or process.
+    runtime: String,
+    modes: List<String>,
+    panels: List<String>,
+    commands: List<String>,
+    net: List<String>,
+    secrets: List<String>,
+    process: List<String>,
+    /// Every key lily does not read, "table.key = value" with the value as written (inspectors, canvas.overlays…).
+    extra: List<String>
+}
+
+/// A module's `RequestOverlay`, through the stack: the window's rule decides. Fine, or why it was not opened.
+export fun request(stack: Stack, from: PluginInfo, message: ModuleMessage, focus: String): AppError {
+    return match (message) {
+        ModuleMessage.RequestOverlay(name, section) => openWindow(stack, name, section, focus),
+        _ => AppError.Fine
+    };
+}
+
+/// The message's name, as the host's log or a module over a wire (wasm, process) writes it.
+export fun moduleMessageName(message: ModuleMessage): String {
+    return match (message) {
+        ModuleMessage.SelectionChanged(_) => "selection-changed",
+        ModuleMessage.ProposalReady(_) => "proposal-ready",
+        ModuleMessage.RunStatus(_) => "run-status",
+        ModuleMessage.OpenFile(_) => "open-file",
+        ModuleMessage.RequestOverlay(_, _) => "request-overlay"
+    };
+}
+
+export fun hostMessageName(message: HostMessage): String {
+    return match (message) {
+        HostMessage.Theme(_) => "theme",
+        HostMessage.Locale(_) => "locale",
+        HostMessage.Select(_) => "select",
+        HostMessage.Open(_) => "open",
+        HostMessage.Focus(_) => "focus"
+    };
+}
+
+/// A module's message read from the wire: its name and its arguments; null when the name is unknown.
+export fun moduleMessage(name: String, first: String, second: String): ModuleMessage? {
+    if (name == "selection-changed") {
+        return ModuleMessage.SelectionChanged(first);
+    }
+    if (name == "proposal-ready") {
+        return ModuleMessage.ProposalReady(first);
+    }
+    if (name == "run-status") {
+        return ModuleMessage.RunStatus(first);
+    }
+    if (name == "open-file") {
+        return ModuleMessage.OpenFile(first);
+    }
+    if (name == "request-overlay") {
+        return ModuleMessage.RequestOverlay(first, second);
+    }
+    return null;
+}

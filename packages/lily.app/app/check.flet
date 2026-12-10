@@ -20,9 +20,12 @@ fun allowed(allows: List<Allow>, code: String): Bool {
     return false;
 }
 
+/// The file being checked: the app's, or the lily.plugin.toml that added the window or section at hand.
+var where: List<String> = [""];
+
 fun report(app: AppDecl, diags: List<Diag>, code: String, message: String, why: String, help: String, line: Int, column: Int) {
     var d = Diag(code, message, why, help, line, column);
-    d.file = app.file;
+    d.file = if (where[0] == "") app.file else where[0];
     diags.add(d);
 }
 
@@ -81,6 +84,7 @@ export fun check(app: AppDecl, diags: List<Diag>) {
     List<String> addresses = [];
     Int palettes = 0;
     for (overlay in app.overlays) {
+        where[0] = overlay.file;
         if (names.contains(overlay.name)) {
             report(app, diags, "LF2530", "two windows are named '${overlay.name}'", "a window's name is its type in the code",
                 "rename one of them", overlay.line, overlay.column);
@@ -123,6 +127,7 @@ export fun check(app: AppDecl, diags: List<Diag>) {
         List<String> sectionNames = [];
         List<String> slugs = [];
         for (section in overlay.sections) {
+            where[0] = section.file;
             if (sectionNames.contains(section.name)) {
                 report(app, diags, "LF2535", "the section '${section.name}' is declared twice in '${overlay.name}'",
                     "a section's name is a case of the window's type", "rename one of them", section.line, section.column);
@@ -138,6 +143,7 @@ export fun check(app: AppDecl, diags: List<Diag>) {
                 checkRule(app, section.rule, diags);
             }
         }
+        where[0] = overlay.file;
         if (overlay.sections.length > hickLimit() && !allowed(overlay.allows, "ux.hick") && !allowed(app.allows, "ux.hick")) {
             report(app, diags, "LF7001", "the sheet '${overlay.name}' offers ${overlay.sections.length} sections",
                 "Hick's law: past ${hickLimit()} visible choices, choosing takes longer; people scan instead of seeing",
@@ -145,6 +151,7 @@ export fun check(app: AppDecl, diags: List<Diag>) {
                 overlay.line, overlay.column);
         }
     }
+    where[0] = "";
     if (palettes > 1) {
         report(app, diags, "LF2536", "an app has one palette", "one shortcut, one place to find everything",
             "keep one palette", app.line, 1);

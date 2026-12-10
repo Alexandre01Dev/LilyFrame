@@ -113,6 +113,24 @@ export fun text(key: String): String {
     if (key == "share.done") {
         return shareDone();
     }
+    if (key == "graphe.theme") {
+        return grapheTheme();
+    }
+    if (key == "Notes") {
+        return notes();
+    }
+    if (key == "Parametres.Notes") {
+        return parametresNotes();
+    }
+    if (key == "notes.open") {
+        return notesOpen();
+    }
+    if (key == "notes.billing") {
+        return notesBilling();
+    }
+    if (key == "notes.settings") {
+        return notesSettings();
+    }
     return key;
 }
 
@@ -465,4 +483,85 @@ export fun shareDone(): String {
         return "Copy the link";
     }
     return "Copier le lien";
+}
+
+/// aside.plugins
+export fun asidePlugins(list: String): String {
+    String current = locale();
+    if (current == "en") {
+        return "Extensions: " + list;
+    }
+    return "Extensions : " + list;
+}
+
+/// graphe.theme
+export fun grapheTheme(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Graph theme";
+    }
+    return "Thème du graphe";
+}
+
+/// Notes
+export fun notes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Notes";
+    }
+    return "Notes";
+}
+
+/// Parametres.Notes
+export fun parametresNotes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Notes";
+    }
+    return "Notes";
+}
+
+/// notes.open
+export fun notesOpen(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open the notes";
+    }
+    return "Ouvrir les notes";
+}
+
+/// notes.text
+export fun notesText(who: String): String {
+    String current = locale();
+    if (current == "en") {
+        return who + "'s notes.";
+    }
+    return "Les notes de " + who + ".";
+}
+
+/// notes.billing
+export fun notesBilling(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See billing";
+    }
+    return "Voir la facturation";
+}
+
+/// notes.refused
+export fun notesRefused(why: String): String {
+    String current = locale();
+    if (current == "en") {
+        return "Refused: " + why;
+    }
+    return "Refusé : " + why;
+}
+
+/// notes.settings
+export fun notesSettings(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Sync the notes with notes.example.com";
+    }
+    return "Synchroniser les notes avec notes.example.com";
 }

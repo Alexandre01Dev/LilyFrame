@@ -1,0 +1,32 @@
+# Un plugin tiers en Froglet : un tiroir Notes, une section ajoutée aux Paramètres de l'hôte, une commande.
+[plugin]
+id = "demo.notes"
+version = "0.1.0"
+runtime = "froglet"
+module = "plugins.notes"
+
+[contributes]
+modes = ["notes"]
+panels = ["notes.list"]
+inspectors = ["notes.meta"]
+
+[[contributes.overlays]]
+name = "Notes"
+address = "/notes"
+type = "drawer"
+requires = "membre"
+
+[[contributes.sections]]
+sheet = "Parametres"
+name = "Notes"
+requires = "admin"
+
+[[contributes.commands]]
+id = "notes.open"
+title = "Ouvrir les notes"
+opens = "Notes"
+
+[permissions]
+net = ["notes.example.com"]
+secrets = ["NOTES_TOKEN"]
+roles = ["membre", "admin"]

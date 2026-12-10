@@ -1,0 +1,9 @@
+{
+    "Notes": "Notes",
+    "Parametres.Notes": "Notes",
+    "notes.open": "Ouvrir les notes",
+    "notes.text": "Les notes de {who}.",
+    "notes.billing": "Voir la facturation",
+    "notes.refused": "Refusé : {why}",
+    "notes.settings": "Synchroniser les notes avec notes.example.com"
+}

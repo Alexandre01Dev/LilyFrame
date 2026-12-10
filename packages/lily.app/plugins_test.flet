@@ -1,0 +1,70 @@
+import lily.app.syntax.{Diag, AppDecl, OverlayDecl, SectionDecl, parse};
+import lily.app.check.{check};
+import lily.app.plugins.{PluginDecl, readPlugin, merge};
+
+fun host(): AppDecl {
+    List<Diag> diags = [];
+    String text = "use lily.app;\napp A {\n    roles { admin; membre }\n    locales = [\"fr\"];\n" +
+        "    overlay Parametres \"/parametres\" sheet { section Compte; }\n    overlay Confirmer dialog(message: String) -> Bool;\n}\n";
+    AppDecl app = parse(text, "app.flet", diags);
+    if (diags.length > 0) {
+        panic(diags[0].render());
+    }
+    return app;
+}
+
+fun codes(diags: List<Diag>): String {
+    String out = "";
+    for (d in diags) {
+        out = out + d.code + "@" + d.file + ":" + str(d.line) + ";";
+    }
+    return out;
+}
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun notes(): String {
+    return "[plugin]\nid = \"demo.notes\"\nversion = \"0.1.0\"\nruntime = \"froglet\"\nmodule = \"plugins.notes\"\n\n" +
+        "[contributes]\nmodes = [\"notes\"]\npanels = [\"notes.list\"]\ninspectors = [\"notes.meta\"]\n" +
+        "\"canvas.overlays\" = [\"notes.pins\"]\n\n" +
+        "[[contributes.overlays]]\nname = \"Notes\"\naddress = \"/notes\"\ntype = \"drawer\"\nrequires = \"membre\"\n\n" +
+        "[[contributes.sections]]\nsheet = \"Parametres\"\nname = \"NotesReglages\"\nrequires = \"admin\"\n\n" +
+        "[[contributes.commands]]\nid = \"notes.open\"\ntitle = \"Ouvrir les notes\"\nopens = \"Notes\"\n\n" +
+        "[permissions]\nnet = [\"api.example.com\"]\nroles = [\"membre\", \"admin\"]\n";
+}
+
+fun testMerge() {
+    List<Diag> diags = [];
+    AppDecl app = host();
+    PluginDecl plugin = readPlugin(notes(), "plugins/notes/lily.plugin.toml", "plugins/notes", diags);
+    List<PluginDecl> all = [plugin];
+    merge(app, all, diags);
+    check(app, diags);
+    want("clean", codes(diags), "");
+    want("overlays", str(app.overlays.length), "3");
+    want("sections", str(app.overlays[0].sections.length), "2");
+    want("extra", plugin.extra[0] + "|" + plugin.extra[1], "contributes.inspectors = [\"notes.meta\"]|contributes.canvas.overlays = [\"notes.pins\"]");
+    want("module", plugin.module + " " + plugin.kind + " " + plugin.net[0], "plugins.notes plugin api.example.com");
+}
+
+fun testRefusals() {
+    List<Diag> diags = [];
+    AppDecl app = host();
+    String bad = "[plugin]\nid = \"demo.bad\"\nversion = \"1.0.0\"\nruntime = \"jar\"\n" +
+        "[[contributes.overlays]]\nname = \"Notes\"\naddress = \"/parametres\"\ntype = \"drawer\"\nrequires = \"chef\"\n" +
+        "[[contributes.sections]]\nsheet = \"Confirmer\"\nname = \"X\"\n" +
+        "[[contributes.sections]]\nsheet = \"Parametres\"\nname = \"Compte\"\nrequires = \"admin\"\n" +
+        "[[contributes.commands]]\nid = \"go\"\nopens = \"Parametres.Rien\"\n" +
+        "[permissions]\nroles = [\"chef\"]\n";
+    String p = "plugins/bad/lily.plugin.toml";
+    List<PluginDecl> all = [readPlugin(bad, p, "plugins/bad", diags)];
+    merge(app, all, diags);
+    check(app, diags);
+    want("refusals", codes(diags),
+        "LF2562@${p}:2;LF2531@${p}:2;LF2566@${p}:2;LF2567@${p}:12;LF2568@${p}:18;" +
+        "LF2535@${p}:15;LF8002@${p}:15;LF8002@${p}:6;LF2531@${p}:9;");
+}

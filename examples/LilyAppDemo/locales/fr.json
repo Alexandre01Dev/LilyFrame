@@ -37,5 +37,6 @@
     "confirm.cancel": "Annuler",
     "confirm.ok": "Supprimer",
     "share.text": "Seul le propriétaire du projet peut le partager.",
-    "share.done": "Copier le lien"
+    "share.done": "Copier le lien",
+    "aside.plugins": "Extensions : {list}"
 }

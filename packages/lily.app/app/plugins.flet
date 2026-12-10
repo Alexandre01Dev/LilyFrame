@@ -1,0 +1,364 @@
+/// lily.app.plugins — the `lily.plugin.toml` of a module (`[module]`: Kassina, Tadpole, lily.design…) or a third-party
+/// plugin (`[plugin]`), merged into the app that hosts it.
+///
+/// ```toml
+/// [plugin]                      # or [module]
+/// id = "demo.notes"
+/// version = "0.1.0"
+/// runtime = "froglet"           # froglet | wasm | data | process
+/// module = "plugins.notes"      # froglet: the module holding its components (optional)
+///
+/// [contributes]
+/// modes = ["notes"]             # tab ids
+/// panels = ["notes.list"]
+/// commands = ["notes.new"]      # or [[contributes.commands]] id, title, opens = "Notes" | "Parametres.Notes"
+///
+/// [[contributes.overlays]]      # as an `overlay` of the app file
+/// name = "Notes"
+/// address = "/notes"            # optional
+/// type = "drawer"               # sheet | dialog | drawer | palette
+/// requires = "membre"           # a rule, as after `requires`
+/// sections = ["Liste", "Corbeille"]   # a sheet's
+///
+/// [[contributes.sections]]      # added to a sheet of the host
+/// sheet = "Parametres"
+/// name = "Notes"
+/// requires = "admin"
+///
+/// [permissions]
+/// net = ["api.example.com"]
+/// secrets = ["NOTES_TOKEN"]
+/// roles = ["membre", "admin"]   # every role its rules use, each a role of the app
+/// process = []
+/// ```
+///
+/// lily checks and merges modes, panels, overlays, sections, commands and permissions, with the app's own rules (known
+/// roles, one address per window, every text in every locale, contrast, UX laws); every other key (inspectors,
+/// canvas.overlays, flux.nodes, design.blocks, presets, spec.bricks, editor.*, ai.providers, exporters, data.*) is kept
+/// as written and handed to the host, not refused.
+
+import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Diag, Parser, Token, tokenize, slugOf};
+import lily.app.toml.{Document, TomlEntry, read};
+
+/// A command a plugin adds to the palette: what it opens.
+export class CommandDecl {
+    var id: String = "";
+    var title: String = "";
+    var opens: String = "";
+    var shortcut: String = "";
+    var line: Int = 0;
+}
+
+export class PluginDecl {
+    var file: String = "";
+    var folder: String = "";
+    /// "plugin" or "module".
+    var kind: String = "";
+    var id: String = "";
+    var version: String = "";
+    var runtime: String = "";
+    var module: String = "";
+    var modes: List<String> = [];
+    var panels: List<String> = [];
+    var commands: List<CommandDecl> = [];
+    var overlays: List<OverlayDecl> = [];
+    /// The sheet each of `sections` goes into.
+    var sheets: List<String> = [];
+    var sections: List<SectionDecl> = [];
+    var net: List<String> = [];
+    var secrets: List<String> = [];
+    var roles: List<String> = [];
+    var process: List<String> = [];
+    /// The keys lily does not read, as "table.key = value" (the value as written).
+    var extra: List<String> = [];
+    var line: Int = 1;
+}
+
+fun diag(file: String, diags: List<Diag>, code: String, message: String, why: String, help: String, line: Int) {
+    var d = Diag(code, message, why, help, line, 1);
+    d.file = file;
+    diags.add(d);
+}
+
+/// A rule written as a string (`"membre && estProprietaire(projet)"`), placed at `line` of the plugin file.
+fun ruleOf(text: String, file: String, line: Int, diags: List<Diag>): RuleExpr {
+    List<Diag> found = [];
+    List<Token> tokens = tokenize(text, found);
+    var parser = Parser(tokens, found);
+    RuleExpr rule = parser.rule();
+    if (parser.peek().kind != 0 && found.length == 0) {
+        found.add(Diag("LF2563", "the rule '${text}' does not end where it should", "a rule is roles and predicates joined by && || !",
+            "write it as after `requires` in an app file", 1, 1));
+    }
+    for (d in found) {
+        d.file = file;
+        d.line = line;
+        d.message = d.message + " (in requires = \"${text}\")";
+        diags.add(d);
+    }
+    place(rule, line);
+    return rule;
+}
+
+fun place(rule: RuleExpr, line: Int) {
+    rule.line = line;
+    rule.column = 1;
+    for (part in rule.parts) {
+        place(part, line);
+    }
+}
+
+fun isRead(table: String, key: String): Bool {
+    if (table == "plugin" || table == "module") {
+        return key == "id" || key == "version" || key == "runtime" || key == "module";
+    }
+    if (table == "contributes") {
+        return key == "modes" || key == "panels" || key == "commands" || key == "overlays" || key == "sections";
+    }
+    if (table == "permissions") {
+        return key == "net" || key == "secrets" || key == "roles" || key == "process";
+    }
+    return table == "contributes.overlays" || table == "contributes.sections" || table == "contributes.commands";
+}
+
+/// Reads one lily.plugin.toml.
+export fun readPlugin(text: String, file: String, folder: String, diags: List<Diag>): PluginDecl {
+    Document doc = read(text, file, diags);
+    var plugin = PluginDecl();
+    plugin.file = file;
+    plugin.folder = folder;
+    String head = if (doc.count("module") > 0) "module" else "plugin";
+    if (doc.count("module") > 0 && doc.count("plugin") > 0) {
+        diag(file, diags, "LF2561", "a file is either a [module] or a [plugin], not both",
+            "a module ships with LilyFrame (Kassina, Tadpole…); a plugin comes from elsewhere", "keep one header", 1);
+    }
+    if (doc.count(head) == 0) {
+        diag(file, diags, "LF2561", "lily.plugin.toml has no [plugin] or [module] table",
+            "the header says what the file declares", "start it with [plugin] and id = \"…\", version = \"…\", runtime = \"froglet\"", 1);
+        return plugin;
+    }
+    plugin.kind = head;
+    plugin.id = doc.string(head, 0, "id");
+    plugin.version = doc.string(head, 0, "version");
+    plugin.runtime = doc.string(head, 0, "runtime");
+    plugin.module = doc.string(head, 0, "module");
+    plugin.line = doc.line(head, 0, "id");
+    plugin.modes = doc.strings("contributes", 0, "modes");
+    plugin.panels = doc.strings("contributes", 0, "panels");
+    for (id in doc.strings("contributes", 0, "commands")) {
+        var command = CommandDecl();
+        command.id = id;
+        command.line = doc.line("contributes", 0, "commands");
+        plugin.commands.add(command);
+    }
+    for (i in 0..doc.count("contributes.commands")) {
+        var command = CommandDecl();
+        command.id = doc.string("contributes.commands", i, "id");
+        command.title = doc.string("contributes.commands", i, "title");
+        command.opens = doc.string("contributes.commands", i, "opens");
+        command.shortcut = doc.string("contributes.commands", i, "shortcut");
+        command.line = doc.line("contributes.commands", i, "id");
+        plugin.commands.add(command);
+    }
+    for (i in 0..doc.count("contributes.overlays")) {
+        String t = "contributes.overlays";
+        Int line = doc.line(t, i, "name");
+        String rule = doc.string(t, i, "requires");
+        var overlay = OverlayDecl(doc.string(t, i, "name"), doc.string(t, i, "type"),
+            if (rule == "") RuleExpr(0, "", line, 1) else ruleOf(rule, file, doc.line(t, i, "requires"), diags), line, 1);
+        overlay.hasRule = rule != "";
+        overlay.address = doc.string(t, i, "address");
+        overlay.shortcut = doc.string(t, i, "shortcut");
+        overlay.result = doc.string(t, i, "result");
+        overlay.file = file;
+        for (name in doc.strings(t, i, "sections")) {
+            var section = SectionDecl(name, RuleExpr(0, "", line, 1), doc.line(t, i, "sections"), 1);
+            section.slug = slugOf(name);
+            section.file = file;
+            overlay.sections.add(section);
+        }
+        if (overlay.kind != "sheet" && overlay.kind != "dialog" && overlay.kind != "drawer" && overlay.kind != "palette") {
+            diag(file, diags, "LF2562", "the overlay '${overlay.name}' has type '${overlay.kind}'",
+                "a window is a sheet, a dialog, a drawer or a palette", "write type = \"drawer\" (or sheet, dialog, palette)",
+                doc.line(t, i, "type"));
+        }
+        plugin.overlays.add(overlay);
+    }
+    for (i in 0..doc.count("contributes.sections")) {
+        String t = "contributes.sections";
+        Int line = doc.line(t, i, "name");
+        String rule = doc.string(t, i, "requires");
+        var section = SectionDecl(doc.string(t, i, "name"),
+            if (rule == "") RuleExpr(0, "", line, 1) else ruleOf(rule, file, doc.line(t, i, "requires"), diags), line, 1);
+        section.hasRule = rule != "";
+        String slug = doc.string(t, i, "address");
+        section.slug = if (slug == "") slugOf(section.name) else slug;
+        section.file = file;
+        plugin.sheets.add(doc.string(t, i, "sheet"));
+        plugin.sections.add(section);
+    }
+    plugin.net = doc.strings("permissions", 0, "net");
+    plugin.secrets = doc.strings("permissions", 0, "secrets");
+    plugin.roles = doc.strings("permissions", 0, "roles");
+    plugin.process = doc.strings("permissions", 0, "process");
+    for (e in doc.entries) {
+        if (!isRead(e.table, e.key)) {
+            plugin.extra.add(e.table + "." + e.key + " = " + e.raw);
+        }
+    }
+    return plugin;
+}
+
+fun rolesOf(rule: RuleExpr, out: List<String>) {
+    if (rule.kind == 1 && !out.contains(rule.name)) {
+        out.add(rule.name);
+    }
+    for (part in rule.parts) {
+        rolesOf(part, out);
+    }
+}
+
+fun isIdentifier(name: String): Bool {
+    List<UInt8> bytes = toUtf8(name);
+    if (bytes.length == 0 || !(bytes[0] >= 65 && bytes[0] <= 90)) {
+        return false;
+    }
+    for (b in bytes) {
+        if (!((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Checks each plugin against the app and the others, then adds its windows and sections to the app, so that
+/// lily.app.check sees one app. What is wrong is reported in the plugin's file.
+export fun merge(app: AppDecl, plugins: List<PluginDecl>, diags: List<Diag>) {
+    List<String> ids = [];
+    List<String> modes = [];
+    List<String> panels = [];
+    List<String> commands = [];
+    for (plugin in plugins) {
+        String file = plugin.file;
+        if (plugin.kind == "") {
+            continue;
+        }
+        if (plugin.id == "" || plugin.version == "") {
+            diag(file, diags, "LF2561", "the ${plugin.kind} has no id or no version", "the host names and updates it by them",
+                "write id = \"vendor.name\" and version = \"0.1.0\"", plugin.line);
+        }
+        if (ids.contains(plugin.id)) {
+            diag(file, diags, "LF2564", "two plugins have the id '${plugin.id}'", "an id names one plugin", "rename one", plugin.line);
+        }
+        ids.add(plugin.id);
+        if (plugin.runtime != "froglet" && plugin.runtime != "wasm" && plugin.runtime != "data" && plugin.runtime != "process") {
+            diag(file, diags, "LF2562", "'${plugin.runtime}' is not a runtime", "a plugin runs as froglet, wasm, data or process",
+                "write runtime = \"froglet\"", plugin.line);
+        }
+        if (plugin.runtime == "process" && plugin.process.length == 0) {
+            diag(file, diags, "LF2565", "a process plugin names no binary in [permissions] process",
+                "the host only starts what the plugin declares", "write process = [\"tool\"]", plugin.line);
+        }
+        for (mode in plugin.modes) {
+            if (modes.contains(mode)) {
+                diag(file, diags, "LF2564", "two plugins add the mode '${mode}'", "a mode is one tab", "rename one", plugin.line);
+            }
+            modes.add(mode);
+        }
+        for (panel in plugin.panels) {
+            if (panels.contains(panel)) {
+                diag(file, diags, "LF2564", "two plugins add the panel '${panel}'", "a panel id names one panel", "rename one", plugin.line);
+            }
+            panels.add(panel);
+        }
+        // Roles: each one the permissions name is the app's; each one a rule uses is in the permissions.
+        for (role in plugin.roles) {
+            if (!app.roles.contains(role)) {
+                diag(file, diags, "LF2531", "'${role}' is not a role of ${app.name}", "a plugin's roles are the host's",
+                    "use one of the app's roles, or remove it from [permissions] roles", plugin.line);
+            }
+        }
+        List<String> used = [];
+        for (overlay in plugin.overlays) {
+            if (overlay.hasRule) {
+                rolesOf(overlay.rule, used);
+            }
+        }
+        for (section in plugin.sections) {
+            if (section.hasRule) {
+                rolesOf(section.rule, used);
+            }
+        }
+        for (role in used) {
+            if (!plugin.roles.contains(role) && app.roles.contains(role)) {
+                diag(file, diags, "LF2566", "a rule uses the role '${role}', which [permissions] roles does not declare",
+                    "a plugin declares every role it relies on, so the host knows what it asks", "add \"${role}\" to roles = […]",
+                    plugin.line);
+            }
+        }
+        for (overlay in plugin.overlays) {
+            if (!isIdentifier(overlay.name)) {
+                diag(file, diags, "LF2562", "the overlay name '${overlay.name}' is not a type name",
+                    "a window's name becomes its type: a capital, then letters and digits", "write name = \"Notes\"", overlay.line);
+                continue;
+            }
+            app.overlays.add(overlay);
+        }
+        for (i in 0..plugin.sections.length) {
+            SectionDecl section = plugin.sections[i];
+            String sheet = plugin.sheets[i];
+            Bool found = false;
+            for (overlay in app.overlays) {
+                if (overlay.name == sheet) {
+                    found = true;
+                    if (overlay.kind != "sheet") {
+                        diag(file, diags, "LF2567", "'${sheet}' is a ${overlay.kind}, not a sheet",
+                            "sections are added to a sheet", "name a sheet of the host", section.line);
+                    } else if (!isIdentifier(section.name)) {
+                        diag(file, diags, "LF2562", "the section name '${section.name}' is not a type name",
+                            "a section's name becomes a case of its sheet's type", "write name = \"Notes\"", section.line);
+                    } else {
+                        overlay.sections.add(section);
+                    }
+                }
+            }
+            if (!found) {
+                diag(file, diags, "LF2567", "the host has no sheet '${sheet}'", "sections are added to a sheet of the app",
+                    "name one of the app's sheets in sheet = \"…\"", section.line);
+            }
+        }
+    }
+    // Commands open a window, or a section of a sheet, that exists once everything is merged.
+    for (plugin in plugins) {
+        for (command in plugin.commands) {
+            if (commands.contains(command.id)) {
+                diag(plugin.file, diags, "LF2564", "two commands have the id '${command.id}'", "a command id names one command",
+                    "rename one", command.line);
+            }
+            commands.add(command.id);
+            if (command.opens != "" && !opensSomething(app, command.opens)) {
+                diag(plugin.file, diags, "LF2568", "the command '${command.id}' opens '${command.opens}', which does not exist",
+                    "a command opens a window or a section of a sheet", "write opens = \"Window\" or \"Sheet.Section\"", command.line);
+            }
+        }
+    }
+}
+
+fun opensSomething(app: AppDecl, target: String): Bool {
+    Int dot = target.indexOf(".");
+    String window = if (dot < 0) target else target.substring(0, dot);
+    String section = if (dot < 0) "" else target.substring(dot + 1, target.length - dot - 1);
+    for (overlay in app.overlays) {
+        if (overlay.name == window) {
+            if (section == "") {
+                return true;
+            }
+            for (s in overlay.sections) {
+                if (s.name == section) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}

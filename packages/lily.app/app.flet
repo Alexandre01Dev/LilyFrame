@@ -23,6 +23,7 @@ import lily.app.lint.{lintMoss, lintFletx};
 import lily.app.color.{Oklch, Palette, parseColor, derive};
 import lily.app.strings.{LocaleFile, Strings, checkStrings, emitStrings};
 import lily.app.generate.{emitModel, emitView, emitTheme, importedNames};
+import lily.app.plugins.{PluginDecl, CommandDecl, readPlugin, merge};
 
 export fun version(): String {
     return "0.1.0";
@@ -34,6 +35,8 @@ class Options {
     var out: String = "src/gen";
     var module: String = "gen";
     var sources: String = "src";
+    /// The folder of the plugins (one lily.plugin.toml per subfolder): "plugins" beside the app file by default.
+    var plugins: String = "";
     var json: Bool = false;
 }
 
@@ -45,12 +48,14 @@ fun options(args: List<String>): Options {
         String a = args[i];
         if (a == "--json") {
             o.json = true;
-        } else if ((a == "--out" || a == "--module" || a == "--sources") && i + 1 < args.length) {
+        } else if ((a == "--out" || a == "--module" || a == "--sources" || a == "--plugins") && i + 1 < args.length) {
             String value = args[i + 1];
             if (a == "--out") {
                 o.out = value;
             } else if (a == "--module") {
                 o.module = value;
+            } else if (a == "--plugins") {
+                o.plugins = value;
             } else {
                 o.sources = value;
             }
@@ -82,8 +87,15 @@ fun join(folder: String, name: String): String {
 }
 
 /// The texts the host and the app's windows need in every locale.
-fun requiredKeys(app: AppDecl): List<String> {
+fun requiredKeys(app: AppDecl, plugins: List<PluginDecl>): List<String> {
     List<String> keys = ["lily.close", "lily.search", "lily.nothing"];
+    for (plugin in plugins) {
+        for (command in plugin.commands) {
+            if (command.opens != "" && !keys.contains(command.id)) {
+                keys.add(command.id);
+            }
+        }
+    }
     for (overlay in app.overlays) {
         keys.add(overlay.name);
         for (section in overlay.sections) {
@@ -152,6 +164,90 @@ fun sourceFiles(folder: String, skip: String, out: List<String>) {
     }
 }
 
+/// The lily.plugin.toml of each subfolder of `folder`, in name order.
+fun readPlugins(folder: String, diags: List<Diag>): List<PluginDecl> {
+    List<PluginDecl> out = [];
+    if (folder == "" || !fs.exists(folder)) {
+        return out;
+    }
+    for (name in fs.list(folder)) {
+        String dir = join(folder, name);
+        String file = join(dir, "lily.plugin.toml");
+        if (!name.startsWith(".") && fs.exists(file)) {
+            out.add(readPlugin(fs.readText(file), file, dir, diags));
+        }
+    }
+    return out;
+}
+
+/// A plugin's texts (`locales/<locale>.json` in its folder) join the app's; a key both define is LF2569.
+fun addPluginTexts(files: List<LocaleFile>, plugins: List<PluginDecl>, diags: List<Diag>) {
+    for (plugin in plugins) {
+        for (file in files) {
+            String path = join(plugin.folder, "locales/" + file.locale + ".json");
+            if (!fs.exists(path)) {
+                continue;
+            }
+            Json? document = json.tryParse(fs.readText(path));
+            if (document == null || !document.isObject) {
+                var d = Diag("LF2525", "${path} is not a JSON object", "a locale's file is {\"key\": \"text\", …}",
+                    "fix the JSON of ${path}", 1, 1);
+                d.file = path;
+                diags.add(d);
+                continue;
+            }
+            Json object = document;
+            for (key in object.keys()) {
+                Json? value = object.get(key);
+                if (value == null || !value.isString) {
+                    continue;
+                }
+                if (file.keys.contains(key)) {
+                    var d = Diag("LF2569", "the plugin ${plugin.id} defines '${key}', which the app already defines",
+                        "a text has one owner, or the app and the plugin would each believe theirs is shown",
+                        "prefix the plugin's keys with its id", 1, 1);
+                    d.file = path;
+                    diags.add(d);
+                    continue;
+                }
+                Json text = value;
+                file.keys.add(key);
+                file.messages.add(text.text);
+            }
+        }
+    }
+}
+
+/// The components a plugin's windows and sections need, imported from its `module`.
+fun pluginImports(app: AppDecl, plugins: List<PluginDecl>): List<String> {
+    List<String> out = [];
+    for (plugin in plugins) {
+        if (plugin.module == "") {
+            continue;
+        }
+        List<String> names = [];
+        for (overlay in plugin.overlays) {
+            if (overlay.kind == "dialog" || overlay.kind == "drawer") {
+                names.add(overlay.name + "Content");
+            }
+            for (section in overlay.sections) {
+                names.add(overlay.name + section.name);
+            }
+        }
+        for (i in 0..plugin.sections.length) {
+            names.add(plugin.sheets[i] + plugin.sections[i].name);
+        }
+        if (names.length > 0) {
+            String line = "import " + plugin.module + ".{";
+            for (i in 0..names.length) {
+                line = line + (if (i > 0) ", " else "") + names[i];
+            }
+            out.add(line + "};");
+        }
+    }
+    return out;
+}
+
 fun themeOf(app: AppDecl, diags: List<Diag>, notes: List<String>): List<Palette> {
     String base = if (app.theme == "") "#4f6df5" else app.theme;
     Oklch? color = parseColor(base);
@@ -187,11 +283,15 @@ export fun main(args: List<String>): Int {
         return 2;
     }
     AppDecl app = parse(fs.readText(o.file), o.file, diags);
+    String pluginFolder = if (o.plugins != "") o.plugins else join(folderOf(o.file), "plugins");
+    List<PluginDecl> plugins = readPlugins(pluginFolder, diags);
+    merge(app, plugins, diags);
     check(app, diags);
     List<String> notes = [];
     List<Palette> palettes = themeOf(app, diags, notes);
     List<LocaleFile> files = readLocales(app, folderOf(o.file), diags);
-    Strings strings = checkStrings(files, requiredKeys(app), diags);
+    addPluginTexts(files, plugins, diags);
+    Strings strings = checkStrings(files, requiredKeys(app, plugins), diags);
     List<String> sources = [];
     sourceFiles(o.sources, o.out, sources);
     for (path in sources) {
@@ -221,7 +321,14 @@ export fun main(args: List<String>): Int {
     }
     List<String> preds = predicates(app);
     List<String> modelImports = [];
+    List<String> allImports = [];
     for (line in app.imports) {
+        allImports.add(line);
+    }
+    for (line in pluginImports(app, plugins)) {
+        allImports.add(line);
+    }
+    for (line in allImports) {
         for (name in importedNames(line)) {
             if (preds.contains(name) && !modelImports.contains(line)) {
                 modelImports.add(line);
@@ -230,8 +337,8 @@ export fun main(args: List<String>): Int {
     }
     String from = o.file.replace("\\", "/");
     String base = if (app.theme == "") "#4f6df5" else app.theme;
-    fs.writeText(join(o.out, "model.fletx"), emitModel(app, modelImports, from, o.module));
-    fs.writeText(join(o.out, "view.fletx"), emitView(app, app.imports, from, o.module));
+    fs.writeText(join(o.out, "model.fletx"), emitModel(app, modelImports, from, o.module, plugins));
+    fs.writeText(join(o.out, "view.fletx"), emitView(app, allImports, from, o.module, plugins));
     fs.writeText(join(o.out, "strings.fletx"), emitStrings(strings, from));
     fs.writeText(join(o.out, "theme.moss"), emitTheme(palettes, base, from));
     if (!o.json) {

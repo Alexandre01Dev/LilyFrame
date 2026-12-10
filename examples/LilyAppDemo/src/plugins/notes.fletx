@@ -1,0 +1,42 @@
+/// The demo.notes plugin's components (plugins/notes/lily.plugin.toml, module = "plugins.notes"): the content of its
+/// Notes drawer and of the Notes section it adds to the host's Paramètres. Its button asks the host for a window
+/// through the bridge, so the window's rule decides: a member is refused Facturation.
+include std.dom;
+include "../gen/theme.moss" as ui;
+include gen.strings as t;
+import gen.model.{plugins, request};
+import lily.app.bridge.{PluginInfo, ModuleMessage};
+
+store {
+    refused: String = ""
+}
+
+fun me(): PluginInfo {
+    for (p in plugins()) {
+        if (p.id == "demo.notes") {
+            return p;
+        }
+    }
+    return plugins()[0];
+}
+
+export fun NotesContent(): Node {
+    return <div class={ui.sheetContent}>
+        <h2 class={ui.windowTitle}>{t.notes()}</h2>
+        <p>{t.notesText("lily")}</p>
+        <button class={ui.button} id="notes-billing" onClick={fun(e: Event) { askBilling(); }}>{t.notesBilling()}</button>
+        <p id="notes-refused" role="status">{refused()}</p>
+    </div>;
+}
+
+fun askBilling() {
+    if (request(me(), ModuleMessage.RequestOverlay("Parametres", "Facturation"))) {
+        setRefused("");
+    } else {
+        setRefused(t.notesRefused("Facturation"));
+    }
+}
+
+export fun ParametresNotes(): Node {
+    return <label><input type="checkbox" id="notes-sync"/> {t.notesSettings()}</label>;
+}
