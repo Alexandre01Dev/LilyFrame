@@ -3375,12 +3375,14 @@ impl View {
                         layer_pushes.push(1);
                     }
                     // A backdrop-filter: what is under its border box, filtered, the first thing in its layer (its corners
-                    // rounded as its own; db85b9ba).
-                    if let (Some(backdrop), Some(under)) = (backdrop, laid) {
-                        let node = &self.page.nodes[faded];
-                        let k = if node.radii_have_percent() { node.radii_in(under.w as f64, under.h as f64) } else { node.style.radii() };
-                        let (top, bottom) = (k[0] as f32, k[3] as f32);
-                        list.add_backdrop(under, &backdrop.filter, backdrop.opacity as f32, top, (bottom != top).then_some(bottom));
+                    // rounded as its own; db85b9ba). Where the box is drawn: a translated or scaled box (no matrix pushed, the
+                    // core moves its commands) has its backdrop under its drawn box, not where its layout put it
+                    // (parite-web); a turned one's matrix is the list's already.
+                    if let (Some(_), Some(laid)) = (backdrop, laid) {
+                        // (Under a matrix, the box is placed by it: as laid out.)
+                        let drawn = if matrices > 0 { None } else { self.drawn_offset(faded) };
+                        let under = drawn.map_or(laid, |(x, y, w, h)| Rect::new(bounds.x + x, bounds.y + y + self.shift(Some(faded)), w, h));
+                        self.add_node_backdrop(list, faded, under);
                     }
                 }
                 continue;
@@ -3851,6 +3853,28 @@ impl View {
                 self.page.nodes[n].radii_in(rect.w as f64, rect.h as f64).map(|r| r as f32)
             }
             _ => c.radii,
+        }
+    }
+
+    /// A node's border box where it is drawn (document ABI 46: moved and scaled by its and its ancestors' axis-aligned
+    /// transformations), as `box_of`'s are given: `(x, y, width, height)` from the view's origin, before its shift.
+    fn drawn_offset(&mut self, n: usize) -> Option<(f32, f32, f32, f32)> {
+        let (b, _) = self.doc.read_box(n)?;
+        Some((b.drawn_x as f32, b.drawn_y as f32, b.drawn_width as f32, b.drawn_height as f32))
+    }
+
+    /// A box's backdrop-filter (`DrawList::add_backdrop`): what is under `under`, its border box as laid out, through the
+    /// matrix the list holds now (the box's own transform, pushed just before when it has one), filtered, its corners
+    /// rounded as its own: circles, or with round shapes each corner's two radii (an ellipse for `border-radius: 50%`).
+    fn add_node_backdrop(&self, list: &mut DrawList, faded: usize, under: Rect) {
+        let node = &self.page.nodes[faded];
+        let Some(backdrop) = node.backdrop.as_ref() else { return };
+        let k = if node.radii_have_percent() { node.radii_in(under.w as f64, under.h as f64) } else { node.style.radii() };
+        let (top, bottom) = (k[0] as f32, k[3] as f32);
+        list.add_backdrop(under, &backdrop.filter, backdrop.opacity as f32, top, (bottom != top).then_some(bottom));
+        if list.round_shapes {
+            let (rx, ry) = node.radii_xy(under.w as f64, under.h as f64);
+            list.round_last_backdrop(rx.map(|r| r as f32), ry.map(|r| r as f32));
         }
     }
 

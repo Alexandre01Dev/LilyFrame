@@ -8,8 +8,9 @@
 //! pixel wide; images sampled bilinearly; text as the engine rasterises it under its "edge" preset (DirectWrite's ClearType
 //! 3x1 texture, quarter-pixel pens at scale 1, Skia's coverage tables and RGB565, lilyframe_svg::lcd_glyph) blended per
 //! channel; the scissor of each clip and its rounded corners; layers folded (their alpha and colour matrix into their
-//! items, as renderer.rs folds most of them). Not drawn yet: layers that need a target of their own (blend modes,
-//! backdrops, blurs: their content is drawn as a folded layer's; mask layers are composed, `draw_in`), dashed and dotted borders
+//! items, as renderer.rs folds most of them); backdrops (CSS backdrop-filter: what is under the box filtered, its blurs
+//! mirrored at its edges, cut by its corners, `Raster::backdrop`). Not drawn yet: layers that need a target of their own
+//! (blend modes, blurs: their content is drawn as a folded layer's; mask layers are composed, `draw_in`), dashed and dotted borders
 //! (drawn solid), the halo of mode 3, colour glyphs (emoji), video and canvases on the GPU, web views. Input: the mouse's
 //! buttons, its moves and wheel, and characters typed; scripted steps --click, --move, --wheel-at, --wait and --shot; --capture.
 //!
@@ -22,7 +23,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, Rect, Shape};
+use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, NodeFilter, Rect, Shape};
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::session::Input;
@@ -359,7 +360,8 @@ impl<'a> Raster<'a> {
         let tex = match kind {
             ItemKind::Image | ItemKind::Glyph => Some(self.host.textures.get(&item.texture)?),
             ItemKind::Shape => shape.filter(|sh| sh.is_cut() && sh.image != 0).and_then(|sh| self.host.textures.get(&sh.image)),
-            ItemKind::Rect | ItemKind::Ring => None,
+            // (A backdrop: its box, where it reads and draws; `backdrop` paints it.)
+            ItemKind::Rect | ItemKind::Ring | ItemKind::Backdrop => None,
             _ => return None,
         };
         let sdf = matches!(kind, ItemKind::Rect | ItemKind::Ring | ItemKind::Shape);
@@ -466,6 +468,10 @@ impl<'a> Raster<'a> {
 
     /// The item painted, its pixels cut to `scissor` (`[x0, y0, x1, y1)`).
     fn item(&self, frame: &mut Frame, item: &Item, scissor: [i32; 4]) {
+        if item.kind == ItemKind::Backdrop {
+            self.backdrop(frame, item, scissor);
+            return;
+        }
         let Some(cover) = self.cover(item, frame.w, frame.h) else { return };
         let [bx0, by0, bx1, by1] = cover.area;
         let (bx0, by0, bx1, by1) = (bx0.max(scissor[0]), by0.max(scissor[1]), bx1.min(scissor[2]), by1.min(scissor[3]));
@@ -693,6 +699,8 @@ impl<'a> Raster<'a> {
         let marks: Vec<crate::damage::Mark> =
             items.iter().zip(&areas).filter_map(|(i, a)| a.map(|area| crate::damage::Mark { key: self.key(i), area })).collect();
         let rects = match before.and_then(|b| crate::damage::changed(b, &marks)) {
+            // A backdrop reads what is drawn under it, past the tiles that changed: a changed frame drawn whole.
+            Some(changed) if self.list.has_backdrops && !changed.is_empty() => vec![[0, 0, frame.w, frame.h]],
             Some(changed) => crate::damage::tiles(&changed, frame.w, frame.h),
             None => vec![[0, 0, frame.w, frame.h]],
         };
@@ -700,6 +708,72 @@ impl<'a> Raster<'a> {
             self.draw_in(frame, &items, &areas, *r);
         }
         (rects, marks)
+    }
+
+    /// A backdrop (CSS backdrop-filter, `DrawList::add_backdrop`), as renderer.rs's `write_backdrop` draws it: what is
+    /// drawn under its box (the box through its matrix, the box around it when turned) copied, through its filter's
+    /// steps, cut by its corners (round ones, or its own: `round_last_backdrop`) and laid back at its alpha (its layers'
+    /// folded in) within its clip. `scissor` limits what is laid back, not what is read: `redraw` draws a frame with
+    /// backdrops whole.
+    fn backdrop(&self, frame: &mut Frame, item: &Item, scissor: [i32; 4]) {
+        let s = self.scale;
+        let filter = (item.texture as usize).checked_sub(1).and_then(|f| self.list.filters.get(f));
+        let (Some(filter), true) = (filter, item.thickness > 1.0 / 510.0) else { return };
+        let matrix = (item.matrix as usize).checked_sub(1).and_then(|m| self.list.matrices.get(m)).copied();
+        let r = item.rect;
+        let (mut lx, mut ly, mut hx, mut hy) = (r.x, r.y, r.right(), r.bottom());
+        let mut stretch = 1.0;
+        if let Some(m) = matrix {
+            let c = [(r.x, r.y), (r.right(), r.y), (r.right(), r.bottom()), (r.x, r.bottom())].map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
+            (lx, ly, hx, hy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for (x, y) in c {
+                (lx, ly, hx, hy) = (lx.min(x), ly.min(y), hx.max(x), hy.max(y));
+            }
+            stretch = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+        }
+        // Its box on whole pixels within the frame (renderer.rs's plan_backdrop).
+        let (x0, y0) = (((lx * s).floor() as i32).max(0), ((ly * s).floor() as i32).max(0));
+        let (x1, y1) = (((hx * s).ceil() as i32).min(frame.w), ((hy * s).ceil() as i32).min(frame.h));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let fw = frame.w as usize;
+        let mut px: Vec<[f32; 3]> = Vec::with_capacity(w * h);
+        for y in y0..y1 {
+            for &p in &frame.px[y as usize * fw + x0 as usize..y as usize * fw + x1 as usize] {
+                px.push([((p >> 16) & 0xFF) as f32 / 255.0, ((p >> 8) & 0xFF) as f32 / 255.0, (p & 0xFF) as f32 / 255.0]);
+            }
+        }
+        filter_backdrop(&mut px, w, h, filter, s * stretch);
+        // Its coverage: its box, corners cut, within its clip, drawn white over black (the item drawn as a quad is).
+        let shape = self.list.backdrop_shape(item).map(|_| item.uv.x as u32);
+        let cut = match shape {
+            Some(index) => Item { kind: ItemKind::Shape, rgba: 0xFFFF_FFFF, uv: Rect::default(), texture: index, radius: 0.0, bottom_radius: 0.0, thickness: 0.0, ..*item },
+            None => {
+                let most = r.w.min(r.h) / 2.0;
+                Item { kind: ItemKind::Rect, rgba: 0xFFFF_FFFF, uv: Rect::default(), texture: 0, radius: item.radius.min(most), bottom_radius: item.bottom_radius.min(most), thickness: 0.0, ..*item }
+            }
+        };
+        let mut mask = Frame { w: frame.w, h: frame.h, px: vec![0; frame.px.len()] };
+        let window = [x0.max(scissor[0]), y0.max(scissor[1]), x1.min(scissor[2]), y1.min(scissor[3])];
+        if window[2] <= window[0] || window[3] <= window[1] {
+            return;
+        }
+        self.item(&mut mask, &cut, window);
+        let alpha = item.thickness.clamp(0.0, 1.0);
+        for y in window[1]..window[3] {
+            for x in window[0]..window[2] {
+                let i = y as usize * fw + x as usize;
+                let m = (((mask.px[i] >> 8) & 0xFF) as f32 * alpha).round() as u32;
+                if m == 0 {
+                    continue;
+                }
+                let [r, g, b] = px[(y - y0) as usize * w + (x - x0) as usize];
+                let picture = ((r * 255.0).round() as u32) << 16 | ((g * 255.0).round() as u32) << 8 | (b * 255.0).round() as u32;
+                frame.px[i] = lerp_px(frame.px[i], picture, m);
+            }
+        }
     }
 
     /// The list drawn over a white frame, all of it.
@@ -846,6 +920,11 @@ impl<'a> Raster<'a> {
                     continue;
                 }
                 _ => {}
+            }
+            if item.kind == ItemKind::Backdrop {
+                // Its picture laid back at its alpha and its layers' (an element's opacity fades its backdrop too).
+                out.push(Item { thickness: item.thickness * fold, ..*item });
+                continue;
             }
             if fold < 1.0 || filter.is_some() {
                 let rgba = match filter {
@@ -2512,6 +2591,76 @@ mod tests {
         assert!(!wanted());
         unsafe { std::env::remove_var("FROGLIGHT_RENDERER") };
         assert!(!wanted());
+    }
+}
+
+/// A backdrop's picture (`w`×`h` straight RGB floats, 0..1) through its filter's steps, as renderer.rs's passes draw
+/// them: colour matrices, each clamped as a target of eight bits holds it, and Gaussian blurs (σ in device pixels, three
+/// σ a side) with the picture mirrored past its edges (UI shader mode 9: only what is under the box is blurred, as
+/// Chromium does). Shadows are not a backdrop's.
+fn filter_backdrop(px: &mut [[f32; 3]], w: usize, h: usize, filter: &NodeFilter, stretch: f32) {
+    use lilyframe_host::draw::FilterOpKind;
+    for op in &filter.ops {
+        match op.kind {
+            FilterOpKind::Matrix => {
+                let m = &op.matrix.0;
+                for p in px.iter_mut() {
+                    let [r, g, b] = *p;
+                    let q = |i: usize| ((m[i] * r + m[i + 1] * g + m[i + 2] * b + m[i + 3]).clamp(0.0, 1.0) * 255.0).round() / 255.0;
+                    *p = [q(0), q(4), q(8)];
+                }
+            }
+            FilterOpKind::Blur => {
+                let sigma = op.sigma * stretch;
+                if sigma > 0.0 {
+                    blur_mirrored(px, w, h, sigma);
+                }
+            }
+            FilterOpKind::DropShadow | FilterOpKind::TextShadow => {}
+        }
+    }
+}
+
+/// A separable Gaussian blur of `px` (`w`×`h`), its kernel three σ a side, the picture mirrored at its edges.
+fn blur_mirrored(px: &mut [[f32; 3]], w: usize, h: usize, sigma: f32) {
+    let reach = (sigma * 3.0).ceil() as i64;
+    let weights: Vec<f32> = (-reach..=reach).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let total: f32 = weights.iter().sum();
+    let weights: Vec<f32> = weights.iter().map(|k| k / total).collect();
+    // The index a step past the edge reads: mirrored (−1 is 0, n is n − 1), repeated for a kernel wider than the box.
+    let mirror = |i: i64, n: i64| -> usize {
+        let period = 2 * n;
+        let k = i.rem_euclid(period);
+        (if k < n { k } else { period - 1 - k }) as usize
+    };
+    let mut line: Vec<[f32; 3]> = Vec::new();
+    for y in 0..h {
+        line.clear();
+        line.extend_from_slice(&px[y * w..(y + 1) * w]);
+        for x in 0..w {
+            let mut acc = [0f32; 3];
+            for (k, wt) in weights.iter().enumerate() {
+                let p = line[mirror(x as i64 + k as i64 - reach, w as i64)];
+                (acc[0], acc[1], acc[2]) = (acc[0] + p[0] * wt, acc[1] + p[1] * wt, acc[2] + p[2] * wt);
+            }
+            px[y * w + x] = acc;
+        }
+    }
+    for x in 0..w {
+        line.clear();
+        line.extend((0..h).map(|y| px[y * w + x]));
+        for y in 0..h {
+            let mut acc = [0f32; 3];
+            for (k, wt) in weights.iter().enumerate() {
+                let p = line[mirror(y as i64 + k as i64 - reach, h as i64)];
+                (acc[0], acc[1], acc[2]) = (acc[0] + p[0] * wt, acc[1] + p[1] * wt, acc[2] + p[2] * wt);
+            }
+            px[y * w + x] = acc;
+        }
+    }
+    // (Each pass written to a target of eight bits.)
+    for p in px.iter_mut() {
+        *p = p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() / 255.0);
     }
 }
 

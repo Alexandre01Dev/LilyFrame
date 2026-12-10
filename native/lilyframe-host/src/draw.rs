@@ -532,6 +532,26 @@ impl DrawList {
         });
     }
 
+    /// The last backdrop's corners as its box's own, horizontal and vertical radii apart (`border-radius: 50%` of a box
+    /// that is not square: an ellipse), where `add_backdrop`'s round corners would cut a stadium: a shape of the list's
+    /// (`shapes`), its number + 1 in the item's `uv.x` (a backdrop has no texture coordinates). Square corners: none.
+    pub fn round_last_backdrop(&mut self, rx: Corners, ry: Corners) {
+        if rx.iter().zip(&ry).all(|(x, y)| *x <= 0.0 || *y <= 0.0) {
+            return;
+        }
+        let Some(item) = self.items.last_mut().filter(|i| i.kind == ItemKind::Backdrop) else { return };
+        self.shapes.push(Shape { rx, ry, ..Shape::default() });
+        item.uv.x = self.shapes.len() as f32;
+    }
+
+    /// A backdrop's corners of its own (`round_last_backdrop`), if it was given them.
+    pub fn backdrop_shape(&self, item: &Item) -> Option<&Shape> {
+        if item.kind != ItemKind::Backdrop || item.uv.x < 1.0 {
+            return None;
+        }
+        self.shapes.get(item.uv.x as usize - 1)
+    }
+
     fn push_layer_as(&mut self, alpha: f32, filter: Option<&NodeFilter>, isolated: bool) {
         if !self.masking {
             if !std::mem::take(&mut self.unmasked) {
