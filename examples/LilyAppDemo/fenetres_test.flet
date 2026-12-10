@@ -1,0 +1,48 @@
+// Chaque open(...) typé a une variante sans page, openOn(pile, cible) : le même chemin qu'open(), sur appStack(),
+// sans host.focusedId() qui lit document. Ce test tourne dans la VM, sans FLET3301.
+import lily.app.access.{access};
+import lily.app.overlays.{Stack, closeAll, closeTop, address, describeError, depth, top, signIn};
+import gen.model.{appStack, openOn, confirmer, Parametres, Confirmer, Partage, Commandes, Notes};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun signedIn(roles: List<String>): Stack {
+    Stack stack = appStack();
+    signIn(stack, access("zed", roles, "projet-1"));
+    closeAll(stack);
+    return stack;
+}
+
+fun testASheetOpensAtItsTypedSection() {
+    Stack stack = signedIn(["admin"]);
+    want("compte", describeError(openOn(stack, Parametres.Compte)), "");
+    want("address", address(stack), "/parametres/compte");
+    want("facturation", describeError(openOn(stack, Parametres.Facturation, "bouton-1")), "");
+    want("same window", str(depth(stack)), "1");
+    want("section", top(stack).section, "Facturation");
+}
+
+fun testTheRuleStillDecides() {
+    Stack stack = signedIn(["membre"]);
+    if (describeError(openOn(stack, Parametres.Facturation)) == "") {
+        panic("a member opened Facturation");
+    }
+    want("notes", describeError(openOn(stack, Notes())), "");
+    want("palette", describeError(openOn(stack, Commandes())), "");
+    want("depth", str(depth(stack)), "2");
+}
+
+fun testADialogAnswersThroughThen() {
+    Stack stack = signedIn(["membre"]);
+    List<String> answers = [];
+    want("dialog", describeError(openOn(stack, Confirmer(message: "Supprimer ?"), fun(ok: Bool) {
+        answers.add(if (ok) "oui" else "non");
+    })), "");
+    want("pending", confirmer().message, "Supprimer ?");
+    closeTop(stack, "true");
+    want("answer", answers.join(","), "oui");
+}

@@ -2,7 +2,7 @@
 include std.dom as dom;
 import lily.app.access.{Access, Rule, access, nobody, role, check, allOf, anyOf, not, everyone};
 import lily.app.overlays.{Stack, OverlayDef, SectionDef, OverlayKind, newStack, overlay, section, declare,
-    openWindow, askWindow};
+    openWindow, askWindow, AppError};
 include lily.app.overlays as stacks;
 include lily.app.host as host;
 import lily.app.bridge.{PluginInfo, ModuleMessage, HostMessage, Hub, newHub};
@@ -87,17 +87,27 @@ export fun parametresName(target: Parametres): String {
     };
 }
 
+/// Opens Parametres at a section on a stack, without a page: what open() does, for a test in the VM.
+export fun openOn(s: Stack, target: Parametres, focus: String = ""): AppError {
+    return openWindow(s, "Parametres", parametresName(target), focus);
+}
+
 /// Opens Parametres at a section (or brings it back on top there).
 export fun open(target: Parametres): Bool {
-    return host.opened(stack, openWindow(stack, "Parametres", parametresName(target), host.focusedId()));
+    return host.opened(stack, openOn(stack, target, host.focusedId()));
+}
+
+/// Opens the dialog Confirmer on a stack, without a page: what open() does, for a test in the VM.
+export fun openOn(s: Stack, target: Confirmer, then: fun(Bool): Void, focus: String = ""): AppError {
+    pendingConfirmer[0] = target;
+    return askWindow(s, "Confirmer", target.message, focus, fun(value: String): Void {
+        then(value == "true");
+    });
 }
 
 /// Opens the dialog Confirmer; `then` receives its answer (false when it is dismissed).
 export fun open(target: Confirmer, then: fun(Bool): Void): Bool {
-    pendingConfirmer[0] = target;
-    return host.opened(stack, askWindow(stack, "Confirmer", target.message, host.focusedId(), fun(value: String): Void {
-        then(value == "true");
-    }));
+    return host.opened(stack, openOn(stack, target, then, host.focusedId()));
 }
 
 /// Closes Confirmer with its answer.
@@ -110,16 +120,31 @@ export fun confirmer(): Confirmer {
     return pendingConfirmer[0];
 }
 
+/// Opens Partage on a stack, without a page: what open() does, for a test in the VM.
+export fun openOn(s: Stack, target: Partage, focus: String = ""): AppError {
+    return openWindow(s, "Partage", "", focus);
+}
+
 export fun open(target: Partage): Bool {
-    return host.opened(stack, openWindow(stack, "Partage", "", host.focusedId()));
+    return host.opened(stack, openOn(stack, target, host.focusedId()));
+}
+
+/// Opens Commandes on a stack, without a page: what open() does, for a test in the VM.
+export fun openOn(s: Stack, target: Commandes, focus: String = ""): AppError {
+    return openWindow(s, "Commandes", "", focus);
 }
 
 export fun open(target: Commandes): Bool {
-    return host.opened(stack, openWindow(stack, "Commandes", "", host.focusedId()));
+    return host.opened(stack, openOn(stack, target, host.focusedId()));
+}
+
+/// Opens Notes on a stack, without a page: what open() does, for a test in the VM.
+export fun openOn(s: Stack, target: Notes, focus: String = ""): AppError {
+    return openWindow(s, "Notes", "", focus);
 }
 
 export fun open(target: Notes): Bool {
-    return host.opened(stack, openWindow(stack, "Notes", "", host.focusedId()));
+    return host.opened(stack, openOn(stack, target, host.focusedId()));
 }
 
 /// Closes the window on top.

@@ -129,7 +129,7 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
     // Under its name: the model's send(module, message) is not std.dom's send(channel, payload).
     out = out + "include std.dom as dom;\n";
     out = out + "import lily.app.access.{Access, Rule, access, nobody, role, check, allOf, anyOf, not, everyone};\n";
-    out = out + "import lily.app.overlays.{Stack, OverlayDef, SectionDef, OverlayKind, newStack, overlay, section, declare,\n    openWindow, askWindow};\n";
+    out = out + "import lily.app.overlays.{Stack, OverlayDef, SectionDef, OverlayKind, newStack, overlay, section, declare,\n    openWindow, askWindow, AppError};\n";
     out = out + "include lily.app.overlays as stacks;\ninclude lily.app.host as host;\n";
     out = out + "import lily.app.bridge.{PluginInfo, ModuleMessage, HostMessage, Hub, newHub};\ninclude lily.app.bridge as bridge;\n";
     for (line in predicateImports) {
@@ -205,28 +205,40 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
                 out = out + "        " + name + "." + s + " => " + literal(s) + (if (i < overlay.sections.length - 1) ",\n" else "\n");
             }
             out = out + "    };\n}\n";
+            out = out + "\n/// Opens ${name} at a section on a stack, without a page: what open() does, for a test in the VM.\n" +
+                "export fun openOn(s: Stack, target: " + name + ", focus: String = \"\"): AppError {\n" +
+                "    return openWindow(s, " + literal(name) + ", " + lowered(name) + "Name(target), focus);\n}\n";
             out = out + "\n/// Opens ${name} at a section (or brings it back on top there).\nexport fun open(target: " + name + "): Bool {\n" +
-                "    return host.opened(stack, openWindow(stack, " + literal(name) + ", " + lowered(name) + "Name(target), host.focusedId()));\n}\n";
+                "    return host.opened(stack, openOn(stack, target, host.focusedId()));\n}\n";
         } else if (overlay.kind == "dialog") {
             String message = if (overlay.params.length > 0 && overlay.params[0].type == "String") "target." + overlay.params[0].name else "\"\"";
             String result = overlay.result;
             if (result == "Bool" || result == "String") {
                 String convert = if (result == "Bool") "value == \"true\"" else "value";
+                out = out + "\n/// Opens the dialog ${name} on a stack, without a page: what open() does, for a test in the VM.\n" +
+                    "export fun openOn(s: Stack, target: " + name + ", then: fun(" + result + "): Void, focus: String = \"\"): AppError {\n" +
+                    "    pending" + name + "[0] = target;\n" +
+                    "    return askWindow(s, " + literal(name) + ", " + message + ", focus, fun(value: String): Void {\n" +
+                    "        then(" + convert + ");\n    });\n}\n";
                 out = out + "\n/// Opens the dialog ${name}; `then` receives its answer (" + (if (result == "Bool") "false" else "\"\"") + " when it is dismissed).\n" +
                     "export fun open(target: " + name + ", then: fun(" + result + "): Void): Bool {\n" +
-                    "    pending" + name + "[0] = target;\n" +
-                    "    return host.opened(stack, askWindow(stack, " + literal(name) + ", " + message + ", host.focusedId(), fun(value: String): Void {\n" +
-                    "        then(" + convert + ");\n    }));\n}\n";
+                    "    return host.opened(stack, openOn(stack, target, then, host.focusedId()));\n}\n";
                 String toText = if (result == "Bool") "if (value) \"true\" else \"false\"" else "value";
                 out = out + "\n/// Closes ${name} with its answer.\nexport fun answer" + name + "(value: " + result + ") {\n    host.close(stack, " + toText + ");\n}\n";
             } else {
-                out = out + "\nexport fun open(target: " + name + "): Bool {\n    pending" + name + "[0] = target;\n" +
-                    "    return host.opened(stack, openWindow(stack, " + literal(name) + ", \"\", host.focusedId()));\n}\n";
+                out = out + "\n/// Opens ${name} on a stack, without a page: what open() does, for a test in the VM.\n" +
+                    "export fun openOn(s: Stack, target: " + name + ", focus: String = \"\"): AppError {\n    pending" + name + "[0] = target;\n" +
+                    "    return openWindow(s, " + literal(name) + ", \"\", focus);\n}\n";
+                out = out + "\nexport fun open(target: " + name + "): Bool {\n" +
+                    "    return host.opened(stack, openOn(stack, target, host.focusedId()));\n}\n";
             }
             out = out + "\n/// What ${name} was opened with, for its content.\nexport fun " + lowered(name) + "(): " + name + " {\n    return pending" + name + "[0];\n}\n";
         } else {
+            out = out + "\n/// Opens ${name} on a stack, without a page: what open() does, for a test in the VM.\n" +
+                "export fun openOn(s: Stack, target: " + name + ", focus: String = \"\"): AppError {\n" +
+                "    return openWindow(s, " + literal(name) + ", \"\", focus);\n}\n";
             out = out + "\nexport fun open(target: " + name + "): Bool {\n" +
-                "    return host.opened(stack, openWindow(stack, " + literal(name) + ", \"\", host.focusedId()));\n}\n";
+                "    return host.opened(stack, openOn(stack, target, host.focusedId()));\n}\n";
         }
     }
     out = out + "\n/// Closes the window on top.\nexport fun close() {\n    host.close(stack, \"\");\n}\n";
