@@ -365,6 +365,42 @@ export fun text(key: String): String {
     if (key == "run.stat.off") {
         return runStatOff();
     }
+    if (key == "run.hot.keptShort") {
+        return runHotKeptShort();
+    }
+    if (key == "run.hot.resetShort") {
+        return runHotResetShort();
+    }
+    if (key == "run.hot.unavailableShort") {
+        return runHotUnavailableShort();
+    }
+    if (key == "run.hot.busy") {
+        return runHotBusy();
+    }
+    if (key == "run.hot.kept") {
+        return runHotKept();
+    }
+    if (key == "run.hot.reset") {
+        return runHotReset();
+    }
+    if (key == "run.hot.compile") {
+        return runHotCompile();
+    }
+    if (key == "run.hot.failed") {
+        return runHotFailed();
+    }
+    if (key == "run.hot.unavailable") {
+        return runHotUnavailable();
+    }
+    if (key == "run.hot.keepsOld") {
+        return runHotKeepsOld();
+    }
+    if (key == "run.hot.oldRuns") {
+        return runHotOldRuns();
+    }
+    if (key == "run.hot.limits") {
+        return runHotLimits();
+    }
     if (key == "run.stat.on") {
         return runStatOn();
     }
@@ -3507,6 +3543,114 @@ export fun runStatOff(): String {
         return "Stopped";
     }
     return "Arrêtée";
+}
+
+/// run.hot.keptShort
+export fun runHotKeptShort(): String {
+    String current = locale();
+    if (current == "en") {
+        return "State kept";
+    }
+    return "État conservé";
+}
+
+/// run.hot.resetShort
+export fun runHotResetShort(): String {
+    String current = locale();
+    if (current == "en") {
+        return "State reset";
+    }
+    return "État réinitialisé";
+}
+
+/// run.hot.unavailableShort
+export fun runHotUnavailableShort(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No hot reload";
+    }
+    return "Pas de rechargement à chaud";
+}
+
+/// run.hot.busy
+export fun runHotBusy(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reloading…";
+    }
+    return "Rechargement…";
+}
+
+/// run.hot.kept
+export fun runHotKept(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reloaded · State kept";
+    }
+    return "Rechargé · État conservé";
+}
+
+/// run.hot.reset
+export fun runHotReset(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reloaded · State reset";
+    }
+    return "Rechargé · État réinitialisé";
+}
+
+/// run.hot.compile
+export fun runHotCompile(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Compile error";
+    }
+    return "Erreur de compilation";
+}
+
+/// run.hot.failed
+export fun runHotFailed(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reload refused";
+    }
+    return "Rechargement refusé";
+}
+
+/// run.hot.unavailable
+export fun runHotUnavailable(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Hot reload unavailable with this frog: restart";
+    }
+    return "Rechargement à chaud indisponible avec ce frog : relance";
+}
+
+/// run.hot.keepsOld
+export fun runHotKeepsOld(): String {
+    String current = locale();
+    if (current == "en") {
+        return "the app keeps its version";
+    }
+    return "l'app garde sa version";
+}
+
+/// run.hot.oldRuns
+export fun runHotOldRuns(): String {
+    String current = locale();
+    if (current == "en") {
+        return "the previous version keeps running";
+    }
+    return "l'ancienne version continue";
+}
+
+/// run.hot.limits
+export fun runHotLimits(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Hot reload on every save. Only stores survive: screen variables and state start over, start runs again. std.dom pages in a --dev build only.";
+    }
+    return "Rechargement à chaud à chaque enregistrement. Seuls les stores survivent : les variables d'écran et state repartent de zéro, start est rejoué. Pages std.dom en build --dev seulement.";
 }
 
 /// run.stat.on
