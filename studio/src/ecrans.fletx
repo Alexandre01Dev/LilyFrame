@@ -206,6 +206,8 @@ fun derivees(): List<String> {
         "ok14", "color-mix(in srgb, var(--ok) 14%, transparent)",
         "err14", "color-mix(in srgb, var(--err) 14%, transparent)",
         "text3", "color-mix(in srgb, var(--text) 3%, transparent)",
+        // L'aperçu du Design : son ombre et un halo lime léger, en Nuit comme en Neutre.
+        "preview-shadow", "0 30px 60px -30px rgb(0 0 0 / .55), 0 0 0 1px rgb(0 0 0 / .06), 0 0 46px -16px var(--lime)",
         "bd-dash", "1.5px dashed var(--bd2)",
         "halo-active", "0 0 22px -8px var(--acc)",
         "logo-halo", "0 10px 30px -10px var(--lime)",

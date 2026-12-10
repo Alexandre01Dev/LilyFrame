@@ -851,6 +851,9 @@ export fun text(key: String): String {
     if (key == "design.wiredTo") {
         return designWiredTo();
     }
+    if (key == "design.allApplied") {
+        return designAllApplied();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -3588,6 +3591,15 @@ export fun designWiredTo(): String {
         return "Wired to";
     }
     return "Branché sur";
+}
+
+/// design.allApplied
+export fun designAllApplied(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Everything applied";
+    }
+    return "Tout ce qui est appliqué";
 }
 
 /// kassina.title

@@ -236,19 +236,24 @@ fun nomDe(id: String): String {
     return nomSkill(k, t.locale());
 }
 
-/// Les pastilles de ce qui est appliqué d'un côté : la première (le bouton du côté en donne le compte, son menu les montre toutes).
-fun pastilles(c: String): List<Node> {
-    List<String> ids = appliquesDe(c, appliquesPage());
+/// La pastille du premier skill appliqué (× le retire), puis « +N » pour les autres (le menu UX les montre).
+fun pastilles(): List<Node> {
+    List<String> ids = appliquesDe("ux", appliquesPage());
+    for (id in appliquesDe("ui", appliquesPage())) {
+        ids.add(id);
+    }
     List<Node> out = [];
-    Int i = 0;
-    for (id in ids) {
-        if (i < 1) {
-            out.add(<button type="button" class={d.applied} title={dt("remove") + " " + nomDe(id)}
-                onClick={fun(e: Event) { basculerSkill(id); }}>
-                {icone(if (c == "ux") "tableau" else "baguette")}<span>{nomDe(id)}</span>
-            </button>);
-        }
-        i = i + 1;
+    if (ids.length == 0) {
+        return out;
+    }
+    String premier = ids[0];
+    out.add(<button type="button" class={d.applied} id="pastille-skill" title={dt("remove") + " " + nomDe(premier)}
+        onClick={fun(e: Event) { basculerSkill(premier); }}>
+        {icone("tableau")}<span>{nomDe(premier)}</span><span class={d.x}>{icone("fermer")}</span>
+    </button>);
+    if (ids.length > 1) {
+        out.add(<button type="button" class={d.more} id="pastille-plus" title={dt("allApplied")}
+            onClick={fun(e: Event) { basculerMenu("ux"); }}>{"+" + str(ids.length - 1)}</button>);
     }
     return out;
 }
@@ -327,17 +332,17 @@ fun barre(): Node {
             {formatBtn("bureau", dt("desktop"))}
             {formatBtn("tablette", dt("tablet"))}
             {formatBtn("mobile", dt("mobile"))}
-            <button type="button" class={d.seg(sel: duo())} id="format-duo" title={dt("duoHint")} aria-pressed={if (duo()) "true" else "false"}
-                onClick={fun(e: Event) { setDuo(!duo()); setTour(tour() + 1); }}>{icone("duo")}</button>
         </div>
         <div class={d.grow}></div>
         <div class={d.skillsBar}>
+            {pastilles()}
             {boutonCote("ux")}
-            {pastilles("ux")}
-            <span class={d.sep}></span>
             {boutonCote("ui")}
+            <span class={d.sep}></span>
+            <button type="button" class={d.duo(sel: duo())} id="format-duo" title={dt("duoHint")} aria-label={dt("duoHint")}
+                aria-pressed={if (duo()) "true" else "false"}
+                onClick={fun(e: Event) { setDuo(!duo()); setTour(tour() + 1); }}>{icone("mobile")}</button>
         </div>
-        <button type="button" class={d.add} id="ajouter" onClick={fun(e: Event) { open(Bibliotheque()); }}>{icone("plus")}{dt("add")}</button>
         {menuSkills()}
     </div>;
 }
@@ -472,7 +477,7 @@ fun apercu(): Node {
     // Deux noms d'animation en alternance : changer de format rejoue l'entrée du canevas.
     Bool pair = tour() % 2 == 0;
     if (duo()) {
-        return <div class={d.stage(alt: pair)}>{navigateur(false)}{telephone(true)}</div>;
+        return <div class={d.stage(alt: pair, duo: true)}>{navigateur(true)}{telephone(true)}</div>;
     }
     if (format() == "mobile") {
         return <div class={d.stage(alt: pair)}>{telephone(true)}</div>;
@@ -483,7 +488,11 @@ fun apercu(): Node {
     return <div class={d.stage(alt: pair)}>{navigateur(true)}</div>;
 }
 
+/// Un maillon de la chaîne (l'icône du premier seulement : la chaîne tient en une ligne à 1440 px).
 fun maillon(ico: String, texte: String, accent: Bool): Node {
+    if (ico == "") {
+        return <span class={d.link(acc: accent)}>{texte}</span>;
+    }
     return <span class={d.link(acc: accent)}>{icone(ico)}{texte}</span>;
 }
 
@@ -496,9 +505,9 @@ export fun designCanvas(versCablage: fun(): Void): Node {
             <span class={d.sideLabel}>{dt("wiredTo")}</span>
             <div class={d.chain}>
                 {maillon("eclair", dt("onClick"), false)}{icone("droite")}
-                {maillon("route", "export-commandes", true)}{icone("droite")}
-                {maillon("route", "GET /api/orders.csv", false)}{icone("droite")}
-                {maillon("base", "orders", false)}
+                {maillon("", "export-commandes", true)}{icone("droite")}
+                {maillon("", "GET /api/orders.csv", false)}{icone("droite")}
+                {maillon("", "orders", false)}
             </div>
             <button type="button" class={d.seeWiring} onClick={fun(e: Event) { versCablage(); }}>{dt("seeWiring")}{icone("droite")}</button>
         </div>
