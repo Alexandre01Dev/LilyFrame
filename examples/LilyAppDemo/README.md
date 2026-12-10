@@ -7,7 +7,7 @@ prédicat Froglet `estProprietaire(projet)`) et la palette **Commandes** (Ctrl+K
 
 ```
 frog install --allow-capability fs        # lily.app, par chemin
-frog run lily.flet --entry run -- gen      # app.flet + locales/*.json + src/ -> src/gen (vérifié d'abord)
+frog x lily gen                            # app.flet + locales/*.json + src/ -> src/gen (vérifié d'abord)
 frog build --target web .. -o <dossier>    # le site : src/demo.html
 ```
 
@@ -20,8 +20,9 @@ ou aux arguments différents, thème sous le contraste AA, plus de 7 sections (l
 Dans les composants, tout est typé : `open(Parametres.Facturation)` (une section inconnue ne compile pas),
 `open(Confirmer(message: "…"), fun(oui: Bool): Void { … })`, `signIn("ada", [Role.Membre])`, `t.workspaceFiles(3)`.
 
-`frog x lily gen` remplacera `lily.flet` quand `frog x` trouvera les commandes d'une dépendance déclarée par chemin
-(il ne regarde aujourd'hui que `.frog/packages`).
+`frog x lily check` vérifie sans écrire. `frog x` trouve la commande `lily` dans le dossier de lily.app (dépendance par
+chemin) depuis Froglet main 68c04379 ; avec un frog plus ancien, `frog run` sur un fichier qui appelle
+`lily.app.main(cli.args())` fait la même chose.
 
 ## Plugins
 
