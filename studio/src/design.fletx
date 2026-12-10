@@ -17,7 +17,25 @@ import icones.{trait};
 import executer.{alertesDeLApp, largeurDeLApp, badgeRechargement, lireProjet, ecrireProjet, lanceurConnecte, executionEnCours, executionEnPause, etatExecution, lieuPause, lanceurPresent, lancerDepuisDesign,
     arreterExecution, relancerExecution, pauseOuContinuer, pasSuivant, outilsBas};
 
+/// Une variante de plateforme : elle part d'une plateforme (base : "bureau", "tablette", "mobile"), a sa taille, et
+/// ne garde que ce qui change (ses retouches, clé "id/calque") ; tout le reste vient de sa plateforme. Elle devient
+/// une cible d'export (cible : la chaîne de publication qui la produit, "web", "windows", "ios", "android").
+export record Variante { id: String, nom: String, base: String, largeur: Int, hauteur: Int, cible: String }
+
+/// Une variante proposée par la fenêtre « Nouvelle variante ».
+record Suggestion { nom: String, largeur: Int, hauteur: Int, cible: String }
+
 store {
+    /// Les variantes de plateforme créées par le bouton +, et celle qu'on montre ("" : la plateforme elle-même).
+    variantes: List<Variante> = []
+    variante: String = ""
+    /// La fenêtre « Nouvelle variante » : ouverte, la plateforme de départ, le nom, la taille et la cible choisis.
+    menuPlateforme: Bool = false
+    npBase: String = "mobile"
+    npNom: String = ""
+    npL: Int = 360
+    npH: Int = 740
+    npCible: String = "android"
     /// Le format du canevas : "bureau", "tablette" ou "mobile".
     format: String = "bureau"
     /// Bureau et Mobile côte à côte (l'option ; par défaut un seul format).
@@ -84,6 +102,9 @@ store {
     libres: List<String> = []
     /// Les éléments dont les retouches sortent plus de la moitié hors de leur cadre.
     horsCadre: List<String> = []
+    /// Le calque choisi n'est pas dans le cadre montré (le bouton Exporter n'existe pas sur Mobile) : X, Y, L, H n'y
+    /// ont pas de valeur.
+    calqueAbsent: Bool = false
 }
 
 // ---- La planche, façon Figma : déplacement et zoom hors du store (rien n'est reconstruit pendant un geste). ----
@@ -117,6 +138,11 @@ var glisseBarre: Bool = false;
 /// Le magnétisme : à moins de 6 px d'écran d'un bord d'un autre cadre, le cadre s'y colle.
 const AIMANT: Float = 6.0;
 
+/// Le décalage du cadre d'une variante (une seule se montre à la fois), et le numéro de la prochaine.
+var varianteDX: Int = 0;
+var varianteDY: Int = 0;
+var prochaineVariante: Int = 1;
+
 const Z_MIN: Float = 0.05;
 const Z_MAX: Float = 8.0;
 const ECART: Int = 120;
@@ -136,6 +162,11 @@ fun cadresVisibles(): List<Int> {
     if (duo()) {
         return [dx("bureau"), dy("bureau"), bureauL(), bureauH(), bureauL() + ECART + dx("mobile"), dy("mobile"), 390, 844];
     }
+    Variante? vv = varianteCourante();
+    if (vv != null) {
+        Variante v = vv;
+        return [dx(v.id), dy(v.id), v.largeur, v.hauteur];
+    }
     if (format() == "mobile") {
         return [dx("mobile"), dy("mobile"), 390, 844];
     }
@@ -149,19 +180,39 @@ fun cadresIds(): List<String> {
     if (duo()) {
         return ["bureau", "mobile"];
     }
+    if (variante() != "") {
+        return [variante()];
+    }
     return [format()];
+}
+
+/// La variante montrée, s'il y en a une.
+fun varianteCourante(): Variante? {
+    for (v in variantes()) {
+        if (v.id == variante() && !duo()) {
+            return v;
+        }
+    }
+    return null;
+}
+
+/// Les variantes, pour la fenêtre Publier : chacune est une cible d'export.
+export fun variantesExport(): List<Variante> {
+    return variantes();
 }
 
 fun dx(fid: String): Int {
     if (fid == "mobile") { return mobileDX; }
     if (fid == "tablette") { return tabletteDX; }
-    return bureauDX;
+    if (fid == "bureau") { return bureauDX; }
+    return varianteDX;
 }
 
 fun dy(fid: String): Int {
     if (fid == "mobile") { return mobileDY; }
     if (fid == "tablette") { return tabletteDY; }
-    return bureauDY;
+    if (fid == "bureau") { return bureauDY; }
+    return varianteDY;
 }
 
 fun poserDecalage(fid: String, x: Int, y: Int) {
@@ -171,9 +222,12 @@ fun poserDecalage(fid: String, x: Int, y: Int) {
     } else if (fid == "tablette") {
         tabletteDX = x;
         tabletteDY = y;
-    } else {
+    } else if (fid == "bureau") {
         bureauDX = x;
         bureauDY = y;
+    } else {
+        varianteDX = x;
+        varianteDY = y;
     }
 }
 
@@ -897,11 +951,219 @@ export fun coteDesign(lancer: fun(): Void): Node {
 // ---- La barre du canevas : formats, la pastille appliquée, UX et UI, côte à côte. ----
 
 fun formatBtn(id: String, nom: String): Node {
-    Bool la = format() == id && !duo();
+    Bool la = format() == id && !duo() && variante() == "";
+    String sous = if (id == "bureau") "Web · Desktop" else if (id == "mobile") "iOS · Android" else "";
     return <button type="button" class={d.seg(sel: la)} id={"format-" + id} aria-pressed={if (la) "true" else "false"}
-        onClick={fun(e: Event) { setDuo(false); setFormat(id); setTour(tour() + 1); reajuster(); }}>
-        {icone(id)}{nom}
+        onClick={fun(e: Event) { setDuo(false); setVariante(""); setFormat(id); setTour(tour() + 1); reajuster(); mesurerPlusTard(); }}>
+        {icone(id)}{nom}{if (sous == "") <span></span> else <span class={d.psub(sel: la)}>{sous}</span>}
     </button>;
+}
+
+/// Une variante dans la barre, après ses plateformes : son nom, « ↳ » sa plateforme, et × quand elle est montrée.
+fun varianteBtn(v: Variante): Node {
+    Bool la = variante() == v.id && !duo();
+    return <span class={d.vseg(sel: la)}>
+        <button type="button" class={d.seg(sel: la)} id={"variante-" + v.id} aria-pressed={if (la) "true" else "false"}
+            title={dt("variantOf") + " " + nomPlateforme(v.base)}
+            onClick={fun(e: Event) { montrerVariante(v); }}>
+            <span>{v.nom}</span><span class={d.psub(sel: la)}>{"↳ " + nomPlateforme(v.base)}</span>
+        </button>
+        {if (la)
+            <button type="button" class={d.vdel} id={"variante-suppr-" + v.id} aria-label={dt("variantDelete") + " " + v.nom}
+                title={dt("variantDelete")} onClick={fun(e: Event) { supprimerVariante(v.id); }}>{icone("fermer")}</button>
+        else <span></span>}
+    </span>;
+}
+
+fun montrerVariante(v: Variante) {
+    setDuo(false);
+    setFormat(v.base);
+    setVariante(v.id);
+    setTour(tour() + 1);
+    reajuster();
+    mesurerPlusTard();
+}
+
+fun variantesBarre(): List<Node> {
+    List<Node> v = [];
+    for (x in variantes()) {
+        v.add(varianteBtn(x));
+    }
+    return v;
+}
+
+/// Ce que la fenêtre « Nouvelle variante » propose selon la plateforme de départ.
+fun suggestions(base: String): List<Suggestion> {
+    if (base == "bureau") {
+        return [Suggestion(nom: dt("sugLarge"), largeur: 1920, hauteur: 1080, cible: "web"),
+            Suggestion(nom: dt("sugWindow"), largeur: 1024, hauteur: 720, cible: "windows")];
+    }
+    if (base == "tablette") {
+        return [Suggestion(nom: dt("sugLandscape"), largeur: 1112, hauteur: 834, cible: "web"),
+            Suggestion(nom: "iPad mini", largeur: 744, hauteur: 1133, cible: "ios")];
+    }
+    return [Suggestion(nom: dt("sugSmallAndroid"), largeur: 360, hauteur: 740, cible: "android"),
+        Suggestion(nom: "iPhone SE", largeur: 375, hauteur: 667, cible: "ios"),
+        Suggestion(nom: dt("sugBigIphone"), largeur: 430, hauteur: 932, cible: "ios")];
+}
+
+fun choisirBase(base: String) {
+    setNpBase(base);
+    Suggestion s = suggestions(base)[0];
+    prendreSuggestion(s);
+}
+
+fun prendreSuggestion(s: Suggestion) {
+    setNpNom(s.nom);
+    setNpL(s.largeur);
+    setNpH(s.hauteur);
+    setNpCible(s.cible);
+}
+
+fun ouvrirNouvelle() {
+    Bool ouvrir = !menuPlateforme();
+    setMenu("");
+    setMenuPlateforme(ouvrir);
+    if (ouvrir) {
+        choisirBase(if (variante() == "" && !duo()) format() else npBase());
+        setMenuEntre(true);
+        setTimeout(fun() { setMenuEntre(false); }, 450);
+    }
+}
+
+/// Crée la variante : elle se montre aussitôt, sans retouche (tout vient de sa plateforme).
+fun creerVariante() {
+    String nom = champ("np-nom").trim();
+    Int l = entierChamp("np-l", npL());
+    Int h = entierChamp("np-h", npH());
+    if (nom == "" || l < 200 || h < 200) {
+        return;
+    }
+    memoriser();
+    Variante v = Variante(id: "v" + str(prochaineVariante), nom: nom, base: npBase(), largeur: l, hauteur: h, cible: npCible());
+    prochaineVariante = prochaineVariante + 1;
+    List<Variante> vs = [];
+    for (x in variantes()) {
+        vs.add(x);
+    }
+    vs.add(v);
+    setVariantes(vs);
+    sauverDesign();
+    setMenuPlateforme(false);
+    varianteDX = 0;
+    varianteDY = 0;
+    montrerVariante(v);
+}
+
+/// Retire la variante et ses retouches ; on revient à sa plateforme.
+fun supprimerVariante(id: String) {
+    memoriser();
+    List<Variante> vs = [];
+    for (x in variantes()) {
+        if (x.id != id) {
+            vs.add(x);
+        }
+    }
+    String prefixe = id + "/";
+    List<String> ids = [];
+    List<Float> ns = [];
+    List<String> ts = [];
+    Int r = 0;
+    for (x in retIds()) {
+        if (!x.startsWith(prefixe)) {
+            ids.add(x);
+            Int j = 0;
+            while (j < 6) {
+                ns.add(retNum()[r * 6 + j]);
+                j = j + 1;
+            }
+            ts.add(retTxt()[r * 3]);
+            ts.add(retTxt()[r * 3 + 1]);
+            ts.add(retTxt()[r * 3 + 2]);
+        }
+        r = r + 1;
+    }
+    setRetIds(ids);
+    setRetNum(ns);
+    setRetTxt(ts);
+    setVariantes(vs);
+    sauverDesign();
+    setVariante("");
+    setTour(tour() + 1);
+    reajuster();
+    mesurerPlusTard();
+}
+
+fun entierChamp(id: String, defaut: Int): Int {
+    Json? j = json.tryParse(champ(id).trim());
+    if (j == null) {
+        return defaut;
+    }
+    Json n = j;
+    if (!n.isNumber) {
+        return defaut;
+    }
+    return Int(n.float);
+}
+
+fun baseBtn(base: String): Node {
+    Bool la = npBase() == base;
+    return <button type="button" class={d.seg(sel: la)} id={"np-base-" + base} aria-pressed={if (la) "true" else "false"}
+        onClick={fun(e: Event) { choisirBase(base); }}>{icone(base)}{nomPlateforme(base)}</button>;
+}
+
+fun suggestionBtn(s: Suggestion, rang: Int): Node {
+    Bool la = npNom() == s.nom && npL() == s.largeur && npH() == s.hauteur;
+    return <button type="button" class={d.item(sel: la, enter: menuEntre())} style={delai(rang)} id={"np-sug-" + str(rang)}
+        onClick={fun(e: Event) { prendreSuggestion(s); }}>
+        <span class={d.itemCheck(sel: la)}>{if (la) icone("coche") else icone("plus")}</span>
+        <span class={d.itemText}>
+            <span class={d.itemName}>{s.nom}</span>
+            <span class={d.itemSay}>{str(s.largeur) + " × " + str(s.hauteur) + " · " + dt("exportTo") + " " + nomExport(s.cible)}</span>
+        </span>
+    </button>;
+}
+
+export fun nomExport(cible: String): String {
+    if (cible == "ios") { return "iOS"; }
+    if (cible == "android") { return "Android"; }
+    if (cible == "windows") { return "Desktop"; }
+    return "Web";
+}
+
+fun nouvelleVariante(): Node {
+    if (!menuPlateforme()) {
+        return <span></span>;
+    }
+    List<Node> sug = [];
+    Int i = 0;
+    for (s in suggestions(npBase())) {
+        sug.add(suggestionBtn(s, i));
+        i = i + 1;
+    }
+    return <div class={d.npMenu} id="nouvelle-plateforme" role="dialog" aria-label={dt("newVariant")}>
+        <div class={d.menuHead}>
+            <div class={d.menuTitle}>
+                <b>{dt("newVariant")}</b>
+                <span class={d.itemSay}>{dt("newVariantHint")}</span>
+            </div>
+            <button type="button" class={d.ib} aria-label={t.libClose()} onClick={fun(e: Event) { setMenuPlateforme(false); }}>{icone("fermer")}</button>
+        </div>
+        <span class={d.lbl}>{dt("startsFrom")}</span>
+        <div class={d.segs} role="group" aria-label={dt("startsFrom")}>{baseBtn("bureau")}{baseBtn("tablette")}{baseBtn("mobile")}</div>
+        <span class={d.lbl}>{dt("suggestions")}</span>
+        <div class={d.menuList}>{sug}</div>
+        <div class={d.npFields}>
+            <label class={d.geoField}><span class={d.geoName}>{dt("variantName")}</span>
+                <input class={d.geoInput} id="np-nom" value={npNom()} onInput={fun(e: Event) { setNpNom(champ("np-nom")); }}/></label>
+            <label class={d.geoField}><span class={d.geoName}>{dt("geoWShort")}</span>
+                <input class={d.geoInput} id="np-l" value={str(npL())} inputmode="numeric"/></label>
+            <label class={d.geoField}><span class={d.geoName}>{dt("geoHShort")}</span>
+                <input class={d.geoInput} id="np-h" value={str(npH())} inputmode="numeric"/></label>
+        </div>
+        <button type="button" class={d.b(kind: BKind.p, sm: true)} id="np-creer" aria-disabled={if (npNom().trim() == "") "true" else "false"}
+            onClick={fun(e: Event) { creerVariante(); }}>{icone("plus")}{dt("createVariant")}</button>
+    </div>;
 }
 
 /// La pastille du premier skill appliqué (× le retire), puis « +N » pour les autres (le menu UX les montre).
@@ -1017,13 +1279,17 @@ fun barre(): Node {
             {formatBtn("bureau", dt("desktop"))}
             {formatBtn("tablette", dt("tablet"))}
             {formatBtn("mobile", dt("mobile"))}
+            {variantesBarre()}
+            <button type="button" class={d.padd(sel: menuPlateforme())} id="plateforme-plus" title={dt("newVariant")} aria-label={dt("newVariant")}
+                aria-expanded={if (menuPlateforme()) "true" else "false"} onClick={fun(e: Event) { ouvrirNouvelle(); }}>{icone("plus")}</button>
         </div>
+        {nouvelleVariante()}
         {barreExecution()}
         <div class={d.grow}></div>
         {outilsEdition()}
         <button type="button" class={className(d.b(kind: BKind.q, sm: true, square: true)) + " " + className(d.duo(sel: duo()))} id="format-duo" title={dt("duoHint")}
             aria-label={dt("duoHint")} aria-pressed={if (duo()) "true" else "false"}
-            onClick={fun(e: Event) { setDuo(!duo()); setTour(tour() + 1); reajuster(); }}>{icone("mobile")}</button>
+            onClick={fun(e: Event) { setDuo(!duo()); setTour(tour() + 1); reajuster(); mesurerPlusTard(); }}>{icone("mobile")}</button>
         {menuSkills()}
     </div>;
 }
@@ -1288,6 +1554,28 @@ fun cadreMobile(x: Int): Node {
     return cadre("mobile", dt("mobile"), x, 0, 390, 844, <div class={d.phoneBig} id="apercu-mobile"><div class={d.phone}>{pageMobile()}</div></div>);
 }
 
+/// Le cadre d'une variante : le contenu de sa plateforme, à sa taille ; son étiquette dit d'où elle hérite.
+fun cadreVariante(v: Variante): Node {
+    String nom = v.nom + " · " + dt("inheritsShort") + " " + nomPlateforme(v.base);
+    if (v.base == "mobile") {
+        // Le téléphone se dessine à moitié puis double (phoneBig) : sa demi-taille suit la variante.
+        Map<String, String> moitie = {"width": (Float(v.largeur) / 2.0).toFixed(1) + "px", "height": (Float(v.hauteur) / 2.0).toFixed(1) + "px"};
+        return cadre(v.id, nom, 0, 0, v.largeur, v.hauteur,
+            <div class={d.phoneBig} style={moitie} id="apercu-mobile"><div class={d.phone} style={moitie}>{pageMobile()}</div></div>);
+    }
+    return cadre(v.id, nom, 0, 0, v.largeur, v.hauteur, navigateur(v.base == "bureau"));
+}
+
+fun nomPlateforme(base: String): String {
+    if (base == "mobile") {
+        return dt("mobile");
+    }
+    if (base == "tablette") {
+        return dt("tablet");
+    }
+    return dt("desktop");
+}
+
 fun apercu(): Node {
     // Deux noms d'animation en alternance : changer de format rejoue l'entrée du canevas.
     Bool pair = tour() % 2 == 0;
@@ -1297,6 +1585,11 @@ fun apercu(): Node {
             {cadre("bureau", dt("desktop"), 0, 0, bureauL(), bureauH(), navigateur(true))}
             {cadreMobile(bureauL() + ECART)}
         </div>;
+    }
+    Variante? vv = varianteCourante();
+    if (vv != null) {
+        Variante v = vv;
+        return <div class={d.stage(alt: pair, enter: vient)}>{cadreVariante(v)}</div>;
     }
     if (format() == "mobile") {
         return <div class={d.stage(alt: pair, enter: vient)}>{cadreMobile(0)}</div>;
@@ -1443,8 +1736,75 @@ fun choixDefaut(k: Int): String {
     return "non";
 }
 
+/// La clé d'une retouche : le calque seul sur une plateforme, "variante/calque" dans une variante.
+fun cle(id: String): String {
+    return if (variante() == "" || duo()) id else variante() + "/" + id;
+}
+
+/// Le rang de la retouche qui s'applique : celle de la variante, sinon celle de sa plateforme.
+fun rangVu(id: String): Int {
+    Int r = rangRetouche(cle(id));
+    if (r < 0 && cle(id) != id) {
+        return rangRetouche(id);
+    }
+    return r;
+}
+
+/// Le calque est retouché dans la variante montrée (il ne suit plus sa plateforme).
+fun modifieIci(id: String): Bool {
+    return cle(id) != id && rangRetouche(cle(id)) >= 0;
+}
+
+/// Combien de calques la variante change.
+fun changementsDe(vid: String): Int {
+    Int n = 0;
+    for (x in retIds()) {
+        if (x.startsWith(vid + "/")) {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+/// Rétablir : la variante oublie sa retouche du calque, qui suit de nouveau sa plateforme.
+fun retablirCalque(id: String) {
+    Int r = rangRetouche(cle(id));
+    if (r < 0) {
+        return;
+    }
+    memoriser();
+    List<String> ids = [];
+    List<Float> ns = [];
+    List<String> ts = [];
+    Int i = 0;
+    for (x in retIds()) {
+        if (i != r) {
+            ids.add(x);
+            Int j = 0;
+            while (j < 6) {
+                ns.add(retNum()[i * 6 + j]);
+                j = j + 1;
+            }
+            ts.add(retTxt()[i * 3]);
+            ts.add(retTxt()[i * 3 + 1]);
+            ts.add(retTxt()[i * 3 + 2]);
+        }
+        i = i + 1;
+    }
+    setRetIds(ids);
+    setRetNum(ns);
+    setRetTxt(ts);
+    sauverDesign();
+    Variante? vv = varianteCourante();
+    if (vv != null) {
+        Variante v = vv;
+        noter(id, dt("restoredFrom") + " " + nomPlateforme(v.base) + " · " + v.nom);
+    }
+    mesurerPlusTard();
+}
+
 fun nombre(id: String, k: Int): Float {
-    Int r = rangRetouche(id);
+    Int r = rangVu(id);
     if (r < 0) {
         return nombreDefaut(k);
     }
@@ -1452,7 +1812,7 @@ fun nombre(id: String, k: Int): Float {
 }
 
 fun choix(id: String, k: Int): String {
-    Int r = rangRetouche(id);
+    Int r = rangVu(id);
     if (r < 0) {
         return choixDefaut(k);
     }
@@ -1461,7 +1821,7 @@ fun choix(id: String, k: Int): String {
 
 /// Une retouche de plus : les listes sont recopiées (le store voit le changement), puis l'historique la note.
 fun poserNombre(id: String, k: Int, v: Float, quoi: String) {
-    Int r = rangRetouche(id);
+    Int r = rangRetouche(cle(id));
     List<String> ids = [];
     List<Float> ns = [];
     List<String> ts = [];
@@ -1475,16 +1835,17 @@ fun poserNombre(id: String, k: Int, v: Float, quoi: String) {
         ts.add(x);
     }
     if (r < 0) {
+        // Une variante part de ce qu'elle hérite (la retouche de sa plateforme, sinon rien), puis ne change que k.
         r = ids.length;
-        ids.add(id);
+        ids.add(cle(id));
         Int j = 0;
         while (j < 6) {
-            ns.add(nombreDefaut(j));
+            ns.add(nombre(id, j));
             j = j + 1;
         }
-        ts.add(choixDefaut(0));
-        ts.add(choixDefaut(1));
-        ts.add(choixDefaut(2));
+        ts.add(choix(id, 0));
+        ts.add(choix(id, 1));
+        ts.add(choix(id, 2));
     }
     List<Float> nv = [];
     Int i = 0;
@@ -1502,12 +1863,12 @@ fun poserNombre(id: String, k: Int, v: Float, quoi: String) {
 
 fun poserChoix(id: String, k: Int, v: String, quoi: String) {
     memoriser();
-    if (rangRetouche(id) < 0) {
-        poserNombre(id, 5, 100.0, quoi);
+    if (rangRetouche(cle(id)) < 0) {
+        poserNombre(id, 5, nombre(id, 5), quoi);
     } else {
         noter(id, quoi);
     }
-    Int r = rangRetouche(id);
+    Int r = rangRetouche(cle(id));
     List<String> ts = [];
     Int i = 0;
     for (x in retTxt()) {
@@ -1569,7 +1930,10 @@ fun mesurerPlusTard() {
 
 fun mesurerCalque() {
     Element? z = document.getElementById("zone-" + calque());
-    Element? c = document.getElementById("cadre-bureau");
+    Element? c = document.getElementById("cadre-" + cadresIds()[0]);
+    if (c != null && calqueAbsent() != (z == null)) {
+        setCalqueAbsent(z == null);
+    }
     if (z == null || c == null) {
         return;
     }
@@ -1663,6 +2027,15 @@ fun geoChamp(k: Int, nom: String, valeur: String): Node {
 fun geometrie(): Node {
     String id = calque();
     List<Int> b = boite();
+    if (calqueAbsent()) {
+        return <div id="inspecteur-geo" data-absent="oui">
+            <div class={d.absent} id="calque-absent">{icone("calques")}<span>{dt("notInFrame") + " " + nomCadre(cadresIds()[0])}</span></div>
+            <div class={d.geo}>
+                {geoChamp(4, "↻", nombre(id, 4).toFixed(0) + "°")}
+                {geoChamp(5, dt("geoOpacity"), nombre(id, 5).toFixed(0) + " %")}
+            </div>
+        </div>;
+    }
     return <div class={d.geo} id="inspecteur-geo">
         {geoChamp(0, "X", str(b[0]))}
         {geoChamp(1, "Y", str(b[1]))}
@@ -1848,6 +2221,28 @@ fun blocProposition(): Node {
     </div>;
 }
 
+/// Dans une variante : le calque suit sa plateforme (« Hérité de Mobile »), ou il est changé ici (« Rétablir »).
+fun heritage(): Node {
+    Variante? vv = varianteCourante();
+    if (vv == null) {
+        return <span></span>;
+    }
+    Variante v = vv;
+    Int n = changementsDe(v.id);
+    String compte = if (n == 0) dt("variantNoChange") else if (n == 1) dt("variantOneChange") else str(n) + " " + dt("variantChanges");
+    if (modifieIci(calque())) {
+        return <div class={d.herit(ici: true)} id="variante-etat" data-etat="ici">
+            {icone("baguette")}
+            <span class={d.heritText}><b>{dt("changedIn") + " " + v.nom}</b><span class={d.itemSay}>{compte + " · " + dt("exportTo") + " " + nomExport(v.cible)}</span></span>
+            <button type="button" class={d.b(kind: BKind.q, sm: true)} id="variante-retablir" onClick={fun(e: Event) { retablirCalque(calque()); }}>{dt("restore")}</button>
+        </div>;
+    }
+    return <div class={d.herit} id="variante-etat" data-etat="herite">
+        {icone("calques")}
+        <span class={d.heritText}><b>{dt("inheritedFrom") + " " + nomPlateforme(v.base)}</b><span class={d.itemSay}>{compte + " · " + dt("exportTo") + " " + nomExport(v.cible)}</span></span>
+    </div>;
+}
+
 /// L'inspecteur du Design : le calque choisi, ses onglets, les lois UX à revoir, les changements et l'assistant.
 export fun inspecteurDesign(): Node {
     return <div class={d.inspector} id="inspecteur-design">
@@ -1870,6 +2265,7 @@ export fun inspecteurDesign(): Node {
                     aria-pressed={if (masque(calque())) "true" else "false"} onClick={fun(e: Event) { setMasques(basculer(masques(), calque())); }}>{icone(if (masque(calque())) "oeil-barre" else "apercu")}</button>
             </div>
             <span class={d.stripe} aria-hidden="true"></span>
+            {heritage()}
             {ongletCourant()}
         </div>
         <div class={d.grow}></div>
@@ -2893,7 +3289,15 @@ fun photo(): String {
         s = s + (if (j > 0) "," else "") + json.quote(v);
         j = j + 1;
     }
-    return s + "]}";
+    s = s + "],\"variantes\":[";
+    j = 0;
+    for (v in variantes()) {
+        String ligne = "{\"id\":" + json.quote(v.id) + ",\"nom\":" + json.quote(v.nom) + ",\"base\":" + json.quote(v.base);
+        ligne = ligne + ",\"largeur\":" + str(v.largeur) + ",\"hauteur\":" + str(v.hauteur) + ",\"cible\":" + json.quote(v.cible) + "}";
+        s = s + (if (j > 0) ",\n  " else "\n  ") + ligne;
+        j = j + 1;
+    }
+    return s + (if (j > 0) "\n" else "") + "]}";
 }
 
 fun jTexte(j: Json, k: String, defaut: String): String {
@@ -2971,12 +3375,67 @@ fun restaurer(texte: String) {
             }
         }
     }
+    List<Variante> vs = [];
+    Json? vj = doc.get("variantes");
+    if (vj != null) {
+        Json lv = vj;
+        for (v in lv.items()) {
+            String id = jTexte(v, "id", "");
+            String base = jTexte(v, "base", "mobile");
+            if (id != "" && (base == "bureau" || base == "tablette" || base == "mobile")) {
+                vs.add(Variante(id: id, nom: jTexte(v, "nom", id), base: base, largeur: Int(jNombre(v, "largeur", 360.0)),
+                    hauteur: Int(jNombre(v, "hauteur", 740.0)), cible: jTexte(v, "cible", "web")));
+                Int n = numeroVariante(id);
+                if (n >= prochaineVariante) {
+                    prochaineVariante = n + 1;
+                }
+            }
+        }
+    }
     setRetIds(rid);
     setRetNum(rn);
     setRetTxt(rt);
     setOrdreKpis(ordre);
     setLibres(li);
+    setVariantes(vs);
+    Bool encore = false;
+    for (v in vs) {
+        if (v.id == variante()) {
+            encore = true;
+        }
+    }
+    if (!encore && variante() != "") {
+        setVariante("");
+    }
     mesurerPlusTard();
+}
+
+/// Le nom d'un cadre montré : sa plateforme, ou le nom de la variante.
+fun nomCadre(fid: String): String {
+    for (v in variantes()) {
+        if (v.id == fid) {
+            return v.nom;
+        }
+    }
+    return nomPlateforme(fid);
+}
+
+/// Le numéro d'une variante « v12 » (0 si son id n'a pas cette forme).
+fun numeroVariante(id: String): Int {
+    if (!id.startsWith("v")) {
+        return 0;
+    }
+    Int n = 0;
+    Int i = 1;
+    while (i < id.length) {
+        Int k = "0123456789".indexOf(id.substring(i, 1));
+        i = i + 1;
+        if (k < 0) {
+            return 0;
+        }
+        n = n * 10 + k;
+    }
+    return n;
 }
 
 fun memoriser() {
@@ -3050,7 +3509,10 @@ fun chargerDesign() {
     }
     designLu = true;
     lireProjet(FICHIER_DESIGN, fun(texte: String, erreur: String) {
-        if (erreur == "" && texte.trim() != "" && passe.length == 0) {
+        if (passe.length > 0) {
+            // Retouché avant que le lanceur réponde : rien n'a été écrit, l'état du Studio gagne et s'écrit maintenant.
+            sauverDesign();
+        } else if (erreur == "" && texte.trim() != "") {
             restaurer(texte);
         }
     });
