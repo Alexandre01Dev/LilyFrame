@@ -128,6 +128,78 @@ pub struct Script {
     pub prefix: String,
 }
 
+/// A page's message to another page's world, as the frames carry it between worlds (`frame.post`, `frame.up`): the
+/// bridge's structured clone text (lilyframe-jsbridge's 0865-workers.js, `frameMessage`: its native header, its head,
+/// its empty body) of `{froglet: kind, channel, payload}`, the object the web build's runtime posts (froglet-page.js:
+/// `send` from an iframe's page, `message` to it). A JS page around or inside reads it as that object.
+pub fn frame_message(kind: &str, channel: &str, payload: &str) -> String {
+    format!(
+        "{{\"transfer\":[],\"tainted\":false,\"modules\":[]}}\n{{\"v\":{{\"t\":\"O\",\"i\":0,\"p\":[[\"froglet\",{}],[\"channel\",{}],[\"payload\",{}]]}},\"b\":[]}}\n",
+        json::quote(kind),
+        json::quote(channel),
+        json::quote(payload)
+    )
+}
+
+/// The channel and payload of a message of `kind` that `frame_message` wrote (or a JS page posted as
+/// `{froglet: kind, channel, payload}`, both texts), its sender's origin line taken off; None for any other message.
+pub fn read_frame_message(kind: &str, text: &str) -> Option<(String, String)> {
+    let mut lines = text.splitn(3, '\n');
+    let _native = lines.next()?;
+    let head = json::parse(lines.next()?)?;
+    let value = head.get("v")?;
+    if value.get("t").and_then(Json::str) != Some("O") {
+        return None;
+    }
+    let (mut froglet, mut channel, mut payload) = (None, None, None);
+    for pair in value.get("p")?.array() {
+        let (Some(key), Some(field)) = (pair.array().first().and_then(Json::str), pair.array().get(1)) else { continue };
+        match key {
+            "froglet" => froglet = field.str(),
+            "channel" => channel = field.str(),
+            "payload" => payload = field.str(),
+            _ => {}
+        }
+    }
+    if froglet != Some(kind) {
+        return None;
+    }
+    Some((channel?.to_string(), payload?.to_string()))
+}
+
+/// The worlds of the iframes' pages whose logic is Froglet, for a host the user granted native Froglet logic
+/// (`View::froglet_worlds`; FrogLight's `froglet-native`): each page's library from its own site's `.lily/froglet`
+/// (`locate`, as the window's page), its sends routed as its script names them (`data-route-<channel>="post"`: to the
+/// page around it). What keeps one from running is said on the standard error, as for the window's page.
+pub fn frame_worlds() -> crate::frames::FrogletWorlds {
+    std::rc::Rc::new(|dom: &crate::scripts::Dom, site: &str| {
+        let script = match script_of(&dom.document) {
+            Ok(Some(script)) => script,
+            Ok(None) => return None,
+            Err(why) => {
+                eprintln!("{why}");
+                return None;
+            }
+        };
+        let page = crate::froglet_fetch::page_channels(&dom.document);
+        let (channels, notes) = crate::froglet_fetch::Channels::resolve(&page, None, None);
+        for note in notes {
+            eprintln!("{note}");
+        }
+        let path = locate(Path::new(site), &script).map_err(|why| eprintln!("{why}")).ok()?;
+        match FrogletWorld::open(&path, &script.prefix) {
+            Ok(mut world) => {
+                world.set_channels(channels);
+                Some(Box::new(world) as Box<dyn JsWorld>)
+            }
+            Err(why) => {
+                eprintln!("{why}");
+                None
+            }
+        }
+    })
+}
+
 /// The page's Froglet script, when it has one: Ok(None) without; Err when it has one the host cannot name a library
 /// for (no `src`, a name that is no C identifier, several).
 pub fn script_of(document: &str) -> Result<Option<Script>, String> {
@@ -1758,11 +1830,30 @@ impl FrogletWorld {
         if transport == Transport::Drop {
             return;
         }
+        // `post`: to the page around this page's iframe, as the web's `parent.postMessage` to the page's own origin;
+        // a page in no iframe (the host answers nothing) sends to the host's default.
+        let posted = transport == Transport::Post
+            && crate::scripts::host_op("frame.up", &format!("/\n{}", frame_message("send", &channel, &payload))).is_some();
         if let Transport::Fetch(url) = &transport {
             let queued = self.channels.as_ref().map(|c| c.fetch(url, &channel, &payload));
             if let Some(Err(why)) = queued {
                 self.console("error", &why);
             }
+        } else if let Transport::Frame(id) = &transport {
+            // `frame:<id>`: to the page of this page's iframe of that id, of this page's origin, as the web's
+            // `contentWindow.postMessage` (kept for it until its page starts).
+            let element = self
+                .by_html_id
+                .get(id.as_str())
+                .copied()
+                .filter(|e| self.nodes.get(e).is_some_and(|n| n.tag.as_deref() == Some("iframe")));
+            let taken = element.and_then(|e| {
+                crate::scripts::host_op("frame.post", &format!("{e}\n/\n{}", frame_message("message", &channel, &payload)))
+            });
+            if taken.as_deref() != Some("1") {
+                self.console("error", &format!("froglet: no iframe '{id}' of this page's origin took the message on {channel}"));
+            }
+        } else if posted {
         } else if crate::electron::active() {
             let message = format!("{{\"t\":\"send\",\"ch\":{},\"a\":[{}]}}", json::quote(&channel), json::quote(&payload));
             crate::electron::send_from_page(&message);
@@ -1799,6 +1890,24 @@ impl FrogletWorld {
             }
         }
         Ok(())
+    }
+
+    /// A message posted to this page by another page, as the frames carry them (`frame_message`): from the page of one
+    /// of its iframes (`__lily_frame_message`: the iframe element's id, the page's origin, the message), what that page
+    /// sent by `post`; from the page around this page's iframe (`__lily_message`: its origin, the message), what it sent
+    /// by `frame:<id>`. Its channel and payload go to the logic's `message`. Any other `__lily_message` (the host's)
+    /// goes there on the channel `message`, as before; any other frame message is not the logic's.
+    fn posted(&mut self, name: &str, arg: &str) -> Result<(), String> {
+        let framed = if name == "__lily_frame_message" {
+            arg.split_once('\n').and_then(|(_, rest)| rest.split_once('\n')).and_then(|(_, m)| read_frame_message("send", m))
+        } else {
+            arg.split_once('\n').and_then(|(_, m)| read_frame_message("message", m))
+        };
+        match framed {
+            Some((channel, payload)) => self.message(&channel, &payload),
+            None if name == "__lily_message" => self.message("message", arg),
+            None => Ok(()),
+        }
     }
 
     fn message(&mut self, channel: &str, payload: &str) -> Result<(), String> {
@@ -1930,7 +2039,10 @@ impl JsWorld for FrogletWorld {
                 self.collect();
                 started.map(|_| String::new())
             }
-            "__lily_event" | "__lily_viewport" | "__lily_scrolled" | "__lily_pump" | "__lily_message" | "__lily_plugin" if self.dom.is_some() => {
+            "__lily_event" | "__lily_viewport" | "__lily_scrolled" | "__lily_pump" | "__lily_message" | "__lily_frame_message"
+            | "__lily_plugin"
+                if self.dom.is_some() =>
+            {
                 let out = match name {
                     "__lily_event" => self.dom_event(arg),
                     "__lily_scrolled" => {
@@ -1939,7 +2051,7 @@ impl JsWorld for FrogletWorld {
                     }
                     "__lily_viewport" => self.resized(arg).map(|_| String::new()),
                     "__lily_pump" => self.pump(arg.trim().parse().unwrap_or(f64::NAN)),
-                    "__lily_message" => self.message("message", arg).map(|_| String::new()),
+                    "__lily_message" | "__lily_frame_message" => self.posted(name, arg).map(|_| String::new()),
                     _ => self.plugin(arg).map(|_| String::new()),
                 };
                 self.collect();
@@ -1964,7 +2076,7 @@ impl JsWorld for FrogletWorld {
             }
             "__lily_next" => Ok(self.next()),
             "__lily_pump" => self.pump(arg.trim().parse().unwrap_or(f64::NAN)),
-            "__lily_message" => self.message("message", arg).map(|_| String::new()),
+            "__lily_message" | "__lily_frame_message" => self.posted(name, arg).map(|_| String::new()),
             "__lily_plugin" => self.plugin(arg).map(|_| String::new()),
             _ => Ok(String::new()),
         }

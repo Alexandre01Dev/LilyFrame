@@ -566,6 +566,9 @@ pub struct View {
     pub frame_site: Option<crate::frames::FrameSite>,
     /// What runs the scripts of the page's iframes (a JS world each): set by the host; None, they do not run.
     pub worlds: Option<crate::frames::Worlds>,
+    /// What runs the Froglet logic of the page's iframes' pages: set by the host when the user granted it; None, it
+    /// does not run.
+    pub froglet_worlds: Option<crate::frames::FrogletWorlds>,
     /// The MathML assembly glyphs the page and its frames share (security audit R1), and this page's key in it (0: its
     /// page was not compiled here).
     pub math_budget: std::rc::Rc<lilyframe_compiler::compiler::MathBudget>,
@@ -1089,6 +1092,7 @@ impl View {
             sticky_offsets: HashMap::new(),
             frame_site: None,
             worlds: None,
+            froglet_worlds: None,
             math_budget: lilyframe_compiler::compiler::MathBudget::new(),
             math_budget_key: 0,
             iframes: HashMap::new(),

@@ -6,7 +6,9 @@
 //!
 //! | Transport | Natively |
 //! |---|---|
-//! | `console` (the default), `post`, `ws:<url>`, anything else | the host's default: an unbound-electron app's main process, else the standard output (`froglet: message …`) |
+//! | `console` (the default), `ws:<url>`, anything else | the host's default: an unbound-electron app's main process, else the standard output (`froglet: message …`) |
+//! | `post` | to the page around the page's iframe (`{froglet:"send",channel,payload}`, as the web's `parent.postMessage`), whose `message` gets it; the host's default for a page in no iframe |
+//! | `frame:<id>` | to the page of the page's `<iframe id="<id>">` (`{froglet:"message",channel,payload}`, as the web's `contentWindow.postMessage`), whose `message` gets it; what that page sends by `post` comes back to this page's `message` |
 //! | `none` | dropped |
 //! | `fetch:<url>` | an HTTP `POST <url>` of `{"channel","payload"}`; the answer, `{"channel","payload"}` or `[[channel, payload]…]`, goes to the page's `message` |
 //!
@@ -148,11 +150,23 @@ pub fn header_value(token: &str) -> bool {
     !token.is_empty() && token.len() <= 512 && token.bytes().all(|b| (0x21..0x7f).contains(&b))
 }
 
+/// Whether `id` may name an iframe in a `frame:` transport: 1 to 64 letters, digits, `_` or `-` (as the web build
+/// checks it).
+pub fn is_frame_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// What a channel's sends become.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transport {
-    /// The host's default (`console`, and those it has not natively: `post`, `ws:`).
+    /// The host's default (`console`, and the one it has not natively: `ws:`).
     Default,
+    /// To the page around this page's iframe (`post`, the web's `parent.postMessage`); the host's default for a page
+    /// that is in no iframe.
+    Post,
+    /// To the page of this page's iframe whose `id` is this (`frame:<id>`, the web's `iframe.contentWindow
+    /// .postMessage`): what that page sends by `post` comes back to this page's `message`.
+    Frame(String),
     /// Dropped (`none`).
     Drop,
     /// Posted (`fetch:<url>`): the URL, the key of its transport.
@@ -239,6 +253,19 @@ impl Channels {
             match spec {
                 "" | "console" => Transport::Default,
                 "none" => Transport::Drop,
+                "post" => Transport::Post,
+                _ if spec.starts_with("frame:") => {
+                    let id = &spec["frame:".len()..];
+                    if is_frame_id(id) {
+                        Transport::Frame(id.to_string())
+                    } else {
+                        notes.push(format!(
+                            "froglet: '{}' names no iframe (an id of 1 to 64 letters, digits, _ or -); its messages go to the standard output",
+                            printable(spec)
+                        ));
+                        Transport::Default
+                    }
+                }
                 _ => match spec.strip_prefix("fetch:") {
                     Some(url) => match parse_endpoint(url) {
                         Ok(endpoint) => {
@@ -683,12 +710,12 @@ mod tests {
         let (c, notes) = Channels::resolve(&page, None, None);
         assert_eq!(c.transport("api"), &Transport::Default, "a relative URL natively: the host's default");
         assert!(notes.iter().any(|n| n.contains("not absolute")), "{notes:?}");
-        assert!(notes.iter().any(|n| n.contains("'post'")), "{notes:?}");
+        assert!(!notes.iter().any(|n| n.contains("'post'")), "post is the host's natively too: {notes:?}");
         let url = "http://127.0.0.1:1/t/api/message";
         let (c, _) = Channels::resolve(&page, Some(&format!("fetch:{url}")), None);
         assert_eq!(c.transport("api"), &Transport::Fetch(url.into()), "the host's channel in place of the page's");
         assert_eq!(c.transport("anything"), &Transport::Fetch(url.into()));
-        assert_eq!(c.transport("POND"), &Transport::Default, "a route, by its name in lower case");
+        assert_eq!(c.transport("POND"), &Transport::Post, "a route, by its name in lower case");
         assert_eq!(c.transport("quiet"), &Transport::Drop);
         assert_eq!(c.transport("log"), &Transport::Default);
         let (c, notes) = Channels::resolve(&PageChannels::default(), Some("fetch:http://example.com/x"), None);
@@ -696,6 +723,15 @@ mod tests {
         assert_eq!(notes.len(), 1);
         let (c, notes) = Channels::resolve(&PageChannels::default(), None, None);
         assert_eq!((c.transport("x"), notes.len()), (&Transport::Default, 0), "console by default");
+        let framed = PageChannels {
+            channel: None,
+            routes: vec![("tadpole".into(), "frame:vue".into()), ("bad".into(), "frame:<b>".into())],
+            token_header: None,
+        };
+        let (c, notes) = Channels::resolve(&framed, None, None);
+        assert_eq!(c.transport("Tadpole"), &Transport::Frame("vue".into()));
+        assert_eq!(c.transport("bad"), &Transport::Default, "an id that is no iframe's");
+        assert!(notes.iter().any(|n| n.contains("names no iframe")), "{notes:?}");
     }
 
     #[test]

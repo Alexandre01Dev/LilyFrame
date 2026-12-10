@@ -202,6 +202,30 @@ export fun listen(module: String, receive: fun(HostMessage): Void) {
     bridge.listen(hub, module, receive);
 }
 
+/// A module that is a page of its own, in an iframe of this page: what the host sends it goes on `channel`, which
+/// the page's script routes `frame:<the iframe's id>`, as lily.app.bridge's hostWire writes it (the same text on the
+/// web and natively).
+export fun listenFrame(module: String, channel: String) {
+    bridge.listen(hub, module, fun(message: HostMessage): Void {
+        dom.send(channel, bridge.hostWire(message));
+    });
+}
+
+/// What a module page sent back on its channel (bridge.moduleWire): its RequestOverlay goes through the stack. False
+/// for a module the app does not carry or a message that is not of the wire.
+export fun heardFrame(module: String, payload: String): Bool {
+    ModuleMessage? message = bridge.moduleWire(payload);
+    if (message == null) {
+        return false;
+    }
+    for (p in plugins()) {
+        if (p.id == module) {
+            return request(p, message);
+        }
+    }
+    return false;
+}
+
 /// The last message the host sent, and to whom, for its log: "theme → demo.graphe".
 export fun lastSent(): String {
     return hub.last[0];

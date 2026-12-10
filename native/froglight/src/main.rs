@@ -2281,6 +2281,12 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         view.worlds = Some(std::rc::Rc::new(move || {
             js::JsBridge::in_port_hub(&frame_caps, hub).map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
         }));
+        // An iframe's page whose logic is Froglet runs it natively, from its own site's library, only on the same grant as
+        // the window's page (`froglet-native`): it talks to the page around it by `post`, which hears it on the channel
+        // it routes `frame:<the iframe's id>` (lilyframe-host's froglet_fetch.rs), as the web build's pages do.
+        if grants.froglet_native {
+            view.froglet_worlds = Some(lilyframe_host::froglet::frame_worlds());
+        }
     }
     // An Electron window's WebContentsViews' pages (lilyframe-host's view_pages.rs): each a page of its own drawn over
     // the window's at its view's bounds, as the main process lays them out, with its own link to it; its world made as

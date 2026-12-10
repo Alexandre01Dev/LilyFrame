@@ -6,6 +6,7 @@
 /// front of it may not see. Records and enums only, so that it builds for the web as for the VM.
 
 import lily.app.overlays.{Stack, AppError, openWindow};
+include std.json as json;
 
 /// What the host tells a module.
 export enum HostMessage {
@@ -142,4 +143,42 @@ export fun moduleMessage(name: String, first: String, second: String): ModuleMes
         return ModuleMessage.RequestOverlay(first, second);
     }
     return null;
+}
+
+/// A host message as it travels to a module that is a page of its own, in an iframe of the host's page (a Froglet
+/// page: the host routes the module's channel `frame:<the iframe's id>`, the module answers by `post`), the same text
+/// on the web and natively (LilyFrame's FrogLight): `{"lily":1,"type":"theme","value":"dark"}`.
+export fun hostWire(message: HostMessage): String {
+    String value = match (message) {
+        HostMessage.Theme(v) => v,
+        HostMessage.Locale(v) => v,
+        HostMessage.Select(v) => v,
+        HostMessage.Open(v) => v,
+        HostMessage.Focus(v) => v
+    };
+    return "{\"lily\":1,\"type\":" + json.quote(hostMessageName(message)) + ",\"value\":" + json.quote(value) + "}";
+}
+
+/// A module's message from the wire, `{"lily":1,"type":"selection-changed","value":"n3"}` (a `request-overlay` with
+/// its `"section"` too), as `moduleMessage` reads it; null when it is not JSON, not of this wire, or of no known type.
+export fun moduleWire(payload: String): ModuleMessage? {
+    Json? read = json.tryParse(payload);
+    if (read == null) {
+        return null;
+    }
+    Json wire = read;
+    Json? lily = wire.get("lily");
+    Json? kind = wire.get("type");
+    if (!wire.isObject || lily == null || lily.int != 1 || kind == null || !kind.isString) {
+        return null;
+    }
+    return moduleMessage(kind.text, textOf(wire.get("value")), textOf(wire.get("section")));
+}
+
+/// A member's text when it is a string, else "".
+fun textOf(value: Json?): String {
+    if (value == null || !value.isString) {
+        return "";
+    }
+    return value.text;
 }

@@ -268,6 +268,19 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
         "\n/// A module hears what the host sends it and what it broadcasts.\n" +
         "export fun listen(module: String, receive: fun(HostMessage): Void) {\n" +
         "    bridge.listen(hub, module, receive);\n}\n" +
+        "\n/// A module that is a page of its own, in an iframe of this page: what the host sends it goes on `channel`, which\n" +
+        "/// the page's script routes `frame:<the iframe's id>`, as lily.app.bridge's hostWire writes it (the same text on the\n" +
+        "/// web and natively).\n" +
+        "export fun listenFrame(module: String, channel: String) {\n" +
+        "    bridge.listen(hub, module, fun(message: HostMessage): Void {\n" +
+        "        dom.send(channel, bridge.hostWire(message));\n    });\n}\n" +
+        "\n/// What a module page sent back on its channel (bridge.moduleWire): its RequestOverlay goes through the stack. False\n" +
+        "/// for a module the app does not carry or a message that is not of the wire.\n" +
+        "export fun heardFrame(module: String, payload: String): Bool {\n" +
+        "    ModuleMessage? message = bridge.moduleWire(payload);\n" +
+        "    if (message == null) {\n        return false;\n    }\n" +
+        "    for (p in plugins()) {\n        if (p.id == module) {\n            return request(p, message);\n        }\n    }\n" +
+        "    return false;\n}\n" +
         "\n/// The last message the host sent, and to whom, for its log: \"theme → demo.graphe\".\n" +
         "export fun lastSent(): String {\n" +
         "    return hub.last[0];\n}\n";

@@ -20,6 +20,11 @@ use crate::view::{Host, View};
 /// their scripts do not run), given by the host (FrogLight loads the bridge).
 pub type Worlds = Rc<dyn Fn() -> Option<Box<dyn JsWorld>>>;
 
+/// What runs the Froglet logic of an iframe's page (`<script type="application/froglet">`, froglet.rs): its world,
+/// from the page's DOM and its site's folder (None: it does not run), given by the host only when the user granted
+/// native Froglet logic (FrogLight's `froglet-native`): `froglet::frame_worlds`.
+pub type FrogletWorlds = Rc<dyn Fn(&crate::scripts::Dom, &str) -> Option<Box<dyn JsWorld>>>;
+
 /// An iframe's page's scripts, running in their world.
 struct FrameScripts {
     world: Box<dyn JsWorld>,
@@ -513,10 +518,15 @@ impl View {
                 view.doc.fonts.share_loaded(&self.doc.fonts);
                 view.frame_site = Some(FrameSite { root: live.root().to_string(), directory: live.directory().to_string() });
                 view.worlds = self.worlds.clone();
+                view.froglet_worlds = self.froglet_worlds.clone();
                 (view.math_budget, view.math_budget_key) = budget;
                 f.error = None;
-                let world = match (&opened.dom, &self.worlds) {
-                    (Some(dom), Some(worlds)) if f.iframe.scripts && dom.has_scripts() => worlds(),
+                // (A page whose logic is Froglet runs it, natively, in a world of its own when the host gives one, and
+                // never in a JS world: as the window's page.)
+                let froglet = opened.dom.as_ref().is_some_and(|d| d.document.contains(crate::froglet::SCRIPT_TYPE));
+                let world = match (&opened.dom, &self.worlds, &self.froglet_worlds) {
+                    (Some(dom), _, Some(make)) if f.iframe.scripts && froglet && f.web.is_none() => make(dom, live.root()),
+                    (Some(dom), Some(worlds), _) if f.iframe.scripts && !froglet && dom.has_scripts() => worlds(),
                     _ => None,
                 };
                 if let (Some(mut world), Some(dom)) = (world, opened.dom.as_ref()) {
