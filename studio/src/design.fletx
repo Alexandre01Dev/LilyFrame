@@ -14,7 +14,7 @@ import catalogue.{Skill};
 import skills.{visibles, famillesDe, nomSkill, nomFamille, appliquesDe, estApplique, skillDe};
 import bibliotheque.{appliquesPage, basculerSkill, montrerCote};
 import icones.{trait};
-import executer.{badgeRechargement, lireProjet, ecrireProjet, lanceurConnecte, executionEnCours, executionEnPause, etatExecution, lieuPause, lanceurPresent, lancerDepuisDesign,
+import executer.{alertesDeLApp, largeurDeLApp, badgeRechargement, lireProjet, ecrireProjet, lanceurConnecte, executionEnCours, executionEnPause, etatExecution, lieuPause, lanceurPresent, lancerDepuisDesign,
     arreterExecution, relancerExecution, pauseOuContinuer, pasSuivant, outilsBas};
 
 store {
@@ -82,6 +82,8 @@ store {
     /// L'ordre des quatre indicateurs dans leur mise en page auto, et les éléments sortis en position libre.
     ordreKpis: List<Int> = [0, 1, 2, 3]
     libres: List<String> = []
+    /// Les éléments dont les retouches sortent plus de la moitié hors de leur cadre.
+    horsCadre: List<String> = []
 }
 
 // ---- La planche, façon Figma : déplacement et zoom hors du store (rien n'est reconstruit pendant un geste). ----
@@ -642,6 +644,7 @@ fun arreterCanevas() {
     arreterExecution();
     setLance(false);
     setCadreLance("");
+    setTimeout(fun() { verifierCadre(); }, 600);
 }
 
 fun choisirOutil(o: String) {
@@ -822,7 +825,9 @@ fun zone(id: String, dedans: Node): Node {
     }
     Bool la = estChoisi(id) && !lance();
     Bool seul = la && calque() == id && selectionVue().length == 1;
-    return <div class={d.zone(sel: la, locked: verrou(id))} data-calque={id} id={"zone-" + id} style={styleZone(id)}
+    String alerte = alerteDe(id);
+    return <div class={d.zone(sel: la, locked: verrou(id), warn: alerte != "")} data-calque={id} id={"zone-" + id} style={styleZone(id)}
+        data-alerte={alerte}
         onPointerDown={fun(e: Event) { saisirZone(id, e); }}
         onClick={fun(e: Event) { e.stopPropagation(); }}>
         {dedans}
@@ -1220,8 +1225,12 @@ fun cadre(fid: String, nom: String, x: Int, y: Int, l: Int, h: Int, dedans: Node
     </div>;
 }
 
-/// À droite de l'étiquette : l'état du cadre lancé, rien sur les autres pendant l'exécution, sinon « ▶ Lancer ».
+/// À droite de l'étiquette : l'état du cadre lancé, rien sur les autres pendant l'exécution, sinon « ▶ Lancer »
+/// (et l'alerte quand des retouches sortent des éléments de la vue de l'app).
 fun apresEtiquette(fid: String, tourne: Bool): Node {
+    if (!tourne && !lance() && fid == cadreEdite() && alertesVues().length > 0) {
+        return <span class={d.frameAfter}>{boutonLancer(fid)}{puceAlerte()}</span>;
+    }
     if (tourne) {
         return <span class={d.runPill(pause: executionEnPause())} id="cadre-etat"><i class={d.runDot}></i>{etatExecution()}</span>;
     }
@@ -1553,7 +1562,9 @@ fun styleZone(id: String): Map<String, String> {
 
 /// La boîte du calque choisi dans son cadre, en px du monde (hors rotation : largeur et hauteur de mise en page).
 fun mesurerPlusTard() {
-    setTimeout(fun() { mesurerCalque(); }, 40);
+    setTimeout(fun() { mesurerCalque(); verifierCadre(); }, 40);
+    // Une retouche peut glisser (transition) : on revérifie une fois posée.
+    setTimeout(fun() { verifierCadre(); }, 450);
 }
 
 fun mesurerCalque() {
@@ -3072,4 +3083,82 @@ fun taillePoignee(): Map<String, String> {
 fun poignee(dir: String): Node {
     return <i class={d.handle(nw: dir == "nw", n: dir == "n", ne: dir == "ne", e: dir == "e", se: dir == "se", s: dir == "s", sw: dir == "sw", w: dir == "w")}
         id={"poignee-" + dir} data-poignee="1" style={taillePoignee()} onPointerDown={fun(e: Event) { saisirPoignee(dir, e); }}></i>;
+}
+
+// ---- L'alerte : un élément que ses retouches sortent de la vue de l'app (mesurée dans l'app lancée), ou de son
+// cadre sur le canevas. On le voit avant F5 : contour ambre en tirets, et une puce sur l'étiquette du cadre. ----
+
+/// "hors" (l'élément sort de la vue), "coupe" (il en dépasse), ou "".
+fun alerteDe(id: String): String {
+    if (masque(id)) {
+        return "";
+    }
+    for (a in alertesDeLApp()) {
+        if (a == id + ":hors") {
+            return "hors";
+        }
+        if (a == id + ":coupe") {
+            return "coupe";
+        }
+    }
+    if (contient(horsCadre(), id)) {
+        return "cadre";
+    }
+    return "";
+}
+
+fun alertesVues(): List<String> {
+    List<String> v = [];
+    for (id in tousCalques()) {
+        if (alerteDe(id) != "") {
+            v.add(id);
+        }
+    }
+    return v;
+}
+
+fun puceAlerte(): Node {
+    List<String> ids = alertesVues();
+    String noms = "";
+    for (id in ids) {
+        String quoi = alerteDe(id);
+        String pourquoi = if (quoi == "hors") dt("outOfApp") else (if (quoi == "coupe") dt("clippedInApp") else dt("outOfFrame"));
+        noms = noms + (if (noms == "") "" else "\n") + nomCalque(id) + " : " + pourquoi;
+    }
+    Int vw = largeurDeLApp();
+    String titre = noms + (if (vw > 0) "\n\n" + dt("appWidth") + " " + str(vw) + " px" else "");
+    String texte = if (ids.length == 1) nomCalque(ids[0]) + " · " + dt("outShort") else str(ids.length) + " " + dt("outMany");
+    return <button type="button" class={d.outChip} id="alerte-app" title={titre} aria-label={titre}
+        onClick={fun(e: Event) { e.stopPropagation(); setSelection(ids); setCalque(ids[0]); mesurerPlusTard(); }}
+        onPointerDown={fun(e: Event) { e.stopPropagation(); }}>
+        {iconeChip("alerte")}{texte}
+    </button>;
+}
+
+/// Sur le canevas : les éléments dont plus de la moitié sort de leur cadre (mesuré après chaque retouche).
+fun verifierCadre() {
+    if (lance() || !prendreOrigine()) {
+        return;
+    }
+    List<String> v = [];
+    for (id in tousCalques()) {
+        List<Float> b = boiteDe(id);
+        if (b.length == 4 && !masque(id)) {
+            Float l = min(b[0] + b[2], origL) - max(b[0], 0.0);
+            Float h = min(b[1] + b[3], origH) - max(b[1], 0.0);
+            Float dedans = max(l, 0.0) * max(h, 0.0);
+            if (b[2] * b[3] > 0.0 && dedans < b[2] * b[3] * 0.5) {
+                v.add(id);
+            }
+        }
+    }
+    Bool change = v.length != horsCadre().length;
+    for (id in v) {
+        if (!contient(horsCadre(), id)) {
+            change = true;
+        }
+    }
+    if (change) {
+        setHorsCadre(v);
+    }
 }
