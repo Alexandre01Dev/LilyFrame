@@ -1,7 +1,7 @@
 import lily.app.access.{access, nobody, role, everyone};
 import lily.app.overlays.{Stack, OverlayDef, OverlayKind, AppError, newStack, overlay, section, declare, signIn, depth, isFine};
 import lily.app.bridge.{PluginInfo, ModuleMessage, HostMessage, Hub, newHub, listen, deliver, request, moduleMessage,
-    moduleMessageName, hostMessageName};
+    moduleMessageName, hostMessageName, hostWire, moduleWire};
 
 fun info(): PluginInfo {
     List<String> none = [];
@@ -67,5 +67,30 @@ fun testNames() {
     }
     if (hostMessageName(HostMessage.Locale("fr")) != "locale") {
         panic("host names");
+    }
+}
+
+/// What travels to and from a module that is a page of its own (an iframe), the same text on the web and natively.
+fun testTheWireToAModulePage() {
+    String theme = hostWire(HostMessage.Theme("dark"));
+    if (theme != "{\"lily\":1,\"type\":\"theme\",\"value\":\"dark\"}") {
+        panic("theme: " + theme);
+    }
+    String select = hostWire(HostMessage.Select("a\"b"));
+    if (select != "{\"lily\":1,\"type\":\"select\",\"value\":\"a\\\"b\"}") {
+        panic("select: " + select);
+    }
+    ModuleMessage? picked = moduleWire("{\"lily\":1,\"type\":\"selection-changed\",\"value\":\"n3\"}");
+    if (picked == null || moduleMessageName(picked) != "selection-changed") {
+        panic("selection-changed");
+    }
+    ModuleMessage? window = moduleWire("{\"lily\":1,\"type\":\"request-overlay\",\"value\":\"Parametres\",\"section\":\"Compte\"}");
+    if (window == null || moduleMessageName(window) != "request-overlay") {
+        panic("request-overlay");
+    }
+    if (moduleWire("not json") != null || moduleWire("{\"lily\":2,\"type\":\"run-status\"}") != null ||
+        moduleWire("{\"lily\":1,\"type\":\"nope\"}") != null || moduleWire("[1]") != null ||
+        moduleWire("{\"lily\":1,\"type\":3}") != null) {
+        panic("a message of no known type, or not of this wire");
     }
 }

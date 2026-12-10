@@ -35,6 +35,9 @@ fun testModel() {
     has(model, "export fun answerAsk(value: Bool)");
     has(model, "allOf(role(\"admin\"), check(rule0, \"owns(project)\"))");
     has(model, "return owns(a, a.subject);");
+    has(model, "export fun listenFrame(module: String, channel: String)");
+    has(model, "dom.send(channel, bridge.hostWire(message));");
+    has(model, "export fun heardFrame(module: String, payload: String): Bool");
 }
 
 fun testView() {
