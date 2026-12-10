@@ -16,7 +16,7 @@ pub const PAINT: &[&str] = &[
     "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-repeat", "background-origin", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
@@ -906,6 +906,74 @@ impl Compilation {
                     if c.clip_path.is_none() {
                         not_drawn.insert(property.to_string());
                     }
+                }
+            }
+            "corner-shape" | "corner-top-left-shape" | "corner-top-right-shape" | "corner-bottom-right-shape"
+            | "corner-bottom-left-shape" | "corner-start-start-shape" | "corner-start-end-shape" | "corner-end-start-shape"
+            | "corner-end-end-shape" => {
+                // CSS Borders 4 §6: the shape of a corner its border-radius rounds (a superellipse's parameter K). Its
+                // logical longhands as in horizontal-tb, left to right.
+                let index = match property {
+                    "corner-top-left-shape" | "corner-start-start-shape" => Some(0),
+                    "corner-top-right-shape" | "corner-start-end-shape" => Some(1),
+                    "corner-bottom-right-shape" | "corner-end-end-shape" => Some(2),
+                    "corner-bottom-left-shape" | "corner-end-start-shape" => Some(3),
+                    _ => None,
+                };
+                let shapes = if inherit {
+                    Some(parent.corner_shape)
+                } else if wide {
+                    Some([1.0; 4])
+                } else {
+                    match index {
+                        Some(_) => crate::clip_path::corner_shape_parameter(value).map(|k| [k; 4]),
+                        None => crate::clip_path::corner_shapes(value),
+                    }
+                };
+                match (shapes, index) {
+                    (Some(k), Some(i)) => c.corner_shape[i] = k[i],
+                    (Some(k), None) => c.corner_shape = k,
+                    (None, _) => self.invalid(property, value),
+                }
+            }
+            "border-shape" => {
+                // CSS Borders 4 §7: one basic shape is the element's outline (its background fills it, its border strokes
+                // its path); two are an outer and an inner one, the border filled between them. What it holds is clipped
+                // to the outer shape (`clip_path::BorderShape`). Drawn as a layer through the shape, a stacking context
+                // as a clip-path's (the spec makes none).
+                use crate::computed::context::CLIP_PATH;
+                if inherit {
+                    c.border_shape = parent.border_shape.clone();
+                } else if wide || value == "none" {
+                    c.border_shape = None;
+                } else {
+                    let at = c.clone();
+                    let resolved = resolve_math(&crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at)));
+                    use crate::clip_path::{shape_box, BorderShape, ClipPath};
+                    let shapes = crate::clip_path::split_shapes(&resolved);
+                    c.border_shape = match shapes.as_slice() {
+                        [(one, b)] => ClipPath::parse(one, None).map(|shape| BorderShape {
+                            shape,
+                            boxes: [b.unwrap_or(shape_box::HALF_BORDER), shape_box::PADDING],
+                            ..Default::default()
+                        }),
+                        [(outer, a), (inner, b)] => ClipPath::parse(outer, None).zip(ClipPath::parse(inner, None)).map(|(shape, inner)| BorderShape {
+                            shape,
+                            inner: Some(inner),
+                            boxes: [a.unwrap_or(shape_box::BORDER), b.unwrap_or(shape_box::PADDING)],
+                            ..Default::default()
+                        }),
+                        _ => None,
+                    }
+                    .map(std::rc::Rc::new);
+                    if c.border_shape.is_none() {
+                        not_drawn.insert(property.to_string());
+                    }
+                }
+                if c.border_shape.is_some() {
+                    c.context_reasons |= CLIP_PATH;
+                } else if c.clip_path.is_none() {
+                    c.context_reasons &= !CLIP_PATH;
                 }
             }
             "columns" | "column-count" | "column-width" | "column-fill" | "column-span" | "column-rule" | "column-rule-width"

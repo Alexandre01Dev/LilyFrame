@@ -138,6 +138,11 @@ pub mod prop {
     /// (BACKGROUND_CLIP): `background: linear-gradient(...) padding-box, linear-gradient(...) border-box`, a gradient
     /// border. Skipped by older readers (every layer then from its padding box, clipped as the bottom one).
     pub const BACKGROUND_BOXES: u16 = 59;
+    /// An element's border-shape (`clip_path::BorderShape`): its border's width (f32) and colour (RGBA, u32), its two
+    /// shapes' boxes (two bytes), its four border widths (f32, top first), a byte (1: an inner shape follows, as a u32
+    /// length and the shape as CLIP_PATH lays one out), then the shape as CLIP_PATH lays one out. Skipped by older
+    /// readers (drawn as a box). 59 is BACKGROUND_BOXES.
+    pub const BORDER_SHAPE: u16 = 60;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -407,6 +412,26 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     // box (a radius of percentage -1 is closest-side, -2 farthest-side), then for a path its SVG data in UTF-8 to the end.
     if let Some(clip) = n.clip_path.as_deref() {
         add(prop::CLIP_PATH, &|b| write_clip_path(b, clip));
+    }
+    // BORDER_SHAPE (60): its stroke's width and colour, then its shape as CLIP_PATH's.
+    if let Some(shape) = n.border_shape.as_deref() {
+        add(prop::BORDER_SHAPE, &|b| {
+            b.f32(shape.width as f32);
+            b.u32(shape.rgba);
+            b.u8(shape.boxes[0]);
+            b.u8(shape.boxes[1]);
+            for w in shape.borders {
+                b.f32(w as f32);
+            }
+            b.u8(shape.inner.is_some() as u8);
+            if let Some(inner) = &shape.inner {
+                let mut body = Writer::default();
+                write_clip_path(&mut body, inner);
+                b.u32(body.bytes.len() as u32);
+                b.bytes.extend_from_slice(&body.bytes);
+            }
+            write_clip_path(b, &shape.shape);
+        });
     }
     // Its filter's colour functions (FILTER, 37): its layer's colour matrix, red's row, green's, blue's (weights of red,
     // green and blue, then the offset), twelve floats; its opacity() is in its group opacity.

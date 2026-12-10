@@ -330,6 +330,9 @@ pub struct Node {
     /// Its clip-path shape (CLIP_PATH): drawn, with all it holds, as one picture through the shape's coverage in its
     /// border box; a stacking context (the C# `LilyNode.ClipPath`).
     pub clip_path: Option<Box<lilyframe_compiler::clip_path::ClipPath>>,
+    /// Its border-shape (BORDER_SHAPE, CSS Borders 4 §7): drawn, with all it holds, as one picture through the shape and
+    /// its stroke (unless a clip-path's shape cuts it), its border the shape's stroke; a stacking context.
+    pub border_shape: Option<Box<lilyframe_compiler::clip_path::BorderShape>>,
     /// Its backdrop-filter (BACKDROP): what is under its border box, filtered, the first thing in its layer; a stacking
     /// context (the C# `LilyNode.Backdrop`).
     pub backdrop: Option<Box<lilyframe_compiler::node::Backdrop>>,
@@ -887,16 +890,17 @@ impl Node {
             prop::FILTER_STEPS => self.filter = Some(filter_steps(&mut r)?),
             prop::MASK => self.mask = Some(Box::new(image(&mut r)?)),
             prop::CLIP_PATH => {
-                use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH};
+                use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH, SHAPE};
                 let (kind, even_odd, count) = (r.u8()?, r.u8()? == 1, r.u16()? as usize);
                 let mut values = Vec::with_capacity(count);
                 for _ in 0..count {
                     values.push(ClipLength::new(f64::from(r.f32()?), f64::from(r.f32()?)));
                 }
-                // A path's data: the rest of the record.
-                let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
+                // A path's data, or shape()'s commands: the rest of the record.
+                let path = (kind == PATH || kind == SHAPE).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
                 self.clip_path = Some(Box::new(ClipPath { kind, even_odd, values, path }));
             }
+            prop::BORDER_SHAPE => self.border_shape = Some(Box::new(border_shape_of(bytes)?)),
             prop::BACKDROP => {
                 let opacity = f64::from(r.f32()?);
                 let filter = filter_steps(&mut r)?;
@@ -1152,6 +1156,7 @@ impl Node {
             prop::BACKGROUND => self.background = from.background.clone(),
             prop::MASK => self.mask = from.mask.clone(),
             prop::CLIP_PATH => self.clip_path = from.clip_path.clone(),
+            prop::BORDER_SHAPE => self.border_shape = from.border_shape.clone(),
             prop::BACKDROP => self.backdrop = from.backdrop.clone(),
             prop::BLEND => self.blend = from.blend,
             prop::SCROLLBAR => self.scrollbar = from.scrollbar.clone(),
@@ -1256,6 +1261,7 @@ impl Node {
         check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
         check(prop::BACKGROUND_BOXES, self.background_boxes == other.background_boxes);
         check(prop::CLIP_PATH, self.clip_path == other.clip_path);
+        check(prop::BORDER_SHAPE, self.border_shape == other.border_shape);
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
         check(prop::SCROLLBAR, self.scrollbar == other.scrollbar);
@@ -1269,7 +1275,12 @@ impl Node {
     /// Whether it is drawn as one picture (its group opacity, its filter, its clip-path, its backdrop-filter or its blend
     /// mode): a stacking context (the C# `LilyNode.IsLayer`).
     pub fn is_layer(&self) -> bool {
-        self.group_opacity.is_some() || self.filter.is_some() || self.clip_path.is_some() || self.backdrop.is_some() || self.blend != 0
+        self.group_opacity.is_some()
+            || self.filter.is_some()
+            || self.clip_path.is_some()
+            || self.border_shape.is_some()
+            || self.backdrop.is_some()
+            || self.blend != 0
     }
 
     pub fn is_clickable(&self) -> bool {
@@ -1936,6 +1947,7 @@ impl Page {
             let filter_layer = current.filter.is_some() != value.filter.is_some()
                 || current.group_opacity.is_some() != value.group_opacity.is_some()
                 || current.clip_path.is_some() != value.clip_path.is_some()
+                || current.border_shape.is_some() != value.border_shape.is_some()
                 || current.backdrop.is_some() != value.backdrop.is_some()
                 || current.blend != value.blend
                 || current.z_index != value.z_index
@@ -2034,6 +2046,50 @@ impl Page {
             last = child;
         }
         last
+    }
+}
+
+#[cfg(test)]
+mod border_shape_record_tests {
+    use super::Node;
+    use lilyframe_compiler::clip_path::{BorderShape, ClipLength, ClipPath, ROUND_POLYGON};
+    use lilyframe_compiler::node::{Node as CompiledNode, Tree};
+    use lilyframe_compiler::ui::UiStyle;
+
+    #[test]
+    fn a_border_shape_record_reads_as_written_and_makes_a_layer() {
+        let values = vec![ClipLength::new(16.0, 0.0), ClipLength::new(0.0, 0.0), ClipLength::new(22.5, 0.0), ClipLength::new(0.0, 100.0), ClipLength::new(0.0, 0.0), ClipLength::new(0.0, 100.0), ClipLength::new(0.0, 100.0)];
+        let inner = ClipPath { kind: ROUND_POLYGON, even_odd: true, values: values.clone(), path: None };
+        let shape = BorderShape { shape: ClipPath { kind: ROUND_POLYGON, even_odd: false, values, path: None }, inner: Some(inner), boxes: [1, 2], borders: [2.0, 3.0, 4.0, 5.0], width: 2.0, rgba: 0x3B5B_DBFF };
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.border_shape = Some(Box::new(shape.clone()));
+        let id = tree.add_node(node);
+        let index = std::collections::HashMap::from([(id, 0)]);
+        let bytes = lilyframe_compiler::record::record(&tree, id, &index);
+        let read = Node::from_record(&bytes).expect("the record reads");
+        assert_eq!(read.border_shape.as_deref(), Some(&shape));
+        assert!(read.is_layer());
+    }
+
+    #[test]
+    fn a_shape_clip_path_and_corner_shapes_read_with_their_commands() {
+        let clip = ClipPath::parse("shape(from 0 0, line to 100% 0, arc by 0 30% of 15% cw, close)", None).expect("shape()");
+        let corners = lilyframe_compiler::clip_path::corner_shape_path(
+            [ClipLength::new(20.0, 0.0); 4],
+            [ClipLength::new(20.0, 0.0); 4],
+            [0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY],
+        );
+        let shape = BorderShape { shape: corners, inner: Some(clip.clone()), boxes: [1, 2], width: 4.0, ..Default::default() };
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.clip_path = Some(Box::new(clip.clone()));
+        node.border_shape = Some(Box::new(shape.clone()));
+        let id = tree.add_node(node);
+        let index = std::collections::HashMap::from([(id, 0)]);
+        let read = Node::from_record(&lilyframe_compiler::record::record(&tree, id, &index)).expect("the record reads");
+        assert_eq!(read.clip_path.as_deref(), Some(&clip));
+        assert_eq!(read.border_shape.as_deref(), Some(&shape));
     }
 }
 
@@ -2236,4 +2292,40 @@ mod animation_record_tests {
         let (animations, opacity) = super::animations(&old, 12).or_else(|| super::animations(&old, 11)).or_else(|| super::animations(&old, 10)).expect("format 10 reads");
         assert_eq!((animations, opacity), (vec![a], None));
     }
+}
+
+/// A clip-path's body (CLIP_PATH's layout: kind, fill rule, lengths, a path's data to the end of `bytes`).
+fn clip_body(bytes: &[u8]) -> Option<lilyframe_compiler::clip_path::ClipPath> {
+    use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH, SHAPE};
+    let f32_at = |at: usize| bytes.get(at..at + 4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (kind, even_odd) = (*bytes.first()?, *bytes.get(1)? == 1);
+    let count = u16::from_le_bytes([*bytes.get(2)?, *bytes.get(3)?]) as usize;
+    let mut values = Vec::with_capacity(count.min(4096));
+    for k in 0..count {
+        let at = 4 + 8 * k;
+        values.push(ClipLength::new(f64::from(f32_at(at)?), f64::from(f32_at(at + 4)?)));
+    }
+    let path = (kind == PATH || kind == SHAPE).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
+    Some(ClipPath { kind, even_odd, values, path })
+}
+
+/// BORDER_SHAPE's body (`lilyframe_compiler::record::prop::BORDER_SHAPE`).
+fn border_shape_of(bytes: &[u8]) -> Option<lilyframe_compiler::clip_path::BorderShape> {
+    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let f32_at = |at: usize| u32_at(at).map(f32::from_bits);
+    let (width, rgba) = (f64::from(f32_at(0)?), u32_at(4)?);
+    let boxes = [*bytes.get(8)?, *bytes.get(9)?];
+    let borders = [f64::from(f32_at(10)?), f64::from(f32_at(14)?), f64::from(f32_at(18)?), f64::from(f32_at(22)?)];
+    if !width.is_finite() || borders.iter().any(|b| !b.is_finite()) || boxes.iter().any(|&b| b > 3) {
+        return None;
+    }
+    let (inner, outer_at) = if *bytes.get(26)? == 1 {
+        let length = u32_at(27)? as usize;
+        let end = 31usize.checked_add(length)?;
+        (Some(clip_body(bytes.get(31..end)?)?), end)
+    } else {
+        (None, 27)
+    };
+    let shape = clip_body(bytes.get(outer_at..)?)?;
+    Some(lilyframe_compiler::clip_path::BorderShape { shape, inner, boxes, borders, width, rgba })
 }

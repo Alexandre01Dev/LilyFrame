@@ -866,10 +866,12 @@ impl Compilation {
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
-            if o.filter != f.filter || o.background_clip != f.background_clip || o.clip_path != f.clip_path || o.backdrop != f.backdrop || o.blend != f.blend {
+            if o.filter != f.filter || o.background_clip != f.background_clip || o.clip_path != f.clip_path || o.border_shape != f.border_shape || o.backdrop != f.backdrop || o.blend != f.blend {
                 let (filter, clip, clip_path, backdrop, blend) = (f.filter.clone(), f.background_clip, f.clip_path.clone(), f.backdrop.clone(), f.blend);
+                let border_shape = f.border_shape.clone();
                 let o = &mut self.tree[old];
                 (o.filter, o.background_clip, o.clip_path, o.backdrop, o.blend) = (filter, clip, clip_path, backdrop, blend);
+                o.border_shape = border_shape;
                 changed = true;
             }
             // Its own bars (a state colouring or hiding them: `.list:hover { scrollbar-color: ... }`), drawn at once.

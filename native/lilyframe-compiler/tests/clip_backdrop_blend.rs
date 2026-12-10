@@ -72,7 +72,7 @@ fn a_path_keeps_its_commands_case() {
 
 #[test]
 fn what_is_not_a_basic_shape_is_not_drawn() {
-    for value in ["url(#squircle)", "shape(from 0% 0%, line to 100% 0%)", "polygon(0 0, 10px 10px)", "circle(-5px)", "inset(1px 2px 3px 4px 5px)", "sparkle(1)"] {
+    for value in ["url(#squircle)", "shape(line to 100% 0%)", "polygon(0 0, 10px 10px)", "circle(-5px)", "inset(1px 2px 3px 4px 5px)", "sparkle(1)"] {
         assert!(ClipPath::parse(value, None).is_none(), "{value}");
     }
 }
