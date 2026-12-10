@@ -994,9 +994,12 @@ fun pidsOf(list: List<s.Described>): List<Int> {
 }
 
 /// Every process running now, through std.system, as sample.flet's records (the list of trees reads them too).
-export fun processesNow(): List<s.Process> {
+export fun processesNow(): List<s.Process> { return processesOf(system.processes()); }
+
+/// The system's table as the model takes it (processesNow's, and the table std.system read `later`).
+export fun processesOf(table: List<system.Process>): List<s.Process> {
     const processes: List<s.Process> = [];
-    for (p in system.processes()) {
+    for (p in table) {
         var command = p.command;
         // (Windows' rows, told by their executable's path: said as ps says a command, as scalpel-proc.cjs did, for
         // the roles, labels and trees read from commands.)

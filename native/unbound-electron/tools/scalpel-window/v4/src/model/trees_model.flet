@@ -14,6 +14,7 @@
 /// so `electron` lists the bundles known to be Electron's, and an app is also Electron's when one of its helpers says
 /// so on its command line: Electron starts its renderers with `--app-path=<...>/app.asar`, which no Chromium app (Edge,
 /// WebView2, a CEF host such as Steam's) does. VS Code is told by its command line.
+include std.json as json;
 import model.sample.{Process};
 include i18n.i18n as i18n;
 
@@ -38,6 +39,9 @@ export record TreeInfo {
 /// processes asked, what of it is the GPU's, and on Windows its private working set (what of it is in RAM now), in
 /// bytes.
 export record Memory { pid: Int, footprint: Int, gpu: Int?, resident: Int? }
+
+/// std.system's answer to `memory` (asked `later`) as the model's figures: the same fields.
+export fun decodeMemory(text: String): List<Memory> { return json.decode<List<Memory>>(text); }
 
 /// The trees' memory as the model keeps it (v1's `state.memory`): each process's footprint and the GPU's part of it in
 /// the GPU processes read, in bytes by pid, when it came (`at`, ms since 1970) and when the GPU's parts were all read

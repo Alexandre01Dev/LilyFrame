@@ -14,6 +14,7 @@ include model.tiles as tl;
 include i18n.i18n as i18n;
 include model.hardware as hw;
 import model.model.{Effect, Input, Model, Slot};
+import std.system.{Process};
 import model.hardware.{Counters, Machine, MachineInfo, Reading};
 import model.sample.{Sample};
 import model.tiles.{Rect};
@@ -122,18 +123,32 @@ fun drain() {
 fun perform(e: Effect) {
     try {
         if (e.kind == "list") {
-            const noElectron: List<String> = [];
-            const found = sl.processesNow();
-            const read = nowMs();
-            var rates = tm.cpuRates(found, listCpu, 0);
-            if (listAt > 0) { rates = tm.cpuRates(found, listCpu, read - listAt); }
-            listCpu = tm.cpuTimes(found);
-            listAt = read;
-            dispatch(e.pane, md.treesInput(tm.withCpu(tm.findTrees(found, system.pid(), noElectron), rates)));
+            // The table read on the host's thread: the window is drawn meanwhile, the pane says it is loading.
+            const pane = e.pane;
+            system.processesLater(fun(table: List<Process>?, why: String): Void {
+                if (table == null) {
+                    dispatch(pane, md.errorInput("list", why));
+                } else {
+                    const read: List<Process> = table;
+                    listed(pane, read);
+                }
+            });
         } else if (e.kind == "memory") {
-            var memory: List<Memory> = [];
-            for (x in system.memory(e.pids, e.gpu)) { memory.add(Memory(pid: x.pid, footprint: x.footprint, gpu: x.gpu, resident: x.resident)); }
-            dispatch(e.pane, md.memoryInput(memory));
+            // Read on the host's thread too (the GPU's counters are slow to open); its JSON is the model's Memory's.
+            const pane = e.pane;
+            var pids = "";
+            for (pid in e.pids) {
+                if (pids != "") { pids = pids + ","; }
+                pids = pids + "${pid}";
+            }
+            var gpu = "";
+            for (pid in e.gpu) {
+                if (gpu != "") { gpu = gpu + ","; }
+                gpu = gpu + "${pid}";
+            }
+            system.later("memory", pids + ";" + gpu, fun(ok: Bool, text: String): Void {
+                if (ok) { dispatch(pane, md.memoryInput(tm.decodeMemory(text))); } else { dispatch(pane, md.errorInput("memory", text)); }
+            });
         } else if (e.kind == "sample") {
             const sample = withHardware(e.pid, sl.collect(e.pid, null, e.except, null));
             dispatch(e.pane, md.sampleInput(e.slot, e.pid, sample, nowMs()));
@@ -146,6 +161,18 @@ fun perform(e: Effect) {
     } catch (error: Error) {
         dispatch(e.pane, md.errorInput(e.kind, error.message));
     }
+}
+
+/// The running trees from the system's table, given to the pane that listed them.
+fun listed(pane: Int, table: List<Process>) {
+    const noElectron: List<String> = [];
+    const found = sl.processesOf(table);
+    const read = nowMs();
+    var rates = tm.cpuRates(found, listCpu, 0);
+    if (listAt > 0) { rates = tm.cpuRates(found, listCpu, read - listAt); }
+    listCpu = tm.cpuTimes(found);
+    listAt = read;
+    dispatch(pane, md.treesInput(tm.withCpu(tm.findTrees(found, system.pid(), noElectron), rates)));
 }
 
 /// A tree's sample with what its processes took of the machine since the tree's sample before (sampling.flet's
@@ -362,6 +389,8 @@ export fun drive(view: fun(Int, View, Tree?): Void, tiles: fun(Tiles): Void, lan
     drawTiles = tiles;
     drawLang = lang;
     drawTheme = theme;
+    // The host's answers to what std.system reads `later` (the list of processes).
+    onMessage(system.settle);
     var language = "en";
     var shown = "auto";
     const clock = system.clock();
