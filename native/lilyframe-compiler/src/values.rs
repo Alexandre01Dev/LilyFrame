@@ -21,6 +21,17 @@ pub fn logical_to_physical_in(property: &str, writing_mode: &str, direction: &st
         return named.to_string();
     }
     let side = |horizontal: &str| vertical_side(horizontal, writing_mode);
+    if property == "overflow-inline" || property == "overflow-block" {
+        return if named == "overflow-x" { "overflow-y" } else { "overflow-x" }.to_string();
+    }
+    // A corner (border-<v>-<h>-radius, corner-<v>-<h>-shape): both its sides turned, written vertical side first.
+    for (prefix, suffix) in [("border-", "-radius"), ("corner-", "-shape")] {
+        if let Some((a, b)) = named.strip_prefix(prefix).and_then(|m| m.strip_suffix(suffix)).and_then(|m| m.split_once('-')) {
+            let (a, b) = (side(a), side(b));
+            let (v, h) = if a == "top" || a == "bottom" { (a, b) } else { (b, a) };
+            return format!("{prefix}{v}-{h}{suffix}");
+        }
+    }
     if property.contains("inline-size") || property.contains("block-size") {
         return named.replace("width", "\u{1}").replace("height", "width").replace('\u{1}', "height");
     }
@@ -59,6 +70,14 @@ pub fn logical_to_physical(property: &str) -> &str {
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
         "border-end-end-radius" => "border-bottom-right-radius",
+        // corner-shape's logical longhands (CSS Borders 4 §6.3), as the radii's.
+        "corner-start-start-shape" => "corner-top-left-shape",
+        "corner-start-end-shape" => "corner-top-right-shape",
+        "corner-end-start-shape" => "corner-bottom-left-shape",
+        "corner-end-end-shape" => "corner-bottom-right-shape",
+        // Logical overflow (CSS Overflow 4 §2.2).
+        "overflow-inline" => "overflow-x",
+        "overflow-block" => "overflow-y",
         // Chromium's alias of the decoration shorthand.
         "-webkit-text-decoration" => "text-decoration",
         // Chromium's aliases of transforms, animations and transitions.

@@ -200,7 +200,7 @@ impl Compilation {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
         };
         let animations = match &before_finish {
-            Some(before) => self.animations_of(before, parent, is_root, &tag, animated_opacity, &mut paint),
+            Some(before) => self.animations_of(element, before, parent, is_root, &tag, animated_opacity, &mut paint),
             None => None,
         };
         // Where its lines go (a container's text-align places the lines it lays out), and its last one.
@@ -2197,8 +2197,10 @@ impl Compilation {
     /// values there, each computed as the element is with the keyframe's declarations applied over it (the element's own
     /// values where a keyframe, or the implicit first and last, names none). What keyframes animate that is not run yet
     /// is reported in `not_drawn`.
+    #[allow(clippy::too_many_arguments)]
     fn animations_of(
         &mut self,
+        element: ElementId,
         before: &Computed,
         parent: &Computed,
         is_root: bool,
@@ -2208,6 +2210,7 @@ impl Compilation {
     ) -> Option<Vec<crate::motion::Animation>> {
         use crate::motion::{field, Animation, Easing, Keyframe};
         let lists = before.motion.as_ref()?.animations.clone()?;
+        let dependents = self.var_dependents.get(&element).cloned().unwrap_or_default();
         let mut result: Option<Vec<Animation>> = None;
         for (i, name) in lists.names.iter().enumerate() {
             if name == "none" {
@@ -2218,7 +2221,12 @@ impl Compilation {
             if timing.duration <= 0.0 {
                 continue;
             }
-            let by_offset = keyframes_by_offset(&rules);
+            let mut by_offset = keyframes_by_offset(&rules);
+            // Keyframes of registered custom properties alone: each interval sampled, as their values interpolate
+            // (`registered_frames`).
+            if let Some(sampled) = self.registered_frames(&by_offset, before, &timing.easing) {
+                by_offset = sampled;
+            }
             let mut fields = field::NONE;
             // The lengths its keyframes move, in the order of their kinds (a SortedSet in the C#).
             let mut lengths: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
@@ -2231,7 +2239,7 @@ impl Compilation {
                 let easing = keyframe_easing(declarations, timing.easing.clone(), not_drawn);
                 let declarations: Vec<&crate::css_parser::Declaration> =
                     declarations.iter().filter(|d| d.property != "animation-timing-function").collect();
-                this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, fields, lengths)
+                this.keyframe_of(before, parent, is_root, tag, own_opacity, offset, &declarations, easing, fields, lengths, &dependents)
             };
             let mut frames: Vec<Keyframe> = Vec::new();
             for (offset, declarations) in &by_offset {
@@ -2269,6 +2277,88 @@ impl Compilation {
         result
     }
 
+    /// The keyframes of an animation that moves registered custom properties of an interpolating syntax alone, each
+    /// interval cut in `REGISTERED_STEPS` keyframes of their interpolated values (eased as the interval is, linear
+    /// between them): what reads them then follows them, though it is no linear function of them (a colour mixed, an
+    /// angle's sine). None for any other animation (its keyframes as they are).
+    fn registered_frames(
+        &mut self,
+        by_offset: &[(f64, Vec<crate::css_parser::Declaration>)],
+        before: &Computed,
+        easing: &crate::motion::Easing,
+    ) -> Option<Vec<(f64, Vec<crate::css_parser::Declaration>)>> {
+        const REGISTERED_STEPS: usize = 16;
+        use crate::css_parser::Declaration;
+        let mut names: Vec<String> = Vec::new();
+        for (_, ds) in by_offset {
+            for d in ds.iter().filter(|d| d.property != "animation-timing-function") {
+                let r = self.cascade.registered.get(&d.property)?;
+                if !d.property.starts_with("--") || !r.syntax.interpolates() {
+                    return None;
+                }
+                if !names.contains(&d.property) {
+                    names.push(d.property.clone());
+                }
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        // Each property's keyframes: its values where a keyframe gives it, the element's own at 0 and 1 where none does;
+        // each with the easing of the interval it starts.
+        let mut tracks: Vec<(String, Vec<(f64, String, crate::motion::Easing)>)> = Vec::new();
+        for name in &names {
+            let r = self.cascade.registered.get(name).cloned()?;
+            let own = before.custom.get(name).map(str::to_string).or_else(|| r.initial.clone())?;
+            let mut keys: Vec<(f64, String, crate::motion::Easing)> = Vec::new();
+            for (offset, ds) in by_offset {
+                let Some(d) = ds.iter().rev().find(|d| &d.property == name) else { continue };
+                let resolved = crate::values::resolve_math(&self.resolve_units(d.value.trim(), before.font_size, self.root_font_size, before));
+                let value = r.syntax.compute(&resolved)?;
+                let e = ds
+                    .iter()
+                    .rev()
+                    .find(|d| d.property == "animation-timing-function")
+                    .and_then(|d| crate::motion::Easing::parse(d.value.trim()))
+                    .unwrap_or_else(|| easing.clone());
+                keys.push((*offset, value, e));
+            }
+            if keys.first().is_none_or(|k| k.0 > 0.0) {
+                keys.insert(0, (0.0, own.clone(), easing.clone()));
+            }
+            if keys.last().is_none_or(|k| k.0 < 1.0) {
+                keys.push((1.0, own, easing.clone()));
+            }
+            tracks.push((name.clone(), keys));
+        }
+        let mut offsets: Vec<f64> = tracks.iter().flat_map(|t| t.1.iter().map(|k| k.0)).collect();
+        offsets.sort_by(f64::total_cmp);
+        offsets.dedup();
+        let mut out = Vec::new();
+        for (i, &a) in offsets.iter().enumerate() {
+            let b = offsets.get(i + 1).copied();
+            let steps = if b.is_some() { REGISTERED_STEPS } else { 1 };
+            for step in 0..steps {
+                let at = b.map_or(a, |b| a + (b - a) * step as f64 / steps as f64);
+                let mut ds = vec![Declaration { property: "animation-timing-function".into(), value: "linear".into(), important: false }];
+                for (name, keys) in &tracks {
+                    let r = self.cascade.registered.get(name).cloned()?;
+                    let j = keys.iter().rposition(|k| k.0 <= at).unwrap_or(0);
+                    let value = match keys.get(j + 1) {
+                        Some(next) if next.0 > keys[j].0 => {
+                            let t = keys[j].2.at((at - keys[j].0) / (next.0 - keys[j].0));
+                            crate::registered::interpolate(&r.syntax, &keys[j].1, &next.1, t)?
+                        }
+                        _ => keys[j].1.clone(),
+                    };
+                    ds.push(Declaration { property: name.clone(), value, important: false });
+                }
+                out.push((at, ds));
+            }
+        }
+        Some(out)
+    }
+
     /// A keyframe of an element's animation, a CSS one's or a script's: the element's values (`before`, its computed
     /// values) with the keyframe's declarations applied over them, finished as the element is built; the fields and the
     /// lengths the declarations name are added to `fields` and `lengths`.
@@ -2285,12 +2375,36 @@ impl Compilation {
         easing: crate::motion::Easing,
         fields: &mut u32,
         lengths: &mut std::collections::BTreeSet<u8>,
+        dependents: &[crate::css_parser::Declaration],
     ) -> crate::motion::Keyframe {
         use crate::motion::{fields_of, Keyframe};
         let mut k = before.clone();
         let (mut ignored, mut unseen) = (HashSet::new(), HashSet::new());
+        // Registered custom properties (CSS Properties and Values API 1 §6.2): their values in the keyframe, and the
+        // element's declarations that read them applied again, so that what they move is interpolated.
+        let mut moved: Vec<String> = Vec::new();
+        let mut own: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
+        for d in declarations.iter().filter(|d| d.property.starts_with("--")) {
+            let Some(r) = self.cascade.registered.get(&d.property).cloned() else { continue };
+            if !r.syntax.interpolates() {
+                continue;
+            }
+            let resolved = crate::values::resolve_math(&self.resolve_units(d.value.trim(), k.font_size, self.root_font_size, &k));
+            if let Some(v) = r.syntax.compute(&resolved) {
+                own.insert(d.property.clone(), Some(v));
+                moved.push(d.property.clone());
+            }
+        }
+        if !moved.is_empty() {
+            k.custom = self.custom_layer(&k.custom, own);
+            for d in dependents.iter().filter(|d| moved.iter().any(|m| d.value.contains(m.as_str()))) {
+                *fields |= fields_of(&d.property);
+                lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());
+                self.apply(&mut k, parent, d, &mut ignored, &mut unseen, is_root);
+            }
+        }
         let mut opacity = false;
-        for d in declarations {
+        for d in declarations.iter().filter(|d| !d.property.starts_with("--")) {
             *fields |= fields_of(&d.property);
             lengths.extend(crate::motion::lengths_of(&d.property).iter().copied());
             opacity |= d.property == "opacity";
@@ -2430,16 +2544,16 @@ impl Compilation {
                     continue;
                 }
                 let refs: Vec<&crate::css_parser::Declaration> = declarations.iter().collect();
-                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut fields, &mut lengths);
+                let frame = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), k.offset, &refs, k.easing.clone(), &mut fields, &mut lengths, &[]);
                 frames.push(frame);
             }
             // The neutral keyframes: the element's own values (Blink's synthetic keyframes, eased linearly).
             if frames.first().is_none_or(|f| f.offset > 0.0) {
-                let first = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 0.0, &[], Easing::linear(), &mut fields, &mut lengths);
+                let first = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 0.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
                 frames.insert(0, first);
             }
             if frames.last().is_none_or(|f| f.offset < 1.0) {
-                let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths);
+                let last = self.keyframe_of(&before, &parent, is_root, &tag, Some(own_opacity), 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
                 frames.push(last);
             }
             if fields == field::NONE {

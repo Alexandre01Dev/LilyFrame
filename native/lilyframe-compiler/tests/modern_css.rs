@@ -305,3 +305,67 @@ fn small_large_and_dynamic_viewport_units_are_of_their_viewports() {
     assert_eq!(size("m"), (px(40.0), px(80.0)));
     assert_eq!(size("i"), (px(40.0), px(60.0)));
 }
+
+#[test]
+fn registered_custom_properties_inherit_compute_and_fall_back_as_registered() {
+    let p = page(
+        "@property --size { syntax: '<length>'; inherits: false; initial-value: 10px; }         @property --gap { syntax: '<length>'; inherits: true; initial-value: 3px; }         @property --tint { syntax: '<color>'; inherits: true; initial-value: red; }         @property --bad { syntax: '<length>'; inherits: false; }         .outer { --size: 50px; --gap: 2em; font-size: 10px; }         .inner { font-size: 20px; width: var(--size); height: var(--gap); }         .invalid { --size: blue; --gap: blue; width: var(--size); height: var(--gap); }         .root-initial { width: var(--gap); background-color: var(--tint); }         .unregistered-bad { --bad: 7px; width: var(--bad, 1px); }",
+        "<div class=outer><div id=inner class=inner></div><div id=invalid class=invalid></div></div>         <div id=r class=root-initial></div><div id=u class=unregistered-bad></div>",
+    );
+    // --size does not inherit: the inner element gets its initial 10px. --gap inherits as computed: 2em of the outer
+    // element's 10px font is 20px, not the inner's 40px.
+    assert_eq!(node(&p, "inner").style.width, px(10.0));
+    assert_eq!(node(&p, "inner").style.height, px(20.0));
+    // Not of their syntax: --size its initial value, --gap its parent's.
+    assert_eq!(node(&p, "invalid").style.width, px(10.0));
+    assert_eq!(node(&p, "invalid").style.height, px(20.0));
+    // Nothing declares them: the initial values.
+    assert_eq!(node(&p, "r").style.width, px(3.0));
+    assert_eq!(node(&p, "r").style.rgba, 0xFF00_00FF);
+    // An @property without initial-value for a typed syntax is invalid: --bad is an ordinary custom property.
+    assert_eq!(node(&p, "u").style.width, px(7.0));
+}
+
+#[test]
+fn an_animated_registered_property_moves_what_reads_it() {
+    let p = page(
+        "@property --c { syntax: '<color>'; inherits: false; initial-value: black; }         @property --any { syntax: '*'; inherits: false; }         @keyframes tint { to { --c: rgb(200, 100, 0); } }         @keyframes plain { to { --any: red; } }         #a { width: 10px; height: 10px; --c: rgb(0, 0, 0); background-color: var(--c); animation: tint 1s linear; }         #b { width: 10px; height: 10px; background-color: var(--any, blue); animation: plain 1s; }",
+        "<div id=a></div><div id=b></div>",
+    );
+    let a = node(&p, "a").motion.as_ref().and_then(|m| m.animations.as_ref()).expect("an animation of --c");
+    let frames = &a[0].frames;
+    assert_eq!(frames.len(), 17, "each interval sampled");
+    assert_eq!(frames[0].rgba, 0x0000_00FF);
+    assert_eq!(frames[8].offset, 0.5);
+    assert_eq!(frames[8].rgba, 0x6432_00FF);
+    assert_eq!(frames[16].rgba, 0xC864_00FF);
+    // The universal syntax does not interpolate: nothing it moves is run.
+    assert!(node(&p, "b").motion.as_ref().and_then(|m| m.animations.as_ref()).is_none());
+}
+
+#[test]
+fn logical_properties_follow_the_writing_mode_and_the_direction() {
+    let p = page(
+        "div { width: 50px; height: 50px; border: 0 solid; }         #v { writing-mode: vertical-rl; margin-inline-start: 1px; padding-block-start: 2px; inline-size: 30px;              border-start-start-radius: 3px; border-start-end-radius: 4px; overflow-block: hidden; }         #r { margin-inline: 5px 6px; border-start-start-radius: 7px; float: inline-start; }         #lr { writing-mode: vertical-lr; border-end-end-radius: 8px; padding-block-end: 9px; }         #k { writing-mode: vertical-rl; border-radius: 20px; corner-start-start-shape: bevel; }         #kr { border-radius: 20px; corner-start-end-shape: scoop; }",
+        "<div id=v></div><div dir=rtl><div id=r></div><div id=kr></div></div><div id=lr></div><div id=k></div>",
+    );
+    let v = &node(&p, "v").style;
+    // vertical-rl: the inline start is the top, the block start the right, the inline size the height.
+    assert_eq!((v.margin.top, v.padding.right, v.height), (px(1.0), px(2.0), px(30.0)));
+    assert_eq!((v.radii.top_right, v.radii.bottom_right), (3.0, 4.0));
+    let r = &node(&p, "r").style;
+    // Right to left (dir=rtl): the inline start is the right.
+    assert_eq!((r.margin.right, r.margin.left), (px(5.0), px(6.0)));
+    assert_eq!(r.radii.top_right, 7.0);
+    assert_eq!(r.float, UiFloat::Right);
+    let lr = &node(&p, "lr").style;
+    // vertical-lr: the block end is the right, the inline end the bottom.
+    assert_eq!(lr.radii.bottom_right, 8.0);
+    assert_eq!(lr.padding.right, px(9.0));
+    // corner-shape's logical longhands turn as the radii do: start-start is the top right in vertical-rl.
+    let k = node(&p, "k").border_shape.as_deref().expect("a bevelled corner");
+    assert_eq!(k.shape.values[8..12].iter().map(|l| l.px).collect::<Vec<_>>(), vec![1.0, 0.0, 1.0, 1.0]);
+    let kr = node(&p, "kr").border_shape.as_deref().expect("a scooped corner");
+    // start-end in right to left is the top left.
+    assert_eq!(kr.shape.values[8], ClipLength::new(-1.0, 0.0));
+}

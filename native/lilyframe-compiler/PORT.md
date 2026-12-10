@@ -90,6 +90,26 @@ i, b, min and max. Limits: no host sets the small and large viewports yet (a des
 they are equal); the canvas's own colours (the root's background when none is given, form controls) do not follow
 color-scheme.
 
+Then: @property (CSS Properties and Values API 1; `registered.rs`, `Rule::Property`): syntax (the universal one,
+<length>, <number>, <integer>, <percentage>, <length-percentage>, <angle>, <time>, <color>, <custom-ident>, keywords,
+`|`, `+`, `#`; <image>, <url>, <string>, <transform-*>, <resolution> taken as written), inherits, initial-value
+(computationally independent); an invalid rule is dropped. A registered property's value is computed at its element
+(lengths in px at its font, angles in deg, colours rgb()), invalid at computed-value time when not of its syntax (its
+parent's value where it inherits, else its initial one); one that does not inherit starts from its initial value on
+each element. An animation moves one of an interpolating syntax (a single length, number, integer, percentage, angle,
+time or colour) by applying again the element's declarations that read it at each keyframe; keyframes of such
+properties alone are sampled 16 times an interval, so what reads them follows them. Limits: transitions of
+registered properties do not run; the universal syntax and lists do not animate (no discrete flip); a registration
+by script (CSS.registerProperty) is not read; what the host cannot interpolate (a gradient's angle, a background
+image) does not move.
+
+Then: logical properties (CSS Logical 1) already mapped through the writing mode and the direction
+(`values::logical_to_physical_in`); now a corner's two sides both turn in a vertical writing mode
+(border-start-end-radius in vertical-rl is the bottom right, not a name the core does not know), corner-shape's
+logical longhands are mapped as the radii are, and overflow-inline and overflow-block are overflow-x and -y (swapped
+in a vertical mode). Limit: the core lays text out horizontally whatever the writing mode (the box's sides follow it,
+its lines do not).
+
 ## Written: a state's cursor on the texts under its element, Rust only (no ABI change)
 
 A text leaf carries its element's cursor (`build.rs`), and the host asks the core for the cursor at the pointer, which

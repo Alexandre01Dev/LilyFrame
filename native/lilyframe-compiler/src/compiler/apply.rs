@@ -98,12 +98,29 @@ impl Compilation {
         for d in list.iter().filter(|d| d.property.starts_with("--")) {
             let value = d.value.trim();
             let own = own.get_or_insert_with(BTreeMap::new);
-            let now = match lower_invariant(value).as_str() {
-                "initial" => None,
-                "inherit" | "unset" => parent.custom.get(&d.property).map(str::to_string),
+            let registered = self.cascade.registered.get(&d.property).cloned();
+            let now = match (lower_invariant(value).as_str(), &registered) {
+                ("initial", None) => None,
+                ("inherit" | "unset", None) => parent.custom.get(&d.property).map(str::to_string),
+                // A registered property (CSS Properties and Values API 1 §2): its initial value, or its parent's when it
+                // inherits; its value computed once the element's font is (`registered_values`).
+                ("initial", Some(r)) => r.initial.clone(),
+                ("inherit", Some(_)) => parent.custom.get(&d.property).map(str::to_string),
+                ("unset", Some(r)) => if r.inherits { parent.custom.get(&d.property).map(str::to_string) } else { r.initial.clone() },
                 _ => Some(value.to_string()),
             };
             own.insert(d.property.clone(), now);
+        }
+        // The registered properties the element does not declare: their initial value where they do not inherit, and at
+        // the root (what every element then inherits).
+        if !self.cascade.registered.is_empty() {
+            let registered: Vec<(String, Rc<crate::registered::Registered>)> =
+                self.cascade.registered.iter().map(|(n, r)| (n.clone(), Rc::clone(r))).collect();
+            for (name, r) in registered {
+                if (!r.inherits || is_root_element || parent.custom.get(&name).is_none()) && !list.iter().any(|d| d.property == name) {
+                    own.get_or_insert_with(BTreeMap::new).insert(name, r.initial.clone());
+                }
+            }
         }
         if let Some(own) = own {
             c.custom = self.custom_layer(&c.custom, own);
@@ -151,6 +168,7 @@ impl Compilation {
         for d in list.iter().filter(|d| d.property == "line-height") {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
+        self.registered_values(c, parent, list, is_root_element);
         for d in list.iter().filter(|d| {
             !d.property.starts_with("--")
                 && !matches!(
@@ -1907,4 +1925,35 @@ pub(crate) fn pick_light_dark(value: &str, dark: bool) -> Option<String> {
         out = format!("{}{}{}", &out[..start], picked.trim(), &out[end + 1..]);
     }
     None
+}
+
+impl Compilation {
+    /// The registered custom properties the element declares, computed (CSS Properties and Values API 1 §2.4): their
+    /// var() substituted, their lengths made pixels at the element's font size, checked against their syntax; one that
+    /// does not match is invalid at computed-value time (its parent's value where it inherits, else its initial one).
+    fn registered_values(&mut self, c: &mut Computed, parent: &Computed, list: &[Declaration], is_root_element: bool) {
+        if self.cascade.registered.is_empty() {
+            return;
+        }
+        let mut computed: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for d in list.iter().filter(|d| d.property.starts_with("--")) {
+            let Some(r) = self.cascade.registered.get(&d.property).cloned() else { continue };
+            if r.syntax.0.is_none() || WIDE_KEYWORDS.contains(&lower_invariant(d.value.trim()).as_str()) {
+                continue;
+            }
+            let Some(value) = c.custom.get(&d.property).map(str::to_string) else { continue };
+            let value = if has_substitution(&value) { self.substitute(&value, &c.custom, 0) } else { Some(value) };
+            let rem = if is_root_element { 16.0 } else { self.root_font_size };
+            let value = value.map(|v| resolve_math(&self.resolve_units(&v, c.font_size, rem, c)));
+            let now = match value.and_then(|v| r.syntax.compute(&v)) {
+                Some(v) => Some(v),
+                None if r.inherits => parent.custom.get(&d.property).map(str::to_string).or_else(|| r.initial.clone()),
+                None => r.initial.clone(),
+            };
+            computed.insert(d.property.clone(), now);
+        }
+        if !computed.is_empty() {
+            c.custom = self.custom_layer(&c.custom, computed);
+        }
+    }
 }

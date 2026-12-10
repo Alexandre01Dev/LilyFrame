@@ -317,6 +317,9 @@ pub struct Cascade {
     pub warnings: Vec<String>,
     /// The page's @keyframes by name: their keyframes as style rules (selectors, declarations) whose selectors are offsets.
     pub keyframes: HashMap<String, Vec<(String, Vec<crate::css_parser::Declaration>)>>,
+    /// The custom properties the page's @property rules register (CSS Properties and Values API 1 §3), by name: the
+    /// last valid rule of a name wins.
+    pub registered: HashMap<String, Rc<crate::registered::Registered>>,
     /// The page's @counter-style rules by name, in the order first met (the last of a name wins, in its place), their
     /// descriptors as written (the C# `CounterStyles`).
     pub counter_styles: Vec<(String, Vec<crate::css_parser::Declaration>)>,
@@ -938,6 +941,7 @@ impl Cascade {
             unsupported: HashSet::new(),
             warnings: Vec::new(),
             keyframes: HashMap::new(),
+            registered: HashMap::new(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
         }
@@ -1152,8 +1156,11 @@ impl Cascade {
                     }
                 }
                 Rule::At { name, prelude } if name == "import" => self.import(prelude, origin, layer_name),
-                Rule::At { name, .. } if name == "property" => {
-                    self.note_unsupported("@property (registered custom properties)".into());
+                Rule::Property { name, descriptors } => {
+                    let pairs: Vec<(String, String)> = descriptors.iter().map(|d| (d.property.to_ascii_lowercase(), d.value.clone())).collect();
+                    if let Some((name, registered)) = crate::registered::register(name, &pairs) {
+                        self.registered.insert(name, Rc::new(registered));
+                    }
                 }
                 Rule::At { .. } => {}
                 Rule::FontFace { declarations } => self.font_face(declarations),
@@ -2055,8 +2062,8 @@ impl Cascade {
                 eprintln!("trace: style sheets restyle every element: {what}");
             }
         };
-        if self.font_faces != before.font_faces {
-            why_all("the @font-face fonts changed");
+        if self.font_faces != before.font_faces || self.registered != before.registered {
+            why_all("the @font-face fonts or the @property registrations changed");
             out.all = true;
             return out;
         }
