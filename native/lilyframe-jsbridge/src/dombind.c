@@ -97,6 +97,8 @@ void lfimage_done(void);
  * its pixels as they show into out (1, else 0 and out untouched). */
 uint32_t lfimage_info(const uint8_t *source, size_t length, uint32_t base64, uint32_t *out);
 uint32_t lfimage_decode(const uint8_t *source, size_t length, uint32_t base64, uint8_t *out, size_t out_length);
+uint32_t lfcanvas_fill(uint8_t *px, size_t px_len, uint32_t w, const double *path, size_t path_len, const double *spec, size_t spec_len);
+uint32_t lfcanvas_image(uint8_t *px, size_t px_len, uint32_t w, const uint8_t *src, size_t src_len, uint32_t sw, const double *spec, size_t spec_len);
 uint32_t lfcrypto_output_kind(size_t index);
 
 #define W lilyjs_dom_of(ctx)
@@ -953,6 +955,78 @@ FN(imageDecode)
     return JS_NewBool(ctx, ok != 0);
 }
 
+/* A typed array's own bytes for a canvas's natives (`f64s`: a Float64Array, else a Uint8ClampedArray or Uint8Array):
+ * 0 and its data and byte length, else -1 (another kind of value, or detached). */
+static int canvas_view(JSContext *ctx, JSValueConst v, int f64s, uint8_t **data, size_t *bytes)
+{
+    if (!JS_IsObject(v))
+        return -1;
+#ifndef LILYJS_BELLARD
+    int type = JS_GetTypedArrayType(v);
+    if (f64s ? type != JS_TYPED_ARRAY_FLOAT64 : (type != JS_TYPED_ARRAY_UINT8C && type != JS_TYPED_ARRAY_UINT8))
+        return -1;
+#endif
+    size_t offset = 0, length = 0, per = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, v, &offset, &length, &per);
+    if (JS_IsException(buffer)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return -1;
+    }
+    uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (p == NULL) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return -1;
+    }
+    if (per != (f64s ? 8u : 1u) || offset > size || length > size - offset || ((uintptr_t)(p + offset) % per) != 0)
+        return -1;
+    *data = p + offset;
+    *bytes = length;
+    return 0;
+}
+
+static int canvas_overlap(const uint8_t *a, size_t an, const uint8_t *b, size_t bn)
+{
+    uintptr_t a0 = (uintptr_t)a, b0 = (uintptr_t)b;
+    return an > 0 && bn > 0 && a0 < b0 + bn && b0 < a0 + an;
+}
+
+/*
+ * __dom.canvasFill(px, width, path, spec): a path filled into a canvas's bitmap (src/canvas2d.rs: fill); true when
+ * drawn, false when not (the arrays of the wrong kinds, overlapping, or nothing to draw).
+ */
+FN(canvasFill)
+{
+    (void)this_val;
+    uint8_t *px, *path, *spec;
+    size_t pn, an, sn;
+    uint32_t w = 0;
+    if (argc < 4 || canvas_view(ctx, argv[0], 0, &px, &pn) || JS_ToUint32(ctx, &w, argv[1]) ||
+        canvas_view(ctx, argv[2], 1, &path, &an) || canvas_view(ctx, argv[3], 1, &spec, &sn))
+        return JS_FALSE;
+    if (canvas_overlap(px, pn, path, an) || canvas_overlap(px, pn, spec, sn))
+        return JS_FALSE;
+    return JS_NewBool(ctx, lfcanvas_fill(px, pn, w, (const double *)path, an / 8, (const double *)spec, sn / 8) != 0);
+}
+
+/*
+ * __dom.canvasImage(px, width, src, srcWidth, spec): an image drawn into a canvas's bitmap (src/canvas2d.rs: image);
+ * true when drawn.
+ */
+FN(canvasImage)
+{
+    (void)this_val;
+    uint8_t *px, *src, *spec;
+    size_t pn, rn, sn;
+    uint32_t w = 0, sw = 0;
+    if (argc < 5 || canvas_view(ctx, argv[0], 0, &px, &pn) || JS_ToUint32(ctx, &w, argv[1]) ||
+        canvas_view(ctx, argv[2], 0, &src, &rn) || JS_ToUint32(ctx, &sw, argv[3]) || canvas_view(ctx, argv[4], 1, &spec, &sn))
+        return JS_FALSE;
+    if (canvas_overlap(px, pn, src, rn) || canvas_overlap(px, pn, spec, sn))
+        return JS_FALSE;
+    return JS_NewBool(ctx, lfcanvas_image(px, pn, w, src, rn, sw, (const double *)spec, sn / 8) != 0);
+}
+
 /* __dom.imageRoom(): the bytes the world may still take, which this engine does not tell: -1 (the canvas's cache of
  * decoded images keeps its fixed budget). */
 FN(imageRoom)
@@ -1038,6 +1112,8 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("imageInfo", 1, js_imageInfo),
     JS_CFUNC_DEF("imageDecode", 2, js_imageDecode),
     JS_CFUNC_DEF("imageRoom", 0, js_imageRoom),
+    JS_CFUNC_DEF("canvasFill", 4, js_canvasFill),
+    JS_CFUNC_DEF("canvasImage", 5, js_canvasImage),
 };
 
 /* Puts __dom on the global object (the DOM's script takes it and deletes it). */

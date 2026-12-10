@@ -84,7 +84,119 @@
     return img;
   }
 
-  class CanvasGradient { addColorStop() {} }
+  // A gradient's kind ('linear', 'radial', 'conic'), its numbers as made (x0, y0, x1, y1; x0, y0, r0, x1, y1, r1) and
+  // its stops ([offset, rgba] in the order added: sorted, stably, when it paints). Filled natively (canvas2d.rs); a
+  // conic one paints nothing yet.
+  const gradientSlots = canvasSlots();
+  class CanvasGradient {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    addColorStop(offset, color) {
+      const g = gradientSlots.get(this);
+      if (!g) throw new TypeError('Illegal invocation');
+      const what = "Failed to execute 'addColorStop' on 'CanvasGradient'";
+      if (arguments.length < 2) throw new TypeError(`${what}: 2 arguments required, but only ${arguments.length} present.`);
+      const o = +offset;
+      if (!Number.isFinite(o)) throw new TypeError(`${what}: The provided double value is non-finite.`);
+      if (o < 0 || o > 1) throw fail('IndexSizeError', `${what}: The provided value (${o}) is outside the range (0.0, 1.0).`);
+      g.stops.push([o, canvasColor(String(color))]);
+    }
+  }
+  function newGradient(kind, params) {
+    const g = Object.create(CanvasGradient.prototype);
+    gradientSlots.set(g, { kind, params, stops: [] });
+    return g;
+  }
+  // globalCompositeOperation's values: the number canvas2d.rs takes for those it draws as they are (Op::of), 0
+  // (source-over) for the others, which are kept and read back all the same.
+  const OPS = { __proto__: null, 'source-over': 0, lighter: 1, copy: 2, 'destination-out': 3, multiply: 4, screen: 5,
+    'source-in': 0, 'source-out': 0, 'source-atop': 0, 'destination-over': 0, 'destination-in': 0, 'destination-atop': 0, xor: 0,
+    overlay: 0, darken: 0, lighten: 0, 'color-dodge': 0, 'color-burn': 0, 'hard-light': 0, 'soft-light': 0, difference: 0,
+    exclusion: 0, hue: 0, saturation: 0, color: 0, luminosity: 0 };
+
+  // ---- Paths: the commands a path is made of, recorded as numbers in user space (canvas2d.rs flatten: 0 moveTo, 1
+  // lineTo, 2 closePath, 3 ellipse, 4 quadratic, 5 bezier, 6 arcTo, 7 the transform the points after it go through, 8 the
+  // base a Path2D is filled through, 9 no current subpath). A context's path records its transform when it changes
+  // (each transform method makes a new array); a Path2D's is its own space. Flattened and filled natively. ----
+  const IDENTITY = [1, 0, 0, 1, 0, 0];
+  const newPath = (m) => ({ cmds: [], m: m || null });
+  const multiply = (t, m) => [t[0] * m[0] + t[2] * m[1], t[1] * m[0] + t[3] * m[1], t[0] * m[2] + t[2] * m[3], t[1] * m[2] + t[3] * m[3],
+    t[0] * m[4] + t[2] * m[5] + t[4], t[1] * m[4] + t[3] * m[5] + t[5]];
+  const fin = Number.isFinite;
+  const finiteAll = (...v) => v.every((x) => Number.isFinite(x));
+  // The path's commands from here go through `m`.
+  function pathAt(p, m) {
+    if (p.m !== m) {
+      p.cmds.push(7, m[0], m[1], m[2], m[3], m[4], m[5]);
+      p.m = m;
+    }
+    return p.cmds;
+  }
+  // A rectangle with rounded corners: radii as roundRect takes them (a number, or a list of one to four numbers or
+  // {x, y} points: top-left, top-right, bottom-right, bottom-left, as CSS's border-radius), each corner an elliptic arc.
+  function pathRoundRect(c, x, y, w, h, radii, what) {
+    const list = radii === undefined ? [0] : typeof radii === 'object' && radii !== null && Symbol.iterator in radii ? Array.from(radii) : [radii];
+    if (list.length < 1 || list.length > 4) throw new RangeError(`${what}: ${list.length} radii provided. Between one and four radii are necessary.`);
+    const pt = (v) => (typeof v === 'object' && v !== null ? [+v.x || 0, +v.y || 0] : [+v, +v]);
+    const rs = list.map(pt);
+    if (rs.some(([a, b]) => a < 0 || b < 0)) throw new RangeError(`${what}: Radius value ${rs.find(([a, b]) => a < 0 || b < 0)[0]} is negative.`);
+    const [tl, tr, br, bl] = rs.length === 1 ? [rs[0], rs[0], rs[0], rs[0]] : rs.length === 2 ? [rs[0], rs[1], rs[0], rs[1]]
+      : rs.length === 3 ? [rs[0], rs[1], rs[2], rs[1]] : rs;
+    // (Radii too big for the sides scaled down together, as CSS does.)
+    const aw = Math.abs(w), ah = Math.abs(h);
+    const k = Math.min(1, aw / (tl[0] + tr[0] || 1), aw / (bl[0] + br[0] || 1), ah / (tl[1] + bl[1] || 1), ah / (tr[1] + br[1] || 1));
+    const r = [tl, tr, br, bl].map(([a, b]) => [a * k, b * k]);
+    const sx = w < 0 ? -1 : 1, sy = h < 0 ? -1 : 1;
+    const H = Math.PI / 2;
+    c.push(0, x + sx * r[0][0], y);
+    c.push(3, x + w - sx * r[1][0], y + sy * r[1][1], r[1][0], r[1][1], 0, -H, 0, 0);
+    c.push(3, x + w - sx * r[2][0], y + h - sy * r[2][1], r[2][0], r[2][1], 0, 0, H, 0);
+    c.push(3, x + sx * r[3][0], y + h - sy * r[3][1], r[3][0], r[3][1], 0, H, 2 * H, 0);
+    c.push(3, x + sx * r[0][0], y + sy * r[0][1], r[0][0], r[0][1], 0, 2 * H, 3 * H, 0);
+    c.push(2);
+  }
+  // The methods a context and a Path2D share (CanvasPath), on `pathFor(this)` through `transformFor(this)`.
+  function canvasPathMethods(pathFor, transformFor, what) {
+    const at = (self) => pathAt(pathFor(self), transformFor(self));
+    return {
+      closePath() { pathFor(this).cmds.push(2); },
+      moveTo(x, y) { x = +x; y = +y; if (fin(x) && fin(y)) at(this).push(0, x, y); },
+      lineTo(x, y) { x = +x; y = +y; if (fin(x) && fin(y)) at(this).push(1, x, y); },
+      quadraticCurveTo(cx, cy, x, y) {
+        cx = +cx; cy = +cy; x = +x; y = +y;
+        if (fin(cx) && fin(cy) && fin(x) && fin(y)) at(this).push(4, cx, cy, x, y);
+      },
+      bezierCurveTo(a, b, c, d, x, y) {
+        a = +a; b = +b; c = +c; d = +d; x = +x; y = +y;
+        if (fin(a) && fin(b) && fin(c) && fin(d) && fin(x) && fin(y)) at(this).push(5, a, b, c, d, x, y);
+      },
+      arc(x, y, r, a0, a1, ccw) {
+        x = +x; y = +y; r = +r; a0 = +a0; a1 = +a1;
+        if (!(fin(x) && fin(y) && fin(r) && fin(a0) && fin(a1))) return;
+        if (r < 0) throw fail('IndexSizeError', `Failed to execute 'arc' on '${what}': The radius provided (${r}) is negative.`);
+        at(this).push(3, x, y, r, r, 0, a0, a1, ccw ? 1 : 0);
+      },
+      ellipse(x, y, rx, ry, rot, a0, a1, ccw) {
+        x = +x; y = +y; rx = +rx; ry = +ry; rot = +rot; a0 = +a0; a1 = +a1;
+        if (!(fin(x) && fin(y) && fin(rx) && fin(ry) && fin(rot) && fin(a0) && fin(a1))) return;
+        if (rx < 0 || ry < 0) throw fail('IndexSizeError', `Failed to execute 'ellipse' on '${what}': The ${rx < 0 ? 'major' : 'minor'}-axis radius provided (${rx < 0 ? rx : ry}) is negative.`);
+        at(this).push(3, x, y, rx, ry, rot, a0, a1, ccw ? 1 : 0);
+      },
+      arcTo(x1, y1, x2, y2, r) {
+        x1 = +x1; y1 = +y1; x2 = +x2; y2 = +y2; r = +r;
+        if (!(fin(x1) && fin(y1) && fin(x2) && fin(y2) && fin(r))) return;
+        if (r < 0) throw fail('IndexSizeError', `Failed to execute 'arcTo' on '${what}': The radius provided (${r}) is negative.`);
+        at(this).push(6, x1, y1, x2, y2, r);
+      },
+      rect(x, y, w, h) {
+        x = +x; y = +y; w = +w; h = +h;
+        if (fin(x) && fin(y) && fin(w) && fin(h)) at(this).push(0, x, y, 1, x + w, y, 1, x + w, y + h, 1, x, y + h, 2);
+      },
+      roundRect(x, y, w, h, radii) {
+        x = +x; y = +y; w = +w; h = +h;
+        if (fin(x) && fin(y) && fin(w) && fin(h)) pathRoundRect(at(this), x, y, w, h, radii, `Failed to execute 'roundRect' on '${what}'`);
+      },
+    };
+  }
   // A pattern keeps whether its image may be read back: drawing with one that may not taints the bitmap. And its image:
   // { px, w, h, x, y } (px null when the bridge has no pixels of it: nothing is filled; x, y whether it repeats across,
   // down), a fillStyle that fillRect tiles from the user space's origin (the pattern's own setTransform is ignored).
@@ -92,10 +204,50 @@
   const patternImages = canvasSlots();
   class CanvasPattern { setTransform() {} }
   class TextMetrics {}
+  // A Path2D's subpaths, in its own space (filled through the context's transform). Made from another Path2D: a copy of
+  // its subpaths; from SVG path data: empty for now.
+  const path2DSlots = canvasSlots();
+  const path2DOf = (p) => {
+    const path = path2DSlots.get(p);
+    if (!path) throw new TypeError('Illegal invocation');
+    return path;
+  };
   class Path2D {
-    constructor() {}
-    addPath() {} closePath() {} moveTo() {} lineTo() {} bezierCurveTo() {} quadraticCurveTo() {} arc() {} arcTo() {}
-    ellipse() {} rect() {} roundRect() {}
+    constructor(from) {
+      const other = from !== undefined && from !== null && typeof from === 'object' ? path2DSlots.get(from) : undefined;
+      const path = newPath(IDENTITY);
+      if (other) {
+        path.cmds = other.cmds.slice();
+        path.m = other.m;
+      }
+      path2DSlots.set(this, path);
+    }
+    addPath(other, transform) {
+      const path = path2DOf(this);
+      const add = path2DSlots.get(other);
+      if (!add) throw new TypeError("Failed to execute 'addPath' on 'Path2D': parameter 1 is not of type 'Path2D'.");
+      const t = transform && typeof transform === 'object'
+        ? [transform.a ?? transform.m11 ?? 1, transform.b ?? transform.m12 ?? 0, transform.c ?? transform.m21 ?? 0, transform.d ?? transform.m22 ?? 1, transform.e ?? transform.m41 ?? 0, transform.f ?? transform.m42 ?? 0]
+        : IDENTITY;
+      // (The other's commands through t: its own transforms after t; then this path's own again.)
+      const c = path.cmds, from = add.cmds;
+      c.push(9, 7, ...t);
+      for (let i = 0; i < from.length;) {
+        const code = from[i];
+        const n = code === 0 || code === 1 ? 2 : code === 2 || code === 9 ? 0 : code === 3 ? 8 : code === 4 ? 4 : code === 6 ? 5 : 6;
+        if (code === 7) c.push(7, ...multiply(t, from.slice(i + 1, i + 7)));
+        else for (let k = 0; k <= n; k++) c.push(from[i + k]);
+        i += 1 + n;
+      }
+      const m = path.m || IDENTITY;
+      c.push(9, 7, m[0], m[1], m[2], m[3], m[4], m[5]);
+    }
+  }
+  {
+    const methods = canvasPathMethods(path2DOf, () => IDENTITY, 'Path2D');
+    for (const k of Object.keys(methods)) {
+      Object.defineProperty(Path2D.prototype, k, { value: methods[k], writable: true, enumerable: true, configurable: true });
+    }
   }
   const NAMED_COLORS = { black: [0, 0, 0, 255], white: [255, 255, 255, 255], red: [255, 0, 0, 255], green: [0, 128, 0, 255],
     blue: [0, 0, 255, 255], transparent: [0, 0, 0, 0], gray: [128, 128, 128, 255], grey: [128, 128, 128, 255] };
@@ -170,6 +322,7 @@
     s.px = null;
     s.state = defaultState();
     s.stack = [];
+    s.path = null;
   }
   function makeContext(proto, element, offscreen, options) {
     const ctx = Object.create(proto);
@@ -308,6 +461,33 @@
       const k = (sy * p.w + sx) * 4;
       blend(px, i, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
     });
+  }
+
+  // What canvas2d.rs fills with: the operator, globalAlpha, the rule (set by the caller), then the paint (a colour, or a
+  // gradient with the transform it is used through and its stops sorted); null for a paint it does not fill (a pattern,
+  // a conic gradient).
+  function paintSpec(s, style) {
+    const head = [OPS[s.state.globalCompositeOperation] ?? 0, s.state.globalAlpha, 0];
+    if (typeof style === 'string') {
+      const c = canvasColor(style);
+      return head.concat([0, c[0], c[1], c[2], c[3] / 255]);
+    }
+    const g = style !== null && typeof style === 'object' ? gradientSlots.get(style) : undefined;
+    if (!g || g.kind === 'conic') return null;
+    const stops = g.stops.slice().sort((a, b) => a[0] - b[0]);
+    const out = head.concat([g.kind === 'linear' ? 1 : 2], s.state.m, g.params, [stops.length]);
+    for (const [o, c] of stops) out.push(o, c[0], c[1], c[2], c[3] / 255);
+    return out;
+  }
+  const nativeCanvas = () => typeof N.canvasFill === 'function' && typeof N.canvasImage === 'function';
+  // A path's commands (canvas2d.rs flatten) filled natively with a paint, by `rule` ('nonzero', 'evenodd').
+  function fillPath(s, cmds, rule, style) {
+    const px = bitmapOf(s);
+    if (!px || !nativeCanvas()) return;
+    const spec = paintSpec(s, style);
+    if (!spec) return;
+    spec[2] = rule === 'evenodd' ? 1 : 0;
+    N.canvasFill(px, s.w, new Float64Array(cmds), new Float64Array(spec));
   }
 
   // Whether an image at this address may be read back once drawn: data: URLs and the page's own origin (a site's
@@ -464,6 +644,17 @@
     set(v) {
       const s = ctxSlots(this);
       if ((k === 'fillStyle' || k === 'strokeStyle') && v instanceof CanvasPattern && patternClean.get(v) === false) s.clean = false;
+      // (As a browser's: an alpha out of 0..1 and an operator it does not know are ignored; smoothing is a boolean.)
+      if (k === 'globalAlpha') {
+        const a = +v;
+        if (!Number.isFinite(a) || a < 0 || a > 1) return;
+        v = a;
+      } else if (k === 'globalCompositeOperation') {
+        v = String(v);
+        if (!(v in OPS)) return;
+      } else if (k === 'imageSmoothingEnabled') {
+        v = !!v;
+      }
       s.state[k] = v;
     },
     enumerable: true,
@@ -507,13 +698,38 @@
       const s = ctxSlots(this);
       if (![x, y, w, h].every((v) => Number.isFinite(+v))) return;
       const style = s.state.fillStyle;
-      if (typeof style === 'string') fillRectangle(s, +x, +y, +w, +h, canvasColor(style));
+      // (A colour drawn source-over: here, as before. A gradient, or another operator: natively, canvas2d.rs.)
+      if (typeof style === 'string' && s.state.globalCompositeOperation === 'source-over') fillRectangle(s, +x, +y, +w, +h, canvasColor(style));
       else if (patternImages.has(style)) fillPattern(s, +x, +y, +w, +h, patternImages.get(style));
+      else if (+w && +h) {
+        const m = s.state.m;
+        x = +x; y = +y; w = +w; h = +h;
+        fillPath(s, [7, m[0], m[1], m[2], m[3], m[4], m[5], 0, x, y, 1, x + w, y, 1, x + w, y + h, 1, x, y + h, 2], 'nonzero', style);
+      }
       changed(this);
     },
     strokeRect() {},
-    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, bezierCurveTo() {}, quadraticCurveTo() {}, arc() {}, arcTo() {},
-    ellipse() {}, rect() {}, roundRect() {}, fill() {}, stroke() {}, clip() {},
+    beginPath() { ctxSlots(this).path = null; },
+    // The path filled with the fill style, by its rule ('nonzero' or 'evenodd'): the context's, or a Path2D through the
+    // transform.
+    fill(a, b) {
+      const s = ctxSlots(this);
+      const given = a !== undefined && a !== null && typeof a === 'object' ? path2DSlots.get(a) : undefined;
+      if (a !== undefined && typeof a === 'object' && !given) throw new TypeError("Failed to execute 'fill' on 'CanvasRenderingContext2D': parameter 1 is not of type 'Path2D'.");
+      const rule = String(given ? (b ?? 'nonzero') : (a ?? 'nonzero'));
+      if (rule !== 'nonzero' && rule !== 'evenodd') throw new TypeError(`Failed to execute 'fill' on 'CanvasRenderingContext2D': The provided value '${rule}' is not a valid enum value of type CanvasFillRule.`);
+      let cmds;
+      if (given) {
+        const m = s.state.m;
+        cmds = [8, m[0], m[1], m[2], m[3], m[4], m[5]].concat(given.cmds);
+      } else {
+        cmds = s.path ? s.path.cmds : [];
+      }
+      if (!cmds.length) return;
+      fillPath(s, cmds, rule, s.state.fillStyle);
+      changed(this);
+    },
+    stroke() {}, clip() {},
     isPointInPath() { return false; },
     isPointInStroke() { return false; },
     fillText() {}, strokeText() {},
@@ -530,9 +746,23 @@
     },
     setLineDash(d) { ctxSlots(this).state.dash = Array.from(d || [], Number); },
     getLineDash() { return ctxSlots(this).state.dash.slice(); },
-    createLinearGradient() { return new CanvasGradient(); },
-    createRadialGradient() { return new CanvasGradient(); },
-    createConicGradient() { return new CanvasGradient(); },
+    createLinearGradient(x0, y0, x1, y1) {
+      ctxSlots(this);
+      const n = [x0, y0, x1, y1].map(Number);
+      if (arguments.length < 4) throw new TypeError(`Failed to execute 'createLinearGradient' on 'CanvasRenderingContext2D': 4 arguments required, but only ${arguments.length} present.`);
+      if (!finiteAll(...n)) throw new TypeError("Failed to execute 'createLinearGradient' on 'CanvasRenderingContext2D': The provided double value is non-finite.");
+      return newGradient('linear', n);
+    },
+    createRadialGradient(x0, y0, r0, x1, y1, r1) {
+      ctxSlots(this);
+      const what = "Failed to execute 'createRadialGradient' on 'CanvasRenderingContext2D'";
+      const n = [x0, y0, r0, x1, y1, r1].map(Number);
+      if (arguments.length < 6) throw new TypeError(`${what}: 6 arguments required, but only ${arguments.length} present.`);
+      if (!finiteAll(...n)) throw new TypeError(`${what}: The provided double value is non-finite.`);
+      if (n[2] < 0 || n[5] < 0) throw fail('IndexSizeError', `${what}: The ${n[2] < 0 ? 'r0' : 'r1'} provided is less than 0.`);
+      return newGradient('radial', n);
+    },
+    createConicGradient(angle, x, y) { ctxSlots(this); return newGradient('conic', [+angle, +x, +y]); },
     // A pattern of the image's pixels as they are now (canvas_2d_recorder_context.cc; canvas_pattern.cc reads the
     // repetition: null and "" are "repeat"); null for an image not ready to be drawn.
     createPattern(image, repetition) {
@@ -638,6 +868,17 @@
       const px = bitmapOf(s);
       if (!px) return;
       const spx = src.px, galpha = s.state.globalAlpha;
+      // Smoothed when stretched or turned (imageSmoothingEnabled, bilinear), or another operator: natively (canvas2d.rs).
+      // An image drawn at its size by a whole-pixel translation: here, as before.
+      const [ma, mb, mc, md, me, mf] = s.state.m;
+      const plain = ma === 1 && mb === 0 && mc === 0 && md === 1 && sw === dw && sh === dh && Number.isInteger(me + dx - sx) && Number.isInteger(mf + dy - sy);
+      if (nativeCanvas() && (s.state.globalCompositeOperation !== 'source-over' || (s.state.imageSmoothingEnabled && !plain))) {
+        const op = OPS[s.state.globalCompositeOperation] ?? 0;
+        const spec = new Float64Array([op, galpha, s.state.imageSmoothingEnabled && !plain ? 1 : 0, ...s.state.m, sx, sy, sw, sh, dx, dy, dw, dh]);
+        N.canvasImage(px, s.w, spx === px ? spx.slice() : spx, src.w, spec);
+        changed(this);
+        return;
+      }
       const r = axisRect(s, dx, dy, dw, dh);
       if (r) {
         // Each device pixel's centre mapped back to the source, row by row.
@@ -698,6 +939,11 @@
     getContextAttributes() { return { alpha: ctxSlots(this).alpha, colorSpace: 'srgb', desynchronized: false, willReadFrequently: false }; },
     isContextLost() { return false; },
   };
+  // (The context's path: through its transform as each piece is added.)
+  Object.assign(context2D, canvasPathMethods((ctx) => {
+    const s = ctxSlots(ctx);
+    return s.path || (s.path = newPath(null));
+  }, (ctx) => ctxSlots(ctx).state.m, 'CanvasRenderingContext2D'));
   for (const k of ['fillStyle', 'strokeStyle', 'globalAlpha', 'globalCompositeOperation', 'lineWidth', 'lineCap', 'lineJoin', 'miterLimit',
     'lineDashOffset', 'font', 'textAlign', 'textBaseline', 'direction', 'imageSmoothingEnabled', 'imageSmoothingQuality', 'shadowBlur',
     'shadowColor', 'shadowOffsetX', 'shadowOffsetY', 'filter', 'letterSpacing', 'fontKerning']) {
