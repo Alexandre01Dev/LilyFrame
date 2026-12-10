@@ -74,6 +74,20 @@ fun testThemeVariants() {
     noDiags(both);
     want("dark only base", bases.themeDark, "#9bb4ff");
 
+    List<Diag> framed = [];
+    AppDecl frame = parse("use lily.app;\napp A { theme { window { radius = 24; background = \"radial-gradient(circle, surface2, surface)\"; " +
+        "blur = 6; title = 18; } palette { radius = 16; } } }\n", "app.flet", framed);
+    noDiags(framed);
+    want("frame count", str(frame.themeFrame.length), "5");
+    want("frame radius", frame.themeFrame[0].mode + ":" + frame.themeFrame[0].name + "=" + frame.themeFrame[0].value, "window:radius=24");
+    want("frame background", frame.themeFrame[1].value, "radial-gradient(circle, surface2, surface)");
+    want("palette radius", frame.themeFrame[4].mode + ":" + frame.themeFrame[4].value, "palette:16");
+    List<Diag> badFrame = [];
+    parse("use lily.app;\napp A { theme { palette { blur = 6; } } }\n", "app.flet", badFrame);
+    if (badFrame.length == 0) {
+        panic("a palette has no blur of its own");
+    }
+
     List<Diag> wrong = [];
     parse("use lily.app;\napp A { theme { sepia = \"#704214\"; } }\n", "app.flet", wrong);
     if (wrong.length == 0 || wrong[0].code != "LF2502") {

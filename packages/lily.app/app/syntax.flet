@@ -227,6 +227,9 @@ export class AppDecl {
     var themeDark: String = "";
     /// Tokens a variant writes by hand (`dark { bg = "#171717"; }`): they replace the derived ones.
     var themeTokens: List<ThemeToken> = [];
+    /// The windows' frame (`window { radius = 24; }`, `palette { … }`): mode "window" or "palette", the value as
+    /// written (a number is in px; a string is MOSS, a gradient included).
+    var themeFrame: List<ThemeToken> = [];
     var locales: List<String> = [];
     var localesLine: Int = 0;
     var shell: List<Slot> = [];
@@ -494,6 +497,11 @@ export class Parser {
     fun themeVariants(app: AppDecl) {
         while (!this.isPunct("}") && this.peek().kind != 0) {
             Token variant = this.peek();
+            if (variant.kind == 1 && (variant.text == "window" || variant.text == "palette")) {
+                this.next();
+                this.themeFrame(app, variant.text);
+                continue;
+            }
             if (variant.kind != 1 || (variant.text != "light" && variant.text != "dark")) {
                 this.error("LF2502", "expected light or dark in the theme, found ${this.describe(variant)}",
                     "a theme has a light and a dark variant", "write light = \"#4f6df5\"; or dark { bg = \"#171717\"; }",
@@ -536,6 +544,40 @@ export class Parser {
             this.end();
         }
         this.expect("}", "to close the theme");
+        this.end();
+    }
+
+    /// `window { radius = 24; background = "radial-gradient(…)"; blur = 6; title = 18; }`, or `palette { radius;
+    /// background }`, after its name.
+    fun themeFrame(app: AppDecl, part: String) {
+        List<String> keys = if (part == "window") ["radius", "dialogRadius", "background", "blur", "title"] else ["radius", "background"];
+        if (!this.expect("{", "after ${part}")) {
+            return;
+        }
+        while (!this.isPunct("}") && this.peek().kind != 0) {
+            Token name = this.peek();
+            if (name.kind != 1 || !keys.contains(name.text)) {
+                this.error("LF2502", "expected one of ${keys.join(", ")} in the ${part} frame, found ${this.describe(name)}",
+                    "the theme sets a window's radius, background, scrim blur and title size",
+                    "write radius = 24;", name);
+                this.next();
+                continue;
+            }
+            this.next();
+            if (!this.expect("=", "after ${name.text}")) {
+                continue;
+            }
+            Token value = this.next();
+            if (value.kind == 3 || value.kind == 2 || value.kind == 1) {
+                app.themeFrame.add(ThemeToken(part, name.text, value.text, name.line, name.column));
+            } else {
+                this.error("LF2502", "expected a number of px or a MOSS value in quotes, found ${this.describe(value)}",
+                    "a frame value is a length or a background", "write ${name.text} = 24; or background = \"surface2\";",
+                    value);
+            }
+            this.end();
+        }
+        this.expect("}", "to close the ${part} frame");
         this.end();
     }
 

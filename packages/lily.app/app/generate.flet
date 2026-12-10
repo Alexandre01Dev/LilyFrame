@@ -15,7 +15,7 @@
 /// (`SettingsBilling`), of a dialog or a drawer `<Overlay>Content`, of a part of the shell the one the app file
 /// names; a missing one is a compile error in view.fletx, which names it.
 
-import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Param, Slot, titleOf, sectionTitleOf, hasSections};
+import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Param, Slot, ThemeToken, titleOf, sectionTitleOf, hasSections};
 import lily.app.color.{Palette, Swatch, Oklch, Rgb};
 import lily.app.strings.{literal};
 import lily.app.hoststyle.{hostStyles};
@@ -361,7 +361,33 @@ export fun emitView(app: AppDecl, viewImports: List<String>, from: String, modul
 }
 
 /// theme.moss: the palettes as tokens, light then dark, then the host's styles.
-export fun emitTheme(palettes: List<Palette>, base: String, from: String): String {
+/// A frame value of the app file, or its default: a number is in px, anything else is MOSS as written.
+fun frameValue(frame: List<ThemeToken>, part: String, name: String, fallback: String): String {
+    for (token in frame) {
+        if (token.mode == part && token.name == name) {
+            Bool number = token.value.length > 0 && "0123456789".contains(token.value.substring(0, 1));
+            return if (number) token.value + "px" else token.value;
+        }
+    }
+    return fallback;
+}
+
+/// The windows' frame as tokens. Each reads a custom property first (`--lily-window-radius`…): the host's styles
+/// sit in a layer above the app's own sheet, which can still set the property, on :root or inline.
+fun frameTokens(frame: List<ThemeToken>): String {
+    String radius = frameValue(frame, "window", "radius", "14px");
+    String out = "    windowRadius: var(lily-window-radius, " + radius + ")\n";
+    out = out + "    dialogRadius: var(lily-dialog-radius, " + frameValue(frame, "window", "dialogRadius",
+        if (frameValue(frame, "window", "radius", "") == "") "12px" else radius) + ")\n";
+    out = out + "    windowBackground: var(lily-window-background, " + frameValue(frame, "window", "background", "var(lf-surface)") + ")\n";
+    out = out + "    scrimBlur: var(lily-scrim-blur, " + frameValue(frame, "window", "blur", "0px") + ")\n";
+    out = out + "    windowTitleSize: var(lily-window-title-size, " + frameValue(frame, "window", "title", "16px") + ")\n";
+    out = out + "    paletteRadius: var(lily-palette-radius, " + frameValue(frame, "palette", "radius", "12px") + ")\n";
+    out = out + "    paletteBackground: var(lily-palette-background, " + frameValue(frame, "palette", "background", "var(lf-surface)") + ")\n";
+    return out;
+}
+
+export fun emitTheme(palettes: List<Palette>, base: String, from: String, frame: List<ThemeToken>): String {
     String out = header(from).replace("// Generated", "// Generated") + "// The palette is derived from ${base} in OKLCH (lily.app.color); every text pair reaches WCAG AA.\n\n";
     for (palette in palettes) {
         out = out + (if (palette.mode == "light") "tokens {\n" else "tokens @dark {\n");
@@ -370,6 +396,7 @@ export fun emitTheme(palettes: List<Palette>, base: String, from: String): Strin
         }
         if (palette.mode == "light") {
             out = out + "    ui: system-ui, \"Segoe UI\", sans-serif\n    mono: \"Cascadia Mono\", Consolas, Menlo, monospace\n";
+            out = out + frameTokens(frame);
         }
         out = out + "}\n\n";
     }

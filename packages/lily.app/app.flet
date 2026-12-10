@@ -17,7 +17,7 @@
 include std.fs as fs;
 include std.json as json;
 include std.cli as cli;
-import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, Diag, parse, quote, titleOf, sectionTitleOf, hasSections};
+import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, Diag, ThemeToken, parse, quote, titleOf, sectionTitleOf, hasSections};
 import lily.app.check.{check, predicates};
 import lily.app.lint.{lintMoss, lintFletx};
 import lily.app.color.{Oklch, Palette, parseColor, derive, lightOf, darkOf, settle, tokenNames};
@@ -374,7 +374,9 @@ export fun main(args: List<String>): Int {
     fs.writeText(join(o.out, "model.fletx"), emitModel(app, modelImports, from, o.module, plugins));
     fs.writeText(join(o.out, "view.fletx"), emitView(app, allImports, from, o.module, plugins));
     fs.writeText(join(o.out, "strings.fletx"), emitStrings(strings, from));
-    fs.writeText(join(o.out, "theme.moss"), emitTheme(palettes, base, from));
+    // gen writes LF; with core.autocrlf=true git would see every file changed, with an empty diff.
+    fs.writeText(join(o.out, ".gitattributes"), "# Written by lily gen: the generated files are LF on every system.\n* text eol=lf\n");
+    fs.writeText(join(o.out, "theme.moss"), emitTheme(palettes, base, from, app.themeFrame));
     if (!o.json) {
         for (note in notes) {
             print("theme: " + note);
