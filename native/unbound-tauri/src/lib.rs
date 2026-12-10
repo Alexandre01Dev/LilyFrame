@@ -72,7 +72,7 @@ const PRELOAD: &str = r#"(function () {
   var lf = G.lilyframe;
   var plugin = lf && lf.plugins && lf.plugins.electron;
   if (!plugin) { console.error('unbound-tauri: this window has no link to its app (the electron plugin)'); return; }
-  var send = function (o) { plugin.send(JSON.stringify(o)); };
+  var send = function (o) { plugin.call('send', JSON.stringify(o)); };
   Object.defineProperty(G, 'ipc', { value: Object.freeze({ postMessage: function (s) { send({ t: 'ipc', body: String(s), url: String(G.location && G.location.href || '') }); } }), configurable: true });
   plugin.onEvent(function (batch) {
     if (!Array.isArray(batch)) return;
