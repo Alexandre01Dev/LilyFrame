@@ -2,7 +2,7 @@
   "formatVersion": 2,
   "requires": {
     "lily.app": "path:../packages/lily.app",
-    "tadpole": "path:H:/lf-build/tadpole-main/tadpole/app"
+    "tadpole": "path:../../tadpole-main/tadpole/app"
   },
   "packages": {
     "lily.app": {
