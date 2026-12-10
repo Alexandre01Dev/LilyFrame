@@ -368,32 +368,6 @@ impl<T: Copy> Pool<T> {
         Ok(())
     }
 
-    /// Room for `total` elements; best effort, as `Vec::try_reserve` after a layout.
-    fn reserve(&mut self, total: usize) {
-        if self.room >= total {
-            return;
-        }
-        // The first chunk takes what fits in a whole one; whole chunks follow.
-        if self.chunks.is_empty() && self.add_chunk(total.min(CHUNK)).is_err() {
-            return;
-        }
-        if self.chunks.len() == 1 && self.room < total.min(CHUNK) {
-            let first = &mut self.chunks[0];
-            if first
-                .try_reserve_exact(total.min(CHUNK) - first.len())
-                .is_err()
-            {
-                return;
-            }
-            self.room = first.capacity().min(CHUNK);
-        }
-        while self.room < total {
-            if self.add_chunk(CHUNK).is_err() {
-                return;
-            }
-        }
-    }
-
     fn clear(&mut self) {
         for chunk in &mut self.chunks {
             chunk.clear();
@@ -1201,10 +1175,13 @@ impl Workspace {
                 let _ = vec.try_reserve(generous.saturating_sub(vec.len()));
             }
         }
+        // A pool is not given the era's worth of room at once: it grows by chunks, which move nothing, as the era's
+        // layouts ask for them, and keeps them from one era to the next. Reserved at once, every pool held four
+        // times the opening layout's entries for good, used or not: 87 MB of Tadpole's 124 MB of layout, its code
+        // panel's 22 000 nodes laid out once.
         fn ensure_pool<T: Copy>(pool: &mut Pool<T>, base: usize, slack: usize) {
             let slack = pool_slack(base, slack);
             let needed = (ERA_FACTOR + 1) * base + 2 * slack;
-            pool.reserve(needed);
             pool.trim(needed);
         }
         ensure_pool(&mut self.records, baseline.records, slack);
