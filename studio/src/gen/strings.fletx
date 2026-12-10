@@ -566,6 +566,291 @@ export fun text(key: String): String {
     if (key == "test.running") {
         return testRunning();
     }
+    if (key == "design.acceptAll") {
+        return designAcceptAll();
+    }
+    if (key == "design.add") {
+        return designAdd();
+    }
+    if (key == "design.addPage") {
+        return designAddPage();
+    }
+    if (key == "design.assistant") {
+        return designAssistant();
+    }
+    if (key == "design.assistantAsk") {
+        return designAssistantAsk();
+    }
+    if (key == "design.change1") {
+        return designChange1();
+    }
+    if (key == "design.change2") {
+        return designChange2();
+    }
+    if (key == "design.change3") {
+        return designChange3();
+    }
+    if (key == "design.client") {
+        return designClient();
+    }
+    if (key == "design.componentStem") {
+        return designComponentStem();
+    }
+    if (key == "design.contrast") {
+        return designContrast();
+    }
+    if (key == "design.darkPrimary") {
+        return designDarkPrimary();
+    }
+    if (key == "design.default") {
+        return designDefault();
+    }
+    if (key == "design.describe") {
+        return designDescribe();
+    }
+    if (key == "design.desktop") {
+        return designDesktop();
+    }
+    if (key == "design.duoHint") {
+        return designDuoHint();
+    }
+    if (key == "design.exportButton") {
+        return designExportButton();
+    }
+    if (key == "design.fields") {
+        return designFields();
+    }
+    if (key == "design.filter") {
+        return designFilter();
+    }
+    if (key == "design.formats") {
+        return designFormats();
+    }
+    if (key == "design.gap") {
+        return designGap();
+    }
+    if (key == "design.height") {
+        return designHeight();
+    }
+    if (key == "design.kpiNew") {
+        return designKpiNew();
+    }
+    if (key == "design.kpiReturns") {
+        return designKpiReturns();
+    }
+    if (key == "design.kpiRevenue") {
+        return designKpiRevenue();
+    }
+    if (key == "design.kpiToShip") {
+        return designKpiToShip();
+    }
+    if (key == "design.label") {
+        return designLabel();
+    }
+    if (key == "design.launch") {
+        return designLaunch();
+    }
+    if (key == "design.lawDoherty") {
+        return designLawDoherty();
+    }
+    if (key == "design.lawFitts") {
+        return designLawFitts();
+    }
+    if (key == "design.lawsTitle") {
+        return designLawsTitle();
+    }
+    if (key == "design.layerBar") {
+        return designLayerBar();
+    }
+    if (key == "design.layerDetail") {
+        return designLayerDetail();
+    }
+    if (key == "design.layerExport") {
+        return designLayerExport();
+    }
+    if (key == "design.layerKpis") {
+        return designLayerKpis();
+    }
+    if (key == "design.layerOfPage") {
+        return designLayerOfPage();
+    }
+    if (key == "design.layerStem") {
+        return designLayerStem();
+    }
+    if (key == "design.layerTable") {
+        return designLayerTable();
+    }
+    if (key == "design.layers") {
+        return designLayers();
+    }
+    if (key == "design.mobile") {
+        return designMobile();
+    }
+    if (key == "design.mobileCaption") {
+        return designMobileCaption();
+    }
+    if (key == "design.mug") {
+        return designMug();
+    }
+    if (key == "design.name") {
+        return designName();
+    }
+    if (key == "design.nothing") {
+        return designNothing();
+    }
+    if (key == "design.onClick") {
+        return designOnClick();
+    }
+    if (key == "design.oneProposal") {
+        return designOneProposal();
+    }
+    if (key == "design.openLibrary") {
+        return designOpenLibrary();
+    }
+    if (key == "design.order") {
+        return designOrder();
+    }
+    if (key == "design.pageCart") {
+        return designPageCart();
+    }
+    if (key == "design.pageCatalogue") {
+        return designPageCatalogue();
+    }
+    if (key == "design.pageClients") {
+        return designPageClients();
+    }
+    if (key == "design.pageOrders") {
+        return designPageOrders();
+    }
+    if (key == "design.pageProduct") {
+        return designPageProduct();
+    }
+    if (key == "design.pages") {
+        return designPages();
+    }
+    if (key == "design.paid") {
+        return designPaid();
+    }
+    if (key == "design.prepare") {
+        return designPrepare();
+    }
+    if (key == "design.preparing") {
+        return designPreparing();
+    }
+    if (key == "design.proposal1") {
+        return designProposal1();
+    }
+    if (key == "design.proposal2") {
+        return designProposal2();
+    }
+    if (key == "design.proposal3") {
+        return designProposal3();
+    }
+    if (key == "design.proposalApplied") {
+        return designProposalApplied();
+    }
+    if (key == "design.proposalRejected") {
+        return designProposalRejected();
+    }
+    if (key == "design.proposalTitle") {
+        return designProposalTitle();
+    }
+    if (key == "design.proposalUnder") {
+        return designProposalUnder();
+    }
+    if (key == "design.recent") {
+        return designRecent();
+    }
+    if (key == "design.reject") {
+        return designReject();
+    }
+    if (key == "design.remove") {
+        return designRemove();
+    }
+    if (key == "design.returned") {
+        return designReturned();
+    }
+    if (key == "design.role") {
+        return designRole();
+    }
+    if (key == "design.search") {
+        return designSearch();
+    }
+    if (key == "design.searchSkills") {
+        return designSearchSkills();
+    }
+    if (key == "design.seeWiring") {
+        return designSeeWiring();
+    }
+    if (key == "design.send") {
+        return designSend();
+    }
+    if (key == "design.shipping") {
+        return designShipping();
+    }
+    if (key == "design.source") {
+        return designSource();
+    }
+    if (key == "design.specElement") {
+        return designSpecElement();
+    }
+    if (key == "design.specElements") {
+        return designSpecElements();
+    }
+    if (key == "design.status") {
+        return designStatus();
+    }
+    if (key == "design.tView") {
+        return designTView();
+    }
+    if (key == "design.tabAccess") {
+        return designTabAccess();
+    }
+    if (key == "design.tabData") {
+        return designTabData();
+    }
+    if (key == "design.tabSpec") {
+        return designTabSpec();
+    }
+    if (key == "design.tabStyle") {
+        return designTabStyle();
+    }
+    if (key == "design.tablet") {
+        return designTablet();
+    }
+    if (key == "design.target") {
+        return designTarget();
+    }
+    if (key == "design.tasksDone") {
+        return designTasksDone();
+    }
+    if (key == "design.teapot") {
+        return designTeapot();
+    }
+    if (key == "design.thisWeek") {
+        return designThisWeek();
+    }
+    if (key == "design.toShip") {
+        return designToShip();
+    }
+    if (key == "design.uiHint") {
+        return designUiHint();
+    }
+    if (key == "design.uiTitle") {
+        return designUiTitle();
+    }
+    if (key == "design.uxHint") {
+        return designUxHint();
+    }
+    if (key == "design.uxTitle") {
+        return designUxTitle();
+    }
+    if (key == "design.variant") {
+        return designVariant();
+    }
+    if (key == "design.wiredTo") {
+        return designWiredTo();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -2448,6 +2733,861 @@ export fun testRunning(): String {
         return "running";
     }
     return "en cours";
+}
+
+/// design.acceptAll
+export fun designAcceptAll(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Accept all";
+    }
+    return "Valider l'ensemble";
+}
+
+/// design.add
+export fun designAdd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Add";
+    }
+    return "Ajouter";
+}
+
+/// design.addPage
+export fun designAddPage(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Add a page";
+    }
+    return "Ajouter une page";
+}
+
+/// design.assistant
+export fun designAssistant(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Design assistant";
+    }
+    return "Assistant de design";
+}
+
+/// design.assistantAsk
+export fun designAssistantAsk(): String {
+    String current = locale();
+    if (current == "en") {
+        return "On mobile, turn the list into cards and open the detail on tap.";
+    }
+    return "Sur mobile, passe la liste en cartes et ouvre le détail au toucher.";
+}
+
+/// design.change1
+export fun designChange1(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Label: “Export CSV” → “Export”";
+    }
+    return "Libellé : « Exporter CSV » → « Exporter »";
+}
+
+/// design.change2
+export fun designChange2(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Wired to export-commandes";
+    }
+    return "Branché sur export-commandes";
+}
+
+/// design.change3
+export fun designChange3(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Placed in the T stem";
+    }
+    return "Placé dans la tige du T";
+}
+
+/// design.client
+export fun designClient(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Customer";
+    }
+    return "Client";
+}
+
+/// design.componentStem
+export fun designComponentStem(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Component · T stem";
+    }
+    return "Composant · Tige du T";
+}
+
+/// design.contrast
+export fun designContrast(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Contrast";
+    }
+    return "Contraste";
+}
+
+/// design.darkPrimary
+export fun designDarkPrimary(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Dark primary";
+    }
+    return "Primaire sombre";
+}
+
+/// design.default
+export fun designDefault(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Default";
+    }
+    return "Par défaut";
+}
+
+/// design.describe
+export fun designDescribe(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Describe the change…";
+    }
+    return "Décris le changement…";
+}
+
+/// design.desktop
+export fun designDesktop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Desktop";
+    }
+    return "Bureau";
+}
+
+/// design.duoHint
+export fun designDuoHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Desktop and Mobile side by side";
+    }
+    return "Bureau et Mobile côte à côte";
+}
+
+/// design.exportButton
+export fun designExportButton(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export button";
+    }
+    return "Bouton Exporter";
+}
+
+/// design.fields
+export fun designFields(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fields";
+    }
+    return "Champs";
+}
+
+/// design.filter
+export fun designFilter(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Filter";
+    }
+    return "Filtre";
+}
+
+/// design.formats
+export fun designFormats(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Preview formats";
+    }
+    return "Formats de l'aperçu";
+}
+
+/// design.gap
+export fun designGap(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Spacing";
+    }
+    return "Espacement";
+}
+
+/// design.height
+export fun designHeight(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Height";
+    }
+    return "Hauteur";
+}
+
+/// design.kpiNew
+export fun designKpiNew(): String {
+    String current = locale();
+    if (current == "en") {
+        return "New";
+    }
+    return "Nouvelles";
+}
+
+/// design.kpiReturns
+export fun designKpiReturns(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Returns";
+    }
+    return "Retours";
+}
+
+/// design.kpiRevenue
+export fun designKpiRevenue(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Revenue";
+    }
+    return "Chiffre";
+}
+
+/// design.kpiToShip
+export fun designKpiToShip(): String {
+    String current = locale();
+    if (current == "en") {
+        return "To ship";
+    }
+    return "À expédier";
+}
+
+/// design.label
+export fun designLabel(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Label";
+    }
+    return "Libellé";
+}
+
+/// design.launch
+export fun designLaunch(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run";
+    }
+    return "Lancer";
+}
+
+/// design.lawDoherty
+export fun designLawDoherty(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Doherty: export takes 1.2 s with no feedback.";
+    }
+    return "Doherty : export en 1,2 s sans retour visuel.";
+}
+
+/// design.lawFitts
+export fun designLawFitts(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fitts: 30 px, it needs 44 px.";
+    }
+    return "Fitts : 30 px, il faut 44 px.";
+}
+
+/// design.lawsTitle
+export fun designLawsTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "2 UX laws to review";
+    }
+    return "2 lois UX à revoir";
+}
+
+/// design.layerBar
+export fun designLayerBar(): String {
+    String current = locale();
+    if (current == "en") {
+        return "T bar · summary";
+    }
+    return "Barre du T · synthèse";
+}
+
+/// design.layerDetail
+export fun designLayerDetail(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Detail panel";
+    }
+    return "Panneau détail";
+}
+
+/// design.layerExport
+export fun designLayerExport(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Export button";
+    }
+    return "Bouton Exporter";
+}
+
+/// design.layerKpis
+export fun designLayerKpis(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Four indicators";
+    }
+    return "Quatre indicateurs";
+}
+
+/// design.layerOfPage
+export fun designLayerOfPage(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Layer of the Orders page";
+    }
+    return "Calque de la page Commandes";
+}
+
+/// design.layerStem
+export fun designLayerStem(): String {
+    String current = locale();
+    if (current == "en") {
+        return "T stem · list";
+    }
+    return "Tige du T · liste";
+}
+
+/// design.layerTable
+export fun designLayerTable(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Orders table";
+    }
+    return "Tableau des commandes";
+}
+
+/// design.layers
+export fun designLayers(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Layers";
+    }
+    return "Calques";
+}
+
+/// design.mobile
+export fun designMobile(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Mobile";
+    }
+    return "Mobile";
+}
+
+/// design.mobileCaption
+export fun designMobileCaption(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Mobile · tap a card for the detail";
+    }
+    return "Mobile · touche une carte pour le détail";
+}
+
+/// design.mug
+export fun designMug(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Stoneware mug × 2";
+    }
+    return "Tasse grès × 2";
+}
+
+/// design.name
+export fun designName(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Accessible name";
+    }
+    return "Nom accessible";
+}
+
+/// design.nothing
+export fun designNothing(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Nothing matches.";
+    }
+    return "Rien ne correspond.";
+}
+
+/// design.onClick
+export fun designOnClick(): String {
+    String current = locale();
+    if (current == "en") {
+        return "on click";
+    }
+    return "au clic";
+}
+
+/// design.oneProposal
+export fun designOneProposal(): String {
+    String current = locale();
+    if (current == "en") {
+        return "1 proposal";
+    }
+    return "1 proposition";
+}
+
+/// design.openLibrary
+export fun designOpenLibrary(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open the Library";
+    }
+    return "Ouvrir la Bibliothèque";
+}
+
+/// design.order
+export fun designOrder(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Order";
+    }
+    return "Commande";
+}
+
+/// design.pageCart
+export fun designPageCart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Cart";
+    }
+    return "Panier";
+}
+
+/// design.pageCatalogue
+export fun designPageCatalogue(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Catalogue";
+    }
+    return "Catalogue";
+}
+
+/// design.pageClients
+export fun designPageClients(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Customers";
+    }
+    return "Clients";
+}
+
+/// design.pageOrders
+export fun designPageOrders(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Orders";
+    }
+    return "Commandes";
+}
+
+/// design.pageProduct
+export fun designPageProduct(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Product page";
+    }
+    return "Fiche produit";
+}
+
+/// design.pages
+export fun designPages(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Pages";
+    }
+    return "Pages";
+}
+
+/// design.paid
+export fun designPaid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Paid";
+    }
+    return "Payée";
+}
+
+/// design.prepare
+export fun designPrepare(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Prepare";
+    }
+    return "Préparer";
+}
+
+/// design.preparing
+export fun designPreparing(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Preparing";
+    }
+    return "Préparation";
+}
+
+/// design.proposal1
+export fun designProposal1(): String {
+    String current = locale();
+    if (current == "en") {
+        return "“Stacked cards” preset under 640 px";
+    }
+    return "Preset « Cartes empilées » sous 640 px";
+}
+
+/// design.proposal2
+export fun designProposal2(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Master-detail → detail screen";
+    }
+    return "Maître-détail → écran de détail";
+}
+
+/// design.proposal3
+export fun designProposal3(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Criterion of e-liste-commandes";
+    }
+    return "Critère de e-liste-commandes";
+}
+
+/// design.proposalApplied
+export fun designProposalApplied(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Proposal applied: 3 changes.";
+    }
+    return "Proposition appliquée : 3 changements.";
+}
+
+/// design.proposalRejected
+export fun designProposalRejected(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Proposal rejected.";
+    }
+    return "Proposition rejetée.";
+}
+
+/// design.proposalTitle
+export fun designProposalTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Proposal · 3 changes";
+    }
+    return "Proposition · 3 changements";
+}
+
+/// design.proposalUnder
+export fun designProposalUnder(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Proposal · under 640 px";
+    }
+    return "Proposition · sous 640 px";
+}
+
+/// design.recent
+export fun designRecent(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Recent changes";
+    }
+    return "Changements récents";
+}
+
+/// design.reject
+export fun designReject(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reject";
+    }
+    return "Rejeter";
+}
+
+/// design.remove
+export fun designRemove(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Remove";
+    }
+    return "Retirer";
+}
+
+/// design.returned
+export fun designReturned(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Returned";
+    }
+    return "Retour";
+}
+
+/// design.role
+export fun designRole(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Role";
+    }
+    return "Rôle";
+}
+
+/// design.search
+export fun designSearch(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Search";
+    }
+    return "Rechercher";
+}
+
+/// design.searchSkills
+export fun designSearchSkills(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Search a skill…";
+    }
+    return "Chercher un skill…";
+}
+
+/// design.seeWiring
+export fun designSeeWiring(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See in the wiring";
+    }
+    return "Voir dans le câblage";
+}
+
+/// design.send
+export fun designSend(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Send";
+    }
+    return "Envoyer";
+}
+
+/// design.shipping
+export fun designShipping(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Shipping";
+    }
+    return "Expédition";
+}
+
+/// design.source
+export fun designSource(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Source";
+    }
+    return "Source";
+}
+
+/// design.specElement
+export fun designSpecElement(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Spec element";
+    }
+    return "Élément de spec";
+}
+
+/// design.specElements
+export fun designSpecElements(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Spec elements";
+    }
+    return "Éléments de spec";
+}
+
+/// design.status
+export fun designStatus(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Status";
+    }
+    return "Statut";
+}
+
+/// design.tView
+export fun designTView(): String {
+    String current = locale();
+    if (current == "en") {
+        return "T view";
+    }
+    return "Vue en T";
+}
+
+/// design.tabAccess
+export fun designTabAccess(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Access";
+    }
+    return "Accès";
+}
+
+/// design.tabData
+export fun designTabData(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Data";
+    }
+    return "Données";
+}
+
+/// design.tabSpec
+export fun designTabSpec(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Spec";
+    }
+    return "Spec";
+}
+
+/// design.tabStyle
+export fun designTabStyle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Style";
+    }
+    return "Style";
+}
+
+/// design.tablet
+export fun designTablet(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tablet";
+    }
+    return "Tablette";
+}
+
+/// design.target
+export fun designTarget(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Touch target";
+    }
+    return "Cible tactile";
+}
+
+/// design.tasksDone
+export fun designTasksDone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tasks done";
+    }
+    return "Tâches faites";
+}
+
+/// design.teapot
+export fun designTeapot(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Teapot";
+    }
+    return "Théière";
+}
+
+/// design.thisWeek
+export fun designThisWeek(): String {
+    String current = locale();
+    if (current == "en") {
+        return "This week";
+    }
+    return "Cette semaine";
+}
+
+/// design.toShip
+export fun designToShip(): String {
+    String current = locale();
+    if (current == "en") {
+        return "To ship";
+    }
+    return "À expédier";
+}
+
+/// design.uiHint
+export fun designUiHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Effects and style: presets, live buttons, glass…";
+    }
+    return "Effets et style : presets, boutons vivants, verre…";
+}
+
+/// design.uiTitle
+export fun designUiTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "UI skills";
+    }
+    return "Skills UI";
+}
+
+/// design.uxHint
+export fun designUxHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Usage patterns and UX laws: T view, master-detail…";
+    }
+    return "Schémas d'usage et lois UX : vue en T, maître-détail…";
+}
+
+/// design.uxTitle
+export fun designUxTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "UX skills";
+    }
+    return "Skills UX";
+}
+
+/// design.variant
+export fun designVariant(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Variant";
+    }
+    return "Variante";
+}
+
+/// design.wiredTo
+export fun designWiredTo(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Wired to";
+    }
+    return "Branché sur";
 }
 
 /// kassina.title
