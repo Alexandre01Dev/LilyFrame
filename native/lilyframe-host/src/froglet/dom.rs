@@ -585,6 +585,25 @@ impl FrogletWorld {
         Ok(out)
     }
 
+    /// The nodes under `e` a selector query sees, in the tree's order: not the content of a `<template>` below `e` (a
+    /// browser keeps it in a fragment of its own, out of the tree; `e` itself may be one, its `content` queried). Tadpole's
+    /// `querySelector("[data-code-scroll]")` found the template's copy before the shown one, and its scroll listener went
+    /// there.
+    fn under_queried(&self, e: i32) -> Result<Vec<i32>, Fail> {
+        let mut out = Vec::new();
+        let mut stack: Vec<i32> = self.nodes.get(&e).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            if self.tag_of(n) != Some("template")
+                && let Some(node) = self.nodes.get(&n)
+            {
+                stack.extend(node.children.iter().rev().copied());
+            }
+        }
+        self.spend(out.len() as u64)?;
+        Ok(out)
+    }
+
     /// How many levels a node's subtree has (1 for a leaf), and how many nodes.
     fn extent(&self, e: i32) -> (usize, usize) {
         let mut deepest = 0;
@@ -979,7 +998,7 @@ impl FrogletWorld {
     fn query(&self, scope: i32, selector: &str, all: bool) -> Result<Vec<i32>, Fail> {
         let selector = selectors::parse(selector).map_err(|m| (1, m))?;
         let mut out = Vec::new();
-        for n in self.under(scope)? {
+        for n in self.under_queried(scope)? {
             if self.is_element(n) && self.matches(&selector, n)? {
                 out.push(n);
                 if !all {
@@ -1893,6 +1912,25 @@ impl FrogletWorld {
             self.prevented = true;
         }
         cancelled
+    }
+
+    /// What the user or the page scrolled since the last frame (`__lily_scrolled`: `[[element or null, x, y], ...]`, the
+    /// window as null), told as a browser does at its next rendering: a `scroll` event on each element that scrolled
+    /// (it does not bubble), the window's on the window. A page that draws only what its box shows (Tadpole's code
+    /// pane) draws the rest from it; before, a box scrolled natively stayed as it was first drawn.
+    pub(super) fn dom_scrolled(&mut self, arg: &str) {
+        let Some(m) = json::parse(arg) else { return };
+        for moved in m.array() {
+            let target = match moved.array().first() {
+                Some(Json::Null) => None,
+                Some(t) => match t.int() {
+                    Some(t) if self.nodes.contains_key(&(t as i32)) => Some(t as i32),
+                    _ => continue,
+                },
+                None => continue,
+            };
+            self.fire(target, Ev { kind: "scroll".into(), ..Ev::default() }, false);
+        }
     }
 
     /// The host's input (`__lily_event`) as the page's events.
@@ -3247,6 +3285,39 @@ mod tests {
         w.fire(Some(7), Ev { kind: "click".into(), ..Ev::default() }, true);
         assert_eq!(DISPATCHED.with(|d| d.borrow().clone()), [1], "the removed listener was called");
         assert_eq!(forgotten(), [2]);
+    }
+
+    /// A selector query does not see into a `<template>` below where it starts (its content is a fragment of its own in
+    /// a browser), and does from the template itself; the elements of the page are found as before.
+    #[test]
+    fn a_query_does_not_find_what_a_template_holds() {
+        let mut w = world(PAGE);
+        assert_eq!(ask(&mut w, 11, DOCUMENT, -1, -1, t("#a"), None).1, handle(7));
+        assert_ne!(ask(&mut w, 11, DOCUMENT, -1, -1, t(".item"), None).1, handle(10), "the template's li, from the document");
+        assert!(ask(&mut w, 12, DOCUMENT, -1, -1, t("li"), None).3.is_empty(), "querySelectorAll");
+        assert_eq!(ask(&mut w, 60, handle(6), -1, -1, t("li.item"), None).1 == handle(10), false, "from the body");
+        assert_eq!(ask(&mut w, 60, handle(9), -1, -1, t(".item"), None).1, handle(10), "from the template");
+    }
+
+    /// A box the user scrolled tells its own scroll listeners (as a browser's, at the next frame), not its parents': the
+    /// host's `__lily_scrolled` names it; an element nobody listens to, or one no longer in the page, costs nothing.
+    #[test]
+    fn a_scrolled_box_tells_its_scroll_listeners() {
+        let lib: &'static Library = Box::leak(Box::new(Library {
+            dom_attach: Some(attach_keeping),
+            dom_dispatch: Some(dispatch_removing),
+            dom_forget: Some(forget),
+            ..library_parts()
+        }));
+        let mut w = FrogletWorld::from_parts(lib, 8 as *mut c_void, Duration::ZERO);
+        w.call("__lily_load", PAGE).unwrap();
+        DISPATCHED.with(|d| d.borrow_mut().clear());
+        assert_eq!(ask(&mut w, 30, handle(7), 3, 0, t("scroll"), None).0, 0);
+        assert_eq!(ask(&mut w, 30, handle(6), 4, 0, t("scroll"), None).0, 0);
+        w.call("__lily_scrolled", "[[7,0,120],[99,0,5],[null,0,40]]").unwrap();
+        assert_eq!(DISPATCHED.with(|d| d.borrow().clone()), [3], "the div's listener alone");
+        w.call("__lily_scrolled", "[[6,0,10]]").unwrap();
+        assert_eq!(DISPATCHED.with(|d| d.borrow().clone()), [3, 4]);
     }
 
     /// The root's before, after and replaceWith would give the document a second child: refused, nothing recorded.

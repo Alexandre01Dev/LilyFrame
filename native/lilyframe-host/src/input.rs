@@ -728,6 +728,13 @@ impl View {
             if !self.user_scrolls(n) {
                 continue;
             }
+            // Along the wheel's axis only: `overflow-x: auto; overflow-y: hidden` scrolls sideways, and the wheel goes
+            // past it to the box around (Chromium's; Tadpole's code block, which overflows its box by a few pixels).
+            let style = &self.page.nodes[n].style;
+            let axis = if across { style.overflow() } else { style.overflow_y() };
+            if !matches!(axis, crate::style::OVERFLOW_AUTO | crate::style::OVERFLOW_SCROLL) {
+                continue;
+            }
             let Some(state) = self.doc.scroll_state(n) else { continue };
             if state.max_x <= 0.0 && state.max_y <= 0.0 {
                 continue;
@@ -1397,6 +1404,12 @@ impl View {
             }
         };
         if !self.fields.get(&n).is_some_and(|f| f.multiline()) {
+            return false;
+        }
+        // A text area whose overflow is hidden (or clipped) is not the user's to scroll: the wheel goes on to the box
+        // around it, as in Chromium (Tadpole's code pane: a transparent text area over the highlighted block, sized to
+        // it, which the page keeps at its top; the wheel stopped there).
+        if matches!(self.page.nodes[n].style.overflow_y(), crate::style::OVERFLOW_HIDDEN | crate::style::OVERFLOW_CLIP) {
             return false;
         }
         let max = self.field_max_scroll_y(n);

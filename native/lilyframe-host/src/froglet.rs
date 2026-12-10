@@ -1923,9 +1923,13 @@ impl JsWorld for FrogletWorld {
                 self.collect();
                 started.map(|_| String::new())
             }
-            "__lily_event" | "__lily_viewport" | "__lily_pump" | "__lily_message" | "__lily_plugin" if self.dom.is_some() => {
+            "__lily_event" | "__lily_viewport" | "__lily_scrolled" | "__lily_pump" | "__lily_message" | "__lily_plugin" if self.dom.is_some() => {
                 let out = match name {
                     "__lily_event" => self.dom_event(arg),
+                    "__lily_scrolled" => {
+                        self.dom_scrolled(arg);
+                        Ok(String::new())
+                    }
                     "__lily_viewport" => self.resized(arg).map(|_| String::new()),
                     "__lily_pump" => self.pump(arg.trim().parse().unwrap_or(f64::NAN)),
                     "__lily_message" => self.message("message", arg).map(|_| String::new()),

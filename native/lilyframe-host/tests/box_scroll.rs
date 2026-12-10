@@ -359,6 +359,60 @@ body { margin: 0 }
 </body></html>"#;
 
 /// Where the hovered row (green) is drawn, if one is.
+/// A text area whose overflow is hidden does not take the wheel, which scrolls the box around it, as in Chromium
+/// (Tadpole's code pane: a transparent text area over the code, kept at its top by the page).
+#[test]
+fn the_wheel_passes_a_text_area_whose_overflow_is_hidden() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let text: String = (0..40).map(|i| format!("line {i}
+")).collect();
+    let page = format!(
+        r#"<!doctype html><html><head></head><body style="margin: 0">
+<div id="box" style="width: 300px; height: 100px; overflow: auto"><textarea id="hidden" style="display: block; width: 280px; height: 200px; overflow: hidden; margin: 0">{text}</textarea><div style="height: 400px"></div></div>
+<div style="height: 2000px"></div>
+</body></html>"#
+    );
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-textarea-wheel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions { behavior: ScrollBehavior { lines_per_notch: Some(1), ..ScrollBehavior::instant() }, ..ViewOptions::default() };
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(options)).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    let b = node(view, "box");
+    assert!(view.pointer(&mut FakeHost, at(PointerKind::Scroll, 100.0, 50.0, 1.0)));
+    assert!(view.doc.scroll_state(b).unwrap().y > 0.0, "the box around the hidden text area scrolled");
+}
+
+/// A box that scrolls sideways only (`overflow-x: auto; overflow-y: hidden`) does not take a vertical notch, even where
+/// its content overflows it downwards: the box around it scrolls, as in Chromium (Tadpole's code block in its pane).
+#[test]
+fn the_wheel_scrolls_a_box_only_along_an_axis_it_scrolls() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let page = r#"<!doctype html><html><head></head><body style="margin: 0">
+<div id="outer" style="width: 300px; height: 100px; overflow: auto"><div id="sideways" style="height: 120px; overflow-x: auto; overflow-y: hidden"><div style="width: 600px; height: 140px"></div></div><div style="height: 400px"></div></div>
+<div style="height: 2000px"></div>
+</body></html>"#;
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-axis-wheel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions { behavior: ScrollBehavior { lines_per_notch: Some(1), ..ScrollBehavior::instant() }, ..ViewOptions::default() };
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(options)).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    let (outer, sideways) = (node(view, "outer"), node(view, "sideways"));
+    assert!(view.doc.scroll_state(sideways).unwrap().max_y > 0.0, "the inner box overflows downwards");
+    assert!(view.pointer(&mut FakeHost, at(PointerKind::Scroll, 100.0, 50.0, 1.0)));
+    assert_eq!(view.doc.scroll_state(sideways).unwrap().y, 0.0, "overflow-y: hidden took the notch");
+    assert!(view.doc.scroll_state(outer).unwrap().y > 0.0, "the box around it scrolled");
+}
+
 fn green(list: &DrawList) -> Option<Rect> {
     list.items.iter().find(|i| i.rgba == 0x00FF00FF).map(|i| i.rect)
 }
