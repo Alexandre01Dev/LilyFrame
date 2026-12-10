@@ -1,6 +1,6 @@
 //! Modern CSS (2026-12-10): custom properties that refer to each other, cycles among them, CSS Values 4's math functions
 //! in declarations, and border-shape (CSS Borders 4 §7) with a rounded polygon (CSS Shapes 1 §3.1), as a page sets them.
-use lilyframe_compiler::clip_path::{rounded_polygon_path, shape_box, split_shapes, BorderShape, ClipLength, ClipPath, POLYGON, ROUND_POLYGON};
+use lilyframe_compiler::clip_path::{corner_shapes, rounded_polygon_path, CORNERS, SHAPE, shape_box, split_shapes, BorderShape, ClipLength, ClipPath, POLYGON, ROUND_POLYGON};
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::Node;
 use lilyframe_compiler::ui::*;
@@ -161,4 +161,57 @@ fn a_border_shape_s_shadow_is_its_shape_moved_grown_and_blurred() {
     assert!(outer.contains("stdDeviation=\"4\"") && outer.contains("translate(24 26)") && outer.contains("stroke-width=\"8\""), "{outer}");
     let inset = shape.shadow_svg(100.0, 50.0, 20.0, None, 0.0, 0.0, 0.0, 2.0, true);
     assert!(inset.contains("mask=\"url(#lf-inset)\"") && !inset.contains("feGaussianBlur"), "{inset}");
+}
+
+#[test]
+fn shape_draws_its_commands_against_the_box() {
+    let p = page(
+        "#s { width: 200px; height: 100px; clip-path: shape(evenodd from 0 0, line to 100% 0, line by -50% 100%, close); }         #c { width: 200px; height: 100px; clip-path: shape(from 0 50%, curve to 100% 50% with 50% 0, hline to 0, vline by -10px); }         #a { width: 200px; height: 100px; clip-path: shape(from 0 0, arc to 100% 0 of 50% cw large rotate 30deg, close); }         #bad { width: 10px; height: 10px; clip-path: shape(line to 0 0); }",
+        "<div id=s></div><div id=c></div><div id=a></div><div id=bad></div>",
+    );
+    let s = node(&p, "s").clip_path.as_deref().expect("shape()");
+    assert_eq!(s.kind, SHAPE);
+    assert!(s.even_odd);
+    let svg = s.svg(200.0, 100.0, None);
+    assert!(svg.contains("d=\"M0,0 L200,0 l-100,100 Z\""), "{svg}");
+    let svg = node(&p, "c").clip_path.as_deref().unwrap().svg(200.0, 100.0, None);
+    assert!(svg.contains("d=\"M0,50 Q100,0 200,50 H0 v-10\""), "{svg}");
+    let svg = node(&p, "a").clip_path.as_deref().unwrap().svg(200.0, 100.0, None);
+    // One radius both ways (50% of the width across, of the height down), rotated 30°, large, clockwise.
+    assert!(svg.contains("d=\"M0,0 A100,50 30 1 1 200,0 Z\""), "{svg}");
+    assert!(node(&p, "bad").clip_path.is_none());
+}
+
+#[test]
+fn corner_shape_keywords_are_superellipse_parameters() {
+    assert_eq!(corner_shapes("round"), Some([1.0; 4]));
+    assert_eq!(corner_shapes("bevel scoop"), Some([0.0, -1.0, 0.0, -1.0]));
+    assert_eq!(corner_shapes("squircle notch superellipse(0.5)"), Some([2.0, f64::NEG_INFINITY, 0.5, f64::NEG_INFINITY]));
+    assert_eq!(corner_shapes("square superellipse(-infinity) round bevel"), Some([f64::INFINITY, f64::NEG_INFINITY, 1.0, 0.0]));
+    assert_eq!(corner_shapes("pointy"), None);
+    assert_eq!(corner_shapes("round round round round round"), None);
+}
+
+#[test]
+fn a_rounded_corner_that_is_not_round_is_drawn_as_a_border_shape() {
+    let p = page(
+        "div { width: 100px; height: 60px; border: 4px solid red; border-radius: 20px; }         #bevel { corner-shape: bevel; }         #one { corner-top-right-shape: scoop; }         #round { corner-shape: round; }         #square { border-radius: 0; corner-shape: bevel; }",
+        "<div id=bevel></div><div id=one></div><div id=round></div><div id=square></div>",
+    );
+    let bevel = node(&p, "bevel").border_shape.as_deref().expect("bevel draws through a shape");
+    assert_eq!(bevel.shape.kind, CORNERS);
+    assert_eq!(bevel.boxes, [shape_box::BORDER, shape_box::PADDING]);
+    assert_eq!(bevel.width, 4.0);
+    // Its own radii are drawn by the shape: the core's are gone.
+    assert_eq!(node(&p, "bevel").style.radii.top_left, 0.0);
+    let inner = bevel.inner.as_ref().unwrap();
+    assert_eq!(inner.values[0], ClipLength::new(16.0, 0.0));
+    // A bevel is a straight cut from one side to the other.
+    let svg = bevel.shape.svg(108.0, 68.0, None);
+    assert!(svg.contains("M0,20 L1.") || svg.contains("M0,20 L0"), "{svg}");
+    assert!(svg.contains("L20,0") || svg.contains("L19.99"), "{svg}");
+    let one = node(&p, "one").border_shape.as_deref().unwrap();
+    assert_eq!(one.shape.values[8..12].iter().map(|l| l.px).collect::<Vec<_>>(), vec![1.0, -1.0, 1.0, 1.0]);
+    assert!(node(&p, "round").border_shape.is_none());
+    assert!(node(&p, "square").border_shape.is_none());
 }

@@ -16,7 +16,7 @@ pub const PAINT: &[&str] = &[
     "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "border-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
@@ -876,6 +876,34 @@ impl Compilation {
                     if c.clip_path.is_none() {
                         not_drawn.insert(property.to_string());
                     }
+                }
+            }
+            "corner-shape" | "corner-top-left-shape" | "corner-top-right-shape" | "corner-bottom-right-shape"
+            | "corner-bottom-left-shape" | "corner-start-start-shape" | "corner-start-end-shape" | "corner-end-start-shape"
+            | "corner-end-end-shape" => {
+                // CSS Borders 4 §6: the shape of a corner its border-radius rounds (a superellipse's parameter K). Its
+                // logical longhands as in horizontal-tb, left to right.
+                let index = match property {
+                    "corner-top-left-shape" | "corner-start-start-shape" => Some(0),
+                    "corner-top-right-shape" | "corner-start-end-shape" => Some(1),
+                    "corner-bottom-right-shape" | "corner-end-end-shape" => Some(2),
+                    "corner-bottom-left-shape" | "corner-end-start-shape" => Some(3),
+                    _ => None,
+                };
+                let shapes = if inherit {
+                    Some(parent.corner_shape)
+                } else if wide {
+                    Some([1.0; 4])
+                } else {
+                    match index {
+                        Some(_) => crate::clip_path::corner_shape_parameter(value).map(|k| [k; 4]),
+                        None => crate::clip_path::corner_shapes(value),
+                    }
+                };
+                match (shapes, index) {
+                    (Some(k), Some(i)) => c.corner_shape[i] = k[i],
+                    (Some(k), None) => c.corner_shape = k,
+                    (None, _) => self.invalid(property, value),
                 }
             }
             "border-shape" => {

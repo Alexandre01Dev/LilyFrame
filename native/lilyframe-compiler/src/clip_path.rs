@@ -32,6 +32,13 @@ pub const PATH: u8 = 5;
 /// polygon(round <length>, …) (CSS Shapes 1 §3.1): the radius each vertex is rounded by, then x, y for each point. A
 /// reader that predates it (a host of before 2026-12-10) skips the kind and draws the box unclipped.
 pub const ROUND_POLYGON: u8 = 6;
+/// shape() (CSS Shapes 2 §3.2): its commands in `path` (`shape_commands`: one word each, what its lengths are), their
+/// lengths in `values` in order, each a percentage of the box's width (an x) or height (a y).
+pub const SHAPE: u8 = 7;
+/// A box's corners as corner-shape draws them (CSS Borders 4 §6): each corner's horizontal radius (top-left first,
+/// clockwise; percentages of the width), its vertical radius (of the height), then its superellipse's parameter K
+/// (in pixels: 1 round, 2 squircle, 0 bevel, -1 scoop, ±infinity square and notch).
+pub const CORNERS: u8 = 8;
 
 /// A border-shape's reference box (CSS Borders 4 §7.3), what its percentages are of and its origin.
 pub mod shape_box {
@@ -305,6 +312,7 @@ impl ClipPath {
             "inset" => inset(args),
             "xywh" => xywh(args),
             "rect" => rect(args),
+            "shape" => shape_of(args),
             "path" => {
                 let data = cased
                     .map(str::trim)
@@ -341,6 +349,12 @@ impl ClipPath {
                 }
                 s.push_str("\"/>");
             }
+            SHAPE => {
+                if let Some(d) = shape_path(self.path.as_deref().unwrap_or(""), v, width, height) {
+                    s.push_str(&format!("<path {paint}{rule} d=\"{d}\"/>"));
+                }
+            }
+            CORNERS if v.len() == 12 => s.push_str(&format!("<path {paint} d=\"{}\"/>", corners_path(v, width, height))),
             ROUND_POLYGON if !v.is_empty() => {
                 let points: Vec<(f64, f64)> = v[1..].chunks_exact(2).map(|p| (p[0].of(width), p[1].of(height))).collect();
                 // The radius is a length: its percentage, if any, of the box's diagonal over √2 as a circle's.
@@ -859,4 +873,281 @@ fn unit_end(value: &str, at: usize, units: &[&str], word: &dyn Fn(char) -> bool)
         }
     }
     None
+}
+
+/// shape(<fill-rule>? from <x> <y>, <command>#) (CSS Shapes 2 §3.2): `move`, `line`, `hline`, `vline`, `curve` (one
+/// control point or two), `smooth` (none or one), `arc` (`of` one radius or two, `cw`/`ccw`, `large`/`small`, `rotate`
+/// an angle in deg) and `close`, each `to` (in the box) or `by` (from the current point). Its commands are kept as one
+/// word each in `path` (an SVG command letter, lower case for `by`; an arc's flags and angle after it: `A1,0,30`), its
+/// lengths in order in `values`.
+fn shape_of(args: &str) -> Option<ClipPath> {
+    let parts = split(args, ',');
+    let first = tokens(parts.first()?);
+    let mut k = 0;
+    let mut even_odd = false;
+    if let Some(&rule) = first.first()
+        && (rule == "evenodd" || rule == "nonzero")
+    {
+        even_odd = rule == "evenodd";
+        k = 1;
+    }
+    if first.get(k) != Some(&"from") || first.len() != k + 3 {
+        return None;
+    }
+    let mut values = vec![length(first[k + 1])?, length(first[k + 2])?];
+    let mut commands = vec!["M".to_string()];
+    for part in &parts[1..] {
+        let t = tokens(part);
+        let (name, rest) = t.split_first()?;
+        if *name == "close" {
+            if !rest.is_empty() {
+                return None;
+            }
+            commands.push("Z".into());
+            continue;
+        }
+        let (by, rest) = match rest.split_first()? {
+            (&"to", rest) => (false, rest),
+            (&"by", rest) => (true, rest),
+            _ => return None,
+        };
+        let letter = |c: char| if by { c.to_ascii_lowercase().to_string() } else { c.to_string() };
+        match *name {
+            "move" | "line" if rest.len() == 2 => {
+                commands.push(letter(if *name == "move" { 'M' } else { 'L' }));
+                values.push(length(rest[0])?);
+                values.push(length(rest[1])?);
+            }
+            "hline" | "vline" if rest.len() == 1 => {
+                commands.push(letter(if *name == "hline" { 'H' } else { 'V' }));
+                values.push(length(rest[0])?);
+            }
+            "curve" | "smooth" => {
+                // <x> <y> [with <x> <y> [/ <x> <y>]]: the end, then its control points.
+                let (end, controls) = rest.split_at(2.min(rest.len()));
+                if end.len() != 2 {
+                    return None;
+                }
+                let mut points = Vec::new();
+                if let Some((&"with", more)) = controls.split_first() {
+                    let more: Vec<&str> = more.iter().copied().filter(|w| *w != "/").collect();
+                    if more.len() != 2 && more.len() != 4 {
+                        return None;
+                    }
+                    for w in more {
+                        points.push(length(w)?);
+                    }
+                } else if !controls.is_empty() {
+                    return None;
+                }
+                let cubic = points.len() == 4;
+                let c = match (*name, points.len()) {
+                    ("curve", 4) => 'C',
+                    ("curve", 2) => 'Q',
+                    ("smooth", 2) => 'S',
+                    ("smooth", 0) => 'T',
+                    _ => return None,
+                };
+                let _ = cubic;
+                commands.push(letter(c));
+                values.extend(points);
+                values.push(length(end[0])?);
+                values.push(length(end[1])?);
+            }
+            "arc" if rest.len() >= 4 => {
+                let (x, y) = (length(rest[0])?, length(rest[1])?);
+                if rest[2] != "of" {
+                    return None;
+                }
+                let mut i = 3;
+                let rx = length(rest[i])?;
+                i += 1;
+                let ry = match rest.get(i).and_then(|w| length(w)) {
+                    Some(ry) => {
+                        i += 1;
+                        ry
+                    }
+                    None => rx,
+                };
+                let (mut sweep, mut large, mut rotate) = (0u8, 0u8, 0.0f64);
+                while i < rest.len() {
+                    match rest[i] {
+                        "cw" => sweep = 1,
+                        "ccw" => sweep = 0,
+                        "large" => large = 1,
+                        "small" => large = 0,
+                        "rotate" => {
+                            i += 1;
+                            let a = rest.get(i)?;
+                            rotate = crate::number::parse_double(a.strip_suffix("deg")?)?;
+                        }
+                        _ => return None,
+                    }
+                    i += 1;
+                }
+                commands.push(format!("{}{sweep},{large},{}", letter('A'), f(rotate)));
+                values.extend([rx, ry, x, y]);
+            }
+            _ => return None,
+        }
+    }
+    let mut shape = ClipPath::new(SHAPE, even_odd, values);
+    shape.path = Some(commands.join(" "));
+    Some(shape)
+}
+
+/// shape()'s commands (`shape_of`) and lengths as SVG path data in a `width` × `height` box; None when they do not
+/// match.
+fn shape_path(commands: &str, v: &[ClipLength], width: f64, height: f64) -> Option<String> {
+    let mut d = String::new();
+    let mut i = 0;
+    let mut take = |horizontal: bool| -> Option<f64> {
+        let l = v.get(i)?;
+        i += 1;
+        Some(l.of(if horizontal { width } else { height }))
+    };
+    for word in commands.split(' ').filter(|w| !w.is_empty()) {
+        let letter = word.chars().next()?;
+        let pairs = match letter.to_ascii_uppercase() {
+            'M' | 'L' | 'T' => 1,
+            'Q' | 'S' => 2,
+            'C' => 3,
+            _ => 0,
+        };
+        if !d.is_empty() {
+            d.push(' ');
+        }
+        match letter.to_ascii_uppercase() {
+            'Z' => d.push('Z'),
+            'H' => d.push_str(&format!("{letter}{}", f(take(true)?))),
+            'V' => d.push_str(&format!("{letter}{}", f(take(false)?))),
+            'A' => {
+                let flags: Vec<&str> = word[1..].split(',').collect();
+                let (rx, ry, x, y) = (take(true)?, take(false)?, take(true)?, take(false)?);
+                d.push_str(&format!(
+                    "{letter}{},{} {} {} {} {},{}",
+                    f(rx),
+                    f(ry),
+                    flags.get(2).copied().unwrap_or("0"),
+                    flags.get(1).copied().unwrap_or("0"),
+                    flags.first().copied().unwrap_or("0"),
+                    f(x),
+                    f(y)
+                ));
+            }
+            _ => {
+                d.push(letter);
+                for p in 0..pairs {
+                    if p > 0 {
+                        d.push(' ');
+                    }
+                    let (x, y) = (take(true)?, take(false)?);
+                    d.push_str(&format!("{},{}", f(x), f(y)));
+                }
+            }
+        }
+    }
+    Some(d)
+}
+
+/// The corner-shape value of one corner (CSS Borders 4 §6.2) as its superellipse's parameter K: round 1, squircle 2,
+/// bevel 0, scoop -1, square +infinity, notch -infinity, superellipse(K).
+pub fn corner_shape_parameter(value: &str) -> Option<f64> {
+    match value {
+        "round" => Some(1.0),
+        "squircle" => Some(2.0),
+        "bevel" => Some(0.0),
+        "scoop" => Some(-1.0),
+        "square" => Some(f64::INFINITY),
+        "notch" => Some(f64::NEG_INFINITY),
+        _ => {
+            let inner = value.strip_prefix("superellipse(")?.strip_suffix(')')?.trim();
+            match inner {
+                "infinity" => Some(f64::INFINITY),
+                "-infinity" => Some(f64::NEG_INFINITY),
+                _ => crate::number::parse_double(inner).filter(|k| k.is_finite()),
+            }
+        }
+    }
+}
+
+/// A box's corners (`CORNERS`: radii x, radii y, parameters K) as SVG path data in a `width` × `height` box: the radii
+/// scaled down together where they would overlap (CSS Backgrounds 3 §5.5), each corner a quarter of the superellipse
+/// |x|^n + |y|^n = 1, n = 2^K, in the ellipse of its radii (an arc when K is 1, the corner's point when K is
+/// +infinity, the ellipse's centre when -infinity).
+pub fn corners_path(v: &[ClipLength], width: f64, height: f64) -> String {
+    let mut rx: [f64; 4] = std::array::from_fn(|i| v[i].of(width).max(0.0));
+    let mut ry: [f64; 4] = std::array::from_fn(|i| v[4 + i].of(height).max(0.0));
+    for i in 0..4 {
+        if !(rx[i] > 0.0 && ry[i] > 0.0) {
+            (rx[i], ry[i]) = (0.0, 0.0);
+        }
+    }
+    let mut fit = 1.0f64;
+    for (length, sum) in [(width, rx[0] + rx[1]), (width, rx[3] + rx[2]), (height, ry[0] + ry[3]), (height, ry[1] + ry[2])] {
+        if sum > 0.0 {
+            fit = fit.min(length / sum);
+        }
+    }
+    let (rx, ry) = (rx.map(|r| r * fit), ry.map(|r| r * fit));
+    let k: [f64; 4] = std::array::from_fn(|i| v[8 + i].px);
+    // Each corner: its ellipse's centre, its signs (towards the corner), whether it runs from the vertical side (θ 0)
+    // to the horizontal one, clockwise from the top left.
+    let corners = [
+        ((rx[0], ry[0]), (-1.0, -1.0), true),
+        ((width - rx[1], ry[1]), (1.0, -1.0), false),
+        ((width - rx[2], height - ry[2]), (1.0, 1.0), true),
+        ((rx[3], height - ry[3]), (-1.0, 1.0), false),
+    ];
+    let mut d = String::new();
+    for (i, &((cx, cy), (sx, sy), up)) in corners.iter().enumerate() {
+        let at = |theta: f64, n: f64| {
+            let (c, s) = (theta.cos().max(0.0), theta.sin().max(0.0));
+            (cx + sx * rx[i] * c.powf(2.0 / n), cy + sy * ry[i] * s.powf(2.0 / n))
+        };
+        let (start, end) = if up { (0.0, std::f64::consts::FRAC_PI_2) } else { (std::f64::consts::FRAC_PI_2, 0.0) };
+        let first = at(start, 2.0);
+        d.push_str(&format!("{}{},{}", if i == 0 { "M" } else { " L" }, f(first.0), f(first.1)));
+        if rx[i] == 0.0 {
+            continue;
+        }
+        let last = at(end, 2.0);
+        match k[i] {
+            kk if kk == 1.0 => d.push_str(&format!(" A{},{} 0 0 1 {},{}", f(rx[i]), f(ry[i]), f(last.0), f(last.1))),
+            kk if kk == f64::INFINITY => d.push_str(&format!(" L{},{} L{},{}", f(cx + sx * rx[i]), f(cy + sy * ry[i]), f(last.0), f(last.1))),
+            kk if kk == f64::NEG_INFINITY => d.push_str(&format!(" L{},{} L{},{}", f(cx), f(cy), f(last.0), f(last.1))),
+            kk => {
+                let n = 2f64.powf(kk.clamp(-10.0, 10.0));
+                const STEPS: usize = 24;
+                for step in 1..=STEPS {
+                    let t = step as f64 / STEPS as f64;
+                    let p = at(start + (end - start) * t, n);
+                    d.push_str(&format!(" L{},{}", f(p.0), f(p.1)));
+                }
+            }
+        }
+    }
+    d.push_str(" Z");
+    d
+}
+
+/// corner-shape's value (CSS Borders 4 §6.2): one to four corners' parameters K (`corner_shape_parameter`) in the
+/// order top-left, top-right, bottom-right, bottom-left, repeated as border-radius repeats its radii.
+pub fn corner_shapes(value: &str) -> Option<[f64; 4]> {
+    let t = tokens(value);
+    let k: Vec<f64> = t.iter().map(|w| corner_shape_parameter(w)).collect::<Option<_>>()?;
+    match k.as_slice() {
+        [a] => Some([*a; 4]),
+        [a, b] => Some([*a, *b, *a, *b]),
+        [a, b, c] => Some([*a, *b, *c, *b]),
+        [a, b, c, d] => Some([*a, *b, *c, *d]),
+        _ => None,
+    }
+}
+
+/// A box's corners (`CORNERS`) from their radii (px, and percentages of the box's width and height) and parameters K.
+pub fn corner_shape_path(rx: [ClipLength; 4], ry: [ClipLength; 4], k: [f64; 4]) -> ClipPath {
+    let mut values: Vec<ClipLength> = rx.into_iter().chain(ry).collect();
+    values.extend(k.map(|k| ClipLength::new(k, 0.0)));
+    ClipPath::new(CORNERS, false, values)
 }

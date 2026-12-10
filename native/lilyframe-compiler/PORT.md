@@ -61,6 +61,16 @@ it and inset inside it (`BorderShape::shadow_svg`, `View::paint_shape_shadows`; 
 FrogLight's CPU renderer composing mask layers (`cpu.rs` `draw_in`). BORDER_SHAPE's body now carries the boxes, the four
 border widths and the inner shape.
 
+Then: shape() (CSS Shapes 2 §3.2) in clip-path and border-shape, `ClipPath` kind SHAPE (7): move, line, hline, vline,
+curve, smooth, arc and close, `to` or `by`, its commands as SVG letters in the path bytes the host now reads for kind 7
+too. corner-shape (CSS Borders 4 §6) and its physical and logical longhands, keywords and superellipse(K): a rounded
+corner that is not round makes its element a two-shape border-shape (kind CORNERS, 8: radii and K, each corner sampled
+on |x|^n + |y|^n = 1, n = 2^K), so it reuses the same layer path. Limits: a logical longhand is mapped as in
+horizontal-tb left to right; the inner radii's percentages are taken of the padding box; a :hover that changes only
+corner-shape is not patched by a state delta (the shape is built per node, not per computed style); an element with
+both border-shape and corner-shape keeps border-shape (the spec does the same: corner-shape needs border-radius,
+which border-shape ignores).
+
 ## Written: a state's cursor on the texts under its element, Rust only (no ABI change)
 
 A text leaf carries its element's cursor (`build.rs`), and the host asks the core for the cursor at the pointer, which

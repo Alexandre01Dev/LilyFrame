@@ -883,14 +883,14 @@ impl Node {
             prop::FILTER_STEPS => self.filter = Some(filter_steps(&mut r)?),
             prop::MASK => self.mask = Some(Box::new(image(&mut r)?)),
             prop::CLIP_PATH => {
-                use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH};
+                use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH, SHAPE};
                 let (kind, even_odd, count) = (r.u8()?, r.u8()? == 1, r.u16()? as usize);
                 let mut values = Vec::with_capacity(count);
                 for _ in 0..count {
                     values.push(ClipLength::new(f64::from(r.f32()?), f64::from(r.f32()?)));
                 }
-                // A path's data: the rest of the record.
-                let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
+                // A path's data, or shape()'s commands: the rest of the record.
+                let path = (kind == PATH || kind == SHAPE).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
                 self.clip_path = Some(Box::new(ClipPath { kind, even_odd, values, path }));
             }
             prop::BORDER_SHAPE => self.border_shape = Some(Box::new(border_shape_of(bytes)?)),
@@ -2054,6 +2054,26 @@ mod border_shape_record_tests {
         assert_eq!(read.border_shape.as_deref(), Some(&shape));
         assert!(read.is_layer());
     }
+
+    #[test]
+    fn a_shape_clip_path_and_corner_shapes_read_with_their_commands() {
+        let clip = ClipPath::parse("shape(from 0 0, line to 100% 0, arc by 0 30% of 15% cw, close)", None).expect("shape()");
+        let corners = lilyframe_compiler::clip_path::corner_shape_path(
+            [ClipLength::new(20.0, 0.0); 4],
+            [ClipLength::new(20.0, 0.0); 4],
+            [0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY],
+        );
+        let shape = BorderShape { shape: corners, inner: Some(clip.clone()), boxes: [1, 2], width: 4.0, ..Default::default() };
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.clip_path = Some(Box::new(clip.clone()));
+        node.border_shape = Some(Box::new(shape.clone()));
+        let id = tree.add_node(node);
+        let index = std::collections::HashMap::from([(id, 0)]);
+        let read = Node::from_record(&lilyframe_compiler::record::record(&tree, id, &index)).expect("the record reads");
+        assert_eq!(read.clip_path.as_deref(), Some(&clip));
+        assert_eq!(read.border_shape.as_deref(), Some(&shape));
+    }
 }
 
 #[cfg(test)]
@@ -2259,7 +2279,7 @@ mod animation_record_tests {
 
 /// A clip-path's body (CLIP_PATH's layout: kind, fill rule, lengths, a path's data to the end of `bytes`).
 fn clip_body(bytes: &[u8]) -> Option<lilyframe_compiler::clip_path::ClipPath> {
-    use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH};
+    use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH, SHAPE};
     let f32_at = |at: usize| bytes.get(at..at + 4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let (kind, even_odd) = (*bytes.first()?, *bytes.get(1)? == 1);
     let count = u16::from_le_bytes([*bytes.get(2)?, *bytes.get(3)?]) as usize;
@@ -2268,7 +2288,7 @@ fn clip_body(bytes: &[u8]) -> Option<lilyframe_compiler::clip_path::ClipPath> {
         let at = 4 + 8 * k;
         values.push(ClipLength::new(f64::from(f32_at(at)?), f64::from(f32_at(at + 4)?)));
     }
-    let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
+    let path = (kind == PATH || kind == SHAPE).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
     Some(ClipPath { kind, even_odd, values, path })
 }
 

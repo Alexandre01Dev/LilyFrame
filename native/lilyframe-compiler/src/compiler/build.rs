@@ -325,7 +325,7 @@ impl Compilation {
                 && node.style.overflow != UiOverflow::Visible
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
-            node.border_shape = if none { None } else { border_shape_of(&c, &mut node) };
+            node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
             node.blend = if none { 0 } else { c.mix_blend };
             // Its own bars (scrollbar-width, scrollbar-color, ::-webkit-scrollbar), on a box that scrolls.
             let scrolls = |o: &str| matches!(o, "auto" | "scroll" | "overlay");
@@ -2717,4 +2717,35 @@ pub(crate) fn border_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate
     node.radii_y_percent = Default::default();
     (shape.width, shape.rgba, shape.borders) = (width, node.style.border_rgba, [b.top, b.right, b.bottom, b.left]);
     Some(Box::new(shape))
+}
+
+/// An element's corner-shape (CSS Borders 4 §6) where a corner is rounded and not round: drawn as a border-shape of two
+/// shapes, its border box's corners and its padding box's (each radius less its sides' border widths), its border
+/// filled between them. None where every rounded corner is round: the core draws those. Its percentages of the padding
+/// box are taken of the padding box (they are of the border box's).
+pub(crate) fn corner_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate::clip_path::BorderShape>> {
+    use crate::clip_path::{corner_shape_path as corners, shape_box, BorderShape, ClipLength};
+    let (r, ry, p, py) = (node.style.radii, node.style.radii_y, node.radii_percent, node.radii_y_percent);
+    let get = |u: &crate::ui::UiCorners| [u.top_left, u.top_right, u.bottom_right, u.bottom_left];
+    let (r, ry, p, py) = (get(&r), get(&ry), get(&p), get(&py));
+    let rounded = |i: usize| r[i] > 0.0 || p[i] > 0.0;
+    if !(0..4).any(|i| rounded(i) && c.corner_shape[i] != 1.0) {
+        return None;
+    }
+    let rx: [ClipLength; 4] = std::array::from_fn(|i| ClipLength::new(r[i], p[i]));
+    let rv: [ClipLength; 4] = std::array::from_fn(|i| ClipLength::new(if ry[i] == 0.0 && py[i] == p[i] { r[i] } else { ry[i] }, py[i]));
+    let b = node.style.border;
+    // Each corner's horizontal side and vertical side: top-left's left and top, clockwise.
+    let (across, down) = ([b.left, b.right, b.right, b.left], [b.top, b.top, b.bottom, b.bottom]);
+    let less = |l: ClipLength, by: f64| ClipLength::new(l.px - by, l.percent);
+    let inner = corners(std::array::from_fn(|i| less(rx[i], across[i])), std::array::from_fn(|i| less(rv[i], down[i])), c.corner_shape);
+    let shape = BorderShape {
+        shape: corners(rx, rv, c.corner_shape),
+        inner: Some(inner),
+        boxes: [shape_box::BORDER, shape_box::PADDING],
+        ..Default::default()
+    };
+    let mut c2 = c.clone();
+    c2.border_shape = Some(std::rc::Rc::new(shape));
+    border_shape_of(&c2, node)
 }
