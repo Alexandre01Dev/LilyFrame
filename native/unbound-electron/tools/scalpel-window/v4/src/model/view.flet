@@ -102,10 +102,98 @@ export record TracyView {
     example: ReportExample?, tabs: List<TracyTab>, notes: List<TracyNote>, timeline: Timeline?, report: ReportView?
 }
 
+// ---- The screens of the trees' own detail and of two trees (scalpel-ui.cjs's pickView, processView, heapsView,
+// framesView, compareView, splitView, unboundView): the model's words said already, the figures in MB. ----
+
+/// A process of the pick screen's list: its program, its role (empty when it is its program), its RSS, the tree it is
+/// part of (null for none) and that tree's kind.
+export record PickRow {
+    index: Int, pid: Int, program: String, role: String, rss: Float, tree: String?, kind: String?, ticked: Bool,
+    selected: Bool
+}
+export record PickedNow { count: Int, rss: Float, names: List<String> }
+export record PickView {
+    listed: Bool, forCompare: String?, filter: String, typing: Bool, total: Int, matching: Int, more: Int,
+    rows: List<PickRow>, picked: PickedNow
+}
+
+/// How full a line is: its segments' shares of a whole (`part`: all, performance, efficiency, running) and what the
+/// whole is, said.
+export record GaugeSegment { part: String, share: Float }
+export record Gauge { segments: List<GaugeSegment>, whole: String }
+
+/// A figure with what says it, as the process and frames screens show them (v1's hardware lines and tiles): its
+/// label, its value said big, the details beside it, what it is in words, whether it is idle, its gauge and its graph.
+export record Tile {
+    key: String, label: String, value: String, details: List<String>, about: String, idle: Bool, gauge: Gauge?,
+    spark: Spark?
+}
+
+export record ColumnAbout { key: String, name: String, about: String }
+
+export record CategoryRow {
+    category: String, name: String, group: String, groupLabel: String, dirty: Float, share: Float, clean: Float,
+    regions: Int, delta: Float?, selected: Bool
+}
+
+export record SpaceRow { name: String, physical: Float, used: Float }
+export record IsolateRow { who: String, name: String, physical: Float, used: Float, spaces: List<SpaceRow> }
+
+/// A process's screen: its footprint by group, its categories (and their difference since the mark), what it takes of
+/// the machine beyond memory, its V8 heaps, its graph. `gone` when the last sample has no such process.
+export record ProcessView {
+    pid: Int, gone: Bool, role: String, label: String, footprint: Float, groups: List<Group>, marked: Bool,
+    rows: List<CategoryRow>, heaps: List<IsolateRow>, trend: Trend?, note: String?, hardware: List<Tile>,
+    columns: List<ColumnAbout>, explain: Bool
+}
+
+export record HeapsView { isolates: List<IsolateRow>, hint: String?, sel: Int }
+
+/// A frame as a row of the Frames tables: its number, when, its work in ms, whether it was drawn and which frame
+/// length it missed (60, 30 or 0), its stages.
+export record StageSlice { key: String, ms: Float, share: Float, about: String }
+export record FrameLine {
+    frame: Int?, at: Float?, work: Float, events: Int?, drawn: Bool, missed: Int, stages: List<StageSlice>,
+    selected: Bool
+}
+export record FrameTable { title: String, sub: String, rows: List<FrameLine> }
+export record WorldLine {
+    name: String, used: Float, total: Float, external: Float?, code: Float?, share: Float
+}
+export record WindowView {
+    pid: Int, who: String, label: String, sub: String, stale: String?, tiles: List<Tile>, stages: List<StageSlice>,
+    stagesWork: Float, worlds: List<WorldLine>, tables: List<FrameTable>
+}
+export record FramesView {
+    windows: List<WindowView>, hint: String?, explain: Bool, columns: List<ColumnAbout>
+}
+
+/// A line of the comparison: a group, a role or a category, in MB for the first tree and for the second, their
+/// difference (the second less the first) and its share of the first's (null when the first holds under half a MB).
+export record CmpRow {
+    key: String?, label: String, a: Float, b: Float, delta: Float, pct: Float?, group: String?
+}
+export record CmpHardware { key: String, label: String, about: String, aText: String, bText: String, ratio: Float? }
+export record CompareView {
+    loading: Bool, waiting: String, names: List<String>, processes: List<Int>, rows: List<CmpRow>,
+    roles: List<CmpRow>, total: CmpRow?, categories: List<CmpRow>, hardware: List<CmpHardware>
+}
+
+/// The two trees of a split, each as the tree screen draws it (its rows apart: shared.fletx keeps them by pane).
+export record SplitSide { slot: String, focused: Bool, tint: String, tree: Tree }
+export record SplitView { focus: String, sides: List<SplitSide> }
+
+/// An unbound run offered: the app, what the run does and its limits, and what this window can say about starting it.
+export record UnboundView {
+    app: String, pid: Int, bundle: String, title: String, warning: String, steps: List<String>, limits: List<String>,
+    problem: String?, command: String
+}
+
 export record View {
     screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
-    tint: List<String>, trees: Trees?, tree: Json?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
-    unbound: Json?, report: ReportView?, tracy: TracyView?
+    tint: List<String>, trees: Trees?, tree: Json?, saved: Json?, compare: CompareView?, split: SplitView?,
+    pick: PickView?, unbound: UnboundView?, process: ProcessView?, heaps: HeapsView?, frames: FramesView?,
+    report: ReportView?, tracy: TracyView?
 }
 
 export record ViewMessage { pane: Int, seq: Int, view: View }
@@ -120,8 +208,9 @@ export record Lang { lang: String, langs: List<String>, names: Map<String, Strin
 /// A pane's view as main.cjs sent it to v3's page: the View with its tree in it (v4 draws the two apart).
 export record ViewOut {
     screen: String, lang: String, crumbs: List<String>, status: Status, message: String?, keys: List<List<String>>,
-    tint: List<String>, trees: Trees?, tree: Tree?, saved: Json?, compare: Json?, split: Json?, pick: Json?,
-    unbound: Json?, report: ReportView?, tracy: TracyView?
+    tint: List<String>, trees: Trees?, tree: Tree?, saved: Json?, compare: CompareView?, split: SplitView?,
+    pick: PickView?, unbound: UnboundView?, process: ProcessView?, heaps: HeapsView?, frames: FramesView?,
+    report: ReportView?, tracy: TracyView?
 }
 
 export record ViewOutMessage { pane: Int, seq: Int, view: ViewOut }
@@ -131,7 +220,8 @@ export record ViewOutMessage { pane: Int, seq: Int, view: ViewOut }
 export fun encodeView(pane: Int, seq: Int, v: View, tree: Tree?): String {
     const out = ViewOut(screen: v.screen, lang: v.lang, crumbs: v.crumbs, status: v.status, message: v.message,
         keys: v.keys, tint: v.tint, trees: v.trees, tree: tree, saved: v.saved, compare: v.compare, split: v.split,
-        pick: v.pick, unbound: v.unbound, report: v.report, tracy: v.tracy);
+        pick: v.pick, unbound: v.unbound, process: v.process, heaps: v.heaps, frames: v.frames, report: v.report,
+        tracy: v.tracy);
     return json.encode<ViewOutMessage>(ViewOutMessage(pane: pane, seq: seq, view: out));
 }
 export fun encodeTiles(t: Tiles): String { return json.encode<Tiles>(t); }

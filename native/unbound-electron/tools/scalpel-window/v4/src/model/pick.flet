@@ -1,0 +1,137 @@
+/// The pick screen's parts (tools/scalpel-ui.cjs: `pickMatches`, `pickShown`, `pickedSlot`, `ticked`, `pickView`): the
+/// processes a filter matches, the tree a hand-picked set makes, the view of the list. Pure: the model (model.flet)
+/// keeps the state and calls these.
+import model.sample.{ProcRow};
+import model.trees_model.{TreeInfo};
+import model.view.{PickRow, PickedNow, PickView};
+include model.tree_model as tt;
+include i18n.i18n as i18n;
+
+/// Processes the screen shows at most: a filter narrows the rest.
+export fun SHOWN(): Int { return 250; }
+
+fun noVars(): Map<String, String> {
+    const none: Map<String, String> = {};
+    return none;
+}
+
+fun tr(dict: Map<String, String>, text: String): String { return i18n.tr(dict, text, noVars()); }
+
+fun tr1(dict: Map<String, String>, text: String, name: String, value: String): String {
+    var vars: Map<String, String> = {};
+    vars[name] = value;
+    return i18n.tr(dict, text, vars);
+}
+
+/// The processes a filter matches: by pid, program, role or tree (any case); all of them for an empty filter.
+export fun matches(rows: List<ProcRow>, filter: String): List<ProcRow> {
+    var f = filter.toLower();
+    while (f.startsWith(" ")) { f = f.substring(1, f.length - 1); }
+    while (f.endsWith(" ")) { f = f.substring(0, f.length - 1); }
+    if (f == "") { return rows; }
+    var out: List<ProcRow> = [];
+    for (r in rows) {
+        var tree = "";
+        if (r.tree != null) { tree = r.tree ?? ""; }
+        if (str(r.pid).contains(f) || r.program.toLower().contains(f) || r.role.toLower().contains(f) || tree.toLower().contains(f)) {
+            out.add(r);
+        }
+    }
+    return out;
+}
+
+/// The matches the screen lists (the first SHOWN).
+export fun shown(rows: List<ProcRow>, filter: String): List<ProcRow> {
+    const all = matches(rows, filter);
+    if (all.length <= SHOWN()) { return all; }
+    var out: List<ProcRow> = [];
+    for (i in 0..SHOWN()) { out.add(all[i]); }
+    return out;
+}
+
+/// The ticks of `pids` set (on) or cleared, the others kept in the order they were ticked.
+export fun ticked(picked: List<Int>, pids: List<Int>, set: Bool): List<Int> {
+    var out: List<Int> = [];
+    for (pid in picked) {
+        if (!pids.contains(pid)) { out.add(pid); }
+    }
+    if (set) {
+        for (pid in pids) { out.add(pid); }
+    }
+    return out;
+}
+
+/// Whether every pid of `pids` is ticked.
+export fun allTicked(picked: List<Int>, pids: List<Int>): Bool {
+    for (pid in pids) {
+        if (!picked.contains(pid)) { return false; }
+    }
+    return true;
+}
+
+/// The rows of `picked` (the pids ticked), in the order ticked, those the list still has.
+export fun rowsOf(rows: List<ProcRow>, picked: List<Int>): List<ProcRow> {
+    var out: List<ProcRow> = [];
+    for (pid in picked) {
+        for (r in rows) {
+            if (r.pid == pid) {
+                out.add(r);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+/// The tree a hand-picked set of processes makes: sampled as those pids, wherever they are. Named by its program and
+/// pid for one, by its count for several (`other` the name of the tree it is compared with, so that two picks are told
+/// apart); its label the apps they come from. Its pid is the first one's, negated: no process has it.
+export fun pickedTree(rows: List<ProcRow>, other: String, dict: Map<String, String>): TreeInfo {
+    var pids: List<Int> = [];
+    var apps: List<String> = [];
+    for (r in rows) {
+        pids.add(r.pid);
+        var app = tr(dict, "other processes");
+        if (r.app != null) { app = r.app ?? ""; }
+        if (!apps.contains(app)) { apps.add(app); }
+    }
+    var name = tr1(dict, "{n} processes picked", "n", str(rows.length));
+    if (rows.length == 1) { name = rows[0].program + " " + str(rows[0].pid); }
+    if (name == other) { name = name + " (2)"; }
+    var label = "";
+    for (i in 0..apps.length) {
+        if (i > 0) { label = label + ", "; }
+        label = label + apps[i];
+    }
+    const none: List<Int> = [];
+    var first = 0;
+    if (pids.length > 0) { first = 0 - pids[0]; }
+    return TreeInfo(pid: first, kind: "picked", name: name, label: label, processes: rows.length, rss: 0, native: null,
+        bundle: null, vscode: false, froglights: none, gpuPids: none, jsBridge: null, pids: pids, cpu: null, self: false,
+        except: none, node: none);
+}
+
+/// The screen's view: the list (a filter's matches, the first SHOWN), the picked, what the list is made of.
+export fun view(rows: List<ProcRow>, listed: Bool, forCompare: String?, filter: String, typing: Bool, picked: List<Int>, sel: Int): PickView {
+    const matching = matches(rows, filter);
+    const shownRows = shown(rows, filter);
+    var out: List<PickRow> = [];
+    for (index in 0..shownRows.length) {
+        const r = shownRows[index];
+        var role = "";
+        if (r.role != r.program) { role = r.role; }
+        out.add(PickRow(index: index, pid: r.pid, program: r.program, role: role, rss: tt.MB(Float(r.rss)), tree: r.tree,
+            kind: r.kind, ticked: picked.contains(r.pid), selected: index == sel));
+    }
+    var names: List<String> = [];
+    var bytes = 0;
+    var count = 0;
+    for (r in rowsOf(rows, picked)) {
+        names.add(r.program + " " + str(r.pid));
+        bytes += r.rss;
+        count += 1;
+    }
+    return PickView(listed: listed, forCompare: forCompare, filter: filter, typing: typing, total: rows.length,
+        matching: matching.length, more: matching.length - shownRows.length, rows: out,
+        picked: PickedNow(count: count, rss: tt.MB(Float(bytes)), names: names));
+}

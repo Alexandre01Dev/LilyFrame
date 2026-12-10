@@ -22,6 +22,7 @@ import panes.reportpane.{reportNodes};
 include scalpel_report as reader;
 include site_example as example;
 import platform.tracyviz.{TracyViz, hasTrace, resetTracy};
+import panes.unbound.{NeedsDesktop};
 include model.tiles as tl;
 include i18n.i18n as i18n;
 import model.view.{Tiles, TileNode, Lang};
@@ -34,6 +35,12 @@ var texts: List<String> = [];
 store {
     refused: String = ""
     binary: String = ""
+    /// What the page shows: the report (`report`), the report of two sets of files compared (`compare`), the two sets
+    /// side by side (`split`), or the card saying that the processes and the unbound run need the desktop window
+    /// (`pick`, `unbound`). A browser has no process, so those two are cards, not screens.
+    webMode: String = "report"
+    /// Whether the files the person chooses next are the second set (a comparison).
+    waiting: Bool = false
 }
 
 /// False: this build follows no process.
@@ -84,14 +91,67 @@ export fun screenNodes(pane: Int): List<Node> {
     var out: List<Node> = [];
     // (The shape is read first, on every draw: it is what changes when a report is shown, which draws this again.)
     const shape = m.shapeOf(pane);
+    const mode = webMode();
+    if (mode == "pick") {
+        out.add(desktopCard(true));
+        return out;
+    }
+    if (mode == "unbound") {
+        out.add(desktopCard(false));
+        return out;
+    }
     if (shown == null) {
         out.add(welcome());
         return out;
     }
     out.add(dropBar());
-    if (hasTrace()) { out.add(<TracyViz/>); }
+    if (mode == "split") {
+        out.add(<ReportSides pane={pane}/>);
+        return out;
+    }
+    if (mode == "report" && hasTrace()) { out.add(<TracyViz/>); }
     if (shape != "report" && shape != "") { reportNodes(pane, out); }
     return out;
+}
+
+/// What a page says of the screens that need the machine: the processes to pick, an unbound run. A card in the
+/// window's style: what it is, why a page lacks it, what to do (start the desktop window; here, read a report).
+fun desktopCard(pick: Bool): Node {
+    if (pick) {
+        return <div>
+            {NeedsDesktop(m.tr("Picking processes needs the desktop window"),
+                m.tr("A web page cannot list the processes of your machine nor read their memory: only Scalpel's desktop window (FrogLight, granted the system) can."),
+                m.tr("Start Scalpel's desktop window to pick processes, open them as a tree and compare them. Here, open a report or a Tracy capture: drop its files, or press o."),
+                "node tools/scalpel.cjs --window")}
+            {back()}
+        </div>;
+    }
+    return <div>
+        {NeedsDesktop(m.tr("Running an app on unbound-electron needs the desktop window"),
+            m.tr("Starting an Electron app again on unbound-electron means reading its files and starting a program: a web page can do neither."),
+            m.tr("Start Scalpel's desktop window, select the app and press x. Here, you can read what a run left: drop the files of its report, or press o."),
+            "node tools/scalpel.cjs --window")}
+        {back()}
+    </div>;
+}
+
+/// The way back from a card or a comparison.
+fun back(): Node {
+    return <div class={s.dropBar}><button class={s.exampleLink} data-back="1" onClick={fun(e: Event) { goBack(); }}>{m.tr("back")}</button></div>;
+}
+
+/// The two sets of files side by side, each its own report (v1's split, for reports): A on the left, B on the right.
+fun SideOf(pane: Int, slot: String): Node {
+    var nodes: List<Node> = [];
+    reportNodes(m.sideId(pane, slot), nodes);
+    return <section class={s.splitSide(focused: true, tint: SplitSideTint.accent)}>
+        <div class={s.splitHead}><span class={s.splitTag}>{slot.toUpper()}</span><span class={s.splitName}>{if (slot == "a") crumb else crumbB}</span></div>
+        <div class={s.splitScroll}>{nodes}</div>
+    </section>;
+}
+
+fun ReportSides(pane: Int): Node {
+    return <div class={s.splitBox(column: m.placeOf(pane).w < 760)}>{SideOf(pane, "a")}{SideOf(pane, "b")}</div>;
 }
 
 /// Whether a character is printable ASCII.
@@ -119,14 +179,40 @@ fun keep(payload: String) {
     texts.add(file.text);
 }
 
-/// The batch's end: the report of the files kept, then none kept.
+/// A set of files, said as a crumb: its name, or how many there are.
+fun nameOfSet(list: List<String>): String {
+    if (list.length == 1) { return list[0]; }
+    return str(list.length) + " " + m.tr("files");
+}
+
+/// The batch's end: the report of the files kept (the first set, or the second of a comparison), then none kept.
 fun readKept() {
     if (names.length > 0) {
         setRefused("");
         setBinary("");
-        resetTracy();
-        crumb = if (names.length == 1) names[0] else str(names.length) + " " + m.tr("files");
-        showEverywhere(report.fromReader(reader.open(names, texts), null));
+        if (waiting() && reportA != null) {
+            // (The second set: read apart (the reader keeps one set for the time line), then compared with the first.)
+            namesB = names;
+            textsB = texts;
+            crumbB = nameOfSet(names);
+            reportB = report.fromReader(reader.read(namesB, textsB), null);
+            reportDiff = report.fromReader(reader.compare(namesA, textsA, namesB, textsB), null);
+            setWaiting(false);
+            note = "";
+            setWebMode("compare");
+            redraw();
+        } else {
+            resetTracy();
+            namesA = names;
+            textsA = texts;
+            crumb = nameOfSet(names);
+            reportB = null;
+            reportDiff = null;
+            setWaiting(false);
+            note = "";
+            setWebMode("report");
+            showEverywhere(report.fromReader(reader.open(names, texts), null));
+        }
     }
     const noNames: List<String> = [];
     const noTexts: List<String> = [];
@@ -142,6 +228,17 @@ var nextPane = 2;
 var language = "en";
 var crumb = "";
 var shown: mv.ReportView? = null;
+/// The first set of files (the report shown, its names and texts for a comparison), the second, their comparison.
+var reportA: mv.ReportView? = null;
+var reportB: mv.ReportView? = null;
+var reportDiff: mv.ReportView? = null;
+var namesA: List<String> = [];
+var textsA: List<String> = [];
+var namesB: List<String> = [];
+var textsB: List<String> = [];
+var crumbB = "";
+/// What the bar says under the crumbs (what to do next).
+var note = "";
 
 fun textOf(j: Json, name: String): String {
     const v = j.get(name);
@@ -158,21 +255,52 @@ fun intOf(j: Json, name: String): Int {
 }
 
 fun crumbsJson(): String {
+    const mode = webMode();
+    if (mode == "pick") { return "[" + json.quote(m.tr("pick processes")) + "]"; }
+    if (mode == "unbound") { return "[" + json.quote(m.tr("Run on unbound-electron")) + "]"; }
     if (shown == null) { return "[]"; }
+    if (mode == "compare" || mode == "split") { return "[" + json.quote(crumb) + "," + json.quote(crumbB) + "]"; }
     return "[" + json.quote(crumb) + "]";
 }
 
-/// The toolbar's keys: none on the welcome; with a report, open (the chooser is given the focus) and the example.
+fun addKey(out: List<String>, name: String, what: String) {
+    out.add("[" + json.quote(name) + "," + json.quote(what) + "]");
+}
+
+/// The toolbar's keys: none on the welcome; with a report, open (the chooser is given the focus), the example, a
+/// comparison with another set of files and its split view, and the two screens that need the desktop window.
 fun keysJson(): String {
-    if (shown == null) { return "[]"; }
-    return "[[\"o\"," + json.quote(m.tr("open a report")) + "],[\"e\"," + json.quote(m.tr("Tracy example")) + "]]";
+    const mode = webMode();
+    var keys: List<String> = [];
+    if (mode == "pick" || mode == "unbound") {
+        addKey(keys, "q", m.tr("back"));
+    } else if (shown != null) {
+        addKey(keys, "o", m.tr("open a report"));
+        addKey(keys, "e", m.tr("Tracy example"));
+        addKey(keys, "c", m.tr("Compare with another report"));
+        if (reportB != null) { addKey(keys, "w", m.tr("split view")); }
+        addKey(keys, "s", m.tr("pick processes"));
+        addKey(keys, "x", m.tr("Run on unbound-electron"));
+        if (mode != "report" || waiting()) { addKey(keys, "q", m.tr("back")); }
+    }
+    var out = "[";
+    for (i in 0..keys.length) {
+        if (i > 0) { out = out + ","; }
+        out = out + keys[i];
+    }
+    return out + "]";
+}
+
+fun messageJson(): String {
+    if (note == "") { return "null"; }
+    return json.quote(note);
 }
 
 /// A pane's view as the main process would send it: the report screen, with the keys a site has (open, example).
 fun viewJson(pane: Int): String {
     return "{\"pane\":" + str(pane) + ",\"seq\":1,\"view\":{\"screen\":\"report\",\"lang\":" + json.quote(language) +
         ",\"crumbs\":" + crumbsJson() + ",\"status\":{\"busy\":false,\"at\":null,\"auto\":false,\"every\":5,\"mark\":null,\"gone\":false}," +
-        "\"message\":null,\"keys\":" + keysJson() + ",\"tint\":[\"accent\"]}}";
+        "\"message\":" + messageJson() + ",\"keys\":" + keysJson() + ",\"tint\":[\"accent\"]}}";
 }
 
 fun showTiles() {
@@ -181,17 +309,66 @@ fun showTiles() {
     m.showTiles(Tiles(tree: layout, shape: tl.shape(layout), focused: focusedPane, panes: ids));
 }
 
+/// What a pane shows of the report(s) read, by the mode: the first set's report; both comparison's; each side's.
+fun drawPane(id: Int) {
+    m.applyView(viewJson(id));
+    const first = reportA;
+    if (first == null) { return; }
+    const a: mv.ReportView = first;
+    const mode = webMode();
+    var view = a;
+    if (mode == "split") {
+        m.showReport(m.sideId(id, "a"), a);
+        const second = reportB;
+        if (second != null) {
+            const b: mv.ReportView = second;
+            m.showReport(m.sideId(id, "b"), b);
+        }
+    }
+    if (mode == "compare") {
+        const diff = reportDiff;
+        if (diff != null) {
+            const d: mv.ReportView = diff;
+            view = d;
+        }
+    }
+    m.showReport(id, view);
+}
+
+fun redraw() {
+    for (id in tl.ids(layout)) { drawPane(id); }
+}
+
 /// A report shown in every pane (the site has one set of files, as it has one file chooser).
 fun showEverywhere(view: mv.ReportView) {
     shown = view;
-    for (id in tl.ids(layout)) {
-        m.applyView(viewJson(id));
-        m.showReport(id, view);
+    reportA = view;
+    redraw();
+}
+
+/// Back from a card, a split or a comparison one step; a second set being waited for no longer is.
+fun goBack() {
+    const mode = webMode();
+    if (waiting()) {
+        setWaiting(false);
+    } else if (mode == "split") {
+        setWebMode("compare");
+    } else {
+        setWebMode("report");
     }
+    note = "";
+    redraw();
 }
 
 fun showTracyExample() {
     resetTracy();
+    namesA = example.tracyNames();
+    textsA = example.tracyTexts();
+    reportB = null;
+    reportDiff = null;
+    setWaiting(false);
+    note = "";
+    setWebMode("report");
     crumb = m.tr("Tracy example");
     const said = mv.ReportExample(label: m.tr("Example"), hint: m.tr("This is an example, not your data. Drop a Tracy export, a trace, logs or a black box report here, or choose them."));
     showEverywhere(report.fromReader(reader.open(example.tracyNames(), example.tracyTexts()), said));
@@ -205,11 +382,7 @@ fun splitPane(from: Int, dir: String) {
     layout = tl.split(layout, from, id, way);
     focusedPane = id;
     showTiles();
-    m.applyView(viewJson(id));
-    if (shown != null) {
-        const view: mv.ReportView = shown;
-        m.showReport(id, view);
-    }
+    drawPane(id);
 }
 
 fun closePane(id: Int) {
@@ -262,6 +435,15 @@ fun setLanguage(code: String) {
     for (id in tl.ids(layout)) { m.applyView(viewJson(id)); }
 }
 
+/// The file chooser, brought in view and given the focus (an element cannot be clicked from Froglet: Enter or Space opens it).
+fun focusChooser() {
+    const chooser = document.querySelector("input[data-froglet-files]");
+    if (chooser != null) {
+        chooser.focus();
+        chooser.scrollIntoView();
+    }
+}
+
 /// What the window sends: an input to a pane (`{"pane":?,"input":?}`), a key of the toolbar, the theme (the page keeps it).
 fun answer(channel: String, payload: String) {
     if (channel != "input") { return; }
@@ -271,15 +453,40 @@ fun answer(channel: String, payload: String) {
     if (raw == null) { return; }
     const input: Json = raw;
     if (input.isString) {
-        if (input.text == "o") {
-            const chooser = document.querySelector("input[data-froglet-files]");
-            // (An element cannot be clicked from Froglet: the chooser is brought in view and given the focus, Enter or Space opens it.)
-            if (chooser != null) {
-                chooser.focus();
-                chooser.scrollIntoView();
-            }
-        } else if (input.text == "e") {
+        const name = input.text;
+        if (name == "o") {
+            // (Open replaces the first set: no second one is waited for.)
+            setWaiting(false);
+            note = "";
+            if (webMode() == "pick" || webMode() == "unbound") { setWebMode("report"); }
+            redraw();
+            focusChooser();
+        } else if (name == "e") {
             showTracyExample();
+        } else if (name == "c") {
+            if (reportA != null) {
+                setWaiting(true);
+                note = m.tr("Choose the files of the second report: it is shown beside the first.");
+                redraw();
+                focusChooser();
+            }
+        } else if (name == "w") {
+            if (reportB != null) {
+                if (webMode() == "split") {
+                    setWebMode("compare");
+                } else {
+                    setWebMode("split");
+                }
+                redraw();
+            }
+        } else if (name == "s") {
+            setWebMode("pick");
+            redraw();
+        } else if (name == "x") {
+            setWebMode("unbound");
+            redraw();
+        } else if (name == "q" || name == "escape") {
+            goBack();
         }
         return;
     }
@@ -307,5 +514,5 @@ export fun startSource() {
     });
 }
 
-/// A key the source takes: none in a browser.
-export fun sourceKey(name: String) { }
+/// A key the source takes: the toolbar's keys, answered by the page itself.
+export fun sourceKey(name: String) { m.sendKey(name); }

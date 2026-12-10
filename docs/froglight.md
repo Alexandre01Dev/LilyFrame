@@ -139,7 +139,15 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   LilyFrame/1.0 Safari/537.36`). It is the user's setting: FrogLight and LilyFrame never supply a value for it.
 - **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
-  default).
+  default). `LILYFRAME_TRACE_IMAGES=1` prints, on stderr and once each, what becomes of every picture a page names:
+  its file, size, decode, texture and first draw, or the step it stopped at (`images::trace_image!`; in an Electron
+  app's window also the files and bytes its main process answered: docs/electron-compat.md, "Environment"); each
+  node naming a picture, what would draw it, a line each time that changes (`named`: whether its box has a fill
+  command, its fill, opacities, visibility and box); and a picture a live page names that cannot be drawn at all
+  (`unresolved`). `FROG_TRACE_POINTER=1` prints each press and release: the node and element the page's event targets;
+  for a press the page around its iframes hears, where each iframe was (its content box, whether the point is inside,
+  whether it was painted in the last frame) and what the tree has at the point; for a press in an iframe, which iframe
+  hears it. Geometry and ids only.
 - **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
   what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
@@ -824,8 +832,10 @@ An iframe whose `srcdoc` or `src` names a page of the site, or whose `src` is a 
   own (`View::worlds`, FrogLight's JS bridge), started when the page is loaded, its timers pumped each frame, drawn or
   not; its DOM changes compile the page again (`LiveSite`), as the page's own. Its `window.name` is the iframe's
   `name`. A capture waits for the iframes' timers too.
-- **Pointer and keys**: the pointer over an iframe, or pressed in one until the release, goes to its page (its scripts
-  see presses, releases and clicks first); the wheel scrolls the innermost page that can scroll that way (Chromium's
+- **Pointer and keys**: the pointer over an iframe, or pressed in one until the release, goes to its page; its scripts
+  hear it first as the window's page hears its own (`session::script_input`): its moves once a frame, what it goes
+  over and leaves, the pointer events and their mouse ones, clicks, double clicks and the context menu, the button the
+  DOM numbers and the modifiers held, and a press they cancel gives its view no focus and no selection; the wheel scrolls the innermost page that can scroll that way (Chromium's
   scroll chaining); a press in an iframe focuses it in the page around it, and the keys and typed characters then go
   to its page.
 - **Recompiled pages**: a page compiled again (its scripts, or a resize) keeps the iframes still showing the same page
@@ -1169,8 +1179,7 @@ The difference left is the text's rasterization.
 - **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead,
   as Chromium's until the image loads; the image needs the host's raster decoder, its hotspot and its scale, through
   the engine's `frog_cursor_from_rgba`, and the core drops the image's id today).
-- **An iframe's page hears no pointer moves**: its scripts get presses, releases and clicks, not `mousemove`,
-  `mouseover` or `mouseenter` (`frames.rs` `script_pointer`); its states and cursor follow the pointer all the same.
+- **An iframe's page hears no wheel**: its scripts get no `wheel` event (its view scrolls it, or the page around it).
 - **A `data:` iframe that is not HTML** (an image, a text): Chromium shows it as a document, here it shows nothing.
 - **Work still done by the build tool**: decoding raster images (PNG and JPEG): a page compiled in the process shows
   its SVG images (`svg::render`) but none of its raster ones yet.

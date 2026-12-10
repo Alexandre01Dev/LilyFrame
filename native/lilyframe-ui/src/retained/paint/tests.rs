@@ -8837,6 +8837,152 @@ fn deep_hostile_transformations_keep_the_drawn_box_finite() {
     }
 }
 
+/// Each step of the way to the drawn box is kept within the limit, NaN as 0 (audit of 2026-11-25, mutants C01, C03,
+/// C08): a box pushed to the limit, then through a transformation that makes infinity less infinity of it, reads 0; one
+/// pushed past the limit by the outermost box's transformation (no step after it to bound it) stays at the limit; one at
+/// the limit moved further by the scroll of the box around it (200 past -1e18) stays at the limit. Its edges are what is
+/// bounded (F4): from one limit to the other, it is twice the limit wide.
+#[test]
+fn every_step_of_the_drawn_box_stays_within_the_limit() {
+    use crate::retained::{DRAWN_LIMIT, Transform};
+    let block = |width: f64, height: f64, transform: Option<Transform>| {
+        let mut style = static_block(width, height);
+        style.transform = transform;
+        style
+    };
+    // Each corner of a box at 0, 0 sent past 1e300 (to the limit).
+    let push = Transform { a: 1e300, d: 1e300, e: 1e300, f: 1e300, ..Transform::IDENTITY };
+    // x' = MAX x - MAX y: at (1e18, 1e18), infinity less infinity.
+    let cancel = Transform { a: f64::MAX, b: f64::MAX, c: -f64::MAX, d: -f64::MAX, ..Transform::IDENTITY };
+    let drawn_of = |document: &UiDocument, id: NodeId| {
+        let r = document.node_boxes(id).unwrap().drawn_box;
+        (r.x, r.y, r.width, r.height)
+    };
+    let fresh = || document().0;
+    let mut document = fresh();
+    let ids = apply(
+        &mut document,
+        &[insert(None, block(100.0, 100.0, None)), insert(Some(0), block(10.0, 10.0, Some(cancel))), insert(Some(1), block(10.0, 10.0, Some(push))), insert(Some(2), block(10.0, 10.0, None))],
+        "",
+    );
+    assert_eq!(drawn_of(&document, ids[3]), (0.0, 0.0, 0.0, 0.0), "infinity less infinity");
+    assert_eq!(drawn_of(&document, ids[2]), (0.0, 0.0, 0.0, 0.0), "infinity less infinity");
+
+    let mut document = fresh();
+    let huge = Transform { a: 1e300, d: 1e300, ..Transform::IDENTITY };
+    let ids = apply(
+        &mut document,
+        &[insert(None, block(100.0, 100.0, Some(huge))), insert(Some(0), block(10.0, 10.0, Some(push))), insert(Some(1), block(10.0, 10.0, None))],
+        "",
+    );
+    for index in 1..3 {
+        assert_eq!(drawn_of(&document, ids[index]), (DRAWN_LIMIT, DRAWN_LIMIT, 0.0, 0.0), "outermost, node {index}");
+    }
+
+    let mut document = fresh();
+    let mut scroller = block(100.0, 100.0, None);
+    scroller.layout.overflow = Overflow::Hidden;
+    let down = Transform { f: -1e300, ..Transform::IDENTITY };
+    let ids = apply(
+        &mut document,
+        &[insert(None, block(100.0, 100.0, None)), insert(Some(0), scroller), insert(Some(1), block(10.0, 300.0, Some(down)))],
+        "",
+    );
+    document.set_scroll(ids[1], 0.0, 200.0).unwrap().unwrap();
+    assert_eq!(drawn_of(&document, ids[2]), (0.0, -DRAWN_LIMIT, 10.0, 0.0), "scrolled at the limit");
+
+    // The edges are what is bounded (audit F4): a box whose corners go to both limits is twice the limit wide and high,
+    // its right and bottom edges at the limit.
+    let mut document = fresh();
+    let spread = Transform { a: 1e300, d: 1e300, e: -5e300, f: -5e300, ..Transform::IDENTITY };
+    let ids = apply(&mut document, &[insert(None, block(100.0, 100.0, None)), insert(Some(0), block(10.0, 10.0, Some(spread)))], "");
+    assert_eq!(drawn_of(&document, ids[1]), (-DRAWN_LIMIT, -DRAWN_LIMIT, 2.0 * DRAWN_LIMIT, 2.0 * DRAWN_LIMIT), "both limits");
+}
+
+/// The deepest box the core lays out (127 ancestors) is read through the root's transformation: the walk up goes the
+/// whole depth (audit of 2026-11-25, mutant C05: 64 ancestors only).
+#[test]
+fn the_deepest_box_is_read_through_the_roots_transformation() {
+    use crate::retained::Transform;
+    // On a stack of its own: the layout recurses once per level.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let (mut document, _) = document();
+            let mut root = static_block(10.0, 10.0);
+            root.transform = Some(Transform { e: 1000.0, f: 2000.0, ..Transform::IDENTITY });
+            let mut operations = vec![insert(None, root)];
+            for level in 0..127 {
+                operations.push(insert(Some(level), static_block(10.0, 10.0)));
+            }
+            let ids = apply(&mut document, &operations, "");
+            assert_eq!(ids.len(), 128);
+            let deepest = document.node_boxes(ids[127]).unwrap();
+            let drawn = deepest.drawn_box;
+            assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), (1000.0, 2000.0, 10.0, 10.0));
+            assert_eq!((deepest.border_box.x, deepest.border_box.y), (0.0, 0.0));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A fixed box is read where the core draws and hit-tests it, through its own transformation and nothing above it
+/// (audit of 2026-11-25, F5, mutant C06). In a box that scrolls, as Edge 158 has it: the scroll (50) does not move it.
+/// In a translated box, which contains it (CSS Transforms 1 §2: laid out in its padding box, as Edge does), the core
+/// paints and hit-tests it untranslated (paint.rs `context`: a fixed box's map starts over; pointer.rs `visit`: the walk
+/// starts over from the point), and the drawn box follows them. Edge 158 (measured, the same page) gives 10, 10, 80 × 40
+/// without the translation, and draws it through the translation, 110, 60, 80 × 40 (not done: paint and hit test first).
+#[test]
+fn a_fixed_box_is_read_through_its_own_transformation_and_nothing_above_it() {
+    use crate::flex::Position;
+    use crate::retained::Transform;
+    for translated in [false, true] {
+        let (mut document, _) = document();
+        let mut root = static_block(400.0, 400.0);
+        root.layout.position = Position::Relative;
+        let mut around = static_block(300.0, 300.0);
+        if translated {
+            around.transform = Some(Transform { e: 100.0, f: 50.0, ..Transform::IDENTITY });
+        }
+        let mut scroller = static_block(200.0, 100.0);
+        scroller.layout.overflow = Overflow::Hidden;
+        // 10, 10 from its containing block, scaled by 2 about its top left corner.
+        let mut fixed = sized(40.0, 20.0);
+        fixed.layout.display = Display::Block;
+        fixed.layout.position = Position::Fixed;
+        fixed.layout.inset.left = Length::Points(10.0);
+        fixed.layout.inset.top = Length::Points(10.0);
+        fixed.transform = Some(Transform { a: 2.0, d: 2.0, ..Transform::IDENTITY });
+        fixed.rgba = 0xff00_00ff;
+        let mut inside = static_block(10.0, 10.0);
+        inside.rgba = 0x0000_ffff;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), around),
+                insert(Some(1), scroller),
+                insert(Some(2), fixed),
+                insert(Some(3), inside),
+                insert(Some(2), static_block(10.0, 300.0)),
+            ],
+            "",
+        );
+        document.set_scroll(ids[2], 0.0, 50.0).unwrap().unwrap();
+        let drawn = |index: usize| {
+            let r = document.node_boxes(ids[index]).unwrap().drawn_box;
+            (r.x, r.y, r.width, r.height)
+        };
+        assert_eq!(drawn(3), (10.0, 10.0, 80.0, 40.0), "translated {translated}");
+        assert_eq!(drawn(4), (10.0, 10.0, 20.0, 20.0), "translated {translated}");
+        assert_eq!(fills_of_node(&document, ids[3]), [drawn(3)], "translated {translated}");
+        assert_eq!(fills_of_node(&document, ids[4]), [drawn(4)], "translated {translated}");
+        assert_eq!(document.hit_test(85.0, 45.0), Some(ids[3]), "translated {translated}");
+        assert_eq!(document.hit_test(25.0, 25.0), Some(ids[4]), "translated {translated}");
+    }
+}
+
 /// `clear` on a forced break (`br { clear: both }`, WPT css-flexbox `image-as-flexitem-size-*`): the line after it goes
 /// below the floats it clears, and the floats after it with it.
 #[test]

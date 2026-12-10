@@ -1,10 +1,13 @@
 //! A click on an iframe reaches its page, and its page alone, whatever the page around it lays over or under it: a
 //! backdrop under the iframe's box (positioned, of a lower z-index, before or after it), one over it that lets the
 //! pointer through (`pointer-events: none`), the box in a container of the page's width, the page scrolled, the box
-//! moved by a transform, the box fixed. As a dialog lays its frame out (a box over a backdrop that closes it when
+//! moved by a transform, the box fixed; centred by a percentage translate, scaled, moved in place, shown, faded in or its
+//! frame sized once the frame loaded (a backdrop under it). As a dialog lays its frame out (a box over a backdrop that closes it when
 //! clicked). The page around it hears none of it but that the pointer left it, as Chromium routes a frame's pointer;
-//! a press it heard stays its own until the release, over the frame too. Through the C ABI (`lfh_view_open_site`),
-//! the JS bridge `LFH_JSBRIDGE` names (skipped without it).
+//! a press it heard stays its own until the release, over the frame too. The frame's page hears the pointer as a
+//! browser gives it (the pointer events and their mouse ones, what it went over and left, the button the DOM numbers,
+//! the modifiers held). Through the C ABI (`lfh_view_open_site`), the JS bridge `LFH_JSBRIDGE` names (skipped without
+//! it).
 
 #[path = "support/lfh.rs"]
 mod lfh;
@@ -73,7 +76,29 @@ fn cases() -> Vec<(&'static str, String)> {
         ),
         ("the box moved by a transform", page(&boxed("left:40px;top:30px;transform:translate(10px,10px);z-index:2"), "")),
         ("the box fixed", page(&boxed("position:fixed;z-index:2"), "")),
+        ("the box centred by a percentage translate", page(&with_backdrop(&boxed("left:150px;top:115px;transform:translate(-50%,-50%);z-index:2")), "")),
+        ("the box scaled", page(&with_backdrop(&boxed("transform:scale(0.8);z-index:2")), "")),
+        ("the box moved in place once the frame loaded", page(&with_backdrop(&boxed("top:-10000px;z-index:2")), &once_up("document.getElementById('box').style.top = '40px';"))),
+        ("the box shown once the frame loaded", page(&with_backdrop(&boxed("visibility:hidden;z-index:2")), &once_up("document.getElementById('box').style.visibility = 'visible';"))),
+        ("the box faded in once the frame loaded", page(&with_backdrop(&boxed("opacity:0;transition:opacity .1s;z-index:2")), &once_up("document.getElementById('box').style.opacity = '1';"))),
+        (
+            "the frame sized once it loaded",
+            page(
+                &with_backdrop(r#"<div id=box style="position:absolute;left:50px;top:40px;background:#fff;z-index:2"><iframe id=f src="frame.html" scrolling="no" style="border:0;width:0;height:0;display:block"></iframe></div>"#),
+                &once_up("const f = document.getElementById('f'); f.style.width = '200px'; f.style.height = '150px';"),
+            ),
+        ),
     ]
+}
+
+/// A fixed backdrop of the window's size under the box (z-index 1), as a dialog's.
+fn with_backdrop(boxed: &str) -> String {
+    format!(r#"<div id=backdrop style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:1;background:rgba(0,0,0,.05)"></div>{boxed}"#)
+}
+
+/// A script run when the frame's page says it is up (after the page around it is told it is ready).
+fn once_up(body: &str) -> String {
+    format!("addEventListener('message', (e) => {{ if (e.data === 'up') {{ {body} }} }});")
 }
 
 #[test]
@@ -140,6 +165,63 @@ fn the_page_around_a_frame_hears_the_pointer_leave_and_keeps_a_press_begun_in_it
     let want = "page out of start page down on start page out of start page move on f page up on f";
     let got = until_title(view, &host, want, 100);
     assert_eq!(got, want);
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The frame's page of `the_frames_page_hears_the_pointer_as_a_browser_gives_it`: each event of the pointer it hears (one
+/// of a run of the same), with its button when not the main one and Shift when held, said to the page around it.
+const HEARING: &str = r#"<!doctype html><html><body style="margin:0"><div style="height:100vh;background:#cde"></div><script>
+const heard = [];
+for (const t of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove', 'pointerdown', 'mousedown',
+  'pointerup', 'mouseup', 'click', 'contextmenu', 'pointerout', 'pointerleave', 'mouseout', 'mouseleave']) {
+  document.addEventListener(t, (e) => {
+    const said = t + (e.button ? ':' + e.button : '') + (e.shiftKey ? '+shift' : '');
+    if (heard[heard.length - 1] !== said) { heard.push(said); parent.postMessage(heard.join(' '), '*'); }
+  }, true);
+}
+parent.postMessage('up', '*');
+</script></body></html>"#;
+
+/// The pointer goes into a frame, clicks there with the main button, the right one and Shift held, and goes out: the
+/// frame's page hears it as a browser gives it, the pointer events with their mouse ones (a canvas's page draws what is
+/// pressed on at `pointerdown`), what the pointer went over and left, the right button as the DOM numbers it (2) with its
+/// context menu, Shift. It heard only a mousedown, a mouseup and a click: no pointer event, no move, nothing of what it
+/// went over, the right button as the middle one, no modifier.
+#[test]
+fn the_frames_page_hears_the_pointer_as_a_browser_gives_it() {
+    let (Some(bridge), true) = (bridge(), fonts()) else {
+        eprintln!("LFH_JSBRIDGE not set: skipped");
+        return;
+    };
+    let html = format!(
+        r#"<!doctype html><html><head><title>start</title></head><body style="margin:0"><div id=box style="position:absolute;left:50px;top:40px">{IFRAME}</div><script>
+addEventListener('message', (e) => {{ document.title = e.data === 'up' ? 'ready' : e.data; }});
+</script></body></html>"#
+    );
+    let dir = site("frame-pointer-heard", &[("index.html", &html), ("frame.html", HEARING)]);
+    let host = LfhHost::new();
+    let view = open(&dir, "index.html", Some(&bridge), "");
+    assert_eq!(until_title(view, &host, "ready", 600), "ready");
+    frames(view, &host, 5);
+    // SAFETY: a live view and table.
+    let pointer = |kind: u32, x: f32, y: f32, button: u32, mods: u32| {
+        assert_eq!(unsafe { lfh_view_pointer(view, &host, kind, x, y, button, 0.0, mods) }, LFH_OK)
+    };
+    // Into the frame (its page hears the move at its turn); clicks of the main button, of the right one (GLFW's 1), of
+    // the main one with Shift; out of the frame.
+    pointer(1, 150.0, 115.0, 0, 0);
+    frames(view, &host, 1);
+    for (button, mods) in [(0, 0), (1, 0), (0, 1)] {
+        pointer(2, 150.0, 115.0, button, mods);
+        pointer(3, 150.0, 115.0, button, mods);
+    }
+    pointer(1, 20.0, 10.0, 0, 0);
+    let want = "pointerover pointerenter mouseover mouseenter pointermove mousemove pointerdown mousedown pointerup mouseup click \
+                pointerdown:2 mousedown:2 pointerup:2 mouseup:2 contextmenu:2 \
+                pointerdown+shift mousedown+shift pointerup+shift mouseup+shift click+shift \
+                pointerout pointerleave mouseout mouseleave";
+    assert_eq!(until_title(view, &host, want, 200), want);
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }

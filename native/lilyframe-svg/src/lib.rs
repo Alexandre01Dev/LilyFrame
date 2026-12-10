@@ -2082,6 +2082,42 @@ impl Canvas {
     #[cfg(windows)]
     fn paint_glyph(&mut self, x0: i32, y0: i32, mask: &dwrite::GlyphMask, source: &Source, opacity: f64, clip: Option<&Mask>) {
         let height = (self.rgba.len() / 4 / self.width.max(1)) as i32;
+        // LF_SVG_LCD=1 (measuring): subpixel coverage, each channel through its table, RGB565, over white where the
+        // picture is clear, as Edge composites an image's text on an opaque page.
+        if std::env::var("LF_SVG_LCD").is_ok_and(|v| v == "1")
+            && let Source::Solid(c) = source
+            && !mask.subpixel.is_empty()
+            && clip.is_none()
+        {
+            let colour = [(c >> 24) as u8, (c >> 16) as u8, (c >> 8) as u8];
+            let alpha = (c & 0xFF) as f64 / 255.0 * opacity.clamp(0.0, 1.0);
+            let tables = colour.map(dwrite::channel_table);
+            for row in 0..mask.height {
+                let y = y0 + row as i32;
+                if y < 0 || y >= height {
+                    continue;
+                }
+                for col in 0..mask.width {
+                    let x = x0 + col as i32;
+                    let raw = &mask.subpixel[(row * mask.width + col) * 3..][..3];
+                    if x < 0 || x >= self.width as i32 || raw == [0, 0, 0] {
+                        continue;
+                    }
+                    let at = (y as usize * self.width + x as usize) * 4;
+                    let px = &mut self.rgba[at..at + 4];
+                    let below = px[3] as f64 / 255.0;
+                    for k in 0..3 {
+                        let table = tables[k][raw[k] as usize];
+                        let q = if k == 1 { (table / 4) as f64 / 63.0 } else { (table / 8) as f64 / 31.0 };
+                        let f = (q * alpha * 255.0).round() / 255.0;
+                        let dst = px[k] as f64 * below + 255.0 * (1.0 - below);
+                        px[k] = round_even(colour[k] as f64 * f + dst * (1.0 - f)) as u8;
+                    }
+                    px[3] = 255;
+                }
+            }
+            return;
+        }
         let grey = dwrite::coverage_table(0x88, 0x88, 0x88);
         for row in 0..mask.height {
             let y = y0 + row as i32;

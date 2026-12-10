@@ -58,6 +58,9 @@ const BRIDGE_FEATURES = [
   { what: "an iframe's img of another origin answered later", since: '6806ad57', file: '03-html.js', text: 'return hostRequestLater(request, (r) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r)))) > 0;' },
   { what: "a page from the web's module imports asked of the host at once, as soon as a module is compiled", since: '2503aebc', file: '09-host.js', text: 'hostFunctions.__lily_module_ahead = (specifiers, base) => {' },
   { what: "a page from the web's modulepreload links and later scripts asked of the host at once", since: '2503aebc', file: '09-host.js', text: "if (isHtml(id, 'link')) elementAhead(id);" },
+  { what: "a blob: URL's image given to the host as the URL is made, for a style that names it", since: '9f5d9691', file: '07-window.js', text: 'putBlobImage(id, blobData.get(blob));' },
+  { what: "a page's img of another origin asked of the host's network (its session) before the bridge's own", since: '6cf157a1', file: '03-html.js', text: "doc === N.main() && !imageResources.has(href) && netRoute(href)" },
+  { what: "an img's width and height its natural size until it shows (a preloaded new Image()), then its content box", since: 'b5460278', file: '03-html.js', text: "return imageNaturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;" },
 ];
 
 /** What comes before the build stamp in the bridge (src/stamp.rs), and the stamp's forms. */

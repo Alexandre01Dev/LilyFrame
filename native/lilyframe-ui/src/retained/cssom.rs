@@ -26,8 +26,8 @@ pub mod box_flags {
     pub const INLINE: u32 = 1 << 3;
 }
 
-/// The furthest a drawn box's coordinates go ([`NodeBoxes::drawn_box`]), as the display list's: far past the core's
-/// coordinate limit, well within a float.
+/// The furthest a drawn box's edges go ([`NodeBoxes::drawn_box`]), as the display list's: far past the core's
+/// coordinate limit, well within a float. Its size is then at most twice this (from one limit to the other).
 pub const DRAWN_LIMIT: f64 = 1e18;
 
 /// A drawn coordinate within ±[`DRAWN_LIMIT`], NaN as 0.
@@ -46,7 +46,8 @@ pub struct NodeBoxes {
     /// Its border box where it is drawn (document ABI 46; `getBoundingClientRect`, `IntersectionObserver`): through its
     /// own transformation, then moved by each scroll container's offset and through each transformed ancestor's, up to
     /// the fixed box it is in; the bounds of its four corners when one of them turns or skews it. The border box when
-    /// nothing transforms it; within ±[`DRAWN_LIMIT`].
+    /// nothing transforms it. Its edges are within ±[`DRAWN_LIMIT`] (`x`, `y`, `x + width`, `y + height`), so its width
+    /// and height are at most twice that (audit of 2026-11-25, F4).
     pub drawn_box: crate::flex::Rect,
     /// Used margins, border widths and padding, physical.
     pub margin: Edges,

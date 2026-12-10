@@ -807,9 +807,25 @@ pub(crate) struct Words<'a, 't> {
     joined: bool,
     /// The font has kerning pairs.
     kerns: bool,
+    /// A zero-width space ended the previous word; and one came between the previous word and the last one read (after
+    /// the last one, once every word is read): a break opportunity there.
+    zero: bool,
+    broke: bool,
 }
 
 impl Words<'_, '_> {
+    /// Once every word is read: the collapsed spaces after the last one, one space's advance for each run of white
+    /// space (zero-width spaces part the runs); none when spaces are kept (`trailing`).
+    pub(crate) fn trailing_collapsed(&self) -> f64 {
+        if self.keeps { 0.0 } else { self.gap }
+    }
+
+    /// Whether a zero-width space came before the word just read, since the one before it or the text's start; once
+    /// every word is read, after the last one.
+    pub(crate) fn broke(&self) -> bool {
+        self.broke
+    }
+
     /// Once every word is read: the kept spaces after the last one (none when spaces collapse).
     pub(crate) fn trailing(&self) -> f64 {
         if self.keeps { self.gap } else { 0.0 }
@@ -833,10 +849,16 @@ impl<'t> Iterator for Words<'_, 't> {
         let mut spaced = std::mem::take(&mut self.spaced);
         let mut gap = std::mem::take(&mut self.gap);
         let joined = std::mem::take(&mut self.joined);
+        let mut zero = std::mem::take(&mut self.zero);
+        // In a run of collapsible white space: only a space right after another one collapses (CSS Text 3 §4.1.1), so
+        // the spaces a zero-width space parts each take room, as Chromium's
+        // `InlineItemsBuilder::AppendCollapseWhitespace` keeps them (Edge 158, WPT CSS2 `white-space-normal-005`:
+        // `X<span>&#x200B; &#x200B; &#x200B; &#x200B;</span>X` has a span three spaces wide).
+        let mut run = spaced;
         let (start, first) = loop {
             let Some((index, character)) = self.characters.next() else {
-                // Kept spaces after the last word stay for `trailing`.
-                (self.spaced, self.gap) = (spaced, gap);
+                // Kept spaces after the last word stay for `trailing`, collapsed ones for `trailing_collapsed`.
+                (self.spaced, self.gap, self.broke) = (spaced, gap, zero);
                 return None;
             };
             let collapses = collapsible(character);
@@ -845,9 +867,15 @@ impl<'t> Iterator for Words<'_, 't> {
             }
             spaced |= collapses;
             if collapses {
-                gap += self.space;
+                if self.keeps || !run {
+                    gap += self.space;
+                }
+                run = true;
+            } else {
+                (zero, run) = (true, false);
             }
         };
+        self.broke = zero;
         let mut width = self.setter.character(first);
         let mut end = self.text.len();
         let (mut current, mut after, mut starts_word) = (first, start + first.len_utf8(), true);
@@ -874,6 +902,7 @@ impl<'t> Iterator for Words<'_, 't> {
             let collapses = collapsible(character);
             if collapses || character == ZERO_WIDTH_SPACE {
                 self.spaced = collapses;
+                self.zero = !collapses;
                 self.gap = if collapses { self.space } else { 0.0 };
                 end = index;
                 break;
@@ -903,7 +932,7 @@ impl<'t> Iterator for Words<'_, 't> {
                     gap
                 }
             } else if spaced || joined {
-                (if spaced { self.space } else { 0.0 }) + kerning(&self.setter)
+                (if spaced { gap } else { 0.0 }) + kerning(&self.setter)
             } else {
                 0.0
             },
@@ -949,6 +978,11 @@ pub(crate) fn split_point(font: &Font, style: &TextStyle, text: &str, width: f64
         spaced: false,
     };
     Setter { font, style }.split_word(&word, room).map(|(head, _)| head.text.len())
+}
+
+/// Whether `text` holds collapsible white space.
+pub(crate) fn has_space(text: &str) -> bool {
+    text.chars().any(collapsible)
 }
 
 /// Whether `text` ends with collapsible white space.
@@ -1191,6 +1225,8 @@ impl<'a> Setter<'a> {
             last: None,
             joined: false,
             kerns: self.font.kerns() && self.style.kerning != FontKerning::None,
+            zero: false,
+            broke: false,
         }
     }
 

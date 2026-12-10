@@ -645,11 +645,11 @@
       if (canCache) layoutCache.set(id, null);
       return null;
     }
-    // [] : no box (display none, not laid out): all zero, no offset parent.
+    // [] : no box (display none, not laid out): all zero, no offset parent (`none`).
     const out = r.length < 26
-      ? { x: 0, y: 0, width: 0, height: 0, flags: 0, border: [0, 0, 0, 0], clientWidth: 0, clientHeight: 0, scrollWidth: 0, scrollHeight: 0, scrollX: 0, scrollY: 0, offsetParent: -1, offsetX: 0, offsetY: 0, drawn: [0, 0, 0, 0] }
+      ? { x: 0, y: 0, width: 0, height: 0, flags: 0, border: [0, 0, 0, 0], padding: [0, 0, 0, 0], clientWidth: 0, clientHeight: 0, scrollWidth: 0, scrollHeight: 0, scrollX: 0, scrollY: 0, offsetParent: -1, offsetX: 0, offsetY: 0, drawn: [0, 0, 0, 0], none: true }
       : {
-          x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13),
+          x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13), padding: r.slice(13, 17),
           clientWidth: r[17], clientHeight: r[18], scrollWidth: r[19], scrollHeight: r[20], scrollX: r[21], scrollY: r[22],
           offsetParent: r[23], offsetX: r[24], offsetY: r[25], drawn: drawnOf(r),
         };

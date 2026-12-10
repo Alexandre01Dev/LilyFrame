@@ -1146,8 +1146,12 @@ struct Cursor<'s, S: Source> {
     cut: Option<Cut>,
     /// The last piece given was collapsible white space (the next one collapses).
     spaced: bool,
+    /// That white space offers no break (a `nowrap` text's).
+    tied: bool,
     /// An inline box whose content was all read: its end edge comes next.
     closing: Option<u32>,
+    /// A break opportunity (a zero-width space that ended a text) waits for the end edges after it.
+    owed: bool,
     /// The container's context, and the innermost open inline box's.
     root: Context,
     context: Context,
@@ -1170,7 +1174,9 @@ impl<S: Source> Clone for Cursor<'_, S> {
             queued: self.queued,
             cut: self.cut,
             spaced: self.spaced,
+            tied: self.tied,
             closing: self.closing,
+            owed: self.owed,
             root: self.root,
             context: self.context,
             peeking: self.peeking,
@@ -1194,7 +1200,9 @@ impl<'s, S: Source> Cursor<'s, S> {
             queued: [None, None, None, None],
             cut: None,
             spaced: false,
+            tied: false,
             closing: None,
+            owed: false,
             root,
             context: root,
             peeking: false,
@@ -1371,11 +1379,25 @@ impl<'s, S: Source> Cursor<'s, S> {
                 // Kept spaces never collapse, nor make what follows collapse.
                 Piece::Space { kept: true, .. } => self.spaced = false,
                 // Collapsible white space after white space takes no room.
-                Piece::Space { .. } => {
+                Piece::Space { node, breaks, .. } => {
                     if self.spaced {
+                        // It collapses, but the line may still break where it was when its text wraps and the space
+                        // kept does not: after `<span style="white-space: nowrap">X </span>` and a space of the
+                        // wrapping block (CSS Text 3 §5.1; Chromium's `LineBreaker` keeps the collapsed text's empty
+                        // item, `HandleEmptyText`, breakable after the space before it; Edge 158, WPT CSS2
+                        // `white-space-007`). A space of no width: the one kept stays where it is, in its box.
+                        if breaks && std::mem::take(&mut self.tied) {
+                            return Some(Piece::Space {
+                                node,
+                                width: 0.0,
+                                breaks: true,
+                                kept: false,
+                            });
+                        }
                         continue;
                     }
                     self.spaced = true;
+                    self.tied = !breaks;
                 }
                 // White space collapses across opportunities and inline boxes' edges.
                 Piece::Opportunity | Piece::Open { .. } | Piece::Close { .. } => {}
@@ -1437,6 +1459,8 @@ impl<'s, S: Source> Cursor<'s, S> {
             if let Some(reading) = self.reading.as_mut() {
                 if let Some(word) = reading.words.next() {
                     let first = std::mem::replace(&mut reading.first, false);
+                    // A zero-width space before the text's first word is a break opportunity as one inside it is.
+                    let first = first && !reading.words.broke();
                     reading.worded = true;
                     // The text's last word, nothing after it (no white space, no newline): it may kern with the next.
                     let ends = reading.words.ends_text(&word)
@@ -1537,7 +1561,15 @@ impl<'s, S: Source> Cursor<'s, S> {
                     reading.worded = false;
                     return give(&mut self.queued, [kept_space, empty, Some(Piece::NEWLINE)]);
                 }
-                let (trailing, space, breaks) = (reading.trailing, reading.space, reading.breaks);
+                // The collapsed spaces after its last word: one for each run of white space (zero-width spaces part
+                // them, `Words::trailing_collapsed`). Without one, a zero-width space there is a break opportunity.
+                let runs = reading.words.trailing_collapsed();
+                let (trailing, space, breaks) = (
+                    reading.trailing || (!reading.keeps && runs != 0.0),
+                    if runs != 0.0 { runs } else { reading.space },
+                    reading.breaks,
+                );
+                let broke = reading.words.broke() && breaks;
                 // The collapsible space after its last word kerns with that word's last character (as Edge 158 sets
                 // "A " before an inline-flex in WPT css-flexbox `flexbox-baseline-single-item-001a`).
                 let space = match reading.words.last_char() {
@@ -1573,6 +1605,16 @@ impl<'s, S: Source> Cursor<'s, S> {
                         kept: false,
                     });
                 }
+                if broke {
+                    // The end edges right after it come before the break (Chromium's `LineBreaker::HandleCloseTag`: a
+                    // break opportunity before a close tag goes after it; Edge 158, WPT css-text `line-breaking-006`:
+                    // `X<span>&#x200B;</span>X`, the span whole on the first line).
+                    if self.closing.is_some() {
+                        self.owed = true;
+                        continue;
+                    }
+                    return Some(Piece::Opportunity);
+                }
                 continue;
             }
             if let Some(boxed) = self.closing.take() {
@@ -1583,6 +1625,9 @@ impl<'s, S: Source> Cursor<'s, S> {
                     Some(parent) => self.context_of(parent),
                     None => self.root,
                 };
+                if self.closing.is_none() && std::mem::take(&mut self.owed) {
+                    queue(&mut self.queued, Piece::Opportunity);
+                }
                 if let Item::Inline { end, strut, .. } = self.source.item(boxed) {
                     let (ascent, descent) = strut_extent(strut);
                     return Some(Piece::Close {
@@ -1607,8 +1652,10 @@ impl<'s, S: Source> Cursor<'s, S> {
                         .map_or(text, |(segment, _)| segment);
                     let words = text::run_words(font, style, first_segment);
                     let keeps = white_space.keeps_spaces();
-                    // A text run with nothing but collapsible white space is one collapsible space.
-                    let blank = !keeps && words.clone().next().is_none() && !text.is_empty();
+                    // A text run with nothing but collapsible white space is one collapsible space; one of zero-width
+                    // spaces only is none, but a break opportunity (Edge 158, WPT CSS2 `text-indent-intrinsic-002`:
+                    // two inline-blocks with `&#x200B;` between them touch).
+                    let blank = !keeps && words.clone().next().is_none() && text::has_space(text);
                     let metrics = self.source.text_metrics(font, style);
                     let place = align(
                         self.context,
@@ -2107,7 +2154,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                         | Piece::Open { .. }
                         | Piece::Close { .. }
                 )
-            ) && let Some((from, pieces)) = deferred.take()
+            // A collapsed space kept as a break opportunity (no width, `Cursor::next`) leaves them waiting: where they
+            // go depends on whether the line breaks there.
+            ) && !matches!(piece, Some(Piece::Space { width, kept: false, .. }) if width == 0.0)
+                && let Some((from, pieces)) = deferred.take()
                 && let Some((sink, offset, share, line)) = place.as_mut()
             {
                 let mut at = snap;

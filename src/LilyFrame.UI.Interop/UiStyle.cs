@@ -269,7 +269,8 @@ public readonly record struct UiBox
     public readonly double OffsetY;
     /// <summary>The border box where it is drawn (document ABI 46; <c>getBoundingClientRect</c>,
     /// <c>IntersectionObserver</c>): through its own and its ancestors' transformations, the scroll offsets between
-    /// them, the bounds of its corners; <see cref="X"/>.. when nothing transforms it; within ±1e18.</summary>
+    /// them, the bounds of its corners; <see cref="X"/>.. when nothing transforms it; its edges within ±1e18, so its
+    /// width and height at most 2e18.</summary>
     public readonly double DrawnX;
     /// <summary>See <see cref="DrawnX"/>.</summary>
     public readonly double DrawnY;

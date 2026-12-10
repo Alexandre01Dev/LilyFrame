@@ -809,6 +809,8 @@
     static createObjectURL(blob) {
       const id = 'blob:' + G.location.origin + '/' + systemUUID();
       blobURLs.set(id, blob);
+      // (An image's bytes go to the host at once, for a style that names the URL: 03-html.js's putBlobImage.)
+      putBlobImage(id, blobData.get(blob));
       return id;
     }
     static revokeObjectURL(url) { blobURLs.delete(String(url)); }

@@ -1,6 +1,6 @@
 /// driver.flet on the web: a browser has no std.system, so there is no machine to read and no main process to stand
 /// in for. available() says so, and the page keeps the main process it talks to (v3's onMessage).
-import model.view.{View, Tree, Tiles, Theme, Lang};
+import model.view.{View, Tree, Tiles, Theme, Lang, ReportView};
 
 /// A message from the page: nothing reads it here.
 export fun answer(channel: String, payload: String) { }
@@ -9,4 +9,4 @@ export fun answer(channel: String, payload: String) { }
 export fun available(): Bool { return false; }
 
 /// Never called on the web (available() is false).
-export fun drive(view: fun(Int, View, Tree?): Void, tiles: fun(Tiles): Void, lang: fun(Lang): Void, theme: fun(Theme): Void) { }
+export fun drive(view: fun(Int, View, Tree?): Void, tiles: fun(Tiles): Void, lang: fun(Lang): Void, theme: fun(Theme): Void, example: fun(Bool): ReportView) { }
