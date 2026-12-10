@@ -1,0 +1,8 @@
+{
+  "name": "unbound-chromium",
+  "productName": "unbound-chromium",
+  "version": "0.1.0",
+  "private": true,
+  "description": "What unbound-chromium runs on unbound-electron: one window on the page Chrome was asked to open.",
+  "main": "main.js"
+}
