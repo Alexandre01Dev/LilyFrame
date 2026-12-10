@@ -68,6 +68,19 @@ Windows 11, Ryzen 7 5700X3D, 5 runs each, median in ms (runs in brackets), 2026-
 unbound-chromium is about 9 % slower than a cold Edge and nearly twice a warm Edge; the Node main process starts before
 FrogLight is spawned, and how much of the gap that costs is not measured yet. Nothing is cached between runs.
 
+These figures predate a fix of the script: msedge.exe relaunches itself at its start, so killing the spawned process's
+tree left each cold Edge running, and the "warm" start joined that running browser (a second window of it), not a new
+start on the same profile. The script now stops every Edge of a run's profile after it. Edge runs only on temporary
+profiles (`unbound-measure-edge-*` in the temporary folder, left there), with `--no-first-run --no-default-browser-check
+--disable-sync`: never on the user's own.
+
+To compare by hand, the same way:
+
+```powershell
+$p = Join-Path $env:TEMP ("unbound-edge-" + [guid]::NewGuid()); New-Item -ItemType Directory $p | Out-Null
+& "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --app=https://example.com --user-data-dir="$p" --no-first-run --no-default-browser-check --disable-sync
+```
+
 ## Tests
 
 `cd native/unbound && npm test`: detect.test.cjs (each engine's rules on folders made to look like it, the PE reader on

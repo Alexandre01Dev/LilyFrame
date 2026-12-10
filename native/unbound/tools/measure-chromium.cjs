@@ -4,7 +4,8 @@
 // unbound-chromium, on the same page served by this script. The page tells its load by a request of its own
 // (`/loaded`), which this server times from the process's start: what an app that starts the browser waits for,
 // measured the same way for both. Each run gets a fresh profile folder for Edge (as an app that starts it with
-// --user-data-dir does), then the same folder again (`warm`).
+// --user-data-dir does), then the same folder again once that Edge is gone (`warm`). Edge never runs on the user's
+// own profile, never syncs and never shows its first-run pages (--no-first-run, --disable-sync).
 //
 // node tools/measure-chromium.cjs [--runs 5] [--browser <path to msedge.exe or chrome.exe>]
 
@@ -37,6 +38,17 @@ function killTree(child) {
   } catch {}
 }
 
+/// Every Edge running on `profile`. (msedge.exe relaunches itself at its start: the browser that stays is not the
+/// process spawned, and killing that one's tree leaves it running.)
+function killBrowserOf(profile) {
+  if (process.platform !== 'win32') return;
+  const filter = profile.replace(/'/g, "''");
+  const script = `Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${filter}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+  try {
+    execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: 'ignore', timeout: 30000 });
+  } catch {}
+}
+
 async function main() {
   const waiting = new Map();
   const server = http.createServer((req, res) => {
@@ -57,25 +69,28 @@ async function main() {
     const loaded = new Promise((resolve) => waiting.set(run, resolve));
     const t0 = Date.now();
     const child = kind === 'edge'
-      ? spawn(BROWSER, [`--app=${url}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--window-size=800,600'], { stdio: 'ignore', detached: process.platform !== 'win32' })
+      ? spawn(BROWSER, [`--app=${url}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', '--window-size=800,600'], { stdio: 'ignore', detached: process.platform !== 'win32' })
       : spawn(process.execPath, [SHIM, `--app=${url}`, '--window-size=800,600'], { stdio: 'ignore', env: { ...process.env, UNBOUND_CHROMIUM_QUIET: '1', UNBOUND_ELECTRON_QUIET: '1' }, detached: process.platform !== 'win32' });
     const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 30000));
     const t1 = await Promise.race([loaded, timeout]);
     waiting.delete(run);
     killTree(child);
+    if (profile) killBrowserOf(profile);
     await new Promise((r) => setTimeout(r, 800));
     return t1 == null ? null : t1 - t0;
   }
 
   const results = { edgeCold: [], edgeWarm: [], unbound: [] };
+  // (Edge never runs on the user's own profile: one new temporary profile per run, under one folder that is left in
+  // the temporary folder and named on stderr, not deleted here.)
+  const profiles = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-measure-edge-'));
+  process.stderr.write(`measure-chromium: Edge's temporary profiles: ${profiles}\n`);
   for (let i = 0; i < RUNS; i++) {
-    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-measure-edge-'));
+    const profile = path.join(profiles, `run-${i}`);
+    fs.mkdirSync(profile);
     results.edgeCold.push(await once('edge', `edge-cold-${i}`, profile));
     results.edgeWarm.push(await once('edge', `edge-warm-${i}`, profile));
     results.unbound.push(await once('unbound', `unbound-${i}`, null));
-    try {
-      fs.rmSync(profile, { recursive: true, force: true });
-    } catch {}
   }
   server.close();
   const median = (xs) => {
@@ -84,6 +99,7 @@ async function main() {
   };
   const out = Object.fromEntries(Object.entries(results).map(([k, v]) => [k, { runs: v, median: median(v) }]));
   out.browser = BROWSER;
+  out.edgeProfiles = profiles;
   out.machine = `${os.cpus()[0].model}, ${os.platform()} ${os.release()}`;
   process.stdout.write(JSON.stringify(out, null, 2) + '\n');
 }
