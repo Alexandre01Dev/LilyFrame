@@ -384,6 +384,9 @@ fn make_controller(parent: HWND, env: ICoreWebView2Environment) -> Result<ICoreW
     let webview: ICoreWebView2 = webview.cast()?;
     VIEWS.with(|v| v.borrow_mut().insert(id, (webview.clone(), st.clone())));
     trace(|| format!("controller {id} in window {:?}, {}x{}", parent.0, rect.right - rect.left, rect.bottom - rect.top));
+    if let Err(e) = host.spawn(&st.win) {
+        eprintln!("unbound-webview2: FrogLight not started with the web view ({e}): it starts with the page");
+    }
     let controller: ICoreWebView2Controller2 = Controller { st, webview, parent: Cell::new(parent.0 as isize) }.into();
     controller.cast()
 }
@@ -698,7 +701,12 @@ impl ICoreWebView2_Impl for WebView_Impl {
 
     fn AddScriptToExecuteOnDocumentCreated(&self, js: &PCWSTR, handler: Ref<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>) -> Result<()> {
         let id = format!("{}", next_token());
-        self.st.scripts.borrow_mut().push((id.clone(), read(js)));
+        let text = read(js);
+        trace(|| {
+            let h = text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+            format!("controller {}: document script {id}: {} bytes, {h:016x}", self.st.id, text.len())
+        });
+        self.st.scripts.borrow_mut().push((id.clone(), text));
         if self.st.started.get() {
             // (The page already made: the script is for the next one; FrogLight takes a page's scripts at its start.)
             trace(|| format!("controller {}: a document script added after the page started waits for the next page", self.st.id));
@@ -1417,7 +1425,13 @@ fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8]) {
             preload.push_str(script);
             preload.push_str("\n} catch (e) { console.error(e); }\n");
         }
+        let (w, h) = st.with(|w| (w.bounds.right - w.bounds.left, w.bounds.bottom - w.bounds.top));
         let init = json!({
+            // (For a FrogLight started with the web view: its page, and the window's size now.)
+            "site": site.to_string_lossy(),
+            "page": name,
+            "width": w,
+            "height": h,
             "preload": preload,
             "show": false,
             "url": uri,

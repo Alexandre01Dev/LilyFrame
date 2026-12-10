@@ -38,6 +38,8 @@ pub struct Window {
     /// Frames for the window before it connected.
     pub queue: Vec<(u8, Vec<u8>)>,
     pub init: Option<String>,
+    /// Whether the INIT went over the link (frames wait for it: it is the first a window reads).
+    pub inited: bool,
     pub child: Option<Arc<Mutex<Child>>>,
     /// FrogLight's own window, once found (an HWND as a number).
     pub frog: isize,
@@ -47,7 +49,7 @@ pub struct Window {
 impl Window {
     /// A frame for the window: sent now when it is linked, else when it connects.
     pub fn frame(&mut self, kind: u8, body: &[u8]) {
-        match &self.link {
+        match self.link.as_ref().filter(|_| self.inited) {
             Some(link) => {
                 link.send(kind, body);
             }
@@ -142,6 +144,7 @@ impl Host {
             link: None,
             queue: Vec::new(),
             init: None,
+            inited: false,
             child: None,
             frog: 0,
             closed: false,
@@ -161,12 +164,34 @@ impl Host {
         }
     }
 
-    /// The window's FrogLight started on its page, kept in the spool at `site`/`page`.
+    /// The window's FrogLight started on its page, kept in the spool at `site`/`page`: given its INIT when FrogLight was
+    /// started with the web view (`spawn`), else started now.
     pub fn start(&self, win: &Arc<Mutex<Window>>, init: String, site: &Path, page: &str) -> Result<(), String> {
+        let started = win.lock().unwrap_or_else(|e| e.into_inner()).child.is_some();
+        if started {
+            give_init(win, init);
+            return Ok(());
+        }
+        win.lock().unwrap_or_else(|e| e.into_inner()).init = Some(init);
+        self.launch(win, site, page)
+    }
+
+    /// FrogLight started with the web view, before the app has answered its first page: its process, its engine and
+    /// its graphics device made while the app serves the page; the INIT then names the page (FrogLight reads `site`
+    /// and `page` from it). UNBOUND_WEBVIEW2_LATE_START=1 starts it with the page instead, to compare.
+    pub fn spawn(&self, win: &Arc<Mutex<Window>>) -> Result<(), String> {
+        if std::env::var_os("UNBOUND_WEBVIEW2_LATE_START").is_some_and(|v| v != "0") {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.spool).map_err(|e| format!("{}: {e}", self.spool.display()))?;
+        let spool = self.spool.clone();
+        self.launch(win, &spool, "index.html")
+    }
+
+    fn launch(&self, win: &Arc<Mutex<Window>>, site: &Path, page: &str) -> Result<(), String> {
         let exe = froglight_path().ok_or("FrogLight was not found (UNBOUND_WEBVIEW2_FROGLIGHT, or froglight.exe beside the runtime's folder)")?;
         let (id, size) = {
-            let mut w = win.lock().unwrap_or_else(|e| e.into_inner());
-            w.init = Some(init);
+            let w = win.lock().unwrap_or_else(|e| e.into_inner());
             (w.id, (w.bounds.right - w.bounds.left, w.bounds.bottom - w.bounds.top))
         };
         let mut args: Vec<String> = vec![
@@ -298,6 +323,25 @@ fn find_window(pid: u32) -> Option<HWND> {
     find.found
 }
 
+/// The INIT, then the frames that waited for it.
+fn send_init(w: &mut Window, link: &Link, init: String) {
+    link.send(link::INIT, init.as_bytes());
+    for (kind, body) in w.queue.drain(..) {
+        link.send(kind, &body);
+    }
+    w.inited = true;
+}
+
+/// The page's INIT for a FrogLight already started: sent now if it is linked, else when it links.
+fn give_init(win: &Arc<Mutex<Window>>, init: String) {
+    let mut w = win.lock().unwrap_or_else(|e| e.into_inner());
+    match w.link.clone() {
+        Some(link) if !w.inited => send_init(&mut w, &link, init),
+        Some(_) => {}
+        None => w.init = Some(init),
+    }
+}
+
 /// A window's link: its HELLO, its INIT and what waited, then its frames, each handed to the UI thread.
 fn serve(stream: std::net::TcpStream) {
     let Ok(host) = host() else { return };
@@ -320,12 +364,10 @@ fn serve(stream: std::net::TcpStream) {
     let link = Arc::new(Link::new(stream));
     let (id, ui) = {
         let mut w = win.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(init) = w.init.clone() else { return };
-        link.send(link::INIT, init.as_bytes());
-        for (kind, body) in w.queue.drain(..) {
-            link.send(kind, &body);
-        }
         w.link = Some(link.clone());
+        if let Some(init) = w.init.take() {
+            send_init(&mut w, &link, init);
+        }
         (w.id, w.ui)
     };
     loop {

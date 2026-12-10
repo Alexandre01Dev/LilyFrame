@@ -1843,7 +1843,7 @@ fn trim_gpu(e: &engine::Engine, window: i32) {
     }
 }
 
-fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> Result<(), String> {
+fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> Result<(), String> {
     let started = Instant::now();
     // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
     cpuprof::start();
@@ -1903,16 +1903,59 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         }
         _ => None,
     };
+    // The engine's thread mode, its API and the graphics device (made on a thread of the engine's: the driver's 0.7 s),
+    // asked for before an Electron window's link is waited on, so that the device is being made while the main process
+    // answers (the page compiled, its scripts loaded): the first window takes it.
+    unsafe {
+        // Everything on this thread: events, layout and GL.
+        (e.engine_set_threading_mode)(1);
+        // The lightest API an interface needs (Direct3D 11 on Windows, Metal on macOS: no OpenGL context at all) and the
+        // engine's interface memory profile (one shared glyph atlas, no depth buffer, the working set given back), where
+        // the engine has them; FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
+        let lightest = if cfg!(windows) { 4 } else if cfg!(target_os = "macos") { 2 } else { 0 };
+        if let Some(request) = e.optional.engine_request_backend
+            && e.optional.engine_set_ui_memory_profile.is_some()
+        {
+            let wanted = args.renderer.unwrap_or(lightest);
+            if wanted != 0 {
+                request(wanted);
+            }
+        }
+        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
+            profile(args.memory_profile as i32);
+        }
+        if let Some(prepare) = e.optional.engine_prepare_context {
+            prepare();
+        }
+    }
+    trace("graphics device asked for");
     // An Electron app's BrowserWindow (`--electron`): its main process's link first, the window's options from it (shown
     // or not, its title, its menu), before the window exists.
+    let mut init_site: Option<String> = None;
     let electron_start = match &args.electron {
         Some(endpoint) => {
             let token = std::env::var("UNBOUND_ELECTRON_TOKEN").unwrap_or_default();
             let init = lilyframe_host::electron::connect(endpoint, &token, args.electron_window)?;
+            trace("electron link's INIT read");
+            // A window started before its page was known (unbound-webview2 starts FrogLight with the web view, before
+            // the app has answered its first page): the INIT names the site's folder and the page, in place of
+            // --site and --page.
+            if let Some(j) = lilyframe_host::json::parse(&init.text) {
+                let text = |k: &str| j.get(k).and_then(lilyframe_host::json::Json::str).filter(|v| !v.is_empty()).map(str::to_owned);
+                if let Some(site) = text("site") {
+                    let site = whole_site(site);
+                    args.site = Some(site.clone());
+                    init_site = Some(site);
+                }
+                if let Some(page) = text("page") {
+                    args.page = page;
+                }
+            }
             Some(electron::StartOptions::from_init(&init.text))
         }
         None => None,
     };
+    let bundle: &str = init_site.as_deref().unwrap_or(bundle);
     {
         use lilyframe_host::device;
         let mut d = device::get();
@@ -1975,28 +2018,6 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         _ => None,
     };
     unsafe {
-        // Everything on this thread: events, layout and GL.
-        (e.engine_set_threading_mode)(1);
-        // The lightest API an interface needs (Direct3D 11 on Windows, Metal on macOS: no OpenGL context at all) and the
-        // engine's interface memory profile (one shared glyph atlas, no depth buffer, the working set given back), where
-        // the engine has them; FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
-        let lightest = if cfg!(windows) { 4 } else if cfg!(target_os = "macos") { 2 } else { 0 };
-        if let Some(request) = e.optional.engine_request_backend
-            && e.optional.engine_set_ui_memory_profile.is_some()
-        {
-            let wanted = args.renderer.unwrap_or(lightest);
-            if wanted != 0 {
-                request(wanted);
-            }
-        }
-        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
-            profile(args.memory_profile as i32);
-        }
-        // The graphics device made on a thread of the engine's while the page is compiled and its scripts are loaded
-        // (the driver's 0.7 s): the first window takes it.
-        if let Some(prepare) = e.optional.engine_prepare_context {
-            prepare();
-        }
         if (e.engine_init)() == 0 {
             return Err("the engine did not start".into());
         }
