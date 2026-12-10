@@ -7,7 +7,8 @@ workspace that never changes page, whose modes come from the modules it carries,
 
 ## Ce qui existe
 
-- `app.flet` (`use lily.app;`) : l'app **Studio**, rôles `proprietaire` et `membre`, thème vert `#2c6248`, locales
+- `app.flet` (`use lily.app;`) : l'app **Studio**, rôles `proprietaire` et `membre`, thème `#c3e46a` (le citron vert de Kassina ; lily l'accepte, en clair il descend
+  le primaire à L=0,56 pour que le blanc l'atteigne à 4,5:1), locales
   `fr` et `en`, shell `header Entete; sidebar Navigation; main Espace; aside Inspecteur;`, et au-dessus :
   - la feuille **Bibliothèque** `/bibliotheque` (Presets, Lois UX `/bibliotheque/lois-ux`, Combinaison) ;
   - la feuille **Modules** `/modules` (Installés, Plugins) ;
@@ -27,21 +28,25 @@ workspace that never changes page, whose modes come from the modules it carries,
   | `lily.server` | `serveur`      | `data.connectors`, `exporters`                            |
   | `tadpole`     | `cablage`      | —                                                         |
 
-- `src/ecrans.fletx` : l'en-tête (logo, « LilyFrame Studio », un onglet par mode construit depuis `plugins()` —
-  jamais écrit en dur —, l'onglet actif souligné de 2 px ; à droite quatre boutons icône de 44 px qui ouvrent
-  Bibliothèque, Modules, Paramètres et la palette), la barre latérale (les modules installés ; un clic choisit leur
-  mode), l'espace (le panneau du mode actif : tant qu'un module n'a pas de composant Froglet, un état vide — icône
-  dans une tuile, « <Module> sera branché ici », une ligne d'explication —, jamais une zone blanche), l'inspecteur
-  (la sélection, trois éléments `e-…` de démonstration, le mode actif et le dernier message envoyé aux modules), et
-  le contenu des trois feuilles.
+- `src/ecrans.fletx`, à la manière de Kassina : un **rail** à gauche (84 px, sans fond : logo citron vert, un bouton
+  par mode construit depuis `railEntries(plugins())` — jamais écrit en dur —, icône au-dessus du libellé, puis Biblio
+  et Plugins qui ouvrent Bibliothèque et Modules, puis en bas Réglages et l'avatar) ; une **barre du haut** (60 px,
+  sans fond : pilule projet et branche, anneau d'avancement, titre en deux tons, recherche « Ctrl K » qui ouvre la
+  palette, Aperçu et Publier) ; des **panneaux de verre** qui flottent (navigation des modules, inspecteur) autour
+  d'un espace central sans fond qui montre l'état vide du mode (tant qu'un module n'a pas de composant Froglet) ; et
+  le contenu des trois feuilles, chacune sous un sur-titre en accent et un titre serif. Les couleurs des thèmes
+  **Nuit** (sombre, par défaut) et **Neutre** (clair) sont posées sur la racine en propriétés personnalisées
+  (`palette`), que `studio.moss` lit par `var()`.
 - `src/hote.flet` : l'hôte sans le DOM. Les modes viennent de `plugins()` ; le mode demandé retombe sur le premier
   quand son module a disparu ; la sélection vit dans l'hôte, changer de mode la garde et la renvoie au module du
-  nouveau mode (`HostMessage.Focus` puis `HostMessage.Select`) ; le thème (`HostMessage.Theme`, clair « Atelier »,
-  sombre « Graphite ») et la langue (`HostMessage.Locale`) vont à tous les modules. Un module branché s'abonne par
+  nouveau mode (`HostMessage.Focus` puis `HostMessage.Select`) ; le thème (`HostMessage.Theme`, sombre « Nuit » par
+  défaut, clair « Neutre ») et la langue (`HostMessage.Locale`) vont à tous les modules. Un module branché s'abonne par
   `listen(hote, id, fun(HostMessage): Void)`.
-- `src/studio.moss` : le style du Studio (page `#f6f8f7`, barre latérale `#edf1ef`, cartes blanches bordées
-  `#d6ddd9` au rayon de 14 px, texte `#1d2b24` / `#56635c`, accent `#2c6248` ; sombre : page `#171717`, cartes
-  `#232323`, texte `#ebebe7`, accent `#d5be8b`), icônes au trait de 1,6.
+- `src/studio.moss` : le style du Studio. Chaque partie est en position fixe au-dessus des cases du shell de lily.app
+  (qui gardent leur fond), sur un `fond` qui couvre la fenêtre : halos flous et grille de points. Les gradients
+  radiaux et coniques, `color-mix` et les ombres composées passent par `var()` : MOSS n'écrit qu'un `linear-gradient`.
+  Polices : Inter, Instrument Serif, JetBrains Mono, avec Segoe UI, Georgia et Cascadia Mono en repli (aucune n'est
+  embarquée). Icônes au trait de 1,7.
 - `src/gen/` est écrit par `lily` (ne pas l'éditer) mais versionné, pour que le Studio se construise sans lancer
   `lily`.
 - Tests : `hote_test.flet` (les modes viennent des plugins, retirer un dossier de plugin retire son mode sans
@@ -73,9 +78,12 @@ latérale disparaissent ; si son mode était actif, l'hôte revient au premier.
   quel composant dessiner pour quel mode, et à l'abonner aux messages de l'hôte avec `listen`.
 - **Les messages des modules vers l'hôte** (`ModuleMessage` : `SelectionChanged`, `OpenFile`…) : seul
   `RequestOverlay` est traité, par le `request` que lily génère.
-- **Le thème Graphite des fenêtres.** lily.app dérive le sombre de la même couleur que le clair (`#2c6248`) : les
-  feuilles et la palette, dessinées par lily.app, restent vert sombre en Graphite, alors que les parties du Studio
-  suivent le neutre `#171717` / or `#d5be8b`.
+- **Le cadre des fenêtres.** Le cadre, l'en-tête, la navigation des feuilles, la palette et le voile sont dessinés par
+  lily.app avec ses styles générés (classes atomiques en `lf-base`) : `studio.moss` ne peut pas les restyler (ses
+  règles de page sont en `lf-elements`, sous toute classe, et MOSS n'a pas `!important`). Ils suivent Nuit et Neutre
+  par `data-theme` et le thème `#c3e46a`, mais gardent le rayon de 14 px, le titre de 16 px et un voile sans flou ;
+  le rayon 24, le fond à halos et le flou de 6 px demandent que lily.app accepte des styles d'app (fil Froglet).
+- **Aperçu et Publier** sont des boutons sans action ; l'anneau d'avancement montre des chiffres de démonstration.
 - La Bibliothèque › Combinaison et Modules › Plugins ne sont que des textes ; les rôles sont déclarés mais aucune
   fenêtre n'en dépend encore.
 - L'hôte natif de LilyFrame n'est pas essayé : le build vérifié est le web.

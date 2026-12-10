@@ -1,178 +1,409 @@
-// Le style propre de LilyFrame Studio, par-dessus le thème que lily dérive de #2c6248 (src/gen/theme.moss).
-// Clair « Atelier » : page #f6f8f7, barre latérale #edf1ef, cartes blanches bordées #d6ddd9, texte #1d2b24 et
-// #56635c, accent #2c6248. Sombre « Graphite » : page #171717, cartes #232323, texte #ebebe7, accent #d5be8b.
-// Chaque paire texte/fond atteint le contraste AA ; chaque cible cliquable fait au moins 44 px.
+// Le style propre de LilyFrame Studio : la manière de Kassina. Un rail à gauche, une barre du haut sans fond, des
+// panneaux de verre qui flottent sur un fond à halos et grille de points, des titres serif.
+//
+// Les couleurs sont des propriétés personnalisées que ecrans.fletx pose sur la racine (`palette`) pour le thème
+// « Nuit » (sombre, par défaut) ou « Neutre » (clair) : --page, --text, --muted, --surf, --elev, --solid, --hover,
+// --bd, --bd2, --hi, --acc, --on-acc, --sel-t, --lime, --ok, --warn, --err, --bg, et ce qui s'en dérive (--acc10,
+// --acc35, --text7…, les halos, l'anneau). MOSS n'écrit ni radial-gradient, ni conic-gradient, ni color-mix : ces
+// valeurs passent par `var()`, que MOSS laisse au navigateur. Chaque paire texte/fond atteint le contraste AA dans
+// les deux thèmes, texte sur --acc compris.
+//
+// Les cases du shell que lily.app dessine (header, sidebar, main, aside) gardent leur fond : chaque partie du Studio
+// est posée en position fixe au-dessus, et `fond` (z-index 1, au-dessus du div positionné du workspace) couvre toute
+// la fenêtre, sur les cases et sous les parties (z-index 2 et 3). Les fenêtres de lily.app restent à 100.
 
-tokens {
-    sPage: #f6f8f7
-    sSide: #edf1ef
-    sCard: #ffffff
-    sLine: #d6ddd9
-    sInk: #1d2b24
-    sInk2: #56635c
-    sAccent: #2c6248
-    sOnAccent: #ffffff
-    sAccentSoft: #e2ece6
-    sHover: #e4ebe7
+// ---- Le fond. ----
+
+style fond {
+    position: fixed
+    top: 0
+    right: 0
+    bottom: 0
+    left: 0
+    z-index: 1
+    background: var(bg)
 }
 
-tokens @dark {
-    sPage: #171717
-    sSide: #1c1c1c
-    sCard: #232323
-    sLine: #363636
-    sInk: #ebebe7
-    sInk2: #a9a9a2
-    sAccent: #d5be8b
-    sOnAccent: #171717
-    sAccentSoft: #3a3326
-    sHover: #2c2c2c
+style chrome {
+    display: contents
 }
 
-// ---- Les parties de l'espace. Chacune couvre sa case du shell (marges négatives : la case garde ses
-// ---- marges intérieures), pour que le thème du Studio aille jusqu'aux bords. ----
+// ---- Le rail : logo, un bouton par mode, les fenêtres, les réglages et l'avatar. ----
 
-style bar {
-    flex: 1
-    align-self: stretch
+style rail {
+    position: fixed
+    top: 0
+    left: 0
+    bottom: 0
+    width: 84px
+    z-index: 3
     display: flex
+    direction: column
     align: center
-    gap: 20px
-    margin: -10px -16px
-    padding: 0 12px 0 16px
-    min-height: 60px
-    background: sCard
-    color: sInk
-    border-bottom: 1px solid sLine
-}
-
-style brand {
-    display: flex
-    align: center
-    gap: 10px
-    flex: none
+    gap: 6px
+    padding: 12px 0 14px
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 14px
 }
 
 style logo {
     display: flex
     align: center
     justify: center
-    width: 32px
-    height: 32px
-    radius: 9px
-    background: sAccent
-    color: sOnAccent
+    flex: none
+    width: 44px
+    height: 44px
+    radius: 14px
+    background: var(lime)
+    color: #152010
+    shadow: var(logo-halo)
+    margin-bottom: 12px
 }
 
-style brandName {
-    font-size: 15px
+style railButton {
+    display: flex
+    direction: column
+    align: center
+    justify: center
+    gap: 4px
+    flex: none
+    width: 66px
+    height: 56px
+    padding: 0
+    radius: 14px
+    border: 1px solid transparent
+    background: none
+    color: var(muted)
+    font-family: var(font-ui)
+    font-size: 11px
+    font-weight: 600
+    line-height: 1.1
+    cursor: pointer
+    :hover {
+        background: var(hover)
+        color: var(text)
+    }
+    :focus { outline: 2px solid var(acc) }
+    variant active {
+        background: var(acc10)
+        border: 1px solid var(acc55)
+        shadow: var(halo-active)
+        color: var(text)
+    }
+}
+
+style railIcon {
+    width: 20px
+    height: 20px
+    flex: none
+    variant active { color: var(acc) }
+}
+
+style railSep {
+    flex: none
+    width: 36px
+    height: 1px
+    margin: 6px 0
+    background: var(bd2)
+}
+
+style railSpacer {
+    flex: 1
+}
+
+style avatar {
+    display: flex
+    align: center
+    justify: center
+    flex: none
+    width: 38px
+    height: 38px
+    margin-top: 6px
+    radius: 50%
+    background: var(acc10)
+    border: 1px solid var(acc35)
+    color: var(text)
+    font-size: 13px
+    font-weight: 650
+}
+
+// ---- La barre du haut, sans fond. ----
+
+style bar {
+    position: fixed
+    top: 0
+    left: 84px
+    right: 12px
+    height: 60px
+    z-index: 3
+    display: flex
+    align: center
+    gap: 14px
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 14px
+}
+
+style projectPill {
+    display: flex
+    align: center
+    gap: 10px
+    flex: none
+    height: 38px
+    padding: 0 14px
+    radius: 999px
+    background: var(text7)
+    border: 1px solid var(bd)
+}
+
+style projectName {
+    font-size: 13px
     font-weight: 650
     white-space: nowrap
 }
 
-style tabs {
-    display: flex
-    align: stretch
-    gap: 4px
-    flex: 1
-    min-width: 0
-    align-self: stretch
+style branch {
+    font-family: var(font-mono)
+    font-size: 11.5px
+    color: var(muted)
+    white-space: nowrap
 }
 
-style tab {
-    min-height: 44px
-    padding: 0 12px
-    border: 0
-    border-bottom: 2px solid transparent
-    margin-bottom: -1px
-    background: none
-    color: sInk2
-    font-weight: 500
-    cursor: pointer
-    :hover { color: sInk }
-    :focus { outline: 2px solid sAccent }
-    variant active {
-        color: sInk
-        font-weight: 650
-        border-bottom: 2px solid sAccent
-    }
-}
-
-style tools {
+style progress {
     display: flex
     align: center
-    gap: 4px
+    gap: 10px
     flex: none
 }
 
-style iconButton {
+style ring {
     display: flex
     align: center
     justify: center
-    width: 44px
-    height: 44px
-    radius: 10px
-    border: 1px solid transparent
-    background: none
-    color: sInk2
+    flex: none
+    width: 34px
+    height: 34px
+    radius: 50%
+    background: var(ring)
+}
+
+style ringHole {
+    display: flex
+    align: center
+    justify: center
+    width: 26px
+    height: 26px
+    radius: 50%
+    background: var(solid)
+    font-size: 9.5px
+    font-weight: 700
+}
+
+style progressLines {
+    display: flex
+    direction: column
+    gap: 1px
+    font-size: 12px
+    line-height: 1.25
+    white-space: nowrap
+}
+
+style progressMain {
+    font-weight: 600
+}
+
+style mutedText {
+    color: var(muted)
+}
+
+style title {
+    flex: 1
+    min-width: 0
+    margin: 0
+    text-align: center
+    font-size: 15px
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: ellipsis
+}
+
+style titleMode {
+    font-weight: 700
+}
+
+style search {
+    display: flex
+    align: center
+    gap: 8px
+    flex: none
+    width: 250px
+    height: 38px
+    padding: 0 6px 0 12px
+    radius: 12px
+    border: 1px solid var(bd)
+    background: var(text7)
+    color: var(muted)
+    font-family: var(font-ui)
+    font-size: 13px
+    text-align: left
     cursor: pointer
-    :hover {
-        background: sHover
-        color: sInk
+    :hover { color: var(text) }
+    :focus { outline: 2px solid var(acc) }
+}
+
+style searchText {
+    flex: 1
+    white-space: nowrap
+}
+
+style kbd {
+    flex: none
+    padding: 2px 7px
+    radius: 7px
+    border: 1px solid var(bd2)
+    background: var(hover)
+    color: var(muted)
+    font-family: var(font-mono)
+    font-size: 11px
+    white-space: nowrap
+}
+
+style button {
+    display: flex
+    align: center
+    gap: 8px
+    flex: none
+    height: 38px
+    padding: 0 16px
+    radius: 12px
+    border: 1px solid var(bd)
+    background: var(text7)
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 13px
+    font-weight: 600
+    white-space: nowrap
+    cursor: pointer
+    :hover { background: var(text8) }
+    :focus { outline: 2px solid var(acc) }
+    variant primary {
+        border: 1px solid var(acc)
+        background: var(acc)
+        color: var(on-acc)
+        shadow: var(primary-shadow)
+        :hover { background: var(acc) }
     }
-    :focus { outline: 2px solid sAccent }
 }
 
 style icon {
-    width: 20px
-    height: 20px
+    width: 18px
+    height: 18px
     flex: none
 }
 
-style side {
-    margin: -12px
-    padding: 16px 12px
-    min-height: calc(100% + 24px)
-    background: sSide
-    color: sInk
+// ---- Les panneaux de verre. ----
+
+style glass {
+    position: fixed
+    z-index: 2
     display: flex
     direction: column
+    background: var(surf)
+    border: 1px solid var(bd)
+    radius: 18px
+    shadow: var(glass-shadow)
+    backdrop-filter: var(glass-blur)
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 14px
+    overflow: auto
+}
+
+style side extends glass {
+    top: 60px
+    left: 84px
+    bottom: 12px
+    width: 248px
+    padding: 18px 12px
     gap: 4px
 }
 
-style sideTitle {
-    margin: 0 8px 2px
-    font-size: 12px
+style stage {
+    position: fixed
+    top: 60px
+    left: 344px
+    right: 324px
+    bottom: 12px
+    z-index: 2
+    display: flex
+    align: center
+    justify: center
+    padding: 24px
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 14px
+    overflow: auto
+}
+
+style inspector extends glass {
+    top: 60px
+    right: 12px
+    bottom: 12px
+    width: 300px
+    padding: 18px 16px
+    gap: 14px
+}
+
+style sectionLabel {
+    margin: 0 8px 6px
+    font-size: 10.5px
     font-weight: 650
     text-transform: uppercase
-    letter-spacing: 0.04em
-    color: sInk2
+    letter-spacing: 0.11em
+    color: var(muted)
+}
+
+style panelTitle {
+    margin: 0 8px
+    font-size: 15px
+    font-weight: 650
 }
 
 style sideCount {
-    margin: 0 8px 10px
+    margin: 0 8px 12px
     font-size: 12px
-    color: sInk2
+    color: var(muted)
 }
 
 style moduleItem {
     display: flex
     align: center
     gap: 10px
-    min-height: 44px
-    padding: 6px 8px
-    radius: 10px
-    border: 0
+    min-height: 48px
+    padding: 6px 10px
+    radius: 11px
+    border: 1px solid transparent
     background: none
-    color: sInk
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 14px
     text-align: left
     cursor: pointer
-    :hover { background: sHover }
-    :focus { outline: 2px solid sAccent }
+    :hover { background: var(hover) }
+    :focus { outline: 2px solid var(acc) }
     variant active {
-        background: sCard
-        shadow: 0 0 0 1px sLine
+        background: var(acc11)
+        border: 1px solid var(acc35)
     }
+}
+
+style moduleIcon {
+    width: 18px
+    height: 18px
+    flex: none
+    color: var(muted)
+    variant active { color: var(acc) }
 }
 
 style moduleText {
@@ -186,78 +417,80 @@ style moduleName {
 }
 
 style moduleMeta {
-    font-size: 12px
-    color: sInk2
+    font-size: 11.5px
+    color: var(muted)
 }
 
 style sideLink {
-    margin-top: 8px
-    min-height: 44px
-    padding: 0 8px
-    radius: 10px
-    border: 1px dashed sLine
+    margin-top: 10px
+    min-height: 40px
+    padding: 0 12px
+    radius: 11px
+    border: 1px dashed var(bd2)
     background: none
-    color: sInk2
+    color: var(muted)
+    font-family: var(font-ui)
+    font-size: 13px
     text-align: left
     cursor: pointer
     :hover {
-        color: sInk
-        background: sHover
+        color: var(text)
+        background: var(hover)
     }
-    :focus { outline: 2px solid sAccent }
-}
-
-style stage {
-    margin: -24px
-    padding: 24px
-    min-height: calc(100% + 48px)
-    background: sPage
-    color: sInk
-    display: flex
+    :focus { outline: 2px solid var(acc) }
 }
 
 // L'état vide d'un mode dont le module n'a pas encore de composant Froglet : jamais une zone blanche.
 style empty {
-    flex: 1
     display: flex
     direction: column
     align: center
-    justify: center
     gap: 10px
-    padding: 40px 24px
-    background: sCard
-    border: 1px solid sLine
-    radius: 14px
+    max-width: 520px
     text-align: center
+}
+
+style overline {
+    margin: 0
+    font-size: 10.5px
+    font-weight: 650
+    text-transform: uppercase
+    letter-spacing: 0.11em
+    color: var(acc)
 }
 
 style tile {
     display: flex
     align: center
     justify: center
-    width: 64px
-    height: 64px
-    radius: 16px
-    background: sAccentSoft
-    color: sAccent
-    margin-bottom: 6px
+    width: 76px
+    height: 76px
+    radius: 22px
+    background: var(acc10)
+    border: 1px solid var(acc35)
+    shadow: var(halo-active)
+    color: var(acc)
+    margin-bottom: 8px
 }
 
 style tileIcon {
-    width: 30px
-    height: 30px
+    width: 32px
+    height: 32px
 }
 
 style emptyTitle {
     margin: 0
-    font-size: 18px
-    font-weight: 650
+    font-family: var(font-serif)
+    font-size: 32px
+    font-weight: 400
+    line-height: 1.15
 }
 
 style emptyText {
     margin: 0
     max-width: 440px
-    color: sInk2
+    color: var(muted)
+    line-height: 1.5
 }
 
 style chips {
@@ -265,90 +498,105 @@ style chips {
     gap: 6px
     wrap: wrap
     justify: center
-    margin-top: 6px
+    margin-top: 8px
 }
 
 style chip {
-    padding: 3px 10px
-    radius: 999px
-    border: 1px solid sLine
-    background: sPage
-    color: sInk2
+    padding: 4px 10px
+    radius: 8px
+    border: 1px solid var(bd)
+    background: var(text7)
+    color: var(muted)
     font-size: 12px
 }
 
-style inspector {
-    margin: -16px
-    padding: 16px
-    min-height: calc(100% + 32px)
-    background: sSide
-    color: sInk
-    display: flex
-    direction: column
-    gap: 12px
-}
-
-style inspectorTitle {
-    margin: 0
-    font-size: 15px
-    font-weight: 650
-}
-
-style card {
-    background: sCard
-    border: 1px solid sLine
-    radius: 14px
-    padding: 14px
+style group {
     display: flex
     direction: column
     gap: 8px
+    padding: 14px
+    radius: 14px
+    border: 1px solid var(bd)
+    background: var(hover)
 }
 
-style label {
+style groupLabel {
     margin: 0
-    font-size: 12px
-    font-weight: 600
-    color: sInk2
+    font-size: 10.5px
+    font-weight: 650
+    text-transform: uppercase
+    letter-spacing: 0.11em
+    color: var(muted)
 }
 
 style value {
     margin: 0
+    font-family: var(font-mono)
+    font-size: 13px
     font-weight: 600
-    font-family: "Cascadia Mono", Consolas, Menlo, monospace
 }
 
 style quiet {
     margin: 0
-    color: sInk2
+    color: var(muted)
+    line-height: 1.45
 }
 
 style picks {
     display: flex
-    gap: 6px
-    wrap: wrap
+    gap: 4px
+    padding: 4px
+    radius: 12px
+    background: var(text7)
+    border: 1px solid var(bd)
 }
 
 style pick {
-    min-height: 44px
-    min-width: 44px
-    padding: 0 12px
-    radius: 10px
-    border: 1px solid sLine
-    background: sCard
-    color: sInk
-    font-family: "Cascadia Mono", Consolas, Menlo, monospace
+    flex: 1
+    min-height: 34px
+    padding: 0 8px
+    radius: 9px
+    border: 0
+    background: none
+    color: var(muted)
+    font-family: var(font-mono)
+    font-size: 12.5px
     cursor: pointer
-    :hover { background: sHover }
-    :focus { outline: 2px solid sAccent }
+    :hover { color: var(text) }
+    :focus { outline: 2px solid var(acc) }
     variant chosen {
-        border: 1px solid sAccent
-        background: sAccentSoft
-        color: sInk
+        background: var(acc)
+        color: var(on-acc)
         font-weight: 650
+        :hover { color: var(on-acc) }
     }
 }
 
-// ---- Le contenu des feuilles. ----
+// ---- Le contenu des fenêtres (le cadre, le titre de la fenêtre et sa navigation sont ceux de lily.app). ----
+
+style section {
+    display: flex
+    direction: column
+    gap: 14px
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 14px
+}
+
+style winHead {
+    display: flex
+    direction: column
+    gap: 4px
+    margin-bottom: 4px
+}
+
+style winTitle {
+    margin: 0
+    font-family: var(font-serif)
+    font-size: 28px
+    font-weight: 400
+    line-height: 1.1
+}
 
 style grid {
     display: flex
@@ -358,14 +606,13 @@ style grid {
 
 style gridCard {
     flex: 1 1 200px
-    background: sCard
-    border: 1px solid sLine
-    radius: 14px
-    padding: 14px
     display: flex
     direction: column
     gap: 6px
-    color: sInk
+    padding: 16px
+    radius: 16px
+    border: 1px solid var(bd)
+    background: var(hover)
 }
 
 style cardTitle {
@@ -381,42 +628,57 @@ style table {
 
 style cell {
     text-align: left
-    padding: 10px 8px
-    border-bottom: 1px solid sLine
+    padding: 11px 8px
+    border-bottom: 1px solid var(bd)
+}
+
+style headCell {
+    text-align: left
+    padding: 8px
+    border-bottom: 1px solid var(bd2)
+    font-size: 10.5px
+    font-weight: 650
+    text-transform: uppercase
+    letter-spacing: 0.11em
+    color: var(muted)
 }
 
 style choice {
     flex: 1 1 180px
-    min-height: 88px
+    min-height: 96px
     display: flex
     direction: column
     align: flex-start
-    gap: 4px
+    gap: 6px
     padding: 14px
-    radius: 14px
-    border: 1px solid sLine
-    background: sCard
-    color: sInk
+    radius: 16px
+    border: 1px solid var(bd)
+    background: var(hover)
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 14px
     text-align: left
     cursor: pointer
-    :hover { background: sHover }
-    :focus { outline: 2px solid sAccent }
+    :hover { background: var(text8) }
+    :focus { outline: 2px solid var(acc) }
     variant chosen {
-        border: 2px solid sAccent
+        background: var(acc11)
+        border: 1px solid var(acc35)
+        shadow: var(halo-active)
     }
 }
 
 style swatch {
     width: 100%
-    height: 28px
-    radius: 8px
-    variant dark {
-        background: #232323
-        border: 1px solid #d5be8b
+    height: 34px
+    radius: 10px
+    variant nuit {
+        background: linear-gradient(135deg, #1b1f1a, #101310)
+        border: 1px solid #c3e46a
     }
-    variant light {
-        background: #f6f8f7
-        border: 1px solid #2c6248
+    variant neutre {
+        background: linear-gradient(135deg, #fbfcf9, #eef1ea)
+        border: 1px solid #2b5d44
     }
 }
 
@@ -425,34 +687,20 @@ style row {
     align: center
     justify: space-between
     gap: 12px
-    padding: 10px 0
-    border-bottom: 1px solid sLine
-}
-
-style keys {
-    font: 12px 1.2 "Cascadia Mono", Consolas, Menlo, monospace
-    padding: 2px 8px
-    radius: 6px
-    border: 1px solid sLine
-    background: sPage
-    color: sInk2
-    white-space: nowrap
+    padding: 11px 0
+    border-bottom: 1px solid var(bd)
 }
 
 style languageButton {
-    min-height: 44px
+    height: 38px
     padding: 0 16px
-    radius: 10px
-    border: 1px solid sLine
-    background: sCard
-    color: sInk
+    radius: 12px
+    border: 1px solid var(bd)
+    background: var(text7)
+    color: var(text)
+    font-family: var(font-ui)
+    font-weight: 600
     cursor: pointer
-    :hover { background: sHover }
-    :focus { outline: 2px solid sAccent }
-}
-
-style section {
-    display: flex
-    direction: column
-    gap: 12px
+    :hover { background: var(text8) }
+    :focus { outline: 2px solid var(acc) }
 }

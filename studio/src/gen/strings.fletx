@@ -113,18 +113,6 @@ export fun text(key: String): String {
     if (key == "inspector.nothingSent") {
         return inspectorNothingSent();
     }
-    if (key == "theme.atelier") {
-        return themeAtelier();
-    }
-    if (key == "theme.graphite") {
-        return themeGraphite();
-    }
-    if (key == "theme.atelierText") {
-        return themeAtelierText();
-    }
-    if (key == "theme.graphiteText") {
-        return themeGraphiteText();
-    }
     if (key == "settings.theme") {
         return settingsTheme();
     }
@@ -196,6 +184,51 @@ export fun text(key: String): String {
     }
     if (key == "modules.dataNote") {
         return modulesDataNote();
+    }
+    if (key == "theme.nuit") {
+        return themeNuit();
+    }
+    if (key == "theme.neutre") {
+        return themeNeutre();
+    }
+    if (key == "theme.nuitText") {
+        return themeNuitText();
+    }
+    if (key == "theme.neutreText") {
+        return themeNeutreText();
+    }
+    if (key == "rail.modes") {
+        return railModes();
+    }
+    if (key == "rail.library") {
+        return railLibrary();
+    }
+    if (key == "rail.plugins") {
+        return railPlugins();
+    }
+    if (key == "rail.settings") {
+        return railSettings();
+    }
+    if (key == "rail.account") {
+        return railAccount();
+    }
+    if (key == "top.project") {
+        return topProject();
+    }
+    if (key == "top.projectName") {
+        return topProjectName();
+    }
+    if (key == "top.progress") {
+        return topProgress();
+    }
+    if (key == "top.search") {
+        return topSearch();
+    }
+    if (key == "top.preview") {
+        return topPreview();
+    }
+    if (key == "top.publish") {
+        return topPublish();
     }
     if (key == "kassina.title") {
         return kassinaTitle();
@@ -578,42 +611,6 @@ export fun inspectorNothingSent(): String {
     return "Aucun message envoyé";
 }
 
-/// theme.atelier
-export fun themeAtelier(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Atelier";
-    }
-    return "Atelier";
-}
-
-/// theme.graphite
-export fun themeGraphite(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Graphite";
-    }
-    return "Graphite";
-}
-
-/// theme.atelierText
-export fun themeAtelierText(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Light, green on paper.";
-    }
-    return "Clair, vert sur papier.";
-}
-
-/// theme.graphiteText
-export fun themeGraphiteText(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Dark, gold on graphite.";
-    }
-    return "Sombre, or sur graphite.";
-}
-
 /// settings.theme
 export fun settingsTheme(): String {
     String current = locale();
@@ -837,6 +834,168 @@ export fun modulesDataNote(): String {
         return "“data” modules have no code yet: the host shows them and sends them its messages.";
     }
     return "Les modules « data » n’ont pas encore de code : l’hôte les affiche et leur envoie ses messages.";
+}
+
+/// theme.nuit
+export fun themeNuit(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Night";
+    }
+    return "Nuit";
+}
+
+/// theme.neutre
+export fun themeNeutre(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Neutral";
+    }
+    return "Neutre";
+}
+
+/// theme.nuitText
+export fun themeNuitText(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Dark, glass on night, lime accent.";
+    }
+    return "Sombre, verre sur nuit, accent citron vert.";
+}
+
+/// theme.neutreText
+export fun themeNeutreText(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Light, glass on paper, fir green accent.";
+    }
+    return "Clair, verre sur papier, accent vert sapin.";
+}
+
+/// rail.modes
+export fun railModes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Modes";
+    }
+    return "Modes";
+}
+
+/// rail.library
+export fun railLibrary(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Library";
+    }
+    return "Biblio";
+}
+
+/// rail.plugins
+export fun railPlugins(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Plugins";
+    }
+    return "Plugins";
+}
+
+/// rail.settings
+export fun railSettings(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Settings";
+    }
+    return "Réglages";
+}
+
+/// rail.account
+export fun railAccount(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Account";
+    }
+    return "Compte";
+}
+
+/// top.project
+export fun topProject(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Project";
+    }
+    return "Projet";
+}
+
+/// top.projectName
+export fun topProjectName(): String {
+    String current = locale();
+    if (current == "en") {
+        return "LilyFrame Studio";
+    }
+    return "LilyFrame Studio";
+}
+
+/// top.progress
+export fun topProgress(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Progress";
+    }
+    return "Avancement";
+}
+
+/// top.elements
+export fun topElements(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (count == 0) "No elements of 125" else (if (category("en", count) == "one") str(count) + " element of 125" else str(count) + " elements of 125"));
+    }
+    return (if (count == 0) "Aucun élément sur 125" else (if (category("fr", count) == "one") str(count) + " élément sur 125" else str(count) + " éléments sur 125"));
+}
+
+/// top.tasks
+export fun topTasks(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (count == 0) "No tasks done of 60" else (if (category("en", count) == "one") str(count) + " task done of 60" else str(count) + " tasks done of 60"));
+    }
+    return (if (count == 0) "Aucune tâche faite sur 60" else (if (category("fr", count) == "one") str(count) + " tâche faite sur 60" else str(count) + " tâches faites sur 60"));
+}
+
+/// top.context
+export fun topContext(module: String): String {
+    String current = locale();
+    if (current == "en") {
+        return "· " + module + ", workspace";
+    }
+    return "· " + module + ", espace de travail";
+}
+
+/// top.search
+export fun topSearch(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Search, run…";
+    }
+    return "Rechercher, lancer…";
+}
+
+/// top.preview
+export fun topPreview(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Preview";
+    }
+    return "Aperçu";
+}
+
+/// top.publish
+export fun topPublish(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Publish";
+    }
+    return "Publier";
 }
 
 /// kassina.title

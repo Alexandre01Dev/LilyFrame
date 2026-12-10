@@ -7,7 +7,7 @@ import ecrans.{Entete, Navigation, Espace, Inspecteur, BibliothequePresets, Bibl
 // modules (plugins/*/lily.plugin.toml, lus par lily), et trois feuilles plus la palette au-dessus.
 app Studio {
     roles { proprietaire; membre }
-    theme = "#2c6248";
+    theme = "#c3e46a";
     locales = ["fr", "en"];
     shell {
         header Entete;
