@@ -58,6 +58,48 @@ public sealed class MossModuleDescriptionTests
     }
 
     [Fact]
+    public void PageScoped_ResetsOnlyInsideTheRoot_AndLeavesHtmlAndBodyToThePage()
+    {
+        const string sheet = "page scoped\nstyle pill { padding: 2px }\n";
+        MossModuleDescription scoped = MossModuleDescriber.Describe(sheet, "embed.moss");
+        MossModuleDescription global = MossModuleDescriber.Describe("style pill { padding: 2px }\n", "page.moss");
+        Assert.True(scoped.IsSuccess, string.Join("\n", scoped.Diagnostics));
+        Assert.True(scoped.IsPageResetScoped);
+        Assert.False(global.IsPageResetScoped);
+        Assert.Equal(scoped.ScopedFullCss, scoped.FullCss);
+        Assert.Equal(global.GlobalFullCss, global.FullCss);
+        Assert.Equal(global.ScopedFullCss, scoped.FullCss);
+
+        Assert.DoesNotContain(":where(html)", scoped.FullCss);
+        Assert.DoesNotContain(":where(body)", scoped.FullCss);
+        Assert.Contains(":where([data-lf-root]){font-family:", scoped.FullCss);
+        // Every element rule names the root: no bare div of the page is reset.
+        string page = scoped.PageCss;
+        foreach (string rule in page[(page.IndexOf('{') + 1)..].Split('}', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string selector = rule[..Math.Max(0, rule.IndexOf('{'))];
+            if (selector.Length > 0)
+                Assert.Contains(PageBaseStylesheet.RootSelector, selector);
+        }
+        Assert.Contains(":where(html)", global.FullCss);
+        Assert.Contains(":where(body){margin:0;display:block}", global.FullCss);
+    }
+
+    [Fact]
+    public void PageScoped_SurvivesTheFormatter_AndAnUnknownModeIsAnError()
+    {
+        MossCompilation compilation = MossCompiler.Compile("page scoped;\nstyle pill { padding: 2px }\n", "embed.moss");
+        Assert.True(compilation.IsSuccess);
+        string formatted = MossFormatter.Format(compilation.Syntax);
+        Assert.StartsWith("page scoped", formatted);
+        Assert.True(MossModuleDescriber.Describe(formatted, "embed.moss").IsPageResetScoped);
+
+        MossModuleDescription wrong = MossModuleDescriber.Describe("page local\nstyle pill { padding: 2px }\n", "x.moss");
+        Assert.False(wrong.IsSuccess);
+        Assert.Contains(wrong.Diagnostics, diagnostic => diagnostic.Message.Contains("page reset", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AModuleIsDescribedInDeclarationOrderWithEveryPart()
     {
         MossModuleDescription module = MossModuleDescriber.Describe(SOURCE, "ui/item.moss");

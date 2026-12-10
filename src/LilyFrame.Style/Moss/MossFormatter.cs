@@ -46,6 +46,9 @@ public static class MossFormatter
                 case PageNode page:
                     OpenBlock("page", page.Body, 0);
                     break;
+                case PageResetNode reset:
+                    _lines.Add("page " + reset.Mode);
+                    break;
                 case BreakpointsNode breakpoints:
                     OpenBlock("breakpoints", breakpoints.Body, 0);
                     break;
