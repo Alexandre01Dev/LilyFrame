@@ -1,0 +1,8 @@
+// `frog run lily.flet --entry run -- gen`: lily's generator for this app, until `frog x lily` finds the commands of a
+// dependency read from a folder (path = …): it only looks in .frog/packages today.
+include std.cli as cli;
+import lily.app.{main};
+
+fun run(): Int {
+    return main(cli.args());
+}

@@ -305,7 +305,8 @@ export fun tokenize(text: String, diags: List<Diag>): List<Token> {
                 if (d == 92 && i + 1 < n) {
                     Int e = bytes[i + 1];
                     if (e == 110) {
-                        value.add(10);
+                        UInt8 byte = 10;
+                        value.add(byte);
                     } else {
                         value.add(bytes[i + 1]);
                     }
@@ -808,9 +809,11 @@ export fun slugOf(name: String): String {
         Int c = bytes[i];
         if (c >= 65 && c <= 90) {
             if (i > 0) {
-                out.add(45);
+                UInt8 byte = 45;
+                out.add(byte);
             }
-            out.add(c + 32);
+            UInt8 byte = c + 32;
+            out.add(byte);
         } else {
             out.add(bytes[i]);
         }

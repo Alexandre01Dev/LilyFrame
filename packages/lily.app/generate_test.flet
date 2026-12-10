@@ -1,0 +1,44 @@
+import lily.app.syntax.{Diag, AppDecl, parse};
+import lily.app.generate.{emitModel, emitView, importedNames, capitalized};
+
+fun demo(): AppDecl {
+    List<Diag> diags = [];
+    String text = "use lily.app;\nimport p.{owns};\nimport s.{Head, SetBilling, AskContent};\napp A {\n    roles { admin; member }\n" +
+        "    shell { header Head; }\n    overlay Set \"/set\" sheet { section Billing requires admin && owns(project); }\n" +
+        "    overlay Ask dialog(message: String) -> Bool;\n    overlay Go palette { shortcut \"Ctrl+K\"; }\n}\n";
+    AppDecl app = parse(text, "app.flet", diags);
+    if (diags.length > 0) {
+        panic(diags[0].render());
+    }
+    return app;
+}
+
+fun has(text: String, part: String) {
+    if (!text.contains(part)) {
+        panic("missing: " + part + "\n--- in ---\n" + text);
+    }
+}
+
+fun testModel() {
+    String model = emitModel(demo(), ["import p.{owns};"], "app.flet", "gen");
+    has(model, "export enum Role { Admin, Member }");
+    has(model, "export enum Set { Billing }");
+    has(model, "export record Ask { message: String }");
+    has(model, "export fun open(target: Set): Bool");
+    has(model, "export fun open(target: Ask, then: fun(Bool): Void): Bool");
+    has(model, "export fun answerAsk(value: Bool)");
+    has(model, "allOf(role(\"admin\"), check(rule0, \"owns(project)\"))");
+    has(model, "return owns(a, a.subject);");
+}
+
+fun testView() {
+    AppDecl app = demo();
+    String view = emitView(app, app.imports, "app.flet", "gen");
+    has(view, "return <SetBilling/>;");
+    has(view, "return <AskContent/>;");
+    has(view, "<header class={ui.header}><Head/></header>");
+    has(view, "installKeys(appStack(), views(), \"Go\", \"Ctrl+K\");");
+    if (importedNames("import s.{Head, SetBilling};").length != 2 || capitalized("admin") != "Admin") {
+        panic("helpers");
+    }
+}

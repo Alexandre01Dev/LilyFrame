@@ -1,0 +1,7 @@
+/// The demo's one rule that is not a role: who owns the project the question is about.
+import lily.app.access.{Access};
+
+/// The project "lily" belongs to ada.
+export fun estProprietaire(a: Access, projet: String): Bool {
+    return projet == "lily" && a.user == "ada";
+}

@@ -298,3 +298,9 @@ style paletteInput {
     width: 100%
     :focus { outline: none }
 }
+
+style list {
+    display: flex
+    direction: column
+    gap: 2px
+}

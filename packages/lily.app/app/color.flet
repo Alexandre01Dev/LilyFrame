@@ -245,7 +245,8 @@ export fun parseColor(text: String): Oklch? {
                     if (value == null) {
                         return null;
                     }
-                    values.add(value);
+                    Float number = value;
+                    values.add(number);
                     current = "";
                 }
             } else {

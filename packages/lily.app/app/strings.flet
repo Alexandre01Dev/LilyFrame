@@ -128,7 +128,8 @@ class Reader {
                 break;
             }
             if (c == 39 && this.at + 1 < this.bytes.length && this.bytes[this.at + 1] == 39) {
-                text.add(39);
+                UInt8 byte = 39;
+                text.add(byte);
                 this.at = this.at + 2;
                 continue;
             }
@@ -263,9 +264,11 @@ export fun functionName(key: String): String {
             continue;
         }
         if (out.length == 0) {
-            out.add(if (c >= 65 && c <= 90) c + 32 else c);
+            UInt8 first = if (c >= 65 && c <= 90) c + 32 else c;
+            out.add(first);
         } else if (upper && c >= 97 && c <= 122) {
-            out.add(c - 32);
+            UInt8 byte = c - 32;
+            out.add(byte);
         } else {
             out.add(bytes[i]);
         }
@@ -314,7 +317,8 @@ export fun checkStrings(files: List<LocaleFile>, required: List<String>, diags: 
     }
     for (key in required) {
         for (file in files) {
-            if (file.message(key) == null) {
+            // A locale without a file was reported once (LF2525), not once per key.
+            if (file.keys.length > 0 && file.message(key) == null) {
                 diags.add(diag("LF2520", "the locale '${file.locale}' has no text for '${key}'",
                     "the app shows '${key}' (a window's or a section's title, or the host's)",
                     "add \"${key}\": \"…\" to ${file.file}", file.file));

@@ -1,0 +1,17 @@
+// The lily.app demo: one workspace, a Paramètres sheet, a Confirmer dialog, a Partage drawer and a Ctrl+K palette,
+// declared in app.flet. `frog x lily gen` writes src/gen from it; `frog build --target web .. -o <folder>` builds the
+// site, `frog build --lib src/main.fletx --shared` the native library.
+project {
+    include std
+    // lily (the generator) reads app.flet, locales/ and src/, and writes src/gen.
+    capability fs-read "."
+    capability fs "src/gen"
+    sources = "src"
+    site    = "dist"
+    dependencies {
+        lily.app { path = "../../packages/lily.app" }
+    }
+    app {
+        title = "Démo lily.app"
+    }
+}
