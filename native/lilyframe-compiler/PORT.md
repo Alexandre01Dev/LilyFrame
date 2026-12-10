@@ -110,6 +110,16 @@ logical longhands are mapped as the radii are, and overflow-inline and overflow-
 in a vertical mode). Limit: the core lays text out horizontally whatever the writing mode (the box's sides follow it,
 its lines do not).
 
+Then: @starting-style (CSS Transitions 2 §3.2): its style rules (inside an @media that holds or a @layer too) give an
+element the values its first style transitions from: for each transition timing, an animation from them to its
+values, filling backwards through the delay (`\u{1}starting-style<n>`). Limit: only the page's first style; an element
+shown later by a script or a state (display: none to block) does not run it again. text-wrap: balance and pretty
+(CSS Text 4 §6.2) reach the core in `text_flags` bits 19 and 20 of a block container (no ABI bump: the bits were
+refused before, so an older core refuses such a style; the C# interop names them). The core breaks the lines in a
+narrower width and aligns them in the whole one: balance, the narrowest width keeping the line count (2 to 6 lines,
+as Chromium); pretty, the least narrowing (a fifth of the width at most) that gives company to a last line shorter
+than a third of it. Neither beside floats.
+
 ## Written: a state's cursor on the texts under its element, Rust only (no ABI change)
 
 A text leaf carries its element's cursor (`build.rs`), and the host asks the core for the cursor at the pointer, which
