@@ -1,0 +1,13 @@
+# Kassina, l'atelier de spécification : un mode et trois panneaux. Module de données tant que son composant Froglet
+# n'est pas branché (runtime "data") ; l'hôte lit ses contributions dans plugins().
+[module]
+id = "kassina"
+version = "0.1.0"
+runtime = "data"
+
+[contributes]
+modes = ["kassina.spec"]
+panels = ["kassina.element", "kassina.execution", "kassina.idee"]
+
+[permissions]
+net = []

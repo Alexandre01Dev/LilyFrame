@@ -1,0 +1,5 @@
+{
+    "lily.server.title": "Server",
+    "mode.serveur": "Server",
+    "mode.serveur.hint": "Connect data and export the app for the web or as native."
+}

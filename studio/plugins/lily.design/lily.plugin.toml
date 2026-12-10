@@ -1,0 +1,12 @@
+# lily.design, le mode Design : ses presets alimentent la Bibliothèque (clé gardée telle quelle pour l'hôte).
+[module]
+id = "lily.design"
+version = "0.1.0"
+runtime = "data"
+
+[contributes]
+modes = ["design"]
+presets = ["atelier", "graphite", "carte"]
+
+[permissions]
+net = []
