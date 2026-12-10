@@ -6,7 +6,7 @@ import lily.app.check.{check};
 import lily.app.plugins.{PluginDecl, readPlugin, merge};
 import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, Hub, newHub, listen, deliver};
 import hote.{Hote, Mode, newHote, modesOf, activeMode, moduleOf, extraList, post, chooseMode, select, setTheme,
-    describe, themeName, railEntries, viewModule, editorMode, receive};
+    describe, themeName, railEntries, viewModule, editorMode, receive, modeOfAddress, themeOfQuery};
 
 fun want(label: String, got: String, expected: String) {
     if (got != expected) {
@@ -212,4 +212,24 @@ fun testOpenFileFromKassinaOpensCodeMode() {
     if (receive(h, plugins, "inconnu", ModuleMessage.OpenFile("x"))) {
         panic("an unknown module was heard");
     }
+}
+
+fun testAnAddressOpensAModeAndAQueryForcesTheTheme() {
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    want("design", modeOfAddress(plugins, "#/design"), "design");
+    want("cablage", modeOfAddress(plugins, "#/cablage"), "cablage");
+    want("code", modeOfAddress(plugins, "#/code"), "code");
+    want("serveur", modeOfAddress(plugins, "#/serveur"), "serveur");
+    want("spec", modeOfAddress(plugins, "#/spec"), "kassina.spec");
+    want("id entier", modeOfAddress(plugins, "#/kassina.spec"), "kassina.spec");
+    want("feuille", modeOfAddress(plugins, "#/bibliotheque/presets"), "");
+    want("inconnu", modeOfAddress(plugins, "#/rien"), "");
+    want("vide", modeOfAddress(plugins, ""), "");
+    want("module retire", modeOfAddress(load("tadpole", diags), "#/cablage"), "");
+    want("neutre", themeOfQuery("?theme=neutre"), "light");
+    want("nuit", themeOfQuery("?a=1&theme=nuit"), "dark");
+    want("majuscules", themeOfQuery("?theme=Neutre"), "light");
+    want("sans theme", themeOfQuery("?x=neutre"), "");
+    want("vide", themeOfQuery(""), "");
 }

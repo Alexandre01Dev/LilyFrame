@@ -1,14 +1,18 @@
-/// L'entrée de LilyFrame Studio : le shell que lily a généré depuis app.flet, son clavier, puis le premier mode.
+/// L'entrée de LilyFrame Studio : le shell que lily a généré depuis app.flet, son clavier, puis le mode et le thème que l'adresse demande.
 include std.dom;
 import gen.view.{Shell, startApp};
-import ecrans.{demarrer};
+import ecrans.{demarrer, preparerAdresse};
 
 export fun App(): Node {
     return <Shell/>;
 }
 
+/// L'adresse est lue avant que le shell ne la réécrive : « #/design » ouvre un mode, « ?theme=neutre » force le thème.
 export fun start() {
+    String hash = location.hash;
+    String search = location.search;
+    preparerAdresse(hash);
     document.body.append(App());
     startApp();
-    demarrer();
+    demarrer(hash, search);
 }
