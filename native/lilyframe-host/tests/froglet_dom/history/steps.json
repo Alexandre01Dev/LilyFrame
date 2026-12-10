@@ -1,0 +1,7 @@
+[
+  {"back": true},
+  {"click": true, "event": "click", "target": "#open"},
+  {"back": true},
+  {"back": true},
+  {"back": true}
+]

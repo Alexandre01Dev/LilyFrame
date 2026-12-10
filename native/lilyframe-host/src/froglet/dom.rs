@@ -71,6 +71,14 @@ pub(super) type StartVoidFn = unsafe extern "C" fn(*mut c_void) -> i32;
 /// The handles of the document and the window (an element's is its host id plus one: 0 is null).
 pub const DOCUMENT: i64 = 1 << 40;
 pub const WINDOW: i64 = DOCUMENT + 1;
+/// The handles of std.dom's `history` and `location` (ops 200 and 201).
+pub const HISTORY: i64 = DOCUMENT + 2;
+pub const LOCATION: i64 = DOCUMENT + 3;
+/// The address of a page's first step: a page the host shows has no URL of its own, so its history starts here.
+pub const PAGE_ADDRESS: &str = "app://local/";
+/// The most steps a page's history holds (the oldest go first, as a browser's), and the longest address it takes.
+pub const MAX_HISTORY_STEPS: usize = 256;
+pub const MAX_HISTORY_ADDRESS: usize = 4096;
 /// The most nodes the world holds, in the page and out of it.
 pub const MAX_DOM_NODES: usize = 500_000;
 /// The most work one call into the logic may ask of the page: nodes visited, selector steps.
@@ -149,6 +157,8 @@ pub struct Ev {
     pub data: Option<String>,
     pub detail: i64,
     pub repeat: bool,
+    /// A popstate's state: what the step it moves to was pushed with.
+    pub state: Option<String>,
     pub cancelled: bool,
     pub stopped: bool,
 }
@@ -231,6 +241,119 @@ pub struct DomState {
     /// (`FrogletWorld::by_id`), so that it no longer walks the whole page. An entry may be stale (the element let go,
     /// its id changed, taken out of the page): each candidate is checked when asked, and the stale ones dropped.
     ids: HashMap<String, Vec<i32>>,
+    /// The session history (std.dom's `history`, ops 200 to 211).
+    pub(super) history: History,
+}
+
+/// A page's session history, as a browser keeps it: one step per pushState (the steps after the current one dropped),
+/// replaceState rewriting the current one; back moves one step and fires popstate on the window at the next pump.
+/// Nothing is loaded: an address is only what `location` reads.
+pub struct History {
+    /// (state, address), oldest first.
+    steps: Vec<(Option<String>, String)>,
+    at: usize,
+}
+
+impl Default for History {
+    fn default() -> History {
+        History { steps: vec![(None, PAGE_ADDRESS.to_string())], at: 0 }
+    }
+}
+
+impl History {
+    fn address(&self) -> &str {
+        &self.steps[self.at].1
+    }
+
+    fn push(&mut self, state: String, url: &str) -> Result<(), String> {
+        let address = resolve_address(self.address(), url)?;
+        self.steps.truncate(self.at + 1);
+        self.steps.push((Some(state), address));
+        if self.steps.len() > MAX_HISTORY_STEPS {
+            self.steps.remove(0);
+        }
+        self.at = self.steps.len() - 1;
+        Ok(())
+    }
+
+    fn replace(&mut self, state: String, url: &str) -> Result<(), String> {
+        let address = resolve_address(self.address(), url)?;
+        self.steps[self.at] = (Some(state), address);
+        Ok(())
+    }
+
+    /// One step back: the state of the step it moved to, or None when it is at the first (nothing happens then).
+    pub fn back(&mut self) -> Option<Option<String>> {
+        if self.at == 0 {
+            return None;
+        }
+        self.at -= 1;
+        Some(self.steps[self.at].0.clone())
+    }
+
+    /// (path, query with its '?', fragment with its '#') of the current address.
+    fn parts(&self) -> (String, String, String) {
+        let address = self.address();
+        let rest = &address[PAGE_ADDRESS.len() - 1..];
+        let (before_hash, hash) = rest.split_once('#').map_or((rest, String::new()), |(a, h)| (a, format!("#{h}")));
+        let (path, query) = before_hash.split_once('?').map_or((before_hash, String::new()), |(p, q)| (p, format!("?{q}")));
+        (path.to_string(), query, hash)
+    }
+}
+
+/// `url` read against `base`, as a browser resolves a pushState address: a fragment, a query, a path from the root or
+/// from the base's folder (`.` and `..` steps worked out), or a whole address of the page's own origin. Another origin
+/// is refused (a browser's SecurityError), as is an address over MAX_HISTORY_ADDRESS bytes or with a control character.
+pub fn resolve_address(base: &str, url: &str) -> Result<String, String> {
+    if url.len() > MAX_HISTORY_ADDRESS || url.chars().any(|c| c.is_control()) {
+        return Err(format!("history: an address is {MAX_HISTORY_ADDRESS} bytes at most, without control characters."));
+    }
+    let origin = &PAGE_ADDRESS[..PAGE_ADDRESS.len() - 1];
+    let without_hash = base.split_once('#').map_or(base, |(a, _)| a);
+    let without_query = without_hash.split_once('?').map_or(without_hash, |(a, _)| a);
+    let resolved = if url.contains("://") {
+        if !url.starts_with(PAGE_ADDRESS) && url != origin {
+            return Err(format!("history: '{url}' is not an address of this page ({PAGE_ADDRESS})."));
+        }
+        url.to_string()
+    } else if url.is_empty() {
+        without_hash.to_string()
+    } else if url.starts_with('#') {
+        format!("{without_hash}{url}")
+    } else if url.starts_with('?') {
+        format!("{without_query}{url}")
+    } else if url.starts_with('/') {
+        format!("{origin}{url}")
+    } else {
+        let folder = &without_query[..without_query.rfind('/').map_or(without_query.len(), |i| i + 1)];
+        format!("{folder}{url}")
+    };
+    // The path's dot steps, worked out (never above the root).
+    let rest = resolved.strip_prefix(origin).unwrap_or("/");
+    let (path, tail) = match rest.find(['?', '#']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    let mut out: Vec<&str> = Vec::new();
+    let segments: Vec<&str> = path.split('/').skip(1).collect();
+    for (i, segment) in segments.iter().enumerate() {
+        let last = i + 1 == segments.len();
+        match *segment {
+            "." => {
+                if last {
+                    out.push("");
+                }
+            }
+            ".." => {
+                out.pop();
+                if last {
+                    out.push("");
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    Ok(format!("{origin}/{}{tail}", out.join("/")))
 }
 
 impl DomState {
@@ -1662,6 +1785,45 @@ impl FrogletWorld {
                     Err(why) => return refuse(why),
                 }
             }
+            // std.dom's session history (DomApi.OpHistory): the page's addresses, nothing loaded. back's popstate is
+            // fired on the window at the next pump, as a browser fires it in a later task.
+            200 => Answer::Node(Some(HISTORY)),
+            201 => Answer::Node(Some(LOCATION)),
+            202 | 203 => {
+                if c.node != HISTORY {
+                    return refuse("pushState and replaceState are history's.");
+                }
+                let history = &mut self.dom().history;
+                let done = if c.op == 202 { history.push(t1, &t2) } else { history.replace(t1, &t2) };
+                done.map_err(|why| (1, why))?;
+                Answer::Nothing
+            }
+            204 => {
+                if c.node != HISTORY {
+                    return refuse("back is history's.");
+                }
+                self.history_back();
+                Answer::Nothing
+            }
+            205 => Answer::Int(self.dom().history.steps.len() as i64),
+            206 => {
+                let history = &self.dom().history;
+                Answer::Text(history.steps[history.at].0.clone())
+            }
+            207..=210 => {
+                if c.node != LOCATION {
+                    return refuse("pathname, search, hash and href are location's.");
+                }
+                let history = &self.dom().history;
+                let (path, query, hash) = history.parts();
+                Answer::Text(Some(match c.op {
+                    207 => path,
+                    208 => query,
+                    209 => hash,
+                    _ => history.address().to_string(),
+                }))
+            }
+            211 => Answer::Text(self.event_of(c.node)?.state.clone()),
             other => return refuse(format!("The page has no operation {other}.")),
         })
     }
@@ -1964,7 +2126,11 @@ impl FrogletWorld {
                     // (Released off the page: the body has it, so that a drag the logic follows ends.)
                     if let Some(t) = target.or_else(|| self.body()) {
                         self.fire(Some(t), with("pointerup", None), true);
-                        self.fire(Some(t), with("mouseup", Some(1)), true);
+                        let cancelled = self.fire(Some(t), with("mouseup", Some(1)), true);
+                        // The mouse's Back button (button 3), as a browser goes back on it unless the page takes it.
+                        if base.button == 3 && !cancelled {
+                            self.history_back();
+                        }
                     }
                     if let Some(t) = target
                         && base.button == 0
@@ -2004,8 +2170,19 @@ impl FrogletWorld {
                 _ => {}
             },
             "keyboard" => {
-                if let Some(t) = self.focused() {
-                    self.fire(Some(t), with(&kind, None), true);
+                let cancelled = match self.focused() {
+                    Some(t) => self.fire(Some(t), with(&kind, None), true),
+                    None => false,
+                };
+                // A browser's Back keys, when the page did not take them: Alt+← and the keyboard's Back key.
+                if !cancelled && kind == "keydown" && ((base.mods[2] && base.key == "ArrowLeft") || base.key == "BrowserBack") {
+                    self.history_back();
+                }
+            }
+            // The host's own Back (a phone's back gesture, a window's toolbar): history.back(), as a browser's button.
+            "history" => {
+                if kind == "back" {
+                    self.history_back();
                 }
             }
             "text" => {
@@ -2030,6 +2207,19 @@ impl FrogletWorld {
             }
         }
         Ok(if self.prevented { "prevented".into() } else { String::new() })
+    }
+
+    /// The browser's Back: the history one step back, and popstate on the window at the next pump (nothing at the first
+    /// step). Whether it moved.
+    pub fn history_back(&mut self) -> bool {
+        let Some(dom) = self.dom.as_mut() else { return false };
+        match dom.history.back() {
+            Some(state) => {
+                self.later.push(Later::PopState(state));
+                true
+            }
+            None => false,
+        }
     }
 
     /// Nodes out of the page past `DETACHED_KEEP`: the ones out the longest let go, down to half of it.
@@ -3463,6 +3653,75 @@ mod tests {
         let records = std::mem::take(&mut w.records);
         for word in ["onclick", "javascript", "srcdoc", "expression", "\"script\"", "\"iframe\""] {
             assert!(!records.contains(word), "{word} reached the page: {records}");
+        }
+    }
+
+    #[test]
+    fn history_keeps_steps_and_reads_addresses() {
+        let mut w = world(PAGE);
+        let text = |r: Reply| r.2;
+        let refused = |r: &Reply| r.0 == 1;
+        let (_, history, ..) = ask(&mut w, 200, 0, -1, -1, None, None);
+        let (_, location, ..) = ask(&mut w, 201, 0, -1, -1, None, None);
+        assert_eq!((history, location), (HISTORY, LOCATION));
+        assert_eq!(ask(&mut w, 205, history, -1, -1, None, None).1, 1);
+        assert_eq!(text(ask(&mut w, 206, history, -1, -1, None, None)), None, "the first step's state");
+        assert_eq!(text(ask(&mut w, 207, location, -1, -1, None, None)).as_deref(), Some("/"));
+        assert_eq!(ask(&mut w, 203, history, -1, -1, t("home"), t("/?tab=1")).0, 0);
+        assert_eq!(ask(&mut w, 202, history, -1, -1, t("settings"), t("/parametres")).0, 0);
+        assert_eq!(ask(&mut w, 202, history, -1, -1, t("billing"), t("parametres/facturation#plan")).0, 0);
+        assert_eq!(text(ask(&mut w, 207, location, -1, -1, None, None)).as_deref(), Some("/parametres/facturation"));
+        assert_eq!(text(ask(&mut w, 208, location, -1, -1, None, None)).as_deref(), Some(""));
+        assert_eq!(text(ask(&mut w, 209, location, -1, -1, None, None)).as_deref(), Some("#plan"));
+        assert_eq!(text(ask(&mut w, 210, location, -1, -1, None, None)).as_deref(), Some("app://local/parametres/facturation#plan"));
+        assert_eq!(text(ask(&mut w, 206, history, -1, -1, None, None)).as_deref(), Some("billing"));
+        assert_eq!(ask(&mut w, 205, history, -1, -1, None, None).1, 3);
+        // Back: the step before, its popstate waiting for the next pump.
+        assert_eq!(ask(&mut w, 204, history, -1, -1, None, None).0, 0);
+        assert_eq!(text(ask(&mut w, 206, history, -1, -1, None, None)).as_deref(), Some("settings"));
+        assert_eq!(w.later, vec![Later::PopState(Some("settings".into()))]);
+        // A push from there drops the step after.
+        assert_eq!(ask(&mut w, 202, history, -1, -1, t("share"), t("#x")).0, 0);
+        assert_eq!(ask(&mut w, 205, history, -1, -1, None, None).1, 3);
+        assert_eq!(text(ask(&mut w, 210, location, -1, -1, None, None)).as_deref(), Some("app://local/parametres#x"));
+        // Back past the first step does nothing.
+        w.later.clear();
+        for _ in 0..5 {
+            ask(&mut w, 204, history, -1, -1, None, None);
+        }
+        assert_eq!(w.later.len(), 2);
+        assert_eq!(text(ask(&mut w, 206, history, -1, -1, None, None)).as_deref(), Some("home"));
+        // What is refused: another origin, control characters, an address past its bound, the wrong receiver.
+        for url in ["https://example.com/", "app://other/", "/a\nb"] {
+            assert!(refused(&ask(&mut w, 202, history, -1, -1, t("s"), t(url))), "pushState to {url:?}");
+        }
+        let long = "/".to_string() + &"a".repeat(MAX_HISTORY_ADDRESS);
+        assert!(refused(&ask(&mut w, 202, history, -1, -1, t("s"), t(&long))));
+        assert!(refused(&ask(&mut w, 202, location, -1, -1, t("s"), t("/x"))));
+        assert!(refused(&ask(&mut w, 207, history, -1, -1, None, None)));
+        assert_eq!(ask(&mut w, 205, history, -1, -1, None, None).1, 3, "nothing refused was kept");
+        // The steps are bounded: the oldest go first.
+        for i in 0..MAX_HISTORY_STEPS + 10 {
+            ask(&mut w, 202, history, -1, -1, t("s"), t(&format!("/{i}")));
+        }
+        assert_eq!(ask(&mut w, 205, history, -1, -1, None, None).1, MAX_HISTORY_STEPS as i64);
+    }
+
+    #[test]
+    fn addresses_resolve_as_a_browser_resolves_them() {
+        let base = "app://local/a/b?q=1#h";
+        for (url, want) in [
+            ("", "app://local/a/b?q=1"),
+            ("#x", "app://local/a/b?q=1#x"),
+            ("?z", "app://local/a/b?z"),
+            ("/c", "app://local/c"),
+            ("c", "app://local/a/c"),
+            ("./c/", "app://local/a/c/"),
+            ("../c", "app://local/c"),
+            ("../../../c", "app://local/c"),
+            ("app://local/x?y#z", "app://local/x?y#z"),
+        ] {
+            assert_eq!(resolve_address(base, url).as_deref(), Ok(want), "{url}");
         }
     }
 
