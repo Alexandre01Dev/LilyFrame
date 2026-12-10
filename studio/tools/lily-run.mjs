@@ -82,7 +82,7 @@ function lecteurDe(id) {
     const nouveau = "p" + prochainLecteur++ + "-" + maintenant.toString(36);
     // Une page qui arrive reçoit d'abord ce que la console et le réseau ont déjà montré (les 300 dernières lignes),
     // pas les changements d'état passés : l'ordre etat les redonne.
-    const deja = file.filter((x) => x.e.t === "log" || x.e.t === "requete").slice(-300);
+    const deja = file.filter((x) => x.e.t === "log" || x.e.t === "requete" || x.e.t === "portees").slice(-300);
     const l = { n: numero, vu: maintenant, deja };
     lecteurs.set(nouveau, l);
     return [nouveau, l];
@@ -262,8 +262,148 @@ function construire(fini) {
             return;
         }
         journal(`Build web prêt en ${(ms / 1000).toFixed(1).replace(".", ",")} s`, "", "");
+        construireDev(fini);
+    });
+}
+
+// ---- La Console : l'évaluation réelle de Froglet (Docs/froglet/web.md, « Dev eval »). ----
+// Web : le module de la page est reconstruit en --dev (l'agent froglet.eval) par-dessus le site ; tools/froglet-eval
+// (FletWebEvalSession) compile chaque expression, la page la fait tourner et renvoie sa valeur, l'hôte la met en forme.
+// En pause sous frog debug : son evaluate (mêmes champs id, ok, value, ms, error).
+
+const HOTE_EVAL = arg("--eval-hote", process.env.FROGLET_EVAL || "");
+let hoteEval = null;
+let attentesEval = [];
+let tamponEval = "";
+const evals = new Map();
+let portees = ["global"];
+let numeroEval = 1;
+
+/// Le module de la page : le .fletx de src qui a son start (le build de site en fait src/<nom>.js).
+function entreePage() {
+    const src = path.join(PROJET, "src");
+    try {
+        for (const n of fs.readdirSync(src).sort()) {
+            if (n.endsWith(".fletx") && /export fun start\(/.test(fs.readFileSync(path.join(src, n), "utf8"))) {
+                return path.join(src, n);
+            }
+        }
+    } catch {}
+    return "";
+}
+
+/// Les portées qu'on propose : global, puis chaque écran (.fletx) ou store du projet, par son nom de fichier.
+function porteesDuProjet() {
+    const v = ["global"];
+    const src = path.join(PROJET, "src");
+    try {
+        for (const n of fs.readdirSync(src).sort()) {
+            const t = /\.(fletx|flet)$/.exec(n);
+            if (t && (t[1] === "fletx" || /^\s*store\s*\{/m.test(fs.readFileSync(path.join(src, n), "utf8")))) {
+                v.push(n.replace(/\.(fletx|flet)$/, ""));
+            }
+        }
+    } catch {}
+    return v;
+}
+
+function demanderHote(ordre) {
+    return new Promise((ok) => {
+        if (!hoteEval || hoteEval.exitCode !== null) { ok({ ok: false, message: "hôte d'évaluation arrêté" }); return; }
+        attentesEval.push(ok);
+        hoteEval.stdin.write(JSON.stringify(ordre) + "\n");
+    });
+}
+
+function ouvrirHote(entree) {
+    if (!hoteEval || hoteEval.exitCode !== null) {
+        hoteEval = spawn("dotnet", [HOTE_EVAL], { windowsHide: true });
+        attentesEval = [];
+        tamponEval = "";
+        hoteEval.stdout.setEncoding("utf8");
+        hoteEval.stdout.on("data", (t) => {
+            tamponEval += t;
+            let i;
+            while ((i = tamponEval.indexOf("\n")) >= 0) {
+                const l = tamponEval.slice(0, i).trim();
+                tamponEval = tamponEval.slice(i + 1);
+                const ok = attentesEval.shift();
+                if (ok && l) { try { ok(JSON.parse(l)); } catch { ok({ ok: false, message: l }); } }
+            }
+        });
+        hoteEval.on("exit", () => { for (const ok of attentesEval.splice(0)) { ok({ ok: false, message: "hôte d'évaluation arrêté" }); } });
+        processus.set("eval", hoteEval);
+    }
+    return demanderHote({ op: "open", entry: entree });
+}
+
+function construireDev(fini) {
+    const entree = entreePage();
+    if (!HOTE_EVAL || !entree) {
+        if (!HOTE_EVAL) { journal("Console Froglet : pas d'hôte d'évaluation (--eval-hote) ; seule la pause de frog debug évalue.", "w", ""); }
+        fini();
+        return;
+    }
+    const dossier = path.join(sortie(), path.relative(PROJET, path.dirname(entree)));
+    lancer("build-dev", FROG, ["build", "--target", "web", "--dev", entree, "-o", dossier], { cwd: PROJET }, (l) => {
+        if (/^error/.test(l.trim())) { journal(l.trim(), "e", "frog build --dev"); }
+    }, async (code) => {
+        if (code !== 0) {
+            journal("Console Froglet : le build --dev a échoué ; l'app tourne sans évaluation.", "w", "");
+            fini();
+            return;
+        }
+        const r = await ouvrirHote(entree);
+        portees = porteesDuProjet();
+        dire({ t: "portees", liste: portees });
+        journal(r.ok ? `Console Froglet prête : ${path.basename(entree)} (build --dev)` : `Console Froglet indisponible : ${r.message}`, r.ok ? "" : "w", "");
         fini();
     });
+}
+
+/// Une réponse d'évaluation, à la Console : la valeur (et son type, son temps), ou l'erreur et sa position.
+function rendreEval(chemin, demande, rep, posConnue) {
+    const ok = rep.ok === true;
+    const err = rep.error || {};
+    const position = ok ? "" : posConnue && err.line ? `ligne ${err.line}, colonne ${err.column}` : "position inconnue";
+    dire({ t: "eval", chemin, expr: demande.expr, portee: demande.portee || "global", ok, value: rep.value || "", type: rep.type || "", ms: rep.ms ?? null, message: err.message || "", position });
+    const ms = typeof rep.ms === "number" ? `${rep.ms.toFixed(1).replace(".", ",")} ms` : "";
+    if (ok) {
+        journal(rep.value, "r", [chemin, rep.type, ms].filter(Boolean).join(" · "));
+    } else {
+        journal(`${err.message || "échec"} (${position})`, "e", chemin);
+    }
+}
+
+async function evaluerWeb(demande) {
+    const id = "e" + numeroEval++;
+    const requete = { id, expr: demande.expr };
+    if (demande.portee && demande.portee !== "global") { requete.scope = demande.portee; }
+    const r = await demanderHote({ op: "prepare", request: JSON.stringify(requete) });
+    if (r.answer) { rendreEval("web", demande, JSON.parse(r.answer), true); return; }
+    if (!r.payload) { journal(`Console Froglet : ${r.message || "pas de réponse de l'hôte"}`, "e", "web"); return; }
+    evals.set(id, demande);
+    commandesSonde.push({ op: "feval", payload: r.payload });
+    setTimeout(() => {
+        if (evals.delete(id)) { journal(`La page n'a pas répondu à « ${demande.expr} » (l'agent froglet.eval est-il là ?)`, "w", "web"); }
+    }, 6000);
+}
+
+async function evaluerDebug(demande) {
+    const id = "d" + numeroEval++;
+    const r = await dapEnvoyer("evaluate", { expression: demande.expr, context: "repl", frameId: cadrePause, id });
+    const corps = (r && r.body) || {};
+    if (r && r.success) {
+        rendreEval("frog debug", demande, { ok: true, value: corps.value ?? corps.result, type: corps.type, ms: corps.ms }, true);
+        return;
+    }
+    const err = corps.error || {};
+    const message = err.message || (err.format) || (r && r.message) || "échec";
+    rendreEval("frog debug", demande, { ok: false, error: { message, line: err.line, column: err.column } }, !!err.line);
+    // frog debug ne fait pas encore tourner les appels ni les affectations ; la Console web, si.
+    if (/call|assign|appel|affect/i.test(message)) {
+        journal("frog debug n'évalue pas encore les appels ni les affectations en pause ; la Console de l'app web, si.", "w", "frog debug");
+    }
 }
 
 // ---- Le serveur de l'app (Web) : le build, la sonde, l'API d'essai, chaque requête notée. ----
@@ -397,6 +537,17 @@ function recuSonde(e) {
     }
     if (e.t === "element" || e.t === "page" || e.t === "garde") {
         dire(e);
+    }
+    if (e.t === "feval" && typeof e.payload === "string") {
+        let id = "";
+        try { id = JSON.parse(e.payload).id; } catch {}
+        const demande = evals.get(id);
+        if (!demande) { return; }
+        evals.delete(id);
+        demanderHote({ op: "complete", payload: e.payload }).then((r) => {
+            if (r.answer) { rendreEval("web", demande, JSON.parse(r.answer), false); }
+            else { journal(`Console Froglet : ${r.message || "réponse illisible"}`, "e", "web"); }
+        });
     }
 }
 
@@ -698,16 +849,19 @@ async function ordre(o) {
         case "pick":
             commandesSonde.push({ op: "pick", on: !!o.on });
             break;
-        case "eval":
+        case "eval": {
+            const demande = { expr: String(o.expr || ""), portee: String(o.portee || "global") };
             if (processus.has("debug") && o.pause) {
-                const r = await dapEnvoyer("evaluate", { expression: o.expr, context: "repl", frameId: o.frame || cadrePause });
-                journal(r && r.success ? String(r.body.result) : `Je ne sais pas évaluer « ${o.expr} »`, r && r.success ? "r" : "e", "");
+                await evaluerDebug(demande);
+            } else if (cible === "web" && serveurApp && hoteEval && hoteEval.exitCode === null) {
+                await evaluerWeb(demande);
             } else if (cible === "web" && serveurApp) {
-                commandesSonde.push({ op: "eval", expr: o.expr });
+                journal(`La Console Froglet n'est pas prête : relance l'app (build --dev) pour évaluer « ${demande.expr} ».`, "w", "");
             } else {
-                journal(`Rien ne tourne pour évaluer « ${o.expr} » : lance l'app (Web) ou mets le débogueur en pause.`, "w", "");
+                journal(`Rien ne tourne pour évaluer « ${demande.expr} » : lance l'app (Web) ou mets le débogueur en pause.`, "w", "");
             }
             break;
+        }
         case "ouvrir": {
             const d = typeof o.dossier === "string" ? path.resolve(o.dossier) : "";
             if (!d || !fs.existsSync(path.join(d, "project.pad"))) {
@@ -937,7 +1091,11 @@ const SONDE = `(() => {
       const c = await (await fetch("/__lily/cmd")).json();
       for (const x of c) {
         if (x.op === "pick") { vise = !!x.on; if (!vise && survol) { survol.style.outline = ""; } }
-        if (x.op === "eval") { try { const v = (0, eval)(x.expr); P({ t: "log", sorte: "result", texte: typeof v === "string" ? v : JSON.stringify(v) }); } catch (err) { P({ t: "log", sorte: "error", texte: String(err) }); } }
+        if (x.op === "feval") {
+          const fl = globalThis.froglet;
+          if (fl && !fl.__lilyEval) { const s = fl.send; fl.send = (a, b) => (a === "froglet.eval" ? P({ t: "feval", payload: b }) : s(a, b)); fl.__lilyEval = true; }
+          if (fl) { fl.message("froglet.eval", x.payload); }
+        }
         if (x.op === "reload") { garder(); location.reload(); return; }
       }
     } catch (e) {}

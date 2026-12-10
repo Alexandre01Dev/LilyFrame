@@ -2360,6 +2360,21 @@ export fun text(key: String): String {
     if (key == "run.bpUnverifiedWhy") {
         return runBpUnverifiedWhy();
     }
+    if (key == "run.scope") {
+        return runScope();
+    }
+    if (key == "run.scopeGlobalTip") {
+        return runScopeGlobalTip();
+    }
+    if (key == "run.scopeModuleTip") {
+        return runScopeModuleTip();
+    }
+    if (key == "run.scopePause") {
+        return runScopePause();
+    }
+    if (key == "run.scopePauseTip") {
+        return runScopePauseTip();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -2727,9 +2742,9 @@ export fun runConsoleUnknown(): String {
 export fun runConsoleHint(): String {
     String current = locale();
     if (current == "en") {
-        return "Evaluate in the app's page (JavaScript), e.g. document.title";
+        return "Froglet expression in the app (e.g. occupe(), semaine()); a store field reads count()";
     }
-    return "Évaluer dans la page de l'app (JavaScript), ex. document.title";
+    return "Expression Froglet dans l'app (ex. occupe(), semaine()) ; un champ de store se lit count()";
 }
 
 /// run.cont
@@ -8676,9 +8691,9 @@ export fun runConsoleEmpty(): String {
 export fun runConsoleHintPause(): String {
     String current = locale();
     if (current == "en") {
-        return "Evaluate in the pause (e.g. lignes)";
+        return "Froglet expression in the pause (e.g. t.montant); no calls nor assignments";
     }
-    return "Évaluer dans la pause (ex. lignes)";
+    return "Expression Froglet dans la pause (ex. t.montant) ; pas d'appel ni d'affectation";
 }
 
 /// run.debugHelpReal
@@ -9633,6 +9648,51 @@ export fun runBpUnverifiedWhy(): String {
         return "The debugger could not set this breakpoint.";
     }
     return "Le débogueur n'a pas pu poser ce point.";
+}
+
+/// run.scope
+export fun runScope(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Console scope";
+    }
+    return "Portée de la Console";
+}
+
+/// run.scopeGlobalTip
+export fun runScopeGlobalTip(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The app's entry module";
+    }
+    return "Le module d'entrée de l'app";
+}
+
+/// run.scopeModuleTip
+export fun runScopeModuleTip(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The variables and store fields of the module";
+    }
+    return "Les variables et les champs de store du module";
+}
+
+/// run.scopePause
+export fun runScopePause(): String {
+    String current = locale();
+    if (current == "en") {
+        return "stopped frame";
+    }
+    return "cadre arrêté";
+}
+
+/// run.scopePauseTip
+export fun runScopePauseTip(): String {
+    String current = locale();
+    if (current == "en") {
+        return "While paused, the Console evaluates in the frame where the program stopped";
+    }
+    return "En pause, la Console évalue dans le cadre où le programme est arrêté";
 }
 
 /// kassina.title

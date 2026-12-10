@@ -6,11 +6,21 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import path from "node:path";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 
 const ici = path.dirname(fileURLToPath(import.meta.url));
 const FROG = process.env.FROG;
-const PORT = 8790;
+let PORT = 0, PORT_APP = 0;
+/// Un port libre de 127.0.0.1 : d'autres serveurs de ce poste tiennent déjà des ports fixes (8794, 8795…).
+function portLibre() {
+    return new Promise((ok, ko) => {
+        const s = net.createServer();
+        s.once("error", ko);
+        s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => ok(p)); });
+    });
+}
+
 
 let client = "";
 async function message(ordre) {
@@ -38,7 +48,9 @@ async function attendre(vus, pred, ms = 60000) {
 }
 
 test("conditions de point d'arrêt : ref, refus, important", { skip: !FROG && "FROG n'est pas posé" }, async () => {
-    const lanceur = spawn(process.execPath, [path.join(ici, "lily-run.mjs"), "--frog", FROG, "--port", String(PORT), "--port-app", "8791"],
+    PORT = await portLibre();
+    PORT_APP = await portLibre();
+    const lanceur = spawn(process.execPath, [path.join(ici, "lily-run.mjs"), "--frog", FROG, "--port", String(PORT), "--port-app", String(PORT_APP)],
         { cwd: path.join(ici, ".."), windowsHide: true });
     try {
         await new Promise((ok) => lanceur.stdout.once("data", ok));
