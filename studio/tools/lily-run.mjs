@@ -1,0 +1,791 @@
+// lily-run : le lanceur local du mode Exécuter de LilyFrame Studio. La page du Studio est un site statique : elle ne
+// peut ni construire, ni lancer, ni tuer un processus. Ce petit serveur le fait pour elle, sur 127.0.0.1 seulement.
+//
+//   node studio/tools/lily-run.mjs [--projet <dossier>] [--frog <frog.exe>] [--port 8770] [--port-app 5173]
+//
+// La page lui parle par son canal `run` (studio.html : data-route-run="fetch:http://127.0.0.1:8770/message") :
+// chaque `send("run", json)` est un POST, la réponse rend les événements en attente (`[["run", json], …]`).
+//
+// Ce qu'il fait, pour de vrai :
+// - Web : `frog build --target web` du projet, puis un serveur local qui sert ce build (port 5173). Chaque requête
+//   est notée (onglet Réseau). Une sonde injectée dans la page renvoie ses logs et ses erreurs (Console), choisit un
+//   élément (Éléments) et évalue une expression.
+// - Desktop : le même build ouvert dans FrogLight (`--app`), quand FrogLight est installé ; ses sorties vont à la
+//   Console.
+// - Débogage : `frog debug` (Debug Adapter Protocol) lance la logique du projet sur ce PC (src/export_cli.flet) :
+//   vrais points d'arrêt, pas suivant, valeurs, chemin d'appel.
+// - Tests : `frog test` dans le projet, résultat par test.
+// - Arrêter : chaque processus lancé est tué avec ses enfants (taskkill /T /F).
+// Rien n'écoute ailleurs qu'en 127.0.0.1 ; seule l'origine du Studio a le droit d'appeler (CORS).
+
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const ici = path.dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const arg = (nom, defaut) => {
+    const i = args.indexOf(nom);
+    return i >= 0 && args[i + 1] ? args[i + 1] : defaut;
+};
+
+let PROJET = path.resolve(arg("--projet", path.join(ici, "..", "exemples", "boutique-demo")));
+const FROG = arg("--frog", process.env.FROG || "frog");
+const PORT = Number(arg("--port", "8770"));
+const PORT_APP = Number(arg("--port-app", "5173"));
+const ORIGINES = (process.env.LILY_RUN_ORIGINS || "http://127.0.0.1:8766,http://localhost:8766").split(",");
+const sortie = () => path.join(os.tmpdir(), "lily-run", path.basename(PROJET));
+const PROGRAMME = arg("--programme", "src/export_cli.flet");
+
+// ---- Les événements en attente pour la page. ----
+
+let file = [];
+function dire(evenement) {
+    const d = new Date();
+    evenement.quand = d.getTime();
+    evenement.heure = d.toLocaleTimeString("fr-FR", { hour12: false });
+    file.push(evenement);
+    if (file.length > 2000) {
+        file = file.slice(-1500);
+    }
+}
+function journal(texte, sorte = "", source = "") {
+    dire({ t: "log", texte, sorte, source });
+}
+
+// ---- Les processus lancés : un par rôle, tués avec leurs enfants. ----
+
+const processus = new Map();
+
+function tuer(role) {
+    const p = processus.get(role);
+    if (!p) {
+        return false;
+    }
+    processus.delete(role);
+    if (p.exitCode === null && p.pid) {
+        if (process.platform === "win32") {
+            spawnSync("taskkill", ["/PID", String(p.pid), "/T", "/F"], { stdio: "ignore" });
+        } else {
+            try { process.kill(-p.pid, "SIGKILL"); } catch { try { p.kill("SIGKILL"); } catch {} }
+        }
+    }
+    return true;
+}
+
+function lancer(role, cmd, argv, options, surLigne, finie) {
+    tuer(role);
+    const p = spawn(cmd, argv, { ...options, windowsHide: true, detached: process.platform !== "win32" });
+    processus.set(role, p);
+    const lignes = (flux, err) => {
+        let reste = "";
+        flux.setEncoding("utf8");
+        flux.on("data", (bout) => {
+            reste += bout;
+            let i;
+            while ((i = reste.indexOf("\n")) >= 0) {
+                const l = reste.slice(0, i).replace(/\r$/, "");
+                reste = reste.slice(i + 1);
+                surLigne(l, err);
+            }
+        });
+        flux.on("end", () => { if (reste) { surLigne(reste, err); reste = ""; } });
+    };
+    if (p.stdout) { lignes(p.stdout, false); }
+    if (p.stderr) { lignes(p.stderr, true); }
+    p.on("error", (e) => {
+        journal(`${cmd} ne démarre pas : ${e.message}`, "e");
+        if (processus.get(role) === p) { processus.delete(role); }
+        finie && finie(-1);
+    });
+    // close, pas exit : la fin du processus et de ses sorties, toutes les lignes lues.
+    p.on("close", (code) => {
+        if (processus.get(role) === p) { processus.delete(role); }
+        finie && finie(code);
+    });
+    return p;
+}
+
+// ---- Ce que ce PC a. ----
+
+function trouve(nom) {
+    const r = spawnSync(process.platform === "win32" ? "where" : "which", [nom], { encoding: "utf8" });
+    return r.status === 0 ? r.stdout.split(/\r?\n/)[0].trim() : "";
+}
+function froglight() {
+    if (process.env.FROGLIGHT && fs.existsSync(process.env.FROGLIGHT)) {
+        return process.env.FROGLIGHT;
+    }
+    return trouve("froglight");
+}
+/// Un moteur de conteneurs qui répond vraiment (`docker version`), pas seulement présent sur le PATH ; gardé 30 s.
+const moteurs = {};
+function moteur(nom) {
+    const m = moteurs[nom];
+    if (m && Date.now() - m.quand < 30000) { return m; }
+    const r = { quand: Date.now(), installe: trouve(nom) !== "", marche: false, version: "" };
+    if (r.installe) {
+        const v = spawnSync(nom, ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8", timeout: 8000, windowsHide: true });
+        const t = (v.stdout || "").trim().split(/\r?\n/)[0];
+        r.marche = v.status === 0 && t !== "";
+        r.version = r.marche ? t : "";
+    }
+    moteurs[nom] = r;
+    return r;
+}
+
+function etat() {
+    const d = moteur("docker");
+    const pm = moteur("podman");
+    return {
+        t: "etat",
+        projet: path.basename(PROJET),
+        dossier: PROJET,
+        frog: FROG,
+        froglight: froglight(),
+        docker: d.marche,
+        dockerInstalle: d.installe,
+        dockerVersion: d.version,
+        podman: pm.marche,
+        podmanInstalle: pm.installe,
+        podmanVersion: pm.version,
+        lance: cible,
+        app: cible === "web" && serveurApp ? `http://127.0.0.1:${PORT_APP}${pageApp}` : "",
+        debogue: processus.has("debug"),
+    };
+}
+
+// ---- Le build : ses erreurs vont au mode Code (fichier:ligne). ----
+
+let cible = "";
+let pageApp = "/";
+let serveurApp = null;
+
+function construire(fini) {
+    fs.mkdirSync(sortie(), { recursive: true });
+    dire({ t: "statut", statut: "build" });
+    journal(`frog build --target web (${path.basename(PROJET)})`, "", "");
+    const erreurs = [];
+    let derniere = null;
+    const debut = Date.now();
+    lancer("build", FROG, ["build", "--target", "web", "-o", sortie()], { cwd: PROJET }, (l) => {
+        const e = /^error ([A-Z]+\d+): (.*)$/.exec(l.trim());
+        if (e) {
+            derniere = { code: e[1], message: e[2], file: "", line: 0, col: 0 };
+            erreurs.push(derniere);
+            return;
+        }
+        const o = /^-->\s+(.+?):(\d+):(\d+)/.exec(l.trim());
+        if (o && derniere && !derniere.file) {
+            derniere.file = o[1].replace(/\\/g, "/");
+            derniere.line = Number(o[2]);
+            derniere.col = Number(o[3]);
+            return;
+        }
+        if (/^lily:|^error:/.test(l.trim())) {
+            journal(l.trim(), l.startsWith("error") ? "e" : "");
+        }
+    }, (code) => {
+        const ms = Date.now() - debut;
+        if (code !== 0) {
+            for (const e of erreurs) {
+                dire({ t: "build-error", ...e });
+                journal(`${e.code} : ${e.message}`, "e", e.file ? `${e.file}:${e.line}` : "");
+            }
+            if (erreurs.length === 0) {
+                dire({ t: "build-error", code: "", message: `frog build s'est arrêté (code ${code})`, file: "", line: 0, col: 0 });
+            }
+            dire({ t: "statut", statut: "erreur" });
+            cible = "";
+            return;
+        }
+        journal(`Build web prêt en ${(ms / 1000).toFixed(1).replace(".", ",")} s`, "", "");
+        fini();
+    });
+}
+
+// ---- Le serveur de l'app (Web) : le build, la sonde, l'API d'essai, chaque requête notée. ----
+
+const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+    ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
+let commandesSonde = [];
+
+function pagePrincipale() {
+    const src = path.join(sortie(), "src");
+    const pages = fs.existsSync(src) ? fs.readdirSync(src).filter((f) => f.endsWith(".html")) : [];
+    return pages.length ? `/src/${pages[0]}` : "/";
+}
+
+function servirApp() {
+    if (serveurApp) {
+        serveurApp.close();
+        serveurApp = null;
+    }
+    pageApp = pagePrincipale();
+    serveurApp = http.createServer((req, res) => {
+        const debut = Date.now();
+        // Réseau lent : un vrai délai avant de répondre, sauf pour la sonde.
+        if (latence > 0 && !req.url.startsWith("/__lily/")) {
+            setTimeout(() => repondreApp(req, res, debut), latence);
+            return;
+        }
+        repondreApp(req, res, debut);
+    });
+    serveurApp.on("error", (e) => journal(`Le serveur de l'app ne démarre pas sur ${PORT_APP} : ${e.message}`, "e"));
+    serveurApp.listen(PORT_APP, "127.0.0.1", () => {
+        journal(`App servie sur http://127.0.0.1:${PORT_APP}${pageApp}`, "", "");
+        dire({ t: "pret", url: `http://127.0.0.1:${PORT_APP}${pageApp}` });
+        dire({ t: "statut", statut: "lance" });
+    });
+}
+
+let latence = 0;
+
+function repondreApp(req, res, debut) {
+    {
+        const url = new URL(req.url, `http://127.0.0.1:${PORT_APP}`);
+        const noter = (code, taille) => {
+            if (!url.pathname.startsWith("/__lily/")) {
+                dire({ t: "requete", methode: req.method, url: url.pathname + url.search, code, ms: Date.now() - debut, taille });
+            }
+        };
+        if (url.pathname === "/__lily/sonde.js") {
+            res.writeHead(200, { "content-type": types[".js"], "cache-control": "no-store" });
+            res.end(SONDE);
+            return;
+        }
+        if (url.pathname === "/__lily/evt" && req.method === "POST") {
+            corps(req, (texte) => {
+                try { recuSonde(JSON.parse(texte)); } catch {}
+                res.writeHead(204).end();
+            });
+            return;
+        }
+        if (url.pathname === "/__lily/cmd") {
+            const c = commandesSonde;
+            commandesSonde = [];
+            res.writeHead(200, { "content-type": types[".json"], "cache-control": "no-store" });
+            res.end(JSON.stringify(c));
+            return;
+        }
+        if (url.pathname === "/api/message" && req.method === "POST") {
+            corps(req, (texte) => {
+                let canal = "api", reponse = "{\"ok\":true}";
+                try {
+                    const m = JSON.parse(texte);
+                    canal = m.channel || "api";
+                    const p = JSON.parse(m.payload || "{}");
+                    if (p.op === "export") {
+                        reponse = JSON.stringify({ ok: true, fichier: "commandes.csv", lignes: p.lignes || 0 });
+                    }
+                } catch {}
+                const sortie = JSON.stringify([[canal, reponse]]);
+                res.writeHead(200, { "content-type": types[".json"] });
+                res.end(sortie);
+                noter(200, sortie.length);
+            });
+            return;
+        }
+        let chemin = decodeURIComponent(url.pathname);
+        if (chemin === "/") {
+            res.writeHead(302, { location: pageApp }).end();
+            noter(302, 0);
+            return;
+        }
+        const fichier = path.normalize(path.join(sortie(), chemin));
+        if (!fichier.startsWith(sortie()) || !fs.existsSync(fichier) || fs.statSync(fichier).isDirectory()) {
+            res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("introuvable");
+            noter(404, 0);
+            return;
+        }
+        let donnees = fs.readFileSync(fichier);
+        const ext = path.extname(fichier);
+        if (ext === ".html") {
+            donnees = Buffer.from(donnees.toString("utf8").replace("</head>", "<script src=\"/__lily/sonde.js\"></script>\n</head>"));
+        }
+        res.writeHead(200, { "content-type": types[ext] || "application/octet-stream", "cache-control": "no-store" });
+        res.end(donnees);
+        noter(200, donnees.length);
+    }
+}
+
+function recuSonde(e) {
+    if (e.t === "log") {
+        const sorte = e.sorte === "error" ? "e" : e.sorte === "warn" ? "w" : e.sorte === "result" ? "r" : "";
+        journal(e.texte, sorte, e.source || "");
+        if (sorte === "e") {
+            dire({ t: "erreur", texte: e.texte, source: e.source || "" });
+        }
+        return;
+    }
+    if (e.t === "element" || e.t === "page" || e.t === "garde") {
+        dire(e);
+    }
+}
+
+function corps(req, fini) {
+    const bouts = [];
+    req.on("data", (b) => bouts.push(b));
+    req.on("end", () => fini(Buffer.concat(bouts).toString("utf8")));
+}
+
+// ---- Desktop : FrogLight. ----
+
+function lancerDesktop() {
+    const fl = froglight();
+    if (!fl) {
+        journal("FrogLight n'est pas installé sur ce PC : `frog setup --only froglight` l'installe.", "e");
+        dire({ t: "statut", statut: "erreur" });
+        dire({ t: "desktop", ok: false, raison: "froglight" });
+        cible = "";
+        return;
+    }
+    const page = pagePrincipale().replace(/^\//, "");
+    journal(`FrogLight --site ${sortie()} --page ${page} --app`, "", "");
+    lancer("desktop", fl, ["--site", sortie(), "--page", page, "--app", "--app-name", path.basename(PROJET), "--size", "1100x760"], { cwd: sortie() }, (l, err) => journal(l, err ? "w" : "", "FrogLight"), (code) => {
+        journal(`FrogLight s'est fermé (code ${code})`, code ? "w" : "", "");
+        if (cible === "desktop") {
+            cible = "";
+            dire({ t: "statut", statut: "arrete" });
+        }
+    });
+    const pid = processus.get("desktop") ? processus.get("desktop").pid : 0;
+    journal(`FrogLight lancé (processus ${pid})`, "", "");
+    dire({ t: "desktop", ok: true, pid });
+    dire({ t: "statut", statut: "lance" });
+}
+
+// ---- Les tests : `frog test`, un résultat par test. ----
+
+function tester() {
+    dire({ t: "statut-tests", statut: "en-cours" });
+    const resultats = [];
+    let dernier = null;
+    lancer("tests", FROG, ["test"], { cwd: PROJET }, (l) => {
+        const ok = /^ok\s+(\S+)\s+›\s+(.+?)\s+\((\d+) ms\)/.exec(l);
+        const ko = /^FAIL\s+(\S+)(?:\s+›\s+(.+))?/.exec(l);
+        if (ok) {
+            resultats.push({ fichier: ok[1], nom: ok[2], ok: true, ms: Number(ok[3]), erreur: "" });
+            dernier = null;
+        } else if (ko) {
+            dernier = { fichier: ko[1], nom: ko[2] || ko[1], ok: false, ms: 0, erreur: "" };
+            resultats.push(dernier);
+        } else if (dernier && !dernier.erreur && /error/.test(l)) {
+            dernier.erreur = l.trim();
+        } else if (dernier && dernier.erreur && !dernier.ligne) {
+            const o = /-->\s+(.+?):(\d+)/.exec(l);
+            if (o) { dernier.ligne = `${o[1].replace(/\\/g, "/")}:${o[2]}`; }
+        }
+    }, (code) => {
+        const passes = resultats.filter((r) => r.ok).length;
+        dire({ t: "tests", code, passes, total: resultats.length, resultats });
+        journal(`Tests : ${passes} réussis sur ${resultats.length}`, passes === resultats.length ? "" : "e", "");
+    });
+}
+
+// ---- Le débogueur : `frog debug`, le Debug Adapter Protocol sur stdin/stdout. ----
+
+let dap = null;
+let seq = 1;
+let attentes = new Map();
+let arrets = [];
+
+function dapEnvoyer(command, argumentsDap = {}) {
+    return new Promise((ok) => {
+        if (!dap || dap.exitCode !== null) {
+            ok(null);
+            return;
+        }
+        const s = seq++;
+        attentes.set(s, ok);
+        const corpsDap = JSON.stringify({ seq: s, type: "request", command, arguments: argumentsDap });
+        dap.stdin.write(`Content-Length: ${Buffer.byteLength(corpsDap)}\r\n\r\n${corpsDap}`);
+    });
+}
+
+async function dapArret(evenement) {
+    const thread = evenement.body.threadId || 1;
+    const pile = await dapEnvoyer("stackTrace", { threadId: thread, startFrame: 0, levels: 20 });
+    const frames = (pile && pile.body && pile.body.stackFrames) || [];
+    const haut = frames[0];
+    let valeurs = [];
+    if (haut) {
+        const portees = await dapEnvoyer("scopes", { frameId: haut.id });
+        for (const p of (portees && portees.body && portees.body.scopes) || []) {
+            const v = await dapEnvoyer("variables", { variablesReference: p.variablesReference });
+            for (const x of (v && v.body && v.body.variables) || []) {
+                valeurs.push({ nom: x.name, valeur: x.value, type: x.type || "", portee: p.name });
+            }
+            if (valeurs.length > 40) { break; }
+        }
+    }
+    const relatif = (f) => f ? path.relative(PROJET, f).replace(/\\/g, "/") : "";
+    const fichierHaut = haut && haut.source && haut.source.path;
+    let code = "";
+    try { code = fichierHaut ? fs.readFileSync(fichierHaut, "utf8").split(/\r?\n/)[haut.line - 1].trim() : ""; } catch {}
+    dire({
+        t: "pause",
+        code,
+        raison: evenement.body.reason || "breakpoint",
+        thread,
+        file: haut ? relatif(haut.source && haut.source.path) : "",
+        line: haut ? haut.line : 0,
+        pile: frames.map((f) => ({ nom: f.name, file: relatif(f.source && f.source.path), line: f.line })),
+        valeurs,
+    });
+}
+
+function dapMessage(m) {
+    if (m.type === "response") {
+        const ok = attentes.get(m.request_seq);
+        attentes.delete(m.request_seq);
+        if (!m.success && m.command !== "disconnect") {
+            journal(`Débogueur : ${m.command} refusé (${m.message || ""})`, "w");
+        }
+        ok && ok(m);
+        return;
+    }
+    if (m.type !== "event") {
+        return;
+    }
+    if (m.event === "output") {
+        const texte = (m.body.output || "").replace(/\n$/, "");
+        if (texte) {
+            for (const l of texte.split("\n")) {
+                journal(l, m.body.category === "stderr" ? "e" : "", m.body.category === "console" ? "frog debug" : path.basename(PROGRAMME));
+            }
+        }
+    } else if (m.event === "stopped") {
+        dapArret(m);
+    } else if (m.event === "continued") {
+        dire({ t: "reprise" });
+    } else if (m.event === "terminated" || m.event === "exited") {
+        if (m.event === "exited") {
+            journal(`Le programme s'est terminé (code ${m.body.exitCode})`, m.body.exitCode ? "w" : "", "");
+        }
+        dire({ t: "debug-fin" });
+    }
+}
+
+function deboguer(points) {
+    arrets = points || arrets;
+    tuer("debug");
+    attentes = new Map();
+    seq = 1;
+    let tampon = Buffer.alloc(0);
+    dap = spawn(FROG, ["debug"], { cwd: PROJET, windowsHide: true });
+    processus.set("debug", dap);
+    dap.stdout.on("data", (b) => {
+        tampon = Buffer.concat([tampon, b]);
+        for (;;) {
+            const fin = tampon.indexOf("\r\n\r\n");
+            if (fin < 0) { return; }
+            const tete = tampon.slice(0, fin).toString("ascii");
+            const lg = /Content-Length: (\d+)/i.exec(tete);
+            if (!lg) { tampon = tampon.slice(fin + 4); continue; }
+            const n = Number(lg[1]);
+            if (tampon.length < fin + 4 + n) { return; }
+            const corpsDap = tampon.slice(fin + 4, fin + 4 + n).toString("utf8");
+            tampon = tampon.slice(fin + 4 + n);
+            try { dapMessage(JSON.parse(corpsDap)); } catch {}
+        }
+    });
+    dap.stderr.setEncoding("utf8");
+    dap.stderr.on("data", (t) => journal(t.trim(), "w", "frog debug"));
+    dap.on("error", (e) => journal(`frog debug ne démarre pas : ${e.message}`, "e"));
+    dap.on("exit", () => {
+        if (processus.get("debug") === dap) { processus.delete("debug"); }
+        dire({ t: "debug-fin" });
+    });
+    (async () => {
+        await dapEnvoyer("initialize", { clientID: "lily-run", adapterID: "froglet", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+        const prog = path.join(PROJET, PROGRAMME);
+        dapEnvoyer("launch", { program: prog, cwd: PROJET, stopOnEntry: false });
+        const parFichier = new Map();
+        for (const a of arrets) {
+            const f = path.join(PROJET, a.file);
+            if (!parFichier.has(f)) { parFichier.set(f, []); }
+            parFichier.get(f).push({ line: a.line, condition: a.condition || undefined });
+        }
+        for (const [f, bps] of parFichier) {
+            const r = await dapEnvoyer("setBreakpoints", { source: { path: f }, breakpoints: bps });
+            const poses = (r && r.body && r.body.breakpoints) || [];
+            dire({ t: "arrets", file: path.relative(PROJET, f).replace(/\\/g, "/"), poses: poses.map((p) => ({ line: p.line, ok: !!p.verified, message: p.message || "" })) });
+        }
+        await dapEnvoyer("setExceptionBreakpoints", { filters: [] });
+        await dapEnvoyer("configurationDone");
+        journal(`frog debug lance ${PROGRAMME} sur ce PC`, "", "");
+        dire({ t: "debug-debut", programme: PROGRAMME });
+    })();
+}
+
+// ---- Les ordres de la page. ----
+
+async function ordre(o) {
+    switch (o.op) {
+        case "etat":
+            dire(etat());
+            break;
+        case "lancer":
+            arreterTout(false);
+            cible = o.cible === "desktop" ? "desktop" : "web";
+            construire(() => (cible === "desktop" ? lancerDesktop() : servirApp()));
+            break;
+        case "relancer":
+            if (cible) {
+                const c = cible;
+                construire(() => {
+                    cible = c;
+                    if (c === "desktop") {
+                        tuer("desktop");
+                        lancerDesktop();
+                    } else {
+                        pageApp = pagePrincipale();
+                        commandesSonde.push({ op: "reload" });
+                        journal("Rechargé avec le nouveau build", "", "");
+                        dire({ t: "statut", statut: "lance" });
+                    }
+                });
+            }
+            break;
+        case "arreter":
+            arreterTout(true);
+            break;
+        case "services": {
+            // Les connecteurs du projet : leurs fichiers lily.connector.toml.
+            const connecteurs = lister(PROJET, /^lily\.connector\.toml$/);
+            if (connecteurs.length === 0) {
+                journal(`${path.basename(PROJET)} ne branche aucun connecteur : rien à démarrer en conteneur.`, "w", "");
+            } else {
+                journal(`${connecteurs.length} connecteur(s) déclarés ; les démarrer en conteneur n'est pas encore dans le lanceur.`, "w", "");
+            }
+            dire({ t: "services", n: 0, connecteurs: connecteurs.length });
+            break;
+        }
+        case "lent":
+            latence = Math.max(0, Math.min(5000, Number(o.ms) || 0));
+            journal(latence ? `Réseau lent : chaque requête de l'app attend ${latence} ms` : "Réseau normal", "", "");
+            dire({ t: "lent", ms: latence });
+            break;
+        case "pick":
+            commandesSonde.push({ op: "pick", on: !!o.on });
+            break;
+        case "eval":
+            if (processus.has("debug") && o.pause) {
+                const r = await dapEnvoyer("evaluate", { expression: o.expr, context: "repl", frameId: o.frame || undefined });
+                journal(r && r.success ? String(r.body.result) : `Je ne sais pas évaluer « ${o.expr} »`, r && r.success ? "r" : "e", "");
+            } else if (cible === "web" && serveurApp) {
+                commandesSonde.push({ op: "eval", expr: o.expr });
+            } else {
+                journal(`Rien ne tourne pour évaluer « ${o.expr} » : lance l'app (Web) ou mets le débogueur en pause.`, "w", "");
+            }
+            break;
+        case "ouvrir": {
+            const d = typeof o.dossier === "string" ? path.resolve(o.dossier) : "";
+            if (!d || !fs.existsSync(path.join(d, "project.pad"))) {
+                journal(`Pas de project.pad dans ${o.dossier}`, "e", "");
+            } else {
+                arreterTout(false);
+                PROJET = d;
+                journal(`Projet ouvert : ${path.basename(PROJET)}`, "", "");
+                dire(etat());
+            }
+            break;
+        }
+        case "tests":
+            tester();
+            break;
+        case "lire": {
+            const f = dansProjet(o.file);
+            if (!f || !fs.existsSync(f)) {
+                dire({ t: "fichier", file: o.file, texte: "", erreur: `${o.file} : pas dans ${path.basename(PROJET)}` });
+            } else {
+                dire({ t: "fichier", file: o.file, texte: fs.readFileSync(f, "utf8").replace(/\r\n/g, "\n"), erreur: "" });
+            }
+            break;
+        }
+        case "ecrire": {
+            const f = dansProjet(o.file);
+            if (!f || !fs.existsSync(f)) {
+                dire({ t: "ecrit", file: o.file, erreur: `${o.file} : pas dans ${path.basename(PROJET)}` });
+            } else {
+                fs.writeFileSync(f, o.texte, "utf8");
+                journal(`Enregistré : ${o.file}`, "", "");
+                dire({ t: "ecrit", file: o.file, erreur: "" });
+            }
+            break;
+        }
+        case "fichiers":
+            dire({ t: "fichiers", liste: lister(PROJET).map((f) => path.relative(PROJET, f).replace(/\\/g, "/")) });
+            break;
+        case "tracy":
+            journal(`frog diagnose ${PROGRAMME} : la logique sous Tracy`, "", "");
+            lancer("tracy", FROG, ["diagnose", PROGRAMME], { cwd: PROJET }, (l, err) => journal(l, err ? "w" : "", "Tracy"), (code) => {
+                dire({ t: "tracy", code });
+            });
+            break;
+        case "deboguer":
+            deboguer(o.arrets || []);
+            break;
+        case "continuer":
+            await dapEnvoyer("continue", { threadId: o.thread || 1 });
+            dire({ t: "reprise" });
+            break;
+        case "pas":
+            await dapEnvoyer("next", { threadId: o.thread || 1 });
+            break;
+        case "entrer":
+            await dapEnvoyer("stepIn", { threadId: o.thread || 1 });
+            break;
+        case "arreter-debug":
+            await dapEnvoyer("disconnect", { terminateDebuggee: true });
+            tuer("debug");
+            break;
+        default:
+            break;
+    }
+}
+
+/// Un chemin relatif du projet, sans sortir du projet ; "" sinon.
+function dansProjet(rel) {
+    if (typeof rel !== "string" || rel === "") { return ""; }
+    const f = path.normalize(path.join(PROJET, rel));
+    return f.startsWith(PROJET + path.sep) ? f : "";
+}
+
+function lister(dossier, motif = /\.(flet|fletx|moss|html|pad)$/) {
+    const out = [];
+    for (const n of fs.readdirSync(dossier, { withFileTypes: true })) {
+        if (n.name.startsWith(".")) { continue; }
+        const f = path.join(dossier, n.name);
+        if (n.isDirectory()) { out.push(...lister(f, motif)); } else if (motif.test(n.name)) { out.push(f); }
+    }
+    return out;
+}
+
+function arreterTout(dit) {
+    const avant = [...processus.keys()];
+    for (const r of avant) {
+        tuer(r);
+    }
+    if (serveurApp) {
+        serveurApp.close();
+        serveurApp = null;
+        avant.push("serveur");
+    }
+    cible = "";
+    if (dit) {
+        journal(avant.length ? `Arrêté : ${avant.join(", ")}` : "Rien ne tournait", "", "");
+        dire({ t: "statut", statut: "arrete" });
+    }
+}
+
+// ---- Le serveur de contrôle : POST /message, le transport fetch de Froglet. ----
+
+const controle = http.createServer((req, res) => {
+    const origine = req.headers.origin || "";
+    const entetes = {
+        "access-control-allow-origin": ORIGINES.includes(origine) ? origine : ORIGINES[0],
+        "access-control-allow-methods": "POST, GET, OPTIONS",
+        "access-control-allow-headers": "content-type",
+        "cache-control": "no-store",
+    };
+    if (req.method === "OPTIONS") {
+        res.writeHead(204, entetes).end();
+        return;
+    }
+    if (origine && !ORIGINES.includes(origine)) {
+        res.writeHead(403, entetes).end();
+        return;
+    }
+    if (req.url === "/message" && req.method === "POST") {
+        corps(req, async (texte) => {
+            try {
+                const m = JSON.parse(texte);
+                if (m.channel === "run") {
+                    await ordre(JSON.parse(m.payload || "{}"));
+                }
+            } catch (e) {
+                journal(`Ordre illisible : ${e.message}`, "e");
+            }
+            const sortie = file.map((e) => ["run", JSON.stringify(e)]);
+            // Toujours une réponse : la page sait ainsi que le lanceur est là.
+            sortie.push(["run", JSON.stringify({ t: "ok" })]);
+            file = [];
+            res.writeHead(200, { ...entetes, "content-type": "application/json" });
+            res.end(JSON.stringify(sortie));
+        });
+        return;
+    }
+    res.writeHead(404, entetes).end();
+});
+
+controle.listen(PORT, "127.0.0.1", () => {
+    console.log(`lily-run : ${PROJET}`);
+    console.log(`lily-run : écoute sur http://127.0.0.1:${PORT}/message, l'app sur ${PORT_APP}`);
+});
+
+for (const s of ["SIGINT", "SIGTERM"]) {
+    process.on(s, () => { arreterTout(false); process.exit(0); });
+}
+process.on("exit", () => { for (const r of [...processus.keys()]) { tuer(r); } });
+
+// ---- La sonde injectée dans la page de l'app (Web). ----
+
+const SONDE = `(() => {
+  const P = (e) => fetch("/__lily/evt", { method: "POST", body: JSON.stringify(e), keepalive: true }).catch(() => {});
+  for (const k of ["log", "info", "warn", "error"]) {
+    const o = console[k].bind(console);
+    console[k] = (...a) => { o(...a); P({ t: "log", sorte: k, texte: a.map((x) => typeof x === "string" ? x : JSON.stringify(x)).join(" ") }); };
+  }
+  addEventListener("error", (e) => P({ t: "log", sorte: "error", texte: e.message, source: (e.filename || "").split("/").pop() + ":" + e.lineno }));
+  addEventListener("unhandledrejection", (e) => P({ t: "log", sorte: "error", texte: String(e.reason) }));
+  let vise = false, survol = null;
+  const chemin = (el) => { const r = []; while (el && el.nodeType === 1 && r.length < 14) { r.unshift({ tag: el.tagName.toLowerCase(), id: el.id || "" }); el = el.parentElement; } return r; };
+  const infos = (el) => { const b = el.getBoundingClientRect(); return { t: "element", tag: el.tagName.toLowerCase(), id: el.id || "", texte: (el.textContent || "").trim().slice(0, 60), l: Math.round(b.width), h: Math.round(b.height), chemin: chemin(el) }; };
+  document.addEventListener("mouseover", (e) => { if (!vise) return; if (survol) survol.style.outline = ""; survol = e.target; survol.style.outline = "2px dashed #e0457b"; }, true);
+  document.addEventListener("click", (e) => {
+    if (!vise) return;
+    e.preventDefault(); e.stopPropagation();
+    if (survol) survol.style.outline = "";
+    vise = false;
+    const el = e.target; el.style.outline = "2px solid #e0457b"; setTimeout(() => { el.style.outline = ""; }, 1600);
+    P(infos(el));
+  }, true);
+  const champs = () => [...document.querySelectorAll("input, textarea, select")];
+  const garder = () => {
+    const e = { y: scrollY, x: scrollX, champs: champs().map((c) => ({ id: c.id, v: c.value, k: c.checked })) };
+    sessionStorage.setItem("__lily_etat", JSON.stringify(e));
+  };
+  const rendre = () => {
+    const t = sessionStorage.getItem("__lily_etat");
+    if (!t) return;
+    sessionStorage.removeItem("__lily_etat");
+    const e = JSON.parse(t), cs = champs();
+    e.champs.forEach((c, i) => {
+      const el = (c.id && document.getElementById(c.id)) || cs[i];
+      if (!el) return;
+      if (el.type === "checkbox" || el.type === "radio") { el.checked = c.k; } else { el.value = c.v; }
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    scrollTo(e.x, e.y);
+    P({ t: "garde", champs: e.champs.length, y: e.y });
+  };
+  const cmd = async () => {
+    try {
+      const c = await (await fetch("/__lily/cmd")).json();
+      for (const x of c) {
+        if (x.op === "pick") { vise = !!x.on; if (!vise && survol) { survol.style.outline = ""; } }
+        if (x.op === "eval") { try { const v = (0, eval)(x.expr); P({ t: "log", sorte: "result", texte: typeof v === "string" ? v : JSON.stringify(v) }); } catch (err) { P({ t: "log", sorte: "error", texte: String(err) }); } }
+        if (x.op === "reload") { garder(); location.reload(); return; }
+      }
+    } catch (e) {}
+    setTimeout(cmd, 300);
+  };
+  cmd();
+  addEventListener("load", () => { setTimeout(rendre, 50); P({ t: "page", url: location.pathname, titre: document.title }); });
+})();`;

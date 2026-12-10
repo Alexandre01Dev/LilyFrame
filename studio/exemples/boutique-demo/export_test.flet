@@ -1,0 +1,29 @@
+// Les tests de boutique-demo : ce que l'onglet Tests du mode Exécuter lance (frog test).
+import commandes.{semaine, compter, chiffre, euros};
+import csv.{exporter, lignes, beaucoup};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun testExporterProduitUnCsv() {
+    String csv = exporter(semaine(), "");
+    want("en-tête", csv.substring(0, 26), "numero;client;statut;total");
+    want("lignes", str(lignes(csv)), "6");
+}
+
+fun testLeFiltreGardeLeStatut() {
+    want("payées", str(lignes(exporter(semaine(), "payee"))), "3");
+    want("à expédier", str(lignes(exporter(semaine(), "a_expedier"))), "2");
+}
+
+fun testLesIndicateurs() {
+    want("nouvelles", str(compter(semaine(), "")), "6");
+    want("chiffre", euros(chiffre(semaine())), "568,90 €");
+}
+
+fun testExportDe2000Commandes() {
+    want("lignes", str(lignes(exporter(beaucoup(2000), ""))), "2000");
+}

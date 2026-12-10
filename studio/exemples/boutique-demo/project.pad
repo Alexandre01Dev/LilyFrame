@@ -1,0 +1,12 @@
+// boutique-demo, le projet d'essai du Studio : une page Commandes (indicateurs, tableau, export CSV) en Froglet,
+// lancée pour de vrai par le mode Exécuter (tools/lily-run.mjs). Web : `frog build --target web -o <dossier>`.
+// La logique de l'export (src/csv.flet) tourne aussi seule sur ce PC, sous le débogueur (`frog debug`), par
+// src/export_cli.flet ; ses tests : `frog test`.
+project {
+    include std
+    sources = "src"
+    site    = "dist"
+    app {
+        title = "boutique-demo"
+    }
+}
