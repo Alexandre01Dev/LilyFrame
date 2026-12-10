@@ -4463,15 +4463,21 @@ impl FrameTimes {
             Some(p) => format!("draw {:.1}, present {p:.1}", self.draw),
             None => "not drawn".to_string(),
         };
+        // The main thread's CPU cycles since the frame before (`sys::thread_megacycles`): the frame's own work, which a
+        // busy machine does not inflate as it does the milliseconds.
+        static CYCLES_BEFORE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let cycles = crate::sys::thread_megacycles();
+        let before = f64::from_bits(CYCLES_BEFORE.swap(cycles.to_bits(), std::sync::atomic::Ordering::Relaxed));
         let line = format!(
-            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms\n",
+            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms; main thread {:.1} Mcycles\n",
             started.elapsed().as_secs_f64(),
             self.waited,
             self.input,
             self.events,
             self.steps,
             self.scripts,
-            self.view
+            self.view,
+            if before > 0.0 { cycles - before } else { 0.0 }
         );
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
         lilyframe_host::blackbox::log(1, line.trim_end());

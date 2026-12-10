@@ -47,6 +47,7 @@ mod win {
         pub fn GetSystemTimePreciseAsFileTime(now: *mut u64);
         pub fn GetCurrentThread() -> *mut c_void;
         pub fn GetThreadTimes(thread: *mut c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        pub fn QueryThreadCycleTime(thread: *mut c_void, cycles: *mut u64) -> i32;
     }
 
     #[link(name = "user32")]
@@ -117,6 +118,19 @@ pub fn cpu_ms() -> (f64, f64) {
         }
     }
     (0.0, 0.0)
+}
+
+/// The CPU cycles this thread has run, in millions (Windows; 0 elsewhere): precise where the thread's CPU time counts in
+/// steps of 15.6 ms, and not inflated by the time the thread waited for a CPU on a busy machine.
+pub fn thread_megacycles() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        let mut cycles = 0u64;
+        if win::QueryThreadCycleTime(win::GetCurrentThread(), &mut cycles) != 0 {
+            return cycles as f64 / 1e6;
+        }
+    }
+    0.0
 }
 
 /// The process's working set and private bytes (macOS: the resident size and the physical footprint).
