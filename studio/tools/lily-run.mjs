@@ -480,6 +480,7 @@ function dapEnvoyer(command, argumentsDap = {}) {
     });
 }
 
+let cadrePause;
 async function dapArret(evenement) {
     const thread = evenement.body.threadId || 1;
     const pile = await dapEnvoyer("stackTrace", { threadId: thread, startFrame: 0, levels: 20 });
@@ -491,11 +492,18 @@ async function dapArret(evenement) {
         for (const p of (portees && portees.body && portees.body.scopes) || []) {
             const v = await dapEnvoyer("variables", { variablesReference: p.variablesReference });
             for (const x of (v && v.body && v.body.variables) || []) {
-                valeurs.push({ nom: x.name, valeur: x.value, type: x.type || "", portee: p.name });
+                let valeur = x.value;
+                // Un paramètre `ref` s'affiche « ref » : on demande sa valeur au débogueur, qui la lit à travers le ref.
+                if (valeur === "ref") {
+                    const lu = await dapEnvoyer("evaluate", { expression: x.name, context: "watch", frameId: haut.id });
+                    if (lu && lu.success) { valeur = "ref → " + lu.body.result; }
+                }
+                valeurs.push({ nom: x.name, valeur, type: x.type || "", portee: p.name });
             }
             if (valeurs.length > 40) { break; }
         }
     }
+    cadrePause = haut ? haut.id : undefined;
     const relatif = (f) => f ? path.relative(PROJET, f).replace(/\\/g, "/") : "";
     const fichierHaut = haut && haut.source && haut.source.path;
     let code = "";
@@ -528,10 +536,21 @@ function dapMessage(m) {
     if (m.event === "output") {
         const texte = (m.body.output || "").replace(/\n$/, "");
         if (texte) {
+            // « important » : ce que le débogueur tient à montrer (une condition qui ne s'évalue pas, par exemple).
+            const sorte = m.body.category === "stderr" ? "e" : m.body.category === "important" ? "w" : "";
+            const source = m.body.category === "console" || m.body.category === "important" ? "frog debug" : path.basename(PROGRAMME);
             for (const l of texte.split("\n")) {
-                journal(l, m.body.category === "stderr" ? "e" : "", m.body.category === "console" ? "frog debug" : path.basename(PROGRAMME));
+                journal(l, sorte, source);
             }
         }
+    } else if (m.event === "breakpoint" && m.body && m.body.breakpoint) {
+        // Un point d'arrêt change d'état pendant l'exécution : sa condition ne s'évalue plus (non vérifié, avec la
+        // raison), ou s'évalue de nouveau (vérifié).
+        const b = m.body.breakpoint;
+        // L'événement ne redonne pas toujours la source : le numéro du point, reçu à la pose, la retrouve.
+        const connu = idsArrets.get(b.id) || {};
+        const fichier = b.source && b.source.path ? relatif(b.source.path) : connu.file || "";
+        dire({ t: "arret-change", file: fichier, line: b.line || connu.line || 0, ok: !!b.verified, message: b.message || "" });
     } else if (m.event === "stopped") {
         dapArret(m);
     } else if (m.event === "continued") {
@@ -544,7 +563,12 @@ function dapMessage(m) {
     }
 }
 
+const idsArrets = new Map();
+function relatif(p) {
+    return path.relative(PROJET, p).split(path.sep).join("/");
+}
 function deboguer(points) {
+    idsArrets.clear();
     arrets = points || arrets;
     tuer("debug");
     attentes = new Map();
@@ -587,6 +611,7 @@ function deboguer(points) {
         for (const [f, bps] of parFichier) {
             const r = await dapEnvoyer("setBreakpoints", { source: { path: f }, breakpoints: bps });
             const poses = (r && r.body && r.body.breakpoints) || [];
+            poses.forEach((p, k) => { if (p.id !== undefined) { idsArrets.set(p.id, { file: relatif(f), line: p.line || bps[k].line }); } });
             dire({ t: "arrets", file: path.relative(PROJET, f).replace(/\\/g, "/"), poses: poses.map((p) => ({ line: p.line, ok: !!p.verified, message: p.message || "" })) });
         }
         await dapEnvoyer("setExceptionBreakpoints", { filters: [] });
@@ -675,7 +700,7 @@ async function ordre(o) {
             break;
         case "eval":
             if (processus.has("debug") && o.pause) {
-                const r = await dapEnvoyer("evaluate", { expression: o.expr, context: "repl", frameId: o.frame || undefined });
+                const r = await dapEnvoyer("evaluate", { expression: o.expr, context: "repl", frameId: o.frame || cadrePause });
                 journal(r && r.success ? String(r.body.result) : `Je ne sais pas évaluer « ${o.expr} »`, r && r.success ? "r" : "e", "");
             } else if (cible === "web" && serveurApp) {
                 commandesSonde.push({ op: "eval", expr: o.expr });

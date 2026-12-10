@@ -797,5 +797,7 @@
     "design.fixedDoherty": "Doherty: “Exporting…” during the export",
     "design.history": "History of this element",
     "design.historyEmpty": "Nothing yet for this element.",
-    "design.justNow": "just now"
+    "design.justNow": "just now",
+    "run.bpUnverified": "unverified",
+    "run.bpUnverifiedWhy": "The debugger could not set this breakpoint."
 }

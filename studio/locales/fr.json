@@ -797,5 +797,7 @@
     "design.fixedDoherty": "Doherty : « Export… » pendant l'export",
     "design.history": "Historique de cet élément",
     "design.historyEmpty": "Rien encore pour cet élément.",
-    "design.justNow": "à l'instant"
+    "design.justNow": "à l'instant",
+    "run.bpUnverified": "non vérifié",
+    "run.bpUnverifiedWhy": "Le débogueur n'a pas pu poser ce point."
 }

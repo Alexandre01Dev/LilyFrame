@@ -3,11 +3,28 @@
 import commandes.{Commande, semaine};
 import csv.{exporter, lignes};
 
+/// Le cumul de l'export, passé par référence : un point d'arrêt peut porter une condition sur ses champs
+/// (`t.montant > 100.0`), que le débogueur lit à travers le ref.
+struct Totaux {
+    Float montant = 0.0;
+    Int n = 0;
+}
+
+fun cumuler(ref t: Totaux, c: Commande): Void {
+    t.montant = t.montant + c.total;
+    t.n = t.n + 1;
+}
+
 fun main() {
     List<Commande> commandes = semaine();
     String filtre = "payee";
     String csv = exporter(commandes, filtre);
+    Totaux t = Totaux();
+    for (c in commandes) {
+        cumuler(ref t, c);
+    }
     print("Export terminé : " + str(lignes(csv)) + " commandes");
+    print("Cumul : " + str(t.n) + " commandes, " + str(t.montant) + " €");
     print(csv);
 }
 
