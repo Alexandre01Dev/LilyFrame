@@ -60,6 +60,9 @@ struct Entry {
     sheet: Rc<str>,
     selectors: Rc<str>,
     conditions: Rc<[String]>,
+    /// `content_hash`, once asked: the state rules of a cascade made again for a style sheet change are found in it by
+    /// their content (each of VS Code's pane toggles hashed every state rule's declarations, 1.7 ms a toggle).
+    hashed: std::cell::Cell<Option<u64>>,
 }
 
 impl Entry {
@@ -805,6 +808,15 @@ fn keys_of(compound: &selector::Compound) -> Invalidation {
 
 /// A rule's content, its place among the others aside: two rules alike (a style sheet parsed again) hash the same.
 fn content_hash(entry: &Entry) -> u64 {
+    if let Some(h) = entry.hashed.get() {
+        return h;
+    }
+    let h = content_hash_of(entry);
+    entry.hashed.set(Some(h));
+    h
+}
+
+fn content_hash_of(entry: &Entry) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (&*entry.sheet, &*entry.selectors).hash(&mut h);
@@ -1301,6 +1313,7 @@ impl Cascade {
                 sheet: source.clone(),
                 selectors: entry_selectors.clone(),
                 conditions: self.conditions.clone(),
+                hashed: std::cell::Cell::new(None),
             }));
         }
         self.index = None;
