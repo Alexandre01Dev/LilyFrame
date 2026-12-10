@@ -1,9 +1,11 @@
-# Kassina, l'atelier de spécification : un mode et trois panneaux. Module de données tant que son composant Froglet
-# n'est pas branché (runtime "data") ; l'hôte lit ses contributions dans plugins().
+# Kassina, l'atelier de spécification : le mode Spec. Composant Froglet comme Tadpole (module spec du paquet kassina) ;
+# tant que le paquet n'est pas une dépendance de project.pad, ecrans.fletx inclut son attente (kassina_attente.fletx,
+# mêmes noms) : brancher("kassina", ka.KassinaSpec), modele.listen("kassina", …), ka.onModuleMessage → depuisModule.
 [module]
 id = "kassina"
 version = "0.1.0"
-runtime = "data"
+runtime = "froglet"
+module = "spec"
 
 [contributes]
 modes = ["kassina.spec"]

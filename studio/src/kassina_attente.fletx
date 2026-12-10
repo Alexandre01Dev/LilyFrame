@@ -1,0 +1,42 @@
+/// L'attente de Kassina : le mode Spec tant que le paquet kassina (son module spec, embarquable comme Tadpole)
+/// n'est pas une dépendance de project.pad. Mêmes noms que le module de Kassina : ecrans.fletx l'inclut sous `ka`,
+/// et le jour venu il suffit d'écrire `include kassina.spec as ka;` et d'ajouter
+/// `kassina { path = "<dossier de Kassina>/app" }` aux dépendances de project.pad.
+include std.dom;
+include "kassina_attente.moss" as k;
+include gen.strings as t;
+
+/// Ce que Kassina dit à l'hôte (open-file, selection-changed) ; en attente, rien.
+var dire: fun(String, String): Void = fun(name: String, arg: String) { };
+
+export fun onModuleMessage(tell: fun(String, String): Void) {
+    dire = tell;
+}
+
+/// Les opérations de fichiers de l'hôte (fichiers.repondre) ; en attente, gardées pour Kassina.
+export fun provide(handler: fun(String, String, fun(String, String): Void): Bool) {
+}
+
+store {
+    /// Le dernier élément que l'hôte a choisi (select) : Kassina l'ouvrira à son arrivée.
+    attendu: String = ""
+}
+
+/// Ce que l'hôte dit (theme, locale, select, open, focus).
+export fun fromHost(name: String, arg: String) {
+    if (name == "select") {
+        setAttendu(arg);
+    }
+}
+
+export fun KassinaSpec(): Node {
+    return <div class={k.wait} id="spec-attente">
+        <span class={k.icon} aria-hidden="true">
+            <svg class={k.svg} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+                stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z M14 3v5h5 M9 13h6 M9 17h4"/></svg>
+        </span>
+        <h2 class={k.title}>{t.text("spec.waitTitle")}</h2>
+        <p class={k.say}>{t.text("spec.waitSay")}</p>
+        {if (attendu() != "") <span class={k.chip}>{attendu()}</span> else <span></span>}
+    </div>;
+}

@@ -10,6 +10,9 @@ include gen.model as modele;
 import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes};
 import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, hostMessageName, moduleMessage};
 include tadpole.studio as tp;
+// Kassina (le mode Spec) : son attente tant que le paquet kassina n'est pas une dépendance ; ensuite
+// `include kassina.spec as ka;` (mêmes noms : KassinaSpec, fromHost, onModuleMessage, provide).
+include kassina_attente as ka;
 import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
     setLocale, railEntries, viewModule, receive, modeOfAddress, themeOfQuery, hostArg};
 import cablage.{Cablage, CNode, specOf, codeAt, read};
@@ -120,6 +123,16 @@ fun brancherModules() {
     brancher("lily.editor", tp.CodeView);
     brancher("lily.design", fun(): Node { return designCanvas(fun() { choisir("cablage"); }); });
     brancher("lily.server", fun(): Node { return serveurCanvas(); });
+    brancher("kassina", ka.KassinaSpec);
+    modele.listen("kassina", fun(message: HostMessage) { ka.fromHost(hostMessageName(message), hostArg(message)); });
+    ka.onModuleMessage(fun(name: String, arg: String) {
+        ModuleMessage? m = moduleMessage(name, arg, "");
+        if (m != null) {
+            ModuleMessage dit = m;
+            depuisModule("kassina", dit);
+        }
+    });
+    ka.provide(repondre);
     for (m in ["tadpole", "lily.editor"]) {
         modele.listen(m, fun(message: HostMessage) { tp.fromHost(hostMessageName(message), hostArg(message)); });
     }
@@ -861,6 +874,9 @@ fun cote(): Node {
     }
     if (m == "design") {
         return coteDesign(fun() { choisir("cablage"); });
+    }
+    if (m == "spec" || m == "kassina.spec") {
+        return <p class={st.sideCount}>{t.text("spec.waitSide")}</p>;
     }
     Map<String, String> colonne = {"flex-direction": "column", "gap": "4px"};
     return <div style={colonne}>

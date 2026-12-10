@@ -209,6 +209,7 @@ style drop {
         background: var(acc10)
         border: 1.5px dashed var(acc)
     }
+    @reduced-motion { transition: none }
 }
 
 style note {
