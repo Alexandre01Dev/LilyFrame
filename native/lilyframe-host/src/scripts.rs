@@ -2093,6 +2093,27 @@ impl Scripts {
         }
     }
 
+    /// The bridge's ids of elements kept with another id (`LiveSite::reconcile`: (was, is)): the maps keyed by them follow.
+    fn rename(&mut self, renamed: &[(i32, i32)]) {
+        let to: HashMap<i32, i32> = renamed.iter().copied().collect();
+        {
+            let mut data = self.data.borrow_mut();
+            let HostData { ref mut element_node, ref mut node_element, .. } = *data;
+            for &(was, is) in renamed {
+                if let Some(n) = element_node.remove(&was) {
+                    element_node.insert(is, n);
+                    node_element.insert(n, is);
+                }
+            }
+        }
+        if self.text_parent.keys().any(|k| to.contains_key(k)) || self.text_parent.values().any(|v| to.contains_key(v)) {
+            self.text_parent = std::mem::take(&mut self.text_parent)
+                .into_iter()
+                .map(|(t, e)| (to.get(&t).copied().unwrap_or(t), to.get(&e).copied().unwrap_or(e)))
+                .collect();
+        }
+    }
+
     /// Synchronizes `element_node`, `node_element` and `canvas_at` whenever `View::rebase` renumbered `view.page.nodes`
     /// (whether from `Scripts::restructure` or from a `:hover` / `@media` / theme `View::restructured()`).
     fn sync_view_rebase(&self, view: &mut View) {
@@ -2358,6 +2379,16 @@ impl Scripts {
                 "insert" | "remove" | "img" => self.needs_compile += 1,
                 _ => {}
             }
+        }
+        // The subtrees the batch made again as they were kept, with the new ids (`LiveSite::reconcile`): the maps keyed
+        // by the bridge's ids follow.
+        let reconciling = std::time::Instant::now();
+        let renamed = self.live.as_mut().map(crate::live::LiveSite::reconcile).unwrap_or_default();
+        if !renamed.is_empty() && std::env::var_os("LF_TRACE_LIVE").is_some() {
+            eprintln!("trace: live: {} elements kept from the subtrees made again, in {:.2} ms", renamed.len(), reconciling.elapsed().as_secs_f64() * 1000.0);
+        }
+        if !renamed.is_empty() {
+            self.rename(&renamed);
         }
         // What the records changed, compiled into the page's tree in place (as a browser restyles and lays out only what
         // changed); the whole page compiled again only when that cannot be done.

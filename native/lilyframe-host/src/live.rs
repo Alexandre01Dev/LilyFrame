@@ -905,6 +905,26 @@ pub struct LiveSite {
     /// The bridge's ids this side stopped answering to without freeing their element (`take_forgotten`): a text node
     /// whose element a `textContent` assignment kept for the new text.
     forgotten: Vec<i32>,
+    /// What the batch's records did, for `reconcile`: each element's children before the batch changed them, the
+    /// elements the batch made, and the elements whose texts it changed in place.
+    batch: Batch,
+}
+
+/// What a batch of records did, for `LiveSite::reconcile`.
+#[derive(Default)]
+struct Batch {
+    children_before: HashMap<ElementId, Vec<ElementId>>,
+    made: HashSet<ElementId>,
+    texts_changed: HashSet<ElementId>,
+}
+
+/// The elements whose subtrees are never given another's: what they hold is more than their attributes say (a field's
+/// value, a canvas's picture, a frame's page, a sheet's or a script's text).
+fn holds_more_than_attributes(e: &Element) -> bool {
+    matches!(
+        e.tag.as_str(),
+        "input" | "textarea" | "select" | "option" | "canvas" | "iframe" | "frame" | "video" | "audio" | "object" | "embed" | "style" | "link" | "script" | "template" | "slot" | "dialog" | "details"
+    )
 }
 
 
@@ -1096,6 +1116,7 @@ impl LiveSite {
             changes: DomChanges::default(),
             detached: Vec::new(),
             forgotten: Vec::new(),
+            batch: Batch::default(),
         };
         // Ids in document order, the document 0 (the C# bundle writer's numbering).
         let mut next = 1;
@@ -1383,6 +1404,240 @@ impl LiveSite {
     fn note_children(&mut self, element: ElementId) {
         let empty = lilyframe_compiler::selector::is_empty(&self.dom, element);
         self.changes.note_children(element, Some(empty));
+        if !self.batch.children_before.contains_key(&element) {
+            let before = self.dom[element].children.clone();
+            self.batch.children_before.insert(element, before);
+        }
+    }
+
+    /// The subtrees the batch made that are the same as subtrees it took out of the same parent, and that nothing else
+    /// changed: the old ones put back in their places, with the new ones' ids, and the new ones let go; a parent whose
+    /// children are then what they were is no change. A new element only like an old one (its tag, its attributes) has
+    /// the old one in its place too, the new one's children given to it and matched to its old ones the same way. A
+    /// page that builds a list again from scratch at each click (a `replaceChildren` of 3,000 rows, two of them changed)
+    /// changes two rows: the others keep their styles, their boxes and their places, as a framework's keyed
+    /// reconciliation would keep them, whoever wrote the page. Returns each id the bridge's elements had and the one
+    /// they have now (the host's maps keyed by them follow).
+    pub fn reconcile(&mut self) -> Vec<(i32, i32)> {
+        let batch = std::mem::take(&mut self.batch);
+        let mut renamed = Vec::new();
+        if batch.made.is_empty() {
+            return renamed;
+        }
+        let mut parents: Vec<(ElementId, Vec<ElementId>)> = batch.children_before.iter().map(|(&p, b)| (p, b.clone())).collect();
+        parents.sort_unstable_by_key(|(p, _)| *p);
+        for (parent, before) in parents {
+            if batch.made.contains(&parent) || self.dom.is_free(parent) {
+                continue;
+            }
+            self.match_children(parent, &before, &batch, &mut renamed);
+        }
+        renamed
+    }
+
+    /// `parent`'s children the batch made matched to the ones it had before (`before`) that are out of the tree now
+    /// (`reconcile`); `parent` no change if they are then what they were.
+    fn match_children(&mut self, parent: ElementId, before: &[ElementId], batch: &Batch, renamed: &mut Vec<(i32, i32)>) {
+        // The children it had that are out of the tree now, and that the batch did not change themselves: by their
+        // whole subtree's shape (those changed in nothing under them), and by their own.
+        let mut whole: HashMap<u64, Vec<ElementId>> = HashMap::new();
+        let mut own: HashMap<u64, Vec<ElementId>> = HashMap::new();
+        for &o in before {
+            if self.dom.is_free(o) || self.dom[o].parent.is_some() || !self.kept_itself(o, batch) {
+                continue;
+            }
+            if self.unchanged(o, batch) {
+                whole.entry(self.shape(o)).or_default().push(o);
+            }
+            own.entry(self.own_shape(o)).or_default().push(o);
+        }
+        if own.is_empty() {
+            return;
+        }
+        let mut used: HashSet<ElementId> = HashSet::new();
+        let now = self.dom[parent].children.clone();
+        for (k, c) in now.into_iter().enumerate() {
+            if !batch.made.contains(&c) || holds_more_than_attributes(&self.dom[c]) {
+                continue;
+            }
+            if self.all_made(c, batch)
+                && let Some(o) = whole.get(&self.shape(c)).and_then(|l| l.iter().copied().find(|&o| !used.contains(&o) && self.same(o, c)))
+            {
+                used.insert(o);
+                self.put_back(parent, c, o, renamed);
+                continue;
+            }
+            // One only like it: the one in its place first.
+            let like = |o: ElementId| !used.contains(&o) && self.dom[o].parent.is_none() && self.same_itself(o, c);
+            let o = before
+                .get(k)
+                .copied()
+                .filter(|&o| own.get(&self.own_shape(o)).is_some_and(|l| l.contains(&o)) && like(o))
+                .or_else(|| own.get(&self.own_shape(c)).and_then(|l| l.iter().copied().find(|&o| like(o))));
+            let Some(o) = o else { continue };
+            used.insert(o);
+            self.adopt(parent, c, o, batch, renamed);
+        }
+        if self.dom[parent].children == before && !batch.texts_changed.contains(&parent) {
+            self.changes.parents.remove(&parent);
+            self.changes.empty_before.remove(&parent);
+        }
+    }
+
+    /// Whether the batch changed nothing of `e` itself (its attributes, its children, its text), and it holds no more
+    /// than its attributes say.
+    fn kept_itself(&self, e: ElementId, batch: &Batch) -> bool {
+        !(batch.made.contains(&e)
+            || self.changes.attributes.contains(&e)
+            || self.changes.parents.contains(&e)
+            || batch.texts_changed.contains(&e)
+            || holds_more_than_attributes(&self.dom[e]))
+    }
+
+    /// A hash of an element's own tag, attributes (in any order) and text.
+    fn own_shape(&self, e: ElementId) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let el = &self.dom[e];
+        (&el.tag, &el.local, &el.namespace, &el.text).hash(&mut h);
+        let mut attributes: Vec<&(String, String)> = el.attributes.iter().collect();
+        attributes.sort_unstable();
+        attributes.hash(&mut h);
+        h.finish()
+    }
+
+    /// Whether two elements are the same themselves: tag, attributes (in any order), text.
+    fn same_itself(&self, a: ElementId, b: ElementId) -> bool {
+        let (x, y) = (&self.dom[a], &self.dom[b]);
+        x.tag == y.tag
+            && x.local == y.local
+            && x.namespace == y.namespace
+            && x.text == y.text
+            && x.attributes.len() == y.attributes.len()
+            && x.attributes.iter().all(|(k, v)| y.attributes.iter().any(|(k2, v2)| k == k2 && v == v2))
+    }
+
+    /// `old` put back in `made`'s place under `parent` with `made`'s id, `made`'s children given to it in place of its
+    /// own, and matched to them (`match_children`); `made` taken out, to be freed.
+    fn adopt(&mut self, parent: ElementId, made: ElementId, old: ElementId, batch: &Batch, renamed: &mut Vec<(i32, i32)>) {
+        self.dom.insert_before(parent, old, Some(made));
+        self.dom.detach(made);
+        self.detached.push(made);
+        if let Some(new) = self.ids.remove(&made) {
+            self.by_id.remove(&new);
+            if let Some(was) = self.ids.remove(&old) {
+                self.by_id.remove(&was);
+                renamed.push((was, new));
+            }
+            self.register(old, new);
+        }
+        self.changes.attributes.remove(&made);
+        self.changes.previous.remove(&made);
+        self.changes.parents.remove(&made);
+        self.changes.empty_before.remove(&made);
+        let before = self.dom[old].children.clone();
+        let kids = self.dom[made].children.clone();
+        if kids == before {
+            return;
+        }
+        let empty = lilyframe_compiler::selector::is_empty(&self.dom, old);
+        self.changes.note_children(old, Some(empty));
+        for &b in &before {
+            self.dom.detach(b);
+            self.detached.push(b);
+        }
+        for k in kids {
+            self.dom.insert_before(old, k, None);
+        }
+        self.match_children(old, &before, batch, renamed);
+    }
+
+    /// Whether nothing in `e`'s subtree changed in the batch (its attributes, its children, its texts), and none of it
+    /// holds more than its attributes say.
+    fn unchanged(&self, e: ElementId, batch: &Batch) -> bool {
+        let mut stack = vec![e];
+        while let Some(n) = stack.pop() {
+            let el = &self.dom[n];
+            if batch.made.contains(&n)
+                || self.changes.attributes.contains(&n)
+                || self.changes.parents.contains(&n)
+                || batch.texts_changed.contains(&n)
+                || holds_more_than_attributes(el)
+            {
+                return false;
+            }
+            stack.extend(el.children.iter().copied());
+        }
+        true
+    }
+
+    /// Whether the batch made all of `e`'s subtree (none of it moved in from elsewhere).
+    fn all_made(&self, e: ElementId, batch: &Batch) -> bool {
+        let mut stack = vec![e];
+        while let Some(n) = stack.pop() {
+            if !batch.made.contains(&n) || holds_more_than_attributes(&self.dom[n]) {
+                return false;
+            }
+            stack.extend(self.dom[n].children.iter().copied());
+        }
+        true
+    }
+
+    /// A hash of a subtree's tags, attributes (in any order) and texts: two the same have the same.
+    fn shape(&self, e: ElementId) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut stack = vec![e];
+        while let Some(n) = stack.pop() {
+            let el = &self.dom[n];
+            (&el.tag, &el.local, &el.namespace, &el.text, el.children.len()).hash(&mut h);
+            let mut attributes: Vec<&(String, String)> = el.attributes.iter().collect();
+            attributes.sort_unstable();
+            attributes.hash(&mut h);
+            stack.extend(el.children.iter().rev().copied());
+        }
+        h.finish()
+    }
+
+    /// Whether two subtrees are the same: tags, attributes (in any order), texts, children.
+    fn same(&self, a: ElementId, b: ElementId) -> bool {
+        let mut stack = vec![(a, b)];
+        while let Some((x, y)) = stack.pop() {
+            let (x, y) = (&self.dom[x], &self.dom[y]);
+            if x.tag != y.tag || x.local != y.local || x.namespace != y.namespace || x.text != y.text || x.children.len() != y.children.len() {
+                return false;
+            }
+            if x.attributes.len() != y.attributes.len() || !x.attributes.iter().all(|(k, v)| y.attributes.iter().any(|(k2, v2)| k == k2 && v == v2)) {
+                return false;
+            }
+            stack.extend(x.children.iter().copied().zip(y.children.iter().copied()));
+        }
+        true
+    }
+
+    /// `old` put back in `made`'s place under `parent`, each of its nodes given the id of `made`'s in the same place;
+    /// `made` taken out, to be freed.
+    fn put_back(&mut self, parent: ElementId, made: ElementId, old: ElementId, renamed: &mut Vec<(i32, i32)>) {
+        self.dom.insert_before(parent, old, Some(made));
+        self.dom.detach(made);
+        self.detached.push(made);
+        let mut stack = vec![(made, old)];
+        while let Some((m, o)) = stack.pop() {
+            if let Some(new) = self.ids.remove(&m) {
+                self.by_id.remove(&new);
+                if let Some(was) = self.ids.remove(&o) {
+                    self.by_id.remove(&was);
+                    renamed.push((was, new));
+                }
+                self.register(o, new);
+            }
+            // (What the records noted of the new one is the old one's now: it is as they left the new one.)
+            self.changes.attributes.remove(&m);
+            self.changes.previous.remove(&m);
+            self.changes.parents.remove(&m);
+            self.changes.empty_before.remove(&m);
+            stack.extend(self.dom[m].children.iter().copied().zip(self.dom[o].children.iter().copied()));
+        }
     }
 
     /// Applies one of the DOM's change records (`__lily_mutations`) to the compiler's DOM; whether it may change what
@@ -1481,6 +1736,8 @@ impl LiveSite {
                     }
                     self.dom.el(only).text = Some(x.to_string());
                     self.register(only, t);
+                    self.batch.texts_changed.insert(e);
+                    self.batch.texts_changed.insert(only);
                     return true;
                 }
                 let children = std::mem::take(&mut self.dom.el(e).children);
@@ -1491,6 +1748,7 @@ impl LiveSite {
                 if let Some(t) = id("t") {
                     let node = self.dom.create(Element { tag: "#text".into(), text: Some(x.to_string()), ..Default::default() });
                     self.register(node, t);
+                    self.batch.made.insert(node);
                     self.dom.add(e, node);
                 }
                 true
@@ -1498,9 +1756,11 @@ impl LiveSite {
             "data" | "raw" => {
                 let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
                 // A text node's data: its element's children changed; a style element's or a script's own text.
+                self.batch.texts_changed.insert(e);
                 match self.dom[e].parent {
                     Some(p) if self.dom[e].is_text() => {
                         self.note_children(p);
+                        self.batch.texts_changed.insert(p);
                         self.changes.sheets |= self.is_sheet(p);
                     }
                     _ => self.changes.sheets |= self.is_sheet(e),
@@ -1568,6 +1828,8 @@ impl LiveSite {
 
     /// What the records applied since the last call changed (and forgets it).
     pub fn take_changes(&mut self) -> DomChanges {
+        // (A batch not reconciled is over too.)
+        self.batch = Batch::default();
         std::mem::take(&mut self.changes)
     }
 
@@ -1597,6 +1859,7 @@ impl LiveSite {
             let text = n.get("x").and_then(Json::str).unwrap_or("").to_string();
             let node = self.dom.create(Element { tag: "#text".into(), text: Some(text), ..Default::default() });
             self.register(node, id);
+            self.batch.made.insert(node);
             return node;
         };
         let mut element = Element::new(tag);
@@ -1608,6 +1871,7 @@ impl LiveSite {
         }
         let node = self.dom.create(element);
         self.register(node, id);
+        self.batch.made.insert(node);
         for c in n.get("c").map(Json::array).unwrap_or(&[]) {
             let child = self.materialize(c);
             // A node the page had, moved into the new one: it leaves its parent.
@@ -1627,7 +1891,9 @@ impl LiveSite {
         if n.get("t").and_then(Json::str).is_none() {
             let text = n.get("x").and_then(Json::str).unwrap_or("");
             if self.dom[node].text.as_deref() != Some(text) {
+                self.batch.texts_changed.insert(node);
                 if let Some(p) = self.dom[node].parent {
+                    self.batch.texts_changed.insert(p);
                     self.note_children(p);
                     self.changes.sheets |= self.is_sheet(p);
                 }
@@ -1862,6 +2128,52 @@ mod tests {
     /// A record (`__lily_mutations`) from its JSON.
     fn record_of(text: &str) -> Json {
         crate::json::parse(text).unwrap_or_else(|| panic!("not JSON: {text}"))
+    }
+
+    /// A list a script builds again from scratch (its children cleared, three rows made again, one of them changed): the
+    /// two rows the same as before are the old ones, with the new ids, and only the changed one is new; built again all
+    /// the same, the list is no change at all.
+    #[test]
+    fn a_subtree_built_again_the_same_keeps_its_elements() {
+        let html = "<!doctype html><style>li:hover{color:red}</style><body><ul id=u><li class=a><b>1</b></li><li class=b><b>2</b></li><li class=c><b>3</b></li></ul></body>";
+        let options = desktop_options(800.0, 600.0);
+        let mut live = LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let ul = live.dom().find_by_id(DOCUMENT, "u").unwrap();
+        let u = live.js_id(ul).unwrap();
+        let rows = |live: &LiveSite| live.dom()[ul].children.clone();
+        let before = rows(&live);
+        let row = |id: i32, class: &str, text: &str| format!(r#"{{"i":{id},"t":"li","a":{{"class":"{class}"}},"c":[{{"i":{},"t":"b","c":[{{"i":{},"x":"{text}"}}]}}]}}"#, id + 1, id + 2);
+        let build = |live: &mut LiveSite, base: i32, second: &str| {
+            live.apply(&record_of(&format!(r#"{{"o":"text","i":{u},"x":""}}"#)));
+            for (k, (class, text)) in [("a", "1"), (second, "2"), ("c", "3")].into_iter().enumerate() {
+                let n = row(base + 10 * k as i32, class, text);
+                live.apply(&record_of(&format!(r#"{{"o":"insert","p":{u},"b":null,"n":{n}}}"#)));
+            }
+        };
+        build(&mut live, 9000, "changed");
+        let renamed = live.reconcile();
+        let now = rows(&live);
+        assert_eq!((now[0], now[2]), (before[0], before[2]), "the rows the same are the old ones");
+        assert_ne!(now[1], before[1], "the changed one is new");
+        assert_eq!(renamed.len(), 6, "three nodes in each row kept: {renamed:?}");
+        assert_eq!(live.js_id(now[0]), Some(9000));
+        assert_eq!(live.element(9022), Some(live.dom()[now[2]].children[0]).and_then(|b| live.dom()[b].children.first().copied()));
+        let (touched, changes) = (live.take_touched(), live.take_changes());
+        assert!(changes.parents.contains(&ul));
+        assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        live.reclaim(Some(&mut states));
+        // Built again the same: nothing changed.
+        let kept = rows(&live);
+        build(&mut live, 9100, "changed");
+        assert_eq!(live.reconcile().len(), 9);
+        assert_eq!(rows(&live), kept);
+        let (touched, changes) = (live.take_touched(), live.take_changes());
+        assert!(changes.is_empty(), "no change: {:?}", changes.parents);
+        assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        assert!(live.element(9000).is_none() && live.element(9100) == Some(kept[0]));
     }
 
     #[test]
