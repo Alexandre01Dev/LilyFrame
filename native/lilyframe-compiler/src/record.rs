@@ -133,6 +133,11 @@ pub mod prop {
     /// A box that scrolls: the bars its style gives it (scrollbar-width, scrollbar-color, ::-webkit-scrollbar; see the
     /// node's `scrollbar`), skipped by older readers (the platform's bars drawn). 52 is RADII_Y_PERCENT.
     pub const SCROLLBAR: u16 = 53;
+    /// Its background layers' origin and clip boxes (a u8 count, then an origin and a clip byte a layer, the top one
+    /// first, BACKGROUND_CLIP_*), when a layer's origin is not its padding box or its clip not the element's
+    /// (BACKGROUND_CLIP): `background: linear-gradient(...) padding-box, linear-gradient(...) border-box`, a gradient
+    /// border. Skipped by older readers (every layer then from its padding box, clipped as the bottom one).
+    pub const BACKGROUND_BOXES: u16 = 59;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -280,6 +285,20 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     }
     if let Some(background) = &n.background {
         add(prop::BACKGROUND, &|b| image(b, background));
+        let mut layers = vec![background.as_ref()];
+        while let Some(under) = layers.last().and_then(|l| l.under.as_deref()) {
+            layers.push(under);
+        }
+        let plain = |l: &&Image| l.origin == crate::node::BACKGROUND_CLIP_PADDING_BOX && l.clip == n.background_clip;
+        if !layers.iter().all(plain) && layers.len() < 256 {
+            add(prop::BACKGROUND_BOXES, &|b| {
+                b.u8(layers.len() as u8);
+                for l in &layers {
+                    b.u8(l.origin);
+                    b.u8(l.clip);
+                }
+            });
+        }
     }
     // Its mask (MASK, 41): its picture as an image's record.
     if let Some(mask) = &n.mask {

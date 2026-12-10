@@ -3806,11 +3806,31 @@ impl View {
             // at them (a mask layer, `push_rounded_clip`), and so is a picture whose corners differ (one rounds itself
             // alike). Not the canvas's background, painted over the whole window.
             let canvas = self.page.nodes[self.page.root()].children.first() == Some(&n);
+            // Layers with boxes of their own (BACKGROUND_BOXES): each from its origin box, cut at its clip box with its
+            // corners (a gradient border: a padding-box layer over a border-box one).
+            let boxed = !canvas
+                && self.page.nodes[n].background.as_deref().is_some_and(|b| b.layers().len() == self.page.nodes[n].background_boxes.len());
+            if boxed {
+                let (fill, fill_radii, fill_oval) = (rect, radii, oval);
+                let rounded = fill_radii.iter().any(|&r| r > 0.0);
+                let layered = if rounded {
+                    let at = if list.has_matrix() { fill } else { snap(fill, scale) };
+                    match fill_oval {
+                        Some((rx, ry)) => list.push_rounded_clip_xy(at, rx, ry, scale),
+                        None => list.push_rounded_clip(at, fill_radii, scale),
+                    }
+                } else {
+                    list.push_clip(fill);
+                    false
+                };
+                self.paint_boxed_layers(host, list, n, rect, radii, oval, scale);
+                list.pop_rounded_clip(layered);
+            }
             let alike = fill_oval.is_none() && fill_radii.iter().all(|&r| r == fill_radii[0]);
             let rounded = !canvas
                 && fill_radii.iter().any(|&r| r > 0.0)
                 && (self.page.nodes[n].background.is_some() || !alike);
-            let layered = match (clipped.is_some(), rounded) {
+            let layered = if boxed { false } else { match (clipped.is_some(), rounded) {
                 (_, true) => {
                     let at = if list.has_matrix() { fill } else { snap(fill, scale) };
                     match fill_oval {
@@ -3823,9 +3843,14 @@ impl View {
                     false
                 }
                 _ => false,
-            };
-            self.paint_images(host, list, n, rect, fill_radii[0], scale);
-            if clipped.is_some() || rounded {
+            } };
+            if !boxed {
+                self.paint_images(host, list, n, rect, fill_radii[0], scale, true);
+            } else if self.page.nodes[n].image.is_some() {
+                // (Its picture, over them.)
+                self.paint_images(host, list, n, rect, fill_radii[0], scale, false);
+            }
+            if !boxed && (clipped.is_some() || rounded) {
                 list.pop_rounded_clip(layered);
             }
         }
@@ -4003,9 +4028,18 @@ impl View {
     // A background's box inside the border box (background-clip: padding-box, content-box), and by how much its corners
     // shrink: its border, its padding too where it is in pixels (a percentage of padding is left in it).
     fn clip_background(&self, n: usize, rect: Rect) -> (Rect, [f32; 4]) {
+        self.background_box(n, rect, self.page.nodes[n].background_clip)
+    }
+
+    /// One of its boxes, from its border box `rect`: its border box (0, and 3: text), padding box (1) or content box (2),
+    /// and the insets from its border box.
+    fn background_box(&self, n: usize, rect: Rect, which: u8) -> (Rect, [f32; 4]) {
         let node = &self.page.nodes[n];
+        if !matches!(which, 1 | 2) {
+            return (rect, [0.0; 4]);
+        }
         let [mut left, mut top, mut right, mut bottom] = node.style.border();
-        if node.background_clip == 2 {
+        if which == 2 {
             let px = |l: crate::style::Length| if let crate::style::Length::Points(p) = l { p } else { 0.0 };
             let p = node.style.padding();
             (left, top, right, bottom) = (left + px(p[0]), top + px(p[1]), right + px(p[2]), bottom + px(p[3]));
@@ -4171,10 +4205,49 @@ impl View {
         (less(w, sx), less(h, sy))
     }
 
-    fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
+    /// Its background layers that have boxes of their own (`background_boxes`), the lowest first: each from its origin
+    /// box, cut at its clip box, its corners the border box's less the insets beside them (CSS Backgrounds 3 §5.2).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_boxed_layers(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, radii: Corners, oval: Option<(Corners, Corners)>, scale: f32) {
+        let Some(background) = self.page.nodes[n].background.as_deref() else { return };
+        let layers: Vec<crate::page::Image> = background.layers().into_iter().map(|l| crate::page::Image { under: None, ..l.clone() }).collect();
+        let boxes = self.page.nodes[n].background_boxes.clone();
+        let (tile_width, tile_height) =
+            lilyframe_compiler::gradient::raster_tiles(round(self.bounds.w * scale) as i32, round(self.bounds.h * scale) as i32);
+        let placement = Placement { x: -self.bounds.x, y: -self.bounds.y - self.shift(Some(n)), tile_width, tile_height };
+        let count = layers.len();
+        for (i, mut layer) in layers.into_iter().enumerate() {
+            // (The boxes list the top layer first.)
+            let [origin, clip] = boxes[count - 1 - i];
+            layer.origin = origin;
+            let (at, [left, top, right, bottom]) = self.background_box(n, rect, clip);
+            let less = |r: f32, a: f32, b: f32| (r - a.max(b)).max(0.0);
+            let corners = [less(radii[0], left, top), less(radii[1], right, top), less(radii[2], right, bottom), less(radii[3], left, bottom)];
+            let layered = if at == rect {
+                false
+            } else if let Some((rx, ry)) = oval {
+                let (beside, above) = ([left, right, right, left], [top, top, bottom, bottom]);
+                let rx: Corners = std::array::from_fn(|c| (rx[c] - beside[c]).max(0.0));
+                let ry: Corners = std::array::from_fn(|c| (ry[c] - above[c]).max(0.0));
+                list.push_rounded_clip_xy(if list.has_matrix() { at } else { snap(at, scale) }, rx, ry, scale)
+            } else if corners.iter().any(|&r| r > 0.0) {
+                list.push_rounded_clip(if list.has_matrix() { at } else { snap(at, scale) }, corners, scale)
+            } else {
+                list.push_clip(at);
+                false
+            };
+            self.paint_image_list(host, list, n, vec![layer], rect, corners[0], scale, false, Some(placement), None);
+            if at != rect {
+                list.pop_rounded_clip(layered);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32, backgrounds: bool) {
         // Its background layers, the lowest first (`Image::under`), then its picture.
         let mut images: Vec<crate::page::Image> = Vec::new();
-        if let Some(background) = self.page.nodes[n].background.as_deref() {
+        if backgrounds && let Some(background) = self.page.nodes[n].background.as_deref() {
             images.extend(background.layers().into_iter().map(|l| crate::page::Image { under: None, ..l.clone() }));
         }
         if let Some(picture) = self.page.nodes[n].image.as_deref() {
@@ -4225,7 +4298,11 @@ impl View {
             }
             let parent = self.page.nodes[n].parent.unwrap_or(n);
             let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
-            let area = paint::inset(border, &self.page.nodes[n].style, width, !image.is_background);
+            let area = match (image.is_background, image.origin) {
+                (true, 0) => border,
+                (true, 2) => paint::inset(border, &self.page.nodes[n].style, width, true),
+                (background, _) => paint::inset(border, &self.page.nodes[n].style, width, !background),
+            };
             let mut clip = if image.is_background { canvas.unwrap_or(border) } else { area };
             let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
             if area.w <= 0.0 || area.h <= 0.0 {

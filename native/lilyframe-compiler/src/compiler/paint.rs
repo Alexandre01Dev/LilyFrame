@@ -18,7 +18,7 @@ pub const PAINT: &[&str] = &[
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
     "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
-    "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
+    "background-size", "background-position", "background-repeat", "background-origin", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
     "mask-position", "mask-repeat", "-webkit-text-fill-color", "text-overflow", "unicode-bidi",
@@ -74,7 +74,11 @@ impl Compilation {
                         c.background_sizes = parent.background_sizes.clone();
                         c.background_positions = parent.background_positions.clone();
                         c.background_repeats = parent.background_repeats.clone();
+                        c.background_origins = parent.background_origins.clone();
+                        c.background_clips = parent.background_clips.clone();
+                        c.background_clip = parent.background_clip.clone();
                     } else {
+                        (c.background_origins, c.background_clips, c.background_clip) = (None, None, None);
                         c.background_url = None;
                         c.background_size = "auto".into();
                         c.background_position = "0% 0%".into();
@@ -104,6 +108,18 @@ impl Compilation {
                     .filter(|t| matches!(t.as_str(), "border-box" | "padding-box" | "content-box" | "text"))
                     .collect();
                 c.background_clip = boxes.last().cloned();
+                // Each layer's boxes (CSS Backgrounds 3 §3.10): one box is its origin and its clip, two its origin then
+                // its clip; none, padding-box and border-box.
+                let (mut origins, mut clips) = (Vec::new(), Vec::new());
+                for l in &layers {
+                    let boxes: Vec<String> = tokens(l)
+                        .into_iter()
+                        .filter(|t| matches!(t.as_str(), "border-box" | "padding-box" | "content-box" | "text"))
+                        .collect();
+                    origins.push(boxes.first().filter(|b| *b != "text").cloned().unwrap_or_else(|| "padding-box".into()));
+                    clips.push(boxes.last().cloned().unwrap_or_else(|| "border-box".into()));
+                }
+                (c.background_origins, c.background_clips) = (Some(origins), Some(clips));
                 let top = layers.iter().find(|l| l.contains("url(")).unwrap_or(&layers[0]).clone();
                 let (position, size, repeat) = layer(&top);
                 c.background_repeat = repeat;
@@ -738,14 +754,28 @@ impl Compilation {
                 // The colour is clipped as the bottom layer is (CSS Backgrounds 3 §3.10); its images all so too here.
                 if wide {
                     c.background_clip = if inherit { parent.background_clip.clone() } else { None };
+                    c.background_clips = if inherit { parent.background_clips.clone() } else { None };
                     return;
                 }
-                let clip = split_top_level(value, ',').last().map(|s| s.trim().to_string()).unwrap_or_default();
-                if !matches!(clip.as_str(), "border-box" | "padding-box" | "content-box" | "text") {
+                let clips: Vec<String> = split_top_level(value, ',').iter().map(|s| s.trim().to_string()).collect();
+                if !clips.iter().all(|clip| matches!(clip.as_str(), "border-box" | "padding-box" | "content-box" | "text")) {
                     self.invalid(property, value);
                     return;
                 }
-                c.background_clip = Some(clip);
+                c.background_clip = clips.last().cloned();
+                c.background_clips = Some(clips);
+            }
+            "background-origin" => {
+                if wide {
+                    c.background_origins = if inherit { parent.background_origins.clone() } else { None };
+                    return;
+                }
+                let origins: Vec<String> = split_top_level(value, ',').iter().map(|s| s.trim().to_string()).collect();
+                if !origins.iter().all(|o| matches!(o.as_str(), "border-box" | "padding-box" | "content-box")) {
+                    self.invalid(property, value);
+                    return;
+                }
+                c.background_origins = Some(origins);
             }
             "text-shadow" => {
                 // Inherited: none, or shadows <x> <y> <blur>? with a colour before or after (CSS Text Decoration 3 §4):

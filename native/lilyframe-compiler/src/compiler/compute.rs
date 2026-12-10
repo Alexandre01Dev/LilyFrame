@@ -740,6 +740,14 @@ impl Compilation {
             layer.size = pick(&c.background_sizes, &c.background_size);
             layer.position = pick(&c.background_positions, &c.background_position);
             layer.repeat = pick(&c.background_repeats, &c.background_repeat);
+            let boxed = |b: String| match b.as_str() {
+                "border-box" => crate::node::BACKGROUND_CLIP_BORDER_BOX,
+                "content-box" => crate::node::BACKGROUND_CLIP_CONTENT_BOX,
+                "text" => crate::node::BACKGROUND_CLIP_TEXT,
+                _ => crate::node::BACKGROUND_CLIP_PADDING_BOX,
+            };
+            layer.origin = boxed(pick(&c.background_origins, &"padding-box".to_string()));
+            layer.clip = boxed(pick(&c.background_clips, &c.background_clip.clone().unwrap_or_else(|| "border-box".into())));
             layer.alpha = if c.visible { c.group_opacity() } else { 0.0 };
             layer.under = below.take().map(Box::new);
             below = Some(layer);

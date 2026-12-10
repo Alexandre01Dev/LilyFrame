@@ -66,6 +66,9 @@ pub struct Image {
     pub position: String,
     pub repeat: String,
     pub alpha: f64,
+    /// A background layer's origin box (0 border box, 1 padding box, 2 content box): the node's `background_boxes` put
+    /// it here when its layers are painted; 1 as read.
+    pub origin: u8,
     /// The background layer under this one (bundle format 13; CSS Backgrounds 3 §2.2: the first listed is on top).
     pub under: Option<Box<Image>>,
 }
@@ -341,6 +344,9 @@ pub struct Node {
     pub text_overflow: bool,
     /// How far its background reaches (BACKGROUND_CLIP): 0 its border box, 1 inside its border, 2 inside its padding.
     pub background_clip: u8,
+    /// Its background layers' origin and clip boxes, the top one first (BACKGROUND_BOXES; 0 border box, 1 padding box,
+    /// 2 content box): empty when every layer starts at its padding box and is clipped as `background_clip` says.
+    pub background_boxes: Vec<[u8; 2]>,
     /// A MathML box's layout (MATH, document ABI 42): its kind, flags and parameters in points, which the core lays it
     /// out by; None for any other node.
     pub math: Option<crate::core::Math>,
@@ -492,6 +498,7 @@ fn image(r: &mut Reader) -> Option<Image> {
         position: r.str()?,
         repeat: r.str()?,
         alpha: r.f64()?,
+        origin: 1,
         under: None,
     };
     // Format 13: a byte saying whether the layer under it follows, then it (a record of 12 ends here).
@@ -916,6 +923,14 @@ impl Node {
             }
             prop::TEXT_OVERFLOW => self.text_overflow = true,
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
+            prop::BACKGROUND_BOXES => {
+                let count = r.u8()? as usize;
+                let mut boxes = Vec::with_capacity(count);
+                for _ in 0..count {
+                    boxes.push([r.u8()?, r.u8()?]);
+                }
+                self.background_boxes = boxes;
+            }
             prop::MATH => {
                 let (kind, flags) = (r.u8()? as u32, r.u16()? as u32);
                 let mut params = [0f32; 14];
@@ -1172,6 +1187,7 @@ impl Node {
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
+            prop::BACKGROUND_BOXES => self.background_boxes = from.background_boxes.clone(),
             prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
             prop::MATH => self.math = from.math,
             prop::MULTICOL => self.multicol = from.multicol,
@@ -1238,6 +1254,7 @@ impl Node {
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);
         check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
+        check(prop::BACKGROUND_BOXES, self.background_boxes == other.background_boxes);
         check(prop::CLIP_PATH, self.clip_path == other.clip_path);
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
