@@ -1019,9 +1019,56 @@ impl Compilation {
     /// The runs of a text its face lacks characters of, each with the face that draws it (None: its own), from
     /// `CompileOptions::font_fallback`; None when the face has every character (or nothing is asked: text of printable
     /// ASCII only, which every face the platform names has).
+    ///
+    /// A site's face of several @font-face rules (unicode-range subsets) is Chromium's segmented font face: each
+    /// character is drawn in the first of its rules (the last declared first) whose range holds it and whose file has
+    /// it; the characters none of them has go on to the font group and the system's fallback, as a face's own.
     pub(crate) fn fallback_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        let Some(segments) = crate::site::face_segments(face) else { return self.engine_runs(text, face, c) };
+        let mut runs: Vec<(String, Option<String>)> = Vec::new();
+        for ch in text.chars() {
+            let code = ch as u32;
+            let drawn_in = segments
+                .iter()
+                .find(|s| crate::cascade::range_covers(&s.ranges, code) && s.font().is_some_and(|f| f.has(code)))
+                .map(|s| s.face.as_str())
+                .filter(|name| *name != face);
+            match runs.last_mut() {
+                Some(last) if last.1.as_deref() == drawn_in => last.0.push(ch),
+                _ => runs.push((ch.to_string(), drawn_in.map(str::to_string))),
+            }
+        }
+        // The runs left in the face's own rule: what it lacks goes on to the font group and the system (`engine_runs`).
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        let mut add = |part: String, part_face: Option<String>| match parts.last_mut() {
+            Some(last) if last.1 == part_face => last.0.push_str(&part),
+            _ => parts.push((part, part_face)),
+        };
+        for (run, run_face) in runs {
+            match run_face {
+                Some(subset) => add(run, Some(subset)),
+                None => match self.engine_runs(&run, face, c) {
+                    Some(inner) => inner.into_iter().for_each(|(p, f)| add(p, f)),
+                    None => add(run, None),
+                },
+            }
+        }
+        if parts.len() > 1 || parts.first().is_some_and(|p| p.1.is_some()) { Some(parts) } else { None }
+    }
+
+    /// The runs of a text its face lacks characters of, from the engine's fallback (`fallback_runs` without subsets).
+    fn engine_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        // A site's own face that has every character needs no fallback; one that lacks some (even of ASCII: an icon
+        // font, a subset without Latin) is asked about, as a face of the platform is about the rest.
+        let site_font = crate::site::site_face_font(face);
+        let site_face = site_font.is_some();
+        if let Some(font) = &site_font
+            && text.chars().all(|ch| ch.is_whitespace() || font.has(ch as u32))
+        {
+            return None;
+        }
         let fallback = self.options.font_fallback.as_ref()?;
-        if text.chars().all(|ch| (' '..='~').contains(&ch)) {
+        if !site_face && text.chars().all(|ch| (' '..='~').contains(&ch)) {
             return None;
         }
         let (rest, first, monospace) = self.font_group(c);

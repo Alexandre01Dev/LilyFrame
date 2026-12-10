@@ -34,7 +34,9 @@
 //! {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io", "http://127.0.0.1:*"],
 //!          "connectTimeoutMs": 30000, "idleTimeoutMs": 120000}}
 //!   net's members: allow (the origins; left out or empty: none, "*" is written out), and optional localNetwork
-//!   (true: the user's machine and network for every allowed origin, not only those named), connectTimeoutMs (30 000),
+//!   (true: the user's machine and network for every allowed origin, not only those named), loopbackPorts (a port, an
+//!   array of ports, or "8770,8771": this machine's loopback alone on those ports, whatever the allow list; FrogLight's
+//!   --net-local, net/policy.rs), connectTimeoutMs (30 000),
 //!   idleTimeoutMs (120 000), maxResponseBytes (64 MB, decompressed), maxMessageBytes (64 MB, a WebSocket message),
 //!   maxRequests (256 at once, a refusal beyond), maxBufferedBytes (64 MB waiting for the page in a world, and in a
 //!   socket's send queue)

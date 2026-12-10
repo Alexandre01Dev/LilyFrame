@@ -117,6 +117,16 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   approved, and `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins),
   `--net *` (every origin but the local network), `--net off` (none, whatever the manifest says). `fetch`,
   `XMLHttpRequest` and `WebSocket` then go over the system's HTTP stack, in the bridge (no code in FrogLight).
+- **Local tools (`--net-local <port>[,<port>…]`)**: this machine's loopback on those ports only, for a page that talks
+  to a tool of the user's (the Studio's `fetch:http://127.0.0.1:8770/message`): `127.0.0.1` (all of 127.0.0.0/8),
+  `[::1]` and `localhost`, over http, https, ws and wss. Nothing else: no LAN address (192.168.x.x, 10.x…), no other
+  port, no other name of the machine (`printer`, `x.localhost`). It is the bridge's `net` capability's
+  `loopbackPorts` (`capability net loopbackPorts=8770,8771`), added to the `net` line that stands (the manifest's or
+  `--net`'s; with `--net off`, the loopback ports alone). Checked natively (`net/policy.rs`) at each request and each
+  redirection hop, and against DNS rebinding: `localhost` must resolve to loopback addresses only, and the address the
+  system really connected to must be the loopback, before anything is sent past the head. A refusal is the page's
+  `TypeError: Failed to fetch: NotAllowedError: …`, naming the ports granted and `--net-local <port>` for a loopback
+  port that is not; a server that is not listening is a `NetworkError` (connection refused) instead.
 - **Scripts' memory**: a page's scripts, its workers included, have 64 MB together. The project's `froglet.fletproj`
   asks for more with `capability scripts memory=384M`, granted once approved: 512 MB at most (a larger value is
   brought down to it, and said); the page's iframes get the same, never more (`native/lilyframe-jsbridge/src/memory.rs`).

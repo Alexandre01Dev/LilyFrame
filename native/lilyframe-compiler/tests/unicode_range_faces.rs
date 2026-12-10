@@ -1,0 +1,95 @@
+//! A family split in unicode-range subsets (Google Fonts' latin, latin-ext, cyrillic... rules, one @font-face each, the
+//! latin one last): each character is drawn in the rule whose range holds it and whose file has it, as Chromium's
+//! segmented font face does. Before, the first rule declared was the whole family: Google Fonts' cyrillic-ext subset of
+//! Inter, which has no Latin letter, and every text set in Inter was drawn as boxes (LilyFrame Studio and Kassina in
+//! FrogLight, 10/12/2026).
+use lilyframe_compiler::cascade::{range_covers, unicode_range};
+use lilyframe_compiler::site::{compile_site, desktop_options, face_file, is_subset_face, text_width};
+use lilyframe_compiler::truetype::TrueType;
+
+#[test]
+fn unicode_range_reads_ranges_single_code_points_and_wildcards() {
+    assert_eq!(unicode_range("U+0000-00FF, U+0131, U+4??"), Some(vec![(0, 0xFF), (0x131, 0x131), (0x400, 0x4FF)]));
+    assert_eq!(unicode_range("u+1F00-1FFF"), Some(vec![(0x1F00, 0x1FFF)]));
+    assert_eq!(unicode_range("U+00FF-0000"), None, "a range backwards is invalid");
+    assert_eq!(unicode_range("latin"), None);
+    assert!(range_covers(&[], 0x10FFFF), "no range: every character");
+    assert!(range_covers(&[(0, 0xFF)], 'a' as u32) && !range_covers(&[(0x400, 0x45F)], 'a' as u32));
+}
+
+/// A font of this machine with no Latin `a` and a character Arial lacks, and that character: what a subset without
+/// Latin stands for. None on a machine without one (the test then passes, saying so).
+fn font_without_latin(arial: &TrueType) -> Option<(String, char)> {
+    for file in [r"C:\Windows\Fonts\segmdl2.ttf", r"C:\Windows\Fonts\SegoeIcons.ttf", r"C:\Windows\Fonts\holomdl2.ttf"] {
+        let Some(font) = TrueType::load(file) else { continue };
+        if font.has('a' as u32) {
+            continue;
+        }
+        if let Some(c) = (0xE000u32..0xF900).filter_map(char::from_u32).find(|&c| font.has(c as u32) && !arial.has(c as u32)) {
+            return Some((file.to_string(), c));
+        }
+    }
+    None
+}
+
+#[test]
+fn a_family_split_in_unicode_range_subsets_draws_latin_from_its_latin_rule() {
+    let arial_file = r"C:\Windows\Fonts\arial.ttf";
+    let Some(arial) = TrueType::load(arial_file) else { return };
+    let Some((other_file, other_char)) = font_without_latin(&arial) else {
+        eprintln!("no font without Latin on this machine: not tested");
+        return;
+    };
+    let folder = std::env::temp_dir().join(format!("lilyframe-unicode-range-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("polices")).unwrap();
+    std::fs::copy(arial_file, folder.join("polices").join("latin.ttf")).unwrap();
+    std::fs::copy(&other_file, folder.join("polices").join("pua.ttf")).unwrap();
+    // As Google Fonts writes them: the subset without Latin first, the latin one last; and a second family the other
+    // way round, which must not change which rule draws Latin.
+    let html = format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>\n\
+         @font-face {{ font-family: 'Split'; font-weight: 100 900; src: url(polices/pua.ttf) format('truetype'); unicode-range: U+E000-F8FF; }}\n\
+         @font-face {{ font-family: 'Split'; font-weight: 100 900; src: url(polices/latin.ttf) format('truetype'); unicode-range: U+0000-00FF, U+0131, U+2000-206F; }}\n\
+         @font-face {{ font-family: 'Turned'; src: url(polices/latin.ttf) format('truetype'); unicode-range: U+0000-00FF; }}\n\
+         @font-face {{ font-family: 'Turned'; src: url(polices/pua.ttf) format('truetype'); unicode-range: U+E000-F8FF; }}\n\
+         .s {{ font-family: 'Split', serif; font-size: 16px; }} .t {{ font-family: 'Turned', serif; font-size: 16px; }}\n\
+         </style></head><body><span class=\"s\" id=\"latin\">Wide</span><span class=\"s\" id=\"mixed\">a{other_char}b</span>\
+         <span class=\"t\" id=\"turned\">Wide</span></body></html>"
+    );
+    std::fs::write(folder.join("index.html"), html).unwrap();
+    let page = compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
+    let node = |id: &str| page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect(id);
+    let leaves = |parent: usize| -> Vec<(String, Option<String>)> {
+        let mut out = Vec::new();
+        for (i, n) in page.tree.nodes.iter().enumerate() {
+            if n.parent != Some(parent) {
+                continue;
+            }
+            if let Some(text) = &n.text {
+                out.push((text.to_string(), n.text_style.face.clone()));
+            } else if n.name.as_deref() == Some("#text-runs") {
+                for m in page.tree.nodes.iter().filter(|m| m.parent == Some(i)) {
+                    out.push((m.text.as_deref().unwrap_or_default().to_string(), m.text_style.face.clone()));
+                }
+            }
+        }
+        out
+    };
+    // Latin text: the family's own face, its file the latin rule's (not the first rule declared, which has no `a`).
+    assert_eq!(leaves(node("latin")), vec![("Wide".to_string(), Some("split".to_string()))]);
+    assert!(face_file("split").unwrap().ends_with("latin.ttf"), "{:?}", face_file("split"));
+    assert_eq!(text_width("split", 16.0, "Wide"), text_width("arial", 16.0, "Wide"));
+    assert!(face_file("turned").unwrap().ends_with("latin.ttf"), "{:?}", face_file("turned"));
+    assert_eq!(leaves(node("turned")), vec![("Wide".to_string(), Some("turned".to_string()))]);
+    // A character of the other rule's range: drawn in that rule's face, the Latin around it in the family's own.
+    let mixed = leaves(node("mixed"));
+    assert_eq!(mixed.len(), 3, "{mixed:?}");
+    assert_eq!(mixed[0], ("a".to_string(), Some("split".to_string())));
+    assert_eq!(mixed[1].0, other_char.to_string());
+    let subset = mixed[1].1.clone().expect("a face");
+    assert!(is_subset_face(&subset), "{subset}");
+    assert!(face_file(&subset).unwrap().ends_with("pua.ttf"));
+    assert_eq!(mixed[2], ("b".to_string(), Some("split".to_string())));
+    let _ = std::fs::remove_dir_all(&folder);
+}
