@@ -782,6 +782,17 @@ style sideLink {
 }
 
 // L'état vide d'un mode dont le module n'a pas encore de composant Froglet : jamais une zone blanche.
+/// Le composant d'un module Froglet branché : tout l'espace, sans marge, le module dessine le reste.
+style moduleView {
+    align-self: stretch
+    flex: 1
+    display: flex
+    direction: column
+    min-width: 0
+    min-height: 0
+    overflow: auto
+}
+
 style empty {
     display: flex
     direction: column

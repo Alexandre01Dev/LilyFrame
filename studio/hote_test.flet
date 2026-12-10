@@ -4,9 +4,9 @@ include std.fs as fs;
 import lily.app.syntax.{Diag, AppDecl, parse};
 import lily.app.check.{check};
 import lily.app.plugins.{PluginDecl, readPlugin, merge};
-import lily.app.bridge.{PluginInfo, HostMessage, Hub, newHub, listen, deliver};
+import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, Hub, newHub, listen, deliver};
 import hote.{Hote, Mode, newHote, modesOf, activeMode, moduleOf, extraList, post, chooseMode, select, setTheme,
-    describe, themeName, railEntries};
+    describe, themeName, railEntries, viewModule, editorMode, receive};
 
 fun want(label: String, got: String, expected: String) {
     if (got != expected) {
@@ -161,4 +161,55 @@ fun testDefaultThemeIsNuitAndTheRailListsThePluginModes() {
     // Retirer le dossier kassina retire son bouton du rail.
     List<PluginInfo> fewer = load("kassina", diags);
     want("rail without kassina", joined(railEntries(fewer)), "design|code|serveur|cablage|bibliotheque|modules|parametres");
+}
+
+/// Les plugins, avec `id` passé en module Froglet (runtime "froglet") : un module présent.
+fun withFroglet(plugins: List<PluginInfo>, id: String): List<PluginInfo> {
+    List<PluginInfo> out = [];
+    for (p in plugins) {
+        out.add(if (p.id != id) p else PluginInfo(id: p.id, version: p.version, kind: p.kind, runtime: "froglet",
+            modes: p.modes, panels: p.panels, commands: p.commands, net: p.net, secrets: p.secrets, process: p.process,
+            fs: p.fs, extra: p.extra));
+    }
+    return out;
+}
+
+fun testAModeWhoseModuleIsPresentShowsItsComponent() {
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    List<String> branched = ["tadpole"];
+    // Tant que Tadpole est un module de données, son mode garde l'état vide, même avec un composant branché.
+    want("data", viewModule(plugins, branched, "cablage"), "");
+    List<PluginInfo> present = withFroglet(plugins, "tadpole");
+    want("present", viewModule(present, branched, "cablage"), "tadpole");
+    // Un module Froglet sans composant branché, et un mode d'un autre module : l'état vide.
+    List<String> none = [];
+    want("not branched", viewModule(present, none, "cablage"), "");
+    want("other mode", viewModule(present, branched, "code"), "");
+}
+
+fun testOpenFileFromKassinaOpensCodeMode() {
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    Hub hub = newHub();
+    Hote h = hoteOn(hub, plugins);
+    List<String> heard = [];
+    listen(hub, "lily.editor", fun(m: HostMessage): Void { heard.add("editor:" + describe(m)); });
+    listen(hub, "tadpole", fun(m: HostMessage): Void { heard.add("tadpole:" + describe(m)); });
+    chooseMode(h, plugins, "kassina.spec");
+    want("editor mode", editorMode(plugins), "code");
+    if (!receive(h, plugins, "kassina", ModuleMessage.OpenFile("src/app.fletx"))) {
+        panic("kassina not heard");
+    }
+    want("mode", h.mode[0], "code");
+    want("heard", joined(heard), "editor:focus code|editor:open src/app.fletx");
+    want("from", h.heard[0], "kassina: open-file src/app.fletx");
+    // La sélection d'un module devient celle de l'hôte, et va aux autres modules, pas à celui qui l'a dite.
+    receive(h, plugins, "kassina", ModuleMessage.SelectionChanged("e-103"));
+    want("selection", h.selection[0], "e-103");
+    want("others", joined(heard), "editor:focus code|editor:open src/app.fletx|editor:select e-103|tadpole:select e-103");
+    // Un module que l'app ne porte pas n'est pas écouté.
+    if (receive(h, plugins, "inconnu", ModuleMessage.OpenFile("x"))) {
+        panic("an unknown module was heard");
+    }
 }
