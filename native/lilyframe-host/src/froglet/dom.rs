@@ -928,7 +928,9 @@ impl FrogletWorld {
             self.attach(m, parent, before);
             if into_page {
                 let mut out = String::new();
+                let at = std::time::Instant::now();
                 self.node_json(m, &mut out);
+                self.writing += at.elapsed();
                 let b = before.map(|b| format!(",\"b\":{b}")).unwrap_or_default();
                 self.record(&format!("{{\"o\":\"insert\",\"p\":{parent}{b},\"n\":{out}}}"));
             }

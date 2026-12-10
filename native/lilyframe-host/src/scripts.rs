@@ -2336,10 +2336,19 @@ impl Scripts {
         let before = self.needs_compile;
         let mut compile = false;
         let mut props = false;
-        for m in json::array_items(records) {
+        let tracing = std::env::var_os("LF_TRACE_LIVE").is_some();
+        let (mut parse, mut applying, mut count) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0usize);
+        let mut items = json::array_items(records);
+        loop {
+            let parsing = std::time::Instant::now();
+            let Some(m) = items.next() else { break };
+            parse += parsing.elapsed();
+            count += 1;
             let m = &m;
             if let Some(live) = self.live.as_mut() {
+                let at = std::time::Instant::now();
                 compile |= live.apply(m);
+                applying += at.elapsed();
                 // A field's value, a checkbox's checkedness: what the page shows of them changes.
                 props |= m.get("o").and_then(Json::str) == Some("prop");
                 // A text node whose element the live DOM gave to the text that replaced it: no longer the page's.
@@ -2379,6 +2388,9 @@ impl Scripts {
                 "insert" | "remove" | "img" => self.needs_compile += 1,
                 _ => {}
             }
+        }
+        if tracing && records.len() > 4096 {
+            eprintln!("trace: live: {count} records ({} bytes) parsed in {:.2} ms, applied to the DOM in {:.2} ms", records.len(), parse.as_secs_f64() * 1000.0, applying.as_secs_f64() * 1000.0);
         }
         // The subtrees the batch made again as they were kept, with the new ids (`LiveSite::reconcile`): the maps keyed
         // by the bridge's ids follow.

@@ -916,6 +916,8 @@ struct Batch {
     children_before: HashMap<ElementId, Vec<ElementId>>,
     made: HashSet<ElementId>,
     texts_changed: HashSet<ElementId>,
+    /// The ids the elements the batch's inserts found again had, and those they have now (`LiveSite::insert_found`).
+    renamed: Vec<(i32, i32)>,
 }
 
 /// The elements whose subtrees are never given another's: what they hold is more than their attributes say (a field's
@@ -1419,9 +1421,9 @@ impl LiveSite {
     /// reconciliation would keep them, whoever wrote the page. Returns each id the bridge's elements had and the one
     /// they have now (the host's maps keyed by them follow).
     pub fn reconcile(&mut self) -> Vec<(i32, i32)> {
-        let batch = std::mem::take(&mut self.batch);
-        let mut renamed = Vec::new();
-        if batch.made.is_empty() {
+        let mut batch = std::mem::take(&mut self.batch);
+        let mut renamed = std::mem::take(&mut batch.renamed);
+        if batch.made.is_empty() && renamed.is_empty() {
             return renamed;
         }
         let mut parents: Vec<(ElementId, Vec<ElementId>)> = batch.children_before.iter().map(|(&p, b)| (p, b.clone())).collect();
@@ -1452,6 +1454,7 @@ impl LiveSite {
             own.entry(self.own_shape(o)).or_default().push(o);
         }
         if own.is_empty() {
+            self.unchanged_if_as_before(parent, before, batch);
             return;
         }
         let mut used: HashSet<ElementId> = HashSet::new();
@@ -1478,10 +1481,118 @@ impl LiveSite {
             used.insert(o);
             self.adopt(parent, c, o, batch, renamed);
         }
+        self.unchanged_if_as_before(parent, before, batch);
+    }
+
+    /// `parent` no change if its children are what they were.
+    fn unchanged_if_as_before(&mut self, parent: ElementId, before: &[ElementId], batch: &Batch) {
         if self.dom[parent].children == before && !batch.texts_changed.contains(&parent) {
             self.changes.parents.remove(&parent);
             self.changes.empty_before.remove(&parent);
         }
+    }
+
+    /// The node an `insert` record sends (`n`), found again among what the batch took out of `parent`: the child it had
+    /// in the place the node goes to, the same itself (`own_same`), and nothing of it changed in the batch. It takes
+    /// the node's ids, and its children are matched to the node's the same way, those not found made (`materialize`):
+    /// what `reconcile` would make of the node built then matched to it, without building it. A page building a list
+    /// of 60,000 rows again at each hover built 60,000 elements, kept both lists, then matched them; it now walks it.
+    fn found_again(&mut self, parent: ElementId, before: Option<ElementId>, n: &Json) -> Option<ElementId> {
+        let was = self.batch.children_before.get(&parent)?;
+        if self.batch.made.contains(&parent) || self.dom.is_free(parent) {
+            return None;
+        }
+        let children = &self.dom[parent].children;
+        let at = match before {
+            Some(b) => children.iter().position(|&c| c == b)?,
+            None => children.len(),
+        };
+        let old = *was.get(at)?;
+        if self.dom.is_free(old) || self.dom[old].parent.is_some() || !self.may_find_again(old, n) {
+            return None;
+        }
+        self.take_ids(old, n);
+        Some(old)
+    }
+
+    /// Whether `old` may be found again as `n`: nothing of it changed in the batch, it holds no more than its
+    /// attributes say, it is the same itself, and `n` is no node the page has (one moved).
+    fn may_find_again(&self, old: ElementId, n: &Json) -> bool {
+        let id = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
+        !self.by_id.contains_key(&id)
+            && !self.batch.made.contains(&old)
+            && !self.changes.attributes.contains(&old)
+            && !self.changes.parents.contains(&old)
+            && !self.batch.texts_changed.contains(&old)
+            && !holds_more_than_attributes(&self.dom[old])
+            && self.own_same(old, n)
+    }
+
+    /// Whether an element is itself what a node sent is: tag, attributes (in any order), text.
+    fn own_same(&self, e: ElementId, n: &Json) -> bool {
+        let el = &self.dom[e];
+        if el.local.is_some() || el.namespace.is_some() {
+            return false;
+        }
+        let Some(tag) = n.get("t").and_then(Json::str) else {
+            return el.is_text() && el.children.is_empty() && el.text.as_deref() == Some(n.get("x").and_then(Json::str).unwrap_or(""));
+        };
+        if el.tag != tag || el.text.as_deref() != n.get("r").and_then(Json::str) {
+            return false;
+        }
+        match n.get("a") {
+            Some(Json::Object(a)) => el.attributes.len() == a.len() && a.iter().all(|(k, v)| el.attributes.iter().any(|(k2, v2)| k == k2 && v2 == v.str().unwrap_or(""))),
+            _ => el.attributes.is_empty(),
+        }
+    }
+
+    /// `old`, found again as `n`, given its ids; its children matched to `n`'s in their places, found again or made.
+    fn take_ids(&mut self, old: ElementId, n: &Json) {
+        let new = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
+        if let Some(was) = self.ids.remove(&old) {
+            self.by_id.remove(&was);
+            self.batch.renamed.push((was, new));
+        }
+        self.register(old, new);
+        let sent = n.get("c").map(Json::array).unwrap_or(&[]);
+        if self.dom[old].is_text() {
+            return;
+        }
+        let had = self.dom[old].children.clone();
+        let mut now = Vec::with_capacity(sent.len());
+        for (k, c) in sent.iter().enumerate() {
+            match had.get(k).copied().filter(|&o| self.may_find_again(o, c)) {
+                Some(o) => {
+                    self.take_ids(o, c);
+                    now.push(o);
+                }
+                None => now.push(self.materialize(c)),
+            }
+        }
+        if now == had {
+            return;
+        }
+        // Not all found: its children change, as `adopt` changes them (and `reconcile` matches those made to those
+        // left out). The list set at once: a list of 60,000 rows one of them changed is no 60,000 removals.
+        self.note_children(old);
+        let kept: HashSet<ElementId> = now.iter().copied().collect();
+        for &h in &had {
+            if !kept.contains(&h) {
+                self.dom.el(h).parent = None;
+                self.detached.push(h);
+            }
+        }
+        for &c in &now {
+            // A node the page had, moved into it: it leaves its parent.
+            if let Some(from) = self.dom[c].parent
+                && from != old
+            {
+                self.note_children(from);
+                self.dom.detach(c);
+            }
+            self.dom.el(c).parent = Some(old);
+        }
+        self.dom.el(old).children = now;
     }
 
     /// Whether the batch changed nothing of `e` itself (its attributes, its children, its text), and it holds no more
@@ -1772,7 +1883,10 @@ impl LiveSite {
                 let Some(parent) = get(self, "p") else { return false };
                 let before = id("b").and_then(|b| self.by_id.get(&b).copied());
                 let Some(n) = m.get("n") else { return false };
-                let node = self.materialize(n);
+                let node = match self.found_again(parent, before, n) {
+                    Some(old) => old,
+                    None => self.materialize(n),
+                };
                 // A node moved here leaves its parent.
                 if let Some(from) = self.dom[node].parent {
                     self.note_children(from);
@@ -2133,6 +2247,52 @@ mod tests {
     /// A list a script builds again from scratch (its children cleared, three rows made again, one of them changed): the
     /// two rows the same as before are the old ones, with the new ids, and only the changed one is new; built again all
     /// the same, the list is no change at all.
+    /// A page building its whole list again in one insert, one row's text changed (the worst-case page at each hover):
+    /// the list and its rows found again as the records come (`found_again`), only the changed text made, the DOM
+    /// grown by no more than it, and the result the page's.
+    #[test]
+    fn a_list_inserted_again_is_found_again_as_it_comes_and_only_what_changed_is_made() {
+        let rows = 200;
+        let mut html = String::from("<!doctype html><style>li:hover{color:red}</style><body><div id=w><ul class=l>");
+        for k in 0..rows {
+            html.push_str(&format!("<li class=r{k}><b>row {k}</b></li>"));
+        }
+        html.push_str("</ul></div></body>");
+        let options = desktop_options(800.0, 600.0);
+        let mut live = LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), &html, None, 800.0, 600.0);
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let w = live.dom().find_by_id(DOCUMENT, "w").unwrap();
+        let ul = live.dom()[w].children[0];
+        let lis = live.dom()[ul].children.clone();
+        let wid = live.js_id(w).unwrap();
+        let mut next = 70_000;
+        let mut id = || {
+            next += 1;
+            next
+        };
+        let mut items = Vec::new();
+        for k in 0..rows {
+            let text = if k == 100 { "row hovered".to_string() } else { format!("row {k}") };
+            items.push(format!(r#"{{"i":{},"t":"li","a":{{"class":"r{k}"}},"c":[{{"i":{},"t":"b","a":{{}},"c":[{{"i":{},"x":"{text}"}}]}}]}}"#, id(), id(), id()));
+        }
+        let list = format!(r#"{{"i":{},"t":"ul","a":{{"class":"l"}},"c":[{}]}}"#, id(), items.join(","));
+        let slots = live.dom_slots().0;
+        live.apply(&record_of(&format!(r#"{{"o":"text","i":{wid},"x":""}}"#)));
+        live.apply(&record_of(&format!(r#"{{"o":"insert","p":{wid},"b":null,"n":{list}}}"#)));
+        assert_eq!(live.dom()[w].children, vec![ul], "the list found again");
+        assert_eq!(live.dom()[ul].children, lis, "its rows found again");
+        assert!(live.dom_slots().0 <= slots + 1, "one text made: {} slots, {slots} before", live.dom_slots().0);
+        let renamed = live.reconcile();
+        assert_eq!(renamed.len(), 1 + 2 * rows + (rows - 1), "every node found again took its new id");
+        assert_eq!(live.js_id(ul), Some(70_000 + 3 * rows as i32 + 1));
+        let (touched, changes) = (live.take_touched(), live.take_changes());
+        assert!(!changes.parents.contains(&w) && !changes.parents.contains(&ul), "the list itself unchanged");
+        assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        let b = live.dom()[lis[100]].children[0];
+        assert_eq!(live.dom()[live.dom()[b].children[0]].text.as_deref(), Some("row hovered"));
+    }
+
     #[test]
     fn a_subtree_built_again_the_same_keeps_its_elements() {
         let html = "<!doctype html><style>li:hover{color:red}</style><body><ul id=u><li class=a><b>1</b></li><li class=b><b>2</b></li><li class=c><b>3</b></li></ul></body>";
@@ -2297,11 +2457,12 @@ mod tests {
             for r in &old {
                 live.apply(&record_of(&format!(r#"{{"o":"remove","p":{u},"i":{r}}}"#)));
             }
+            // (Rows unlike those taken out, each step's class its own: rows the same are found again, not made.)
             for k in 0..5 {
                 let (li, text) = (next, next + 1);
                 next += 2;
                 live.apply(&record_of(&format!(
-                    r#"{{"o":"insert","p":{u},"b":null,"n":{{"i":{li},"t":"li","a":{{"class":"r{k}"}},"c":[{{"i":{text},"x":"row {step}.{k}"}}]}}}}"#
+                    r#"{{"o":"insert","p":{u},"b":null,"n":{{"i":{li},"t":"li","a":{{"class":"r{k} s{step}"}},"c":[{{"i":{text},"x":"row {step}.{k}"}}]}}}}"#
                 )));
                 rows.push(li);
             }

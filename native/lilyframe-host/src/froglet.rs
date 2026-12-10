@@ -886,6 +886,8 @@ pub struct FrogletWorld {
     next_node: i32,
     /// The DOM's changes not yet taken (`__lily_mutations`): JSON records, comma-separated.
     records: String,
+    /// Time spent writing the subtrees of `insert` records, for `LF_TRACE_LIVE`.
+    pub(crate) writing: std::time::Duration,
     timers: Vec<Timer>,
     /// What waits for the next pump (`focus`, `reveal`, `scroll`).
     later: Vec<Later>,
@@ -985,6 +987,7 @@ impl FrogletWorld {
             handlers: HashMap::new(),
             next_node: 1 << 24,
             records: String::new(),
+            writing: std::time::Duration::ZERO,
             timers: Vec::new(),
             later: Vec::new(),
             clock: (0.0, Instant::now()),
@@ -1276,7 +1279,9 @@ impl FrogletWorld {
     fn insert_nodes(&mut self, parent: i32, before: Option<i32>, nodes: &[Frag]) {
         for f in nodes {
             let mut node = String::new();
+            let at = std::time::Instant::now();
             self.make(f, parent, before, &mut node);
+            self.writing += at.elapsed();
             let b = before.map(|b| format!(",\"b\":{b}")).unwrap_or_default();
             self.record(&format!("{{\"o\":\"insert\",\"p\":{parent}{b},\"n\":{node}}}"));
         }
@@ -2105,6 +2110,10 @@ impl JsWorld for FrogletWorld {
             "__lily_event" => self.event(arg),
             "__lily_mutations" => {
                 let records = std::mem::take(&mut self.records);
+                let writing = std::mem::take(&mut self.writing);
+                if records.len() > 4096 && std::env::var_os("LF_TRACE_LIVE").is_some() {
+                    eprintln!("trace: live: {} bytes of records, the inserted subtrees written in {:.2} ms", records.len(), writing.as_secs_f64() * 1000.0);
+                }
                 Ok(format!("[{records}]"))
             }
             "__lily_next" => Ok(self.next()),
