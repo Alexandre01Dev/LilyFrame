@@ -1,0 +1,46 @@
+// std.ui's Style on a page: what MOSS generates (functions answering a Style), a record of style functions as
+// lily.app's host is given its Views, addStyle, removeStyle, className and a Style chosen by an if. LilyFrame's host
+// runs the same case natively (frog build --lib; FLETC1501 before: the C backend had no representation for 'Style').
+include std.dom;
+include std.ui;
+
+fun card(raised: Bool): Style {
+    var classes = "card";
+    if (raised) { classes = classes + " raised"; }
+    return Style(classes);
+}
+
+fun badge(): Style { return Style("badge  dim "); }
+
+record Views { style: fun(String, Bool): Style }
+
+fun styleOf(name: String, flag: Bool): Style {
+    if (name == "card") { return card(flag); }
+    return badge();
+}
+
+fun byId(id: String): Element {
+    const found = document.getElementById(id);
+    if (found != null) { return found; }
+    return document.createElement("div");
+}
+
+fun paint(views: Views, flag: Bool) {
+    const box = byId("box");
+    const tag = byId("tag");
+    box.className = className(views.style("card", flag));
+    addStyle(tag, views.style("badge", flag));
+    if (flag) {
+        removeStyle(tag, badge());
+        addStyle(tag, if (box.classList.contains("raised")) card(true) else card(false));
+    }
+    console.log(box.className + " | " + tag.className);
+}
+
+export fun start() {
+    const views = Views(style: styleOf);
+    paint(views, false);
+    onMessage(fun(channel: String, payload: String) {
+        if (channel == "raise") { paint(views, payload == "yes"); }
+    });
+}

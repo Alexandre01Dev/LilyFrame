@@ -1,0 +1,5 @@
+[{"dump": true},
+ {"message": ["raise", "yes"]},
+ {"dump": true},
+ {"message": ["raise", "no"]},
+ {"dump": true}]
