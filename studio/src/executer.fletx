@@ -51,6 +51,10 @@ store {
     /// Les points d'arrêt que le débogueur n'a pas vérifiés ("fichier:ligne"), et pourquoi (même rang).
     nonVerifies: List<String> = []
     raisons: List<String> = []
+    /// La portée de la Console web : "global" (le module d'entrée) ou un écran ou un store de l'app, par son nom de
+    /// fichier (ses champs se lisent count(), pas store.count) ; le lanceur donne la liste après le build --dev.
+    portees: List<String> = ["global"]
+    portee: String = "global"
     debug: Bool = false
     pause: Bool = false
     thread: Int = 1
@@ -333,6 +337,21 @@ fun recevoir(contenu: String) {
             Json poses = ps;
             for (p in poses.items()) {
                 marquerArret(texte(e, "file"), entier(p, "line"), vrai(p, "ok"), texte(p, "message"));
+            }
+        }
+    } else if (quoi == "portees") {
+        Json? l = e.get("liste");
+        if (l != null) {
+            Json liste = l;
+            List<String> v = [];
+            for (p in liste.items()) {
+                v.add(p.text);
+            }
+            if (v.length > 0) {
+                setPortees(v);
+                if (!contientTexte(v, portee())) {
+                    setPortee("global");
+                }
             }
         }
     } else if (quoi == "arret-change") {
@@ -689,8 +708,33 @@ fun evaluer(expr: String) {
     if (e == "") {
         return;
     }
-    ecrire("› " + e, "", "");
-    envoyer("{\"op\":\"eval\",\"expr\":" + json.quote(e) + ",\"pause\":" + (if (pause()) "true" else "false") + "}");
+    String ou = if (pause()) "frog debug" else if (portee() == "global") "web" else "web · " + portee();
+    ecrire("› " + e, "", ou);
+    envoyer("{\"op\":\"eval\",\"expr\":" + json.quote(e) + ",\"portee\":" + json.quote(portee()) + ",\"pause\":" + (if (pause()) "true" else "false") + "}");
+}
+
+fun contientTexte(l: List<String>, x: String): Bool {
+    for (v in l) {
+        if (v == x) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// La portée de la Console : global ou un écran ou un store ; en pause, c'est le cadre arrêté (pas de choix).
+fun selecteurPortee(): Node {
+    if (pause()) {
+        return <span class={x.scope(fixe: true)} id="console-portee" title={rx("scopePauseTip")}>{rx("scopePause")}</span>;
+    }
+    List<Node> v = [];
+    for (p in portees()) {
+        Bool la = p == portee();
+        v.add(<button type="button" class={x.scopeBtn(sel: la)} id={"portee-" + p} aria-pressed={if (la) "true" else "false"}
+            title={if (p == "global") rx("scopeGlobalTip") else rx("scopeModuleTip") + " " + p}
+            onClick={fun(e: Event) { setPortee(p); }}>{p}</button>);
+    }
+    return <span class={x.scope} id="console-portee" role="group" aria-label={rx("scope")}>{v}</span>;
 }
 
 fun champ(id: String): String {
@@ -1142,7 +1186,7 @@ fun consoleOutil(): Node {
     }
     return <div class={s.sec}>
         <div class={x.lg} id="console">{v}</div>
-        <label class={x.cin}><span>›</span>
+        <label class={x.cin}>{selecteurPortee()}<span>›</span>
             <input class={x.cinInput} id="console-saisie" placeholder={if (pause()) rx("consoleHintPause") else rx("consoleHint")} aria-label={rx("tool.console")}
                 onKeyDown={fun(e: Event) { if (e.key == "Enter") { evaluer(champ("console-saisie")); vider("console-saisie"); } }}/>
         </label>

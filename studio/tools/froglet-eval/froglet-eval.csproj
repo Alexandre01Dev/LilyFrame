@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- L'hôte de l'évaluation web du Studio : FletWebEvalSession (Froglet, Docs/froglet/web.md « Dev eval ») derrière
+       des lignes JSON sur stdin/stdout, pour lily-run.mjs. Il se construit contre les DLL d'un frog publié avec MOSS
+       (FrogletBin), le même qui fait le build web de l'app : la page doit compiler ici comme là-bas. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>froglet-eval</AssemblyName>
+    <FrogletBin Condition="'$(FrogletBin)' == ''">H:\lf-build\frog-bin-36a89f1e-moss</FrogletBin>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <!-- Le rechargement à chaud (PrepareReload) : avec un frog qui l'a (Froglet 1f962f20 et après), -p:HotReload=true. -->
+    <DefineConstants Condition="'$(HotReload)' == 'true'">$(DefineConstants);HOT_RELOAD</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Froglet"><HintPath>$(FrogletBin)\Froglet.dll</HintPath></Reference>
+    <Reference Include="Froglet.Js"><HintPath>$(FrogletBin)\Froglet.Js.dll</HintPath></Reference>
+    <Reference Include="Froglet.Moss"><HintPath>$(FrogletBin)\Froglet.Moss.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
