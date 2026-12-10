@@ -7,7 +7,7 @@
 ///
 /// app Demo {
 ///     roles { admin; member }
-///     theme = "#4f6df5";
+///     theme = "#4f6df5";               // or: theme { light = "#2c6248"; dark { base = "#d5be8b"; bg = "#171717"; } }
 ///     locales = ["fr", "en"];
 ///     shell { header Header; sidebar Nav; main Workspace; }
 ///     overlay Settings "/settings" sheet {
@@ -220,9 +220,16 @@ export class AppDecl {
     var file: String = "";
     var imports: List<String> = [];
     var roles: List<String> = [];
-    /// The base colour: "#rrggbb", or "oklch(L C H)" as written.
+    /// The base colour: "#rrggbb", or "oklch(L C H)" as written; the light variant's in a `theme { … }` block.
     var theme: String = "";
     var themeLine: Int = 0;
+    /// The dark variant's base colour, when it has one of its own ("" derives it from `theme`).
+    var themeDark: String = "";
+    /// Tokens a variant writes by hand (`dark { bg = "#171717"; }`): they replace the derived ones.
+    var themeTokens: List<ThemeToken> = [];
+    /// The windows' frame (`window { radius = 24; }`, `palette { … }`): mode "window" or "palette", the value as
+    /// written (a number is in px; a string is MOSS, a gradient included).
+    var themeFrame: List<ThemeToken> = [];
     var locales: List<String> = [];
     var localesLine: Int = 0;
     var shell: List<Slot> = [];
@@ -236,6 +243,25 @@ export class AppDecl {
 // Lexer
 
 /// 1 a name, 2 a string, 3 a number, 4 punctuation, 0 the end.
+/// One colour token of a theme variant, written in the app file: `dark { bg = "#171717"; }`.
+export class ThemeToken {
+    /// "light" or "dark".
+    var mode: String = "";
+    var name: String = "";
+    /// "#rrggbb" or "oklch(L C H)", as written.
+    var value: String = "";
+    var line: Int = 0;
+    var column: Int = 0;
+
+    init(mode: String, name: String, value: String, line: Int, column: Int) {
+        this.mode = mode;
+        this.name = name;
+        this.value = value;
+        this.line = line;
+        this.column = column;
+    }
+}
+
 export class Token {
     var kind: Int = 0;
     var text: String = "";
@@ -441,6 +467,126 @@ export class Parser {
         this.error("LF2502", "expected ${what}, found ${this.describe(token)}", "the app file follows the lily.app syntax",
             "write ${what} here", token);
         return Token(1, "", token.line, token.column);
+    }
+
+    /// A colour: "#rrggbb" or oklch(L C H), as written; "" after reporting anything else.
+    fun colour(): String {
+        Token value = this.next();
+        if (value.kind == 2) {
+            return value.text;
+        }
+        if (value.kind == 1 && value.text == "oklch") {
+            String parts = "";
+            this.expect("(", "after oklch");
+            while (!this.isPunct(")") && this.peek().kind != 0) {
+                parts = parts + (if (parts == "") "" else " ") + this.next().text;
+                if (this.isPunct(",")) {
+                    this.next();
+                }
+            }
+            this.expect(")", "to close oklch");
+            return "oklch(" + parts + ")";
+        }
+        this.error("LF2502", "expected a colour, \"#rrggbb\" or oklch(L C H), found ${this.describe(value)}",
+            "a theme's colours are written in sRGB hex or OKLCH", "write \"#4f6df5\" or oklch(0.6 0.2 265)", value);
+        return "";
+    }
+
+    /// `theme { light = "#…"; dark { base = "#…"; bg = "#…"; } }`, after its `{`: each variant a base colour, or a
+    /// block of a base and tokens written by hand.
+    fun themeVariants(app: AppDecl) {
+        while (!this.isPunct("}") && this.peek().kind != 0) {
+            Token variant = this.peek();
+            if (variant.kind == 1 && (variant.text == "window" || variant.text == "palette")) {
+                this.next();
+                this.themeFrame(app, variant.text);
+                continue;
+            }
+            if (variant.kind != 1 || (variant.text != "light" && variant.text != "dark")) {
+                this.error("LF2502", "expected light or dark in the theme, found ${this.describe(variant)}",
+                    "a theme has a light and a dark variant", "write light = \"#4f6df5\"; or dark { bg = \"#171717\"; }",
+                    variant);
+                this.next();
+                continue;
+            }
+            this.next();
+            if (this.isPunct("=")) {
+                this.next();
+                this.setBase(app, variant.text, this.colour());
+                this.end();
+                continue;
+            }
+            if (!this.expect("{", "or '=' after ${variant.text}")) {
+                this.next();
+                continue;
+            }
+            while (!this.isPunct("}") && this.peek().kind != 0) {
+                Token name = this.peek();
+                if (name.kind != 1) {
+                    this.error("LF2502", "expected a token of the ${variant.text} theme, found ${this.describe(name)}",
+                        "a variant writes its base colour and tokens", "write bg = \"#171717\";", name);
+                    this.next();
+                    continue;
+                }
+                this.next();
+                if (!this.expect("=", "after ${name.text}")) {
+                    continue;
+                }
+                String value = this.colour();
+                if (name.text == "base") {
+                    this.setBase(app, variant.text, value);
+                } else {
+                    app.themeTokens.add(ThemeToken(variant.text, name.text, value, name.line, name.column));
+                }
+                this.end();
+            }
+            this.expect("}", "to close the ${variant.text} theme");
+            this.end();
+        }
+        this.expect("}", "to close the theme");
+        this.end();
+    }
+
+    /// `window { radius = 24; background = "radial-gradient(…)"; blur = 6; title = 18; }`, or `palette { radius;
+    /// background }`, after its name.
+    fun themeFrame(app: AppDecl, part: String) {
+        List<String> keys = if (part == "window") ["radius", "dialogRadius", "background", "blur", "title"] else ["radius", "background"];
+        if (!this.expect("{", "after ${part}")) {
+            return;
+        }
+        while (!this.isPunct("}") && this.peek().kind != 0) {
+            Token name = this.peek();
+            if (name.kind != 1 || !keys.contains(name.text)) {
+                this.error("LF2502", "expected one of ${keys.join(", ")} in the ${part} frame, found ${this.describe(name)}",
+                    "the theme sets a window's radius, background, scrim blur and title size",
+                    "write radius = 24;", name);
+                this.next();
+                continue;
+            }
+            this.next();
+            if (!this.expect("=", "after ${name.text}")) {
+                continue;
+            }
+            Token value = this.next();
+            if (value.kind == 3 || value.kind == 2 || value.kind == 1) {
+                app.themeFrame.add(ThemeToken(part, name.text, value.text, name.line, name.column));
+            } else {
+                this.error("LF2502", "expected a number of px or a MOSS value in quotes, found ${this.describe(value)}",
+                    "a frame value is a length or a background", "write ${name.text} = 24; or background = \"surface2\";",
+                    value);
+            }
+            this.end();
+        }
+        this.expect("}", "to close the ${part} frame");
+        this.end();
+    }
+
+    fun setBase(app: AppDecl, mode: String, value: String) {
+        if (mode == "light") {
+            app.theme = value;
+        } else {
+            app.themeDark = value;
+        }
     }
 
     /// An optional `;`.
@@ -749,26 +895,14 @@ export class Parser {
             } else if (this.isWord("theme")) {
                 this.next();
                 app.themeLine = word.line;
-                this.expect("=", "after theme");
-                Token value = this.next();
-                if (value.kind == 2) {
-                    app.theme = value.text;
-                } else if (value.kind == 1 && value.text == "oklch") {
-                    String parts = "";
-                    this.expect("(", "after oklch");
-                    while (!this.isPunct(")") && this.peek().kind != 0) {
-                        parts = parts + (if (parts == "") "" else " ") + this.next().text;
-                        if (this.isPunct(",")) {
-                            this.next();
-                        }
-                    }
-                    this.expect(")", "to close oklch");
-                    app.theme = "oklch(" + parts + ")";
+                if (this.isPunct("{")) {
+                    this.next();
+                    this.themeVariants(app);
                 } else {
-                    this.error("LF2502", "expected the theme's base colour, \"#rrggbb\" or oklch(L C H)",
-                        "the palette is derived from one base colour", "write theme = \"#4f6df5\";", value);
+                    this.expect("=", "after theme");
+                    app.theme = this.colour();
+                    this.end();
                 }
-                this.end();
             } else if (this.isWord("locales")) {
                 this.next();
                 app.localesLine = word.line;
@@ -826,14 +960,28 @@ export class Parser {
     }
 }
 
-/// "NotificationSettings" -> "notification-settings": a section's default address segment.
+fun upper(c: Int): Bool {
+    return c >= 65 && c <= 90;
+}
+
+fun lowerOrDigit(c: Int): Bool {
+    return c >= 97 && c <= 122 || c >= 48 && c <= 57;
+}
+
+/// "NotificationSettings" -> "notification-settings": a section's default address segment. An acronym stays one
+/// word: "LoisUX" -> "lois-ux", "HTTPServeur" -> "http-serveur".
 export fun slugOf(name: String): String {
     List<UInt8> bytes = toUtf8(name);
     List<UInt8> out = [];
     for (i in 0..bytes.length) {
         Int c = bytes[i];
-        if (c >= 65 && c <= 90) {
-            if (i > 0) {
+        if (upper(c)) {
+            // A word starts after a lower case letter or a digit, or at the last capital of an acronym that a
+            // lower case letter follows.
+            Bool afterWord = i > 0 && lowerOrDigit(bytes[i - 1]);
+            Bool endsAcronym = i > 0 && upper(bytes[i - 1]) && i + 1 < bytes.length && lowerOrDigit(bytes[i + 1]) &&
+                !(bytes[i + 1] >= 48 && bytes[i + 1] <= 57);
+            if (afterWord || endsAcronym) {
                 UInt8 byte = 45;
                 out.add(byte);
             }

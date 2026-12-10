@@ -102,7 +102,8 @@ public static class MossDiagnostics
     public static readonly MossDiagnosticDescriptor UnknownFunction = Error("LF1111",
         "unknown function",
         "Values contain no logic. The only functions are the colour functions rgb/rgba/hsl/hsla and the CSS value " +
-        "forms linear-gradient, cubic-bezier, steps, and the transform and filter functions.");
+        "forms linear-gradient, radial-gradient, conic-gradient, color-mix, cubic-bezier, steps, and the transform " +
+        "and filter functions.");
 
     public static readonly MossDiagnosticDescriptor UnknownBreakpoint = Error("LF1112",
         "unknown breakpoint",

@@ -15,7 +15,7 @@
 /// (`SettingsBilling`), of a dialog or a drawer `<Overlay>Content`, of a part of the shell the one the app file
 /// names; a missing one is a compile error in view.fletx, which names it.
 
-import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Param, Slot, titleOf, sectionTitleOf, hasSections};
+import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Param, Slot, ThemeToken, titleOf, sectionTitleOf, hasSections};
 import lily.app.color.{Palette, Swatch, Oklch, Rgb};
 import lily.app.strings.{literal};
 import lily.app.hoststyle.{hostStyles};
@@ -126,11 +126,12 @@ fun fieldsOf(overlay: OverlayDecl): String {
 /// model.fletx.
 export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String, module: String, plugins: List<PluginDecl>): String {
     String out = header(from);
-    out = out + "include std.dom;\n";
+    // Under its name: the model's send(module, message) is not std.dom's send(channel, payload).
+    out = out + "include std.dom as dom;\n";
     out = out + "import lily.app.access.{Access, Rule, access, nobody, role, check, allOf, anyOf, not, everyone};\n";
-    out = out + "import lily.app.overlays.{Stack, OverlayDef, SectionDef, OverlayKind, newStack, overlay, section, declare,\n    openWindow, askWindow};\n";
+    out = out + "import lily.app.overlays.{Stack, OverlayDef, SectionDef, OverlayKind, newStack, overlay, section, declare,\n    openWindow, askWindow, AppError};\n";
     out = out + "include lily.app.overlays as stacks;\ninclude lily.app.host as host;\n";
-    out = out + "import lily.app.bridge.{PluginInfo, ModuleMessage};\ninclude lily.app.bridge as bridge;\n";
+    out = out + "import lily.app.bridge.{PluginInfo, ModuleMessage, HostMessage, Hub, newHub};\ninclude lily.app.bridge as bridge;\n";
     for (line in predicateImports) {
         out = out + line + "\n";
     }
@@ -204,28 +205,40 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
                 out = out + "        " + name + "." + s + " => " + literal(s) + (if (i < overlay.sections.length - 1) ",\n" else "\n");
             }
             out = out + "    };\n}\n";
+            out = out + "\n/// Opens ${name} at a section on a stack, without a page: what open() does, for a test in the VM.\n" +
+                "export fun openOn(s: Stack, target: " + name + ", focus: String = \"\"): AppError {\n" +
+                "    return openWindow(s, " + literal(name) + ", " + lowered(name) + "Name(target), focus);\n}\n";
             out = out + "\n/// Opens ${name} at a section (or brings it back on top there).\nexport fun open(target: " + name + "): Bool {\n" +
-                "    return host.opened(stack, openWindow(stack, " + literal(name) + ", " + lowered(name) + "Name(target), host.focusedId()));\n}\n";
+                "    return host.opened(stack, openOn(stack, target, host.focusedId()));\n}\n";
         } else if (overlay.kind == "dialog") {
             String message = if (overlay.params.length > 0 && overlay.params[0].type == "String") "target." + overlay.params[0].name else "\"\"";
             String result = overlay.result;
             if (result == "Bool" || result == "String") {
                 String convert = if (result == "Bool") "value == \"true\"" else "value";
+                out = out + "\n/// Opens the dialog ${name} on a stack, without a page: what open() does, for a test in the VM.\n" +
+                    "export fun openOn(s: Stack, target: " + name + ", then: fun(" + result + "): Void, focus: String = \"\"): AppError {\n" +
+                    "    pending" + name + "[0] = target;\n" +
+                    "    return askWindow(s, " + literal(name) + ", " + message + ", focus, fun(value: String): Void {\n" +
+                    "        then(" + convert + ");\n    });\n}\n";
                 out = out + "\n/// Opens the dialog ${name}; `then` receives its answer (" + (if (result == "Bool") "false" else "\"\"") + " when it is dismissed).\n" +
                     "export fun open(target: " + name + ", then: fun(" + result + "): Void): Bool {\n" +
-                    "    pending" + name + "[0] = target;\n" +
-                    "    return host.opened(stack, askWindow(stack, " + literal(name) + ", " + message + ", host.focusedId(), fun(value: String): Void {\n" +
-                    "        then(" + convert + ");\n    }));\n}\n";
+                    "    return host.opened(stack, openOn(stack, target, then, host.focusedId()));\n}\n";
                 String toText = if (result == "Bool") "if (value) \"true\" else \"false\"" else "value";
                 out = out + "\n/// Closes ${name} with its answer.\nexport fun answer" + name + "(value: " + result + ") {\n    host.close(stack, " + toText + ");\n}\n";
             } else {
-                out = out + "\nexport fun open(target: " + name + "): Bool {\n    pending" + name + "[0] = target;\n" +
-                    "    return host.opened(stack, openWindow(stack, " + literal(name) + ", \"\", host.focusedId()));\n}\n";
+                out = out + "\n/// Opens ${name} on a stack, without a page: what open() does, for a test in the VM.\n" +
+                    "export fun openOn(s: Stack, target: " + name + ", focus: String = \"\"): AppError {\n    pending" + name + "[0] = target;\n" +
+                    "    return openWindow(s, " + literal(name) + ", \"\", focus);\n}\n";
+                out = out + "\nexport fun open(target: " + name + "): Bool {\n" +
+                    "    return host.opened(stack, openOn(stack, target, host.focusedId()));\n}\n";
             }
             out = out + "\n/// What ${name} was opened with, for its content.\nexport fun " + lowered(name) + "(): " + name + " {\n    return pending" + name + "[0];\n}\n";
         } else {
+            out = out + "\n/// Opens ${name} on a stack, without a page: what open() does, for a test in the VM.\n" +
+                "export fun openOn(s: Stack, target: " + name + ", focus: String = \"\"): AppError {\n" +
+                "    return openWindow(s, " + literal(name) + ", \"\", focus);\n}\n";
             out = out + "\nexport fun open(target: " + name + "): Bool {\n" +
-                "    return host.opened(stack, openWindow(stack, " + literal(name) + ", \"\", host.focusedId()));\n}\n";
+                "    return host.opened(stack, openOn(stack, target, host.focusedId()));\n}\n";
         }
     }
     out = out + "\n/// Closes the window on top.\nexport fun close() {\n    host.close(stack, \"\");\n}\n";
@@ -245,6 +258,19 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
     out = out + "\n/// A module's message to the host: RequestOverlay opens the window through the stack (its rule decides).\n" +
         "export fun request(from: PluginInfo, message: ModuleMessage): Bool {\n" +
         "    return host.opened(stack, bridge.request(stack, from, message, host.focusedId()));\n}\n";
+    out = out + "\nvar hub: Hub = newHub();\n" +
+        "\n/// The host to one module (its id): how many modules received it, 0 for an id the app does not carry.\n" +
+        "export fun send(module: String, message: HostMessage): Int {\n" +
+        "    return bridge.deliver(hub, plugins(), module, message);\n}\n" +
+        "\n/// The host to every module the app carries: how many received it.\n" +
+        "export fun broadcast(message: HostMessage): Int {\n" +
+        "    return bridge.deliver(hub, plugins(), \"\", message);\n}\n" +
+        "\n/// A module hears what the host sends it and what it broadcasts.\n" +
+        "export fun listen(module: String, receive: fun(HostMessage): Void) {\n" +
+        "    bridge.listen(hub, module, receive);\n}\n" +
+        "\n/// The last message the host sent, and to whom, for its log: \"theme → demo.graphe\".\n" +
+        "export fun lastSent(): String {\n" +
+        "    return hub.last[0];\n}\n";
     return out;
 }
 
@@ -361,7 +387,33 @@ export fun emitView(app: AppDecl, viewImports: List<String>, from: String, modul
 }
 
 /// theme.moss: the palettes as tokens, light then dark, then the host's styles.
-export fun emitTheme(palettes: List<Palette>, base: String, from: String): String {
+/// A frame value of the app file, or its default: a number is in px, anything else is MOSS as written.
+fun frameValue(frame: List<ThemeToken>, part: String, name: String, fallback: String): String {
+    for (token in frame) {
+        if (token.mode == part && token.name == name) {
+            Bool number = token.value.length > 0 && "0123456789".contains(token.value.substring(0, 1));
+            return if (number) token.value + "px" else token.value;
+        }
+    }
+    return fallback;
+}
+
+/// The windows' frame as tokens. Each reads a custom property first (`--lily-window-radius`…): the host's styles
+/// sit in a layer above the app's own sheet, which can still set the property, on :root or inline.
+fun frameTokens(frame: List<ThemeToken>): String {
+    String radius = frameValue(frame, "window", "radius", "14px");
+    String out = "    windowRadius: var(lily-window-radius, " + radius + ")\n";
+    out = out + "    dialogRadius: var(lily-dialog-radius, " + frameValue(frame, "window", "dialogRadius",
+        if (frameValue(frame, "window", "radius", "") == "") "12px" else radius) + ")\n";
+    out = out + "    windowBackground: var(lily-window-background, " + frameValue(frame, "window", "background", "var(lf-surface)") + ")\n";
+    out = out + "    scrimBlur: var(lily-scrim-blur, " + frameValue(frame, "window", "blur", "0px") + ")\n";
+    out = out + "    windowTitleSize: var(lily-window-title-size, " + frameValue(frame, "window", "title", "16px") + ")\n";
+    out = out + "    paletteRadius: var(lily-palette-radius, " + frameValue(frame, "palette", "radius", "12px") + ")\n";
+    out = out + "    paletteBackground: var(lily-palette-background, " + frameValue(frame, "palette", "background", "var(lf-surface)") + ")\n";
+    return out;
+}
+
+export fun emitTheme(palettes: List<Palette>, base: String, from: String, frame: List<ThemeToken>): String {
     String out = header(from).replace("// Generated", "// Generated") + "// The palette is derived from ${base} in OKLCH (lily.app.color); every text pair reaches WCAG AA.\n\n";
     for (palette in palettes) {
         out = out + (if (palette.mode == "light") "tokens {\n" else "tokens @dark {\n");
@@ -370,6 +422,7 @@ export fun emitTheme(palettes: List<Palette>, base: String, from: String): Strin
         }
         if (palette.mode == "light") {
             out = out + "    ui: system-ui, \"Segoe UI\", sans-serif\n    mono: \"Cascadia Mono\", Consolas, Menlo, monospace\n";
+            out = out + frameTokens(frame);
         }
         out = out + "}\n\n";
     }
