@@ -206,6 +206,14 @@ impl Host for CpuHost {
         }
     }
 
+    fn svg_motion_time(&mut self, time: f64) {
+        self.images.set_motion_time(time);
+    }
+
+    fn svg_moving(&self) -> bool {
+        self.images.moving()
+    }
+
     fn has_image(&self, key: &str) -> bool {
         self.images.has(key)
     }
@@ -2241,6 +2249,9 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
     }
 }
+
+#[cfg(test)]
+mod kassina_effects;
 
 #[cfg(test)]
 mod tests {

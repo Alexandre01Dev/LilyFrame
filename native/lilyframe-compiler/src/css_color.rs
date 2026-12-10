@@ -19,3 +19,9 @@ pub const LIMITS: Limits = Limits { colors: MAX_COLOR_DEPTH, math: crate::values
 pub fn try_parse(value: &str, named: Named) -> Option<Rgb> {
     lilyframe_css_color::try_parse(value, named, LIMITS)
 }
+
+/// `value` (lower case) as straight 0xRRGGBBAA, within the compiler's bounds; None for what is not a colour, or for
+/// currentcolor (which takes the element's: lilyframe-host's svg_motion.rs has the svg's already written in).
+pub fn color(value: &str) -> Option<u32> {
+    lilyframe_css_color::try_color(value, LIMITS).flatten()
+}

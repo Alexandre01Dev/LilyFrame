@@ -289,6 +289,12 @@ pub struct ImageStore {
     held: HashMap<u32, (usize, u64)>,
     /// How long a decode is waited for (`decode::MAX_TIME`; a test sets less).
     pub decode_time: std::time::Duration,
+    /// The moment the inline svgs' CSS animations are drawn at (`svg_motion`, ms; `set_motion_time`), the moment each
+    /// texture of an animated svg was drawn at, by its key, and the last of the host's frames that drew one of them
+    /// still running (`moving`).
+    motion_time: f64,
+    moments: HashMap<String, (f64, bool)>,
+    moved_in: Option<u64>,
 }
 
 /// A texture of a raster image: its key among the uploaded ones, its pixels in the page's budget, when it was last
@@ -381,6 +387,9 @@ impl ImageStore {
             dropped: Vec::new(),
             held: HashMap::new(),
             decode_time: crate::decode::MAX_TIME,
+            motion_time: 0.0,
+            moments: HashMap::new(),
+            moved_in: None,
         }
     }
 
@@ -513,6 +522,16 @@ impl ImageStore {
     /// keeps every texture an image is drawn at until the page goes (none is let go: always safe, but N2's bound gone).
     pub fn begin_frame(&mut self) {
         self.frame += 1;
+    }
+
+    /// The moment the inline svgs' CSS animations are drawn at from now on (ms after the page's started).
+    pub fn set_motion_time(&mut self, time: f64) {
+        self.motion_time = time;
+    }
+
+    /// Whether an svg drawn in this frame has animations still running: the host draws the window again.
+    pub fn moving(&self) -> bool {
+        self.moved_in == Some(self.frame)
     }
 
     /// The folder of the site the page is compiled from (`open_site`'s): its raster images are read from it (trust's
@@ -927,9 +946,43 @@ impl ImageStore {
             None => key.to_owned(),
         };
         let cache_key = format!("{upload_key}{suffix}");
-        if let Some(t) = self.uploaded.get(&cache_key) {
-            return Some(*t);
+        // An inline svg with CSS animations (`svg_motion`, its key in `moments`): drawn at this frame's moment, its
+        // texture of an earlier moment let go (never one drawn in this frame: one moment a frame).
+        let moment = self.moments.get(&cache_key).copied();
+        if let Some(t) = self.uploaded.get(&cache_key).copied() {
+            match moment {
+                None => return Some(t),
+                Some((at, running)) if at == self.motion_time => {
+                    if running {
+                        self.moved_in = Some(self.frame);
+                    }
+                    return Some(t);
+                }
+                Some((_, running)) => {
+                    if self.held.get(&t.texture).is_some_and(|h| h.1 == self.frame) {
+                        if running {
+                            self.moved_in = Some(self.frame);
+                        }
+                        return Some(t);
+                    }
+                    self.uploaded.remove(&cache_key);
+                    if t.texture != 0 {
+                        self.uncount(t.texture);
+                        self.dropped.push(t.texture);
+                    }
+                }
+            }
         }
+        let text = if moment.is_some() || crate::svg_motion::is_moving(&text) {
+            let (now, running) = crate::svg_motion::at(&text, self.motion_time);
+            if running {
+                self.moved_in = Some(self.frame);
+            }
+            self.moments.insert(cache_key.clone(), (self.motion_time, running));
+            Rc::from(now.as_str())
+        } else {
+            text
+        };
         // One with no view box nor size takes its user units from the box it fills; one whose overflow is visible covers
         // the area of them its key names, past that box.
         let mut rgba = match svg_area(key).1 {
