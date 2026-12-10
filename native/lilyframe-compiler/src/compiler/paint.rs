@@ -879,10 +879,10 @@ impl Compilation {
                 }
             }
             "border-shape" => {
-                // CSS Borders 4 §7: one basic shape (its box keyword, if any, read as its default half-border-box) is the
-                // element's outline: its background fills it, its border strokes its path and what it holds is clipped
-                // to it (`clip_path::BorderShape`). Drawn as a layer through the shape, a stacking context as a
-                // clip-path's (the spec makes none). Two shapes (the border filled between them) are reported.
+                // CSS Borders 4 §7: one basic shape is the element's outline (its background fills it, its border strokes
+                // its path); two are an outer and an inner one, the border filled between them. What it holds is clipped
+                // to the outer shape (`clip_path::BorderShape`). Drawn as a layer through the shape, a stacking context
+                // as a clip-path's (the spec makes none).
                 use crate::computed::context::CLIP_PATH;
                 if inherit {
                     c.border_shape = parent.border_shape.clone();
@@ -891,13 +891,25 @@ impl Compilation {
                 } else {
                     let at = c.clone();
                     let resolved = resolve_math(&crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at)));
+                    use crate::clip_path::{shape_box, BorderShape, ClipPath};
                     let shapes = crate::clip_path::split_shapes(&resolved);
                     c.border_shape = match shapes.as_slice() {
-                        [one] => crate::clip_path::ClipPath::parse(one, None).map(std::rc::Rc::new),
+                        [(one, b)] => ClipPath::parse(one, None).map(|shape| BorderShape {
+                            shape,
+                            boxes: [b.unwrap_or(shape_box::HALF_BORDER), shape_box::PADDING],
+                            ..Default::default()
+                        }),
+                        [(outer, a), (inner, b)] => ClipPath::parse(outer, None).zip(ClipPath::parse(inner, None)).map(|(shape, inner)| BorderShape {
+                            shape,
+                            inner: Some(inner),
+                            boxes: [a.unwrap_or(shape_box::BORDER), b.unwrap_or(shape_box::PADDING)],
+                            ..Default::default()
+                        }),
                         _ => None,
-                    };
+                    }
+                    .map(std::rc::Rc::new);
                     if c.border_shape.is_none() {
-                        not_drawn.insert(if shapes.len() == 2 { "border-shape: two shapes".to_string() } else { property.to_string() });
+                        not_drawn.insert(property.to_string());
                     }
                 }
                 if c.border_shape.is_some() {

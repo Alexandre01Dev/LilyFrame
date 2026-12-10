@@ -33,35 +33,152 @@ pub const PATH: u8 = 5;
 /// reader that predates it (a host of before 2026-12-10) skips the kind and draws the box unclipped.
 pub const ROUND_POLYGON: u8 = 6;
 
-/// An element's border-shape (CSS Borders 4 §7) with a single shape, what is drawn: the shape, in its half-border-box
-/// (the border box inset by half the border's width, the shape's default box), filled by the background and stroked
-/// along its path by the border, `width` wide (centred on it: it reaches the border box) in `rgba`. The content and
-/// background are clipped to the shape and its stroke. The border's width and colour are its first side's that has a
-/// style (CSS Borders 4 §7.6: block-start, inline-start, block-end, inline-end; horizontal, left to right here).
-#[derive(Clone, Debug, PartialEq)]
+/// A border-shape's reference box (CSS Borders 4 §7.3), what its percentages are of and its origin.
+pub mod shape_box {
+    /// The border box inset by half of each side's border: a single shape's default.
+    pub const HALF_BORDER: u8 = 0;
+    /// The border box: the outer shape's default when there are two.
+    pub const BORDER: u8 = 1;
+    /// The padding box: the inner shape's default when there are two.
+    pub const PADDING: u8 = 2;
+    /// The content box (read as the padding box here: the padding is not known to the drawing).
+    pub const CONTENT: u8 = 3;
+
+    /// A box keyword's code; None for another word.
+    pub fn of(word: &str) -> Option<u8> {
+        match word {
+            "half-border-box" => Some(HALF_BORDER),
+            "border-box" | "margin-box" | "stroke-box" | "view-box" => Some(BORDER),
+            "padding-box" | "fill-box" => Some(PADDING),
+            "content-box" => Some(CONTENT),
+            _ => None,
+        }
+    }
+}
+
+/// An element's border-shape (CSS Borders 4 §7), what is drawn. With one shape (stroke mode), the shape in its box (by
+/// default its half-border-box, the border box inset by half of each border), filled by the background and stroked
+/// along its path by the border, `width` wide (centred on it) in `rgba`. With two (fill mode), the outer shape (by
+/// default in the border box) filled by the background, and the area between it and the inner shape (by default in
+/// the padding box) filled by the border's colour. The content and the background are drawn through the outer shape
+/// and its stroke. The border's width and colour are its first side's that has a style (§7.6: block-start,
+/// inline-start, block-end, inline-end; horizontal, left to right here).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BorderShape {
+    /// The shape, or the outer one.
     pub shape: ClipPath,
+    /// The inner shape, in fill mode.
+    pub inner: Option<ClipPath>,
+    /// Each shape's box (`shape_box`): the shape's, the inner one's.
+    pub boxes: [u8; 2],
+    /// The border's widths, top, right, bottom, left: where the boxes are.
+    pub borders: [f64; 4],
     pub width: f64,
     pub rgba: u32,
 }
 
+impl Default for ClipPath {
+    fn default() -> ClipPath {
+        ClipPath { kind: 0, even_odd: false, values: Vec::new(), path: None }
+    }
+}
+
 impl BorderShape {
-    /// The shape in a `width` × `height` border box as an SVG image, white: filled and stroked (`stroke` false: the
-    /// coverage its element is drawn through), or only stroked (`stroke` true: its border, tinted when drawn). Its view
-    /// as `ClipPath::svg`'s.
-    pub fn svg(&self, width: f64, height: f64, view: Option<(f64, f64, f64, f64)>, stroke: bool) -> String {
-        let half = self.width.max(0.0) / 2.0;
-        let paint = if self.width <= 0.0 {
-            if stroke { return empty_svg(width, height, view) } else { "fill=\"#fff\"".to_string() }
-        } else if stroke {
-            format!("fill=\"none\" stroke=\"#fff\" stroke-width=\"{}\" stroke-linejoin=\"miter\"", f(self.width))
-        } else {
-            format!("fill=\"#fff\" stroke=\"#fff\" stroke-width=\"{}\" stroke-linejoin=\"miter\"", f(self.width))
+    /// A shape in `boxed` (`shape_box`) of a `width` × `height` border box: its origin and size.
+    pub fn box_of(&self, boxed: u8, width: f64, height: f64) -> (f64, f64, f64, f64) {
+        let [t, r, b, l] = self.borders.map(|v| v.max(0.0));
+        let (t, r, b, l) = match boxed {
+            shape_box::BORDER => (0.0, 0.0, 0.0, 0.0),
+            shape_box::PADDING | shape_box::CONTENT => (t, r, b, l),
+            _ => (t / 2.0, r / 2.0, b / 2.0, l / 2.0),
         };
+        (l, t, (width - l - r).max(0.0), (height - t - b).max(0.0))
+    }
+
+    /// `shape` in its box `boxed`, painted with `paint`, appended to `s`.
+    fn push_in_box(&self, s: &mut String, shape: &ClipPath, boxed: u8, width: f64, height: f64, paint: &str) {
+        let (x, y, w, h) = self.box_of(boxed, width, height);
+        s.push_str(&format!("<g transform=\"translate({} {})\">", f(x), f(y)));
+        shape.push_body(s, w, h, paint);
+        s.push_str("</g>");
+    }
+
+    /// The shape in a `width` × `height` border box as an SVG image, white: what its element is drawn through (`stroke`
+    /// false: the outer shape filled, and stroked in stroke mode), or its border (`stroke` true: the stroke, or the
+    /// area between the two shapes; tinted when drawn). Its view as `ClipPath::svg`'s.
+    pub fn svg(&self, width: f64, height: f64, view: Option<(f64, f64, f64, f64)>, stroke: bool) -> String {
         let mut s = svg_open(width, height, view);
-        s.push_str(&format!("<g transform=\"translate({} {})\">", f(half), f(half)));
-        self.shape.push_body(&mut s, (width - 2.0 * half).max(0.0), (height - 2.0 * half).max(0.0), &paint);
-        s.push_str("</g></svg>");
+        let line = |fill: &str| format!("fill=\"{fill}\" stroke=\"#fff\" stroke-width=\"{}\" stroke-linejoin=\"miter\"", f(self.width));
+        match (&self.inner, stroke) {
+            (Some(inner), true) => {
+                // The outer shape, without the inner one: through a mask, the shapes being any basic shapes.
+                s.push_str("<defs><mask id=\"lf-border-shape\" maskUnits=\"userSpaceOnUse\" x=\"-1\" y=\"-1\" ");
+                s.push_str(&format!("width=\"{}\" height=\"{}\"><rect x=\"-1\" y=\"-1\" width=\"{}\" height=\"{}\" fill=\"#fff\"/>", f(width + 2.0), f(height + 2.0), f(width + 2.0), f(height + 2.0)));
+                self.push_in_box(&mut s, inner, self.boxes[1], width, height, "fill=\"#000\"");
+                s.push_str("</mask></defs><g mask=\"url(#lf-border-shape)\">");
+                self.push_in_box(&mut s, &self.shape, self.boxes[0], width, height, "fill=\"#fff\"");
+                s.push_str("</g>");
+            }
+            (Some(_), false) => self.push_in_box(&mut s, &self.shape, self.boxes[0], width, height, "fill=\"#fff\""),
+            (None, _) if self.width <= 0.0 => {
+                if !stroke {
+                    self.push_in_box(&mut s, &self.shape, self.boxes[0], width, height, "fill=\"#fff\"");
+                }
+            }
+            (None, true) => self.push_in_box(&mut s, &self.shape, self.boxes[0], width, height, &line("none")),
+            (None, false) => self.push_in_box(&mut s, &self.shape, self.boxes[0], width, height, &line("#fff")),
+        }
+        s.push_str("</svg>");
+        s
+    }
+
+    /// One box-shadow (offset `x`, `y`, `blur`, `spread`) cast by the shape (CSS Borders 4 §7.5.2), white, in a picture
+    /// of the border box grown by `margin` on each side (`width` and `height` the border box's): an outer shadow the
+    /// outer path's area (its stroke too in stroke mode) grown by the spread, moved and blurred; an inset one what lies
+    /// outside the path shrunk by the spread, moved and blurred (drawn through the shape). A negative spread is read as
+    /// 0 for an outer shadow.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shadow_svg(&self, width: f64, height: f64, margin: f64, view: Option<(f64, f64, f64, f64)>, x: f64, y: f64, blur: f64, spread: f64, inset: bool) -> String {
+        let mut s = svg_open(width + 2.0 * margin, height + 2.0 * margin, view);
+        let deviation = blur.max(0.0) / 2.0;
+        if deviation > 0.0 {
+            s.push_str(&format!(
+                "<defs><filter id=\"lf-shadow-blur\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\"><feGaussianBlur stdDeviation=\"{}\"/></filter></defs>",
+                f(deviation)
+            ));
+        }
+        let stroke_width = if self.inner.is_none() { self.width.max(0.0) } else { 0.0 };
+        let filter = if deviation > 0.0 { " filter=\"url(#lf-shadow-blur)\"" } else { "" };
+        if !inset {
+            // The shape's area grown by the spread: filled, and stroked by twice it (and by the border's stroke).
+            let grow = stroke_width + 2.0 * spread.max(0.0);
+            let paint = if grow > 0.0 {
+                format!("fill=\"#fff\" stroke=\"#fff\" stroke-width=\"{}\" stroke-linejoin=\"round\"", f(grow))
+            } else {
+                "fill=\"#fff\"".to_string()
+            };
+            s.push_str(&format!("<g{filter}><g transform=\"translate({} {})\">", f(margin + x), f(margin + y)));
+            self.push_in_box(&mut s, &self.shape, self.boxes[0], width, height, &paint);
+            s.push_str("</g></g>");
+        } else {
+            // Everything but the shape shrunk by the spread: a mask, white around, the shape black, its edge white again.
+            let (w2, h2) = (width + 2.0 * margin, height + 2.0 * margin);
+            s.push_str(&format!(
+                "<defs><mask id=\"lf-inset\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\"><rect width=\"{w}\" height=\"{h}\" fill=\"#fff\"/><g transform=\"translate({} {})\">",
+                f(margin + x),
+                f(margin + y),
+                w = f(w2),
+                h = f(h2)
+            ));
+            let paint = if spread > 0.0 {
+                format!("fill=\"#000\" stroke=\"#fff\" stroke-width=\"{}\" stroke-linejoin=\"round\"", f(2.0 * spread))
+            } else {
+                "fill=\"#000\"".to_string()
+            };
+            self.push_in_box(&mut s, &self.shape, self.boxes[0], width, height, &paint);
+            s.push_str(&format!("</g></mask></defs><g{filter}><rect width=\"{}\" height=\"{}\" fill=\"#fff\" mask=\"url(#lf-inset)\"/></g>", f(w2), f(h2)));
+        }
+        s.push_str("</svg>");
         s
     }
 }
@@ -78,25 +195,25 @@ fn svg_open(width: f64, height: f64, view: Option<(f64, f64, f64, f64)>) -> Stri
     )
 }
 
-fn empty_svg(width: f64, height: f64, view: Option<(f64, f64, f64, f64)>) -> String {
-    let mut s = svg_open(width, height, view);
-    s.push_str("</svg>");
-    s
-}
-
-/// A border-shape value's basic shapes (`[<basic-shape> <geometry-box>?]{1,2}`): its functions, its box keywords left
-/// out; none for a value that is not one (a keyword other than a box's).
-pub fn split_shapes(value: &str) -> Vec<&str> {
-    const BOXES: [&str; 8] = ["half-border-box", "border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"];
-    let mut shapes = Vec::new();
+/// A border-shape value's basic shapes (`[<basic-shape> <geometry-box>?]{1,2}`), each with its box keyword's code
+/// (`shape_box::of`) when it has one, before or after it; none for a value that is not one.
+pub fn split_shapes(value: &str) -> Vec<(&str, Option<u8>)> {
+    let mut shapes: Vec<(&str, Option<u8>)> = Vec::new();
+    let mut pending: Option<u8> = None;
     for token in tokens(value) {
         if token.contains('(') {
-            shapes.push(token);
-        } else if !BOXES.contains(&token) {
+            shapes.push((token, pending.take()));
+        } else if let Some(code) = shape_box::of(token) {
+            match shapes.last_mut() {
+                Some(last) if last.1.is_none() && pending.is_none() => last.1 = Some(code),
+                _ if pending.is_none() => pending = Some(code),
+                _ => return Vec::new(),
+            }
+        } else {
             return Vec::new();
         }
     }
-    shapes
+    if pending.is_some() { Vec::new() } else { shapes }
 }
 
 /// A polygon's `points` with each vertex rounded by a circle of radius `radius` (CSS Shapes 1 §3.1: centred on the

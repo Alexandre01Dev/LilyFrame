@@ -133,8 +133,10 @@ pub mod prop {
     /// A box that scrolls: the bars its style gives it (scrollbar-width, scrollbar-color, ::-webkit-scrollbar; see the
     /// node's `scrollbar`), skipped by older readers (the platform's bars drawn). 52 is RADII_Y_PERCENT.
     pub const SCROLLBAR: u16 = 53;
-    /// An element's border-shape of one shape (`clip_path::BorderShape`): its stroke's width (f32) and colour (RGBA,
-    /// u32), then the shape as CLIP_PATH lays one out. Skipped by older readers (drawn as a box).
+    /// An element's border-shape (`clip_path::BorderShape`): its border's width (f32) and colour (RGBA, u32), its two
+    /// shapes' boxes (two bytes), its four border widths (f32, top first), a byte (1: an inner shape follows, as a u32
+    /// length and the shape as CLIP_PATH lays one out), then the shape as CLIP_PATH lays one out. Skipped by older
+    /// readers (drawn as a box).
     pub const BORDER_SHAPE: u16 = 59;
 }
 
@@ -397,6 +399,18 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         add(prop::BORDER_SHAPE, &|b| {
             b.f32(shape.width as f32);
             b.u32(shape.rgba);
+            b.u8(shape.boxes[0]);
+            b.u8(shape.boxes[1]);
+            for w in shape.borders {
+                b.f32(w as f32);
+            }
+            b.u8(shape.inner.is_some() as u8);
+            if let Some(inner) = &shape.inner {
+                let mut body = Writer::default();
+                write_clip_path(&mut body, inner);
+                b.u32(body.bytes.len() as u32);
+                b.bytes.extend_from_slice(&body.bytes);
+            }
             write_clip_path(b, &shape.shape);
         });
     }

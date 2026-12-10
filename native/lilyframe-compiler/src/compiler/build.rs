@@ -2705,7 +2705,7 @@ const MAC_TEXT_AREA_SCROLLBAR: f64 = 16.0;
 /// (top, left, bottom, right: CSS Borders 4 §7.6's block-start, inline-start, block-end, inline-end in horizontal-tb,
 /// left to right), in the colour the core would draw its border in. Its border radii are ignored (§7.5.1): set to 0.
 pub(crate) fn border_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate::clip_path::BorderShape>> {
-    let shape = c.border_shape.as_deref()?.clone();
+    let mut shape = c.border_shape.as_deref()?.clone();
     let b = node.style.border;
     let width = [(c.styled_top, b.top), (c.styled_left, b.left), (c.styled_bottom, b.bottom), (c.styled_right, b.right)]
         .into_iter()
@@ -2715,5 +2715,6 @@ pub(crate) fn border_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate
     node.style.radii_y = Default::default();
     node.radii_percent = Default::default();
     node.radii_y_percent = Default::default();
-    Some(Box::new(crate::clip_path::BorderShape { shape, width, rgba: node.style.border_rgba }))
+    (shape.width, shape.rgba, shape.borders) = (width, node.style.border_rgba, [b.top, b.right, b.bottom, b.left]);
+    Some(Box::new(shape))
 }

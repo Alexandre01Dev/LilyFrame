@@ -55,6 +55,12 @@ the shape and its stroke, and the shape's stroke, in its half-border-box, in pla
 `View::paint_border_shape`). Not done: two shapes (the border filled between them), a box keyword other than
 half-border-box, shape(), the C# compiler's copy. Tests: `tests/modern_css.rs`, `values::tests`.
 
+Then: two shapes (the border filled between the outer and the inner one, through an SVG mask), each shape's box keyword
+(half-border-box, border-box, padding-box; content-box read as padding-box), box-shadow cast by the shape, outer under
+it and inset inside it (`BorderShape::shadow_svg`, `View::paint_shape_shadows`; a negative outer spread read as 0), and
+FrogLight's CPU renderer composing mask layers (`cpu.rs` `draw_in`). BORDER_SHAPE's body now carries the boxes, the four
+border widths and the inner shape.
+
 ## Written: a state's cursor on the texts under its element, Rust only (no ABI change)
 
 A text leaf carries its element's cursor (`build.rs`), and the host asks the core for the cursor at the pointer, which

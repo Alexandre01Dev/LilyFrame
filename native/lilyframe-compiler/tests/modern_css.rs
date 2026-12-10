@@ -1,6 +1,6 @@
 //! Modern CSS (2026-12-10): custom properties that refer to each other, cycles among them, CSS Values 4's math functions
 //! in declarations, and border-shape (CSS Borders 4 §7) with a rounded polygon (CSS Shapes 1 §3.1), as a page sets them.
-use lilyframe_compiler::clip_path::{rounded_polygon_path, BorderShape, ClipLength, ClipPath, POLYGON, ROUND_POLYGON};
+use lilyframe_compiler::clip_path::{rounded_polygon_path, shape_box, split_shapes, BorderShape, ClipLength, ClipPath, POLYGON, ROUND_POLYGON};
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::Node;
 use lilyframe_compiler::ui::*;
@@ -92,7 +92,7 @@ fn the_card_s_border_shape_is_a_rounded_polygon_stroked_by_its_border() {
 }
 
 #[test]
-fn border_shape_none_two_shapes_and_what_does_not_parse_draw_a_box() {
+fn border_shape_none_and_what_does_not_parse_draw_a_box() {
     let p = page(
         "#none { border-shape: none } \
          #two { border: 4px solid red; border-shape: polygon(0 0, 100% 0, 50% 100%) polygon(10% 5%, 90% 5%, 50% 90%) } \
@@ -101,7 +101,7 @@ fn border_shape_none_two_shapes_and_what_does_not_parse_draw_a_box() {
         "<div id=none></div><div id=two></div><div id=bad></div><div id=box></div>",
     );
     assert!(node(&p, "none").border_shape.is_none());
-    assert!(node(&p, "two").border_shape.is_none());
+    assert!(node(&p, "two").border_shape.is_some());
     assert!(node(&p, "bad").border_shape.is_none());
     assert!(node(&p, "box").border_shape.is_some());
 }
@@ -131,6 +131,34 @@ fn each_vertex_s_rounding_is_clamped_to_half_its_shorter_side() {
     let d = rounded_polygon_path(&[(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (100.0, 50.0), (100.0, 100.0), (0.0, 100.0)], 4.0);
     assert!(d.contains("A4,4 0 0 0 54,50"), "{d}");
     // No radius: the polygon as it is.
-    let shape = BorderShape { shape: ClipPath::parse("polygon(round 0px, 0 0, 10px 0, 0 10px)", None).unwrap(), width: 0.0, rgba: 0 };
+    let shape = BorderShape { shape: ClipPath::parse("polygon(round 0px, 0 0, 10px 0, 0 10px)", None).unwrap(), ..Default::default() };
     assert!(shape.svg(10.0, 10.0, None, true).ends_with("</svg>"));
+}
+
+#[test]
+fn two_shapes_fill_the_border_between_them_in_their_boxes() {
+    let p = page(
+        "#diamond { width: 100px; height: 80px; border: 10px solid crimson;             border-shape: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%) polygon(50% 10%, 90% 50%, 50% 90%, 10% 50%) }          #boxed { border: 4px solid; border-shape: content-box circle(50%) border-box inset(10%) }",
+        "<div id=diamond></div><div id=boxed></div>",
+    );
+    let d = node(&p, "diamond").border_shape.as_deref().expect("two shapes");
+    assert!(d.inner.is_some());
+    assert_eq!(d.boxes, [shape_box::BORDER, shape_box::PADDING]);
+    assert_eq!(d.borders, [10.0, 10.0, 10.0, 10.0]);
+    assert_eq!(d.box_of(d.boxes[1], 120.0, 100.0), (10.0, 10.0, 100.0, 80.0));
+    let svg = d.svg(120.0, 100.0, None, true);
+    assert!(svg.contains("<mask id=\"lf-border-shape\"") && svg.contains("fill=\"#000\""), "{svg}");
+    let b = node(&p, "boxed").border_shape.as_deref().expect("boxed");
+    assert_eq!(b.boxes, [shape_box::CONTENT, shape_box::BORDER]);
+    assert_eq!(split_shapes("circle(1px) circle(2px) circle(3px)").len(), 3);
+    assert!(split_shapes("circle(1px) bogus").is_empty());
+}
+
+#[test]
+fn a_border_shape_s_shadow_is_its_shape_moved_grown_and_blurred() {
+    let shape = BorderShape { shape: ClipPath::parse("polygon(0 0, 100% 0, 0 100%)", None).unwrap(), width: 2.0, borders: [2.0; 4], ..Default::default() };
+    let outer = shape.shadow_svg(100.0, 50.0, 20.0, None, 4.0, 6.0, 8.0, 3.0, false);
+    assert!(outer.contains("stdDeviation=\"4\"") && outer.contains("translate(24 26)") && outer.contains("stroke-width=\"8\""), "{outer}");
+    let inset = shape.shadow_svg(100.0, 50.0, 20.0, None, 0.0, 0.0, 0.0, 2.0, true);
+    assert!(inset.contains("mask=\"url(#lf-inset)\"") && !inset.contains("feGaussianBlur"), "{inset}");
 }

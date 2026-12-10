@@ -893,20 +893,7 @@ impl Node {
                 let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
                 self.clip_path = Some(Box::new(ClipPath { kind, even_odd, values, path }));
             }
-            prop::BORDER_SHAPE => {
-                use lilyframe_compiler::clip_path::{BorderShape, ClipLength, ClipPath, PATH};
-                let (width, rgba) = (f64::from(r.f32()?), r.u32()?);
-                let (kind, even_odd, count) = (r.u8()?, r.u8()? == 1, r.u16()? as usize);
-                let mut values = Vec::with_capacity(count);
-                for _ in 0..count {
-                    values.push(ClipLength::new(f64::from(r.f32()?), f64::from(r.f32()?)));
-                }
-                let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(12 + 8 * count..).unwrap_or(&[])).into_owned());
-                if !width.is_finite() {
-                    return None;
-                }
-                self.border_shape = Some(Box::new(BorderShape { shape: ClipPath { kind, even_odd, values, path }, width, rgba }));
-            }
+            prop::BORDER_SHAPE => self.border_shape = Some(Box::new(border_shape_of(bytes)?)),
             prop::BACKDROP => {
                 let opacity = f64::from(r.f32()?);
                 let filter = filter_steps(&mut r)?;
@@ -2055,7 +2042,8 @@ mod border_shape_record_tests {
     #[test]
     fn a_border_shape_record_reads_as_written_and_makes_a_layer() {
         let values = vec![ClipLength::new(16.0, 0.0), ClipLength::new(0.0, 0.0), ClipLength::new(22.5, 0.0), ClipLength::new(0.0, 100.0), ClipLength::new(0.0, 0.0), ClipLength::new(0.0, 100.0), ClipLength::new(0.0, 100.0)];
-        let shape = BorderShape { shape: ClipPath { kind: ROUND_POLYGON, even_odd: false, values, path: None }, width: 2.0, rgba: 0x3B5B_DBFF };
+        let inner = ClipPath { kind: ROUND_POLYGON, even_odd: true, values: values.clone(), path: None };
+        let shape = BorderShape { shape: ClipPath { kind: ROUND_POLYGON, even_odd: false, values, path: None }, inner: Some(inner), boxes: [1, 2], borders: [2.0, 3.0, 4.0, 5.0], width: 2.0, rgba: 0x3B5B_DBFF };
         let mut tree = Tree::default();
         let mut node = CompiledNode::new(UiStyle::initial());
         node.border_shape = Some(Box::new(shape.clone()));
@@ -2267,4 +2255,40 @@ mod animation_record_tests {
         let (animations, opacity) = super::animations(&old, 12).or_else(|| super::animations(&old, 11)).or_else(|| super::animations(&old, 10)).expect("format 10 reads");
         assert_eq!((animations, opacity), (vec![a], None));
     }
+}
+
+/// A clip-path's body (CLIP_PATH's layout: kind, fill rule, lengths, a path's data to the end of `bytes`).
+fn clip_body(bytes: &[u8]) -> Option<lilyframe_compiler::clip_path::ClipPath> {
+    use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH};
+    let f32_at = |at: usize| bytes.get(at..at + 4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (kind, even_odd) = (*bytes.first()?, *bytes.get(1)? == 1);
+    let count = u16::from_le_bytes([*bytes.get(2)?, *bytes.get(3)?]) as usize;
+    let mut values = Vec::with_capacity(count.min(4096));
+    for k in 0..count {
+        let at = 4 + 8 * k;
+        values.push(ClipLength::new(f64::from(f32_at(at)?), f64::from(f32_at(at + 4)?)));
+    }
+    let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
+    Some(ClipPath { kind, even_odd, values, path })
+}
+
+/// BORDER_SHAPE's body (`lilyframe_compiler::record::prop::BORDER_SHAPE`).
+fn border_shape_of(bytes: &[u8]) -> Option<lilyframe_compiler::clip_path::BorderShape> {
+    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let f32_at = |at: usize| u32_at(at).map(f32::from_bits);
+    let (width, rgba) = (f64::from(f32_at(0)?), u32_at(4)?);
+    let boxes = [*bytes.get(8)?, *bytes.get(9)?];
+    let borders = [f64::from(f32_at(10)?), f64::from(f32_at(14)?), f64::from(f32_at(18)?), f64::from(f32_at(22)?)];
+    if !width.is_finite() || borders.iter().any(|b| !b.is_finite()) || boxes.iter().any(|&b| b > 3) {
+        return None;
+    }
+    let (inner, outer_at) = if *bytes.get(26)? == 1 {
+        let length = u32_at(27)? as usize;
+        let end = 31usize.checked_add(length)?;
+        (Some(clip_body(bytes.get(31..end)?)?), end)
+    } else {
+        (None, 27)
+    };
+    let shape = clip_body(bytes.get(outer_at..)?)?;
+    Some(lilyframe_compiler::clip_path::BorderShape { shape, inner, boxes, borders, width, rgba })
 }

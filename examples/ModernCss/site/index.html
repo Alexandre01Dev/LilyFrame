@@ -58,6 +58,13 @@
     left: calc(var(--c) + 1px - var(--check) / 2); top: calc(var(--c) + 1px - var(--check) / 2);
     font-size: 15px; font-weight: 700; line-height: var(--check); text-align: center; }
   .dark { background: #161b26; padding: 24px; margin: -32px -32px 32px -32px; }
+  /* Deux formes : la bordure remplit l'espace entre elles ; ombre qui suit la forme. */
+  .shapes2 { display: flex; gap: 40px; margin-top: 32px; align-items: center; }
+  .diamond { width: 110px; height: 110px; background: #fff3bf; border: 12px solid #e03131;
+    border-shape: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%) polygon(50% 12%, 88% 50%, 50% 88%, 12% 50%); }
+  .shadowed { width: 180px; height: 90px; background: #fff; border: 2px solid #1c7ed6; --r: 14px;
+    border-shape: polygon(round var(--r), 0 0, 70% 0, 100% 50%, 70% 100%, 0 100%);
+    box-shadow: 6px 8px 14px 2px rgba(28, 126, 214, .45), inset 0 0 0 4px #d0ebff; }
 </style>
 </head>
 <body>
@@ -77,5 +84,6 @@
     <div class="bar b4"></div><div class="bar b5"></div><div class="bar b6"></div>
   </div>
   <div class="star"></div>
+  <div class="shapes2"><div class="diamond"></div><div class="shadowed"></div></div>
 </body>
 </html>

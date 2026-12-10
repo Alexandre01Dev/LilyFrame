@@ -3188,8 +3188,10 @@ impl View {
                         layers += 2;
                         layer_pushes.push(2);
                     } else if let (Some(shape), Some(clip_box)) = (border_shape, laid) {
-                        // A border-shape: the box, and all it holds, seen only through the shape and its stroke (its
-                        // background fills the shape, its content is cut by it; CSS Borders 4 §7.5.3), as a clip-path.
+                        // A border-shape: its outer shadows cast by the shape, under it (CSS Borders 4 §7.5.2); then the
+                        // box, and all it holds, seen only through the shape and its stroke (its background fills the
+                        // shape, its content is cut by it; §7.5.3), as a clip-path.
+                        self.paint_shape_shadows(host, list, faded, &shape, clip_box, scale, false);
                         list.push_mask_layer();
                         self.paint_border_shape(host, list, &shape, clip_box, scale, false);
                         list.begin_masked_content();
@@ -3587,6 +3589,29 @@ impl View {
         self.paint_shape(host, list, b, scale, tint, &|w, h, view| shape.svg(w, h, Some(view), stroke));
     }
 
+    /// A border-shape's box-shadows (`inset` or outer ones) for its border box `b`: each one an SVG picture of the shape
+    /// moved, grown or shrunk and blurred (`BorderShape::shadow_svg`), in the shadow's colour, the first on top.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_shape_shadows(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, shape: &lilyframe_compiler::clip_path::BorderShape, b: Rect, scale: f32, inset: bool) {
+        let Some(shadows) = self.page.nodes[n].shadows.clone() else { return };
+        for sh in shadows.iter().rev().filter(|s| s.inset == inset) {
+            let rgba = sh.rgba.unwrap_or(0x0000_00FF);
+            if rgba & 0xFF == 0 {
+                continue;
+            }
+            let m = (sh.blur.max(0.0) + sh.spread.max(0.0) + sh.x.abs().max(sh.y.abs()) + 1.0).ceil();
+            if !m.is_finite() || m > 2048.0 {
+                continue;
+            }
+            let mf = m as f32;
+            let grown = Rect::new(b.x - mf, b.y - mf, b.w + 2.0 * mf, b.h + 2.0 * mf);
+            let (x, y, blur, spread) = (sh.x, sh.y, sh.blur, sh.spread);
+            self.paint_shape(host, list, grown, scale, rgba, &|w, h, view| {
+                shape.shadow_svg(w - 2.0 * m, h - 2.0 * m, m, Some(view), x, y, blur, spread, inset)
+            });
+        }
+    }
+
     /// An SVG image of `b`'s box (`svg`, given the box's size and its view on the window's pixels), white, drawn in `b`
     /// tinted by `tint`: rasterized as `paint_clip_shape` tells.
     fn paint_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, b: Rect, scale: f32, tint: u32, svg: &dyn Fn(f64, f64, (f64, f64, f64, f64)) -> String) {
@@ -3743,6 +3768,7 @@ impl View {
         // when its background colour is not opaque, as Blink decides it (by the colour alone: a white menu whose
         // background stops at its padding keeps the shadow under its translucent border, as Edge 158 shows it).
         if let Some(n) = owner
+            && self.page.nodes[n].border_shape.is_none()
             && let Some(shadows) = self.page.nodes[n].shadows.as_deref()
         {
             let covered = c.rgba != FILL_MARKER && self.doc.fill_rgba(c) & 0xFF == 0xFF;
@@ -3850,7 +3876,15 @@ impl View {
         }
         // Its inset shadows, over its background and images, inside its padding box (its corners the outer radius less
         // its widest top or left border, as the C# host rounds them).
+        // A border-shape's inset shadows: inside its shape (CSS Borders 4 §7.5.2).
         if let Some(n) = owner
+            && self.page.nodes[n].shadows.as_deref().is_some_and(|s| s.iter().any(|s| s.inset))
+            && let Some(shape) = self.page.nodes[n].border_shape.clone()
+        {
+            self.paint_shape_shadows(host, list, n, &shape, rect, scale, true);
+        }
+        if let Some(n) = owner
+            && self.page.nodes[n].border_shape.is_none()
             && let Some(shadows) = self.page.nodes[n].shadows.as_deref()
             && shadows.iter().any(|s| s.inset)
         {
