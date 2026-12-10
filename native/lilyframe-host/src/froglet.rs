@@ -911,7 +911,9 @@ pub struct FrogletWorld {
     channels: Option<crate::froglet_fetch::Channels>,
     stats: Stats,
     /// std.system, when the host granted the page `system` (`grant_system`): what it reads of the machine.
-    system: Option<process::SystemAccess>,
+    system: Option<std::sync::Arc<std::sync::Mutex<process::SystemAccess>>>,
+    /// std.system's verbs asked `later` (read on a thread of the host's, answered at a pump as a message).
+    system_later: process::Later,
     /// std.project, when the host granted the page `project` (`grant_project`): the frog it may run.
     project: Option<project::ProjectAccess>,
 }
@@ -937,12 +939,12 @@ impl FrogletWorld {
     /// memory, read-only (`froglet/process.rs`), and keeps its settings in LilyFrame's data folder, under the library's
     /// name and its site's key. Never granted by default.
     pub fn grant_system(&mut self, library: &str, site: &std::path::Path) {
-        self.system = Some(process::SystemAccess::for_site(library, site));
+        self.system = Some(std::sync::Arc::new(std::sync::Mutex::new(process::SystemAccess::for_site(library, site))));
     }
 
     /// Grants std.system with the access given (a test's settings folder and copy of /proc).
     pub fn grant_system_with(&mut self, access: process::SystemAccess) {
-        self.system = Some(access);
+        self.system = Some(std::sync::Arc::new(std::sync::Mutex::new(access)));
     }
 
     /// Whether std.system was granted.
@@ -997,6 +999,7 @@ impl FrogletWorld {
             channels: None,
             stats: Stats { load: lib.load_time, create, ..Stats::default() },
             system: None,
+            system_later: process::Later::default(),
             project: None,
         }
     }
@@ -1951,6 +1954,16 @@ impl FrogletWorld {
         }
         self.do_later();
         let mut first_error = None;
+        // std.system's answers read on the host's thread (`later`), each a message on the channel std.system listens to.
+        for (ticket, answer) in self.system_later.take() {
+            let payload = match answer {
+                Ok(text) => format!("{ticket}\n1\n{text}"),
+                Err(why) => format!("{ticket}\n0\n{why}"),
+            };
+            if let Err(e) = self.message(process::LATER_CHANNEL, &payload) {
+                first_error.get_or_insert(e);
+            }
+        }
         // What the fetch transports brought back (their threads woke the host for it), in the order it came.
         let arrivals = self.channels.as_ref().map(crate::froglet_fetch::Channels::take).unwrap_or_default();
         for arrival in arrivals {
@@ -2123,7 +2136,7 @@ impl JsWorld for FrogletWorld {
     /// must run for them even when a timer is the next thing due (the pump is what takes the answers), and a capture
     /// waits for them as it waits for a timer.
     fn pending(&self) -> bool {
-        self.channels.as_ref().is_some_and(|c| c.has_arrivals() || c.in_flight())
+        self.channels.as_ref().is_some_and(|c| c.has_arrivals() || c.in_flight()) || self.system_later.pending()
     }
 }
 

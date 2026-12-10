@@ -1759,8 +1759,16 @@ impl FrogletWorld {
                 // (Reading the machine costs the host far more than a page's step: SYSTEM_CALL_WORK steps a call, and
                 // its answer's length, so that one turn makes a few hundred calls at most.)
                 self.spend(SYSTEM_CALL_WORK)?;
-                let Some(access) = self.system.as_mut() else { unreachable!("std.system was granted just above") };
-                match super::process::operate(access, &t1, &t2) {
+                let Some(access) = self.system.clone() else { unreachable!("std.system was granted just above") };
+                // `later`: the verb (its argument after a line break) read on the host's thread; its ticket answered now,
+                // its answer given at a pump as a message on std.system's channel (process::LATER_CHANNEL).
+                if t1 == "later" {
+                    let (verb, argument) = t2.split_once('\n').unwrap_or((t2.as_str(), ""));
+                    let ticket = self.system_later.ask(access, verb.to_owned(), argument.to_owned());
+                    return Ok(Answer::Text(Some(ticket.to_string())));
+                }
+                let answered = super::process::operate(&mut access.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &t1, &t2);
+                match answered {
                     Ok(text) => {
                         self.spend(text.len() as u64 / 64)?;
                         Answer::Text(Some(text))

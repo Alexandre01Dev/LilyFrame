@@ -56,6 +56,72 @@ pub const MAX_STATS_FILE: usize = 1 << 20;
 /// heaps and FrogLight its windows' frames (Scalpel reads those files). No other is, whatever the page asks.
 pub const ENVIRONMENT: [&str; 2] = ["UNBOUND_ELECTRON_HEAP_STATS", "FROGLIGHT_STATS"];
 
+/// The channel a page's std.system answers come back on when asked `later`: "<ticket>\n<1 or 0>\n<answer or why>".
+pub const LATER_CHANNEL: &str = "std.system";
+
+type LaterAnswers = std::sync::Arc<std::sync::Mutex<Vec<(u64, Result<String, String>)>>>;
+
+/// std.system's verbs read on a thread of the host's (`later`): the page asks and goes on (its first frame is never
+/// held by the machine's reading: Scalpel's list of processes took 0.2 to 0.7 s), the answers wait here for a pump.
+/// One thread, started at the first ask, reads them in the order asked; the access is the page's, behind its lock.
+#[derive(Default)]
+pub struct Later {
+    sender: Option<std::sync::mpsc::Sender<(u64, String, String)>>,
+    answers: LaterAnswers,
+    in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    next: u64,
+}
+
+impl Later {
+    /// Asks `verb` of the machine on the reading thread: its ticket, which its answer will carry.
+    pub fn ask(&mut self, access: std::sync::Arc<std::sync::Mutex<SystemAccess>>, verb: String, argument: String) -> u64 {
+        use std::sync::atomic::Ordering;
+        self.next += 1;
+        let ticket = self.next;
+        if self.sender.is_none() {
+            let (sender, receiver) = std::sync::mpsc::channel::<(u64, String, String)>();
+            let (answers, in_flight) = (self.answers.clone(), self.in_flight.clone());
+            let started = std::thread::Builder::new().name("std.system".into()).spawn(move || {
+                for (ticket, verb, argument) in receiver {
+                    let answer = {
+                        let mut access = access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        operate(&mut access, &verb, &argument)
+                    };
+                    answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((ticket, answer));
+                    in_flight.fetch_sub(1, Ordering::AcqRel);
+                    crate::pty::wake_host_loop();
+                }
+            });
+            if started.is_err() {
+                let answer = Err("std.system: the host could not start its reading thread.".to_owned());
+                self.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((ticket, answer));
+                return ticket;
+            }
+            self.sender = Some(sender);
+        }
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        if let Some(sender) = &self.sender
+            && sender.send((ticket, verb, argument)).is_err()
+        {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            let answer = Err("std.system: the host's reading thread stopped.".to_owned());
+            self.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((ticket, answer));
+        }
+        ticket
+    }
+
+    /// The answers read since the last pump, in the order they were read.
+    pub fn take(&self) -> Vec<(u64, Result<String, String>)> {
+        std::mem::take(&mut *self.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// Whether an answer is being read or waits for a pump.
+    pub fn pending(&self) -> bool {
+        self.in_flight.load(std::sync::atomic::Ordering::Acquire) > 0
+            || !self.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+    }
+}
+
 /// A page granted std.system: where its settings are kept, and the system's state its reads keep (Windows' counters).
 pub struct SystemAccess {
     /// The folder of this application's settings (LilyFrame's data folder, `froglet/<library>`); None: no settings.
@@ -1485,6 +1551,29 @@ mod tests {
         assert!(stats(r"\\?\C:\stats").is_err());
         assert!(stats(r"C:\stats:stream").unwrap_err().contains("this machine's disks"));
         assert_eq!(stats(r"C:\no\such\stats\folder").unwrap(), "{}", "a drive's path");
+    }
+
+    #[test]
+    fn a_read_asked_later_is_answered_on_another_thread_in_the_order_asked() {
+        let site = scratch("later");
+        let access = std::sync::Arc::new(std::sync::Mutex::new(SystemAccess::for_site("later-test", &site)));
+        let mut later = Later::default();
+        assert!(!later.pending());
+        let first = later.ask(access.clone(), "clock".into(), String::new());
+        let second = later.ask(access.clone(), "no-such-verb".into(), String::new());
+        assert_eq!((first, second), (1, 2));
+        let mut answers = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while answers.len() < 2 && std::time::Instant::now() < deadline {
+            answers.extend(later.take());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!later.pending(), "every answer taken");
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0].0, 1);
+        assert!(answers[0].1.as_ref().is_ok_and(|clock| clock.contains("epochMs")), "{:?}", answers[0]);
+        assert_eq!(answers[1].0, 2);
+        assert!(answers[1].1.is_err(), "an unknown verb is refused, as when asked at once");
     }
 
     /// A copy of /proc under a scratch folder, for the readers.
