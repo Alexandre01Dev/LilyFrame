@@ -5,7 +5,8 @@ un utilisateur.
 
 1. Lancer `node serve-studio.mjs`. Il sert `RACINE` (par défaut `H:\lf-build`) sur `127.0.0.2:8766`, une origine que
    `lily-run.mjs` admet.
-2. Lancer `node dfig.js` : il vérifie le Design façon Figma (12 vérifications).
+2. Lancer `node dfig.js`, avec `NODE_PATH` qui mène à playwright-core (ici `H:\lf-build\pw-tools\node_modules`) :
+   il vérifie le Design façon Figma (12 vérifications).
 
 Les captures vont dans `CAPTURES`.
 
