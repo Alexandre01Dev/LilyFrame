@@ -235,7 +235,9 @@ else `console`. FrogLight's `--channel <transport>` (else the variable `FROGLIGH
 
 | Transport | Natively |
 |---|---|
-| `console` (the default), `post`, `ws:<url>`, anything else | the host's default: an unbound-electron app's main process, else the standard output (`froglet: message <channel> <payload>`); a web-only one is said on the standard error |
+| `console` (the default), `ws:<url>`, anything else | the host's default: an unbound-electron app's main process, else the standard output (`froglet: message <channel> <payload>`); a web-only one is said on the standard error |
+| `post` | to the page around the page's iframe, whose `message` hears it on the same channel (the web's `parent.postMessage({froglet:"send",channel,payload})`); the host's default for a page in no iframe |
+| `frame:<id>` | to the page of the page's `<iframe id="<id>">`, whose `message` hears it on the same channel (the web's `contentWindow.postMessage({froglet:"message",channel,payload})`); what that page sends by `post` comes back to this page's `message` |
 | `none` | dropped |
 | `fetch:<url>` | `POST <url>` with `{"channel","payload"}` (JSON); the answer, `{"channel","payload"}` or `[[channel, payload]…]`, goes to the page as messages (`onMessage`, or `message(channel, payload)`), at its next pump |
 
@@ -373,7 +375,13 @@ frog build --target web examples/FrogletPageLogic/site -o site-web
     `vbscript:` or non-raster `data:` address) and refuses a malformed batch whole;
   - it runs the timers with the 4 ms floor;
   - it sends `send` to a channel chosen by the script's `data-channel`: `console` (the default), `none`, `post`
-    (postMessage to the parent or opener), `fetch:<url>` or `ws:<url>`. `message` comes back through the same channel.
+    (postMessage to the parent or opener), `frame:<id>` (postMessage to the page of its iframe of that id),
+    `fetch:<url>` or `ws:<url>`. `message` comes back through the same channel.
+
+Natively, an iframe's page whose logic is Froglet runs it too, in its own world (FrogLight: on the same
+`froglet-native` grant, from its own site's `.lily/froglet`): `post` and `frame:<id>` carry the same messages between
+the two pages as on the web, so a host embeds a Froglet page (Tadpole in Kassina, pond's embed protocol) the same way
+in a browser and in FrogLight.
 - **Structure effects.** The native host has them ([Structure effects](#structure-effects)); the web page runtime
   does not, and refuses a batch holding one. `froglet.effects` is the hook a page can register them through meanwhile.
 - **Platforms.** One code base for every target:
