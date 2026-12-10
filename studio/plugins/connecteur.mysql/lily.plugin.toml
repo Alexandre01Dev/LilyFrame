@@ -1,0 +1,15 @@
+# MySQL, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.mysql"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "MySQL"
+role = "Base de données"
+implements = "froglet.Donnees"
+icon = "logo.svg"
+category = "Données"
+source = "officiel"
+settings = ["hote", "base", "secret:mot-de-passe"]

@@ -1,0 +1,1145 @@
+// Le mode Exécuter : la barre de lancement en haut, une seule carte « hero » quand l'app attend quelque chose de toi
+// (pause sur un point d'arrêt, test en échec), l'aperçu de l'app sur la plateforme choisie au centre, et les outils à
+// droite, un onglet à la fois. Texte de 13 px au moins, cibles de 44 px, tout entre au ressort et s'arrête sous
+// « moins de mouvement ».
+
+@keyframes exIn {
+    from {
+        opacity: 0
+        transform: translateY(-4px)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+@keyframes exPop {
+    from {
+        opacity: 0
+        transform: translateY(-8px) scale(0.98)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+@keyframes exToast {
+    from {
+        opacity: 0
+        transform: translate(-50%, 10px)
+    }
+    to {
+        opacity: 1
+        transform: translate(-50%, 0)
+    }
+}
+
+@keyframes exFade {
+    from { opacity: 0 }
+    to { opacity: 1 }
+}
+
+@keyframes exPulse {
+    0% { shadow: 0 0 0 0 var(ok55) }
+    70% { shadow: 0 0 0 7px rgba(0, 0, 0, 0) }
+    100% { shadow: 0 0 0 7px rgba(0, 0, 0, 0) }
+}
+
+@keyframes exProg {
+    0% {
+        width: 10%
+        margin-left: 0
+    }
+    50% {
+        width: 60%
+        margin-left: 20%
+    }
+    100% {
+        width: 10%
+        margin-left: 90%
+    }
+}
+
+style main {
+    flex: 1
+    min-width: 0
+    min-height: 0
+    overflow: hidden
+    display: flex
+    direction: column
+    gap: 12px
+    color: var(text)
+    font-family: var(font-ui)
+}
+
+style glass {
+    display: flex
+    background: var(surf)
+    border: 1px solid var(bd)
+    radius: 18px
+    shadow: inset 0 1px 0 var(hi), var(shadow)
+    backdrop-filter: var(glass-blur)
+}
+
+style bar {
+    position: relative
+    z-index: 40
+    align: center
+    gap: 12px
+    padding: 10px 12px
+    flex: none
+}
+
+style go {
+    display: flex
+    align: center
+    gap: 9px
+    height: 44px
+    padding: 0 18px
+    radius: 13px
+    border: 0
+    font: inherit
+    font-size: 14.5px
+    font-weight: 600
+    cursor: pointer
+    background: var(acc)
+    color: var(on-acc)
+    transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover { transform: translateY(-1px) }
+    :active { transform: scale(0.97) }
+    @reduced-motion { transition: none }
+    variant stop {
+        background: var(err-s)
+        color: var(err)
+    }
+}
+
+style ctl {
+    display: flex
+    align: center
+    gap: 4px
+    padding: 4px
+    radius: 14px
+    background: var(text6)
+}
+
+style cb {
+    display: flex
+    align: center
+    justify: center
+    width: 44px
+    height: 40px
+    radius: 11px
+    border: 0
+    background: transparent
+    color: var(muted)
+    cursor: pointer
+    transition: background 150ms ease, color 150ms ease
+    :hover {
+        background: var(hover)
+        color: var(text)
+    }
+    variant off {
+        color: var(faint)
+        cursor: default
+    }
+}
+
+style stat {
+    display: flex
+    align: center
+    gap: 8px
+    font-size: 13.5px
+    color: var(muted)
+}
+
+style statDot {
+    width: 9px
+    height: 9px
+    radius: 50%
+    background: var(ok)
+    animation: exPulse 2.4s ease-out infinite
+    @reduced-motion { animation: none }
+    variant pz {
+        background: var(warn)
+        animation: none
+    }
+    variant off {
+        background: var(bd2)
+        animation: none
+    }
+}
+
+style grow {
+    flex: 1
+}
+
+style envb {
+    display: flex
+    align: center
+    gap: 10px
+    height: 44px
+    padding: 0 14px
+    radius: 13px
+    font: inherit
+    font-size: 14px
+    cursor: pointer
+    background: var(elev)
+    border: 1px solid var(bd)
+    color: var(text)
+    :hover { border-color: var(bd2) }
+}
+
+style mlg {
+    width: 24px
+    height: 24px
+    radius: 7px
+    display: flex
+    align: center
+    justify: center
+    flex: none
+    font-size: 10.5px
+    font-weight: 700
+    color: #ffffff
+    variant pg { background: #336791 }
+    variant rd { background: #c8382e }
+    variant re { background: #1d1d1d }
+    variant over { margin-left: -8px }
+}
+
+style envText {
+    display: flex
+    direction: column
+    text-align: left
+}
+
+style envSmall {
+    font-size: 12px
+    color: var(muted)
+}
+
+style pop {
+    position: absolute
+    top: 66px
+    right: 0
+    width: 560px
+    z-index: 30
+    padding: 18px
+    display: flex
+    direction: column
+    gap: 12px
+    radius: 18px
+    background: var(page)
+    border: 1px solid var(bd2)
+    shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.75)
+    animation: exPop 350ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style popHead {
+    display: flex
+    align: center
+    gap: 10px
+}
+
+style popTitle {
+    font-size: 17px
+    font-weight: 650
+    flex: 1
+}
+
+style opt {
+    display: flex
+    align: start
+    gap: 14px
+    padding: 14px 16px
+    radius: 16px
+    border: 1px solid var(bd)
+    background: var(elev)
+    font: inherit
+    color: var(text)
+    text-align: left
+    cursor: pointer
+    transition: border-color 200ms ease
+    :hover { border-color: var(bd2) }
+    variant sel {
+        border-color: var(acc)
+        shadow: inset 0 0 0 1px var(acc)
+    }
+}
+
+style optIcon {
+    color: var(acc)
+    padding-top: 2px
+}
+
+style optText {
+    flex: 1
+    display: flex
+    direction: column
+    gap: 3px
+}
+
+style optTitle {
+    font-size: 15px
+    font-weight: 600
+}
+
+style optSay {
+    font-size: 13.5px
+    color: var(muted)
+    line-height: 1.45
+}
+
+style card {
+    display: flex
+    direction: column
+    padding: 4px 14px
+    radius: 14px
+    background: var(elev)
+    border: 1px solid var(bd)
+}
+
+style svcr {
+    display: flex
+    align: center
+    gap: 10px
+    min-height: 44px
+    font-size: 14px
+    padding: 0 4px
+    border-bottom: 1px solid var(bd)
+    variant last { border-bottom: 0 }
+}
+
+style port {
+    font-family: var(font-mono)
+    font-size: 12px
+    color: var(muted)
+}
+
+style prog {
+    height: 6px
+    radius: 4px
+    background: var(text8)
+    overflow: hidden
+    flex: 1
+    max-width: 120px
+    margin-left: auto
+}
+
+style progBar {
+    display: block
+    height: 100%
+    background: var(acc)
+    radius: 4px
+    animation: exProg 1.4s ease-in-out infinite
+    @reduced-motion { animation: none }
+}
+
+style row {
+    display: flex
+    gap: 8px
+    wrap: wrap
+}
+
+style note {
+    font-size: 13px
+    color: var(muted)
+    line-height: 1.45
+}
+
+style warnNote {
+    display: flex
+    gap: 10px
+    align: start
+    padding: 12px 14px
+    radius: 14px
+    background: var(warn-s)
+    color: var(text)
+    font-size: 13.5px
+    line-height: 1.45
+}
+
+style warnIcon {
+    color: var(warn)
+    flex: none
+}
+
+style field {
+    display: flex
+    align: center
+    gap: 10px
+    height: 44px
+    padding: 0 14px
+    radius: 12px
+    background: var(elev)
+    border: 1px solid var(bd)
+    font-size: 14px
+}
+
+style fieldInput {
+    flex: 1
+    border: 0
+    background: transparent
+    color: var(text)
+    font: inherit
+    font-size: 14px
+    outline: none
+}
+
+// ---- L'aperçu et les outils, côte à côte. ----
+
+style split {
+    flex: 1
+    min-height: 0
+    display: flex
+    gap: 12px
+}
+
+style pile {
+    display: flex
+    direction: column
+}
+
+style ecranApp {
+    display: flex
+    direction: column
+    flex: 1
+    min-height: 0
+    position: relative
+}
+
+style stage {
+    flex: 1
+    min-width: 0
+    min-height: 0
+    position: relative
+    display: flex
+    direction: column
+    align: center
+    justify: center
+    gap: 12px
+    padding-top: 68px
+    padding-bottom: 14px
+    box-sizing: border-box
+    overflow: hidden
+    background: var(dot-grid)
+}
+
+style beh {
+    position: absolute
+    top: 14px
+    left: 16px
+    right: 16px
+    display: flex
+    align: center
+    gap: 8px
+    wrap: wrap
+    font-size: 13px
+    color: var(muted)
+}
+
+style chipA {
+    display: flex
+    align: center
+    gap: 6px
+    height: 28px
+    padding: 0 10px
+    radius: 9px
+    font-size: 13px
+    background: var(acc14)
+    color: var(sel-t)
+}
+
+style dev {
+    flex: 0 1 auto
+    min-height: 0
+    display: flex
+    direction: column
+    position: relative
+    overflow: hidden
+    background: #fbfaf7
+    color: #1d221b
+    font-family: var(font-ui)
+    shadow: 0 30px 70px -30px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(0, 0, 0, 0.25)
+    transition: width 450ms cubic-bezier(0.34, 1.56, 0.64, 1), height 450ms cubic-bezier(0.34, 1.56, 0.64, 1), radius 450ms ease
+    @reduced-motion { transition: none }
+    variant web {
+        width: 700px
+        max-width: calc(100% - 40px)
+        height: 480px
+        radius: 12px
+    }
+    variant mob {
+        width: 280px
+        height: 530px
+        radius: 40px
+        shadow: 0 30px 70px -30px rgba(0, 0, 0, 0.8), 0 0 0 9px #0c0e0b, 0 0 0 10px #2a3027
+    }
+    variant picking { cursor: crosshair }
+}
+
+style chrome {
+    display: flex
+    align: center
+    gap: 6px
+    height: 30px
+    flex: none
+    padding: 0 12px
+    background: #ecebe6
+    border-bottom: 1px solid #dddcd5
+}
+
+style light {
+    width: 9px
+    height: 9px
+    radius: 50%
+    background: #e06b5b
+    variant y { background: #e6b54a }
+    variant g { background: #70b267 }
+}
+
+style url {
+    margin: 0 auto
+    font-family: var(font-mono)
+    font-size: 11px
+    color: #5d6358
+    background: #ffffff
+    padding: 3px 12px
+    radius: 6px
+}
+
+style sbar {
+    position: relative
+    display: flex
+    align: center
+    justify: space-between
+    height: 34px
+    flex: none
+    padding: 0 22px
+    font-size: 12px
+    font-weight: 600
+}
+
+style notch {
+    position: absolute
+    left: 50%
+    top: 9px
+    transform: translateX(-50%)
+    width: 84px
+    height: 22px
+    radius: 12px
+    background: #0c0e0b
+}
+
+style apg {
+    display: flex
+    direction: column
+    gap: 10px
+    padding: 14px 18px
+    font-size: 12.5px
+}
+
+style apgTitle {
+    margin: 0
+    display: flex
+    align: center
+    font-size: 17px
+    font-weight: 650
+}
+
+style kp {
+    display: grid
+    grid: repeat(4, 1fr)
+    gap: 8px
+    variant mob { grid: repeat(2, 1fr) }
+}
+
+style kpi {
+    display: flex
+    direction: column
+    border: 1px solid #e3e2dc
+    radius: 9px
+    padding: 7px 9px
+    font-size: 11px
+    color: #6b7166
+}
+
+style kpiValue {
+    font-size: 16px
+    color: #1d221b
+}
+
+style ex {
+    display: flex
+    align: center
+    justify: center
+    gap: 6px
+    height: 30px
+    padding: 0 12px
+    margin-left: auto
+    radius: 8px
+    border: 0
+    background: #1f3b2b
+    color: #ffffff
+    font: inherit
+    font-size: 12px
+    font-weight: 600
+    cursor: pointer
+    transition: transform 150ms ease
+    :active { transform: scale(0.96) }
+    variant busy { background: #5d7a63 }
+    variant mob {
+        margin-left: 0
+        height: 40px
+        radius: 12px
+    }
+}
+
+style trow {
+    display: flex
+    justify: space-between
+    padding: 7px 2px
+    border-bottom: 1px solid #eeede8
+}
+
+// Ce qu'on peut viser avec « Choisir un élément », et ce qui est choisi.
+style pk {
+    radius: 4px
+    variant sel {
+        outline: 2px solid #e0457b
+        outline-offset: 2px
+    }
+    variant aim {
+        :hover {
+            outline: 2px dashed #e0457b
+            outline-offset: 2px
+        }
+    }
+}
+
+style toast {
+    position: absolute
+    left: 50%
+    bottom: 16px
+    transform: translateX(-50%)
+    background: #1d221b
+    color: #ffffff
+    font-size: 12px
+    padding: 8px 14px
+    radius: 10px
+    white-space: nowrap
+    animation: exToast 400ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style navp {
+    position: absolute
+    bottom: 0
+    left: 0
+    right: 0
+    height: 22px
+    display: flex
+    justify: center
+    align: center
+}
+
+style navBar {
+    width: 96px
+    height: 4px
+    radius: 3px
+    background: #1d221b
+}
+
+style bpov {
+    position: absolute
+    left: 0
+    right: 0
+    top: 0
+    bottom: 0
+    display: flex
+    align: center
+    justify: center
+    background: rgba(10, 12, 9, 0.35)
+    color: #ffffff
+    font-size: 13px
+    font-weight: 600
+    animation: exFade 300ms ease both
+    @reduced-motion { animation: none }
+}
+
+style stopped {
+    flex: 1
+    display: flex
+    direction: column
+    align: center
+    justify: center
+    gap: 8px
+    color: #6b7166
+    font-size: 13px
+}
+
+style stoppedTitle {
+    font-size: 15px
+    font-weight: 600
+    color: #1d221b
+}
+
+style hint {
+    font-size: 13px
+    color: var(muted)
+}
+
+// ---- Les outils. ----
+
+style dt {
+    width: 540px
+    flex: none
+    display: flex
+    direction: column
+    min-height: 0
+}
+
+style dtt {
+    display: flex
+    overflow-x: auto
+    padding: 8px 4px 0
+    border-bottom: 1px solid var(bd)
+    flex: none
+}
+
+style dtTab {
+    position: relative
+    display: flex
+    align: center
+    gap: 6px
+    height: 44px
+    padding: 0 8px
+    border: 0
+    background: transparent
+    font: inherit
+    font-size: 14px
+    font-weight: 500
+    white-space: nowrap
+    color: var(muted)
+    cursor: pointer
+    :hover { color: var(text) }
+    variant sel { color: var(text) }
+}
+
+style dtLine {
+    position: absolute
+    left: 10px
+    right: 10px
+    bottom: -1px
+    height: 3px
+    radius: 3px
+    background: var(acc)
+}
+
+style bd {
+    font-size: 11.5px
+    padding: 1px 7px
+    radius: 7px
+    background: var(text8)
+    variant w {
+        background: var(warn-s)
+        color: var(warn)
+    }
+    variant e {
+        background: var(err-s)
+        color: var(err)
+    }
+}
+
+style dtb {
+    flex: 1
+    min-height: 0
+    overflow: auto
+    padding: 14px 16px
+    display: flex
+    direction: column
+    gap: 12px
+}
+
+style lg {
+    display: flex
+    direction: column
+    font-size: 13.5px
+}
+
+style lgRow {
+    display: flex
+    align: start
+    gap: 10px
+    padding: 9px 4px
+    border-bottom: 1px solid var(bd)
+    line-height: 1.45
+    animation: exIn 350ms ease both
+    @reduced-motion { animation: none }
+}
+
+style lgTime {
+    font-family: var(font-mono)
+    font-size: 12px
+    color: var(muted)
+    flex: none
+    padding-top: 1px
+}
+
+style lgMsg {
+    flex: 1
+    variant w { color: var(warn) }
+    variant e { color: var(err) }
+    variant r { font-family: var(font-mono) }
+}
+
+style lgSrc {
+    margin-left: auto
+    font-family: var(font-mono)
+    font-size: 12px
+    color: var(muted)
+    flex: none
+    border: 0
+    background: transparent
+    text-decoration: underline
+    cursor: pointer
+}
+
+style cin {
+    display: flex
+    align: center
+    gap: 10px
+    height: 44px
+    padding: 0 14px
+    radius: 12px
+    background: var(ed)
+    color: var(ed-t)
+    font-family: var(font-mono)
+    font-size: 13px
+    flex: none
+}
+
+style cinInput {
+    flex: 1
+    border: 0
+    background: transparent
+    color: var(ed-t)
+    font-family: var(font-mono)
+    font-size: 13px
+    outline: none
+}
+
+style lbl {
+    font-size: 12px
+    font-weight: 600
+    letter-spacing: 0.06em
+    text-transform: uppercase
+    color: var(muted)
+}
+
+style bp {
+    display: flex
+    align: center
+    gap: 12px
+    min-height: 48px
+    padding: 0 6px
+    border-bottom: 1px solid var(bd)
+    font-size: 14px
+}
+
+style bpDot {
+    display: flex
+    align: center
+    justify: center
+    width: 44px
+    height: 44px
+    flex: none
+    border: 0
+    padding: 0
+    radius: 12px
+    background: transparent
+    cursor: pointer
+    :hover { background: var(hover) }
+}
+
+style bpMark {
+    width: 18px
+    height: 18px
+    radius: 50%
+    border: 2px solid var(err)
+    box-sizing: border-box
+    transition: background 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    @reduced-motion { transition: none }
+    variant sel { background: var(err) }
+}
+
+style col {
+    flex: 1
+    display: flex
+    direction: column
+}
+
+style small {
+    font-family: var(font-mono)
+    font-size: 12px
+    color: var(muted)
+}
+
+style cond {
+    font-size: 12.5px
+    padding: 4px 10px
+    radius: 9px
+    background: var(text8)
+    color: var(muted)
+}
+
+style vars {
+    display: flex
+    direction: column
+    radius: 14px
+    background: var(ed)
+    color: var(ed-t)
+    padding: 12px 14px
+    font-family: var(font-mono)
+    font-size: 13px
+    line-height: 1.85
+}
+
+style vk { color: var(ed-y) }
+style vs { color: var(ed-s) }
+style vn { color: var(ed-k) }
+
+style info {
+    padding: 16px
+    radius: 14px
+    background: var(elev)
+    border: 1px solid var(bd)
+    font-size: 14px
+    line-height: 1.5
+    color: var(muted)
+}
+
+style nt {
+    display: flex
+    direction: column
+    font-size: 13.5px
+}
+
+style ntRow {
+    display: flex
+    align: center
+    gap: 10px
+    min-height: 44px
+    border-bottom: 1px solid var(bd)
+    animation: exIn 350ms ease both
+    @reduced-motion { animation: none }
+}
+
+style meth {
+    width: 44px
+    font-family: var(font-mono)
+    font-size: 12px
+    font-weight: 600
+    color: var(ok)
+    variant post { color: var(acc) }
+}
+
+style ntUrl {
+    flex: 1
+    font-family: var(font-mono)
+    font-size: 12.5px
+}
+
+style code {
+    font-size: 12.5px
+    padding: 3px 9px
+    radius: 8px
+    background: var(ok-s)
+    color: var(ok)
+    variant e {
+        background: var(err-s)
+        color: var(err)
+    }
+}
+
+style barBox {
+    width: 110px
+    flex: none
+}
+
+style barFill {
+    height: 8px
+    radius: 4px
+    background: var(acc)
+    min-width: 4px
+}
+
+style dur {
+    width: 70px
+    text-align: right
+    font-family: var(font-mono)
+    font-size: 12px
+    color: var(muted)
+}
+
+style tree {
+    display: flex
+    direction: column
+    font-family: var(font-mono)
+    font-size: 13px
+}
+
+style node {
+    min-height: 32px
+    display: flex
+    align: center
+    radius: 6px
+    border: 0
+    background: transparent
+    color: var(text)
+    font: inherit
+    font-family: var(font-mono)
+    font-size: 13px
+    text-align: left
+    cursor: pointer
+    :hover { background: var(hover) }
+    variant sel {
+        background: var(acc16)
+        color: var(sel-t)
+    }
+}
+
+style box {
+    display: flex
+    align: center
+    justify: center
+    padding: 12px
+    border: 1px dashed var(warn)
+    radius: 10px
+    font-size: 12px
+    color: var(muted)
+}
+
+style boxIn {
+    border: 1px dashed var(ok)
+    padding: 10px 16px
+    radius: 8px
+}
+
+style boxCore {
+    background: var(acc20)
+    color: var(text)
+    padding: 6px 14px
+    radius: 6px
+    font-family: var(font-mono)
+}
+
+style metrics {
+    display: flex
+    gap: 10px
+}
+
+style metric {
+    flex: 1
+    display: flex
+    direction: column
+    gap: 2px
+    padding: 12px 14px
+    radius: 14px
+    background: var(elev)
+    border: 1px solid var(bd)
+    font-size: 13px
+    color: var(muted)
+}
+
+style metricValue {
+    font-size: 20px
+    color: var(text)
+    variant w { color: var(warn) }
+}
+
+style tl {
+    position: relative
+    height: 64px
+    radius: 12px
+    background: var(text3)
+    overflow: hidden
+    flex: none
+}
+
+style frame {
+    position: absolute
+    bottom: 8px
+    width: 5px
+    radius: 2px
+    background: var(acc)
+    variant h { background: var(warn) }
+}
+
+style fl {
+    display: flex
+    direction: column
+    gap: 3px
+    font-family: var(font-mono)
+    font-size: 12px
+}
+
+style flBar {
+    height: 24px
+    radius: 6px
+    display: flex
+    align: center
+    padding: 0 8px
+    color: #152010
+    white-space: nowrap
+    overflow: hidden
+    box-sizing: border-box
+    variant a { background: #c3e46a }
+    variant b { background: #e8b86b }
+    variant c { background: #9bd0c4 }
+}
+
+style advice {
+    display: flex
+    gap: 12px
+    align: start
+    padding: 14px
+    radius: 14px
+    background: var(elev)
+    border: 1px solid var(bd)
+    font-size: 14px
+    line-height: 1.5
+}
+
+style advIcon {
+    color: var(acc)
+    flex: none
+}
+
+style tst {
+    display: flex
+    align: center
+    gap: 12px
+    min-height: 52px
+    padding: 0 6px
+    border-bottom: 1px solid var(bd)
+    font-size: 14px
+}
+
+style mark {
+    width: 22px
+    text-align: center
+    font-weight: 700
+    color: var(ok)
+    variant e { color: var(err) }
+}
+
+style testHead {
+    display: flex
+    align: center
+    gap: 10px
+    font-size: 14px
+}

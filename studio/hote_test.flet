@@ -54,6 +54,18 @@ fun hoteOn(hub: Hub, plugins: List<PluginInfo>): Hote {
     return newHote(fun(to: String, m: HostMessage): Int { return deliver(hub, plugins, to, m); });
 }
 
+/// Le plugin d'id donné (les dossiers de plugins/ ne sont pas rangés par rôle : l'ordre de lecture n'est pas une
+/// donnée du test).
+fun byId(plugins: List<PluginInfo>, id: String): PluginInfo {
+    for (p in plugins) {
+        if (p.id == id) {
+            return p;
+        }
+    }
+    panic("no plugin " + id);
+    return plugins[0];
+}
+
 fun modeIds(plugins: List<PluginInfo>): String {
     String out = "";
     for (m in modesOf(plugins)) {
@@ -75,7 +87,7 @@ fun testModesComeFromThePlugins() {
     List<PluginInfo> plugins = load("", diags);
     want("diagnostics", codes(diags), "");
     want("modes", modeIds(plugins),
-        "kassina.spec@kassina,cablage@tadpole,design@lily.design,code@lily.editor,serveur@lily.server");
+        "kassina.spec@kassina,cablage@tadpole,design@lily.design,code@lily.editor,executer@lily.run,serveur@lily.server");
     want("first", activeMode(plugins, ""), "kassina.spec");
     want("kept", activeMode(plugins, "code"), "code");
     want("owner", moduleOf(plugins, "cablage"), "tadpole");
@@ -85,7 +97,7 @@ fun testRemovingAPluginFolderRemovesItsMode() {
     List<Diag> diags = [];
     List<PluginInfo> plugins = load("tadpole", diags);
     want("diagnostics", codes(diags), "");
-    want("modes", modeIds(plugins), "kassina.spec@kassina,design@lily.design,code@lily.editor,serveur@lily.server");
+    want("modes", modeIds(plugins), "kassina.spec@kassina,design@lily.design,code@lily.editor,executer@lily.run,serveur@lily.server");
     // L'onglet Câblage était actif : l'hôte revient au premier mode, sans erreur.
     want("fallback", activeMode(plugins, "cablage"), "kassina.spec");
     Hote h = hoteOn(newHub(), plugins);
@@ -130,10 +142,12 @@ fun testThemeGoesToEveryModule() {
     }
     setTheme(h, true);
     want("theme", h.theme[0], "dark");
-    want("heard", str(heard.length), "5");
-    want("tadpole", heard[4], "tadpole:theme dark");
-    want("count", str(post(h, "", HostMessage.Locale("en"))), "5");
-    want("delivered", str(hub.delivered[0]), "10");
+    // Chaque plugin reçoit le thème, les connecteurs compris (des plugins comme les autres).
+    String n = str(plugins.length);
+    want("heard", str(heard.length), n);
+    want("tadpole", str(joined(heard).contains("tadpole:theme dark")), "true");
+    want("count", str(post(h, "", HostMessage.Locale("en"))), n);
+    want("delivered", str(hub.delivered[0]), str(plugins.length * 2));
     // Un id que l'app ne porte pas ne reçoit rien.
     want("unknown", str(post(h, "inconnu", HostMessage.Locale("fr"))), "0");
 }
@@ -141,10 +155,10 @@ fun testThemeGoesToEveryModule() {
 fun testExtraKeys() {
     List<Diag> diags = [];
     List<PluginInfo> plugins = load("", diags);
-    want("presets", joined(extraList(plugins[1], "contributes.presets")), "atelier|graphite|carte");
-    want("languages", joined(extraList(plugins[2], "contributes.editor.languages")), "flet|fletx|moss");
-    want("connectors", joined(extraList(plugins[3], "contributes.data.connectors")), "fichiers|http");
-    want("absent", str(extraList(plugins[0], "contributes.presets").length), "0");
+    want("presets", joined(extraList(byId(plugins, "lily.design"), "contributes.presets")), "atelier|graphite|carte");
+    want("languages", joined(extraList(byId(plugins, "lily.editor"), "contributes.editor.languages")), "flet|fletx|moss");
+    want("connectors", joined(extraList(byId(plugins, "lily.server"), "contributes.data.connectors")), "fichiers|http");
+    want("absent", str(extraList(byId(plugins, "kassina"), "contributes.presets").length), "0");
 }
 
 fun testDefaultThemeIsNuitAndTheRailListsThePluginModes() {
@@ -157,10 +171,10 @@ fun testDefaultThemeIsNuitAndTheRailListsThePluginModes() {
     List<PluginInfo> plugins = load("", diags);
     want("diagnostics", codes(diags), "");
     want("rail", joined(railEntries(plugins)),
-        "kassina.spec|cablage|design|code|serveur|bibliotheque|modules|parametres");
+        "kassina.spec|cablage|design|code|executer|serveur|bibliotheque|modules|parametres");
     // Retirer le dossier kassina retire son bouton du rail.
     List<PluginInfo> fewer = load("kassina", diags);
-    want("rail without kassina", joined(railEntries(fewer)), "cablage|design|code|serveur|bibliotheque|modules|parametres");
+    want("rail without kassina", joined(railEntries(fewer)), "cablage|design|code|executer|serveur|bibliotheque|modules|parametres");
 }
 
 /// Les plugins, avec `id` passé en module Froglet (runtime "froglet") : un module présent.
@@ -237,6 +251,7 @@ fun testAnAddressOpensAModeAndAQueryForcesTheTheme() {
 fun testTheRailFollowsTheOrderThePluginsDeclare() {
     List<Diag> diags = [];
     List<PluginInfo> plugins = load("", diags);
-    want("rail", joined(railEntries(plugins)), "kassina.spec|cablage|design|code|serveur|bibliotheque|modules|parametres");
-    want("tadpole", str(railOrder(plugins[4])), "20");
+    want("rail", joined(railEntries(plugins)), "kassina.spec|cablage|design|code|executer|serveur|bibliotheque|modules|parametres");
+    want("tadpole", str(railOrder(byId(plugins, "tadpole"))), "20");
+    want("executer", str(railOrder(byId(plugins, "lily.run"))), "45");
 }

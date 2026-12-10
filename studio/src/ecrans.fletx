@@ -26,7 +26,8 @@ import skills.{coteOfPath};
 import bibliotheque.{poserCote, montrerCote};
 import fichiers.{repondre};
 import design.{coteDesign, designCanvas, inspecteurDesign, entrerDesign};
-import serveur.{coteServeur, serveurCanvas, inspecteurServeur, entrerServeur};
+import serveur.{coteServeur, serveurCanvas, inspecteurServeur, entrerServeur, tiroirServeur, ongletServeur};
+import executer.{executerCanvas, entrerExecuter, reglerExecuter, plateformeExecuter, apercuExecuter};
 import panneaux.{CoteCablage, CoteCode, FicheSelection, fichierOuvert, fichierCourant};
 
 store {
@@ -127,6 +128,7 @@ fun brancherModules() {
     brancher("lily.editor", tp.CodeView);
     brancher("lily.design", fun(): Node { return designCanvas(fun() { choisir("cablage"); }); });
     brancher("lily.server", fun(): Node { return serveurCanvas(); });
+    brancher("lily.run", fun(): Node { return executerCanvas(); });
     brancher("kassina", ka.KassinaSpec);
     modele.listen("kassina", fun(message: HostMessage) { ka.fromHost(hostMessageName(message), hostArg(message)); });
     ka.onModuleMessage(fun(name: String, arg: String) {
@@ -196,7 +198,8 @@ fun nuit(): List<String> {
         "glass-shadow", "inset 0 1px 0 var(--hi), 0 24px 60px -28px rgb(0 0 0 / .75)",
         "shadow", "0 24px 60px -28px rgb(0 0 0 / .75)",
         "ok-s", "rgb(140 214 130 / .13)", "warn-s", "rgb(236 195 115 / .13)", "err-s", "rgb(243 160 140 / .13)",
-        "acc-hover", "#cae77c", "success", "#8fb07a", "on-success", "#101310", "stripe-size", "4px"];
+        "acc-hover", "#cae77c", "success", "#8fb07a", "on-success", "#101310", "stripe-size", "4px",
+        "faint", "#6f766a", "ed", "#0d100c", "ed-t", "#e1e8e0", "ed-m", "#8e9a88", "ed-k", "#d7a8e0", "ed-s", "#dcc78a"];
     return v;
 }
 
@@ -212,7 +215,8 @@ fun neutre(): List<String> {
         "glass-shadow", "inset 0 1px 0 var(--hi), 0 24px 60px -30px rgb(30 60 40 / .35)",
         "shadow", "0 24px 60px -30px rgb(30 60 40 / .35)",
         "ok-s", "rgb(47 112 70 / .11)", "warn-s", "rgb(200 140 30 / .14)", "err-s", "rgb(173 63 43 / .10)",
-        "acc-hover", "#244f3a", "success", "#3a6b2f", "on-success", "#fff", "stripe-size", "0px"];
+        "acc-hover", "#244f3a", "success", "#3a6b2f", "on-success", "#fff", "stripe-size", "0px",
+        "faint", "#8a958c", "ed", "#18221c", "ed-t", "#e1e8e0", "ed-m", "#8e9a88", "ed-k", "#d7a8e0", "ed-s", "#dcc78a"];
     return v;
 }
 
@@ -238,6 +242,9 @@ fun derivees(): List<String> {
         "ok14", "color-mix(in srgb, var(--ok) 14%, transparent)",
         "err14", "color-mix(in srgb, var(--err) 14%, transparent)",
         "text3", "color-mix(in srgb, var(--text) 3%, transparent)",
+        "acc13", "color-mix(in srgb, var(--acc) 13%, transparent)",
+        "ok55", "color-mix(in srgb, var(--ok) 60%, transparent)",
+        "acc16", "color-mix(in srgb, var(--acc) 16%, transparent)",
         // L'aperçu du Design : son ombre et un halo lime léger, en Nuit comme en Neutre.
         "preview-shadow", "0 30px 60px -30px rgb(0 0 0 / .55), 0 0 0 1px rgb(0 0 0 / .06), 0 0 46px -16px var(--lime)",
         "bd-dash", "1.5px dashed var(--bd2)",
@@ -337,6 +344,9 @@ fun choisir(id: String) {
         if (id == "serveur") {
             entrerServeur();
         }
+        if (id == "executer") {
+            entrerExecuter();
+        }
         // Le Code ne s'ouvre jamais vide : sans fichier choisi, il montre celui de l'élément en cours.
         if (id == "code" && fichierCourant() == "") {
             setTimeout(fun() { ouvrirFichier("ExportButton.fletx"); }, 0);
@@ -407,6 +417,7 @@ export fun demarrer(hash: String, search: String) {
     brancherModules();
     entrer();
     setDebug(search.contains("debug"));
+    reglerExecuter(search);
     String theme = themeOfQuery(search);
     if (theme == "") {
         palette(true);
@@ -496,6 +507,9 @@ fun chemin(name: String): String {
     }
     if (name == "lily.editor" || name == "code") {
         return "M9 7l-5 5 5 5 M15 7l5 5-5 5";
+    }
+    if (name == "lily.run" || name == "executer") {
+        return "M7 4.5v15l12.5-7.5z";
     }
     if (name == "lily.server" || name == "serveur") {
         return "M4 4h16v6H4z M4 14h16v6H4z M8 7h.01 M8 17h.01";
@@ -740,7 +754,7 @@ fun titre(): Node {
     return <p class={st.title} id="title">
         <span class={st.titleMode}>{t.text("mode." + current)}</span>
         {" "}
-        <span class={st.titlePage}>{t.text("page." + (if (current == "serveur") "Architecture" else page()))}</span>
+        <span class={st.titlePage}>{if (current == "serveur") ongletServeur() else if (current == "executer") "boutique-demo · " + plateformeExecuter() else t.text("page." + page())}</span>
     </p>;
 }
 
@@ -830,7 +844,8 @@ export fun Entete(): Node {
                 <span class={st.searchText}>{t.topSearch()}</span>
                 <span class={st.searchKbd}>Ctrl K</span>
             </button>
-            <button type="button" class={st.btnGlass} id="preview">{iconeB("apercu")}{t.topPreview()}</button>
+            <button type="button" class={st.btnGlass} id="preview" title={t.text("top.previewTip")}
+                onClick={fun(e: Event) { apercuExecuter(); choisir("executer"); }}>{iconeB("apercu")}{t.topPreview()}</button>
             <button type="button" class={st.btnPrimary(state: etatPlein(etatPublication()), act: BtnPrimaryAct.launch)} id="publish"
                 aria-busy={if (etatPublication() == "loading") "true" else "false"}
                 onClick={fun(e: Event) { open(Publier()); }}>
@@ -893,8 +908,22 @@ fun ouvrirFichier(chemin: String) {
 
 /// Le panneau de gauche suit le mode : le Câblage ses calques et ses briques, le Code ses fichiers, le Serveur son
 /// état ; les autres modes, et Plugins, la liste des modules.
+/// Les modes simples n'ouvrent leurs colonnes qu'à la demande : le Serveur n'a pas de colonne de gauche, et sa colonne
+/// de droite n'apparaît que quand un connecteur est choisi.
+fun aGauche(): Bool {
+    String m = modeActif();
+    return m != "serveur" && m != "executer";
+}
+
+fun aDroite(): Bool {
+    if (modeActif() == "serveur") {
+        return tiroirServeur();
+    }
+    return modeActif() != "executer";
+}
+
 export fun Navigation(): Node {
-    return <div class={st.side} id="side" style={normal()}>{cote()}</div>;
+    return <div class={st.side(gone: !aGauche())} id="side" style={normal()}>{cote()}</div>;
 }
 
 /// Ce que le panneau de gauche range pour le mode montré (lu dans l'expression : il suit le mode).
@@ -978,7 +1007,9 @@ fun contenu(): Node {
 }
 
 export fun Espace(): Node {
-    return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1, flush: modeActif() == "design")} style={normal()}>{contenu()}</div>;
+    String m = modeActif();
+    return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1, flush: m == "design" || m == "serveur" || m == "executer",
+        wide: !aGauche(), full: !aDroite(), drawer: m == "serveur" && aDroite())} style={normal()}>{contenu()}</div>;
 }
 
 // ---- L'inspecteur : la sélection de l'hôte. ----
@@ -996,7 +1027,8 @@ fun choixDemo(): List<Node> {
 }
 
 export fun Inspecteur(): Node {
-    return <div class={st.inspector(flush: modeActif() == "design")} style={normal()}>{inspecteurDuMode()}</div>;
+    return <div class={st.inspector(flush: modeActif() == "design", gone: !aDroite(), drawer: modeActif() == "serveur")}
+        style={normal()}>{inspecteurDuMode()}</div>;
 }
 
 /// Le Design a son inspecteur (le calque choisi) ; les autres modes la fiche de la sélection.

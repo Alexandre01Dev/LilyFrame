@@ -1,0 +1,15 @@
+# Redis, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.redis"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "Redis"
+role = "Cache et sessions"
+implements = "froglet.Sessions"
+icon = "logo.svg"
+category = "Cache"
+source = "officiel"
+settings = ["url", "secret:mot-de-passe"]
