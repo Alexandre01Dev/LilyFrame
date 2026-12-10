@@ -1583,6 +1583,41 @@ fn a_site_image_loads_with_its_size_and_draws() {
     }
 }
 
+/// The page with an img that shows (#shown, host id 21: its width and height attributes 100 and 80, laid out 50 x 40 with
+/// a border of 1 and a padding of 4) and one without a box (#none, 22: display none, its width attribute 7).
+const PAGE_WITH_IMGS: &str = r##"{"href":"file:///site/page.html","viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[
+ {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[
+  {"i":21,"t":"img","a":{"id":"shown","width":"100","height":"80"},"c":[]},
+  {"i":22,"t":"img","a":{"id":"none","width":"7"},"c":[]}]}]}]}}"##;
+
+/// An img's width and height as Blink gives them (HTMLImageElement::width): an img not in the document, its image's
+/// natural size once it has one (0 before), its attribute when it has one; an img that shows, its content box as laid out
+/// (its attributes aside); an img without a box, its attribute, else its natural size (0 without an image). Before, an img
+/// without a box gave its box's 0 (a preloaded `new Image()`'s width and height, 0 x 0: a page sizing a picture by them
+/// laid it out 0 high), and one that showed its attributes.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn an_imgs_width_and_height_are_its_natural_size_until_it_shows_then_its_content_box() {
+    let (png, _) = png_4x3();
+    let mut w = World::new();
+    w.host.files.insert("img/a.png".into(), png);
+    w.host.raw_layout.insert("21", "[0,0,50,40,0,0,0,0,0,1,1,1,1,4,4,4,4,48,38,48,38,0,0,-1,0,0]".into());
+    w.host.raw_layout.insert("22", "[]".into());
+    w.call("__lily_load", PAGE_WITH_IMGS);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const before = [new Image().width, new Image().height];
+             const [e, i] = await load('img/a.png'); const loaded = [e, i.width, i.height];
+             i.setAttribute('width', '10'); const attributed = [i.width, i.height];
+             const shown = document.getElementById('shown'), none = document.getElementById('none');
+             return {{ before, loaded, attributed, shown: [shown.width, shown.height], none: [none.width, none.height] }};"
+        ),
+    );
+    assert_eq!(r, r#"{"before":[0,0],"loaded":["load",4,3],"attributed":[10,3],"shown":[40,30],"none":[7,0]}"#);
+}
+
 /// An image's EXIF orientation turns it as Chromium shows it (ImageOrientation, "from-image"): its natural size and its
 /// pixels, a JPEG's Exif APP1 segment and a PNG's eXIf chunk alike; a half transparent pixel reads back as Skia's
 /// premultiplied one gives it ((200, 100, 50, 128) as (199, 100, 50, 128)). (Before: 0 x 0, nothing drawn.)
@@ -1627,6 +1662,69 @@ fn blob_and_data_url_images_draw() {
     );
     let shown = oriented_8_shown(false);
     assert_eq!(r, format!(r#"[["load",2,3,"{shown}"],["load",2,3,"{shown}"]]"#));
+}
+
+/// A Blob's image is given to the host under its blob: URL as the URL is made, for a style that names it (a div's
+/// background: the host draws a CSS image from the bytes it was given only): a raster by its bytes whatever its type
+/// says, an SVG typed image/svg+xml; not a Blob that is no image (a script), nor an SVG's text not typed so. Revoking
+/// the URL takes nothing back. (Before: only an img loading the URL gave the host its bytes, so a background of a
+/// fetched picture's blob: URL stayed blank, as Claude's sign-in challenge's tiles did.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_blob_urls_image_is_given_to_the_host_for_a_style_to_name() {
+    let png = png_oriented_8();
+    let b64 = crate::image::base64(&png);
+    let w = site_with(&[]);
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const b64 = '{b64}';
+             const svgText = '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"/>';
+             const png = URL.createObjectURL(new Blob([bytesOf(b64)], {{ type: 'image/png' }}));
+             const untyped = URL.createObjectURL(new Blob([bytesOf(b64)]));
+             const script = URL.createObjectURL(new Blob(['console.log(1)'], {{ type: 'text/javascript' }}));
+             const svg = URL.createObjectURL(new Blob([svgText], {{ type: 'image/svg+xml' }}));
+             const plain = URL.createObjectURL(new Blob([svgText], {{ type: 'text/plain' }}));
+             document.body.style.backgroundImage = 'url(' + png + ')';
+             URL.revokeObjectURL(png);
+             return [png, untyped, script, svg, plain].join(' ');"
+        ),
+    );
+    let urls: Vec<&str> = r.trim_matches('"').split(' ').collect();
+    assert_eq!(urls.len(), 5, "{r}");
+    assert!(urls.iter().all(|u| u.starts_with("blob:")), "{r}");
+    let kept = |url: &str| w.host.kept_images.get(url).and_then(|b| crate::image::unbase64(b.as_bytes()));
+    assert_eq!(kept(urls[0]).as_deref(), Some(&png[..]), "the PNG's, typed: {:?}", w.host.kept_images.keys());
+    assert_eq!(kept(urls[1]).as_deref(), Some(&png[..]), "the PNG's, untyped: {:?}", w.host.kept_images.keys());
+    assert_eq!(kept(urls[2]), None, "a script's");
+    assert!(kept(urls[3]).is_some_and(|b| b.starts_with(b"<svg")), "the SVG's: {:?}", w.host.kept_images.keys());
+    assert_eq!(kept(urls[4]), None, "an SVG's text typed text/plain");
+}
+
+/// A page from the web's img of another origin is asked of the host's network (`fetch.later`: an Electron app's main
+/// process, the page's session: its Referer, cookies and webRequest listeners) before the bridge's own (`net`, which an
+/// Electron window is granted, and which carries none of them). (Before, a granted `net` took it first: the server here
+/// is not the one `net` allows, so the picture failed; on Claude's page, a server checking the Referer refused it.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_page_from_the_webs_picture_of_another_origin_is_asked_of_its_network_first() {
+    let png = crate::image::png::encode(&[255u8, 0, 0, 255].repeat(6), 3, 2);
+    let mut w = World::granted("capability net https://elsewhere.test");
+    w.host.web_pictures.insert("https://pictures.test/a.png".into(), png.clone());
+    w.call("__lily_load", r##"{"href":"https://app.test/index.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        &format!(
+            "{IMAGES_JS} const [e, i] = await load('https://pictures.test/a.png');
+             const img = document.createElement('img'); document.body.appendChild(img);
+             const shown = await new Promise((r) => {{ img.onload = () => r('load'); img.onerror = () => r('error'); img.src = 'https://pictures.test/a.png'; }});
+             return [e, i.naturalWidth, i.naturalHeight, shown, img.naturalWidth].join(' ');"
+        ),
+    );
+    assert_eq!(r, "\"load 3 2 load 3\"", "asked: {:?}", w.host.ops.iter().filter(|o| o.starts_with("fetch") || o.starts_with("net")).collect::<Vec<_>>());
+    let later: Vec<&String> = w.host.asked.iter().filter(|(op, _)| op == "fetch.later").map(|(_, a)| a).collect();
+    assert!(!later.is_empty() && later.iter().all(|a| a.contains("\"url\":\"https://pictures.test/a.png\"") && a.contains("\"destination\":\"image\"")), "{later:?}");
 }
 
 /// createPattern tiles an image's pixels from the user space's origin as its repetition says (null and "" repeat); an

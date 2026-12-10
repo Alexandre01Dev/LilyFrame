@@ -355,6 +355,67 @@ fn gradient_trace() -> bool {
     *TRACE.get_or_init(|| std::env::var("LILY_GRADIENT_TRACE").as_deref() == Ok("1"))
 }
 
+/// LILYFRAME_TRACE_IMAGES=1: what becomes of the pictures a page names, on standard error, for a run whose pictures do
+/// not show (the host's side only: nothing of it reaches the page). The file the main process answers for an address
+/// of the web (`electron`'s `remember_file`), an image of another origin a script's realm asked of the network and
+/// what came (`fetch.later`, `fetch.answers`, `image.put`), and in the store each raster image's file, size, decode
+/// and texture, and where it is first drawn. Each line once (a frame asks for the same picture at every draw).
+pub fn trace_images() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("LILYFRAME_TRACE_IMAGES").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// `trace_image!(kind, address, format, args…)`: when tracing (`trace_images`), writes the line unless one of that
+/// kind for that address was written; nothing is formatted when not tracing.
+macro_rules! trace_image {
+    ($kind:expr, $address:expr, $($line:tt)+) => {
+        if $crate::images::trace_images() {
+            $crate::images::trace_once(&format!("{} {}", $kind, $address), format_args!($($line)+));
+        }
+    };
+}
+pub(crate) use trace_image;
+
+/// Writes `line` unless a line of the same `key` was written: a picture's verdict once, however often it is asked
+/// (at most `TRACED_MOST` keys kept, each by its hash: a `data:` URL may be megabytes; then forgotten all at once).
+/// True when it was written.
+pub fn trace_once(key: &str, line: std::fmt::Arguments) -> bool {
+    use std::hash::{Hash, Hasher};
+    static SEEN: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = seen.get_or_insert_with(HashSet::new);
+    if seen.len() >= TRACED_MOST {
+        seen.clear();
+    }
+    let fresh = seen.insert(hasher.finish());
+    if fresh {
+        eprintln!("images: {line}");
+    }
+    fresh
+}
+
+/// The most keys `trace_once` keeps.
+const TRACED_MOST: usize = 16384;
+
+/// An address as a trace shows it: a file of an Electron app's main process's spool from the spool's folder on
+/// (`<spool>/https/host/a.png`), a `data:` URL's first characters.
+pub fn traced(address: &str) -> String {
+    let address = address.trim();
+    if address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+        return format!("{}… ({} characters)", address.chars().take(40).collect::<String>(), address.len());
+    }
+    match address.find("unbound-electron-schemes-") {
+        Some(i) => {
+            let rest = &address[i..];
+            let after = rest.find(['/', '\\']).map_or("", |j| &rest[j..]);
+            format!("<spool>{}", after.replace('\\', "/"))
+        }
+        None => address.to_owned(),
+    }
+}
+
 impl ImageStore {
     pub fn new(images: HashMap<String, BundleImage>) -> Self {
         let svgs = images.keys().filter_map(|k| k.split_once('|').map(|(a, _)| a.to_owned())).collect();
@@ -551,7 +612,10 @@ impl ImageStore {
     /// (`set_site`): a data: URL, or a file `set_site` allows. A bundle's page reads none: its images are its
     /// writer's, decoded already, and a data: URL a forged bundle names is not given to the system's codecs (M2).
     fn raster_address(&self, address: &str) -> Option<String> {
-        self.site.as_deref()?;
+        if self.site.is_none() {
+            trace_image!("site", address, "{}: the page's image store has no site (no file read for it)", traced(address));
+            return None;
+        }
         if web_image_raster_size(address).is_some() {
             return Some(address.to_owned());
         }
@@ -559,6 +623,19 @@ impl ImageStore {
             return known.clone();
         }
         let found = self.find_raster_address(address);
+        if trace_images()
+            && !self.images.contains_key(address)
+            && !self.is_svg(address)
+            && !lilyframe_compiler::gradient::is_gradient(address)
+            && !address.contains('|')
+        {
+            let shown = traced(address);
+            match &found {
+                Some(f) if f == address => trace_image!("file", address, "{shown}: read from itself"),
+                Some(f) => trace_image!("file", address, "{shown}: read from {}", traced(f)),
+                None => trace_image!("file", address, "{shown}: no file it may be read from (not the site's, a granted folder's, nor one the main process answered)"),
+            }
+        }
         let lower = address.to_ascii_lowercase();
         let transient_remote = found.is_none() && (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("blob:"));
         if !transient_remote {
@@ -602,6 +679,10 @@ impl ImageStore {
         let size = lilyframe_compiler::site::read_image_head(&from, crate::decode::HEAD_BYTES).and_then(|(head, length)| crate::decode::size_of_head(&head, length, &mut |at, count| {
             lilyframe_compiler::site::read_image_part(&from, at, count)
         }));
+        match size {
+            Some((w, h)) => trace_image!("size", address, "{}: {w}x{h} by its header", traced(address)),
+            None => trace_image!("size", address, "{}: no size (its file unread, not a format decoded, or past the bounds)", traced(address)),
+        }
         self.rasters.borrow_mut().insert(address.to_owned(), size);
         size
     }
@@ -622,7 +703,12 @@ impl ImageStore {
                 // Too slow, or its worker gone: not shown (the worker ends on its own, its place kept until then).
                 Err(_) => None,
             };
+            let took = started.elapsed().as_millis();
             self.decoding.remove(address);
+            match &decoded {
+                Some(d) => trace_image!("decoded", address, "{}: decoded, {}x{} kept at {}x{}, {took} ms", traced(address), d.natural.0, d.natural.1, d.width, d.height),
+                None => trace_image!("decoded", address, "{}: not decoded (the codec refused it, or past {} ms)", traced(address), self.decode_time.as_millis()),
+            }
             if decoded.is_none() {
                 self.refused.insert(address.to_owned());
                 self.rasters.borrow_mut().insert(address.to_owned(), None);
@@ -635,6 +721,7 @@ impl ImageStore {
         };
         let pixels = u64::from(width) * u64::from(height);
         if self.raster_decoded_pixels.saturating_add(pixels) > PAGE_DECODED_PIXELS {
+            trace_image!("budget", address, "{}: refused, the page decoded {} pixels already", traced(address), self.raster_decoded_pixels);
             self.queued.remove(address);
             self.refused.insert(address.to_owned());
             return None;
@@ -642,11 +729,13 @@ impl ImageStore {
         // A worker's place, taken here and given back by the worker when it ends.
         let taken = DECODING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < DECODES_AT_ONCE).then_some(n + 1)).is_ok();
         if !taken {
+            trace_image!("queued", address, "{}: waiting for a decoder ({} decoding in the process)", traced(address), DECODING.load(Ordering::SeqCst));
             self.queued.insert(address.to_owned());
             return None;
         }
         self.queued.remove(address);
         let from = self.raster_address(address);
+        trace_image!("decoding", address, "{}: decoding {width}x{height} from {}", traced(address), from.as_deref().map_or_else(|| "nothing".to_owned(), traced));
         // The site's rule asked again by the worker, right before it reads (N6 of the check of 2a70c60): the address's
         // verdict is kept for the page's life, and a site file replaced since by a link out of the site (or to a share)
         // was read and drawn. Asked on the worker, so the paint's thread still asks the file system nothing.
@@ -911,6 +1000,7 @@ impl ImageStore {
         }
         let pixels = u64::from(tw) * u64::from(th);
         if self.raster_texture_pixels + pixels > PAGE_TEXTURE_PIXELS {
+            trace_image!("textures", key, "{}: refused, the page's textures hold {} pixels already", traced(key), self.raster_texture_pixels);
             self.refused.insert(key.to_owned());
             return None;
         }
@@ -918,6 +1008,7 @@ impl ImageStore {
             crate::paint::round_corners(&mut rgba, tw as usize, th as usize, bw, bh, r);
         }
         let texture = upload(&upload_key, tw, th, &rgba);
+        trace_image!("uploaded", cache_key, "{}: uploaded at {tw}x{th}, texture {texture}", traced(key));
         let t = ImageTexture { texture, width, height };
         if texture != 0 {
             self.count_upload(texture, rgba.len());
@@ -1459,5 +1550,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(started.elapsed() >= super::SETTLE, "not before it has been asked for SETTLE");
+    }
+
+    #[test]
+    fn the_image_trace_shows_a_spooled_file_from_its_spool_and_a_data_url_by_its_start() {
+        use super::traced;
+        assert_eq!(
+            traced("/private/var/folders/x/T/unbound-electron-schemes-ab12/https/imgs.example/tile/1.jpg"),
+            "<spool>/https/imgs.example/tile/1.jpg"
+        );
+        assert_eq!(traced("C:\\Temp\\unbound-electron-schemes-9\\https\\a.test\\p.png"), "<spool>/https/a.test/p.png");
+        let data = format!("data:image/png;base64,{}", "A".repeat(500));
+        let shown = traced(&data);
+        assert!(shown.starts_with("data:image/png;base64,AAAA"), "{shown}");
+        assert!(shown.ends_with("(522 characters)"), "{shown}");
+        assert!(shown.chars().count() < 70, "{shown}");
+        assert_eq!(traced("https://a.test/p.png"), "https://a.test/p.png");
+    }
+
+    #[test]
+    fn the_image_trace_writes_each_line_once() {
+        let key = format!("test {}", std::process::id());
+        assert!(super::trace_once(&key, format_args!("first")));
+        assert!(!super::trace_once(&key, format_args!("again")));
+        assert!(super::trace_once(&format!("{key} other"), format_args!("another")));
     }
 }

@@ -2,11 +2,19 @@
 // Pictures of a third origin drawn in a page from the web and in its iframe of another origin, as Claude's sign-in
 // challenge draws its tiles (test/fixtures/other-origin-pictures), in a real FrogLight window: a div's background a
 // script sets once the picture is preloaded (a challenge's tile), an <img>, a canvas the picture is drawn into, a div
-// whose background the HTML names, an <img> of an SVG. Checked in the window's capture: each box shows its picture's
-// colour. Before, only the canvas did (it draws the bytes the page's script was given): the Electron app's main process
-// keeps another origin's file in that origin's folder, and the host read a page's pictures from the page's own folder
-// only, so the others stayed white, though every picture was fetched. macOS only (the capture); skipped when FrogLight,
-// the engine or the JS bridge is not built. Only local servers are used.
+// whose background the HTML names, an <img> of an SVG, a div whose background is a blob: URL of the picture fetched; in
+// a window, and in a WebContentsView covering it (as Claude's desktop app shows claude.ai). Checked in the window's
+// capture: each box shows its picture's colour. Before bd468f53, only the canvas did (it draws the bytes the page's
+// script was given): the Electron app's main process keeps another origin's file in that origin's folder, and the host
+// read a page's pictures from the page's own folder only, so the others stayed white, though every picture was
+// fetched. Before the bridge gave the host a Blob's image as its URL is made (URL.createObjectURL), the blob: URL's
+// background stayed white: only an img loading the URL gave the host its bytes. Each picture shown must also be asked
+// as the realm's own (its Referer that realm's origin): the picture server refuses one that is not, as a server keeping
+// its pictures to its own pages may. Before the host asked for an iframe's files as its frame's (the pictures its HTML
+// names, the background its script sets), they went with the page's Referer and were refused, though its script's
+// preload of the same picture was answered; before the bridge asked a page's img and Image of another origin of the
+// host's network first, they went over the bridge's own, with no Referer. macOS only (the capture); skipped when
+// FrogLight, the engine or the JS bridge is not built. Only local servers are used.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,13 +35,17 @@ const BOXES = [
   ['canvas', 280, '#2563eb'],
   ['background the HTML names', 390, '#c026d3'],
   ['img of an SVG', 500, '#ea580c'],
+  ['background a blob: URL names', 610, '#0d9488'],
 ];
+// The window's width in points (the capture is scaled by it).
+const WIDTH = 720;
 
-test("a page from the web and its iframe draw a third origin's pictures: backgrounds, imgs, an SVG and a canvas", { skip, timeout: 90000 }, async () => {
+/** The fixture's run (`env` added to its environment): its report and the colours of its boxes in its capture. */
+async function pictures(env) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'other-origin-pictures-test-'));
   const shot = path.join(dir, 'window.bmp');
   const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'unbound-electron.js'), path.join(__dirname, 'fixtures', 'other-origin-pictures')], {
-    env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: JSON.stringify(['--hidden', '--wait', '9000', '--shot', shot]) },
+    env: { ...process.env, UNBOUND_ELECTRON_QUIET: '1', UNBOUND_ELECTRON_FROGLIGHT_ARGS: JSON.stringify(['--hidden', '--wait', '9000', '--shot', shot]), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
@@ -54,12 +66,15 @@ test("a page from the web and its iframe draw a third origin's pictures: backgro
     const tail = `\n${JSON.stringify(r)}\n${err.slice(-3000)}`;
     assert.equal(r.error, undefined, r.error);
     for (const realm of ['page', 'frame']) {
-      assert.deepEqual(r[realm], { tile: 100, canvas: 'drawn', img: 100, svg: 100 }, `${realm}: what loaded${tail}`);
+      assert.deepEqual(r[realm], { tile: 100, canvas: 'drawn', img: 100, svg: 100, blob: 'image/png' }, `${realm}: what loaded${tail}`);
     }
+    // (Each request said the realm it was for: the server refuses one that does not.)
+    const refused = r.asked.filter((a) => a.answered !== 200).map((a) => `${a.by}'s ${a.name} asked with the Referer ${a.referrer || '(none)'}`);
+    assert.deepEqual(refused, [], `pictures refused:\n${refused.join('\n')}${tail}`);
     assert.ok(fs.existsSync(shot), `no capture (exit ${code})${tail}`);
 
     const bytes = fs.readFileSync(shot);
-    const scale = bytes.readInt32LE(18) / 600;
+    const scale = bytes.readInt32LE(18) / WIDTH;
     const at = (x, y) => bmpPixel(bytes, Math.round(x * scale), Math.round(y * scale));
     const wrong = [];
     for (const [realm, y] of [['frame', 60], ['page', 190]]) {
@@ -72,4 +87,12 @@ test("a page from the web and its iframe draw a third origin's pictures: backgro
     if (child.exitCode === null) child.kill('SIGKILL');
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+test("a window's page from the web and its iframe draw a third origin's pictures: backgrounds (a blob: URL's too), imgs, an SVG and a canvas", { skip, timeout: 90000 }, async () => {
+  await pictures({});
+});
+
+test("a WebContentsView's page from the web and its iframe draw a third origin's pictures", { skip, timeout: 90000 }, async () => {
+  await pictures({ REMOTE_PAGE_VIEW: '1' });
 });
