@@ -1178,24 +1178,42 @@ pub fn is_subset_face(face: &str) -> bool {
 
 /// The sites' faces made of several @font-face rules, each with the faces of its rules and their unicode-ranges in the
 /// order a character's face is looked for (`face_segments`).
-fn face_segment_table() -> &'static Mutex<HashMap<String, Vec<(String, Vec<(u32, u32)>)>>> {
-    static SEGMENTS: OnceLock<Mutex<HashMap<String, Vec<(String, Vec<(u32, u32)>)>>>> = OnceLock::new();
+fn face_segment_table() -> &'static Mutex<HashMap<String, std::sync::Arc<Vec<FaceSegment>>>> {
+    static SEGMENTS: OnceLock<Mutex<HashMap<String, std::sync::Arc<Vec<FaceSegment>>>>> = OnceLock::new();
     SEGMENTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Registers a face's segments (`compiler::register_segmented_face`); none: a face of one rule for every character.
+/// One @font-face rule of a face of several: its face's name, its unicode-range (empty: every character), and its font,
+/// read the first time a character of its range is looked for (a subset no text uses is never read, as in Chromium).
+pub struct FaceSegment {
+    pub face: String,
+    pub ranges: Vec<(u32, u32)>,
+    font: OnceLock<Option<std::sync::Arc<TrueType>>>,
+}
+
+impl FaceSegment {
+    /// The segment's font, read once.
+    pub fn font(&self) -> Option<&std::sync::Arc<TrueType>> {
+        self.font.get_or_init(|| site_face_font(&self.face)).as_ref()
+    }
+}
+
+/// Registers a face's segments (`compiler::register_segmented_face`), their faces registered already; none: a face of
+/// one rule for every character.
 pub fn register_face_segments(face: &str, segments: Vec<(String, Vec<(u32, u32)>)>) {
+    let segments: Vec<FaceSegment> =
+        segments.into_iter().map(|(name, ranges)| FaceSegment { face: name, ranges, font: OnceLock::new() }).collect();
     let mut table = face_segment_table().lock().unwrap();
     if segments.is_empty() {
         table.remove(face);
     } else {
-        table.insert(face.to_string(), segments);
+        table.insert(face.to_string(), std::sync::Arc::new(segments));
     }
 }
 
-/// A site face's segments: (face, unicode-range) in the order a character's face is looked for, the face's own among
-/// them; None for a face of one rule (or not a site's).
-pub fn face_segments(face: &str) -> Option<Vec<(String, Vec<(u32, u32)>)>> {
+/// A site face's segments in the order a character's face is looked for, the face's own among them; None for a face
+/// of one rule (or not a site's).
+pub fn face_segments(face: &str) -> Option<std::sync::Arc<Vec<FaceSegment>>> {
     face_segment_table().lock().unwrap().get(face).cloned()
 }
 

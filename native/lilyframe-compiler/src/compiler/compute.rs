@@ -1025,15 +1025,13 @@ impl Compilation {
     /// it; the characters none of them has go on to the font group and the system's fallback, as a face's own.
     pub(crate) fn fallback_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
         let Some(segments) = crate::site::face_segments(face) else { return self.engine_runs(text, face, c) };
-        let fonts: Vec<_> = segments.iter().map(|(name, _)| crate::site::site_face_font(name)).collect();
         let mut runs: Vec<(String, Option<String>)> = Vec::new();
         for ch in text.chars() {
             let code = ch as u32;
             let drawn_in = segments
                 .iter()
-                .zip(&fonts)
-                .find(|((_, ranges), font)| crate::cascade::range_covers(ranges, code) && font.as_ref().is_some_and(|f| f.has(code)))
-                .map(|((name, _), _)| name.as_str())
+                .find(|s| crate::cascade::range_covers(&s.ranges, code) && s.font().is_some_and(|f| f.has(code)))
+                .map(|s| s.face.as_str())
                 .filter(|name| *name != face);
             match runs.last_mut() {
                 Some(last) if last.1.as_deref() == drawn_in => last.0.push(ch),
