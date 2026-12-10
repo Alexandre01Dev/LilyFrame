@@ -6,7 +6,7 @@ import lily.app.check.{check};
 import lily.app.plugins.{PluginDecl, readPlugin, merge};
 import lily.app.bridge.{PluginInfo, HostMessage};
 import hote.{Hote, Mode, newHote, modesOf, activeMode, moduleOf, extraList, listen, send, chooseMode, select, setTheme,
-    describe};
+    describe, themeName, railEntries};
 
 fun want(label: String, got: String, expected: String) {
     if (got != expected) {
@@ -134,4 +134,19 @@ fun testExtraKeys() {
     want("languages", joined(extraList(plugins[2], "contributes.editor.languages")), "flet|fletx|moss");
     want("connectors", joined(extraList(plugins[3], "contributes.data.connectors")), "fichiers|http");
     want("absent", str(extraList(plugins[0], "contributes.presets").length), "0");
+}
+
+fun testDefaultThemeIsNuitAndTheRailListsThePluginModes() {
+    Hote h = newHote();
+    want("default theme", h.theme[0], "dark");
+    want("default name", themeName(h.theme[0]), "nuit");
+    want("light name", themeName("light"), "neutre");
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    want("diagnostics", codes(diags), "");
+    want("rail", joined(railEntries(plugins)),
+        "kassina.spec|design|code|serveur|cablage|bibliotheque|modules|parametres");
+    // Retirer le dossier kassina retire son bouton du rail.
+    List<PluginInfo> fewer = load("kassina", diags);
+    want("rail without kassina", joined(railEntries(fewer)), "design|code|serveur|cablage|bibliotheque|modules|parametres");
 }

@@ -19,7 +19,7 @@ export record Listener { module: String, receive: fun(HostMessage): Void }
 export record Hote {
     mode: List<String>,
     selection: List<String>,
-    /// "light" ou "dark".
+    /// "dark" (« Nuit », par défaut) ou "light" (« Neutre »).
     theme: List<String>,
     locale: List<String>,
     /// Le dernier message envoyé, "select e-102 → kassina, tadpole".
@@ -29,10 +29,10 @@ export record Hote {
     listeners: List<Listener>
 }
 
-/// Un hôte neuf : aucun mode, rien de sélectionné, thème clair, en français.
+/// Un hôte neuf : aucun mode, rien de sélectionné, thème sombre « Nuit », en français.
 export fun newHote(): Hote {
     List<Listener> none = [];
-    return Hote(mode: [""], selection: [""], theme: ["light"], locale: ["fr"], last: [""], delivered: [0], listeners: none);
+    return Hote(mode: [""], selection: [""], theme: ["dark"], locale: ["fr"], last: [""], delivered: [0], listeners: none);
 }
 
 /// Les modes des modules, dans l'ordre des modules puis de leurs déclarations.
@@ -55,6 +55,24 @@ export fun activeMode(plugins: List<PluginInfo>, wanted: String): String {
         }
     }
     return if (modes.length == 0) "" else modes[0].id;
+}
+
+/// Le nom du thème montré à l'utilisateur pour "dark" / "light" : "nuit" ou "neutre" (clé "theme.<nom>").
+export fun themeName(theme: String): String {
+    return if (theme == "light") "neutre" else "nuit";
+}
+
+/// Les entrées du rail, de haut en bas : un bouton par mode des modules (dans l'ordre de `modesOf`), puis les
+/// fenêtres "bibliotheque" et "modules", puis "parametres" en bas. Rien n'y est écrit en dur pour les modes.
+export fun railEntries(plugins: List<PluginInfo>): List<String> {
+    List<String> out = [];
+    for (m in modesOf(plugins)) {
+        out.add(m.id);
+    }
+    out.add("bibliotheque");
+    out.add("modules");
+    out.add("parametres");
+    return out;
 }
 
 /// L'id du module qui apporte un mode ; "" quand aucun.
@@ -179,7 +197,7 @@ export fun select(h: Hote, plugins: List<PluginInfo>, id: String) {
     send(h, plugins, HostMessage.Select(id));
 }
 
-/// Passe en thème sombre (« Graphite ») ou clair (« Atelier ») : tous les modules le reçoivent.
+/// Passe en thème sombre (« Nuit ») ou clair (« Neutre ») : tous les modules le reçoivent.
 export fun setTheme(h: Hote, plugins: List<PluginInfo>, dark: Bool) {
     h.theme[0] = if (dark) "dark" else "light";
     send(h, plugins, HostMessage.Theme(h.theme[0]));
