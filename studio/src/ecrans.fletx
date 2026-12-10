@@ -1,0 +1,541 @@
+/// Les parties de LilyFrame Studio, à la manière de Kassina : le rail (logo, un bouton par mode construit depuis
+/// plugins(), les fenêtres, les réglages), la barre du haut (projet, avancement, titre, recherche, Aperçu, Publier),
+/// la navigation (les modules installés), l'espace (le panneau du mode actif ou son état vide), l'inspecteur (la
+/// sélection), et le contenu des feuilles Bibliothèque, Modules et Paramètres. Les couleurs des thèmes « Nuit » et
+/// « Neutre » sont posées ici, sur la racine, en propriétés personnalisées que studio.moss lit par var().
+include std.dom;
+include "studio.moss" as st;
+include gen.strings as t;
+import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes};
+import lily.app.bridge.{PluginInfo};
+import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
+    setLocale, railEntries};
+
+store {
+    mode: String = ""
+    selection: String = ""
+    dark: Bool = true
+    sent: String = ""
+}
+
+/// L'état de l'hôte (hote.flet) ; le store ci-dessus en garde ce que les vues montrent.
+var hote: Hote = newHote();
+
+/// Le mode montré : celui choisi s'il est encore apporté par un module, sinon le premier.
+fun modeActif(): String {
+    return activeMode(plugins(), mode());
+}
+
+/// Les éléments de démonstration que l'inspecteur propose de sélectionner.
+fun demoIds(): List<String> {
+    List<String> ids = ["e-101", "e-102", "e-103"];
+    return ids;
+}
+
+// ---- Les thèmes : des paires nom / valeur posées en --nom sur la racine. ----
+
+/// Nuit, sombre, par défaut.
+fun nuit(): List<String> {
+    List<String> v = ["page", "#101310", "text", "#eef1e8", "muted", "#9aa194",
+        "surf", "rgb(24 28 23 / .62)", "elev", "rgb(38 43 36 / .72)", "solid", "#1b1f1a",
+        "hover", "rgb(255 255 255 / .06)", "bd", "rgb(255 255 255 / .075)", "bd2", "rgb(255 255 255 / .16)",
+        "hi", "rgb(255 255 255 / .06)", "acc", "#c3e46a", "on-acc", "#152010", "sel-t", "#dcf29a",
+        "lime", "#c3e46a", "ok", "#9fd99a", "warn", "#ecc373", "err", "#f3a08c",
+        "bg", "radial-gradient(900px 620px at 78% -8%, rgb(150 178 96 / .26), transparent 62%), radial-gradient(760px 560px at 8% 108%, rgb(74 120 86 / .30), transparent 60%), radial-gradient(520px 420px at 102% 92%, rgb(186 190 140 / .12), transparent 70%), radial-gradient(rgb(255 255 255 / .045) 1px, transparent 1px) 0 0 / 22px 22px, #101310",
+        "glass-shadow", "inset 0 1px 0 var(--hi), 0 24px 50px -24px rgb(0 0 0 / .65)"];
+    return v;
+}
+
+/// Neutre, clair.
+fun neutre(): List<String> {
+    List<String> v = ["page", "#eef1ea", "text", "#17201a", "muted", "#5a665d",
+        "surf", "rgb(255 255 255 / .55)", "elev", "rgb(255 255 255 / .78)", "solid", "#fbfcf9",
+        "hover", "rgb(20 40 25 / .055)", "bd", "rgb(23 45 30 / .10)", "bd2", "rgb(23 45 30 / .2)",
+        "hi", "rgb(255 255 255 / .7)", "acc", "#2b5d44", "on-acc", "#fff", "sel-t", "#1f4a35",
+        "lime", "#b6dc4c", "ok", "#2f7046", "warn", "#8d5f10", "err", "#ad3f2b",
+        "bg", "radial-gradient(880px 600px at 76% -6%, rgb(200 232 140 / .55), transparent 62%), radial-gradient(760px 560px at 6% 106%, rgb(160 205 170 / .55), transparent 60%), radial-gradient(560px 420px at 100% 95%, rgb(220 236 190 / .6), transparent 70%), radial-gradient(rgb(20 50 30 / .07) 1px, transparent 1px) 0 0 / 22px 22px, #eef1ea",
+        "glass-shadow", "inset 0 1px 0 var(--hi), 0 20px 44px -24px rgb(20 40 25 / .28)"];
+    return v;
+}
+
+/// Ce qui se dérive des couleurs du thème, pareil dans les deux.
+fun derivees(): List<String> {
+    List<String> v = ["acc10", "color-mix(in srgb, var(--acc) 10%, transparent)",
+        "acc11", "color-mix(in srgb, var(--acc) 11%, transparent)",
+        "acc35", "color-mix(in srgb, var(--acc) 35%, transparent)",
+        "acc55", "color-mix(in srgb, var(--acc) 55%, transparent)",
+        "text7", "color-mix(in srgb, var(--text) 7%, transparent)",
+        "text8", "color-mix(in srgb, var(--text) 8%, transparent)",
+        "halo-active", "0 0 22px -8px var(--acc)",
+        "logo-halo", "0 10px 30px -10px var(--lime)",
+        "primary-shadow", "inset 0 1px 0 rgb(255 255 255 / .35), 0 8px 24px -10px var(--acc)",
+        "glass-blur", "blur(18px) saturate(1.2)",
+        "ring", "conic-gradient(var(--acc) 0 51.2%, color-mix(in srgb, var(--text) 12%, transparent) 0)",
+        "font-ui", "Inter, \"Segoe UI Variable Text\", \"Segoe UI\", system-ui, sans-serif",
+        "font-serif", "\"Instrument Serif\", Georgia, \"Times New Roman\", serif",
+        "font-mono", "\"JetBrains Mono\", \"Cascadia Mono\", Consolas, monospace"];
+    return v;
+}
+
+fun poser(pairs: List<String>) {
+    Int i = 0;
+    while (i + 1 < pairs.length) {
+        document.documentElement.style.setProperty("--" + pairs[i], pairs[i + 1]);
+        i = i + 2;
+    }
+}
+
+/// Pose le thème sur la racine : data-theme (que lit aussi le thème de lily.app) et les couleurs.
+fun palette(sombre: Bool) {
+    document.documentElement.setAttribute("data-theme", if (sombre) "dark" else "light");
+    poser(if (sombre) nuit() else neutre());
+    poser(derivees());
+}
+
+fun noteSent() {
+    setSent(hote.last[0]);
+}
+
+fun choisir(id: String) {
+    hote.selection[0] = selection();
+    if (chooseMode(hote, plugins(), id)) {
+        setMode(id);
+        noteSent();
+    }
+}
+
+fun selectionner(id: String) {
+    select(hote, plugins(), id);
+    setSelection(id);
+    noteSent();
+}
+
+fun appliquerTheme(sombre: Bool) {
+    setDark(sombre);
+    palette(sombre);
+    setTheme(hote, plugins(), sombre);
+    noteSent();
+}
+
+fun changerLangue() {
+    t.setLocale(if (t.locale() == "fr") "en" else "fr");
+    document.documentElement.setAttribute("lang", t.locale());
+    setLocale(hote, plugins(), t.locale());
+    noteSent();
+}
+
+/// Au démarrage : le thème « Nuit » et le premier mode, annoncés aux modules.
+export fun demarrer() {
+    palette(true);
+    document.documentElement.setAttribute("lang", t.locale());
+    String premier = activeMode(plugins(), "");
+    if (premier != "") {
+        choisir(premier);
+    }
+}
+
+// ---- Icônes au trait de 1,7, dans un carré de 24. ----
+
+fun chemin(name: String): String {
+    if (name == "logo") {
+        return "M5 19c0-8 6-14 14-14c0 8-6 14-14 14z M5 19l8-8";
+    }
+    if (name == "bibliotheque") {
+        return "M5 5.5A2.5 2.5 0 0 1 7.5 3H19v15H7.5A2.5 2.5 0 0 0 5 20.5z M5 20.5A2.5 2.5 0 0 1 7.5 18H19v3H7.5 M9 7h6";
+    }
+    if (name == "modules") {
+        return "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z";
+    }
+    if (name == "parametres") {
+        return "M4 7h9 M17 7h3 M4 17h3 M11 17h9 M15 5v4 M9 15v4";
+    }
+    if (name == "palette") {
+        return "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-4-4";
+    }
+    if (name == "apercu") {
+        return "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z";
+    }
+    if (name == "publier") {
+        return "M12 16V4 M7 9l5-5 5 5 M5 20h14";
+    }
+    if (name == "branche") {
+        return "M6 3v12 M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6z M6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6z M18 9c0 6-12 3-12 9";
+    }
+    if (name == "kassina" || name == "kassina.spec") {
+        return "M7 3h7l5 5v13H7z M14 3v5h5 M10 13h6 M10 17h6";
+    }
+    if (name == "tadpole" || name == "cablage") {
+        return "M4 6a2 2 0 1 0 4 0a2 2 0 1 0-4 0z M16 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0z M8 6h2a3 3 0 0 1 3 3v6a3 3 0 0 0 3 3";
+    }
+    if (name == "lily.design" || name == "design") {
+        return "M4 20l4-1L19 8l-3-3L5 16z M14 7l3 3";
+    }
+    if (name == "lily.editor" || name == "code") {
+        return "M9 7l-5 5 5 5 M15 7l5 5-5 5";
+    }
+    if (name == "lily.server" || name == "serveur") {
+        return "M4 4h16v6H4z M4 14h16v6H4z M8 7h.01 M8 17h.01";
+    }
+    return "M5 5h14v14H5z";
+}
+
+fun icone(name: String): Node {
+    return <svg class={st.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin(name)}/></svg>;
+}
+
+fun iconeRail(name: String, actif: Bool): Node {
+    return <svg class={st.railIcon(active: actif)} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin(name)}/></svg>;
+}
+
+fun iconeModule(name: String, actif: Bool): Node {
+    return <svg class={st.moduleIcon(active: actif)} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin(name)}/></svg>;
+}
+
+fun grandeIcone(name: String): Node {
+    return <svg class={st.tileIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin(name)}/></svg>;
+}
+
+fun titreModule(id: String): String {
+    return t.text(id + ".title");
+}
+
+// ---- Le rail. ----
+
+fun ouvrirFenetre(id: String) {
+    if (id == "bibliotheque") {
+        open(Bibliotheque.Presets);
+    } else if (id == "modules") {
+        open(Modules.Installes);
+    } else {
+        open(Parametres.Apparence);
+    }
+}
+
+fun libelleFenetre(id: String): String {
+    if (id == "bibliotheque") {
+        return t.railLibrary();
+    }
+    if (id == "modules") {
+        return t.railPlugins();
+    }
+    return t.railSettings();
+}
+
+/// Un bouton par entrée de `railEntries` : les modes des modules, un séparateur, Biblio et Plugins, puis, en bas,
+/// Réglages.
+fun boutonsRail(): List<Node> {
+    String current = modeActif();
+    List<Node> out = [];
+    for (entry in railEntries(plugins())) {
+        String id = entry;
+        if (moduleOf(plugins(), id) != "") {
+            Bool actif = id == current;
+            out.add(<button class={st.railButton(active: actif)} id={"rail-" + id}
+                aria-current={if (actif) "page" else "false"}
+                onClick={fun(e: Event) { choisir(id); }}>
+                {iconeRail(id, actif)}
+                <span>{t.text("mode." + id)}</span>
+            </button>);
+            continue;
+        }
+        if (id == "bibliotheque") {
+            out.add(<span class={st.railSep} aria-hidden="true"></span>);
+        }
+        if (id == "parametres") {
+            out.add(<span class={st.railSpacer}></span>);
+        }
+        out.add(<button class={st.railButton} id={"open-" + id}
+            onClick={fun(e: Event) { ouvrirFenetre(id); }}>
+            {iconeRail(id, false)}
+            <span>{libelleFenetre(id)}</span>
+        </button>);
+    }
+    return out;
+}
+
+// ---- La barre du haut. ----
+
+fun titre(): Node {
+    String current = modeActif();
+    if (current == "") {
+        return <p class={st.title}><span class={st.titleMode}>{t.appTitle()}</span></p>;
+    }
+    return <p class={st.title} id="title">
+        <span class={st.titleMode}>{t.text("mode." + current)}</span>
+        {" "}
+        <span class={st.mutedText}>{t.topContext(titreModule(moduleOf(plugins(), current)))}</span>
+    </p>;
+}
+
+export fun Entete(): Node {
+    return <div class={st.chrome}>
+        <div class={st.fond} aria-hidden="true"></div>
+        <nav class={st.rail} aria-label={t.railModes()}>
+            <span class={st.logo} title={t.appTitle()}>{iconeRail("logo", false)}</span>
+            {boutonsRail()}
+            <span class={st.avatar} role="img" aria-label={t.railAccount()}>A</span>
+        </nav>
+        <div class={st.bar}>
+            <div class={st.projectPill} aria-label={t.topProject()}>
+                <span class={st.projectName}>{t.topProjectName()}</span>
+                <span class={st.branch}>feat/studio-shell</span>
+            </div>
+            <div class={st.progress} aria-label={t.topProgress()}>
+                <span class={st.ring} aria-hidden="true"><span class={st.ringHole}>51%</span></span>
+                <span class={st.progressLines}>
+                    <span class={st.progressMain}>{t.topElements(64)}</span>
+                    <span class={st.mutedText}>{t.topTasks(21)}</span>
+                </span>
+            </div>
+            {titre()}
+            <button class={st.search} id="open-palette" aria-label={t.headerPalette()}
+                onClick={fun(e: Event) { open(Commandes()); }}>
+                {icone("palette")}
+                <span class={st.searchText}>{t.topSearch()}</span>
+                <span class={st.kbd}>Ctrl K</span>
+            </button>
+            <button class={st.button} id="preview">{icone("apercu")}{t.topPreview()}</button>
+            <button class={st.button(primary: true)} id="publish">{icone("publier")}{t.topPublish()}</button>
+        </div>
+    </div>;
+}
+
+// ---- La navigation : les modules installés. ----
+
+fun modulesListe(): List<Node> {
+    String actif = moduleOf(plugins(), modeActif());
+    List<Node> out = [];
+    for (p in plugins()) {
+        String id = p.id;
+        Bool estActif = id == actif;
+        String premier = if (p.modes.length > 0) p.modes[0] else "";
+        out.add(<button class={st.moduleItem(active: estActif)} id={"module-" + id}
+            aria-current={if (estActif) "true" else "false"}
+            onClick={fun(e: Event) { if (premier != "") { choisir(premier); } }}>
+            {iconeModule(id, estActif)}
+            <span class={st.moduleText}>
+                <span class={st.moduleName}>{titreModule(id)}</span>
+                <span class={st.moduleMeta}>{t.sideModes(p.modes.length) + " · " + p.runtime + " · " + p.version}</span>
+            </span>
+        </button>);
+    }
+    return out;
+}
+
+export fun Navigation(): Node {
+    return <div class={st.side}>
+        <h2 class={st.sectionLabel}>{t.sideTitle()}</h2>
+        <p class={st.sideCount}>{t.sideCount(plugins().length)}</p>
+        {modulesListe()}
+        <button class={st.sideLink} id="manage-modules" onClick={fun(e: Event) { open(Modules.Installes); }}>
+            {t.sideManage()}
+        </button>
+    </div>;
+}
+
+// ---- L'espace : le panneau du mode actif, ou son état vide. ----
+
+fun panneaux(p: PluginInfo): List<Node> {
+    List<Node> out = [];
+    for (panel in p.panels) {
+        out.add(<span class={st.chip}>{t.text("panel." + panel)}</span>);
+    }
+    return out;
+}
+
+fun contenu(): Node {
+    String current = modeActif();
+    if (current == "") {
+        return <section class={st.empty} id="empty-state">
+            <div class={st.tile}>{grandeIcone("modules")}</div>
+            <h1 class={st.emptyTitle}>{t.emptyNoModes()}</h1>
+            <p class={st.emptyText}>{t.emptyNoModesHint()}</p>
+        </section>;
+    }
+    String module = moduleOf(plugins(), current);
+    PluginInfo? found = pluginById(plugins(), module);
+    List<Node> chips = [];
+    if (found != null) {
+        PluginInfo p = found;
+        chips = panneaux(p);
+    }
+    // Un module « froglet » apportera ici son composant ; tant qu'aucun ne l'a, l'état vide le remplace.
+    return <section class={st.empty} id="empty-state" data-mode={current} aria-labelledby="empty-title">
+        <div class={st.tile}>{grandeIcone(module)}</div>
+        <p class={st.overline}>{t.text("mode." + current) + " · " + module}</p>
+        <h1 class={st.emptyTitle} id="empty-title">{t.emptyTitle(titreModule(module))}</h1>
+        <p class={st.emptyText}>{t.text("mode." + current + ".hint")}</p>
+        <p class={st.emptyText}>{t.emptyData()}</p>
+        <div class={st.chips}>{chips}</div>
+    </section>;
+}
+
+export fun Espace(): Node {
+    return <div class={st.stage}>{contenu()}</div>;
+}
+
+// ---- L'inspecteur : la sélection de l'hôte. ----
+
+fun choixDemo(): List<Node> {
+    String current = selection();
+    List<Node> out = [];
+    for (id in demoIds()) {
+        String e = id;
+        out.add(<button class={st.pick(chosen: e == current)} id={"pick-" + e}
+            aria-pressed={if (e == current) "true" else "false"}
+            onClick={fun(ev: Event) { selectionner(e); }}>{e}</button>);
+    }
+    return out;
+}
+
+export fun Inspecteur(): Node {
+    return <div class={st.inspector}>
+        <h2 class={st.panelTitle}>{t.inspectorTitle()}</h2>
+        <div class={st.group}>
+            <p class={st.groupLabel}>{t.inspectorSelection()}</p>
+            <p class={st.value} id="selection">{if (selection() == "") t.inspectorNone() else selection()}</p>
+            <p class={st.groupLabel}>{t.inspectorPick()}</p>
+            <div class={st.picks}>{choixDemo()}</div>
+        </div>
+        <div class={st.group}>
+            <p class={st.groupLabel}>{t.inspectorMode()}</p>
+            <p class={st.quiet} id="active-mode">{if (modeActif() == "") "—" else t.text("mode." + modeActif()) + " · " + moduleOf(plugins(), modeActif())}</p>
+            <p class={st.groupLabel}>{t.inspectorSent()}</p>
+            <p class={st.value} id="last-message">{if (sent() == "") t.inspectorNothingSent() else sent()}</p>
+        </div>
+    </div>;
+}
+
+// ---- Les fenêtres : un sur-titre en accent (la fenêtre) et un titre serif (la section). ----
+
+fun tete(fenetre: String, section: String): Node {
+    return <div class={st.winHead}>
+        <p class={st.overline}>{t.text(fenetre)}</p>
+        <h2 class={st.winTitle}>{t.text(fenetre + "." + section)}</h2>
+    </div>;
+}
+
+// ---- Bibliothèque. ----
+
+fun presets(): List<Node> {
+    List<Node> out = [];
+    for (p in plugins()) {
+        for (name in extraList(p, "contributes.presets")) {
+            out.add(<div class={st.gridCard}>
+                <h3 class={st.cardTitle}>{name}</h3>
+                <p class={st.quiet}>{t.libraryFrom(titreModule(p.id))}</p>
+            </div>);
+        }
+    }
+    if (out.length == 0) {
+        out.add(<p class={st.quiet}>{t.libraryNoPresets()}</p>);
+    }
+    return out;
+}
+
+export fun BibliothequePresets(): Node {
+    return <div class={st.section}>
+        {tete("Bibliotheque", "Presets")}
+        <p class={st.quiet}>{t.libraryPresetsText()}</p>
+        <div class={st.grid} id="presets">{presets()}</div>
+    </div>;
+}
+
+export fun BibliothequeLoisUX(): Node {
+    return <div class={st.section}>
+        {tete("Bibliotheque", "LoisUX")}
+        <div class={st.grid}>
+            <div class={st.gridCard}><h3 class={st.cardTitle}>{t.lawHick()}</h3><p class={st.quiet}>{t.lawHickText()}</p></div>
+            <div class={st.gridCard}><h3 class={st.cardTitle}>{t.lawFitts()}</h3><p class={st.quiet}>{t.lawFittsText()}</p></div>
+            <div class={st.gridCard}><h3 class={st.cardTitle}>{t.lawRestorff()}</h3><p class={st.quiet}>{t.lawRestorffText()}</p></div>
+            <div class={st.gridCard}><h3 class={st.cardTitle}>{t.lawContrast()}</h3><p class={st.quiet}>{t.lawContrastText()}</p></div>
+        </div>
+    </div>;
+}
+
+export fun BibliothequeCombinaison(): Node {
+    return <div class={st.section}>
+        {tete("Bibliotheque", "Combinaison")}
+        <p class={st.quiet}>{t.comboText()}</p>
+    </div>;
+}
+
+// ---- Modules. ----
+
+fun lignesModules(): List<Node> {
+    List<Node> out = [];
+    for (p in plugins()) {
+        String modes = "";
+        for (m in p.modes) {
+            modes = modes + (if (modes == "") "" else ", ") + t.text("mode." + m);
+        }
+        out.add(<tr>
+            <td class={st.cell}>{titreModule(p.id) + " (" + p.id + ")"}</td>
+            <td class={st.cell}>{p.version}</td>
+            <td class={st.cell}>{p.runtime}</td>
+            <td class={st.cell}>{modes}</td>
+        </tr>);
+    }
+    return out;
+}
+
+export fun ModulesInstalles(): Node {
+    return <div class={st.section}>
+        {tete("Modules", "Installes")}
+        <table class={st.table} id="modules-table">
+            <thead><tr>
+                <th class={st.headCell}>{t.modulesId()}</th>
+                <th class={st.headCell}>{t.modulesVersion()}</th>
+                <th class={st.headCell}>{t.modulesRuntime()}</th>
+                <th class={st.headCell}>{t.modulesModes()}</th>
+            </tr></thead>
+            <tbody>{lignesModules()}</tbody>
+        </table>
+        <p class={st.quiet}>{t.modulesDataNote()}</p>
+    </div>;
+}
+
+export fun ModulesPlugins(): Node {
+    return <div class={st.section}>
+        {tete("Modules", "Plugins")}
+        <p class={st.quiet}>{t.modulesPluginsText()}</p>
+    </div>;
+}
+
+// ---- Paramètres. ----
+
+export fun ParametresApparence(): Node {
+    return <div class={st.section}>
+        {tete("Parametres", "Apparence")}
+        <p class={st.groupLabel}>{t.settingsTheme()}</p>
+        <div class={st.grid}>
+            <button class={st.choice(chosen: dark())} id="theme-nuit" aria-pressed={if (dark()) "true" else "false"}
+                onClick={fun(e: Event) { appliquerTheme(true); }}>
+                <span class={st.swatch(nuit: true)}></span>
+                <strong>{t.themeNuit()}</strong>
+                <span class={st.quiet}>{t.themeNuitText()}</span>
+            </button>
+            <button class={st.choice(chosen: !dark())} id="theme-neutre" aria-pressed={if (dark()) "false" else "true"}
+                onClick={fun(e: Event) { appliquerTheme(false); }}>
+                <span class={st.swatch(neutre: true)}></span>
+                <strong>{t.themeNeutre()}</strong>
+                <span class={st.quiet}>{t.themeNeutreText()}</span>
+            </button>
+        </div>
+        <p class={st.groupLabel}>{t.settingsLanguage()}</p>
+        <div><button class={st.languageButton} id="language" onClick={fun(e: Event) { changerLangue(); }}>{t.settingsSwitchLanguage()}</button></div>
+    </div>;
+}
+
+export fun ParametresRaccourcis(): Node {
+    return <div class={st.section}>
+        {tete("Parametres", "Raccourcis")}
+        <div class={st.row}><span>{t.shortcutsPalette()}</span><span class={st.kbd}>Ctrl K</span></div>
+        <div class={st.row}><span>{t.shortcutsClose()}</span><span class={st.kbd}>{t.shortcutsEscKey()}</span></div>
+        <div class={st.row}><span>{t.shortcutsFocus()}</span><span class={st.kbd}>Tab</span></div>
+    </div>;
+}

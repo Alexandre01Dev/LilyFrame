@@ -1,0 +1,11 @@
+# Tadpole, le câblage des flux : un mode. Module de données pour l'instant.
+[module]
+id = "tadpole"
+version = "0.1.0"
+runtime = "data"
+
+[contributes]
+modes = ["cablage"]
+
+[permissions]
+net = []

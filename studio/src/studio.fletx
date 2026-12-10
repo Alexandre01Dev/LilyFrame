@@ -1,0 +1,14 @@
+/// L'entrée de LilyFrame Studio : le shell que lily a généré depuis app.flet, son clavier, puis le premier mode.
+include std.dom;
+import gen.view.{Shell, startApp};
+import ecrans.{demarrer};
+
+export fun App(): Node {
+    return <Shell/>;
+}
+
+export fun start() {
+    document.body.append(App());
+    startApp();
+    demarrer();
+}

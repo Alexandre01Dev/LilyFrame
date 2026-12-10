@@ -1,0 +1,5 @@
+{
+    "lily.server.title": "Serveur",
+    "mode.serveur": "Serveur",
+    "mode.serveur.hint": "Brancher les données et exporter l’application pour le web ou en natif."
+}

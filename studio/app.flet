@@ -1,0 +1,34 @@
+use lily.app;
+
+import ecrans.{Entete, Navigation, Espace, Inspecteur, BibliothequePresets, BibliothequeLoisUX, BibliothequeCombinaison,
+    ModulesInstalles, ModulesPlugins, ParametresApparence, ParametresRaccourcis};
+
+// LilyFrame Studio, l'hôte de modules : un espace de travail qui ne change jamais de page, dont les modes viennent des
+// modules (plugins/*/lily.plugin.toml, lus par lily), et trois feuilles plus la palette au-dessus.
+app Studio {
+    roles { proprietaire; membre }
+    theme = "#c3e46a";
+    locales = ["fr", "en"];
+    shell {
+        header Entete;
+        sidebar Navigation;
+        main Espace;
+        aside Inspecteur;
+    }
+    overlay Bibliotheque "/bibliotheque" sheet {
+        section Presets;
+        section LoisUX "lois-ux";
+        section Combinaison;
+    }
+    overlay Modules "/modules" sheet {
+        section Installes;
+        section Plugins;
+    }
+    overlay Parametres "/parametres" sheet {
+        section Apparence;
+        section Raccourcis;
+    }
+    overlay Commandes palette {
+        shortcut "Ctrl+K";
+    }
+}

@@ -1,0 +1,210 @@
+/// studio.hote — ce que l'hôte de LilyFrame Studio sait de ses modules, sans dessiner : les modes qu'ils apportent
+/// (lus dans `plugins()`, jamais écrits en dur), le mode actif, la sélection, et les messages qu'il leur envoie
+/// (`HostMessage` de lily.app.bridge).
+///
+/// Un module branché s'abonne avec [`listen`] ; un module de données (runtime "data") n'a pas encore de code, l'hôte
+/// lui envoie quand même ses messages et garde le dernier, que l'inspecteur montre. Changer de mode garde la
+/// sélection, et la renvoie au module du nouveau mode.
+
+import lily.app.bridge.{PluginInfo, HostMessage, hostMessageName};
+
+/// Un mode, onglet de l'en-tête : son id (la clé de son texte est "mode.<id>") et le module qui l'apporte.
+export record Mode { id: String, module: String }
+
+/// Qui écoute les messages de l'hôte pour un module.
+export record Listener { module: String, receive: fun(HostMessage): Void }
+
+/// L'état de l'hôte : le mode actif, la sélection, le thème, la langue, et ce qui a été envoyé aux modules. Un
+/// record (le build web n'a pas encore les classes) dont chaque valeur est une case d'une liste, pour pouvoir changer.
+export record Hote {
+    mode: List<String>,
+    selection: List<String>,
+    /// "dark" (« Nuit », par défaut) ou "light" (« Neutre »).
+    theme: List<String>,
+    locale: List<String>,
+    /// Le dernier message envoyé, "select e-102 → kassina, tadpole".
+    last: List<String>,
+    /// Combien de messages ont été remis aux modules, en tout.
+    delivered: List<Int>,
+    listeners: List<Listener>
+}
+
+/// Un hôte neuf : aucun mode, rien de sélectionné, thème sombre « Nuit », en français.
+export fun newHote(): Hote {
+    List<Listener> none = [];
+    return Hote(mode: [""], selection: [""], theme: ["dark"], locale: ["fr"], last: [""], delivered: [0], listeners: none);
+}
+
+/// Les modes des modules, dans l'ordre des modules puis de leurs déclarations.
+export fun modesOf(plugins: List<PluginInfo>): List<Mode> {
+    List<Mode> out = [];
+    for (p in plugins) {
+        for (m in p.modes) {
+            out.add(Mode(id: m, module: p.id));
+        }
+    }
+    return out;
+}
+
+/// Le mode à montrer : `wanted` si un module l'apporte encore, sinon le premier ; "" quand aucun module n'en apporte.
+export fun activeMode(plugins: List<PluginInfo>, wanted: String): String {
+    List<Mode> modes = modesOf(plugins);
+    for (m in modes) {
+        if (m.id == wanted) {
+            return wanted;
+        }
+    }
+    return if (modes.length == 0) "" else modes[0].id;
+}
+
+/// Le nom du thème montré à l'utilisateur pour "dark" / "light" : "nuit" ou "neutre" (clé "theme.<nom>").
+export fun themeName(theme: String): String {
+    return if (theme == "light") "neutre" else "nuit";
+}
+
+/// Les entrées du rail, de haut en bas : un bouton par mode des modules (dans l'ordre de `modesOf`), puis les
+/// fenêtres "bibliotheque" et "modules", puis "parametres" en bas. Rien n'y est écrit en dur pour les modes.
+export fun railEntries(plugins: List<PluginInfo>): List<String> {
+    List<String> out = [];
+    for (m in modesOf(plugins)) {
+        out.add(m.id);
+    }
+    out.add("bibliotheque");
+    out.add("modules");
+    out.add("parametres");
+    return out;
+}
+
+/// L'id du module qui apporte un mode ; "" quand aucun.
+export fun moduleOf(plugins: List<PluginInfo>, mode: String): String {
+    for (m in modesOf(plugins)) {
+        if (m.id == mode) {
+            return m.module;
+        }
+    }
+    return "";
+}
+
+/// Le module d'id `id`, s'il est installé.
+export fun pluginById(plugins: List<PluginInfo>, id: String): PluginInfo? {
+    for (p in plugins) {
+        if (p.id == id) {
+            return p;
+        }
+    }
+    return null;
+}
+
+fun unquote(text: String): String {
+    String t = text.trim();
+    if (t.length >= 2 && t.startsWith("\"") && t.endsWith("\"")) {
+        return t.substring(1, t.length - 2);
+    }
+    return t;
+}
+
+/// Les valeurs d'une clé que lily garde telle quelle ("contributes.presets"), quand c'est une liste de chaînes ou une
+/// chaîne ; vide quand le module ne la déclare pas.
+export fun extraList(p: PluginInfo, key: String): List<String> {
+    List<String> out = [];
+    String prefix = key + " = ";
+    for (line in p.extra) {
+        if (!line.startsWith(prefix)) {
+            continue;
+        }
+        String value = line.substring(prefix.length, line.length - prefix.length).trim();
+        if (value.startsWith("[") && value.endsWith("]")) {
+            value = value.substring(1, value.length - 2);
+        } else {
+            out.add(unquote(value));
+            return out;
+        }
+        while (value.contains(",")) {
+            Int at = value.indexOf(",");
+            String item = unquote(value.substring(0, at));
+            if (item != "") {
+                out.add(item);
+            }
+            value = value.substring(at + 1, value.length - at - 1);
+        }
+        if (unquote(value) != "") {
+            out.add(unquote(value));
+        }
+    }
+    return out;
+}
+
+/// Ce qu'un message dit, pour l'inspecteur : "select e-102".
+export fun describe(message: HostMessage): String {
+    String arg = match (message) {
+        HostMessage.Theme(v) => v,
+        HostMessage.Locale(v) => v,
+        HostMessage.Select(v) => v,
+        HostMessage.Open(v) => v,
+        HostMessage.Focus(v) => v
+    };
+    return hostMessageName(message) + " " + arg;
+}
+
+/// Un module s'abonne aux messages de l'hôte.
+export fun listen(h: Hote, module: String, receive: fun(HostMessage): Void) {
+    h.listeners.add(Listener(module: module, receive: receive));
+}
+
+/// Remet un message aux modules nommés (tous quand `to` est vide) ; combien l'ont reçu.
+export fun sendTo(h: Hote, plugins: List<PluginInfo>, to: String, message: HostMessage): Int {
+    Int count = 0;
+    String names = "";
+    for (p in plugins) {
+        if (to != "" && p.id != to) {
+            continue;
+        }
+        count = count + 1;
+        names = names + (if (names == "") "" else ", ") + p.id;
+        for (l in h.listeners) {
+            if (l.module == p.id) {
+                l.receive(message);
+            }
+        }
+    }
+    h.delivered[0] = h.delivered[0] + count;
+    h.last[0] = describe(message) + (if (names == "") "" else " → " + names);
+    return count;
+}
+
+/// Remet un message à tous les modules.
+export fun send(h: Hote, plugins: List<PluginInfo>, message: HostMessage): Int {
+    return sendTo(h, plugins, "", message);
+}
+
+/// Change de mode quand un module l'apporte : la sélection reste, et le module du mode la reçoit avec le focus.
+export fun chooseMode(h: Hote, plugins: List<PluginInfo>, mode: String): Bool {
+    String module = moduleOf(plugins, mode);
+    if (module == "") {
+        return false;
+    }
+    h.mode[0] = mode;
+    sendTo(h, plugins, module, HostMessage.Focus(mode));
+    if (h.selection[0] != "") {
+        sendTo(h, plugins, module, HostMessage.Select(h.selection[0]));
+    }
+    return true;
+}
+
+/// Sélectionne un élément de l'espace : tous les modules le reçoivent.
+export fun select(h: Hote, plugins: List<PluginInfo>, id: String) {
+    h.selection[0] = id;
+    send(h, plugins, HostMessage.Select(id));
+}
+
+/// Passe en thème sombre (« Nuit ») ou clair (« Neutre ») : tous les modules le reçoivent.
+export fun setTheme(h: Hote, plugins: List<PluginInfo>, dark: Bool) {
+    h.theme[0] = if (dark) "dark" else "light";
+    send(h, plugins, HostMessage.Theme(h.theme[0]));
+}
+
+/// Change de langue : tous les modules le reçoivent.
+export fun setLocale(h: Hote, plugins: List<PluginInfo>, locale: String) {
+    h.locale[0] = locale;
+    send(h, plugins, HostMessage.Locale(locale));
+}

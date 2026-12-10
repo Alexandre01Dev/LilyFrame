@@ -1,0 +1,152 @@
+// Les tests de l'hôte de LilyFrame Studio : les modes viennent des plugins, retirer un dossier de plugin retire son
+// mode sans erreur, changer de mode garde la sélection, et les messages (select, theme) vont aux modules.
+include std.fs as fs;
+import lily.app.syntax.{Diag, AppDecl, parse};
+import lily.app.check.{check};
+import lily.app.plugins.{PluginDecl, readPlugin, merge};
+import lily.app.bridge.{PluginInfo, HostMessage};
+import hote.{Hote, Mode, newHote, modesOf, activeMode, moduleOf, extraList, listen, send, chooseMode, select, setTheme,
+    describe, themeName, railEntries};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun info(p: PluginDecl): PluginInfo {
+    List<String> commands = [];
+    return PluginInfo(id: p.id, version: p.version, kind: p.kind, runtime: p.runtime, modes: p.modes, panels: p.panels,
+        commands: commands, net: p.net, secrets: p.secrets, process: p.process, fs: p.fs, extra: p.extra);
+}
+
+fun codes(diags: List<Diag>): String {
+    String out = "";
+    for (d in diags) {
+        out = out + d.code + "@" + d.file + ":" + str(d.line) + " " + d.message + ";";
+    }
+    return out;
+}
+
+/// Ce que lily lit : app.flet et chaque plugins/<dossier>/lily.plugin.toml, sauf le dossier `without` (comme s'il
+/// avait été retiré), fusionnés et vérifiés. Les plugins tels que plugins() les donnerait.
+fun load(without: String, diags: List<Diag>): List<PluginInfo> {
+    AppDecl app = parse(fs.readText("app.flet"), "app.flet", diags);
+    List<PluginDecl> decls = [];
+    for (name in fs.list("plugins")) {
+        String file = "plugins/" + name + "/lily.plugin.toml";
+        if (name != without && !name.startsWith(".") && fs.exists(file)) {
+            decls.add(readPlugin(fs.readText(file), file, "plugins/" + name, diags));
+        }
+    }
+    merge(app, decls, diags);
+    check(app, diags);
+    List<PluginInfo> out = [];
+    for (p in decls) {
+        out.add(info(p));
+    }
+    return out;
+}
+
+fun modeIds(plugins: List<PluginInfo>): String {
+    String out = "";
+    for (m in modesOf(plugins)) {
+        out = out + (if (out == "") "" else ",") + m.id + "@" + m.module;
+    }
+    return out;
+}
+
+fun joined(items: List<String>): String {
+    String out = "";
+    for (item in items) {
+        out = out + (if (out == "") "" else "|") + item;
+    }
+    return out;
+}
+
+fun testModesComeFromThePlugins() {
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    want("diagnostics", codes(diags), "");
+    want("modes", modeIds(plugins),
+        "kassina.spec@kassina,design@lily.design,code@lily.editor,serveur@lily.server,cablage@tadpole");
+    want("first", activeMode(plugins, ""), "kassina.spec");
+    want("kept", activeMode(plugins, "code"), "code");
+    want("owner", moduleOf(plugins, "cablage"), "tadpole");
+}
+
+fun testRemovingAPluginFolderRemovesItsMode() {
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("tadpole", diags);
+    want("diagnostics", codes(diags), "");
+    want("modes", modeIds(plugins), "kassina.spec@kassina,design@lily.design,code@lily.editor,serveur@lily.server");
+    // L'onglet Câblage était actif : l'hôte revient au premier mode, sans erreur.
+    want("fallback", activeMode(plugins, "cablage"), "kassina.spec");
+    Hote h = newHote();
+    if (chooseMode(h, plugins, "cablage")) {
+        panic("a removed mode was chosen");
+    }
+    List<PluginInfo> none = [];
+    want("no modes", activeMode(none, "design"), "");
+}
+
+fun testChangingModeKeepsTheSelection() {
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    Hote h = newHote();
+    List<String> heard = [];
+    listen(h, "lily.design", fun(m: HostMessage): Void { heard.add(describe(m)); });
+    listen(h, "kassina", fun(m: HostMessage): Void { heard.add("kassina:" + describe(m)); });
+    if (!chooseMode(h, plugins, "kassina.spec")) {
+        panic("kassina.spec refused");
+    }
+    select(h, plugins, "e-102");
+    if (!chooseMode(h, plugins, "design")) {
+        panic("design refused");
+    }
+    want("mode", h.mode[0], "design");
+    want("selection", h.selection[0], "e-102");
+    want("heard", joined(heard), "kassina:focus kassina.spec|kassina:select e-102|select e-102|focus design|select e-102");
+    want("last", h.last[0], "select e-102 → lily.design");
+}
+
+fun testThemeGoesToEveryModule() {
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    Hote h = newHote();
+    List<String> heard = [];
+    for (p in plugins) {
+        String id = p.id;
+        listen(h, id, fun(m: HostMessage): Void { heard.add(id + ":" + describe(m)); });
+    }
+    setTheme(h, plugins, true);
+    want("theme", h.theme[0], "dark");
+    want("heard", str(heard.length), "5");
+    want("tadpole", heard[4], "tadpole:theme dark");
+    want("count", str(send(h, plugins, HostMessage.Locale("en"))), "5");
+    want("delivered", str(h.delivered[0]), "10");
+}
+
+fun testExtraKeys() {
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    want("presets", joined(extraList(plugins[1], "contributes.presets")), "atelier|graphite|carte");
+    want("languages", joined(extraList(plugins[2], "contributes.editor.languages")), "flet|fletx|moss");
+    want("connectors", joined(extraList(plugins[3], "contributes.data.connectors")), "fichiers|http");
+    want("absent", str(extraList(plugins[0], "contributes.presets").length), "0");
+}
+
+fun testDefaultThemeIsNuitAndTheRailListsThePluginModes() {
+    Hote h = newHote();
+    want("default theme", h.theme[0], "dark");
+    want("default name", themeName(h.theme[0]), "nuit");
+    want("light name", themeName("light"), "neutre");
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    want("diagnostics", codes(diags), "");
+    want("rail", joined(railEntries(plugins)),
+        "kassina.spec|design|code|serveur|cablage|bibliotheque|modules|parametres");
+    // Retirer le dossier kassina retire son bouton du rail.
+    List<PluginInfo> fewer = load("kassina", diags);
+    want("rail without kassina", joined(railEntries(fewer)), "design|code|serveur|cablage|bibliotheque|modules|parametres");
+}

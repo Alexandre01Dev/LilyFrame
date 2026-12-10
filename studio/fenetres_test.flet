@@ -1,0 +1,51 @@
+// Chaque fenêtre du Studio s'ouvre par son adresse typée, sur la pile que lily a générée depuis app.flet.
+//
+// open(Bibliotheque.Presets) passe par host.focusedId(), qui lit document : le test de la VM n'a pas de page
+// (FLET3301). Il emprunte donc le même chemin sans le DOM : le nom typé de la section (bibliothequeName…), puis
+// openWindow sur appStack(), exactement ce que fait open(), et restore pour l'aller-retour depuis l'adresse.
+import lily.app.overlays.{Stack, openWindow, closeAll, restore, address, describeError, depth, top};
+import gen.model.{appStack, bibliothequeName, modulesName, parametresName, Bibliotheque, Modules, Parametres};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+/// Ouvre une fenêtre à une section, vérifie son adresse, puis la rouvre depuis cette adresse.
+fun roundTrip(name: String, section: String, expected: String) {
+    Stack stack = appStack();
+    closeAll(stack);
+    want(name + "." + section + " opened", describeError(openWindow(stack, name, section, "")), "");
+    want(name + "." + section, address(stack), expected);
+    closeAll(stack);
+    want("closed", address(stack), "/");
+    want(expected + " restored", describeError(restore(stack, expected)), "");
+    want(expected + " top", top(stack).overlay.name + "." + top(stack).section, name + "." + section);
+    closeAll(stack);
+}
+
+fun testBibliotheque() {
+    roundTrip("Bibliotheque", bibliothequeName(Bibliotheque.Presets), "/bibliotheque/presets");
+    roundTrip("Bibliotheque", bibliothequeName(Bibliotheque.LoisUX), "/bibliotheque/lois-ux");
+    roundTrip("Bibliotheque", bibliothequeName(Bibliotheque.Combinaison), "/bibliotheque/combinaison");
+}
+
+fun testModules() {
+    roundTrip("Modules", modulesName(Modules.Installes), "/modules/installes");
+    roundTrip("Modules", modulesName(Modules.Plugins), "/modules/plugins");
+}
+
+fun testParametres() {
+    roundTrip("Parametres", parametresName(Parametres.Apparence), "/parametres/apparence");
+    roundTrip("Parametres", parametresName(Parametres.Raccourcis), "/parametres/raccourcis");
+}
+
+fun testPaletteHasNoAddress() {
+    Stack stack = appStack();
+    closeAll(stack);
+    want("palette", describeError(openWindow(stack, "Commandes", "", "")), "");
+    want("palette address", address(stack), "/");
+    want("depth", str(depth(stack)), "1");
+    closeAll(stack);
+}

@@ -1,0 +1,12 @@
+# lily.editor, le mode Code : les langages qu'il édite.
+[module]
+id = "lily.editor"
+version = "0.1.0"
+runtime = "data"
+
+[contributes]
+modes = ["code"]
+"editor.languages" = ["flet", "fletx", "moss"]
+
+[permissions]
+net = []
