@@ -7,6 +7,7 @@ import gen.model.{appStack, openByName};
 include gen.strings as strings;
 import bibliotheque.{BibliothequeContent};
 import publication.{PublierContent};
+import extensions.{PluginsContent};
 import ecrans.{Entete, Navigation, Espace, Inspecteur, ModulesInstalles, ModulesPlugins, ParametresApparence, ParametresRaccourcis, ParametresBoutons};
 
 fun styleOf(name: String, flag: Bool, kind: String): Style {
@@ -89,6 +90,9 @@ fun contentOf(overlay: String): Node {
     }
     if (overlay == "Publier") {
         return <PublierContent/>;
+    }
+    if (overlay == "Plugins") {
+        return <PluginsContent/>;
     }
     return <div></div>;
 }

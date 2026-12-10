@@ -17,6 +17,9 @@ export record Bibliotheque { }
 /// The sheet Publier: open(Publier()).
 export record Publier { }
 
+/// The sheet Plugins: open(Plugins()).
+export record Plugins { }
+
 /// The sections of the sheet Modules: open(Modules.Installes).
 export enum Modules { Installes, Plugins }
 
@@ -34,17 +37,19 @@ fun makeStack(): Stack {
     declare(s, o0);
     OverlayDef o1 = overlay("Publier", OverlayKind.Sheet, "/publier", "Publier", everyone());
     declare(s, o1);
-    OverlayDef o2 = overlay("Modules", OverlayKind.Sheet, "/modules", "Modules", everyone());
-    o2.sections.add(section("Installes", "installes", "Modules.Installes", everyone()));
-    o2.sections.add(section("Plugins", "plugins", "Modules.Plugins", everyone()));
+    OverlayDef o2 = overlay("Plugins", OverlayKind.Sheet, "/plugins", "Plugins", everyone());
     declare(s, o2);
-    OverlayDef o3 = overlay("Parametres", OverlayKind.Sheet, "/parametres", "Parametres", everyone());
-    o3.sections.add(section("Apparence", "apparence", "Parametres.Apparence", everyone()));
-    o3.sections.add(section("Raccourcis", "raccourcis", "Parametres.Raccourcis", everyone()));
-    o3.sections.add(section("Boutons", "boutons", "Parametres.Boutons", everyone()));
+    OverlayDef o3 = overlay("Modules", OverlayKind.Sheet, "/modules", "Modules", everyone());
+    o3.sections.add(section("Installes", "installes", "Modules.Installes", everyone()));
+    o3.sections.add(section("Plugins", "plugins", "Modules.Plugins", everyone()));
     declare(s, o3);
-    OverlayDef o4 = overlay("Commandes", OverlayKind.Palette, "", "Commandes", everyone());
+    OverlayDef o4 = overlay("Parametres", OverlayKind.Sheet, "/parametres", "Parametres", everyone());
+    o4.sections.add(section("Apparence", "apparence", "Parametres.Apparence", everyone()));
+    o4.sections.add(section("Raccourcis", "raccourcis", "Parametres.Raccourcis", everyone()));
+    o4.sections.add(section("Boutons", "boutons", "Parametres.Boutons", everyone()));
     declare(s, o4);
+    OverlayDef o5 = overlay("Commandes", OverlayKind.Palette, "", "Commandes", everyone());
+    declare(s, o5);
     return s;
 }
 
@@ -85,6 +90,15 @@ export fun openOn(s: Stack, target: Publier, focus: String = ""): AppError {
 }
 
 export fun open(target: Publier): Bool {
+    return host.opened(stack, openOn(stack, target, host.focusedId()));
+}
+
+/// Opens Plugins on a stack, without a page: what open() does, for a test in the VM.
+export fun openOn(s: Stack, target: Plugins, focus: String = ""): AppError {
+    return openWindow(s, "Plugins", "", focus);
+}
+
+export fun open(target: Plugins): Bool {
     return host.opened(stack, openOn(stack, target, host.focusedId()));
 }
 

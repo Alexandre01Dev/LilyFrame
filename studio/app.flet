@@ -2,6 +2,7 @@ use lily.app;
 
 import bibliotheque.{BibliothequeContent};
 import publication.{PublierContent};
+import extensions.{PluginsContent};
 import ecrans.{Entete, Navigation, Espace, Inspecteur, ModulesInstalles, ModulesPlugins, ParametresApparence,
     ParametresRaccourcis, ParametresBoutons};
 
@@ -39,6 +40,9 @@ app Studio {
     }
     // Publier dessine sa fenêtre (cibles, vérifications, chaîne) : une feuille sans sections.
     overlay Publier "/publier" sheet {
+    }
+    // Plugins dessine sa fenêtre (liste, fiche du module choisi) : une feuille sans sections.
+    overlay Plugins "/plugins" sheet {
     }
     overlay Modules "/modules" sheet {
         section Installes;
