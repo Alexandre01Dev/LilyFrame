@@ -325,6 +325,12 @@ impl Compilation {
         }
         let mut page_styles: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
         let mut page_motion: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
+        // (The page's SVG properties on the svg itself, which its elements inherit: what an animation goes back to.)
+        let root_page: Vec<String> = SVG_PAGE_PROPERTIES
+            .iter()
+            .filter_map(|&p| cascaded.iter().rev().find(|d| d.declaration.property == p).map(|d| format!("{p}:{}", d.declaration.value.trim())))
+            .collect();
+        let root_page = root_page.join(";");
         let mut has_text = false;
         while let Some(e) = walk.pop() {
             if self.dom[e].is_text() || self.dom[e].tag == "script" || self.dom[e].tag == "foreignobject" {
@@ -351,7 +357,7 @@ impl Compilation {
                 Some(own) => self.cascade.cascade(&self.dom, e, Some(&own), &mut Vec::new()),
                 None => cascaded,
             };
-            if let Some(motion) = self.svg_motion(e, &animated, &custom, &color, &page_styles, svg, fill.as_deref()) {
+            if let Some(motion) = self.svg_motion(e, &animated, &custom, &color, &page_styles, svg, &root_page) {
                 // (A style written right before it, where the host puts the values of each moment.)
                 page_styles.entry(e).or_default();
                 page_motion.insert(e, motion);

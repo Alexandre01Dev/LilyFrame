@@ -26,7 +26,7 @@ impl super::super::Compilation {
         color: &str,
         page_styles: &HashMap<ElementId, String>,
         svg: ElementId,
-        root_fill: Option<&str>,
+        root_page: &str,
     ) -> Option<String> {
         let lists = animation_lists(cascaded)?;
         let mut out: Vec<String> = Vec::new();
@@ -63,7 +63,7 @@ impl super::super::Compilation {
             }
             let under: Vec<String> = moved
                 .iter()
-                .map(|p| format!("[{},{}]", json_text(p), json_text(&self.svg_under(e, p, page_styles, svg, root_fill, custom, color))))
+                .map(|p| format!("[{},{}]", json_text(p), json_text(&self.svg_under(e, p, page_styles, svg, root_page, custom, color))))
                 .collect();
             let direction = match timing.direction {
                 Direction::Normal => 0,
@@ -92,8 +92,8 @@ impl super::super::Compilation {
     }
 
     /// An SVG property's value on an inline svg's element with no animation, as its image draws it: its own style, the
-    /// page's rules, then its attribute; an inherited property's from its parent's, up to the svg (whose page fill alone
-    /// its image is given, with its attributes); else the property's initial value.
+    /// page's rules, then its attribute; an inherited property's from its parent's, up to the svg (the page's rules on
+    /// it, then its attributes); else the property's initial value.
     #[allow(clippy::too_many_arguments)]
     fn svg_under(
         &self,
@@ -101,7 +101,7 @@ impl super::super::Compilation {
         property: &str,
         page_styles: &HashMap<ElementId, String>,
         svg: ElementId,
-        root_fill: Option<&str>,
+        root_page: &str,
         custom: &CustomProperties,
         color: &str,
     ) -> String {
@@ -109,13 +109,8 @@ impl super::super::Compilation {
         let mut at = Some(e);
         while let Some(x) = at {
             if x == svg {
-                if property == "fill"
-                    && let Some(fill) = root_fill
-                {
-                    return replace_current_color(fill, color);
-                }
-                if let Some(v) = self.dom[x].attr(property) {
-                    return svg_value(v, custom, color);
+                if let Some(v) = last_declaration(root_page, property).or_else(|| self.dom[x].attr(property).map(str::to_string)) {
+                    return svg_value(&v, custom, color);
                 }
                 break;
             }

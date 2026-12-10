@@ -154,6 +154,13 @@ pub trait Host: Textures {
     }
     /// Lets go of a raster drawn at a size (a sized SVG's or gradient's key), here and on the GPU.
     fn forget_image(&mut self, _key: &str) {}
+    /// The moment the inline svgs' CSS animations are drawn at (`svg_motion`), in milliseconds after the page's
+    /// animations started: given at each frame, before it is drawn. A host that does not take it draws them at rest.
+    fn svg_motion_time(&mut self, _time: f64) {}
+    /// Whether an svg drawn in the last frame has animations still running (the window is drawn again).
+    fn svg_moving(&self) -> bool {
+        false
+    }
     /// Whether the page has that image (without uploading it).
     fn has_image(&self, key: &str) -> bool;
     /// Whether an address is an SVG (drawn at the size it is shown at).
@@ -596,6 +603,9 @@ pub struct View {
     animations: crate::motion::Animations,
     animations_started: bool,
     motion_epoch: Instant,
+    /// When the page's first animations started (`motion_now`'s ms), which the inline svgs' animations count from
+    /// (`Host::svg_motion_time`): kept by a page compiled again, as its animations carry on.
+    svg_motion_epoch: Option<f64>,
     /// What transitions and animations moved out of the window and the core does not have yet, by node: sent once it
     /// comes near the window (a spinner scrolled away does not lay the page out at every frame).
     motion_stale: HashMap<usize, u32>,
@@ -1109,6 +1119,7 @@ impl View {
             animations: Default::default(),
             animations_started: false,
             motion_epoch: now,
+            svg_motion_epoch: None,
             motion_stale: HashMap::new(),
             motion_core_transformed: HashMap::new(),
             motion_virtual_clock: false,
@@ -3133,6 +3144,10 @@ impl View {
         self.fit_states(bounds.w, bounds.h);
         self.refused(list)?;
         self.advance_motion();
+        // The inline svgs' animations at this frame's moment (counted from the page's first animations).
+        let now = self.motion_now();
+        let epoch = *self.svg_motion_epoch.get_or_insert(now);
+        host.svg_motion_time(now - epoch);
         self.update_videos(host);
         self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         if let Some((n, visible)) = self.refocus.take() {

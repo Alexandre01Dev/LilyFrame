@@ -3353,6 +3353,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
                 || settle > 0
                 || splash.is_some()
                 || view.animating()
+                || host.images.moving()
                 || host.webviews.as_ref().is_some_and(|w| w.animating())
                 || woken
                 || step_due
@@ -3423,7 +3424,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             continue;
         }
         settle = settle.saturating_sub(1);
-        if view.animating() {
+        if view.animating() || host.images.moving() {
             quiet_since = now;
             trimmed = false;
         }

@@ -68,6 +68,7 @@ pub mod view_pages;
 pub mod shadow;
 pub mod style;
 pub mod svg;
+pub mod svg_motion;
 #[cfg(test)]
 mod test_host;
 pub mod text_lines;
