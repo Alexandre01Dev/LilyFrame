@@ -19,9 +19,21 @@ use std::rc::Rc;
 #[path = "cascade_inspect.rs"]
 mod inspect;
 
-/// An @font-face rule as the cascade keeps it: its face (as the platform's are named), its sources' addresses, and its
-/// unicode-range as inclusive code point ranges (empty: every character).
-pub type FontFaceRule = (String, Vec<String>, Vec<(u32, u32)>);
+/// An @font-face rule as the cascade keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontFaceRule {
+    /// Its face, as the platform's are named ("inter", "inter bold italic"), by its lowest weight.
+    pub face: String,
+    /// Its family, in lower case.
+    pub family: String,
+    pub italic: bool,
+    /// Its `font-weight`: one weight (both the same) or a variable font's range (`100 900`).
+    pub weight: (i32, i32),
+    /// Its sources' addresses, in order.
+    pub sources: Vec<String>,
+    /// Its unicode-range, inclusive code point ranges (empty: every character).
+    pub ranges: Vec<(u32, u32)>,
+}
 
 /// An @font-face rule's `unicode-range` (CSS Fonts 4 §4.5): `U+0-7F`, `U+0131`, `U+4??` (a wildcard), comma-separated,
 /// as inclusive ranges. None for a value that does not read (the descriptor is then invalid and the rule keeps every
@@ -1274,13 +1286,19 @@ impl Cascade {
         let Some(family) = value("font-family") else { return };
         let family = crate::compiler::lower_invariant(family.trim_matches(['"', '\'']).trim());
         let Some(src) = value("src") else { return };
-        let weight = value("font-weight")
-            .map(|w| match w.split_whitespace().next().unwrap_or("400") {
-                "bold" | "bolder" => 700,
-                "normal" | "lighter" => 400,
-                n => n.parse::<i32>().unwrap_or(400),
-            })
-            .unwrap_or(400);
+        let one = |w: &str| match w {
+            "bold" | "bolder" => 700,
+            "normal" | "lighter" => 400,
+            n => n.parse::<f64>().map_or(400, |v| v.round() as i32),
+        };
+        // One weight, or a variable font's range (`font-weight: 100 900`, CSS Fonts 4 §4.4).
+        let weights: Vec<i32> = value("font-weight").map(|w| w.split_whitespace().take(2).map(one).collect()).unwrap_or_default();
+        let range = match weights[..] {
+            [a, b] => (a.min(b), a.max(b)),
+            [a] => (a, a),
+            _ => (400, 400),
+        };
+        let weight = range.0;
         let italic = value("font-style").is_some_and(|s| s.starts_with("italic") || s.starts_with("oblique"));
         // Every source of a format the host reads, in order: the first that loads is the face's (as a browser falls
         // back to the next source when one fails).
@@ -1319,8 +1337,8 @@ impl Cascade {
         // Its unicode-range: the characters it is used for (Google Fonts' families come as one rule per subset, the
         // latin one last of seven); one that does not read is dropped, as a browser drops an invalid descriptor.
         let ranges = value("unicode-range").and_then(|r| unicode_range(&r)).unwrap_or_default();
-        if !self.font_faces.iter().any(|(f, _, r)| *f == face && *r == ranges) {
-            self.font_faces.push((face, files, ranges));
+        if !self.font_faces.iter().any(|r| r.face == face && r.ranges == ranges && r.weight == range) {
+            self.font_faces.push(FontFaceRule { face, family, italic, weight: range, sources: files, ranges });
         }
     }
 

@@ -43,6 +43,7 @@ pub mod unicode_classes;
 mod ui_gen;
 pub mod validity;
 pub mod values;
+pub mod var_instance;
 pub mod woff;
 pub mod woff2;
 pub mod xhtml;

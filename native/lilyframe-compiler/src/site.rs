@@ -1142,6 +1142,24 @@ pub fn register_site_face(face: &str, file: &str) {
 pub fn forget_site_faces() {
     site_face_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
     face_segment_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    site_family_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// The family of a site's face named for its weight (a variable font's instance, "inter semibold"), which the name
+/// alone does not tell.
+fn site_family_table() -> &'static Mutex<HashMap<String, String>> {
+    static FAMILIES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    FAMILIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers the family of a site's face named for its weight.
+pub fn register_site_family(face: &str, family: &str) {
+    site_family_table().lock().unwrap().insert(face.to_string(), family.to_string());
+}
+
+/// The family of a site's face named for its weight; None for another face.
+pub fn site_family(face: &str) -> Option<String> {
+    site_family_table().lock().unwrap().get(face).cloned()
 }
 
 /// What sets a unicode-range subset's face name apart from its face's (`subset_face`).

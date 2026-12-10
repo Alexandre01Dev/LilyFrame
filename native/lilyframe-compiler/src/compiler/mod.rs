@@ -832,23 +832,39 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
     if let Some((root, directory)) = options.site.clone() {
         // (Each face's first source asked at once of an authority that fetches them, its answer taken below: a page
         // from the web's fonts, which its Electron main process fetched one at a time before.)
-        for (_, addresses, _) in &cascade.font_faces {
-            if let Some(first) = addresses.first() {
+        for rule in &cascade.font_faces {
+            if let Some(first) = rule.sources.first() {
                 crate::site::resolve_ahead(&root, &directory, first);
             }
         }
         // Each face's rules, in the order declared: one per unicode-range subset (Google Fonts' families), or one.
-        let mut faces: Vec<(&str, Vec<(String, Vec<(u32, u32)>)>)> = Vec::new();
-        for (face, addresses, ranges) in &cascade.font_faces {
+        let mut faces: Vec<(String, Vec<(String, Vec<(u32, u32)>)>)> = Vec::new();
+        let mut add = |face: String, file: String, ranges: &Vec<(u32, u32)>| match faces.iter_mut().find(|(f, _)| *f == face) {
+            Some((_, rules)) => rules.push((file, ranges.clone())),
+            None => faces.push((face, vec![(file, ranges.clone())])),
+        };
+        for rule in &cascade.font_faces {
             // The first source the host reads (a WOFF 2.0 that does not decode gives way to the next).
-            let Some(file) = addresses.iter().find_map(|address| crate::site::font_source(&root, &directory, address)) else { continue };
-            match faces.iter_mut().find(|(f, _)| *f == face.as_str()) {
-                Some((_, rules)) => rules.push((file, ranges.clone())),
-                None => faces.push((face, vec![(file, ranges.clone())])),
+            let Some(file) = rule.sources.iter().find_map(|address| crate::site::font_source(&root, &directory, address)) else { continue };
+            // A variable font given a weight range (`font-weight: 100 900`): a face for each weight of the range,
+            // `wght` set to it (`var_instance`), as a browser matches a weight inside the range and sets the axis.
+            let variable = rule.weight.0 < rule.weight.1 && std::fs::read(&file).ok().is_some_and(|f| crate::var_instance::weight_axis(&f).is_some());
+            if !variable {
+                add(rule.face.clone(), file, &rule.ranges);
+                continue;
+            }
+            for &(suffix, weight) in WEIGHT_FACES {
+                if weight < rule.weight.0 || weight > rule.weight.1 {
+                    continue;
+                }
+                let Some(instance) = crate::var_instance::instance_file(&file, weight) else { continue };
+                let name = format!("{}{}{}", rule.family, if suffix.is_empty() { String::new() } else { format!(" {suffix}") }, if rule.italic { " italic" } else { "" });
+                crate::site::register_site_family(&name, &rule.family);
+                add(name, instance, &rule.ranges);
             }
         }
         for (face, rules) in faces {
-            register_segmented_face(face, &rules);
+            register_segmented_face(&face, &rules);
         }
     }
     let faces = crate::site::site_faces();
@@ -863,10 +879,15 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
             faces
                 .iter()
                 .filter(|(f, _)| !crate::site::is_subset_face(f))
-                .map(|(f, _)| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")),
+                .map(|(f, _)| crate::site::site_family(f).unwrap_or_else(|| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", ""))),
         );
     }
 }
+
+/// The faces a variable font's weight range gives, each a weight's name as the compiler matches weights
+/// (`compute::WEIGHT_NAMES`) and its weight.
+const WEIGHT_FACES: &[(&str, i32)] =
+    &[("thin", 100), ("extralight", 200), ("light", 300), ("", 400), ("medium", 500), ("semibold", 600), ("bold", 700), ("extrabold", 800), ("black", 900)];
 
 /// A site's face from its @font-face rules (each a file and its unicode-range, in the order declared), as Chromium's
 /// segmented font face reads them: the face's own name is the rule that draws Latin text (the last whose range holds
