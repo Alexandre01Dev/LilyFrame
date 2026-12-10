@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "lily.app",
+  "version": "0.1.0",
+  "froglet": { "minimumVersion": "0.1" },
+  "documentation": "lily.app's app file, compiled without the generator: `use lily.app;` then `app Name { … }`, lowered by lily.app's own Froglet (lowering.flet, then app/lower.flet) in a virtual machine without capabilities. The project allows it: features { lily.app = [lowering-code] }.",
+  "features": [
+    {
+      "name": "lily.app",
+      "permissions": ["declarative", "lowering-code"],
+      "documentation": "app Name { roles, shell, overlays } declares a LilyFrame app: its roles, its windows and how to open them (what `lily gen` writes into model.fletx).",
+      "syntaxes": [
+        {
+          "id": "app",
+          "category": "typeDeclaration",
+          "contexts": ["topLevel"],
+          "documentation": "A LilyFrame app: roles, shell, sheets, dialogs, drawers and palettes, lowered to its typed model.",
+          "snippet": "app ${1:Name} {\n\troles { ${2:admin} }\n\t$0\n}",
+          "pattern": [
+            { "kind": "keyword", "text": "app" },
+            { "kind": "identifier", "capture": "name" },
+            { "kind": "tokens", "capture": "body" }
+          ],
+          "lowering": {
+            "declarations": [
+              { "kind": "froglet", "module": "lowering.flet", "function": "lowerApp" }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

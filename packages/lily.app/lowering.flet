@@ -1,0 +1,7 @@
+/// The entry the compiler runs for `app Name { … }` (froglet-package.json): lily.app.lower.lowered, from the
+/// package's root, where `lily.app.*` resolves as it does for the package's own tests.
+include lily.app.lower as lower;
+
+export fun lowerApp(text: String, file: String): String {
+    return lower.lowered(text, file);
+}

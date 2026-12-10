@@ -1,0 +1,33 @@
+// What the app module answers, printed without a page: the same lines whichever path wrote the module. Here it is
+// src/app.flet, lowered by the compiler; tools/parity.py runs this file again against the model.fletx that
+// `lily gen` writes from the same app, and compares the two outputs line for line.
+import app.{Role, Parametres, roleName, parametresName, appStack};
+import lily.app.access.{access};
+include lily.app.overlays as stacks;
+
+fun attempt(what: String, error: stacks.AppError) {
+    print(what + ": " + stacks.describeError(error) + " at '" + stacks.address(appStack()) + "'");
+}
+
+export fun main(): Int {
+    print(roleName(Role.Admin) + " " + roleName(Role.Membre));
+    for (p in [Parametres.Compte, Parametres.Facturation, Parametres.Apparence, Parametres.Notifications]) {
+        print(parametresName(p));
+    }
+    var stack = appStack();
+    stacks.signIn(stack, access("ada", ["membre"], "lily"));
+    attempt("facturation as membre", stacks.openWindow(stack, "Parametres", "Facturation", ""));
+    attempt("compte", stacks.openWindow(stack, "Parametres", "Compte", ""));
+    stacks.closeAll(stack);
+    attempt("partage", stacks.restore(stack, "/partage"));
+    attempt("confirmer", stacks.openWindow(stack, "Confirmer", "", ""));
+    print(stacks.describeStack(stack));
+    stacks.closeAll(stack);
+    stacks.signIn(stack, access("bob", ["membre"], "lily"));
+    attempt("partage as bob", stacks.restore(stack, "/partage"));
+    stacks.signIn(stack, access("root", ["admin"], ""));
+    attempt("facturation as admin", stacks.openWindow(stack, "Parametres", "Facturation", ""));
+    attempt("palette", stacks.openWindow(stack, "Commandes", "", ""));
+    print(stacks.describeStack(stack));
+    return 0;
+}
