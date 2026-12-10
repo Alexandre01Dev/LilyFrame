@@ -3251,7 +3251,18 @@ impl View {
             // Chromium).
             let marker = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.name.as_deref() == Some("::marker")));
             if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 && !marker {
+                let raw = rect;
                 rect = snap(rect, scale);
+                // A box with a picture shrunk under half a pixel by a scale keeps its size: snapped to nothing, its picture
+                // went with it (Tadpole's wires, an svg of 1×1 px whose overflow is visible, vanished below a 50 % zoom).
+                if c.kind == core::PAINT_FILL
+                    && (rect.w <= 0.0 || rect.h <= 0.0)
+                    && raw.w > 0.0
+                    && raw.h > 0.0
+                    && owner.is_some_and(|n| self.page.nodes[n].image.is_some())
+                {
+                    rect = Rect::new(rect.x, rect.y, raw.w, raw.h);
+                }
             }
             let fixed_here = sideways != 0.0
                 && owner.is_none_or(|n| n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
