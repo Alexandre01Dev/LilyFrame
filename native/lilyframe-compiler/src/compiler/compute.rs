@@ -760,9 +760,9 @@ impl Compilation {
         let mut below: Option<Image> = None;
         for i in (0..images.len()).rev() {
             let Some(mut layer) = self.layer_image(&images[i], c, paint) else { continue };
-            let pick = |list: &Option<Vec<String>>, fallback: &String| match list {
+            let pick = |list: &Option<Vec<String>>, fallback: &str| match list {
                 Some(l) if !l.is_empty() => l[i % l.len()].clone(),
-                _ => fallback.clone(),
+                _ => fallback.to_string(),
             };
             layer.is_background = true;
             layer.size = pick(&c.background_sizes, &c.background_size);

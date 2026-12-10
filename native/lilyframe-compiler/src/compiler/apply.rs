@@ -910,12 +910,12 @@ impl Compilation {
                 if parts.is_empty() || parts.len() > 2 || parts.iter().any(|p| !is_overflow(p)) {
                     return false;
                 }
-                c.overflow_x = parts[0].to_string();
+                c.overflow_x = parts[0].into();
                 c.overflow_y = parts[parts.len() - 1].to_string();
                 true
             }
             "overflow-x" => {
-                c.overflow_x = value.to_string();
+                c.overflow_x = value.into();
                 is_overflow(value)
             }
             "overflow-y" => {
@@ -923,7 +923,7 @@ impl Compilation {
                 is_overflow(value)
             }
             "scrollbar-width" => {
-                c.scrollbar_keyword = value.to_string();
+                c.scrollbar_keyword = value.into();
                 matches!(value, "auto" | "none" | "thin")
             }
             // font-size: math (MathML Core §4.5): the parent's scaled by the change of math-depth.
@@ -1000,7 +1000,7 @@ impl Compilation {
                 c.font_weight > 0
             }
             "font-style" => {
-                c.font_style = value.to_string();
+                c.font_style = value.into();
                 value == "normal" || value == "italic" || value.starts_with("oblique")
             }
             "font-stretch" => text(c, property, value, &["normal", "100%"]),
@@ -1016,16 +1016,16 @@ impl Compilation {
                 // direction (Chromium's ComputedStyle::MatchParent).
                 if value == "-webkit-match-parent" {
                     c.text_align = match parent.text_align.as_str() {
-                        "start" => if parent.direction == "rtl" { "right" } else { "left" }.to_string(),
-                        "end" => if parent.direction == "rtl" { "left" } else { "right" }.to_string(),
-                        inherited => inherited.to_string(),
+                        "start" => if parent.direction == "rtl" { "right" } else { "left" }.into(),
+                        "end" => if parent.direction == "rtl" { "left" } else { "right" }.into(),
+                        _ => parent.text_align.clone(),
                     };
                     return true;
                 }
                 if value.starts_with("-webkit-") {
                     return false;
                 }
-                c.text_align = value.to_string();
+                c.text_align = value.into();
                 true
             }
             "direction" => {
@@ -1033,19 +1033,19 @@ impl Compilation {
                 if !matches!(value, "ltr" | "rtl") {
                     return false;
                 }
-                c.direction = value.to_string();
+                c.direction = value.into();
                 true
             }
             "writing-mode" => {
                 // Laid out by the core (document ABI 25); the SVG 1.1 names as Chromium reads them.
-                c.writing_mode = value.to_string();
+                c.writing_mode = value.into();
                 matches!(
                     value,
                     "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb" | "vertical-rl" | "tb-rl" | "tb" | "vertical-lr" | "sideways-rl" | "sideways-lr"
                 )
             }
             "white-space" => {
-                c.white_space = value.to_string();
+                c.white_space = value.into();
                 true
             }
             "grid-template-columns" | "grid-template-rows" => {

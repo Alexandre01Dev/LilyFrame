@@ -1,6 +1,7 @@
 //! An element's computed values, ported from the C# `HtmlCssCompiler.Computed`: the core's style, and what decides
 //! it (display, position, borders…), the inherited text properties, the paint.
 
+use crate::atom::Atom;
 use crate::node::{Cursor, GridLine, Shadow, SharedStyle};
 use crate::ui::{UiCorners, UiGridFlow, UiStyle, UiTextFlags};
 use std::collections::BTreeMap;
@@ -161,9 +162,9 @@ pub struct Computed {
     pub styled_top: bool,
     pub styled_right: bool,
     pub styled_bottom: bool,
-    pub overflow_x: String,
+    pub overflow_x: Atom,
     pub overflow_y: String,
-    pub scrollbar_keyword: String,
+    pub scrollbar_keyword: Atom,
     pub logical: i32,
     // Inherited.
     pub font_size: f64,
@@ -187,12 +188,12 @@ pub struct Computed {
     /// Han are chosen by it, as Edge chooses them.
     pub lang: Option<String>,
     pub font_weight: i32,
-    pub font_style: String,
+    pub font_style: Atom,
     pub letter_spacing: f64,
-    pub text_align: String,
-    pub direction: String,
-    pub writing_mode: String,
-    pub white_space: String,
+    pub text_align: Atom,
+    pub direction: Atom,
+    pub writing_mode: Atom,
+    pub white_space: Atom,
     pub text_other: Rc<BTreeMap<String, String>>,
     pub custom: Rc<CustomProperties>,
     // Paint.
@@ -231,7 +232,7 @@ pub struct Computed {
     pub app_region: u8,
     pub list_markers: bool,
     /// list-style-type (a counter style's name, or a quoted string) and list-style-position: inside (inherited).
-    pub list_style_type: String,
+    pub list_style_type: Atom,
     pub list_inside: bool,
     pub background_image: bool,
     pub scrollbar_thumb: Option<u32>,
@@ -271,9 +272,9 @@ pub struct Computed {
     pub box_vertical: bool,
     pub line_clamp: u32,
     pub background_url: Option<String>,
-    pub background_size: String,
-    pub background_position: String,
-    pub background_repeat: String,
+    pub background_size: Atom,
+    pub background_position: Atom,
+    pub background_repeat: Atom,
     /// Every background layer's image (url(), a gradient, none; as written), size, position and repeat, the first on
     /// top (the C# `BackgroundLayers`…).
     pub background_layers: Option<Vec<String>>,
@@ -286,8 +287,8 @@ pub struct Computed {
     pub background_clips: Option<Vec<String>>,
     /// background-clip's bottom layer (None: border-box).
     pub background_clip: Option<String>,
-    pub appearance: String,
-    pub outline_style: String,
+    pub appearance: Atom,
+    pub outline_style: Atom,
     pub outline_width: f64,
     pub outline_offset: f64,
     pub outline_color: Option<u32>,
@@ -330,10 +331,10 @@ pub struct Computed {
     pub anchor: Option<Rc<crate::anchor::AnchorSpec>>,
     /// container-name (not inherited): its names, None for none.
     pub container_names: Option<Rc<[String]>>,
-    pub border_style_top: String,
-    pub border_style_right: String,
-    pub border_style_bottom: String,
-    pub border_style_left: String,
+    pub border_style_top: Atom,
+    pub border_style_right: Atom,
+    pub border_style_bottom: Atom,
+    pub border_style_left: Atom,
     // Tables (inherited).
     pub border_collapse: bool,
     pub border_spacing_x: f64,
