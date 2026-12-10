@@ -204,6 +204,7 @@ public sealed class MossPipelineTests
     [InlineData("style x { :hovr { opacity: 1 } }", "LF1014")]
     [InlineData("style x { opacityy: 1 }", "LF1101")]
     [InlineData("style x { opacity: red }", "LF1102")]
+    [InlineData("style x { line-height: tall }", "LF1102")]
     [InlineData("style x { transform: rotate(0) }", "LF1102")]
     [InlineData("style x { transition: opacity 1s steps(0) }", "LF1102")]
     [InlineData("style x { color: color.missing }", "LF1103")]

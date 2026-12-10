@@ -975,6 +975,86 @@ mod tests {
         font
     }
 
+    /// A font of one glyph with these vertical metrics: units per em, `hhea` (ascender, descender, line gap) and
+    /// `OS/2` (USE_TYPO_METRICS, typo ascender, descender and line gap, win ascent and descent).
+    fn vertical_font(units: u16, hhea: (i16, i16, i16), os2: (bool, i16, i16, i16, u16, u16)) -> TrueType {
+        let mut head = vec![0u8; 54];
+        head[18..20].copy_from_slice(&units.to_be_bytes());
+        let mut table = vec![0u8; 36];
+        for (at, value) in [(4, hhea.0), (6, hhea.1), (8, hhea.2)] {
+            table[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        table[34..36].copy_from_slice(&1u16.to_be_bytes());
+        let mut os = vec![0u8; 78];
+        os[62..64].copy_from_slice(&(if os2.0 { 0x80u16 } else { 0x40 }).to_be_bytes());
+        for (at, value) in [(68, os2.1), (70, os2.2), (72, os2.3)] {
+            os[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        os[74..76].copy_from_slice(&os2.4.to_be_bytes());
+        os[76..78].copy_from_slice(&os2.5.to_be_bytes());
+        let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0];
+        for value in [28u32, 0, 1, 'a' as u32, 'a' as u32, 1] {
+            cmap.extend_from_slice(&value.to_be_bytes());
+        }
+        let tables: Vec<(&[u8; 4], Vec<u8>)> =
+            vec![(b"head", head), (b"hhea", table), (b"hmtx", vec![0, 0, 0, 0]), (b"cmap", cmap), (b"OS/2", os)];
+        TrueType::parse(&font_of(&tables)).expect("the font")
+    }
+
+    /// CSS `line-height: normal` as Edge 158 on Windows lays it out: the ascent, descent and line gap DirectWrite
+    /// reports (OS/2 typo metrics when USE_TYPO_METRICS is set; else OS/2 win ascent and descent, the line gap being
+    /// what hhea's line spacing has beyond them), each rounded half away from zero at the size (Blink's
+    /// `SimpleFontData::PlatformInit`: SkScalarRoundToScalar of ascent and descent, `lroundf` of the three in the line
+    /// spacing), then summed. Rounding the sum instead would give IBM Plex Mono 26 px at 20 px, not Edge's 27.
+    ///
+    /// The heights were measured in msedge.exe 158.0.4370.61 headless (Playwright, `executablePath`) on 2026-12-10:
+    /// one line of `<div style="font: <size>px <face>; line-height: normal">` per face and size, its
+    /// `getBoundingClientRect().height` (whole pixels; the same at weights 400 and 600). Inter is Kassina's and the
+    /// studio's (Google Fonts' variable Inter, latin subset: studio/src/polices/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7.woff2),
+    /// IBM Plex Mono @fontsource's latin 400 and 600 woff2, the others the installed C:\Windows\Fonts files. Their
+    /// tables (read with fontTools) are written out here; the Windows ones are also read from their files when present.
+    #[test]
+    fn a_normal_line_height_is_edges_on_windows() {
+        type Os2 = (bool, i16, i16, i16, u16, u16);
+        let cases: [(&str, u16, (i16, i16, i16), Os2, Option<&str>, &[(f64, f64)]); 7] = [
+            (
+                "Inter",
+                2048,
+                (1984, -494, 0),
+                (true, 1984, -494, 0, 2269, 660),
+                None,
+                &[(10.0, 12.0), (11.0, 14.0), (12.0, 15.0), (12.5, 15.0), (13.0, 16.0), (14.0, 17.0), (15.0, 19.0), (16.0, 20.0), (18.0, 21.0), (20.0, 24.0), (24.0, 29.0), (32.0, 39.0)],
+            ),
+            (
+                "IBM Plex Mono",
+                1000,
+                (1025, -275, 0),
+                (true, 1025, -275, 0, 1025, 275),
+                None,
+                &[(10.0, 13.0), (11.0, 14.0), (12.0, 15.0), (12.5, 16.0), (13.0, 17.0), (14.0, 18.0), (15.0, 19.0), (16.0, 20.0), (18.0, 23.0), (20.0, 27.0), (24.0, 32.0), (32.0, 42.0)],
+            ),
+            // No USE_TYPO_METRICS: win metrics, and hhea's spacing beyond them as the gap (67 units).
+            ("Arial", 2048, (1854, -434, 67), (false, 1491, -431, 307, 1854, 434), Some("arial.ttf"), &[(11.0, 12.0), (13.0, 15.0), (16.0, 18.0), (20.0, 23.0), (24.0, 28.0)]),
+            ("Times New Roman", 2048, (1825, -443, 87), (false, 1420, -442, 307, 1825, 443), Some("times.ttf"), &[(11.0, 12.0), (13.0, 16.0), (16.0, 18.0), (20.0, 23.0), (24.0, 27.0)]),
+            // hhea's ascender and gap differ from win's, the same spacing: win's, no gap (hhea would give 16 at 13 px).
+            ("Calibri", 2048, (1536, -512, 452), (false, 1536, -512, 452, 1950, 550), Some("calibri.ttf"), &[(11.0, 13.0), (13.0, 15.0), (16.0, 19.0), (20.0, 24.0), (24.0, 29.0)]),
+            ("Consolas", 2048, (1521, -527, 350), (false, 1521, -527, 350, 1884, 514), Some("consola.ttf"), &[(11.0, 13.0), (13.0, 15.0), (16.0, 19.0), (20.0, 23.0), (24.0, 28.0)]),
+            ("Segoe UI", 2048, (2210, -514, 0), (false, 1491, -431, 269, 2210, 514), Some("segoeui.ttf"), &[(11.0, 15.0), (13.0, 17.0), (16.0, 21.0), (20.0, 27.0), (24.0, 32.0)]),
+        ];
+        for (name, units, hhea, os2, file, heights) in cases {
+            let mut fonts = vec![vertical_font(units, hhea, os2)];
+            if let Some(file) = file {
+                fonts.extend(TrueType::load(&format!("C:/Windows/Fonts/{file}")));
+            }
+            for font in &fonts {
+                for &(size, edge) in heights {
+                    let (ascent, descent, gap) = font.line_metrics(size);
+                    assert!((ascent + descent + gap - edge).abs() < 0.01, "{name} at {size}px: {ascent} + {descent} + {gap}, Edge {edge}");
+                }
+            }
+        }
+    }
+
     /// An `EBLC` of strikes (ppem x, ppem y, first glyph, last glyph).
     fn eblc_of(version: u32, strikes: &[(u8, u8, u16, u16)]) -> Vec<u8> {
         let mut table = version.to_be_bytes().to_vec();

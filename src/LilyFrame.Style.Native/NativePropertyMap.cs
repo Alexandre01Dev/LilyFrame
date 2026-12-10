@@ -188,6 +188,7 @@ public static class NativePropertyMap
         Map("fontWeight", NativeChannel.Text, true, (b, v, _) => b.FontWeight = FontWeight(v)),
         Map("lineHeight", NativeChannel.Text, true, (b, v, l) => b.LineHeight = v switch
         {
+            KeywordValue { Keyword: "normal" } => NativeLineHeight.Normal,
             NumberValue factor => NativeLineHeight.Factor(factor.Value),
             LengthValue { Length.Unit: Values.LengthUnit.Percent } percent =>
                 NativeLineHeight.Points(percent.Length.Value / 100 * l.FontSize),

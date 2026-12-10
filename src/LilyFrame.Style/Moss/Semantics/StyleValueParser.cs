@@ -740,6 +740,13 @@ internal static class StyleValueParser
             return null;
         }
 
+        // CSS's initial value: the font's own line spacing (Chromium on Windows: its ascent, descent and line gap at
+        // the size, each rounded, summed), which only the font's metrics resolve.
+        if (atom is KeywordAtom { Keyword: "normal" })
+        {
+            return new KeywordValue("normal");
+        }
+
         if (atom is NumberAtom number)
         {
             if (number.IsUnitless && number.Value >= 0)
@@ -754,7 +761,7 @@ internal static class StyleValueParser
         }
 
         return WrongType(diagnostics, atom.Span, "line-height", atom.Text,
-            "use a non-negative number or length");
+            "use normal, a non-negative number or a length");
     }
 
     private static StyleValue? ParseBool(AtomList value, DiagnosticBag diagnostics)
