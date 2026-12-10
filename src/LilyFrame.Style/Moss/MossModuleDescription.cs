@@ -166,6 +166,21 @@ public sealed record MossModuleDescription(bool IsSuccess, ImmutableArray<MossMo
     /// </summary>
     public string FullCss { get; init; } = "";
 
+    /// <summary>
+    /// Whether the sheet says <c>page scoped</c>: <see cref="PageCss"/> and <see cref="FullCss"/> then reset only inside
+    /// <see cref="PageBaseStylesheet.RootSelector"/>.
+    /// </summary>
+    public bool IsPageResetScoped { get; init; }
+
+    /// <summary><see cref="FullCss"/> with the page base for the whole page, whatever the sheet says.</summary>
+    public string GlobalFullCss { get; init; } = "";
+
+    /// <summary>
+    /// <see cref="FullCss"/> with the page base scoped to <see cref="PageBaseStylesheet.RootSelector"/>, whatever the
+    /// sheet says: what a build asked for a scoped reset (frog's <c>--page-reset=scoped</c>) serves.
+    /// </summary>
+    public string ScopedFullCss { get; init; } = "";
+
     /// <summary>The value a toggle variant takes when on, in <see cref="ClassesFor"/>.</summary>
     public const string ON = ResolvedVariant.ON;
 
@@ -274,15 +289,21 @@ public static class MossModuleDescriber
         ImmutableArray<MossTokenDescription> tokens = compilation.Styles.Tokens
             .Select(token => new MossTokenDescription(token.Name, token.Text, token.CustomPropertyName))
             .ToImmutableArray();
-        string baseCss = PageBaseStylesheet.Css(new PageDefaults());
-        string pageCss = emission.IsLayered ? "@layer " + MossLayers.PAGE + "{" + baseCss + "}" : baseCss;
+        string Layered(string baseCss) => emission.IsLayered ? "@layer " + MossLayers.PAGE + "{" + baseCss + "}" : baseCss;
+        string globalPage = Layered(PageBaseStylesheet.Css(new PageDefaults()));
+        string scopedPage = Layered(PageBaseStylesheet.Css(new PageDefaults(), PageBaseStylesheet.RootSelector));
         // A layered sheet starts with its statement; it stays first in the whole file.
         int statementEnd = emission.IsLayered ? emission.Css.IndexOf(';', StringComparison.Ordinal) + 1 : 0;
+        string Full(string pageCss) => emission.Css[..statementEnd] + pageCss + "\n" + emission.Css[statementEnd..];
+        bool scoped = compilation.Syntax.Items.OfType<PageResetNode>().LastOrDefault()?.Mode == "scoped";
         return new MossModuleDescription(true, described, emission.Css, emission.IsLayered, styles.ToImmutable(),
             tokens)
         {
-            PageCss = pageCss,
-            FullCss = emission.Css[..statementEnd] + pageCss + "\n" + emission.Css[statementEnd..],
+            PageCss = scoped ? scopedPage : globalPage,
+            FullCss = Full(scoped ? scopedPage : globalPage),
+            IsPageResetScoped = scoped,
+            GlobalFullCss = Full(globalPage),
+            ScopedFullCss = Full(scopedPage),
         };
     }
 }
