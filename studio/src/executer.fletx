@@ -191,20 +191,35 @@ fun monterApp() {
     }
     Element hote = h;
     DOMRect r = hote.getBoundingClientRect();
+    // L'hôte est dans le monde du Design, mis à l'échelle du zoom : l'iframe garde sa taille en monde (clientWidth)
+    // et reçoit le même scale, pour que l'app remplisse le cadre comme le dessin. Le navigateur ramène lui-même les
+    // clics d'une iframe transformée à ses coordonnées. À 100 %, l'échelle vaut 1 et rien ne change.
+    Float lw = hote.clientWidth * 1.0;
+    Float hw = hote.clientHeight * 1.0;
+    Float echelle = 1.0;
+    if (lw > 0.0 && hw > 0.0) {
+        echelle = r.width / lw;
+    } else {
+        lw = r.width;
+        hw = r.height;
+    }
     cadre.style.setProperty("left", str(r.left) + "px");
     cadre.style.setProperty("top", str(r.top) + "px");
-    cadre.style.setProperty("width", str(r.width) + "px");
-    cadre.style.setProperty("height", str(r.height) + "px");
+    cadre.style.setProperty("width", lw.toFixed(1) + "px");
+    cadre.style.setProperty("height", hw.toFixed(1) + "px");
+    cadre.style.setProperty("transform-origin", "0 0");
+    cadre.style.setProperty("transform", if (echelle > 0.999 && echelle < 1.001) "none" else "scale(" + echelle.toFixed(4) + ")");
+    cadre.setAttribute("data-echelle", echelle.toFixed(3));
     // Dans le Design, le cadre peut déborder de la planche (zoom, déplacement) : l'iframe est coupée à la planche,
     // pour ne recouvrir ni la barre ni le panneau d'outils (une partie coupée ne reçoit pas les clics).
     Element? pl = document.getElementById("planche");
     if (pl != null) {
         Element planche = pl;
         DOMRect b = planche.getBoundingClientRect();
-        Float haut = max(0.0, b.top - r.top);
-        Float gauche = max(0.0, b.left - r.left);
-        Float bas = max(0.0, r.bottom - b.bottom);
-        Float droite = max(0.0, r.right - b.right);
+        Float haut = max(0.0, b.top - r.top) / echelle;
+        Float gauche = max(0.0, b.left - r.left) / echelle;
+        Float bas = max(0.0, r.bottom - b.bottom) / echelle;
+        Float droite = max(0.0, r.right - b.right) / echelle;
         cadre.style.setProperty("clip-path", "inset(" + haut.toFixed(1) + "px " + droite.toFixed(1) + "px " + bas.toFixed(1) + "px " + gauche.toFixed(1) + "px)");
     } else {
         cadre.style.setProperty("clip-path", "none");

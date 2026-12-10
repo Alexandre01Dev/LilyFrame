@@ -80,7 +80,10 @@ function lecteurDe(id) {
         return [id, l];
     }
     const nouveau = "p" + prochainLecteur++ + "-" + maintenant.toString(36);
-    const l = { n: numero, vu: maintenant };
+    // Une page qui arrive reçoit d'abord ce que la console et le réseau ont déjà montré (les 300 dernières lignes),
+    // pas les changements d'état passés : l'ordre etat les redonne.
+    const deja = file.filter((x) => x.e.t === "log" || x.e.t === "requete").slice(-300);
+    const l = { n: numero, vu: maintenant, deja };
     lecteurs.set(nouveau, l);
     return [nouveau, l];
 }
@@ -839,7 +842,8 @@ const controle = http.createServer((req, res) => {
             }
             if (!qui) { qui = lecteurDe(null); }
             const [id, l] = qui;
-            const sortie = file.filter((x) => x.n > l.n).map((x) => ["run", JSON.stringify(x.e)]);
+            const sortie = (l.deja || []).concat(file.filter((x) => x.n > l.n)).map((x) => ["run", JSON.stringify(x.e)]);
+            l.deja = null;
             l.n = numero;
             // Toujours une réponse : la page sait ainsi que le lanceur est là, et sous quel numéro le relire.
             sortie.push(["run", JSON.stringify({ t: "ok", client: id })]);
