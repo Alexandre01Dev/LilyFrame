@@ -10,6 +10,7 @@ pub mod dom;
 pub mod idb;
 /// A canvas's pixels as PNG or JPEG (`__dom.image`): toDataURL, toBlob, convertToBlob.
 pub mod image;
+pub mod canvas2d;
 /// What the V8 bridge checks and changes in a WebAssembly module before compiling it (its size, its memories' maximum).
 pub mod wasm;
 mod json;

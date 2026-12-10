@@ -1519,6 +1519,76 @@ fn image_decode_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgumen
     rv.set_bool(crate::image::decode_into(bytes, in_base64, out));
 }
 
+/// A typed array's own bytes for a canvas's natives: the view's data and length, None when it is not a typed array of
+/// `bytes` per element, or is shared or detached.
+fn canvas_view(scope: &mut v8::PinScope, v: v8::Local<v8::Value>, f64s: bool) -> Option<(*mut u8, usize)> {
+    let ok = if f64s { v.is_float64_array() } else { v.is_uint8_clamped_array() || v.is_uint8_array() };
+    if !ok {
+        return None;
+    }
+    let view = v8::Local::<v8::ArrayBufferView>::try_from(v).ok()?;
+    let buffer = view.buffer(scope)?;
+    if buffer.was_detached() || buffer.get_backing_store().is_shared() {
+        return None;
+    }
+    let (p, n) = (view.data() as *mut u8, view.byte_length());
+    (n == 0 || !p.is_null()).then_some((p, n))
+}
+
+/// Whether two views' bytes overlap.
+fn canvas_overlap(a: (*mut u8, usize), b: (*mut u8, usize)) -> bool {
+    let (a0, b0) = (a.0 as usize, b.0 as usize);
+    a.1 > 0 && b.1 > 0 && a0 < b0 + b.1 && b0 < a0 + a.1
+}
+
+/// __dom.canvasFill(px, width, path, spec), as dombind.c's: a path filled into a canvas's bitmap (src/canvas2d.rs:
+/// `fill`); true when drawn.
+fn canvas_fill_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let w = args.get(1).uint32_value(scope).unwrap_or(0) as usize;
+    let (Some(px), Some(path), Some(spec)) =
+        (canvas_view(scope, args.get(0), false), canvas_view(scope, args.get(2), true), canvas_view(scope, args.get(3), true))
+    else {
+        return rv.set_bool(false);
+    };
+    if canvas_overlap(px, path) || canvas_overlap(px, spec) || path.0 as usize % 8 != 0 || spec.0 as usize % 8 != 0 {
+        return rv.set_bool(false);
+    }
+    // SAFETY: the views' own bytes, alive while they are (arguments of this call), the bitmap apart from the others
+    // (checked above), the numbers aligned; nothing runs meanwhile.
+    let (out, path, spec) = unsafe {
+        (
+            if px.1 == 0 { &mut [][..] } else { std::slice::from_raw_parts_mut(px.0, px.1) },
+            if path.1 == 0 { &[][..] } else { std::slice::from_raw_parts(path.0 as *const f64, path.1 / 8) },
+            if spec.1 == 0 { &[][..] } else { std::slice::from_raw_parts(spec.0 as *const f64, spec.1 / 8) },
+        )
+    };
+    rv.set_bool(crate::canvas2d::fill(out, w, path, spec));
+}
+
+/// __dom.canvasImage(px, width, src, srcWidth, spec), as dombind.c's: an image drawn into a canvas's bitmap
+/// (src/canvas2d.rs: `image`); true when drawn.
+fn canvas_image_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let w = args.get(1).uint32_value(scope).unwrap_or(0) as usize;
+    let sw = args.get(3).uint32_value(scope).unwrap_or(0) as usize;
+    let (Some(px), Some(src), Some(spec)) =
+        (canvas_view(scope, args.get(0), false), canvas_view(scope, args.get(2), false), canvas_view(scope, args.get(4), true))
+    else {
+        return rv.set_bool(false);
+    };
+    if canvas_overlap(px, src) || canvas_overlap(px, spec) || spec.0 as usize % 8 != 0 {
+        return rv.set_bool(false);
+    }
+    // SAFETY: as canvas_fill_call's.
+    let (out, src, spec) = unsafe {
+        (
+            if px.1 == 0 { &mut [][..] } else { std::slice::from_raw_parts_mut(px.0, px.1) },
+            if src.1 == 0 { &[][..] } else { std::slice::from_raw_parts(src.0 as *const u8, src.1) },
+            if spec.1 == 0 { &[][..] } else { std::slice::from_raw_parts(spec.0 as *const f64, spec.1 / 8) },
+        )
+    };
+    rv.set_bool(crate::canvas2d::image(out, w, src, sw, spec));
+}
+
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).
 macro_rules! put_functions {
     ($scope:expr, $object:expr, $($name:literal => $f:ident),* $(,)?) => {
@@ -2498,7 +2568,8 @@ fn install_dom(scope: &mut v8::PinScope) {
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
         "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
-        "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room);
+        "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room,
+        "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());

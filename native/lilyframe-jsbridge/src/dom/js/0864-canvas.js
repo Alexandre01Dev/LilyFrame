@@ -84,7 +84,182 @@
     return img;
   }
 
-  class CanvasGradient { addColorStop() {} }
+  // A gradient's kind ('linear', 'radial', 'conic'), its numbers as made (x0, y0, x1, y1; x0, y0, r0, x1, y1, r1) and
+  // its stops ([offset, rgba] in the order added: sorted, stably, when it paints). Filled natively (canvas2d.rs); a
+  // conic one paints nothing yet.
+  const gradientSlots = canvasSlots();
+  class CanvasGradient {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    addColorStop(offset, color) {
+      const g = gradientSlots.get(this);
+      if (!g) throw new TypeError('Illegal invocation');
+      const what = "Failed to execute 'addColorStop' on 'CanvasGradient'";
+      if (arguments.length < 2) throw new TypeError(`${what}: 2 arguments required, but only ${arguments.length} present.`);
+      const o = +offset;
+      if (!Number.isFinite(o)) throw new TypeError(`${what}: The provided double value is non-finite.`);
+      if (o < 0 || o > 1) throw fail('IndexSizeError', `${what}: The provided value (${o}) is outside the range (0.0, 1.0).`);
+      g.stops.push([o, canvasColor(String(color))]);
+    }
+  }
+  function newGradient(kind, params) {
+    const g = Object.create(CanvasGradient.prototype);
+    gradientSlots.set(g, { kind, params, stops: [] });
+    return g;
+  }
+  // globalCompositeOperation's values: the number canvas2d.rs takes for those it draws as they are (Op::of), 0
+  // (source-over) for the others, which are kept and read back all the same.
+  const OPS = { __proto__: null, 'source-over': 0, lighter: 1, copy: 2, 'destination-out': 3, multiply: 4, screen: 5,
+    'source-in': 0, 'source-out': 0, 'source-atop': 0, 'destination-over': 0, 'destination-in': 0, 'destination-atop': 0, xor: 0,
+    overlay: 0, darken: 0, lighten: 0, 'color-dodge': 0, 'color-burn': 0, 'hard-light': 0, 'soft-light': 0, difference: 0,
+    exclusion: 0, hue: 0, saturation: 0, color: 0, luminosity: 0 };
+
+  // ---- Paths: subpaths of points in device pixels (a context's path: through its transform as each was added; a
+  // Path2D's in its own space, through the context's transform when it is filled), curves flattened as they are added,
+  // to a quarter of a device pixel or so. `last` is the last point in the space it was given in (arcTo, the curves). ----
+  const IDENTITY = [1, 0, 0, 1, 0, 0];
+  const newPath = () => ({ subs: [], cur: null, start: null, last: null });
+  const through = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  const scaleOf = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
+  const finiteAll = (...v) => v.every((x) => Number.isFinite(x));
+  function pathMove(p, m, x, y) {
+    const [X, Y] = through(m, x, y);
+    p.cur = [X, Y];
+    p.subs.push(p.cur);
+    p.start = [X, Y, x, y];
+    p.last = [x, y];
+  }
+  function pathLine(p, m, x, y) {
+    if (!p.cur) return pathMove(p, m, x, y);
+    const [X, Y] = through(m, x, y);
+    p.cur.push(X, Y);
+    p.last = [x, y];
+  }
+  function pathClose(p) {
+    if (!p.cur) return;
+    // (The next subpath starts where this one did.)
+    p.cur = [p.start[0], p.start[1]];
+    p.subs.push(p.cur);
+    p.last = [p.start[2], p.start[3]];
+  }
+  // An arc of the ellipse (x, y, rx, ry) turned by rot, from angle a0 to a1 (the HTML Standard's sweep: a whole turn at
+  // most), joined to the subpath by a line.
+  function pathArc(p, m, x, y, rx, ry, rot, a0, a1, ccw) {
+    const TAU = 2 * Math.PI;
+    let sweep = a1 - a0;
+    if (!ccw) sweep = sweep >= TAU ? TAU : ((sweep % TAU) + TAU) % TAU;
+    else sweep = -sweep >= TAU ? -TAU : -((((-sweep) % TAU) + TAU) % TAU);
+    const r = Math.max(rx, ry) * scaleOf(m);
+    const step = r > 0.25 ? 2 * Math.acos(Math.max(-1, 1 - 0.1 / r)) : Math.PI / 2;
+    const n = Math.min(8192, Math.max(1, Math.ceil(Math.abs(sweep) / step)));
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+    for (let k = 0; k <= n; k++) {
+      const a = a0 + (sweep * k) / n, ex = rx * Math.cos(a), ey = ry * Math.sin(a);
+      pathLine(p, m, x + ex * cr - ey * sr, y + ex * sr + ey * cr);
+    }
+  }
+  // How many lines a curve through these points (its control polygon) is drawn with.
+  function curveSteps(m, pts) {
+    let len = 0;
+    for (let i = 2; i < pts.length; i += 2) len += Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]);
+    return Math.min(1024, Math.max(2, Math.ceil(Math.sqrt(len * scaleOf(m)) * 1.5)));
+  }
+  function pathQuadratic(p, m, cx, cy, x, y) {
+    if (!p.cur) pathMove(p, m, cx, cy);
+    const [x0, y0] = p.last;
+    const n = curveSteps(m, [x0, y0, cx, cy, x, y]);
+    for (let k = 1; k <= n; k++) {
+      const t = k / n, u = 1 - t;
+      pathLine(p, m, u * u * x0 + 2 * u * t * cx + t * t * x, u * u * y0 + 2 * u * t * cy + t * t * y);
+    }
+  }
+  function pathBezier(p, m, c1x, c1y, c2x, c2y, x, y) {
+    if (!p.cur) pathMove(p, m, c1x, c1y);
+    const [x0, y0] = p.last;
+    const n = curveSteps(m, [x0, y0, c1x, c1y, c2x, c2y, x, y]);
+    for (let k = 1; k <= n; k++) {
+      const t = k / n, u = 1 - t;
+      pathLine(p, m, u * u * u * x0 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x,
+        u * u * u * y0 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y);
+    }
+  }
+  // arcTo: a line to where the circle of radius r touching both lines (last point to (x1, y1), (x1, y1) to (x2, y2))
+  // starts, then its arc; a line to (x1, y1) when the points are in line or r is 0.
+  function pathArcTo(p, m, x1, y1, x2, y2, r) {
+    if (!p.cur) pathMove(p, m, x1, y1);
+    const [x0, y0] = p.last;
+    const d1x = x0 - x1, d1y = y0 - y1, d2x = x2 - x1, d2y = y2 - y1;
+    const l1 = Math.hypot(d1x, d1y), l2 = Math.hypot(d2x, d2y);
+    const cross = d1x * d2y - d1y * d2x;
+    if (!l1 || !l2 || !r || Math.abs(cross) < 1e-12 * l1 * l2) return pathLine(p, m, x1, y1);
+    const half = Math.acos(Math.max(-1, Math.min(1, (d1x * d2x + d1y * d2y) / (l1 * l2)))) / 2;
+    const t = r / Math.tan(half), h = r / Math.sin(half);
+    const ax = x1 + (d1x / l1) * t, ay = y1 + (d1y / l1) * t, bx = x1 + (d2x / l2) * t, by = y1 + (d2y / l2) * t;
+    const vx = d1x / l1 + d2x / l2, vy = d1y / l1 + d2y / l2, vl = Math.hypot(vx, vy);
+    const cx = x1 + (vx / vl) * h, cy = y1 + (vy / vl) * h;
+    pathLine(p, m, ax, ay);
+    pathArc(p, m, cx, cy, r, r, 0, Math.atan2(ay - cy, ax - cx), Math.atan2(by - cy, bx - cx), cross > 0);
+  }
+  function pathRect(p, m, x, y, w, h) {
+    pathMove(p, m, x, y);
+    pathLine(p, m, x + w, y);
+    pathLine(p, m, x + w, y + h);
+    pathLine(p, m, x, y + h);
+    pathClose(p);
+  }
+  // A rectangle with rounded corners: radii as roundRect takes them (a number, or a list of one to four numbers or
+  // {x, y} points: top-left, top-right, bottom-right, bottom-left, as CSS's border-radius), each corner an elliptic arc.
+  function pathRoundRect(p, m, x, y, w, h, radii, what) {
+    const list = radii === undefined ? [0] : typeof radii === 'object' && radii !== null && Symbol.iterator in radii ? Array.from(radii) : [radii];
+    if (list.length < 1 || list.length > 4) throw new RangeError(`${what}: ${list.length} radii provided. Between one and four radii are necessary.`);
+    const pt = (v) => (typeof v === 'object' && v !== null ? [+v.x || 0, +v.y || 0] : [+v, +v]);
+    const rs = list.map(pt);
+    if (rs.some(([a, b]) => a < 0 || b < 0)) throw new RangeError(`${what}: Radius value ${rs.find(([a, b]) => a < 0 || b < 0)[0]} is negative.`);
+    const [tl, tr, br, bl] = rs.length === 1 ? [rs[0], rs[0], rs[0], rs[0]] : rs.length === 2 ? [rs[0], rs[1], rs[0], rs[1]]
+      : rs.length === 3 ? [rs[0], rs[1], rs[2], rs[1]] : rs;
+    // (Radii too big for the sides scaled down together, as CSS does.)
+    const aw = Math.abs(w), ah = Math.abs(h);
+    const k = Math.min(1, aw / (tl[0] + tr[0] || 1), aw / (bl[0] + br[0] || 1), ah / (tl[1] + bl[1] || 1), ah / (tr[1] + br[1] || 1));
+    const c = [tl, tr, br, bl].map(([a, b]) => [a * k, b * k]);
+    const sx = w < 0 ? -1 : 1, sy = h < 0 ? -1 : 1;
+    const H = Math.PI / 2;
+    pathMove(p, m, x + sx * c[0][0], y);
+    pathArc(p, m, x + w - sx * c[1][0], y + sy * c[1][1], c[1][0], c[1][1], 0, -H, 0, false);
+    pathArc(p, m, x + w - sx * c[2][0], y + h - sy * c[2][1], c[2][0], c[2][1], 0, 0, H, false);
+    pathArc(p, m, x + sx * c[3][0], y + h - sy * c[3][1], c[3][0], c[3][1], 0, H, 2 * H, false);
+    pathArc(p, m, x + sx * c[0][0], y + sy * c[0][1], c[0][0], c[0][1], 0, 2 * H, 3 * H, false);
+    pathClose(p);
+  }
+  // The methods a context and a Path2D share (CanvasPath), on `pathFor(this)` through `transformFor(this)`.
+  function canvasPathMethods(pathFor, transformFor, what) {
+    return {
+      closePath() { pathClose(pathFor(this)); },
+      moveTo(x, y) { if (finiteAll(+x, +y)) pathMove(pathFor(this), transformFor(this), +x, +y); },
+      lineTo(x, y) { if (finiteAll(+x, +y)) pathLine(pathFor(this), transformFor(this), +x, +y); },
+      quadraticCurveTo(cx, cy, x, y) { if (finiteAll(+cx, +cy, +x, +y)) pathQuadratic(pathFor(this), transformFor(this), +cx, +cy, +x, +y); },
+      bezierCurveTo(a, b, c, d, x, y) {
+        if (finiteAll(+a, +b, +c, +d, +x, +y)) pathBezier(pathFor(this), transformFor(this), +a, +b, +c, +d, +x, +y);
+      },
+      arc(x, y, r, a0, a1, ccw) {
+        if (!finiteAll(+x, +y, +r, +a0, +a1)) return;
+        if (+r < 0) throw fail('IndexSizeError', `Failed to execute 'arc' on '${what}': The radius provided (${+r}) is negative.`);
+        pathArc(pathFor(this), transformFor(this), +x, +y, +r, +r, 0, +a0, +a1, !!ccw);
+      },
+      ellipse(x, y, rx, ry, rot, a0, a1, ccw) {
+        if (!finiteAll(+x, +y, +rx, +ry, +rot, +a0, +a1)) return;
+        if (+rx < 0 || +ry < 0) throw fail('IndexSizeError', `Failed to execute 'ellipse' on '${what}': The ${+rx < 0 ? 'major' : 'minor'}-axis radius provided (${+rx < 0 ? +rx : +ry}) is negative.`);
+        pathArc(pathFor(this), transformFor(this), +x, +y, +rx, +ry, +rot, +a0, +a1, !!ccw);
+      },
+      arcTo(x1, y1, x2, y2, r) {
+        if (!finiteAll(+x1, +y1, +x2, +y2, +r)) return;
+        if (+r < 0) throw fail('IndexSizeError', `Failed to execute 'arcTo' on '${what}': The radius provided (${+r}) is negative.`);
+        pathArcTo(pathFor(this), transformFor(this), +x1, +y1, +x2, +y2, +r);
+      },
+      rect(x, y, w, h) { if (finiteAll(+x, +y, +w, +h)) pathRect(pathFor(this), transformFor(this), +x, +y, +w, +h); },
+      roundRect(x, y, w, h, radii) {
+        if (finiteAll(+x, +y, +w, +h)) pathRoundRect(pathFor(this), transformFor(this), +x, +y, +w, +h, radii, `Failed to execute 'roundRect' on '${what}'`);
+      },
+    };
+  }
   // A pattern keeps whether its image may be read back: drawing with one that may not taints the bitmap. And its image:
   // { px, w, h, x, y } (px null when the bridge has no pixels of it: nothing is filled; x, y whether it repeats across,
   // down), a fillStyle that fillRect tiles from the user space's origin (the pattern's own setTransform is ignored).
@@ -92,10 +267,45 @@
   const patternImages = canvasSlots();
   class CanvasPattern { setTransform() {} }
   class TextMetrics {}
+  // A Path2D's subpaths, in its own space (filled through the context's transform). Made from another Path2D: a copy of
+  // its subpaths; from SVG path data: empty for now.
+  const path2DSlots = canvasSlots();
+  const path2DOf = (p) => {
+    const path = path2DSlots.get(p);
+    if (!path) throw new TypeError('Illegal invocation');
+    return path;
+  };
   class Path2D {
-    constructor() {}
-    addPath() {} closePath() {} moveTo() {} lineTo() {} bezierCurveTo() {} quadraticCurveTo() {} arc() {} arcTo() {}
-    ellipse() {} rect() {} roundRect() {}
+    constructor(from) {
+      const path = newPath();
+      const other = from !== undefined && from !== null && typeof from === 'object' ? path2DSlots.get(from) : undefined;
+      if (other) {
+        path.subs = other.subs.map((s) => s.slice());
+        path.cur = path.subs.length ? path.subs[path.subs.length - 1] : null;
+        path.start = other.start && other.start.slice();
+        path.last = other.last && other.last.slice();
+      }
+      path2DSlots.set(this, path);
+    }
+    addPath(other, transform) {
+      const path = path2DOf(this);
+      const add = path2DSlots.get(other);
+      if (!add) throw new TypeError("Failed to execute 'addPath' on 'Path2D': parameter 1 is not of type 'Path2D'.");
+      const t = transform && typeof transform === 'object'
+        ? [transform.a ?? transform.m11 ?? 1, transform.b ?? transform.m12 ?? 0, transform.c ?? transform.m21 ?? 0, transform.d ?? transform.m22 ?? 1, transform.e ?? transform.m41 ?? 0, transform.f ?? transform.m42 ?? 0]
+        : IDENTITY;
+      for (const s of add.subs) {
+        const copy = [];
+        for (let i = 0; i < s.length; i += 2) copy.push(...through(t, s[i], s[i + 1]));
+        path.subs.push(copy);
+      }
+    }
+  }
+  {
+    const methods = canvasPathMethods(path2DOf, () => IDENTITY, 'Path2D');
+    for (const k of Object.keys(methods)) {
+      Object.defineProperty(Path2D.prototype, k, { value: methods[k], writable: true, enumerable: true, configurable: true });
+    }
   }
   const NAMED_COLORS = { black: [0, 0, 0, 255], white: [255, 255, 255, 255], red: [255, 0, 0, 255], green: [0, 128, 0, 255],
     blue: [0, 0, 255, 255], transparent: [0, 0, 0, 0], gray: [128, 128, 128, 255], grey: [128, 128, 128, 255] };
@@ -170,6 +380,7 @@
     s.px = null;
     s.state = defaultState();
     s.stack = [];
+    s.path = null;
   }
   function makeContext(proto, element, offscreen, options) {
     const ctx = Object.create(proto);
@@ -308,6 +519,47 @@
       const k = (sy * p.w + sx) * 4;
       blend(px, i, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
     });
+  }
+
+  // What canvas2d.rs fills with: the operator, globalAlpha, the rule (set by the caller), then the paint (a colour, or a
+  // gradient with the transform it is used through and its stops sorted); null for a paint it does not fill (a pattern,
+  // a conic gradient).
+  function paintSpec(s, style) {
+    const head = [OPS[s.state.globalCompositeOperation] ?? 0, s.state.globalAlpha, 0];
+    if (typeof style === 'string') {
+      const c = canvasColor(style);
+      return head.concat([0, c[0], c[1], c[2], c[3] / 255]);
+    }
+    const g = style !== null && typeof style === 'object' ? gradientSlots.get(style) : undefined;
+    if (!g || g.kind === 'conic') return null;
+    const stops = g.stops.slice().sort((a, b) => a[0] - b[0]);
+    const out = head.concat([g.kind === 'linear' ? 1 : 2], s.state.m, g.params, [stops.length]);
+    for (const [o, c] of stops) out.push(o, c[0], c[1], c[2], c[3] / 255);
+    return out;
+  }
+  const nativeCanvas = () => typeof N.canvasFill === 'function' && typeof N.canvasImage === 'function';
+  // Polygons (each a list of device points) filled natively with a paint, by `rule` ('nonzero', 'evenodd').
+  function fillPolygons(s, polygons, rule, style) {
+    const px = bitmapOf(s);
+    if (!px || !nativeCanvas()) return;
+    const spec = paintSpec(s, style);
+    if (!spec) return;
+    spec[2] = rule === 'evenodd' ? 1 : 0;
+    let n = 0;
+    for (const p of polygons) n += 1 + p.length;
+    const path = new Float64Array(n);
+    let i = 0;
+    for (const p of polygons) {
+      path[i++] = p.length >> 1;
+      path.set(p, i);
+      i += p.length;
+    }
+    N.canvasFill(px, s.w, path, new Float64Array(spec));
+  }
+  // A rectangle's corners in device pixels, through the context's transform.
+  function rectPolygon(s, x, y, w, h) {
+    const m = s.state.m;
+    return [...through(m, x, y), ...through(m, x + w, y), ...through(m, x + w, y + h), ...through(m, x, y + h)];
   }
 
   // Whether an image at this address may be read back once drawn: data: URLs and the page's own origin (a site's
@@ -464,6 +716,17 @@
     set(v) {
       const s = ctxSlots(this);
       if ((k === 'fillStyle' || k === 'strokeStyle') && v instanceof CanvasPattern && patternClean.get(v) === false) s.clean = false;
+      // (As a browser's: an alpha out of 0..1 and an operator it does not know are ignored; smoothing is a boolean.)
+      if (k === 'globalAlpha') {
+        const a = +v;
+        if (!Number.isFinite(a) || a < 0 || a > 1) return;
+        v = a;
+      } else if (k === 'globalCompositeOperation') {
+        v = String(v);
+        if (!(v in OPS)) return;
+      } else if (k === 'imageSmoothingEnabled') {
+        v = !!v;
+      }
       s.state[k] = v;
     },
     enumerable: true,
@@ -507,13 +770,38 @@
       const s = ctxSlots(this);
       if (![x, y, w, h].every((v) => Number.isFinite(+v))) return;
       const style = s.state.fillStyle;
-      if (typeof style === 'string') fillRectangle(s, +x, +y, +w, +h, canvasColor(style));
+      // (A colour drawn source-over: here, as before. A gradient, or another operator: natively, canvas2d.rs.)
+      if (typeof style === 'string' && s.state.globalCompositeOperation === 'source-over') fillRectangle(s, +x, +y, +w, +h, canvasColor(style));
       else if (patternImages.has(style)) fillPattern(s, +x, +y, +w, +h, patternImages.get(style));
+      else if (w && h) fillPolygons(s, [rectPolygon(s, +x, +y, +w, +h)], 'nonzero', style);
       changed(this);
     },
     strokeRect() {},
-    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, bezierCurveTo() {}, quadraticCurveTo() {}, arc() {}, arcTo() {},
-    ellipse() {}, rect() {}, roundRect() {}, fill() {}, stroke() {}, clip() {},
+    beginPath() { ctxSlots(this).path = newPath(); },
+    // The path filled with the fill style, by its rule ('nonzero' or 'evenodd'): the context's, or a Path2D through the
+    // transform.
+    fill(a, b) {
+      const s = ctxSlots(this);
+      const given = a !== undefined && a !== null && typeof a === 'object' ? path2DSlots.get(a) : undefined;
+      if (a !== undefined && typeof a === 'object' && !given) throw new TypeError("Failed to execute 'fill' on 'CanvasRenderingContext2D': parameter 1 is not of type 'Path2D'.");
+      const rule = String(given ? (b ?? 'nonzero') : (a ?? 'nonzero'));
+      if (rule !== 'nonzero' && rule !== 'evenodd') throw new TypeError(`Failed to execute 'fill' on 'CanvasRenderingContext2D': The provided value '${rule}' is not a valid enum value of type CanvasFillRule.`);
+      let polygons;
+      if (given) {
+        const m = s.state.m;
+        polygons = given.subs.filter((p) => p.length >= 6).map((p) => {
+          const out = new Array(p.length);
+          for (let i = 0; i < p.length; i += 2) [out[i], out[i + 1]] = through(m, p[i], p[i + 1]);
+          return out;
+        });
+      } else {
+        polygons = (s.path ? s.path.subs : []).filter((p) => p.length >= 6);
+      }
+      if (!polygons.length) return;
+      fillPolygons(s, polygons, rule, s.state.fillStyle);
+      changed(this);
+    },
+    stroke() {}, clip() {},
     isPointInPath() { return false; },
     isPointInStroke() { return false; },
     fillText() {}, strokeText() {},
@@ -530,9 +818,23 @@
     },
     setLineDash(d) { ctxSlots(this).state.dash = Array.from(d || [], Number); },
     getLineDash() { return ctxSlots(this).state.dash.slice(); },
-    createLinearGradient() { return new CanvasGradient(); },
-    createRadialGradient() { return new CanvasGradient(); },
-    createConicGradient() { return new CanvasGradient(); },
+    createLinearGradient(x0, y0, x1, y1) {
+      ctxSlots(this);
+      const n = [x0, y0, x1, y1].map(Number);
+      if (arguments.length < 4) throw new TypeError(`Failed to execute 'createLinearGradient' on 'CanvasRenderingContext2D': 4 arguments required, but only ${arguments.length} present.`);
+      if (!finiteAll(...n)) throw new TypeError("Failed to execute 'createLinearGradient' on 'CanvasRenderingContext2D': The provided double value is non-finite.");
+      return newGradient('linear', n);
+    },
+    createRadialGradient(x0, y0, r0, x1, y1, r1) {
+      ctxSlots(this);
+      const what = "Failed to execute 'createRadialGradient' on 'CanvasRenderingContext2D'";
+      const n = [x0, y0, r0, x1, y1, r1].map(Number);
+      if (arguments.length < 6) throw new TypeError(`${what}: 6 arguments required, but only ${arguments.length} present.`);
+      if (!finiteAll(...n)) throw new TypeError(`${what}: The provided double value is non-finite.`);
+      if (n[2] < 0 || n[5] < 0) throw fail('IndexSizeError', `${what}: The ${n[2] < 0 ? 'r0' : 'r1'} provided is less than 0.`);
+      return newGradient('radial', n);
+    },
+    createConicGradient(angle, x, y) { ctxSlots(this); return newGradient('conic', [+angle, +x, +y]); },
     // A pattern of the image's pixels as they are now (canvas_2d_recorder_context.cc; canvas_pattern.cc reads the
     // repetition: null and "" are "repeat"); null for an image not ready to be drawn.
     createPattern(image, repetition) {
@@ -638,6 +940,17 @@
       const px = bitmapOf(s);
       if (!px) return;
       const spx = src.px, galpha = s.state.globalAlpha;
+      // Smoothed when stretched or turned (imageSmoothingEnabled, bilinear), or another operator: natively (canvas2d.rs).
+      // An image drawn at its size by a whole-pixel translation: here, as before.
+      const [ma, mb, mc, md, me, mf] = s.state.m;
+      const plain = ma === 1 && mb === 0 && mc === 0 && md === 1 && sw === dw && sh === dh && Number.isInteger(me + dx - sx) && Number.isInteger(mf + dy - sy);
+      if (nativeCanvas() && (s.state.globalCompositeOperation !== 'source-over' || (s.state.imageSmoothingEnabled && !plain))) {
+        const op = OPS[s.state.globalCompositeOperation] ?? 0;
+        const spec = new Float64Array([op, galpha, s.state.imageSmoothingEnabled && !plain ? 1 : 0, ...s.state.m, sx, sy, sw, sh, dx, dy, dw, dh]);
+        N.canvasImage(px, s.w, spx === px ? spx.slice() : spx, src.w, spec);
+        changed(this);
+        return;
+      }
       const r = axisRect(s, dx, dy, dw, dh);
       if (r) {
         // Each device pixel's centre mapped back to the source, row by row.
@@ -698,6 +1011,11 @@
     getContextAttributes() { return { alpha: ctxSlots(this).alpha, colorSpace: 'srgb', desynchronized: false, willReadFrequently: false }; },
     isContextLost() { return false; },
   };
+  // (The context's path: through its transform as each piece is added.)
+  Object.assign(context2D, canvasPathMethods((ctx) => {
+    const s = ctxSlots(ctx);
+    return s.path || (s.path = newPath());
+  }, (ctx) => ctxSlots(ctx).state.m, 'CanvasRenderingContext2D'));
   for (const k of ['fillStyle', 'strokeStyle', 'globalAlpha', 'globalCompositeOperation', 'lineWidth', 'lineCap', 'lineJoin', 'miterLimit',
     'lineDashOffset', 'font', 'textAlign', 'textBaseline', 'direction', 'imageSmoothingEnabled', 'imageSmoothingQuality', 'shadowBlur',
     'shadowColor', 'shadowOffsetX', 'shadowOffsetY', 'filter', 'letterSpacing', 'fontKerning']) {
