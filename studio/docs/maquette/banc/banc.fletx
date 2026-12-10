@@ -1,0 +1,40 @@
+/// The comparison bench's page (docs/maquette/banc): the mock-up's Câblage with its <main> emptied, Tadpole's
+/// CablageView mounted there with the mock-up's data, in the theme and the view <main> names (data-theme, data-view).
+include std.dom;
+include std.json as json;
+include studio as tp;
+
+const SAMPLE = "/// The orders as CSV, filtered as the page shows them.\nfun exportOrders(q: Filtre): Csv {\n  var rows = orders.find(q)\n  return csv(rows, \"client;total\")\n}\n";
+
+export fun start() {
+    const main = document.getElementById("tadpole-main");
+    if (main == null) { return; }
+    const m: Element = main;
+    const theme = m.getAttribute("data-theme") ?? "dark";
+    const view = m.getAttribute("data-view") ?? "lanes";
+    tp.applyTheme(theme);
+    tp.showDemo();
+    if (view == "code") {
+        // The Code mode has no mock-up of its own: the snippet of the mock-up's inspector, in the editor's tokens.
+        tp.provide(fun(op: String, members: String, reply: fun(String, String): Void): Bool {
+            if (op == "text") {
+                reply("{\"file\":\"api/orders_csv.flet\",\"hash\":\"h\",\"text\":" + json.quote(SAMPLE) + "}", "");
+                return true;
+            }
+            if (op == "info") {
+                reply("{\"edits\":true}", "");
+                return true;
+            }
+            return false;
+        });
+        tp.fromHost("focus", "code");
+        tp.fromHost("open", "api/orders_csv.flet:2");
+        m.append(<tp.TadpoleStudio/>);
+    } else if (view == "wires") {
+        // The state before this work: the Câblage was Tadpole's wires of a file.
+        m.append(<tp.WiresBox/>);
+    } else {
+        m.append(<tp.CablageView/>);
+    }
+    document.body.setAttribute("data-ready", "1");
+}
