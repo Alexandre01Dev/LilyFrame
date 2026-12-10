@@ -2251,6 +2251,9 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
+mod kassina_effects;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
