@@ -333,4 +333,46 @@ mod mac {
         }
         assert!(checked >= 10, "this Mac has the usual fonts ({checked} checked)");
     }
+
+    /// Windows' own fonts, read from their files (`site::text_width`, `site::font_box_width`), give Edge 158's widths:
+    /// `ceil(x × (size - 1) + box)`, the `x` rounded up when it rounds up (Tadpole's statement fields, `size=30` in
+    /// Segoe UI at 12.5 px, were 257 wide for Edge's 226 with their padding and border: a line broke in three).
+    #[cfg(windows)]
+    #[test]
+    fn this_windows_s_fonts_give_edge_s_widths() {
+        use lilyframe_compiler::site;
+        let options = CompileOptions {
+            text_width: Some(Rc::new(site::text_width)),
+            font_ascent: Some(Rc::new(site::font_ascent)),
+            font_metrics: Some(Rc::new(site::font_metrics)),
+            ..site::desktop_options(800.0, 600.0)
+        };
+        // (family, size, `size`, Edge's content width), measured with no padding nor border.
+        let fields = [
+            ("Segoe UI", 12.5, 30, 206.0),
+            ("Segoe UI", 16.0, 10, 108.0),
+            ("Arial", 16.0, 10, 115.0),
+            ("Arial", 12.5, 30, 215.0),
+            ("Georgia", 12.5, 30, 201.0),
+            ("Verdana", 12.0, 30, 231.0),
+            ("Tahoma", 13.333, 1, 33.0),
+            ("Consolas", 13.333, 30, 228.0),
+            ("Courier New", 12.0, 10, 74.0),
+            ("Calibri", 10.0, 30, 143.0),
+        ];
+        let installed = site::platform_families();
+        let mut body = String::new();
+        let mut css = String::new();
+        for (i, (family, size, n, _)) in fields.iter().enumerate().filter(|(_, f)| installed.contains(&f.0.to_lowercase())) {
+            body += &format!("<input id=f{i} size={n}>");
+            css += &format!("#f{i} {{ font: {size}px \"{family}\" }} ");
+        }
+        let p = compile(&format!("<!doctype html><html><head><style>{css}</style></head><body>{body}</body></html>"), options);
+        let mut checked = 0;
+        for (i, (family, size, n, edge)) in fields.iter().enumerate().filter(|(_, f)| installed.contains(&f.0.to_lowercase())) {
+            assert_eq!(intrinsic(&p, &format!("f{i}")), *edge, "{family} {size} px, size {n}");
+            checked += 1;
+        }
+        assert!(checked >= 8, "this Windows has the usual fonts ({checked} checked)");
+    }
 }

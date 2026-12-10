@@ -957,6 +957,7 @@ impl Compilation {
             decoration_rgba: if lines == color { 0 } else { lines },
             shadow: text_shadow_of(c),
             decoration_style,
+            underline_offset: if c.underline_own || c.underline_inherited { underline_offset_of(c) } else { None },
         };
         let make = |part: &str, part_face: Option<String>| -> Node {
             let mut n = Node::text(part, TextStyle { face: part_face, ..ts.clone() }, Some(leaf));
@@ -1129,6 +1130,23 @@ impl Compilation {
         Some((x.max(x.round()), ascent.round()))
     }
 
+    /// A text field's character widths on Windows, as Edge 158 sizes one by its `size`: its `x`'s width (DirectWrite gives
+    /// Skia no average width there, so Blink's average is the `x`), rounded when that rounds it up (`max(x, roundf(x))`,
+    /// layout_text_control.cc), and the width of the box every glyph of the face fits in (head's xMax - xMin), rounded
+    /// (simple_font_data.cc). The field is `ceil(A × (size - 1) + M)` wide: measured in Edge 158 on Windows 11, 9 families
+    /// (Segoe UI, Arial, Times New Roman, Georgia, Verdana, Tahoma, Consolas, Courier New, Calibri) at 10 to 20 px, sizes
+    /// 1, 10 and 30, all 162 exact. None on another platform, or when the face cannot be measured.
+    fn windows_field_char_widths(&self, c: &Computed) -> Option<(f64, f64)> {
+        if !self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "windows")) {
+            return None;
+        }
+        let measure = self.options.text_width.as_ref()?;
+        let (face, size) = (self.face_of(c), c.font_size);
+        let x = measure(&face, size, "x")?;
+        let widest = crate::site::font_box_width(&face, size)?;
+        (x > 0.0 && widest > 0.0).then(|| (x.max(x.round()), widest.round()))
+    }
+
     /// An editable field's size where the page leaves it auto: its `cols` and `rows` (a text area) or its `size` (a field)
     /// in characters of its font.
     fn size_field(&self, e: &crate::html::Element, s: &mut UiStyle, c: &Computed, area: bool) {
@@ -1136,7 +1154,12 @@ impl Compilation {
         let font_size = c.font_size;
         let across = |st: &UiStyle| points(st.padding.left) + points(st.padding.right) + st.border.left + st.border.right;
         let down = |st: &UiStyle| points(st.padding.top) + points(st.padding.bottom) + st.border.top + st.border.bottom;
+        let windows = if area { None } else { self.windows_field_char_widths(c) };
         let content = match self.mac_field_char_widths(c) {
+            _ if windows.is_some() => {
+                let (average, widest) = windows.unwrap_or_default();
+                (average * (number("size", 20) - 1) as f64 + widest).ceil()
+            }
             // Blink's: `cols` average characters and its scrollbar's room for a text area, `size` average characters and
             // room for one wide character for a field, the whole rounded up (measured in Brave on macOS).
             Some((average, _)) if area => (average * number("cols", 20) as f64).ceil() + MAC_TEXT_AREA_SCROLLBAR,
@@ -2877,6 +2900,12 @@ pub(crate) fn word_spacing_of(c: &Computed) -> Option<f64> {
         None => Some(0.0),
         Some(value) => crate::values::px(value),
     }
+}
+
+/// The element's `text-underline-offset` in pixels (any sign), None for auto (no entry recorded) or a value the host
+/// cannot take (a percentage, a keyword): an underline drawn that far under the baseline, as Edge draws it.
+pub(crate) fn underline_offset_of(c: &Computed) -> Option<f64> {
+    crate::values::px(c.text_other.get("text-underline-offset")?)
 }
 
 /// The element's `text-indent` (document ABI 38): points or a percentage of its width, any sign, `UiLength::Auto` for

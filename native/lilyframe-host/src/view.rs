@@ -5120,8 +5120,13 @@ impl View {
                 line_rgba = t.decoration_rgba;
             }
             let inks = inks.as_deref();
-            let (under, over, through) =
-                (baseline + (exact / 2.0).ceil(), baseline - ascent - thickness, round(baseline - ascent / 3.0 - exact / 2.0));
+            // An underline offset (text-underline-offset) puts it that far under the baseline instead, rounded as Edge
+            // draws it (Tadpole's code panel: 3px).
+            let under = match t.underline_offset {
+                Some(offset) => round(baseline + offset),
+                None => baseline + (exact / 2.0).ceil(),
+            };
+            let (over, through) = (baseline - ascent - thickness, round(baseline - ascent / 3.0 - exact / 2.0));
             if t.decoration_style == crate::text_lines::SOLID {
                 if t.underline {
                     skipping_ink(&mut lines, x, c.rect.width, under, thickness, inks);

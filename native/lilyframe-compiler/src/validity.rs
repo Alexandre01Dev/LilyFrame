@@ -66,7 +66,7 @@ const LENGTH_PROPERTIES: &[&str] = &[
     "padding-block-end", "inset-inline", "inset-block", "inline-size", "block-size", "min-inline-size",
     "min-block-size", "max-inline-size", "max-block-size", "border-inline-start-width", "border-inline-end-width",
     "border-block-start-width", "border-block-end-width", "grid-gap", "grid-row-gap", "grid-column-gap",
-    "letter-spacing", "word-spacing", "text-indent", "border-spacing",
+    "letter-spacing", "word-spacing", "text-indent", "border-spacing", "text-underline-offset",
     // Chromium's aliases of the logical margins and paddings.
     "-webkit-margin-start", "-webkit-margin-end", "-webkit-margin-before", "-webkit-margin-after",
     "-webkit-padding-start", "-webkit-padding-end", "-webkit-padding-before", "-webkit-padding-after",
@@ -332,7 +332,7 @@ fn allowed(property: &str, length: &str) -> bool {
         || property.starts_with("margin")
         || property.starts_with("-webkit-margin")
         || property.starts_with("inset")
-        || matches!(property, "left" | "top" | "right" | "bottom" | "letter-spacing" | "word-spacing" | "text-indent"))
+        || matches!(property, "left" | "top" | "right" | "bottom" | "letter-spacing" | "word-spacing" | "text-indent" | "text-underline-offset"))
         && (!length.ends_with('%') || !property.starts_with("border"))
 }
 

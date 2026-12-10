@@ -2131,8 +2131,14 @@ impl<'s, S: Source> Breaker<'s, S> {
                 }) => {
                     glued = !breaks;
                     if kept && !inked {
-                        // Kept spaces that start the line indent it.
-                        width += snap.before(Some(node), space) + space;
+                        // Kept spaces that start the line indent it, in their text's run (`Sink::space`: its
+                        // decorations go under them, as Edge underlines a code line's indent in a span of its own).
+                        let gap = snap.before(Some(node), space);
+                        if let Some((sink, offset, share, line)) = place.as_mut() {
+                            let x = *offset + width + gap + *share * spaces as f64;
+                            sink.space(node, x, space, line.baseline);
+                        }
+                        width += gap + space;
                         placed = true;
                         inked = true;
                         continue;

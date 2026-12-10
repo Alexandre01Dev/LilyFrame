@@ -147,6 +147,9 @@ pub mod prop {
     /// its insets and sizes read from an anchor, its fallbacks' flips. Skipped by older readers (the insets' fallbacks
     /// stay).
     pub const ANCHOR: u16 = 61;
+    /// A text leaf's underline offset (text-underline-offset) when not auto: how far under the baseline its underline
+    /// is drawn, an f32 in CSS pixels. Skipped by older readers (the underline then where auto puts it).
+    pub const UNDERLINE_OFFSET: u16 = 62;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -256,6 +259,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         // DECORATION_STYLE (43), after TEXT_SHADOW as the C# writes them.
         if n.text_style.decoration_style != 0 {
             add(prop::DECORATION_STYLE, &|b| b.u8(n.text_style.decoration_style));
+        }
+        if let Some(offset) = n.text_style.underline_offset {
+            add(prop::UNDERLINE_OFFSET, &|b| b.f32(offset as f32));
         }
     }
     if let Some(strut) = &n.strut {
