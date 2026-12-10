@@ -1,0 +1,85 @@
+import color.{Oklch, Rgb, Palette, Swatch, Pair, parseHex, parseColor, toOklch, toRgb, fit, contrast, derive, fixed};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun hexOf(text: String): Rgb {
+    Rgb? rgb = parseHex(text);
+    if (rgb != null) {
+        return rgb;
+    }
+    panic("not a colour: " + text);
+    return Rgb(0.0, 0.0, 0.0);
+}
+
+fun colorOf(text: String): Oklch {
+    Oklch? color = parseColor(text);
+    if (color != null) {
+        return color;
+    }
+    panic("not a colour: " + text);
+    return Oklch(0.0, 0.0, 0.0);
+}
+
+fun testRoundTrip() {
+    for (text in ["#4f6df5", "#000000", "#ffffff", "#c2412d", "#12a07a"]) {
+        String hex = text;
+        want("round trip " + hex, toRgb(toOklch(hexOf(hex))).hex(), hex);
+    }
+    // The reference values of OKLab's author: white is L=1, sRGB red is oklch(0.628 0.258 29.2).
+    want("white", fixed(toOklch(hexOf("#ffffff")).l, 3), "1.0");
+    Oklch red = toOklch(hexOf("#ff0000"));
+    want("red", red.text(), "oklch(0.628 0.258 29.2)");
+}
+
+fun testContrastIsWcag() {
+    // WCAG's own extremes, and a pair the WebAIM checker gives as 4.54:1.
+    want("black on white", fixed(contrast(hexOf("#000000"), hexOf("#ffffff")), 2), "21.0");
+    want("same", fixed(contrast(hexOf("#777777"), hexOf("#777777")), 2), "1.0");
+    want("grey", fixed(contrast(hexOf("#767676"), hexOf("#ffffff")), 2), "4.54");
+}
+
+fun testGamutFit() {
+    Rgb fitted = fit(Oklch(0.7, 0.4, 145.0));
+    if (!fitted.inGamut()) {
+        panic("not fitted");
+    }
+}
+
+fun testDerivedPalettesReachAA() {
+    for (base in ["#4f6df5", "#ffd400", "#00b3a4", "#888888", "#1a1a1a"]) {
+        List<Palette> palettes = derive(colorOf(base));
+        for (palette in palettes) {
+            if (palette.failures.length > 0) {
+                panic(base + ": " + palette.failures[0]);
+            }
+            for (pair in palette.pairs) {
+                if (pair.ratio < pair.need) {
+                    panic(base + " " + palette.mode + " " + pair.front + "/" + pair.back);
+                }
+            }
+        }
+    }
+}
+
+fun testYellowPrimaryIsDarkened() {
+    List<Palette> palettes = derive(colorOf("#ffd400"));
+    Palette light = palettes[0];
+    if (light.notes.length == 0) {
+        panic("a yellow button under white text must move");
+    }
+    Float ratio = contrast(light.get("onPrimary").rgb, light.get("primary").rgb);
+    if (ratio < 4.5) {
+        panic("still " + fixed(ratio, 2));
+    }
+}
+
+fun testParseOklch() {
+    want("oklch", colorOf("oklch(0.62 0.19 265)").text(), "oklch(0.62 0.19 265.0)");
+    if (parseColor("#12") != null || parseColor("blue") != null) {
+        panic("bad colours read");
+    }
+}

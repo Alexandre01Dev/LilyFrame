@@ -1,0 +1,473 @@
+/// lily.app.color — colours for themes: sRGB, OKLCH, WCAG 2 contrast, and the palette an app derives from one colour.
+///
+/// A theme names one base colour (`theme = "#4f6df5";` or `theme = oklch(0.6 0.2 265);`). [`derive`] builds the light
+/// and dark palettes from it in OKLCH, where lightness is what the eye sees: the hue and the chroma of the base, the
+/// lightness of each role (background, surface, text, primary…) chosen per theme. Every pair a person reads (text on
+/// its backgrounds, the label of a primary button) is then measured with WCAG 2's contrast ratio, and the lightness
+/// of the colour in front is moved until the pair reaches AA (4.5:1 for text, 3:1 for the focus ring and borders of
+/// controls); a pair that cannot is an error at compile time.
+
+include std.math as fmath;
+
+/// A colour in OKLCH: lightness 0..1, chroma 0..~0.4, hue in degrees.
+export class Oklch {
+    var l: Float = 0.0;
+    var c: Float = 0.0;
+    var h: Float = 0.0;
+
+    init(l: Float, c: Float, h: Float) {
+        this.l = l;
+        this.c = c;
+        this.h = h;
+    }
+
+    fun withL(l: Float): Oklch {
+        return Oklch(l, this.c, this.h);
+    }
+
+    fun withC(c: Float): Oklch {
+        return Oklch(this.l, c, this.h);
+    }
+
+    fun text(): String {
+        return "oklch(" + fixed(this.l, 3) + " " + fixed(this.c, 3) + " " + fixed(this.h, 1) + ")";
+    }
+}
+
+/// A colour in sRGB, each channel 0..1.
+export class Rgb {
+    var r: Float = 0.0;
+    var g: Float = 0.0;
+    var b: Float = 0.0;
+
+    init(r: Float, g: Float, b: Float) {
+        this.r = r;
+        this.g = g;
+        this.b = b;
+    }
+
+    fun inGamut(): Bool {
+        Float e = 0.0001;
+        return this.r >= -e && this.r <= 1.0 + e && this.g >= -e && this.g <= 1.0 + e && this.b >= -e && this.b <= 1.0 + e;
+    }
+
+    /// "#rrggbb", each channel rounded and clamped.
+    fun hex(): String {
+        return "#" + hex2(this.r) + hex2(this.g) + hex2(this.b);
+    }
+}
+
+fun hex2(channel: Float): String {
+    Float clamped = if (channel < 0.0) 0.0 else (if (channel > 1.0) 1.0 else channel);
+    Int value = Int(fmath.round(clamped * 255.0));
+    String digits = "0123456789abcdef";
+    return digits.substring(value / 16, 1) + digits.substring(value % 16, 1);
+}
+
+/// `value` with `places` decimals, without trailing zeros past the first.
+export fun fixed(value: Float, places: Int): String {
+    Float scale = fmath.pow(10.0, Float(places));
+    Int scaled = Int(fmath.round(value * scale));
+    Bool negative = scaled < 0;
+    Int whole = if (negative) -scaled else scaled;
+    Int unit = Int(scale);
+    String fraction = str(whole % unit);
+    while (fraction.length < places) {
+        fraction = "0" + fraction;
+    }
+    while (fraction.length > 1 && fraction.endsWith("0")) {
+        fraction = fraction.substring(0, fraction.length - 1);
+    }
+    return (if (negative) "-" else "") + str(whole / unit) + "." + fraction;
+}
+
+fun hexDigit(c: Int): Int {
+    if (c >= 48 && c <= 57) {
+        return c - 48;
+    }
+    if (c >= 97 && c <= 102) {
+        return c - 87;
+    }
+    if (c >= 65 && c <= 70) {
+        return c - 55;
+    }
+    return -1;
+}
+
+/// "#rgb" or "#rrggbb"; null for anything else.
+export fun parseHex(text: String): Rgb? {
+    List<UInt8> bytes = toUtf8(text);
+    if (bytes.length != 4 && bytes.length != 7) {
+        return null;
+    }
+    if (bytes[0] != 35) {
+        return null;
+    }
+    List<Int> digits = [];
+    for (i in 1..bytes.length) {
+        Int d = hexDigit(bytes[i]);
+        if (d < 0) {
+            return null;
+        }
+        digits.add(d);
+    }
+    if (digits.length == 3) {
+        return Rgb(Float(digits[0] * 17) / 255.0, Float(digits[1] * 17) / 255.0, Float(digits[2] * 17) / 255.0);
+    }
+    return Rgb(Float(digits[0] * 16 + digits[1]) / 255.0, Float(digits[2] * 16 + digits[3]) / 255.0,
+        Float(digits[4] * 16 + digits[5]) / 255.0);
+}
+
+fun toLinear(c: Float): Float {
+    if (c <= 0.04045) {
+        return c / 12.92;
+    }
+    return fmath.pow((c + 0.055) / 1.055, 2.4);
+}
+
+fun fromLinear(c: Float): Float {
+    if (c <= 0.0031308) {
+        return c * 12.92;
+    }
+    return 1.055 * fmath.pow(c, 1.0 / 2.4) - 0.055;
+}
+
+fun cbrt(x: Float): Float {
+    if (x < 0.0) {
+        return -fmath.pow(-x, 1.0 / 3.0);
+    }
+    return fmath.pow(x, 1.0 / 3.0);
+}
+
+/// sRGB to OKLCH (Björn Ottosson's OKLab, in polar form).
+export fun toOklch(rgb: Rgb): Oklch {
+    Float r = toLinear(rgb.r);
+    Float g = toLinear(rgb.g);
+    Float b = toLinear(rgb.b);
+    Float l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    Float m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    Float s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    Float lightness = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    Float a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    Float bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    Float chroma = fmath.sqrt(a * a + bb * bb);
+    Float hue = fmath.atan2(bb, a) * 180.0 / fmath.PI;
+    if (hue < 0.0) {
+        hue = hue + 360.0;
+    }
+    return Oklch(lightness, chroma, hue);
+}
+
+/// OKLCH to sRGB, possibly outside the gamut (see [`fit`]).
+export fun toRgb(color: Oklch): Rgb {
+    Float radians = color.h * fmath.PI / 180.0;
+    Float a = color.c * fmath.cos(radians);
+    Float b = color.c * fmath.sin(radians);
+    Float l = color.l + 0.3963377774 * a + 0.2158037573 * b;
+    Float m = color.l - 0.1055613458 * a - 0.0638541728 * b;
+    Float s = color.l - 0.0894841775 * a - 1.2914855480 * b;
+    l = l * l * l;
+    m = m * m * m;
+    s = s * s * s;
+    return Rgb(
+        fromLinear(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+        fromLinear(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+        fromLinear(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s));
+}
+
+/// The colour in the sRGB gamut closest in look: same lightness and hue, chroma lowered until it fits.
+export fun fit(color: Oklch): Rgb {
+    Rgb rgb = toRgb(color);
+    if (rgb.inGamut()) {
+        return rgb;
+    }
+    Float low = 0.0;
+    Float high = color.c;
+    for (i in 0..24) {
+        Float mid = (low + high) / 2.0;
+        if (toRgb(color.withC(mid)).inGamut()) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    return toRgb(color.withC(low));
+}
+
+/// The relative luminance of WCAG 2.
+export fun luminance(rgb: Rgb): Float {
+    Float r = toLinear(clamp01(rgb.r));
+    Float g = toLinear(clamp01(rgb.g));
+    Float b = toLinear(clamp01(rgb.b));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+fun clamp01(x: Float): Float {
+    return if (x < 0.0) 0.0 else (if (x > 1.0) 1.0 else x);
+}
+
+/// WCAG 2's contrast ratio, 1 to 21, of two colours as they are shown (after rounding to 8 bits).
+export fun contrast(a: Rgb, b: Rgb): Float {
+    Float la = luminance(parseHexOr(a.hex()));
+    Float lb = luminance(parseHexOr(b.hex()));
+    Float light = if (la > lb) la else lb;
+    Float dark = if (la > lb) lb else la;
+    return (light + 0.05) / (dark + 0.05);
+}
+
+fun parseHexOr(text: String): Rgb {
+    Rgb? rgb = parseHex(text);
+    if (rgb == null) {
+        return Rgb(0.0, 0.0, 0.0);
+    }
+    return rgb;
+}
+
+/// Reads a theme's base colour: "#rrggbb" or "oklch(L C H)"; null when it is neither.
+export fun parseColor(text: String): Oklch? {
+    if (text.startsWith("#")) {
+        Rgb? rgb = parseHex(text);
+        if (rgb == null) {
+            return null;
+        }
+        return toOklch(rgb);
+    }
+    if (text.startsWith("oklch(") && text.endsWith(")")) {
+        String inner = text.substring(6, text.length - 7).trim();
+        List<Float> values = [];
+        String current = "";
+        List<UInt8> bytes = toUtf8(inner + " ");
+        for (i in 0..bytes.length) {
+            Int c = bytes[i];
+            if (c == 32 || c == 44) {
+                if (current != "") {
+                    Float? value = parseNumber(current);
+                    if (value == null) {
+                        return null;
+                    }
+                    values.add(value);
+                    current = "";
+                }
+            } else {
+                current = current + fromUtf8(bytes[i:i + 1]);
+            }
+        }
+        if (values.length != 3) {
+            return null;
+        }
+        return Oklch(values[0], values[1], values[2]);
+    }
+    return null;
+}
+
+/// "0.62", "265", "12.5" (a percentage is not read).
+export fun parseNumber(text: String): Float? {
+    List<UInt8> bytes = toUtf8(text);
+    if (bytes.length == 0) {
+        return null;
+    }
+    Float whole = 0.0;
+    Float scale = 0.0;
+    Bool dot = false;
+    Bool any = false;
+    for (i in 0..bytes.length) {
+        Int c = bytes[i];
+        if (c == 46 && !dot) {
+            dot = true;
+            scale = 1.0;
+        } else if (c >= 48 && c <= 57) {
+            any = true;
+            if (dot) {
+                scale = scale / 10.0;
+                whole = whole + Float(c - 48) * scale;
+            } else {
+                whole = whole * 10.0 + Float(c - 48);
+            }
+        } else {
+            return null;
+        }
+    }
+    if (!any) {
+        return null;
+    }
+    return whole;
+}
+
+/// A named colour of a theme.
+export class Swatch {
+    var name: String = "";
+    var color: Oklch;
+    var rgb: Rgb;
+
+    init(name: String, color: Oklch) {
+        this.name = name;
+        this.color = color;
+        this.rgb = fit(color);
+    }
+}
+
+/// A pair that must be legible: the colour in front, the one behind, and the ratio it needs.
+export class Pair {
+    var front: String = "";
+    var back: String = "";
+    var need: Float = 4.5;
+    var ratio: Float = 0.0;
+
+    init(front: String, back: String, need: Float) {
+        this.front = front;
+        this.back = back;
+        this.need = need;
+    }
+}
+
+/// One theme: its swatches, and the pairs measured once they are final.
+export class Palette {
+    var mode: String = "";
+    var swatches: List<Swatch> = [];
+    var pairs: List<Pair> = [];
+    /// What was moved to reach AA, for the build's report.
+    var notes: List<String> = [];
+    /// The pairs that cannot reach AA.
+    var failures: List<String> = [];
+
+    init(mode: String) {
+        this.mode = mode;
+    }
+
+    fun put(name: String, color: Oklch) {
+        for (i in 0..this.swatches.length) {
+            if (this.swatches[i].name == name) {
+                this.swatches.removeAt(i);
+                break;
+            }
+        }
+        this.swatches.add(Swatch(name, color));
+    }
+
+    fun get(name: String): Swatch {
+        for (swatch in this.swatches) {
+            if (swatch.name == name) {
+                return swatch;
+            }
+        }
+        return Swatch(name, Oklch(0.0, 0.0, 0.0));
+    }
+
+    /// Moves `front`'s lightness, away from `back`, by small steps until the pair reaches `need`; records the pair.
+    fun ensure(front: String, back: String, need: Float) {
+        Swatch f = this.get(front);
+        Swatch b = this.get(back);
+        Oklch color = f.color;
+        Float step = if (b.color.l > 0.5) -0.01 else 0.01;
+        Float start = color.l;
+        Int guard = 0;
+        while (contrast(fit(color), b.rgb) < need && guard < 100) {
+            Float next = color.l + step;
+            if (next < 0.0 || next > 1.0) {
+                break;
+            }
+            color = color.withL(next);
+            guard = guard + 1;
+        }
+        if (color.l != start) {
+            this.put(front, color);
+            this.notes.add("${this.mode}: ${front} moved from L=${fixed(start, 2)} to L=${fixed(color.l, 2)} to reach ${fixed(need, 1)}:1 on ${back}");
+        }
+        var pair = Pair(front, back, need);
+        pair.ratio = contrast(fit(color), b.rgb);
+        this.pairs.add(pair);
+        if (pair.ratio < need) {
+            this.failures.add("${this.mode}: ${front} on ${back} is ${fixed(pair.ratio, 2)}:1, below ${fixed(need, 1)}:1");
+        }
+    }
+
+    /// The primary colour moves until its label (onPrimary) reaches 4.5:1 on it.
+    fun ensurePrimary() {
+        this.ensureBehind("primary", "onPrimary", 4.5);
+    }
+
+    /// Moves the colour behind (`back`), away from `front`, until the pair reaches `need`.
+    fun ensureBehind(back: String, front: String, need: Float) {
+        Swatch f = this.get(front);
+        Swatch b = this.get(back);
+        Oklch color = b.color;
+        Float step = if (f.color.l > 0.5) -0.01 else 0.01;
+        Float start = color.l;
+        Int guard = 0;
+        while (contrast(f.rgb, fit(color)) < need && guard < 100) {
+            Float next = color.l + step;
+            if (next < 0.0 || next > 1.0) {
+                break;
+            }
+            color = color.withL(next);
+            guard = guard + 1;
+        }
+        if (color.l != start) {
+            this.put(back, color);
+            this.notes.add("${this.mode}: ${back} moved from L=${fixed(start, 2)} to L=${fixed(color.l, 2)} so that ${front} reaches ${fixed(need, 1)}:1 on it");
+        }
+        var pair = Pair(front, back, need);
+        pair.ratio = contrast(f.rgb, fit(color));
+        this.pairs.add(pair);
+        if (pair.ratio < need) {
+            this.failures.add("${this.mode}: ${front} on ${back} is ${fixed(pair.ratio, 2)}:1, below ${fixed(need, 1)}:1");
+        }
+    }
+}
+
+/// The light and dark palettes of a base colour.
+export fun derive(base: Oklch): List<Palette> {
+    Float h = base.h;
+    Float c = base.c;
+    Float tint = if (c < 0.02) c else 0.012;
+    var light = Palette("light");
+    light.put("bg", Oklch(0.985, tint * 0.6, h));
+    light.put("surface", Oklch(1.0, 0.0, h));
+    light.put("surface2", Oklch(0.965, tint, h));
+    light.put("border", Oklch(0.89, tint * 1.5, h));
+    light.put("text", Oklch(0.24, tint * 2.0, h));
+    light.put("muted", Oklch(0.50, tint * 2.0, h));
+    light.put("primary", base);
+    light.put("onPrimary", Oklch(1.0, 0.0, h));
+    light.put("primarySoft", Oklch(0.94, c * 0.25, h));
+    light.put("onPrimarySoft", Oklch(0.40, c, h));
+    light.put("danger", Oklch(0.55, 0.20, 27.0));
+    light.put("onDanger", Oklch(1.0, 0.0, 27.0));
+    light.put("focus", Oklch(base.l, c, h));
+    light.put("scrim", Oklch(0.2, tint, h));
+
+    var dark = Palette("dark");
+    dark.put("bg", Oklch(0.17, tint * 1.5, h));
+    dark.put("surface", Oklch(0.21, tint * 1.5, h));
+    dark.put("surface2", Oklch(0.25, tint * 1.5, h));
+    dark.put("border", Oklch(0.33, tint * 2.0, h));
+    dark.put("text", Oklch(0.94, tint, h));
+    dark.put("muted", Oklch(0.72, tint * 2.0, h));
+    dark.put("primary", Oklch(if (base.l < 0.68) 0.72 else base.l, c, h));
+    dark.put("onPrimary", Oklch(0.17, tint * 1.5, h));
+    dark.put("primarySoft", Oklch(0.30, c * 0.4, h));
+    dark.put("onPrimarySoft", Oklch(0.86, c * 0.6, h));
+    dark.put("danger", Oklch(0.68, 0.18, 27.0));
+    dark.put("onDanger", Oklch(0.17, 0.01, 27.0));
+    dark.put("focus", Oklch(0.78, c, h));
+    dark.put("scrim", Oklch(0.0, 0.0, h));
+
+    for (p in [light, dark]) {
+        Palette palette = p;
+        palette.ensure("text", "bg", 4.5);
+        palette.ensure("text", "surface", 4.5);
+        palette.ensure("text", "surface2", 4.5);
+        palette.ensure("muted", "surface2", 4.5);
+        palette.ensure("muted", "bg", 4.5);
+        palette.ensure("muted", "surface", 4.5);
+        // The label of a primary button: the button moves, not its label, so that the brand colour stays.
+        palette.ensurePrimary();
+        palette.ensure("onPrimarySoft", "primarySoft", 4.5);
+        palette.ensureBehind("danger", "onDanger", 4.5);
+        palette.ensure("focus", "bg", 3.0);
+        palette.ensure("focus", "surface", 3.0);
+    }
+    List<Palette> both = [light, dark];
+    return both;
+}
+

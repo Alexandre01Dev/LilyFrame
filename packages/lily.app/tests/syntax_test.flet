@@ -1,0 +1,88 @@
+import syntax.{parse, Diag, AppDecl, OverlayDecl, SectionDecl, Slot, Param, RuleExpr, Allow, slugOf};
+
+fun sample(): String {
+    return "use lily.app;\n" +
+        "\n" +
+        "import ui.{Header, Nav};\n" +
+        "\n" +
+        "app Demo {\n" +
+        "    roles { admin; member }\n" +
+        "    theme = \"#4f6df5\";\n" +
+        "    locales = [\"fr\", \"en\"];\n" +
+        "    shell { header Header; sidebar Nav; main Workspace; }\n" +
+        "    overlay Settings \"/settings\" sheet {\n" +
+        "        section Account;\n" +
+        "        @allow(ux.hick, reason: \"a long settings window\")\n" +
+        "        section Billing requires admin && isOwner(project);\n" +
+        "        section NotificationRules \"alerts\" requires !(guest || banned);\n" +
+        "    }\n" +
+        "    overlay Confirm dialog(message: String) -> Bool;\n" +
+        "    overlay Commands palette { shortcut \"Ctrl+K\"; }\n" +
+        "}\n";
+}
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun noDiags(diags: List<Diag>) {
+    if (diags.length > 0) {
+        panic(diags[0].render());
+    }
+}
+
+fun testReadsTheWholeApp() {
+    List<Diag> diags = [];
+    AppDecl app = parse(sample(), "app.flet", diags);
+    noDiags(diags);
+    want("name", app.name, "Demo");
+    want("imports", app.imports[0], "import ui.{Header, Nav};");
+    want("roles", str(app.roles.length), "2");
+    want("theme", app.theme, "#4f6df5");
+    want("locales", app.locales[1], "en");
+    want("shell", app.shell[2].slot + "=" + app.shell[2].component, "main=Workspace");
+    want("overlays", str(app.overlays.length), "3");
+    var settings = app.overlays[0];
+    want("address", settings.address, "/settings");
+    want("kind", settings.kind, "sheet");
+    want("rule", settings.sections[1].rule.text(), "admin && isOwner(project)");
+    want("allow", settings.sections[1].allows[0].code, "ux.hick");
+    want("slug", settings.sections[2].slug, "alerts");
+    want("not", settings.sections[2].rule.text(), "!(guest || banned)");
+    var confirm = app.overlays[1];
+    want("param", confirm.params[0].name + ":" + confirm.params[0].type, "message:String");
+    want("result", confirm.result, "Bool");
+    want("shortcut", app.overlays[2].shortcut, "Ctrl+K");
+}
+
+fun testSlugs() {
+    want("slug", slugOf("NotificationRules"), "notification-rules");
+    want("slug one", slugOf("Account"), "account");
+}
+
+fun firstCode(text: String): String {
+    List<Diag> diags = [];
+    parse(text, "bad.flet", diags);
+    if (diags.length == 0) {
+        return "none";
+    }
+    return diags[0].code + " " + str(diags[0].line) + ":" + str(diags[0].column);
+}
+
+fun testErrorsSayWhere() {
+    want("no use", firstCode("app A {}"), "LF2500 1:1");
+    want("bad kind", firstCode("use lily.app;\napp A {\n  overlay X modal;\n}"), "LF2504 3:13");
+    want("bad slot", firstCode("use lily.app;\napp A { shell { top T; } }"), "LF2508 2:17");
+    want("bad address", firstCode("use lily.app;\napp A { overlay X \"settings\" sheet; }"), "LF8001 2:19");
+    want("no reason", firstCode("use lily.app;\n@allow(ux.hick)\napp A { }"), "LF2511 2:1");
+    want("sheet result", firstCode("use lily.app;\napp A { overlay X sheet -> Bool; }"), "LF2505 2:25");
+    want("unknown item", firstCode("use lily.app;\napp A { colours = 3; }"), "LF2503 2:9");
+}
+
+fun testDiagnosticJson() {
+    List<Diag> diags = [];
+    parse("use lily.app;\napp A { overlay X modal; }", "a.flet", diags);
+    want("json", diags[0].json(), "{\"version\":1,\"code\":\"LF2504\",\"severity\":\"error\",\"message\":\"'modal' is not a kind of window\",\"why\":\"a window is a sheet, a dialog, a drawer or a palette\",\"help\":\"write one of sheet, dialog, drawer, palette\",\"file\":\"a.flet\",\"line\":2,\"column\":19}");
+}

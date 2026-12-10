@@ -1,0 +1,832 @@
+/// lily.app.syntax — reads an app file: `use lily.app;`, then one `app Name { … }` declaration.
+///
+/// ```froglet
+/// use lily.app;
+///
+/// import ui.{Header, Nav, Workspace, AccountSection, ConfirmView};
+///
+/// app Demo {
+///     roles { admin; member }
+///     theme = "#4f6df5";
+///     locales = ["fr", "en"];
+///     shell { header Header; sidebar Nav; main Workspace; }
+///     overlay Settings "/settings" sheet {
+///         section Account;
+///         section Billing requires admin && isOwner(project);
+///     }
+///     overlay Confirm dialog(message: String) -> Bool;
+///     overlay Commands palette { shortcut "Ctrl+K"; }
+/// }
+/// ```
+///
+/// What it reads is an [`AppDecl`]; what it refuses is a list of [`Diag`], each with its place, why and the fix
+/// (LF25xx). Nothing is checked against the rest of the program here: [`check`] does that.
+
+/// A diagnostic: what, why, how to fix it, and where.
+export class Diag {
+    var code: String = "";
+    /// "error" or "warning".
+    var severity: String = "error";
+    var message: String = "";
+    var why: String = "";
+    var help: String = "";
+    var file: String = "";
+    var line: Int = 0;
+    var column: Int = 0;
+
+    init(code: String, message: String, why: String, help: String, line: Int, column: Int) {
+        this.code = code;
+        this.message = message;
+        this.why = why;
+        this.help = help;
+        this.line = line;
+        this.column = column;
+    }
+
+    /// As a compiler writes it: `app.flet:12:5: error LF2503: …`, then `why:` and `help:` lines.
+    fun render(): String {
+        String out = "${this.file}:${this.line}:${this.column}: ${this.severity} ${this.code}: ${this.message}";
+        if (this.why != "") {
+            out = out + "\n  why: " + this.why;
+        }
+        if (this.help != "") {
+            out = out + "\n  help: " + this.help;
+        }
+        return out;
+    }
+
+    /// The versioned JSON form (D17), one object.
+    fun json(): String {
+        return "{\"version\":1,\"code\":" + quote(this.code) + ",\"severity\":" + quote(this.severity) +
+            ",\"message\":" + quote(this.message) + ",\"why\":" + quote(this.why) + ",\"help\":" + quote(this.help) +
+            ",\"file\":" + quote(this.file) + ",\"line\":" + str(this.line) + ",\"column\":" + str(this.column) + "}";
+    }
+}
+
+/// `text` as a JSON string literal.
+export fun quote(text: String): String {
+    String out = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
+    return "\"" + out + "\"";
+}
+
+/// A waiver written before a declaration: `@allow(ux.hick, reason: "…")`.
+export class Allow {
+    var code: String = "";
+    var reason: String = "";
+    var line: Int = 0;
+
+    init(code: String, reason: String, line: Int) {
+        this.code = code;
+        this.reason = reason;
+        this.line = line;
+    }
+}
+
+/// A rule as written: 1 a name (a role, or a predicate without arguments), 2 a call, 3 `&&`, 4 `||`, 5 `!`.
+export class RuleExpr {
+    var kind: Int = 0;
+    var name: String = "";
+    var args: List<String> = [];
+    var parts: List<RuleExpr> = [];
+    var line: Int = 0;
+    var column: Int = 0;
+
+    init(kind: Int, name: String, line: Int, column: Int) {
+        this.kind = kind;
+        this.name = name;
+        this.line = line;
+        this.column = column;
+    }
+
+    fun text(): String {
+        if (this.kind == 1) {
+            return this.name;
+        }
+        if (this.kind == 2) {
+            String joined = "";
+            for (i in 0..this.args.length) {
+                joined = joined + (if (i > 0) ", " else "") + this.args[i];
+            }
+            return this.name + "(" + joined + ")";
+        }
+        if (this.kind == 5) {
+            RuleExpr inner = this.parts[0];
+            Bool simple = inner.kind == 1 || inner.kind == 2;
+            return "!" + (if (simple) inner.text() else "(" + inner.text() + ")");
+        }
+        String joiner = if (this.kind == 3) " && " else " || ";
+        String out = "";
+        for (i in 0..this.parts.length) {
+            RuleExpr part = this.parts[i];
+            Bool wrap = (part.kind == 3 || part.kind == 4) && part.kind != this.kind;
+            out = out + (if (i > 0) joiner else "") + (if (wrap) "(" + part.text() + ")" else part.text());
+        }
+        return out;
+    }
+}
+
+export class Param {
+    var name: String = "";
+    var type: String = "";
+
+    init(name: String, type: String) {
+        this.name = name;
+        this.type = type;
+    }
+}
+
+export class SectionDecl {
+    var name: String = "";
+    var slug: String = "";
+    var hasRule: Bool = false;
+    var rule: RuleExpr;
+    var allows: List<Allow> = [];
+    var line: Int = 0;
+    var column: Int = 0;
+
+    init(name: String, rule: RuleExpr, line: Int, column: Int) {
+        this.name = name;
+        this.rule = rule;
+        this.line = line;
+        this.column = column;
+    }
+}
+
+export class OverlayDecl {
+    var name: String = "";
+    /// sheet, dialog, drawer or palette.
+    var kind: String = "";
+    var address: String = "";
+    var hasRule: Bool = false;
+    var rule: RuleExpr;
+    var sections: List<SectionDecl> = [];
+    var params: List<Param> = [];
+    /// What a dialog gives back ("" when nothing).
+    var result: String = "";
+    var shortcut: String = "";
+    var allows: List<Allow> = [];
+    var line: Int = 0;
+    var column: Int = 0;
+
+    init(name: String, kind: String, rule: RuleExpr, line: Int, column: Int) {
+        this.name = name;
+        this.kind = kind;
+        this.rule = rule;
+        this.line = line;
+        this.column = column;
+    }
+}
+
+/// A part of the workspace: header, sidebar, main, aside or footer, and the component that fills it.
+export class Slot {
+    var slot: String = "";
+    var component: String = "";
+    var line: Int = 0;
+
+    init(slot: String, component: String, line: Int) {
+        this.slot = slot;
+        this.component = component;
+        this.line = line;
+    }
+}
+
+export class AppDecl {
+    var name: String = "";
+    var file: String = "";
+    var imports: List<String> = [];
+    var roles: List<String> = [];
+    /// The base colour: "#rrggbb", or "oklch(L C H)" as written.
+    var theme: String = "";
+    var themeLine: Int = 0;
+    var locales: List<String> = [];
+    var localesLine: Int = 0;
+    var shell: List<Slot> = [];
+    var shellLine: Int = 0;
+    var overlays: List<OverlayDecl> = [];
+    var allows: List<Allow> = [];
+    var line: Int = 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Lexer
+
+/// 1 a name, 2 a string, 3 a number, 4 punctuation, 0 the end.
+export class Token {
+    var kind: Int = 0;
+    var text: String = "";
+    var line: Int = 0;
+    var column: Int = 0;
+
+    init(kind: Int, text: String, line: Int, column: Int) {
+        this.kind = kind;
+        this.text = text;
+        this.line = line;
+        this.column = column;
+    }
+}
+
+fun isNameStart(c: Int): Bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128;
+}
+
+fun isDigit(c: Int): Bool {
+    return c >= 48 && c <= 57;
+}
+
+/// The tokens of `text`; what cannot be read becomes a diagnostic.
+export fun tokenize(text: String, diags: List<Diag>): List<Token> {
+    List<UInt8> bytes = toUtf8(text);
+    List<Token> out = [];
+    Int i = 0;
+    Int line = 1;
+    Int lineStart = 0;
+    Int n = bytes.length;
+    while (i < n) {
+        Int c = bytes[i];
+        if (c == 10) {
+            line = line + 1;
+            i = i + 1;
+            lineStart = i;
+            continue;
+        }
+        if (c == 32 || c == 9 || c == 13) {
+            i = i + 1;
+            continue;
+        }
+        Int column = i - lineStart + 1;
+        if (c == 47 && i + 1 < n && bytes[i + 1] == 47) {
+            while (i < n && bytes[i] != 10) {
+                i = i + 1;
+            }
+            continue;
+        }
+        if (c == 47 && i + 1 < n && bytes[i + 1] == 42) {
+            i = i + 2;
+            while (i + 1 < n && !(bytes[i] == 42 && bytes[i + 1] == 47)) {
+                if (bytes[i] == 10) {
+                    line = line + 1;
+                    lineStart = i + 1;
+                }
+                i = i + 1;
+            }
+            i = i + 2;
+            continue;
+        }
+        if (isNameStart(c)) {
+            Int start = i;
+            while (i < n && (isNameStart(bytes[i]) || isDigit(bytes[i]))) {
+                i = i + 1;
+            }
+            out.add(Token(1, fromUtf8(bytes[start:i]), line, column));
+            continue;
+        }
+        if (isDigit(c)) {
+            Int start = i;
+            while (i < n && (isDigit(bytes[i]) || bytes[i] == 46)) {
+                i = i + 1;
+            }
+            out.add(Token(3, fromUtf8(bytes[start:i]), line, column));
+            continue;
+        }
+        if (c == 34) {
+            i = i + 1;
+            List<UInt8> value = [];
+            Bool closed = false;
+            while (i < n) {
+                Int d = bytes[i];
+                if (d == 34) {
+                    closed = true;
+                    i = i + 1;
+                    break;
+                }
+                if (d == 10) {
+                    break;
+                }
+                if (d == 92 && i + 1 < n) {
+                    Int e = bytes[i + 1];
+                    if (e == 110) {
+                        value.add(10);
+                    } else {
+                        value.add(bytes[i + 1]);
+                    }
+                    i = i + 2;
+                    continue;
+                }
+                value.add(bytes[i]);
+                i = i + 1;
+            }
+            if (!closed) {
+                diags.add(Diag("LF2501", "this string is not closed", "a string ends with a \" on the same line",
+                    "add the closing \"", line, column));
+            }
+            out.add(Token(2, fromUtf8(value), line, column));
+            continue;
+        }
+        if (i + 1 < n) {
+            String two = fromUtf8(bytes[i:i + 2]);
+            if (two == "&&" || two == "||" || two == "->") {
+                out.add(Token(4, two, line, column));
+                i = i + 2;
+                continue;
+            }
+        }
+        out.add(Token(4, fromUtf8(bytes[i:i + 1]), line, column));
+        i = i + 1;
+    }
+    out.add(Token(0, "", line, 1));
+    return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Parser
+
+export class Parser {
+    var tokens: List<Token> = [];
+    var at: Int = 0;
+    var diags: List<Diag> = [];
+    var pendingAllows: List<Allow> = [];
+
+    init(tokens: List<Token>, diags: List<Diag>) {
+        this.tokens = tokens;
+        this.diags = diags;
+    }
+
+    fun peek(): Token {
+        return this.tokens[this.at];
+    }
+
+    fun peekAt(offset: Int): Token {
+        Int index = this.at + offset;
+        if (index >= this.tokens.length) {
+            return this.tokens[this.tokens.length - 1];
+        }
+        return this.tokens[index];
+    }
+
+    fun next(): Token {
+        Token token = this.tokens[this.at];
+        if (token.kind != 0) {
+            this.at = this.at + 1;
+        }
+        return token;
+    }
+
+    fun isPunct(text: String): Bool {
+        Token token = this.peek();
+        return token.kind == 4 && token.text == text;
+    }
+
+    fun isWord(text: String): Bool {
+        Token token = this.peek();
+        return token.kind == 1 && token.text == text;
+    }
+
+    fun error(code: String, message: String, why: String, help: String, token: Token) {
+        this.diags.add(Diag(code, message, why, help, token.line, token.column));
+    }
+
+    fun describe(token: Token): String {
+        if (token.kind == 0) {
+            return "the end of the file";
+        }
+        if (token.kind == 2) {
+            return "a string";
+        }
+        return "'" + token.text + "'";
+    }
+
+    /// Expects the punctuation `text`; on anything else, reports and does not move.
+    fun expect(text: String, what: String): Bool {
+        if (this.isPunct(text)) {
+            this.next();
+            return true;
+        }
+        Token token = this.peek();
+        this.error("LF2502", "expected '${text}' ${what}, found ${this.describe(token)}",
+            "the app file follows the lily.app syntax", "write '${text}' here", token);
+        return false;
+    }
+
+    fun expectName(what: String): Token {
+        Token token = this.peek();
+        if (token.kind == 1) {
+            return this.next();
+        }
+        this.error("LF2502", "expected ${what}, found ${this.describe(token)}", "the app file follows the lily.app syntax",
+            "write ${what} here", token);
+        return Token(1, "", token.line, token.column);
+    }
+
+    /// An optional `;`.
+    fun end() {
+        if (this.isPunct(";")) {
+            this.next();
+        }
+    }
+
+    /// Skips to the next `;` or `}` of this level after an error, so one mistake gives one diagnostic.
+    fun recover() {
+        Int depth = 0;
+        while (this.peek().kind != 0) {
+            if (this.isPunct("{")) {
+                depth = depth + 1;
+            } else if (this.isPunct("}")) {
+                if (depth == 0) {
+                    return;
+                }
+                depth = depth - 1;
+                if (depth == 0) {
+                    this.next();
+                    return;
+                }
+            } else if (this.isPunct(";") && depth == 0) {
+                this.next();
+                return;
+            }
+            this.next();
+        }
+    }
+
+    /// `@allow(code, reason: "…")` lines before a declaration.
+    fun allows(): List<Allow> {
+        List<Allow> out = [];
+        while (this.isPunct("@")) {
+            Token at = this.next();
+            Token word = this.expectName("'allow'");
+            if (word.text != "allow") {
+                this.error("LF2510", "unknown annotation '@${word.text}'", "an app file knows only @allow",
+                    "write @allow(code, reason: \"…\")", word);
+            }
+            this.expect("(", "after @allow");
+            String code = this.expectName("a diagnostic code such as ux.hick").text;
+            while (this.isPunct(".")) {
+                this.next();
+                code = code + "." + this.expectName("the rest of the code").text;
+            }
+            String reason = "";
+            if (this.isPunct(",")) {
+                this.next();
+                Token key = this.expectName("'reason'");
+                this.expect(":", "after reason");
+                Token value = this.next();
+                if (value.kind == 2) {
+                    reason = value.text;
+                }
+            }
+            this.expect(")", "to close @allow");
+            if (reason.trim() == "") {
+                this.error("LF2511", "@allow(${code}) gives no reason",
+                    "a waiver says why the rule does not apply here (D16)",
+                    "write @allow(${code}, reason: \"why\")", at);
+            }
+            out.add(Allow(code, reason, at.line));
+        }
+        return out;
+    }
+
+    fun rule(): RuleExpr {
+        RuleExpr left = this.ruleAnd();
+        while (this.isPunct("||")) {
+            Token op = this.next();
+            RuleExpr both = RuleExpr(4, "", op.line, op.column);
+            both.parts.add(left);
+            both.parts.add(this.ruleAnd());
+            left = both;
+        }
+        return left;
+    }
+
+    fun ruleAnd(): RuleExpr {
+        RuleExpr left = this.ruleUnary();
+        while (this.isPunct("&&")) {
+            Token op = this.next();
+            RuleExpr both = RuleExpr(3, "", op.line, op.column);
+            both.parts.add(left);
+            both.parts.add(this.ruleUnary());
+            left = both;
+        }
+        return left;
+    }
+
+    fun ruleUnary(): RuleExpr {
+        if (this.isPunct("!")) {
+            Token op = this.next();
+            RuleExpr negation = RuleExpr(5, "", op.line, op.column);
+            negation.parts.add(this.ruleUnary());
+            return negation;
+        }
+        if (this.isPunct("(")) {
+            this.next();
+            RuleExpr inner = this.rule();
+            this.expect(")", "to close the rule");
+            return inner;
+        }
+        Token name = this.expectName("a role or a predicate");
+        if (!this.isPunct("(")) {
+            return RuleExpr(1, name.text, name.line, name.column);
+        }
+        this.next();
+        RuleExpr call = RuleExpr(2, name.text, name.line, name.column);
+        while (!this.isPunct(")") && this.peek().kind != 0) {
+            call.args.add(this.expectName("the name of what the predicate is asked about").text);
+            if (!this.isPunct(",")) {
+                break;
+            }
+            this.next();
+        }
+        this.expect(")", "to close the predicate's arguments");
+        return call;
+    }
+
+    fun section(allows: List<Allow>): SectionDecl {
+        Token keyword = this.next();
+        Token name = this.expectName("the section's name");
+        var section = SectionDecl(name.text, RuleExpr(0, "", 0, 0), name.line, name.column);
+        section.allows = allows;
+        section.slug = slugOf(name.text);
+        if (this.peek().kind == 2) {
+            section.slug = this.next().text;
+        }
+        if (this.isWord("requires")) {
+            this.next();
+            section.hasRule = true;
+            section.rule = this.rule();
+        }
+        if (this.isPunct("{")) {
+            this.next();
+            this.expect("}", "to close the section (its content is the component <Overlay><Section>)");
+        }
+        this.end();
+        return section;
+    }
+
+    fun overlay(allows: List<Allow>): OverlayDecl {
+        this.next();
+        Token name = this.expectName("the window's name");
+        String address = "";
+        if (this.peek().kind == 2) {
+            Token where = this.next();
+            address = where.text;
+            if (!address.startsWith("/") || address == "/" || address.endsWith("/") || address.contains(" ")) {
+                this.error("LF8001", "'${address}' is not an address",
+                    "an address starts with /, has no blank and does not end with /",
+                    "write it as \"/settings\"", where);
+            }
+        }
+        Token kind = this.expectName("the kind of window: sheet, dialog, drawer or palette");
+        if (kind.text != "" && kind.text != "sheet" && kind.text != "dialog" && kind.text != "drawer" && kind.text != "palette") {
+            this.error("LF2504", "'${kind.text}' is not a kind of window",
+                "a window is a sheet, a dialog, a drawer or a palette", "write one of sheet, dialog, drawer, palette", kind);
+        }
+        var overlay = OverlayDecl(name.text, kind.text, RuleExpr(0, "", 0, 0), name.line, name.column);
+        overlay.address = address;
+        overlay.allows = allows;
+        if (this.isPunct("(")) {
+            Token open = this.next();
+            if (kind.text != "dialog") {
+                this.error("LF2505", "only a dialog takes parameters", "a dialog is opened with values and gives one back",
+                    "make '${name.text}' a dialog, or remove its parameters", open);
+            }
+            while (!this.isPunct(")") && this.peek().kind != 0) {
+                Token param = this.expectName("a parameter's name");
+                this.expect(":", "between the parameter and its type");
+                Token type = this.expectName("the parameter's type");
+                overlay.params.add(Param(param.text, type.text));
+                if (!this.isPunct(",")) {
+                    break;
+                }
+                this.next();
+            }
+            this.expect(")", "to close the parameters");
+        }
+        if (this.isPunct("->")) {
+            Token arrow = this.next();
+            Token type = this.expectName("the type the dialog gives back");
+            overlay.result = type.text;
+            if (kind.text != "dialog") {
+                this.error("LF2505", "only a dialog gives a value back", "a sheet, a drawer or a palette is closed, not answered",
+                    "make '${name.text}' a dialog, or remove '-> ${type.text}'", arrow);
+            }
+            if (type.text != "Bool" && type.text != "String") {
+                this.error("LF2506", "a dialog gives back a Bool or a String, not ${type.text}",
+                    "the value travels as the window's answer", "write -> Bool or -> String", type);
+            }
+        }
+        if (this.isWord("requires")) {
+            this.next();
+            overlay.hasRule = true;
+            overlay.rule = this.rule();
+        }
+        if (this.isPunct("{")) {
+            this.next();
+            while (!this.isPunct("}") && this.peek().kind != 0) {
+                List<Allow> inner = this.allows();
+                if (this.isWord("section")) {
+                    overlay.sections.add(this.section(inner));
+                } else if (this.isWord("shortcut")) {
+                    this.next();
+                    Token keys = this.next();
+                    if (keys.kind != 2) {
+                        this.error("LF2502", "expected the shortcut as a string such as \"Ctrl+K\"",
+                            "a shortcut is written as a string", "write shortcut \"Ctrl+K\";", keys);
+                    } else {
+                        overlay.shortcut = keys.text;
+                    }
+                    this.end();
+                } else {
+                    Token token = this.peek();
+                    this.error("LF2503", "expected 'section' or 'shortcut' in the window, found ${this.describe(token)}",
+                        "a window holds its sections and its shortcut", "write section Name; or shortcut \"Ctrl+K\";", token);
+                    this.next();
+                    this.recover();
+                }
+            }
+            this.expect("}", "to close the window '${name.text}'");
+        }
+        this.end();
+        return overlay;
+    }
+
+    fun app(file: String): AppDecl {
+        var app = AppDecl();
+        app.file = file;
+        // use lily.app;
+        Token first = this.peek();
+        if (!this.isWord("use")) {
+            this.error("LF2500", "an app file starts with 'use lily.app;'", "the syntax of the file is lily.app's",
+                "write 'use lily.app;' on the first line", first);
+        } else {
+            this.next();
+            String used = this.expectName("lily").text;
+            while (this.isPunct(".")) {
+                this.next();
+                used = used + "." + this.expectName("the rest of the name").text;
+            }
+            if (used != "lily.app") {
+                this.error("LF2500", "this file uses '${used}', not lily.app", "the lily generator reads lily.app files",
+                    "write 'use lily.app;'", first);
+            }
+            this.expect(";", "after use lily.app");
+        }
+        // import lines: kept as they are, for the generated code.
+        while (this.isWord("import") || this.isWord("include")) {
+            String line = "";
+            while (!this.isPunct(";") && this.peek().kind != 0) {
+                Token token = this.next();
+                if (token.kind == 2) {
+                    line = line + "\"" + token.text + "\"";
+                } else if (token.kind == 1 && line != "" && !line.endsWith(".") && !line.endsWith("{") && !line.endsWith(" ")) {
+                    line = line + " " + token.text;
+                } else if (token.text == "," ) {
+                    line = line + ", ";
+                } else {
+                    line = line + token.text;
+                }
+            }
+            this.expect(";", "after the import");
+            app.imports.add(line.replace(" .", ".") + ";");
+        }
+        app.allows = this.allows();
+        Token keyword = this.peek();
+        if (!this.isWord("app")) {
+            this.error("LF2500", "expected 'app Name { … }', found ${this.describe(keyword)}",
+                "an app file declares one app", "write app Name { … }", keyword);
+            return app;
+        }
+        this.next();
+        app.line = keyword.line;
+        app.name = this.expectName("the app's name").text;
+        this.expect("{", "to open the app");
+        while (!this.isPunct("}") && this.peek().kind != 0) {
+            List<Allow> allows = this.allows();
+            Token word = this.peek();
+            if (this.isWord("roles")) {
+                this.next();
+                this.expect("{", "to open the roles");
+                while (!this.isPunct("}") && this.peek().kind != 0) {
+                    Token role = this.expectName("a role's name");
+                    if (role.text == "") {
+                        this.next();
+                        continue;
+                    }
+                    if (app.roles.contains(role.text)) {
+                        this.error("LF2507", "the role '${role.text}' is declared twice", "each role is declared once",
+                            "remove the second '${role.text}'", role);
+                    }
+                    app.roles.add(role.text);
+                    if (this.isPunct(";") || this.isPunct(",")) {
+                        this.next();
+                    }
+                }
+                this.expect("}", "to close the roles");
+                this.end();
+            } else if (this.isWord("theme")) {
+                this.next();
+                app.themeLine = word.line;
+                this.expect("=", "after theme");
+                Token value = this.next();
+                if (value.kind == 2) {
+                    app.theme = value.text;
+                } else if (value.kind == 1 && value.text == "oklch") {
+                    String parts = "";
+                    this.expect("(", "after oklch");
+                    while (!this.isPunct(")") && this.peek().kind != 0) {
+                        parts = parts + (if (parts == "") "" else " ") + this.next().text;
+                        if (this.isPunct(",")) {
+                            this.next();
+                        }
+                    }
+                    this.expect(")", "to close oklch");
+                    app.theme = "oklch(" + parts + ")";
+                } else {
+                    this.error("LF2502", "expected the theme's base colour, \"#rrggbb\" or oklch(L C H)",
+                        "the palette is derived from one base colour", "write theme = \"#4f6df5\";", value);
+                }
+                this.end();
+            } else if (this.isWord("locales")) {
+                this.next();
+                app.localesLine = word.line;
+                this.expect("=", "after locales");
+                this.expect("[", "to open the list of locales");
+                while (!this.isPunct("]") && this.peek().kind != 0) {
+                    Token locale = this.next();
+                    if (locale.kind != 2) {
+                        this.error("LF2502", "expected a locale such as \"fr\"", "locales are strings", "write \"fr\"", locale);
+                    } else {
+                        app.locales.add(locale.text);
+                    }
+                    if (this.isPunct(",")) {
+                        this.next();
+                    }
+                }
+                this.expect("]", "to close the list of locales");
+                this.end();
+            } else if (this.isWord("shell")) {
+                this.next();
+                app.shellLine = word.line;
+                this.expect("{", "to open the shell");
+                while (!this.isPunct("}") && this.peek().kind != 0) {
+                    Token slot = this.expectName("a part of the workspace");
+                    if (slot.text == "") {
+                        this.next();
+                        continue;
+                    }
+                    if (slot.text != "header" && slot.text != "sidebar" && slot.text != "main" && slot.text != "aside" && slot.text != "footer") {
+                        this.error("LF2508", "'${slot.text}' is not a part of the workspace",
+                            "the workspace has a header, a sidebar, a main part, an aside and a footer",
+                            "write one of header, sidebar, main, aside, footer", slot);
+                    }
+                    Token component = this.expectName("the component that fills it");
+                    app.shell.add(Slot(slot.text, component.text, slot.line));
+                    this.end();
+                }
+                this.expect("}", "to close the shell");
+                this.end();
+            } else if (this.isWord("overlay")) {
+                app.overlays.add(this.overlay(allows));
+            } else {
+                this.error("LF2503", "expected roles, theme, locales, shell or overlay, found ${this.describe(word)}",
+                    "an app declares its roles, theme, locales, shell and windows", "remove or fix this line", word);
+                this.next();
+                this.recover();
+            }
+        }
+        this.expect("}", "to close the app");
+        if (this.peek().kind != 0) {
+            Token extra = this.peek();
+            this.error("LF2503", "nothing may follow the app", "an app file declares one app", "remove what follows", extra);
+        }
+        return app;
+    }
+}
+
+/// "NotificationSettings" -> "notification-settings": a section's default address segment.
+export fun slugOf(name: String): String {
+    List<UInt8> bytes = toUtf8(name);
+    List<UInt8> out = [];
+    for (i in 0..bytes.length) {
+        Int c = bytes[i];
+        if (c >= 65 && c <= 90) {
+            if (i > 0) {
+                out.add(45);
+            }
+            out.add(c + 32);
+        } else {
+            out.add(bytes[i]);
+        }
+    }
+    return fromUtf8(out);
+}
+
+/// Reads an app file's text.
+export fun parse(text: String, file: String, diags: List<Diag>): AppDecl {
+    List<Diag> found = [];
+    List<Token> tokens = tokenize(text, found);
+    var parser = Parser(tokens, found);
+    AppDecl app = parser.app(file);
+    for (d in found) {
+        d.file = file;
+        diags.add(d);
+    }
+    return app;
+}
