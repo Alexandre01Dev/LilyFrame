@@ -6,6 +6,8 @@ pub mod entities;
 pub mod ffi;
 mod html5lib;
 #[cfg(test)]
+mod id_index_tests;
+#[cfg(test)]
 mod reclaim_tests;
 pub mod selectors;
 
@@ -300,6 +302,26 @@ pub struct Dom {
     promoted: Vec<Id>,
     /// Nodes made WEAK since the script side last asked its engine for a collection (`take_collect_advice`).
     weak_owed: usize,
+    /// getElementById's index: by document, the elements of its tree (connected, out of template contents and shadow
+    /// trees, as `descendants` walks it) by their `id` value. Kept by `insert`, `remove`, the attribute setters and
+    /// `push_attr`; a document's dropped when it is freed. An empty `id` is not indexed (it never matches).
+    ids: HashMap<Id, HashMap<Box<str>, IdSlot>>,
+    /// The atom of `id`.
+    id_atom: u32,
+}
+
+/// The elements of one document holding one `id` value: one (the common case, answered at once) or several (the
+/// first in tree order is looked for only then).
+#[derive(Debug)]
+enum IdSlot {
+    One(Id),
+    Many(Vec<Id>),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Each index answer checked against a walk of the tree (off for the measurement).
+    pub(crate) static CHECK_ID_INDEX: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 impl Default for Dom {
@@ -342,7 +364,10 @@ impl Dom {
             held_report: Vec::new(),
             promoted: Vec::new(),
             weak_owed: 0,
+            ids: HashMap::new(),
+            id_atom: 0,
         };
+        dom.id_atom = dom.atoms.intern("id");
         dom.main = dom.create_document();
         dom.html_documents.insert(dom.main);
         dom
@@ -665,11 +690,12 @@ impl Dom {
     pub fn set_attr(&mut self, id: Id, name: &str, value: &str) {
         let name = if self.html_in_html(id) { name.to_ascii_lowercase() } else { name.to_string() };
         let existing = self.attrs(id).iter().position(|a| self.qualified(a) == name);
+        if existing.is_some_and(|i| self.attrs(id)[i].value == value) {
+            return;
+        }
+        let before = self.id_before(id, name == "id");
         match existing {
             Some(i) => {
-                if self.attrs(id)[i].value == value {
-                    return;
-                }
                 self.attrs_mut(id)[i].value.clear();
                 self.attrs_mut(id)[i].value.push_str(value);
             }
@@ -678,6 +704,7 @@ impl Dom {
                 self.attrs_mut(id).push(Attr { ns: NS_NONE, uri: 0, prefix: 0, local, value: value.to_string() });
             }
         }
+        self.id_after(id, before);
         self.changed_attr(id, &name, Some(value));
     }
 
@@ -688,16 +715,18 @@ impl Dom {
     pub fn set_attr_uri(&mut self, id: Id, ns: u8, uri: u32, prefix: &str, local: &str, value: &str) {
         let (local_atom, prefix_atom) = (self.atoms.intern(local), self.atoms.intern(prefix));
         let existing = self.attrs(id).iter().position(|a| a.ns == ns && a.uri == uri && a.local == local_atom);
+        if existing.is_some_and(|i| self.attrs(id)[i].prefix == prefix_atom && self.attrs(id)[i].value == value) {
+            return;
+        }
+        let before = self.id_before(id, ns == NS_NONE && local_atom == self.id_atom);
         match existing {
             Some(i) => {
-                if self.attrs(id)[i].prefix == prefix_atom && self.attrs(id)[i].value == value {
-                    return;
-                }
                 self.attrs_mut(id)[i].value.clear();
                 self.attrs_mut(id)[i].value.push_str(value);
             }
             None => self.attrs_mut(id).push(Attr { ns, uri, prefix: prefix_atom, local: local_atom, value: value.to_string() }),
         }
+        self.id_after(id, before);
         let qualified = if prefix.is_empty() { local.to_string() } else { format!("{prefix}:{local}") };
         self.changed_attr(id, &qualified, Some(value));
     }
@@ -706,7 +735,9 @@ impl Dom {
     pub fn remove_attr(&mut self, id: Id, name: &str) -> bool {
         let name = if self.html_in_html(id) { name.to_ascii_lowercase() } else { name.to_string() };
         let Some(i) = self.attrs(id).iter().position(|a| self.qualified(a) == name) else { return false };
+        let before = self.id_before(id, name == "id");
         self.attrs_mut(id).remove(i);
+        self.id_after(id, before);
         self.changed_attr(id, &name, None);
         true
     }
@@ -718,7 +749,9 @@ impl Dom {
     pub fn remove_attr_uri(&mut self, id: Id, ns: u8, uri: u32, local: &str) -> bool {
         let Some(local_atom) = self.atoms.find(local) else { return false };
         let Some(i) = self.attrs(id).iter().position(|a| a.ns == ns && a.uri == uri && a.local == local_atom) else { return false };
+        let before = self.id_before(id, ns == NS_NONE && local_atom == self.id_atom);
         let a = self.attrs_mut(id).remove(i);
+        self.id_after(id, before);
         let qualified = self.qualified(&a).into_owned();
         self.changed_attr(id, &qualified, None);
         true
@@ -727,7 +760,163 @@ impl Dom {
     /// Puts attributes as a parser gives them (no record: the node is not in the host's document yet).
     pub fn push_attr(&mut self, id: Id, attr: Attr) {
         if !self.attrs(id).iter().any(|a| a.ns == attr.ns && a.local == attr.local) {
+            // (An element already in its document's tree: the attributes a second <html> or <body> tag adds.)
+            let before = self.id_before(id, attr.ns == NS_NONE && attr.local == self.id_atom);
             self.attrs_mut(id).push(attr);
+            self.id_after(id, before);
+        }
+    }
+
+    // ---- getElementById's index. ----
+
+    /// The document whose tree `node` is in (NONE out of every document, in a template's contents or a shadow tree).
+    fn connected_document(&self, node: Id) -> Id {
+        let root = self.root_of(node);
+        if self.nodes[root as usize].kind == DOCUMENT { root } else { NONE }
+    }
+
+    /// An element's ID: its `id` attribute in no namespace.
+    fn element_id(&self, e: Id) -> Option<&str> {
+        self.attrs(e).iter().find(|a| a.ns == NS_NONE && a.local == self.id_atom).map(|a| a.value.as_str())
+    }
+
+    /// Before an attribute change that may touch `e`'s ID (`touches`): its document and ID, when it is in one.
+    fn id_before(&self, e: Id, touches: bool) -> Option<(Id, Option<String>)> {
+        if !touches || self.nodes[e as usize].kind != ELEMENT {
+            return None;
+        }
+        let doc = self.connected_document(e);
+        (doc != NONE).then(|| (doc, self.element_id(e).map(str::to_owned)))
+    }
+
+    /// After that change: `e` indexed under its new ID instead of the old.
+    fn id_after(&mut self, e: Id, before: Option<(Id, Option<String>)>) {
+        let Some((doc, old)) = before else { return };
+        if old.as_deref() == self.element_id(e) {
+            return;
+        }
+        let new = self.element_id(e).map(str::to_owned);
+        if let Some(old) = old {
+            self.index_remove(doc, &old, e);
+        }
+        if let Some(new) = new {
+            self.index_add(doc, &new, e);
+        }
+    }
+
+    /// `root` and its subtree (out of the template contents and shadow trees in it) put in `doc`'s index, or taken out.
+    fn index_subtree(&mut self, doc: Id, root: Id, add: bool) {
+        let mut found: Vec<(Id, String)> = Vec::new();
+        for e in std::iter::once(root).chain(self.descendants(root)) {
+            if self.nodes[e as usize].kind == ELEMENT
+                && let Some(v) = self.element_id(e)
+            {
+                found.push((e, v.to_owned()));
+            }
+        }
+        for (e, v) in found {
+            if add { self.index_add(doc, &v, e) } else { self.index_remove(doc, &v, e) }
+        }
+    }
+
+    fn index_add(&mut self, doc: Id, value: &str, e: Id) {
+        if value.is_empty() {
+            return;
+        }
+        let map = self.ids.entry(doc).or_default();
+        match map.get_mut(value) {
+            None => {
+                map.insert(value.into(), IdSlot::One(e));
+            }
+            Some(slot) => match slot {
+                IdSlot::One(o) if *o == e => {}
+                IdSlot::One(o) => *slot = IdSlot::Many(vec![*o, e]),
+                IdSlot::Many(v) => {
+                    if !v.contains(&e) {
+                        v.push(e);
+                    }
+                }
+            },
+        }
+    }
+
+    fn index_remove(&mut self, doc: Id, value: &str, e: Id) {
+        let Some(map) = self.ids.get_mut(&doc) else { return };
+        let Some(slot) = map.get_mut(value) else { return };
+        match slot {
+            IdSlot::One(o) => {
+                if *o == e {
+                    map.remove(value);
+                }
+            }
+            IdSlot::Many(v) => {
+                v.retain(|&x| x != e);
+                if v.len() == 1 {
+                    *slot = IdSlot::One(v[0]);
+                }
+            }
+        }
+        if map.is_empty() {
+            self.ids.remove(&doc);
+        }
+    }
+
+    /// Whether `a` comes before `b` in their tree's order.
+    fn precedes(&self, a: Id, b: Id) -> bool {
+        self.compare_position(a, b) & 4 != 0
+    }
+
+    /// The elements of `value` under `root` (`root` itself excluded), in tree order, from the index: None when `root` is
+    /// in no document's tree (a fragment, a template's contents, a shadow tree, a detached subtree: walk it), or for
+    /// an empty `value`. `first`: the first one only.
+    pub fn indexed_by_id(&self, root: Id, value: &str, first: bool) -> Option<Vec<Id>> {
+        if value.is_empty() {
+            return None;
+        }
+        let doc = self.connected_document(root);
+        if doc == NONE {
+            return None;
+        }
+        let whole = root == doc;
+        let found = match self.ids.get(&doc).and_then(|m| m.get(value)) {
+            None => Vec::new(),
+            Some(IdSlot::One(e)) => {
+                if whole || (*e != root && self.contains(root, *e)) { vec![*e] } else { Vec::new() }
+            }
+            Some(IdSlot::Many(v)) => {
+                let mut under: Vec<Id> = v.iter().copied().filter(|&e| whole || (e != root && self.contains(root, e))).collect();
+                if first {
+                    let best = under.iter().copied().reduce(|a, b| if self.precedes(b, a) { b } else { a });
+                    under = best.into_iter().collect();
+                } else {
+                    under.sort_by(|&a, &b| {
+                        if a == b {
+                            std::cmp::Ordering::Equal
+                        } else if self.precedes(a, b) {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Greater
+                        }
+                    });
+                }
+                under
+            }
+        };
+        #[cfg(test)]
+        if CHECK_ID_INDEX.with(|c| c.get()) {
+            let walked: Vec<Id> =
+                self.descendants(root).filter(|&e| self.kind(e) == ELEMENT && self.element_id(e) == Some(value)).collect();
+            let walked = if first { walked.into_iter().take(1).collect() } else { walked };
+            assert_eq!(found, walked, "the id index's elements of {value:?} under {root} are the walk's");
+        }
+        Some(found)
+    }
+
+    /// getElementById on a document (or `root` anywhere): the first element of that ID in tree order, NONE for none.
+    pub fn element_by_id(&self, root: Id, value: &str) -> Id {
+        match self.indexed_by_id(root, value, true) {
+            Some(found) => found.first().copied().unwrap_or(NONE),
+            None => self.descendants(root).find(|&e| self.kind(e) == ELEMENT && self.element_id(e) == Some(value)).unwrap_or(NONE),
         }
     }
 
@@ -767,6 +956,10 @@ impl Dom {
             self.nodes[child as usize].prev = node;
         }
         self.adopt(node, self.nodes[parent as usize].owner_of(parent));
+        let doc = self.connected_document(parent);
+        if doc != NONE {
+            self.index_subtree(doc, node, true);
+        }
         self.version += 1;
         self.changed_insert(parent, node);
     }
@@ -778,6 +971,11 @@ impl Dom {
         }
         self.strengthen(node);
         let n = self.nodes[node as usize];
+        // Out of its document's tree: its ids too (a subtree out of every document has none indexed).
+        let doc = self.connected_document(n.parent);
+        if doc != NONE && self.ids.get(&doc).is_some_and(|m| !m.is_empty()) {
+            self.index_subtree(doc, node, false);
+        }
         self.changed_remove(n.parent, node);
         if n.prev == NONE {
             self.nodes[n.parent as usize].first = n.next;
@@ -1060,6 +1258,7 @@ impl Dom {
         if n.kind == DOCUMENT {
             self.quirks.remove(&id);
             self.html_documents.remove(&id);
+            self.ids.remove(&id);
         }
         if let Some(h) = self.host_ids.remove(&id) {
             self.host_nodes.remove(&h);
