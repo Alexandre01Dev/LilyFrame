@@ -81,6 +81,11 @@ pub struct CompileOptions {
     pub load_stylesheet: Option<Loader>,
     pub viewport_width: f64,
     pub viewport_height: f64,
+    /// The small and the large viewport (CSS Values 4 §6.1.2): the window with its dynamic parts shown (a phone's
+    /// address bar, an on-screen keyboard) and hidden, each width and height. None: the viewport (a desktop window has
+    /// none). sv* units are of the small one, lv* and the UA-default v* of the large one, dv* of the viewport as it is.
+    pub small_viewport: Option<(f64, f64)>,
+    pub large_viewport: Option<(f64, f64)>,
     /// The colour scheme `prefers-color-scheme` is answered with: Some(true) dark, Some(false) light, None the
     /// platform's (as Edge follows the system's theme: `site::platform_dark`).
     pub color_scheme_dark: Option<bool>,
@@ -144,6 +149,8 @@ impl Default for CompileOptions {
             load_stylesheet: None,
             viewport_width: 1000.0,
             viewport_height: 1000.0,
+            small_viewport: None,
+            large_viewport: None,
             color_scheme_dark: None,
             titlebar_area: None,
             scripting: true,
@@ -484,6 +491,8 @@ pub struct Compilation {
     pub(crate) uses_viewport: bool,
     /// The element being computed (`compute`): where a container query unit looks for its container.
     pub(crate) current_element: Option<ElementId>,
+    /// The elements whose style a light-dark() chose a value of (CSS Color 5 §6.1): restyled as the scheme changes.
+    pub(crate) scheme_elements: HashSet<ElementId>,
     /// The natural size of the replaced element being built (`Node::natural`), None for any other.
     pub(crate) natural: Option<(f64, f64)>,
     /// The node each element became when the page was built (not by a restyling pass).
@@ -619,6 +628,7 @@ impl Compilation {
             reading_late: false,
             viewport_elements: HashSet::new(),
             current_element: None,
+            scheme_elements: HashSet::new(),
             counters: Vec::new(),
             elements_by_id: None,
             uses_viewport: false,

@@ -135,6 +135,13 @@ impl Compilation {
         for d in list.iter().filter(|d| d.property == "writing-mode" || d.property == "direction") {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
+        // color-scheme before any colour: light-dark() reads it (CSS Color 5 §6.1).
+        for d in list.iter().filter(|d| d.property == "color-scheme") {
+            let value = if has_substitution(&d.value) { self.substitute(&d.value, &c.custom, 0) } else { Some(d.value.clone()) };
+            if let Some(scheme) = value.and_then(|v| color_scheme_of(&lower_invariant(v.trim()), parent)) {
+                c.color_scheme = scheme;
+            }
+        }
         for first in ["math-style", "math-shift", "math-depth", "font-family", "font-size"] {
             for d in list.iter().filter(|d| d.property == first) {
                 self.apply(c, parent, d, sink, not_drawn, is_root_element);
@@ -277,6 +284,17 @@ impl Compilation {
                 }
             }
         }
+        // light-dark(<light>, <dark>): the one the element's used colour scheme picks.
+        if value.to_ascii_lowercase().contains("light-dark(") {
+            let dark = self.used_dark(c);
+            if let Some(picked) = pick_light_dark(&value, dark) {
+                value = picked;
+            }
+            if let Some(e) = self.current_element {
+                self.scheme_elements.insert(e);
+            }
+            self.uses_viewport = true;
+        }
         let cased = value.clone();
         value = lower_invariant(&value);
         if paint {
@@ -414,13 +432,23 @@ impl Compilation {
                 }
                 "lh" if c.line_height_kind == LineHeightKind::Number => Some(n * c.line_height * c.font_size),
                 "lh" if c.line_height_kind == LineHeightKind::Length => Some(n * c.line_height),
-                "vw" | "svw" | "lvw" | "dvw" => {
+                "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" | "vb" | "svb" | "lvb" | "dvb" | "vh" | "svh"
+                | "lvh" | "dvh" | "svmin" | "lvmin" | "dvmin" | "svmax" | "lvmax" | "dvmax" => {
+                    // CSS Values 4 §6.1.2: the small, large or dynamic viewport (`CompileOptions::small_viewport`), the
+                    // UA-default units of the large one; i and b as horizontal-tb has them.
                     uses = true;
-                    Some(n * vw / 100.0)
-                }
-                "vh" | "svh" | "lvh" | "dvh" => {
-                    uses = true;
-                    Some(n * vh / 100.0)
+                    let (w, h) = match unit.as_bytes()[0] {
+                        b's' => self.options.small_viewport.unwrap_or((vw, vh)),
+                        b'd' => (vw, vh),
+                        _ => self.options.large_viewport.unwrap_or((vw, vh)),
+                    };
+                    let axis = unit.trim_start_matches(['s', 'l', 'd']);
+                    Some(n / 100.0 * match axis {
+                        "vw" | "vi" => w,
+                        "vh" | "vb" => h,
+                        "vmin" => w.min(h),
+                        _ => w.max(h),
+                    })
                 }
                 "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax" => {
                     // CSS Conditional 5 §3: a percentage of its nearest container's size (an inline-size one answers
@@ -434,13 +462,10 @@ impl Compilation {
                         _ => w.max(h),
                     })
                 }
-                "vmin" => {
+                "vmin" | "vmax" => {
                     uses = true;
-                    Some(n * vw.min(vh) / 100.0)
-                }
-                "vmax" => {
-                    uses = true;
-                    Some(n * vw.max(vh) / 100.0)
+                    let (w, h) = self.options.large_viewport.unwrap_or((vw, vh));
+                    Some(n / 100.0 * if unit == "vmin" { w.min(h) } else { w.max(h) })
                 }
                 "in" => Some(n * 96.0),
                 "cm" => Some(n * 96.0 / 2.54),
@@ -1815,4 +1840,71 @@ fn size(value: &str, allow_auto: bool) -> Option<UiLength> {
         "stretch" | "-webkit-fill-available" => Some(UiLength::Stretch),
         _ => box_length(value, allow_auto),
     }
+}
+
+impl Compilation {
+    /// Whether an element's used colour scheme is dark (CSS Color Adjust 1 §2.1): its color-scheme offers dark and the
+    /// user prefers it, or offers dark alone; light otherwise (normal included).
+    pub(crate) fn used_dark(&self, c: &Computed) -> bool {
+        let (light, dark) = (c.color_scheme & 1 != 0, c.color_scheme & 2 != 0);
+        dark && (!light || self.cascade.media().dark)
+    }
+}
+
+/// color-scheme's value as `Computed::color_scheme` keeps it: normal, or light and dark in any order with only; an
+/// unknown word is kept out (a scheme of the future), a value of none of the two known ones is normal. None: invalid.
+fn color_scheme_of(value: &str, parent: &Computed) -> Option<u8> {
+    match value {
+        "normal" | "initial" | "unset" | "revert" | "revert-layer" => return Some(0),
+        "inherit" => return Some(parent.color_scheme),
+        _ => {}
+    }
+    let mut scheme = 0u8;
+    for word in value.split_whitespace() {
+        match word {
+            "light" => scheme |= 1,
+            "dark" => scheme |= 2,
+            "only" if scheme & 4 == 0 => scheme |= 4,
+            "normal" | "only" => return None,
+            _ => {}
+        }
+    }
+    Some(if scheme & 3 == 0 { 0 } else { scheme })
+}
+
+/// `value` with each light-dark(<light>, <dark>) replaced by the one `dark` picks (CSS Color 5 §6.1), innermost
+/// first; None when one is not two values.
+pub(crate) fn pick_light_dark(value: &str, dark: bool) -> Option<String> {
+    let mut out = value.to_string();
+    for _ in 0..64 {
+        let lower = out.to_ascii_lowercase();
+        let Some(start) = lower.rfind("light-dark(") else { return Some(out) };
+        let open = start + "light-dark(".len();
+        let mut depth = 1;
+        let mut comma = None;
+        let mut end = None;
+        for (i, b) in out.bytes().enumerate().skip(open) {
+            match b {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(i);
+                        break;
+                    }
+                }
+                b',' if depth == 1 => {
+                    if comma.is_some() {
+                        return None;
+                    }
+                    comma = Some(i);
+                }
+                _ => {}
+            }
+        }
+        let (comma, end) = (comma?, end?);
+        let picked = if dark { &out[comma + 1..end] } else { &out[open..comma] };
+        out = format!("{}{}{}", &out[..start], picked.trim(), &out[end + 1..]);
+    }
+    None
 }

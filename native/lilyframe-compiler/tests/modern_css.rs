@@ -261,3 +261,47 @@ fn container_query_units_are_of_the_nearest_container() {
     // No container: the viewport's 800.
     assert_eq!(node(&p, "z").style.width, px(80.0));
 }
+
+fn schemed(dark: bool, css: &str, body: &str) -> CompiledPage {
+    let html = format!("<!doctype html><html><head><style>body {{ margin: 0 }} {css}</style></head><body>{body}</body></html>");
+    compile(&html, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, color_scheme_dark: Some(dark), best_effort: true, ..CompileOptions::default() })
+}
+
+#[test]
+fn light_dark_follows_the_element_s_used_colour_scheme() {
+    let css = ":root { color-scheme: light dark; --fg: light-dark(#111111, #eeeeee); }               .a { background-color: light-dark(#ffffff, #000000); border: 1px solid var(--fg); }               .only-light { color-scheme: light; background-color: light-dark(rgb(1, 2, 3), rgb(4, 5, 6)); }               .only-dark { color-scheme: only dark; background-color: light-dark(red, rgb(0, 128, 0)); }               .normal { color-scheme: normal; background-color: light-dark(#0000ff, #ffff00); }";
+    let body = "<div id=a class=a>a</div><div id=l class=only-light></div><div id=d class=only-dark></div><div id=n class=normal></div>";
+    let light = schemed(false, css, body);
+    let dark = schemed(true, css, body);
+    assert_eq!(node(&light, "a").style.rgba, 0xFFFF_FFFF);
+    assert_eq!(node(&dark, "a").style.rgba, 0x0000_00FF);
+    assert_eq!(node(&light, "a").style.border_rgba, 0x1111_11FF);
+    assert_eq!(node(&dark, "a").style.border_rgba, 0xEEEE_EEFF);
+    // color-scheme: light offers no dark one; only dark, no light one; normal is light.
+    assert_eq!(node(&dark, "l").style.rgba, 0x0102_03FF);
+    assert_eq!(node(&light, "d").style.rgba, 0x0080_00FF);
+    assert_eq!(node(&dark, "n").style.rgba, 0x0000_FFFF);
+}
+
+#[test]
+fn small_large_and_dynamic_viewport_units_are_of_their_viewports() {
+    let html = "<!doctype html><html><head><style>body { margin: 0 }        #s { width: 10svw; height: 10svh; } #l { width: 10lvw; height: 10lvh; } #d { width: 10dvw; height: 10dvh; }        #v { width: 10vw; height: 10vh; } #m { width: 10svmin; height: 10lvmax; } #i { width: 10dvi; height: 10svb; }        </style></head><body><div id=s></div><div id=l></div><div id=d></div><div id=v></div><div id=m></div><div id=i></div></body></html>";
+    let p = compile(
+        html,
+        CompileOptions {
+            viewport_width: 400.0,
+            viewport_height: 700.0,
+            small_viewport: Some((400.0, 600.0)),
+            large_viewport: Some((400.0, 800.0)),
+            best_effort: true,
+            ..CompileOptions::default()
+        },
+    );
+    let size = |name: &str| (node(&p, name).style.width, node(&p, name).style.height);
+    assert_eq!(size("s"), (px(40.0), px(60.0)));
+    assert_eq!(size("l"), (px(40.0), px(80.0)));
+    assert_eq!(size("d"), (px(40.0), px(70.0)));
+    assert_eq!(size("v"), (px(40.0), px(80.0)));
+    assert_eq!(size("m"), (px(40.0), px(80.0)));
+    assert_eq!(size("i"), (px(40.0), px(60.0)));
+}
