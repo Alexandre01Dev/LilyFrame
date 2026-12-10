@@ -2354,6 +2354,12 @@ export fun text(key: String): String {
     if (key == "design.justNow") {
         return designJustNow();
     }
+    if (key == "run.bpUnverified") {
+        return runBpUnverified();
+    }
+    if (key == "run.bpUnverifiedWhy") {
+        return runBpUnverifiedWhy();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -9609,6 +9615,24 @@ export fun designJustNow(): String {
         return "just now";
     }
     return "à l'instant";
+}
+
+/// run.bpUnverified
+export fun runBpUnverified(): String {
+    String current = locale();
+    if (current == "en") {
+        return "unverified";
+    }
+    return "non vérifié";
+}
+
+/// run.bpUnverifiedWhy
+export fun runBpUnverifiedWhy(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The debugger could not set this breakpoint.";
+    }
+    return "Le débogueur n'a pas pu poser ce point.";
 }
 
 /// kassina.title
