@@ -1,0 +1,325 @@
+/// La fenêtre Publier : choisir l'environnement (Recette ou Prod) et les cibles (site web, Windows, Android, iOS,
+/// image Docker de l'api, paquet frogpkg de la brique Paiement), voir les vérifications, puis suivre la chaîne de
+/// chaque cible (compiler, tester, empaqueter, envoyer) jusqu'à son résultat. La démonstration n'envoie rien :
+/// la chaîne est jouée, ses résultats sont ceux que boutique-demo donnerait.
+include std.dom;
+include "publication.moss" as u;
+include gen.strings as t;
+import gen.model.{close};
+
+store {
+    /// L'environnement visé : "recette" ou "prod".
+    env: String = "recette"
+    /// Les cibles cochées, dans l'ordre de la liste.
+    cibles: List<String> = ["web", "docker"]
+    /// Les cibles de la publication en cours (figées au lancement).
+    lancees: List<String> = []
+    /// L'étape en cours, de 0 à 4 × le nombre de cibles ; -1 au repos.
+    pas: Int = -1
+    /// La dernière publication est finie (ses résultats restent affichés).
+    fini: Bool = false
+    /// Le journal de la publication.
+    journal: List<String> = []
+    /// Les publications faites pendant la séance, la plus récente d'abord.
+    historique: List<String> = []
+    /// L'état du bouton Publier de la barre : "rest", "loading", "success".
+    bouton: String = "rest"
+}
+
+fun pt(cle: String): String {
+    return t.text("publish." + cle);
+}
+
+/// L'état du bouton Publier de la barre du haut (il suit la chaîne).
+export fun etatPublication(): String {
+    return bouton();
+}
+
+fun toutes(): List<String> {
+    List<String> v = ["web", "windows", "android", "ios", "docker", "frogpkg"];
+    return v;
+}
+
+fun contient(l: List<String>, x: String): Bool {
+    for (v in l) {
+        if (v == x) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fun basculer(id: String) {
+    if (pas() >= 0 || id == "ios") {
+        return;
+    }
+    List<String> out = [];
+    for (v in toutes()) {
+        Bool garde = if (v == id) !contient(cibles(), v) else contient(cibles(), v);
+        if (garde) {
+            out.add(v);
+        }
+    }
+    setCibles(out);
+}
+
+// ---- Icônes. ----
+
+fun trace(chemin: String): Node {
+    return <svg class={u.ico} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin}/></svg>;
+}
+
+fun icone(nom: String): Node {
+    if (nom == "web") { return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M3 12h18 M12 3c3 3 3 15 0 18 M12 3c-3 3-3 15 0 18"); }
+    if (nom == "windows") { return trace("M3 5l8-1v8H3z M13 4l8-1v9h-8z M3 13h8v7l-8-1z M13 13h8v8l-8-1z"); }
+    if (nom == "android") { return trace("M7 9h10v8H7z M9 9V7a3 3 0 0 1 6 0v2 M5 10v5 M19 10v5 M10 17v3 M14 17v3"); }
+    if (nom == "ios") { return trace("M8 3h8v18H8z M11 18h2"); }
+    if (nom == "docker") { return trace("M3 13h18c0 4-4 7-9 7s-9-3-9-7z M6 13V9h3v4 M9 13V9h3v4 M12 13V9h3v4 M9 9V6h3v3"); }
+    if (nom == "frogpkg") { return trace("M4 8l8-4 8 4v8l-8 4-8-4z M8 6l8 4 M12 12v8"); }
+    if (nom == "coche") { return trace("M5 12.5l4.5 4.5L19 7"); }
+    if (nom == "alerte") { return trace("M12 4l9 16H3z M12 10v4 M12 17h.01"); }
+    if (nom == "fermer") { return trace("M6 6l12 12 M18 6L6 18"); }
+    if (nom == "lance") { return trace("M12 19V5 M6 11l6-6 6 6"); }
+    if (nom == "boucle") { return trace("M20 11a8 8 0 1 0-2.3 5.7 M20 4v7h-7"); }
+    if (nom == "lien") { return trace("M14 4h6v6 M20 4l-9 9 M18 14v5H5V6h5"); }
+    if (nom == "cadenas") { return trace("M6 11h12v10H6z M8 11V8a4 4 0 0 1 8 0v3"); }
+    return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z");
+}
+
+// ---- La chaîne. ----
+
+fun lancer() {
+    if (pas() >= 0 || cibles().length == 0) {
+        return;
+    }
+    setLancees(cibles());
+    setFini(false);
+    setJournal([pt("logStart") + " " + pt(env())]);
+    setBouton("loading");
+    setPas(0);
+    avancer();
+}
+
+fun avancer() {
+    setTimeout(fun() {
+        Int total = lancees().length * 4;
+        Int n = pas();
+        String cible = lancees()[n / 4];
+        List<String> j = [];
+        for (l in journal()) {
+            j.add(l);
+        }
+        j.add(nomCible(cible) + " · " + pt("phase" + str(n % 4)) + " " + pt("ok"));
+        setJournal(j);
+        if (n + 1 >= total) {
+            setPas(-1);
+            setFini(true);
+            setBouton("success");
+            List<String> h = [pt(env()) + " · " + str(lancees().length) + " " + pt("targetsWord") + " · " + pt("justNow")];
+            for (v in historique()) {
+                h.add(v);
+            }
+            setHistorique(h);
+            setTimeout(fun() { setBouton("rest"); }, 1600);
+            return;
+        }
+        setPas(n + 1);
+        avancer();
+    }, 420);
+}
+
+fun nomCible(id: String): String {
+    return pt("t." + id);
+}
+
+/// Où va une cible : l'adresse ou le fichier que la publication produit.
+fun sortie(id: String): String {
+    Bool prod = env() == "prod";
+    if (id == "web") { return if (prod) "https://boutique-demo.app" else "https://recette.boutique-demo.app"; }
+    if (id == "windows") { return "dist/natif/boutique-demo-setup.exe"; }
+    if (id == "android") { return "dist/natif/boutique-demo.apk"; }
+    if (id == "docker") { return if (prod) "registry/boutique/api:1.9.0" else "registry/boutique/api:1.9.1-rc"; }
+    if (id == "frogpkg") { return "paiement-0.3.0.frogpkg"; }
+    return "";
+}
+
+// ---- La colonne de gauche. ----
+
+fun envBtn(id: String): Node {
+    Bool la = env() == id;
+    return <button type="button" class={u.seg(sel: la)} id={"publier-" + id} aria-pressed={if (la) "true" else "false"}
+        onClick={fun(e: Event) { if (pas() < 0) { setEnv(id); } }}>{pt(id)}</button>;
+}
+
+fun cible(id: String, rang: Int): Node {
+    Bool coche = contient(cibles(), id);
+    Bool bloque = id == "ios";
+    Map<String, String> d = {"animation-delay": str(rang * 35) + "ms"};
+    return <button type="button" class={u.target(sel: coche, off: bloque)} style={d} id={"cible-" + id}
+        aria-pressed={if (coche) "true" else "false"} aria-disabled={if (bloque) "true" else "false"}
+        onClick={fun(e: Event) { basculer(id); }}>
+        <span class={u.targetIcon(sel: coche)}>{icone(id)}</span>
+        <span class={u.targetText}><b>{nomCible(id)}</b><span class={u.say}>{pt("d." + id)}</span></span>
+        <span class={u.box(sel: coche)}>{if (coche) icone("coche") else <span></span>}</span>
+    </button>;
+}
+
+fun verif(ok: Bool, texte: String): Node {
+    return <div class={u.check}><span class={if (ok) u.ok else u.warn}>{icone(if (ok) "coche" else "alerte")}</span><span>{texte}</span></div>;
+}
+
+fun colonne(): Node {
+    Int n = cibles().length;
+    return <div class={u.col}>
+        <span class={u.label}>{pt("environment")}</span>
+        <div class={u.segs}>{envBtn("recette")}{envBtn("prod")}</div>
+        <span class={u.label}>{pt("targets")}</span>
+        <div class={u.targets}>
+            {cible("web", 0)}{cible("windows", 1)}{cible("android", 2)}{cible("ios", 3)}{cible("docker", 4)}{cible("frogpkg", 5)}
+        </div>
+        <span class={u.label}>{pt("checks")}</span>
+        {verif(true, pt("chkTests"))}
+        {verif(false, pt("chkMigration"))}
+        {if (env() == "recette") verif(false, pt("chkStripe")) else verif(true, pt("chkSecrets"))}
+        <div class={u.grow}></div>
+        <button type="button" class={u.go(busy: pas() >= 0)} id="lancer-publication" aria-busy={if (pas() >= 0) "true" else "false"}
+            onClick={fun(e: Event) { lancer(); }}>
+            {icone(if (pas() >= 0) "boucle" else "lance")}
+            {if (pas() >= 0) pt("publishing") else pt("publishTo") + " " + pt(env()) + " · " + str(n)}
+        </button>
+    </div>;
+}
+
+// ---- La partie droite. ----
+
+fun marque(faite: Bool, encours: Bool): Node {
+    if (faite) {
+        return icone("coche");
+    }
+    if (encours) {
+        return <span class={u.spin}>{icone("boucle")}</span>;
+    }
+    return <span></span>;
+}
+
+fun phase(n: Int, cibleRang: Int, ph: Int): Node {
+    Int k = cibleRang * 4 + ph;
+    Bool faite = fini() || (n >= 0 && k < n);
+    Bool encours = n >= 0 && k == n;
+    return <span class={u.phase(done: faite, run: encours)}>
+        {marque(faite, encours)}{pt("phase" + str(ph))}
+    </span>;
+}
+
+fun ligneChaine(id: String, rang: Int): Node {
+    Int n = pas();
+    Bool finie = fini() || (n >= 0 && n >= rang * 4 + 4);
+    Map<String, String> d = {"animation-delay": str(rang * 60) + "ms"};
+    return <div class={u.lane(done: finie)} style={d} id={"chaine-" + id}>
+        <div class={u.laneHead}>
+            <span class={u.targetIcon(sel: true)}>{icone(id)}</span>
+            <b class={u.laneName}>{nomCible(id)}</b>
+            {if (finie) <span class={u.out}>{icone("lien")}{sortie(id)}</span> else <span></span>}
+        </div>
+        <div class={u.phases}>{phase(n, rang, 0)}{phase(n, rang, 1)}{phase(n, rang, 2)}{phase(n, rang, 3)}</div>
+    </div>;
+}
+
+fun chaines(): List<Node> {
+    List<Node> out = [];
+    Int i = 0;
+    for (id in lancees()) {
+        out.add(ligneChaine(id, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fun lignesJournal(): List<Node> {
+    List<Node> out = [];
+    for (l in journal()) {
+        out.add(<span class={u.logLine}>{l}</span>);
+    }
+    return out;
+}
+
+fun historiqueLignes(): List<Node> {
+    List<Node> out = [];
+    for (h in historique()) {
+        out.add(<div class={u.hist(fresh: true)}><span class={u.ok}>{icone("coche")}</span><span>{h}</span></div>);
+    }
+    out.add(<div class={u.hist}><span class={u.ok}>{icone("coche")}</span><span>{pt("prod") + " · v1.8.2 · 3 " + pt("targetsWord") + " · " + pt("yesterday")}</span></div>);
+    out.add(<div class={u.hist}><span class={u.ok}>{icone("coche")}</span><span>{pt("recette") + " · v1.9.0 · 2 " + pt("targetsWord") + " · 8 déc."}</span></div>);
+    return out;
+}
+
+fun droite(): Node {
+    if (lancees().length == 0) {
+        return <div class={u.main}>
+            <div class={u.empty}>
+                <span class={u.emptyIcon}>{icone("lance")}</span>
+                <b class={u.emptyTitle}>{pt("emptyTitle")}</b>
+                <span class={u.say}>{pt("emptySay")}</span>
+            </div>
+            <span class={u.label}>{pt("history")}</span>
+            {historiqueLignes()}
+        </div>;
+    }
+    return <div class={u.main}>
+        <span class={u.label}>{pt("pipeline")}</span>
+        {chaines()}
+        <span class={u.label}>{pt("log")}</span>
+        <div class={u.log} id="publier-journal">{lignesJournal()}</div>
+        <span class={u.label}>{pt("history")}</span>
+        {historiqueLignes()}
+    </div>;
+}
+
+fun ajusterFenetre() {
+    setTimeout(fun() {
+        Element? el = document.getElementById("publier");
+        if (el == null) {
+            return;
+        }
+        Element racine = el;
+        Element? w = racine.closest("[role=dialog]");
+        if (w == null) {
+            return;
+        }
+        Element fenetre = w;
+        fenetre.style.setProperty("width", "980px");
+        fenetre.style.setProperty("height", "720px");
+        fenetre.style.setProperty("max-height", "94vh");
+        fenetre.style.setProperty("margin-left", "0");
+        fenetre.style.setProperty("left", "max(3vw, calc(50% - 490px))");
+        fenetre.style.setProperty("top", "max(3vh, calc(50% - 360px))");
+        Element? tete = fenetre.firstElementChild;
+        if (tete != null) {
+            Element barre = tete;
+            if (barre.id != "publier") {
+                barre.style.setProperty("display", "none");
+            }
+        }
+    }, 0);
+}
+
+export fun PublierContent(): Node {
+    ajusterFenetre();
+    return <div class={u.sheet} id="publier">
+        <header class={u.head}>
+            <div class={u.headText}>
+                <p class={u.overline}>{pt("overline")}</p>
+                <h2 class={u.title}>{pt("title")}</h2>
+                <span class={u.stripe} aria-hidden="true"></span>
+            </div>
+            <button type="button" class={u.close} id="publier-fermer" aria-label={pt("close")} onClick={fun(e: Event) { close(); }}>
+                {icone("fermer")}
+            </button>
+        </header>
+        <div class={u.body}>
+            {colonne()}
+            {droite()}
+        </div>
+    </div>;
+}

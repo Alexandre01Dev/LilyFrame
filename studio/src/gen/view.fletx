@@ -6,6 +6,7 @@ import lily.app.host.{Views, Layer, Command, installKeys, installHistory};
 import gen.model.{appStack, openByName};
 include gen.strings as strings;
 import bibliotheque.{BibliothequeContent};
+import publication.{PublierContent};
 import ecrans.{Entete, Navigation, Espace, Inspecteur, ModulesInstalles, ModulesPlugins, ParametresApparence, ParametresRaccourcis, ParametresBoutons};
 
 fun styleOf(name: String, flag: Bool, kind: String): Style {
@@ -85,6 +86,9 @@ fun sectionOf(overlay: String, section: String): Node {
 fun contentOf(overlay: String): Node {
     if (overlay == "Bibliotheque") {
         return <BibliothequeContent/>;
+    }
+    if (overlay == "Publier") {
+        return <PublierContent/>;
     }
     return <div></div>;
 }

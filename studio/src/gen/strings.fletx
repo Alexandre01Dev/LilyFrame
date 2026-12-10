@@ -1178,6 +1178,129 @@ export fun text(key: String): String {
     if (key == "spec.waitSide") {
         return specWaitSide();
     }
+    if (key == "publish.overline") {
+        return publishOverline();
+    }
+    if (key == "publish.title") {
+        return publishTitle();
+    }
+    if (key == "publish.close") {
+        return publishClose();
+    }
+    if (key == "publish.environment") {
+        return publishEnvironment();
+    }
+    if (key == "publish.recette") {
+        return publishRecette();
+    }
+    if (key == "publish.prod") {
+        return publishProd();
+    }
+    if (key == "publish.targets") {
+        return publishTargets();
+    }
+    if (key == "publish.checks") {
+        return publishChecks();
+    }
+    if (key == "publish.t.web") {
+        return publishTWeb();
+    }
+    if (key == "publish.t.windows") {
+        return publishTWindows();
+    }
+    if (key == "publish.t.android") {
+        return publishTAndroid();
+    }
+    if (key == "publish.t.ios") {
+        return publishTIos();
+    }
+    if (key == "publish.t.docker") {
+        return publishTDocker();
+    }
+    if (key == "publish.t.frogpkg") {
+        return publishTFrogpkg();
+    }
+    if (key == "publish.d.web") {
+        return publishDWeb();
+    }
+    if (key == "publish.d.windows") {
+        return publishDWindows();
+    }
+    if (key == "publish.d.android") {
+        return publishDAndroid();
+    }
+    if (key == "publish.d.ios") {
+        return publishDIos();
+    }
+    if (key == "publish.d.docker") {
+        return publishDDocker();
+    }
+    if (key == "publish.d.frogpkg") {
+        return publishDFrogpkg();
+    }
+    if (key == "publish.chkTests") {
+        return publishChkTests();
+    }
+    if (key == "publish.chkMigration") {
+        return publishChkMigration();
+    }
+    if (key == "publish.chkStripe") {
+        return publishChkStripe();
+    }
+    if (key == "publish.chkSecrets") {
+        return publishChkSecrets();
+    }
+    if (key == "publish.publishTo") {
+        return publishPublishTo();
+    }
+    if (key == "publish.publishing") {
+        return publishPublishing();
+    }
+    if (key == "publish.phase0") {
+        return publishPhase0();
+    }
+    if (key == "publish.phase1") {
+        return publishPhase1();
+    }
+    if (key == "publish.phase2") {
+        return publishPhase2();
+    }
+    if (key == "publish.phase3") {
+        return publishPhase3();
+    }
+    if (key == "publish.ok") {
+        return publishOk();
+    }
+    if (key == "publish.logStart") {
+        return publishLogStart();
+    }
+    if (key == "publish.targetsWord") {
+        return publishTargetsWord();
+    }
+    if (key == "publish.justNow") {
+        return publishJustNow();
+    }
+    if (key == "publish.yesterday") {
+        return publishYesterday();
+    }
+    if (key == "publish.pipeline") {
+        return publishPipeline();
+    }
+    if (key == "publish.log") {
+        return publishLog();
+    }
+    if (key == "publish.history") {
+        return publishHistory();
+    }
+    if (key == "publish.emptyTitle") {
+        return publishEmptyTitle();
+    }
+    if (key == "publish.emptySay") {
+        return publishEmptySay();
+    }
+    if (key == "Publier") {
+        return publier();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -4896,6 +5019,375 @@ export fun specWaitSide(): String {
         return "The spec tree arrives with Kassina.";
     }
     return "L'arbre de la spec arrive avec Kassina.";
+}
+
+/// publish.overline
+export fun publishOverline(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Publish boutique-demo";
+    }
+    return "Publier boutique-demo";
+}
+
+/// publish.title
+export fun publishTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Publish";
+    }
+    return "Publier";
+}
+
+/// publish.close
+export fun publishClose(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Close";
+    }
+    return "Fermer";
+}
+
+/// publish.environment
+export fun publishEnvironment(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Environment";
+    }
+    return "Environnement";
+}
+
+/// publish.recette
+export fun publishRecette(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Staging";
+    }
+    return "Recette";
+}
+
+/// publish.prod
+export fun publishProd(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Prod";
+    }
+    return "Prod";
+}
+
+/// publish.targets
+export fun publishTargets(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Targets";
+    }
+    return "Cibles";
+}
+
+/// publish.checks
+export fun publishChecks(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Checks";
+    }
+    return "Vérifications";
+}
+
+/// publish.t.web
+export fun publishTWeb(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Website";
+    }
+    return "Site web";
+}
+
+/// publish.t.windows
+export fun publishTWindows(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Windows";
+    }
+    return "Windows";
+}
+
+/// publish.t.android
+export fun publishTAndroid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Android";
+    }
+    return "Android";
+}
+
+/// publish.t.ios
+export fun publishTIos(): String {
+    String current = locale();
+    if (current == "en") {
+        return "iOS";
+    }
+    return "iOS";
+}
+
+/// publish.t.docker
+export fun publishTDocker(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Docker image";
+    }
+    return "Image Docker";
+}
+
+/// publish.t.frogpkg
+export fun publishTFrogpkg(): String {
+    String current = locale();
+    if (current == "en") {
+        return "frogpkg package";
+    }
+    return "Paquet frogpkg";
+}
+
+/// publish.d.web
+export fun publishDWeb(): String {
+    String current = locale();
+    if (current == "en") {
+        return "static + SSR, on the CDN";
+    }
+    return "statique + SSR, sur le CDN";
+}
+
+/// publish.d.windows
+export fun publishDWindows(): String {
+    String current = locale();
+    if (current == "en") {
+        return "native FrogLight, .exe installer";
+    }
+    return "FrogLight natif, installateur .exe";
+}
+
+/// publish.d.android
+export fun publishDAndroid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "native, signed .apk";
+    }
+    return "natif, .apk signé";
+}
+
+/// publish.d.ios
+export fun publishDIos(): String {
+    String current = locale();
+    if (current == "en") {
+        return "a Mac is required to sign";
+    }
+    return "un Mac est requis pour signer";
+}
+
+/// publish.d.docker
+export fun publishDDocker(): String {
+    String current = locale();
+    if (current == "en") {
+        return "the api service, stateless";
+    }
+    return "le service api, sans état";
+}
+
+/// publish.d.frogpkg
+export fun publishDFrogpkg(): String {
+    String current = locale();
+    if (current == "en") {
+        return "the Payment brick, with its spec";
+    }
+    return "la brique Paiement, avec sa spec";
+}
+
+/// publish.chkTests
+export fun publishChkTests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "27 tests pass";
+    }
+    return "27 tests passent";
+}
+
+/// publish.chkMigration
+export fun publishChkMigration(): String {
+    String current = locale();
+    if (current == "en") {
+        return "0007_payments is not applied yet";
+    }
+    return "0007_payments n'est pas encore appliquée";
+}
+
+/// publish.chkStripe
+export fun publishChkStripe(): String {
+    String current = locale();
+    if (current == "en") {
+        return "STRIPE_KEY is missing in staging";
+    }
+    return "STRIPE_KEY manque en recette";
+}
+
+/// publish.chkSecrets
+export fun publishChkSecrets(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Secrets present in the vault";
+    }
+    return "Secrets présents dans le coffre";
+}
+
+/// publish.publishTo
+export fun publishPublishTo(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Publish to";
+    }
+    return "Publier en";
+}
+
+/// publish.publishing
+export fun publishPublishing(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Publishing…";
+    }
+    return "Publication en cours…";
+}
+
+/// publish.phase0
+export fun publishPhase0(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Build";
+    }
+    return "Compiler";
+}
+
+/// publish.phase1
+export fun publishPhase1(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Test";
+    }
+    return "Tester";
+}
+
+/// publish.phase2
+export fun publishPhase2(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Package";
+    }
+    return "Empaqueter";
+}
+
+/// publish.phase3
+export fun publishPhase3(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Ship";
+    }
+    return "Envoyer";
+}
+
+/// publish.ok
+export fun publishOk(): String {
+    String current = locale();
+    if (current == "en") {
+        return "done";
+    }
+    return "fait";
+}
+
+/// publish.logStart
+export fun publishLogStart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Publishing to";
+    }
+    return "Publication vers";
+}
+
+/// publish.targetsWord
+export fun publishTargetsWord(): String {
+    String current = locale();
+    if (current == "en") {
+        return "targets";
+    }
+    return "cibles";
+}
+
+/// publish.justNow
+export fun publishJustNow(): String {
+    String current = locale();
+    if (current == "en") {
+        return "just now";
+    }
+    return "à l'instant";
+}
+
+/// publish.yesterday
+export fun publishYesterday(): String {
+    String current = locale();
+    if (current == "en") {
+        return "yesterday";
+    }
+    return "hier";
+}
+
+/// publish.pipeline
+export fun publishPipeline(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Publishing pipeline";
+    }
+    return "Chaîne de publication";
+}
+
+/// publish.log
+export fun publishLog(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Log";
+    }
+    return "Journal";
+}
+
+/// publish.history
+export fun publishHistory(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Recent publications";
+    }
+    return "Publications récentes";
+}
+
+/// publish.emptyTitle
+export fun publishEmptyTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Pick your targets, then publish";
+    }
+    return "Choisis tes cibles, puis publie";
+}
+
+/// publish.emptySay
+export fun publishEmptySay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Each target goes through build, test, package and ship. Nothing leaves without checks.";
+    }
+    return "Chaque cible passe par compiler, tester, empaqueter et envoyer. Rien ne part sans vérifications.";
+}
+
+/// Publier
+export fun publier(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Publish";
+    }
+    return "Publier";
 }
 
 /// kassina.title

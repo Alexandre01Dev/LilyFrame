@@ -14,6 +14,9 @@ export enum Role { Proprietaire, Membre }
 /// The sheet Bibliotheque: open(Bibliotheque()).
 export record Bibliotheque { }
 
+/// The sheet Publier: open(Publier()).
+export record Publier { }
+
 /// The sections of the sheet Modules: open(Modules.Installes).
 export enum Modules { Installes, Plugins }
 
@@ -29,17 +32,19 @@ fun makeStack(): Stack {
     Stack s = newStack(nobody());
     OverlayDef o0 = overlay("Bibliotheque", OverlayKind.Sheet, "/bibliotheque", "Bibliotheque", everyone());
     declare(s, o0);
-    OverlayDef o1 = overlay("Modules", OverlayKind.Sheet, "/modules", "Modules", everyone());
-    o1.sections.add(section("Installes", "installes", "Modules.Installes", everyone()));
-    o1.sections.add(section("Plugins", "plugins", "Modules.Plugins", everyone()));
+    OverlayDef o1 = overlay("Publier", OverlayKind.Sheet, "/publier", "Publier", everyone());
     declare(s, o1);
-    OverlayDef o2 = overlay("Parametres", OverlayKind.Sheet, "/parametres", "Parametres", everyone());
-    o2.sections.add(section("Apparence", "apparence", "Parametres.Apparence", everyone()));
-    o2.sections.add(section("Raccourcis", "raccourcis", "Parametres.Raccourcis", everyone()));
-    o2.sections.add(section("Boutons", "boutons", "Parametres.Boutons", everyone()));
+    OverlayDef o2 = overlay("Modules", OverlayKind.Sheet, "/modules", "Modules", everyone());
+    o2.sections.add(section("Installes", "installes", "Modules.Installes", everyone()));
+    o2.sections.add(section("Plugins", "plugins", "Modules.Plugins", everyone()));
     declare(s, o2);
-    OverlayDef o3 = overlay("Commandes", OverlayKind.Palette, "", "Commandes", everyone());
+    OverlayDef o3 = overlay("Parametres", OverlayKind.Sheet, "/parametres", "Parametres", everyone());
+    o3.sections.add(section("Apparence", "apparence", "Parametres.Apparence", everyone()));
+    o3.sections.add(section("Raccourcis", "raccourcis", "Parametres.Raccourcis", everyone()));
+    o3.sections.add(section("Boutons", "boutons", "Parametres.Boutons", everyone()));
     declare(s, o3);
+    OverlayDef o4 = overlay("Commandes", OverlayKind.Palette, "", "Commandes", everyone());
+    declare(s, o4);
     return s;
 }
 
@@ -71,6 +76,15 @@ export fun openOn(s: Stack, target: Bibliotheque, focus: String = ""): AppError 
 }
 
 export fun open(target: Bibliotheque): Bool {
+    return host.opened(stack, openOn(stack, target, host.focusedId()));
+}
+
+/// Opens Publier on a stack, without a page: what open() does, for a test in the VM.
+export fun openOn(s: Stack, target: Publier, focus: String = ""): AppError {
+    return openWindow(s, "Publier", "", focus);
+}
+
+export fun open(target: Publier): Bool {
     return host.opened(stack, openOn(stack, target, host.focusedId()));
 }
 
