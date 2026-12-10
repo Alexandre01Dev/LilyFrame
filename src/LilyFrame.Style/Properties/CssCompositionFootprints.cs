@@ -27,7 +27,8 @@ internal static class CssCompositionFootprints
             "overflow-x", "overflow-y", "text-transform", "font-style", "font-variant-numeric", "word-break",
             "overflow-wrap", "vertical-align", "top", "right", "bottom", "left", "z-index", "transform-origin",
             "pointer-events", "user-select", "app-region", "color-scheme", "content", "-webkit-box-orient",
-            "-webkit-line-clamp", "text-decoration-color", "text-underline-offset", "clip", "order",
+            "-webkit-line-clamp", "text-decoration-color", "text-underline-offset", "text-decoration-thickness",
+            "font-feature-settings", "clip", "order",
             "text-size-adjust", "-webkit-font-smoothing", "scroll-padding-top",
             "fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray", "paint-order",
         };

@@ -293,6 +293,13 @@ public static class PropertyRegistry
         Web("textUnderlineOffset", StyleValueKind.LengthOrAuto, Css("text-underline-offset"),
             "Distance of an underline from its usual place: a length, or auto.",
             transition: "text-underline-offset") with { NegativeLengths = true, InheritedInCss = true },
+        Web("textDecorationThickness", StyleValueKind.LengthOrKeyword, Css("text-decoration-thickness"),
+            "Thickness of the text's decoration lines: a length, auto, or from-font.",
+            transition: "text-decoration-thickness", refines: Parts("textDecoration"),
+            keywords: new[] { "auto", "from-font" }),
+        Web("fontFeatureSettings", StyleValueKind.StringOrKeyword, Css("font-feature-settings"),
+            "OpenType features of the font: normal, or one quoted feature tag turned on (`\"tnum\"`); the font shorthand resets it.",
+            refines: Parts("font"), keywords: new[] { "normal" }) with { InheritedInCss = true },
         Web("clip", StyleValueKind.ClipRect, Css("clip"),
             "The visible part of an absolutely positioned box: auto, or rect(top right bottom left) with four " +
             "lengths, space-separated (`rect(0 0 0 0)` hides it while it stays readable to assistive technology)."),

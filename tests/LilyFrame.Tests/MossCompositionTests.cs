@@ -301,7 +301,7 @@ public sealed class MossCompositionTests
                 overflowWrap: normal; verticalAlign: baseline; outlineOffset: 1px
                 lineClamp: none; listStyle: none; textDecoration: underline; textDecorationColor: #000
                 textUnderlineOffset: auto; clip: auto; order: 1; textSizeAdjust: 100%; fontSmoothing: auto
-                scrollPaddingTop: 0
+                scrollPaddingTop: 0; textDecorationThickness: 1px; fontFeatureSettings: normal
                 top: 0; right: 0; bottom: 0; left: 0; zIndex: 1; transformOrigin: 0 0
                 pointerEvents: auto; userSelect: none; appRegion: drag; colorScheme: light; content: ""
                 fill: none; fillOpacity: 1; stroke: #000; strokeWidth: 1px; strokeOpacity: 1; strokeDasharray: none
