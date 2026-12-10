@@ -55,6 +55,46 @@ export record PluginInfo {
     extra: List<String>
 }
 
+/// A module listening to the host: its id and what it does with a message.
+export record Listener { module: String, receive: fun(HostMessage): Void }
+
+/// What the host has said to its modules: who listens, how many deliveries, and the last message as the host's log
+/// writes it. A record (the web build has no classes yet), each value a cell of a list so that it can change.
+export record Hub { listeners: List<Listener>, delivered: List<Int>, last: List<String> }
+
+/// A hub nobody listens to yet.
+export fun newHub(): Hub {
+    List<Listener> none = [];
+    return Hub(listeners: none, delivered: [0], last: [""]);
+}
+
+/// The module `module` hears what the host sends it, and what it broadcasts.
+export fun listen(hub: Hub, module: String, receive: fun(HostMessage): Void) {
+    hub.listeners.add(Listener(module: module, receive: receive));
+}
+
+/// A message to one module (`to`), or to every one the app carries (`to` empty): how many modules it was for. A
+/// module the app does not carry receives nothing, so a message never reaches code the app did not declare.
+export fun deliver(hub: Hub, plugins: List<PluginInfo>, to: String, message: HostMessage): Int {
+    Int count = 0;
+    String names = "";
+    for (p in plugins) {
+        if (to != "" && p.id != to) {
+            continue;
+        }
+        count = count + 1;
+        names = names + (if (names == "") "" else ", ") + p.id;
+        for (l in hub.listeners) {
+            if (l.module == p.id) {
+                l.receive(message);
+            }
+        }
+    }
+    hub.delivered[0] = hub.delivered[0] + count;
+    hub.last[0] = hostMessageName(message) + (if (names == "") "" else " → " + names);
+    return count;
+}
+
 /// A module's `RequestOverlay`, through the stack: the window's rule decides. Fine, or why it was not opened.
 export fun request(stack: Stack, from: PluginInfo, message: ModuleMessage, focus: String): AppError {
     return match (message) {

@@ -1,6 +1,7 @@
 import lily.app.access.{access, nobody, role, everyone};
 import lily.app.overlays.{Stack, OverlayDef, OverlayKind, AppError, newStack, overlay, section, declare, signIn, depth, isFine};
-import lily.app.bridge.{PluginInfo, ModuleMessage, HostMessage, request, moduleMessage, moduleMessageName, hostMessageName};
+import lily.app.bridge.{PluginInfo, ModuleMessage, HostMessage, Hub, newHub, listen, deliver, request, moduleMessage,
+    moduleMessageName, hostMessageName};
 
 fun info(): PluginInfo {
     List<String> none = [];
@@ -25,6 +26,37 @@ fun testRequestGoesThroughTheRules() {
     }
     if (depth(stack) != 1 || !isFine(request(stack, info(), ModuleMessage.RunStatus("done"), ""))) {
         panic("depth");
+    }
+}
+
+fun module(id: String): PluginInfo {
+    List<String> none = [];
+    return PluginInfo(id: id, version: "0.1.0", kind: "module", runtime: "froglet", modes: none, panels: none,
+        commands: none, net: none, secrets: none, process: none, fs: none, extra: none);
+}
+
+fun testTheHostSendsToOneModuleOrBroadcasts() {
+    Hub hub = newHub();
+    List<PluginInfo> carried = [module("a"), module("b")];
+    List<String> heard = [];
+    listen(hub, "a", fun(m: HostMessage) { heard.add("a:" + hostMessageName(m)); });
+    listen(hub, "b", fun(m: HostMessage) { heard.add("b:" + hostMessageName(m)); });
+    listen(hub, "stranger", fun(m: HostMessage) { heard.add("stranger"); });
+    if (deliver(hub, carried, "b", HostMessage.Select("node-1")) != 1) {
+        panic("one module");
+    }
+    if (deliver(hub, carried, "", HostMessage.Theme("dark")) != 2) {
+        panic("broadcast");
+    }
+    if (deliver(hub, carried, "nobody", HostMessage.Focus("x")) != 0) {
+        panic("an id the app does not carry");
+    }
+    String all = heard.join(" ");
+    if (all != "b:select a:theme b:theme") {
+        panic("heard: " + all);
+    }
+    if (hub.delivered[0] != 3 || hub.last[0] != "focus") {
+        panic("log: " + str(hub.delivered[0]) + " " + hub.last[0]);
     }
 }
 

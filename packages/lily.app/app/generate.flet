@@ -126,11 +126,12 @@ fun fieldsOf(overlay: OverlayDecl): String {
 /// model.fletx.
 export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String, module: String, plugins: List<PluginDecl>): String {
     String out = header(from);
-    out = out + "include std.dom;\n";
+    // Under its name: the model's send(module, message) is not std.dom's send(channel, payload).
+    out = out + "include std.dom as dom;\n";
     out = out + "import lily.app.access.{Access, Rule, access, nobody, role, check, allOf, anyOf, not, everyone};\n";
     out = out + "import lily.app.overlays.{Stack, OverlayDef, SectionDef, OverlayKind, newStack, overlay, section, declare,\n    openWindow, askWindow};\n";
     out = out + "include lily.app.overlays as stacks;\ninclude lily.app.host as host;\n";
-    out = out + "import lily.app.bridge.{PluginInfo, ModuleMessage};\ninclude lily.app.bridge as bridge;\n";
+    out = out + "import lily.app.bridge.{PluginInfo, ModuleMessage, HostMessage, Hub, newHub};\ninclude lily.app.bridge as bridge;\n";
     for (line in predicateImports) {
         out = out + line + "\n";
     }
@@ -245,6 +246,19 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
     out = out + "\n/// A module's message to the host: RequestOverlay opens the window through the stack (its rule decides).\n" +
         "export fun request(from: PluginInfo, message: ModuleMessage): Bool {\n" +
         "    return host.opened(stack, bridge.request(stack, from, message, host.focusedId()));\n}\n";
+    out = out + "\nvar hub: Hub = newHub();\n" +
+        "\n/// The host to one module (its id): how many modules received it, 0 for an id the app does not carry.\n" +
+        "export fun send(module: String, message: HostMessage): Int {\n" +
+        "    return bridge.deliver(hub, plugins(), module, message);\n}\n" +
+        "\n/// The host to every module the app carries: how many received it.\n" +
+        "export fun broadcast(message: HostMessage): Int {\n" +
+        "    return bridge.deliver(hub, plugins(), \"\", message);\n}\n" +
+        "\n/// A module hears what the host sends it and what it broadcasts.\n" +
+        "export fun listen(module: String, receive: fun(HostMessage): Void) {\n" +
+        "    bridge.listen(hub, module, receive);\n}\n" +
+        "\n/// The last message the host sent, and to whom, for its log: \"theme → demo.graphe\".\n" +
+        "export fun lastSent(): String {\n" +
+        "    return hub.last[0];\n}\n";
     return out;
 }
 
