@@ -3035,6 +3035,11 @@ impl View {
         if !*ENABLED.get_or_init(|| std::env::var("FROGLIGHT_PAINT_WINDOW").map_or(true, |v| v != "0")) {
             return;
         }
+        // A selection, its drag, a field being edited: their lines are the whole page's (`measure_lines`).
+        if !self.selection.is_empty() || self.selecting || self.editing.is_some() || self.field_selecting {
+            self.doc.set_paint_window(None);
+            return;
+        }
         let h = (self.bounds.h as f64).max(1.0);
         let y = self.scroll_y as f64;
         if let Some((top, bottom)) = self.doc.paint_window()
@@ -4888,6 +4893,12 @@ impl View {
     /// A text line: each glyph the core placed, the host's rasterized glyph on the pixel grid at its pen.
     /// The text's lines, read from the display list as drawn now (nothing to do when they already are).
     pub(crate) fn measure_lines(&mut self) {
+        // The text's lines are the whole page's, not those of the band painted around the window (a selection made
+        // across more than it, a caret moved line by line past it): the whole page is painted while they are used.
+        if self.doc.paint_window().is_some() {
+            self.doc.set_paint_window(None);
+            let _ = self.doc.refresh_paint();
+        }
         let origin = (self.bounds.x, self.bounds.y);
         let shifts: Vec<f32> = (0..self.page.nodes.len()).map(|n| self.shift(Some(n))).collect();
         self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
