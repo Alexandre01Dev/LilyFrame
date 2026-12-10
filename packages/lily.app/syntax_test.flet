@@ -1,4 +1,4 @@
-import lily.app.syntax.{parse, Diag, AppDecl, OverlayDecl, SectionDecl, Slot, Param, RuleExpr, Allow, slugOf};
+import lily.app.syntax.{parse, Diag, AppDecl, OverlayDecl, SectionDecl, Slot, Param, RuleExpr, Allow, ThemeToken, slugOf};
 
 fun sample(): String {
     return "use lily.app;\n" +
@@ -57,9 +57,38 @@ fun testReadsTheWholeApp() {
     want("shortcut", app.overlays[2].shortcut, "Ctrl+K");
 }
 
+fun testThemeVariants() {
+    List<Diag> diags = [];
+    AppDecl app = parse("use lily.app;\napp Studio {\n    theme {\n        light = \"#2c6248\";\n" +
+        "        dark { base = \"#d5be8b\"; bg = \"#171717\"; surface = oklch(0.22 0 0); }\n    }\n}\n", "app.flet", diags);
+    noDiags(diags);
+    want("light base", app.theme, "#2c6248");
+    want("dark base", app.themeDark, "#d5be8b");
+    want("tokens", str(app.themeTokens.length), "2");
+    want("token", app.themeTokens[0].mode + ":" + app.themeTokens[0].name + "=" + app.themeTokens[0].value, "dark:bg=#171717");
+    want("oklch token", app.themeTokens[1].value, "oklch(0.22 0 0)");
+    want("line", str(app.themeTokens[0].line), "5");
+
+    List<Diag> both = [];
+    AppDecl bases = parse("use lily.app;\napp A { theme { light = \"#4f6df5\"; dark = \"#9bb4ff\"; } }\n", "app.flet", both);
+    noDiags(both);
+    want("dark only base", bases.themeDark, "#9bb4ff");
+
+    List<Diag> wrong = [];
+    parse("use lily.app;\napp A { theme { sepia = \"#704214\"; } }\n", "app.flet", wrong);
+    if (wrong.length == 0 || wrong[0].code != "LF2502") {
+        panic("a variant other than light or dark is refused");
+    }
+}
+
 fun testSlugs() {
     want("slug", slugOf("NotificationRules"), "notification-rules");
     want("slug one", slugOf("Account"), "account");
+    want("slug acronym last", slugOf("LoisUX"), "lois-ux");
+    want("slug acronym first", slugOf("HTTPServeur"), "http-serveur");
+    want("slug acronym alone", slugOf("UX"), "ux");
+    want("slug acronym middle", slugOf("MonAPIPublique"), "mon-api-publique");
+    want("slug digit", slugOf("Etape2Paiement"), "etape2-paiement");
 }
 
 fun firstCode(text: String): String {

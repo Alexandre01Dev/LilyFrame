@@ -87,6 +87,14 @@ public sealed partial class MossPropertyRunTimeValueTests
     [InlineData("width: min(100%, 320px)", "width:min(100%, 320px);")]
     [InlineData("width: max(50% - 2 * 4px, var(floor))", "width:max(50% - 8px, var(--floor));")]
     [InlineData("font-size: clamp(12px, 1vw + 8px, 20px)", "font-size:clamp(12px, 1vw + 8px, 20px);")]
+    // Value forms the browser draws: radial and conic gradients, color-mix.
+    [InlineData("background: radial-gradient(circle at 50% 0%, #FF0000, #0000FF 70%)",
+        "background:radial-gradient(circle at 50% 0%, #ff0000, #0000ff 70%);")]
+    [InlineData("background: conic-gradient(from 90deg, #FF0000, #00FF00, #FF0000)",
+        "background:conic-gradient(from 90deg, #ff0000, #00ff00, #ff0000);")]
+    [InlineData("color: color-mix(in oklab, #FF0000 40%, white)", "color:color-mix(in oklab, #ff0000 40%, white);")]
+    [InlineData("border: 1px solid color-mix(in srgb, var(tint), transparent)",
+        "border:1px solid color-mix(in srgb, var(--tint), transparent);")]
     // The CSS-wide keywords, as the whole value.
     [InlineData("color: inherit", "color:inherit;")]
     [InlineData("font: inherit", "font:inherit;")]
@@ -104,6 +112,41 @@ public sealed partial class MossPropertyRunTimeValueTests
         Assert.DoesNotContain(compilation.Diagnostics, diagnostic => diagnostic.IsError);
 
         Assert.Equal(emitted, Emit(compilation));
+    }
+
+    [Fact]
+    public void GradientsAndColorMixTakeTokensIncludingThemedOnes()
+    {
+        const string moss = """
+            tokens {
+                bg: #ffffff
+                glow: #3366ff
+                frame: var(lily-window-background, radial-gradient(circle at 50% 0%, glow, bg))
+            }
+            tokens @dark {
+                bg: #171717
+            }
+            style t {
+                background: frame
+                color: color-mix(in oklab, glow 30%, bg)
+            }
+            """;
+
+        MossCompilation compilation = MossCompiler.Compile(moss);
+        Assert.DoesNotContain(compilation.Diagnostics, diagnostic => diagnostic.IsError);
+        CssEmission emission = AtomicCssEmitter.Emit(compilation.Styles);
+        string css = emission.Css;
+        Assert.Contains("radial-gradient(circle at 50% 0%, #3366ff,", css, StringComparison.Ordinal);
+        Assert.Contains("color-mix(in oklab, #3366ff 30%,", css, StringComparison.Ordinal);
+        Assert.Contains("var(--lily-window-background, radial-gradient(", css, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnUnknownFunctionStillSuggestsTheGradients()
+    {
+        MossCompilation compilation = MossCompiler.Compile("style t { background: radial-gradiant(#ff0000, #0000ff) }");
+        Assert.Contains(compilation.Diagnostics, diagnostic => diagnostic.IsError &&
+            (diagnostic.Help ?? "").Contains("radial-gradient", StringComparison.Ordinal));
     }
 
     [Fact]

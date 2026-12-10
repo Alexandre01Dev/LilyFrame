@@ -28,6 +28,14 @@ internal sealed class ValueExpander
 
     public static readonly ImmutableArray<string> COLOR_FUNCTIONS = ImmutableArray.Create("rgb", "rgba", "hsl", "hsla");
 
+    /// <summary>
+    /// CSS value forms the browser draws and MOSS does not model: their arguments are expanded (tokens substituted,
+    /// constants folded) and the whole becomes a <see cref="RawAtom"/>, as a colour function with a run-time channel
+    /// does. A native target reads them as run-time values.
+    /// </summary>
+    public static readonly ImmutableArray<string> BROWSER_FUNCTIONS = ImmutableArray.Create(
+        "radial-gradient", "conic-gradient", "color-mix");
+
     /// <summary>Functions the browser evaluates; they expand to a <see cref="RawAtom"/> (a foldable <c>calc()</c>
     /// to a <see cref="NumberAtom"/>).</summary>
     public static readonly ImmutableArray<string> RUN_TIME_FUNCTIONS = ImmutableArray.Create(
@@ -355,11 +363,27 @@ internal sealed class ValueExpander
             return ExpandRunTime(function);
         }
 
+        if (BROWSER_FUNCTIONS.Contains(function.Name))
+        {
+            AtomList? passed = function.Arguments.Items.IsEmpty ? null : Expand(function.Arguments);
+            if (passed is null)
+            {
+                return function.Arguments.Items.IsEmpty
+                    ? WrongRunTime(function, $"`{function.Name}()` takes arguments",
+                        function.Name == "color-mix"
+                            ? "write `color-mix(in oklab, primary 40%, bg)`"
+                            : $"write `{function.Name}(circle at 50% 0%, primary, bg)`")
+                    : null;
+            }
+
+            return new RawAtom($"{function.Name}({passed.Text})", function.Span);
+        }
+
         bool isColor = COLOR_FUNCTIONS.Contains(function.Name);
         if (!isColor && !VALUE_FUNCTIONS.Contains(function.Name))
         {
             string? suggestion = Suggestions.Best(function.Name,
-                COLOR_FUNCTIONS.Concat(VALUE_FUNCTIONS).Concat(RUN_TIME_FUNCTIONS));
+                COLOR_FUNCTIONS.Concat(VALUE_FUNCTIONS).Concat(RUN_TIME_FUNCTIONS).Concat(BROWSER_FUNCTIONS));
             _diagnostics.Report(MossDiagnostics.UnknownFunction, function.NameSpan,
                 $"unknown function `{function.Name}()`",
                 suggestion is null

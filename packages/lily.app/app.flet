@@ -20,7 +20,7 @@ include std.cli as cli;
 import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, Diag, parse, quote, titleOf, sectionTitleOf, hasSections};
 import lily.app.check.{check, predicates};
 import lily.app.lint.{lintMoss, lintFletx};
-import lily.app.color.{Oklch, Palette, parseColor, derive};
+import lily.app.color.{Oklch, Palette, parseColor, derive, lightOf, darkOf, settle, tokenNames};
 import lily.app.strings.{LocaleFile, Strings, checkStrings, emitStrings};
 import lily.app.generate.{emitModel, emitView, emitTheme, importedNames};
 import lily.app.plugins.{PluginDecl, CommandDecl, readPlugin, merge};
@@ -251,15 +251,43 @@ fun pluginImports(app: AppDecl, plugins: List<PluginDecl>): List<String> {
 fun themeOf(app: AppDecl, diags: List<Diag>, notes: List<String>): List<Palette> {
     String base = if (app.theme == "") "#4f6df5" else app.theme;
     Oklch? color = parseColor(base);
-    if (color == null) {
-        var d = Diag("LF2540", "'${app.theme}' is not a colour", "the theme is one base colour", "write theme = \"#4f6df5\"; or oklch(0.6 0.2 265)",
-            app.themeLine, 1);
+    // The dark variant: its own base colour when the app file gives one, the light one's otherwise.
+    Oklch? darkColor = if (app.themeDark == "") color else parseColor(app.themeDark);
+    if (color == null || darkColor == null) {
+        String wrong = if (color == null) app.theme else app.themeDark;
+        var d = Diag("LF2540", "'${wrong}' is not a colour", "a theme variant's base is one colour",
+            "write theme = \"#4f6df5\"; or oklch(0.6 0.2 265)", app.themeLine, 1);
         d.file = app.file;
         diags.add(d);
         List<Palette> none = [];
         return none;
     }
-    List<Palette> palettes = derive(color);
+    Palette light = lightOf(color);
+    Palette dark = darkOf(darkColor);
+    // Tokens written by hand replace the derived ones and are not moved by the contrast pass.
+    List<String> names = tokenNames();
+    for (token in app.themeTokens) {
+        Oklch? written = parseColor(token.value);
+        if (!names.contains(token.name)) {
+            var d = Diag("LF2541", "'${token.name}' is not a theme token",
+                "a variant writes the tokens lily derives: ${names.join(", ")}", "write one of them, or remove it",
+                token.line, token.column);
+            d.file = app.file;
+            diags.add(d);
+        } else if (written == null) {
+            var d = Diag("LF2540", "'${token.value}' is not a colour", "a theme token is one colour",
+                "write \"#171717\" or oklch(0.2 0 0)", token.line, token.column);
+            d.file = app.file;
+            diags.add(d);
+        } else if (token.mode == "light") {
+            light.pin(token.name, written);
+        } else {
+            dark.pin(token.name, written);
+        }
+    }
+    settle(light);
+    settle(dark);
+    List<Palette> palettes = [light, dark];
     for (palette in palettes) {
         for (note in palette.notes) {
             notes.add(note);
@@ -267,7 +295,7 @@ fun themeOf(app: AppDecl, diags: List<Diag>, notes: List<String>): List<Palette>
         for (failure in palette.failures) {
             var d = Diag("LF7010", "the theme cannot reach WCAG AA: ${failure}",
                 "text must be 4.5:1 on its background, a focus ring 3:1 (WCAG 2.2 AA, 1.4.3 and 1.4.11)",
-                "choose another base colour", app.themeLine, 1);
+                "choose another base colour, or other tokens", app.themeLine, 1);
             d.file = app.file;
             diags.add(d);
         }
@@ -336,7 +364,13 @@ export fun main(args: List<String>): Int {
         }
     }
     String from = o.file.replace("\\", "/");
-    String base = if (app.theme == "") "#4f6df5" else app.theme;
+    String base = (if (app.theme == "") "#4f6df5" else app.theme) +
+        (if (app.themeDark == "") "" else " (light) and ${app.themeDark} (dark)") +
+        (if (app.themeTokens.length == 0) "" else ", with tokens written in app.flet");
+    // A fresh project has no src/gen yet: it is made, with the folders above it.
+    if (!fs.exists(o.out)) {
+        fs.createFolder(o.out);
+    }
     fs.writeText(join(o.out, "model.fletx"), emitModel(app, modelImports, from, o.module, plugins));
     fs.writeText(join(o.out, "view.fletx"), emitView(app, allImports, from, o.module, plugins));
     fs.writeText(join(o.out, "strings.fletx"), emitStrings(strings, from));

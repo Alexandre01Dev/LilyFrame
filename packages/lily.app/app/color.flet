@@ -330,6 +330,8 @@ export class Palette {
     var notes: List<String> = [];
     /// The pairs that cannot reach AA.
     var failures: List<String> = [];
+    /// Swatches the app file wrote by hand: measured, never moved.
+    var pinned: List<String> = [];
 
     init(mode: String) {
         this.mode = mode;
@@ -343,6 +345,14 @@ export class Palette {
             }
         }
         this.swatches.add(Swatch(name, color));
+    }
+
+    /// A swatch the app file wrote: it replaces the derived one, and the contrast pass does not move it.
+    fun pin(name: String, color: Oklch) {
+        this.put(name, color);
+        if (!this.pinned.contains(name)) {
+            this.pinned.add(name);
+        }
     }
 
     fun get(name: String): Swatch {
@@ -361,7 +371,7 @@ export class Palette {
         Oklch color = f.color;
         Float step = if (b.color.l > 0.5) -0.01 else 0.01;
         Float start = color.l;
-        Int guard = 0;
+        Int guard = if (this.pinned.contains(front)) 100 else 0;
         while (contrast(fit(color), b.rgb) < need && guard < 100) {
             Float next = color.l + step;
             if (next < 0.0 || next > 1.0) {
@@ -394,7 +404,7 @@ export class Palette {
         Oklch color = b.color;
         Float step = if (f.color.l > 0.5) -0.01 else 0.01;
         Float start = color.l;
-        Int guard = 0;
+        Int guard = if (this.pinned.contains(back)) 100 else 0;
         while (contrast(f.rgb, fit(color)) < need && guard < 100) {
             Float next = color.l + step;
             if (next < 0.0 || next > 1.0) {
@@ -416,8 +426,25 @@ export class Palette {
     }
 }
 
+/// The names of a theme's colour tokens, as `theme { dark { … } }` may write them.
+export fun tokenNames(): List<String> {
+    List<String> names = ["bg", "surface", "surface2", "border", "text", "muted", "primary", "onPrimary", "primarySoft",
+        "onPrimarySoft", "danger", "onDanger", "focus", "scrim"];
+    return names;
+}
+
 /// The light and dark palettes of a base colour.
 export fun derive(base: Oklch): List<Palette> {
+    Palette light = lightOf(base);
+    Palette dark = darkOf(base);
+    settle(light);
+    settle(dark);
+    List<Palette> both = [light, dark];
+    return both;
+}
+
+/// The light palette of a base colour, before the contrast pass ([`settle`]).
+export fun lightOf(base: Oklch): Palette {
     Float h = base.h;
     Float c = base.c;
     Float tint = if (c < 0.02) c else 0.012;
@@ -436,7 +463,14 @@ export fun derive(base: Oklch): List<Palette> {
     light.put("onDanger", Oklch(1.0, 0.0, 27.0));
     light.put("focus", Oklch(base.l, c, h));
     light.put("scrim", Oklch(0.2, tint, h));
+    return light;
+}
 
+/// The dark palette of a base colour — the light one's, or a base of its own — before the contrast pass.
+export fun darkOf(base: Oklch): Palette {
+    Float h = base.h;
+    Float c = base.c;
+    Float tint = if (c < 0.02) c else 0.012;
     var dark = Palette("dark");
     dark.put("bg", Oklch(0.17, tint * 1.5, h));
     dark.put("surface", Oklch(0.21, tint * 1.5, h));
@@ -452,23 +486,23 @@ export fun derive(base: Oklch): List<Palette> {
     dark.put("onDanger", Oklch(0.17, 0.01, 27.0));
     dark.put("focus", Oklch(0.78, c, h));
     dark.put("scrim", Oklch(0.0, 0.0, h));
+    return dark;
+}
 
-    for (p in [light, dark]) {
-        Palette palette = p;
-        palette.ensure("text", "bg", 4.5);
-        palette.ensure("text", "surface", 4.5);
-        palette.ensure("text", "surface2", 4.5);
-        palette.ensure("muted", "surface2", 4.5);
-        palette.ensure("muted", "bg", 4.5);
-        palette.ensure("muted", "surface", 4.5);
-        // The label of a primary button: the button moves, not its label, so that the brand colour stays.
-        palette.ensurePrimary();
-        palette.ensure("onPrimarySoft", "primarySoft", 4.5);
-        palette.ensureBehind("danger", "onDanger", 4.5);
-        palette.ensure("focus", "bg", 3.0);
-        palette.ensure("focus", "surface", 3.0);
-    }
-    List<Palette> both = [light, dark];
-    return both;
+/// The contrast pass: every pair a person reads reaches WCAG AA, by moving the derived swatch of the pair (a pinned
+/// one stays, and a pair it cannot reach is a failure).
+export fun settle(palette: Palette) {
+    palette.ensure("text", "bg", 4.5);
+    palette.ensure("text", "surface", 4.5);
+    palette.ensure("text", "surface2", 4.5);
+    palette.ensure("muted", "surface2", 4.5);
+    palette.ensure("muted", "bg", 4.5);
+    palette.ensure("muted", "surface", 4.5);
+    // The label of a primary button: the button moves, not its label, so that the brand colour stays.
+    palette.ensurePrimary();
+    palette.ensure("onPrimarySoft", "primarySoft", 4.5);
+    palette.ensureBehind("danger", "onDanger", 4.5);
+    palette.ensure("focus", "bg", 3.0);
+    palette.ensure("focus", "surface", 3.0);
 }
 

@@ -1,4 +1,5 @@
-import lily.app.color.{Oklch, Rgb, Palette, Swatch, Pair, parseHex, parseColor, toOklch, toRgb, fit, contrast, derive, fixed};
+import lily.app.color.{Oklch, Rgb, Palette, Swatch, Pair, parseHex, parseColor, toOklch, toRgb, fit, contrast, derive, fixed,
+    lightOf, darkOf, settle};
 
 fun want(label: String, got: String, expected: String) {
     if (got != expected) {
@@ -62,6 +63,30 @@ fun testDerivedPalettesReachAA() {
                 }
             }
         }
+    }
+}
+
+fun testADarkVariantHasItsOwnBaseAndPinnedTokens() {
+    Palette dark = darkOf(colorOf("#d5be8b"));
+    dark.pin("bg", colorOf("#171717"));
+    settle(dark);
+    want("pinned bg kept", dark.get("bg").rgb.hex(), "#171717");
+    if (dark.failures.length > 0) {
+        panic(dark.failures[0]);
+    }
+    // The primary is the dark base's, not the light one's.
+    Palette green = darkOf(colorOf("#2c6248"));
+    settle(green);
+    if (dark.get("primary").rgb.hex() == green.get("primary").rgb.hex()) {
+        panic("the dark primary follows its own base");
+    }
+    // A pinned pair that cannot reach AA is a failure, not a silent move.
+    Palette bad = lightOf(colorOf("#4f6df5"));
+    bad.pin("text", colorOf("#eeeeee"));
+    settle(bad);
+    want("pinned text kept", bad.get("text").rgb.hex(), "#eeeeee");
+    if (bad.failures.length == 0) {
+        panic("light grey text on a light background must fail");
     }
 }
 
