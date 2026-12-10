@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::System::Threading::AttachThreadInput;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -242,6 +243,17 @@ fn attach(win: Arc<Mutex<Window>>, pid: u32) {
                     let ex = GetWindowLongPtrW(frog, GWL_EXSTYLE);
                     SetWindowLongPtrW(frog, GWL_EXSTYLE, ex & !((WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME).0 as isize));
                     let _ = SetParent(frog, Some(HWND(w.parent as *mut _)));
+                    // (A child window of another process joins its input queue to the parent's thread: each message
+                    // one of them waits on stalls the other, ~300 ms an IPC answer was measured. The queues are kept
+                    // apart: UNBOUND_WEBVIEW2_ATTACHED_INPUT=1 leaves them joined, to compare.)
+                    if std::env::var_os("UNBOUND_WEBVIEW2_ATTACHED_INPUT").is_none() {
+                        let frog_thread = GetWindowThreadProcessId(frog, None);
+                        let app_thread = GetWindowThreadProcessId(HWND(w.parent as *mut _), None);
+                        if frog_thread != 0 && app_thread != 0 {
+                            let detached = AttachThreadInput(frog_thread, app_thread, false).as_bool();
+                            crate::com::trace(|| format!("web view {}: input queues apart: {detached}", w.id));
+                        }
+                    }
                     let r = w.bounds;
                     let _ = SetWindowPos(frog, None, r.left, r.top, (r.right - r.left).max(0), (r.bottom - r.top).max(0), SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
                 }
@@ -304,6 +316,7 @@ fn serve(stream: std::net::TcpStream) {
         return;
     };
     let _ = stream.set_read_timeout(None);
+    crate::com::trace(|| format!("web view {}: FrogLight linked", hello.get("window").and_then(Value::as_u64).unwrap_or(0)));
     let link = Arc::new(Link::new(stream));
     let (id, ui) = {
         let mut w = win.lock().unwrap_or_else(|e| e.into_inner());

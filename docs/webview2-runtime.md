@@ -47,11 +47,30 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
   runtime has no network of its own. A Tauri app's pages are all the app's.
 - **A second navigation** in the same web view: FrogLight takes its page at its start.
 - The later interfaces (`ICoreWebView2_2`…`_27`, `Environment2`…, `Settings2`…, `Profile`): an app that needs one gets
-  `E_NOINTERFACE`. wry asks for most of them with a fallback; it needs `ICoreWebView2_4` only for a download handler.
+  `E_NOINTERFACE`. wry asks for most of them with a fallback; `ICoreWebView2_2` to `_4` are implemented (Tauri asks for `_4` when it builds a web view; `CookieManager` and
+  `SetVirtualHostNameToFolderMapping` answer `E_NOTIMPL`).
 - `ProcessFailed` (not raised), DevTools, `CapturePreview`, host objects, printing, cookies (`CookieManager`), the
   default context menus and script dialogs' settings (kept, not applied), `SetParentWindow` to another window.
 - x86 and ARM64 runtimes: the folder holds `EBWebView\x64` only.
 
 ## Measured
 
-MEASURE_TABLE
+`node native/unbound-webview2/tools/measure-webview2.cjs --app <exe> --runtime <folder> --runs 7`, 10 December 2026,
+Windows 11, Radeon RX 7800 XT. The same exe, unchanged, alternated between Edge's WebView2 runtime (158) and this one;
+from the spawn to the app's ready line (page loaded, a message both ways, a script evaluated). Milliseconds.
+
+| App | Edge WebView2 median | unbound-webview2 median | Edge runs | unbound runs |
+|---|---|---|---|---|
+| `examples/minimal` | 8346 | 9126 | 3063 1373 7457 12306 10594 8346 9395 | 3258 1870 5606 9126 9993 10762 17747 |
+| Tauri `hello` built on wry | 2627 | 3665 | 11675 5894 3514 1633 2627 1636 1419 | 5778 5880 2698 3222 3184 3665 3669 |
+
+The machine was loaded while it ran (other builds): Edge alone spreads from 1.4 to 12 s on the minimal app, so the
+minimal row says nothing. The Tauri row does: on this runtime the app is about 1 s slower than on Edge's, its best
+run 2.7 s against 1.4 s. The trace of one run (`UNBOUND_WEBVIEW2_TRACE=1`) shows where: FrogLight is linked 220 to
+700 ms after the page is answered, and its window opens 1.4 s after it starts (the page is compiled anew in each
+process; nothing is cached between runs). Not done yet: starting FrogLight before the page is answered, and keeping
+its compiled form between runs the way Edge keeps its own caches.
+
+Making FrogLight's window a child of the app's joins the two processes' input queues; with them joined, each IPC
+answer waited about 300 ms in one trace. They are kept apart (`AttachThreadInput(.., false)`); one run each way did
+not show a clear difference, and `UNBOUND_WEBVIEW2_ATTACHED_INPUT=1` leaves them joined to compare.

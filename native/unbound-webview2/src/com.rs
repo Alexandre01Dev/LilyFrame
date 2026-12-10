@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use webview2_com_sys::Microsoft::Web::WebView2::Win32::*;
-use windows::core::{implement, ComObject, Interface, Ref, Result, BOOL, HRESULT, IUnknown, PCWSTR, PWSTR};
+use windows::core::{implement, ComObject, IUnknownImpl, Interface, Ref, Result, BOOL, HRESULT, IUnknown, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_POINTER, HWND, RECT, S_OK};
 use windows::Win32::System::Com::{CoTaskMemAlloc, CoTaskMemFree, IStream, STREAM_SEEK_SET};
 use windows::Win32::System::Variant::VARIANT;
@@ -260,6 +260,7 @@ struct Events {
 
 struct State {
     id: u32,
+    env: ICoreWebView2Environment,
     win: Arc<Mutex<Window>>,
     settings: ICoreWebView2Settings,
     source: RefCell<String>,
@@ -296,7 +297,9 @@ fn view(id: u32) -> Option<(ICoreWebView2, Rc<State>)> {
 pub fn trace(what: impl FnOnce() -> String) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *ON.get_or_init(|| std::env::var_os("UNBOUND_WEBVIEW2_TRACE").is_some_and(|v| v != "0")) {
-        eprintln!("unbound-webview2: {}", what());
+        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let ms = T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0;
+        eprintln!("unbound-webview2 {ms:8.1}: {}", what());
     }
 }
 
@@ -312,7 +315,8 @@ impl ICoreWebView2Environment_Impl for Environment_Impl {
     fn CreateCoreWebView2Controller(&self, parent: HWND, handler: Ref<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>) -> Result<()> {
         trace(|| format!("CreateCoreWebView2Controller {:?}", parent.0));
         let handler = handler.ok()?.clone();
-        match make_controller(parent) {
+        let env: ICoreWebView2Environment = self.to_object().to_interface();
+        match make_controller(parent, env) {
             Ok(controller) => unsafe { handler.Invoke(S_OK, &controller) },
             Err(e) => unsafe { handler.Invoke(e.code(), None::<&ICoreWebView2Controller>) },
         }
@@ -342,7 +346,7 @@ impl ICoreWebView2Environment_Impl for Environment_Impl {
     }
 }
 
-fn make_controller(parent: HWND) -> Result<ICoreWebView2Controller> {
+fn make_controller(parent: HWND, env: ICoreWebView2Environment) -> Result<ICoreWebView2Controller> {
     let host = host::host().map_err(|e| {
         eprintln!("{e}");
         windows::core::Error::from(E_FAIL)
@@ -360,6 +364,7 @@ fn make_controller(parent: HWND) -> Result<ICoreWebView2Controller> {
     };
     let st = Rc::new(State {
         id,
+        env,
         win,
         settings: Settings::default().into(),
         source: RefCell::new("about:blank".into()),
@@ -375,7 +380,8 @@ fn make_controller(parent: HWND) -> Result<ICoreWebView2Controller> {
         background: Cell::new(COREWEBVIEW2_COLOR { A: 255, R: 255, G: 255, B: 255 }),
         events: Events::default(),
     });
-    let webview: ICoreWebView2 = WebView { st: st.clone() }.into();
+    let webview: ICoreWebView2_4 = WebView { st: st.clone() }.into();
+    let webview: ICoreWebView2 = webview.cast()?;
     VIEWS.with(|v| v.borrow_mut().insert(id, (webview.clone(), st.clone())));
     trace(|| format!("controller {id} in window {:?}, {}x{}", parent.0, rect.right - rect.left, rect.bottom - rect.top));
     let controller: ICoreWebView2Controller2 = Controller { st, webview, parent: Cell::new(parent.0 as isize) }.into();
@@ -579,7 +585,7 @@ impl ICoreWebView2Settings_Impl for Settings_Impl {
 // ---------------------------------------------------------------------------------------------------------------------
 // The web view
 
-#[implement(ICoreWebView2)]
+#[implement(ICoreWebView2_4)]
 struct WebView {
     st: Rc<State>,
 }
@@ -858,6 +864,86 @@ impl ICoreWebView2_Impl for WebView_Impl {
 
     fn remove_WindowCloseRequested(&self, token: i64) -> Result<()> {
         self.st.events.close_requested.remove(token)
+    }
+}
+
+impl ICoreWebView2_2_Impl for WebView_Impl {
+    fn add_WebResourceResponseReceived(&self, h: Ref<ICoreWebView2WebResourceResponseReceivedEventHandler>, token: *mut i64) -> Result<()> {
+        self.st.events.kept.add(h, token)
+    }
+
+    fn remove_WebResourceResponseReceived(&self, token: i64) -> Result<()> {
+        self.st.events.kept.remove(token)
+    }
+
+    fn NavigateWithWebResourceRequest(&self, request: Ref<ICoreWebView2WebResourceRequest>) -> Result<()> {
+        // (Its method, headers and body are not sent yet: the page is asked of the app as a GET.)
+        let request = request.ok()?;
+        let mut uri = PWSTR::null();
+        unsafe { request.Uri(&mut uri)? };
+        let uri = take(uri);
+        let (id, ui) = (self.st.id, self.st.with(|w| w.ui));
+        ui::post(ui, Box::new(move || navigate(id, uri, None)));
+        Ok(())
+    }
+
+    fn add_DOMContentLoaded(&self, h: Ref<ICoreWebView2DOMContentLoadedEventHandler>, token: *mut i64) -> Result<()> {
+        self.st.events.kept.add(h, token)
+    }
+
+    fn remove_DOMContentLoaded(&self, token: i64) -> Result<()> {
+        self.st.events.kept.remove(token)
+    }
+
+    fn CookieManager(&self) -> Result<ICoreWebView2CookieManager> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Environment(&self) -> Result<ICoreWebView2Environment> {
+        Ok(self.st.env.clone())
+    }
+}
+
+impl ICoreWebView2_3_Impl for WebView_Impl {
+    fn TrySuspend(&self, handler: Ref<ICoreWebView2TrySuspendCompletedHandler>) -> Result<()> {
+        if let Some(h) = handler.cloned() {
+            unsafe { h.Invoke(S_OK, false)? };
+        }
+        Ok(())
+    }
+
+    fn Resume(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn IsSuspended(&self, out: *mut BOOL) -> Result<()> {
+        put_bool(out, false)
+    }
+
+    fn SetVirtualHostNameToFolderMapping(&self, _host: &PCWSTR, _folder: &PCWSTR, _access: COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn ClearVirtualHostNameToFolderMapping(&self, _host: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl ICoreWebView2_4_Impl for WebView_Impl {
+    fn add_FrameCreated(&self, h: Ref<ICoreWebView2FrameCreatedEventHandler>, token: *mut i64) -> Result<()> {
+        self.st.events.kept.add(h, token)
+    }
+
+    fn remove_FrameCreated(&self, token: i64) -> Result<()> {
+        self.st.events.kept.remove(token)
+    }
+
+    fn add_DownloadStarting(&self, h: Ref<ICoreWebView2DownloadStartingEventHandler>, token: *mut i64) -> Result<()> {
+        self.st.events.kept.add(h, token)
+    }
+
+    fn remove_DownloadStarting(&self, token: i64) -> Result<()> {
+        self.st.events.kept.remove(token)
     }
 }
 
@@ -1258,6 +1344,7 @@ fn resource(
 
 fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
     let Some((sender, st)) = view(id) else { return };
+    trace(|| format!("web view {id}: navigate {uri}"));
     let navigation = st.navigation.get() + 1;
     st.navigation.set(navigation);
     let args = ComObject::new(NavigationStarting { uri: uri.clone(), navigation, cancel: Cell::new(false) });
@@ -1306,6 +1393,7 @@ fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
 }
 
 fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8]) {
+    trace(|| format!("web view {}: page answered ({} bytes), FrogLight starts", st.id, page.len()));
     let result = (|| -> std::result::Result<(), String> {
         let host = host::host()?;
         let parsed = url::Url::parse(uri).map_err(|e| format!("{uri}: {e}"))?;
