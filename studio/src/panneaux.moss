@@ -328,8 +328,8 @@ style bigIcon {
     display: flex
     align: center
     justify: center
-    width: 36px
-    height: 36px
+    width: 32px
+    height: 32px
     flex: none
     radius: 11px
     background: var(acc10)
@@ -598,4 +598,21 @@ style emptyIcon {
     radius: 14px
     background: var(text7)
     color: var(muted)
+}
+
+style criterion {
+    display: flex
+    align: start
+    gap: 10px
+    padding: 10px 12px
+    radius: 12px
+    border: 1px solid var(bd)
+    background: var(hover)
+}
+
+style critIcon {
+    display: flex
+    flex: none
+    margin-top: 1px
+    color: var(acc)
 }

@@ -39,6 +39,7 @@ fun icone(nom: String): Node {
     if (nom == "sauvegarde") { return trace("M12 3v12 M7 10l5 5 5-5 M4 19h16"); }
     if (nom == "agent") { return trace("M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8z M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"); }
     if (nom == "test") { return trace("M9 3h6 M10 3v6L5 19a1.5 1.5 0 0 0 1.3 2h11.4a1.5 1.5 0 0 0 1.3-2L14 9V3"); }
+    if (nom == "cible") { return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2z"); }
     if (nom == "coche") { return trace("M5 12.5l4.5 4.5L19 7"); }
     if (nom == "horloge") { return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7v5l3 2"); }
     if (nom == "fleche") { return trace("M9 6l6 6-6 6"); }
@@ -304,9 +305,9 @@ fun FicheComplete(f: Fiche, versDesign: fun(): Void): Node {
             {pastille(f.etat)}
         </div>
         <p class={p.text}>{t.specExportText()}</p>
-        <div class={p.card}>
-            <p class={p.cardLabel}>{t.inspectorCriterion()}</p>
-            <p class={p.text}>{t.specExportCriterion()}</p>
+        <div class={p.criterion}>
+            <span class={p.critIcon}>{icone("cible")}</span>
+            <p class={p.text}><b>{t.inspectorCriterion() + " · "}</b>{t.specExportCriterion()}</p>
         </div>
         <div class={p.card(agent: true)}>
             <div class={p.agentHead}>

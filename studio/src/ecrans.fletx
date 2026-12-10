@@ -929,8 +929,8 @@ fun choixDemo(): List<Node> {
 
 export fun Inspecteur(): Node {
     return <div class={st.inspector}>
-        <h2 class={st.panelTitle}>{t.inspectorTitle()}</h2>
-        <span class={st.stripe} aria-hidden="true"></span>
+        {if (selection() == "") <h2 class={st.panelTitle}>{t.inspectorTitle()}</h2> else <span></span>}
+        {if (selection() == "") <span class={st.stripe} aria-hidden="true"></span> else <span></span>}
         {FicheSelection(selection(), fun() { choisir("design"); })}
         {if (debug()) Debug() else <span></span>}
     </div>;

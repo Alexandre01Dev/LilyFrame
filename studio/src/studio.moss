@@ -921,7 +921,7 @@ style stage {
     position: fixed
     top: 60px
     left: 344px
-    right: 324px
+    right: 364px
     bottom: 12px
     z-index: 2
     variant enter { animation: modeIn 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
@@ -942,7 +942,7 @@ style inspector extends glass {
     top: 60px
     right: 12px
     bottom: 12px
-    width: 300px
+    width: 340px
     padding: 18px 16px
     gap: 14px
 }
