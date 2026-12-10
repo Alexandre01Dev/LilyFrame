@@ -1,0 +1,18 @@
+# Les services de boutique-demo, « Sur ce PC » : de vrais conteneurs lancés par le Studio (Exécuter, Environnement).
+# Les ports ne sont publiés que sur 127.0.0.1. Aucun secret : Postgres local accepte les connexions sans mot de passe.
+
+[local.postgres]
+image = "postgres:16"
+port = "45432:5432"
+env = ["POSTGRES_HOST_AUTH_METHOD=trust"]
+donnees = "donnees/commandes.sql"
+compte = "select count(*) from commandes"
+
+[local.redis]
+image = "redis:7-alpine"
+port = "46379:6379"
+donnees = "donnees/paniers.redis"
+
+[local.mail]
+image = "axllent/mailpit:latest"
+port = ["48025:8025", "41025:1025"]

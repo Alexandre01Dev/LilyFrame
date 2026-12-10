@@ -5,6 +5,7 @@
 /// l'assistant de design. La page montrée est Commandes de boutique-demo.
 include std.dom;
 include std.ui;
+include std.math as mt;
 include "design.moss" as d;
 include gen.strings as t;
 import gen.model.{open, Bibliotheque};
@@ -12,6 +13,8 @@ import catalogue.{Skill};
 import skills.{visibles, famillesDe, nomSkill, nomFamille, appliquesDe, estApplique, skillDe};
 import bibliotheque.{appliquesPage, basculerSkill, montrerCote};
 import icones.{trait};
+import executer.{executionEnCours, executionEnPause, etatExecution, lieuPause, lanceurPresent, lancerDepuisDesign,
+    arreterExecution, relancerExecution, pauseOuContinuer, pasSuivant, outilsBas};
 
 store {
     /// Le format du canevas : "bureau", "tablette" ou "mobile".
@@ -45,6 +48,19 @@ store {
     /// La taille de la planche (mesurée à l'arrivée et quand la fenêtre change) : le cadre Bureau la remplit.
     largeur: Int = 1088
     hauteur: Int = 760
+    /// Exécuter dans le canevas : l'app tourne dans le cadre `cadreLance` ("bureau", "tablette", "mobile"), les
+    /// autres s'atténuent ; Échap ou Arrêter rend l'édition, sélection gardée.
+    lance: Bool = false
+    cadreLance: String = ""
+    /// Le panneau d'outils du bas (replié par défaut) et le menu « ▶ Lancer » ouvert au-dessus d'un cadre.
+    dockOuvert: Bool = false
+    menuLancer: String = ""
+    /// Les calques masqués (l'œil) et verrouillés (le cadenas) : un calque masqué disparaît du cadre, un calque
+    /// verrouillé ne se choisit plus sur le canevas.
+    masques: List<String> = []
+    verrous: List<String> = []
+    /// L'outil de la barre flottante : "v" (déplacer, choisir) ou "h" (main : glisser déplace la planche).
+    outil: String = "v"
 }
 
 // ---- La planche, façon Figma : déplacement et zoom hors du store (rien n'est reconstruit pendant un geste). ----
@@ -57,6 +73,26 @@ var glisse: Bool = false;
 var dernierX: Float = 0.0;
 var dernierY: Float = 0.0;
 var branche: Bool = false;
+
+// Les cadres déplacés à la main : leur décalage en monde, par cadre.
+var bureauDX: Int = 0;
+var bureauDY: Int = 0;
+var tabletteDX: Int = 0;
+var tabletteDY: Int = 0;
+var mobileDX: Int = 0;
+var mobileDY: Int = 0;
+/// Le cadre qu'on glisse ("" aucun), d'où il part (monde) et où le pointeur a commencé (écran).
+var glisseCadre: String = "";
+var cadreX0: Int = 0;
+var cadreY0: Int = 0;
+var pointeurX0: Float = 0.0;
+var pointeurY0: Float = 0.0;
+/// La barre d'outils flottante : son décalage depuis sa place (en bas au centre), et si on la glisse.
+var barreDX: Float = 0.0;
+var barreDY: Float = 0.0;
+var glisseBarre: Bool = false;
+/// Le magnétisme : à moins de 6 px d'écran d'un bord d'un autre cadre, le cadre s'y colle.
+const AIMANT: Float = 6.0;
 
 const Z_MIN: Float = 0.05;
 const Z_MAX: Float = 8.0;
@@ -71,18 +107,169 @@ fun planche(): Element? {
 fun bureauL(): Int { return max(320, largeur() - 32); }
 fun bureauH(): Int { return max(320, hauteur() - 62); }
 
-/// Les cadres visibles, en monde : [x, y, largeur, hauteur] l'un après l'autre.
+/// Les cadres visibles, en monde : [x, y, largeur, hauteur] l'un après l'autre (décalages compris), dans l'ordre
+/// de cadresIds().
 fun cadresVisibles(): List<Int> {
     if (duo()) {
-        return [0, 0, bureauL(), bureauH(), bureauL() + ECART, 0, 390, 844];
+        return [dx("bureau"), dy("bureau"), bureauL(), bureauH(), bureauL() + ECART + dx("mobile"), dy("mobile"), 390, 844];
     }
     if (format() == "mobile") {
-        return [0, 0, 390, 844];
+        return [dx("mobile"), dy("mobile"), 390, 844];
     }
     if (format() == "tablette") {
-        return [0, 0, 834, 1112];
+        return [dx("tablette"), dy("tablette"), 834, 1112];
     }
-    return [0, 0, bureauL(), bureauH()];
+    return [dx("bureau"), dy("bureau"), bureauL(), bureauH()];
+}
+
+fun cadresIds(): List<String> {
+    if (duo()) {
+        return ["bureau", "mobile"];
+    }
+    return [format()];
+}
+
+fun dx(fid: String): Int {
+    if (fid == "mobile") { return mobileDX; }
+    if (fid == "tablette") { return tabletteDX; }
+    return bureauDX;
+}
+
+fun dy(fid: String): Int {
+    if (fid == "mobile") { return mobileDY; }
+    if (fid == "tablette") { return tabletteDY; }
+    return bureauDY;
+}
+
+fun poserDecalage(fid: String, x: Int, y: Int) {
+    if (fid == "mobile") {
+        mobileDX = x;
+        mobileDY = y;
+    } else if (fid == "tablette") {
+        tabletteDX = x;
+        tabletteDY = y;
+    } else {
+        bureauDX = x;
+        bureauDY = y;
+    }
+}
+
+/// Saisir un cadre par son étiquette (outil Déplacer, hors exécution).
+fun saisirCadre(fid: String, e: Event) {
+    if (lance() || outil() != "v" || e.button != 0) {
+        return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    glisseCadre = fid;
+    cadreX0 = dx(fid);
+    cadreY0 = dy(fid);
+    pointeurX0 = e.clientX * 1.0;
+    pointeurY0 = e.clientY * 1.0;
+}
+
+/// Pendant le geste : le cadre suit le pointeur, et se colle aux bords et aux milieux des autres cadres (repères).
+fun glisserCadre(e: Event) {
+    List<Int> c = cadresVisibles();
+    List<String> ids = cadresIds();
+    Int moi = 0;
+    Int k = 0;
+    for (id in ids) {
+        if (id == glisseCadre) {
+            moi = k;
+        }
+        k = k + 1;
+    }
+    Int baseX = c[moi * 4] - dx(glisseCadre);
+    Int baseY = c[moi * 4 + 1] - dy(glisseCadre);
+    Int l = c[moi * 4 + 2];
+    Int h = c[moi * 4 + 3];
+    Float wx = (e.clientX - pointeurX0) / zoom;
+    Float wy = (e.clientY - pointeurY0) / zoom;
+    Int nx = baseX + cadreX0 + Int(mt.round(wx));
+    Int ny = baseY + cadreY0 + Int(mt.round(wy));
+    Float seuil = AIMANT / zoom;
+    Int guideX = -100000;
+    Int guideY = -100000;
+    Float meilleurX = seuil;
+    Float meilleurY = seuil;
+    Int i = 0;
+    while (i < c.length) {
+        if (i / 4 != moi) {
+            List<Int> bordsX = [c[i], c[i] + c[i + 2] / 2, c[i] + c[i + 2]];
+            List<Int> bordsY = [c[i + 1], c[i + 1] + c[i + 3] / 2, c[i + 1] + c[i + 3]];
+            for (bx in bordsX) {
+                for (m in [0, l / 2, l]) {
+                    Float ecart = mt.abs((nx + m - bx) * 1.0);
+                    if (ecart <= meilleurX) {
+                        meilleurX = ecart;
+                        nx = bx - m;
+                        guideX = bx;
+                    }
+                }
+            }
+            for (by in bordsY) {
+                for (m in [0, h / 2, h]) {
+                    Float ecart = mt.abs((ny + m - by) * 1.0);
+                    if (ecart <= meilleurY) {
+                        meilleurY = ecart;
+                        ny = by - m;
+                        guideY = by;
+                    }
+                }
+            }
+        }
+        i = i + 4;
+    }
+    poserDecalage(glisseCadre, nx - baseX, ny - baseY);
+    Element? el = document.getElementById("cadre-" + glisseCadre);
+    if (el != null) {
+        Element cadreEl = el;
+        cadreEl.style.setProperty("left", str(nx) + "px");
+        cadreEl.style.setProperty("top", str(ny) + "px");
+    }
+    repere("guide-v", guideX > -100000, "left", guideX);
+    repere("guide-h", guideY > -100000, "top", guideY);
+}
+
+/// Un repère du magnétisme : une ligne d'un pixel d'écran, posée en monde.
+fun repere(id: String, montre: Bool, cote: String, valeur: Int) {
+    Element? g = document.getElementById(id);
+    if (g == null) {
+        return;
+    }
+    Element ligne = g;
+    if (!montre) {
+        ligne.style.setProperty("display", "none");
+        return;
+    }
+    Float epais = 1.0 / zoom;
+    ligne.style.setProperty("display", "block");
+    ligne.style.setProperty(cote, str(valeur) + "px");
+    ligne.style.setProperty(if (cote == "left") "width" else "height", epais.toFixed(4) + "px");
+}
+
+fun lacherCadre() {
+    glisseCadre = "";
+    repere("guide-v", false, "left", 0);
+    repere("guide-h", false, "top", 0);
+}
+
+/// La barre d'outils flottante : saisie par sa poignée, elle suit le pointeur.
+fun saisirBarre(e: Event) {
+    e.preventDefault();
+    e.stopPropagation();
+    glisseBarre = true;
+    dernierX = e.clientX * 1.0;
+    dernierY = e.clientY * 1.0;
+}
+
+fun poserBarre() {
+    Element? b = document.getElementById("outils-dessin");
+    if (b != null) {
+        Element barre = b;
+        barre.style.setProperty("transform", "translate(calc(-50% + " + barreDX.toFixed(1) + "px), " + barreDY.toFixed(1) + "px)");
+    }
 }
 
 /// Pose la transformation du monde, la grille de points et l'étiquette des cadres (taille constante), puis la valeur du HUD.
@@ -225,7 +412,7 @@ fun curseur() {
         return;
     }
     Element pl = b;
-    pl.className = className(d.board(grab: espace && !glisse, panning: glisse));
+    pl.className = className(d.board(grab: (espace || outil() == "h") && !glisse, panning: glisse));
     Element? m = document.getElementById("monde");
     if (m != null) {
         Element mo = m;
@@ -241,7 +428,7 @@ fun appui(e: Event) {
         Element cible = c;
         fond = cible.id == "planche" || cible.id == "monde";
     }
-    if (!(espace || e.button == 1 || (fond && e.button == 0))) {
+    if (!(espace || e.button == 1 || (fond && e.button == 0) || (outil() == "h" && e.button == 0))) {
         return;
     }
     e.preventDefault();
@@ -252,6 +439,18 @@ fun appui(e: Event) {
 }
 
 fun bouge(e: Event) {
+    if (glisseCadre != "") {
+        glisserCadre(e);
+        return;
+    }
+    if (glisseBarre) {
+        barreDX = barreDX + e.clientX - dernierX;
+        barreDY = barreDY + e.clientY - dernierY;
+        dernierX = e.clientX * 1.0;
+        dernierY = e.clientY * 1.0;
+        poserBarre();
+        return;
+    }
     if (!glisse) {
         return;
     }
@@ -263,6 +462,10 @@ fun bouge(e: Event) {
 }
 
 fun lache(e: Event) {
+    if (glisseCadre != "") {
+        lacherCadre();
+    }
+    glisseBarre = false;
     if (!glisse) {
         return;
     }
@@ -285,6 +488,9 @@ fun touche(e: Event) {
     if (planche() == null || saisie()) {
         return;
     }
+    if (toucheExecution(e)) {
+        return;
+    }
     if (e.key == " " || e.code == "Space") {
         e.preventDefault();
         if (!espace) {
@@ -294,6 +500,10 @@ fun touche(e: Event) {
         return;
     }
     Bool cmd = e.ctrlKey || e.metaKey;
+    if (!cmd && !e.altKey && !lance() && (e.key == "v" || e.key == "V" || e.key == "h" || e.key == "H")) {
+        choisirOutil(if (e.key == "v" || e.key == "V") "v" else "h");
+        return;
+    }
     if (cmd && (e.code == "Digit0" || e.code == "Numpad0")) {
         e.preventDefault();
         zoomCent();
@@ -313,6 +523,79 @@ fun touche(e: Event) {
         e.preventDefault();
         ajuster(true);
     }
+}
+
+/// F5 lance le cadre choisi sur le canevas (en pause : continue), Maj+F5 en plein écran, F10 un pas, Échap arrête
+/// et rend l'édition.
+fun toucheExecution(e: Event): Bool {
+    if (e.key == "F5") {
+        e.preventDefault();
+        if (executionEnPause()) {
+            pauseOuContinuer();
+        } else if (e.shiftKey) {
+            lancerPleinEcran();
+        } else if (!lance()) {
+            lancerSurCanevas(cadreChoisi());
+        }
+        return true;
+    }
+    if (e.key == "F10" && executionEnPause()) {
+        e.preventDefault();
+        pasSuivant();
+        return true;
+    }
+    if (e.key == "Escape" && (lance() || menuLancer() != "")) {
+        e.preventDefault();
+        if (menuLancer() != "") {
+            setMenuLancer("");
+        } else {
+            arreterCanevas();
+        }
+        return true;
+    }
+    return false;
+}
+
+/// Le cadre que F5 lance : celui du format choisi (Bureau quand Bureau et Mobile sont côte à côte).
+fun cadreChoisi(): String {
+    return if (duo()) "bureau" else format();
+}
+
+var pleinEcran: fun(): Void = fun() { };
+var versCablageFn: fun(): Void = fun() { };
+
+fun lancerSurCanevas(fid: String) {
+    setMenuLancer("");
+    setCadreLance(fid);
+    setLance(true);
+    lancerDepuisDesign();
+}
+
+fun lancerPleinEcran() {
+    setMenuLancer("");
+    lancerDepuisDesign();
+    pleinEcran();
+}
+
+/// Un clic sur la planche ferme les menus ouverts (UX/UI, Lancer).
+fun fermerMenus() {
+    if (menu() != "") {
+        setMenu("");
+    }
+    if (menuLancer() != "") {
+        setMenuLancer("");
+    }
+}
+
+fun arreterCanevas() {
+    arreterExecution();
+    setLance(false);
+    setCadreLance("");
+}
+
+fun choisirOutil(o: String) {
+    setOutil(o);
+    setTimeout(fun() { curseur(); }, 0);
 }
 
 fun relache(e: Event) {
@@ -421,10 +704,84 @@ fun lignePage(id: String, nom: String, chemin: String, ico: String, rang: Int): 
 
 fun ligneCalque(id: String, nom: String, ico: String, profondeur: Int, rang: Int): Node {
     Bool la = calque() == id;
-    return <button type="button" class={d.row(sel: la, deep: profondeur > 0, enter: entre())} style={delai(rang)} id={"calque-" + id}
-        onClick={fun(e: Event) { setCalque(id); }}>
-        <span class={d.rowIcon}>{icone(ico)}</span>{nom}
-    </button>;
+    Bool cache = masque(id);
+    Bool fige = verrou(id);
+    return <div class={d.layer(sel: la, deep: profondeur > 0, enter: entre(), hid: cache)} style={delai(rang)}>
+        <button type="button" class={d.layerPick} id={"calque-" + id} aria-pressed={if (la) "true" else "false"}
+            onClick={fun(e: Event) { setCalque(id); }}>
+            <span class={d.rowIcon}>{icone(ico)}</span><span class={d.layerName}>{nom}</span>
+        </button>
+        <button type="button" class={d.layerTog(actif: fige)} id={"verrou-" + id} aria-pressed={if (fige) "true" else "false"}
+            aria-label={(if (fige) dt("unlock") else dt("lock")) + " " + nom} title={if (fige) dt("unlock") else dt("lock")}
+            onClick={fun(e: Event) { setVerrous(basculer(verrous(), id)); }}>{iconeChip(if (fige) "cadenas" else "cadenas-ouvert")}</button>
+        <button type="button" class={d.layerTog(actif: cache)} id={"oeil-" + id} aria-pressed={if (cache) "true" else "false"}
+            aria-label={(if (cache) dt("show") else dt("hide")) + " " + nom} title={if (cache) dt("show") else dt("hide")}
+            onClick={fun(e: Event) { setMasques(basculer(masques(), id)); }}>{iconeChip(if (cache) "oeil-barre" else "apercu")}</button>
+    </div>;
+}
+
+/// La liste avec ou sans `id`.
+fun basculer(liste: List<String>, id: String): List<String> {
+    List<String> v = [];
+    Bool avait = false;
+    for (x in liste) {
+        if (x == id) {
+            avait = true;
+        } else {
+            v.add(x);
+        }
+    }
+    if (!avait) {
+        v.add(id);
+    }
+    return v;
+}
+
+fun masque(id: String): Bool {
+    for (x in masques()) {
+        if (x == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fun verrou(id: String): Bool {
+    for (x in verrous()) {
+        if (x == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Choisir un calque depuis le canevas : seulement s'il n'est pas verrouillé et que l'outil est Déplacer.
+fun choisirCalque(id: String) {
+    if (!verrou(id) && outil() == "v" && !lance()) {
+        setCalque(id);
+    }
+}
+
+/// Une zone du cadre qui est un calque : contour au survol, sélection avec ses huit poignées, rien si masquée.
+fun zone(id: String, dedans: Node): Node {
+    if (masque(id)) {
+        return <span class={d.gone} data-calque={id}></span>;
+    }
+    Bool la = calque() == id && !lance();
+    return <div class={d.zone(sel: la, locked: verrou(id))} data-calque={id} id={"zone-" + id}
+        onClick={fun(e: Event) { e.stopPropagation(); choisirCalque(id); }}>
+        {dedans}
+        {if (la) poignees() else <span class={d.gone}></span>}
+    </div>;
+}
+
+/// Les huit poignées de la sélection, façon Figma.
+fun poignees(): Node {
+    return <span class={d.handles} aria-hidden="true" id="poignees">
+        <i class={d.handle(nw: true)}></i><i class={d.handle(n: true)}></i><i class={d.handle(ne: true)}></i>
+        <i class={d.handle(e: true)}></i><i class={d.handle(se: true)}></i><i class={d.handle(s: true)}></i>
+        <i class={d.handle(sw: true)}></i><i class={d.handle(w: true)}></i>
+    </span>;
 }
 
 fun jauge(nom: String, fait: Int, tout: Int, part: Int): Node {
@@ -602,15 +959,48 @@ fun barre(): Node {
             {formatBtn("tablette", dt("tablet"))}
             {formatBtn("mobile", dt("mobile"))}
         </div>
+        {barreExecution()}
         <div class={d.grow}></div>
-        {pastilles()}
-        {boutonCote("ux")}
-        {boutonCote("ui")}
-        <span class={d.sep}></span>
+        {outilsEdition()}
         <button type="button" class={className(d.b(kind: BKind.q, sm: true, square: true)) + " " + className(d.duo(sel: duo()))} id="format-duo" title={dt("duoHint")}
             aria-label={dt("duoHint")} aria-pressed={if (duo()) "true" else "false"}
             onClick={fun(e: Event) { setDuo(!duo()); setTour(tour() + 1); reajuster(); }}>{icone("mobile")}</button>
         {menuSkills()}
+    </div>;
+}
+
+/// Les skills UX et UI : pendant l'exécution on teste, on ne dessine pas ; la barre laisse la place à l'exécution.
+fun outilsEdition(): List<Node> {
+    List<Node> v = [];
+    if (lance()) {
+        return v;
+    }
+    for (n in pastilles()) {
+        v.add(n);
+    }
+    v.add(boutonCote("ux"));
+    v.add(boutonCote("ui"));
+    v.add(<span class={d.sep}></span>);
+    return v;
+}
+
+/// Lancer (F5) quand rien ne tourne ; pendant l'exécution : Arrêter (Échap), Pause/Continuer, Relancer en gardant
+/// l'état, l'état, Plein écran.
+fun barreExecution(): Node {
+    if (!lance()) {
+        return <button type="button" class={d.b(kind: BKind.q, sm: true, square: true)} id="design-lancer" title={dt("runCanvas") + " (F5)"}
+            aria-label={dt("runCanvas") + " (F5)"} onClick={fun(e: Event) { lancerSurCanevas(cadreChoisi()); }}>{iconeBtn("lecture")}</button>;
+    }
+    Bool p = executionEnPause();
+    return <div class={d.runBar} role="toolbar" aria-label={dt("runBar")}>
+        <button type="button" class={d.b(kind: BKind.s, sm: true)} id="design-arreter" title={dt("stop") + " (Échap)"} onClick={fun(e: Event) { arreterCanevas(); }}>{iconeBtn("stop")}{dt("stop")}</button>
+        <button type="button" class={d.b(kind: BKind.q, sm: true, square: true)} id="design-pause" title={if (p) dt("cont") + " (F5)" else dt("pause")}
+            aria-label={if (p) dt("cont") else dt("pause")} onClick={fun(e: Event) { pauseOuContinuer(); }}>{iconeBtn(if (p) "lecture" else "bogue")}</button>
+        <button type="button" class={d.b(kind: BKind.q, sm: true, square: true)} id="design-relancer" title={dt("restartKeep")}
+            aria-label={dt("restartKeep")} onClick={fun(e: Event) { relancerExecution(); }}>{iconeBtn("relancer")}</button>
+        <span class={d.runState(pause: p)} id="design-etat"><i class={d.runDot}></i>{etatExecution()}</span>
+        <button type="button" class={d.b(kind: BKind.q, sm: true, square: true)} id="design-plein-ecran" title={dt("fullScreen") + " (Maj F5)"}
+            aria-label={dt("fullScreen")} onClick={fun(e: Event) { pleinEcran(); }}>{iconeBtn("ecran")}</button>
     </div>;
 }
 
@@ -623,7 +1013,7 @@ fun kpi(nom: String, valeur: String, rang: Int): Node {
 fun boutonExporter(): Node {
     Bool la = calque() == "bouton-exporter";
     return <div class={d.exportWrap(sel: la)}>
-        <button type="button" class={d.exportBtn} id="apercu-exporter" onClick={fun(e: Event) { setCalque("bouton-exporter"); }}>
+        <button type="button" class={d.exportBtn} id="apercu-exporter">
             {icone("telecharger")}{libelle()}
         </button>
         {if (la) <span class={d.specTag}>e-export-button</span> else <span></span>}
@@ -634,7 +1024,7 @@ fun boutonExporter(): Node {
 fun ligneTableau(c: Commande, i: Int, n: Int): Node {
     Bool la = ligne() == i;
     return <button type="button" class={d.tr(sel: la, last: i == n - 1, enter: entre())} style={delai(i + 4)}
-        onClick={fun(e: Event) { setLigne(i); setCalque("tableau"); }}>
+        onClick={fun(e: Event) { setLigne(i); }}>
         <span class={d.tdName}>{c.client}</span>
         <span>{statut(c.statut)}</span>
         <span class={d.tdTotal}>{c.total}</span>
@@ -675,28 +1065,30 @@ fun pageBureau(): Node {
         i = i + 1;
     }
     return <div class={d.pageFill}>
-        <div class={d.pageHead}>
+        {zone("barre", <div class={d.pageHead}>
             <div class={d.headRow}>
                 <span class={d.pageTitle}>{dt("pageOrders")}</span>
                 <span class={d.week}>{icone("calendrier")}{dt("thisWeek")}</span>
             </div>
-            <div class={d.kpis}>
+            {zone("indicateurs", <div class={d.kpis}>
                 {kpi(dt("kpiNew"), "38", 0)}
                 {kpi(dt("kpiToShip"), "12", 1)}
                 {kpi(dt("kpiReturns"), "3", 2)}
                 {kpi(dt("kpiRevenue"), "2 940 €", 3)}
-            </div>
-        </div>
+            </div>)}
+        </div>)}
         <div class={d.split}>
-            <div class={d.listCol}>
+            {zone("tige", <div class={d.listCol}>
                 <div class={d.tools}>
                     <div class={d.fakeSearch}>{icone("loupe")}{dt("search")}</div>
-                    {boutonExporter()}
+                    {zone("bouton-exporter", boutonExporter())}
                 </div>
-                <div class={d.th}><span>{dt("client")}</span><span>{dt("status")}</span><span class={d.tdTotal}>Total</span></div>
-                {rangs}
-            </div>
-            {detail()}
+                {zone("tableau", <div class={d.listCol}>
+                    <div class={d.th}><span>{dt("client")}</span><span>{dt("status")}</span><span class={d.tdTotal}>Total</span></div>
+                    {rangs}
+                </div>)}
+            </div>)}
+            {zone("detail", detail())}
         </div>
     </div>;
 }
@@ -748,16 +1140,77 @@ fun navigateur(large: Bool): Node {
 }
 
 /// Un cadre d'appareil posé dans le monde, son étiquette façon Figma au-dessus.
-fun cadre(nom: String, x: Int, y: Int, l: Int, h: Int, dedans: Node): Node {
-    Map<String, String> place = {"left": str(x) + "px", "top": str(y) + "px", "width": str(l) + "px", "height": str(h) + "px"};
-    return <div class={d.frame} style={place}>
-        <span class={d.frameTitle} data-titre="1">{nom + " · " + str(l) + " × " + str(h)}</span>
-        {dedans}
+fun cadre(fid: String, nom: String, x: Int, y: Int, l: Int, h: Int, dedans: Node): Node {
+    Map<String, String> place = {"left": str(x + dx(fid)) + "px", "top": str(y + dy(fid)) + "px", "width": str(l) + "px", "height": str(h) + "px"};
+    Bool tourne = lance() && cadreLance() == fid;
+    Bool eteint = lance() && cadreLance() != fid;
+    return <div class={d.frame(run: tourne, dim: eteint)} style={place} id={"cadre-" + fid} data-lance={if (tourne) "oui" else "non"}>
+        <span class={d.frameTitle} data-titre="1" style={echelleTitre()}>
+            <span class={d.frameGrab} id={"etiquette-" + fid} title={dt("dragFrame")}
+                onPointerDown={fun(e: Event) { saisirCadre(fid, e); }}>{nom + " · " + str(l) + " × " + str(h)}</span>
+            {apresEtiquette(fid, tourne)}
+        </span>
+        {if (tourne) ecranLance() else dedans}
     </div>;
 }
 
+/// À droite de l'étiquette : l'état du cadre lancé, rien sur les autres pendant l'exécution, sinon « ▶ Lancer ».
+fun apresEtiquette(fid: String, tourne: Bool): Node {
+    if (tourne) {
+        return <span class={d.runPill(pause: executionEnPause())} id="cadre-etat"><i class={d.runDot}></i>{etatExecution()}</span>;
+    }
+    if (lance()) {
+        return <span></span>;
+    }
+    return boutonLancer(fid);
+}
+
+/// L'étiquette d'un cadre garde 12 px quel que soit le zoom : posée au rendu (appliquer() la suit pendant les gestes),
+/// sinon un nouveau rendu la remettait à l'échelle du monde.
+fun echelleTitre(): Map<String, String> {
+    Float inverse = 1.0 / zoom;
+    return {"transform": "scale(" + inverse.toFixed(4) + ")"};
+}
+
+/// « ▶ Lancer » au-dessus d'un cadre, et son menu : sur le canevas (F5) ou en plein écran (Maj+F5).
+fun boutonLancer(fid: String): Node {
+    Bool ouvert = menuLancer() == fid;
+    return <span class={d.runWrap}>
+        <button type="button" class={d.runBtn(sel: ouvert)} id={"lancer-" + fid} aria-expanded={if (ouvert) "true" else "false"}
+            onClick={fun(e: Event) { e.stopPropagation(); setMenuLancer(if (ouvert) "" else fid); }}>{iconeChip("lecture")}{dt("run")}</button>
+        {if (ouvert)
+            <span class={d.runMenu} role="menu" id="menu-lancer">
+                <button type="button" class={d.runItem} role="menuitem" id="lancer-canevas" onClick={fun(e: Event) { e.stopPropagation(); lancerSurCanevas(fid); }}>
+                    {iconeChip("lecture")}<span class={d.grow}>{dt("runCanvas")}</span><span class={d.kbd}>F5</span></button>
+                <button type="button" class={d.runItem} role="menuitem" id="lancer-plein" onClick={fun(e: Event) { e.stopPropagation(); lancerPleinEcran(); }}>
+                    {iconeChip("ecran")}<span class={d.grow}>{dt("runFull")}</span><span class={d.kbd}>Maj F5</span></button>
+            </span>
+        else <span></span>}
+    </span>;
+}
+
+/// Le cadre lancé : l'emplacement que l'iframe de l'app recouvre (executer.monterApp), un voile en pause, ou l'état
+/// du lancement tant que l'app n'est pas servie.
+fun ecranLance(): Node {
+    return <div class={d.appSlot}>
+        {contenuLance()}
+        {if (executionEnPause()) <div class={d.pauseVeil} id="voile-pause"><span class={d.pauseTag}>{iconeChip("bogue")}{dt("paused") + " · " + lieuPause()}</span></div> else <span></span>}
+    </div>;
+}
+
+fun contenuLance(): Node {
+    if (!lanceurPresent()) {
+        return <div class={d.appWait}><b>{dt("runNoRunner")}</b><span class={d.mono}>node studio/tools/lily-run.mjs</span></div>;
+    }
+    if (executionEnCours()) {
+        return <div class={d.appHost} id="app-hote"></div>;
+    }
+    return <div class={d.appWait}><b>{dt("runStopped")}</b>
+        <button type="button" class={d.b(kind: BKind.p, sm: true)} id="cadre-relancer" onClick={fun(e: Event) { lancerDepuisDesign(); }}>{iconeBtn("lecture")}{dt("runAgain")}</button></div>;
+}
+
 fun cadreMobile(x: Int): Node {
-    return cadre(dt("mobile"), x, 0, 390, 844, <div class={d.phoneBig} id="apercu-mobile"><div class={d.phone}>{pageMobile()}</div></div>);
+    return cadre("mobile", dt("mobile"), x, 0, 390, 844, <div class={d.phoneBig} id="apercu-mobile"><div class={d.phone}>{pageMobile()}</div></div>);
 }
 
 fun apercu(): Node {
@@ -766,7 +1219,7 @@ fun apercu(): Node {
     Bool vient = tour() > 0;
     if (duo()) {
         return <div class={d.stage(alt: pair, duo: true, enter: vient)}>
-            {cadre(dt("desktop"), 0, 0, bureauL(), bureauH(), navigateur(true))}
+            {cadre("bureau", dt("desktop"), 0, 0, bureauL(), bureauH(), navigateur(true))}
             {cadreMobile(bureauL() + ECART)}
         </div>;
     }
@@ -774,9 +1227,33 @@ fun apercu(): Node {
         return <div class={d.stage(alt: pair, enter: vient)}>{cadreMobile(0)}</div>;
     }
     if (format() == "tablette") {
-        return <div class={d.stage(alt: pair, enter: vient)}>{cadre(dt("tablet"), 0, 0, 834, 1112, navigateur(false))}</div>;
+        return <div class={d.stage(alt: pair, enter: vient)}>{cadre("tablette", dt("tablet"), 0, 0, 834, 1112, navigateur(false))}</div>;
     }
-    return <div class={d.stage(alt: pair, enter: vient)}>{cadre(dt("desktop"), 0, 0, bureauL(), bureauH(), navigateur(true))}</div>;
+    return <div class={d.stage(alt: pair, enter: vient)}>{cadre("bureau", dt("desktop"), 0, 0, bureauL(), bureauH(), navigateur(true))}</div>;
+}
+
+/// La barre d'outils flottante, déplaçable par sa poignée : Déplacer (V) et Main (H) agissent ; Cadre, Texte,
+/// Forme et Commentaire arrivent avec le format .lilydesign, et le disent. Pendant l'exécution, tout est éteint.
+fun barreOutils(): Node {
+    Map<String, String> place = {"transform": "translate(calc(-50% + " + barreDX.toFixed(1) + "px), " + barreDY.toFixed(1) + "px)"};
+    return <div class={d.toolbar(off: lance())} id="outils-dessin" style={place} role="toolbar" aria-label={dt("tools")}
+        aria-disabled={if (lance()) "true" else "false"}>
+        <span class={d.toolGrip} id="outils-poignee" title={dt("moveTools")} onPointerDown={fun(e: Event) { saisirBarre(e); }}>{iconeChip("grip")}</span>
+        {outilBtn("v", "curseur", dt("toolMove") + " (V)", true)}
+        {outilBtn("h", "main", dt("toolHand") + " (H)", true)}
+        <span class={d.sep}></span>
+        {outilBtn("f", "cadre", dt("toolFrame") + " · " + dt("toolLater"), false)}
+        {outilBtn("r", "carre", dt("toolShape") + " · " + dt("toolLater"), false)}
+        {outilBtn("t", "texte", dt("toolText") + " · " + dt("toolLater"), false)}
+        {outilBtn("c", "bulle", dt("toolComment") + " · " + dt("toolLater"), false)}
+    </div>;
+}
+
+fun outilBtn(id: String, ico: String, titre: String, actif: Bool): Node {
+    Bool la = outil() == id;
+    return <button type="button" class={d.toolBtn(sel: la, later: !actif)} id={"outil-" + id} title={titre} aria-label={titre}
+        aria-pressed={if (la) "true" else "false"} aria-disabled={if (actif && !lance()) "false" else "true"}
+        onClick={fun(e: Event) { if (actif && !lance()) { choisirOutil(id); } }}>{icone(ico)}</button>;
 }
 
 /// Le HUD du zoom : l'aide, −, la valeur (un clic remet à 100 %), +, Ajuster.
@@ -796,23 +1273,31 @@ fun maillon(ico: String, texte: String, accent: Bool): Node {
 }
 
 /// Le canevas du Design : la barre, l'aperçu, et ce que l'élément choisi est branché.
-export fun designCanvas(versCablage: fun(): Void): Node {
-    return <div class={d.canvas} id="design">
+export fun designCanvas(versCablage: fun(): Void, versExecuter: fun(): Void): Node {
+    pleinEcran = versExecuter;
+    versCablageFn = versCablage;
+    return <div class={d.canvas} id="design" data-lance={if (lance()) "oui" else "non"}>
         {barre()}
-        <div class={d.board} id="planche" onClick={fun(e: Event) { if (menu() != "") { setMenu(""); } }}
+        <div class={d.board} id="planche" onClick={fun(e: Event) { fermerMenus(); }}
             onWheel={fun(e: Event) { molette(e); }} onPointerDown={fun(e: Event) { appui(e); }}>
-            <div class={d.world} id="monde">{apercu()}</div>
+            <div class={d.world} id="monde">{apercu()}<i class={d.guide(v: true)} id="guide-v"></i><i class={d.guide(h: true)} id="guide-h"></i></div>
+            {if (lance()) <span></span> else barreOutils()}
             {hud()}
         </div>
-        <div class={className(d.glassBar) + " " + className(d.wired)}>
+        {if (lance()) outilsBas(dockOuvert() || executionEnPause(), fun() { setDockOuvert(!dockOuvert()); }) else chaineBranchee()}
+    </div>;
+}
+
+/// Ce que l'élément choisi est branché (hors exécution).
+fun chaineBranchee(): Node {
+    return <div class={className(d.glassBar) + " " + className(d.wired)}>
             <span class={className(d.lbl) + " " + className(d.wiredLbl)}>{dt("wiredTo")}</span>
             {maillon("eclair", dt("onClick"), false)}{icone("droite")}
             {maillon("cablage", "export-commandes", true)}{icone("droite")}
             {maillon("serveur", "GET /api/orders.csv", false)}{icone("droite")}
             {maillon("base", "orders", false)}
-            <button type="button" class={d.b(kind: BKind.q, sm: true, push: true)} onClick={fun(e: Event) { versCablage(); }}>{dt("seeWiring")}{iconeBtn("droite")}</button>
-        </div>
-    </div>;
+            <button type="button" class={d.b(kind: BKind.q, sm: true, push: true)} onClick={fun(e: Event) { versCablageFn(); }}>{dt("seeWiring")}{iconeBtn("droite")}</button>
+        </div>;
 }
 
 // ---- L'inspecteur du Design. ----
