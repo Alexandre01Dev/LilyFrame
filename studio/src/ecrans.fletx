@@ -7,7 +7,8 @@ include std.dom;
 include "studio.moss" as st;
 include gen.strings as t;
 include gen.model as modele;
-import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes, Publier};
+import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes, Publier, Plugins};
+import extensions.{actifs};
 import publication.{etatPublication};
 import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, hostMessageName, moduleMessage};
 include tadpole.studio as tp;
@@ -170,7 +171,7 @@ fun ouvrirNoeud(n: CNode) {
 
 /// Le mode montré : celui choisi s'il est encore apporté par un module, sinon le premier.
 fun modeActif(): String {
-    return activeMode(plugins(), mode());
+    return activeMode(actifs(plugins()), mode());
 }
 
 /// Les éléments de démonstration que l'inspecteur propose de sélectionner.
@@ -517,7 +518,7 @@ fun ouvrirFenetre(id: String) {
     if (id == "bibliotheque") {
         open(Bibliotheque());
     } else if (id == "modules") {
-        open(Modules.Installes);
+        open(Plugins());
     } else {
         open(Parametres.Apparence);
     }
@@ -588,7 +589,7 @@ fun boutonsRail(): List<Node> {
     List<Node> modes = [];
     List<Node> out = [];
     Int index = -1;
-    for (entry in railEntries(plugins())) {
+    for (entry in railEntries(actifs(plugins()))) {
         String id = entry;
         if (moduleOf(plugins(), id) != "") {
             Bool actif = id == current;
