@@ -18,6 +18,7 @@ import cablage_essai.{essai};
 import skills.{coteOfPath};
 import bibliotheque.{poserCote, montrerCote};
 import fichiers.{repondre};
+import panneaux.{CoteCablage, CoteCode, CoteServeur, FicheSelection, fichierOuvert, fichierCourant};
 
 store {
     mode: String = ""
@@ -41,6 +42,8 @@ store {
     /// Les entrées jouent (au démarrage et au changement de mode, 450 ms) ; ensuite tout est posé, sans animation :
     /// redessiner ne rejoue rien, et un onglet en arrière-plan ne reste jamais à mi-opacité.
     anime: Bool = true
+    /// « ?debug » dans l'adresse : l'inspecteur montre aussi les éléments de démonstration et le dernier message.
+    debug: Bool = false
 }
 
 /// La remise de l'hôte : `send` et `broadcast` du modèle que lily génère, sur le hub de l'app (un module branché
@@ -87,6 +90,14 @@ export fun depuisModule(from: String, message: ModuleMessage): Bool {
     if (!receive(hote, plugins(), from, message)) {
         return false;
     }
+    String fichier = match (message) {
+        ModuleMessage.OpenFile(v) => v,
+        _ => ""
+    };
+    if (fichier != "") {
+        Int deux = fichier.indexOf(":");
+        fichierOuvert(if (deux < 0) fichier else fichier.substring(0, deux));
+    }
     PluginInfo? found = pluginById(plugins(), from);
     if (found != null) {
         PluginInfo p = found;
@@ -95,6 +106,7 @@ export fun depuisModule(from: String, message: ModuleMessage): Bool {
     setMode(hote.mode[0]);
     setSelection(hote.selection[0]);
     noteSent();
+    adresseMode(hote.mode[0]);
     return true;
 }
 
@@ -187,6 +199,12 @@ fun derivees(): List<String> {
         "acc55", "color-mix(in srgb, var(--acc) 55%, transparent)",
         "text7", "color-mix(in srgb, var(--text) 7%, transparent)",
         "text8", "color-mix(in srgb, var(--text) 8%, transparent)",
+        // Les pastilles d'état des panneaux : En cours, Fait, à configurer, et le pointillé de l'encart de dépôt.
+        "warn14", "color-mix(in srgb, var(--warn) 14%, transparent)",
+        "ok14", "color-mix(in srgb, var(--ok) 14%, transparent)",
+        "err14", "color-mix(in srgb, var(--err) 14%, transparent)",
+        "text3", "color-mix(in srgb, var(--text) 3%, transparent)",
+        "bd-dash", "1.5px dashed var(--bd2)",
         "halo-active", "0 0 22px -8px var(--acc)",
         "logo-halo", "0 10px 30px -10px var(--lime)",
         "primary-shadow", "inset 0 1px 0 rgb(255 255 255 / .35), 0 8px 24px -10px var(--acc)",
@@ -276,7 +294,28 @@ fun choisir(id: String) {
             setTimeout(fun() { setRailDe(rangMode(id)); }, 420);
         }
         noteSent();
+        adresseMode(id);
+        // Le Code ne s'ouvre jamais vide : sans fichier choisi, il montre celui de l'élément en cours.
+        if (id == "code" && fichierCourant() == "") {
+            setTimeout(fun() { ouvrirFichier("ExportButton.fletx"); }, 0);
+        }
     }
+}
+
+/// L'adresse suit le mode (« #/cablage », « #/spec ») tant qu'aucune fenêtre n'est ouverte : on peut la copier, la
+/// recharger, et elle rouvre le même écran.
+fun adresseMode(id: String) {
+    String a = modele.address();
+    if (a != "" && a != "/") {
+        return;
+    }
+    String court = id;
+    while (court.contains(".")) {
+        Int dot = court.indexOf(".");
+        court = court.substring(dot + 1, court.length - dot - 1);
+    }
+    // Après le tour en cours : lily.app réécrit l'adresse de sa fenêtre (« #/ ») quand le hub remet un message.
+    setTimeout(fun() { if (modele.address() == "" || modele.address() == "/") { history.replaceState("0", "#/" + court); } }, 0);
 }
 
 fun selectionner(id: String) {
@@ -325,6 +364,7 @@ fun cheminDe(hash: String): String {
 export fun demarrer(hash: String, search: String) {
     brancherModules();
     entrer();
+    setDebug(search.contains("debug"));
     String theme = themeOfQuery(search);
     if (theme == "") {
         palette(true);
@@ -784,8 +824,31 @@ fun modulesListe(): List<Node> {
     return out;
 }
 
+/// Un fichier choisi dans l'arbre du Code : ouvert comme si Tadpole le demandait.
+fun ouvrirFichier(chemin: String) {
+    depuisModule("tadpole", ModuleMessage.OpenFile(chemin + ":1"));
+}
+
+/// Le panneau de gauche suit le mode : le Câblage ses calques et ses briques, le Code ses fichiers, le Serveur son
+/// état ; les autres modes, et Plugins, la liste des modules.
 export fun Navigation(): Node {
-    return <div class={st.side}>
+    return <div class={st.side} id="side">{cote()}</div>;
+}
+
+/// Ce que le panneau de gauche range pour le mode montré (lu dans l'expression : il suit le mode).
+fun cote(): Node {
+    String m = modeActif();
+    if (m == "cablage") {
+        return CoteCablage();
+    }
+    if (m == "code") {
+        return CoteCode(ouvrirFichier);
+    }
+    if (m == "serveur") {
+        return CoteServeur();
+    }
+    Map<String, String> colonne = {"flex-direction": "column", "gap": "4px"};
+    return <div style={colonne}>
         <h2 class={st.sectionLabel}>{t.sideTitle()}</h2>
         <span class={st.stripe} aria-hidden="true"></span>
         <p class={st.sideCount}>{t.sideCount(plugins().length)}</p>
@@ -868,6 +931,15 @@ export fun Inspecteur(): Node {
     return <div class={st.inspector}>
         <h2 class={st.panelTitle}>{t.inspectorTitle()}</h2>
         <span class={st.stripe} aria-hidden="true"></span>
+        {FicheSelection(selection(), fun() { choisir("design"); })}
+        {if (debug()) Debug() else <span></span>}
+    </div>;
+}
+
+/// Ce que l'inspecteur montre en plus avec « ?debug » : les éléments de démonstration, le mode et le dernier message.
+fun Debug(): Node {
+    Map<String, String> colonne = {"flex-direction": "column", "gap": "14px"};
+    return <div style={colonne} id="debug">
         <div class={st.group}>
             <p class={st.groupLabel}>{t.inspectorSelection()}</p>
             <p class={st.value} id="selection">{if (selection() == "") t.inspectorNone() else selection()}</p>

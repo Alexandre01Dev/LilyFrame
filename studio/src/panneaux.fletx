@@ -1,0 +1,371 @@
+/// Les panneaux qui suivent le mode et la sélection : à gauche, ce que le mode actif range (le Câblage ses calques
+/// visibles et ses briques de spec, le Code ses fichiers, le Serveur ses connecteurs, migrations, charge et
+/// sauvegardes) ; à droite, la fiche de l'élément choisi (spec, critère, agent, code, tests, liens) ou un état vide.
+/// Les données sont celles du projet de démonstration boutique-demo, en attendant Kassina et le serveur.
+include std.dom;
+include "panneaux.moss" as p;
+include gen.strings as t;
+include tadpole.studio as tp;
+import fichiers.{origine};
+
+store {
+    /// Les calques masqués du Câblage : "spec", "front", "back", "data", "agents".
+    caches: List<String> = []
+    /// Le fichier ouvert dans le Code (sa ligne dans l'arbre est surlignée).
+    fichier: String = ""
+}
+
+// ---- Icônes au trait. ----
+
+fun trace(d: String): Node {
+    return <svg class={p.ico} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={d}/></svg>;
+}
+
+fun icone(nom: String): Node {
+    if (nom == "spec") { return trace("M6 3h9l4 4v14H6z M14 3v5h5 M9 13h7 M9 17h5"); }
+    if (nom == "front") { return trace("M4 5h16v12H4z M8 21h8 M12 17v4"); }
+    if (nom == "back") { return trace("M4 5h16v5H4z M4 14h16v5H4z M8 7.5h.01 M8 16.5h.01"); }
+    if (nom == "data") { return trace("M5 6c0-1.7 3-3 7-3s7 1.3 7 3-3 3-7 3-7-1.3-7-3z M5 6v12c0 1.7 3 3 7 3s7-1.3 7-3V6 M5 12c0 1.7 3 3 7 3s7-1.3 7-3"); }
+    if (nom == "agents") { return trace("M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"); }
+    if (nom == "oeil") { return trace("M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z"); }
+    if (nom == "oeilFerme") { return trace("M3 3l18 18 M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9 M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6 M9.9 9.9a3 3 0 0 0 4.2 4.2"); }
+    if (nom == "brique") { return trace("M3 8h18v10H3z M7 8V5h4v3 M13 8V5h4v3"); }
+    if (nom == "fichier") { return trace("M6 3h9l4 4v14H6z M14 3v5h5"); }
+    if (nom == "dossier") { return trace("M3 6h6l2 2h10v11H3z"); }
+    if (nom == "prise") { return trace("M9 3v5 M15 3v5 M7 8h10v4a5 5 0 0 1-10 0z M12 17v4"); }
+    if (nom == "migration") { return trace("M4 7h12l-3-3 M20 17H8l3 3"); }
+    if (nom == "charge") { return trace("M3 12h4l3-7 4 14 3-7h4"); }
+    if (nom == "sauvegarde") { return trace("M12 3v12 M7 10l5 5 5-5 M4 19h16"); }
+    if (nom == "agent") { return trace("M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8z M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"); }
+    if (nom == "test") { return trace("M9 3h6 M10 3v6L5 19a1.5 1.5 0 0 0 1.3 2h11.4a1.5 1.5 0 0 0 1.3-2L14 9V3"); }
+    if (nom == "coche") { return trace("M5 12.5l4.5 4.5L19 7"); }
+    if (nom == "horloge") { return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7v5l3 2"); }
+    if (nom == "fleche") { return trace("M9 6l6 6-6 6"); }
+    if (nom == "pause") { return trace("M8 5v14 M16 5v14"); }
+    if (nom == "bulle") { return trace("M4 5h16v11H9l-5 4z"); }
+    return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z");
+}
+
+fun contient(liste: List<String>, x: String): Bool {
+    for (v in liste) {
+        if (v == x) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fun sans(liste: List<String>, x: String): List<String> {
+    List<String> out = [];
+    for (v in liste) {
+        if (v != x) {
+            out.add(v);
+        }
+    }
+    return out;
+}
+
+fun titre(texte: String): Node {
+    return <div class={p.head}>
+        <h2 class={p.label}>{texte}</h2>
+        <span class={p.stripe} aria-hidden="true"></span>
+    </div>;
+}
+
+// ---- Le Câblage : calques visibles, briques de spec, l'encart de dépôt. ----
+
+/// Masque un calque du Câblage, ou le remontre : Tadpole redessine ses couloirs sans lui.
+export fun basculerCalque(id: String) {
+    List<String> next = if (contient(caches(), id)) sans(caches(), id) else ajoute(caches(), id);
+    setCaches(next);
+    tp.showLanes(next);
+}
+
+fun ajoute(liste: List<String>, x: String): List<String> {
+    List<String> out = [];
+    for (v in liste) {
+        out.add(v);
+    }
+    out.add(x);
+    return out;
+}
+
+fun calque(id: String, nom: String, n: Int, rang: Int): Node {
+    Bool cache = contient(caches(), id);
+    Map<String, String> delai = {"animation-delay": str(rang * 25) + "ms"};
+    return <div class={p.row(off: cache)} style={delai} id={"calque-" + id}>
+        <span class={p.rowIcon(layer: true)}>{icone(id)}</span>
+        <span class={p.rowName}>{nom}</span>
+        <span class={p.count}>{str(n)}</span>
+        <button type="button" class={p.eye(off: cache)} aria-pressed={if (cache) "false" else "true"}
+            aria-label={if (cache) t.sideShowLayer(nom) else t.sideHideLayer(nom)} id={"oeil-" + id}
+            onClick={fun(e: Event) { basculerCalque(id); }}>
+            {icone(if (cache) "oeilFerme" else "oeil")}
+        </button>
+    </div>;
+}
+
+fun brique(nom: String, source: String, rang: Int): Node {
+    Map<String, String> delai = {"animation-delay": str(rang * 25) + "ms"};
+    return <div class={p.row} style={delai} draggable="true" title={t.sideBrickHint()}>
+        <span class={p.rowIcon(brick: true)}>{icone("brique")}</span>
+        <span class={p.rowName}>{nom}</span>
+        <span class={p.tag}>{source}</span>
+    </div>;
+}
+
+export fun CoteCablage(): Node {
+    return <div class={p.panel}>
+        {titre(t.sideLayers())}
+        <div class={p.list}>
+            {calque("spec", t.sideLayerSpec(), 125, 0)}
+            {calque("front", t.sideLayerFront(), 18, 1)}
+            {calque("back", t.sideLayerBack(), 11, 2)}
+            {calque("data", t.sideLayerData(), 6, 3)}
+            {calque("agents", t.sideLayerAgents(), 1, 4)}
+        </div>
+        <span class={p.rule}></span>
+        {titre(t.sideBricks())}
+        <div class={p.list}>
+            {brique(t.brickPayment(), "boutique-v1", 5)}
+            {brique(t.brickAuth(), "intrain", 6)}
+            {brique(t.brickExport(), "froglet", 7)}
+        </div>
+        <div class={p.grow}></div>
+        <p class={p.drop}>{t.sideBrickDrop()}</p>
+    </div>;
+}
+
+// ---- Le Code : les fichiers du projet. ----
+
+/// Le fichier que le Code montre, pour l'arbre.
+export fun fichierOuvert(chemin: String) {
+    setFichier(chemin);
+}
+
+/// Le fichier que le Code montre ("" : aucun encore).
+export fun fichierCourant(): String {
+    return fichier();
+}
+
+fun ligneFichier(chemin: String, nom: String, profondeur: Int, ouvrir: fun(String): Void, rang: Int): Node {
+    Bool la = fichier() == chemin;
+    Map<String, String> place = {"padding-left": str(10 + profondeur * 16) + "px", "animation-delay": str(rang * 25) + "ms"};
+    return <button type="button" class={p.file(sel: la)} style={place} id={"fichier-" + nom}
+        onClick={fun(e: Event) { setFichier(chemin); ouvrir(chemin); }}>
+        <span class={p.rowIcon}>{icone("fichier")}</span>
+        <span class={p.rowName}>{nom}</span>
+    </button>;
+}
+
+fun dossier(nom: String, profondeur: Int, rang: Int): Node {
+    Map<String, String> place = {"padding-left": str(10 + profondeur * 16) + "px", "animation-delay": str(rang * 25) + "ms"};
+    return <div class={p.folder} style={place}>
+        <span class={p.rowIcon}>{icone("dossier")}</span>
+        <span class={p.rowName}>{nom}</span>
+    </div>;
+}
+
+export fun CoteCode(ouvrir: fun(String): Void): Node {
+    return <div class={p.panel}>
+        {titre(t.sideFiles())}
+        <p class={p.note}>boutique-demo · main</p>
+        <div class={p.list}>
+            {dossier("api", 0, 0)}
+            {ligneFichier("api/orders_csv.flet", "orders_csv.flet", 1, ouvrir, 1)}
+            {dossier("utils", 0, 2)}
+            {ligneFichier("utils/format_date.flet", "format_date.flet", 1, ouvrir, 3)}
+            {ligneFichier("ExportButton.fletx", "ExportButton.fletx", 0, ouvrir, 4)}
+        </div>
+        <div class={p.grow}></div>
+        <p class={p.drop}>{t.sideFilesHint()}</p>
+    </div>;
+}
+
+// ---- Le Serveur : connecteurs, migrations, charge, sauvegardes. ----
+
+fun connecteur(nom: String, etat: String, ok: Bool, rang: Int): Node {
+    Map<String, String> delai = {"animation-delay": str(rang * 25) + "ms"};
+    return <div class={p.row} style={delai}>
+        <span class={p.rowIcon(layer: true)}>{icone("prise")}</span>
+        <span class={p.rowName}>{nom}</span>
+        <span class={p.state(ok: ok)}>{etat}</span>
+    </div>;
+}
+
+fun jauge(nom: String, valeur: Int, texte: String): Node {
+    Map<String, String> largeur = {"width": str(valeur) + "%"};
+    return <div class={p.gauge}>
+        <div class={p.gaugeHead}><span>{nom}</span><span class={p.count}>{texte}</span></div>
+        <div class={p.track}><span class={p.fill} style={largeur}></span></div>
+    </div>;
+}
+
+export fun CoteServeur(): Node {
+    return <div class={p.panel}>
+        {titre(t.sideConnectors())}
+        <div class={p.list}>
+            {connecteur("PostgreSQL", t.sideConnected(), true, 0)}
+            {connecteur("Stripe", t.sideTestMode(), true, 1)}
+            {connecteur("S3 · factures", t.sideConnected(), true, 2)}
+            {connecteur("SMTP", t.sideToConfigure(), false, 3)}
+        </div>
+        <span class={p.rule}></span>
+        {titre(t.sideMigrations())}
+        <div class={p.list}>
+            <div class={p.row}><span class={p.rowIcon}>{icone("migration")}</span><span class={p.rowName}>0007_payments</span><span class={p.state(ok: false)}>{t.sidePending()}</span></div>
+            <div class={p.row}><span class={p.rowIcon}>{icone("migration")}</span><span class={p.rowName}>0006_orders_export</span><span class={p.state(ok: true)}>{t.sideApplied()}</span></div>
+        </div>
+        <span class={p.rule}></span>
+        {titre(t.sideLoad())}
+        {jauge("CPU", 34, "34 %")}
+        {jauge(t.sideMemory(), 58, "1,2 / 2 Go")}
+        {jauge(t.sideRequests(), 22, "48 req/s")}
+        <span class={p.rule}></span>
+        {titre(t.sideBackups())}
+        <div class={p.list}>
+            <div class={p.row}><span class={p.rowIcon}>{icone("sauvegarde")}</span><span class={p.rowName}>{t.sideLastBackup()}</span><span class={p.count}>03:00</span></div>
+            <div class={p.row}><span class={p.rowIcon}>{icone("horloge")}</span><span class={p.rowName}>{t.sideNextBackup()}</span><span class={p.count}>03:00</span></div>
+        </div>
+    </div>;
+}
+
+// ---- L'inspecteur : la fiche de l'élément choisi. ----
+
+/// Ce que la démonstration sait d'un élément : son titre, son id, son état ("w" en cours, "ok" fait, "p" proposé),
+/// sa sorte, et s'il a une fiche complète.
+record Fiche { titre: String, id: String, etat: String, sorte: String, complete: Bool }
+
+fun ficheDe(id: String): Fiche {
+    if (id == "e-export-button" || id == "ExportButton" || id == "export-commandes") {
+        return Fiche(titre: "Bouton d'export", id: "e-export-button", etat: "w", sorte: "spec", complete: true);
+    }
+    if (id == "e-liste-commandes" || id == "Commandes" || id == "lister-commandes" || id == "orders-read") {
+        return Fiche(titre: "Liste des commandes", id: "e-liste-commandes", etat: "ok", sorte: "spec", complete: false);
+    }
+    if (id == "b-paiement" || id == "Paiement" || id == "payer" || id == "payments") {
+        return Fiche(titre: "Paiement", id: "b-paiement", etat: "p", sorte: "brique", complete: false);
+    }
+    if (id == "orders") {
+        return Fiche(titre: "orders", id: "orders", etat: "ok", sorte: "data", complete: false);
+    }
+    return Fiche(titre: id, id: id, etat: "", sorte: "spec", complete: false);
+}
+
+fun pastille(etat: String): Node {
+    if (etat == "w") {
+        return <span class={p.pill(work: true)}>{icone("horloge")}{t.stateWorking()}</span>;
+    }
+    if (etat == "ok") {
+        return <span class={p.pill(done: true)}>{icone("coche")}{t.stateDone()}</span>;
+    }
+    if (etat == "p") {
+        return <span class={p.pill(proposed: true)}>{icone("brique")}{t.stateProposed()}</span>;
+    }
+    return <span></span>;
+}
+
+fun extrait(): List<Node> {
+    String tout = origine("api/orders_csv.flet");
+    List<Node> out = [];
+    Int n = 0;
+    Int ligne = 1;
+    String reste = tout;
+    while (reste != "" && n < 6) {
+        Int at = reste.indexOf("\n");
+        String l = if (at < 0) reste else reste.substring(0, at);
+        reste = if (at < 0) "" else reste.substring(at + 1, reste.length - at - 1);
+        if (ligne >= 10) {
+            out.add(<div class={p.codeLine}><span class={p.codeNum}>{str(ligne)}</span><span class={p.codeText}>{l}</span></div>);
+            n = n + 1;
+        }
+        ligne = ligne + 1;
+    }
+    return out;
+}
+
+fun test(nom: String, duree: String, ok: Bool): Node {
+    return <div class={p.test}>
+        <span class={p.testIcon(ok: ok)}>{icone(if (ok) "coche" else "horloge")}</span>
+        <span class={p.rowName}>{nom}</span>
+        <span class={p.count}>{duree}</span>
+    </div>;
+}
+
+fun FicheComplete(f: Fiche, versDesign: fun(): Void): Node {
+    return <div class={p.sheet} id="fiche">
+        <div class={p.sheetHead}>
+            <span class={p.bigIcon}>{icone("spec")}</span>
+            <div class={p.sheetTitle}>
+                <h3 class={p.name}>{f.titre}</h3>
+                <span class={p.mono}>{f.id}</span>
+            </div>
+            {pastille(f.etat)}
+        </div>
+        <p class={p.text}>{t.specExportText()}</p>
+        <div class={p.card}>
+            <p class={p.cardLabel}>{t.inspectorCriterion()}</p>
+            <p class={p.text}>{t.specExportCriterion()}</p>
+        </div>
+        <div class={p.card(agent: true)}>
+            <div class={p.agentHead}>
+                <span class={p.agentDot}></span>
+                <span class={p.name}>{t.inspectorAgent()}</span>
+                <span class={p.mono}>t-export-csv</span>
+            </div>
+            <p class={p.small}>{t.inspectorAgentFiles()}</p>
+            <div class={p.chips}><span class={p.chip}>api/orders_csv.flet</span><span class={p.chip}>ExportButton.fletx</span></div>
+            <div class={p.actions}>
+                <button type="button" class={p.btn} id="agent-pause">{icone("pause")}{t.inspectorPause()}</button>
+                <button type="button" class={p.btn} id="agent-commenter">{icone("bulle")}{t.inspectorComment()}</button>
+            </div>
+        </div>
+        <div class={p.code}>
+            <p class={p.codeFile}>orders_csv.flet</p>
+            {extrait()}
+        </div>
+        <p class={p.cardLabel}>{t.inspectorTests()}</p>
+        <div class={p.list}>
+            {test(t.testFiltered(), "42 ms", true)}
+            {test(t.testHeader(), "8 ms", true)}
+            {test(t.testEmpty(), t.testRunning(), false)}
+        </div>
+        <p class={p.cardLabel}>{t.inspectorLinks()}</p>
+        <div class={p.chips}>
+            <span class={p.chip}>ExportButton.fletx</span>
+            <span class={p.chip}>GET /api/orders.csv</span>
+            <span class={p.chip}>orders</span>
+        </div>
+        <button type="button" class={p.link} id="ouvrir-design" onClick={fun(e: Event) { versDesign(); }}>
+            {t.inspectorOpenDesign()}{icone("fleche")}
+        </button>
+    </div>;
+}
+
+fun FicheCourte(f: Fiche): Node {
+    return <div class={p.sheet} id="fiche">
+        <div class={p.sheetHead}>
+            <span class={p.bigIcon}>{icone(if (f.sorte == "brique") "brique" else if (f.sorte == "data") "data" else "spec")}</span>
+            <div class={p.sheetTitle}>
+                <h3 class={p.name}>{f.titre}</h3>
+                <span class={p.mono}>{f.id}</span>
+            </div>
+            {pastille(f.etat)}
+        </div>
+        <p class={p.small}>{t.inspectorShort()}</p>
+    </div>;
+}
+
+/// La fiche de `selection` ; un état vide quand rien n'est choisi.
+export fun FicheSelection(selection: String, versDesign: fun(): Void): Node {
+    if (selection == "") {
+        return <div class={p.empty} id="fiche-vide">
+            <span class={p.emptyIcon}>{icone("spec")}</span>
+            <p class={p.name}>{t.inspectorNone()}</p>
+            <p class={p.small}>{t.inspectorNoneHint()}</p>
+        </div>;
+    }
+    Fiche f = ficheDe(selection);
+    return if (f.complete) FicheComplete(f, versDesign) else FicheCourte(f);
+}
