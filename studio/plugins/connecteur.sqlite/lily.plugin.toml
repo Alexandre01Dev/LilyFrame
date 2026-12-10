@@ -1,0 +1,15 @@
+# SQLite, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.sqlite"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "SQLite"
+role = "Base locale, idéale en dev"
+implements = "froglet.Donnees"
+icon = "logo.svg"
+category = "Données"
+source = "officiel"
+settings = ["fichier"]

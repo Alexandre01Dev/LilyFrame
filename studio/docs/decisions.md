@@ -35,6 +35,12 @@ plugins restent `runtime = "data"`.
   `start()` monte la page entière) ; `listen` sur theme, locale, select, focus ; `selection-changed` et `open-file`
   émis ; ses données sans `frogspawn serve` ou par l'hôte ; un `lily.plugin.toml`.
 
+**Suite (2026-12-10).** Les modules sont branchés : Tadpole et Kassina sont des plugins `runtime = "froglet"` ;
+le paquet tadpole est une dépendance par chemin et donne `TadpoleStudio` au Câblage et `CodeView` au Code (6ea9e86c) ;
+Kassina est branché sur une attente aux mêmes noms que son module spec (992953b5). Réserve : `project.pad` pointe vers
+`../../tadpole-1012c87/tadpole/app`, qui n'existe que sous `H:/lf-build` ; un clone frais ne résout donc pas le Studio,
+ce que le choix ci-dessus voulait justement éviter. Point ouvert.
+
 ## D2 — L'IA du Studio passe par Kassina (2026-12-10, consigne d'Alexandre relayée)
 
 **Question.** Comment le Studio appelle-t-il l'IA (IA de design, corrections des lois UX, briques) ?

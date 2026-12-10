@@ -922,6 +922,8 @@ style side extends glass {
     box-sizing: border-box
     padding: 14px 10px 12px
     gap: 4px
+    // Un mode sans colonne de gauche (le Serveur) : le panneau du centre prend sa place.
+    variant gone { display: none }
 }
 
 style stage {
@@ -949,6 +951,12 @@ style stage {
         align: stretch
         overflow: visible
     }
+    // Pas de colonne de gauche : le centre part du rail.
+    variant wide { left: 84px }
+    // Pas de colonne de droite : le centre va jusqu'au bord.
+    variant full { right: 12px }
+    // Le tiroir de 380 px à droite.
+    variant drawer { right: 404px }
 }
 
 style inspector extends glass {
@@ -963,6 +971,13 @@ style inspector extends glass {
         padding: 0
         gap: 0
         overflow: hidden
+    }
+    variant gone { display: none }
+    // Le tiroir d'un mode simple (le connecteur du Serveur) : plus large, plus d'air.
+    variant drawer {
+        width: 380px
+        padding: 22px
+        gap: 16px
     }
 }
 

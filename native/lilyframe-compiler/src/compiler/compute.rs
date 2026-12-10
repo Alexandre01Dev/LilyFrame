@@ -863,6 +863,8 @@ impl Compilation {
                 "font-kerning" => value == "none",
                 // Where the last line goes (document ABI 48, text_align's bits 8 to 11).
                 "text-align-last" => true,
+                // The underline's place, drawn by the host (bundle prop UNDERLINE_OFFSET).
+                "text-underline-offset" => super::build::underline_offset_of(c).is_some(),
                 // How words break (document ABI 41, text_flags; keep-all is normal in the core, as it breaks no CJK).
                 "overflow-wrap" => value == "break-word" || value == "anywhere",
                 "word-break" => value == "break-all" || value == "keep-all" || value == "break-word",

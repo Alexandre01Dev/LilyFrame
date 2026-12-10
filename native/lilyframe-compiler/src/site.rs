@@ -1216,6 +1216,13 @@ pub fn platform_math_font(face: &str) -> Option<std::sync::Arc<crate::math_font:
 }
 
 /// A face's ascent at a size, read from its file (what `CompileOptions::font_ascent` takes).
+/// The width of the box every glyph of a face fits in at a size (its head table's xMax - xMin), unrounded.
+pub fn font_box_width(face: &str, size: f64) -> Option<f64> {
+    let path = face_file(face)?;
+    let font = loaded_font(&path)?;
+    Some(font.box_width as f64 * size / font.units_per_em as f64)
+}
+
 pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
     let path = face_file(face)?;
     let font = loaded_font(&path)?;

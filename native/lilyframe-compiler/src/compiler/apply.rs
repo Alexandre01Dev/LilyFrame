@@ -1168,6 +1168,8 @@ impl Compilation {
             // Inherited (document ABI 48, text_align's bits 8 to 11): the keyword as written, auto not recorded; left and
             // right are resolved with the direction where it is written (`build::text_align_of`).
             "text-align-last" => text(c, property, value, &["auto"]),
+            // Inherited: how far under the baseline an underline is drawn (`build::underline_offset_of`), auto not recorded.
+            "text-underline-offset" => text(c, property, value, &["auto"]),
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break" | "hyphens"
             | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "white-space-collapse" => {
                 if property == "text-wrap" {

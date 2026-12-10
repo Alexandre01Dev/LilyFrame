@@ -1,0 +1,15 @@
+# Stripe, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.stripe"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "Stripe"
+role = "Paiement en ligne"
+implements = "froglet.Paiement"
+icon = "logo.svg"
+category = "Paiement"
+source = "officiel"
+settings = ["secret:cle", "webhook"]

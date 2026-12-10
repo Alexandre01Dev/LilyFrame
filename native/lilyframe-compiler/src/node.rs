@@ -67,6 +67,8 @@ pub struct TextStyle {
     pub shadow: Option<crate::filter::NodeFilter>,
     /// The lines' style (the decorating box's text-decoration-style): 0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy.
     pub decoration_style: u8,
+    /// How far under the baseline its underline is drawn (text-underline-offset, CSS pixels), None for auto.
+    pub underline_offset: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

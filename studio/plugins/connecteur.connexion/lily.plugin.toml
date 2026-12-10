@@ -1,0 +1,15 @@
+# Connexion Froglet, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.connexion"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "Connexion Froglet"
+role = "Comptes, mots de passe, liens magiques"
+implements = "froglet.Comptes"
+icon = "logo.svg"
+category = "Connexion"
+source = "officiel"
+settings = ["domaine"]

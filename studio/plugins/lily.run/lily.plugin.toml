@@ -1,0 +1,14 @@
+# lily.run, le mode Exécuter : lancer l'app sur une plateforme, la déboguer, la mesurer et la tester.
+[module]
+id = "lily.run"
+version = "0.1.0"
+runtime = "data"
+
+[contributes]
+modes = ["executer"]
+rail = 45
+"run.platforms" = ["web", "desktop", "ios", "android"]
+"run.tools" = ["console", "debug", "network", "elements", "perf", "tests"]
+
+[permissions]
+net = []

@@ -1804,3 +1804,124 @@ fn decoded_images_past_the_budget_are_dropped_not_the_world() {
     let want: Vec<String> = [0u8, 1, 2, 3, 4, 5, 6, 7, 0].iter().map(|k| format!("\"load 1024 {},{},7,255\"", k * 30, 255 - k * 30)).collect();
     assert_eq!(r, format!("[{}]", want.join(",")));
 }
+
+/// A 2D context's paths are filled (beginPath, arc, fill), with soft edges, by the nonzero or the even-odd rule, and a
+/// Path2D through the transform (canvas2d.rs).
+#[test]
+fn paths_are_filled_with_their_rule() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let r = w.eval(
+        "var c = document.createElement('canvas'); c.width = 40; c.height = 20; var x = c.getContext('2d');
+         var at = (px, py) => Array.from(x.getImageData(px, py, 1, 1).data).join(',');
+         x.fillStyle = 'rgb(255 0 0)'; x.beginPath(); x.arc(10, 10, 6.5, 0, Math.PI * 2); x.fill();
+         var edge = x.getImageData(16, 10, 1, 1).data[3];
+         x.beginPath(); x.rect(22, 2, 16, 16); x.rect(26, 6, 8, 8); x.fillStyle = '#0000ff'; x.fill('evenodd');
+         var hole = at(30, 10), ring = at(23, 10);
+         var p = new Path2D(); p.moveTo(0, 0); p.lineTo(4, 0); p.lineTo(4, 4); p.closePath();
+         x.translate(0, 16); x.fillStyle = '#00ff00'; x.fill(p);
+         [at(10, 10), at(1, 1), edge > 40 && edge < 215, hole, ring, at(3, 17), at(0, 19)].join('|')",
+    );
+    assert_eq!(r, "255,0,0,255|0,0,0,0|true|0,0,0,0|0,0,255,255|0,255,0,255|0,0,0,0");
+}
+
+/// createLinearGradient and createRadialGradient fill with their stops, through the transform; addColorStop checks its
+/// offset (Kassina's swirls: radial gradients from a colour at .34 to transparent).
+#[test]
+fn gradients_fill_with_their_stops() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let r = w.eval(
+        "var c = document.createElement('canvas'); c.width = 21; c.height = 21; var x = c.getContext('2d');
+         var at = (px, py) => Array.from(x.getImageData(px, py, 1, 1).data).join(',');
+         var g = x.createRadialGradient(10.5, 10.5, 0, 10.5, 10.5, 10);
+         g.addColorStop(0, 'rgb(0 0 255 / .5)'); g.addColorStop(1, 'rgb(0 0 255 / 0)');
+         x.fillStyle = g; x.fillRect(0, 0, 21, 21);
+         var r = [at(10, 10), x.getImageData(15, 10, 1, 1).data[3], at(0, 0)];
+         x.clearRect(0, 0, 21, 21);
+         var l = x.createLinearGradient(0, 0, 20, 0); l.addColorStop(0, '#000000'); l.addColorStop(1, '#ffffff');
+         x.fillStyle = l; x.fillRect(0, 0, 21, 1);
+         r.push(x.getImageData(0, 0, 1, 1).data[0], x.getImageData(10, 0, 1, 1).data[0], x.getImageData(20, 0, 1, 1).data[0]);
+         var e = (f) => { try { f(); return 'none'; } catch (err) { return err.name; } };
+         r.push(e(() => g.addColorStop(1.5, 'red')), e(() => x.createRadialGradient(0, 0, -1, 0, 0, 1)), e(() => new CanvasGradient()));
+         r.join('|')",
+    );
+    assert_eq!(r, "0,0,255,128|64|0,0,0,0|6|134|255|IndexSizeError|IndexSizeError|TypeError");
+}
+
+/// globalAlpha and globalCompositeOperation: source-over, lighter (added), copy, destination-out, multiply, screen; an
+/// alpha out of 0..1 and an unknown operator are ignored.
+#[test]
+fn fills_are_composed_by_the_operator_and_the_alpha() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let r = w.eval(
+        "var c = document.createElement('canvas'); c.width = 6; c.height = 1; var x = c.getContext('2d');
+         var at = (px) => Array.from(x.getImageData(px, 0, 1, 1).data).join(',');
+         var cell = (i, base, op, top, alpha) => {
+           x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1; x.fillStyle = base; x.fillRect(i, 0, 1, 1);
+           x.globalCompositeOperation = op; x.globalAlpha = alpha; x.fillStyle = top; x.beginPath(); x.rect(i, 0, 1, 1); x.fill();
+         };
+         cell(0, 'rgb(100 0 0)', 'source-over', 'rgb(0 0 200)', 0.5);
+         cell(1, 'rgb(100 0 0)', 'lighter', 'rgb(100 50 0)', 1);
+         cell(2, 'rgb(0 0 255)', 'destination-out', '#000000', 0.5);
+         cell(3, 'rgb(128 128 128)', 'multiply', 'rgb(128 128 128)', 1);
+         cell(4, 'rgb(128 128 128)', 'screen', 'rgb(128 128 128)', 1);
+         var r = [0, 1, 2, 3, 4].map(at);
+         x.globalAlpha = 1; x.globalCompositeOperation = 'copy'; x.fillStyle = 'rgb(0 255 0 / .5)'; x.fillRect(5, 0, 1, 1);
+         r.push(at(0), at(5));
+         x.globalAlpha = 2; x.globalCompositeOperation = 'no-such-operator';
+         r.push(x.globalAlpha, x.globalCompositeOperation);
+         r.join('|')",
+    );
+    // (copy leaves only what it filled: the cell at 0 cleared.)
+    assert_eq!(r, "50,0,100,255|200,50,0,255|0,0,255,128|64,64,64,255|192,192,192,255|0,0,0,0|0,255,0,128|1|copy");
+}
+
+/// drawImage from one canvas into another, stretched: bilinear with imageSmoothingEnabled (Kassina paints its swirls
+/// small and stretches them), the nearest pixel without; through globalAlpha and the operator.
+#[test]
+fn draw_image_is_smoothed_as_asked() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let r = w.eval(
+        "var s = document.createElement('canvas'); s.width = 2; s.height = 1; var sx = s.getContext('2d');
+         sx.fillStyle = '#000000'; sx.fillRect(0, 0, 1, 1); sx.fillStyle = '#ffffff'; sx.fillRect(1, 0, 1, 1);
+         var c = document.createElement('canvas'); c.width = 8; c.height = 2; var x = c.getContext('2d');
+         x.drawImage(s, 0, 0, 8, 1);
+         x.imageSmoothingEnabled = false; x.drawImage(s, 0, 1, 8, 1);
+         var row = (y) => Array.from({ length: 8 }, (_, i) => x.getImageData(i, y, 1, 1).data[0]);
+         var soft = row(0), hard = row(1);
+         var rising = soft.every((v, i) => i === 0 || v >= soft[i - 1]);
+         x.imageSmoothingEnabled = true; x.globalCompositeOperation = 'lighter'; x.globalAlpha = 0.5; x.drawImage(s, 0, 1, 8, 1);
+         [soft[0], soft[7], rising, soft[3] > 0 && soft[4] < 255, hard.join(','), x.getImageData(0, 1, 1, 1).data[0], x.getImageData(7, 1, 1, 1).data[0]].join('|')",
+    );
+    assert_eq!(r, "0|255|true|true|0,0,0,0,255,255,255,255|0|255");
+}
+
+/// What the dot grid of Kassina's background takes at 1080p and 4K, piece by piece, timed from Rust (the page's clock
+/// does not move in a test world). Run in release, ignored.
+#[test]
+#[ignore]
+fn dot_grid_draw_time() {
+    for (w_, h_) in [(1920, 1080), (3840, 2160)] {
+        let w = World::new();
+        w.call("__lily_load", PAGE);
+        w.call("__lily_run", "");
+        w.eval(&format!(
+            "globalThis.W = {w_}; globalThis.H = {h_}; const c = document.createElement('canvas'); c.width = W; c.height = H; globalThis.d = c.getContext('2d');"
+        ));
+        let time = |code: &str| {
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                w.eval(code);
+            }
+            t.elapsed().as_secs_f64() * 1000.0 / 5.0
+        };
+        let clear = time("d.clearRect(0, 0, W, H);");
+        let path = time("d.beginPath(); for (let y = 12; y < H; y += 24) for (let x = 12; x < W; x += 24) { d.moveTo(x + 1.5, y); d.arc(x, y, 1.5, 0, Math.PI * 2); }");
+        let fill = time("d.fillStyle = 'rgb(255 255 255 / .18)'; d.fill();");
+        let lit = time("d.globalCompositeOperation = 'lighter'; d.fillStyle = 'rgb(120 200 255 / .9)'; for (let k = 0; k < 40; k++) { d.beginPath(); d.arc(12 + 24 * k, 12, 3, 0, Math.PI * 2); d.fill(); } d.globalCompositeOperation = 'source-over';");
+        println!("{w_}x{h_}: clear {clear:.2} ms, path {path:.2} ms, fill {fill:.2} ms, 40 lit {lit:.2} ms, total {:.2} ms", clear + path + fill + lit);
+    }
+}

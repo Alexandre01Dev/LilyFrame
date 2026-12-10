@@ -19659,3 +19659,34 @@ fn cached_runs_paint_what_the_block_holds_now() {
     }
     assert_eq!(moved.glyphs, recoloured.glyphs);
 }
+
+
+#[test]
+fn a_leaf_of_white_space_alone_at_a_line_s_start_has_its_run() {
+    // A code line's indent in a span of its own (`white-space: pre`, Tadpole's underlined code lines): a run of its own
+    // covers it, so the host draws its decorations under it as Edge does.
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut indent = inline_level(text_leaf(Style::default(), font, &mut text, "    "));
+    indent.text.as_mut().unwrap().style.white_space = WhiteSpace::Pre;
+    let mut word = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+    word.text.as_mut().unwrap().style.white_space = WhiteSpace::Pre;
+    let ids = apply(&mut document, &[insert(None, block), insert(Some(0), indent), insert(Some(0), word)], &text);
+    let list = document.display_list();
+    let lines: Vec<(NodeId, f64, f64)> = list
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Text { node, line, .. } => Some((node, line.x, line.width)),
+            _ => None,
+        })
+        .collect();
+    // A space is 4 wide, a letter 8.
+    assert_eq!(lines, [(ids[1], 0.0, 16.0), (ids[2], 16.0, 16.0)]);
+}

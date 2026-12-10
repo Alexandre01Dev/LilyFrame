@@ -1,0 +1,15 @@
+# Stockage S3, un connecteur : un plugin comme les autres. Le Studio lit sa table [connector] au chargement (lily gen),
+# montre son logo et le range dans sa catégorie ; le code de l'appli ne voit que l'interface qu'il réalise.
+[module]
+id = "connecteur.s3"
+version = "1.0.0"
+runtime = "data"
+
+[connector]
+name = "Stockage S3"
+role = "Fichiers et images"
+implements = "froglet.Stockage"
+icon = "logo.svg"
+category = "Fichiers"
+source = "officiel"
+settings = ["bucket", "region", "secret:cle"]

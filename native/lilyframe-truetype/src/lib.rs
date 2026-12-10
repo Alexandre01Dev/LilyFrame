@@ -43,6 +43,9 @@ impl Measure for Edge {
 
 pub struct TrueType<M: Measure> {
     pub units_per_em: u16,
+    /// The width of the box every glyph fits in (head's xMax - xMin), in font units: Chromium's maximum character width
+    /// on Windows, which sizes a text field (`size`).
+    pub box_width: u32,
     advances: Vec<u16>,
     glyphs: CharacterMap,
     vertical: Vertical,
@@ -255,6 +258,7 @@ impl<M: Measure> TrueType<M> {
         if !(16..=16384).contains(&units_per_em) {
             return None;
         }
+        let box_width = (i16_at(head, 40).unwrap_or(0) as i32 - i16_at(head, 36).unwrap_or(0) as i32).max(0) as u32;
         let hhea = table(b"hhea")?;
         let metric_count = u16_at(hhea, 34)? as usize;
         let hmtx = table(b"hmtx")?;
@@ -287,7 +291,7 @@ impl<M: Measure> TrueType<M> {
             [0; 4]
         };
         let glyphs = character_map(table(b"cmap")?)?;
-        Some(TrueType { units_per_em, advances, glyphs, vertical, kerning, gdi, measure: PhantomData })
+        Some(TrueType { units_per_em, box_width, advances, glyphs, vertical, kerning, gdi, measure: PhantomData })
     }
 
     /// Whether the font maps `c` to a glyph (glyph 0, "missing", does not count); a glyph code point names one.
