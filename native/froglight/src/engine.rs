@@ -498,10 +498,22 @@ pub const CURRENT_EXPORT: &str = "font_fallback_runs";
 /// to be looked at): a Windows DLL's export table (PE); elsewhere the name as a NUL-terminated string in the file. False
 /// for a file that cannot be read or is no library.
 pub fn exports(path: &std::path::Path, name: &str) -> bool {
-    let Ok(bytes) = std::fs::read(path) else { return false };
-    if bytes.starts_with(b"MZ") {
-        return pe_exports(&bytes).is_some_and(|names| names.iter().any(|n| *n == name.as_bytes()));
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let mut magic = [0u8; 2];
+    if file.read_exact(&mut magic).is_ok() && &magic == b"MZ" {
+        // A DLL: its headers and its export directory read, not the whole image (Engine.dll is 16 MB, read at every
+        // start for this one name).
+        let mut read = |at: usize, len: usize| -> Option<Vec<u8>> {
+            file.seek(SeekFrom::Start(at as u64)).ok()?;
+            let mut bytes = Vec::new();
+            (&mut file).take(len as u64).read_to_end(&mut bytes).ok()?;
+            Some(bytes)
+        };
+        return pe_exports(&mut read).is_some_and(|names| names.iter().any(|n| n == name.as_bytes()));
     }
+    drop(file);
+    let Ok(bytes) = std::fs::read(path) else { return false };
     // The name as a NUL-terminated string in the file, and the same with the leading underscore a Mach-O's string
     // table gives a C symbol (`_font_fallback_runs`): without it no engine of a Mac was ever current, and FrogLight
     // refused every one of them.
@@ -509,44 +521,68 @@ pub fn exports(path: &std::path::Path, name: &str) -> bool {
     has([&[0u8][..], name.as_bytes(), &[0u8]].concat()) || has([&[0u8][..], b"_", name.as_bytes(), &[0u8]].concat())
 }
 
-/// The names a PE image (a DLL) exports; None when its headers or its export table do not hold together.
-fn pe_exports(b: &[u8]) -> Option<Vec<&[u8]>> {
-    let u16_at = |at: usize| b.get(at..at + 2).map(|s| u16::from_le_bytes([s[0], s[1]]));
-    let u32_at = |at: usize| b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
-    let pe = u32_at(0x3C)? as usize;
-    if b.get(pe..pe + 4)? != b"PE\0\0" {
+/// The names a PE image (a DLL) exports, read through `read(at, len)` (at most `len` bytes of the file from `at`, fewer
+/// at its end): its headers, then its export directory, where the names' table and the names are; a name elsewhere is
+/// read on its own. None when its headers or its export table do not hold together.
+fn pe_exports(read: &mut dyn FnMut(usize, usize) -> Option<Vec<u8>>) -> Option<Vec<Vec<u8>>> {
+    fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+        b.get(at..at.checked_add(2)?).map(|s| u16::from_le_bytes([s[0], s[1]]))
+    }
+    fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+        b.get(at..at.checked_add(4)?).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    }
+    let mut head = read(0, 4096)?;
+    let pe = u32_at(&head, 0x3C)? as usize;
+    if pe > 1 << 20 {
         return None;
     }
-    let sections = u16_at(pe + 6)? as usize;
-    let optional_size = u16_at(pe + 20)? as usize;
+    if head.len() < pe + 24 {
+        head = read(0, pe + 24)?;
+    }
+    if head.get(pe..pe + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let sections = (u16_at(&head, pe + 6)? as usize).min(96);
+    let optional_size = u16_at(&head, pe + 20)? as usize;
     let optional = pe + 24;
+    let table = optional + optional_size;
+    if head.len() < table + 40 * sections {
+        head = read(0, table + 40 * sections)?;
+    }
     // The export directory: the first data directory (96 bytes into a PE32 optional header, 112 into a PE32+ one).
-    let (count_at, directory_at) = match u16_at(optional)? {
+    let (count_at, directory_at) = match u16_at(&head, optional)? {
         0x10B => (optional + 92, optional + 96),
         0x20B => (optional + 108, optional + 112),
         _ => return None,
     };
-    if u32_at(count_at)? == 0 {
+    if u32_at(&head, count_at)? == 0 {
         return None;
     }
-    let export_rva = u32_at(directory_at)? as usize;
-    let table = optional.checked_add(optional_size)?;
+    let export_rva = u32_at(&head, directory_at)? as usize;
+    let export_size = (u32_at(&head, directory_at + 4)? as usize).clamp(40, 16 << 20);
     let offset = |rva: usize| -> Option<usize> {
-        (0..sections.min(96)).find_map(|i| {
+        (0..sections).find_map(|i| {
             let s = table + 40 * i;
-            let (size, va, raw_size, raw) = (u32_at(s + 8)? as usize, u32_at(s + 12)? as usize, u32_at(s + 16)? as usize, u32_at(s + 20)? as usize);
+            let (size, va, raw_size, raw) =
+                (u32_at(&head, s + 8)? as usize, u32_at(&head, s + 12)? as usize, u32_at(&head, s + 16)? as usize, u32_at(&head, s + 20)? as usize);
             (rva >= va && rva < va + size.max(raw_size)).then(|| raw + (rva - va))
         })
     };
-    let directory = offset(export_rva)?;
-    let count = (u32_at(directory + 24)? as usize).min(1 << 16);
-    let names = offset(u32_at(directory + 32)? as usize)?;
+    let directory = read(offset(export_rva)?, export_size)?;
+    // `len` bytes of the image at `rva` (fewer at the directory's end): from the directory when they start there.
+    let mut piece = |rva: usize, len: usize| -> Option<Vec<u8>> {
+        match rva.checked_sub(export_rva) {
+            Some(at) if at < directory.len() => Some(directory[at..(at + len).min(directory.len())].to_vec()),
+            _ => read(offset(rva)?, len),
+        }
+    };
+    let count = (u32_at(&directory, 24)? as usize).min(1 << 16);
+    let names = piece(u32_at(&directory, 32)? as usize, 4 * count)?;
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let at = offset(u32_at(names + 4 * i)? as usize)?;
-        let rest = b.get(at..)?;
-        let end = rest.iter().take(512).position(|&c| c == 0)?;
-        out.push(&rest[..end]);
+        let rest = piece(u32_at(&names, 4 * i)? as usize, 512)?;
+        let end = rest.iter().position(|&c| c == 0)?;
+        out.push(rest[..end].to_vec());
     }
     Some(out)
 }
