@@ -1,0 +1,7 @@
+log: start / state null length 1
+log: replaced /?tab=1 state home length 1
+log: pushed /parametres/facturation#plan state billing length 3
+log: popstate settings at /parametres state settings length 3
+log: opened /share state share length 3
+log: popstate settings at /parametres state settings length 3
+log: popstate home at /?tab=1 state home length 3

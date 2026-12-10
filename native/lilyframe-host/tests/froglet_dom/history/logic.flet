@@ -1,0 +1,26 @@
+// The session history: a window opened is a step pushed with its address; the browser's Back moves to the step
+// before and fires popstate on window, with the state that step was pushed with (null for the first page).
+include std.dom;
+
+fun where(): String {
+    const s = history.state;
+    return location.pathname + location.search + location.hash + " state " + (if (s == null) "null" else s) +
+        " length " + str(history.length);
+}
+
+export fun start() {
+    console.log("start " + where());
+    history.replaceState("home", "/?tab=1");
+    console.log("replaced " + where());
+    history.pushState("settings", "/parametres");
+    history.pushState("billing", "/parametres/facturation#plan");
+    console.log("pushed " + where());
+    window.addEventListener("popstate", fun(e: Event) {
+        const s = e.state;
+        console.log("popstate " + (if (s == null) "null" else s) + " at " + where());
+    });
+    document.getElementById("open").addEventListener("click", fun(e: Event) {
+        history.pushState("share", "share");
+        console.log("opened " + where());
+    });
+}

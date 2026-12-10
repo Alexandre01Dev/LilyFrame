@@ -790,6 +790,8 @@ enum Later {
     Focus(i32),
     Reveal(i32),
     Scroll(i32, i64, i64),
+    /// history.back() moved a step: popstate on the window, with that step's state.
+    PopState(Option<String>),
 }
 
 /// Two clicks on the same element within this many milliseconds make a double click.
@@ -1690,6 +1692,11 @@ impl FrogletWorld {
                     crate::scripts::host_op("scroll", &format!("[{e},{x},{y}]"));
                 }
                 Later::Reveal(e) => self.reveal(e),
+                Later::PopState(state) => {
+                    if self.dom.is_some() {
+                        self.fire(None, dom::Ev { kind: "popstate".to_string(), state, ..dom::Ev::default() }, false);
+                    }
+                }
             }
         }
     }
