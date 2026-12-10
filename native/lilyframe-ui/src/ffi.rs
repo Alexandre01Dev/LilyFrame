@@ -16,7 +16,7 @@ pub use document::{
     lf_ui_document_node_states, lf_ui_document_pointer_events, lf_ui_document_read_accessibility,
     lf_ui_document_read_boxes, lf_ui_document_read_paint, lf_ui_document_read_scene,
     lf_ui_document_read_styles, lf_ui_document_read_tree, lf_ui_document_remove_font, lf_ui_document_replace_font,
-    lf_ui_document_scroll_states, lf_ui_document_set_scroll,
+    lf_ui_document_scroll_states, lf_ui_document_set_paint_window, lf_ui_document_set_scroll,
 };
 pub use reuse::{
     UiContext, lf_ui_context_create, lf_ui_context_destroy, lf_ui_context_layout_batch,

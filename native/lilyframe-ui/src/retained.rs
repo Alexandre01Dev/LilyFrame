@@ -1565,6 +1565,12 @@ pub struct UiDocument {
     /// The painter's list of the stacking contexts it gathers (`paint::Painter::gathered`), kept between paints so that
     /// a paint allocates nothing once it has grown.
     pub(crate) paint_layers: std::cell::RefCell<Vec<paint::Gathered>>,
+    /// The band of the page painted, top and bottom in the page's space (`set_paint_window`): the in-flow boxes all
+    /// of whose in-flow content is outside it are not painted. None: everything is.
+    pub(crate) paint_window: std::cell::Cell<Option<(f64, f64)>>,
+    /// Each slot's in-flow extent, top and bottom (`paint::flow_extents`), for the scene and document revisions it
+    /// was found at.
+    pub(crate) flow_extents: std::cell::RefCell<(u64, u64, Vec<(f64, f64)>)>,
     /// The painter's inline runs of each block container as it last drew them (`paint::CachedRuns`): drawn again from
     /// here while the block's layout, content box and place are the same and no node in it was touched since.
     pub(crate) run_cache: std::cell::RefCell<std::collections::HashMap<u32, paint::CachedRuns>>,
@@ -1693,6 +1699,8 @@ impl UiDocument {
             z_indexed: 0,
             outlined: 0,
             paint_layers: std::cell::RefCell::new(Vec::new()),
+            paint_window: std::cell::Cell::new(None),
+            flow_extents: std::cell::RefCell::new((u64::MAX, u64::MAX, Vec::new())),
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,

@@ -1663,6 +1663,31 @@ impl PaintSink for PaintWriter {
     }
 }
 
+/// Paints from now on only the in-flow boxes with in-flow content in the band from `top` to `bottom` of the page's
+/// space (`enabled` 1), or everything (`enabled` 0): `UiDocument::set_paint_window`. What the next
+/// `lf_ui_document_read_paint` gives; a window that is not finite, or upside down, paints everything.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_set_paint_window(
+    document: *mut UiDocumentHandle,
+    enabled: u32,
+    top: f64,
+    bottom: f64,
+) -> u32 {
+    if checked_range(document, 1).is_none() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    let window = (enabled != 0 && top.is_finite() && bottom.is_finite()).then_some((top, bottom));
+    handle.document.set_paint_window(window);
+    OK
+}
+
 /// Write the committed document's display list into caller buffers, in one call, allocating nothing.
 ///
 /// On `LF_UI_BUFFER_TOO_SMALL` the info holds the counts the buffers need and their contents are unspecified.

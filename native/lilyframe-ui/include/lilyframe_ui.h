@@ -1847,6 +1847,13 @@ uint32_t lf_ui_document_read_paint(lf_ui_document *document, lf_ui_paint_command
                                    uint32_t command_capacity, lf_ui_paint_glyph *glyphs,
                                    uint32_t glyph_capacity, lf_ui_paint_info *out_info);
 
+/* Paints from then on only the in-flow boxes with in-flow content in the band from top to bottom of the
+ * page's space (enabled 1), or everything (enabled 0): what the next lf_ui_document_read_paint writes. A
+ * positioned, fixed, transformed box or a stacking context is always painted; a box clipping its content
+ * vertically bounds it. A band not finite, or upside down, paints everything. */
+uint32_t lf_ui_document_set_paint_window(lf_ui_document *document, uint32_t enabled, double top,
+                                         double bottom);
+
 /*
  * Accessibility tree (document ABI 7): what a host hands to the platform. It holds the root, every
  * node with a role, every node that takes focus and every text leaf (role TEXT when it has none);
