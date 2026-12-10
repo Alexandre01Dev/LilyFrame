@@ -107,7 +107,7 @@ public static class PropertyRegistry
         Tier1("fontWeight", StyleValueKind.FontWeight, Css("font-weight"),
             "Font weight: normal, bold, or a whole number from 1 to 1000.", inherited: true)
             with { Refines = Parts("font") },
-        Tier1("lineHeight", StyleValueKind.LineHeight, Css("line-height"), "Line height (number or length).",
+        Tier1("lineHeight", StyleValueKind.LineHeight, Css("line-height"), "Line height (normal, number or length).",
             inherited: true) with { Refines = Parts("font") },
         Tier1("letterSpacing", StyleValueKind.Length, Css("letter-spacing"), "Letter spacing.",
             inherited: true, transition: "letter-spacing") with { NegativeLengths = true, PercentLengths = false },

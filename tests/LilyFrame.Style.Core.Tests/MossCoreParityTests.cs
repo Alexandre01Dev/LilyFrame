@@ -157,6 +157,40 @@ public sealed class MossCoreParityTests(ITestOutputHelper output)
         Assert.Equal(link, document.Focused(out _));
     }
 
+    [Fact]
+    public void NormalLineHeightReachesTheCoreAsNormal()
+    {
+        // MOSS `line-height: normal` is the core's LF_UI_LINE_HEIGHT_NORMAL: lines as tall as the font's ascent,
+        // descent and line gap at the size, from the metrics the host gave (Courier New's 1705 + 615 units here, at
+        // 20px of 2048 units, unrounded: a host rounds them as Chromium does when it measures at the size).
+        const string moss = """
+            style label { font-family: "Courier New"; font-size: 20px; line-height: normal }
+            """;
+        Node page = new Node(NodeKind.Box).WithChildren(
+            new Node(NodeKind.Paragraph).WithStyles("label").WithProp("text", PropValue.From("Hi")));
+        NativeStyleTree tree = NativeStyleResolver.ResolveTree(MossCompiler.Compile(moss), page,
+            new NativeViewport(400, 300));
+        Assert.True(tree.IsSuccess, string.Join("\n", tree.Diagnostics));
+        using RustUiDocument document = new RustUiDocument(Library);
+        using RustTextEngine engine = new RustTextEngine(Library);
+        uint font = AddCourier(engine, document, 1229 / EM_UNITS);
+
+        CoreBatch batch = NativeCoreBridge.BuildInsertBatch(tree, new CoreBridgeOptions
+        {
+            Fonts = ImmutableArray.Create(new CoreFontFace("Courier New", 400, font)),
+        });
+        Assert.True(batch.IsSuccess, string.Join("\n", batch.Diagnostics));
+        CoreDocumentMap map = batch.Apply(document, 0, new FixedMeasurer(new UiSize(30, 20)));
+        Assert.Equal(UiDocumentStatus.Ok, map.Status);
+        Assert.True(map.TryGetId("$[0]", out UiNodeId paragraph));
+
+        UiDisplayList list = new UiDisplayList();
+        list.Refresh(document);
+        UiPaintCommand text = Assert.Single(list.Commands.ToArray(),
+            command => command.Node == paragraph && command.Kind == UiPaintKind.Text);
+        Assert.Equal((1705 + 615) * 20 / EM_UNITS, text.Rect.Height, 4);
+    }
+
     private Comparison Compare(ParityCase parityCase)
     {
         Comparison comparison = new Comparison(parityCase.Name);

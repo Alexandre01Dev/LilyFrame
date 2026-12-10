@@ -284,8 +284,10 @@ public static class NativeCoreBridge
             }
 
             // Document ABI 11: white-space (normal or nowrap, spaces collapse in both), text-align, a line height of
-            // any multiple (0 is lines of no height), any letter spacing.
-            double lineHeight = text.FontSize > 0 ? text.LineHeightPoints / text.FontSize : 0;
+            // any multiple (0 is lines of no height) or `normal` (the core reads the font's metrics), any letter spacing.
+            double lineHeight = text.LineHeight.IsNormal || text.FontSize <= 0
+                ? 0
+                : text.LineHeightPoints / text.FontSize;
             style.WhiteSpace = text.NoWrap ? UiWhiteSpace.NoWrap : UiWhiteSpace.Normal;
             style.TextAlign = text.Align switch
             {
@@ -326,8 +328,8 @@ public static class NativeCoreBridge
             }
 
             style.SetText(font, _text.Append(content), new UiTextStyle(text.FontSize, lineHeight, text.LetterSpacing));
-            // MOSS has no `normal` line height: always a multiple, 0 included (SetText reads 0 as normal).
-            style.LineHeightUnit = UiLineHeightUnit.Number;
+            // SetText reads 0 as `normal`; a multiple of 0 is lines of no height.
+            style.LineHeightUnit = text.LineHeight.IsNormal ? UiLineHeightUnit.Normal : UiLineHeightUnit.Number;
         }
 
         private uint? Face(NativeTextStyle text)
@@ -350,7 +352,9 @@ public static class NativeCoreBridge
         private static bool SameMetrics(NativeTextStyle block, NativeTextStyle run) =>
             block.FontFamily.SequenceEqual(run.FontFamily, StringComparer.Ordinal)
             && block.FontSize == run.FontSize && block.FontWeight == run.FontWeight
-            && block.LineHeightPoints == run.LineHeightPoints && block.LetterSpacing == run.LetterSpacing
+            && block.LineHeight.IsNormal == run.LineHeight.IsNormal
+            && (block.LineHeight.IsNormal || block.LineHeightPoints == run.LineHeightPoints)
+            && block.LetterSpacing == run.LetterSpacing
             && block.NoWrap == run.NoWrap;
 
         private static void CollectRuns(NativeNode node, List<NativeNode> runs)

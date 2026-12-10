@@ -53,6 +53,7 @@ public sealed class MossCssCorrectnessTests
     [InlineData("width: 50%")]
     [InlineData("font-size: 120%")]
     [InlineData("line-height: 150%")]
+    [InlineData("line-height: normal")]
     [InlineData("gap: 5%")]
     [InlineData("grid: repeat(2, 1fr)")]
     public void ValuesCssAcceptsStillCompile(string declaration)

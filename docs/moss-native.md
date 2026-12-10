@@ -105,7 +105,8 @@ What CSS inherits, MOSS inherits, on both targets: `fontFamily`, `fontSize`, `fo
 `ellipsis` (`NativeTextStyle.NoWrap`: a node inside a non-wrapping one does not wrap either; its `overflow` and
 `text-overflow` parts are not inherited). Children inherit computed values, as in CSS: a letter spacing in `em` is
 inherited as the length it computed to, a unitless line height as a factor, a length or percentage line height as
-its computed size. Above the root (`NativeStyleResolver.PageStyle`, the web's `html` rule) the font and colour come
+its computed size, and `normal` as `normal` (`NativeLineHeight.Normal`: the font's metrics resolve it where the text is
+laid out, as Chromium on Windows does: ascent, descent and line gap at the size, each rounded, summed). Above the root (`NativeStyleResolver.PageStyle`, the web's `html` rule) the font and colour come
 from `PageDefaults` (16px `sans-serif`, line height 1.2, weight 400, black) and the others from their CSS initial
 values (`letter-spacing: normal`, `text-align: start`, `white-space: normal`, `cursor: auto`). A link's own cursor is
 a pointer, which its runs inherit.
@@ -256,7 +257,7 @@ if (batch.IsSuccess)
   (`Radii`) and the text colour (`TextRgba`). `PageBoxStyle(viewport)` is the page box at the viewport's width (the
   document lays its root out with no available size).
 - `BuildInsertBatch` inserts the page box, then every node but inline runs in preorder. A text block is a text leaf:
-  its text and its runs' text, its font size, its line height as a multiple of the font size and its letter
+  its text and its runs' text, its font size, its line height as a multiple of the font size (or `normal`) and its letter
   spacing, in the first of its families with a face of exactly its weight among `CoreBridgeOptions.Fonts` (no
   nearest-weight fallback, spec §4.4). An image is a measured leaf keyed by `CoreNodeEntry.ContentKey`, which the
   host sizes and paints (`UiPaintKind.Content`). Roles: Link, Heading, Text (Text and Paragraph), Image (not when

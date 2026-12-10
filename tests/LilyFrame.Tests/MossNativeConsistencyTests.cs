@@ -60,7 +60,7 @@ public sealed class MossNativeConsistencyTests
             ["fontFamily"] = new[] { "Inter", "\"Helvetica Neue\", Arial, sans-serif", "serif" },
             ["fontSize"] = new[] { "12px", "1.5em", "120%", "2rem", "3vw" },
             ["fontWeight"] = new[] { "normal", "bold", "100", "600", "900", "1", "550", "650", "1000" },
-            ["lineHeight"] = new[] { "1.6", "24px", "150%", "1.5em", "0" },
+            ["lineHeight"] = new[] { "1.6", "24px", "150%", "1.5em", "0", "normal" },
             ["letterSpacing"] = new[] { "0.5px", "-1px", "0.1em", "0" },
             ["textAlign"] = new[] { "left", "right", "center", "justify", "start", "end" },
             ["color"] = new[] { "#EDEDF2", "rgba(255, 255, 255, 0.5)", "red", "transparent", "currentColor" },

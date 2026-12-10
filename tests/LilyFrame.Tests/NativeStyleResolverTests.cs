@@ -188,6 +188,29 @@ public sealed class NativeStyleResolverTests
     }
 
     [Fact]
+    public void NormalLineHeightIsKeptForTheFontMetricsAndInherited()
+    {
+        // `normal` is a computed value of its own (CSS): no size until a font's metrics resolve it, inherited as is,
+        // whatever the child's font size; a later number replaces it.
+        const string moss = """
+            style normal { font-size: 10px; line-height: normal }
+            style big { font-size: 30px }
+            style tight { line-height: 1.1 }
+            """;
+        NativeNode tree = ResolveTree(moss, new Node(NodeKind.Box).WithStyles("normal")
+            .WithChildren(new Node(NodeKind.Box).WithStyles("big"), new Node(NodeKind.Box).WithStyles("tight")));
+
+        Assert.Equal(NativeLineHeight.Normal, tree.Style.Text.LineHeight);
+        Assert.Equal(NativeLineHeight.Normal, tree.Children[0].Style.Text.LineHeight);
+        Assert.Equal(NativeLineHeight.Factor(1.1), tree.Children[1].Style.Text.LineHeight);
+        TextStyle text = tree.Children[0].Style.Text.ToTextStyle();
+        Assert.True(text.NormalLineHeight);
+        Assert.Equal(0, text.LineHeight);
+        Assert.False(tree.Children[1].Style.Text.ToTextStyle().NormalLineHeight);
+        Assert.Throws<InvalidOperationException>(() => tree.Style.Text.LineHeightPoints);
+    }
+
+    [Fact]
     public void CurrentColorIsTheParentColourInColorAndTheNodeColourElsewhere()
     {
         const string moss = """
