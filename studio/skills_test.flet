@@ -1,0 +1,47 @@
+// Les tests de la Bibliothèque : les deux côtés et leurs familles, les filtres, ce qui est appliqué, les adresses.
+import catalogue.{Famille, Skill, familles, skills};
+import skills.{famillesDe, visibles, compte, basculer, estApplique, appliquesParDefaut, appliquesDe, coteOfPath};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun testTheTwoSidesAndTheirFamilies() {
+    List<String> none = [];
+    want("familles UI", str(famillesDe("ui").length), "12");
+    want("effets UI", str(compte("ui", "", none)), "93");
+    want("lois", str(compte("ux", "lois", none)), "36");
+    want("presets UX", str(compte("ux", "", none) - compte("ux", "lois", none)), "435");
+    want("familles UX", str(famillesDe("ux").length), "17");
+    want("dernière famille UX", famillesDe("ux")[famillesDe("ux").length - 1].id, "lois");
+    for (f in familles()) {
+        if (compte(f.cote, f.id, none) == 0) {
+            panic("famille vide: " + f.id);
+        }
+    }
+}
+
+fun testFiltersSearchAndApplied() {
+    List<String> applied = appliquesParDefaut();
+    want("appliqués UX", str(compte("ux", "appliques", applied)), "3");
+    want("appliqués UI", str(compte("ui", "appliques", applied)), "6");
+    want("recherche", visibles("ux", "", "maître", applied)[0].id, "maitre-detail");
+    want("recherche anglaise", visibles("ui", "", "frosted", applied)[0].id, "fx-verre-depoli");
+    want("recherche dans ce qu'il dit", visibles("ux", "lois", "décision", applied)[0].id, "loi-hick");
+    want("recherche par famille", str(visibles("ui", "", "lumière", applied).length), "8");
+    want("famille et recherche", str(visibles("ui", "mouvement", "ressort", applied).length), "1");
+    List<String> plus = basculer(applied, "fx-parallaxe");
+    want("ajout", str(estApplique(plus, "fx-parallaxe")), "true");
+    want("retrait", str(estApplique(basculer(plus, "fx-parallaxe"), "fx-parallaxe")), "false");
+    want("ordre", appliquesDe("ui", plus)[6], "fx-parallaxe");
+}
+
+fun testLibraryAddresses() {
+    want("ui", coteOfPath("/bibliotheque/ui"), "ui");
+    want("ux", coteOfPath("/bibliotheque/ux"), "ux");
+    want("presets", coteOfPath("/bibliotheque/presets"), "ux");
+    want("racine", coteOfPath("/bibliotheque"), "ux");
+    want("autre", coteOfPath("/parametres/boutons"), "");
+}

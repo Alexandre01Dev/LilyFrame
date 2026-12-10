@@ -1,0 +1,141 @@
+/// studio.skills — ce que la Bibliothèque sait des skills, sans dessiner : les familles d'un côté (UX ou UI), les
+/// skills qu'une famille, une recherche ou « Appliqués à la page » laisse voir, et ce qui est appliqué à la page.
+import catalogue.{Famille, Skill, familles, skills};
+
+/// Le nom d'un skill ou d'une famille dans la langue `locale` ("fr" ou "en").
+/// Le nom d'un skill ou d'une famille dans la langue `locale` ("fr" ou "en") ; le français quand le catalogue n'a pas
+/// d'anglais (les presets et les lois n'en ont pas encore).
+export fun nomSkill(s: Skill, locale: String): String {
+    return if (locale == "en" && s.en != "") s.en else s.fr;
+}
+
+export fun nomFamille(f: Famille, locale: String): String {
+    return if (locale == "en" && f.en != "") f.en else f.fr;
+}
+
+/// Les familles d'un côté, dans l'ordre du catalogue.
+export fun famillesDe(cote: String): List<Famille> {
+    List<Famille> out = [];
+    for (f in familles()) {
+        if (f.cote == cote) {
+            out.add(f);
+        }
+    }
+    return out;
+}
+
+/// La famille d'id `id` (son côté n'importe pas : les ids ne se répètent pas).
+export fun familleDe(id: String): Famille? {
+    for (f in familles()) {
+        if (f.id == id) {
+            return f;
+        }
+    }
+    return null;
+}
+
+fun contient(liste: List<String>, id: String): Bool {
+    for (x in liste) {
+        if (x == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Les skills d'un côté que montrent la famille choisie ("" : toutes ; "appliques" : ceux de la page) et la recherche
+/// (sur le nom dans les deux langues, la famille et ce que le skill dit, sans casse).
+export fun visibles(cote: String, famille: String, recherche: String, appliques: List<String>): List<Skill> {
+    String q = recherche.trim().toLower();
+    List<Skill> out = [];
+    for (s in skills()) {
+        if (s.cote != cote) {
+            continue;
+        }
+        if (famille == "appliques" && !contient(appliques, s.id)) {
+            continue;
+        }
+        if (famille != "" && famille != "appliques" && s.famille != famille) {
+            continue;
+        }
+        if (q != "") {
+            Famille? f = familleDe(s.famille);
+            String fam = if (f == null) "" else (f.fr + " " + f.en).toLower();
+            Bool trouve = s.fr.toLower().contains(q) || s.en.toLower().contains(q) || fam.contains(q) ||
+                s.dit.toLower().contains(q);
+            if (!trouve) {
+                continue;
+            }
+        }
+        out.add(s);
+    }
+    return out;
+}
+
+/// Combien de skills d'un côté (famille "" : tous ; "appliques" : ceux de la page).
+export fun compte(cote: String, famille: String, appliques: List<String>): Int {
+    return visibles(cote, famille, "", appliques).length;
+}
+
+/// Ce qui est appliqué à la page, avec `id` ajouté s'il n'y était pas, retiré s'il y était.
+export fun basculer(appliques: List<String>, id: String): List<String> {
+    List<String> out = [];
+    Bool retire = false;
+    for (x in appliques) {
+        if (x == id) {
+            retire = true;
+        } else {
+            out.add(x);
+        }
+    }
+    if (!retire) {
+        out.add(id);
+    }
+    return out;
+}
+
+export fun estApplique(appliques: List<String>, id: String): Bool {
+    return contient(appliques, id);
+}
+
+/// Ce que la page de démonstration (boutique-demo, Commandes) a déjà : trois presets UX et six effets UI.
+export fun appliquesParDefaut(): List<String> {
+    List<String> v = ["vue-en-t", "maitre-detail", "liste-a-vignettes", "fx-verre-depoli", "fx-halo-d-accent",
+        "fx-rayure-pixel", "fx-titre-serif", "fx-boutons-vivants", "fx-theme-nuit"];
+    return v;
+}
+
+/// Les ids appliqués d'un côté, dans l'ordre où ils ont été appliqués.
+export fun appliquesDe(cote: String, appliques: List<String>): List<String> {
+    List<String> out = [];
+    for (id in appliques) {
+        for (s in skills()) {
+            if (s.id == id && s.cote == cote) {
+                out.add(id);
+            }
+        }
+    }
+    return out;
+}
+
+export fun skillDe(id: String): Skill? {
+    for (s in skills()) {
+        if (s.id == id) {
+            return s;
+        }
+    }
+    return null;
+}
+
+/// Le côté qu'une adresse de la Bibliothèque demande : "/bibliotheque/ui" -> "ui" ; "/bibliotheque", ".../ux",
+/// ".../presets", ".../lois-ux" -> "ux" ; "" pour une adresse qui n'est pas la Bibliothèque.
+export fun coteOfPath(path: String): String {
+    if (path == "/bibliotheque" || path == "/bibliotheque/") {
+        return "ux";
+    }
+    if (!path.startsWith("/bibliotheque/")) {
+        return "";
+    }
+    String rest = path.substring(14, path.length - 14);
+    return if (rest == "ui" || rest.startsWith("ui/") || rest == "effets") "ui" else "ux";
+}

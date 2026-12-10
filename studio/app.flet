@@ -1,7 +1,8 @@
 use lily.app;
 
-import ecrans.{Entete, Navigation, Espace, Inspecteur, BibliothequePresets, BibliothequeLoisUX, BibliothequeCombinaison,
-    ModulesInstalles, ModulesPlugins, ParametresApparence, ParametresRaccourcis, ParametresBoutons};
+import bibliotheque.{BibliothequeContent};
+import ecrans.{Entete, Navigation, Espace, Inspecteur, ModulesInstalles, ModulesPlugins, ParametresApparence,
+    ParametresRaccourcis, ParametresBoutons};
 
 // LilyFrame Studio, l'hôte de modules : un espace de travail qui ne change jamais de page, dont les modes viennent des
 // modules (plugins/*/lily.plugin.toml, lus par lily), et trois feuilles plus la palette au-dessus.
@@ -32,10 +33,8 @@ app Studio {
         main Espace;
         aside Inspecteur;
     }
+    // La Bibliothèque dessine sa colonne (segment UX / UI, familles) : une feuille sans sections.
     overlay Bibliotheque "/bibliotheque" sheet {
-        section Presets;
-        section LoisUX;
-        section Combinaison;
     }
     overlay Modules "/modules" sheet {
         section Installes;

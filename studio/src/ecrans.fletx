@@ -14,6 +14,8 @@ import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, ext
 import cablage.{Cablage, CNode, specOf, codeAt, read};
 import cablagevue.{CablageVue};
 import cablage_essai.{essai};
+import skills.{coteOfPath};
+import bibliotheque.{poserCote, montrerCote};
 
 store {
     mode: String = ""
@@ -34,6 +36,9 @@ store {
     entrees: Int = 0
     /// La place du mode d'où la pilule du rail part (-1 : elle ne bouge pas).
     railDe: Int = -1
+    /// Les entrées jouent (au démarrage et au changement de mode, 450 ms) ; ensuite tout est posé, sans animation :
+    /// redessiner ne rejoue rien, et un onglet en arrière-plan ne reste jamais à mi-opacité.
+    anime: Bool = true
 }
 
 /// La remise de l'hôte : `send` et `broadcast` du modèle que lily génère, sur le hub de l'app (un module branché
@@ -209,6 +214,18 @@ fun rangMode(id: String): Int {
     return -1;
 }
 
+/// Rejoue les entrées pendant 450 ms (260 ms par élément, décalage de 25 ms plafonné au 7e).
+fun entrer() {
+    setAnime(true);
+    setTimeout(fun() { setAnime(false); }, 450);
+}
+
+/// Le décalage d'entrée de la ligne `rang` : 25 ms par ligne, plafonné à 7 lignes.
+export fun decalage(rang: Int): Map<String, String> {
+    Int r = if (rang > 7) 7 else rang;
+    return {"animation-delay": str(r * 25) + "ms"};
+}
+
 fun choisir(id: String) {
     hote.selection[0] = selection();
     String avant = mode();
@@ -216,6 +233,7 @@ fun choisir(id: String) {
         setMode(id);
         if (avant != id) {
             setEntrees(entrees() + 1);
+            entrer();
             setRailDe(rangMode(avant));
             // Une fois arrivée, la pilule part de sa place : redessiner le rail ne la fait plus glisser.
             setTimeout(fun() { setRailDe(rangMode(id)); }, 420);
@@ -250,12 +268,25 @@ export fun preparerAdresse(hash: String) {
     if (modeOfAddress(plugins(), hash) != "") {
         history.replaceState("0", "#");
     }
+    // « #/bibliotheque/ui » : lily.app connaît /bibliotheque (une feuille sans sections) ; le côté est pour la
+    // Bibliothèque.
+    String c = coteOfPath(cheminDe(hash));
+    if (c != "") {
+        poserCote(c);
+        history.replaceState("0", "#/bibliotheque");
+    }
+}
+
+/// "#/parametres/boutons" -> "/parametres/boutons" ; "" pour ce qui n'est pas une adresse.
+fun cheminDe(hash: String): String {
+    return if (hash.startsWith("#/")) hash.substring(1, hash.length - 1) else "";
 }
 
 /// Au démarrage : le thème (« Nuit », ou celui que demande « ?theme=neutre » / « ?theme=nuit ») et le mode (celui
 /// que nomme l'adresse, « #/design », « #/spec »…, sinon le premier), annoncés aux modules. Puis l'adresse est
 /// suivie quand elle change dans la page.
 export fun demarrer(hash: String, search: String) {
+    entrer();
     String theme = themeOfQuery(search);
     if (theme == "") {
         palette(true);
@@ -287,7 +318,12 @@ fun suivreAdresse(hash: String) {
         choisir(voulu);
         return;
     }
-    String path = if (hash.startsWith("#/")) hash.substring(1, hash.length - 1) else "";
+    String path = cheminDe(hash);
+    String c = coteOfPath(path);
+    if (c != "") {
+        montrerCote(c);
+        path = "/bibliotheque";
+    }
     if (path != "" && path != modele.address()) {
         modele.follow(path);
     }
@@ -375,7 +411,7 @@ fun titreModule(id: String): String {
 
 fun ouvrirFenetre(id: String) {
     if (id == "bibliotheque") {
-        open(Bibliotheque.Presets);
+        open(Bibliotheque());
     } else if (id == "modules") {
         open(Modules.Installes);
     } else {
@@ -418,7 +454,7 @@ fun pastilleDe(id: String): List<Node> {
     List<Node> out = [];
     Int n = pastille(id);
     if (n > 0) {
-        out.add(<span class={st.railBadge} aria-label={t.railBadge(n)}>{str(n)}</span>);
+        out.add(<span class={st.railBadge(enter: anime())} aria-label={t.railBadge(n)}>{str(n)}</span>);
     }
     return out;
 }
@@ -435,7 +471,7 @@ fun piluleRail(index: Int): List<Node> {
     List<Node> out = [];
     if (index >= 0) {
         Int de = if (railDe() >= 0) railDe() else index;
-        out.add(<span class={st.railPill} aria-hidden="true"
+        out.add(<span class={st.railPill(moving: de != index)} aria-hidden="true"
             style={{"--pill-from": str(de * 62) + "px", "--pill-to": str(index * 62) + "px",
                 "transform": "translateY(" + str(index * 62) + "px)"}}></span>);
     }
@@ -694,10 +730,10 @@ fun modulesListe(): List<Node> {
     for (p in plugins()) {
         String id = p.id;
         Bool estActif = id == actif;
-        Map<String, String> delai = {"animation-delay": str(rang * 30) + "ms"};
+        Map<String, String> delai = decalage(rang);
         rang = rang + 1;
         String premier = if (p.modes.length > 0) p.modes[0] else "";
-        out.add(<button class={st.moduleItem(active: estActif)} id={"module-" + id} style={delai}
+        out.add(<button class={st.moduleItem(active: estActif, enter: anime())} id={"module-" + id} style={delai}
             aria-current={if (estActif) "true" else "false"}
             onClick={fun(e: Event) { if (premier != "") { choisir(premier); } }}>
             {iconeModule(id, estActif)}
@@ -773,7 +809,7 @@ fun contenu(): Node {
 }
 
 export fun Espace(): Node {
-    return <div class={st.stage(alt: entrees() % 2 == 1)}>{contenu()}</div>;
+    return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1)}>{contenu()}</div>;
 }
 
 // ---- L'inspecteur : la sélection de l'hôte. ----
@@ -816,51 +852,6 @@ fun tete(fenetre: String, section: String): Node {
         <p class={st.overline}>{t.text(fenetre)}</p>
         <h2 class={st.winTitle}>{t.text(fenetre + "." + section)}</h2>
         <span class={st.stripe(title: true)} aria-hidden="true"></span>
-    </div>;
-}
-
-// ---- Bibliothèque. ----
-
-fun presets(): List<Node> {
-    List<Node> out = [];
-    for (p in plugins()) {
-        for (name in extraList(p, "contributes.presets")) {
-            out.add(<div class={st.gridCard}>
-                <h3 class={st.cardTitle}>{name}</h3>
-                <p class={st.quiet}>{t.libraryFrom(titreModule(p.id))}</p>
-            </div>);
-        }
-    }
-    if (out.length == 0) {
-        out.add(<p class={st.quiet}>{t.libraryNoPresets()}</p>);
-    }
-    return out;
-}
-
-export fun BibliothequePresets(): Node {
-    return <div class={st.section}>
-        {tete("Bibliotheque", "Presets")}
-        <p class={st.quiet}>{t.libraryPresetsText()}</p>
-        <div class={st.grid} id="presets">{presets()}</div>
-    </div>;
-}
-
-export fun BibliothequeLoisUX(): Node {
-    return <div class={st.section}>
-        {tete("Bibliotheque", "LoisUX")}
-        <div class={st.grid}>
-            <div class={st.gridCard}><h3 class={st.cardTitle}>{t.lawHick()}</h3><p class={st.quiet}>{t.lawHickText()}</p></div>
-            <div class={st.gridCard}><h3 class={st.cardTitle}>{t.lawFitts()}</h3><p class={st.quiet}>{t.lawFittsText()}</p></div>
-            <div class={st.gridCard}><h3 class={st.cardTitle}>{t.lawRestorff()}</h3><p class={st.quiet}>{t.lawRestorffText()}</p></div>
-            <div class={st.gridCard}><h3 class={st.cardTitle}>{t.lawContrast()}</h3><p class={st.quiet}>{t.lawContrastText()}</p></div>
-        </div>
-    </div>;
-}
-
-export fun BibliothequeCombinaison(): Node {
-    return <div class={st.section}>
-        {tete("Bibliotheque", "Combinaison")}
-        <p class={st.quiet}>{t.comboText()}</p>
     </div>;
 }
 

@@ -30,10 +30,14 @@ fun roundTrip(s: Stack, opened: AppError, name: String, expected: String) {
 }
 
 fun testBibliotheque() {
+    // Une feuille sans sections : la Bibliothèque dessine sa colonne (segment UX / UI et familles) elle-même.
     Stack s = pile();
-    roundTrip(s, openOn(s, Bibliotheque.Presets), "Bibliotheque.Presets", "/bibliotheque/presets");
-    roundTrip(s, openOn(s, Bibliotheque.LoisUX), "Bibliotheque.LoisUX", "/bibliotheque/lois-ux");
-    roundTrip(s, openOn(s, Bibliotheque.Combinaison), "Bibliotheque.Combinaison", "/bibliotheque/combinaison");
+    want("opened", describeError(openOn(s, Bibliotheque())), "");
+    want("address", address(s), "/bibliotheque");
+    closeAll(s);
+    want("restored", describeError(restore(s, "/bibliotheque")), "");
+    want("top", top(s).overlay.name, "Bibliotheque");
+    closeAll(s);
 }
 
 fun testModules() {
