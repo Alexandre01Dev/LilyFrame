@@ -459,9 +459,11 @@ fn format12_groups(cmap: &[u8], at: usize) -> Option<CharacterMap> {
     Some(CharacterMap::Groups(list, sorted))
 }
 
-/// A format 4 subtable's code points at `at`, segment by segment (those whose glyph is 0 or out of the table left out).
+/// A format 4 subtable's code points at `at`, segment by segment (those whose glyph is 0 or out of the table left out),
+/// kept as runs of code points whose glyphs follow each other (format 12's groups): a font's map took 0.5 MB as a hash
+/// map of its code points, a few KB as runs.
 fn format4_points(cmap: &[u8], at: usize) -> Option<CharacterMap> {
-    let mut glyphs = HashMap::new();
+    let mut glyphs: Vec<(u32, u32)> = Vec::new();
     let segments = u16_at(cmap, at + 6)? as usize / 2;
     let ends = at + 14;
     let starts = ends + 2 * segments + 2;
@@ -488,12 +490,31 @@ fn format4_points(cmap: &[u8], at: usize) -> Option<CharacterMap> {
                 }
             };
             if glyph != 0 {
-                glyphs.insert(c, glyph);
+                glyphs.push((c as u32, glyph));
             }
             c += 1;
         }
     }
-    Some(CharacterMap::Points(glyphs))
+    Some(CharacterMap::Groups(runs(glyphs), true))
+}
+
+/// Code points and their glyphs as rising runs (first, last, glyph of the first); a code point given twice keeps its
+/// last glyph (as a later segment's did when they were a map's).
+fn runs(mut glyphs: Vec<(u32, u32)>) -> Vec<(u32, u32, u32)> {
+    // Stable: of a code point given twice, the later one stays after the earlier.
+    glyphs.sort_by_key(|&(c, _)| c);
+    let mut out: Vec<(u32, u32, u32)> = Vec::new();
+    for (i, &(c, glyph)) in glyphs.iter().enumerate() {
+        if glyphs.get(i + 1).is_some_and(|&(next, _)| next == c) {
+            continue;
+        }
+        match out.last_mut() {
+            Some((first, last, start)) if *last + 1 == c && start.wrapping_add(c - *first) == glyph => *last = c,
+            _ => out.push((c, c, glyph)),
+        }
+    }
+    out.shrink_to_fit();
+    out
 }
 
 /// A font's Unicode `cmap`: format 12's groups as they are, looked up by halving (a group can span a million code points:
@@ -502,14 +523,12 @@ pub(crate) enum CharacterMap {
     /// (first, last, glyph of the first) in the table's order, and whether they rise without overlapping (else the last
     /// group holding a code point wins, as when they were expanded in order).
     Groups(Vec<(u32, u32, u32)>, bool),
-    Points(HashMap<u32, u32>),
 }
 
 impl CharacterMap {
     /// The glyph of `c` (0 for .notdef), None when the table has none.
     pub(crate) fn get(&self, c: u32) -> Option<u32> {
         match self {
-            CharacterMap::Points(points) => points.get(&c).copied(),
             CharacterMap::Groups(groups, sorted) => {
                 let hit = |&(first, last, glyph): &(u32, u32, u32)| (first <= c && c <= last && c <= 0x10FFFF).then(|| glyph.wrapping_add(c - first));
                 if *sorted {
@@ -850,6 +869,16 @@ mod tests {
     /// A `kern` table (version 0, format 0) of one pair: glyph 5 then glyph 7, -30 units.
     fn kern_of_one_pair() -> Vec<u8> {
         [0u16, 1, 0, 20, 1, 1, 6, 0, 0, 5, 7, (-30i16) as u16].iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn a_format_4_map_is_kept_as_runs_its_lookups_unchanged() {
+        // 'A'..'C' to glyphs 10..12 (one run), 'E' alone, 'a' given twice (the later glyph wins), as segments gave them.
+        let points = vec![(0x41, 10), (0x42, 11), (0x43, 12), (0x45, 20), (0x61, 30), (0x61, 31)];
+        let groups = runs(points);
+        assert_eq!(groups, vec![(0x41, 0x43, 10), (0x45, 0x45, 20), (0x61, 0x61, 31)]);
+        let map = CharacterMap::Groups(groups, true);
+        assert_eq!((map.get(0x41), map.get(0x43), map.get(0x44), map.get(0x45), map.get(0x61)), (Some(10), Some(12), None, Some(20), Some(31)));
     }
 
     #[test]

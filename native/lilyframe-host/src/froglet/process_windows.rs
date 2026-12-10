@@ -248,7 +248,8 @@ pub struct State {
     adapter_dedicated: Option<Option<Counter>>,
     adapter_shared: Option<Option<Counter>>,
     engines: Option<Option<Counter>>,
-    table: Vec<u64>,
+    /// The size, in 8-byte words, the last table read needed (its buffer is not kept between reads).
+    table_words: usize,
 }
 
 impl Default for State {
@@ -262,7 +263,7 @@ impl Default for State {
             adapter_dedicated: None,
             adapter_shared: None,
             engines: None,
-            table: Vec::new(),
+            table_words: 1 << 17,
         }
     }
 }
@@ -276,17 +277,17 @@ impl State {
     /// The table now, a line a process, tab-separated: pid, parent, creation FILETIME, CPU time (user and kernel,
     /// 100 ns), working set, private bytes, private working set, threads, name, executable's path, command line.
     pub fn processes(&mut self, out: &mut String) {
-        if self.table.is_empty() {
-            self.table = vec![0; 1 << 17];
-        }
+        // The buffer lives for this read only (2 to 4 MB on a busy machine, given back between reads); its size is kept.
+        let mut table: Vec<u64> = vec![0; self.table_words];
         loop {
             let mut returned = 0u32;
-            let bytes = (self.table.len() * 8) as u32;
+            let bytes = (table.len() * 8) as u32;
             // SAFETY: SystemProcessInformation (5) into a buffer of `bytes`.
-            let status = unsafe { NtQuerySystemInformation(5, self.table.as_mut_ptr().cast(), bytes, &mut returned) };
+            let status = unsafe { NtQuerySystemInformation(5, table.as_mut_ptr().cast(), bytes, &mut returned) };
             if status == STATUS_INFO_LENGTH_MISMATCH {
                 let want = (returned.max(bytes) as usize) * 5 / 4;
-                self.table = vec![0; want.div_ceil(8)];
+                self.table_words = want.div_ceil(8);
+                table = vec![0; self.table_words];
                 continue;
             }
             if status < 0 {
@@ -295,8 +296,8 @@ impl State {
             break;
         }
         let me = unsafe { GetCurrentProcessId() };
-        let base = self.table.as_ptr() as *const u8;
-        let end = self.table.len() * 8;
+        let base = table.as_ptr() as *const u8;
+        let end = table.len() * 8;
         let mut seen: HashMap<(u32, i64), (String, String)> = HashMap::with_capacity(self.known.len() + 16);
         let mut at = 0usize;
         loop {
