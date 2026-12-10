@@ -89,6 +89,16 @@
   .schemes div { padding: 12px 16px; border-radius: 8px; border: 2px solid light-dark(#868e96, #ced4da);
     background: light-dark(#ffffff, #212529); color: light-dark(#212529, #f8f9fa); }
   .schemes .s-auto { color-scheme: light dark; } .schemes .s-light { color-scheme: light; } .schemes .s-dark { color-scheme: dark; }
+  /* @property : des propriétés typées, héritées ou non, animées par interpolation. */
+  @property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+  @property --glow { syntax: '<color>'; inherits: false; initial-value: #4dabf7; }
+  @property --pad { syntax: '<length>'; inherits: true; initial-value: 6px; }
+  @keyframes turn { to { --angle: 360deg; } }
+  @keyframes pulse { 50% { --glow: #f06595; } }
+  .props { display: flex; gap: 24px; margin-top: 24px; align-items: center; font: 600 12px sans-serif; color: #343a40; }
+  .spinner { width: 56px; height: 56px; border-radius: 12px; background: #7048e8; transform: rotate(var(--angle)); animation: turn 3s linear infinite; }
+  .pulser { padding: var(--pad) 14px; border-radius: 8px; background: var(--glow); color: #fff; animation: pulse 2s ease-in-out infinite; }
+  .inherits { --pad: 1em; font-size: 20px; } .inherits span { font-size: 10px; background: #fff3bf; padding: var(--pad); display: inline-block; }
 </style>
 </head>
 <body>
@@ -110,6 +120,7 @@
   <div class="star"></div>
   <div class="shapes2"><div class="diamond"></div><div class="shadowed"></div></div>
   <div class="schemes"><div class="s-auto">light dark : suit le système</div><div class="s-light">light seul</div><div class="s-dark">dark seul</div></div>
+  <div class="props"><div class="spinner"></div><div class="pulser">--glow</div><div class="inherits"><span>--pad hérité : 20px calculés au parent</span></div></div>
   <div class="cq"><div class="col w1"><div class="tile"><div class="pic"></div><div><b>Colonne large</b><br>Image à gauche, titre en 6cqi.</div></div></div>
     <div class="col w2"><div class="tile"><div class="pic"></div><div><b>Étroite</b><br>Image au-dessus.</div></div></div></div>
   <div class="corners"><div class="k k-bevel">bevel</div><div class="k k-scoop">scoop</div><div class="k k-notch">notch</div>

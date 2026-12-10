@@ -22,6 +22,9 @@ pub enum Rule {
     FontFace { declarations: Vec<Declaration> },
     /// `@counter-style`: its name (the prelude) and its descriptors, read as declarations (the C# CssCounterStyleRule).
     CounterStyle { name: String, descriptors: Vec<Declaration> },
+    /// `@property`: the custom property it registers (the prelude) and its descriptors (syntax, inherits,
+    /// initial-value), read as declarations.
+    Property { name: String, descriptors: Vec<Declaration> },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -156,6 +159,7 @@ fn at_rule(s: &str, i: &mut usize, depth: usize, budget: &mut Budget) -> Option<
         "font-face" => Rule::FontFace { declarations: descriptors(s, i) },
         // Its descriptors (system, symbols, prefix, suffix…), read as declarations.
         "counter-style" => Rule::CounterStyle { name: prelude, descriptors: descriptors(s, i) },
+        "property" => Rule::Property { name: prelude, descriptors: descriptors(s, i) },
         _ => {
             *i = block_end(s, *i);
             Rule::At { name, prelude }

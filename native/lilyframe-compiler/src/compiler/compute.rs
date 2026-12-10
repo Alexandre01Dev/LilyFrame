@@ -1135,6 +1135,12 @@ impl Compilation {
         }
         let list = expand(ordered, sink, &mut self.warnings);
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
+        if !self.cascade.registered.is_empty() && c.motion.as_ref().is_some_and(|m| m.animations.is_some()) {
+            let dependents: Vec<crate::css_parser::Declaration> =
+                list.iter().filter(|d| !d.property.starts_with("--") && super::apply::has_substitution(&d.value)).cloned().collect();
+            self.var_dependents.insert(element, Rc::new(dependents));
+            self.uses_viewport = true;
+        }
         // Chromium (121 and later): the standard properties win over ::-webkit-scrollbar; then its width and parts.
         let standard = c.scrollbar_keyword != "auto" || c.scrollbar_thumb.is_some() || c.scrollbar_track.is_some();
         c.style.scrollbar_width = match c.scrollbar_keyword.as_str() {

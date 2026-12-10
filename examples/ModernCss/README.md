@@ -7,7 +7,8 @@ CSS Values 4, une étoile en `clip-path: polygon(round 8px, …)`, un losange en
 flèche dont l'ombre suit la forme, les coins de corner-shape (bevel, scoop, notch, squircle, superellipse) et deux
 découpes en `clip-path: shape(…)` (vague, ticket), et une même carte dans deux colonnes qui se dispose selon
 la largeur de la sienne (`@container col (width > 400px)`, titre en `6cqi`), et trois pastilles en `light-dark()`
-selon leur `color-scheme` (`capture-schemes.png` : en haut `--color-scheme light`, en bas `--color-scheme dark`).
+selon leur `color-scheme` (`capture-schemes.png` : en haut `--color-scheme light`, en bas `--color-scheme dark`), et trois propriétés `@property` : un angle animé qui fait tourner un carré, une couleur
+qui pulse, une longueur héritée calculée chez le parent.
 
     FROG_ENGINE=<Engine.dll> native/froglight/target/release/froglight --site examples/ModernCss/site --size 900x1200 --capture shot.bmp
 

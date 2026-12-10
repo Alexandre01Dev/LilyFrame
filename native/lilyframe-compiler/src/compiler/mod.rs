@@ -493,6 +493,9 @@ pub struct Compilation {
     pub(crate) current_element: Option<ElementId>,
     /// The elements whose style a light-dark() chose a value of (CSS Color 5 §6.1): restyled as the scheme changes.
     pub(crate) scheme_elements: HashSet<ElementId>,
+    /// The declarations with a var() of each animated element of a page that registers custom properties: what an
+    /// animated registered property moves (`keyframe_of`).
+    pub(crate) var_dependents: HashMap<ElementId, Rc<Vec<crate::css_parser::Declaration>>>,
     /// The natural size of the replaced element being built (`Node::natural`), None for any other.
     pub(crate) natural: Option<(f64, f64)>,
     /// The node each element became when the page was built (not by a restyling pass).
@@ -629,6 +632,7 @@ impl Compilation {
             viewport_elements: HashSet::new(),
             current_element: None,
             scheme_elements: HashSet::new(),
+            var_dependents: HashMap::new(),
             counters: Vec::new(),
             elements_by_id: None,
             uses_viewport: false,

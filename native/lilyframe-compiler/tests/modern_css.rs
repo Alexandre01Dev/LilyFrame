@@ -305,3 +305,40 @@ fn small_large_and_dynamic_viewport_units_are_of_their_viewports() {
     assert_eq!(size("m"), (px(40.0), px(80.0)));
     assert_eq!(size("i"), (px(40.0), px(60.0)));
 }
+
+#[test]
+fn registered_custom_properties_inherit_compute_and_fall_back_as_registered() {
+    let p = page(
+        "@property --size { syntax: '<length>'; inherits: false; initial-value: 10px; }         @property --gap { syntax: '<length>'; inherits: true; initial-value: 3px; }         @property --tint { syntax: '<color>'; inherits: true; initial-value: red; }         @property --bad { syntax: '<length>'; inherits: false; }         .outer { --size: 50px; --gap: 2em; font-size: 10px; }         .inner { font-size: 20px; width: var(--size); height: var(--gap); }         .invalid { --size: blue; --gap: blue; width: var(--size); height: var(--gap); }         .root-initial { width: var(--gap); background-color: var(--tint); }         .unregistered-bad { --bad: 7px; width: var(--bad, 1px); }",
+        "<div class=outer><div id=inner class=inner></div><div id=invalid class=invalid></div></div>         <div id=r class=root-initial></div><div id=u class=unregistered-bad></div>",
+    );
+    // --size does not inherit: the inner element gets its initial 10px. --gap inherits as computed: 2em of the outer
+    // element's 10px font is 20px, not the inner's 40px.
+    assert_eq!(node(&p, "inner").style.width, px(10.0));
+    assert_eq!(node(&p, "inner").style.height, px(20.0));
+    // Not of their syntax: --size its initial value, --gap its parent's.
+    assert_eq!(node(&p, "invalid").style.width, px(10.0));
+    assert_eq!(node(&p, "invalid").style.height, px(20.0));
+    // Nothing declares them: the initial values.
+    assert_eq!(node(&p, "r").style.width, px(3.0));
+    assert_eq!(node(&p, "r").style.rgba, 0xFF00_00FF);
+    // An @property without initial-value for a typed syntax is invalid: --bad is an ordinary custom property.
+    assert_eq!(node(&p, "u").style.width, px(7.0));
+}
+
+#[test]
+fn an_animated_registered_property_moves_what_reads_it() {
+    let p = page(
+        "@property --c { syntax: '<color>'; inherits: false; initial-value: black; }         @property --any { syntax: '*'; inherits: false; }         @keyframes tint { to { --c: rgb(200, 100, 0); } }         @keyframes plain { to { --any: red; } }         #a { width: 10px; height: 10px; --c: rgb(0, 0, 0); background-color: var(--c); animation: tint 1s linear; }         #b { width: 10px; height: 10px; background-color: var(--any, blue); animation: plain 1s; }",
+        "<div id=a></div><div id=b></div>",
+    );
+    let a = node(&p, "a").motion.as_ref().and_then(|m| m.animations.as_ref()).expect("an animation of --c");
+    let frames = &a[0].frames;
+    assert_eq!(frames.len(), 17, "each interval sampled");
+    assert_eq!(frames[0].rgba, 0x0000_00FF);
+    assert_eq!(frames[8].offset, 0.5);
+    assert_eq!(frames[8].rgba, 0x6432_00FF);
+    assert_eq!(frames[16].rgba, 0xC864_00FF);
+    // The universal syntax does not interpolate: nothing it moves is run.
+    assert!(node(&p, "b").motion.as_ref().and_then(|m| m.animations.as_ref()).is_none());
+}
