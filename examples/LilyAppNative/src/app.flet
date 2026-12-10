@@ -1,0 +1,20 @@
+use lily.app;
+
+import projets.{estProprietaire};
+
+app Demo {
+    roles { admin; membre }
+    theme = "#4f6df5";
+    locales = ["fr", "en"];
+    overlay Parametres "/parametres" sheet {
+        section Compte;
+        section Facturation requires admin;
+        section Apparence;
+        section Notifications;
+    }
+    overlay Confirmer dialog(message: String) -> Bool;
+    overlay Partage "/partage" drawer requires membre && estProprietaire(projet);
+    overlay Commandes palette {
+        shortcut "Ctrl+K";
+    }
+}

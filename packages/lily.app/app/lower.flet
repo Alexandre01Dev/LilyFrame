@@ -1,0 +1,38 @@
+/// lily.app.lower — the app file's `app Name { … }`, lowered by the compiler itself: `use lily.app;` in a module of the
+/// project, and the module holds what `lily gen` writes into model.fletx (its roles, its windows, how to open them).
+///
+/// The compiler runs `lowered` (through lowering.flet, froglet-package.json, a `froglet` lowering) on the construct's text, in a virtual
+/// machine without any capability: this module and what it imports read no file, no clock and no machine. It only
+/// runs where the project allows it: `features { lily.app = [lowering-code] }` in its manifest.
+///
+/// What stays with `lily gen`: plugins (they are files of their own), texts (locales/*.json), the theme (theme.moss)
+/// and the view (view.fletx, which imports the model): a project that lowers its app natively still generates those.
+/// The two paths write the same model: lowered_test.flet checks it on the apps of generate_test.flet.
+
+import lily.app.syntax.{AppDecl, Diag, parse};
+import lily.app.check.{check};
+import lily.app.generate.{emitModel};
+import lily.app.plugins.{PluginDecl};
+
+/// The Froglet of `app Name { … }` (`text`, from its keyword to its closing brace; `file`, the name of its file), or,
+/// when it is wrong, one line per error: `!line:column: LF2503: message`, counted from 1 in `text`.
+export fun lowered(text: String, file: String): String {
+    List<Diag> diags = [];
+    // The parser reads an app file: the construct is its body, one line below `use lily.app;`.
+    AppDecl app = parse("use lily.app;\n" + text, file, diags);
+    check(app, diags);
+    String errors = "";
+    for (d in diags) {
+        if (d.severity == "error") {
+            Int line = if (d.line > 1) d.line - 1 else 1;
+            Int column = if (d.column > 0) d.column else 1;
+            errors = errors + "!${line}:${column}: ${d.code}: ${d.message}\n";
+        }
+    }
+    if (errors != "") {
+        return errors;
+    }
+    List<String> imports = [];
+    List<PluginDecl> plugins = [];
+    return emitModel(app, imports, file, "gen", plugins);
+}

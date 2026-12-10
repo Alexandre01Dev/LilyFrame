@@ -1,0 +1,13 @@
+// lily.app's app file compiled by Froglet itself: src/app.flet says `use lily.app;` and `app Demo { … }`, and the
+// compiler lowers it with lily.app's own Froglet (app/lower.flet), in a virtual machine without capabilities, because
+// this project allows it (`lily.app = [lowering-code]`). What `lily gen` writes into model.fletx is that module.
+project {
+    include std
+    sources = "src"
+    dependencies {
+        lily.app { path = "../../packages/lily.app" }
+    }
+    features {
+        lily.app = [lowering-code]
+    }
+}

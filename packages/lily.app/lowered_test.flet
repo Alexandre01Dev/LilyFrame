@@ -1,0 +1,49 @@
+import lily.app.syntax.{Diag, AppDecl, parse};
+import lily.app.generate.{emitModel};
+import lily.app.lower.{lowered};
+import lily.app.plugins.{PluginDecl};
+
+// The construct the compiler hands lily.app (keyword to closing brace) and the app file `lily gen` reads.
+fun body(): String {
+    return "app A {\n    roles { admin; member }\n    locales = [\"en\"];\n    shell { header Head; main Work; }\n" +
+        "    overlay Set \"/set\" sheet { section Billing requires admin && owns(project); section Plan; }\n" +
+        "    overlay Ask dialog(message: String) -> Bool;\n    overlay Go palette { shortcut \"Ctrl+K\"; }\n}";
+}
+
+fun same(expected: String, actual: String) {
+    if (expected != actual) {
+        Int i = 0;
+        while (i < expected.length && i < actual.length && expected.substring(i, 1) == actual.substring(i, 1)) {
+            i = i + 1;
+        }
+        Int from = if (i > 60) i - 60 else 0;
+        panic("the two paths differ at character ${i}\n  generated: " + expected.substring(from, min(120, expected.length - from)) +
+            "\n  lowered:   " + actual.substring(from, min(120, actual.length - from)));
+    }
+}
+
+// Both paths write the same model: `lily gen` (without the file's imports, which the lowered module has already)
+// and the compiler's lowering.
+fun testTheLoweringWritesWhatTheGeneratorWrites() {
+    List<Diag> diags = [];
+    AppDecl app = parse("use lily.app;\nimport p.{owns};\n" + body() + "\n", "app.flet", diags);
+    if (diags.length > 0) {
+        panic(diags[0].render());
+    }
+    List<String> imports = [];
+    List<PluginDecl> plugins = [];
+    same(emitModel(app, imports, "app.flet", "gen", plugins), lowered(body(), "app.flet"));
+}
+
+// The same text gives the same Froglet.
+fun testTheLoweringIsDeterministic() {
+    same(lowered(body(), "app.flet"), lowered(body(), "app.flet"));
+}
+
+// An error is a line `!line:column: code: message`, counted in the construct's own text.
+fun testErrorsPointIntoTheConstruct() {
+    String out = lowered("app A {\n    roles { admin }\n    overlay Set sheet { section Billing requires nobody; }\n}", "app.flet");
+    if (!out.startsWith("!3:")) {
+        panic("expected an error on line 3 of the construct, got: " + out);
+    }
+}
