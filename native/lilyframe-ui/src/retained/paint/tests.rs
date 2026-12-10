@@ -19058,6 +19058,7 @@ fn glyphs_past_the_budget_reach_no_sink() {
         texts: 0,
         rules: 0,
         fragments: 0,
+        tape: None,
     };
     let glyph = PaintGlyph { character: 'a', x: 0.0 };
     out.glyph(glyph);
@@ -19593,4 +19594,68 @@ fn a_cell_s_width_is_not_its_minimum() {
         assert_eq!(at(table).2, 2.0 * expected);
         assert_eq!((at(cells[0]).2, at(cells[1]).2), (expected, expected));
     }
+}
+
+/// The painter keeps each block's inline runs (`CachedRuns`) and gives them again while nothing in the block changed:
+/// a second paint is the first one, a run's new colour or a block moved by its neighbour is painted as it is now.
+#[test]
+fn cached_runs_paint_what_the_block_holds_now() {
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let inline = |style: Style| {
+        let mut style = style;
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style.layout.shrink = 1.0;
+        style
+    };
+    let mut root = sized(300.0, 0.0);
+    root.layout.display = Display::Block;
+    root.layout.height = Length::Auto;
+    let mut above = sized(300.0, 10.0);
+    above.layout.display = Display::Block;
+    let mut block = sized(300.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let first = inline(text_leaf(Style::default(), font, &mut text, "ab cd"));
+    let second = inline(text_leaf(Style::default(), font, &mut text, " ef"));
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), above), insert(Some(0), block), insert(Some(2), first), insert(Some(2), second)],
+        &text,
+    );
+    let texts = |list: &DisplayList| -> Vec<(NodeId, PaintRect, u32, u32)> {
+        list.commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Text { node, line, rgba, first_glyph, .. } => Some((node, line, rgba, first_glyph)),
+                _ => None,
+            })
+            .collect()
+    };
+    let once = document.display_list();
+    assert!(!document.run_cache.borrow().is_empty(), "the block's runs are kept");
+    let twice = document.display_list();
+    assert_eq!(once.commands, twice.commands);
+    assert_eq!(once.glyphs, twice.glyphs);
+    // A run's colour: painted with it.
+    let mut red = Style::default();
+    red.text_rgba = 0xff00_00ff;
+    apply(&mut document, &[patch(ids[4], fields::TEXT_RGBA, red)], "");
+    let recoloured = document.display_list();
+    assert_eq!(texts(&recoloured).iter().map(|t| t.2).collect::<Vec<_>>(), [INK, 0xff00_00ff]);
+    // The block above grows: the runs move down with their block.
+    let mut taller = Style::default();
+    taller.layout.height = Length::Points(25.0);
+    apply(&mut document, &[patch(ids[1], fields::HEIGHT, taller)], "");
+    let moved = document.display_list();
+    let (before, after) = (texts(&recoloured), texts(&moved));
+    assert_eq!(after.len(), before.len());
+    for (b, a) in before.iter().zip(&after) {
+        assert_eq!(a.1.y, b.1.y + 15.0);
+        assert_eq!(a.3, b.3, "glyphs counted alike");
+    }
+    assert_eq!(moved.glyphs, recoloured.glyphs);
 }

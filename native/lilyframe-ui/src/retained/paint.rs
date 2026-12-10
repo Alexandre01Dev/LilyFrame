@@ -322,6 +322,29 @@ struct Counting<'a, S: PaintSink> {
     /// as many as hold its content; an empty block cut into 131 070 columns would otherwise draw as many fills and
     /// borders, and 5 000 of them 1.3e9 (rule 6b). Past it, a box is drawn once, over the union of its fragments.
     fragments: usize,
+    /// What reached the sink since a block's runs began to be set (`UiDocument::paint_runs_cached`), to draw them
+    /// again from the cache: None when nothing is being kept.
+    tape: Option<Vec<Taped>>,
+}
+
+/// A command or glyph as it reached the sink (moved), kept for a block's runs (`CachedRuns`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Taped {
+    Command(PaintCommand),
+    Glyph(PaintGlyph),
+}
+
+/// A block container's inline runs as the painter last set them (`UiDocument::run_cache`): the commands and glyphs
+/// they gave the sink, a `Text` command's first glyph counted from the runs' first. Drawn again while `key` holds: the
+/// same layout of the block's subtree, the same content box and the same move to the sink (a touched node in it
+/// drops it, `UiDocument::forget_runs`).
+#[derive(Clone, Debug)]
+pub(crate) struct CachedRuns {
+    key: (super::LayoutIdentity, PaintRect, Map),
+    tape: Vec<Taped>,
+    /// False once something in the block changed (`UiDocument::forget_runs`): set again into the same tape, so that a
+    /// paint in a steady state allocates nothing.
+    pub(crate) valid: bool,
 }
 
 /// The fragments a display list draws for each live node (`Counting::fragments`).
@@ -440,6 +463,9 @@ impl<S: PaintSink> Counting<'_, S> {
             self.counts.over_budget = true;
             return;
         }
+        if let Some(tape) = self.tape.as_mut() {
+            tape.push(Taped::Command(command));
+        }
         self.sink.command(command);
     }
 
@@ -448,10 +474,14 @@ impl<S: PaintSink> Counting<'_, S> {
         if self.counts.over_budget {
             return;
         }
-        self.sink.glyph(PaintGlyph {
+        let glyph = PaintGlyph {
             x: self.shift.x(glyph.x),
             ..glyph
-        });
+        };
+        if let Some(tape) = self.tape.as_mut() {
+            tape.push(Taped::Glyph(glyph));
+        }
+        self.sink.glyph(glyph);
     }
 }
 
@@ -575,6 +605,7 @@ impl UiDocument {
                     .live_count
                     .saturating_mul(FRAGMENTS_PER_NODE)
                     .saturating_add(FRAGMENTS_PAST_NODES),
+                tape: None,
             },
             frames: [NO_FRAME; DEPTH],
             pending: [(0, false, Map::IDENTITY); DEPTH],
@@ -918,7 +949,7 @@ impl UiDocument {
         }
         if style.layout.display.is_block() {
             out.shift = frame.inner;
-            self.paint_runs(slot, content_box, out);
+            self.paint_runs_cached(slot, content_box, out);
         }
         out.shift = caller;
         (frame, true)
@@ -1117,6 +1148,69 @@ impl UiDocument {
     }
 
     /// The text of a block container's runs of inline-level children, set as its lines put it (`inline`).
+    /// `paint_runs`, from the cache when the block's runs were set with the same layout, content box and move since
+    /// nothing in it changed (`CachedRuns`): setting the lines of a page's text again is most of a paint (Tadpole's
+    /// code panel, 2 252 blocks: 23 of 26 ms each time a wire moved). The sink gets the same commands and glyphs.
+    fn paint_runs_cached<S: PaintSink>(&self, slot: u32, content_box: PaintRect, out: &mut Counting<'_, S>) {
+        let Some(identity) = self.slots[slot as usize].node.and_then(|node| node.layout) else {
+            self.paint_runs(slot, content_box, out);
+            return;
+        };
+        let key = (identity, content_box, out.shift);
+        if out.tape.is_none()
+            && let Ok(cache) = self.run_cache.try_borrow()
+            && let Some(runs) = cache.get(&slot).filter(|runs| runs.valid && runs.key == key)
+        {
+            // Moved already: given as they were, their glyphs counted from where the list is now.
+            let (shift, base) = (out.shift, out.counts.glyphs as u32);
+            out.shift = Map::IDENTITY;
+            for taped in &runs.tape {
+                match *taped {
+                    Taped::Glyph(glyph) => out.glyph(glyph),
+                    Taped::Command(PaintCommand::Text { node, line, baseline, font, font_size, rgba, first_glyph, glyph_count }) => {
+                        out.command(PaintCommand::Text { node, line, baseline, font, font_size, rgba, first_glyph: first_glyph + base, glyph_count })
+                    }
+                    Taped::Command(command) => out.command(command),
+                }
+            }
+            out.shift = shift;
+            return;
+        }
+        // (A paint inside a paint keeps nothing: its own list.)
+        let keep = out.tape.is_none() && !out.counts.over_budget && self.run_cache.try_borrow_mut().is_ok();
+        let base = out.counts.glyphs as u32;
+        if keep {
+            // The block's last tape, its room kept.
+            let mut tape = self
+                .run_cache
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut cache| cache.get_mut(&slot).map(|runs| std::mem::take(&mut runs.tape)))
+                .unwrap_or_default();
+            tape.clear();
+            out.tape = Some(tape);
+        }
+        self.paint_runs(slot, content_box, out);
+        if !keep {
+            return;
+        }
+        let mut tape = out.tape.take().unwrap_or_default();
+        let valid = !out.counts.over_budget;
+        for taped in &mut tape {
+            if let Taped::Command(PaintCommand::Text { first_glyph, .. }) = taped {
+                *first_glyph = first_glyph.wrapping_sub(base);
+            }
+        }
+        if let Ok(mut cache) = self.run_cache.try_borrow_mut() {
+            match cache.get_mut(&slot) {
+                Some(runs) => *runs = CachedRuns { key, tape, valid },
+                None => {
+                    cache.insert(slot, CachedRuns { key, tape, valid });
+                }
+            }
+        }
+    }
+
     fn paint_runs<S: PaintSink>(
         &self,
         slot: u32,

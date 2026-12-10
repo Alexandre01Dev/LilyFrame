@@ -1564,6 +1564,9 @@ pub struct UiDocument {
     /// The painter's list of the stacking contexts it gathers (`paint::Painter::gathered`), kept between paints so that
     /// a paint allocates nothing once it has grown.
     pub(crate) paint_layers: std::cell::RefCell<Vec<paint::Gathered>>,
+    /// The painter's inline runs of each block container as it last drew them (`paint::CachedRuns`): drawn again from
+    /// here while the block's layout, content box and place are the same and no node in it was touched since.
+    pub(crate) run_cache: std::cell::RefCell<std::collections::HashMap<u32, paint::CachedRuns>>,
     /// Hit-testing's list of the stacking contexts it gathers (`pointer::Hit::layers_of`), kept between hit tests as
     /// the painter's.
     pub(crate) hit_layers: std::cell::RefCell<Vec<pointer::GatheredHit>>,
@@ -1689,6 +1692,7 @@ impl UiDocument {
             z_indexed: 0,
             outlined: 0,
             paint_layers: std::cell::RefCell::new(Vec::new()),
+            run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             slots: Vec::new(),
@@ -1850,6 +1854,7 @@ impl UiDocument {
     /// Hold `font` for text leaves; returns its number (from 1), which styles name in [`Text::font`]: the number of
     /// a removed font when there is one, else the next. At most [`MAX_FONTS`] are held at once.
     pub fn add_font(&mut self, font: Arc<Font>) -> Result<u32, RetainedError> {
+        self.run_cache.get_mut().clear();
         if let Some(number) = self.free_fonts.pop() {
             self.fonts[number as usize - 1] = Some(font);
             return Ok(number);
@@ -1887,6 +1892,7 @@ impl UiDocument {
     /// nodes' layout would otherwise be stale). Between batches.
     pub fn replace_font(&mut self, font: u32, replacement: Arc<Font>) -> Result<(), RetainedError> {
         self.unused_font(font)?;
+        self.run_cache.get_mut().clear();
         self.fonts[font as usize - 1] = Some(replacement);
         Ok(())
     }
@@ -2087,6 +2093,7 @@ impl UiDocument {
 
         self.validate_touched()?;
         let (model_changed, structure_changed) = self.classify_touched();
+        self.forget_runs(structure_changed);
         let mut scene_changed = false;
         let mut next_document_revision = self.document_revision;
         let mut next_scene_revision = self.scene_revision;
@@ -2608,6 +2615,34 @@ impl UiDocument {
     }
 
     /// (model changed, structure changed), comparing touched staged slots with committed ones.
+    /// The painter's cached inline runs the batch may change (`run_cache`): all of them when the tree's shape changed,
+    /// else those of each touched or restyled node and of its ancestors (its text, style or place may be in their
+    /// lines). A batch discarded after this only costs runs set again.
+    fn forget_runs(&mut self, structure_changed: bool) {
+        let cache = self.run_cache.get_mut();
+        if cache.is_empty() {
+            return;
+        }
+        if structure_changed {
+            cache.clear();
+            return;
+        }
+        for &slot in self.touched.iter().chain(self.restyled.iter()) {
+            let mut at = Some(slot);
+            let mut steps = 0;
+            while let Some(current) = at
+                && steps <= MAX_DEPTH as usize + 1
+            {
+                // (Kept, its tape's room with it, to be set again.)
+                if let Some(runs) = cache.get_mut(&current) {
+                    runs.valid = false;
+                }
+                at = self.slots.get(current as usize).and_then(|s| s.node).and_then(|n| n.parent);
+                steps += 1;
+            }
+        }
+    }
+
     fn classify_touched(&self) -> (bool, bool) {
         let mut model = false;
         for &slot in &self.touched {
