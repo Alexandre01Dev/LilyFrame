@@ -3,9 +3,8 @@
 //
 // Les couleurs sont des propriétés personnalisées que ecrans.fletx pose sur la racine (`palette`) pour le thème
 // « Nuit » (sombre, par défaut) ou « Neutre » (clair) : --page, --text, --muted, --surf, --elev, --solid, --hover,
-// --bd, --bd2, --hi, --acc, --on-acc, --sel-t, --lime, --ok, --warn, --err, --bg, et ce qui s'en dérive (--acc10,
-// --acc35, --text7…, les halos, l'anneau). MOSS n'écrit ni radial-gradient, ni conic-gradient, ni color-mix : ces
-// valeurs passent par `var()`, que MOSS laisse au navigateur. Chaque paire texte/fond atteint le contraste AA dans
+// --bd, --bd2, --hi, --acc, --on-acc, --sel-t, --lime, --ok, --warn, --err, --halo1… --dot, et ce qui s'en dérive
+// (--acc10, --acc35, --text7…). Les dégradés (le fond, l'anneau d'avancement) s'écrivent ici en MOSS. Chaque paire texte/fond atteint le contraste AA dans
 // les deux thèmes, texte sur --acc compris.
 //
 // Les cases du shell que lily.app dessine (header, sidebar, main, aside) gardent leur fond : chaque partie du Studio
@@ -14,6 +13,8 @@
 
 // ---- Le fond. ----
 
+// Trois halos flous sur la couleur de la page, puis une grille de points de 22 px par-dessus. Les teintes viennent du
+// thème (--halo1…, --page), la forme d'ici ; la grille de --dot-grid (ecrans.fletx).
 style fond {
     position: fixed
     top: 0
@@ -21,7 +22,17 @@ style fond {
     bottom: 0
     left: 0
     z-index: 1
-    background: var(bg)
+    background: radial-gradient(900px 620px at 78% -8%, var(halo1), transparent 62%), radial-gradient(760px 560px at 8% 108%, var(halo2), transparent 60%), radial-gradient(520px 420px at 102% 92%, var(halo3), transparent 70%), var(page)
+    ::before {
+        content: ""
+        position: absolute
+        top: 0
+        right: 0
+        bottom: 0
+        left: 0
+        // MOSS n'a pas encore background-size : la grille (taille de 22 px comprise) passe par --dot-grid.
+        background: var(dot-grid)
+    }
 }
 
 style chrome {
@@ -185,7 +196,8 @@ style ring {
     width: 34px
     height: 34px
     radius: 50%
-    background: var(ring)
+    // L'avancement (51,2 %) en accent, le reste à 12 % du texte.
+    background: conic-gradient(var(acc) 0 51.2%, color-mix(in srgb, var(text) 12%, transparent) 0)
 }
 
 style ringHole {
@@ -269,30 +281,359 @@ style kbd {
     white-space: nowrap
 }
 
-style button {
-    display: flex
+// ---- Les boutons vivants de Kassina (spec/design.md, e-boutons-vivants) : quatre sortes, sept états. ----
+//
+// `btn` porte ce que les quatre sortes partagent ; un écran emploie les sortes, jamais `btn` :
+//   btnPrimary  plein, l'accent en dégradé — une seule action principale par écran (« Publier », « Lancer »)
+//   btnGlass    verre — une action secondaire (« Aperçu », « Rejeter »)
+//   btnQuiet    du texte seul, une teinte sous le pointeur (« Plus tard »)
+//   btnIcon     une icône ronde, toujours avec aria-label
+// Chacune a `state: rest | hover | press | focus | loading | success | disabled`, l'état forcé (la planche
+// Paramètres › Boutons) ; les vrais :hover, :active, :focus et :disabled donnent le même rendu. `act: none | launch |
+// validate | reject` : Valider ondule et Rejeter secoue à l'appui ; btnTile (l'icône de tête d'un bouton plein)
+// rebondit à l'entrée et de nouveau au survol ; btnSpinner (chargement) et btnMark (« ✓ », succès) se posent sur le
+// bouton. Valeurs et durées reprises de Kassina, couleurs lues dans les jetons Nuit / Neutre. Sous « moins de
+// mouvement », toute animation et tout déplacement s'arrêtent ; l'état reste lisible par sa couleur.
+
+// La courbe à ressort partout : cubic-bezier(0.34, 1.56, 0.64, 1).
+@keyframes bounce {
+    0% { transform: scale(0.4) translateY(6px) }
+    60% { transform: scale(1.15) translateY(-2px) }
+    100% { transform: none }
+}
+
+// Le même rebond sous un autre nom : le survol le relance (une animation repart quand son nom change).
+@keyframes bounceAgain {
+    0% { transform: scale(0.4) translateY(6px) }
+    60% { transform: scale(1.15) translateY(-2px) }
+    100% { transform: none }
+}
+
+@keyframes ripple {
+    0% { shadow: var(ripple-from) }
+    100% { shadow: var(ripple-to) }
+}
+
+@keyframes shake {
+    25% { transform: translateX(-3px) }
+    50% { transform: translateX(3px) }
+    75% { transform: translateX(-2px) }
+    100% { transform: none }
+}
+
+@keyframes spin {
+    from { transform: rotate(0deg) }
+    to { transform: rotate(360deg) }
+}
+
+@keyframes pop {
+    from {
+        opacity: 0
+        transform: scale(0.4)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+style btn {
+    position: relative
+    display: inline-flex
     align: center
-    gap: 8px
+    justify: center
+    gap: 6px
     flex: none
-    height: 38px
+    box-sizing: border-box
+    height: 36px
     padding: 0 16px
-    radius: 12px
-    border: 1px solid var(bd)
-    background: var(text7)
-    color: var(text)
+    border: 0
+    radius: 10px
     font-family: var(font-ui)
-    font-size: 13px
+    font-size: 13.5px
     font-weight: 600
+    line-height: 1
     white-space: nowrap
     cursor: pointer
-    :hover { background: var(text8) }
-    :focus { outline: 2px solid var(acc) }
-    variant primary {
-        border: 1px solid var(acc)
-        background: var(acc)
-        color: var(on-acc)
-        shadow: var(primary-shadow)
-        :hover { background: var(acc) }
+    transition: background 150ms ease, shadow 150ms ease, color 150ms ease, opacity 150ms ease, transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :focus {
+        outline: 2px solid var(acc)
+        outline-offset: 3px
+    }
+    :disabled { cursor: not-allowed }
+    @reduced-motion { transition: background 150ms ease, shadow 150ms ease, color 150ms ease }
+    variant state: rest | hover | press | focus | loading | success | disabled {
+        focus {
+            outline: 2px solid var(acc)
+            outline-offset: 3px
+        }
+        loading {
+            color: transparent
+            cursor: progress
+            pointer-events: none
+        }
+        success {
+            color: transparent
+            pointer-events: none
+        }
+        disabled { cursor: not-allowed }
+    }
+    variant act: none | launch | validate | reject {
+        validate {
+            :active { animation: ripple 500ms ease-out }
+            @reduced-motion { :active { animation: none } }
+        }
+        reject {
+            :active { animation: shake 320ms ease-in-out }
+            @reduced-motion { :active { animation: none } }
+        }
+    }
+}
+
+style btnPrimary extends btn {
+    background: linear-gradient(180deg, var(acc), var(acc-hover))
+    color: var(on-acc)
+    shadow: var(btn-primary-shadow)
+    :hover {
+        background: var(acc-hover)
+        transform: translateY(-1.5px)
+        shadow: var(btn-primary-hover)
+    }
+    :active {
+        background: var(acc-hover)
+        transform: scale(0.97)
+        shadow: var(btn-primary-press)
+    }
+    :disabled {
+        background: var(disabled)
+        color: var(muted)
+        shadow: none
+        transform: none
+    }
+    @reduced-motion {
+        :hover { transform: none }
+        :active { transform: none }
+    }
+    when state.hover {
+        background: var(acc-hover)
+        transform: translateY(-1.5px)
+        shadow: var(btn-primary-hover)
+        @reduced-motion { transform: none }
+    }
+    when state.press {
+        background: var(acc-hover)
+        transform: scale(0.97)
+        shadow: var(btn-primary-press)
+        @reduced-motion { transform: none }
+    }
+    when state.success {
+        background: var(success)
+        shadow: none
+    }
+    when state.disabled {
+        background: var(disabled)
+        color: var(muted)
+        shadow: none
+    }
+}
+
+style btnGlass extends btn {
+    background: var(elev)
+    color: var(text)
+    radius: 12px
+    shadow: var(btn-glass-shadow)
+    backdrop-filter: var(btn-glass-blur)
+    :hover {
+        background: var(glass-hover)
+        transform: translateY(-1px)
+        shadow: var(btn-glass-hover)
+    }
+    :active {
+        background: var(glass-hover)
+        transform: scale(0.97)
+        shadow: var(btn-glass-press)
+    }
+    :disabled {
+        opacity: 0.5
+        transform: none
+    }
+    @reduced-motion {
+        :hover { transform: none }
+        :active { transform: none }
+    }
+    when state.hover {
+        background: var(glass-hover)
+        transform: translateY(-1px)
+        shadow: var(btn-glass-hover)
+        @reduced-motion { transform: none }
+    }
+    when state.press {
+        background: var(glass-hover)
+        transform: scale(0.97)
+        shadow: var(btn-glass-press)
+        @reduced-motion { transform: none }
+    }
+    when state.success {
+        background: var(success)
+        shadow: none
+        opacity: 1
+    }
+    when state.disabled { opacity: 0.5 }
+}
+
+style btnQuiet extends btn {
+    padding: 0 10px
+    background: transparent
+    color: var(text)
+    :hover { background: var(hover) }
+    [aria-pressed=true] {
+        background: var(acc11)
+        color: var(sel-t)
+    }
+    :active {
+        background: var(disabled)
+        transform: scale(0.97)
+    }
+    :disabled {
+        color: var(muted)
+        opacity: 0.6
+        background: transparent
+    }
+    @reduced-motion { :active { transform: none } }
+    when state.hover { background: var(hover) }
+    when state.press {
+        background: var(disabled)
+        transform: scale(0.97)
+        @reduced-motion { transform: none }
+    }
+    when state.success {
+        background: var(success)
+        shadow: none
+        opacity: 1
+    }
+    when state.disabled {
+        color: var(muted)
+        opacity: 0.6
+    }
+}
+
+style btnIcon extends btn {
+    width: 36px
+    padding: 0
+    radius: 50%
+    background: var(hover)
+    color: var(muted)
+    font-size: 16px
+    :hover {
+        background: var(disabled)
+        color: var(text)
+    }
+    :active {
+        background: var(disabled)
+        color: var(text)
+        transform: scale(0.9)
+    }
+    :disabled {
+        opacity: 0.45
+        background: transparent
+    }
+    @reduced-motion { :active { transform: none } }
+    when state.hover {
+        background: var(disabled)
+        color: var(text)
+    }
+    when state.press {
+        background: var(disabled)
+        color: var(text)
+        transform: scale(0.9)
+        @reduced-motion { transform: none }
+    }
+    when state.success {
+        background: var(success)
+        shadow: none
+        opacity: 1
+    }
+    when state.disabled { opacity: 0.45 }
+}
+
+// L'icône de tête d'un bouton plein (« Publier », « Lancer ») : elle rebondit à l'entrée, et de nouveau au survol.
+style btnTile {
+    display: inline-flex
+    align: center
+    justify: center
+    flex: none
+    width: 20px
+    height: 20px
+    radius: 6px
+    animation: bounce 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    when in btnPrimary:hover { animation: bounceAgain 450ms cubic-bezier(0.34, 1.56, 0.64, 1) }
+    @reduced-motion { animation: none }
+}
+
+// Le libellé d'un bouton : le tourniquet et la coche se centrent sur le bouton, pas sur lui.
+style btnLabel {
+    position: static
+    display: inline-flex
+    align: center
+    gap: 6px
+}
+
+// Ce qu'un bouton montre à la place de son libellé pendant qu'il charge : un anneau qui tourne (immobile sous
+// « moins de mouvement »).
+style btnSpinner {
+    position: absolute
+    top: 50%
+    left: 50%
+    box-sizing: border-box
+    width: 14px
+    height: 14px
+    margin: -7px 0 0 -7px
+    radius: 50%
+    animation: spin 800ms linear infinite
+    @reduced-motion { animation: none }
+    variant tone: text | onAcc {
+        text {
+            border: 2px solid var(disabled)
+            border-top: 2px solid var(text)
+        }
+        onAcc {
+            border: 2px solid var(on-acc30)
+            border-top: 2px solid var(on-acc)
+        }
+    }
+}
+
+// Ce qu'un bouton montre une fois fait : « ✓ » sur la couleur de succès (chaque sorte y passe).
+style btnMark {
+    position: absolute
+    top: 0
+    right: 0
+    bottom: 0
+    left: 0
+    display: flex
+    align: center
+    justify: center
+    font-size: 16px
+    font-weight: 600
+    color: var(on-success)
+    animation: pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+// La rayure pixel de Kassina sous un titre de zone et sous l'onglet actif : des points carrés en accent. Neutre
+// a une rayure de 0 px, comme Kassina : rien ne s'y voit.
+style stripe {
+    flex: none
+    width: 44px
+    height: 0
+    margin: 2px 8px 10px
+    border-top: var(stripe-size) dotted var(acc)
+    variant tab {
+        width: 22px
+        margin: 2px 0 0
+    }
+    variant title {
+        margin: 0
     }
 }
 
@@ -691,16 +1032,48 @@ style row {
     border-bottom: 1px solid var(bd)
 }
 
-style languageButton {
-    height: 38px
-    padding: 0 16px
-    radius: 12px
-    border: 1px solid var(bd)
-    background: var(text7)
-    color: var(text)
-    font-family: var(font-ui)
+// ---- La planche des boutons (Paramètres › Boutons) : les sept états en ligne, les quatre sortes en colonne, puis les
+// mêmes boutons vivants. ----
+
+style board {
+    display: flex
+    direction: column
+    gap: 10px
+    padding: 6px 0
+}
+
+style boardLine {
+    display: flex
+    align: center
+    gap: 8px
+}
+
+style boardLabel {
+    width: 92px
+    flex: none
+    font-size: 11.5px
+    color: var(muted)
+}
+
+style boardHead {
+    width: 128px
+    flex: none
+    font-size: 11.5px
     font-weight: 600
-    cursor: pointer
-    :hover { background: var(text8) }
-    :focus { outline: 2px solid var(acc) }
+    color: var(muted)
+    text-align: center
+}
+
+style boardCell {
+    display: flex
+    justify: center
+    width: 128px
+    flex: none
+}
+
+style boardRow {
+    display: flex
+    wrap: wrap
+    align: center
+    gap: 12px
 }

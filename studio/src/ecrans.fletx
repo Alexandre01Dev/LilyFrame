@@ -6,8 +6,9 @@
 include std.dom;
 include "studio.moss" as st;
 include gen.strings as t;
+include gen.model as modele;
 import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes};
-import lily.app.bridge.{PluginInfo};
+import lily.app.bridge.{PluginInfo, HostMessage};
 import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
     setLocale, railEntries};
 
@@ -16,10 +17,18 @@ store {
     selection: String = ""
     dark: Bool = true
     sent: String = ""
+    publish: String = "rest"
+    merge: String = "rest"
+}
+
+/// La remise de l'hôte : `send` et `broadcast` du modèle que lily génère, sur le hub de l'app (un module branché
+/// s'y abonne avec `listen` du modèle).
+fun remettre(to: String, message: HostMessage): Int {
+    return if (to == "") modele.broadcast(message) else modele.send(to, message);
 }
 
 /// L'état de l'hôte (hote.flet) ; le store ci-dessus en garde ce que les vues montrent.
-var hote: Hote = newHote();
+var hote: Hote = newHote(remettre);
 
 /// Le mode montré : celui choisi s'il est encore apporté par un module, sinon le premier.
 fun modeActif(): String {
@@ -41,8 +50,10 @@ fun nuit(): List<String> {
         "hover", "rgb(255 255 255 / .06)", "bd", "rgb(255 255 255 / .075)", "bd2", "rgb(255 255 255 / .16)",
         "hi", "rgb(255 255 255 / .06)", "acc", "#c3e46a", "on-acc", "#152010", "sel-t", "#dcf29a",
         "lime", "#c3e46a", "ok", "#9fd99a", "warn", "#ecc373", "err", "#f3a08c",
-        "bg", "radial-gradient(900px 620px at 78% -8%, rgb(150 178 96 / .26), transparent 62%), radial-gradient(760px 560px at 8% 108%, rgb(74 120 86 / .30), transparent 60%), radial-gradient(520px 420px at 102% 92%, rgb(186 190 140 / .12), transparent 70%), radial-gradient(rgb(255 255 255 / .045) 1px, transparent 1px) 0 0 / 22px 22px, #101310",
-        "glass-shadow", "inset 0 1px 0 var(--hi), 0 24px 50px -24px rgb(0 0 0 / .65)"];
+        "halo1", "rgb(150 178 96 / .26)", "halo2", "rgb(74 120 86 / .30)", "halo3", "rgb(186 190 140 / .12)",
+        "dot", "rgb(255 255 255 / .045)",
+        "glass-shadow", "inset 0 1px 0 var(--hi), 0 24px 50px -24px rgb(0 0 0 / .65)",
+        "acc-hover", "#cae77c", "success", "#8fb07a", "on-success", "#101310", "stripe-size", "4px"];
     return v;
 }
 
@@ -53,8 +64,10 @@ fun neutre(): List<String> {
         "hover", "rgb(20 40 25 / .055)", "bd", "rgb(23 45 30 / .10)", "bd2", "rgb(23 45 30 / .2)",
         "hi", "rgb(255 255 255 / .7)", "acc", "#2b5d44", "on-acc", "#fff", "sel-t", "#1f4a35",
         "lime", "#b6dc4c", "ok", "#2f7046", "warn", "#8d5f10", "err", "#ad3f2b",
-        "bg", "radial-gradient(880px 600px at 76% -6%, rgb(200 232 140 / .55), transparent 62%), radial-gradient(760px 560px at 6% 106%, rgb(160 205 170 / .55), transparent 60%), radial-gradient(560px 420px at 100% 95%, rgb(220 236 190 / .6), transparent 70%), radial-gradient(rgb(20 50 30 / .07) 1px, transparent 1px) 0 0 / 22px 22px, #eef1ea",
-        "glass-shadow", "inset 0 1px 0 var(--hi), 0 20px 44px -24px rgb(20 40 25 / .28)"];
+        "halo1", "rgb(200 232 140 / .55)", "halo2", "rgb(160 205 170 / .55)", "halo3", "rgb(220 236 190 / .6)",
+        "dot", "rgb(20 50 30 / .07)",
+        "glass-shadow", "inset 0 1px 0 var(--hi), 0 20px 44px -24px rgb(20 40 25 / .28)",
+        "acc-hover", "#244f3a", "success", "#3a6b2f", "on-success", "#fff", "stripe-size", "0px"];
     return v;
 }
 
@@ -70,7 +83,21 @@ fun derivees(): List<String> {
         "logo-halo", "0 10px 30px -10px var(--lime)",
         "primary-shadow", "inset 0 1px 0 rgb(255 255 255 / .35), 0 8px 24px -10px var(--acc)",
         "glass-blur", "blur(18px) saturate(1.2)",
-        "ring", "conic-gradient(var(--acc) 0 51.2%, color-mix(in srgb, var(--text) 12%, transparent) 0)",
+        "dot-grid", "radial-gradient(var(--dot) 1px, transparent 1px) 0 0 / 22px 22px",
+        // Les boutons vivants (Kassina) : le remplissage désactivé (texte à 10 %), le verre survolé (l'accent à 8 %
+        // sur le fond plein), les ombres composées des sortes Plein et Verre, l'onde de Valider.
+        "disabled", "color-mix(in srgb, var(--text) 10%, transparent)",
+        "glass-hover", "color-mix(in srgb, var(--acc) 8%, var(--solid))",
+        "on-acc30", "color-mix(in srgb, var(--on-acc) 30%, transparent)",
+        "btn-primary-shadow", "inset 0 1px 0 rgb(255 255 255 / .16), 0 1px 2px rgb(0 0 0 / .14), 0 8px 18px -10px var(--acc)",
+        "btn-primary-hover", "inset 0 1px 0 rgb(255 255 255 / .24), 0 10px 22px -10px var(--acc)",
+        "btn-primary-press", "inset 0 1px 2px rgb(0 0 0 / .22)",
+        "btn-glass-shadow", "inset 0 0 0 1px var(--bd), inset 0 1px 0 var(--hi), 0 1px 2px rgb(0 0 0 / .04)",
+        "btn-glass-hover", "inset 0 0 0 1px var(--bd2), 0 6px 14px -8px rgb(0 0 0 / .2)",
+        "btn-glass-press", "inset 0 0 0 1px var(--bd2)",
+        "btn-glass-blur", "blur(8px) saturate(1.3)",
+        "ripple-from", "0 0 0 0 var(--success)",
+        "ripple-to", "0 0 0 14px rgb(0 0 0 / 0)",
         "font-ui", "Inter, \"Segoe UI Variable Text\", \"Segoe UI\", system-ui, sans-serif",
         "font-serif", "\"Instrument Serif\", Georgia, \"Times New Roman\", serif",
         "font-mono", "\"JetBrains Mono\", \"Cascadia Mono\", Consolas, monospace"];
@@ -92,8 +119,11 @@ fun palette(sombre: Bool) {
     poser(derivees());
 }
 
+/// Le dernier message et ses destinataires : « select e-102 » de l'hôte, « → kassina » de `lastSent()`.
 fun noteSent() {
-    setSent(hote.last[0]);
+    String to = modele.lastSent();
+    Int at = to.indexOf(" → ");
+    setSent(hote.last[0] + (if (at >= 0) to.substring(at, to.length - at) else ""));
 }
 
 fun choisir(id: String) {
@@ -105,7 +135,7 @@ fun choisir(id: String) {
 }
 
 fun selectionner(id: String) {
-    select(hote, plugins(), id);
+    select(hote, id);
     setSelection(id);
     noteSent();
 }
@@ -113,14 +143,14 @@ fun selectionner(id: String) {
 fun appliquerTheme(sombre: Bool) {
     setDark(sombre);
     palette(sombre);
-    setTheme(hote, plugins(), sombre);
+    setTheme(hote, sombre);
     noteSent();
 }
 
 fun changerLangue() {
     t.setLocale(if (t.locale() == "fr") "en" else "fr");
     document.documentElement.setAttribute("lang", t.locale());
-    setLocale(hote, plugins(), t.locale());
+    setLocale(hote, t.locale());
     noteSent();
 }
 
@@ -225,6 +255,15 @@ fun libelleFenetre(id: String): String {
     return t.railSettings();
 }
 
+/// La rayure pixel sous l'onglet actif du rail (rien sous les autres).
+fun rayureOnglet(actif: Bool): List<Node> {
+    List<Node> out = [];
+    if (actif) {
+        out.add(<span class={st.stripe(tab: true)} aria-hidden="true"></span>);
+    }
+    return out;
+}
+
 /// Un bouton par entrée de `railEntries` : les modes des modules, un séparateur, Biblio et Plugins, puis, en bas,
 /// Réglages.
 fun boutonsRail(): List<Node> {
@@ -239,6 +278,7 @@ fun boutonsRail(): List<Node> {
                 onClick={fun(e: Event) { choisir(id); }}>
                 {iconeRail(id, actif)}
                 <span>{t.text("mode." + id)}</span>
+                {rayureOnglet(actif)}
             </button>);
             continue;
         }
@@ -255,6 +295,91 @@ fun boutonsRail(): List<Node> {
         </button>);
     }
     return out;
+}
+
+// ---- Les boutons vivants : l'état forcé de chaque sorte (MOSS donne à chaque style qui étend `btn` son enum). ----
+
+/// Les sept états, dans l'ordre des colonnes de la planche.
+export fun etats(): List<String> {
+    List<String> v = ["rest", "hover", "press", "focus", "loading", "success", "disabled"];
+    return v;
+}
+
+export fun etatPlein(etat: String): BtnPrimaryState {
+    if (etat == "hover") { return BtnPrimaryState.hover; }
+    if (etat == "press") { return BtnPrimaryState.press; }
+    if (etat == "focus") { return BtnPrimaryState.focus; }
+    if (etat == "loading") { return BtnPrimaryState.loading; }
+    if (etat == "success") { return BtnPrimaryState.success; }
+    if (etat == "disabled") { return BtnPrimaryState.disabled; }
+    return BtnPrimaryState.rest;
+}
+
+export fun etatVerre(etat: String): BtnGlassState {
+    if (etat == "hover") { return BtnGlassState.hover; }
+    if (etat == "press") { return BtnGlassState.press; }
+    if (etat == "focus") { return BtnGlassState.focus; }
+    if (etat == "loading") { return BtnGlassState.loading; }
+    if (etat == "success") { return BtnGlassState.success; }
+    if (etat == "disabled") { return BtnGlassState.disabled; }
+    return BtnGlassState.rest;
+}
+
+export fun etatDiscret(etat: String): BtnQuietState {
+    if (etat == "hover") { return BtnQuietState.hover; }
+    if (etat == "press") { return BtnQuietState.press; }
+    if (etat == "focus") { return BtnQuietState.focus; }
+    if (etat == "loading") { return BtnQuietState.loading; }
+    if (etat == "success") { return BtnQuietState.success; }
+    if (etat == "disabled") { return BtnQuietState.disabled; }
+    return BtnQuietState.rest;
+}
+
+export fun etatIcone(etat: String): BtnIconState {
+    if (etat == "hover") { return BtnIconState.hover; }
+    if (etat == "press") { return BtnIconState.press; }
+    if (etat == "focus") { return BtnIconState.focus; }
+    if (etat == "loading") { return BtnIconState.loading; }
+    if (etat == "success") { return BtnIconState.success; }
+    if (etat == "disabled") { return BtnIconState.disabled; }
+    return BtnIconState.rest;
+}
+
+/// Ce qu'un bouton pose sur son libellé : le tourniquet en chargement, la coche en succès, rien sinon.
+fun marques(etat: String, surAccent: Bool): List<Node> {
+    List<Node> out = [];
+    if (etat == "loading") {
+        out.add(<span class={st.btnSpinner(tone: if (surAccent) BtnSpinnerTone.onAcc else BtnSpinnerTone.text)}
+            aria-hidden="true"></span>);
+    }
+    if (etat == "success") {
+        out.add(<span class={st.btnMark} aria-hidden="true">✓</span>);
+    }
+    return out;
+}
+
+/// Publier : un temps de chargement, puis la coche, puis le repos (rien n'est encore envoyé nulle part).
+fun publier() {
+    if (publish() != "rest") {
+        return;
+    }
+    setPublish("loading");
+    setTimeout(fun() {
+        setPublish("success");
+        setTimeout(fun() { setPublish("rest"); }, 1500);
+    }, 1200);
+}
+
+/// Fusionner, sur la planche : le même parcours.
+fun fusionner() {
+    if (merge() != "rest") {
+        return;
+    }
+    setMerge("loading");
+    setTimeout(fun() {
+        setMerge("success");
+        setTimeout(fun() { setMerge("rest"); }, 1500);
+    }, 1200);
 }
 
 // ---- La barre du haut. ----
@@ -298,8 +423,16 @@ export fun Entete(): Node {
                 <span class={st.searchText}>{t.topSearch()}</span>
                 <span class={st.kbd}>Ctrl K</span>
             </button>
-            <button class={st.button} id="preview">{icone("apercu")}{t.topPreview()}</button>
-            <button class={st.button(primary: true)} id="publish">{icone("publier")}{t.topPublish()}</button>
+            <button type="button" class={st.btnGlass} id="preview">{icone("apercu")}{t.topPreview()}</button>
+            <button type="button" class={st.btnPrimary(state: etatPlein(publish()), act: BtnPrimaryAct.launch)} id="publish"
+                aria-busy={if (publish() == "loading") "true" else "false"}
+                onClick={fun(e: Event) { publier(); }}>
+                <span class={st.btnLabel}>
+                    <span class={st.btnTile}>{icone("publier")}</span>
+                    {t.topPublish()}
+                    {marques(publish(), true)}
+                </span>
+            </button>
         </div>
     </div>;
 }
@@ -329,6 +462,7 @@ fun modulesListe(): List<Node> {
 export fun Navigation(): Node {
     return <div class={st.side}>
         <h2 class={st.sectionLabel}>{t.sideTitle()}</h2>
+        <span class={st.stripe} aria-hidden="true"></span>
         <p class={st.sideCount}>{t.sideCount(plugins().length)}</p>
         {modulesListe()}
         <button class={st.sideLink} id="manage-modules" onClick={fun(e: Event) { open(Modules.Installes); }}>
@@ -395,6 +529,7 @@ fun choixDemo(): List<Node> {
 export fun Inspecteur(): Node {
     return <div class={st.inspector}>
         <h2 class={st.panelTitle}>{t.inspectorTitle()}</h2>
+        <span class={st.stripe} aria-hidden="true"></span>
         <div class={st.group}>
             <p class={st.groupLabel}>{t.inspectorSelection()}</p>
             <p class={st.value} id="selection">{if (selection() == "") t.inspectorNone() else selection()}</p>
@@ -416,6 +551,7 @@ fun tete(fenetre: String, section: String): Node {
     return <div class={st.winHead}>
         <p class={st.overline}>{t.text(fenetre)}</p>
         <h2 class={st.winTitle}>{t.text(fenetre + "." + section)}</h2>
+        <span class={st.stripe(title: true)} aria-hidden="true"></span>
     </div>;
 }
 
@@ -527,7 +663,7 @@ export fun ParametresApparence(): Node {
             </button>
         </div>
         <p class={st.groupLabel}>{t.settingsLanguage()}</p>
-        <div><button class={st.languageButton} id="language" onClick={fun(e: Event) { changerLangue(); }}>{t.settingsSwitchLanguage()}</button></div>
+        <div><button type="button" class={st.btnGlass} id="language" onClick={fun(e: Event) { changerLangue(); }}>{t.settingsSwitchLanguage()}</button></div>
     </div>;
 }
 
@@ -537,5 +673,83 @@ export fun ParametresRaccourcis(): Node {
         <div class={st.row}><span>{t.shortcutsPalette()}</span><span class={st.kbd}>Ctrl K</span></div>
         <div class={st.row}><span>{t.shortcutsClose()}</span><span class={st.kbd}>{t.shortcutsEscKey()}</span></div>
         <div class={st.row}><span>{t.shortcutsFocus()}</span><span class={st.kbd}>Tab</span></div>
+    </div>;
+}
+
+// ---- La planche des boutons : les quatre sortes × les sept états, puis les mêmes en vrai. ----
+
+fun cellule(sorte: String, etat: String): Node {
+    Bool off = etat == "disabled";
+    String busy = if (etat == "loading") "true" else "false";
+    if (sorte == "primary") {
+        return <span class={st.boardCell}><button type="button" class={st.btnPrimary(state: etatPlein(etat))} disabled={off}
+            aria-busy={busy}><span class={st.btnLabel}>{t.text("btn.launch")}{marques(etat, true)}</span></button></span>;
+    }
+    if (sorte == "glass") {
+        return <span class={st.boardCell}><button type="button" class={st.btnGlass(state: etatVerre(etat))} disabled={off}
+            aria-busy={busy}><span class={st.btnLabel}>{t.text("btn.compare")}{marques(etat, false)}</span></button></span>;
+    }
+    if (sorte == "quiet") {
+        return <span class={st.boardCell}><button type="button" class={st.btnQuiet(state: etatDiscret(etat))} disabled={off}
+            aria-busy={busy}><span class={st.btnLabel}>{t.text("btn.later")}{marques(etat, false)}</span></button></span>;
+    }
+    return <span class={st.boardCell}><button type="button" class={st.btnIcon(state: etatIcone(etat))} disabled={off}
+        aria-busy={busy} aria-label={t.text("btn.settings")}><span class={st.btnLabel}>{icone("parametres")}{marques(etat, false)}</span></button></span>;
+}
+
+/// Une ligne par état : son nom, puis le bouton de chaque sorte dans cet état.
+fun ligneEtat(etat: String): Node {
+    List<Node> cells = [];
+    for (k in sortes()) {
+        cells.add(cellule(k, etat));
+    }
+    return <div class={st.boardLine} id={"board-" + etat}>
+        <span class={st.boardLabel}>{t.text("board.state." + etat)}</span>
+        {cells}
+    </div>;
+}
+
+/// Les quatre sortes, dans l'ordre des colonnes de la planche.
+fun sortes(): List<String> {
+    List<String> v = ["primary", "glass", "quiet", "icon"];
+    return v;
+}
+
+fun lignesEtats(): List<Node> {
+    List<Node> out = [];
+    for (e in etats()) {
+        out.add(ligneEtat(e));
+    }
+    return out;
+}
+
+fun entetesSortes(): List<Node> {
+    List<Node> out = [];
+    for (k in sortes()) {
+        out.add(<span class={st.boardHead}>{t.text("board.kind." + k)}</span>);
+    }
+    return out;
+}
+
+export fun ParametresBoutons(): Node {
+    return <div class={st.section}>
+        {tete("Parametres", "Boutons")}
+        <p class={st.quiet}>{t.text("board.intro")}</p>
+        <div class={st.board} id="button-board">
+            <div class={st.boardLine}><span class={st.boardLabel}></span>{entetesSortes()}</div>
+            {lignesEtats()}
+        </div>
+        <p class={st.groupLabel}>{t.text("board.live")}</p>
+        <div class={st.boardRow} id="button-live">
+            <button type="button" class={st.btnPrimary(act: BtnPrimaryAct.launch)}><span class={st.btnLabel}><span class={st.btnTile}>{icone("publier")}</span>{t.text("btn.launch")}</span></button>
+            <button type="button" class={st.btnPrimary(act: BtnPrimaryAct.validate)}>{t.text("btn.validate")}</button>
+            <button type="button" class={st.btnGlass(act: BtnGlassAct.reject)}>{t.text("btn.reject")}</button>
+            <button type="button" class={st.btnPrimary(state: etatPlein(merge()))} id="merge"
+                aria-busy={if (merge() == "loading") "true" else "false"}
+                onClick={fun(e: Event) { fusionner(); }}><span class={st.btnLabel}>{t.text("btn.merge")}{marques(merge(), true)}</span></button>
+            <button type="button" class={st.btnQuiet}>{t.text("btn.later")}</button>
+            <button type="button" class={st.btnIcon} aria-label={t.text("btn.undo")}>↶</button>
+            <button type="button" class={st.btnIcon} aria-label={t.text("btn.redo")}>↷</button>
+        </div>
     </div>;
 }

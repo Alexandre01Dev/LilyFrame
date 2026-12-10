@@ -4,8 +4,8 @@ include std.fs as fs;
 import lily.app.syntax.{Diag, AppDecl, parse};
 import lily.app.check.{check};
 import lily.app.plugins.{PluginDecl, readPlugin, merge};
-import lily.app.bridge.{PluginInfo, HostMessage};
-import hote.{Hote, Mode, newHote, modesOf, activeMode, moduleOf, extraList, listen, send, chooseMode, select, setTheme,
+import lily.app.bridge.{PluginInfo, HostMessage, Hub, newHub, listen, deliver};
+import hote.{Hote, Mode, newHote, modesOf, activeMode, moduleOf, extraList, post, chooseMode, select, setTheme,
     describe, themeName, railEntries};
 
 fun want(label: String, got: String, expected: String) {
@@ -48,6 +48,12 @@ fun load(without: String, diags: List<Diag>): List<PluginInfo> {
     return out;
 }
 
+/// Un hôte qui remet ses messages par un hub à lui, sur les plugins donnés : ce que fait le modèle généré (send,
+/// broadcast) sur plugins(), sans état partagé d'un test à l'autre.
+fun hoteOn(hub: Hub, plugins: List<PluginInfo>): Hote {
+    return newHote(fun(to: String, m: HostMessage): Int { return deliver(hub, plugins, to, m); });
+}
+
 fun modeIds(plugins: List<PluginInfo>): String {
     String out = "";
     for (m in modesOf(plugins)) {
@@ -82,7 +88,7 @@ fun testRemovingAPluginFolderRemovesItsMode() {
     want("modes", modeIds(plugins), "kassina.spec@kassina,design@lily.design,code@lily.editor,serveur@lily.server");
     // L'onglet Câblage était actif : l'hôte revient au premier mode, sans erreur.
     want("fallback", activeMode(plugins, "cablage"), "kassina.spec");
-    Hote h = newHote();
+    Hote h = hoteOn(newHub(), plugins);
     if (chooseMode(h, plugins, "cablage")) {
         panic("a removed mode was chosen");
     }
@@ -93,38 +99,43 @@ fun testRemovingAPluginFolderRemovesItsMode() {
 fun testChangingModeKeepsTheSelection() {
     List<Diag> diags = [];
     List<PluginInfo> plugins = load("", diags);
-    Hote h = newHote();
+    Hub hub = newHub();
+    Hote h = hoteOn(hub, plugins);
     List<String> heard = [];
-    listen(h, "lily.design", fun(m: HostMessage): Void { heard.add(describe(m)); });
-    listen(h, "kassina", fun(m: HostMessage): Void { heard.add("kassina:" + describe(m)); });
+    listen(hub, "lily.design", fun(m: HostMessage): Void { heard.add(describe(m)); });
+    listen(hub, "kassina", fun(m: HostMessage): Void { heard.add("kassina:" + describe(m)); });
     if (!chooseMode(h, plugins, "kassina.spec")) {
         panic("kassina.spec refused");
     }
-    select(h, plugins, "e-102");
+    select(h, "e-102");
     if (!chooseMode(h, plugins, "design")) {
         panic("design refused");
     }
     want("mode", h.mode[0], "design");
     want("selection", h.selection[0], "e-102");
     want("heard", joined(heard), "kassina:focus kassina.spec|kassina:select e-102|select e-102|focus design|select e-102");
-    want("last", h.last[0], "select e-102 → lily.design");
+    want("last", h.last[0], "select e-102");
+    want("to", hub.last[0], "select → lily.design");
 }
 
 fun testThemeGoesToEveryModule() {
     List<Diag> diags = [];
     List<PluginInfo> plugins = load("", diags);
-    Hote h = newHote();
+    Hub hub = newHub();
+    Hote h = hoteOn(hub, plugins);
     List<String> heard = [];
     for (p in plugins) {
         String id = p.id;
-        listen(h, id, fun(m: HostMessage): Void { heard.add(id + ":" + describe(m)); });
+        listen(hub, id, fun(m: HostMessage): Void { heard.add(id + ":" + describe(m)); });
     }
-    setTheme(h, plugins, true);
+    setTheme(h, true);
     want("theme", h.theme[0], "dark");
     want("heard", str(heard.length), "5");
     want("tadpole", heard[4], "tadpole:theme dark");
-    want("count", str(send(h, plugins, HostMessage.Locale("en"))), "5");
-    want("delivered", str(h.delivered[0]), "10");
+    want("count", str(post(h, "", HostMessage.Locale("en"))), "5");
+    want("delivered", str(hub.delivered[0]), "10");
+    // Un id que l'app ne porte pas ne reçoit rien.
+    want("unknown", str(post(h, "inconnu", HostMessage.Locale("fr"))), "0");
 }
 
 fun testExtraKeys() {
@@ -137,7 +148,8 @@ fun testExtraKeys() {
 }
 
 fun testDefaultThemeIsNuitAndTheRailListsThePluginModes() {
-    Hote h = newHote();
+    List<Diag> first = [];
+    Hote h = hoteOn(newHub(), load("", first));
     want("default theme", h.theme[0], "dark");
     want("default name", themeName(h.theme[0]), "nuit");
     want("light name", themeName("light"), "neutre");
