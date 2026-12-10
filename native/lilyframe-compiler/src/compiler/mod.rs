@@ -482,6 +482,8 @@ pub struct Compilation {
     pub(crate) counters: Vec<pseudo::Counter>,
     pub(crate) elements_by_id: Option<HashMap<String, ElementId>>,
     pub(crate) uses_viewport: bool,
+    /// The element being computed (`compute`): where a container query unit looks for its container.
+    pub(crate) current_element: Option<ElementId>,
     /// The natural size of the replaced element being built (`Node::natural`), None for any other.
     pub(crate) natural: Option<(f64, f64)>,
     /// The node each element became when the page was built (not by a restyling pass).
@@ -616,6 +618,7 @@ impl Compilation {
             counters_stale: HashMap::new(),
             reading_late: false,
             viewport_elements: HashSet::new(),
+            current_element: None,
             counters: Vec::new(),
             elements_by_id: None,
             uses_viewport: false,

@@ -215,3 +215,49 @@ fn a_rounded_corner_that_is_not_round_is_drawn_as_a_border_shape() {
     assert!(node(&p, "round").border_shape.is_none());
     assert!(node(&p, "square").border_shape.is_none());
 }
+
+#[test]
+fn container_queries_answer_against_the_nearest_container() {
+    let p = page(
+        ".wide { width: 600px; container-type: inline-size; container-name: card; }         .narrow { width: 300px; padding: 0 10px; border: 5px solid; box-sizing: border-box; container: side / inline-size; }         .sized { width: 50%; height: 200px; container-type: size; }         .item { height: 1px; }         @container (width > 400px) { .item { height: 2px; } }         @container card (400px <= inline-size <= 700px) { .item { width: 7px; } }         @container side (max-width: 300px) { .item { width: 9px; } }         @container (height > 100px) { .tall { height: 3px; } }         @container (orientation: landscape) and (min-width: 20em) { .land { height: 4px; } }         @container nothing (width > 0) { .item { min-height: 50px; } }",
+        "<div class=wide><div id=a class=item></div><div class=narrow><div id=b class=item></div></div></div>         <div class=sized><div id=c class='item tall land'></div></div><div id=d class=item></div>",
+    );
+    // In a 600 px container.
+    assert_eq!(node(&p, "a").style.height, px(2.0));
+    assert_eq!(node(&p, "a").style.width, px(7.0));
+    // Its nearest container is 300 - 2 × 10 - 2 × 5 = 270 px wide, named side: not over 400, side's query holds.
+    assert_eq!(node(&p, "b").style.height, px(1.0));
+    assert_eq!(node(&p, "b").style.width, px(9.0));
+    // 400 × 200 (half the viewport's 800, its own height): both size queries hold.
+    assert_eq!(node(&p, "c").style.height, px(4.0));
+    // Outside any container: no query holds; no container named nothing.
+    assert_eq!(node(&p, "d").style.height, px(1.0));
+    assert_eq!(node(&p, "a").style.min_height, UiLength::Auto);
+}
+
+#[test]
+fn a_height_query_on_an_inline_size_container_is_false() {
+    let p = page(
+        ".c { width: 500px; height: 300px; container-type: inline-size; } .x { height: 1px; } @container (height > 10px) { .x { height: 2px; } }",
+        "<div class=c><div id=x class=x></div></div>",
+    );
+    assert_eq!(node(&p, "x").style.height, px(1.0));
+}
+
+#[test]
+fn container_query_units_are_of_the_nearest_container() {
+    let p = page(
+        ".c { width: 400px; height: 100px; container-type: size; padding: 10px; }          .i { width: 500px; container-type: inline-size; }         #x { width: 50cqw; height: 50cqh; margin-left: 10cqmin; margin-top: 10cqmax; }         #y { width: 10cqi; height: 10cqb; }         #z { width: 10cqw; }",
+        "<div class=c><div id=x></div><div class=i><div id=y></div></div></div><div id=z></div>",
+    );
+    let x = &node(&p, "x").style;
+    assert_eq!(x.width, px(200.0));
+    assert_eq!(x.height, px(50.0));
+    assert_eq!(x.margin.left, px(10.0));
+    assert_eq!(x.margin.top, px(40.0));
+    // cqi from the inline-size container (500), cqb from the size one beyond it (100).
+    assert_eq!(node(&p, "y").style.width, px(50.0));
+    assert_eq!(node(&p, "y").style.height, px(10.0));
+    // No container: the viewport's 800.
+    assert_eq!(node(&p, "z").style.width, px(80.0));
+}

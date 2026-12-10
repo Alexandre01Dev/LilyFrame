@@ -422,6 +422,18 @@ impl Compilation {
                     uses = true;
                     Some(n * vh / 100.0)
                 }
+                "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax" => {
+                    // CSS Conditional 5 §3: a percentage of its nearest container's size (an inline-size one answers
+                    // the width only), else of the small viewport's.
+                    uses = true;
+                    let (w, h) = self.query_size(matches!(unit, "cqh" | "cqb" | "cqmin" | "cqmax"));
+                    Some(n / 100.0 * match unit {
+                        "cqw" | "cqi" => w,
+                        "cqh" | "cqb" => h,
+                        "cqmin" => w.min(h),
+                        _ => w.max(h),
+                    })
+                }
                 "vmin" => {
                     uses = true;
                     Some(n * vw.min(vh) / 100.0)
@@ -1239,8 +1251,49 @@ impl Compilation {
                 }
                 true
             }
-            "container-type" | "zoom" | "container"
-            | "container-name" | "box-decoration-break" | "shape-outside" => {
+            "container-type" | "container-name" | "container" => {
+                // CSS Conditional 5 §2: what makes an element a query container, and its names. `container` is
+                // `<name>+ [/ <type>]?`. A container is size-contained as its type says (size, or inline-size), and
+                // style-contained: no layout containment, so no stacking context (since the 2022 edition).
+                let (names, ty) = match property {
+                    "container-type" => (None, Some(value)),
+                    "container-name" => (Some(value), None),
+                    _ => match value.split_once('/') {
+                        Some((n, t)) => (Some(n.trim()), Some(t.trim())),
+                        None => (Some(value), Some("normal")),
+                    },
+                };
+                if let Some(ty) = ty {
+                    let Some(kind) = (match ty {
+                        "normal" | "initial" | "unset" | "revert" | "revert-layer" | "inherit" => Some(0),
+                        "inline-size" => Some(1),
+                        "size" => Some(2),
+                        _ => None,
+                    }) else {
+                        return false;
+                    };
+                    let kind = if ty == "inherit" { parent.container_type } else { kind };
+                    c.container_type = kind;
+                    match kind {
+                        1 => c.style.contain |= UiContain::InlineSize,
+                        2 => c.style.contain |= UiContain::Size,
+                        _ => {}
+                    }
+                }
+                if let Some(names) = names {
+                    let words: Vec<String> = names.split_whitespace().map(str::to_string).collect();
+                    if words.iter().any(|w| matches!(w.as_str(), "and" | "or" | "not" | "default")) {
+                        return false;
+                    }
+                    c.container_names = match names {
+                        "none" | "" | "initial" | "unset" | "revert" | "revert-layer" => None,
+                        "inherit" => parent.container_names.clone(),
+                        _ => Some(Rc::from(words)),
+                    };
+                }
+                true
+            }
+            "zoom" | "box-decoration-break" | "shape-outside" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }
             _ => false,

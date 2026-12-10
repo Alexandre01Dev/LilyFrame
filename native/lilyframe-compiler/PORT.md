@@ -71,6 +71,17 @@ corner-shape is not patched by a state delta (the shape is built per node, not p
 both border-shape and corner-shape keeps border-shape (the spec does the same: corner-shape needs border-radius,
 which border-shape ignores).
 
+Then: container queries (CSS Conditional 5). container-type (inline-size, size: size containment and no layout
+containment, so no stacking context), container-name, container; @container `[<name>] <condition>` with width,
+height, inline-size, block-size, aspect-ratio, orientation (ranges, min-/max-, and/or/not); the units cqw, cqh, cqi,
+cqb, cqmin, cqmax. Answered at compile time: a container's content box is read from its style and its ancestors'
+(`Compilation::query_box`: px, percentages of the containing block from the viewport down, auto as a block in flow
+takes the width less its margins, borders and padding, min/max-width; a size container's auto height 0), and every
+element of a page with @container rules is compiled again as the viewport changes. Limits: a flex or grid item, a
+float, an absolutely positioned or an inline-block container with an auto width is taken as wide as a block would be
+(no layout runs before the styles); a query's em is the container's font size, rem 16 px; a height query on an
+inline-size container is false (not unknown, so `not` does not turn it true); logical features as in horizontal-tb.
+
 ## Written: a state's cursor on the texts under its element, Rust only (no ABI change)
 
 A text leaf carries its element's cursor (`build.rs`), and the host asks the core for the cursor at the pointer, which

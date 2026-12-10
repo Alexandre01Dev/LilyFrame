@@ -1093,7 +1093,7 @@ pub fn math_length(expression: &str) -> Option<(f64, f64)> {
 }
 
 const UNIT_NUMBER_UNITS: &[&str] =
-    &["em", "rem", "ex", "ch", "lh", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "in", "cm", "mm", "q", "pt", "pc"];
+    &["em", "rem", "ex", "ch", "lh", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "in", "cm", "mm", "q", "pt", "pc", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"];
 
 /// `(?<![\w#.-])(?<n>number)(?<u>em|rem|…|pc)(?![\w%-])` replaced left to right by `f(number, unit)` (None keeps it).
 pub fn replace_unit_numbers(value: &str, f: &mut dyn FnMut(&str, &str) -> Option<String>) -> String {
@@ -1231,7 +1231,7 @@ fn font_size_end(value: &str, i: usize) -> Option<usize> {
     if let Some(end) = scan_number(b, j, false).filter(|_| j >= b.len() || b[j] != b'-') {
         for unit in [
             "px", "em", "rem", "%", "pt", "pc", "in", "cm", "mm", "q", "vw", "vh", "vmin", "vmax", "vi", "vb", "svw", "svh", "lvw", "lvh",
-            "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic",
+            "dvw", "dvh", "ex", "ch", "lh", "rlh", "cap", "ic", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
         ] {
             if value[end..].starts_with(unit) {
                 return Some(end + unit.len());

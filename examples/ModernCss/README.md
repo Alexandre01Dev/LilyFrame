@@ -5,7 +5,8 @@ longueurs viennent de propriétés personnalisées qui se citent (`--r: calc(var
 `--c: calc(var(--r) * sqrt(2))`), plus des barres dont les hauteurs passent par les fonctions mathématiques de
 CSS Values 4, une étoile en `clip-path: polygon(round 8px, …)`, un losange en border-shape à deux formes, une
 flèche dont l'ombre suit la forme, les coins de corner-shape (bevel, scoop, notch, squircle, superellipse) et deux
-découpes en `clip-path: shape(…)` (vague, ticket).
+découpes en `clip-path: shape(…)` (vague, ticket), et une même carte dans deux colonnes qui se dispose selon
+la largeur de la sienne (`@container col (width > 400px)`, titre en `6cqi`).
 
     FROG_ENGINE=<Engine.dll> native/froglight/target/release/froglight --site examples/ModernCss/site --size 900x1200 --capture shot.bmp
 

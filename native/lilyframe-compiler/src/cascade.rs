@@ -245,7 +245,28 @@ impl CascadeSeed {
     }
 }
 
+/// A query container (CSS Conditional 5 §2) as the compilation registers it: its type (1 inline-size, 2 size), its
+/// names, its content box's width and height (NaN: unknown) and its font size (a query's em).
+#[derive(Clone, Debug)]
+pub struct ContainerBox {
+    pub kind: u8,
+    pub names: Option<Rc<[String]>>,
+    pub width: f64,
+    pub height: f64,
+    pub font_size: f64,
+}
+
+/// What an @container rule's condition is kept as among a rule's conditions: this mark, its container's name (empty
+/// for any), this mark again, then its query.
+const CONTAINER_MARK: char = '\u{1}';
+
 pub struct Cascade {
+    /// The query containers, by element, as their styles are computed (ancestors first): what an @container rule asks.
+    pub containers: HashMap<ElementId, ContainerBox>,
+    /// The container a query is being answered for (`container_holds`): its width and height stand for the viewport's.
+    query_box: std::cell::Cell<Option<(f64, f64, f64)>>,
+    /// Whether a rule is inside @container.
+    container_rules: bool,
     conditions: Rc<[String]>,
     index: Option<Rc<RuleIndex>>,
     holds: HashMap<String, bool>,
@@ -888,6 +909,9 @@ fn compare_layers(a: &[i32], b: &[i32]) -> Ordering {
 impl Cascade {
     pub fn new(media: Media, load: Option<Loader>) -> Cascade {
         Cascade {
+            containers: HashMap::new(),
+            query_box: std::cell::Cell::new(None),
+            container_rules: false,
             conditions: Rc::from(Vec::new()),
             index: None,
             holds: HashMap::new(),
@@ -1022,6 +1046,10 @@ impl Cascade {
     /// Whether every media query list of `lists` holds for the viewport (one that cannot be answered does).
     pub fn holds(&mut self, lists: &[String]) -> bool {
         for list in lists {
+            // An @container rule's: answered per element (`container_holds`).
+            if list.starts_with(CONTAINER_MARK) {
+                continue;
+            }
             let value = match self.holds.get(list) {
                 Some(&v) => v,
                 None => {
@@ -1095,7 +1123,20 @@ impl Cascade {
                     let Some(path) = self.register(&full) else { continue };
                     self.flatten(rules, origin, source, &direct_rules(&path), Some(&full), unknown);
                 }
-                Rule::Block { name, rules, .. } if name == "container" || name == "scope" => {
+                Rule::Block { name, prelude, rules } if name == "container" => {
+                    // CSS Conditional 5 §3: `[<name>]? <condition>`, answered per element against its nearest
+                    // container of that name (`container_holds`).
+                    let prelude = prelude.trim();
+                    let (container, query) = match prelude.split_once(|ch: char| ch.is_whitespace() || ch == '(') {
+                        _ if prelude.starts_with('(') || prelude.starts_with("not") => ("", prelude),
+                        Some((n, _)) => (n, prelude[n.len()..].trim()),
+                        None => (prelude, ""),
+                    };
+                    self.container_rules = true;
+                    let condition = format!("{CONTAINER_MARK}{container}{CONTAINER_MARK}{}", query.lower_invariant());
+                    self.with_condition(Some(&condition), |c| c.flatten(rules, origin, source, layer, layer_name, unknown));
+                }
+                Rule::Block { name, rules, .. } if name == "scope" => {
                     let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@{name}"));
                     self.flatten(rules, origin, source, layer, layer_name, Some(&why));
                 }
@@ -1398,7 +1439,7 @@ impl Cascade {
             }
         }
         let conditions = self.entries[candidate].conditions.clone();
-        if !conditions.is_empty() && !self.holds(&conditions) {
+        if !conditions.is_empty() && (!self.holds(&conditions) || !self.container_holds(dom, element, &conditions)) {
             return false;
         }
         !(self.entries[candidate].origin == Origin::UserAgent && dom[element].is_foreign())
@@ -1541,7 +1582,113 @@ impl Cascade {
         result
     }
 
+    /// Whether a page has @container rules: what its elements' styles then read (`containers`).
+    pub fn has_container_queries(&self) -> bool {
+        self.container_rules
+    }
+
+    /// Whether each @container condition among `conditions` holds for `element` (CSS Conditional 5 §3.1): its query
+    /// against its nearest ancestor container of the name it gives (any, without one); false without such a container.
+    /// A size feature the container cannot answer (a height in an inline-size one) is unknown: false.
+    pub fn container_holds(&self, dom: &Dom, element: ElementId, conditions: &[String]) -> bool {
+        for condition in conditions {
+            let Some(rest) = condition.strip_prefix(CONTAINER_MARK) else { continue };
+            let Some((name, query)) = rest.split_once(CONTAINER_MARK) else { return false };
+            let mut e = dom[element].parent;
+            let found = loop {
+                let Some(p) = e else { break None };
+                if let Some(b) = self.containers.get(&p)
+                    && (name.is_empty() || b.names.as_ref().is_some_and(|n| n.iter().any(|n| n == name)))
+                {
+                    break Some(b);
+                }
+                e = dom[p].parent;
+            };
+            let Some(b) = found else { return false };
+            if query.is_empty() {
+                continue;
+            }
+            let height = if b.kind == 2 { b.height } else { f64::NAN };
+            self.query_box.set(Some((b.width, height, b.font_size)));
+            let holds = self.condition(query, 0).unwrap_or(Some(false)) == Some(true);
+            self.query_box.set(None);
+            if !holds {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A size feature of a container query (CSS Conditional 5 §3.2) against `query_box`: width, height, inline-size,
+    /// block-size (horizontal-tb), aspect-ratio and orientation, as a range or with min- and max-; em and rem lengths
+    /// are of the container's font size and of 16 px. Anything else, or a height the container cannot answer: false.
+    fn container_feature(&self, feature: &str) -> bool {
+        let Some((width, height, font_size)) = self.query_box.get() else { return false };
+        let actual = |name: &str| match name {
+            "width" | "inline-size" => Some(width),
+            "height" | "block-size" => Some(height),
+            "aspect-ratio" => Some(width / height),
+            _ => None,
+        };
+        let length = |value: &str| -> Option<f64> {
+            let value = value.trim();
+            if let Some(n) = value.strip_suffix("rem").and_then(parse_double) {
+                return Some(n * 16.0);
+            }
+            if let Some(n) = value.strip_suffix("em").and_then(parse_double) {
+                return Some(n * font_size);
+            }
+            if let Some((a, b)) = value.split_once('/') {
+                return Some(parse_double(a.trim())? / parse_double(b.trim())?);
+            }
+            parse_double(value).or_else(|| self.media_length(value))
+        };
+        if let Some((left, op, right, op2)) = media_range(feature) {
+            let (left, right) = (left.trim(), right.trim());
+            let name_left = left.chars().next().is_some_and(char::is_alphabetic);
+            let (Some(value), Some(bound)) = (actual(if name_left { left } else { right }), length(if name_left { right } else { left })) else {
+                return false;
+            };
+            let op = if name_left {
+                op
+            } else {
+                match op {
+                    "<" => ">",
+                    "<=" => ">=",
+                    ">" => "<",
+                    ">=" => "<=",
+                    _ => op,
+                }
+            };
+            let mut result = compare(value, op, bound);
+            if let Some((op2, right2)) = op2 {
+                result &= length(right2).is_some_and(|u| compare(value, op2, u));
+            }
+            return result;
+        }
+        let (key, value) = match feature.split_once(':') {
+            Some((k, v)) => (k.trim(), Some(v.trim())),
+            None => (feature.trim(), None),
+        };
+        if key == "orientation" {
+            return match value {
+                Some("portrait") => height >= width,
+                Some("landscape") => width > height,
+                _ => false,
+            };
+        }
+        let bare = key.strip_prefix("min-").or_else(|| key.strip_prefix("max-")).unwrap_or(key);
+        let Some(value_now) = actual(bare) else { return false };
+        match value.and_then(|v| length(v)) {
+            Some(wanted) => min_max(key, value_now, wanted),
+            None => value.is_none() && value_now > 0.0,
+        }
+    }
+
     fn feature(&self, feature: &str) -> Option<bool> {
+        if self.query_box.get().is_some() {
+            return Some(self.container_feature(feature));
+        }
         if let Some((left, op, right, op2)) = media_range(feature) {
             return Some(self.range_feature(left.trim(), op, right.trim(), op2));
         }
@@ -2020,7 +2167,7 @@ impl Cascade {
     pub fn state_rule_matches(&mut self, rule: usize, dom: &Dom, element: ElementId) -> bool {
         let entry_index = self.stateful().rules[rule];
         let conditions = self.entries[entry_index].conditions.clone();
-        if !conditions.is_empty() && !self.holds(&conditions) || (self.entries[entry_index].origin == Origin::UserAgent && dom[element].is_foreign()) {
+        if !conditions.is_empty() && (!self.holds(&conditions) || !self.container_holds(dom, element, &conditions)) || (self.entries[entry_index].origin == Origin::UserAgent && dom[element].is_foreign()) {
             return false;
         }
         let mut why = None;
@@ -3015,7 +3162,7 @@ mod tests {
         // A rule the compiler cannot evaluate names its sheet and its selectors.
         let dom = parse("<p id=p>t</p>", false);
         let mut c = Cascade::new(media, None);
-        c.add("@container (width > 1px) { p { color: red } }", Origin::Author, "b.css", None, None);
+        c.add("@scope (body) { p { color: red } }", Origin::Author, "b.css", None, None);
         let mut pseudo = Vec::new();
         c.cascade(&dom, dom.find_by_id(DOCUMENT, "p").unwrap(), None, &mut pseudo);
         assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: p)")), "{:?}", c.unsupported);

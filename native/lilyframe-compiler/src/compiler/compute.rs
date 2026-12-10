@@ -1078,6 +1078,7 @@ impl Compilation {
             c.lang = Some(lang.trim().to_string());
         }
         self.uses_viewport = false;
+        self.current_element = Some(element);
         let mut pseudo: Vec<(String, Cascaded)> = Vec::new();
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style").map(str::to_string) };
@@ -1167,6 +1168,20 @@ impl Compilation {
         if is_root_element || self.dom[element].tag == "html" {
             self.root_font_size = c.font_size;
         }
+        // A query container: its size as far as its style gives it (`query_box`), for the container queries and units
+        // of what it holds. Read from the viewport: compiled again as it changes, never kept in the cache.
+        if self.cascade.has_container_queries() || c.container_type != 0 {
+            self.uses_viewport = true;
+        }
+        if c.container_type != 0 {
+            let (width, height) = self.query_box(element, &c);
+            self.cascade.containers.insert(
+                element,
+                crate::cascade::ContainerBox { kind: c.container_type, names: c.container_names.clone(), width, height, font_size: c.font_size },
+            );
+        } else {
+            self.cascade.containers.remove(&element);
+        }
         if self.uses_viewport && self.options.states {
             self.viewport_elements.insert(element);
         }
@@ -1193,6 +1208,45 @@ impl Compilation {
         let out = Computed::clone(&shared);
         self.computed.insert(element, shared);
         out
+    }
+
+    /// A query container's content box as its style and its ancestors' give it (CSS Conditional 5 §2), before any
+    /// layout: a width in pixels, or a percentage of its containing block's (its parent's content box, from the
+    /// viewport down), or auto (that width less its margins, borders and padding, as a block in flow has it; a flex or
+    /// grid item, a float or a positioned box is taken so too), within min-width and max-width. Its height: a size
+    /// container's auto height is 0 (size containment); otherwise as its style gives it, NaN where unknown.
+    pub(crate) fn query_box(&self, element: ElementId, c: &Computed) -> (f64, f64) {
+        let mut chain = Vec::new();
+        let mut e = self.dom[element].parent;
+        while let Some(p) = e {
+            if self.dom[p].tag == "#document" {
+                break;
+            }
+            if let Some(pc) = self.computed.get(&p) {
+                chain.push(Rc::clone(pc));
+            }
+            e = self.dom[p].parent;
+        }
+        let (mut w, mut h) = (self.viewport_width, self.viewport_height);
+        for pc in chain.iter().rev() {
+            (w, h) = content_box(pc, w, h, pc.container_type == 2);
+        }
+        content_box(c, w, h, c.container_type == 2)
+    }
+
+    /// The size the container query units of the element being computed are of (CSS Conditional 5 §3): its nearest
+    /// container's (a size one where `height` is asked), else the small viewport's.
+    pub(crate) fn query_size(&self, height: bool) -> (f64, f64) {
+        let mut e = self.current_element.and_then(|e| self.dom[e].parent);
+        while let Some(p) = e {
+            if let Some(b) = self.cascade.containers.get(&p)
+                && (!height || b.kind == 2)
+            {
+                return (b.width, if b.height.is_nan() { self.viewport_height } else { b.height });
+            }
+            e = self.dom[p].parent;
+        }
+        (self.viewport_width, self.viewport_height)
     }
 
     /// The colours `::selection` gives the element's selected text.
@@ -1749,4 +1803,33 @@ impl MatchedCache {
         }
         list.push((key, parent.clone(), computed, spent));
     }
+}
+
+/// A box's content box from its style, in a containing block of `cw` × `ch` (`ch` NaN where unknown): see
+/// `Compilation::query_box`. `sized`: size containment (an auto height is 0).
+fn content_box(c: &Computed, cw: f64, ch: f64, sized: bool) -> (f64, f64) {
+    let s = &c.style;
+    let of = |l: UiLength, base: f64| -> Option<f64> {
+        match l.unit {
+            UiLengthUnit::Points => Some(l.value),
+            UiLengthUnit::Percent => Some(l.value / 100.0 * base),
+            UiLengthUnit::Calc => Some(l.value + f64::from(l.calc_percent()) / 100.0 * base),
+            _ => None,
+        }
+    };
+    let edge = |l: UiLength| of(l, cw).unwrap_or(0.0);
+    let border = |styled: bool, w: f64| if styled { w } else { 0.0 };
+    let across = edge(s.padding.left) + edge(s.padding.right) + border(c.styled_left, c.border_left) + border(c.styled_right, c.border_right);
+    let down = edge(s.padding.top) + edge(s.padding.bottom) + border(c.styled_top, c.border_top) + border(c.styled_bottom, c.border_bottom);
+    let border_box = s.box_sizing == UiBoxSizing::BorderBox;
+    let content = |l: UiLength, base: f64, edges: f64| of(l, base).map(|v| if border_box { v - edges } else { v });
+    let mut w = content(s.width, cw, across).unwrap_or_else(|| cw - edge(s.margin.left) - edge(s.margin.right) - across);
+    if let Some(max) = content(s.max_width, cw, across) {
+        w = w.min(max);
+    }
+    if let Some(min) = content(s.min_width, cw, across) {
+        w = w.max(min);
+    }
+    let h = content(s.height, ch, down).unwrap_or(if sized { 0.0 } else { f64::NAN });
+    (w.max(0.0), if h.is_nan() { h } else { h.max(0.0) })
 }

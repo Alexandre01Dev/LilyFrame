@@ -135,7 +135,7 @@ pub const WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "r
 
 const LENGTH_UNITS: &[&str] = &[
     "px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "ch", "ex", "cm", "mm", "in", "pt", "pc", "q", "fr", "lh",
-    "rlh", "cqw", "cqh", "svh", "lvh", "dvh", "svw", "lvw", "dvw",
+    "rlh", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "svh", "lvh", "dvh", "svw", "lvw", "dvw",
 ];
 
 /// The end of `[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?` from `i`, if a number starts there.

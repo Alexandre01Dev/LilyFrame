@@ -75,6 +75,15 @@
     clip-path: shape(from 0 30%, curve to 50% 30% with 25% 0, smooth to 100% 30%, vline to 100%, hline to 0, close); }
   .corners .ticket { width: 220px; height: 90px; background: #ffe066;
     clip-path: shape(from 0 0, hline to 100%, vline to 35%, arc by 0 30% of 15% 15% ccw, vline to 100%, hline to 0, vline to 65%, arc by 0 -30% of 15% 15% ccw, close); }
+  /* Container queries : la même carte dans deux colonnes, disposée selon la largeur de sa colonne. */
+  .cq { display: flex; gap: 24px; margin-top: 32px; align-items: flex-start; }
+  .col { container: col / inline-size; background: #e7f5ff; padding: 10px; border-radius: 10px; }
+  .col.w1 { width: 520px; } .col.w2 { width: 220px; }
+  .tile { display: flex; flex-direction: column; gap: 8px; background: #fff; border-radius: 8px; padding: 10px; font: 13px sans-serif; color: #1c3d5a; }
+  .tile .pic { height: 60px; border-radius: 6px; background: linear-gradient(135deg, #4dabf7, #1971c2); }
+  .tile b { font-size: clamp(14px, 6cqi, 26px); }
+  @container col (width > 400px) { .tile { flex-direction: row; align-items: center; } .tile .pic { width: 120px; flex: none; } }
+  @container col (width <= 400px) { .tile .pic { background: linear-gradient(135deg, #ffa94d, #e8590c); } }
 </style>
 </head>
 <body>
@@ -95,6 +104,8 @@
   </div>
   <div class="star"></div>
   <div class="shapes2"><div class="diamond"></div><div class="shadowed"></div></div>
+  <div class="cq"><div class="col w1"><div class="tile"><div class="pic"></div><div><b>Colonne large</b><br>Image à gauche, titre en 6cqi.</div></div></div>
+    <div class="col w2"><div class="tile"><div class="pic"></div><div><b>Étroite</b><br>Image au-dessus.</div></div></div></div>
   <div class="corners"><div class="k k-bevel">bevel</div><div class="k k-scoop">scoop</div><div class="k k-notch">notch</div>
     <div class="k k-squircle">squircle</div><div class="k k-mix">mixte</div><div class="wave"></div><div class="ticket"></div></div>
 </body>
