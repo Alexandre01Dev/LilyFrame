@@ -78,7 +78,34 @@ impl Compilation {
         }
     }
 
+    /// The declarations applied to the element's values (`apply`), in place: each was applied to a copy of all its values
+    /// (157 of them, 50 strings), kept when it applied, some 60 copies an element of VS Code's page at each restyle,
+    /// half of the time its values took. The values it started with are kept once instead, and the pass made again
+    /// from them, each declaration on a copy as before, when one of them did not apply (its values may be half set).
     pub(crate) fn apply_declarations(
+        &mut self,
+        c: &mut Computed,
+        parent: &Computed,
+        list: &[Rc<Declaration>],
+        sink: &mut HashSet<String>,
+        not_drawn: &mut HashSet<String>,
+        is_root_element: bool,
+    ) {
+        let held = (self.apply_in_place, self.apply_refused);
+        let before = c.clone();
+        (self.apply_in_place, self.apply_refused) = (true, false);
+        self.apply_declarations_pass(c, parent, list, sink, not_drawn, is_root_element);
+        let refused = self.apply_refused;
+        (self.apply_in_place, self.apply_refused) = (false, false);
+        // (What the first pass said of the declarations, the second says again: sets.)
+        if refused {
+            *c = before;
+            self.apply_declarations_pass(c, parent, list, sink, not_drawn, is_root_element);
+        }
+        (self.apply_in_place, self.apply_refused) = held;
+    }
+
+    fn apply_declarations_pass(
         &mut self,
         c: &mut Computed,
         parent: &Computed,
@@ -390,6 +417,16 @@ impl Compilation {
         let math = resolve_math(&resolved);
         // (Only what a math function gave: a negative length written as such is no valid declaration.)
         let resolved = if math != resolved { crate::validity::clamp_resolved_math(&property, &math).unwrap_or(math) } else { math };
+        if self.apply_in_place {
+            if self.apply_one(c, parent, &property, &resolved) {
+                if property == "font-size" {
+                    font_size_kind(c, &value);
+                }
+            } else {
+                self.apply_refused = true;
+            }
+            return;
+        }
         let mut attempt = c.clone();
         if self.apply_one(&mut attempt, parent, &property, &resolved) {
             if property == "font-size" {
