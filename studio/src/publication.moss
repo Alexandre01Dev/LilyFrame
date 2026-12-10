@@ -1,0 +1,448 @@
+// La fenêtre Publier : colonne des cibles et des vérifications, chaîne de chaque cible, journal et historique.
+// Ressort (0.34, 1.56, 0.64, 1), entrées de moins de 450 ms, rien sous « moins de mouvement ».
+
+@keyframes pRise {
+    from {
+        opacity: 0
+        transform: translateY(8px)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+@keyframes pSpin {
+    from { transform: rotate(0deg) }
+    to { transform: rotate(360deg) }
+}
+
+@keyframes pPop {
+    0% { transform: scale(0.85) }
+    60% { transform: scale(1.08) }
+    100% { transform: scale(1) }
+}
+
+style ico {
+    width: 15px
+    height: 15px
+    flex: none
+}
+
+style sheet {
+    display: flex
+    direction: column
+    min-height: 0
+    height: 100%
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 14px
+}
+
+style head {
+    display: flex
+    align: start
+    justify: space-between
+    gap: 18px
+    flex: none
+    padding: 18px 22px 14px
+    border-bottom: 1px solid var(bd)
+}
+
+style headText {
+    display: flex
+    direction: column
+    gap: 3px
+}
+
+style overline {
+    margin: 0
+    font-size: 10.5px
+    font-weight: 650
+    text-transform: uppercase
+    letter-spacing: 0.12em
+    color: var(lime)
+}
+
+style title {
+    margin: 0
+    font-family: var(font-serif)
+    font-size: 28px
+    font-weight: 400
+    line-height: 1.1
+}
+
+style stripe {
+    width: 52px
+    height: 0
+    margin-top: 5px
+    border-top: var(stripe-size) dotted var(acc)
+}
+
+style close {
+    display: flex
+    align: center
+    justify: center
+    flex: none
+    width: 34px
+    height: 34px
+    padding: 0
+    radius: 10px
+    border: 1px solid var(bd)
+    background: none
+    color: var(muted)
+    cursor: pointer
+    transition: background 150ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover {
+        background: var(hover)
+        transform: rotate(90deg)
+    }
+    :focus { outline: 2px solid var(acc) }
+    @reduced-motion { transition: none }
+}
+
+style body {
+    display: flex
+    flex: 1
+    min-height: 0
+}
+
+style col {
+    display: flex
+    direction: column
+    gap: 6px
+    flex: none
+    width: 300px
+    min-height: 0
+    padding: 12px 14px 14px
+    border-right: 1px solid var(bd)
+    overflow: auto
+}
+
+style label {
+    display: block
+    margin-top: 2px
+    font-size: 10.5px
+    font-weight: 650
+    text-transform: uppercase
+    letter-spacing: 0.11em
+    color: var(muted)
+}
+
+style segs {
+    display: flex
+    gap: 2px
+    padding: 3px
+    radius: 11px
+    background: var(text7)
+}
+
+style seg {
+    flex: 1
+    height: 28px
+    radius: 8px
+    border: 0
+    background: none
+    color: var(muted)
+    font-family: var(font-ui)
+    font-size: 12.5px
+    cursor: pointer
+    transition: background 180ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :active { transform: scale(0.95) }
+    :focus { outline: 2px solid var(acc) }
+    variant sel {
+        background: var(lime)
+        color: var(on-acc)
+        font-weight: 650
+    }
+    @reduced-motion { transition: none }
+}
+
+style targets {
+    display: flex
+    direction: column
+    gap: 4px
+}
+
+style target {
+    display: flex
+    align: center
+    gap: 10px
+    padding: 5px 8px
+    radius: 11px
+    border: 1px solid transparent
+    background: none
+    color: var(text)
+    font-family: var(font-ui)
+    text-align: left
+    cursor: pointer
+    animation: pRise 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    transition: background 150ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover {
+        background: var(hover)
+        transform: translateX(2px)
+    }
+    :focus { outline: 2px solid var(acc) }
+    variant sel {
+        background: var(acc10)
+        border: 1px solid var(acc35)
+    }
+    variant off {
+        opacity: 0.55
+        cursor: not-allowed
+    }
+    @reduced-motion {
+        animation: none
+        transition: none
+    }
+}
+
+style targetIcon {
+    display: flex
+    align: center
+    justify: center
+    width: 28px
+    height: 28px
+    flex: none
+    radius: 9px
+    background: var(text7)
+    color: var(muted)
+    variant sel {
+        background: var(acc11)
+        color: var(acc)
+    }
+}
+
+style targetText {
+    display: flex
+    direction: column
+    gap: 1px
+    flex: 1
+    min-width: 0
+    font-size: 13px
+}
+
+style say {
+    display: block
+    font-size: 11.5px
+    color: var(muted)
+    overflow: hidden
+    white-space: nowrap
+    text-overflow: ellipsis
+}
+
+style box {
+    display: flex
+    align: center
+    justify: center
+    width: 18px
+    height: 18px
+    flex: none
+    radius: 6px
+    border: 1.5px solid var(bd2)
+    transition: background 150ms ease
+    variant sel {
+        background: var(lime)
+        border: 1.5px solid var(lime)
+        color: var(on-acc)
+        animation: pPop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    }
+    @reduced-motion {
+        animation: none
+        transition: none
+    }
+}
+
+style check {
+    display: flex
+    align: center
+    gap: 8px
+    font-size: 12.5px
+}
+
+style ok {
+    display: flex
+    color: var(ok)
+}
+
+style warn {
+    display: flex
+    color: var(warn)
+}
+
+style grow {
+    flex: 1
+    min-height: 8px
+}
+
+style go {
+    display: flex
+    align: center
+    justify: center
+    gap: 8px
+    flex: none
+    height: 38px
+    radius: 11px
+    border: 0
+    background: var(lime)
+    color: var(on-acc)
+    font-family: var(font-ui)
+    font-size: 13.5px
+    font-weight: 650
+    cursor: pointer
+    transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover { transform: translateY(-1px) scale(1.02) }
+    :active { transform: scale(0.96) }
+    :focus { outline: 2px solid var(text) }
+    variant busy { cursor: progress }
+    @reduced-motion { transition: none }
+}
+
+style main {
+    display: flex
+    direction: column
+    gap: 8px
+    flex: 1
+    min-width: 0
+    min-height: 0
+    padding: 14px 20px 18px
+    overflow: auto
+}
+
+style empty {
+    display: flex
+    direction: column
+    align: center
+    gap: 8px
+    padding: 40px 20px 30px
+    text-align: center
+    animation: pRise 340ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style emptyIcon {
+    display: flex
+    align: center
+    justify: center
+    width: 48px
+    height: 48px
+    radius: 14px
+    background: var(acc10)
+    color: var(acc)
+}
+
+style emptyTitle {
+    font-size: 16px
+    font-weight: 600
+}
+
+style lane {
+    display: flex
+    direction: column
+    gap: 8px
+    padding: 11px 12px
+    radius: 13px
+    border: 1px solid var(bd)
+    background: var(hover)
+    animation: pRise 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    transition: border-color 200ms ease
+    variant done { border: 1px solid var(acc35) }
+    @reduced-motion { animation: none }
+}
+
+style laneHead {
+    display: flex
+    align: center
+    gap: 10px
+}
+
+style laneName {
+    flex: 1
+    font-size: 13.5px
+}
+
+style out {
+    display: flex
+    align: center
+    gap: 5px
+    padding: 2px 8px
+    radius: 8px
+    background: var(acc10)
+    color: var(acc)
+    font-family: var(font-mono)
+    font-size: 11.5px
+    white-space: nowrap
+    animation: pPop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style phases {
+    display: flex
+    gap: 6px
+}
+
+style phase {
+    display: flex
+    align: center
+    justify: center
+    gap: 5px
+    flex: 1
+    height: 26px
+    radius: 8px
+    background: var(text7)
+    color: var(muted)
+    font-size: 12px
+    transition: background 200ms ease, color 200ms ease
+    variant done {
+        background: var(ok14)
+        color: var(ok)
+    }
+    variant run {
+        background: var(acc11)
+        color: var(acc)
+        font-weight: 600
+    }
+    @reduced-motion { transition: none }
+}
+
+style log {
+    display: flex
+    direction: column
+    gap: 3px
+    padding: 10px 12px
+    radius: 11px
+    background: #0d130f
+    color: #b9c7b4
+    max-height: 150px
+    overflow: auto
+}
+
+style logLine {
+    display: block
+    font-family: var(font-mono)
+    font-size: 11.5px
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: ellipsis
+    animation: pRise 240ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style hist {
+    display: flex
+    align: center
+    gap: 8px
+    font-size: 12.5px
+    color: var(muted)
+    variant fresh {
+        color: var(text)
+        animation: pRise 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    }
+    @reduced-motion { animation: none }
+}
+
+style spin {
+    display: flex
+    animation: pSpin 1200ms linear infinite
+    @reduced-motion { animation: none }
+}

@@ -7,7 +7,8 @@ include std.dom;
 include "studio.moss" as st;
 include gen.strings as t;
 include gen.model as modele;
-import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes};
+import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes, Publier};
+import publication.{etatPublication};
 import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, hostMessageName, moduleMessage};
 include tadpole.studio as tp;
 // Kassina (le mode Spec) : son attente tant que le paquet kassina n'est pas une dépendance ; ensuite
@@ -795,13 +796,13 @@ export fun Entete(): Node {
                 <span class={st.kbd}>Ctrl K</span>
             </button>
             <button type="button" class={st.btnGlass} id="preview">{icone("apercu")}{t.topPreview()}</button>
-            <button type="button" class={st.btnPrimary(state: etatPlein(publish()), act: BtnPrimaryAct.launch)} id="publish"
-                aria-busy={if (publish() == "loading") "true" else "false"}
-                onClick={fun(e: Event) { publier(); }}>
+            <button type="button" class={st.btnPrimary(state: etatPlein(etatPublication()), act: BtnPrimaryAct.launch)} id="publish"
+                aria-busy={if (etatPublication() == "loading") "true" else "false"}
+                onClick={fun(e: Event) { open(Publier()); }}>
                 <span class={st.btnLabel}>
                     <span class={st.btnTile}>{icone("publier")}</span>
                     {t.topPublish()}
-                    {marques(publish(), true)}
+                    {marques(etatPublication(), true)}
                 </span>
                 {eclat()}
             </button>

@@ -1,6 +1,7 @@
 use lily.app;
 
 import bibliotheque.{BibliothequeContent};
+import publication.{PublierContent};
 import ecrans.{Entete, Navigation, Espace, Inspecteur, ModulesInstalles, ModulesPlugins, ParametresApparence,
     ParametresRaccourcis, ParametresBoutons};
 
@@ -35,6 +36,9 @@ app Studio {
     }
     // La Bibliothèque dessine sa colonne (segment UX / UI, familles) : une feuille sans sections.
     overlay Bibliotheque "/bibliotheque" sheet {
+    }
+    // Publier dessine sa fenêtre (cibles, vérifications, chaîne) : une feuille sans sections.
+    overlay Publier "/publier" sheet {
     }
     overlay Modules "/modules" sheet {
         section Installes;
