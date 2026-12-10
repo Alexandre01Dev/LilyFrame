@@ -6,7 +6,7 @@ import lily.app.check.{check};
 import lily.app.plugins.{PluginDecl, readPlugin, merge};
 import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, Hub, newHub, listen, deliver};
 import hote.{Hote, Mode, newHote, modesOf, activeMode, moduleOf, extraList, post, chooseMode, select, setTheme,
-    describe, themeName, railEntries, viewModule, editorMode, receive, modeOfAddress, themeOfQuery};
+    describe, themeName, railEntries, viewModule, editorMode, receive, modeOfAddress, themeOfQuery, railOrder};
 
 fun want(label: String, got: String, expected: String) {
     if (got != expected) {
@@ -75,7 +75,7 @@ fun testModesComeFromThePlugins() {
     List<PluginInfo> plugins = load("", diags);
     want("diagnostics", codes(diags), "");
     want("modes", modeIds(plugins),
-        "kassina.spec@kassina,design@lily.design,code@lily.editor,serveur@lily.server,cablage@tadpole");
+        "kassina.spec@kassina,cablage@tadpole,design@lily.design,code@lily.editor,serveur@lily.server");
     want("first", activeMode(plugins, ""), "kassina.spec");
     want("kept", activeMode(plugins, "code"), "code");
     want("owner", moduleOf(plugins, "cablage"), "tadpole");
@@ -157,10 +157,10 @@ fun testDefaultThemeIsNuitAndTheRailListsThePluginModes() {
     List<PluginInfo> plugins = load("", diags);
     want("diagnostics", codes(diags), "");
     want("rail", joined(railEntries(plugins)),
-        "kassina.spec|design|code|serveur|cablage|bibliotheque|modules|parametres");
+        "kassina.spec|cablage|design|code|serveur|bibliotheque|modules|parametres");
     // Retirer le dossier kassina retire son bouton du rail.
     List<PluginInfo> fewer = load("kassina", diags);
-    want("rail without kassina", joined(railEntries(fewer)), "design|code|serveur|cablage|bibliotheque|modules|parametres");
+    want("rail without kassina", joined(railEntries(fewer)), "cablage|design|code|serveur|bibliotheque|modules|parametres");
 }
 
 /// Les plugins, avec `id` passé en module Froglet (runtime "froglet") : un module présent.
@@ -232,4 +232,11 @@ fun testAnAddressOpensAModeAndAQueryForcesTheTheme() {
     want("majuscules", themeOfQuery("?theme=Neutre"), "light");
     want("sans theme", themeOfQuery("?x=neutre"), "");
     want("vide", themeOfQuery(""), "");
+}
+
+fun testTheRailFollowsTheOrderThePluginsDeclare() {
+    List<Diag> diags = [];
+    List<PluginInfo> plugins = load("", diags);
+    want("rail", joined(railEntries(plugins)), "kassina.spec|cablage|design|code|serveur|bibliotheque|modules|parametres");
+    want("tadpole", str(railOrder(plugins[4])), "20");
 }

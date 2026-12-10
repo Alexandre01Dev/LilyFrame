@@ -24,6 +24,16 @@ store {
     merge: String = "rest"
     /// Le nœud choisi dans le Câblage ("" pour aucun).
     cab: String = ""
+    /// Le projet ouvert, sa branche et la page en cours (jeu de démonstration « boutique-demo »).
+    projet: String = "boutique-demo"
+    branche: String = "main"
+    page: String = "Commandes"
+    /// Le menu de la pilule projet est ouvert.
+    menuProjet: Bool = false
+    /// Combien de fois le mode a changé : l'espace rejoue son entrée (deux noms d'animation en alternance).
+    entrees: Int = 0
+    /// La place du mode d'où la pilule du rail part (-1 : elle ne bouge pas).
+    railDe: Int = -1
 }
 
 /// La remise de l'hôte : `send` et `broadcast` du modèle que lily génère, sur le hub de l'app (un module branché
@@ -187,10 +197,29 @@ fun noteSent() {
     setSent(hote.last[0] + (if (at >= 0) to.substring(at, to.length - at) else ""));
 }
 
+/// La place d'un mode dans le rail (-1 quand aucun module ne l'apporte).
+fun rangMode(id: String): Int {
+    Int i = 0;
+    for (m in modesOf(plugins())) {
+        if (m.id == id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
 fun choisir(id: String) {
     hote.selection[0] = selection();
+    String avant = mode();
     if (chooseMode(hote, plugins(), id)) {
         setMode(id);
+        if (avant != id) {
+            setEntrees(entrees() + 1);
+            setRailDe(rangMode(avant));
+            // Une fois arrivée, la pilule part de sa place : redessiner le rail ne la fait plus glisser.
+            setTimeout(fun() { setRailDe(rangMode(id)); }, 420);
+        }
         noteSent();
     }
 }
@@ -291,6 +320,15 @@ fun chemin(name: String): String {
     if (name == "branche") {
         return "M6 3v12 M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6z M6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6z M18 9c0 6-12 3-12 9";
     }
+    if (name == "projet") {
+        return "M12 3l8 4.5v9L12 21l-8-4.5v-9z M12 12l8-4.5 M12 12v9 M12 12L4 7.5";
+    }
+    if (name == "chevron") {
+        return "M6 9l6 6 6-6";
+    }
+    if (name == "coche") {
+        return "M5 12l5 5 9-10";
+    }
     if (name == "kassina" || name == "kassina.spec") {
         return "M7 3h7l5 5v13H7z M14 3v5h5 M10 13h6 M10 17h6";
     }
@@ -364,25 +402,70 @@ fun rayureOnglet(actif: Bool): List<Node> {
     return out;
 }
 
-/// Un bouton par entrée de `railEntries` : les modes des modules, un séparateur, Biblio et Plugins, puis, en bas,
-/// Réglages.
+/// Le chiffre posé sur une entrée du rail (jeu de démonstration) : deux alertes au Serveur, une mise à jour dans les
+/// Plugins ; 0 pour rien.
+export fun pastille(id: String): Int {
+    if (id == "serveur") {
+        return 2;
+    }
+    if (id == "modules") {
+        return 1;
+    }
+    return 0;
+}
+
+fun pastilleDe(id: String): List<Node> {
+    List<Node> out = [];
+    Int n = pastille(id);
+    if (n > 0) {
+        out.add(<span class={st.railBadge} aria-label={t.railBadge(n)}>{str(n)}</span>);
+    }
+    return out;
+}
+
+/// Une entrée du rail : l'icône (et sa pastille) au-dessus du libellé.
+fun teteRail(id: String, actif: Bool): Node {
+    return <span class={st.railIconBox}>{iconeRail(id, actif)}{pastilleDe(id)}</span>;
+}
+
+/// La pilule de l'onglet actif : une seule, qui glisse (ressort) de la place du mode quitté à celle du mode choisi,
+/// 62 px par bouton, gap compris. Le rail est redessiné à chaque changement : le glissement est une animation de
+/// --pill-from à --pill-to, pas une transition.
+fun piluleRail(index: Int): List<Node> {
+    List<Node> out = [];
+    if (index >= 0) {
+        Int de = if (railDe() >= 0) railDe() else index;
+        out.add(<span class={st.railPill} aria-hidden="true"
+            style={{"--pill-from": str(de * 62) + "px", "--pill-to": str(index * 62) + "px",
+                "transform": "translateY(" + str(index * 62) + "px)"}}></span>);
+    }
+    return out;
+}
+
+/// Les modes des modules, sur la pilule qui glisse, puis un séparateur, Biblio et Plugins, puis, en bas, Réglages.
 fun boutonsRail(): List<Node> {
     String current = modeActif();
+    List<Node> modes = [];
     List<Node> out = [];
+    Int index = -1;
     for (entry in railEntries(plugins())) {
         String id = entry;
         if (moduleOf(plugins(), id) != "") {
             Bool actif = id == current;
-            out.add(<button class={st.railButton(active: actif)} id={"rail-" + id}
+            if (actif) {
+                index = modes.length;
+            }
+            modes.add(<button class={st.railButton(active: actif)} id={"rail-" + id}
                 aria-current={if (actif) "page" else "false"}
                 onClick={fun(e: Event) { choisir(id); }}>
-                {iconeRail(id, actif)}
+                {teteRail(id, actif)}
                 <span>{t.text("mode." + id)}</span>
                 {rayureOnglet(actif)}
             </button>);
             continue;
         }
         if (id == "bibliotheque") {
+            out.add(<div class={st.railModes}>{piluleRail(index)}{modes}</div>);
             out.add(<span class={st.railSep} aria-hidden="true"></span>);
         }
         if (id == "parametres") {
@@ -390,7 +473,7 @@ fun boutonsRail(): List<Node> {
         }
         out.add(<button class={st.railButton} id={"open-" + id}
             onClick={fun(e: Event) { ouvrirFenetre(id); }}>
-            {iconeRail(id, false)}
+            {teteRail(id, false)}
             <span>{libelleFenetre(id)}</span>
         </button>);
     }
@@ -484,6 +567,7 @@ fun fusionner() {
 
 // ---- La barre du haut. ----
 
+/// Le titre en deux tons : le mode, puis la page en cours (« Design Commandes »).
 fun titre(): Node {
     String current = modeActif();
     if (current == "") {
@@ -492,8 +576,51 @@ fun titre(): Node {
     return <p class={st.title} id="title">
         <span class={st.titleMode}>{t.text("mode." + current)}</span>
         {" "}
-        <span class={st.mutedText}>{t.topContext(titreModule(moduleOf(plugins(), current)))}</span>
+        <span class={st.titlePage}>{t.text("page." + page())}</span>
     </p>;
+}
+
+export fun projets(): List<String> {
+    List<String> v = ["boutique-demo", "lilyframe-studio", "kassina"];
+    return v;
+}
+
+export fun branchesDemo(): List<String> {
+    List<String> v = ["main", "feat/export-csv", "feat/paiement"];
+    return v;
+}
+
+fun choixMenu(valeur: String, choisi: Bool, quoi: String): Node {
+    return <button class={st.menuItem(chosen: choisi)} role="menuitemradio" aria-checked={if (choisi) "true" else "false"}
+        id={"menu-" + quoi + "-" + valeur}
+        onClick={fun(e: Event) {
+            if (quoi == "projet") { setProjet(valeur); } else { setBranche(valeur); }
+            setMenuProjet(false);
+        }}>
+        <span class={st.menuCheck}>{if (choisi) icone("coche") else <span></span>}</span>
+        <span class={if (quoi == "branche") st.menuMono else st.menuText}>{valeur}</span>
+    </button>;
+}
+
+/// Le menu de la pilule projet : les projets, puis les branches du projet ouvert.
+fun menuProjetOuvert(): List<Node> {
+    List<Node> out = [];
+    if (!menuProjet()) {
+        return out;
+    }
+    List<Node> items = [];
+    items.add(<p class={st.menuLabel}>{t.topProjects()}</p>);
+    for (p in projets()) {
+        items.add(choixMenu(p, p == projet(), "projet"));
+    }
+    items.add(<span class={st.menuSep} aria-hidden="true"></span>);
+    items.add(<p class={st.menuLabel}>{t.topBranches()}</p>);
+    for (b in branchesDemo()) {
+        items.add(choixMenu(b, b == branche(), "branche"));
+    }
+    out.add(<div class={st.menuVeil} aria-hidden="true" onClick={fun(e: Event) { setMenuProjet(false); }}></div>);
+    out.add(<div class={st.menu} role="menu" id="project-menu" aria-label={t.topProjectMenu()}>{items}</div>);
+    return out;
 }
 
 export fun Entete(): Node {
@@ -505,10 +632,15 @@ export fun Entete(): Node {
             <span class={st.avatar} role="img" aria-label={t.railAccount()}>A</span>
         </nav>
         <div class={st.bar}>
-            <div class={st.projectPill} aria-label={t.topProject()}>
-                <span class={st.projectName}>{t.topProjectName()}</span>
-                <span class={st.branch}>feat/studio-shell</span>
-            </div>
+            <button type="button" class={st.projectPill(open: menuProjet())} id="project-pill" aria-label={t.topProjectMenu()}
+                aria-haspopup="menu" aria-expanded={if (menuProjet()) "true" else "false"}
+                onClick={fun(e: Event) { setMenuProjet(!menuProjet()); }}>
+                {icone("projet")}
+                <span class={st.projectName}>{projet()}</span>
+                <span class={st.branch}>{icone("branche")}{branche()}</span>
+                <span class={st.chevron(open: menuProjet())}>{icone("chevron")}</span>
+            </button>
+            {menuProjetOuvert()}
             <div class={st.progress} aria-label={t.topProgress()}>
                 <span class={st.ring} aria-hidden="true"><span class={st.ringHole}>51%</span></span>
                 <span class={st.progressLines}>
@@ -532,9 +664,25 @@ export fun Entete(): Node {
                     {t.topPublish()}
                     {marques(publish(), true)}
                 </span>
+                {eclat()}
             </button>
         </div>
     </div>;
+}
+
+/// Publier réussi : un éclat de particules lime autour du bouton (rien hors du succès).
+fun eclat(): List<Node> {
+    List<Node> out = [];
+    if (publish() != "success") {
+        return out;
+    }
+    List<Node> grains = [];
+    for (i in 0..10) {
+        Int angle = i * 36;
+        grains.add(<span class={st.grainArm} style={{"transform": "rotate(" + str(angle) + "deg)"}}><span class={st.grain}></span></span>);
+    }
+    out.add(<span class={st.burst} aria-hidden="true">{grains}</span>);
+    return out;
 }
 
 // ---- La navigation : les modules installés. ----
@@ -542,11 +690,14 @@ export fun Entete(): Node {
 fun modulesListe(): List<Node> {
     String actif = moduleOf(plugins(), modeActif());
     List<Node> out = [];
+    Int rang = 0;
     for (p in plugins()) {
         String id = p.id;
         Bool estActif = id == actif;
+        Map<String, String> delai = {"animation-delay": str(rang * 30) + "ms"};
+        rang = rang + 1;
         String premier = if (p.modes.length > 0) p.modes[0] else "";
-        out.add(<button class={st.moduleItem(active: estActif)} id={"module-" + id}
+        out.add(<button class={st.moduleItem(active: estActif)} id={"module-" + id} style={delai}
             aria-current={if (estActif) "true" else "false"}
             onClick={fun(e: Event) { if (premier != "") { choisir(premier); } }}>
             {iconeModule(id, estActif)}
@@ -622,7 +773,7 @@ fun contenu(): Node {
 }
 
 export fun Espace(): Node {
-    return <div class={st.stage}>{contenu()}</div>;
+    return <div class={st.stage(alt: entrees() % 2 == 1)}>{contenu()}</div>;
 }
 
 // ---- L'inspecteur : la sélection de l'hôte. ----

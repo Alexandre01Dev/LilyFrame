@@ -6,6 +6,7 @@ runtime = "data"
 
 [contributes]
 modes = ["code"]
+rail = 40
 "editor.languages" = ["flet", "fletx", "moss"]
 
 [permissions]
