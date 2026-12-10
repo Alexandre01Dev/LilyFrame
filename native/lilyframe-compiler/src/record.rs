@@ -133,6 +133,9 @@ pub mod prop {
     /// A box that scrolls: the bars its style gives it (scrollbar-width, scrollbar-color, ::-webkit-scrollbar; see the
     /// node's `scrollbar`), skipped by older readers (the platform's bars drawn). 52 is RADII_Y_PERCENT.
     pub const SCROLLBAR: u16 = 53;
+    /// An element's border-shape of one shape (`clip_path::BorderShape`): its stroke's width (f32) and colour (RGBA,
+    /// u32), then the shape as CLIP_PATH lays one out. Skipped by older readers (drawn as a box).
+    pub const BORDER_SHAPE: u16 = 59;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -388,6 +391,14 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     // box (a radius of percentage -1 is closest-side, -2 farthest-side), then for a path its SVG data in UTF-8 to the end.
     if let Some(clip) = n.clip_path.as_deref() {
         add(prop::CLIP_PATH, &|b| write_clip_path(b, clip));
+    }
+    // BORDER_SHAPE (59): its stroke's width and colour, then its shape as CLIP_PATH's.
+    if let Some(shape) = n.border_shape.as_deref() {
+        add(prop::BORDER_SHAPE, &|b| {
+            b.f32(shape.width as f32);
+            b.u32(shape.rgba);
+            write_clip_path(b, &shape.shape);
+        });
     }
     // Its filter's colour functions (FILTER, 37): its layer's colour matrix, red's row, green's, blue's (weights of red,
     // green and blue, then the offset), twelve floats; its opacity() is in its group opacity.

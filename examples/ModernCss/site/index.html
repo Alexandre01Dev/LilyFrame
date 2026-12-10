@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>LilyFrame : border-shape, var() et calc()</title>
+<style>
+  body { margin: 0; padding: 32px; background: #eef1f6; font: 16px/1.4 "Segoe UI", system-ui, sans-serif; color: #1d2433; }
+  .row { display: flex; gap: 32px; flex-wrap: wrap; }
+
+  /* La règle de la capture : une encoche arrondie en haut à gauche autour d'une pastille. */
+  .item { position: relative; --check: 1.5em; --gap: 0.25em; --r: calc(var(--check) / 2 + var(--gap)); --c: calc(var(--r) * sqrt(2)); }
+  .card {
+    width: 220px; min-height: 120px; padding: 20px 18px 18px 18px; box-sizing: border-box;
+    background: #ffffff; border: 2px solid #3b5bdb; border-radius: 12px;
+    border-shape: polygon(round var(--r),
+      0 var(--c), var(--c) calc(var(--c) * 2),
+      calc(var(--c) * 2) var(--c), var(--c) 0,
+      100% 0, 100% 100%, 0 100%);
+  }
+  .card h2 { margin: 0 0 6px 40px; font-size: 17px; }
+  .card p { margin: 0; font-size: 13px; color: #4a5568; }
+  /* La pastille, centrée dans l'encoche : (--c, --c) dans la demi-boîte de bordure, plus la moitié du trait. */
+  .check {
+    position: absolute; width: var(--check); height: var(--check); border-radius: 50%;
+    left: calc(var(--c) + 1px - var(--check) / 2); top: calc(var(--c) + 1px - var(--check) / 2);
+    background: #3b5bdb; color: #fff; font-size: 14px; line-height: var(--check); text-align: center;
+  }
+  .item.done .card { border-color: #2f9e44; background: #f4fbf5; }
+  .item.done .check { background: #2f9e44; }
+
+  /* Fonctions mathématiques de CSS Values 4. */
+  .math { display: flex; gap: 12px; margin-top: 32px; align-items: flex-end; }
+  .bar { width: 28px; background: #845ef7; border-radius: 4px 4px 0 0; }
+  .b1 { height: calc(100px * sin(30deg)); }
+  .b2 { height: calc(pow(2, 6) * 1px); }
+  .b3 { height: hypot(60px, 80px); }
+  .b4 { height: round(up, 77px, 20px); }
+  .b5 { height: calc(mod(250px, 90px) + abs(-10px)); }
+  .b6 { height: clamp(20px, 10px * exp(2), 120px); }
+
+  /* Un polygone arrondi en clip-path, de la même grammaire. */
+  .star { margin-top: 32px; width: 140px; height: 140px; background: linear-gradient(135deg, #f59f00, #e8590c);
+    clip-path: polygon(round 8px, 50% 0, 63% 35%, 100% 38%, 72% 62%, 81% 100%, 50% 79%, 19% 100%, 28% 62%, 0 38%, 37% 35%); }
+  /* La carte de la capture, telle quelle : 363 × 187, sombre, pastille dans l'encoche. */
+  .shot { position: relative; margin-bottom: 32px; --check: 1.5em; --gap: 0.25em; --r: calc(var(--check) / 2 + var(--gap)); --c: calc(var(--r) * sqrt(2)); font-size: 16px; }
+  .shot .card2 {
+    width: 363px; height: 187px; box-sizing: border-box; padding: 24px 28px; position: relative;
+    background: #253046; color: #fff; border: 2px solid #5b8def;
+    border-shape: polygon(round var(--r),
+      0 var(--c), var(--c) calc(var(--c) * 2),
+      calc(var(--c) * 2) var(--c), var(--c) 0,
+      100% 0, 100% 100%, 0 100%);
+  }
+  .shot .price { position: absolute; right: 28px; top: 18px; font-size: 26px; font-weight: 700; }
+  .shot .title { position: absolute; left: 28px; bottom: 50px; font-size: 22px; font-weight: 600; }
+  .shot .sub { position: absolute; left: 28px; bottom: 20px; font-size: 17px; color: #c3cad8; }
+  .shot .badge { position: absolute; width: var(--check); height: var(--check); border-radius: 50%; background: #5b8def; color: #fff;
+    left: calc(var(--c) + 1px - var(--check) / 2); top: calc(var(--c) + 1px - var(--check) / 2);
+    font-size: 15px; font-weight: 700; line-height: var(--check); text-align: center; }
+  .dark { background: #161b26; padding: 24px; margin: -32px -32px 32px -32px; }
+</style>
+</head>
+<body>
+  <div class="dark"><div class="shot"><div class="card2"><div class="price">$49</div><div class="title">Extended warranty</div><div class="sub">Two more years of free repairs</div></div><div class="badge">✓</div></div></div>
+  <div class="row">
+    <div class="item">
+      <div class="card"><h2>Brouillon</h2><p>Le trait de la bordure suit la forme, le fond la remplit et le contenu y est découpé.</p></div>
+      <div class="check">1</div>
+    </div>
+    <div class="item done">
+      <div class="card"><h2>Validé</h2><p>--r = 1.5em / 2 + 0.25em, --c = --r × √2 : des propriétés qui se citent.</p></div>
+      <div class="check">✓</div>
+    </div>
+  </div>
+  <div class="math">
+    <div class="bar b1"></div><div class="bar b2"></div><div class="bar b3"></div>
+    <div class="bar b4"></div><div class="bar b5"></div><div class="bar b6"></div>
+  </div>
+  <div class="star"></div>
+</body>
+</html>

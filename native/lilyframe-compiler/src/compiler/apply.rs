@@ -1420,18 +1420,27 @@ fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut d
         return None;
     }
     // Counted as it is produced, at each level (`expand`).
-    expand(value, custom, depth, env, &mut HashMap::new())
+    expand(value, custom, depth, env, &mut Expansion::default())
 }
 
-/// `substitute_in`, each custom property expanded once at each depth (`expanded`, by name and depth: the same text then,
-/// as each depth is), not once per reference: `--b: var(--c) var(--c)` over 32 levels was expanded 2^32 times.
-fn expand(
-    value: &str,
-    custom: &CustomProperties,
-    depth: i32,
-    env: &mut dyn FnMut(&str) -> Option<String>,
-    expanded: &mut HashMap<(String, i32), Option<Rc<str>>>,
-) -> Option<String> {
+/// What one substitution keeps as it goes down the custom properties.
+#[derive(Default)]
+struct Expansion {
+    /// Each custom property expanded once at each depth (by name and depth: the same text then, as each depth is).
+    expanded: HashMap<(String, i32), Option<Rc<str>>>,
+    /// The custom properties being expanded, outermost first: one met again is a cycle.
+    stack: Vec<String>,
+    /// The custom property a cycle was found at, while the expansion unwinds back to it (CSS Variables 1 §2.3).
+    cycle: Option<String>,
+}
+
+/// `substitute_in`, each custom property expanded once at each depth, not once per reference: `--b: var(--c) var(--c)`
+/// over 32 levels was expanded 2^32 times. A custom property whose value cannot be (it refers to one that has none and
+/// no fallback) is invalid at computed-value time, and a `var()` of it takes its fallback. A custom property met again
+/// while it is expanded is a cycle (CSS Variables 1 §2.3: `--a: var(--b); --b: var(--a)`): every custom property of the
+/// cycle is invalid, their fallbacks inside the cycle not taken, and a `var()` of one from outside it takes its own
+/// fallback. Cycles were only cut at a depth of 32 before, their fallbacks never taken.
+fn expand(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMut(&str) -> Option<String>, x: &mut Expansion) -> Option<String> {
     if depth > 32 {
         return None;
     }
@@ -1488,18 +1497,38 @@ fn expand(
         let fallback = comma.map(|k| inside[k + 1..].trim());
         let piece: Rc<str> = if is_env {
             let defined = env(&name.to_ascii_lowercase());
-            Rc::from(expand(defined.as_deref().or(fallback)?, custom, depth + 1, env, expanded)?)
+            Rc::from(expand(defined.as_deref().or(fallback)?, custom, depth + 1, env, x)?)
         } else if let Some(own) = custom.get(name) {
+            if x.stack.iter().any(|n| n == name) {
+                // A cycle: unwound back to `name` without any fallback on the way.
+                x.cycle = Some(name.to_string());
+                return None;
+            }
             let key = (name.to_string(), depth + 1);
-            if let Some(done) = expanded.get(&key) {
-                done.clone()?
+            let done = if let Some(done) = x.expanded.get(&key) {
+                done.clone()
             } else {
-                let done: Option<Rc<str>> = expand(own, custom, depth + 1, env, expanded).map(Rc::from);
-                expanded.insert(key, done.clone());
-                done?
+                x.stack.push(name.to_string());
+                let done: Option<Rc<str>> = expand(own, custom, depth + 1, env, x).map(Rc::from);
+                x.stack.pop();
+                x.expanded.insert(key, done.clone());
+                done
+            };
+            match done {
+                Some(done) => done,
+                None => {
+                    match &x.cycle {
+                        // Still inside the cycle: this custom property is one of it, its fallback not taken.
+                        Some(at) if at != name => return None,
+                        // Back where the cycle started: the var() that reached it is outside, its fallback taken.
+                        Some(_) => x.cycle = None,
+                        None => {}
+                    }
+                    Rc::from(expand(fallback?, custom, depth + 1, env, x)?)
+                }
             }
         } else {
-            Rc::from(expand(fallback?, custom, depth + 1, env, expanded)?)
+            Rc::from(expand(fallback?, custom, depth + 1, env, x)?)
         };
         result.push_str(&piece);
         if spend(piece.len()) || result.len() > MAX_VARIABLE_BYTES {

@@ -327,6 +327,9 @@ pub struct Node {
     /// Its clip-path shape (CLIP_PATH): drawn, with all it holds, as one picture through the shape's coverage in its
     /// border box; a stacking context (the C# `LilyNode.ClipPath`).
     pub clip_path: Option<Box<lilyframe_compiler::clip_path::ClipPath>>,
+    /// Its border-shape (BORDER_SHAPE, CSS Borders 4 §7): drawn, with all it holds, as one picture through the shape and
+    /// its stroke (unless a clip-path's shape cuts it), its border the shape's stroke; a stacking context.
+    pub border_shape: Option<Box<lilyframe_compiler::clip_path::BorderShape>>,
     /// Its backdrop-filter (BACKDROP): what is under its border box, filtered, the first thing in its layer; a stacking
     /// context (the C# `LilyNode.Backdrop`).
     pub backdrop: Option<Box<lilyframe_compiler::node::Backdrop>>,
@@ -890,6 +893,20 @@ impl Node {
                 let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
                 self.clip_path = Some(Box::new(ClipPath { kind, even_odd, values, path }));
             }
+            prop::BORDER_SHAPE => {
+                use lilyframe_compiler::clip_path::{BorderShape, ClipLength, ClipPath, PATH};
+                let (width, rgba) = (f64::from(r.f32()?), r.u32()?);
+                let (kind, even_odd, count) = (r.u8()?, r.u8()? == 1, r.u16()? as usize);
+                let mut values = Vec::with_capacity(count);
+                for _ in 0..count {
+                    values.push(ClipLength::new(f64::from(r.f32()?), f64::from(r.f32()?)));
+                }
+                let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(12 + 8 * count..).unwrap_or(&[])).into_owned());
+                if !width.is_finite() {
+                    return None;
+                }
+                self.border_shape = Some(Box::new(BorderShape { shape: ClipPath { kind, even_odd, values, path }, width, rgba }));
+            }
             prop::BACKDROP => {
                 let opacity = f64::from(r.f32()?);
                 let filter = filter_steps(&mut r)?;
@@ -1137,6 +1154,7 @@ impl Node {
             prop::BACKGROUND => self.background = from.background.clone(),
             prop::MASK => self.mask = from.mask.clone(),
             prop::CLIP_PATH => self.clip_path = from.clip_path.clone(),
+            prop::BORDER_SHAPE => self.border_shape = from.border_shape.clone(),
             prop::BACKDROP => self.backdrop = from.backdrop.clone(),
             prop::BLEND => self.blend = from.blend,
             prop::SCROLLBAR => self.scrollbar = from.scrollbar.clone(),
@@ -1239,6 +1257,7 @@ impl Node {
         check(prop::FILTER, self.filter == other.filter);
         check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
         check(prop::CLIP_PATH, self.clip_path == other.clip_path);
+        check(prop::BORDER_SHAPE, self.border_shape == other.border_shape);
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
         check(prop::SCROLLBAR, self.scrollbar == other.scrollbar);
@@ -1252,7 +1271,12 @@ impl Node {
     /// Whether it is drawn as one picture (its group opacity, its filter, its clip-path, its backdrop-filter or its blend
     /// mode): a stacking context (the C# `LilyNode.IsLayer`).
     pub fn is_layer(&self) -> bool {
-        self.group_opacity.is_some() || self.filter.is_some() || self.clip_path.is_some() || self.backdrop.is_some() || self.blend != 0
+        self.group_opacity.is_some()
+            || self.filter.is_some()
+            || self.clip_path.is_some()
+            || self.border_shape.is_some()
+            || self.backdrop.is_some()
+            || self.blend != 0
     }
 
     pub fn is_clickable(&self) -> bool {
@@ -1919,6 +1943,7 @@ impl Page {
             let filter_layer = current.filter.is_some() != value.filter.is_some()
                 || current.group_opacity.is_some() != value.group_opacity.is_some()
                 || current.clip_path.is_some() != value.clip_path.is_some()
+                || current.border_shape.is_some() != value.border_shape.is_some()
                 || current.backdrop.is_some() != value.backdrop.is_some()
                 || current.blend != value.blend
                 || current.z_index != value.z_index
@@ -2017,6 +2042,29 @@ impl Page {
             last = child;
         }
         last
+    }
+}
+
+#[cfg(test)]
+mod border_shape_record_tests {
+    use super::Node;
+    use lilyframe_compiler::clip_path::{BorderShape, ClipLength, ClipPath, ROUND_POLYGON};
+    use lilyframe_compiler::node::{Node as CompiledNode, Tree};
+    use lilyframe_compiler::ui::UiStyle;
+
+    #[test]
+    fn a_border_shape_record_reads_as_written_and_makes_a_layer() {
+        let values = vec![ClipLength::new(16.0, 0.0), ClipLength::new(0.0, 0.0), ClipLength::new(22.5, 0.0), ClipLength::new(0.0, 100.0), ClipLength::new(0.0, 0.0), ClipLength::new(0.0, 100.0), ClipLength::new(0.0, 100.0)];
+        let shape = BorderShape { shape: ClipPath { kind: ROUND_POLYGON, even_odd: false, values, path: None }, width: 2.0, rgba: 0x3B5B_DBFF };
+        let mut tree = Tree::default();
+        let mut node = CompiledNode::new(UiStyle::initial());
+        node.border_shape = Some(Box::new(shape.clone()));
+        let id = tree.add_node(node);
+        let index = std::collections::HashMap::from([(id, 0)]);
+        let bytes = lilyframe_compiler::record::record(&tree, id, &index);
+        let read = Node::from_record(&bytes).expect("the record reads");
+        assert_eq!(read.border_shape.as_deref(), Some(&shape));
+        assert!(read.is_layer());
     }
 }
 

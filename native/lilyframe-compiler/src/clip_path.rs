@@ -29,6 +29,126 @@ pub const ELLIPSE: u8 = 3;
 pub const INSET: u8 = 4;
 /// path(): an SVG path in the reference box's pixels (`path`).
 pub const PATH: u8 = 5;
+/// polygon(round <length>, …) (CSS Shapes 1 §3.1): the radius each vertex is rounded by, then x, y for each point. A
+/// reader that predates it (a host of before 2026-12-10) skips the kind and draws the box unclipped.
+pub const ROUND_POLYGON: u8 = 6;
+
+/// An element's border-shape (CSS Borders 4 §7) with a single shape, what is drawn: the shape, in its half-border-box
+/// (the border box inset by half the border's width, the shape's default box), filled by the background and stroked
+/// along its path by the border, `width` wide (centred on it: it reaches the border box) in `rgba`. The content and
+/// background are clipped to the shape and its stroke. The border's width and colour are its first side's that has a
+/// style (CSS Borders 4 §7.6: block-start, inline-start, block-end, inline-end; horizontal, left to right here).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderShape {
+    pub shape: ClipPath,
+    pub width: f64,
+    pub rgba: u32,
+}
+
+impl BorderShape {
+    /// The shape in a `width` × `height` border box as an SVG image, white: filled and stroked (`stroke` false: the
+    /// coverage its element is drawn through), or only stroked (`stroke` true: its border, tinted when drawn). Its view
+    /// as `ClipPath::svg`'s.
+    pub fn svg(&self, width: f64, height: f64, view: Option<(f64, f64, f64, f64)>, stroke: bool) -> String {
+        let half = self.width.max(0.0) / 2.0;
+        let paint = if self.width <= 0.0 {
+            if stroke { return empty_svg(width, height, view) } else { "fill=\"#fff\"".to_string() }
+        } else if stroke {
+            format!("fill=\"none\" stroke=\"#fff\" stroke-width=\"{}\" stroke-linejoin=\"miter\"", f(self.width))
+        } else {
+            format!("fill=\"#fff\" stroke=\"#fff\" stroke-width=\"{}\" stroke-linejoin=\"miter\"", f(self.width))
+        };
+        let mut s = svg_open(width, height, view);
+        s.push_str(&format!("<g transform=\"translate({} {})\">", f(half), f(half)));
+        self.shape.push_body(&mut s, (width - 2.0 * half).max(0.0), (height - 2.0 * half).max(0.0), &paint);
+        s.push_str("</g></svg>");
+        s
+    }
+}
+
+/// An `<svg>` element's start for a `width` × `height` box, its view the box or `view` (see `ClipPath::svg`).
+fn svg_open(width: f64, height: f64, view: Option<(f64, f64, f64, f64)>) -> String {
+    let (vx, vy, vw, vh) = view.unwrap_or((0.0, 0.0, 0.0, 0.0));
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" preserveAspectRatio=\"none\" viewBox=\"{} {} {} {}\">",
+        f(vx),
+        f(vy),
+        f(if vw > 0.0 { vw } else { width }),
+        f(if vh > 0.0 { vh } else { height })
+    )
+}
+
+fn empty_svg(width: f64, height: f64, view: Option<(f64, f64, f64, f64)>) -> String {
+    let mut s = svg_open(width, height, view);
+    s.push_str("</svg>");
+    s
+}
+
+/// A border-shape value's basic shapes (`[<basic-shape> <geometry-box>?]{1,2}`): its functions, its box keywords left
+/// out; none for a value that is not one (a keyword other than a box's).
+pub fn split_shapes(value: &str) -> Vec<&str> {
+    const BOXES: [&str; 8] = ["half-border-box", "border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"];
+    let mut shapes = Vec::new();
+    for token in tokens(value) {
+        if token.contains('(') {
+            shapes.push(token);
+        } else if !BOXES.contains(&token) {
+            return Vec::new();
+        }
+    }
+    shapes
+}
+
+/// A polygon's `points` with each vertex rounded by a circle of radius `radius` (CSS Shapes 1 §3.1: centred on the
+/// bisector of the vertex's angle and tangent to both its sides, the radius clamped at each vertex on its own so that
+/// the arc takes at most half of either side), as SVG path data. A vertex where the outline goes straight on, or back
+/// on itself, is kept sharp.
+pub fn rounded_polygon_path(points: &[(f64, f64)], radius: f64) -> String {
+    let n = points.len();
+    if n < 3 {
+        return String::new();
+    }
+    // Each vertex: where its arc starts and ends, its radius, its sweep (none: a sharp vertex).
+    let mut corners = Vec::with_capacity(n);
+    for i in 0..n {
+        let p = points[i];
+        let (a, b) = (points[(i + n - 1) % n], points[(i + 1) % n]);
+        let (ux, uy) = (a.0 - p.0, a.1 - p.1);
+        let (vx, vy) = (b.0 - p.0, b.1 - p.1);
+        let (la, lb) = ((ux * ux + uy * uy).sqrt(), (vx * vx + vy * vy).sqrt());
+        if radius <= 0.0 || la == 0.0 || lb == 0.0 {
+            corners.push((p, p, 0.0, false));
+            continue;
+        }
+        // The angle at the vertex, between its two sides.
+        let cos = ((ux * vx + uy * vy) / (la * lb)).clamp(-1.0, 1.0);
+        let angle = cos.acos();
+        let half_tan = (angle / 2.0).tan();
+        if !(1e-9..=1e12).contains(&half_tan) || std::f64::consts::PI - angle < 1e-9 {
+            corners.push((p, p, 0.0, false));
+            continue;
+        }
+        // How far from the vertex the arc touches each side, no further than half the shorter side.
+        let t = (radius / half_tan).min(la.min(lb) / 2.0);
+        let r = t * half_tan;
+        let start = (p.0 + ux / la * t, p.1 + uy / la * t);
+        let end = (p.0 + vx / lb * t, p.1 + vy / lb * t);
+        // Clockwise on the screen (y down) when the outline turns right: (p - a) × (b - p) > 0.
+        let cross = (p.0 - a.0) * (b.1 - p.1) - (p.1 - a.1) * (b.0 - p.0);
+        corners.push((start, end, r, cross > 0.0));
+    }
+    let mut d = format!("M{},{}", f(corners[0].0.0), f(corners[0].0.1));
+    for (i, &(start, end, r, sweep)) in corners.iter().enumerate() {
+        if i > 0 {
+            d.push_str(&format!(" L{},{}", f(start.0), f(start.1)));
+        }
+        if r > 0.0 {
+            d.push_str(&format!(" A{},{} 0 0 {} {},{}", f(r), f(r), sweep as u8, f(end.0), f(end.1)));
+        }
+    }
+    d.push_str(" Z");
+    d
+}
 
 /// An element's clip-path: its shape (`POLYGON` … `PATH`), its fill rule, its lengths, path()'s data.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,19 +204,19 @@ impl ClipPath {
     /// rasterizes into the coverage the element is drawn through. Its view is the box, or the rectangle given (in the
     /// box's pixels: the box on the window's pixel grid, a fraction of a pixel around it).
     pub fn svg(&self, width: f64, height: f64, view: Option<(f64, f64, f64, f64)>) -> String {
-        let (vx, vy, vw, vh) = view.unwrap_or((0.0, 0.0, 0.0, 0.0));
-        let mut s = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" preserveAspectRatio=\"none\" viewBox=\"{} {} {} {}\">",
-            f(vx),
-            f(vy),
-            f(if vw > 0.0 { vw } else { width }),
-            f(if vh > 0.0 { vh } else { height })
-        );
+        let mut s = svg_open(width, height, view);
+        self.push_body(&mut s, width, height, "fill=\"#fff\"");
+        s.push_str("</svg>");
+        s
+    }
+
+    /// The shape's SVG element in a `width` × `height` box, painted with the attributes `paint`, appended to `s`.
+    pub fn push_body(&self, s: &mut String, width: f64, height: f64, paint: &str) {
         let rule = if self.even_odd { " fill-rule=\"evenodd\"" } else { "" };
         let v = &self.values;
         match self.kind {
             POLYGON => {
-                s.push_str(&format!("<polygon fill=\"#fff\"{rule} points=\""));
+                s.push_str(&format!("<polygon {paint}{rule} points=\""));
                 let mut i = 0;
                 while i + 1 < v.len() {
                     s.push_str(&format!("{},{} ", f(v[i].of(width)), f(v[i + 1].of(height))));
@@ -104,32 +224,36 @@ impl ClipPath {
                 }
                 s.push_str("\"/>");
             }
+            ROUND_POLYGON if !v.is_empty() => {
+                let points: Vec<(f64, f64)> = v[1..].chunks_exact(2).map(|p| (p[0].of(width), p[1].of(height))).collect();
+                // The radius is a length: its percentage, if any, of the box's diagonal over √2 as a circle's.
+                let radius = v[0].of((width * width + height * height).sqrt() / 2f64.sqrt()).max(0.0);
+                s.push_str(&format!("<path {paint}{rule} d=\"{}\"/>", rounded_polygon_path(&points, radius)));
+            }
             CIRCLE => {
                 let (cx, cy) = (v[1].of(width), v[2].of(height));
                 // A percentage of the box's diagonal over √2 (CSS Shapes 1 §3.1.1).
                 let r = side(v[0], cx, cy, width, height, (width * width + height * height).sqrt() / 2f64.sqrt(), false, true);
-                s.push_str(&format!("<circle fill=\"#fff\" cx=\"{}\" cy=\"{}\" r=\"{}\"/>", f(cx), f(cy), f(r)));
+                s.push_str(&format!("<circle {paint} cx=\"{}\" cy=\"{}\" r=\"{}\"/>", f(cx), f(cy), f(r)));
             }
             ELLIPSE => {
                 let (cx, cy) = (v[2].of(width), v[3].of(height));
                 let rx = side(v[0], cx, cy, width, height, width, true, false);
                 let ry = side(v[1], cx, cy, width, height, height, false, false);
-                s.push_str(&format!("<ellipse fill=\"#fff\" cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\"/>", f(cx), f(cy), f(rx), f(ry)));
+                s.push_str(&format!("<ellipse {paint} cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\"/>", f(cx), f(cy), f(rx), f(ry)));
             }
-            INSET => push_inset(&mut s, v, width, height),
+            INSET => push_inset(s, v, width, height, paint),
             PATH => {
-                s.push_str(&format!("<path fill=\"#fff\"{rule} d=\"{}\"/>", escape(self.path.as_deref().unwrap_or(""))));
+                s.push_str(&format!("<path {paint}{rule} d=\"{}\"/>", escape(self.path.as_deref().unwrap_or(""))));
             }
             _ => {}
         }
-        s.push_str("</svg>");
-        s
     }
 }
 
 /// An inset() shape as an SVG path of a `width` × `height` box appended to `s` (nothing when it leaves no area): its
 /// rectangle, its corners rounded as border-radius's.
-fn push_inset(s: &mut String, v: &[ClipLength], width: f64, height: f64) {
+fn push_inset(s: &mut String, v: &[ClipLength], width: f64, height: f64, paint: &str) {
     let (top, right, bottom, left) = (v[0].of(height), v[1].of(width), v[2].of(height), v[3].of(width));
     let (x0, y0, x1, y1) = (left, top, width - right, height - bottom);
     if x1 <= x0 || y1 <= y0 {
@@ -146,7 +270,7 @@ fn push_inset(s: &mut String, v: &[ClipLength], width: f64, height: f64) {
         }
         s.push_str(&format!("{},{}", f(x), f(y)));
     };
-    s.push_str(&format!("<path fill=\"#fff\" d=\"M{},{}", f(x0 + r[0]), f(y0)));
+    s.push_str(&format!("<path {paint} d=\"M{},{}", f(x0 + r[0]), f(y0)));
     s.push_str(&format!(" L{},{}", f(x1 - r[2]), f(y0)));
     corner(s, r[2], r[3], x1, y0 + r[3]);
     s.push_str(&format!(" L{},{}", f(x1), f(y1 - r[5])));
@@ -196,9 +320,15 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
-/// A length: pixels, a percentage, 0, or calc() of them added and subtracted.
+/// A length: pixels, a percentage, 0, or calc() of them added and subtracted; any other math function, or calc() that
+/// multiplies or divides (`calc((100% - 10px) / 2)`), as CSS math reduces it to pixels and a percentage.
 pub fn length(token: &str) -> Option<ClipLength> {
     let token = token.trim();
+    if token.ends_with(')') && crate::values::MATH_FUNCTIONS.iter().any(|m| token.starts_with(m))
+        && let Some((px, percent)) = crate::values::math_length(token)
+    {
+        return Some(ClipLength::new(px, percent));
+    }
     if token.starts_with("calc(") && token.ends_with(')') {
         return sum(&token[5..token.len() - 1]);
     }
@@ -236,15 +366,39 @@ fn sum(expression: &str) -> Option<ClipLength> {
 }
 
 fn polygon(args: &str) -> Option<ClipPath> {
+    // polygon( <'fill-rule'>? [ round <length> ]? , [<length-percentage> <length-percentage>]# ) (CSS Shapes 1 §3.1).
     let mut points = split(args, ',');
     let mut even_odd = false;
-    if let Some(first) = points.first().map(|p| p.trim().to_string())
-        && (first == "evenodd" || first == "nonzero")
-    {
-        even_odd = first == "evenodd";
-        points.remove(0);
+    let mut round = None;
+    if let Some(first) = points.first().copied() {
+        let words = tokens(first);
+        let mut k = 0;
+        if let Some(&rule) = words.first()
+            && (rule == "evenodd" || rule == "nonzero")
+        {
+            even_odd = rule == "evenodd";
+            k = 1;
+        }
+        if words.get(k) == Some(&"round") {
+            // A length, not negative; no percentage (`<length>`).
+            let r = length(words.get(k + 1)?)?;
+            if r.percent != 0.0 || r.px < 0.0 {
+                return None;
+            }
+            round = Some(r);
+            k += 2;
+        }
+        if k > 0 {
+            if k != words.len() {
+                return None;
+            }
+            points.remove(0);
+        }
     }
     let mut values = Vec::new();
+    if let Some(r) = round {
+        values.push(r);
+    }
     for point in points {
         let xy = tokens(point);
         if xy.len() != 2 {
@@ -253,7 +407,8 @@ fn polygon(args: &str) -> Option<ClipPath> {
         values.push(length(xy[0])?);
         values.push(length(xy[1])?);
     }
-    (values.len() >= 6).then(|| ClipPath::new(POLYGON, even_odd, values))
+    let kind = if round.is_some() { ROUND_POLYGON } else { POLYGON };
+    (values.len() - round.is_some() as usize >= 6).then(|| ClipPath::new(kind, even_odd, values))
 }
 
 fn circle(args: &str) -> Option<ClipPath> {

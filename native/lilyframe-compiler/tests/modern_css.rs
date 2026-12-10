@@ -1,0 +1,136 @@
+//! Modern CSS (2026-12-10): custom properties that refer to each other, cycles among them, CSS Values 4's math functions
+//! in declarations, and border-shape (CSS Borders 4 §7) with a rounded polygon (CSS Shapes 1 §3.1), as a page sets them.
+use lilyframe_compiler::clip_path::{rounded_polygon_path, BorderShape, ClipLength, ClipPath, POLYGON, ROUND_POLYGON};
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::node::Node;
+use lilyframe_compiler::ui::*;
+
+fn page(css: &str, body: &str) -> CompiledPage {
+    let html = format!("<!doctype html><html><head><style>body {{ margin: 0 }} {css}</style></head><body>{body}</body></html>");
+    compile(&html, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, states: true, best_effort: true, ..CompileOptions::default() })
+}
+
+fn node<'a>(p: &'a CompiledPage, name: &str) -> &'a Node {
+    let id = p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(name));
+    &p.tree[id.unwrap_or_else(|| panic!("no {name}"))]
+}
+
+fn px(v: f64) -> UiLength {
+    UiLength { unit: UiLengthUnit::Points, reserved: 0, value: v }
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+#[test]
+fn custom_properties_refer_to_each_other_through_math_functions() {
+    let p = page(
+        ".a { font-size: 16px; --check: 1.5em; --gap: 0.25em; --r: calc(var(--check) / 2 + var(--gap)); \
+              --c: calc(var(--r) * sqrt(2)); width: var(--c); height: calc(var(--c) * 2); }\
+         .b { width: calc(pow(2, 5) * 1px); height: round(up, 10.2px, 4px); }\
+         .c { width: calc(hypot(30px, 40px) + abs(-10px)); height: calc(100px * sin(30deg)); }\
+         .d { width: max(10px, mod(25px, 7px) * 10); height: clamp(5px, 1px * exp(0) * 20, 15px); }",
+        "<div id=a class=a></div><div id=b class=b></div><div id=c class=c></div><div id=d class=d></div>",
+    );
+    let a = &node(&p, "a").style;
+    // --r = 24 / 2 + 4 = 16px, --c = 16√2.
+    assert!(close(a.width.value, 16.0 * 2f64.sqrt()), "{:?}", a.width);
+    assert!(close(a.height.value, 32.0 * 2f64.sqrt()), "{:?}", a.height);
+    assert_eq!(node(&p, "b").style.width, px(32.0));
+    assert_eq!(node(&p, "b").style.height, px(12.0));
+    assert_eq!(node(&p, "c").style.width, px(60.0));
+    assert!(close(node(&p, "c").style.height.value, 50.0));
+    assert_eq!(node(&p, "d").style.width, px(40.0));
+    assert_eq!(node(&p, "d").style.height, px(15.0));
+}
+
+#[test]
+fn a_cycle_of_custom_properties_is_invalid_and_a_var_from_outside_takes_its_fallback() {
+    let p = page(
+        // --a and --b are a cycle: both invalid, --b's fallback inside it not taken.
+        ".x { --a: var(--b); --b: var(--a, 7px); --ok: 12px; --bad: var(--none); }\
+         #cycle { width: var(--a, 30px); height: var(--b, 40px); }\
+         #invalid { width: var(--bad, 50px); height: var(--ok, 1px); }\
+         #self { --s: calc(var(--s) + 1px); width: var(--s, 60px); }\
+         #outside { --z: var(--a, 70px); width: var(--z); }",
+        "<div class=x><div id=cycle></div><div id=invalid></div><div id=self></div><div id=outside></div></div>",
+    );
+    assert_eq!(node(&p, "cycle").style.width, px(30.0));
+    assert_eq!(node(&p, "cycle").style.height, px(40.0));
+    // A custom property that refers to an undefined one is invalid: the var()'s fallback.
+    assert_eq!(node(&p, "invalid").style.width, px(50.0));
+    assert_eq!(node(&p, "invalid").style.height, px(12.0));
+    assert_eq!(node(&p, "self").style.width, px(60.0));
+    // --z is outside the cycle: its var(--a, 70px) takes the fallback.
+    assert_eq!(node(&p, "outside").style.width, px(70.0));
+}
+
+/// The card of the brief: a rounded notch in its top left corner around a badge.
+const CARD: &str = ".card { font-size: 16px; width: 200px; height: 120px; background: #fff; border: 2px solid #333; border-radius: 12px; \
+    --check: 1.5em; --gap: 0.25em; --r: calc(var(--check) / 2 + var(--gap)); --c: calc(var(--r) * sqrt(2)); \
+    border-shape: polygon(round var(--r), 0 var(--c), var(--c) calc(var(--c) * 2), calc(var(--c) * 2) var(--c), var(--c) 0, \
+    100% 0, 100% 100%, 0 100%); }";
+
+#[test]
+fn the_card_s_border_shape_is_a_rounded_polygon_stroked_by_its_border() {
+    let p = page(CARD, "<div id=card class=card></div>");
+    let card = node(&p, "card");
+    let shape = card.border_shape.as_deref().expect("a border-shape");
+    assert_eq!((shape.width, shape.rgba), (2.0, 0x3333_33FF));
+    assert_eq!(shape.shape.kind, ROUND_POLYGON);
+    let c = 16.0 * 2f64.sqrt();
+    let v = &shape.shape.values;
+    assert_eq!(v.len(), 1 + 2 * 7);
+    assert!(close(v[0].px, 16.0), "radius {:?}", v[0]);
+    assert!(close(v[2].px, c) && close(v[3].px, c) && close(v[4].px, 2.0 * c) && close(v[11].percent, 100.0));
+    // Its radii ignored (CSS Borders 4 §7.5.1); a stacking context, drawn as a layer.
+    assert_eq!(card.style.radii.top_left, 0.0);
+    assert!(card.clip_path.is_none());
+    let svg = shape.svg(200.0, 120.0, None, false);
+    assert!(svg.contains("translate(1 1)") && svg.contains("stroke-width=\"2\"") && svg.contains(" A16,16 0 0 "), "{svg}");
+}
+
+#[test]
+fn border_shape_none_two_shapes_and_what_does_not_parse_draw_a_box() {
+    let p = page(
+        "#none { border-shape: none } \
+         #two { border: 4px solid red; border-shape: polygon(0 0, 100% 0, 50% 100%) polygon(10% 5%, 90% 5%, 50% 90%) } \
+         #bad { border-shape: polygon(round -2px, 0 0, 1px 0, 0 1px) } \
+         #box { border: 1px solid blue; border-shape: border-box circle(50%) }",
+        "<div id=none></div><div id=two></div><div id=bad></div><div id=box></div>",
+    );
+    assert!(node(&p, "none").border_shape.is_none());
+    assert!(node(&p, "two").border_shape.is_none());
+    assert!(node(&p, "bad").border_shape.is_none());
+    assert!(node(&p, "box").border_shape.is_some());
+}
+
+#[test]
+fn a_clip_path_polygon_may_round_its_vertices_and_take_any_math() {
+    let round = ClipPath::parse("polygon(evenodd round 10px, 0 0, 100% 0, calc((100% - 20px) / 2) 100%)", None).unwrap();
+    assert_eq!((round.kind, round.even_odd), (ROUND_POLYGON, true));
+    assert_eq!(round.values[0], ClipLength::new(10.0, 0.0));
+    assert_eq!(round.values[5], ClipLength::new(-10.0, 50.0));
+    let plain = ClipPath::parse("polygon(nonzero, 0 0, 10px 0, 0 10px)", None).unwrap();
+    assert_eq!(plain.kind, POLYGON);
+    // A round radius is a length, not a percentage; nothing else stands before the points.
+    assert!(ClipPath::parse("polygon(round 10%, 0 0, 10px 0, 0 10px)", None).is_none());
+    assert!(ClipPath::parse("polygon(round 2px 3px, 0 0, 10px 0, 0 10px)", None).is_none());
+}
+
+#[test]
+fn each_vertex_s_rounding_is_clamped_to_half_its_shorter_side() {
+    // A 10 × 10 square rounded by 100: each corner's arc takes half of each side, a radius of 5.
+    let d = rounded_polygon_path(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], 100.0);
+    assert_eq!(d, "M0,5 A5,5 0 0 1 5,0 L5,0 A5,5 0 0 1 10,5 L10,5 A5,5 0 0 1 5,10 L5,10 A5,5 0 0 1 0,5 Z");
+    // A right angle rounded by 2: tangent 2 from the vertex.
+    let d = rounded_polygon_path(&[(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)], 2.0);
+    assert!(d.starts_with("M0,2 A2,2 0 0 1 2,0 L"), "{d}");
+    // A concave vertex turns the other way (sweep 0).
+    let d = rounded_polygon_path(&[(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (100.0, 50.0), (100.0, 100.0), (0.0, 100.0)], 4.0);
+    assert!(d.contains("A4,4 0 0 0 54,50"), "{d}");
+    // No radius: the polygon as it is.
+    let shape = BorderShape { shape: ClipPath::parse("polygon(round 0px, 0 0, 10px 0, 0 10px)", None).unwrap(), width: 0.0, rgba: 0 };
+    assert!(shape.svg(10.0, 10.0, None, true).ends_with("</svg>"));
+}

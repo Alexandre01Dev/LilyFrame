@@ -313,6 +313,8 @@ pub struct Computed {
     pub column_gap_normal: bool,
     /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
     pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
+    /// A border-shape of one shape (not inherited): its background, border and content drawn through it (CSS Borders 4 §7).
+    pub border_shape: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     pub border_style_top: String,
     pub border_style_right: String,
     pub border_style_bottom: String,
@@ -527,6 +529,7 @@ impl Computed {
             clip_empty: false,
             clip_path_empty: false,
             clip_path: None,
+            border_shape: None,
             backdrop_filter: None,
             mix_blend: 0,
             text_overflow_ellipsis: false,

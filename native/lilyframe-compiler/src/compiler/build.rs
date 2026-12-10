@@ -325,6 +325,7 @@ impl Compilation {
                 && node.style.overflow != UiOverflow::Visible
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
+            node.border_shape = if none { None } else { border_shape_of(&c, &mut node) };
             node.blend = if none { 0 } else { c.mix_blend };
             // Its own bars (scrollbar-width, scrollbar-color, ::-webkit-scrollbar), on a box that scrolls.
             let scrolls = |o: &str| matches!(o, "auto" | "scroll" | "overlay");
@@ -2699,3 +2700,20 @@ const INVALID_AVERAGE_WIDTH_FAMILIES: [&str; 34] = [
 /// The room a text area keeps for its scrollbar in its intrinsic width on macOS: 16, though overlay scrollbars take
 /// none (Brave, Chromium 158: a 20-column text area of 8 px characters is 176 wide, its client width as much).
 const MAC_TEXT_AREA_SCROLLBAR: f64 = 16.0;
+
+/// An element's border-shape as drawn (`clip_path::BorderShape`): its shape, stroked by its first side that has a style
+/// (top, left, bottom, right: CSS Borders 4 §7.6's block-start, inline-start, block-end, inline-end in horizontal-tb,
+/// left to right), in the colour the core would draw its border in. Its border radii are ignored (§7.5.1): set to 0.
+pub(crate) fn border_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate::clip_path::BorderShape>> {
+    let shape = c.border_shape.as_deref()?.clone();
+    let b = node.style.border;
+    let width = [(c.styled_top, b.top), (c.styled_left, b.left), (c.styled_bottom, b.bottom), (c.styled_right, b.right)]
+        .into_iter()
+        .find(|s| s.0)
+        .map_or(b.top, |s| s.1);
+    node.style.radii = Default::default();
+    node.style.radii_y = Default::default();
+    node.radii_percent = Default::default();
+    node.radii_y_percent = Default::default();
+    Some(Box::new(crate::clip_path::BorderShape { shape, width, rgba: node.style.border_rgba }))
+}

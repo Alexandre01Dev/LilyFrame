@@ -16,7 +16,7 @@ pub const PAINT: &[&str] = &[
     "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "border-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
@@ -876,6 +876,34 @@ impl Compilation {
                     if c.clip_path.is_none() {
                         not_drawn.insert(property.to_string());
                     }
+                }
+            }
+            "border-shape" => {
+                // CSS Borders 4 §7: one basic shape (its box keyword, if any, read as its default half-border-box) is the
+                // element's outline: its background fills it, its border strokes its path and what it holds is clipped
+                // to it (`clip_path::BorderShape`). Drawn as a layer through the shape, a stacking context as a
+                // clip-path's (the spec makes none). Two shapes (the border filled between them) are reported.
+                use crate::computed::context::CLIP_PATH;
+                if inherit {
+                    c.border_shape = parent.border_shape.clone();
+                } else if wide || value == "none" {
+                    c.border_shape = None;
+                } else {
+                    let at = c.clone();
+                    let resolved = resolve_math(&crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at)));
+                    let shapes = crate::clip_path::split_shapes(&resolved);
+                    c.border_shape = match shapes.as_slice() {
+                        [one] => crate::clip_path::ClipPath::parse(one, None).map(std::rc::Rc::new),
+                        _ => None,
+                    };
+                    if c.border_shape.is_none() {
+                        not_drawn.insert(if shapes.len() == 2 { "border-shape: two shapes".to_string() } else { property.to_string() });
+                    }
+                }
+                if c.border_shape.is_some() {
+                    c.context_reasons |= CLIP_PATH;
+                } else if c.clip_path.is_none() {
+                    c.context_reasons &= !CLIP_PATH;
                 }
             }
             "columns" | "column-count" | "column-width" | "column-fill" | "column-span" | "column-rule" | "column-rule-width"

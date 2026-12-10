@@ -41,6 +41,20 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## Written: border-shape, CSS Values 4's math functions, var() cycles, Rust only (bundle prop 59, no core ABI change)
+
+`values::resolve_math` reads all of CSS Values 4's math functions (`MATH_FUNCTIONS`: round() with its strategies,
+mod(), rem(), sin() to atan2(), pow(), sqrt(), hypot(), log(), exp(), abs(), sign()), the constants e, pi, infinity
+and NaN, angles (deg, grad, rad, turn) and a value over one of its kind (`10px / 2px`); what is not finite or whose
+types do not match stays as written. `values::math_length` gives a clip-path's points any of them. `apply::expand`
+finds cycles of custom properties (CSS Variables 1 §2.3): each one of the cycle invalid, a var() of one from outside it
+taking its fallback; a custom property that cannot be substituted makes a var() of it take its fallback. `clip_path`
+reads `polygon(round <length>, …)` (kind `ROUND_POLYGON`, 6: the radius first) and `border-shape` with one shape
+(`BorderShape`, the node's `border_shape`, record prop `BORDER_SHAPE` 59): the host draws the element as a layer through
+the shape and its stroke, and the shape's stroke, in its half-border-box, in place of its border (lilyframe-host
+`View::paint_border_shape`). Not done: two shapes (the border filled between them), a box keyword other than
+half-border-box, shape(), the C# compiler's copy. Tests: `tests/modern_css.rs`, `values::tests`.
+
 ## Written: a state's cursor on the texts under its element, Rust only (no ABI change)
 
 A text leaf carries its element's cursor (`build.rs`), and the host asks the core for the cursor at the pointer, which

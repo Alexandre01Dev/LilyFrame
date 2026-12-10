@@ -3165,7 +3165,7 @@ impl View {
                 } else {
                     let node = &self.page.nodes[faded];
                     let (alpha, filter, blend) = (node.group_opacity.unwrap_or(1.0) as f32, node.filter.clone(), node.blend);
-                    let (shape, backdrop) = (node.clip_path.clone(), node.backdrop.clone());
+                    let (shape, backdrop, border_shape) = (node.clip_path.clone(), node.backdrop.clone(), node.border_shape.clone());
                     let laid = self.doc.box_of(faded).map(|b| {
                         Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
                     });
@@ -3183,6 +3183,15 @@ impl View {
                         // shape's coverage in its border box (a mask layer around it; the C# host's 9f49e900).
                         list.push_mask_layer();
                         self.paint_clip_shape(host, list, &shape, clip_box, scale);
+                        list.begin_masked_content();
+                        list.push_isolated_layer(alpha, filter.as_ref());
+                        layers += 2;
+                        layer_pushes.push(2);
+                    } else if let (Some(shape), Some(clip_box)) = (border_shape, laid) {
+                        // A border-shape: the box, and all it holds, seen only through the shape and its stroke (its
+                        // background fills the shape, its content is cut by it; CSS Borders 4 §7.5.3), as a clip-path.
+                        list.push_mask_layer();
+                        self.paint_border_shape(host, list, &shape, clip_box, scale, false);
                         list.begin_masked_content();
                         list.push_isolated_layer(alpha, filter.as_ref());
                         layers += 2;
@@ -3282,6 +3291,12 @@ impl View {
                 // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
                 core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
+                // A border-shape's border: the shape's stroke instead of the box's sides (CSS Borders 4 §7.2).
+                core::PAINT_BORDER if owner.is_some_and(|n| self.page.nodes[n].border_shape.is_some()) => {
+                    if let Some(shape) = owner.and_then(|n| self.page.nodes[n].border_shape.clone()) {
+                        self.paint_border_shape(host, list, &shape, rect, scale, true);
+                    }
+                }
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale, view),
                 core::PAINT_TEXT => {
                     // A single-line field's text, and its selection, within the field (`field_text_clip`).
@@ -3559,6 +3574,22 @@ impl View {
     /// pixels and averaged (the SVG renderer samples five times down each row), kept as a texture (the last 48). The C#
     /// host's LilyClipPainter (9f49e900).
     fn paint_clip_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, shape: &lilyframe_compiler::clip_path::ClipPath, b: Rect, scale: f32) {
+        self.paint_shape(host, list, b, scale, 0xFFFF_FFFF, &|w, h, view| shape.svg(w, h, Some(view)));
+    }
+
+    /// A border-shape (CSS Borders 4 §7) in its border box `b`: its coverage, the shape filled and stroked, as a
+    /// clip-path's (`stroke` false: what its element is drawn through), or its border, the shape's stroke in its colour.
+    fn paint_border_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, shape: &lilyframe_compiler::clip_path::BorderShape, b: Rect, scale: f32, stroke: bool) {
+        if stroke && (shape.width <= 0.0 || shape.rgba & 0xFF == 0) {
+            return;
+        }
+        let tint = if stroke { shape.rgba } else { 0xFFFF_FFFF };
+        self.paint_shape(host, list, b, scale, tint, &|w, h, view| shape.svg(w, h, Some(view), stroke));
+    }
+
+    /// An SVG image of `b`'s box (`svg`, given the box's size and its view on the window's pixels), white, drawn in `b`
+    /// tinted by `tint`: rasterized as `paint_clip_shape` tells.
+    fn paint_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, b: Rect, scale: f32, tint: u32, svg: &dyn Fn(f64, f64, (f64, f64, f64, f64)) -> String) {
         const KEPT: usize = 48;
         const LARGEST: i32 = 8192;
         if b.w <= 0.0 || b.h <= 0.0 || scale <= 0.0 {
@@ -3573,7 +3604,7 @@ impl View {
         let s = f64::from(scale);
         // In the box's own pixels: the raster starts a fraction of a pixel left of and above the box.
         let (view_x, view_y) = ((x0 - f64::from(b.x * scale)) / s, (y0 - f64::from(b.y * scale)) / s);
-        let svg = shape.svg(f64::from(b.w), f64::from(b.h), Some((view_x, view_y, f64::from(width) / s, f64::from(height) / s)));
+        let svg = svg(f64::from(b.w), f64::from(b.h), (view_x, view_y, f64::from(width) / s, f64::from(height) / s));
         let key = format!("clip-path:{width}x{height}:{svg}");
         let (w, h) = (width as u32, height as u32);
         let texture = host.texture(&key, w, h, &mut || {
@@ -3607,7 +3638,7 @@ impl View {
             return;
         }
         let r = Rect::new((x0 / s) as f32, (y0 / s) as f32, (f64::from(width) / s) as f32, (f64::from(height) / s) as f32);
-        list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
+        list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), tint);
     }
 
     /// A box's corner radii in its border box `rect` (top-left, top-right, bottom-right, bottom-left): its percentages
