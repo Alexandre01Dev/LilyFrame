@@ -237,6 +237,7 @@ style projectPill {
         background: var(hover)
         border: 1px solid var(acc35)
     }
+    @reduced-motion { transition: none }
 }
 
 style chevron {

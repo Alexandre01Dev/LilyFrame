@@ -523,6 +523,7 @@ style add {
     transition: background 150ms ease
     :hover { background: var(hover) }
     :focus { outline: 2px solid var(acc) }
+    @reduced-motion { transition: none }
 }
 
 style menu {
@@ -696,6 +697,7 @@ style menuFoot {
     cursor: pointer
     transition: background 150ms ease
     :hover { background: var(acc10) }
+    @reduced-motion { transition: none }
 }
 
 style board {
@@ -1268,6 +1270,7 @@ style tab {
         color: var(text)
         font-weight: 600
     }
+    @reduced-motion { transition: none }
 }
 
 style compHead {
@@ -1361,6 +1364,7 @@ style propInput {
         border: 1px solid var(acc)
         background: var(text3)
     }
+    @reduced-motion { transition: none }
 }
 
 style para {
@@ -1512,6 +1516,7 @@ style reject {
     transition: background 150ms ease
     :hover { background: var(hover) }
     :focus { outline: 2px solid var(acc) }
+    @reduced-motion { transition: none }
 }
 
 style done {
@@ -1542,6 +1547,7 @@ style ask {
     background: var(text3)
     transition: border 150ms ease
     :hover { border: 1px solid var(bd2) }
+    @reduced-motion { transition: none }
 }
 
 style askInput {
