@@ -62,6 +62,14 @@ workspace that never changes page, whose modes come from the modules it carries,
   rouvre depuis cette adresse), `boutons_test.flet` (chaque sorte de bouton a ses sept états, ses animations et leur
   arrêt sous « moins de mouvement », la rayure pixel).
 
+## Le mode Câblage
+
+Quatre couloirs (spec, frontend, backend, données), dessinés par l'hôte (src/cablagevue.fletx) depuis un graphe JSON
+lu et vérifié par src/cablage.flet. Les fils sont les appels, les lectures et les liens « réalise » ; un nœud de code
+sans élément de spec est « hors spec ». Clic : l'élément de spec, éclairé et sélectionné. Double clic : `open-file`,
+qui passe en mode Code. Le graphe est un jeu d'essai tiré du code du Studio (src/cablage_essai.flet) tant que Tadpole
+ne l'exporte pas (docs/decisions.md, D3).
+
 ## Lancer
 
 Il faut un `frog` construit avec le MOSS de LilyFrame (`Froglet.Moss`) et `frog x` (Froglet main 68c04379 ou après) :

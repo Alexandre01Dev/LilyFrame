@@ -1,0 +1,205 @@
+/// Le mode Câblage dessiné : quatre couloirs (spec, frontend, backend, données), une carte par nœud, les fils en SVG
+/// derrière (appel plein, lecture pointillée, « réalise » en tirets d'accent vers la spec). Un clic sur un nœud de
+/// code mène à son élément de spec (éclairé et sélectionné), ou montre « hors spec » ; un double clic ouvre son code.
+/// La vue ne garde rien : le choix et les gestes passent par ce que l'appelant lui donne (ecrans.fletx).
+include std.dom;
+include "studio.moss" as st;
+include gen.strings as t;
+import cablage.{Cablage, CNode, CWire, lanes, nodesIn, nodeById, specOf, horsSpec, horsSpecCount, realiseLinks,
+    codeWires, neighbours, codeAt};
+
+/// La géométrie du tableau, en px : une colonne par couloir, une carte par rangée.
+const COL: Int = 172;
+const CARD_W: Int = 150;
+const CARD_H: Int = 52;
+const ROW: Int = 62;
+const TOP: Int = 44;
+
+fun px(v: Int): String { return str(v) + "px"; }
+
+fun laneIndex(lane: String): Int {
+    Int i = 0;
+    for (l in lanes()) {
+        if (l == lane) { return i; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fun rowIndex(c: Cablage, n: CNode): Int {
+    Int i = 0;
+    for (m in nodesIn(c, n.lane)) {
+        if (m.id == n.id) { return i; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fun xOf(n: CNode): Int { return laneIndex(n.lane) * COL + (COL - CARD_W) / 2; }
+
+fun yOf(c: Cablage, n: CNode): Int { return TOP + rowIndex(c, n) * ROW; }
+
+/// La hauteur du tableau : le couloir le plus long.
+fun boardHeight(c: Cablage): Int {
+    Int most = 0;
+    for (l in lanes()) {
+        Int count = nodesIn(c, l).length;
+        if (count > most) { most = count; }
+    }
+    return TOP + most * ROW;
+}
+
+/// Un fil de `a` à `b` : il part du bord qui fait face à l'autre carte, en courbe.
+fun pathOf(c: Cablage, a: CNode, b: CNode): String {
+    Int ya = yOf(c, a) + CARD_H / 2;
+    Int yb = yOf(c, b) + CARD_H / 2;
+    Int la = laneIndex(a.lane);
+    Int lb = laneIndex(b.lane);
+    if (la == lb) {
+        // Dans le même couloir : une boucle par la droite.
+        Int x = xOf(a) + CARD_W;
+        return "M" + str(x) + " " + str(ya) + " C" + str(x + 26) + " " + str(ya) + " " + str(x + 26) + " " + str(yb) +
+            " " + str(x) + " " + str(yb);
+    }
+    Int xa = if (la < lb) xOf(a) + CARD_W else xOf(a);
+    Int xb = if (la < lb) xOf(b) else xOf(b) + CARD_W;
+    Int mid = (xa + xb) / 2;
+    return "M" + str(xa) + " " + str(ya) + " C" + str(mid) + " " + str(ya) + " " + str(mid) + " " + str(yb) + " " +
+        str(xb) + " " + str(yb);
+}
+
+fun contains(items: List<String>, id: String): Bool {
+    for (i in items) {
+        if (i == id) { return true; }
+    }
+    return false;
+}
+
+fun fil(c: Cablage, w: CWire, lit: Bool, faint: Bool): Node {
+    CNode? a = nodeById(c.nodes, w.from);
+    CNode? b = nodeById(c.nodes, w.to);
+    if (a == null || b == null) {
+        return <g></g>;
+    }
+    CNode from = a;
+    CNode to = b;
+    return <path class={st.cabWire(read: w.kind == "read", realise: w.kind == "realise", lit: lit, faint: faint)}
+        d={pathOf(c, from, to)} data-kind={w.kind}/>;
+}
+
+fun fils(c: Cablage, chosen: String): List<Node> {
+    List<Node> out = [];
+    for (w in codeWires(c)) {
+        Bool lit = chosen != "" && (w.from == chosen || w.to == chosen);
+        out.add(fil(c, w, lit, chosen != "" && !lit));
+    }
+    // Les liens « réalise » restent discrets tant qu'aucun nœud n'est choisi : ils sont un par nœud.
+    for (w in realiseLinks(c)) {
+        Bool lit = chosen != "" && (w.from == chosen || w.to == chosen);
+        out.add(fil(c, w, lit, !lit));
+    }
+    return out;
+}
+
+fun carte(c: Cablage, n: CNode, chosen: String, lit: List<String>, choose: fun(CNode): Void, open: fun(CNode): Void): Node {
+    CNode node = n;
+    Bool hors = horsSpec(c, n);
+    Bool isChosen = n.id == chosen;
+    Bool isLit = !isChosen && contains(lit, n.id);
+    Bool dim = chosen != "" && !isChosen && !isLit;
+    Map<String, String> place = {"left": px(xOf(n)), "top": px(yOf(c, n)), "width": px(CARD_W), "height": px(CARD_H)};
+    String where = if (n.lane == "spec") n.id else codeAt(n);
+    return <button class={st.cabCard(spec: n.lane == "spec", hors: hors, chosen: isChosen, lit: isLit, dim: dim)}
+        style={place} id={"cab-" + n.id} data-lane={n.lane} data-spec={specOf(c, n)}
+        title={where} aria-pressed={if (isChosen) "true" else "false"}
+        onClick={fun(e: Event) { choose(node); }}
+        onDblClick={fun(e: Event) { open(node); }}>
+        <span class={st.cabLabel}>{n.label}</span>
+        <span class={st.cabMeta}>{if (hors) t.cablageHorsSpec() else (if (n.lane == "spec") n.id else n.kind)}</span>
+    </button>;
+}
+
+fun couloirs(c: Cablage): List<Node> {
+    List<Node> out = [];
+    for (l in lanes()) {
+        Map<String, String> place = {"left": px(laneIndex(l) * COL), "width": px(COL)};
+        out.add(<div class={st.cabLane(first: l == "spec")} style={place}>
+            <span class={st.cabLaneName}>{t.text("cablage.lane." + l)}</span>
+            <span class={st.cabLaneCount}>{str(nodesIn(c, l).length)}</span>
+        </div>);
+    }
+    return out;
+}
+
+/// Ce que dit le nœud choisi : son élément de spec, ou « hors spec », et où est son code.
+fun detail(c: Cablage, chosen: String): Node {
+    CNode? found = nodeById(c.nodes, chosen);
+    if (found == null) {
+        return <p class={st.cabHint} id="cab-detail">{t.cablageHint()}</p>;
+    }
+    CNode n = found;
+    if (n.lane == "spec") {
+        return <p class={st.cabHint} id="cab-detail"><b>{n.label}</b>{" · " + n.id}</p>;
+    }
+    if (horsSpec(c, n)) {
+        return <p class={st.cabHint} id="cab-detail"><b>{n.label}</b>{" · "}
+            <span class={st.cabBadge}>{t.cablageHorsSpec()}</span>{" · " + codeAt(n)}</p>;
+    }
+    String spec = specOf(c, n);
+    String title = spec;
+    CNode? s = nodeById(c.nodes, spec);
+    if (s != null) {
+        CNode element = s;
+        title = element.label;
+    }
+    return <p class={st.cabHint} id="cab-detail"><b>{n.label}</b>{" → " + title + " (" + spec + ") · " + codeAt(n)}</p>;
+}
+
+/// Le mode Câblage : `chosen` est le nœud choisi ("" pour aucun), `choose` et `open` le clic et le double clic.
+export fun CablageVue(c: Cablage, chosen: String, choose: fun(CNode): Void, open: fun(CNode): Void): Node {
+    List<String> lit = neighbours(c, chosen);
+    if (chosen != "") {
+        CNode? found = nodeById(c.nodes, chosen);
+        if (found != null) {
+            CNode n = found;
+            String spec = specOf(c, n);
+            if (spec != "") { lit.add(spec); }
+        }
+    }
+    List<Node> cartes = [];
+    for (n in c.nodes) {
+        cartes.add(carte(c, n, chosen, lit, choose, open));
+    }
+    Int width = lanes().length * COL;
+    Int height = boardHeight(c);
+    Map<String, String> size = {"width": px(width), "height": px(height)};
+    return <section class={st.cab} id="cablage" aria-label={t.cablageTitle()}>
+        <header class={st.cabHead}>
+            <div class={st.cabHeadText}>
+                <p class={st.overline}>{t.cablageOverline()}</p>
+                <h1 class={st.cabTitle}>{t.cablageTitle()}</h1>
+            </div>
+            <div class={st.cabStats}>
+                <span class={st.cabStat}><b>{str(c.nodes.length)}</b>{" " + t.cablageNodes()}</span>
+                <span class={st.cabStat}><b>{str(codeWires(c).length + realiseLinks(c).length)}</b>{" " + t.cablageWires()}</span>
+                <span class={st.cabStat(warn: horsSpecCount(c) > 0)} id="cab-hors"><b>{str(horsSpecCount(c))}</b>{" " + t.cablageHorsSpec()}</span>
+            </div>
+        </header>
+        <span class={st.stripe} aria-hidden="true"></span>
+        <div class={st.cabLegend}>
+            <span class={st.cabKey}><i class={st.cabSwatch}></i>{t.cablageCall()}</span>
+            <span class={st.cabKey}><i class={st.cabSwatch(read: true)}></i>{t.cablageRead()}</span>
+            <span class={st.cabKey}><i class={st.cabSwatch(realise: true)}></i>{t.cablageRealise()}</span>
+            <span class={st.cabSource}>{t.cablageSource()}</span>
+        </div>
+        <div class={st.cabScroll}>
+            <div class={st.cabBoard} style={size}>
+                {couloirs(c)}
+                <svg class={st.cabSvg} width={str(width)} height={str(height)} viewBox={"0 0 " + str(width) + " " + str(height)}
+                    aria-hidden="true">{fils(c, chosen)}</svg>
+                {cartes}
+            </div>
+        </div>
+        {detail(c, chosen)}
+    </section>;
+}

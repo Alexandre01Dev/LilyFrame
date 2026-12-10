@@ -11,6 +11,9 @@ import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes};
 import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage};
 import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
     setLocale, railEntries, viewModule, receive};
+import cablage.{Cablage, CNode, specOf, codeAt, read};
+import cablagevue.{CablageVue};
+import cablage_essai.{essai};
 
 store {
     mode: String = ""
@@ -19,6 +22,8 @@ store {
     sent: String = ""
     publish: String = "rest"
     merge: String = "rest"
+    /// Le nœud choisi dans le Câblage ("" pour aucun).
+    cab: String = ""
 }
 
 /// La remise de l'hôte : `send` et `broadcast` du modèle que lily génère, sur le hub de l'app (un module branché
@@ -64,6 +69,26 @@ export fun depuisModule(from: String, message: ModuleMessage): Bool {
     setSelection(hote.selection[0]);
     noteSent();
     return true;
+}
+
+/// Le graphe du Câblage : le jeu d'essai tant que Tadpole ne l'exporte pas (docs/decisions.md, D3).
+var graphe: Cablage = read(essai());
+
+/// Un clic sur un nœud du Câblage : il est choisi, et son élément de spec devient la sélection de l'hôte.
+fun choisirNoeud(n: CNode) {
+    setCab(if (cab() == n.id) "" else n.id);
+    String spec = specOf(graphe, n);
+    if (spec != "" && cab() != "") {
+        selectionner(spec);
+    }
+}
+
+/// Un double clic : le code du nœud, ouvert comme Tadpole le demanderait (open-file, puis le mode Code).
+fun ouvrirNoeud(n: CNode) {
+    String at = codeAt(n);
+    if (at != "") {
+        depuisModule("tadpole", ModuleMessage.OpenFile(at));
+    }
 }
 
 /// Le mode montré : celui choisi s'il est encore apporté par un module, sinon le premier.
@@ -527,6 +552,11 @@ fun contenu(): Node {
         </section>;
     }
     String module = moduleOf(plugins(), current);
+    if (current == "cablage") {
+        return <section class={st.moduleView} id="module-view" data-mode={current} data-module={module}>
+            {CablageVue(graphe, cab(), choisirNoeud, ouvrirNoeud)}
+        </section>;
+    }
     String branche = viewModule(plugins(), branches(), current);
     for (v in vues) {
         if (v.module == branche) {
