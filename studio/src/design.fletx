@@ -14,7 +14,7 @@ import catalogue.{Skill};
 import skills.{visibles, famillesDe, nomSkill, nomFamille, appliquesDe, estApplique, skillDe};
 import bibliotheque.{appliquesPage, basculerSkill, montrerCote};
 import icones.{trait};
-import executer.{executionEnCours, executionEnPause, etatExecution, lieuPause, lanceurPresent, lancerDepuisDesign,
+import executer.{lireProjet, ecrireProjet, lanceurConnecte, executionEnCours, executionEnPause, etatExecution, lieuPause, lanceurPresent, lancerDepuisDesign,
     arreterExecution, relancerExecution, pauseOuContinuer, pasSuivant, outilsBas};
 
 store {
@@ -77,6 +77,11 @@ store {
     /// « Corriger pour moi » des lois UX du bouton Exporter : 44 px (Fitts) et un retour pendant l'export (Doherty).
     loisCorrigees: Bool = false
     exportEnCours: Bool = false
+    /// La sélection multiple (Maj+clic, rectangle) ; le calque inspecté en fait partie, sinon il est seul choisi.
+    selection: List<String> = []
+    /// L'ordre des quatre indicateurs dans leur mise en page auto, et les éléments sortis en position libre.
+    ordreKpis: List<Int> = [0, 1, 2, 3]
+    libres: List<String> = []
 }
 
 // ---- La planche, façon Figma : déplacement et zoom hors du store (rien n'est reconstruit pendant un geste). ----
@@ -305,6 +310,12 @@ fun appliquer() {
     for (titre in mo.querySelectorAll("[data-titre]")) {
         titre.style.setProperty("transform", "scale(" + inverse.toFixed(4) + ")");
     }
+    Map<String, String> tp = taillePoignee();
+    for (p in mo.querySelectorAll("[data-poignee]")) {
+        for (cle in ["width", "height", "margin-left", "margin-top", "border-width"]) {
+            p.style.setProperty(cle, tp[cle]);
+        }
+    }
     Element? v = document.getElementById("zoom-val");
     if (v != null) {
         Element val = v;
@@ -455,6 +466,10 @@ fun appui(e: Event) {
 }
 
 fun bouge(e: Event) {
+    if (geste != "") {
+        gesteBouge(e);
+        return;
+    }
     if (glisseCadre != "") {
         glisserCadre(e);
         return;
@@ -478,6 +493,9 @@ fun bouge(e: Event) {
 }
 
 fun lache(e: Event) {
+    if (geste != "") {
+        gesteFin();
+    }
     if (glisseCadre != "") {
         lacherCadre();
     }
@@ -516,6 +534,23 @@ fun touche(e: Event) {
         return;
     }
     Bool cmd = e.ctrlKey || e.metaKey;
+    if (cmd && !lance() && (e.key == "z" || e.key == "Z" || e.key == "y" || e.key == "Y")) {
+        e.preventDefault();
+        if (e.key == "y" || e.key == "Y" || e.shiftKey) {
+            retablir();
+        } else {
+            annuler();
+        }
+        return;
+    }
+    if (!cmd && !lance() && outil() == "v" && (e.key == "ArrowLeft" || e.key == "ArrowRight" || e.key == "ArrowUp" || e.key == "ArrowDown")) {
+        e.preventDefault();
+        Float pas = if (e.shiftKey) 10.0 else 1.0;
+        Float px = if (e.key == "ArrowLeft") -pas else (if (e.key == "ArrowRight") pas else 0.0);
+        Float py = if (e.key == "ArrowUp") -pas else (if (e.key == "ArrowDown") pas else 0.0);
+        pousser(px, py);
+        return;
+    }
     if (!cmd && !e.altKey && !lance() && (e.key == "v" || e.key == "V" || e.key == "h" || e.key == "H")) {
         choisirOutil(if (e.key == "v" || e.key == "V") "v" else "h");
         return;
@@ -658,6 +693,7 @@ export fun entrerDesign() {
     setEntre(true);
     setTimeout(fun() { setEntre(false); }, 450);
     brancher();
+    chargerDesign();
     setTimeout(fun() { ajuster(false); setTimeout(fun() { ajuster(false); }, 30); }, 0);
 }
 
@@ -784,20 +820,20 @@ fun zone(id: String, dedans: Node): Node {
     if (masque(id)) {
         return <span class={d.gone} data-calque={id}></span>;
     }
-    Bool la = calque() == id && !lance();
+    Bool la = estChoisi(id) && !lance();
+    Bool seul = la && calque() == id && selectionVue().length == 1;
     return <div class={d.zone(sel: la, locked: verrou(id))} data-calque={id} id={"zone-" + id} style={styleZone(id)}
-        onClick={fun(e: Event) { e.stopPropagation(); choisirCalque(id); }}>
+        onPointerDown={fun(e: Event) { saisirZone(id, e); }}
+        onClick={fun(e: Event) { e.stopPropagation(); }}>
         {dedans}
-        {if (la) poignees() else <span class={d.gone}></span>}
+        {if (seul) poignees() else <span class={d.gone}></span>}
     </div>;
 }
 
 /// Les huit poignées de la sélection, façon Figma.
 fun poignees(): Node {
-    return <span class={d.handles} aria-hidden="true" id="poignees">
-        <i class={d.handle(nw: true)}></i><i class={d.handle(n: true)}></i><i class={d.handle(ne: true)}></i>
-        <i class={d.handle(e: true)}></i><i class={d.handle(se: true)}></i><i class={d.handle(s: true)}></i>
-        <i class={d.handle(sw: true)}></i><i class={d.handle(w: true)}></i>
+    return <span class={d.handles} id="poignees">
+        {poignee("nw")}{poignee("n")}{poignee("ne")}{poignee("e")}{poignee("se")}{poignee("s")}{poignee("sw")}{poignee("w")}
     </span>;
 }
 
@@ -831,6 +867,7 @@ export fun coteDesign(lancer: fun(): Void): Node {
         <div class={d.navList}>
             {ligneCalque("barre", dt("layerBar"), "barre", 0, 5)}
             {ligneCalque("indicateurs", dt("layerKpis"), "grille", 1, 6)}
+            {lignesKpis()}
             {ligneCalque("tige", dt("layerStem"), "liste", 0, 7)}
             {ligneCalque("bouton-exporter", dt("layerExport"), "telecharger", 1, 8)}
             {ligneCalque("tableau", dt("layerTable"), "tableau", 1, 9)}
@@ -1091,18 +1128,17 @@ fun pageBureau(): Node {
         rangs.add(ligneTableau(c, i, n));
         i = i + 1;
     }
+    List<Node> cartes = [];
+    for (k in ordreKpis()) {
+        cartes.add(zone("kpi-" + str(k), kpi(nomKpi(k), valeurKpi(k), k)));
+    }
     return <div class={d.pageFill}>
         {zone("barre", <div class={d.pageHead}>
             <div class={d.headRow}>
                 <span class={d.pageTitle}>{dt("pageOrders")}</span>
                 <span class={d.week}>{icone("calendrier")}{dt("thisWeek")}</span>
             </div>
-            {zone("indicateurs", <div class={d.kpis}>
-                {kpi(dt("kpiNew"), "38", 0)}
-                {kpi(dt("kpiToShip"), "12", 1)}
-                {kpi(dt("kpiReturns"), "3", 2)}
-                {kpi(dt("kpiRevenue"), "2 940 €", 3)}
-            </div>)}
+            {zone("indicateurs", <div class={d.kpis} id="grille-kpis">{cartes}</div>)}
         </div>)}
         <div class={d.split}>
             {zone("tige", <div class={d.listCol}>
@@ -1171,13 +1207,15 @@ fun cadre(fid: String, nom: String, x: Int, y: Int, l: Int, h: Int, dedans: Node
     Map<String, String> place = {"left": str(x + dx(fid)) + "px", "top": str(y + dy(fid)) + "px", "width": str(l) + "px", "height": str(h) + "px"};
     Bool tourne = lance() && cadreLance() == fid;
     Bool eteint = lance() && cadreLance() != fid;
-    return <div class={d.frame(run: tourne, dim: eteint)} style={place} id={"cadre-" + fid} data-lance={if (tourne) "oui" else "non"}>
+    return <div class={d.frame(run: tourne, dim: eteint)} style={place} id={"cadre-" + fid} data-lance={if (tourne) "oui" else "non"}
+        onPointerDown={fun(e: Event) { saisirFond(fid, e); }}>
         <span class={d.frameTitle} data-titre="1" style={echelleTitre()}>
             <span class={d.frameGrab} id={"etiquette-" + fid} title={dt("dragFrame")}
                 onPointerDown={fun(e: Event) { saisirCadre(fid, e); }}>{nom + " · " + str(l) + " × " + str(h)}</span>
             {apresEtiquette(fid, tourne)}
         </span>
         {if (tourne) ecranLance() else dedans}
+        {if (fid != "mobile" && !lance()) mesures(fid) else <span class={d.gone}></span>}
     </div>;
 }
 
@@ -1345,7 +1383,18 @@ fun changement(ico: String, texte: String, quand: String, rang: Int): Node {
     return <span class={d.change(enter: entre())} style={delai(rang)}><span class={d.changeIcon}>{icone(ico)}</span>{texte}<span class={d.when}>{quand}</span></span>;
 }
 
+fun lignesKpis(): List<Node> {
+    List<Node> v = [];
+    for (k in ordreKpis()) {
+        v.add(ligneCalque("kpi-" + str(k), nomKpi(k), "carre", 2, 6));
+    }
+    return v;
+}
+
 fun nomCalque(id: String): String {
+    if (id.startsWith("kpi-")) {
+        return nomKpi(numKpi(id));
+    }
     if (id == "barre") { return dt("layerBar"); }
     if (id == "indicateurs") { return dt("layerKpis"); }
     if (id == "tige") { return dt("layerStem"); }
@@ -1438,9 +1487,11 @@ fun poserNombre(id: String, k: Int, v: Float, quoi: String) {
     setRetTxt(ts);
     noter(id, quoi);
     mesurerPlusTard();
+    sauverDesign();
 }
 
 fun poserChoix(id: String, k: Int, v: String, quoi: String) {
+    memoriser();
     if (rangRetouche(id) < 0) {
         poserNombre(id, 5, 100.0, quoi);
     } else {
@@ -1454,6 +1505,7 @@ fun poserChoix(id: String, k: Int, v: String, quoi: String) {
         i = i + 1;
     }
     setRetTxt(ts);
+    sauverDesign();
 }
 
 fun noter(id: String, quoi: String) {
@@ -1492,7 +1544,9 @@ fun styleZone(id: String): Map<String, String> {
     }
     String tr = "translate(" + x.toFixed(0) + "px, " + y.toFixed(0) + "px) rotate(" + r.toFixed(0) + "deg)";
     String op = o.toFixed(2);
-    Map<String, String> m = {"transform": tr, "opacity": op, "width": larg, "height": haut, "flex": fixe};
+    Bool libre = contient(libres(), id);
+    Map<String, String> m = {"transform": tr, "opacity": op, "width": larg, "height": haut, "flex": fixe,
+        "position": if (libre) "absolute" else "", "left": if (libre) "0px" else "", "top": if (libre) "0px" else ""};
     return m;
 }
 
@@ -1569,6 +1623,7 @@ fun poserGeo(k: Int, v: Float) {
     if (verrou(id)) {
         return;
     }
+    memoriser();
     if (k == 0) {
         poserNombre(id, 0, nombre(id, 0) + v - boite()[0], "X " + v.toFixed(0));
     } else if (k == 1) {
@@ -1819,4 +1874,1201 @@ export fun inspecteurDesign(): Node {
             </label>
         </div>
     </div>;
+}
+
+// ---- Les éléments, façon Figma : on les saisit et on les glisse, poignées, repères roses avec distances, sélection
+// multiple (Maj+clic, rectangle), flèches, annuler et rétablir. Pendant un geste rien n'entre dans le store : le DOM
+// suit le pointeur ; au lâcher, une retouche (une étape d'annulation) est posée et le fichier de design enregistré.
+
+const FICHIER_DESIGN: String = "design/commandes.design.json";
+
+var geste: String = "";
+var gesteIds: List<String> = [];
+var gesteX0: List<Float> = [];
+var gesteY0: List<Float> = [];
+var boiteX: Float = 0.0;
+var boiteY: Float = 0.0;
+var boiteL: Float = 0.0;
+var boiteH: Float = 0.0;
+var candidats: List<Float> = [];
+var origX: Float = 0.0;
+var origY: Float = 0.0;
+var origL: Float = 0.0;
+var origH: Float = 0.0;
+var poigneeDir: String = "";
+var redimL0: Float = 0.0;
+var redimH0: Float = 0.0;
+var finX: Float = 0.0;
+var finY: Float = 0.0;
+var finL: Float = 0.0;
+var finH: Float = 0.0;
+var aBouge: Bool = false;
+var lassoAjoute: Bool = false;
+/// L'élément appuyé, et si Maj était tenu : un clic sans glisser sur un élément d'une sélection multiple le choisit seul.
+var appuye: String = "";
+var appuiMaj: Bool = false;
+/// Où l'élément sorti de sa pile vient d'être posé (le store ne le rend qu'au prochain rendu).
+var libereX: Float = 0.0;
+var libereY: Float = 0.0;
+var vientDeLiberer: Bool = false;
+var libereL: Float = 0.0;
+var libereH: Float = 0.0;
+var libere: String = "";
+var lassoIds: List<String> = [];
+var pileIds: List<String> = [];
+var pileBoites: List<Float> = [];
+var pileSlot: Int = 0;
+var dejaMemorise: Bool = false;
+var passe: List<String> = [];
+var futur: List<String> = [];
+var designLu: Bool = false;
+var essaisLecture: Int = 0;
+
+fun tousCalques(): List<String> {
+    return ["barre", "indicateurs", "kpi-0", "kpi-1", "kpi-2", "kpi-3", "tige", "bouton-exporter", "tableau", "detail"];
+}
+
+fun parentDe(id: String): String {
+    if (id == "indicateurs") {
+        return "barre";
+    }
+    if (id == "bouton-exporter" || id == "tableau") {
+        return "tige";
+    }
+    if (id.startsWith("kpi-")) {
+        return "indicateurs";
+    }
+    return "";
+}
+
+/// `id` est dedans `de` (à n'importe quelle profondeur).
+fun sousCalque(id: String, de: String): Bool {
+    String p = parentDe(id);
+    while (p != "") {
+        if (p == de) {
+            return true;
+        }
+        p = parentDe(p);
+    }
+    return false;
+}
+
+fun contient(l: List<String>, v: String): Bool {
+    for (x in l) {
+        if (x == v) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fun rangDans(l: List<String>, v: String): Int {
+    Int i = 0;
+    for (x in l) {
+        if (x == v) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// La sélection vue : la sélection multiple si elle contient le calque inspecté, sinon ce calque seul.
+fun selectionVue(): List<String> {
+    if (contient(selection(), calque())) {
+        return selection();
+    }
+    return [calque()];
+}
+
+fun estChoisi(id: String): Bool {
+    return contient(selectionVue(), id);
+}
+
+/// Le cadre où les éléments se retouchent : Bureau (ou Tablette, qui montre la même page).
+fun cadreEdite(): String {
+    if (!duo() && format() == "tablette") {
+        return "tablette";
+    }
+    if (!duo() && format() == "mobile") {
+        return "";
+    }
+    return "bureau";
+}
+
+fun numKpi(id: String): Int {
+    if (id == "kpi-1") {
+        return 1;
+    }
+    if (id == "kpi-2") {
+        return 2;
+    }
+    if (id == "kpi-3") {
+        return 3;
+    }
+    return 0;
+}
+
+fun nomKpi(k: Int): String {
+    if (k == 0) {
+        return dt("kpiNew");
+    }
+    if (k == 1) {
+        return dt("kpiToShip");
+    }
+    if (k == 2) {
+        return dt("kpiReturns");
+    }
+    return dt("kpiRevenue");
+}
+
+fun valeurKpi(k: Int): String {
+    if (k == 0) {
+        return "38";
+    }
+    if (k == 1) {
+        return "12";
+    }
+    if (k == 2) {
+        return "3";
+    }
+    return "2 940 €";
+}
+
+fun prendreOrigine(): Bool {
+    Element? m = document.getElementById("mesures-" + cadreEdite());
+    if (m == null) {
+        return false;
+    }
+    Element el = m;
+    DOMRect r = el.getBoundingClientRect();
+    origX = r.left;
+    origY = r.top;
+    origL = r.width / zoom;
+    origH = r.height / zoom;
+    return true;
+}
+
+/// La boîte d'un calque dans son cadre, en px du monde : x, y, largeur, hauteur (vide s'il n'est pas là).
+fun boiteDe(id: String): List<Float> {
+    Element? z = document.getElementById("zone-" + id);
+    if (z == null) {
+        List<Float> vide = [];
+        return vide;
+    }
+    Element el = z;
+    DOMRect r = el.getBoundingClientRect();
+    return [(r.left - origX) / zoom, (r.top - origY) / zoom, r.width / zoom, r.height / zoom];
+}
+
+fun transformDe(id: String, x: Float, y: Float): String {
+    return "translate(" + x.toFixed(0) + "px, " + y.toFixed(0) + "px) rotate(" + nombre(id, 4).toFixed(0) + "deg)";
+}
+
+fun poserTransform(id: String, x: Float, y: Float) {
+    Element? z = document.getElementById("zone-" + id);
+    if (z != null) {
+        Element el = z;
+        el.style.setProperty("transform", transformDe(id, x, y));
+    }
+}
+
+// ---- Les traits roses, les distances et le rectangle de sélection, posés dans le calque de mesure du cadre. ----
+
+fun tracer(id: String, x: Float, y: Float, l: Float, h: Float) {
+    Element? g = document.getElementById(id);
+    if (g == null) {
+        return;
+    }
+    Element el = g;
+    el.style.setProperty("display", "block");
+    el.style.setProperty("left", x.toFixed(2) + "px");
+    el.style.setProperty("top", y.toFixed(2) + "px");
+    el.style.setProperty("width", max(l, 0.0).toFixed(2) + "px");
+    el.style.setProperty("height", max(h, 0.0).toFixed(2) + "px");
+}
+
+/// Une étiquette (distance ou taille) : 11 px d'écran quel que soit le zoom, centrée sur (x, y).
+fun etiquette(id: String, x: Float, y: Float, texte: String) {
+    Element? g = document.getElementById(id);
+    if (g == null) {
+        return;
+    }
+    Element el = g;
+    Float inverse = 1.0 / zoom;
+    el.textContent = texte;
+    el.style.setProperty("display", "block");
+    el.style.setProperty("left", x.toFixed(2) + "px");
+    el.style.setProperty("top", y.toFixed(2) + "px");
+    el.style.setProperty("transform", "translate(-50%, -50%) scale(" + inverse.toFixed(4) + ")");
+}
+
+fun cacher(id: String) {
+    Element? g = document.getElementById(id);
+    if (g != null) {
+        Element el = g;
+        el.style.setProperty("display", "none");
+    }
+}
+
+fun cacherMesures() {
+    for (id in ["mg-x", "mg-y", "md-x", "md-y", "ml-x", "ml-y", "ml-t", "mi", "lasso"]) {
+        cacher(id);
+    }
+}
+
+/// Les distances au plus proche voisin à gauche et au-dessus (ou au bord du conteneur), comme les mesures de Figma.
+fun mesurerEcarts(nx: Float, ny: Float) {
+    Float ep = 1.0 / zoom;
+    Float gauche = 100000.0;
+    Float haut = 100000.0;
+    Int i = 0;
+    while (i < candidats.length) {
+        Float cx = candidats[i];
+        Float cy = candidats[i + 1];
+        Float cw = candidats[i + 2];
+        Float ch = candidats[i + 3];
+        if (cy < ny + boiteH && cy + ch > ny) {
+            if (cx + cw <= nx + 0.5) {
+                gauche = min(gauche, nx - cx - cw);
+            } else if (cx <= nx && cx + cw >= nx + boiteL) {
+                gauche = min(gauche, nx - cx);
+            }
+        }
+        if (cx < nx + boiteL && cx + cw > nx) {
+            if (cy + ch <= ny + 0.5) {
+                haut = min(haut, ny - cy - ch);
+            } else if (cy <= ny && cy + ch >= ny + boiteH) {
+                haut = min(haut, ny - cy);
+            }
+        }
+        i = i + 4;
+    }
+    if (gauche < 99999.0 && gauche > 0.5) {
+        tracer("md-x", nx - gauche, ny + boiteH / 2.0, gauche, ep);
+        etiquette("ml-x", nx - gauche / 2.0, ny + boiteH / 2.0, gauche.toFixed(0));
+    } else {
+        cacher("md-x");
+        cacher("ml-x");
+    }
+    if (haut < 99999.0 && haut > 0.5) {
+        tracer("md-y", nx + boiteL / 2.0, ny - haut, ep, haut);
+        etiquette("ml-y", nx + boiteL / 2.0, ny - haut / 2.0, haut.toFixed(0));
+    } else {
+        cacher("md-y");
+        cacher("ml-y");
+    }
+}
+
+// ---- Saisir : un élément, une poignée, le fond du cadre. ----
+
+/// Appui sur un élément : il est choisi (Maj l'ajoute ou le retire), et le glisser commence après 3 px.
+fun saisirZone(id: String, e: Event) {
+    if (lance() || outil() != "v" || e.button != 0 || espace) {
+        return;
+    }
+    e.stopPropagation();
+    if (verrou(id)) {
+        return;
+    }
+    e.preventDefault();
+    List<String> sel = selectionVue();
+    if (e.shiftKey) {
+        sel = basculer(sel, id);
+        if (sel.length == 0) {
+            sel = [id];
+        }
+    } else if (!contient(sel, id)) {
+        sel = [id];
+    }
+    setSelection(sel);
+    if (contient(sel, id)) {
+        setCalque(id);
+    } else {
+        setCalque(sel[sel.length - 1]);
+    }
+    mesurerPlusTard();
+    if (!contient(sel, id)) {
+        return;
+    }
+    List<String> ids = [];
+    for (x in sel) {
+        if (!verrou(x) && !masque(x)) {
+            ids.add(x);
+        }
+    }
+    gesteIds = ids;
+    appuye = id;
+    appuiMaj = e.shiftKey;
+    geste = "attente";
+    aBouge = false;
+    pointeurX0 = e.clientX * 1.0;
+    pointeurY0 = e.clientY * 1.0;
+}
+
+/// Une des huit poignées : redimensionner (Maj garde les proportions, Alt depuis le centre).
+fun saisirPoignee(dir: String, e: Event) {
+    if (lance() || e.button != 0) {
+        return;
+    }
+    e.stopPropagation();
+    e.preventDefault();
+    String id = calque();
+    Element? z = document.getElementById("zone-" + id);
+    if (verrou(id) || z == null || !prendreOrigine()) {
+        return;
+    }
+    Element el = z;
+    redimL0 = el.clientWidth * 1.0;
+    redimH0 = el.clientHeight * 1.0;
+    gesteIds = [id];
+    gesteX0 = [nombre(id, 0)];
+    gesteY0 = [nombre(id, 1)];
+    List<Float> b = boiteDe(id);
+    boiteX = b[0];
+    boiteY = b[1];
+    poigneeDir = dir;
+    geste = "redim";
+    aBouge = false;
+    pointeurX0 = e.clientX * 1.0;
+    pointeurY0 = e.clientY * 1.0;
+}
+
+/// Le fond d'un cadre : glisser trace le rectangle de sélection (Maj ajoute à la sélection).
+fun saisirFond(fid: String, e: Event) {
+    if (lance() || outil() != "v" || e.button != 0 || espace || fid != cadreEdite()) {
+        return;
+    }
+    e.preventDefault();
+    geste = "lasso-attente";
+    lassoAjoute = e.shiftKey;
+    List<String> aucun = [];
+    lassoIds = aucun;
+    aBouge = false;
+    pointeurX0 = e.clientX * 1.0;
+    pointeurY0 = e.clientY * 1.0;
+}
+
+// ---- Pendant le geste. ----
+
+fun gesteBouge(e: Event) {
+    Float ex = e.clientX * 1.0 - pointeurX0;
+    Float ey = e.clientY * 1.0 - pointeurY0;
+    if (geste == "attente" || geste == "lasso-attente") {
+        if (mt.abs(ex) < 3.0 && mt.abs(ey) < 3.0) {
+            return;
+        }
+        demarrer(e);
+        if (geste == "") {
+            return;
+        }
+    }
+    aBouge = true;
+    Float wx = ex / zoom;
+    Float wy = ey / zoom;
+    Bool aimant = !(e.ctrlKey || e.metaKey);
+    if (geste == "deplacer") {
+        deplacer(wx, wy, aimant);
+    } else if (geste == "redim") {
+        redimensionner(wx, wy, e.shiftKey, e.altKey);
+    } else if (geste == "lasso") {
+        tracerLasso(wx, wy);
+    } else if (geste == "pile") {
+        glisserDansPile(wx, wy);
+    }
+}
+
+/// Pendant un geste : rien ne se sélectionne dans la page, et ce qu'on tient passe au-dessus de ses voisins.
+fun soulever(oui: Bool) {
+    document.body.style.setProperty("user-select", if (oui) "none" else "");
+    for (id in gesteIds) {
+        Element? z = document.getElementById("zone-" + id);
+        if (z != null) {
+            Element el = z;
+            el.style.setProperty("z-index", if (oui) "30" else "");
+            el.style.setProperty("box-shadow", if (oui && geste == "pile") "0 10px 28px rgba(0, 0, 0, 0.28)" else "");
+        }
+    }
+}
+
+fun demarrer(e: Event) {
+    if (!prendreOrigine()) {
+        geste = "";
+        return;
+    }
+    document.body.style.setProperty("user-select", "none");
+    if (geste == "lasso-attente") {
+        geste = "lasso";
+        return;
+    }
+    dejaMemorise = false;
+    if (gesteIds.length == 0) {
+        geste = "";
+        return;
+    }
+    // Un élément d'une mise en page auto, seul choisi : il se réordonne ; Ctrl le sort en position libre.
+    if (gesteIds.length == 1 && gesteIds[0].startsWith("kpi-") && !contient(libres(), gesteIds[0])) {
+        if (e.ctrlKey || e.metaKey) {
+            vientDeLiberer = false;
+            libere = "";
+            liberer(gesteIds[0]);
+        } else {
+            geste = "pile";
+            preparerPile();
+            soulever(true);
+            return;
+        }
+    }
+    geste = "deplacer";
+    preparerDeplacement();
+    soulever(true);
+    if (vientDeLiberer) {
+        gesteX0 = [libereX];
+        gesteY0 = [libereY];
+        vientDeLiberer = false;
+    }
+}
+
+fun preparerDeplacement() {
+    List<Float> xs = [];
+    List<Float> ys = [];
+    Float x0 = 100000.0;
+    Float y0 = 100000.0;
+    Float x1 = -100000.0;
+    Float y1 = -100000.0;
+    for (id in gesteIds) {
+        xs.add(nombre(id, 0));
+        ys.add(nombre(id, 1));
+        List<Float> b = boiteDe(id);
+        if (b.length == 4) {
+            x0 = min(x0, b[0]);
+            y0 = min(y0, b[1]);
+            x1 = max(x1, b[0] + b[2]);
+            y1 = max(y1, b[1] + b[3]);
+        }
+    }
+    gesteX0 = xs;
+    gesteY0 = ys;
+    boiteX = x0;
+    boiteY = y0;
+    boiteL = x1 - x0;
+    boiteH = y1 - y0;
+    finX = 0.0;
+    finY = 0.0;
+    List<Float> c = [0.0, 0.0, origL, origH];
+    for (id in tousCalques()) {
+        Bool dedans = false;
+        for (g in gesteIds) {
+            if (g == id || sousCalque(id, g)) {
+                dedans = true;
+            }
+        }
+        if (!dedans && !masque(id)) {
+            List<Float> b = boiteDe(id);
+            if (b.length == 4) {
+                for (v in b) {
+                    c.add(v);
+                }
+            }
+        }
+    }
+    candidats = c;
+}
+
+/// Le groupe suit le pointeur ; ses bords et son centre se collent à ceux des voisins et du cadre (6 px d'écran).
+fun deplacer(wx: Float, wy: Float, aimant: Bool) {
+    Float nx = boiteX + wx;
+    Float ny = boiteY + wy;
+    Float ajX = 0.0;
+    Float ajY = 0.0;
+    Int ci = -1;
+    Int cj = -1;
+    Float gx = 0.0;
+    Float gy = 0.0;
+    if (aimant) {
+        Float seuil = AIMANT / zoom;
+        Float meilleurX = seuil;
+        Float meilleurY = seuil;
+        Int i = 0;
+        while (i < candidats.length) {
+            Float cx = candidats[i];
+            Float cy = candidats[i + 1];
+            Float cw = candidats[i + 2];
+            Float ch = candidats[i + 3];
+            for (bx in [cx, cx + cw / 2.0, cx + cw]) {
+                for (m in [0.0, boiteL / 2.0, boiteL]) {
+                    Float ecart = bx - (nx + m);
+                    if (mt.abs(ecart) < meilleurX) {
+                        meilleurX = mt.abs(ecart);
+                        ajX = ecart;
+                        gx = bx;
+                        ci = i;
+                    }
+                }
+            }
+            for (by in [cy, cy + ch / 2.0, cy + ch]) {
+                for (m in [0.0, boiteH / 2.0, boiteH]) {
+                    Float ecart = by - (ny + m);
+                    if (mt.abs(ecart) < meilleurY) {
+                        meilleurY = mt.abs(ecart);
+                        ajY = ecart;
+                        gy = by;
+                        cj = i;
+                    }
+                }
+            }
+            i = i + 4;
+        }
+    }
+    nx = nx + ajX;
+    ny = ny + ajY;
+    finX = nx - boiteX;
+    finY = ny - boiteY;
+    Int k = 0;
+    for (id in gesteIds) {
+        poserTransform(id, gesteX0[k] + finX, gesteY0[k] + finY);
+        k = k + 1;
+    }
+    Float ep = 1.0 / zoom;
+    if (ci >= 0) {
+        Float haut = min(ny, candidats[ci + 1]);
+        Float bas = max(ny + boiteH, candidats[ci + 1] + candidats[ci + 3]);
+        tracer("mg-x", gx - ep / 2.0, haut, ep, bas - haut);
+    } else {
+        cacher("mg-x");
+    }
+    if (cj >= 0) {
+        Float gauche = min(nx, candidats[cj]);
+        Float droite = max(nx + boiteL, candidats[cj] + candidats[cj + 2]);
+        tracer("mg-y", gauche, gy - ep / 2.0, droite - gauche, ep);
+    } else {
+        cacher("mg-y");
+    }
+    mesurerEcarts(nx, ny);
+}
+
+fun redimensionner(wx: Float, wy: Float, garder: Bool, centre: Bool) {
+    String p = poigneeDir;
+    Bool est = p == "e" || p == "ne" || p == "se";
+    Bool ouest = p == "w" || p == "nw" || p == "sw";
+    Bool nord = p == "n" || p == "ne" || p == "nw";
+    Bool sud = p == "s" || p == "se" || p == "sw";
+    Float dl = if (est) wx else (if (ouest) -wx else 0.0);
+    Float dh = if (sud) wy else (if (nord) -wy else 0.0);
+    if (centre) {
+        dl = dl * 2.0;
+        dh = dh * 2.0;
+    }
+    if (garder && redimH0 > 0.0 && redimL0 > 0.0) {
+        Float ratio = redimL0 / redimH0;
+        Bool coin = (est || ouest) && (nord || sud);
+        if (coin) {
+            if (mt.abs(dl / redimL0) > mt.abs(dh / redimH0)) {
+                dh = dl / ratio;
+            } else {
+                dl = dh * ratio;
+            }
+        } else if (est || ouest) {
+            dh = dl / ratio;
+        } else {
+            dl = dh * ratio;
+        }
+    }
+    Float l = max(8.0, redimL0 + dl);
+    Float h = max(8.0, redimH0 + dh);
+    dl = l - redimL0;
+    dh = h - redimH0;
+    Float ox = gesteX0[0];
+    Float oy = gesteY0[0];
+    if (centre) {
+        ox = ox - dl / 2.0;
+        oy = oy - dh / 2.0;
+    } else {
+        if (ouest) {
+            ox = ox - dl;
+        }
+        if (nord) {
+            oy = oy - dh;
+        }
+    }
+    finX = ox;
+    finY = oy;
+    finL = l;
+    finH = h;
+    String id = gesteIds[0];
+    Element? z = document.getElementById("zone-" + id);
+    if (z != null) {
+        Element el = z;
+        el.style.setProperty("width", l.toFixed(0) + "px");
+        el.style.setProperty("height", h.toFixed(0) + "px");
+        el.style.setProperty("flex", "none");
+        el.style.setProperty("transform", transformDe(id, ox, oy));
+    }
+    Float bx = boiteX + ox - gesteX0[0];
+    Float by = boiteY + oy - gesteY0[0];
+    etiquette("ml-t", bx + l / 2.0, by + h + 14.0 / zoom, l.toFixed(0) + " × " + h.toFixed(0));
+}
+
+fun tracerLasso(wx: Float, wy: Float) {
+    Float ax = (pointeurX0 - origX) / zoom;
+    Float ay = (pointeurY0 - origY) / zoom;
+    Float bx = ax + wx;
+    Float by = ay + wy;
+    Float x0 = min(ax, bx);
+    Float y0 = min(ay, by);
+    Float x1 = max(ax, bx);
+    Float y1 = max(ay, by);
+    tracer("lasso", x0, y0, x1 - x0, y1 - y0);
+    List<String> pris = [];
+    for (id in tousCalques()) {
+        if (!masque(id) && !verrou(id)) {
+            List<Float> b = boiteDe(id);
+            if (b.length == 4 && b[0] >= x0 && b[1] >= y0 && b[0] + b[2] <= x1 && b[1] + b[3] <= y1) {
+                pris.add(id);
+            }
+        }
+    }
+    // Un élément dont le conteneur est pris suit son conteneur : on ne le prend pas deux fois.
+    List<String> gardes = [];
+    for (id in pris) {
+        Bool parentPris = false;
+        for (autre in pris) {
+            if (sousCalque(id, autre)) {
+                parentPris = true;
+            }
+        }
+        if (!parentPris) {
+            gardes.add(id);
+        }
+    }
+    for (id in tousCalques()) {
+        Element? z = document.getElementById("zone-" + id);
+        if (z != null) {
+            Element el = z;
+            el.style.setProperty("outline", if (contient(gardes, id)) "2px solid #ff4fa3" else "");
+        }
+    }
+    lassoIds = gardes;
+}
+
+// ---- La mise en page auto : les indicateurs se réordonnent en glissant, avec un trait d'insertion. ----
+
+fun preparerPile() {
+    String id = gesteIds[0];
+    List<Float> b = boiteDe(id);
+    boiteX = b[0];
+    boiteY = b[1];
+    boiteL = b[2];
+    boiteH = b[3];
+    gesteX0 = [nombre(id, 0)];
+    gesteY0 = [nombre(id, 1)];
+    List<String> ids = [];
+    List<Float> bs = [];
+    for (k in ordreKpis()) {
+        String autre = "kpi-" + str(k);
+        if (autre != id && !contient(libres(), autre) && !masque(autre)) {
+            List<Float> c = boiteDe(autre);
+            if (c.length == 4) {
+                ids.add(autre);
+                for (v in c) {
+                    bs.add(v);
+                }
+            }
+        }
+    }
+    pileIds = ids;
+    pileBoites = bs;
+    pileSlot = -1;
+}
+
+fun glisserDansPile(wx: Float, wy: Float) {
+    String id = gesteIds[0];
+    poserTransform(id, gesteX0[0] + wx, gesteY0[0] + wy);
+    Float centre = boiteX + boiteL / 2.0 + wx;
+    Int n = pileIds.length;
+    Int s = 0;
+    Int i = 0;
+    while (i < n) {
+        if (pileBoites[i * 4] + pileBoites[i * 4 + 2] / 2.0 < centre) {
+            s = i + 1;
+        }
+        i = i + 1;
+    }
+    pileSlot = s;
+    if (n == 0) {
+        return;
+    }
+    Float x = 0.0;
+    if (s < n) {
+        x = pileBoites[s * 4] - 5.0;
+    } else {
+        x = pileBoites[(n - 1) * 4] + pileBoites[(n - 1) * 4 + 2] + 5.0;
+    }
+    Float ep = 3.0 / zoom;
+    tracer("mi", x - ep / 2.0, pileBoites[1] - 4.0 / zoom, ep, pileBoites[3] + 8.0 / zoom);
+}
+
+/// Ctrl+glisser un élément de la pile : il en sort, posé là où il était (position libre dans son conteneur).
+fun liberer(id: String) {
+    Element? g = document.getElementById("grille-kpis");
+    Element? z = document.getElementById("zone-" + id);
+    if (g == null || z == null) {
+        return;
+    }
+    Element grille = g;
+    Element el = z;
+    DOMRect a = el.getBoundingClientRect();
+    DOMRect b = grille.getBoundingClientRect();
+    Float x = (a.left - b.left) / zoom;
+    Float y = (a.top - b.top) / zoom;
+    Float l0 = el.clientWidth * 1.0;
+    Float h0 = el.clientHeight * 1.0;
+    // Posé en absolu tout de suite, puis recalé sur ce qu'on mesure : pas de saut, quelle que soit la grille.
+    el.style.setProperty("position", "absolute");
+    el.style.setProperty("left", "0px");
+    el.style.setProperty("top", "0px");
+    el.style.setProperty("width", l0.toFixed(0) + "px");
+    el.style.setProperty("height", h0.toFixed(0) + "px");
+    el.style.setProperty("transform", transformDe(id, x, y));
+    DOMRect c = el.getBoundingClientRect();
+    x = mt.round(x + (a.left - c.left) / zoom);
+    y = mt.round(y + (a.top - c.top) / zoom);
+    el.style.setProperty("transform", transformDe(id, x, y));
+    // Le store ne change qu'au lâcher : un rendu au milieu du geste remettrait l'élément dans la grille.
+    libere = id;
+    libereL = mt.round(l0);
+    libereH = mt.round(h0);
+    libereX = x;
+    libereY = y;
+    vientDeLiberer = true;
+}
+
+// ---- Lâcher : une retouche, une étape d'annulation, le fichier de design enregistré. ----
+
+fun gesteFin() {
+    String g = geste;
+    geste = "";
+    cacherMesures();
+    soulever(false);
+    if (!aBouge) {
+        if (g == "lasso-attente" && !lassoAjoute) {
+            setSelection([calque()]);
+        }
+        if (g == "attente" && !appuiMaj && selectionVue().length > 1) {
+            setSelection([appuye]);
+            setCalque(appuye);
+        }
+        return;
+    }
+    if (g == "deplacer") {
+        if (finX == 0.0 && finY == 0.0 && libere == "") {
+            return;
+        }
+        memoriser();
+        List<String> ids = [];
+        List<Int> ks = [];
+        List<Float> vs = [];
+        if (libere != "") {
+            List<String> l = [];
+            for (v in libres()) {
+                l.add(v);
+            }
+            l.add(libere);
+            setLibres(l);
+            ids.add(libere);
+            ks.add(2);
+            vs.add(libereL);
+            ids.add(libere);
+            ks.add(3);
+            vs.add(libereH);
+            libere = "";
+        }
+        Int k = 0;
+        for (id in gesteIds) {
+            ids.add(id);
+            ks.add(0);
+            vs.add(mt.round(gesteX0[k] + finX));
+            ids.add(id);
+            ks.add(1);
+            vs.add(mt.round(gesteY0[k] + finY));
+            k = k + 1;
+        }
+        retoucher(ids, ks, vs, dt("moved") + " " + finX.toFixed(0) + ", " + finY.toFixed(0));
+    } else if (g == "redim") {
+        memoriser();
+        String id = gesteIds[0];
+        retoucher([id, id, id, id], [0, 1, 2, 3], [mt.round(finX), mt.round(finY), mt.round(finL), mt.round(finH)],
+            dt("resized") + " " + finL.toFixed(0) + " × " + finH.toFixed(0));
+    } else if (g == "lasso") {
+        for (id in tousCalques()) {
+            Element? z = document.getElementById("zone-" + id);
+            if (z != null) {
+                Element el = z;
+                el.style.setProperty("outline", "");
+            }
+        }
+        List<String> sel = [];
+        if (lassoAjoute) {
+            for (x in selectionVue()) {
+                sel.add(x);
+            }
+        }
+        for (x in lassoIds) {
+            if (!contient(sel, x)) {
+                sel.add(x);
+            }
+        }
+        if (sel.length > 0) {
+            setSelection(sel);
+            setCalque(sel[sel.length - 1]);
+            mesurerPlusTard();
+        }
+    } else if (g == "pile") {
+        finPile();
+    }
+}
+
+fun finPile() {
+    String id = gesteIds[0];
+    poserTransform(id, gesteX0[0], gesteY0[0]);
+    if (pileSlot < 0) {
+        return;
+    }
+    List<Int> nouvel = [];
+    Int i = 0;
+    for (autre in pileIds) {
+        if (i == pileSlot) {
+            nouvel.add(numKpi(id));
+        }
+        nouvel.add(numKpi(autre));
+        i = i + 1;
+    }
+    if (pileSlot >= pileIds.length) {
+        nouvel.add(numKpi(id));
+    }
+    for (k in ordreKpis()) {
+        Bool la = false;
+        for (v in nouvel) {
+            if (v == k) {
+                la = true;
+            }
+        }
+        if (!la) {
+            nouvel.add(k);
+        }
+    }
+    Bool pareil = true;
+    Int j = 0;
+    for (k in ordreKpis()) {
+        if (nouvel[j] != k) {
+            pareil = false;
+        }
+        j = j + 1;
+    }
+    if (pareil) {
+        return;
+    }
+    memoriser();
+    setOrdreKpis(nouvel);
+    noter(id, dt("reordered") + " " + str(pileSlot + 1));
+    sauverDesign();
+}
+
+/// Plusieurs retouches d'un coup : (calque, clé, valeur) ; les listes du store sont recopiées une seule fois.
+fun retoucherSansSauver(ids: List<String>, ks: List<Int>, vs: List<Float>) {
+    List<String> rid = [];
+    List<Float> rn = [];
+    List<String> rt = [];
+    for (x in retIds()) {
+        rid.add(x);
+    }
+    for (x in retNum()) {
+        rn.add(x);
+    }
+    for (x in retTxt()) {
+        rt.add(x);
+    }
+    Int j = 0;
+    while (j < ids.length) {
+        Int r = rangDans(rid, ids[j]);
+        if (r < 0) {
+            r = rid.length;
+            rid.add(ids[j]);
+            Int q = 0;
+            while (q < 6) {
+                rn.add(nombreDefaut(q));
+                q = q + 1;
+            }
+            rt.add(choixDefaut(0));
+            rt.add(choixDefaut(1));
+            rt.add(choixDefaut(2));
+        }
+        List<Float> nv = [];
+        Int i = 0;
+        for (x in rn) {
+            nv.add(if (i == r * 6 + ks[j]) vs[j] else x);
+            i = i + 1;
+        }
+        rn = nv;
+        j = j + 1;
+    }
+    setRetIds(rid);
+    setRetNum(rn);
+    setRetTxt(rt);
+}
+
+fun retoucher(ids: List<String>, ks: List<Int>, vs: List<Float>, quoi: String) {
+    retoucherSansSauver(ids, ks, vs);
+    List<String> vus = [];
+    for (id in ids) {
+        if (!contient(vus, id)) {
+            vus.add(id);
+            noter(id, quoi);
+        }
+    }
+    mesurerPlusTard();
+    sauverDesign();
+}
+
+/// Les flèches décalent la sélection de 1 px (10 avec Maj), une étape d'annulation par appui.
+fun pousser(dx: Float, dy: Float) {
+    List<String> ids = [];
+    List<Int> ks = [];
+    List<Float> vs = [];
+    for (id in selectionVue()) {
+        if (!verrou(id) && !masque(id)) {
+            ids.add(id);
+            ks.add(0);
+            vs.add(nombre(id, 0) + dx);
+            ids.add(id);
+            ks.add(1);
+            vs.add(nombre(id, 1) + dy);
+        }
+    }
+    if (ids.length == 0) {
+        return;
+    }
+    memoriser();
+    retoucher(ids, ks, vs, dt("moved") + " " + dx.toFixed(0) + ", " + dy.toFixed(0));
+}
+
+// ---- Annuler, rétablir, et le fichier de design (le même instantané). ----
+
+fun photo(): String {
+    String s = "{\"version\":1,\"calques\":[";
+    List<String> ids = retIds();
+    List<Float> ns = retNum();
+    List<String> ts = retTxt();
+    Int i = 0;
+    for (id in ids) {
+        String ligne = "{\"id\":" + json.quote(id) + ",\"x\":" + ns[i * 6].toFixed(0) + ",\"y\":" + ns[i * 6 + 1].toFixed(0);
+        ligne = ligne + ",\"largeur\":" + ns[i * 6 + 2].toFixed(0) + ",\"hauteur\":" + ns[i * 6 + 3].toFixed(0);
+        ligne = ligne + ",\"rotation\":" + ns[i * 6 + 4].toFixed(0) + ",\"opacite\":" + ns[i * 6 + 5].toFixed(0);
+        ligne = ligne + ",\"horizontal\":" + json.quote(ts[i * 3]) + ",\"vertical\":" + json.quote(ts[i * 3 + 1]);
+        ligne = ligne + ",\"auto\":" + json.quote(ts[i * 3 + 2]) + "}";
+        s = s + (if (i > 0) ",\n  " else "\n  ") + ligne;
+        i = i + 1;
+    }
+    s = s + (if (i > 0) "\n" else "") + "],\"ordreKpis\":[";
+    Int j = 0;
+    for (k in ordreKpis()) {
+        s = s + (if (j > 0) "," else "") + str(k);
+        j = j + 1;
+    }
+    s = s + "],\"libres\":[";
+    j = 0;
+    for (v in libres()) {
+        s = s + (if (j > 0) "," else "") + json.quote(v);
+        j = j + 1;
+    }
+    return s + "]}";
+}
+
+fun jTexte(j: Json, k: String, defaut: String): String {
+    Json? v = j.get(k);
+    if (v == null) {
+        return defaut;
+    }
+    Json x = v;
+    if (!x.isString) {
+        return defaut;
+    }
+    return x.text;
+}
+
+fun jNombre(j: Json, k: String, defaut: Float): Float {
+    Json? v = j.get(k);
+    if (v == null) {
+        return defaut;
+    }
+    Json x = v;
+    if (!x.isNumber) {
+        return defaut;
+    }
+    return x.float;
+}
+
+fun restaurer(texte: String) {
+    Json? lu = json.tryParse(texte);
+    if (lu == null) {
+        return;
+    }
+    Json doc = lu;
+    List<String> rid = [];
+    List<Float> rn = [];
+    List<String> rt = [];
+    Json? cs = doc.get("calques");
+    if (cs != null) {
+        Json calques = cs;
+        for (c in calques.items()) {
+            String id = jTexte(c, "id", "");
+            if (id != "" && !contient(rid, id)) {
+                rid.add(id);
+                rn.add(jNombre(c, "x", 0.0));
+                rn.add(jNombre(c, "y", 0.0));
+                rn.add(jNombre(c, "largeur", 0.0));
+                rn.add(jNombre(c, "hauteur", 0.0));
+                rn.add(jNombre(c, "rotation", 0.0));
+                rn.add(jNombre(c, "opacite", 100.0));
+                rt.add(jTexte(c, "horizontal", "gauche"));
+                rt.add(jTexte(c, "vertical", "haut"));
+                rt.add(jTexte(c, "auto", "non"));
+            }
+        }
+    }
+    List<Int> ordre = [];
+    Json? os = doc.get("ordreKpis");
+    if (os != null) {
+        Json o = os;
+        for (k in o.items()) {
+            if (k.isNumber && k.int >= 0 && k.int < 4) {
+                ordre.add(k.int);
+            }
+        }
+    }
+    if (ordre.length != 4) {
+        ordre = [0, 1, 2, 3];
+    }
+    List<String> li = [];
+    Json? ls = doc.get("libres");
+    if (ls != null) {
+        Json l = ls;
+        for (v in l.items()) {
+            if (v.isString) {
+                li.add(v.text);
+            }
+        }
+    }
+    setRetIds(rid);
+    setRetNum(rn);
+    setRetTxt(rt);
+    setOrdreKpis(ordre);
+    setLibres(li);
+    mesurerPlusTard();
+}
+
+fun memoriser() {
+    List<String> p = [];
+    Int debut = max(0, passe.length - 99);
+    Int i = 0;
+    for (s in passe) {
+        if (i >= debut) {
+            p.add(s);
+        }
+        i = i + 1;
+    }
+    p.add(photo());
+    passe = p;
+    List<String> rien = [];
+    futur = rien;
+}
+
+fun sansDernier(l: List<String>): List<String> {
+    List<String> v = [];
+    Int i = 0;
+    for (s in l) {
+        if (i < l.length - 1) {
+            v.add(s);
+        }
+        i = i + 1;
+    }
+    return v;
+}
+
+fun annuler() {
+    if (passe.length == 0) {
+        return;
+    }
+    futur.add(photo());
+    String s = passe[passe.length - 1];
+    passe = sansDernier(passe);
+    restaurer(s);
+    noter(calque(), dt("undone"));
+    sauverDesign();
+}
+
+fun retablir() {
+    if (futur.length == 0) {
+        return;
+    }
+    passe.add(photo());
+    String s = futur[futur.length - 1];
+    futur = sansDernier(futur);
+    restaurer(s);
+    noter(calque(), dt("redone"));
+    sauverDesign();
+}
+
+fun sauverDesign() {
+    if (!lanceurConnecte()) {
+        return;
+    }
+    ecrireProjet(FICHIER_DESIGN, photo() + "\n", fun(erreur: String) {});
+}
+
+/// À l'arrivée dans le Design : le fichier de design du projet, une fois le lanceur joint.
+fun chargerDesign() {
+    if (designLu || essaisLecture > 30) {
+        return;
+    }
+    essaisLecture = essaisLecture + 1;
+    if (!lanceurConnecte()) {
+        setTimeout(fun() { chargerDesign(); }, 1000);
+        return;
+    }
+    designLu = true;
+    lireProjet(FICHIER_DESIGN, fun(texte: String, erreur: String) {
+        if (erreur == "" && texte.trim() != "" && passe.length == 0) {
+            restaurer(texte);
+        }
+    });
+}
+
+/// Le calque de mesure d'un cadre : repères, distances, taille, trait d'insertion, rectangle de sélection.
+fun mesures(fid: String): Node {
+    return <div class={d.measures} id={"mesures-" + fid} aria-hidden="true">
+        <i class={d.mGuide} id="mg-x"></i>
+        <i class={d.mGuide} id="mg-y"></i>
+        <i class={d.mGuide} id="md-x"></i>
+        <i class={d.mGuide} id="md-y"></i>
+        <span class={d.mLabel} id="ml-x"></span>
+        <span class={d.mLabel} id="ml-y"></span>
+        <span class={d.mLabel(size: true)} id="ml-t"></span>
+        <i class={d.mInsert} id="mi"></i>
+        <i class={d.lasso} id="lasso"></i>
+    </div>;
+}
+
+/// Une poignée : 9 px d'écran quel que soit le zoom, son curseur dit dans quel sens elle tire.
+fun taillePoignee(): Map<String, String> {
+    Float s = 9.0 / zoom;
+    Float m = -s / 2.0;
+    Float b = 1.5 / zoom;
+    return {"width": s.toFixed(3) + "px", "height": s.toFixed(3) + "px", "margin-left": m.toFixed(3) + "px",
+        "margin-top": m.toFixed(3) + "px", "border-width": b.toFixed(3) + "px"};
+}
+
+fun poignee(dir: String): Node {
+    return <i class={d.handle(nw: dir == "nw", n: dir == "n", ne: dir == "ne", e: dir == "e", se: dir == "se", s: dir == "s", sw: dir == "sw", w: dir == "w")}
+        id={"poignee-" + dir} data-poignee="1" style={taillePoignee()} onPointerDown={fun(e: Event) { saisirPoignee(dir, e); }}></i>;
 }

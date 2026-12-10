@@ -2282,6 +2282,21 @@ export fun text(key: String): String {
     if (key == "design.exporting") {
         return designExporting();
     }
+    if (key == "design.moved") {
+        return designMoved();
+    }
+    if (key == "design.resized") {
+        return designResized();
+    }
+    if (key == "design.reordered") {
+        return designReordered();
+    }
+    if (key == "design.undone") {
+        return designUndone();
+    }
+    if (key == "design.redone") {
+        return designRedone();
+    }
     if (key == "design.geoW") {
         return designGeoW();
     }
@@ -9414,6 +9429,51 @@ export fun designExporting(): String {
         return "Exporting…";
     }
     return "Export…";
+}
+
+/// design.moved
+export fun designMoved(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Moved by";
+    }
+    return "Déplacé de";
+}
+
+/// design.resized
+export fun designResized(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Size";
+    }
+    return "Taille";
+}
+
+/// design.reordered
+export fun designReordered(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Order: position";
+    }
+    return "Ordre : place";
+}
+
+/// design.undone
+export fun designUndone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Undone";
+    }
+    return "Annulé";
+}
+
+/// design.redone
+export fun designRedone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Redone";
+    }
+    return "Rétabli";
 }
 
 /// design.geoW
