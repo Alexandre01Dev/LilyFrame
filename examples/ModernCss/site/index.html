@@ -99,6 +99,11 @@
   .spinner { width: 56px; height: 56px; border-radius: 12px; background: #7048e8; transform: rotate(var(--angle)); animation: turn 3s linear infinite; }
   .pulser { padding: var(--pad) 14px; border-radius: 8px; background: var(--glow); color: #fff; animation: pulse 2s ease-in-out infinite; }
   .inherits { --pad: 1em; font-size: 20px; } .inherits span { font-size: 10px; background: #fff3bf; padding: var(--pad); display: inline-block; }
+  /* Propriétés logiques : la même règle en ltr, en rtl et en vertical-rl. */
+  .logical { display: flex; gap: 20px; margin-top: 24px; align-items: flex-start; font: 13px sans-serif; color: #212529; }
+  .logical .box { background: #fff; padding-inline: 14px 4px; padding-block: 6px; border-inline-start: 6px solid #f76707;
+    border-start-start-radius: 14px; border-end-end-radius: 14px; margin-inline-start: 8px; }
+  .logical .vert { writing-mode: vertical-rl; block-size: 90px; }
 </style>
 </head>
 <body>
@@ -121,6 +126,7 @@
   <div class="shapes2"><div class="diamond"></div><div class="shadowed"></div></div>
   <div class="schemes"><div class="s-auto">light dark : suit le système</div><div class="s-light">light seul</div><div class="s-dark">dark seul</div></div>
   <div class="props"><div class="spinner"></div><div class="pulser">--glow</div><div class="inherits"><span>--pad hérité : 20px calculés au parent</span></div></div>
+  <div class="logical"><div class="box">ltr : début à gauche</div><div class="box" dir="rtl">rtl : début à droite</div><div class="box vert">vertical-rl</div></div>
   <div class="cq"><div class="col w1"><div class="tile"><div class="pic"></div><div><b>Colonne large</b><br>Image à gauche, titre en 6cqi.</div></div></div>
     <div class="col w2"><div class="tile"><div class="pic"></div><div><b>Étroite</b><br>Image au-dessus.</div></div></div></div>
   <div class="corners"><div class="k k-bevel">bevel</div><div class="k k-scoop">scoop</div><div class="k k-notch">notch</div>

@@ -342,3 +342,30 @@ fn an_animated_registered_property_moves_what_reads_it() {
     // The universal syntax does not interpolate: nothing it moves is run.
     assert!(node(&p, "b").motion.as_ref().and_then(|m| m.animations.as_ref()).is_none());
 }
+
+#[test]
+fn logical_properties_follow_the_writing_mode_and_the_direction() {
+    let p = page(
+        "div { width: 50px; height: 50px; border: 0 solid; }         #v { writing-mode: vertical-rl; margin-inline-start: 1px; padding-block-start: 2px; inline-size: 30px;              border-start-start-radius: 3px; border-start-end-radius: 4px; overflow-block: hidden; }         #r { margin-inline: 5px 6px; border-start-start-radius: 7px; float: inline-start; }         #lr { writing-mode: vertical-lr; border-end-end-radius: 8px; padding-block-end: 9px; }         #k { writing-mode: vertical-rl; border-radius: 20px; corner-start-start-shape: bevel; }         #kr { border-radius: 20px; corner-start-end-shape: scoop; }",
+        "<div id=v></div><div dir=rtl><div id=r></div><div id=kr></div></div><div id=lr></div><div id=k></div>",
+    );
+    let v = &node(&p, "v").style;
+    // vertical-rl: the inline start is the top, the block start the right, the inline size the height.
+    assert_eq!((v.margin.top, v.padding.right, v.height), (px(1.0), px(2.0), px(30.0)));
+    assert_eq!((v.radii.top_right, v.radii.bottom_right), (3.0, 4.0));
+    let r = &node(&p, "r").style;
+    // Right to left (dir=rtl): the inline start is the right.
+    assert_eq!((r.margin.right, r.margin.left), (px(5.0), px(6.0)));
+    assert_eq!(r.radii.top_right, 7.0);
+    assert_eq!(r.float, UiFloat::Right);
+    let lr = &node(&p, "lr").style;
+    // vertical-lr: the block end is the right, the inline end the bottom.
+    assert_eq!(lr.radii.bottom_right, 8.0);
+    assert_eq!(lr.padding.right, px(9.0));
+    // corner-shape's logical longhands turn as the radii do: start-start is the top right in vertical-rl.
+    let k = node(&p, "k").border_shape.as_deref().expect("a bevelled corner");
+    assert_eq!(k.shape.values[8..12].iter().map(|l| l.px).collect::<Vec<_>>(), vec![1.0, 0.0, 1.0, 1.0]);
+    let kr = node(&p, "kr").border_shape.as_deref().expect("a scooped corner");
+    // start-end in right to left is the top left.
+    assert_eq!(kr.shape.values[8], ClipLength::new(-1.0, 0.0));
+}
