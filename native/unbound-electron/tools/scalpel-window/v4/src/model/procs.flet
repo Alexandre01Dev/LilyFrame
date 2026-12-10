@@ -1,0 +1,144 @@
+/// Every process of the machine, to pick from by hand (tools/scalpel-ui.cjs's `programOf`, `processRows`): each with
+/// its program, its role (as in its tree, sampling.flet's roleOf), its RSS and the tree it is part of (trees_model's
+/// findTrees); shells and `env`s left out. Pure as sampling.flet's functions are (it includes std.system for its
+/// `collect` only): tested without the machine, run by the native driver for the `processes` effect.
+include model.sample as s;
+include model.sampling as sl;
+include model.trees_model as tm;
+import model.trees_model.{TreeInfo};
+
+fun lowerBase(path: String): String {
+    var base = sl.afterLastSlash(path.replace("\\", "/"));
+    if (base.length > 4 && base.substring(base.length - 4, 4).toLower() == ".exe") { base = base.substring(0, base.length - 4); }
+    return base;
+}
+
+/// The words of a command line, split at spaces.
+fun wordsOf(command: String): List<String> {
+    var out: List<String> = [];
+    var word = "";
+    for (i in 0..command.length) {
+        const c = command.substring(i, 1);
+        if (c == " " || c == "\t") {
+            if (word != "") { out.add(word); }
+            word = "";
+        } else {
+            word = word + c;
+        }
+    }
+    if (word != "") { out.add(word); }
+    return out;
+}
+
+fun isInterpreter(exe: String): Bool {
+    const name = exe.toLower();
+    if (name == "node" || name == "nodejs" || name == "bun" || name == "deno" || name == "ruby" || name == "perl") { return true; }
+    return name.startsWith("python");
+}
+
+fun cut(text: String, n: Int): String {
+    if (text.length > n) { return text.substring(0, n); }
+    return text;
+}
+
+/// What a process is called in the list to pick from: its executable (from its path where the system says it, else the
+/// command's first word), and for an interpreter the script it runs (the module, for unbound's utility processes).
+export fun programOf(command: String, executable: String): String {
+    const words = wordsOf(command);
+    var exe = "";
+    if (executable != "") { exe = lowerBase(executable); }
+    var at = 0;
+    if (exe == "" && words.length > 0) { exe = lowerBase(words[0]); }
+    for (i in 0..words.length) {
+        if (lowerBase(words[i]) == exe) {
+            at = i;
+            break;
+        }
+    }
+    if (isInterpreter(exe)) {
+        const child = command.indexOf("utility-child.cjs");
+        var script = "";
+        if (child >= 0) {
+            const after = wordsOf(command.substring(child + 17, command.length - child - 17));
+            if (after.length > 0) { script = after[0]; }
+        } else {
+            var k = at + 1;
+            while (k < words.length) {
+                if (!words[k].startsWith("-")) {
+                    script = words[k];
+                    break;
+                }
+                k += 1;
+            }
+        }
+        if (script != "") { return cut(exe + " " + sl.afterLastSlash(script), 60); }
+    }
+    if (exe == "") { return cut(command, 60); }
+    return cut(exe, 60);
+}
+
+fun appName(t: TreeInfo): String {
+    const tail = " " + str(t.pid);
+    if (t.name.endsWith(tail)) { return t.name.substring(0, t.name.length - tail.length); }
+    return t.name;
+}
+
+/// Every process of `table`, to pick from: the trees' processes first, in the trees' order, each tree's main one first
+/// and the others biggest first; then the others, biggest first. Shells and `env`s, pid 1 and below are left out.
+export fun processRows(table: List<s.Process>, trees: List<TreeInfo>): List<s.ProcRow> {
+    var place: Map<Int, Int> = {};
+    for (order in 0..trees.length) {
+        for (pid in tm.pidsOf(trees[order])) {
+            if (!place.containsKey(pid)) { place[pid] = order; }
+        }
+    }
+    var rows: List<s.ProcRow> = [];
+    for (p in sl.rowsOf(table)) {
+        if (p.pid > 1 && !tm.isWrapper(p.command)) {
+            var order = trees.length;
+            var tree: String? = null;
+            var app: String? = null;
+            var kind: String? = null;
+            var top = false;
+            if (place.containsKey(p.pid)) {
+                const t = trees[place[p.pid]];
+                order = place[p.pid];
+                tree = t.name;
+                app = appName(t);
+                kind = t.kind;
+                top = t.pid == p.pid;
+            }
+            const program = programOf(p.command, p.executable);
+            const role = sl.roleOf(p.command, top, "");
+            var tail = sl.afterLastSlash(sl.headOf(p.command));
+            if (tail == "") { tail = "other"; }
+            var shown = role;
+            if (role == tail) { shown = program; }
+            rows.add(s.ProcRow(pid: p.pid, program: program, role: shown, rss: p.rss ?? 0, tree: tree, app: app, kind: kind,
+                order: order, top: top));
+        }
+    }
+    var order: List<Int> = [];
+    for (i in 0..rows.length) { order.add(i); }
+    order.sort(fun(a: Int, b: Int): Int {
+        const x = rows[a];
+        const y = rows[b];
+        if (x.order != y.order) { return x.order - y.order; }
+        if (x.top != y.top) {
+            if (x.top) { return -1; }
+            return 1;
+        }
+        if (x.rss != y.rss) {
+            if (x.rss > y.rss) { return -1; }
+            return 1;
+        }
+        if (x.pid != y.pid) {
+            if (x.pid < y.pid) { return -1; }
+            return 1;
+        }
+        return 0;
+    });
+    var out: List<s.ProcRow> = [];
+    for (k in order) { out.add(rows[k]); }
+    return out;
+}

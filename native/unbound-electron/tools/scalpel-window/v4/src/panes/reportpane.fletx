@@ -10,6 +10,7 @@ include std.json as json;
 include "../../styles/scalpel.moss" as s;
 include app.shared as m;
 include model.view as mv;
+include model.reportjson as rj;
 
 // ---- Drawn: the head card, then a card a section. ----
 
@@ -245,125 +246,7 @@ export fun sectionCards(pane: Int, r: mv.ReportView, out: List<Node>) {
     for (x in r.sections) { out.add(<SectionCard pane={pane} x={x}/>); }
 }
 
-// ---- The site: the reader's report made the model's (scalpel-ui.cjs, reportScreen and reportSpark). ----
-
-export record Ref { file: Int, line: Int }
-export record FileInfo { name: String, kind: String, size: Int, lines: Int }
-export record Note { level: String, text: String, file: Int, line: Int }
-export record Statement { text: String, tone: String, refs: List<Ref> }
-export record TableRow { cells: List<String>, share: Int, tone: String, depth: Int, refs: List<Ref> }
-export record Table { title: String, columns: List<String>, numeric: List<Bool>, more: String, rows: List<TableRow> }
-export record Series {
-    name: String, first: String, highest: String, last: String, change: String, values: List<Int>, refs: List<Ref>
-}
-export record Section { id: String, title: String, statements: List<Statement>, tables: List<Table>, series: List<Series> }
-export record Report {
-    version: Int, title: String, subtitle: String, files: List<FileInfo>, notes: List<Note>, sections: List<Section>
-}
-
-fun refView(files: List<FileInfo>, r: Ref): mv.RefView {
-    var name = "";
-    if (r.file >= 0 && r.file < files.length) { name = files[r.file].name; }
-    return mv.RefView(file: r.file, line: r.line, name: name, text: null);
-}
-
-fun refViews(files: List<FileInfo>, refs: List<Ref>): List<mv.RefView> {
-    var out: List<mv.RefView> = [];
-    for (r in refs) { out.add(refView(files, r)); }
-    return out;
-}
-
-/// How wide each column is drawn: figures, a short text (a time, a level), or a text that takes what is left.
-fun kindsOf(t: Table): List<String> {
-    var out: List<String> = [];
-    var i = 0;
-    while (i < t.columns.length) {
-        var numeric = false;
-        if (i < t.numeric.length) { numeric = t.numeric[i]; }
-        if (numeric) {
-            out.add("num");
-        } else {
-            var short = t.columns[i].length <= 14;
-            for (row in t.rows) {
-                if (i < row.cells.length && row.cells[i].length > 14) { short = false; }
-            }
-            if (short) { out.add("short"); } else { out.add("wide"); }
-        }
-        i += 1;
-    }
-    return out;
-}
-
-/// A share in thousandths as a whole percentage, rounded as JavaScript's Math.round rounds.
-fun percent(share: Int): Int {
-    var v = share;
-    if (v < 0) { v = 0; }
-    var p = (v + 5) / 10;
-    if (p > 100) { p = 100; }
-    return p;
-}
-
-/// A series' values as heights from 0 to 100, at most 60 of them, for the page's bars.
-fun sparkOf(values: List<Int>): List<Int> {
-    var out: List<Int> = [];
-    if (values.length == 0) { return out; }
-    const step = (values.length + 59) / 60;
-    var kept: List<Int> = [];
-    var i = 0;
-    while (i < values.length) {
-        if (i % step == 0 || i == values.length - 1) { kept.add(values[i]); }
-        i += 1;
-    }
-    var lo = kept[0];
-    var hi = kept[0];
-    for (x in kept) {
-        if (x < lo) { lo = x; }
-        if (x > hi) { hi = x; }
-    }
-    for (x in kept) {
-        if (hi > lo) { out.add(Int((Float(x - lo) / Float(hi - lo)) * 100.0 + 0.5)); } else { out.add(50); }
-    }
-    return out;
-}
-
-fun tableView(files: List<FileInfo>, t: Table): mv.ReportTable {
-    var bars = false;
-    var rows: List<mv.ReportRow> = [];
-    for (r in t.rows) {
-        if (r.share >= 0) { bars = true; }
-        rows.add(mv.ReportRow(cells: r.cells, share: percent(r.share), tone: r.tone, depth: r.depth, refs: refViews(files, r.refs)));
-    }
-    return mv.ReportTable(title: t.title, columns: t.columns, kinds: kindsOf(t), bars: bars, more: t.more, rows: rows);
-}
-
-fun sectionView(files: List<FileInfo>, x: Section): mv.ReportSection {
-    var statements: List<mv.ReportStatement> = [];
-    for (st in x.statements) { statements.add(mv.ReportStatement(text: st.text, tone: st.tone, refs: refViews(files, st.refs))); }
-    var tables: List<mv.ReportTable> = [];
-    for (t in x.tables) { tables.add(tableView(files, t)); }
-    var series: List<mv.ReportSeries> = [];
-    for (v in x.series) {
-        series.add(mv.ReportSeries(name: v.name, first: v.first, highest: v.highest, last: v.last, change: v.change,
-            spark: sparkOf(v.values), refs: refViews(files, v.refs)));
-    }
-    return mv.ReportSection(id: x.id, title: x.title, statements: statements, tables: tables, series: series);
-}
-
-/// The reader's report (its JSON) as the model says it.
+/// The reader's report (its JSON) as the model says it, its words in the window's language.
 export fun fromReader(text: String, example: mv.ReportExample?): mv.ReportView {
-    return fromRead(json.decode<Report>(text), example);
-}
-
-fun fromRead(r: Report, example: mv.ReportExample?): mv.ReportView {
-    var files: List<mv.ReportFile> = [];
-    for (f in r.files) { files.add(mv.ReportFile(name: f.name, kind: f.kind, lines: f.lines)); }
-    var notes: List<mv.ReportNote> = [];
-    for (n in r.notes) {
-        const place = refView(r.files, Ref(file: n.file, line: n.line));
-        notes.add(mv.ReportNote(level: n.level, text: n.text, file: n.file, line: n.line, name: place.name));
-    }
-    var sections: List<mv.ReportSection> = [];
-    for (x in r.sections) { sections.add(sectionView(r.files, x)); }
-    return mv.ReportView(title: r.title, subtitle: r.subtitle, example: example, labels: mv.ReportLabels(lines: m.tr("lines"), line: m.tr("line")),
-        files: files, notes: notes, sections: sections);
+    return rj.fromReader(text, example, m.tr("lines"), m.tr("line"));
 }

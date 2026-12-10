@@ -8,26 +8,44 @@ import panes.trees.{TreesScreen};
 import panes.tree.{treeNodes};
 import panes.reportpane.{reportNodes};
 import panes.tracypane.{tracyNodes};
+import panes.pick.{PickScreen};
+import panes.detail.{ProcessScreen, HeapsScreen, FramesScreen};
+import panes.compare.{CompareScreen, SplitScreen};
+import panes.unbound.{UnboundScreen};
+
 
 /// True where the window follows running processes.
 export fun live(): Bool { return true; }
 
-/// A pane's screen, as nodes of its main: the running trees, a tree, a report, and a card for those v4 does not lay
-/// out yet. Drawn again from nothing when its shape changes (m.shapeOf); each part follows its own state.
+/// A pane's screen, as nodes of its main: the running trees, the processes to pick, a tree and its process, heaps and
+/// frames, a comparison and its split, an unbound run offered, a report (with its Tracy time line when it has one).
+/// Drawn again from nothing when its shape changes (m.shapeOf); each part follows its own state.
 export fun screenNodes(pane: Int): List<Node> {
     var out: List<Node> = [];
     const shape = m.shapeOf(pane);
     const screen = m.screenOf(pane);
     if (screen == "trees") {
         out.add(<TreesScreen pane={pane}/>);
+    } else if (screen == "pick") {
+        out.add(<PickScreen pane={pane}/>);
     } else if (screen == "tree") {
         if (shape != "") { treeNodes(pane, out); }
+    } else if (screen == "process") {
+        out.add(<ProcessScreen pane={pane}/>);
+    } else if (screen == "heaps") {
+        out.add(<HeapsScreen pane={pane}/>);
+    } else if (screen == "frames") {
+        out.add(<FramesScreen pane={pane}/>);
+    } else if (screen == "compare") {
+        out.add(<CompareScreen pane={pane}/>);
+    } else if (screen == "split") {
+        if (shape != "") { out.add(<SplitScreen pane={pane}/>); }
+    } else if (screen == "unbound") {
+        out.add(<UnboundScreen pane={pane}/>);
     } else if (screen == "report") {
         if (shape != "") { reportNodes(pane, out); }
     } else if (screen == "tracy") {
         if (shape != "") { tracyNodes(pane, out); }
-    } else if (screen != "") {
-        out.add(<div class={s.card}><div class={s.empty}>{m.tr("Not laid out by scalpel v4 yet: open this screen in the v1 window (without --v4).")}</div></div>);
     }
     return out;
 }
