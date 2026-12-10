@@ -279,6 +279,7 @@ internal static class StyleValueParser
             StyleValueKind.ClipRect => ParseClipRect(property, atoms, diagnostics),
             StyleValueKind.Paint => ParsePaint(property, atoms, diagnostics),
             StyleValueKind.DashArray => ParseDashArray(property, atoms, diagnostics),
+            StyleValueKind.FeatureSettings => ParseFeatureSettings(property, atoms, diagnostics),
             _ => throw new InvalidOperationException($"No parser for {property.ValueKind}.")
         };
     }
@@ -1584,6 +1585,52 @@ internal static class StyleValueParser
             ? new KeywordValue(named.Keyword)
             : WrongType(diagnostics, atom.Span, property, atom.Text, "use " + string.Join(", ", property.Keywords) +
                 ", a hex colour, rgb()/hsl(), a colour token or a CSS colour name");
+    }
+
+    /// <summary><c>normal</c>, or comma-separated <c>"tag" [on | off | integer]</c>, the tag four printable ASCII
+    /// characters (CSS Fonts 4 §6.12), kept as its canonical CSS.</summary>
+    private static StyleValue? ParseFeatureSettings(PropertyDefinition property, AtomList value,
+        DiagnosticBag diagnostics)
+    {
+        if (value.IsSingle && value.Items[0][0] is KeywordAtom { Keyword: "normal" })
+        {
+            return new KeywordValue("normal");
+        }
+
+        List<string> parts = new List<string>();
+        foreach (ImmutableArray<Atom> item in value.Items)
+        {
+            if (item.Length is < 1 or > 2 || item[0] is not StringAtom { Value: { Length: 4 } tag }
+                || tag.Any(ch => ch < 0x20 || ch > 0x7E))
+            {
+                Atom at = item.Length > 0 ? item[0] : null!;
+                return WrongType(diagnostics, at?.Span ?? value.Span, property, at?.Text ?? value.Text,
+                    "use normal, or quoted four-letter feature tags such as \"cv11\", each with an optional on, off or number");
+            }
+
+            if (item.Length == 1)
+            {
+                parts.Add(item[0].Text);
+                continue;
+            }
+
+            string? setting = item[1] switch
+            {
+                KeywordAtom { Keyword: "on" or "off" } keyword => keyword.Keyword,
+                NumberAtom { IsUnitless: true } number when number.Value >= 0 && number.Value == Math.Floor(number.Value) =>
+                    number.Text,
+                _ => null,
+            };
+            if (setting is null)
+            {
+                return WrongType(diagnostics, item[1].Span, property, item[1].Text,
+                    "a feature's setting is on, off or a whole number from 0");
+            }
+
+            parts.Add(item[0].Text + " " + setting);
+        }
+
+        return new CssTextValue(string.Join(", ", parts));
     }
 
     private static StyleValue? ParseDashArray(PropertyDefinition property, AtomList value,

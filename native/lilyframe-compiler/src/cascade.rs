@@ -963,6 +963,89 @@ fn precedence(a: &Found, b: &Found) -> Ordering {
     a.specificity.cmp(&b.specificity).then(a.order.cmp(&b.order)).then(a.index.cmp(&b.index))
 }
 
+/// An element's declarations sorted (`precedence`) with `revert`, `revert-layer` and the `all` shorthand resolved
+/// (CSS Cascade 5 §3.2, §7.3, §7.4), what `Computed` reads.
+///
+/// A property's `revert-layer` rolls its cascade back to the layers under its own: it is dropped, and with it each
+/// declaration of that property it outranks in the same origin, importance and layer. `revert` rolls back to the
+/// origin under its own: each it outranks in the same origin goes. Both of the `all` shorthand do so for every property
+/// but `direction`, `unicode-bidi` and the custom ones; its other values (`initial`, `inherit`, `unset`) stand for
+/// each property declared for the element and the inherited ones, at its place. What is left falls to the lower
+/// declarations, which come first (Kassina's `all: revert-layer` under `[data-kx]` in its `lf-page` layer: a div a
+/// block again, the browser's, not the layer's flex).
+fn resolved(found: Vec<Found>) -> Vec<Cascaded> {
+    let wide = |f: &Found| {
+        let v = f.value.declaration.value.trim();
+        WIDE.iter().find(|w| v.eq_ignore_ascii_case(w)).copied()
+    };
+    if !found.iter().any(|f| matches!(wide(f), Some("revert" | "revert-layer")) || f.value.declaration.property.eq_ignore_ascii_case("all")) {
+        return found.into_iter().map(|f| f.value).collect();
+    }
+    let n = found.len();
+    let mut keep = vec![true; n];
+    for i in (0..n).rev() {
+        let kind = wide(&found[i]);
+        if !keep[i] || !matches!(kind, Some("revert" | "revert-layer")) {
+            continue;
+        }
+        keep[i] = false;
+        let property = found[i].value.declaration.property.to_ascii_lowercase();
+        let user_agent = |f: &Found| f.rank == 0 || f.rank == 5;
+        for j in 0..i {
+            let same = if kind == Some("revert-layer") {
+                found[j].rank == found[i].rank && compare_layers(&found[j].layer, &found[i].layer) == Ordering::Equal
+            } else {
+                user_agent(&found[j]) == user_agent(&found[i])
+            };
+            if same && keep[j] && rolled_back(&property, &found[j].value.declaration.property) {
+                keep[j] = false;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(n);
+    for (i, f) in found.iter().enumerate() {
+        if !keep[i] {
+            continue;
+        }
+        let d = &f.value.declaration;
+        let Some(kind @ ("initial" | "inherit" | "unset")) = (d.property.eq_ignore_ascii_case("all")).then(|| wide(f)).flatten() else {
+            out.push(f.value.clone());
+            continue;
+        };
+        // `all` with any other keyword: that keyword for each property the element declares and the inherited ones.
+        let mut names: Vec<String> = crate::compiler::INHERITED.iter().chain(ALSO_INHERITED).map(|p| p.to_string()).collect();
+        for g in &found {
+            let p = g.value.declaration.property.to_ascii_lowercase();
+            if !names.contains(&p) {
+                names.push(p);
+            }
+        }
+        for p in names {
+            if rolled_back("all", &p) {
+                out.push(Cascaded { declaration: Rc::new(Declaration { property: p, value: kind.to_string(), important: d.important }), source: f.value.source.clone() });
+            }
+        }
+    }
+    out
+}
+
+/// The CSS-wide keywords as `resolved` reads them.
+const WIDE: &[&str] = &["revert-layer", "revert", "initial", "inherit", "unset"];
+
+/// Inherited properties the compiler's list leaves to their own code: `all: initial` sets them too.
+const ALSO_INHERITED: &[&str] = &["color", "visibility", "cursor", "font-variant", "text-shadow", "list-style-type", "list-style-position", "quotes"];
+
+/// Whether a declaration of `other` is rolled back by `revert` or `revert-layer` on `property`: the same one, or one of
+/// its longhands (`margin` takes `margin-top` with it); `all` takes every one but `direction`, `unicode-bidi`, the
+/// custom ones and itself.
+fn rolled_back(property: &str, other: &str) -> bool {
+    let other = other.to_ascii_lowercase();
+    if property == "all" {
+        return !matches!(other.as_str(), "direction" | "unicode-bidi" | "all") && !other.starts_with("--");
+    }
+    other == property || other.strip_prefix(property).is_some_and(|rest| rest.starts_with('-'))
+}
+
 fn compare_layers(a: &[i32], b: &[i32]) -> Ordering {
     for i in 0..a.len().min(b.len()) {
         if a[i] != b[i] {
@@ -1479,7 +1562,7 @@ impl Cascade {
         }
         found.sort_by(precedence);
         pseudo.extend(pseudo_sorted);
-        found.into_iter().map(|f| f.value).collect()
+        resolved(found)
     }
 
     /// The cascade from the rules the element matched before in the same state (`matched_rules`), its inline style's
@@ -1495,17 +1578,17 @@ impl Cascade {
             entry.found(at as usize, index as usize, &entry.declarations[index as usize])
         });
         let Some(inline) = inline_style else {
-            return cached.map(|f| f.value).collect();
+            return resolved(cached.collect());
         };
         let decls = css_parser::parse_declarations(inline);
         if decls.is_empty() {
-            return cached.map(|f| f.value).collect();
+            return resolved(cached.collect());
         }
         let mut found: Vec<Found> = Vec::with_capacity(cached_found.len() + decls.len());
         found.extend(cached);
         push_inline(&mut found, decls);
         found.sort_by(precedence);
-        found.into_iter().map(|f| f.value).collect()
+        resolved(found)
     }
 
     /// Whether rule `candidate` may apply to the element before its selector is matched: the ancestor filter (the
@@ -3458,5 +3541,62 @@ mod tests {
         let cached = c.matched_rules.get_mut(&p).expect("the element's rules cached");
         cached.1 = cached.1.iter().map(|&(at, _)| (at, lengths[at as usize] as u32)).collect();
         assert_eq!(said(&c.cascade(&dom, p, None, &mut Vec::new())), first);
+    }
+
+    /// The last value each property is given in an element's cascade (what `Computed` keeps).
+    fn last_values(css: &str, html: &str, inline: Option<&str>) -> HashMap<String, String> {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let dom = parse(html, false);
+        let e = (0..dom.nodes.len()).find(|&e| dom.nodes[e].tag == "div").expect("a div");
+        let mut c = Cascade::new(media, None);
+        c.add("div { display: block }", Origin::UserAgent, "ua", None, None);
+        c.add(css, Origin::Author, "s", None, None);
+        let mut out = HashMap::new();
+        // Twice: the second from the element's rules kept (`cached_cascade`).
+        for _ in 0..2 {
+            out.clear();
+            for x in c.cascade(&dom, e, inline, &mut Vec::new()) {
+                out.insert(x.declaration.property.clone(), x.declaration.value.clone());
+            }
+        }
+        out
+    }
+
+    /// `all: revert-layer` in a layer: the layer's own values gone, the browser's back (Kassina's page-reset.css under
+    /// lf-page: a div a block, not the layer's flex); a later layer, the unlayered rules and the style attribute stand.
+    #[test]
+    fn all_revert_layer_rolls_back_to_the_layers_under_it() {
+        let css = "@layer base, top; @layer base { :where(div) { display: flex; margin-top: 3px; color: red; --k: 1 } \
+                   :where(div) { all: revert-layer } } @layer top { div { padding: 2px } }";
+        let v = last_values(css, "<!doctype html><div>x</div>", Some("width: 5px"));
+        assert_eq!(v.get("display").map(String::as_str), Some("block"), "{v:?}");
+        assert!(!v.contains_key("margin-top") && !v.contains_key("color") && !v.contains_key("all"), "{v:?}");
+        assert_eq!(v.get("--k").map(String::as_str), Some("1"), "custom properties stay: {v:?}");
+        assert_eq!(v.get("padding").map(String::as_str), Some("2px"), "{v:?}");
+        assert_eq!(v.get("width").map(String::as_str), Some("5px"), "{v:?}");
+    }
+
+    /// One property's `revert-layer` rolls back that property (and its longhands) to the layer under its own; `revert`
+    /// to the browser's, past every author layer.
+    #[test]
+    fn revert_layer_and_revert_on_one_property() {
+        let css = "@layer a, b; @layer a { div { display: grid } } @layer b { div { display: flex; margin: 1px; margin-top: 2px } \
+                   div { display: revert-layer; margin: revert-layer } }";
+        let v = last_values(css, "<!doctype html><div>x</div>", None);
+        assert_eq!(v.get("display").map(String::as_str), Some("grid"), "{v:?}");
+        assert!(!v.contains_key("margin") && !v.contains_key("margin-top"), "{v:?}");
+        let v = last_values("@layer a { div { display: grid } } div { display: revert }", "<!doctype html><div>x</div>", None);
+        assert_eq!(v.get("display").map(String::as_str), Some("block"), "{v:?}");
+    }
+
+    /// `all: initial` stands for each property the element declares and the inherited ones, in its place: what comes
+    /// after it still wins.
+    #[test]
+    fn all_initial_stands_for_each_property() {
+        let v = last_values("div { display: flex; all: initial; width: 4px }", "<!doctype html><div>x</div>", None);
+        assert_eq!(v.get("display").map(String::as_str), Some("initial"), "{v:?}");
+        assert_eq!(v.get("color").map(String::as_str), Some("initial"), "{v:?}");
+        assert_eq!(v.get("width").map(String::as_str), Some("4px"), "{v:?}");
+        assert!(!v.contains_key("direction"), "{v:?}");
     }
 }

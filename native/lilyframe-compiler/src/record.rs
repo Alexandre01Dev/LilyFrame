@@ -150,6 +150,8 @@ pub mod prop {
     /// A text leaf's underline offset (text-underline-offset) when not auto: how far under the baseline its underline
     /// is drawn, an f32 in CSS pixels. Skipped by older readers (the underline then where auto puts it).
     pub const UNDERLINE_OFFSET: u16 = 62;
+    /// A text leaf's lines' thickness (text-decoration-thickness) when not auto, CSS pixels (f32).
+    pub const DECORATION_THICKNESS: u16 = 63;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -262,6 +264,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         }
         if let Some(offset) = n.text_style.underline_offset {
             add(prop::UNDERLINE_OFFSET, &|b| b.f32(offset as f32));
+        }
+        if let Some(thickness) = n.text_style.decoration_thickness {
+            add(prop::DECORATION_THICKNESS, &|b| b.f32(thickness as f32));
         }
     }
     if let Some(strut) = &n.strut {
