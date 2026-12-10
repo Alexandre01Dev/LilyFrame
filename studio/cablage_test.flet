@@ -1,0 +1,120 @@
+// Le mode Câblage : quatre couloirs, chaque nœud de code mène à son élément de spec ou est « hors spec », les fils
+// sont lus et vérifiés, et le jeu d'essai pointe vers les vraies lignes du code du Studio.
+include std.fs as fs;
+import cablage.{Cablage, CNode, read, lanes, nodesIn, nodeById, specOf, horsSpec, horsSpecCount, realiseLinks,
+    codeWires, codeAt, neighbours};
+import cablage_essai.{essai};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun joined(items: List<String>): String {
+    String out = "";
+    for (item in items) {
+        out = out + (if (out == "") "" else "|") + item;
+    }
+    return out;
+}
+
+fun node(c: Cablage, id: String): CNode {
+    CNode? found = nodeById(c.nodes, id);
+    if (found != null) {
+        CNode n = found;
+        return n;
+    }
+    panic("no node " + id);
+    return CNode(id: "", lane: "", label: "", kind: "", file: "", line: 0, spec: "");
+}
+
+fun testTheSampleHasFourLanes() {
+    Cablage c = read(essai());
+    want("problems", joined(c.problems), "");
+    want("lanes", joined(lanes()), "spec|front|back|donnees");
+    want("spec", str(nodesIn(c, "spec").length), "5");
+    want("front", str(nodesIn(c, "front").length), "8");
+    want("back", str(nodesIn(c, "back").length), "9");
+    want("donnees", str(nodesIn(c, "donnees").length), "5");
+}
+
+fun testEveryCodeNodeLeadsToItsSpecOrIsOffSpec() {
+    Cablage c = read(essai());
+    List<String> off = [];
+    for (n in c.nodes) {
+        if (n.lane == "spec") {
+            continue;
+        }
+        String spec = specOf(c, n);
+        if (spec == "") {
+            if (!horsSpec(c, n)) {
+                panic(n.id + " has no spec and is not off spec");
+            }
+            off.add(n.id);
+        } else {
+            want(n.id + " leads to the spec lane", node(c, spec).lane, "spec");
+        }
+    }
+    want("off spec", joined(off), "f:Entete|f:ParametresRaccourcis");
+    want("count", str(horsSpecCount(c)), "2");
+    // Par un fil « réalise », sans `spec` sur le nœud.
+    want("realise wire", specOf(c, node(c, "b:moduleOf")), "e-modes");
+    want("own spec", specOf(c, node(c, "f:Inspecteur")), "e-selection");
+    // Les liens « réalise » à dessiner : 3 fils, plus les 17 nœuds qui nomment leur spec.
+    want("realise links", str(realiseLinks(c).length), "20");
+    want("code wires", str(codeWires(c).length), "20");
+    want("neighbours", joined(neighbours(c, "b:chooseMode")), "f:boutonsRail|d:hub|b:receive|e-selection");
+}
+
+/// Le symbole qu'un nœud du jeu d'essai déclare à sa ligne.
+fun declares(id: String): String {
+    if (id == "d:store") { return "store {"; }
+    if (id == "d:toml") { return "[module]"; }
+    if (id == "d:hub") { return "fun broadcast("; }
+    if (id == "d:plugins") { return "fun plugins("; }
+    if (id == "d:essai") { return "fun essai("; }
+    return "fun " + id.substring(2, id.length - 2) + "(";
+}
+
+/// La ligne `line` (à partir de 1) d'un texte ; "" quand il n'en a pas autant.
+fun lineOf(text: String, line: Int): String {
+    String rest = text;
+    Int at = 1;
+    while (at < line) {
+        Int cut = rest.indexOf("\n");
+        if (cut < 0) {
+            return "";
+        }
+        rest = rest.substring(cut + 1, rest.length - cut - 1);
+        at = at + 1;
+    }
+    Int end = rest.indexOf("\n");
+    return if (end < 0) rest else rest.substring(0, end);
+}
+
+fun testTheSamplePointsAtTheRealCode() {
+    Cablage c = read(essai());
+    for (n in c.nodes) {
+        if (n.lane == "spec") {
+            want(n.id + " location", codeAt(n), "");
+            continue;
+        }
+        if (!lineOf(fs.readText(n.file), n.line).contains(declares(n.id))) {
+            panic(n.id + ": " + codeAt(n) + " does not declare '" + declares(n.id) + "'");
+        }
+    }
+}
+
+fun testReadingKeepsWhatItCanAndSaysWhy() {
+    Cablage c = read("{\"nodes\":[{\"id\":\"a\",\"lane\":\"front\"},{\"id\":\"a\",\"lane\":\"back\"}," +
+        "{\"id\":\"s\",\"lane\":\"spec\"},{\"id\":\"x\",\"lane\":\"ailleurs\"}]," +
+        "\"wires\":[{\"from\":\"a\",\"to\":\"s\",\"kind\":\"realise\"},{\"from\":\"a\",\"to\":\"z\",\"kind\":\"call\"}," +
+        "{\"from\":\"a\",\"to\":\"s\",\"kind\":\"pousse\"}]}");
+    want("nodes", str(c.nodes.length), "2");
+    want("wires", str(c.wires.length), "1");
+    want("problems", str(c.problems.length), "4");
+    want("spec by wire", specOf(c, node(c, "a")), "s");
+    want("label defaults to id", node(c, "a").label, "a");
+    want("not json", joined(read("pas du json").problems), "le graphe n'est pas du JSON");
+}

@@ -299,6 +299,48 @@ export fun text(key: String): String {
     if (key == "btn.redo") {
         return btnRedo();
     }
+    if (key == "cablage.title") {
+        return cablageTitle();
+    }
+    if (key == "cablage.overline") {
+        return cablageOverline();
+    }
+    if (key == "cablage.nodes") {
+        return cablageNodes();
+    }
+    if (key == "cablage.wires") {
+        return cablageWires();
+    }
+    if (key == "cablage.horsSpec") {
+        return cablageHorsSpec();
+    }
+    if (key == "cablage.call") {
+        return cablageCall();
+    }
+    if (key == "cablage.read") {
+        return cablageRead();
+    }
+    if (key == "cablage.realise") {
+        return cablageRealise();
+    }
+    if (key == "cablage.source") {
+        return cablageSource();
+    }
+    if (key == "cablage.hint") {
+        return cablageHint();
+    }
+    if (key == "cablage.lane.spec") {
+        return cablageLaneSpec();
+    }
+    if (key == "cablage.lane.front") {
+        return cablageLaneFront();
+    }
+    if (key == "cablage.lane.back") {
+        return cablageLaneBack();
+    }
+    if (key == "cablage.lane.donnees") {
+        return cablageLaneDonnees();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -1272,6 +1314,132 @@ export fun btnRedo(): String {
         return "Redo";
     }
     return "Rétablir";
+}
+
+/// cablage.title
+export fun cablageTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The project's wiring";
+    }
+    return "Le câblage du projet";
+}
+
+/// cablage.overline
+export fun cablageOverline(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Wiring · Tadpole";
+    }
+    return "Câblage · Tadpole";
+}
+
+/// cablage.nodes
+export fun cablageNodes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "nodes";
+    }
+    return "nœuds";
+}
+
+/// cablage.wires
+export fun cablageWires(): String {
+    String current = locale();
+    if (current == "en") {
+        return "wires";
+    }
+    return "fils";
+}
+
+/// cablage.horsSpec
+export fun cablageHorsSpec(): String {
+    String current = locale();
+    if (current == "en") {
+        return "off spec";
+    }
+    return "hors spec";
+}
+
+/// cablage.call
+export fun cablageCall(): String {
+    String current = locale();
+    if (current == "en") {
+        return "call";
+    }
+    return "appel";
+}
+
+/// cablage.read
+export fun cablageRead(): String {
+    String current = locale();
+    if (current == "en") {
+        return "read";
+    }
+    return "lecture";
+}
+
+/// cablage.realise
+export fun cablageRealise(): String {
+    String current = locale();
+    if (current == "en") {
+        return "realises";
+    }
+    return "réalise";
+}
+
+/// cablage.source
+export fun cablageSource(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Sample taken from the Studio's code, until Tadpole exports it";
+    }
+    return "Jeu d’essai tiré du code du Studio, en attendant l’export de Tadpole";
+}
+
+/// cablage.hint
+export fun cablageHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Click a node to reach its spec element; double-click to open its code.";
+    }
+    return "Un clic sur un nœud mène à son élément de spec ; un double clic ouvre son code.";
+}
+
+/// cablage.lane.spec
+export fun cablageLaneSpec(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Spec";
+    }
+    return "Spec";
+}
+
+/// cablage.lane.front
+export fun cablageLaneFront(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Frontend";
+    }
+    return "Frontend";
+}
+
+/// cablage.lane.back
+export fun cablageLaneBack(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Backend";
+    }
+    return "Backend";
+}
+
+/// cablage.lane.donnees
+export fun cablageLaneDonnees(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Data";
+    }
+    return "Données";
 }
 
 /// kassina.title

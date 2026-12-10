@@ -793,6 +793,223 @@ style moduleView {
     overflow: auto
 }
 
+// ---- Le mode Câblage : quatre couloirs, des cartes, les fils derrière. ----
+
+style cab {
+    align-self: stretch
+    flex: 1
+    display: flex
+    direction: column
+    gap: 10px
+    min-width: 0
+    min-height: 0
+    color: var(text)
+}
+
+style cabHead {
+    display: flex
+    align: end
+    justify: space-between
+    gap: 16px
+}
+
+style cabHeadText {
+    display: flex
+    direction: column
+    gap: 2px
+}
+
+style cabTitle {
+    margin: 2px 0 0
+    font-family: var(font-serif)
+    font-size: 30px
+    font-weight: 400
+    line-height: 1.1
+}
+
+style cabStats {
+    display: flex
+    gap: 6px
+}
+
+style cabStat {
+    padding: 5px 10px
+    radius: 10px
+    border: 1px solid var(bd)
+    background: var(text7)
+    color: var(muted)
+    font-size: 12px
+    white-space: nowrap
+    variant warn {
+        border: 1px solid var(warn)
+        color: var(warn)
+    }
+}
+
+style cabLegend {
+    display: flex
+    align: center
+    gap: 14px
+    color: var(muted)
+    font-size: 12px
+}
+
+style cabKey {
+    display: flex
+    align: center
+    gap: 6px
+}
+
+style cabSwatch {
+    display: block
+    width: 22px
+    height: 0
+    border-top: 2px solid var(muted)
+    variant read { border-top: 2px dotted var(muted) }
+    variant realise { border-top: 2px dashed var(acc) }
+}
+
+style cabSource {
+    margin-left: auto
+    font-size: 11.5px
+    font-style: italic
+}
+
+style cabScroll {
+    flex: 1
+    min-height: 0
+    overflow: auto
+    padding: 4px 0
+}
+
+style cabBoard {
+    position: relative
+    margin: 0 auto
+}
+
+style cabLane {
+    position: absolute
+    top: 0
+    bottom: 0
+    display: flex
+    align: start
+    justify: space-between
+    padding: 10px 14px
+    border-left: 1px dashed var(bd2)
+    font-size: 10.5px
+    font-weight: 650
+    text-transform: uppercase
+    letter-spacing: 0.11em
+    color: var(muted)
+    variant first { border-left: 0 }
+}
+
+style cabLaneName { color: var(text) }
+
+style cabLaneCount {
+    font-family: var(font-mono)
+    color: var(acc)
+}
+
+style cabSvg {
+    position: absolute
+    left: 0
+    top: 0
+    pointer-events: none
+    overflow: visible
+}
+
+style cabWire {
+    fill: none
+    stroke: var(muted)
+    stroke-width: 1.4px
+    opacity: 0.55
+    variant read { stroke-dasharray: 2 4 }
+    variant realise {
+        stroke: var(acc)
+        stroke-dasharray: 6 5
+    }
+    variant lit {
+        opacity: 1
+        stroke-width: 2.2px
+    }
+    variant faint { opacity: 0.12 }
+}
+
+style cabCard {
+    position: absolute
+    display: flex
+    direction: column
+    justify: center
+    gap: 2px
+    padding: 0 12px
+    radius: 14px
+    border: 1px solid var(bd)
+    background: var(solid)
+    shadow: var(btn-glass-shadow)
+    color: var(text)
+    font-family: var(font-ui)
+    text-align: left
+    cursor: pointer
+    transition: transform 160ms ease, shadow 160ms ease, opacity 160ms ease
+    :hover {
+        transform: translateY(-1px)
+        shadow: var(btn-glass-hover)
+    }
+    :focus { outline: 2px solid var(acc) }
+    variant spec {
+        background: var(acc10)
+        border: 1px solid var(acc35)
+    }
+    variant hors { border: 1px dashed var(warn) }
+    variant lit { shadow: 0 0 0 1px var(acc35), var(halo-active) }
+    variant chosen {
+        border: 1px solid var(acc)
+        shadow: 0 0 0 2px var(acc), var(halo-active)
+    }
+    variant dim {
+        color: var(muted)
+        border: 1px solid var(bd)
+    }
+    @reduced-motion { transition: none }
+}
+
+style cabLabel {
+    overflow: hidden
+    font-size: 13px
+    font-weight: 650
+    white-space: nowrap
+    text-overflow: ellipsis
+}
+
+style cabMeta {
+    overflow: hidden
+    font-family: var(font-mono)
+    font-size: 11px
+    color: var(muted)
+    white-space: nowrap
+    text-overflow: ellipsis
+}
+
+style cabBadge {
+    padding: 1px 7px
+    radius: 6px
+    border: 1px dashed var(warn)
+    color: var(warn)
+    font-size: 11.5px
+}
+
+style cabHint {
+    margin: 0
+    padding: 10px 14px
+    radius: 12px
+    border: 1px solid var(bd)
+    background: var(hover)
+    color: var(muted)
+    font-size: 12.5px
+    min-height: 18px
+}
+
 style empty {
     display: flex
     direction: column

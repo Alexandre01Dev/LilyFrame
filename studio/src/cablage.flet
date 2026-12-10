@@ -1,0 +1,225 @@
+/// studio.cablage — le mode Câblage, sans dessiner : quatre couloirs (spec, frontend, backend, données), des nœuds
+/// et des fils. Les fils sont les appels (`call`) et les lectures (`read`) que Tadpole tire du code, plus les liens
+/// « réalise » (`realise`) d'un nœud de code vers l'élément de spec qu'il réalise. Un nœud de code sans élément de
+/// spec est « hors spec ».
+///
+/// Le graphe arrive en JSON, la forme que Tadpole doit exporter (docs/decisions.md, D3) :
+/// ```json
+/// {"nodes": [{"id": "f:Espace", "lane": "front", "label": "Espace", "kind": "component",
+///             "file": "src/ecrans.fletx", "line": 555, "spec": "e-modes"}],
+///  "wires": [{"from": "f:Espace", "to": "b:chooseMode", "kind": "call"}]}
+/// ```
+/// `spec` est facultatif : le lien « réalise » peut aussi être un fil `realise`. Un nœud de la spec a `lane: "spec"`.
+include std.json as json;
+
+/// Les couloirs, de gauche à droite.
+export fun lanes(): List<String> {
+    List<String> out = ["spec", "front", "back", "donnees"];
+    return out;
+}
+
+/// Un nœud : son couloir, son nom, sa sorte (component, function, store, table, element…), où le code le déclare
+/// ("" et 0 pour un élément de spec), et l'élément de spec qu'il déclare réaliser ("" sinon).
+export record CNode {
+    id: String,
+    lane: String,
+    label: String,
+    kind: String,
+    file: String,
+    line: Int,
+    spec: String
+}
+
+/// Un fil : `call`, `read` ou `realise`.
+export record CWire { from: String, to: String, kind: String }
+
+/// Le graphe du Câblage, et ce que sa lecture a refusé (une ligne par défaut, vide quand tout est lu).
+export record Cablage { nodes: List<CNode>, wires: List<CWire>, problems: List<String> }
+
+fun textAt(o: Json, name: String): String {
+    const v = o.get(name);
+    if (v == null) { return ""; }
+    const j: Json = v;
+    if (j.isString) { return j.text; }
+    return "";
+}
+
+fun intAt(o: Json, name: String): Int {
+    const v = o.get(name);
+    if (v == null) { return 0; }
+    const j: Json = v;
+    if (j.isNumber) { return j.int; }
+    return 0;
+}
+
+fun listAt(o: Json, name: String): List<Json> {
+    List<Json> out = [];
+    const v = o.get(name);
+    if (v == null) { return out; }
+    const j: Json = v;
+    if (!j.isArray) { return out; }
+    Int i = 0;
+    while (i < j.length) {
+        const item = j.at(i);
+        if (item != null) {
+            const it: Json = item;
+            out.add(it);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fun knownLane(lane: String): Bool {
+    for (l in lanes()) {
+        if (l == lane) { return true; }
+    }
+    return false;
+}
+
+/// Lit le graphe. Un nœud d'un couloir inconnu, un id en double, un fil vers un nœud absent ou d'une sorte inconnue
+/// sont écartés et notés dans `problems` : le reste du graphe se montre quand même.
+export fun read(text: String): Cablage {
+    List<CNode> nodes = [];
+    List<CWire> wires = [];
+    List<String> problems = [];
+    const parsed = json.tryParse(text);
+    if (parsed == null) {
+        problems.add("le graphe n'est pas du JSON");
+        return Cablage(nodes: nodes, wires: wires, problems: problems);
+    }
+    const root: Json = parsed;
+    for (o in listAt(root, "nodes")) {
+        String id = textAt(o, "id");
+        String lane = textAt(o, "lane");
+        if (id == "" || !knownLane(lane)) {
+            problems.add("nœud écarté : '" + id + "' (couloir '" + lane + "')");
+            continue;
+        }
+        if (nodeById(nodes, id) != null) {
+            problems.add("nœud en double : '" + id + "'");
+            continue;
+        }
+        String label = textAt(o, "label");
+        nodes.add(CNode(id: id, lane: lane, label: if (label == "") id else label, kind: textAt(o, "kind"),
+            file: textAt(o, "file"), line: intAt(o, "line"), spec: textAt(o, "spec")));
+    }
+    for (o in listAt(root, "wires")) {
+        String from = textAt(o, "from");
+        String to = textAt(o, "to");
+        String kind = textAt(o, "kind");
+        if (nodeById(nodes, from) == null || nodeById(nodes, to) == null) {
+            problems.add("fil écarté : " + from + " → " + to + " (nœud absent)");
+            continue;
+        }
+        if (kind != "call" && kind != "read" && kind != "realise") {
+            problems.add("fil écarté : " + from + " → " + to + " (sorte '" + kind + "')");
+            continue;
+        }
+        wires.add(CWire(from: from, to: to, kind: kind));
+    }
+    return Cablage(nodes: nodes, wires: wires, problems: problems);
+}
+
+/// Le nœud d'id `id`.
+export fun nodeById(nodes: List<CNode>, id: String): CNode? {
+    for (n in nodes) {
+        if (n.id == id) { return n; }
+    }
+    return null;
+}
+
+/// Les nœuds d'un couloir, dans l'ordre du graphe.
+export fun nodesIn(c: Cablage, lane: String): List<CNode> {
+    List<CNode> out = [];
+    for (n in c.nodes) {
+        if (n.lane == lane) { out.add(n); }
+    }
+    return out;
+}
+
+/// L'élément de spec qu'un nœud réalise : son `spec` s'il nomme un nœud de la spec, sinon le premier fil `realise`
+/// qui part de lui vers la spec ; "" quand il n'en a pas. Un élément de spec se réalise lui-même.
+export fun specOf(c: Cablage, n: CNode): String {
+    if (n.lane == "spec") { return n.id; }
+    if (n.spec != "") {
+        CNode? s = nodeById(c.nodes, n.spec);
+        if (s != null) {
+            CNode found = s;
+            if (found.lane == "spec") { return found.id; }
+        }
+    }
+    for (w in c.wires) {
+        if (w.kind == "realise" && w.from == n.id) {
+            CNode? s = nodeById(c.nodes, w.to);
+            if (s != null) {
+                CNode found = s;
+                if (found.lane == "spec") { return found.id; }
+            }
+        }
+    }
+    return "";
+}
+
+/// Un nœud de code (front, back, données) qui ne mène à aucun élément de spec.
+export fun horsSpec(c: Cablage, n: CNode): Bool {
+    return n.lane != "spec" && specOf(c, n) == "";
+}
+
+/// Les liens « réalise » à dessiner : ceux des fils `realise`, plus un par nœud dont `spec` nomme l'élément (sans
+/// doubler un fil qui le dit déjà).
+export fun realiseLinks(c: Cablage): List<CWire> {
+    List<CWire> out = [];
+    for (w in c.wires) {
+        if (w.kind == "realise") { out.add(w); }
+    }
+    for (n in c.nodes) {
+        if (n.lane == "spec" || n.spec == "") { continue; }
+        Bool there = false;
+        for (w in out) {
+            if (w.from == n.id && w.to == n.spec) { there = true; }
+        }
+        if (!there && nodeById(c.nodes, n.spec) != null) {
+            out.add(CWire(from: n.id, to: n.spec, kind: "realise"));
+        }
+    }
+    return out;
+}
+
+/// Les fils de code (appels et lectures), sans les liens « réalise ».
+export fun codeWires(c: Cablage): List<CWire> {
+    List<CWire> out = [];
+    for (w in c.wires) {
+        if (w.kind != "realise") { out.add(w); }
+    }
+    return out;
+}
+
+/// Combien de nœuds de code sont hors spec.
+export fun horsSpecCount(c: Cablage): Int {
+    Int count = 0;
+    for (n in c.nodes) {
+        if (horsSpec(c, n)) { count = count + 1; }
+    }
+    return count;
+}
+
+/// Ce qu'ouvre un double clic : "fichier:ligne" pour un nœud de code, "" pour un élément de spec.
+export fun codeAt(n: CNode): String {
+    if (n.file == "") { return ""; }
+    return if (n.line > 0) n.file + ":" + str(n.line) else n.file;
+}
+
+/// Les nœuds liés à `id` par un fil (dans un sens ou l'autre), pour éclairer un nœud survolé ou choisi.
+export fun neighbours(c: Cablage, id: String): List<String> {
+    List<String> out = [];
+    for (w in codeWires(c)) {
+        if (w.from == id) { out.add(w.to); }
+        if (w.to == id) { out.add(w.from); }
+    }
+    for (w in realiseLinks(c)) {
+        if (w.from == id) { out.add(w.to); }
+        if (w.to == id) { out.add(w.from); }
+    }
+    return out;
+}

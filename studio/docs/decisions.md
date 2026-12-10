@@ -34,3 +34,37 @@ plugins restent `runtime = "data"`.
 - Kassina : les mêmes points de paquet (`version`, `froglet`, racine) ; un composant principal exporté (aujourd'hui
   `start()` monte la page entière) ; `listen` sur theme, locale, select, focus ; `selection-changed` et `open-file`
   émis ; ses données sans `frogspawn serve` ou par l'hôte ; un `lily.plugin.toml`.
+
+## D2 — L'IA du Studio passe par Kassina (2026-12-10, consigne d'Alexandre relayée)
+
+**Question.** Comment le Studio appelle-t-il l'IA (IA de design, corrections des lois UX, briques) ?
+
+**Choisi.** Le Studio n'écrit aucune couche IA : pas de client de fournisseur, pas de liste de modèles, pas de clés
+dans studio/. Toute demande IA part vers le module Kassina comme une proposition d'ensemble ; la réponse revient en
+`proposal-ready`. Kassina parle à son cœur et à ses fournisseurs (Claude Code par ACP, Vibe, OpenCode, LM Studio,
+Ollama, Gemini), alignés sur ceux d'InTrain. La section IA des Paramètres montera `KassinaReglagesModeles`.
+
+**En attendant que Kassina soit embarquable** (D1) : l'hôte garde le contrat (une demande vers le module IA, l'état
+« aucun modèle connecté » avec un bouton vers ces réglages) et un faux module de test. Rien d'autre.
+
+## D3 — Le Câblage dessiné par l'hôte, sur un graphe au format de Tadpole (2026-12-10, feat/studio-cablage)
+
+**Question.** Le mode Câblage montre quatre couloirs (spec, frontend, backend, données) dont les fils sont les appels
+et lectures que Tadpole tire du code, plus les liens « réalise » de la spec. Tadpole n'est pas embarquable (D1), et
+sa vue Wires montre un fichier ou un symbole, pas des couloirs.
+
+**Choisi.** L'hôte dessine les couloirs (src/cablagevue.fletx) à partir d'un graphe JSON qu'il lit et vérifie
+(src/cablage.flet) : `{"nodes": [{id, lane, label, kind, file, line, spec?}], "wires": [{from, to, kind}]}`, `kind`
+∈ call | read | realise. C'est la forme que Tadpole doit exporter ; elle reprend `WNode` (file, line, kind) et y ajoute
+le couloir et l'élément de spec. Le graphe montré est un jeu d'essai tiré du code du Studio lui-même
+(src/cablage_essai.flet), dont un test vérifie que chaque ligne déclare bien son nœud ; un bandeau le dit sur la page.
+
+- Un clic sur un nœud de code éclaire son élément de spec et en fait la sélection de l'hôte (les modules la
+  reçoivent) ; un nœud sans spec porte « hors spec » (bordure pointillée, compteur en haut).
+- Un double clic envoie `open-file fichier:ligne` comme Tadpole le ferait : l'hôte passe en mode Code (t-v4-code).
+- Les liens « réalise » restent discrets tant qu'aucun nœud n'est choisi : un par nœud, ils couvriraient tout.
+
+**Ce qui manque à Tadpole.** Une commande (`pond wires --json` ou une op du canal `api`) qui exporte ce graphe pour
+un projet : couloir de chaque nœud (front = .fletx et vues, back = .flet hors modèle, données = stores, fichiers,
+tables), appels et lectures, et le lien vers l'élément de spec (lu dans la spec Kassina, `realise`). Puis l'envoi au
+Studio par l'hôte (message ou composant), à la place du jeu d'essai.

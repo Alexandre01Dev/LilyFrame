@@ -100,5 +100,19 @@
     "btn.reject": "Reject",
     "btn.merge": "Merge",
     "btn.undo": "Undo",
-    "btn.redo": "Redo"
+    "btn.redo": "Redo",
+    "cablage.title": "The project's wiring",
+    "cablage.overline": "Wiring · Tadpole",
+    "cablage.nodes": "nodes",
+    "cablage.wires": "wires",
+    "cablage.horsSpec": "off spec",
+    "cablage.call": "call",
+    "cablage.read": "read",
+    "cablage.realise": "realises",
+    "cablage.source": "Sample taken from the Studio's code, until Tadpole exports it",
+    "cablage.hint": "Click a node to reach its spec element; double-click to open its code.",
+    "cablage.lane.spec": "Spec",
+    "cablage.lane.front": "Frontend",
+    "cablage.lane.back": "Backend",
+    "cablage.lane.donnees": "Data"
 }

@@ -100,5 +100,19 @@
     "btn.reject": "Rejeter",
     "btn.merge": "Fusionner",
     "btn.undo": "Annuler",
-    "btn.redo": "Rétablir"
+    "btn.redo": "Rétablir",
+    "cablage.title": "Le câblage du projet",
+    "cablage.overline": "Câblage · Tadpole",
+    "cablage.nodes": "nœuds",
+    "cablage.wires": "fils",
+    "cablage.horsSpec": "hors spec",
+    "cablage.call": "appel",
+    "cablage.read": "lecture",
+    "cablage.realise": "réalise",
+    "cablage.source": "Jeu d’essai tiré du code du Studio, en attendant l’export de Tadpole",
+    "cablage.hint": "Un clic sur un nœud mène à son élément de spec ; un double clic ouvre son code.",
+    "cablage.lane.spec": "Spec",
+    "cablage.lane.front": "Frontend",
+    "cablage.lane.back": "Backend",
+    "cablage.lane.donnees": "Données"
 }
