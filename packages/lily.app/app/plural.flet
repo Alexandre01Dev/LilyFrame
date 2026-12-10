@@ -1,0 +1,86 @@
+/// lily.app.plural — CLDR's cardinal plural categories for whole numbers, as the generated strings call them.
+///
+/// The rules are canon.i18n's (CLDR 46) for French, English, Russian and Arabic, and English's for a language it
+/// does not know. They are here, and not imported from canon.i18n, because an app's code must build for the web,
+/// which canon's modules do not target yet, and because canon is not in a registry an app can depend on; the
+/// generator checks the messages against these same categories.
+
+/// "zero", "one", "two", "few", "many" or "other".
+export fun category(locale: String, n: Int): String {
+    Int abs = if (n < 0) -n else n;
+    String language = locale;
+    Int dash = locale.indexOf("-");
+    if (dash > 0) {
+        language = locale.substring(0, dash);
+    }
+    if (language == "fr") {
+        if (abs == 0 || abs == 1) {
+            return "one";
+        }
+        if (abs % 1000000 == 0) {
+            return "many";
+        }
+        return "other";
+    }
+    if (language == "ru") {
+        Int ten = abs % 10;
+        Int hundred = abs % 100;
+        if (ten == 1 && hundred != 11) {
+            return "one";
+        }
+        if (ten >= 2 && ten <= 4 && (hundred < 12 || hundred > 14)) {
+            return "few";
+        }
+        return "many";
+    }
+    if (language == "ar") {
+        Int hundred = abs % 100;
+        if (abs == 0) {
+            return "zero";
+        }
+        if (abs == 1) {
+            return "one";
+        }
+        if (abs == 2) {
+            return "two";
+        }
+        if (hundred >= 3 && hundred <= 10) {
+            return "few";
+        }
+        if (hundred >= 11 && hundred <= 99) {
+            return "many";
+        }
+        return "other";
+    }
+    if (language == "ja" || language == "zh" || language == "ko") {
+        return "other";
+    }
+    return if (abs == 1) "one" else "other";
+}
+
+/// The categories a language uses, "other" last: what a plural message of that language must cover.
+export fun categories(locale: String): List<String> {
+    String language = locale;
+    Int dash = locale.indexOf("-");
+    if (dash > 0) {
+        language = locale.substring(0, dash);
+    }
+    if (language == "fr") {
+        List<String> out = ["one", "many", "other"];
+        return out;
+    }
+    if (language == "ru") {
+        List<String> out = ["one", "few", "many", "other"];
+        return out;
+    }
+    if (language == "ar") {
+        List<String> out = ["zero", "one", "two", "few", "many", "other"];
+        return out;
+    }
+    if (language == "ja" || language == "zh" || language == "ko") {
+        List<String> out = ["other"];
+        return out;
+    }
+    List<String> out = ["one", "other"];
+    return out;
+}

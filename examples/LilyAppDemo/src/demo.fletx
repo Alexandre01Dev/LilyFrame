@@ -1,0 +1,12 @@
+/// The demo's entry: the shell lily generated from app.flet, and its keyboard.
+include std.dom;
+import gen.view.{Shell, startApp};
+
+export fun App(): Node {
+    return <Shell/>;
+}
+
+export fun start() {
+    document.body.append(App());
+    startApp();
+}

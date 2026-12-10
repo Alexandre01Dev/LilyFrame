@@ -1,0 +1,16 @@
+// lily.app: the app model of LilyFrame — one workspace, windows stacked above it (sheet, dialog, drawer, palette),
+// addresses, permissions, themes, texts, UX rules — and `lily`, the command that turns an app file
+// (`use lily.app;`) into typed Froglet: `frog x lily gen` in an app that depends on this package.
+project lily.app {
+    version     = "0.1.0"
+    froglet     = "0.1"
+    description = "LilyFrame's app model: workspace, overlay stack, addresses, permissions, OKLCH themes, typed texts, UX lints"
+    include std
+    capabilities fs
+    commands {
+        lily { function = main, description = "Generates an app's typed Froglet from its app file (gen, check)" }
+    }
+    sandbox {
+        fs = [project]
+    }
+}

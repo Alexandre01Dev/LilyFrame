@@ -1,0 +1,119 @@
+/// The demo's components: the parts of the workspace, the sections of Paramètres, and the content of the Confirmer
+/// dialog and the Partage drawer. Everything they open is typed: open(Parametres.Facturation), open(Confirmer(…)).
+include std.dom;
+include "gen/theme.moss" as ui;
+include gen.strings as t;
+import gen.model.{open, close, signIn, address, Role, Parametres, Confirmer, Partage, Commandes, confirmer, answerConfirmer};
+
+store {
+    who: String = ""
+    said: String = ""
+    dark: Bool = false
+}
+
+export fun Entete(): Node {
+    return <div class={ui.actions}>
+        <strong>{t.appTitle()}</strong>
+        <button class={ui.button(ghost: true)} id="palette" onClick={fun(e: Event) { open(Commandes()); }}>
+            {t.navPalette()} <span class={ui.kbd}>Ctrl K</span>
+        </button>
+        <button class={ui.button(ghost: true)} id="lang" onClick={fun(e: Event) { switchLanguage(); }}>{t.navLanguage()}</button>
+        <button class={ui.button(ghost: true)} id="theme" aria-pressed={if (dark()) "true" else "false"}
+            onClick={fun(e: Event) { switchTheme(); }}>{t.navTheme()}</button>
+    </div>;
+}
+
+fun switchLanguage() {
+    t.setLocale(if (t.locale() == "fr") "en" else "fr");
+    document.documentElement.setAttribute("lang", t.locale());
+}
+
+fun switchTheme() {
+    setDark(!dark());
+    document.documentElement.setAttribute("data-theme", if (dark()) "dark" else "light");
+}
+
+export fun Navigation(): Node {
+    return <div class={ui.list}>
+        <button class={ui.navItem} id="settings" onClick={fun(e: Event) { open(Parametres.Compte); }}>{t.navSettings()}</button>
+        <button class={ui.navItem} id="share" onClick={fun(e: Event) { open(Partage()); }}>{t.navShare()}</button>
+        <hr/>
+        <p class={ui.muted}>{t.navSignedAs(if (who() == "") "—" else who())}</p>
+        <button class={ui.navItem} id="as-member" onClick={fun(e: Event) { enter("zed", false); }}>{t.navAsMember()}</button>
+        <button class={ui.navItem} id="as-admin" onClick={fun(e: Event) { enter("pipa", true); }}>{t.navAsAdmin()}</button>
+        <button class={ui.navItem} id="as-owner" onClick={fun(e: Event) { enter("ada", false); }}>{t.navAsOwner()}</button>
+    </div>;
+}
+
+fun enter(user: String, admin: Bool) {
+    List<Role> roles = [Role.Membre];
+    if (admin) {
+        roles.add(Role.Admin);
+    }
+    signIn(user, roles, "lily");
+    setWho(user + (if (admin) " (admin)" else ""));
+}
+
+export fun Espace(): Node {
+    return <div>
+        <h1>{t.workspaceTitle("lily")}</h1>
+        <p class={ui.muted}>{t.workspaceFiles(3)}</p>
+        <button class={ui.button(danger: true)} id="delete" onClick={fun(e: Event) { askDelete(); }}>{t.workspaceDelete()}</button>
+        <p id="said" role="status">{said()}</p>
+    </div>;
+}
+
+fun askDelete() {
+    open(Confirmer(message: t.workspaceDeleteQuestion("lily")), fun(yes: Bool): Void {
+        setSaid(if (yes) t.workspaceDeleted() else t.workspaceKept());
+    });
+}
+
+export fun Details(): Node {
+    return <div>
+        <h2 class={ui.windowTitle}>{t.asideTitle()}</h2>
+        <p class={ui.muted}>{t.workspaceFiles(0)}</p>
+    </div>;
+}
+
+export fun Pied(): Node {
+    return <span>{t.footerHint()}</span>;
+}
+
+export fun ParametresCompte(): Node {
+    return <div>
+        <label>{t.accountName()}<br/><input class={ui.field} id="display-name" value="Ada"/></label>
+        <p><button class={ui.button(primary: true)} id="save">{t.accountSave()}</button></p>
+    </div>;
+}
+
+export fun ParametresFacturation(): Node {
+    return <p>{t.billingPlan(12)}</p>;
+}
+
+export fun ParametresApparence(): Node {
+    return <p>{t.appearanceText()}</p>;
+}
+
+export fun ParametresNotifications(): Node {
+    return <label><input type="checkbox" id="mail"/> {t.notificationsText()}</label>;
+}
+
+export fun ConfirmerContent(): Node {
+    return <div>
+        <h2 class={ui.windowTitle}>{t.confirmer()}</h2>
+        <p>{confirmer().message}</p>
+        <div class={ui.actions}>
+            <button class={ui.button} id="cancel" onClick={fun(e: Event) { answerConfirmer(false); }}>{t.confirmCancel()}</button>
+            <button class={ui.button(danger: true)} id="confirm" onClick={fun(e: Event) { answerConfirmer(true); }}>{t.confirmOk()}</button>
+        </div>
+    </div>;
+}
+
+export fun PartageContent(): Node {
+    return <div class={ui.sheetContent}>
+        <h2 class={ui.windowTitle}>{t.partage()}</h2>
+        <p>{t.shareText()}</p>
+        <button class={ui.button(primary: true)} id="copy" onClick={fun(e: Event) { close(); }}>{t.shareDone()}</button>
+    </div>;
+}

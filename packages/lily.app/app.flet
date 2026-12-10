@@ -1,0 +1,244 @@
+/// lily.app — LilyFrame's app model, and `lily`, the command that turns an app file into typed Froglet.
+///
+/// The modules: lily.app.access (roles and rules), lily.app.overlays (the stack of windows above the workspace),
+/// lily.app.host (draws it, .fletx), lily.app.syntax (the app file), lily.app.check and lily.app.lint (its rules),
+/// lily.app.color (themes), lily.app.strings and lily.app.plural (texts), lily.app.generate (the generated files).
+///
+/// ```
+/// frog x lily gen [app.flet] [--out src/gen] [--module gen] [--sources src] [--json]
+/// frog x lily check [app.flet] [--json]
+/// ```
+///
+/// `gen` reads the app file (`use lily.app;` then `app Name { … }`), its locales (`locales/<locale>.json` beside it)
+/// and the app's .moss and .fletx files under `--sources`; it writes model.fletx, view.fletx, strings.fletx and
+/// theme.moss into `--out` when nothing is wrong, and writes nothing otherwise. `check` only reports. Diagnostics go to
+/// the standard error, or one JSON object per line on the standard output with `--json`.
+
+include std.fs as fs;
+include std.json as json;
+include std.cli as cli;
+import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, Diag, parse, quote};
+import lily.app.check.{check, predicates};
+import lily.app.lint.{lintMoss, lintFletx};
+import lily.app.color.{Oklch, Palette, parseColor, derive};
+import lily.app.strings.{LocaleFile, Strings, checkStrings, emitStrings};
+import lily.app.generate.{emitModel, emitView, emitTheme, importedNames};
+
+export fun version(): String {
+    return "0.1.0";
+}
+
+class Options {
+    var command: String = "gen";
+    var file: String = "app.flet";
+    var out: String = "src/gen";
+    var module: String = "gen";
+    var sources: String = "src";
+    var json: Bool = false;
+}
+
+fun options(args: List<String>): Options {
+    var o = Options();
+    Int i = 0;
+    Bool commandSeen = false;
+    while (i < args.length) {
+        String a = args[i];
+        if (a == "--json") {
+            o.json = true;
+        } else if ((a == "--out" || a == "--module" || a == "--sources") && i + 1 < args.length) {
+            String value = args[i + 1];
+            if (a == "--out") {
+                o.out = value;
+            } else if (a == "--module") {
+                o.module = value;
+            } else {
+                o.sources = value;
+            }
+            i = i + 1;
+        } else if (!commandSeen && (a == "gen" || a == "check")) {
+            o.command = a;
+            commandSeen = true;
+        } else {
+            o.file = a;
+        }
+        i = i + 1;
+    }
+    return o;
+}
+
+fun folderOf(path: String): String {
+    String clean = path.replace("\\", "/");
+    Int at = -1;
+    for (i in 0..clean.length) {
+        if (clean.substring(i, 1) == "/") {
+            at = i;
+        }
+    }
+    return if (at < 0) "." else clean.substring(0, at);
+}
+
+fun join(folder: String, name: String): String {
+    return if (folder == "." || folder == "") name else folder + "/" + name;
+}
+
+/// The texts the host and the app's windows need in every locale.
+fun requiredKeys(app: AppDecl): List<String> {
+    List<String> keys = ["lily.close", "lily.search", "lily.nothing"];
+    for (overlay in app.overlays) {
+        keys.add(overlay.name);
+        for (section in overlay.sections) {
+            keys.add(overlay.name + "." + section.name);
+        }
+    }
+    return keys;
+}
+
+fun readLocales(app: AppDecl, folder: String, diags: List<Diag>): List<LocaleFile> {
+    List<LocaleFile> files = [];
+    for (locale in app.locales) {
+        String path = join(folder, "locales/" + locale + ".json");
+        var file = LocaleFile(locale, path);
+        if (!fs.exists(path)) {
+            var d = Diag("LF2525", "the locale '${locale}' has no file", "each locale's texts are in locales/<locale>.json beside the app file",
+                "create ${path} with {\"key\": \"text\"}", app.localesLine, 1);
+            d.file = app.file;
+            diags.add(d);
+            files.add(file);
+            continue;
+        }
+        Json? document = json.tryParse(fs.readText(path));
+        if (document == null || !document.isObject) {
+            var d = Diag("LF2525", "${path} is not a JSON object", "a locale's file is {\"key\": \"text\", …}",
+                "fix the JSON of ${path}", 1, 1);
+            d.file = path;
+            diags.add(d);
+            files.add(file);
+            continue;
+        }
+        Json object = document;
+        for (key in object.keys()) {
+            Json? value = object.get(key);
+            if (value == null || !value.isString) {
+                var d = Diag("LF2525", "the value of '${key}' in ${path} is not a string", "a text is a string",
+                    "write \"${key}\": \"…\"", 1, 1);
+                d.file = path;
+                diags.add(d);
+                continue;
+            }
+            Json text = value;
+            file.keys.add(key);
+            file.messages.add(text.text);
+        }
+        files.add(file);
+    }
+    return files;
+}
+
+/// Every .moss and .fletx file under `folder`, except under `skip`.
+fun sourceFiles(folder: String, skip: String, out: List<String>) {
+    if (!fs.exists(folder)) {
+        return;
+    }
+    for (name in fs.list(folder)) {
+        String path = join(folder, name);
+        if (path == skip || name.startsWith(".")) {
+            continue;
+        }
+        if (name.endsWith(".moss") || name.endsWith(".fletx")) {
+            out.add(path);
+        } else if (!name.contains(".")) {
+            sourceFiles(path, skip, out);
+        }
+    }
+}
+
+fun themeOf(app: AppDecl, diags: List<Diag>, notes: List<String>): List<Palette> {
+    String base = if (app.theme == "") "#4f6df5" else app.theme;
+    Oklch? color = parseColor(base);
+    if (color == null) {
+        var d = Diag("LF2540", "'${app.theme}' is not a colour", "the theme is one base colour", "write theme = \"#4f6df5\"; or oklch(0.6 0.2 265)",
+            app.themeLine, 1);
+        d.file = app.file;
+        diags.add(d);
+        List<Palette> none = [];
+        return none;
+    }
+    List<Palette> palettes = derive(color);
+    for (palette in palettes) {
+        for (note in palette.notes) {
+            notes.add(note);
+        }
+        for (failure in palette.failures) {
+            var d = Diag("LF7010", "the theme cannot reach WCAG AA: ${failure}",
+                "text must be 4.5:1 on its background, a focus ring 3:1 (WCAG 2.2 AA, 1.4.3 and 1.4.11)",
+                "choose another base colour", app.themeLine, 1);
+            d.file = app.file;
+            diags.add(d);
+        }
+    }
+    return palettes;
+}
+
+export fun main(args: List<String>): Int {
+    Options o = options(args);
+    List<Diag> diags = [];
+    if (!fs.exists(o.file)) {
+        cli.eprint("lily: ${o.file} does not exist (usage: lily gen [app.flet] [--out src/gen] [--module gen] [--sources src] [--json])");
+        return 2;
+    }
+    AppDecl app = parse(fs.readText(o.file), o.file, diags);
+    check(app, diags);
+    List<String> notes = [];
+    List<Palette> palettes = themeOf(app, diags, notes);
+    List<LocaleFile> files = readLocales(app, folderOf(o.file), diags);
+    Strings strings = checkStrings(files, requiredKeys(app), diags);
+    List<String> sources = [];
+    sourceFiles(o.sources, o.out, sources);
+    for (path in sources) {
+        if (path.endsWith(".moss")) {
+            lintMoss(path, fs.readText(path), diags);
+        } else {
+            lintFletx(path, fs.readText(path), diags);
+        }
+    }
+    Int errors = 0;
+    for (d in diags) {
+        if (d.severity == "error") {
+            errors = errors + 1;
+        }
+        if (o.json) {
+            print(d.json());
+        } else {
+            cli.eprint(d.render());
+        }
+    }
+    if (errors > 0) {
+        cli.eprint("lily: ${errors} error(s): nothing written");
+        return 1;
+    }
+    if (o.command == "check") {
+        return 0;
+    }
+    List<String> preds = predicates(app);
+    List<String> modelImports = [];
+    for (line in app.imports) {
+        for (name in importedNames(line)) {
+            if (preds.contains(name) && !modelImports.contains(line)) {
+                modelImports.add(line);
+            }
+        }
+    }
+    String from = o.file.replace("\\", "/");
+    String base = if (app.theme == "") "#4f6df5" else app.theme;
+    fs.writeText(join(o.out, "model.fletx"), emitModel(app, modelImports, from, o.module));
+    fs.writeText(join(o.out, "view.fletx"), emitView(app, app.imports, from, o.module));
+    fs.writeText(join(o.out, "strings.fletx"), emitStrings(strings, from));
+    fs.writeText(join(o.out, "theme.moss"), emitTheme(palettes, base, from));
+    if (!o.json) {
+        for (note in notes) {
+            print("theme: " + note);
+        }
+        print("lily: ${app.name} written to ${o.out} (model.fletx, view.fletx, strings.fletx, theme.moss)");
+    }
+    return 0;
+}

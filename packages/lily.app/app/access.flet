@@ -1,0 +1,144 @@
+/// lily.app.access — who may see what: roles, and rules built from roles and Froglet predicates.
+///
+/// A [`Rule`] is a value: [`role`]`("admin")`, [`check`]`(isOwner, "isOwner")` (a function of the [`Access`] being
+/// asked), and their combinations [`allOf`], [`anyOf`], [`not`]. An app file writes `requires admin &&
+/// isOwner(project)`; the generator turns it into `allOf(role("admin"), check(rule0, "isOwner(project)"))`, so that a
+/// predicate that does not exist, or does not take what it is given, is a compile error. [`allows`] answers for one
+/// [`Access`]: the person, their roles, and the object the question is about (a project, a document), by its id.
+///
+/// Everything here is a record and a function, so that it runs everywhere an app does: the VM, IL, native C and the
+/// web build (which has no classes).
+///
+/// ```froglet
+/// import lily.app.access.{Access, Rule, access, role, check, allOf, allows};
+///
+/// fun ownsIt(a: Access): Bool {
+///     return a.subject == a.user;
+/// }
+///
+/// Rule billing = allOf(role("admin"), check(ownsIt, "ownsIt"));
+/// print(allows(billing, access("pipa", ["admin"], "pipa")));   // true
+/// ```
+
+/// What a rule is asked about: the person, their roles, and the object of the question ("" when none).
+export record Access { user: String, roles: List<String>, subject: String }
+
+/// 0 everyone, 1 a role, 2 a predicate, 3 all of, 4 any of, 5 not.
+export record Rule { kind: Int, name: String, parts: List<Rule>, predicate: fun(Access): Bool }
+
+export fun access(user: String, roles: List<String>, subject: String = ""): Access {
+    return Access(user: user, roles: roles, subject: subject);
+}
+
+/// Nobody signed in.
+export fun nobody(): Access {
+    List<String> none = [];
+    return Access(user: "", roles: none, subject: "");
+}
+
+/// The same person and roles, asked about another object.
+export fun about(a: Access, subject: String): Access {
+    return a with { subject: subject };
+}
+
+export fun hasRole(a: Access, name: String): Bool {
+    return a.roles.contains(name);
+}
+
+fun always(a: Access): Bool {
+    return true;
+}
+
+fun make(kind: Int, name: String, predicate: fun(Access): Bool): Rule {
+    List<Rule> parts = [];
+    return Rule(kind: kind, name: name, parts: parts, predicate: predicate);
+}
+
+/// The rule everyone passes (a window or a section with no `requires`).
+export fun everyone(): Rule {
+    return make(0, "", always);
+}
+
+/// Passes the people who have the role.
+export fun role(name: String): Rule {
+    return make(1, name, always);
+}
+
+/// Passes when the predicate says so; `name` is how [`describe`] shows it.
+export fun check(predicate: fun(Access): Bool, name: String): Rule {
+    return make(2, name, predicate);
+}
+
+export fun allOf(a: Rule, b: Rule): Rule {
+    Rule rule = make(3, "", always);
+    rule.parts.add(a);
+    rule.parts.add(b);
+    return rule;
+}
+
+export fun anyOf(a: Rule, b: Rule): Rule {
+    Rule rule = make(4, "", always);
+    rule.parts.add(a);
+    rule.parts.add(b);
+    return rule;
+}
+
+export fun not(inner: Rule): Rule {
+    Rule rule = make(5, "", always);
+    rule.parts.add(inner);
+    return rule;
+}
+
+/// Whether `a` passes `rule`.
+export fun allows(rule: Rule, a: Access): Bool {
+    if (rule.kind == 1) {
+        return a.roles.contains(rule.name);
+    }
+    if (rule.kind == 2) {
+        return rule.predicate(a);
+    }
+    if (rule.kind == 3) {
+        for (part in rule.parts) {
+            if (!allows(part, a)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (rule.kind == 4) {
+        for (part in rule.parts) {
+            if (allows(part, a)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (rule.kind == 5) {
+        return !allows(rule.parts[0], a);
+    }
+    return true;
+}
+
+/// The rule as an app file writes it: `admin && isOwner(project)`, `!(guest || banned)`.
+export fun describe(rule: Rule): String {
+    if (rule.kind == 1 || rule.kind == 2) {
+        return rule.name;
+    }
+    if (rule.kind == 3 || rule.kind == 4) {
+        String joiner = if (rule.kind == 3) " && " else " || ";
+        String out = "";
+        for (i in 0..rule.parts.length) {
+            Rule part = rule.parts[i];
+            String text = describe(part);
+            Bool wrap = (part.kind == 3 || part.kind == 4) && part.kind != rule.kind;
+            out = out + (if (i > 0) joiner else "") + (if (wrap) "(" + text + ")" else text);
+        }
+        return out;
+    }
+    if (rule.kind == 5) {
+        Rule inner = rule.parts[0];
+        Bool simple = inner.kind == 1 || inner.kind == 2;
+        return "!" + (if (simple) describe(inner) else "(" + describe(inner) + ")");
+    }
+    return "everyone";
+}

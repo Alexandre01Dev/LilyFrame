@@ -1,0 +1,538 @@
+/// lily.app.strings — an app's texts: one JSON file per locale (`locales/fr.json`: `{"key": "message"}`), checked
+/// against each other and turned into one typed function per key.
+///
+/// A message is ICU MessageFormat's common part: text, `{name}`, `{count, plural, =0 {…} one {# item} other {# items}}`
+/// (`#` is the number) and `{kind, select, a {…} other {…}}`. The generated `strings.fletx` has a function per key —
+/// `Settings.Billing` becomes `settingsBilling()`, `projects` with a plural on `count` becomes `projects(count: Int)` —
+/// so that a key that does not exist, or a missing argument, does not compile. What is checked here, in every
+/// locale: every key the app needs is there, every key is in every locale with the same arguments, each plural and
+/// select has `other`, and each plural names the categories its language has (LF252x).
+
+import lily.app.syntax.{Diag, quote};
+import lily.app.plural.{categories};
+
+/// 0 text, 1 an argument, 2 a plural, 3 a select, 4 the number of the plural around (#).
+export class Part {
+    var kind: Int = 0;
+    var text: String = "";
+    var name: String = "";
+    var cases: List<Case> = [];
+
+    init(kind: Int, text: String) {
+        this.kind = kind;
+        this.text = text;
+    }
+}
+
+export class Case {
+    var selector: String = "";
+    var parts: List<Part> = [];
+
+    init(selector: String) {
+        this.selector = selector;
+    }
+}
+
+/// A locale's file, as read: its keys and messages in order, and where it is.
+export class LocaleFile {
+    var locale: String = "";
+    var file: String = "";
+    var keys: List<String> = [];
+    var messages: List<String> = [];
+
+    init(locale: String, file: String) {
+        this.locale = locale;
+        this.file = file;
+    }
+
+    fun message(key: String): String? {
+        Int at = this.keys.indexOf(key);
+        if (at < 0) {
+            return null;
+        }
+        return this.messages[at];
+    }
+}
+
+/// An argument of a key: its name and its type in Froglet (String or Int).
+export class Arg {
+    var name: String = "";
+    var type: String = "String";
+
+    init(name: String, type: String) {
+        this.name = name;
+        this.type = type;
+    }
+}
+
+class Reader {
+    var bytes: List<UInt8> = [];
+    var at: Int = 0;
+    var error: String = "";
+
+    init(text: String) {
+        this.bytes = toUtf8(text);
+    }
+
+    fun more(): Bool {
+        return this.at < this.bytes.length && this.error == "";
+    }
+
+    fun peek(): Int {
+        if (this.at >= this.bytes.length) {
+            return -1;
+        }
+        return this.bytes[this.at];
+    }
+
+    fun blanks() {
+        while (this.peek() == 32 || this.peek() == 10 || this.peek() == 9) {
+            this.at = this.at + 1;
+        }
+    }
+
+    fun word(): String {
+        this.blanks();
+        Int start = this.at;
+        while (this.more()) {
+            Int c = this.peek();
+            if (c == 44 || c == 123 || c == 125 || c == 32 || c == 10 || c == 9) {
+                break;
+            }
+            this.at = this.at + 1;
+        }
+        return fromUtf8(this.bytes[start:this.at]);
+    }
+
+    fun expect(c: Int, what: String) {
+        this.blanks();
+        if (this.peek() != c) {
+            if (this.error == "") {
+                this.error = "expected ${what} at character ${this.at + 1}";
+            }
+            return;
+        }
+        this.at = this.at + 1;
+    }
+
+    /// Parts until the end, or a `}` that closes a case when `nested`.
+    fun parts(nested: Bool, inPlural: Bool): List<Part> {
+        List<Part> out = [];
+        List<UInt8> text = [];
+        while (this.more()) {
+            Int c = this.peek();
+            if (c == 125) {
+                if (!nested) {
+                    this.error = "a } closes nothing at character ${this.at + 1}";
+                }
+                break;
+            }
+            if (c == 39 && this.at + 1 < this.bytes.length && this.bytes[this.at + 1] == 39) {
+                UInt8 byte = 39;
+                text.add(byte);
+                this.at = this.at + 2;
+                continue;
+            }
+            if (c == 35 && inPlural) {
+                if (text.length > 0) {
+                    out.add(Part(0, fromUtf8(text)));
+                    text = text[0:0];
+                }
+                out.add(Part(4, "#"));
+                this.at = this.at + 1;
+                continue;
+            }
+            if (c == 123) {
+                if (text.length > 0) {
+                    out.add(Part(0, fromUtf8(text)));
+                    text = text[0:0];
+                }
+                this.at = this.at + 1;
+                out.add(this.argument(inPlural));
+                continue;
+            }
+            text.add(this.bytes[this.at]);
+            this.at = this.at + 1;
+        }
+        if (text.length > 0) {
+            out.add(Part(0, fromUtf8(text)));
+        }
+        return out;
+    }
+
+    fun argument(inPlural: Bool): Part {
+        String name = this.word();
+        if (name == "") {
+            this.error = "an argument has no name at character ${this.at + 1}";
+            return Part(1, "");
+        }
+        this.blanks();
+        if (this.peek() == 125) {
+            this.at = this.at + 1;
+            var simple = Part(1, "");
+            simple.name = name;
+            return simple;
+        }
+        this.expect(44, "',' or '}' after {${name}");
+        String type = this.word();
+        if (type == "number") {
+            this.expect(125, "'}' after {${name}, number");
+            var number = Part(1, "number");
+            number.name = name;
+            return number;
+        }
+        if (type != "plural" && type != "select") {
+            this.error = "{${name}, ${type}} is not plural, select or number";
+            return Part(1, "");
+        }
+        this.expect(44, "',' after ${type}");
+        var part = Part(if (type == "plural") 2 else 3, "");
+        part.name = name;
+        while (this.more()) {
+            this.blanks();
+            if (this.peek() == 125) {
+                this.at = this.at + 1;
+                return part;
+            }
+            String selector = this.word();
+            if (selector == "") {
+                this.error = "a case of {${name}} has no selector at character ${this.at + 1}";
+                return part;
+            }
+            this.expect(123, "'{' after the case ${selector}");
+            var c = Case(selector);
+            c.parts = this.parts(true, type == "plural" || inPlural);
+            this.expect(125, "'}' to close the case ${selector}");
+            part.cases.add(c);
+        }
+        if (this.error == "") {
+            this.error = "{${name}, ${type}, …} is not closed";
+        }
+        return part;
+    }
+}
+
+/// Reads a message; `error` is "" when it could be read.
+export class Message {
+    var parts: List<Part> = [];
+    var error: String = "";
+}
+
+export fun parseMessage(text: String): Message {
+    var reader = Reader(text);
+    var message = Message();
+    message.parts = reader.parts(false, false);
+    message.error = reader.error;
+    return message;
+}
+
+/// The arguments of a message, in order of first use; a plural's argument is an Int.
+export fun argsOf(parts: List<Part>, out: List<Arg>) {
+    for (part in parts) {
+        if (part.kind == 1 || part.kind == 2 || part.kind == 3) {
+            String type = if (part.kind == 2 || part.text == "number") "Int" else "String";
+            Bool known = false;
+            for (arg in out) {
+                if (arg.name == part.name) {
+                    known = true;
+                    if (type == "Int") {
+                        arg.type = "Int";
+                    }
+                }
+            }
+            if (!known) {
+                out.add(Arg(part.name, type));
+            }
+        }
+        for (c in part.cases) {
+            argsOf(c.parts, out);
+        }
+    }
+}
+
+/// "Settings.Billing" -> "settingsBilling"; "lily.close" -> "lilyClose".
+export fun functionName(key: String): String {
+    List<UInt8> bytes = toUtf8(key);
+    List<UInt8> out = [];
+    Bool upper = false;
+    for (i in 0..bytes.length) {
+        Int c = bytes[i];
+        Bool letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        Bool digit = c >= 48 && c <= 57;
+        if (!letter && !digit) {
+            upper = out.length > 0;
+            continue;
+        }
+        if (out.length == 0) {
+            UInt8 first = if (c >= 65 && c <= 90) c + 32 else c;
+            out.add(first);
+        } else if (upper && c >= 97 && c <= 122) {
+            UInt8 byte = c - 32;
+            out.add(byte);
+        } else {
+            out.add(bytes[i]);
+        }
+        upper = false;
+    }
+    if (out.length > 0 && out[0] >= 48 && out[0] <= 57) {
+        return "t" + fromUtf8(out);
+    }
+    return fromUtf8(out);
+}
+
+/// A Froglet string literal of `text`.
+export fun literal(text: String): String {
+    return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("\n", "\\n") + "\"";
+}
+
+fun diag(code: String, message: String, why: String, help: String, file: String): Diag {
+    var d = Diag(code, message, why, help, 1, 1);
+    d.file = file;
+    return d;
+}
+
+/// The texts of an app, checked: what `emit` writes, and the diagnostics.
+export class Strings {
+    var locales: List<LocaleFile> = [];
+    var keys: List<String> = [];
+    var args: List<List<Arg>> = [];
+    /// [locale][key]
+    var parsed: List<List<Message>> = [];
+}
+
+/// Checks the locales against each other and against the keys the app needs.
+export fun checkStrings(files: List<LocaleFile>, required: List<String>, diags: List<Diag>): Strings {
+    var strings = Strings();
+    strings.locales = files;
+    if (files.length == 0) {
+        return strings;
+    }
+    // Every key of any locale, in the first locale's order, then the others'.
+    for (file in files) {
+        for (key in file.keys) {
+            if (!strings.keys.contains(key)) {
+                strings.keys.add(key);
+            }
+        }
+    }
+    for (key in required) {
+        for (file in files) {
+            // A locale without a file was reported once (LF2525), not once per key.
+            if (file.keys.length > 0 && file.message(key) == null) {
+                diags.add(diag("LF2520", "the locale '${file.locale}' has no text for '${key}'",
+                    "the app shows '${key}' (a window's or a section's title, or the host's)",
+                    "add \"${key}\": \"…\" to ${file.file}", file.file));
+            }
+        }
+    }
+    List<String> names = [];
+    for (key in strings.keys) {
+        String name = functionName(key);
+        if (names.contains(name)) {
+            diags.add(diag("LF2526", "two keys give the function ${name}()", "each key becomes a function of strings.fletx",
+                "rename '${key}'", files[0].file));
+        }
+        names.add(name);
+    }
+    for (file in files) {
+        List<Message> row = [];
+        for (key in strings.keys) {
+            String? text = file.message(key);
+            if (text == null) {
+                if (!required.contains(key)) {
+                    diags.add(diag("LF2521", "the locale '${file.locale}' has no text for '${key}'",
+                        "every key is translated in every locale, or a person sees a key instead of a sentence",
+                        "add \"${key}\": \"…\" to ${file.file}", file.file));
+                }
+                row.add(Message());
+                continue;
+            }
+            Message message = parseMessage(text);
+            if (message.error != "") {
+                diags.add(diag("LF2524", "the text of '${key}' in '${file.locale}' cannot be read: ${message.error}",
+                    "messages follow ICU MessageFormat: {name}, {n, plural, one {…} other {…}}, {x, select, … other {…}}",
+                    "fix the braces of '${key}'", file.file));
+            }
+            checkCases(message.parts, key, file, diags);
+            row.add(message);
+        }
+        strings.parsed.add(row);
+    }
+    // The same arguments, of the same types, in every locale.
+    for (k in 0..strings.keys.length) {
+        List<Arg> first = [];
+        argsOf(strings.parsed[0][k].parts, first);
+        for (l in 1..files.length) {
+            List<Arg> other = [];
+            argsOf(strings.parsed[l][k].parts, other);
+            String a = signature(first);
+            String b = signature(other);
+            Bool present = files[l].message(strings.keys[k]) != null && files[0].message(strings.keys[k]) != null;
+            if (present && !sameArgs(first, other)) {
+                diags.add(diag("LF2522", "'${strings.keys[k]}' takes (${a}) in '${files[0].locale}' but (${b}) in '${files[l].locale}'",
+                    "a key is one function: its arguments are the same in every language",
+                    "use the same {arguments} in both", files[l].file));
+            }
+            for (arg in other) {
+                Bool known = false;
+                for (f in first) {
+                    if (f.name == arg.name) {
+                        known = true;
+                        if (arg.type == "Int") {
+                            f.type = "Int";
+                        }
+                    }
+                }
+                if (!known) {
+                    first.add(arg);
+                }
+            }
+        }
+        strings.args.add(first);
+    }
+    return strings;
+}
+
+fun signature(args: List<Arg>): String {
+    String out = "";
+    for (i in 0..args.length) {
+        out = out + (if (i > 0) ", " else "") + args[i].name + ": " + args[i].type;
+    }
+    return out;
+}
+
+/// The same arguments with the same types, in any order.
+fun sameArgs(a: List<Arg>, b: List<Arg>): Bool {
+    if (a.length != b.length) {
+        return false;
+    }
+    for (x in a) {
+        Bool found = false;
+        for (y in b) {
+            if (x.name == y.name && x.type == y.type) {
+                found = true;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fun checkCases(parts: List<Part>, key: String, file: LocaleFile, diags: List<Diag>) {
+    for (part in parts) {
+        if (part.kind == 2 || part.kind == 3) {
+            List<String> selectors = [];
+            for (c in part.cases) {
+                selectors.add(c.selector);
+            }
+            if (!selectors.contains("other")) {
+                diags.add(diag("LF2523", "{${part.name}, …} of '${key}' in '${file.locale}' has no 'other' case",
+                    "'other' is what is shown when no other case matches", "add other {…}", file.file));
+            }
+            if (part.kind == 2) {
+                for (category in categories(file.locale)) {
+                    if (!selectors.contains(category) && category != "many") {
+                        var d = diag("LF2527", "{${part.name}, plural} of '${key}' in '${file.locale}' has no '${category}' case",
+                            "'${file.locale}' has the plural category '${category}': without it, those numbers take 'other'",
+                            "add ${category} {…}", file.file);
+                        d.severity = "warning";
+                        diags.add(d);
+                    }
+                }
+            }
+        }
+        for (c in part.cases) {
+            checkCases(c.parts, key, file, diags);
+        }
+    }
+}
+
+fun expression(parts: List<Part>, args: List<Arg>, locale: String, number: String): String {
+    if (parts.length == 0) {
+        return "\"\"";
+    }
+    String out = "";
+    for (part in parts) {
+        String piece = "";
+        if (part.kind == 0) {
+            piece = literal(part.text);
+        } else if (part.kind == 4) {
+            piece = "str(" + number + ")";
+        } else if (part.kind == 1) {
+            piece = if (typeOf(args, part.name) == "Int") "str(" + part.name + ")" else part.name;
+        } else {
+            String fallback = "\"\"";
+            String chain = "";
+            Int open = 0;
+            for (c in part.cases) {
+                String body = expression(c.parts, args, locale, if (part.kind == 2) part.name else number);
+                if (c.selector == "other") {
+                    fallback = body;
+                    continue;
+                }
+                String test = "";
+                if (part.kind == 2 && c.selector.startsWith("=")) {
+                    test = part.name + " == " + c.selector.substring(1, c.selector.length - 1);
+                } else if (part.kind == 2) {
+                    test = "category(" + literal(locale) + ", " + part.name + ") == " + literal(c.selector);
+                } else {
+                    test = part.name + " == " + literal(c.selector);
+                }
+                chain = chain + "(if (" + test + ") " + body + " else ";
+                open = open + 1;
+            }
+            piece = chain + fallback;
+            for (i in 0..open) {
+                piece = piece + ")";
+            }
+        }
+        out = out + (if (out == "") "" else " + ") + piece;
+    }
+    return out;
+}
+
+fun typeOf(args: List<Arg>, name: String): String {
+    for (arg in args) {
+        if (arg.name == name) {
+            return arg.type;
+        }
+    }
+    return "String";
+}
+
+/// strings.fletx: the current locale as shared state, one function per key, and `text(key)` for the host.
+export fun emitStrings(strings: Strings, generatedFrom: String): String {
+    String out = "// Generated by lily from ${generatedFrom} and its locales: edit those, not this file.\n";
+    out = out + "include std.dom;\nimport lily.app.plural.{category};\n\n";
+    String first = if (strings.locales.length > 0) strings.locales[0].locale else "en";
+    out = out + "store {\n    locale: String = " + literal(first) + "\n}\n\n";
+    out = out + "/// The locales of the app, the first one the default.\nexport fun locales(): List<String> {\n    List<String> all = [";
+    for (i in 0..strings.locales.length) {
+        out = out + (if (i > 0) ", " else "") + literal(strings.locales[i].locale);
+    }
+    out = out + "];\n    return all;\n}\n\n";
+    out = out + "/// The text of a key without arguments, for the host; the key itself when it has none.\nexport fun text(key: String): String {\n";
+    for (k in 0..strings.keys.length) {
+        if (strings.args[k].length == 0) {
+            out = out + "    if (key == " + literal(strings.keys[k]) + ") {\n        return " + functionName(strings.keys[k]) + "();\n    }\n";
+        }
+    }
+    out = out + "    return key;\n}\n";
+    for (k in 0..strings.keys.length) {
+        List<Arg> args = strings.args[k];
+        String params = "";
+        for (i in 0..args.length) {
+            params = params + (if (i > 0) ", " else "") + args[i].name + ": " + args[i].type;
+        }
+        out = out + "\n/// " + strings.keys[k] + "\nexport fun " + functionName(strings.keys[k]) + "(" + params + "): String {\n";
+        out = out + "    String current = locale();\n";
+        for (l in 1..strings.locales.length) {
+            out = out + "    if (current == " + literal(strings.locales[l].locale) + ") {\n        return " +
+                expression(strings.parsed[l][k].parts, args, strings.locales[l].locale, "0") + ";\n    }\n";
+        }
+        out = out + "    return " + expression(strings.parsed[0][k].parts, args, first, "0") + ";\n}\n";
+    }
+    return out;
+}

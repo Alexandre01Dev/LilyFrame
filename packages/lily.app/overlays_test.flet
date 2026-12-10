@@ -1,0 +1,136 @@
+import lily.app.access.{Access, Rule, access, role, everyone};
+import lily.app.overlays.{Stack, OverlayDef, SectionDef, OverlayKind, Entry, AppError, describeError, nextFocus,
+    newStack, overlay, section, declare, openWindow, askWindow, closeTop, visibleSections, find, address, restore,
+    describeStack, top, signIn};
+
+fun roles(admin: Bool): List<String> {
+    List<String> out = ["member"];
+    if (admin) {
+        out.add("admin");
+    }
+    return out;
+}
+
+fun demo(admin: Bool): Stack {
+    Stack stack = newStack(access("pipa", roles(admin)));
+    OverlayDef settings = overlay("Settings", OverlayKind.Sheet, "/settings", "settings.title", everyone());
+    settings.sections.add(section("Account", "account", "settings.account", everyone()));
+    settings.sections.add(section("Billing", "billing", "settings.billing", role("admin")));
+    settings.sections.add(section("Appearance", "appearance", "settings.appearance", everyone()));
+    declare(stack, settings);
+    declare(stack, overlay("Confirm", OverlayKind.Dialog, "", "confirm.title", everyone()));
+    declare(stack, overlay("Palette", OverlayKind.Palette, "", "palette.title", everyone()));
+    declare(stack, overlay("Admin", OverlayKind.Drawer, "/admin", "admin.title", role("admin")));
+    return stack;
+}
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun opened(result: AppError) {
+    String problem = describeError(result);
+    if (problem != "") {
+        panic(problem);
+    }
+}
+
+fun failure(result: AppError): String {
+    String problem = describeError(result);
+    return if (problem == "") "opened" else problem;
+}
+
+fun restored(result: AppError): String {
+    String problem = describeError(result);
+    return if (problem == "") "ok" else problem;
+}
+
+fun testOpenCloseAndFocus() {
+    Stack stack = demo(true);
+    want("empty", describeStack(stack), "(workspace)");
+    opened(openWindow(stack, "Settings", "", "gear"));
+    want("first section", describeStack(stack), "Settings/Account");
+    opened(openWindow(stack, "Confirm", "", "delete"));
+    want("stacked", describeStack(stack), "Settings/Account > Confirm");
+    want("focus back to delete", closeTop(stack, ""), "delete");
+    want("focus back to gear", closeTop(stack, ""), "gear");
+    want("closing nothing", closeTop(stack, ""), "");
+}
+
+fun testForbiddenSectionsAreHidden() {
+    Stack member = demo(false);
+    OverlayDef settings = member.overlays[0];
+    String names = "";
+    for (s in visibleSections(member, settings)) {
+        names = names + s.name + ",";
+    }
+    want("menu without Billing", names, "Account,Appearance,");
+    want("denied section", failure(openWindow(member, "Settings", "Billing", "")), "'Settings.Billing' requires admin");
+    want("denied window", failure(openWindow(member, "Admin", "", "")), "'Admin' requires admin");
+    want("unknown window", failure(openWindow(member, "Nope", "", "")), "no window named 'Nope'");
+    want("unknown section", failure(openWindow(member, "Settings", "Nope", "")), "the window 'Settings' has no section 'Nope'");
+}
+
+fun testAddressFollowsHighestAddressedWindow() {
+    Stack stack = demo(true);
+    want("base", address(stack), "/");
+    opened(openWindow(stack, "Settings", "Billing", ""));
+    want("sheet", address(stack), "/settings/billing");
+    opened(openWindow(stack, "Confirm", "", ""));
+    want("dialog has no address", address(stack), "/settings/billing");
+    closeTop(stack, "");
+    closeTop(stack, "");
+    want("back to base", address(stack), "/");
+}
+
+fun testRestoreRebuildsTheStack() {
+    Stack stack = demo(true);
+    opened(openWindow(stack, "Palette", "", ""));
+    want("link", restored(restore(stack, "/settings/appearance")), "ok");
+    want("link opened", describeStack(stack), "Settings/Appearance");
+    opened(openWindow(stack, "Confirm", "", ""));
+    want("back", restored(restore(stack, "/settings/account")), "ok");
+    want("back closes what is above", describeStack(stack), "Settings/Account");
+    want("base", restored(restore(stack, "/")), "ok");
+    want("base closes all", describeStack(stack), "(workspace)");
+    want("unknown address", restored(restore(stack, "/nowhere")), "no window has the address '/nowhere'");
+    want("denied by link", restored(restore(demo(false), "/settings/billing")), "'Settings.Billing' requires admin");
+}
+
+fun testDialogGivesAValueBack() {
+    Stack stack = demo(false);
+    List<String> answers = [];
+    opened(askWindow(stack, "Confirm", "Delete the project?", "delete", fun(value: String): Void { answers.add(value); }));
+    want("payload", top(stack).payload, "Delete the project?");
+    closeTop(stack, "yes");
+    opened(askWindow(stack, "Confirm", "Again?", "delete", fun(value: String): Void { answers.add(value); }));
+    closeTop(stack, "");
+    want("answers", str(answers.length) + ":" + answers[0] + ":" + answers[1], "2:yes:");
+}
+
+fun testReopeningBringsTheWindowToTheTop() {
+    Stack stack = demo(true);
+    opened(openWindow(stack, "Settings", "", ""));
+    opened(openWindow(stack, "Palette", "", ""));
+    opened(openWindow(stack, "Settings", "Billing", ""));
+    want("no duplicate", describeStack(stack), "Palette > Settings/Billing");
+}
+
+fun testSigningInClosesEverything() {
+    Stack stack = demo(true);
+    opened(openWindow(stack, "Settings", "Billing", ""));
+    signIn(stack, access("zed", roles(false)));
+    want("closed", describeStack(stack), "(workspace)");
+    want("now denied", failure(openWindow(stack, "Settings", "Billing", "")), "'Settings.Billing' requires admin");
+}
+
+fun testFocusTrap() {
+    List<String> ids = ["a", "b", "c"];
+    want("next", nextFocus(ids, "a", false), "b");
+    want("wrap", nextFocus(ids, "c", false), "a");
+    want("back wrap", nextFocus(ids, "a", true), "c");
+    want("from outside", nextFocus(ids, "zz", false), "a");
+    want("from outside back", nextFocus(ids, "zz", true), "c");
+}

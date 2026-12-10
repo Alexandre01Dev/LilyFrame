@@ -1,0 +1,43 @@
+import lily.app.access.{Access, Rule, access, about, role, check, allOf, anyOf, not, everyone, allows, describe};
+
+fun ownsIt(a: Access): Bool {
+    return a.subject == a.user;
+}
+
+fun noRoles(): List<String> {
+    List<String> none = [];
+    return none;
+}
+
+fun expect(label: String, got: Bool, want: Bool) {
+    if (got != want) {
+        panic("${label}: got ${got}, want ${want}");
+    }
+}
+
+fun testRoles() {
+    Access admin = access("pipa", ["admin", "member"]);
+    Access guest = access("zed", noRoles());
+    expect("admin has admin", allows(role("admin"), admin), true);
+    expect("guest lacks admin", allows(role("admin"), guest), false);
+    expect("everyone", allows(everyone(), guest), true);
+}
+
+fun testPredicatesAndCombinations() {
+    Rule billing = allOf(role("member"), check(ownsIt, "isOwner()"));
+    Access mine = access("pipa", ["member"], "pipa");
+    expect("owner member", allows(billing, mine), true);
+    expect("other subject", allows(billing, about(mine, "zed")), false);
+    expect("any", allows(anyOf(role("admin"), check(ownsIt, "isOwner()")), access("a", noRoles(), "a")), true);
+    expect("not", allows(not(role("guest")), access("a", ["guest"])), false);
+}
+
+fun testDescribe() {
+    Rule r = allOf(role("member"), anyOf(role("admin"), check(ownsIt, "isOwner(project)")));
+    if (describe(r) != "member && (admin || isOwner(project))") {
+        panic(describe(r));
+    }
+    if (describe(not(anyOf(role("a"), role("b")))) != "!(a || b)") {
+        panic("not");
+    }
+}
