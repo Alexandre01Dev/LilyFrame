@@ -265,9 +265,12 @@ the first statement of the sheet:
 - The statement names every layer the sheet uses, always in the same order, so several layered sheets agree
   whichever is loaded first; a sheet that uses fewer sub-layers names a prefix of the same list.
 - The classes stay atomic and content-addressed. In a layered sheet an atom's address includes its layer, so the
-  base of a layered sheet does not share class names with an unlayered sheet (see the next point), and a variant's
-  `padding: 4px 8px` is a different class from the base's.
-- **A sheet with no variant at all is emitted exactly as before**: no `@layer`, the same class names, byte for byte.
+  base of one sheet shares its class names with another's, and a variant's `padding: 4px 8px` is a different class
+  from the base's.
+- **A sheet with no variant at all is layered too** (since 2026-12-10), with the same statement and in the same
+  layers: its styles in `lf-base`, its page rules in `lf-elements`. It used to be emitted without `@layer`, and its
+  rules, outside every layer, then won over every layered sheet of the page whatever their specificity (the Studio's
+  layout broke so). A sheet with variants is emitted byte for byte as before. Only an empty sheet emits nothing.
 - **CSS outside every layer wins over all layered CSS**, whatever its specificity. This is the one thing to respect
   when a page mixes sources: everything in a layered sheet is in a layer (only the tokens' `:root` custom properties
   and the keyframes are outside, and they compete with nothing), and the page's own base rules must be in the layer
@@ -275,7 +278,7 @@ the first statement of the sheet:
   `@layer lf-page{…PageBaseStylesheet…}`. A host that adds a reset or other global rules next to a layered MOSS sheet
   puts them in `@layer lf-page { … }` too. Do not put one style's classes from an unlayered sheet and another's from
   a layered sheet on the same element.
-- `CssEmission.IsLayered` says which kind a sheet is; `MossLayers` has the names.
+- `CssEmission.IsLayered` is true for every sheet but an empty one; `MossLayers` has the names.
 
 ### Classes
 

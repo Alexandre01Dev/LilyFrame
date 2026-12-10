@@ -20,9 +20,11 @@ public sealed class MossCompositionTests
         string[] ba = legacy.ClassesFor("b").Concat(legacy.ClassesFor("a")).ToArray();
 
         // Freeze the old simple API's exact bytes and class identities, not just its observed winner.
-        Assert.Equal(".lf-6551ea4f73e9{color:#0000ff;}.lf-8a0dbca3bfe2{color:#ff0000;}", legacy.Css);
-        Assert.Equal(new[] { "lf-8a0dbca3bfe2" }, legacy.ClassesFor("a").ToArray());
-        Assert.Equal(new[] { "lf-6551ea4f73e9" }, legacy.ClassesFor("b").ToArray());
+        // (Every sheet is layered since sheets without variants are too: both atoms in lf-base, the tie the same.)
+        Assert.Equal("@layer lf-page,lf-elements,lf-base,lf-variants,lf-combos;"
+            + "@layer lf-base{.lf-c3f0d9a5867d{color:#0000ff;}.lf-51cbea8a778e{color:#ff0000;}}", legacy.Css);
+        Assert.Equal(new[] { "lf-51cbea8a778e" }, legacy.ClassesFor("a").ToArray());
+        Assert.Equal(new[] { "lf-c3f0d9a5867d" }, legacy.ClassesFor("b").ToArray());
 
         // Same specificity: stylesheet order, NOT the order of tokens in class="...", breaks the tie.
         Assert.Equal("#ff0000", Value(legacy.Css, ab, "color"));

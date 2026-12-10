@@ -1,13 +1,16 @@
+@layer lf-page,lf-elements,lf-base,lf-variants,lf-combos;
 :root{--lf-line:#e4e7ec;}
-.lf-2dea8ae9c406{padding:0 4px;}
-.lf-380c1adacbfc{border:1px solid #e4e7ec;}
-.lf-f70fe48de4ee{border-radius:4px;}
-.lf-dbb1615cd450{border-bottom-width:2px;}
-:where(:root)[data-theme=dark] .lf-b3ccbc635286{border:1px solid #2d323c;}
+@layer lf-base{
+.lf-874c2fd783a6{padding:0 4px;}
+.lf-ba29587e8228{border:1px solid #e4e7ec;}
+.lf-8afc52faf9aa{border-radius:4px;}
+.lf-ea00558a7734{border-bottom-width:2px;}
+:where(:root)[data-theme=dark] .lf-120e675724ab{border:1px solid #2d323c;}
 @media (prefers-color-scheme:dark){
-:where(:root):not([data-theme]) .lf-b3ccbc635286{border:1px solid #2d323c;}
+:where(:root):not([data-theme]) .lf-120e675724ab{border:1px solid #2d323c;}
 }
-:where(:root)[data-theme=dark] .lf-b213d949a7e7{border-bottom-width:2px;}
+:where(:root)[data-theme=dark] .lf-a98dd8a0a130{border-bottom-width:2px;}
 @media (prefers-color-scheme:dark){
-:where(:root):not([data-theme]) .lf-b213d949a7e7{border-bottom-width:2px;}
+:where(:root):not([data-theme]) .lf-a98dd8a0a130{border-bottom-width:2px;}
+}
 }

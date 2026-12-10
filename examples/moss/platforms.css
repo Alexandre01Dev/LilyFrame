@@ -1,6 +1,9 @@
-.lf-92c87def2fee{height:40px;}
-[data-platform=macos] .lf-fc57dc3768c0{height:52px;}
-[data-platform=android] .lf-505e43ead0b3{height:56px;}
-[data-form-factor=mobile] .lf-da235b308b37{height:48px;}
-:where(:root):not([data-platform=web]) .lf-124e19ca9a55{display:none;}
-[data-form-factor=mobile] .lf-3a34ff932c1d:hover{background:#f3f3f3;}
+@layer lf-page,lf-elements,lf-base,lf-variants,lf-combos;
+@layer lf-base{
+.lf-18d66e8e6654{height:40px;}
+[data-platform=macos] .lf-1b6f0a6a8878{height:52px;}
+[data-platform=android] .lf-b9e63d0871cd{height:56px;}
+[data-form-factor=mobile] .lf-6fc474e17270{height:48px;}
+:where(:root):not([data-platform=web]) .lf-04f5bca30189{display:none;}
+[data-form-factor=mobile] .lf-3951c24f0294:hover{background:#f3f3f3;}
+}
