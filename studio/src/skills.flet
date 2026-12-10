@@ -102,8 +102,7 @@ export fun estApplique(appliques: List<String>, id: String): Bool {
 
 /// Ce que la page de démonstration (boutique-demo, Commandes) a déjà : trois presets UX et six effets UI.
 export fun appliquesParDefaut(): List<String> {
-    List<String> v = ["vue-en-t", "maitre-detail", "liste-a-vignettes", "fx-verre-depoli", "fx-halo-d-accent",
-        "fx-rayure-pixel", "fx-titre-serif", "fx-boutons-vivants", "fx-theme-nuit"];
+    List<String> v = ["vue-en-t", "maitre-detail", "fx-verre-depoli", "fx-halo-d-accent", "fx-rayure-pixel"];
     return v;
 }
 

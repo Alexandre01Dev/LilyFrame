@@ -26,8 +26,8 @@ fun testTheTwoSidesAndTheirFamilies() {
 
 fun testFiltersSearchAndApplied() {
     List<String> applied = appliquesParDefaut();
-    want("appliqués UX", str(compte("ux", "appliques", applied)), "3");
-    want("appliqués UI", str(compte("ui", "appliques", applied)), "6");
+    want("appliqués UX", str(compte("ux", "appliques", applied)), "2");
+    want("appliqués UI", str(compte("ui", "appliques", applied)), "3");
     want("recherche", visibles("ux", "", "maître", applied)[0].id, "maitre-detail");
     want("recherche anglaise", visibles("ui", "", "frosted", applied)[0].id, "fx-verre-depoli");
     want("recherche dans ce qu'il dit", visibles("ux", "lois", "décision", applied)[0].id, "loi-hick");
@@ -36,7 +36,7 @@ fun testFiltersSearchAndApplied() {
     List<String> plus = basculer(applied, "fx-parallaxe");
     want("ajout", str(estApplique(plus, "fx-parallaxe")), "true");
     want("retrait", str(estApplique(basculer(plus, "fx-parallaxe"), "fx-parallaxe")), "false");
-    want("ordre", appliquesDe("ui", plus)[6], "fx-parallaxe");
+    want("ordre", appliquesDe("ui", plus)[3], "fx-parallaxe");
 }
 
 fun testLibraryAddresses() {

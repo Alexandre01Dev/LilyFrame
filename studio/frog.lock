@@ -2,7 +2,7 @@
   "formatVersion": 2,
   "requires": {
     "lily.app": "path:../packages/lily.app",
-    "tadpole": "path:../../tadpole-main/tadpole/app"
+    "tadpole": "path:../../tadpole-1012c87/tadpole/app"
   },
   "packages": {
     "lily.app": {
@@ -18,7 +18,7 @@
       "version": "0.9.2",
       "froglet": "0.1",
       "dependencies": {},
-      "path": "../../tadpole-main/tadpole/app"
+      "path": "../../tadpole-1012c87/tadpole/app"
     }
   }
 }

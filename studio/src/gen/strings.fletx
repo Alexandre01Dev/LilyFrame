@@ -611,6 +611,21 @@ export fun text(key: String): String {
     if (key == "design.desktop") {
         return designDesktop();
     }
+    if (key == "design.hudHint") {
+        return designHudHint();
+    }
+    if (key == "design.zoomIn") {
+        return designZoomIn();
+    }
+    if (key == "design.zoomOut") {
+        return designZoomOut();
+    }
+    if (key == "design.zoomReset") {
+        return designZoomReset();
+    }
+    if (key == "design.fit") {
+        return designFit();
+    }
     if (key == "design.duoHint") {
         return designDuoHint();
     }
@@ -3573,6 +3588,51 @@ export fun designDesktop(): String {
         return "Desktop";
     }
     return "Bureau";
+}
+
+/// design.hudHint
+export fun designHudHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Space + drag · Ctrl + wheel";
+    }
+    return "Espace + glisser · Ctrl + molette";
+}
+
+/// design.zoomIn
+export fun designZoomIn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Zoom in";
+    }
+    return "Zoom avant";
+}
+
+/// design.zoomOut
+export fun designZoomOut(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Zoom out";
+    }
+    return "Zoom arrière";
+}
+
+/// design.zoomReset
+export fun designZoomReset(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Back to 100 %";
+    }
+    return "Revenir à 100 %";
+}
+
+/// design.fit
+export fun designFit(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fit";
+    }
+    return "Ajuster";
 }
 
 /// design.duoHint

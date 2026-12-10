@@ -1,0 +1,134 @@
+/// Les icônes au trait du Studio, celles des maquettes : une grille de 24, un trait de 1,7, bouts et angles ronds.
+/// `trait(nom, classe)` les dessine dans un <svg> de la classe donnée (la taille vient de la classe : 20 dans le rail,
+/// 18 par défaut, 16 dans un bouton, 15 pour les petites, 13 dans une pastille).
+include std.dom;
+
+fun p(d: String): Node {
+    return <path d={d}></path>;
+}
+
+fun r(x: String, y: String, w: String, h: String, rx: String): Node {
+    return <rect x={x} y={y} width={w} height={h} rx={rx}></rect>;
+}
+
+fun c(cx: String, cy: String, rr: String): Node {
+    return <circle cx={cx} cy={cy} r={rr}></circle>;
+}
+
+fun e(): Node {
+    return <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>;
+}
+
+/// Les formes d'une icône.
+export fun formes(nom: String): List<Node> {
+    List<Node> v = [];
+    if (nom == "spec" || nom == "kassina" || nom == "kassina.spec" || nom == "doc") {
+        v = [p("M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"), p("M14 2v6h6M16 13H8M16 17H8M10 9H8")];
+    } else if (nom == "cablage" || nom == "tadpole") {
+        v = [r("3", "3", "6", "6", "1.5"), r("15", "15", "6", "6", "1.5"), p("M6 9v3a3 3 0 0 0 3 3h6")];
+    } else if (nom == "design" || nom == "lily.design") {
+        v = [r("3", "3", "18", "7", "1.5"), r("3", "14", "8", "7", "1.5"), r("15", "14", "6", "7", "1.5")];
+    } else if (nom == "code" || nom == "lily.editor") {
+        v = [p("m16 18 6-6-6-6M8 6l-6 6 6 6")];
+    } else if (nom == "serveur" || nom == "lily.server" || nom == "route") {
+        v = [r("2", "3", "20", "7", "2"), r("2", "14", "20", "7", "2"), p("M6 6.5h.01M6 17.5h.01")];
+    } else if (nom == "bibliotheque" || nom == "livre") {
+        v = [p("M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2zM22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z")];
+    } else if (nom == "modules" || nom == "plugins") {
+        v = [p("M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8z")];
+    } else if (nom == "parametres") {
+        v = [p("M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6")];
+    } else if (nom == "projet" || nom == "colis") {
+        v = [p("M21 8 12 3 3 8v8l9 5 9-5z"), p("m3 8 9 5 9-5M12 13v8")];
+    } else if (nom == "branche") {
+        v = [c("18", "18", "3"), c("6", "6", "3"), p("M6 21V9a9 9 0 0 0 9 9")];
+    } else if (nom == "chevron") {
+        v = [p("m6 9 6 6 6-6")];
+    } else if (nom == "droite") {
+        v = [p("m9 18 6-6-6-6")];
+    } else if (nom == "palette-cmd" || nom == "loupe") {
+        v = [c("11", "11", "7"), p("m21 21-4.3-4.3")];
+    } else if (nom == "apercu") {
+        v = [p("M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"), c("12", "12", "3")];
+    } else if (nom == "publier") {
+        v = [p("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12")];
+    } else if (nom == "telecharger") {
+        v = [p("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3")];
+    } else if (nom == "plus") {
+        v = [p("M12 5v14M5 12h14")];
+    } else if (nom == "coche") {
+        v = [p("M20 6 9 17l-5-5")];
+    } else if (nom == "fermer") {
+        v = [p("M18 6 6 18M6 6l12 12")];
+    } else if (nom == "maison") {
+        v = [p("m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"), p("M9 22V12h6v10")];
+    } else if (nom == "recu") {
+        v = [p("M4 2v20l3-2 3 2 3-2 3 2 3-2 2 2V2l-3 2-3-2-3 2-3-2-3 2z"), p("M8 8h8M8 12h8M8 16h5")];
+    } else if (nom == "etiquette") {
+        v = [p("M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8z"), p("M7 7h.01")];
+    } else if (nom == "panier") {
+        v = [c("9", "21", "1"), c("20", "21", "1"), p("M1 1h4l2.7 13.4a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 2-1.6L23 6H6")];
+    } else if (nom == "clients") {
+        v = [p("M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"), c("9", "7", "4"), p("M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8")];
+    } else if (nom == "tableau" || nom == "barre") {
+        v = [r("3", "3", "18", "18", "2"), p("M3 9h18M3 15h18")];
+    } else if (nom == "grille") {
+        v = [r("3", "3", "7", "7", "1"), r("14", "3", "7", "7", "1"), r("3", "14", "7", "7", "1"), r("14", "14", "7", "7", "1")];
+    } else if (nom == "liste" || nom == "lignes") {
+        v = [p("M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01")];
+    } else if (nom == "fichier") {
+        v = [p("M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"), p("M14 2v6h6")];
+    } else if (nom == "bureau") {
+        v = [r("2", "3", "20", "14", "2"), p("M8 21h8M12 17v4")];
+    } else if (nom == "tablette") {
+        v = [r("4", "2", "16", "20", "2"), p("M12 18h.01")];
+    } else if (nom == "mobile") {
+        v = [r("7", "2", "10", "20", "2"), p("M12 18h.01")];
+    } else if (nom == "calques") {
+        v = [p("m12 2 10 5-10 5L2 7z"), p("m2 17 10 5 10-5M2 12l10 5 10-5")];
+    } else if (nom == "palette") {
+        v = [c("13.5", "6.5", "1"), c("17.5", "10.5", "1"), c("8.5", "7.5", "1"), c("6.5", "12.5", "1"),
+            p("M12 2a10 10 0 0 0 0 20c1 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.7 1.7-1.7H17a5 5 0 0 0 5-5C22 6 17.5 2 12 2z")];
+    } else if (nom == "calendrier") {
+        v = [r("3", "4", "18", "18", "2"), p("M16 2v4M8 2v4M3 10h18")];
+    } else if (nom == "nuage" || nom == "camion") {
+        v = [p("M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9z")];
+    } else if (nom == "eclair") {
+        v = [p("M13 2 3 14h9l-1 8 10-12h-9z")];
+    } else if (nom == "base") {
+        v = [e(), p("M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3")];
+    } else if (nom == "cadenas") {
+        v = [r("3", "11", "18", "11", "2"), p("M7 11V7a5 5 0 0 1 10 0v4")];
+    } else if (nom == "alerte") {
+        v = [p("M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"), p("M12 9v4M12 17h.01")];
+    } else if (nom == "texte") {
+        v = [p("M4 7V4h16v3M9 20h6M12 4v16")];
+    } else if (nom == "lien") {
+        v = [p("M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"), p("M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7")];
+    } else if (nom == "baguette") {
+        v = [p("m15 4 5 5M3 21l12-12M14 3l1 1M20 9l1 1M19 3v3M17.5 4.5h3")];
+    } else if (nom == "vague") {
+        v = [p("M4 14c2-4 4-4 8 0s6 4 8 0")];
+    } else if (nom == "fleche") {
+        v = [p("M12 19V5M5 12l7-7 7 7")];
+    } else if (nom == "lance") {
+        v = [p("M7 5l12 7-12 7z")];
+    } else {
+        v = [c("12", "12", "9")];
+    }
+    return v;
+}
+
+/// L'icône `nom` dans un <svg> de la classe `classe`.
+export fun trait(nom: String, classe: String): Node {
+    return <svg class={classe} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{formes(nom)}</svg>;
+}
+
+/// Le logo : une feuille pleine, en deux tons, sur le carré lime.
+export fun logo(): Node {
+    return <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+        <path d="M13 3.5a9.5 9.5 0 1 0 9.5 9.5H13z" fill="#152010"></path>
+        <path d="M15.5 3.8a9.5 9.5 0 0 1 6.7 6.7h-6.7z" fill="#152010" opacity=".45"></path>
+    </svg>;
+}
