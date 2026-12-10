@@ -216,7 +216,7 @@ fun ti(pid: Int, kind: String, name: String, label: String, processes: Int, rss:
 fun mem(pid: Int, footprint: Int, gpu: Int?): Memory { return Memory(pid: pid, footprint: footprint, gpu: gpu, resident: null); }
 
 fun opts(lang: String, now: Int): Options {
-    return Options(lang: lang, now: now, offsetMinutes: 0, every: 5, panes: true, json: "", system: "");
+    return Options(lang: lang, now: now, offsetMinutes: 0, every: 5, panes: true, json: "", system: "", files: true);
 }
 
 fun noTrees(): List<TreeInfo> {
@@ -2874,7 +2874,10 @@ fun testATreeOpenedSampledAndBrowsed() {
         "keys=w:split view | r:sample both | s:save | L:→ Français | q:back",
         "tint=unbound,electron"
     ]);
-    same(digest(m.update(model, 1, m.keyInput("w")), 1), digest(model, 1));
+    // (w, the split view: two trees side by side; w again is back to the comparison.)
+    const split = m.update(model, 1, m.keyInput("w"));
+    assert(m.view(split, 1).screen == "split", "w opens the split");
+    same(digest(m.update(split, 1, m.keyInput("w")), 1), digest(model, 1));
     model = m.update(model, 1, m.keyInput("q"));
     same(effects(model), noLines());
     same(digest(model, 1), [
@@ -5343,7 +5346,7 @@ fun eqF(got: Float?, want: Float?) {
 }
 
 fun winOpts(now: Int): Options {
-    return Options(lang: "en", now: now, offsetMinutes: 0, every: 5, panes: true, json: "", system: "windows");
+    return Options(lang: "en", now: now, offsetMinutes: 0, every: 5, panes: true, json: "", system: "windows", files: true);
 }
 
 /// On Windows the list says what of each tree is in RAM now (its processes' private working sets, summed), sorts by

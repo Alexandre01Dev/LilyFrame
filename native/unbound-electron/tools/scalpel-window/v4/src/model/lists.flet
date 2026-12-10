@@ -1,0 +1,36 @@
+/// Small lists, built by `add` (a literal of computed elements is a list whose kind the C backend cannot see).
+import model.view.{GaugeSegment};
+
+export fun s1(a: String): List<String> {
+    var out: List<String> = [];
+    out.add(a);
+    return out;
+}
+
+export fun s2(a: String, b: String): List<String> {
+    var out: List<String> = [];
+    out.add(a);
+    out.add(b);
+    return out;
+}
+
+export fun s3(a: String, b: String, c: String): List<String> {
+    var out: List<String> = [];
+    out.add(a);
+    out.add(b);
+    out.add(c);
+    return out;
+}
+
+export fun n2(a: Int, b: Int): List<Int> {
+    var out: List<Int> = [];
+    out.add(a);
+    out.add(b);
+    return out;
+}
+
+export fun g1(a: GaugeSegment): List<GaugeSegment> {
+    var out: List<GaugeSegment> = [];
+    out.add(a);
+    return out;
+}

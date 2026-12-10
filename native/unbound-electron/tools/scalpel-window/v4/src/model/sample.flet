@@ -139,6 +139,13 @@ export record WindowStats {
     interval: WindowInterval?, slowest: List<SlowFrame>, gpu: WindowGpu?, process: WindowProcess?, js: WindowJs?
 }
 
+/// A process of the pick screen's list (scalpel-ui.cjs's processRows' rows): its pid, the program it runs (an interpreter's
+/// script too), its role in its tree (its program when no role names it), its RSS in bytes, the tree it is part of (its
+/// name, app and kind; null for none), the tree's place in the list and whether it is the tree's main process.
+export record ProcRow {
+    pid: Int, program: String, role: String, rss: Int, tree: String?, app: String?, kind: String?, order: Int, top: Bool
+}
+
 // ---- A sample. ----
 
 /// What a footprint category is part of (scalpel.cjs's GROUPS, sampling.flet's `GROUPS()`): its key (js, dom,

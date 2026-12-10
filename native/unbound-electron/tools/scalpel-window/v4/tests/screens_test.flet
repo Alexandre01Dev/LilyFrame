@@ -1,0 +1,658 @@
+/// Tests of the screens a tree's detail and two trees make (pick, process, heaps, frames, compare, split, unbound, a
+/// report), and of what the window asks of the machine for them: procs.flet (the processes to pick from), pick.flet,
+/// detail.flet, compare.flet and the keys and events of model.flet that open them.
+include model.model as m;
+include model.pick as pk;
+include model.detail as dt;
+include model.compare as cp;
+include model.procs as pr;
+include model.tree_model as tt;
+include model.history as sh;
+include i18n.i18n as i18n;
+import model.model.{Model, Options, Slot};
+import model.trees_model.{TreeInfo};
+import model.sample.{Process, Sample, SampleProcess, Category, HeapStats, HeapTotals, HeapSpace, WindowStats, WindowFrames, WindowInterval, Percentiles, Stages, SlowFrame, WindowSize, ProcRow};
+import model.view.{View, CmpRow, PickView, ProcessView, HeapsView, FramesView, CompareView, SplitView, UnboundView, ReportView, ReportFile, ReportNote, ReportSection};
+
+fun eq(got: String, want: String) { assert(got == want, "got '" + got + "', expected '" + want + "'"); }
+fun eqi(got: Int, want: Int) { assert(got == want, "got " + str(got) + ", expected " + str(want)); }
+fun yes(got: Bool, why: String) { assert(got, why); }
+
+fun noInts(): List<Int> {
+    const none: List<Int> = [];
+    return none;
+}
+
+fun noWords(): Map<String, String> {
+    const none: Map<String, String> = {};
+    return none;
+}
+
+// ---- Fixtures. ----
+
+fun proc(pid: Int, ppid: Int, rssKb: Int, name: String, executable: String, command: String): Process {
+    return Process(pid: pid, ppid: ppid, started: null, cpuNs: null, rss: rssKb * 1024, privateBytes: null, threads: null,
+        name: name, executable: executable, command: command, privateWorkingSet: null);
+}
+
+fun tree(pid: Int, kind: String, name: String, pids: List<Int>): TreeInfo {
+    return TreeInfo(pid: pid, kind: kind, name: name, label: "", processes: pids.length, rss: 0, native: null, bundle: null,
+        vscode: false, froglights: noInts(), gpuPids: noInts(), jsBridge: null, pids: pids, cpu: null, self: false,
+        except: noInts(), node: noInts());
+}
+
+fun groups(js: Int, native: Int): Map<String, Int> {
+    var out: Map<String, Int> = {};
+    for (g in tt.GROUPS()) { out[g.key] = 0; }
+    out["js"] = js;
+    out["native"] = native;
+    return out;
+}
+
+fun mainProcess(pid: Int, footprint: Int): SampleProcess {
+    var categories: List<Category> = [];
+    categories.add(Category(category: "Malloc Small", dirty: footprint / 4, clean: 1048576, regions: 2));
+    categories.add(Category(category: "App-Specific Tag 16", dirty: footprint / 2, clean: 0, regions: 4));
+    return SampleProcess(pid: pid, role: "main", label: "node", footprint: footprint, groups: groups(footprint / 2, footprint / 4),
+        categories: categories, hardware: null, ram: null);
+}
+
+fun oneProcess(pid: Int, footprint: Int): Sample {
+    var processes: List<SampleProcess> = [];
+    processes.add(mainProcess(pid, footprint));
+    const noHeaps: List<HeapStats> = [];
+    const noWindows: List<WindowStats> = [];
+    return Sample(processes: processes, heaps: noHeaps, windows: noWindows, hardware: null);
+}
+
+fun withHeap(sample: Sample): Sample {
+    var spaces: List<HeapSpace> = [];
+    spaces.add(HeapSpace(name: "old_space", size: 16777216, used: 12582912, physical: 16777216));
+    spaces.add(HeapSpace(name: "new_large_object_space", size: 1048576, used: 1048576, physical: 1048576));
+    spaces.add(HeapSpace(name: "map_space", size: 0, used: 0, physical: 0));
+    var heaps: List<HeapStats> = [];
+    heaps.add(HeapStats(pid: sample.processes[0].pid, thread: 0, what: "main", at: null,
+        heap: HeapTotals(total: 0, used: 15728640, physical: 20971520, malloced: 0, external: null, limit: 0, contexts: 0), spaces: spaces));
+    return sample with { heaps: heaps };
+}
+
+fun slow(frame: Int, work: Float): SlowFrame {
+    return SlowFrame(frame: frame, at_s: 1.5, work: work, events: 0, input: 0.0, steps: 0.0, scripts: work / 2.0, view: work / 4.0,
+        draw: work / 4.0, present: 0.0, drawn: true);
+}
+
+fun withWindow(sample: Sample): Sample {
+    var slowest: List<SlowFrame> = [];
+    slowest.add(slow(10, 40.0));
+    slowest.add(slow(11, 20.0));
+    var recent: List<SlowFrame> = [];
+    recent.add(slow(12, 12.0));
+    const interval = WindowInterval(seconds: 2.0, presented: 60, skipped: 4, over_16_7: 3, over_33: 1,
+        work_ms: Percentiles(count: 64, p50: 2.0, p90: 5.0, p99: 14.0, max: 20.0),
+        gap_ms: Percentiles(count: 60, p50: 16.0, p90: 17.0, p99: 18.0, max: 21.0),
+        stages_ms: Stages(input: 1.0, steps: 0.0, scripts: 60.0, view: 20.0, draw: 18.0, present: 1.0), slowest: recent);
+    var windows: List<WindowStats> = [];
+    windows.add(WindowStats(pid: sample.processes[0].pid, what: "froglight", at: 1000000, started: 990000,
+        window: WindowSize(width: 1180, height: 820, scale: 1.0), frames: WindowFrames(presented: 600, skipped: 40),
+        interval: interval, slowest: slowest, gpu: null, process: null, js: null));
+    return sample with { windows: windows };
+}
+
+fun opts(files: Bool): Options {
+    return Options(lang: "en", now: 1796310000000, offsetMinutes: 0, every: 5, panes: true, json: "", system: "windows", files: files);
+}
+
+/// A window with one pane on the running trees (what a first list says), with the processes to pick from listed.
+fun started(files: Bool): Model {
+    var model = m.initial(opts(files));
+    model = m.addPane(model, null);
+    var trees: List<TreeInfo> = [];
+    trees.add(tree(100, "unbound-electron", "myapp 100", [100]));
+    trees.add(tree(400, "electron", "Other 400", [400]));
+    return m.update(model, 1, m.treesInput(trees));
+}
+
+fun rows(): List<ProcRow> {
+    var out: List<ProcRow> = [];
+    out.add(ProcRow(pid: 100, program: "node main.cjs", role: "main", rss: 52428800, tree: "myapp 100", app: "myapp", kind: "unbound-electron", order: 0, top: true));
+    out.add(ProcRow(pid: 101, program: "froglight", role: "window", rss: 31457280, tree: "myapp 100", app: "myapp", kind: "unbound-electron", order: 0, top: false));
+    out.add(ProcRow(pid: 900, program: "code", role: "code", rss: 20971520, tree: null, app: null, kind: null, order: 1, top: false));
+    out.add(ProcRow(pid: 901, program: "Chrome", role: "Chrome", rss: 10485760, tree: null, app: null, kind: null, order: 1, top: false));
+    return out;
+}
+
+fun key(model: Model, name: String): Model { return m.update(model, 1, m.keyInput(name)); }
+
+fun kinds(model: Model): String {
+    var out = "";
+    for (e in model.effects) {
+        if (out != "") { out = out + ","; }
+        out = out + e.kind;
+    }
+    return out;
+}
+
+fun pickOf(model: Model): PickView {
+    const found = m.view(model, 1).pick;
+    assert(found != null, "a pick view");
+    const known: PickView = found;
+    return known;
+}
+
+fun processOf(model: Model): ProcessView {
+    const found = m.view(model, 1).process;
+    assert(found != null, "a process view");
+    const known: ProcessView = found;
+    return known;
+}
+
+fun heapsOf(model: Model): HeapsView {
+    const found = m.view(model, 1).heaps;
+    assert(found != null, "a heaps view");
+    const known: HeapsView = found;
+    return known;
+}
+
+fun framesOf(model: Model): FramesView {
+    const found = m.view(model, 1).frames;
+    assert(found != null, "a frames view");
+    const known: FramesView = found;
+    return known;
+}
+
+fun compareOf(model: Model): CompareView {
+    const found = m.view(model, 1).compare;
+    assert(found != null, "a compare view");
+    const known: CompareView = found;
+    return known;
+}
+
+fun splitOf(model: Model): SplitView {
+    const found = m.view(model, 1).split;
+    assert(found != null, "a split view");
+    const known: SplitView = found;
+    return known;
+}
+
+fun unboundOf(model: Model): UnboundView {
+    const found = m.view(model, 1).unbound;
+    assert(found != null, "an unbound view");
+    const known: UnboundView = found;
+    return known;
+}
+
+fun reportOf(model: Model): ReportView {
+    const found = m.view(model, 1).report;
+    assert(found != null, "a report view");
+    const known: ReportView = found;
+    return known;
+}
+
+fun screenOf(model: Model): String { return m.view(model, 1).screen; }
+
+// ---- The processes to pick from. ----
+
+fun testProgramsAreWhatTheyRun() {
+    eq(pr.programOf("C:/Program Files/Microsoft VS Code/Code --type=renderer", "C:\\Program Files\\Microsoft VS Code\\Code.exe"), "Code");
+    eq(pr.programOf("C:/Program Files/nodejs/node tools/scalpel.cjs --window", "C:\\Program Files\\nodejs\\node.exe"), "node scalpel.cjs");
+    eq(pr.programOf("/opt/node --max-old-space-size=4096 /x/lib/utility-child.cjs /x/vs/server.js", ""), "node server.js");
+    eq(pr.programOf("/usr/bin/python3.11 -u /srv/app/run.py", ""), "python3.11 run.py");
+    eq(pr.programOf("/sbin/launchd", ""), "launchd");
+}
+
+fun testProcessRowsListTheTreesFirstThenTheOthersBiggestFirst() {
+    var table: List<Process> = [];
+    table.add(proc(1, 0, 1000, "init", "", "/sbin/init"));
+    table.add(proc(50, 1, 90000, "big", "", "/usr/bin/big --x"));
+    table.add(proc(60, 1, 5000, "sh", "", "/bin/sh -c thing"));
+    table.add(proc(200, 1, 5000, "node", "", "/opt/node /x/bin/unbound-electron.js /apps/foo/myapp"));
+    table.add(proc(201, 200, 8000, "froglight", "", "/x/froglight --site /a/b --page index.html"));
+    table.add(proc(70, 1, 20000, "small", "", "/usr/bin/small"));
+    var trees: List<TreeInfo> = [];
+    trees.add(tree(200, "unbound-electron", "myapp 200", [200, 201]));
+    const found = pr.processRows(table, trees);
+    var pids = "";
+    for (r in found) { pids = pids + str(r.pid) + " "; }
+    // (pid 1 and the shell are left out; the tree's main first, then its others; then the rest biggest first.)
+    eq(pids, "200 201 50 70 ");
+    yes(found[0].top, "the tree's main process is its top");
+    eq(found[0].tree ?? "", "myapp 200");
+    eq(found[0].app ?? "", "myapp");
+    eq(found[2].tree ?? "none", "none");
+}
+
+fun testAFilterMatchesPidProgramRoleOrTree() {
+    const all = rows();
+    eqi(pk.matches(all, "").length, 4);
+    eqi(pk.matches(all, "MYAPP").length, 2);
+    eqi(pk.matches(all, "9").length, 2);
+    eqi(pk.matches(all, "chrome").length, 1);
+    eqi(pk.matches(all, "window").length, 1);
+    eqi(pk.matches(all, "nothing like it").length, 0);
+}
+
+fun testTicksAreSetClearedAndKeptInOrder() {
+    var picked: List<Int> = [];
+    picked = pk.ticked(picked, [900], true);
+    picked = pk.ticked(picked, [100, 101], true);
+    eqi(picked.length, 3);
+    eqi(picked[0], 900);
+    picked = pk.ticked(picked, [100], false);
+    eqi(picked.length, 2);
+    eqi(picked[1], 101);
+    yes(pk.allTicked(picked, [900, 101]), "all of them ticked");
+    yes(!pk.allTicked(picked, [900, 100]), "one of them not");
+}
+
+fun testAPickedSetIsATreeOfItsOwn() {
+    const picked = pk.pickedTree(pk.rowsOf(rows(), [100, 101]), "", noWords());
+    eq(picked.kind, "picked");
+    eq(picked.name, "2 processes picked");
+    eq(picked.label, "myapp");
+    eqi(picked.pids.length, 2);
+    eqi(picked.pid, -100);
+    const one = pk.pickedTree(pk.rowsOf(rows(), [900]), "", noWords());
+    eq(one.name, "code 900");
+    eq(one.label, "other processes");
+    // (Compared with a pick of the same name: told apart.)
+    eq(pk.pickedTree(pk.rowsOf(rows(), [900]), "code 900", noWords()).name, "code 900 (2)");
+}
+
+fun testThePickViewListsWhatTheFilterKeeps() {
+    const v = pk.view(rows(), true, null, "my", false, [101], 1);
+    eqi(v.total, 4);
+    eqi(v.matching, 2);
+    eqi(v.more, 0);
+    eqi(v.rows.length, 2);
+    yes(v.rows[1].ticked && v.rows[1].selected, "the second is ticked and selected");
+    eqi(v.picked.count, 1);
+    eq(v.picked.names[0], "froglight 101");
+    eq(v.rows[0].role, "main");
+}
+
+// ---- The pick screen's keys. ----
+
+fun testSOpensThePickAndAsksForTheProcesses() {
+    var model = started(true);
+    model = key(model, "s");
+    eq(screenOf(model), "pick");
+    eq(kinds(model), "processes");
+    model = m.update(model, 1, m.processesInput(rows()));
+    const v = pickOf(model);
+    yes(v != null, "a pick view");
+    const p: PickView = v;
+    eqi(p.rows.length, 4);
+    yes(p.listed, "listed");
+    yes(p.rows[0].selected, "the first is selected");
+}
+
+fun testSpaceTicksAAllTicksEnterOpensThePickedAsATree() {
+    var model = started(true);
+    model = key(model, "s");
+    model = m.update(model, 1, m.processesInput(rows()));
+    model = key(model, "down");
+    model = key(model, "space");
+    model = key(model, "j");
+    model = key(model, "space");
+    const ticked = pickOf(model);
+    yes(ticked != null, "view");
+    eqi(pickOf(model).picked.count, 2);
+    model = key(model, "space");
+    eqi(pickOf(model).picked.count, 1);
+    model = key(model, "a");
+    eqi(pickOf(model).picked.count, 4);
+    model = key(model, "a");
+    eqi(pickOf(model).picked.count, 0);
+    model = key(model, "space");
+    model = key(model, "enter");
+    eq(screenOf(model), "tree");
+    eq(kinds(model), "sample");
+    const asked = model.effects[0];
+    eq(asked.slot, "a");
+    eqi(asked.pids.length, 1);
+    eqi(asked.pids[0], 900);
+    const v = m.view(model, 1);
+    eq(v.tint[0], "picked");
+}
+
+fun testEnterWithNothingTickedOpensTheSelectedProcessAndNothingAtAllSaysSo() {
+    var model = started(true);
+    model = key(model, "s");
+    model = m.update(model, 1, m.processesInput(rows()));
+    model = key(model, "enter");
+    eq(screenOf(model), "tree");
+    eqi(model.effects[0].pids[0], 100);
+    var empty = started(true);
+    empty = key(empty, "s");
+    empty = m.update(empty, 1, m.processesInput(noRows()));
+    empty = key(empty, "enter");
+    eq(screenOf(empty), "pick");
+    eq(m.view(empty, 1).message ?? "", "nothing picked: space ticks a process");
+}
+
+fun noRows(): List<ProcRow> {
+    const none: List<ProcRow> = [];
+    return none;
+}
+
+fun testTheFilterIsTypedAfterASlashAndEscapeClearsIt() {
+    var model = started(true);
+    model = key(model, "s");
+    model = m.update(model, 1, m.processesInput(rows()));
+    model = key(model, "/");
+    for (c in ["c", "h", "r"]) { model = key(model, c); }
+    var v = pickOf(model);
+    eq(v.filter, "chr");
+    yes(v.typing, "typing");
+    eqi(v.rows.length, 1);
+    // (While typing, L is a letter, not the language.)
+    model = key(model, "L");
+    eq(pickOf(model).filter, "chrL");
+    model = key(model, "backspace");
+    model = key(model, "enter");
+    yes(!pickOf(model).typing, "no longer typing");
+    model = key(model, "escape");
+    eq(pickOf(model).filter, "");
+    eq(screenOf(model), "pick");
+    model = key(model, "escape");
+    eq(screenOf(model), "trees");
+}
+
+fun testAClickOnAProcessTicksItAndTheFieldFilters() {
+    var model = started(true);
+    model = key(model, "s");
+    model = m.update(model, 1, m.processesInput(rows()));
+    model = m.update(model, 1, m.checkInput(901));
+    eqi(pickOf(model).picked.count, 1);
+    yes(pickOf(model).rows[3].selected, "the clicked process is selected");
+    model = m.update(model, 1, m.filterInput("my"));
+    eqi(pickOf(model).rows.length, 2);
+}
+
+fun testPickedProcessesToCompareWithATree() {
+    var model = started(true);
+    model = key(model, "enter");
+    model = m.update(model, 1, m.sampleInput("a", 100, oneProcess(100, 41943040), 1796310001000));
+    model = key(model, "c");
+    eq(screenOf(model), "trees");
+    model = key(model, "s");
+    eq(screenOf(model), "pick");
+    model = m.update(model, 1, m.processesInput(rows()));
+    eq(pickOf(model).forCompare ?? "", "myapp 100");
+    model = key(model, "space");
+    model = key(model, "enter");
+    eq(screenOf(model), "compare");
+    eq(kinds(model), "sample");
+    eq(model.effects[0].slot, "b");
+    eqi(model.effects[0].pids[0], 100);
+}
+
+// ---- A process, the heaps, the frames. ----
+
+fun sampled(): Model {
+    var model = started(true);
+    model = key(model, "enter");
+    return m.update(model, 1, m.sampleInput("a", 100, withWindow(withHeap(oneProcess(100, 41943040))), 1796310001000));
+}
+
+fun testAProcessShowsItsCategoriesBiggestFirst() {
+    var model = sampled();
+    model = key(model, "down");
+    model = key(model, "i");
+    eq(screenOf(model), "process");
+    const found = processOf(model);
+    yes(found != null, "a process view");
+    const v: ProcessView = found;
+    yes(!v.gone, "the process is in the sample");
+    eqi(v.pid, 100);
+    eq(v.role, "main");
+    eqi(v.rows.length, 2);
+    eq(v.rows[0].category, "App-Specific Tag 16");
+    eq(v.rows[0].name, "V8 heap [tag 16]");
+    eq(v.rows[0].group, "js");
+    eq(v.rows[1].category, "Malloc Small");
+    yes(v.footprint > 39.9 && v.footprint < 40.1, "40 MB");
+    eqi(v.groups.length, 2);
+    eq(v.groups[0].key, "js");
+    eqi(v.heaps.length, 1);
+    yes(v.rows[0].selected, "the first category is selected");
+    yes(!v.marked, "no mark");
+    // (↓ moves the selection, ? asks what the columns mean.)
+    model = key(model, "down");
+    yes(processOf(model).rows[1].selected, "the second is selected");
+    model = key(model, "?");
+    yes(processOf(model).explain, "explained");
+}
+
+fun testAMarkGivesEachCategorysDifference() {
+    var model = sampled();
+    model = key(model, "m");
+    model = m.update(model, 1, m.sampleInput("a", 100, oneProcess(100, 52428800), 1796310002000));
+    model = key(model, "down");
+    model = key(model, "i");
+    const v = processOf(model);
+    yes(v.marked, "marked");
+    yes(v.rows[0].delta != null, "a difference");
+}
+
+fun testAProcessNotInTheSampleIsGone() {
+    var model = sampled();
+    const v = dt.processView(oneProcess(100, 1048576), sh.empty(), null, 999, 0, false, "", noWords());
+    yes(v.gone, "gone");
+    eqi(v.pid, 999);
+}
+
+fun testTheHeapsListEachIsolateWithItsSpacesBiggestFirst() {
+    var model = sampled();
+    model = key(model, "h");
+    eq(screenOf(model), "heaps");
+    const found = heapsOf(model);
+    yes(found != null, "heaps");
+    const h: HeapsView = found;
+    yes(h.hint == null, "no hint");
+    eqi(h.isolates.length, 1);
+    eq(h.isolates[0].who, "main 100");
+    eq(h.isolates[0].name, "main");
+    eqi(h.isolates[0].spaces.length, 2);
+    eq(h.isolates[0].spaces[0].name, "old");
+    eq(h.isolates[0].spaces[1].name, "new large");
+    const none = dt.heapsView(oneProcess(100, 1048576), 0, noWords());
+    yes(none.hint != null, "a hint where no isolate wrote its heap");
+}
+
+fun testTheFramesShowTheWindowsTilesStagesAndSlowestFrames() {
+    var model = sampled();
+    model = key(model, "f");
+    eq(screenOf(model), "frames");
+    const found = framesOf(model);
+    yes(found != null, "frames");
+    const f: FramesView = found;
+    yes(f.hint == null, "no hint");
+    eqi(f.windows.length, 1);
+    const w = f.windows[0];
+    eq(w.who, "main 100");
+    yes(w.sub.startsWith("1180"), "its size first: " + w.sub);
+    var keys = "";
+    for (t in w.tiles) { keys = keys + t.key + " "; }
+    eq(keys, "fps over work gap footprint ");
+    eq(w.tiles[0].value, "30.0");
+    eq(w.tiles[1].value, "3");
+    eq(w.tiles[2].value, "14.0 ms");
+    eqi(w.stages.length, 6);
+    yes(w.stagesWork > 99.9 && w.stagesWork < 100.1, "the stages' total");
+    eqi(w.tables.length, 2);
+    eqi(w.tables[0].rows.length, 1);
+    eqi(w.tables[1].rows.length, 2);
+    eqi(w.tables[1].rows[0].missed, 30);
+    eqi(w.tables[0].rows[0].missed, 0);
+    // (The rows are what ↑↓ moves through.)
+    model = key(model, "down");
+    yes(framesOf(model).windows[0].tables[1].rows[0].selected, "the second row is selected");
+    const none = dt.framesView(oneProcess(100, 1048576), 0, sh.empty(), "", 0, false, noWords());
+    yes(none.hint != null, "a hint where no window wrote its file");
+}
+
+// ---- The comparison and the split. ----
+
+fun compared(): Model {
+    var model = started(true);
+    model = key(model, "enter");
+    model = m.update(model, 1, m.sampleInput("a", 100, oneProcess(100, 41943040), 1796310001000));
+    model = key(model, "c");
+    model = key(model, "enter");
+    return model;
+}
+
+fun testTheComparisonWaitsForBothSamplesThenSaysTheDifference() {
+    var model = compared();
+    eq(screenOf(model), "compare");
+    var found = compareOf(model);
+    yes(found != null, "a compare view");
+    var c: CompareView = found;
+    yes(c.loading, "loading");
+    eq(c.waiting, "sampling Other 400…");
+    model = m.update(model, 1, m.sampleInput("b", 400, oneProcess(400, 83886080), 1796310002000));
+    c = compareOf(model);
+    yes(!c.loading, "both sampled");
+    eq(c.names[0], "myapp 100");
+    eq(c.names[1], "Other 400");
+    eqi(c.processes[0], 1);
+    const total = c.total;
+    yes(total != null, "a total");
+    const sum: CmpRow = total;
+    yes(sum.delta > 39.9 && sum.delta < 40.1, "the second less the first: 80 - 40 MB");
+    eqi(c.rows.length, 2);
+    eq(c.rows[0].label, "JS heap");
+    eqi(c.categories.length, 2);
+    yes(c.categories[0].a < c.categories[0].b, "the second holds more");
+    eqi(c.roles.length, 1);
+    yes(c.hardware.length > 0, "the measures beyond memory");
+}
+
+fun testWOpensTheSplitTabSwitchesSideAndWClosesIt() {
+    var model = compared();
+    model = m.update(model, 1, m.sampleInput("b", 400, oneProcess(400, 83886080), 1796310002000));
+    model = key(model, "w");
+    eq(screenOf(model), "split");
+    const split = splitOf(model);
+    eq(split.focus, "a");
+    eqi(split.sides.length, 2);
+    yes(split.sides[0].focused && !split.sides[1].focused, "a is in focus");
+    eq(split.sides[0].tree.name, "myapp 100");
+    eq(split.sides[1].tree.name, "Other 400");
+    eqi(split.sides[1].tree.rows.length, 2);
+    model = key(model, "tab");
+    eq(splitOf(model).focus, "b");
+    // (A key of the tree screen goes to the side in focus: e opens all of that side's lines, the other's stay.)
+    model = key(model, "e");
+    yes(splitOf(model).sides[1].tree.rows.length > 2, "the second side's lines opened");
+    eqi(splitOf(model).sides[0].tree.rows.length, 2);
+    model = m.update(model, 1, m.focusInput("a"));
+    eq(splitOf(model).focus, "a");
+    model = key(model, "w");
+    eq(screenOf(model), "compare");
+}
+
+fun testASplitSideSharesTheMeasureAndKeepsItsOwnLines() {
+    var model = compared();
+    model = m.update(model, 1, m.sampleInput("b", 400, oneProcess(400, 83886080), 1796310002000));
+    model = key(model, "w");
+    model = key(model, "e");
+    yes(splitOf(model).sides[0].tree.rows.length > 2, "the first side's lines opened");
+    eqi(splitOf(model).sides[1].tree.rows.length, 2);
+    // (A click on a line of the second side: that side in focus, the line opened.)
+    const id = splitOf(model).sides[1].tree.rows[1].id;
+    model = m.update(model, 1, m.splitToggleInput("b", id));
+    yes(splitOf(model).sides[1].tree.rows.length > 2, "a click opened the second side's line");
+    eq(splitOf(model).focus, "b");
+    // (v sizes both by another measure; g groups both another way.)
+    model = key(model, "v");
+    eq(splitOf(model).sides[0].tree.measure ?? "", splitOf(model).sides[1].tree.measure ?? "x");
+    model = key(model, "g");
+    eq(splitOf(model).sides[0].tree.pivot ?? "", splitOf(model).sides[1].tree.pivot ?? "x");
+}
+// ---- An unbound run offered. ----
+
+fun testXOnAnElectronAppOffersTheRunAndAsksForItsBundle() {
+    var model = m.initial(opts(false));
+    model = m.addPane(model, null);
+    var trees: List<TreeInfo> = [];
+    trees.add(tree(400, "electron", "Bitwarden 400", [400]) with { bundle: "/Applications/Bitwarden.app" });
+    model = m.update(model, 1, m.treesInput(trees));
+    model = key(model, "x");
+    eq(screenOf(model), "unbound");
+    eq(kinds(model), "unbound-probe");
+    eqi(model.effects[0].pid, 400);
+    eq(model.effects[0].bundle, "/Applications/Bitwarden.app");
+    const found = unboundOf(model);
+    yes(found != null, "an unbound view");
+    const u: UnboundView = found;
+    eq(u.app, "Bitwarden");
+    eqi(u.pid, 400);
+    eq(u.bundle, "/Applications/Bitwarden.app");
+    eqi(u.steps.length, 4);
+    eqi(u.limits.length, 2);
+    yes(u.problem == null, "nothing against it yet");
+    yes(u.steps[0].contains("Applications/Bitwarden.app"), "its code's place: " + u.steps[0]);
+    eq(m.view(model, 1).tint[0], "warn");
+    model = m.update(model, 1, m.probeInput(400, "cannot read it"));
+    eq(unboundOf(model).problem ?? "", "cannot read it");
+    // (Another app's answer is not this one's.)
+    model = m.update(model, 1, m.probeInput(999, "other"));
+    eq(unboundOf(model).problem ?? "", "cannot read it");
+    model = key(model, "x");
+    yes((m.view(model, 1).message ?? "").contains("Node window"), "a window that starts nothing says so");
+    eq(screenOf(model), "unbound");
+    model = key(model, "q");
+    eq(screenOf(model), "trees");
+}
+
+// ---- A window that reads the machine and nothing else: no file chosen or written. ----
+
+fun testNoFileCanBeChosenOrWrittenFromAWindowThatOnlyReadsTheMachine() {
+    var model = started(false);
+    model = key(model, "o");
+    eq(kinds(model), "load-report");
+    yes(model.effects[0].example, "the example is shown meanwhile");
+    yes((m.view(model, 1).message ?? "").contains("cannot choose a file"), "it says so");
+    model = key(model, "enter");
+    model = m.update(model, 1, m.sampleInput("a", 100, oneProcess(100, 41943040), 1796310001000));
+    model = key(model, "s");
+    eq(kinds(model), "");
+    yes((m.view(model, 1).message ?? "").contains("cannot write a file"), "it says so");
+}
+
+fun report(title: String): ReportView {
+    const noFiles: List<ReportFile> = [];
+    const noNotes: List<ReportNote> = [];
+    const noSections: List<ReportSection> = [];
+    return ReportView(title: title, subtitle: "", example: null, labels: null, files: noFiles, notes: noNotes, sections: noSections);
+}
+
+fun testAReportReadIsAScreenOverTheOneShown() {
+    var model = started(false);
+    model = key(model, "t");
+    eq(kinds(model), "load-report");
+    yes(model.effects[0].tracy, "the Tracy example");
+    yes(m.view(model, 1).status.busy, "busy until it is read");
+    model = m.update(model, 1, m.reportInput(report("Example"), "Tracy: example capture", true));
+    var v = m.view(model, 1);
+    eq(v.screen, "report");
+    eq(v.crumbs[1], "Tracy: example capture");
+    yes(!v.status.busy, "no longer busy");
+    eq(reportOf(model).title, "Example");
+    // (o again, on the report: only the message, nothing more to show meanwhile.)
+    model = key(model, "o");
+    eq(kinds(model), "");
+    model = m.update(model, 1, m.reportInput(report("Second"), "second", false));
+    eq(reportOf(model).title, "Second");
+    eqi(m.view(model, 1).crumbs.length, 2);
+    model = key(model, "q");
+    eq(screenOf(model), "trees");
+}
+
+fun testAFileCanBeChosenWhereTheWindowHasADialog() {
+    var model = started(true);
+    model = key(model, "o");
+    eq(kinds(model), "open-report,load-report");
+}

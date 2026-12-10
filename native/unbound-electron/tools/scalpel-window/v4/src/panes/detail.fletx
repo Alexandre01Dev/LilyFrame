@@ -1,0 +1,438 @@
+/// Scalpel v4, a tree's detail screens (v1's drawProcess, drawHeaps, drawFrames): one process (its footprint by group,
+/// what it takes of the machine beyond memory as figure tiles, its categories, its V8 heaps), the V8 heaps of every
+/// isolate, and the frames of the FrogLight windows (tiles, where the last interval's work went, the slowest frames
+/// with their stages). Each part follows its own state; "?" asks what each line and column means.
+include std.dom;
+include std.json as json;
+include "../../styles/scalpel.moss" as s;
+include app.shared as m;
+include model.view as mv;
+import model.figures.{mb1, pct, widthOf};
+import panes.tree.{sparkBars, sparkTitle, swHue, hue, stackPart, legendEntry, deltaNodes, emptyCard};
+
+fun explain(pane: Int) {
+    m.focusPane(pane);
+    m.sendTo(pane, json.quote("?"));
+}
+
+fun ExplainButton(pane: Int, shown: Bool): Node {
+    var label = m.tr("What they mean");
+    if (shown) { label = m.tr("Hide what they mean"); }
+    return <button class={s.tool(mini: true, lit: shown)} data-key="?" onClick={fun(e: Event) { explain(pane); }}>{label}<kbd class={s.toolKbd}>?</kbd></button>;
+}
+
+fun gaugeHue(part: String): GaugeSegPart {
+    if (part == "performance") { return GaugeSegPart.performance; }
+    if (part == "efficiency") { return GaugeSegPart.efficiency; }
+    if (part == "running") { return GaugeSegPart.running; }
+    return GaugeSegPart.all;
+}
+
+fun clamp01(v: Float): Float {
+    if (v < 0.0) { return 0.0; }
+    if (v > 1.0) { return 1.0; }
+    return v;
+}
+
+fun gaugeNodes(g: mv.Gauge?, value: String): List<Node> {
+    var out: List<Node> = [];
+    if (g == null) { return out; }
+    const known: mv.Gauge = g;
+    var total = 0.0;
+    var parts: List<Node> = [];
+    for (x in known.segments) {
+        total = total + x.share;
+        const seg = <div class={s.gaugeSeg(part: gaugeHue(x.part))} title={m.tr(x.part)}></div>;
+        seg.setAttribute("style", "width:" + widthOf(clamp01(x.share)));
+        parts.add(seg);
+    }
+    var said: List<Node> = [];
+    if (pct(total) != value) { said.add(<b class={s.gaugeFigure}>{pct(total)}</b>); }
+    out.add(<span class={s.gaugeWrap}><span class={s.gauge}>{parts}</span><span class={s.gaugeOf}>{said}{known.whole}</span></span>);
+    return out;
+}
+
+fun TileCard(t: mv.Tile, shown: Bool): Node {
+    var details: List<Node> = [];
+    for (d in t.details) { details.add(<div class={s.tileDetail}>{d}</div>); }
+    var why: List<Node> = [];
+    if (shown && t.about != "") { why.add(<div class={s.tileAbout}>{t.about}</div>); }
+    var graph: List<Node> = [];
+    if (t.spark != null) { graph.add(<span class={s.spark(place: SparkPlace.tile)} title={sparkTitle(t.spark)}>{sparkBars(t.spark, 36)}</span>); }
+    return <div class={s.tile} title={t.about}><div class={s.tileLabel}>{t.label}</div><div class={s.tileValue(idle: t.idle)}>{t.value}</div>{gaugeNodes(t.gauge, t.value)}<div class={s.tileDetails}>{details}</div>{graph}{why}</div>;
+}
+
+fun tileNodes(tiles: List<mv.Tile>, shown: Bool): List<Node> {
+    var out: List<Node> = [];
+    for (t in tiles) { out.add(TileCard(t, shown)); }
+    return out;
+}
+
+fun columnNodes(columns: List<mv.ColumnAbout>, shown: Bool): List<Node> {
+    var out: List<Node> = [];
+    if (!shown) { return out; }
+    var rows: List<Node> = [];
+    for (c in columns) {
+        rows.add(<div class={s.colsTerm}>{c.name}</div>);
+        rows.add(<div class={s.colsDesc}>{c.about}</div>);
+    }
+    out.add(<div class={s.colsList}>{rows}</div>);
+    return out;
+}
+
+// ---- A process. ----
+
+fun processSummary(pane: Int): Node {
+    const place = m.placeOf(pane);
+    var stack: List<Node> = [];
+    var legend: List<Node> = [];
+    const p = m.processOf(pane);
+    for (g in p.groups) {
+        stack.add(stackPart(g.share, g.key, g.label, stack.length > 0));
+        legend.add(legendEntry(g.key, g.label, mb1(g.mb), pct(g.share)));
+    }
+    var trend: List<Node> = [];
+    const found = p.trend;
+    if (found != null) {
+        const tr: mv.Trend = found;
+        const sp = tr.spark;
+        if (sp == null) {
+            trend.add(<div class={s.trendcol(narrow: place.narrow)}><div class={s.trendHead}>{m.tr("Its footprint")}</div><div class={s.trendWait}>{tr.hint ?? ""}</div></div>);
+        } else {
+            const spark: mv.Spark = sp;
+            trend.add(<div class={s.trendcol(narrow: place.narrow)}><div class={s.trendHead}><span>{m.tr("Its footprint")}</span><b class={s.trendLast}>{spark.last ?? ""}</b></div><span class={s.spark(place: SparkPlace.trend)} title={sparkTitle(sp)}>{sparkBars(sp, 60)}</span><div class={s.trendAxis}><span>{tr.span ?? ""}</span><span>{(spark.low ?? "") + " - " + (spark.high ?? "")}</span><span>{m.tr("now")}</span></div></div>);
+        }
+    }
+    const what = m.tr("footprint") + " · " + p.role + " · pid " + str(p.pid) + " · " + p.label;
+    return <div class={s.card}><div class={s.summary(narrow: place.narrow, compact: place.compact)}><div class={s.total(narrow: place.narrow)}><div class={s.big(compact: place.compact)}>{mb1(p.footprint)}<small class={s.bigUnit}>MB</small></div><div class={s.what}>{what}</div></div><div class={s.stackWrap(compact: place.compact)}><div class={s.stack}>{stack}</div><div class={s.legend}>{legend}</div></div>{trend}</div></div>;
+}
+
+fun categoryRow(p: mv.ProcessView, r: mv.CategoryRow): Node {
+    var other: List<Node> = [];
+    if (r.name != r.category) { other.add(<span class={s.faint}>{" " + r.category}</span>); }
+    const fill = <div class={s.fill(hue: hue(r.group))}></div>;
+    fill.setAttribute("style", "width:" + widthOf(r.share));
+    var delta: List<Node> = [];
+    if (p.marked) {
+        var cell: List<Node> = [];
+        deltaNodes(r.delta, false, cell);
+        delta.add(<td class={s.td(num: true)}>{cell}</td>);
+    }
+    return <tr class={s.tr(selected: r.selected)}>
+        <td class={s.td(alignLeft: true)}>{r.name}{other}</td>
+        <td class={s.td(alignLeft: true)}><span class={s.sw(hue: swHue(r.group))}></span>{r.groupLabel}</td>
+        <td class={s.td(num: true)}><b>{mb1(r.dirty)}</b></td>
+        <td class={s.cmpBarCol(compact: false)}><div class={s.track}>{fill}</div></td>
+        <td class={s.td(num: true, muted: true)}>{mb1(r.clean)}</td>
+        <td class={s.td(num: true, muted: true)}>{str(r.regions)}</td>
+        {delta}
+    </tr>;
+}
+
+fun categoryTable(pane: Int): Node {
+    const p = m.processOf(pane);
+    var rows: List<Node> = [];
+    for (r in p.rows) { rows.add(categoryRow(p, r)); }
+    var head: List<Node> = [];
+    if (p.marked) { head.add(<th class={s.th}>{"Δ " + m.tr("mark") + " MB"}</th>); }
+    return <table class={s.table(compact: m.placeOf(pane).compact)}>
+        <tr class={s.tr}><th class={s.th(alignLeft: true)}>{m.tr("category")}</th><th class={s.th(alignLeft: true)}>{m.tr("group")}</th><th class={s.th}>{m.tr("dirty MB")}</th><th class={s.th(alignLeft: true)}>{m.tr("share of its footprint")}</th><th class={s.th}>{m.tr("clean MB")}</th><th class={s.th}>{m.tr("regions")}</th>{head}</tr>
+        {rows}
+    </table>;
+}
+
+fun categoriesCard(pane: Int): Node {
+    const compact = m.placeOf(pane).compact;
+    return <div class={s.card}>
+        <div class={s.cardTitle(compact: compact)}>{m.trn(m.processOf(pane).rows.length, "Its {n} category", "Its {n} categories")}<span class={s.sub}>{m.tr("the kinds of memory macOS tags, biggest first · MB, but regions")}</span><span class={s.gap}></span><ExplainButton pane={pane} shown={m.processOf(pane).explain}/></div>
+        <div class={s.cardBody(compact: compact)}>{columnNodes(m.processOf(pane).columns, m.processOf(pane).explain)}{categoryTable(pane)}</div>
+    </div>;
+}
+
+fun hardwareCard(pane: Int): Node {
+    const compact = m.placeOf(pane).compact;
+    var note: List<Node> = [];
+    const said = m.processOf(pane).note;
+    if (said != null) {
+        const text: String = said;
+        note.add(<div class={s.notYours}>{text}</div>);
+    }
+    return <div class={s.card}>
+        <div class={s.cardTitle(compact: compact)}>{m.tr("Beyond memory")}<span class={s.sub}>{m.tr("what it takes of the machine, between two reads a second apart")}</span></div>
+        <div class={s.cardBody(compact: compact)}>{note}<div class={s.tiles}>{tileNodes(m.processOf(pane).hardware, m.processOf(pane).explain)}</div></div>
+    </div>;
+}
+
+// ---- The V8 heaps: an isolate's spaces. ----
+
+fun heapRows(isolates: List<mv.IsolateRow>, sel: Int): List<Node> {
+    var out: List<Node> = [];
+    var n = 0;
+    for (iso in isolates) {
+        out.add(<tr class={s.tr(selected: n == sel)}><td class={s.td(alignLeft: true)}><b>{iso.name}</b>{" "}<span class={s.muted}>{iso.who}</span></td><td class={s.td(num: true)}><b>{mb1(iso.physical)}</b></td><td class={s.td(num: true, muted: true)}>{mb1(iso.used)}</td><td></td></tr>);
+        n += 1;
+        for (sp in iso.spaces) {
+            var share = 0.0;
+            if (iso.physical > 0.0) { share = sp.physical / iso.physical; }
+            const fill = <div class={s.fill(hue: FillHue.js)}></div>;
+            fill.setAttribute("style", "width:" + widthOf(share));
+            out.add(<tr class={s.tr(selected: n == sel)}><td class={s.td(alignLeft: true)}><span style="padding-left:18px">{sp.name}</span></td><td class={s.td(num: true)}>{mb1(sp.physical)}</td><td class={s.td(num: true, muted: true)}>{mb1(sp.used)}</td><td class={s.cmpBarCol(compact: false)}><div class={s.track}>{fill}</div></td></tr>);
+            n += 1;
+        }
+    }
+    return out;
+}
+
+fun heapsTable(isolates: List<mv.IsolateRow>, sel: Int, compact: Bool): Node {
+    return <table class={s.table(compact: compact)}>
+        <tr class={s.tr}><th class={s.th(alignLeft: true)}>{m.tr("isolate, space")}</th><th class={s.th}>{m.tr("in memory MB")}</th><th class={s.th}>{m.tr("live MB")}</th><th class={s.th}></th></tr>
+        {heapRows(isolates, sel)}
+    </table>;
+}
+
+fun processHeaps(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const p = m.processOf(pane);
+    if (p.heaps.length == 0) { return out; }
+    const compact = m.placeOf(pane).compact;
+    out.add(<div class={s.card}><div class={s.cardTitle(compact: compact)}>{m.tr("Its V8 heaps")}<span class={s.sub}>UNBOUND_ELECTRON_HEAP_STATS</span></div><div class={s.cardBody(compact: compact)}>{heapsTable(p.heaps, -1, compact)}</div></div>);
+    return out;
+}
+
+fun gonePid(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    if (m.processOf(pane).gone) { out.add(emptyCard(m.tr1("pid {pid} is not in the last sample any more", "pid", str(m.processOf(pane).pid)) + ".")); }
+    return out;
+}
+
+fun processBody(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    if (m.processOf(pane).gone) { return out; }
+    out.add(processSummary(pane));
+    if (m.processOf(pane).hardware.length > 0) { out.add(hardwareCard(pane)); }
+    out.add(categoriesCard(pane));
+    for (x in processHeaps(pane)) { out.add(x); }
+    return out;
+}
+
+export fun ProcessScreen(pane: Int): Node {
+    return <div>{gonePid(pane)}{processBody(pane)}</div>;
+}
+
+// ---- The V8 heaps of every isolate. ----
+
+fun heapsBody(pane: Int): Node {
+    const h = m.heapsOf(pane);
+    const compact = m.placeOf(pane).compact;
+    const hint = h.hint;
+    if (hint != null) { return emptyCard(hint); }
+    return <div class={s.card}><div class={s.cardTitle(compact: compact)}>{m.tr("The V8 heaps of unbound-electron's isolates")}<span class={s.sub}>{m.tr("space by space, in memory and live")}</span></div><div class={s.cardBody(compact: compact)}>{heapsTable(h.isolates, h.sel, compact)}</div></div>;
+}
+
+export fun HeapsScreen(pane: Int): Node {
+    return <div>{heapsBody(pane)}</div>;
+}
+
+// ---- A FrogLight window's frames. ----
+
+/// The stages' columns, in the order the tables show them.
+fun stageKeys(): List<String> {
+    const keys: List<String> = ["scripts", "view", "draw", "present", "input", "steps"];
+    return keys;
+}
+
+fun stageHue(key: String): FSegStage {
+    if (key == "input") { return FSegStage.input; }
+    if (key == "steps") { return FSegStage.steps; }
+    if (key == "scripts") { return FSegStage.scripts; }
+    if (key == "view") { return FSegStage.view; }
+    if (key == "draw") { return FSegStage.draw; }
+    return FSegStage.present;
+}
+
+fun stageSw(key: String): SwHue {
+    if (key == "input") { return SwHue.files; }
+    if (key == "steps") { return SwHue.tables; }
+    if (key == "scripts") { return SwHue.js; }
+    if (key == "view") { return SwHue.dom; }
+    if (key == "draw") { return SwHue.graphics; }
+    return SwHue.native;
+}
+
+fun msText(v: Float): String {
+    if (v >= 100.0) { return v.toFixed(0); }
+    if (v >= 10.0) { return v.toFixed(1); }
+    return v.toFixed(2);
+}
+
+fun missNodes(f: mv.FrameLine): List<Node> {
+    var out: List<Node> = [];
+    if (!f.drawn) {
+        out.add(<span class={s.miss(kind: MissKind.quiet)}>{m.tr("not drawn")}</span>);
+    } else if (f.missed == 30) {
+        out.add(<span class={s.miss(kind: MissKind.hard)}>{m.tr("30 Hz missed")}</span>);
+    } else if (f.missed == 60) {
+        out.add(<span class={s.miss(kind: MissKind.soft)}>{m.tr("60 Hz missed")}</span>);
+    }
+    return out;
+}
+
+/// A frame's stages as one bar, as long as its work against the table's longest; the dashed line is 16.7 ms.
+fun frameBar(f: mv.FrameLine, scale: Float): Node {
+    var segments: List<Node> = [];
+    for (st in f.stages) {
+        if (st.ms > 0.0) {
+            const seg = <div class={s.fSeg(stage: stageHue(st.key))} title={st.key + " " + msText(st.ms) + " ms"}></div>;
+            seg.setAttribute("style", "width:" + widthOf(st.share));
+            segments.add(seg);
+        }
+    }
+    const stack = <div class={s.fStack}>{segments}</div>;
+    var width = f.work / scale;
+    if (width > 1.0) { width = 1.0; }
+    stack.setAttribute("style", "width:" + widthOf(width));
+    var budget: List<Node> = [];
+    const limit = 16.666666666666668;
+    if (limit <= scale) {
+        const mark = <i class={s.fBudget} title={m.tr("16.7 ms: a 60 Hz frame")}></i>;
+        mark.setAttribute("style", "left:" + widthOf(limit / scale));
+        budget.add(mark);
+    }
+    return <div class={s.fBar}>{stack}{budget}</div>;
+}
+
+fun stageMs(f: mv.FrameLine, key: String): Float {
+    for (st in f.stages) {
+        if (st.key == key) { return st.ms; }
+    }
+    return 0.0;
+}
+
+fun frameRow(f: mv.FrameLine, scale: Float): Node {
+    var cells: List<Node> = [];
+    const keys = stageKeys();
+    for (key in keys) {
+        const ms = stageMs(f, key);
+        if (ms > 0.0) {
+            cells.add(<td class={s.td(num: true)}>{msText(ms)}</td>);
+        } else {
+            cells.add(<td class={s.td(num: true, faint: true)}>–</td>);
+        }
+    }
+    var number = "-";
+    if (f.frame != null) { number = str(f.frame ?? 0); }
+    var at = "-";
+    if (f.at != null) { at = (f.at ?? 0.0).toFixed(2); }
+    var events = "-";
+    if (f.events != null) { events = str(f.events ?? 0); }
+    return <tr class={s.tr(selected: f.selected)}>
+        <td class={s.td(num: true, muted: true)}>{number}</td>
+        <td class={s.td(num: true, muted: true)}>{at}</td>
+        <td class={s.td(num: true)}><b>{msText(f.work)}</b></td>
+        <td class={s.td(alignLeft: true)}>{frameBar(f, scale)}</td>
+        {cells}
+        <td class={s.td(num: true, muted: true)}>{events}</td>
+        <td class={s.td(alignLeft: true)}>{missNodes(f)}</td>
+    </tr>;
+}
+
+fun frameTable(t: mv.FrameTable, compact: Bool): List<Node> {
+    var out: List<Node> = [];
+    if (t.rows.length == 0) { return out; }
+    var scale = 20.833333333333336;
+    for (r in t.rows) {
+        if (r.work > scale) { scale = r.work; }
+    }
+    var rows: List<Node> = [];
+    for (r in t.rows) { rows.add(frameRow(r, scale)); }
+    var heads: List<Node> = [];
+    const keys = stageKeys();
+    for (key in keys) {
+        heads.add(<th class={s.th}><span class={s.sw(hue: stageSw(key))}></span>{key}</th>);
+    }
+    out.add(<div class={s.fTitle}>{t.title}<span class={s.sub}>{t.sub}</span></div>);
+    out.add(<table class={s.table(compact: compact)}>
+        <tr class={s.tr}><th class={s.th}>{m.tr("frame")}</th><th class={s.th}>{m.tr("at s")}</th><th class={s.th}>{m.tr("work ms")}</th><th class={s.th(alignLeft: true)}>{m.tr("its stages")}</th>{heads}<th class={s.th}>{m.tr("events")}</th><th class={s.th}></th></tr>
+        {rows}
+    </table>);
+    return out;
+}
+
+fun worldTable(w: mv.WindowView, compact: Bool): List<Node> {
+    var out: List<Node> = [];
+    if (w.worlds.length < 2) { return out; }
+    var rows: List<Node> = [];
+    for (x in w.worlds) {
+        const fill = <div class={s.fill(hue: FillHue.js)}></div>;
+        fill.setAttribute("style", "width:" + widthOf(x.share));
+        var external = "-";
+        if (x.external != null) { external = mb1(x.external ?? 0.0); }
+        var code = "-";
+        if (x.code != null) { code = mb1(x.code ?? 0.0); }
+        rows.add(<tr class={s.tr}><td class={s.td(alignLeft: true)}>{x.name}</td><td class={s.td(num: true)}><b>{mb1(x.used)}</b></td><td class={s.td(num: true, muted: true)}>{mb1(x.total)}</td><td class={s.td(num: true, muted: true)}>{external}</td><td class={s.td(num: true, muted: true)}>{code}</td><td class={s.cmpBarCol(compact: false)}><div class={s.track}>{fill}</div></td></tr>);
+    }
+    out.add(<table class={s.table(compact: compact)}>
+        <tr class={s.tr}><th class={s.th(alignLeft: true)}>{m.tr("JS world")}</th><th class={s.th}>{m.tr("live MB")}</th><th class={s.th}>{m.tr("heap MB")}</th><th class={s.th}>{m.tr("external MB")}</th><th class={s.th}>{m.tr("code MB")}</th><th class={s.th}></th></tr>
+        {rows}
+    </table>);
+    return out;
+}
+
+fun stagesNodes(w: mv.WindowView): List<Node> {
+    var out: List<Node> = [];
+    if (w.stages.length == 0) { return out; }
+    var parts: List<Node> = [];
+    var legend: List<Node> = [];
+    for (st in w.stages) {
+        if (st.ms > 0.0) {
+            const seg = <div class={s.fSeg(stage: stageHue(st.key))} title={st.about}></div>;
+            seg.setAttribute("style", "width:" + widthOf(st.share));
+            parts.add(seg);
+            legend.add(<span class={s.legendEntry} title={st.about}><span class={s.sw(hue: stageSw(st.key))}></span>{st.key}<b class={s.legendFigure}>{msText(st.ms)}</b><i class={s.legendShare}>{pct(st.share)}</i></span>);
+        }
+    }
+    out.add(<div class={s.fStages}><div class={s.fStagesHead}><span>{m.tr("Where the last interval's work went")}</span><span class={s.td(num: true)}>{msText(w.stagesWork) + " ms"}</span></div><div class={s.stack}>{parts}</div><div class={s.legend}>{legend}</div></div>);
+    return out;
+}
+
+fun WindowCard(pane: Int, w: mv.WindowView, shown: Bool): Node {
+    const compact = m.placeOf(pane).compact;
+    var stale: List<Node> = [];
+    const old = w.stale;
+    if (old != null) {
+        const text: String = old;
+        stale.add(<span class={s.stale}>{text}</span>);
+    }
+    var tables: List<Node> = [];
+    for (t in w.tables) {
+        for (x in frameTable(t, compact)) { tables.add(x); }
+    }
+    return <div class={s.card}>
+        <div class={s.cardTitle(compact: compact)}>{w.who}{" "}<span class={s.muted}>{w.label}</span><span class={s.sub}>{w.sub}</span>{stale}<span class={s.gap}></span><ExplainButton pane={pane} shown={shown}/></div>
+        <div class={s.cardBody(compact: compact)}><div class={s.tiles}>{tileNodes(w.tiles, shown)}</div>{stagesNodes(w)}{worldTable(w, compact)}{tables}</div>
+    </div>;
+}
+
+fun framesBody(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const f = m.framesOf(pane);
+    const hint = f.hint;
+    if (hint != null) {
+        out.add(emptyCard(hint));
+        return out;
+    }
+    if (f.explain) {
+        var rows: List<Node> = [];
+        for (c in f.columns) {
+            rows.add(<div class={s.colsTerm}>{c.name}</div>);
+            rows.add(<div class={s.colsDesc}>{c.about}</div>);
+        }
+        out.add(<div class={s.card}><div class={s.cardTitle(compact: false)}>{m.tr("The tables' columns")}<span class={s.sub}>{m.tr("a frame's stages, in the order FrogLight does them")}</span></div><div class={s.cardBody(compact: false)}><div class={s.colsList}>{rows}</div></div></div>);
+    }
+    for (w in f.windows) { out.add(WindowCard(pane, w, f.explain)); }
+    return out;
+}
+
+export fun FramesScreen(pane: Int): Node {
+    return <div>{framesBody(pane)}</div>;
+}
