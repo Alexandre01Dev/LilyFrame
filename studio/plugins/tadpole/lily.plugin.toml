@@ -1,11 +1,14 @@
-# Tadpole, le câblage des flux : un mode. Module de données pour l'instant.
+# Tadpole, le câblage des flux : le mode Câblage, ses composants en Froglet (le module studio du paquet tadpole,
+# dépendance par chemin dans project.pad). ecrans.fletx le branche : brancher("tadpole", tp.TadpoleStudio).
 [module]
 id = "tadpole"
-version = "0.1.0"
-runtime = "data"
+version = "0.9.2"
+runtime = "froglet"
+module = "studio"
 
 [contributes]
 modes = ["cablage"]
+"flux.nodes" = ["page", "composant", "route", "table"]
 rail = 20
 
 [permissions]

@@ -9,6 +9,8 @@ project {
     site    = "dist"
     dependencies {
         lily.app { path = "../packages/lily.app" }
+        // Tadpole (pond, main 9f75cb1, tadpole/app) : le Câblage et le Code, des composants Froglet (EMBED.md).
+        tadpole { path = "H:/lf-build/tadpole-main/tadpole/app" }
     }
     app {
         title = "LilyFrame Studio"

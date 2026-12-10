@@ -1,16 +1,553 @@
 {
-  "familles": [
-    ["matieres", "Matières", "Materials", [["Verre dépoli","Frosted glass"],["Verre teinté","Tinted glass"],["Papier","Paper"],["Néomorphisme doux","Soft neumorphism"],["Argile","Clay"],["Métal brossé","Brushed metal"],["Grain de film","Film grain"],["Acrylique","Acrylic"]]],
-    ["lumiere", "Lumière", "Light", [["Halo d'accent","Accent halo"],["Lueur au survol","Hover glow"],["Projecteur au curseur","Cursor spotlight"],["Reflet en haut","Top sheen"],["Ombre colorée","Colored shadow"],["Bord lumineux","Glowing edge"],["Aurore en fond","Aurora background"],["Spot de focus","Focus spot"]]],
-    ["profondeur", "Profondeur", "Depth", [["Ombre douce","Soft shadow"],["Ombres en couches","Layered shadows"],["Élévation au survol","Hover lift"],["Inclinaison 3D","3D tilt"],["Parallaxe","Parallax"],["Cartes empilées","Stacked cards"],["Flottement","Float"]]],
-    ["fonds", "Fonds", "Backgrounds", [["Halos flous","Blurred halos"],["Grille de points","Dot grid"],["Dégradé maillé","Mesh gradient"],["Bruit","Noise"],["Quadrillage","Grid lines"],["Motif rayé","Stripes"],["Ondes","Waves"],["Galaxie de points","Dot galaxy"]]],
-    ["formes", "Formes", "Shapes", [["Coins 18 px","18 px corners"],["Pilules","Pills"],["Squircle","Squircle"],["Coins coupés","Cut corners"],["Bordure fine","Hairline border"],["Bordure en pointillé","Dotted border"],["Rayure pixel","Pixel stripe"],["Encoche","Notch"]]],
-    ["couleur", "Couleur", "Color", [["Accent vert vif","Bright green accent"],["Deux tons","Two tones"],["Monochrome","Monochrome"],["Dégradé d'accent","Accent gradient"],["Thème Nuit","Night theme"],["Thème Neutre","Neutral theme"],["Contraste renforcé","High contrast"],["Teinte par état","Tint by state"]]],
-    ["typographie", "Typographie", "Typography", [["Titre serif","Serif title"],["Titre en deux tons","Two-tone title"],["Italique d'emphase","Emphasis italic"],["Chiffres tabulaires","Tabular figures"],["Mono pour le code","Mono for code"],["Petites capitales","Small caps"],["Grand titre éditorial","Editorial headline"],["Texte en dégradé","Gradient text"]]],
-    ["mouvement", "Mouvement", "Motion", [["Ressort","Spring"],["Rebond à l'entrée","Bounce in"],["Ondulation au clic","Click ripple"],["Secousse d'erreur","Error shake"],["Fondu enchaîné","Crossfade"],["Glissement de panneau","Panel slide"],["Morph de forme","Shape morph"],["Moins de mouvement","Reduced motion"]]],
-    ["micro", "Micro-interactions", "Micro-interactions", [["Boutons vivants","Live buttons"],["Coche qui surgit","Popping check"],["Chargement en anneau","Ring loader"],["Interrupteur à ressort","Spring switch"],["Compteur animé","Animated counter"],["Copie confirmée","Copy confirmed"],["Glisser aimanté","Magnetic drag"],["Lancer qui rebondit","Bouncing launch"]]],
-    ["etats", "États", "States", [["Squelette scintillant","Shimmer skeleton"],["État vide illustré","Illustrated empty state"],["Erreur avec réessayer","Error with retry"],["Toast","Toast"],["Bannière hors ligne","Offline banner"],["Succès célébré","Celebrated success"],["Progression en anneau","Ring progress"],["Badge de nouveauté","New badge"]]],
-    ["icones", "Icônes et images", "Icons and images", [["Icônes au trait","Stroke icons"],["Icônes duotones","Duotone icons"],["Mascotte","Mascot"],["Avatars en dégradé","Gradient avatars"],["Images arrondies","Rounded images"],["Vignettes schématiques","Schematic thumbnails"],["Logos de fournisseurs","Provider logos"],["Cadre d'appareil","Device frame"]]],
-    ["accessibilite", "Accessibilité visuelle", "Visual accessibility", [["Anneau de focus","Focus ring"],["Cibles de 44 px","44 px targets"],["Contraste AA","AA contrast"],["Texte agrandissable","Scalable text"],["Pas que la couleur","Not color alone"],["Mode daltonien","Colorblind mode"]]]
+ "familles": [
+  [
+   "matieres",
+   "Matières",
+   "Materials",
+   [
+    [
+     "Verre dépoli",
+     "Frosted glass",
+     "Fond translucide flouté, bord fin, reflet en haut."
+    ],
+    [
+     "Verre teinté",
+     "Tinted glass",
+     "Verre coloré par l'accent, plus opaque."
+    ],
+    [
+     "Papier",
+     "Paper",
+     "Surface mate claire, ombre courte."
+    ],
+    [
+     "Néomorphisme doux",
+     "Soft neumorphism",
+     "Relief par ombres claires et sombres, pour les réglages."
+    ],
+    [
+     "Argile",
+     "Clay",
+     "Volumes gonflés, ombres internes douces."
+    ],
+    [
+     "Métal brossé",
+     "Brushed metal",
+     "Dégradé linéaire fin, pour les éléments matériels."
+    ],
+    [
+     "Grain de film",
+     "Film grain",
+     "Bruit léger par-dessus les fonds."
+    ],
+    [
+     "Acrylique",
+     "Acrylic",
+     "Verre très flou avec teinte de fond."
+    ]
+   ]
+  ],
+  [
+   "lumiere",
+   "Lumière",
+   "Light",
+   [
+    [
+     "Halo d'accent",
+     "Accent halo",
+     "Lueur diffuse sous l'action principale."
+    ],
+    [
+     "Lueur au survol",
+     "Hover glow",
+     "Le bord s'allume quand le pointeur passe."
+    ],
+    [
+     "Projecteur au curseur",
+     "Cursor spotlight",
+     "Une tache de lumière suit la souris."
+    ],
+    [
+     "Reflet en haut",
+     "Top sheen",
+     "Liseré clair interne sur le bord supérieur."
+    ],
+    [
+     "Ombre colorée",
+     "Colored shadow",
+     "Ombre teintée par la couleur du bloc."
+    ],
+    [
+     "Bord lumineux",
+     "Glowing edge",
+     "Anneau d'accent avec halo pour la sélection."
+    ],
+    [
+     "Aurore en fond",
+     "Aurora background",
+     "Grandes nappes de couleur qui dérivent."
+    ],
+    [
+     "Spot de focus",
+     "Focus spot",
+     "Le reste de la page s'assombrit autour du bloc actif."
+    ]
+   ]
+  ],
+  [
+   "profondeur",
+   "Profondeur",
+   "Depth",
+   [
+    [
+     "Ombre douce",
+     "Soft shadow",
+     "Une ombre large et peu opaque."
+    ],
+    [
+     "Ombres en couches",
+     "Layered shadows",
+     "Trois ombres empilées, plus réaliste."
+    ],
+    [
+     "Élévation au survol",
+     "Hover lift",
+     "Le bloc monte de 2 px au survol."
+    ],
+    [
+     "Inclinaison 3D",
+     "3D tilt",
+     "La carte s'incline vers le pointeur."
+    ],
+    [
+     "Parallaxe",
+     "Parallax",
+     "Les plans bougent à des vitesses différentes."
+    ],
+    [
+     "Cartes empilées",
+     "Stacked cards",
+     "Pile de cartes décalées pour un ensemble."
+    ],
+    [
+     "Flottement",
+     "Float",
+     "Léger mouvement vertical continu."
+    ]
+   ]
+  ],
+  [
+   "fonds",
+   "Fonds",
+   "Backgrounds",
+   [
+    [
+     "Halos flous",
+     "Blurred halos",
+     "Deux ou trois halos de couleur floutés."
+    ],
+    [
+     "Grille de points",
+     "Dot grid",
+     "Points de 1 px tous les 22 px."
+    ],
+    [
+     "Dégradé maillé",
+     "Mesh gradient",
+     "Plusieurs dégradés radiaux mêlés."
+    ],
+    [
+     "Bruit",
+     "Noise",
+     "Texture granuleuse discrète."
+    ],
+    [
+     "Quadrillage",
+     "Grid lines",
+     "Lignes fines façon papier millimétré."
+    ],
+    [
+     "Motif rayé",
+     "Stripes",
+     "Rayures diagonales légères."
+    ],
+    [
+     "Ondes",
+     "Waves",
+     "Courbes concentriques en fond."
+    ],
+    [
+     "Galaxie de points",
+     "Dot galaxy",
+     "Points qui bougent doucement avec le zoom."
+    ]
+   ]
+  ],
+  [
+   "formes",
+   "Formes",
+   "Shapes",
+   [
+    [
+     "Coins 18 px",
+     "18 px corners",
+     "Rayon généreux pour les panneaux."
+    ],
+    [
+     "Pilules",
+     "Pills",
+     "Boutons et puces entièrement arrondis."
+    ],
+    [
+     "Squircle",
+     "Squircle",
+     "Coins continus façon iOS."
+    ],
+    [
+     "Coins coupés",
+     "Cut corners",
+     "Angles biseautés, style technique."
+    ],
+    [
+     "Bordure fine",
+     "Hairline border",
+     "Trait de 1 px à faible contraste."
+    ],
+    [
+     "Bordure en pointillé",
+     "Dotted border",
+     "Pour ce qui est proposé ou hors spec."
+    ],
+    [
+     "Rayure pixel",
+     "Pixel stripe",
+     "Pointillés épais sous un titre actif."
+    ],
+    [
+     "Encoche",
+     "Notch",
+     "Découpe pour un badge ou un onglet."
+    ]
+   ]
+  ],
+  [
+   "couleur",
+   "Couleur",
+   "Color",
+   [
+    [
+     "Accent vert vif",
+     "Bright green accent",
+     "Une seule couleur forte pour l'action."
+    ],
+    [
+     "Deux tons",
+     "Two tones",
+     "Titre en gras puis suite atténuée."
+    ],
+    [
+     "Monochrome",
+     "Monochrome",
+     "Une teinte, plusieurs valeurs."
+    ],
+    [
+     "Dégradé d'accent",
+     "Accent gradient",
+     "Accent en dégradé vertical sur les boutons pleins."
+    ],
+    [
+     "Thème Nuit",
+     "Night theme",
+     "Sombre, halos verts."
+    ],
+    [
+     "Thème Neutre",
+     "Neutral theme",
+     "Clair sauge."
+    ],
+    [
+     "Contraste renforcé",
+     "High contrast",
+     "Variante AAA pour la lecture."
+    ],
+    [
+     "Teinte par état",
+     "Tint by state",
+     "Vert fait, ambre en cours, rouge erreur."
+    ]
+   ]
+  ],
+  [
+   "typographie",
+   "Typographie",
+   "Typography",
+   [
+    [
+     "Titre serif",
+     "Serif title",
+     "Instrument Serif pour les titres de fenêtre."
+    ],
+    [
+     "Titre en deux tons",
+     "Two-tone title",
+     "Partie forte puis partie atténuée."
+    ],
+    [
+     "Italique d'emphase",
+     "Emphasis italic",
+     "Un mot en italique serif dans un titre."
+    ],
+    [
+     "Chiffres tabulaires",
+     "Tabular figures",
+     "Colonnes de nombres alignées."
+    ],
+    [
+     "Mono pour le code",
+     "Mono for code",
+     "JetBrains Mono pour chemins et identifiants."
+    ],
+    [
+     "Petites capitales",
+     "Small caps",
+     "Libellés de section espacés."
+    ],
+    [
+     "Grand titre éditorial",
+     "Editorial headline",
+     "Titre de 56 px et plus pour l'accueil."
+    ],
+    [
+     "Texte en dégradé",
+     "Gradient text",
+     "Dégradé sur un mot clé, avec parcimonie."
+    ]
+   ]
+  ],
+  [
+   "mouvement",
+   "Mouvement",
+   "Motion",
+   [
+    [
+     "Ressort",
+     "Spring",
+     "Courbe cubic-bezier(.34,1.56,.64,1) partout."
+    ],
+    [
+     "Rebond à l'entrée",
+     "Bounce in",
+     "Les éléments arrivent avec un léger dépassement."
+    ],
+    [
+     "Ondulation au clic",
+     "Click ripple",
+     "Une onde part du bouton validé."
+    ],
+    [
+     "Secousse d'erreur",
+     "Error shake",
+     "Le champ ou le bouton refusé tremble."
+    ],
+    [
+     "Fondu enchaîné",
+     "Crossfade",
+     "Passage doux entre deux vues."
+    ],
+    [
+     "Glissement de panneau",
+     "Panel slide",
+     "Les tiroirs glissent depuis leur bord."
+    ],
+    [
+     "Morph de forme",
+     "Shape morph",
+     "Un bouton devient fenêtre en s'agrandissant."
+    ],
+    [
+     "Moins de mouvement",
+     "Reduced motion",
+     "Tout s'arrête si le système le demande."
+    ]
+   ]
+  ],
+  [
+   "micro",
+   "Micro-interactions",
+   "Micro-interactions",
+   [
+    [
+     "Boutons vivants",
+     "Live buttons",
+     "4 sortes en 7 états, avec appui, chargement et succès."
+    ],
+    [
+     "Coche qui surgit",
+     "Popping check",
+     "La coche apparaît avec un pop."
+    ],
+    [
+     "Chargement en anneau",
+     "Ring loader",
+     "Anneau de 14 px qui tourne dans le bouton."
+    ],
+    [
+     "Interrupteur à ressort",
+     "Spring switch",
+     "La pastille rebondit en changeant d'état."
+    ],
+    [
+     "Compteur animé",
+     "Animated counter",
+     "Les nombres défilent jusqu'à leur valeur."
+    ],
+    [
+     "Copie confirmée",
+     "Copy confirmed",
+     "L'icône devient une coche deux secondes."
+    ],
+    [
+     "Glisser aimanté",
+     "Magnetic drag",
+     "Le bloc s'aimante aux zones valides."
+    ],
+    [
+     "Lancer qui rebondit",
+     "Bouncing launch",
+     "La tuile de lancement saute au survol."
+    ]
+   ]
+  ],
+  [
+   "etats",
+   "États",
+   "States",
+   [
+    [
+     "Squelette scintillant",
+     "Shimmer skeleton",
+     "Blocs gris animés pendant le chargement."
+    ],
+    [
+     "État vide illustré",
+     "Illustrated empty state",
+     "Icône, phrase et action pour commencer."
+    ],
+    [
+     "Erreur avec réessayer",
+     "Error with retry",
+     "Message clair et bouton de reprise."
+    ],
+    [
+     "Toast",
+     "Toast",
+     "Message bref en bas, qui se ferme seul."
+    ],
+    [
+     "Bannière hors ligne",
+     "Offline banner",
+     "Bandeau tant que la connexion manque."
+    ],
+    [
+     "Succès célébré",
+     "Celebrated success",
+     "Petite animation à la fin d'un parcours."
+    ],
+    [
+     "Progression en anneau",
+     "Ring progress",
+     "Anneau conique avec le compte."
+    ],
+    [
+     "Badge de nouveauté",
+     "New badge",
+     "Pastille sur ce qui vient d'arriver."
+    ]
+   ]
+  ],
+  [
+   "icones",
+   "Icônes et images",
+   "Icons and images",
+   [
+    [
+     "Icônes au trait",
+     "Stroke icons",
+     "Trait de 1,7, coins ronds."
+    ],
+    [
+     "Icônes duotones",
+     "Duotone icons",
+     "Deux opacités de la même couleur."
+    ],
+    [
+     "Mascotte",
+     "Mascot",
+     "Un personnage pour les attentes."
+    ],
+    [
+     "Avatars en dégradé",
+     "Gradient avatars",
+     "Initiales sur un dégradé."
+    ],
+    [
+     "Images arrondies",
+     "Rounded images",
+     "Rayon de 12 px et bord fin."
+    ],
+    [
+     "Vignettes schématiques",
+     "Schematic thumbnails",
+     "Schémas d'agencement en SVG."
+    ],
+    [
+     "Logos de fournisseurs",
+     "Provider logos",
+     "Pastilles de marque pour les IA."
+    ],
+    [
+     "Cadre d'appareil",
+     "Device frame",
+     "Aperçu dans un téléphone ou un navigateur."
+    ]
+   ]
+  ],
+  [
+   "accessibilite",
+   "Accessibilité visuelle",
+   "Visual accessibility",
+   [
+    [
+     "Anneau de focus",
+     "Focus ring",
+     "Contour de 2 px décalé de 3 px."
+    ],
+    [
+     "Cibles de 44 px",
+     "44 px targets",
+     "Taille minimale des zones cliquables."
+    ],
+    [
+     "Contraste AA",
+     "AA contrast",
+     "4,5:1 pour le texte, 3:1 pour le reste."
+    ],
+    [
+     "Texte agrandissable",
+     "Scalable text",
+     "La page tient à 200 %."
+    ],
+    [
+     "Pas que la couleur",
+     "Not color alone",
+     "Une icône ou un mot en plus de la couleur."
+    ],
+    [
+     "Mode daltonien",
+     "Colorblind mode",
+     "Palette d'états lisible pour tous."
+    ]
+   ]
   ]
+ ]
 }
