@@ -1,0 +1,660 @@
+/// Le mode Design : à gauche les pages et les calques de la page (et la carte Kassina), au centre le canevas (un
+/// format à la fois : Bureau, Tablette ou Mobile ; Bureau et Mobile côte à côte en option), sa barre avec les boutons
+/// UX et UI qui ouvrent tout ce que la Bibliothèque permet d'ajouter, et ce que l'élément est branché ; à droite
+/// l'inspecteur du calque choisi (Style, Données, Spec, Accès), les lois UX à revoir, les changements récents et
+/// l'assistant de design. La page montrée est Commandes de boutique-demo.
+include std.dom;
+include "design.moss" as d;
+include gen.strings as t;
+import gen.model.{open, Bibliotheque};
+import catalogue.{Skill};
+import skills.{visibles, famillesDe, nomSkill, nomFamille, appliquesDe, estApplique, skillDe};
+import bibliotheque.{appliquesPage, basculerSkill, montrerCote};
+
+store {
+    /// Le format du canevas : "bureau", "tablette" ou "mobile".
+    format: String = "bureau"
+    /// Bureau et Mobile côte à côte (l'option ; par défaut un seul format).
+    duo: Bool = false
+    /// Le menu ouvert sous la barre : "ux", "ui" ou "" (aucun).
+    menu: String = ""
+    /// Le menu vient de s'ouvrir : ses lignes entrent (450 ms), puis restent posées quand on coche.
+    menuEntre: Bool = false
+    /// La recherche du menu.
+    cherche: String = ""
+    /// La page ouverte et le calque choisi.
+    page: String = "commandes"
+    calque: String = "bouton-exporter"
+    /// La commande montrée dans le détail.
+    ligne: Int = 0
+    /// L'onglet de l'inspecteur : "style", "donnees", "spec", "acces".
+    onglet: String = "style"
+    /// La proposition de l'assistant : "ouverte", "validee", "rejetee".
+    proposition: String = "ouverte"
+    /// Ce qu'on écrit à l'assistant, et ce qu'on lui a écrit.
+    message: String = ""
+    envoyes: List<String> = []
+    /// Le canevas rejoue son entrée quand le format change.
+    tour: Int = 0
+    /// Les entrées jouent 450 ms à l'arrivée dans le Design ; ensuite choisir un calque ou une commande ne rejoue rien.
+    entre: Bool = true
+    /// Le libellé du bouton Exporter (l'inspecteur le change, l'aperçu le suit).
+    libelle: String = "Exporter"
+}
+
+/// Ce qu'un champ de saisie contient.
+fun champ(id: String): String {
+    Element? el = document.getElementById(id);
+    if (el == null) {
+        return "";
+    }
+    Element c = el;
+    return c.value;
+}
+
+/// L'arrivée dans le Design : les listes et l'aperçu entrent, puis restent posés.
+export fun entrerDesign() {
+    setEntre(true);
+    setTimeout(fun() { setEntre(false); }, 450);
+}
+
+fun dt(cle: String): String {
+    return t.text("design." + cle);
+}
+
+// ---- Icônes au trait. ----
+
+fun trace(chemin: String): Node {
+    return <svg class={d.ico} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin}/></svg>;
+}
+
+fun icone(nom: String): Node {
+    if (nom == "bureau") { return trace("M3 5h18v11H3z M8 20h8 M12 16v4"); }
+    if (nom == "tablette") { return trace("M6 3h12v18H6z M11 18h2"); }
+    if (nom == "mobile") { return trace("M8 3h8v18H8z M11 18h2"); }
+    if (nom == "duo") { return trace("M2 6h13v10H2z M18 8h4v12h-4z"); }
+    if (nom == "plus") { return trace("M12 5v14 M5 12h14"); }
+    if (nom == "chevron") { return trace("M6 9l6 6 6-6"); }
+    if (nom == "droite") { return trace("M9 6l6 6-6 6"); }
+    if (nom == "maison") { return trace("M4 11l8-7 8 7v9H4z M10 20v-5h4v5"); }
+    if (nom == "liste") { return trace("M5 4h14v16H5z M8 9h8 M8 13h8 M8 17h5"); }
+    if (nom == "etiquette") { return trace("M3 12V4h8l10 10-8 8z M7.5 8h.01"); }
+    if (nom == "panier") { return trace("M3 4h2l2.5 11h11L21 7H6 M9 20h.01 M18 20h.01"); }
+    if (nom == "clients") { return trace("M9 11a4 4 0 1 0 0-8a4 4 0 1 0 0 8z M2 21c0-4 3-6 7-6s7 2 7 6 M17 11a3 3 0 1 0 0-6 M22 21c0-3-2-5-5-5"); }
+    if (nom == "barre") { return trace("M3 5h18v14H3z M3 10h18"); }
+    if (nom == "grille") { return trace("M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z"); }
+    if (nom == "lignes") { return trace("M4 6h16 M4 12h16 M4 18h16"); }
+    if (nom == "telecharger") { return trace("M12 4v11 M7 10l5 5 5-5 M4 20h16"); }
+    if (nom == "tableau") { return trace("M3 5h18v14H3z M3 10h18 M9 10v9"); }
+    if (nom == "fichier") { return trace("M6 3h9l4 4v14H6z M14 3v5h5"); }
+    if (nom == "loupe") { return trace("M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-4-4"); }
+    if (nom == "calendrier") { return trace("M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4"); }
+    if (nom == "coche") { return trace("M5 12.5l4.5 4.5L19 7"); }
+    if (nom == "colis") { return trace("M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10"); }
+    if (nom == "camion") { return trace("M2 6h12v10H2z M14 10h4l3 3v3h-7 M6 19a2 2 0 1 0 0-4a2 2 0 1 0 0 4z M17 19a2 2 0 1 0 0-4a2 2 0 1 0 0 4z"); }
+    if (nom == "palette") { return trace("M12 3a9 9 0 1 0 0 18c1.5 0 2-1 2-2s-1-1.5-1-2.5 1-1.5 2-1.5h2a4 4 0 0 0 4-4c0-4.4-4-8-9-8z M7.5 11h.01 M10 7h.01 M15 7h.01"); }
+    if (nom == "base") { return trace("M5 6c0-1.7 3-3 7-3s7 1.3 7 3-3 3-7 3-7-1.3-7-3z M5 6v12c0 1.7 3 3 7 3s7-1.3 7-3V6"); }
+    if (nom == "cadenas") { return trace("M6 11h12v10H6z M8 11V8a4 4 0 0 1 8 0v3"); }
+    if (nom == "alerte") { return trace("M12 4l9 16H3z M12 10v4 M12 17h.01"); }
+    if (nom == "texte") { return trace("M5 6h14 M12 6v13"); }
+    if (nom == "lien") { return trace("M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1 M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"); }
+    if (nom == "calques") { return trace("M12 3l9 5-9 5-9-5z M3 13l9 5 9-5"); }
+    if (nom == "baguette") { return trace("M4 20L16 8 M14 4l1 2 2 1-2 1-1 2-1-2-2-1 2-1z M19 11l.5 1 1 .5-1 .5-.5 1-.5-1-1-.5 1-.5z"); }
+    if (nom == "fleche") { return trace("M12 19V5 M6 11l6-6 6 6"); }
+    if (nom == "eclair") { return trace("M13 3L5 14h6l-1 7 8-11h-6z"); }
+    if (nom == "route") { return trace("M4 5h16v5H4z M4 14h16v5H4z"); }
+    if (nom == "livre") { return trace("M4 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4z M20 4h-5a3 3 0 0 0-3 3"); }
+    if (nom == "fermer") { return trace("M6 6l12 12 M18 6L6 18"); }
+    if (nom == "lance") { return trace("M7 5l12 7-12 7z"); }
+    return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z");
+}
+
+fun delai(rang: Int): Map<String, String> {
+    Map<String, String> m = {"animation-delay": str(rang * 30) + "ms"};
+    return m;
+}
+
+// ---- Les données de la page Commandes (boutique-demo). ----
+
+record Commande { client: String, statut: String, total: String, date: String, numero: String, etape: Int }
+
+fun commandes(): List<Commande> {
+    List<Commande> v = [
+        Commande(client: "Léa Martin", statut: "payee", total: "84,00 €", date: "9 déc.", numero: "18482", etape: 1),
+        Commande(client: "Hugo Dubois", statut: "expedier", total: "129,50 €", date: "9 déc.", numero: "18481", etape: 2),
+        Commande(client: "Inès Laurent", statut: "payee", total: "42,90 €", date: "8 déc.", numero: "18479", etape: 1),
+        Commande(client: "Tom Girard", statut: "retour", total: "65,00 €", date: "8 déc.", numero: "18476", etape: 3),
+        Commande(client: "Sarah Petit", statut: "expedier", total: "210,00 €", date: "7 déc.", numero: "18471", etape: 2)
+    ];
+    return v;
+}
+
+fun statut(s: String): Node {
+    if (s == "payee") { return <span class={d.status(ok: true)}>{dt("paid")}</span>; }
+    if (s == "retour") { return <span class={d.status(bad: true)}>{dt("returned")}</span>; }
+    return <span class={d.status}>{dt("toShip")}</span>;
+}
+
+// ---- Le panneau de gauche : pages, calques, Kassina. ----
+
+fun lignePage(id: String, nom: String, chemin: String, ico: String, rang: Int): Node {
+    Bool la = page() == id;
+    return <button type="button" class={d.navRow(sel: la, enter: entre())} style={delai(rang)} id={"page-" + id}
+        onClick={fun(e: Event) { setPage(id); }}>
+        <span class={d.navIcon}>{icone(ico)}</span>
+        <span class={d.navName}>{nom}</span>
+        <span class={d.navPath}>{chemin}</span>
+    </button>;
+}
+
+fun ligneCalque(id: String, nom: String, ico: String, profondeur: Int, rang: Int): Node {
+    Bool la = calque() == id;
+    Map<String, String> place = {"padding-left": str(10 + profondeur * 18) + "px", "animation-delay": str(rang * 30) + "ms"};
+    return <button type="button" class={d.navRow(sel: la, enter: entre())} style={place} id={"calque-" + id}
+        onClick={fun(e: Event) { setCalque(id); }}>
+        <span class={d.navIcon}>{icone(ico)}</span>
+        <span class={d.navName}>{nom}</span>
+    </button>;
+}
+
+fun titre(texte: String, droite: Node): Node {
+    return <div class={d.sideHead}>
+        <span class={d.sideLabel}>{texte}</span>
+        {droite}
+    </div>;
+}
+
+fun jauge(nom: String, fait: Int, tout: Int): Node {
+    Map<String, String> largeur = {"width": str(fait * 100 / tout) + "%"};
+    return <div class={d.meter}>
+        <div class={d.meterHead}><span>{nom}</span><span class={d.mono}>{str(fait) + " / " + str(tout)}</span></div>
+        <div class={d.track}><span class={d.fill} style={largeur}></span></div>
+    </div>;
+}
+
+/// Le panneau de gauche du Design.
+export fun coteDesign(lancer: fun(): Void): Node {
+    return <div class={d.side}>
+        {titre(dt("pages"), <button type="button" class={d.iconBtn} aria-label={dt("addPage")}>{icone("plus")}</button>)}
+        <div class={d.navList}>
+            {lignePage("catalogue", dt("pageCatalogue"), "/", "maison", 0)}
+            {lignePage("commandes", dt("pageOrders"), "/orders", "liste", 1)}
+            {lignePage("fiche", dt("pageProduct"), "/p/:id", "etiquette", 2)}
+            {lignePage("panier", dt("pageCart"), "/cart", "panier", 3)}
+            {lignePage("clients", dt("pageClients"), "/clients", "clients", 4)}
+        </div>
+        <span class={d.rule}></span>
+        {titre(dt("layers"), <span class={d.tagAcc}>{dt("tView")}</span>)}
+        <div class={d.navList}>
+            {ligneCalque("barre", dt("layerBar"), "barre", 0, 5)}
+            {ligneCalque("indicateurs", dt("layerKpis"), "grille", 1, 6)}
+            {ligneCalque("tige", dt("layerStem"), "lignes", 0, 7)}
+            {ligneCalque("bouton-exporter", dt("layerExport"), "telecharger", 1, 8)}
+            {ligneCalque("tableau", dt("layerTable"), "tableau", 1, 9)}
+            {ligneCalque("detail", dt("layerDetail"), "fichier", 0, 10)}
+        </div>
+        <div class={d.grow}></div>
+        <div class={d.kassina}>
+            <div class={d.kassinaHead}>
+                <span class={d.navIcon}>{icone("livre")}</span>
+                <b class={d.kassinaName}>Kassina</b>
+                <span class={d.tagAcc}>{dt("oneProposal")}</span>
+            </div>
+            {jauge(dt("specElements"), 64, 125)}
+            {jauge(dt("tasksDone"), 21, 60)}
+            <button type="button" class={d.launch} id="lancer-tache" onClick={fun(e: Event) { lancer(); }}>
+                <span class={d.launchDot}></span>{dt("launch") + " t-export-csv"}
+            </button>
+        </div>
+    </div>;
+}
+
+// ---- La barre du canevas : formats, UX et UI, ajouter. ----
+
+fun formatBtn(id: String, nom: String): Node {
+    Bool la = format() == id && !duo();
+    return <button type="button" class={d.seg(sel: la)} id={"format-" + id} aria-pressed={if (la) "true" else "false"}
+        onClick={fun(e: Event) { setDuo(false); setFormat(id); setTour(tour() + 1); }}>
+        {icone(id)}<span>{nom}</span>
+    </button>;
+}
+
+fun basculerMenu(c: String) {
+    setCherche("");
+    setMenu(if (menu() == c) "" else c);
+    setMenuEntre(true);
+    setTimeout(fun() { setMenuEntre(false); }, 450);
+}
+
+fun nomDe(id: String): String {
+    Skill? s = skillDe(id);
+    if (s == null) {
+        return id;
+    }
+    Skill k = s;
+    return nomSkill(k, t.locale());
+}
+
+/// Les pastilles de ce qui est appliqué d'un côté : la première (le bouton du côté en donne le compte, son menu les montre toutes).
+fun pastilles(c: String): List<Node> {
+    List<String> ids = appliquesDe(c, appliquesPage());
+    List<Node> out = [];
+    Int i = 0;
+    for (id in ids) {
+        if (i < 1) {
+            out.add(<button type="button" class={d.applied} title={dt("remove") + " " + nomDe(id)}
+                onClick={fun(e: Event) { basculerSkill(id); }}>
+                {icone(if (c == "ux") "tableau" else "baguette")}<span>{nomDe(id)}</span>
+            </button>);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fun boutonCote(c: String): Node {
+    Bool ouvert = menu() == c;
+    Int n = appliquesDe(c, appliquesPage()).length;
+    return <button type="button" class={d.sideBtn(sel: ouvert)} id={"menu-" + c} aria-expanded={if (ouvert) "true" else "false"}
+        onClick={fun(e: Event) { basculerMenu(c); }}>
+        <b>{if (c == "ux") "UX" else "UI"}</b>
+        <span class={d.count}>{str(n)}</span>
+        <span class={d.chev(sel: ouvert)}>{icone("chevron")}</span>
+    </button>;
+}
+
+fun itemMenu(s: Skill, rang: Int): Node {
+    Bool pris = estApplique(appliquesPage(), s.id);
+    return <button type="button" class={d.item(sel: pris, enter: menuEntre())} style={delai(if (rang < 12) rang else 12)} id={"skill-" + s.id}
+        onClick={fun(e: Event) { basculerSkill(s.id); }}>
+        <span class={d.itemCheck(sel: pris)}>{if (pris) icone("coche") else icone("plus")}</span>
+        <span class={d.itemText}>
+            <span class={d.itemName}>{nomSkill(s, t.locale())}</span>
+            <span class={d.itemSay}>{s.dit}</span>
+        </span>
+    </button>;
+}
+
+fun groupes(c: String): List<Node> {
+    List<Node> out = [];
+    Int rang = 0;
+    for (f in famillesDe(c)) {
+        List<Skill> dans = visibles(c, f.id, cherche(), appliquesPage());
+        if (dans.length == 0) {
+            continue;
+        }
+        out.add(<p class={d.group}>{nomFamille(f, t.locale()) + " · " + str(dans.length)}</p>);
+        for (s in dans) {
+            out.add(itemMenu(s, rang));
+            rang = rang + 1;
+        }
+    }
+    if (out.length == 0) {
+        out.add(<p class={d.nothing}>{dt("nothing")}</p>);
+    }
+    return out;
+}
+
+fun menuSkills(): Node {
+    String c = menu();
+    if (c == "") {
+        return <span></span>;
+    }
+    return <div class={d.menu} id="menu-skills" role="dialog" aria-label={if (c == "ux") dt("uxTitle") else dt("uiTitle")}>
+        <div class={d.menuHead}>
+            <div class={d.menuTitle}>
+                <b>{if (c == "ux") dt("uxTitle") else dt("uiTitle")}</b>
+                <span class={d.itemSay}>{if (c == "ux") dt("uxHint") else dt("uiHint")}</span>
+            </div>
+            <button type="button" class={d.iconBtn} aria-label={t.libClose()} onClick={fun(e: Event) { setMenu(""); }}>{icone("fermer")}</button>
+        </div>
+        <label class={d.search}>
+            {icone("loupe")}
+            <input class={d.searchInput} id="menu-q" type="search" value={cherche()} placeholder={dt("searchSkills")}
+                onInput={fun(e: Event) { setCherche(champ("menu-q")); }}/>
+        </label>
+        <div class={d.menuList}>{groupes(c)}</div>
+        <button type="button" class={d.menuFoot} onClick={fun(e: Event) { setMenu(""); montrerCote(c); open(Bibliotheque()); }}>
+            {icone("livre")}{dt("openLibrary")}{icone("droite")}
+        </button>
+    </div>;
+}
+
+fun barre(): Node {
+    return <div class={d.bar}>
+        <div class={d.segs} role="group" aria-label={dt("formats")}>
+            {formatBtn("bureau", dt("desktop"))}
+            {formatBtn("tablette", dt("tablet"))}
+            {formatBtn("mobile", dt("mobile"))}
+            <button type="button" class={d.seg(sel: duo())} id="format-duo" title={dt("duoHint")} aria-pressed={if (duo()) "true" else "false"}
+                onClick={fun(e: Event) { setDuo(!duo()); setTour(tour() + 1); }}>{icone("duo")}</button>
+        </div>
+        <div class={d.grow}></div>
+        <div class={d.skillsBar}>
+            {boutonCote("ux")}
+            {pastilles("ux")}
+            <span class={d.sep}></span>
+            {boutonCote("ui")}
+        </div>
+        <button type="button" class={d.add} id="ajouter" onClick={fun(e: Event) { open(Bibliotheque()); }}>{icone("plus")}{dt("add")}</button>
+        {menuSkills()}
+    </div>;
+}
+
+// ---- L'aperçu de la page Commandes. ----
+
+fun kpi(nom: String, valeur: String, rang: Int): Node {
+    return <div class={d.kpi(enter: entre())} style={delai(rang)}><span class={d.kpiName}>{nom}</span><b class={d.kpiValue}>{valeur}</b></div>;
+}
+
+fun boutonExporter(): Node {
+    Bool la = calque() == "bouton-exporter";
+    return <div class={d.exportWrap}>
+        {if (la) <span class={d.specTag}>e-export-button</span> else <span></span>}
+        <button type="button" class={d.exportBtn(sel: la)} id="apercu-exporter" onClick={fun(e: Event) { setCalque("bouton-exporter"); }}>
+            {icone("telecharger")}{libelle()}
+        </button>
+        {if (la) <span class={d.fitts}>{"30 px · Fitts"}</span> else <span></span>}
+    </div>;
+}
+
+fun ligneTableau(c: Commande, i: Int): Node {
+    Bool la = ligne() == i;
+    return <button type="button" class={d.tr(sel: la, enter: entre())} style={delai(i + 4)} onClick={fun(e: Event) { setLigne(i); setCalque("tableau"); }}>
+        <span class={d.tdName}>{c.client}</span>
+        <span class={d.tdStatus}>{statut(c.statut)}</span>
+        <span class={d.tdTotal}>{c.total}</span>
+    </button>;
+}
+
+fun etape(nom: String, ico: String, faite: Bool): Node {
+    return <div class={d.step(done: faite)}>{icone(ico)}<span>{nom}</span></div>;
+}
+
+fun detail(): Node {
+    Commande c = commandes()[ligne()];
+    return <div class={d.detail} id="apercu-detail">
+        <b class={d.detailName}>{c.client}</b>
+        <span class={d.mono}>{dt("order") + " " + c.numero}</span>
+        <div class={d.steps}>
+            {etape(dt("paid") + " · " + c.date + " 10:14", "coche", true)}
+            {etape(dt("preparing"), "colis", c.etape >= 2)}
+            {etape(dt("shipping"), "camion", c.etape >= 3)}
+        </div>
+        <div class={d.lines}>
+            <div class={d.lineRow}><span>{dt("mug")}</span><span>48,00 €</span></div>
+            <div class={d.lineRow}><span>{dt("teapot")}</span><span>36,00 €</span></div>
+            <div class={d.lineRow(total: true)}><span>Total</span><span>{c.total}</span></div>
+        </div>
+        <button type="button" class={d.prepare}>{icone("colis")}{dt("prepare")}</button>
+    </div>;
+}
+
+fun pageBureau(): Node {
+    List<Node> rangs = [];
+    Int i = 0;
+    for (c in commandes()) {
+        rangs.add(ligneTableau(c, i));
+        i = i + 1;
+    }
+    return <div class={d.page}>
+        <div class={d.pageHead}>
+            <b class={d.pageTitle}>{dt("pageOrders")}</b>
+            <span class={d.week}>{icone("calendrier")}{dt("thisWeek")}</span>
+        </div>
+        <div class={d.kpis}>
+            {kpi(dt("kpiNew"), "38", 0)}
+            {kpi(dt("kpiToShip"), "12", 1)}
+            {kpi(dt("kpiReturns"), "3", 2)}
+            {kpi(dt("kpiRevenue"), "2 940 €", 3)}
+        </div>
+        <div class={d.split}>
+            <div class={d.listCol}>
+                <div class={d.tools}>
+                    <span class={d.fakeSearch}>{icone("loupe")}{dt("search")}</span>
+                    {boutonExporter()}
+                </div>
+                <div class={d.th}><span class={d.tdName}>{dt("client")}</span><span class={d.tdStatus}>{dt("status")}</span><span class={d.tdTotal}>Total</span></div>
+                {rangs}
+            </div>
+            {detail()}
+        </div>
+    </div>;
+}
+
+fun carteMobile(c: Commande, i: Int): Node {
+    Bool la = ligne() == i;
+    return <button type="button" class={d.mCard(sel: la, enter: entre())} style={delai(i + 2)} onClick={fun(e: Event) { setLigne(i); setCalque("tableau"); }}>
+        <span class={d.mCardTop}><b>{c.client}</b><span>{c.total}</span></span>
+        <span class={d.mCardTop}><span class={d.itemSay}>{c.date}</span>{statut(c.statut)}</span>
+    </button>;
+}
+
+fun pageMobile(): Node {
+    List<Node> cartes = [];
+    Int i = 0;
+    for (c in commandes()) {
+        if (i < 4) {
+            cartes.add(carteMobile(c, i));
+        }
+        i = i + 1;
+    }
+    return <div class={d.phoneScreen}>
+        <span class={d.notch}></span>
+        <b class={d.mTitle}>{dt("pageOrders")}</b>
+        <div class={d.mKpis}>{kpi(dt("kpiNew"), "38", 0)}{kpi(dt("kpiToShip"), "12", 1)}</div>
+        {cartes}
+        <div class={d.grow}></div>
+        <button type="button" class={d.mExport} onClick={fun(e: Event) { setCalque("bouton-exporter"); }}>{icone("telecharger")}{libelle()}</button>
+    </div>;
+}
+
+fun navigateur(large: Bool): Node {
+    return <div class={d.browser(narrow: !large)} id="apercu-bureau">
+        <div class={d.chrome}>
+            <span class={d.dot(red: true)}></span><span class={d.dot(amber: true)}></span><span class={d.dot}></span>
+            <span class={d.url}>boutique.demo/orders</span>
+        </div>
+        {pageBureau()}
+    </div>;
+}
+
+fun telephone(proposition: Bool): Node {
+    return <div class={d.phoneCol} id="apercu-mobile">
+        {if (proposition) <span class={d.proposal}>{icone("baguette")}{dt("proposalUnder")}</span> else <span></span>}
+        <div class={d.phone}>{pageMobile()}</div>
+        <p class={d.caption}>{dt("mobileCaption")}</p>
+    </div>;
+}
+
+fun apercu(): Node {
+    // Deux noms d'animation en alternance : changer de format rejoue l'entrée du canevas.
+    Bool pair = tour() % 2 == 0;
+    if (duo()) {
+        return <div class={d.stage(alt: pair)}>{navigateur(false)}{telephone(true)}</div>;
+    }
+    if (format() == "mobile") {
+        return <div class={d.stage(alt: pair)}>{telephone(true)}</div>;
+    }
+    if (format() == "tablette") {
+        return <div class={d.stage(alt: pair)}>{navigateur(false)}</div>;
+    }
+    return <div class={d.stage(alt: pair)}>{navigateur(true)}</div>;
+}
+
+fun maillon(ico: String, texte: String, accent: Bool): Node {
+    return <span class={d.link(acc: accent)}>{icone(ico)}{texte}</span>;
+}
+
+/// Le canevas du Design : la barre, l'aperçu, et ce que l'élément choisi est branché.
+export fun designCanvas(versCablage: fun(): Void): Node {
+    return <div class={d.canvas} id="design">
+        {barre()}
+        <div class={d.board} onClick={fun(e: Event) { if (menu() != "") { setMenu(""); } }}>{apercu()}</div>
+        <div class={d.wired}>
+            <span class={d.sideLabel}>{dt("wiredTo")}</span>
+            <div class={d.chain}>
+                {maillon("eclair", dt("onClick"), false)}{icone("droite")}
+                {maillon("route", "export-commandes", true)}{icone("droite")}
+                {maillon("route", "GET /api/orders.csv", false)}{icone("droite")}
+                {maillon("base", "orders", false)}
+            </div>
+            <button type="button" class={d.seeWiring} onClick={fun(e: Event) { versCablage(); }}>{dt("seeWiring")}{icone("droite")}</button>
+        </div>
+    </div>;
+}
+
+// ---- L'inspecteur du Design. ----
+
+fun onglet(id: String, nom: String, ico: String): Node {
+    Bool la = onglet() == id;
+    return <button type="button" class={d.tab(sel: la)} id={"onglet-" + id} onClick={fun(e: Event) { setOnglet(id); }}>
+        {icone(ico)}<span>{nom}</span>
+    </button>;
+}
+
+fun propriete(nom: String, valeur: Node): Node {
+    return <div class={d.prop}><span class={d.propName}>{nom}</span>{valeur}</div>;
+}
+
+fun changement(ico: String, texte: String, quand: String, rang: Int): Node {
+    return <div class={d.change(enter: entre())} style={delai(rang)}>{icone(ico)}<span class={d.changeText}>{texte}</span><span class={d.mono}>{quand}</span></div>;
+}
+
+fun nomCalque(id: String): String {
+    if (id == "barre") { return dt("layerBar"); }
+    if (id == "indicateurs") { return dt("layerKpis"); }
+    if (id == "tige") { return dt("layerStem"); }
+    if (id == "tableau") { return dt("layerTable"); }
+    if (id == "detail") { return dt("layerDetail"); }
+    return dt("exportButton");
+}
+
+fun styleCalque(): Node {
+    if (calque() != "bouton-exporter") {
+        return <div class={d.props}>
+            {propriete(dt("variant"), <span class={d.propValue}>{dt("default")}</span>)}
+            {propriete(dt("gap"), <span class={d.propMono}>16 px</span>)}
+            {propriete(dt("specElement"), <span class={d.propMono}>e-liste-commandes</span>)}
+        </div>;
+    }
+    return <div class={d.props}>
+        {propriete(dt("variant"), <span class={d.propValue}>{dt("darkPrimary")}{icone("chevron")}</span>)}
+        {propriete(dt("label"), <input class={d.propInput} id="prop-libelle" value={libelle()} aria-label={dt("label")}
+            onInput={fun(e: Event) { setLibelle(champ("prop-libelle")); }}/>)}
+        {propriete(dt("height"), <span class={d.propMono}>30 px</span>)}
+        {propriete(dt("specElement"), <span class={d.propMono}>e-export-button</span>)}
+    </div>;
+}
+
+fun ongletCourant(): Node {
+    String o = onglet();
+    if (o == "donnees") {
+        return <div class={d.props}>
+            {propriete(dt("source"), <span class={d.propMono}>GET /api/orders.csv</span>)}
+            {propriete(dt("fields"), <span class={d.propMono}>id, client, total</span>)}
+            {propriete(dt("filter"), <span class={d.propMono}>filtre</span>)}
+        </div>;
+    }
+    if (o == "spec") {
+        return <div class={d.props}>
+            <p class={d.para}>{t.specExportText()}</p>
+            <p class={d.para}><b>{t.inspectorCriterion() + " · "}</b>{t.specExportCriterion()}</p>
+        </div>;
+    }
+    if (o == "acces") {
+        return <div class={d.props}>
+            {propriete(dt("role"), <span class={d.propMono}>button</span>)}
+            {propriete(dt("name"), <span class={d.propValue}>{libelle()}</span>)}
+            {propriete(dt("contrast"), <span class={d.propMono}>7,8 : 1 · AAA</span>)}
+            {propriete(dt("target"), <span class={d.propWarn}>30 × 30 px</span>)}
+        </div>;
+    }
+    return styleCalque();
+}
+
+fun envoyer() {
+    String m = message().trim();
+    if (m == "") {
+        return;
+    }
+    List<String> v = [];
+    for (x in envoyes()) {
+        v.add(x);
+    }
+    v.add(m);
+    setEnvoyes(v);
+    setMessage("");
+}
+
+fun messages(): List<Node> {
+    List<Node> out = [<p class={d.bubble}>{dt("assistantAsk")}</p>];
+    for (m in envoyes()) {
+        out.add(<p class={d.bubble(me: true)}>{m}</p>);
+    }
+    return out;
+}
+
+fun blocProposition(): Node {
+    String p = proposition();
+    if (p == "validee") {
+        return <div class={d.done}>{icone("coche")}{dt("proposalApplied")}</div>;
+    }
+    if (p == "rejetee") {
+        return <div class={d.done(muted: true)}>{dt("proposalRejected")}</div>;
+    }
+    return <div class={d.proposalCard}>
+        <b class={d.propTitle}>{icone("baguette")}{dt("proposalTitle")}</b>
+        <span class={d.propLine}>{icone("plus")}{dt("proposal1")}</span>
+        <span class={d.propLine}>{icone("eclair")}{dt("proposal2")}</span>
+        <span class={d.propLine}>{icone("eclair")}{dt("proposal3")}</span>
+        <div class={d.propActions}>
+            <button type="button" class={d.accept} id="valider-proposition" onClick={fun(e: Event) { setProposition("validee"); }}>{icone("coche")}{dt("acceptAll")}</button>
+            <button type="button" class={d.reject} id="rejeter-proposition" onClick={fun(e: Event) { setProposition("rejetee"); }}>{dt("reject")}</button>
+        </div>
+    </div>;
+}
+
+/// L'inspecteur du Design : le calque choisi, ses onglets, les lois UX à revoir, les changements et l'assistant.
+export fun inspecteurDesign(): Node {
+    return <div class={d.inspector} id="inspecteur-design">
+        <div class={d.tabs}>
+            {onglet("style", dt("tabStyle"), "palette")}
+            {onglet("donnees", dt("tabData"), "base")}
+            {onglet("spec", dt("tabSpec"), "fichier")}
+            {onglet("acces", dt("tabAccess"), "cadenas")}
+        </div>
+        <div class={d.compHead}>
+            <span class={d.compIcon}>{icone(if (calque() == "bouton-exporter") "telecharger" else "calques")}</span>
+            <div class={d.compTitle}>
+                <b>{nomCalque(calque())}</b>
+                <span class={d.itemSay}>{if (calque() == "bouton-exporter") dt("componentStem") else dt("layerOfPage")}</span>
+            </div>
+        </div>
+        <span class={d.stripe} aria-hidden="true"></span>
+        {ongletCourant()}
+        {if (calque() == "bouton-exporter") <div class={d.laws}>
+            <b class={d.lawsTitle}>{icone("alerte")}{dt("lawsTitle")}</b>
+            <span>{dt("lawFitts")}</span>
+            <span>{dt("lawDoherty")}</span>
+        </div> else <span></span>}
+        <p class={d.sideLabel}>{dt("recent")}</p>
+        <div class={d.changes}>
+            {changement("texte", dt("change1"), "2 min", 0)}
+            {changement("lien", dt("change2"), "9 min", 1)}
+            {changement("calques", dt("change3"), "12 min", 2)}
+        </div>
+        <div class={d.assistant}>
+            <div class={d.sideHead}><span class={d.sideLabel}>{dt("assistant")}</span><span class={d.tag}>Claude</span></div>
+            {messages()}
+            {blocProposition()}
+            <div class={d.ask}>
+                <input class={d.askInput} id="assistant-q" value={message()} placeholder={dt("describe")} aria-label={dt("describe")}
+                    onInput={fun(e: Event) { setMessage(champ("assistant-q")); }}
+                    onKeyDown={fun(e: Event) { if (e.key == "Enter") { envoyer(); } }}/>
+                <button type="button" class={d.send} aria-label={dt("send")} onClick={fun(e: Event) { envoyer(); }}>{icone("fleche")}</button>
+            </div>
+        </div>
+    </div>;
+}

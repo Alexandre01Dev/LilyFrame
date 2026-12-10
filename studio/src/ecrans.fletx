@@ -18,6 +18,7 @@ import cablage_essai.{essai};
 import skills.{coteOfPath};
 import bibliotheque.{poserCote, montrerCote};
 import fichiers.{repondre};
+import design.{coteDesign, designCanvas, inspecteurDesign, entrerDesign};
 import panneaux.{CoteCablage, CoteCode, CoteServeur, FicheSelection, fichierOuvert, fichierCourant};
 
 store {
@@ -116,6 +117,7 @@ export fun depuisModule(from: String, message: ModuleMessage): Bool {
 fun brancherModules() {
     brancher("tadpole", tp.TadpoleStudio);
     brancher("lily.editor", tp.CodeView);
+    brancher("lily.design", fun(): Node { return designCanvas(fun() { choisir("cablage"); }); });
     for (m in ["tadpole", "lily.editor"]) {
         modele.listen(m, fun(message: HostMessage) { tp.fromHost(hostMessageName(message), hostArg(message)); });
     }
@@ -295,6 +297,9 @@ fun choisir(id: String) {
         }
         noteSent();
         adresseMode(id);
+        if (id == "design") {
+            entrerDesign();
+        }
         // Le Code ne s'ouvre jamais vide : sans fichier choisi, il montre celui de l'élément en cours.
         if (id == "code" && fichierCourant() == "") {
             setTimeout(fun() { ouvrirFichier("ExportButton.fletx"); }, 0);
@@ -847,6 +852,9 @@ fun cote(): Node {
     if (m == "serveur") {
         return CoteServeur();
     }
+    if (m == "design") {
+        return coteDesign(fun() { choisir("cablage"); });
+    }
     Map<String, String> colonne = {"flex-direction": "column", "gap": "4px"};
     return <div style={colonne}>
         <h2 class={st.sectionLabel}>{t.sideTitle()}</h2>
@@ -928,7 +936,16 @@ fun choixDemo(): List<Node> {
 }
 
 export fun Inspecteur(): Node {
-    return <div class={st.inspector}>
+    return <div class={st.inspector}>{inspecteurDuMode()}</div>;
+}
+
+/// Le Design a son inspecteur (le calque choisi) ; les autres modes la fiche de la sélection.
+fun inspecteurDuMode(): Node {
+    if (modeActif() == "design") {
+        return inspecteurDesign();
+    }
+    Map<String, String> colonne = {"flex-direction": "column", "gap": "14px"};
+    return <div style={colonne}>
         {if (selection() == "") <h2 class={st.panelTitle}>{t.inspectorTitle()}</h2> else <span></span>}
         {if (selection() == "") <span class={st.stripe} aria-hidden="true"></span> else <span></span>}
         {FicheSelection(selection(), fun() { choisir("design"); })}
