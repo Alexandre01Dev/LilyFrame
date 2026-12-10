@@ -86,6 +86,53 @@ impl SharedStyle {
     }
 }
 
+/// The styles of a live page's nodes, one copy each (`Page::rebase`): each node a restyle or a script's change brings
+/// was given a style of its own, 976 bytes, the same as its siblings' (a list of 3,000 rows, 50 MB). Keyed by a quick
+/// hash of the bytes (a page made again in full hashes each of its nodes' styles); the styles no node has any more are
+/// let go as the table grows.
+#[derive(Default)]
+pub struct StyleTable {
+    by_hash: std::collections::HashMap<u64, Vec<SharedStyle>>,
+    count: usize,
+    kept_after_prune: usize,
+}
+
+impl StyleTable {
+    fn quick_hash(style: &Style) -> u64 {
+        let mut h: u64 = 0;
+        for chunk in style.0.chunks_exact(8) {
+            let w = u64::from_le_bytes(chunk.try_into().unwrap());
+            h = (h.rotate_left(5) ^ w).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        }
+        h
+    }
+
+    /// `style` as the table's copy of it (`style` itself, added, when it is new).
+    pub fn intern(&mut self, style: &SharedStyle) -> SharedStyle {
+        let h = Self::quick_hash(style);
+        let list = self.by_hash.entry(h).or_default();
+        if let Some(found) = list.iter().find(|s| std::rc::Rc::ptr_eq(&s.0, &style.0) || *s.0 == *style.0) {
+            return found.clone();
+        }
+        list.push(style.clone());
+        self.count += 1;
+        if self.count > 2 * self.kept_after_prune + 256 {
+            self.prune();
+        }
+        style.clone()
+    }
+
+    /// Lets go of the styles only the table holds.
+    fn prune(&mut self) {
+        self.by_hash.retain(|_, list| {
+            list.retain(|s| std::rc::Rc::strong_count(&s.0) > 1);
+            !list.is_empty()
+        });
+        self.count = self.by_hash.values().map(Vec::len).sum();
+        self.kept_after_prune = self.count;
+    }
+}
+
 impl From<Style> for SharedStyle {
     fn from(style: Style) -> Self {
         SharedStyle(std::rc::Rc::new(style))
