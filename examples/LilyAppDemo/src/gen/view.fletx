@@ -2,7 +2,7 @@
 include std.dom;
 include std.ui;
 include "theme.moss" as ui;
-import lily.app.host.{Views, Layer, Command, installKeys};
+import lily.app.host.{Views, Layer, Command, installKeys, installHistory};
 import gen.model.{appStack, openByName};
 include gen.strings as strings;
 import projets.{estProprietaire};
@@ -124,7 +124,8 @@ export fun Shell(): Node {
     </div>;
 }
 
-/// Listens to the keyboard: Escape, Tab inside the window on top, Ctrl+K for Commandes.
+/// Listens to the keyboard: Escape, Tab inside the window on top, Ctrl+K for Commandes; Back in the browser closes the window on top.
 export fun startApp() {
     installKeys(appStack(), views(), "Commandes", "Ctrl+K");
+    installHistory(appStack());
 }
