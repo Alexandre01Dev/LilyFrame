@@ -178,8 +178,8 @@ fun testAModeWhoseModuleIsPresentShowsItsComponent() {
     List<Diag> diags = [];
     List<PluginInfo> plugins = load("", diags);
     List<String> branched = ["tadpole"];
-    // Tant que Tadpole est un module de données, son mode garde l'état vide, même avec un composant branché.
-    want("data", viewModule(plugins, branched, "cablage"), "");
+    // Un composant branché pour un module de données (l'hôte le lui prête) : son mode le montre.
+    want("data", viewModule(plugins, branched, "cablage"), "tadpole");
     List<PluginInfo> present = withFroglet(plugins, "tadpole");
     want("present", viewModule(present, branched, "cablage"), "tadpole");
     // Un module Froglet sans composant branché, et un mode d'un autre module : l'état vide.

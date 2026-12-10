@@ -1,0 +1,32 @@
+// Les réponses de l'hôte à Tadpole pour les fichiers de la démonstration (src/fichiers.flet).
+import fichiers.{repondre, membre, texteDe, origine};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun testMembersAreReadFromTadpolesArguments() {
+    want("file", membre("\"file\":\"a.flet\",\"text\":\"x \\\"y\\\"\"", "file"), "a.flet");
+    want("text", membre("\"file\":\"a.flet\",\"text\":\"x \\\"y\\\"\"", "text"), "x \"y\"");
+    want("missing", membre("\"file\":\"a.flet\"", "text"), "");
+}
+
+fun testTheHostAnswersTextAndKeepsWhatIsWritten() {
+    List<String> got = [];
+    Bool taken = repondre("text", "\"file\":\"ExportButton.fletx\"", fun(v: String, e: String) { got.add(e); got.add(v); });
+    want("taken", str(taken), "true");
+    want("no error", got[0], "");
+    want("has text", str(got[1].contains("ExportButton")), "true");
+    List<String> w = [];
+    repondre("write", "\"file\":\"ExportButton.fletx\",\"text\":\"neuf\"", fun(v: String, e: String) { w.add(e); });
+    want("written", w[0], "");
+    want("kept", texteDe("ExportButton.fletx"), "neuf");
+    List<String> u = [];
+    repondre("text", "\"file\":\"inconnu.flet\"", fun(v: String, e: String) { u.add(e); });
+    want("unknown", str(u[0] != ""), "true");
+    Bool pond = repondre("flux", "", fun(v: String, e: String) { });
+    want("to pond", str(pond), "false");
+    want("origin", str(origine("utils/format_date.flet").contains("isoDate")), "true");
+}

@@ -210,16 +210,20 @@ export fun extraList(p: PluginInfo, key: String): List<String> {
     return out;
 }
 
-/// Ce qu'un message dit, pour l'inspecteur : "select e-102".
-export fun describe(message: HostMessage): String {
-    String arg = match (message) {
+/// L'argument d'un message de l'hôte : "e-102" pour select e-102, "dark" pour theme dark.
+export fun hostArg(message: HostMessage): String {
+    return match (message) {
         HostMessage.Theme(v) => v,
         HostMessage.Locale(v) => v,
         HostMessage.Select(v) => v,
         HostMessage.Open(v) => v,
         HostMessage.Focus(v) => v
     };
-    return hostMessageName(message) + " " + arg;
+}
+
+/// Ce qu'un message dit, pour l'inspecteur : "select e-102".
+export fun describe(message: HostMessage): String {
+    return hostMessageName(message) + " " + hostArg(message);
 }
 
 /// Remet un message au module `to` (à tous quand `to` est vide) et le garde comme dernier ; combien l'ont reçu.
@@ -262,17 +266,12 @@ export fun setLocale(h: Hote, locale: String) {
 
 // ---- Les composants des modules, et ce que les modules disent à l'hôte. ----
 
-/// Le module dont l'espace montre le composant pour `mode` : celui qui apporte le mode, quand il tourne en Froglet
-/// (runtime "froglet") et qu'il a branché un composant (`branched`, les ids qui en ont un) ; "" sinon, et l'espace
-/// garde l'état vide du mode.
+/// Le module dont l'espace montre le composant pour `mode` : celui qui apporte le mode, quand un composant est branché
+/// pour lui (`branched`, les ids qui en ont un) : le sien pour un module Froglet (Tadpole), ou celui que l'hôte prête
+/// à un module de données (l'éditeur de Tadpole pour lily.editor) ; "" sinon, et l'espace garde l'état vide du mode.
 export fun viewModule(plugins: List<PluginInfo>, branched: List<String>, mode: String): String {
     String module = moduleOf(plugins, mode);
-    PluginInfo? found = pluginById(plugins, module);
-    if (found == null) {
-        return "";
-    }
-    PluginInfo p = found;
-    if (p.runtime != "froglet") {
+    if (module == "") {
         return "";
     }
     for (id in branched) {

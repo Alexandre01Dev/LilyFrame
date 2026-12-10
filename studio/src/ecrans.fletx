@@ -8,14 +8,16 @@ include "studio.moss" as st;
 include gen.strings as t;
 include gen.model as modele;
 import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes};
-import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage};
+import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, hostMessageName, moduleMessage};
+include tadpole.studio as tp;
 import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
-    setLocale, railEntries, viewModule, receive, modeOfAddress, themeOfQuery};
+    setLocale, railEntries, viewModule, receive, modeOfAddress, themeOfQuery, hostArg};
 import cablage.{Cablage, CNode, specOf, codeAt, read};
 import cablagevue.{CablageVue};
 import cablage_essai.{essai};
 import skills.{coteOfPath};
 import bibliotheque.{poserCote, montrerCote};
+import fichiers.{repondre};
 
 store {
     mode: String = ""
@@ -53,12 +55,22 @@ var hote: Hote = newHote(remettre);
 /// Le composant qu'un module Froglet a branché pour ses modes : son id et ce qui le dessine.
 record Vue { module: String, dessiner: fun(): Node }
 
-/// Les composants branchés. Vide tant qu'aucun module Froglet n'est une dépendance du Studio (README, Modules).
+/// Les composants branchés : ceux des modules Froglet dépendances du Studio (Tadpole, project.pad), posés par
+/// `brancherModules` au démarrage.
 var vues: List<Vue> = [];
 
 /// Un module Froglet branche son composant : l'espace le montre pour ses modes, à la place de l'état vide.
 export fun brancher(module: String, dessiner: fun(): Node) {
     vues.add(Vue(module: module, dessiner: dessiner));
+}
+
+fun contientTexte(liste: List<String>, x: String): Bool {
+    for (v in liste) {
+        if (v == x) {
+            return true;
+        }
+    }
+    return false;
 }
 
 fun branches(): List<String> {
@@ -86,7 +98,27 @@ export fun depuisModule(from: String, message: ModuleMessage): Bool {
     return true;
 }
 
-/// Le graphe du Câblage : le jeu d'essai tant que Tadpole ne l'exporte pas (docs/decisions.md, D3).
+/// Tadpole (le paquet tadpole, son module studio) : le Câblage pour son mode, son éditeur pour le mode Code de
+/// lily.editor. L'hôte lui parle par fromHost (ce que le hub remet à « tadpole » et à « lily.editor »), il répond par
+/// onModuleMessage (open-file, selection-changed), qui passe par depuisModule comme tout module.
+fun brancherModules() {
+    brancher("tadpole", tp.TadpoleStudio);
+    brancher("lily.editor", tp.CodeView);
+    for (m in ["tadpole", "lily.editor"]) {
+        modele.listen(m, fun(message: HostMessage) { tp.fromHost(hostMessageName(message), hostArg(message)); });
+    }
+    tp.onModuleMessage(fun(name: String, arg: String) {
+        ModuleMessage? m = moduleMessage(name, arg, "");
+        if (m != null) {
+            ModuleMessage dit = m;
+            depuisModule("tadpole", dit);
+        }
+    });
+    tp.provide(repondre);
+    tp.showDemo();
+}
+
+/// Le graphe du Câblage de secours (quand Tadpole n'est pas branché) : le jeu d'essai (docs/decisions.md, D3).
 var graphe: Cablage = read(essai());
 
 /// Un clic sur un nœud du Câblage : il est choisi, et son élément de spec devient la sélection de l'hôte.
@@ -197,6 +229,7 @@ fun palette(sombre: Bool) {
     document.documentElement.setAttribute("data-theme", if (sombre) "dark" else "light");
     poser(if (sombre) nuit() else neutre());
     poser(derivees());
+    tp.applyTheme(if (sombre) "dark" else "light");
 }
 
 /// Le dernier message et ses destinataires : « select e-102 » de l'hôte, « → kassina » de `lastSent()`.
@@ -290,6 +323,7 @@ fun cheminDe(hash: String): String {
 /// que nomme l'adresse, « #/design », « #/spec »…, sinon le premier), annoncés aux modules. Puis l'adresse est
 /// suivie quand elle change dans la page.
 export fun demarrer(hash: String, search: String) {
+    brancherModules();
     entrer();
     String theme = themeOfQuery(search);
     if (theme == "") {
@@ -782,7 +816,7 @@ fun contenu(): Node {
         </section>;
     }
     String module = moduleOf(plugins(), current);
-    if (current == "cablage") {
+    if (current == "cablage" && !contientTexte(branches(), "tadpole")) {
         return <section class={st.moduleView} id="module-view" data-mode={current} data-module={module}>
             {CablageVue(graphe, cab(), choisirNoeud, ouvrirNoeud)}
         </section>;

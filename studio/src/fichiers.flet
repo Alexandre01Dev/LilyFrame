@@ -1,0 +1,142 @@
+/// Les fichiers du projet de démonstration (boutique-demo) que le Câblage nomme, et ce que l'hôte répond à Tadpole
+/// pour eux (`provide`) : `text` donne un fichier, `write` garde ce que l'éditeur écrit (en mémoire, le temps de la
+/// page). Les autres questions de Tadpole vont à pond, comme sans hôte.
+include std.json as json;
+
+/// Ce que l'éditeur a écrit, par fichier : [chemin, texte, chemin, texte…].
+var ecrits: List<String> = [];
+
+/// Combien d'écritures : l'empreinte d'un texte change à chacune.
+var versions: Int = 0;
+
+/// Le texte d'origine d'un fichier de la démonstration, "" pour un fichier qu'elle n'a pas.
+export fun origine(chemin: String): String {
+    if (chemin == "ExportButton.fletx") {
+        return "/// Le bouton « Exporter » de la page Commandes : il demande le CSV des commandes filtrées et le télécharge.\n" +
+            "include std.dom;\n" +
+            "include \"commandes.moss\" as st;\n" +
+            "import api.orders_csv.{exportUrl};\n\n" +
+            "store {\n" +
+            "    enCours: Bool = false\n" +
+            "}\n\n" +
+            "export fun ExportButton(filtre: String): Node {\n" +
+            "    return <button type=\"button\" class={st.export(busy: enCours())} aria-busy={if (enCours()) \"true\" else \"false\"}\n" +
+            "        onClick={fun(e: Event) { exporter(filtre); }}>\n" +
+            "        Exporter\n" +
+            "    </button>;\n" +
+            "}\n\n" +
+            "fun exporter(filtre: String) {\n" +
+            "    setEnCours(true);\n" +
+            "    location.assign(exportUrl(filtre));\n" +
+            "    setTimeout(fun() { setEnCours(false); }, 800);\n" +
+            "}\n";
+    }
+    if (chemin == "api/orders_csv.flet") {
+        return "/// GET /api/orders.csv : les commandes en CSV (id, client, total), filtrées comme la liste.\n" +
+            "include std.http;\n" +
+            "import data.orders.{Order, select};\n" +
+            "import utils.format_date.{isoDate};\n\n" +
+            "export fun exportUrl(filtre: String): String {\n" +
+            "    return \"/api/orders.csv?filtre=\" + http.encode(filtre);\n" +
+            "}\n\n" +
+            "export fun route(req: Request): Response {\n" +
+            "    List<Order> lignes = select(req.query(\"filtre\"));\n" +
+            "    String csv = \"id,client,total,date\n\";\n" +
+            "    for (o in lignes) {\n" +
+            "        csv = csv + o.id + \",\" + o.client + \",\" + str(o.total) + \",\" + isoDate(o.date) + \"\n\";\n" +
+            "    }\n" +
+            "    return Response(status: 200, type: \"text/csv\", body: csv);\n" +
+            "}\n";
+    }
+    if (chemin == "utils/format_date.flet") {
+        return "/// Une date en AAAA-MM-JJ. Hors spec : aucun élément ne la demande (le Câblage le signale).\n\n" +
+            "export fun isoDate(jours: Int): String {\n" +
+            "    Int an = 1970 + jours / 365;\n" +
+            "    Int reste = jours % 365;\n" +
+            "    Int mois = 1 + reste / 31;\n" +
+            "    Int jour = 1 + reste % 31;\n" +
+            "    return str(an) + \"-\" + deux(mois) + \"-\" + deux(jour);\n" +
+            "}\n\n" +
+            "fun deux(n: Int): String {\n" +
+            "    return if (n < 10) \"0\" + str(n) else str(n);\n" +
+            "}\n";
+    }
+    return "";
+}
+
+/// Le texte d'un fichier : ce que l'éditeur y a écrit, sinon son origine.
+export fun texteDe(chemin: String): String {
+    Int i = 0;
+    while (i + 1 < ecrits.length) {
+        if (ecrits[i] == chemin) {
+            return ecrits[i + 1];
+        }
+        i = i + 2;
+    }
+    return origine(chemin);
+}
+
+fun garder(chemin: String, texte: String) {
+    Int i = 0;
+    while (i + 1 < ecrits.length) {
+        if (ecrits[i] == chemin) {
+            ecrits[i + 1] = texte;
+            return;
+        }
+        i = i + 2;
+    }
+    ecrits.add(chemin);
+    ecrits.add(texte);
+}
+
+fun empreinte(texte: String): String {
+    return "demo-" + str(texte.length) + "-" + str(versions);
+}
+
+/// Un membre texte des arguments d'une question de Tadpole (`"file":"a.flet","text":"…"`), "" s'il manque.
+export fun membre(membres: String, nom: String): String {
+    Json? lu = json.tryParse("{" + membres + "}");
+    if (lu == null) {
+        return "";
+    }
+    Json o = lu;
+    Json? v = o.get(nom);
+    if (v == null) {
+        return "";
+    }
+    Json j = v;
+    return if (j.isString) j.text else "";
+}
+
+/// La réponse de l'hôte à une question de Tadpole : `info` (l'éditeur peut écrire), `text` et `write` pour les
+/// fichiers de la démonstration (true : l'hôte a répondu) ; le reste à pond (false).
+export fun repondre(op: String, membres: String, reply: fun(String, String): Void): Bool {
+    String chemin = membre(membres, "file");
+    if (op == "info") {
+        // Le projet de la démonstration, et l'éditeur écrit (en mémoire).
+        reply("{\"project\":\"boutique-demo\",\"ops\":[\"text\",\"write\"],\"edits\":true,\"run\":false,\"engine\":false}", "");
+        return true;
+    }
+    if (op == "text") {
+        String texte = texteDe(chemin);
+        if (texte == "") {
+            reply("", chemin + " : pas dans la démonstration");
+            return true;
+        }
+        reply("{\"file\":" + json.quote(chemin) + ",\"text\":" + json.quote(texte) + ",\"hash\":" +
+            json.quote(empreinte(texte)) + ",\"diagnostics\":[]}", "");
+        return true;
+    }
+    if (op == "write") {
+        if (origine(chemin) == "") {
+            reply("", chemin + " : pas dans la démonstration");
+            return true;
+        }
+        String texte = membre(membres, "text");
+        versions = versions + 1;
+        garder(chemin, texte);
+        reply("{\"file\":" + json.quote(chemin) + ",\"hash\":" + json.quote(empreinte(texte)) + "}", "");
+        return true;
+    }
+    return false;
+}
