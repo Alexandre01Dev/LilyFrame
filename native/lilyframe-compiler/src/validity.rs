@@ -81,7 +81,7 @@ const OTHER_PROPERTIES: &[&str] = &[
     "grid-column-start", "grid-column-end", "grid-area", "place-items", "place-content", "place-self", "transform",
     "contain", "visibility", "white-space", "word-break", "overflow-wrap", "vertical-align", "font", "font-weight",
     "scrollbar-width", "scrollbar-gutter", "content-visibility", "box-shadow", "font-family",
-    "font-stretch", "text-transform", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse",
+    "font-stretch", "text-transform", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse",
     "zoom", "columns", "column-count", "column-width", "container", "container-name", "container-type",
     "list-style-position", "box-decoration-break", "shape-outside", "-webkit-box-sizing", "animation",
     "animation-name", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count",
@@ -94,6 +94,8 @@ const OTHER_PROPERTIES: &[&str] = &[
     "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height",
     // MathML Core §4: math-depth, math-style, math-shift (MathML boxes, document ABI 42).
     "math-depth", "math-style", "math-shift",
+    // CSS Anchor Positioning 1 (RECORD prop ANCHOR, resolved by the host).
+    "anchor-name", "position-anchor", "position-try-fallbacks", "position-try",
 ];
 
 /// The properties whose value is colours, with how many each takes (`border-color` one to four, as a box's sides). The
@@ -252,8 +254,12 @@ pub fn is_valid(property: &str, value: &str) -> bool {
         return false;
     }
     // (Most values name no anchor: the scan only for those that may.)
+    // Anchor positioning's (CSS Anchor Positioning 1): its functions in the insets and sizes the host resolves.
+    if matches!(property, "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try") {
+        return crate::anchor::declaration(property, value).is_some();
+    }
     if value.contains("anchor") && calls_unresolved(value) {
-        return false;
+        return matches!(crate::anchor::declaration(property, value), Some(crate::anchor::Anchored::Rule(..)));
     }
     // Edge 158 has neither fit-content() nor stretch() on a box's size: dropped, as it drops them.
     if SIZE_PROPERTIES.contains(&property) && (value.starts_with("fit-content(") || value.starts_with("stretch(")) {

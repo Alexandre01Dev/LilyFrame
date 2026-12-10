@@ -189,6 +189,7 @@ fn lay_out_in(tree: &Tree, width: f64, em: Em) -> (Lines, Collect) {
         strut: None,
         align: TextAlign::Start,
         align_last: Default::default(),
+        wrap_style: Default::default(),
         em,
         indent: 0.0,
         rtl: false,
@@ -245,6 +246,7 @@ fn lay_out(
         strut,
         align,
         align_last: Default::default(),
+        wrap_style: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -323,6 +325,7 @@ fn words_of_runs_that_touch_are_one_word() {
         strut: None,
         align: TextAlign::Start,
         align_last: Default::default(),
+        wrap_style: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -367,6 +370,7 @@ fn cjk_text_breaks_between_runs_that_touch() {
         strut: None,
         align: TextAlign::Start,
         align_last: Default::default(),
+        wrap_style: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -688,6 +692,7 @@ fn inline_box_edges_take_room_glued_to_their_content() {
         strut: None,
         align: TextAlign::Start,
         align_last: Default::default(),
+        wrap_style: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -738,6 +743,7 @@ fn end_edges_after_the_breaking_space_end_the_line() {
         strut: None,
         align: TextAlign::Start,
         align_last: Default::default(),
+        wrap_style: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -1174,6 +1180,7 @@ fn text_indent_moves_the_first_line_in_and_word_spacing_widens_spaces() {
         strut: None,
         align: TextAlign::Start,
         align_last: Default::default(),
+        wrap_style: Default::default(),
         em: Em::default(),
         indent: 10.0,
         rtl: false,
@@ -1361,6 +1368,7 @@ fn the_last_line_goes_where_text_align_last_says() {
             strut: None,
             align,
             align_last,
+            wrap_style: Default::default(),
             em: Em::default(),
             indent: 0.0,
             rtl: false,
@@ -1423,6 +1431,7 @@ fn a_line_does_not_break_around_an_atomic_inline_in_a_parent_that_does_not_wrap(
         strut: None,
         align: TextAlign::Start,
         align_last: Default::default(),
+        wrap_style: Default::default(),
         em: Em::default(),
         indent: 0.0,
         rtl: false,
@@ -1464,4 +1473,57 @@ fn hanging_kept_spaces_are_inside_their_inline_box() {
         assert_eq!(collect.edges, [(spaces, true, 16.0, 13.0), (spaces, false, close, 13.0)]);
         assert_eq!((lines.count, lines.widest), (2, 48.0));
     }
+}
+
+/// `text-wrap-style` (CSS Text 4 §6.2.1): "ab ab ab ab ab" in 80 fills greedily as four words and one; balanced, the
+/// two lines are three words and two, aligned in the whole width (centered: the first from 12); pretty takes a word
+/// down to the lone last one, as balance here.
+#[test]
+fn balanced_and_pretty_lines_break_in_a_narrower_width() {
+    let mut tree = Tree::new();
+    let text = tree.add(0, Node::Text("ab ab ab ab ab", STYLE));
+    let starts = |wrap_style: crate::text::WrapStyle, align: TextAlign| {
+        let breaker = Breaker {
+            source: &tree,
+            run: Run {
+                container: 0,
+                first: text,
+                end: None,
+            },
+            width: 80.0,
+            shape: None,
+            strut: None,
+            align,
+            align_last: Default::default(),
+            wrap_style,
+            em: Em::default(),
+            indent: 0.0,
+            rtl: false,
+        };
+        let mut collect = Collect::default();
+        let lines = breaker.lay_out(&mut collect);
+        (lines.count, collect.words.iter().map(|w| w.2).collect::<Vec<_>>())
+    };
+    use crate::text::WrapStyle;
+    assert_eq!(starts(WrapStyle::Auto, TextAlign::Start), (2, vec![0.0, 20.0, 40.0, 60.0, 0.0]));
+    assert_eq!(starts(WrapStyle::Balance, TextAlign::Start), (2, vec![0.0, 20.0, 40.0, 0.0, 20.0]));
+    assert_eq!(starts(WrapStyle::Balance, TextAlign::Center).1[0], 12.0);
+    assert_eq!(starts(WrapStyle::Pretty, TextAlign::Start), (2, vec![0.0, 20.0, 40.0, 0.0, 20.0]));
+    // One line: nothing to balance.
+    let mut tree = Tree::new();
+    let short = tree.add(0, Node::Text("ab ab", STYLE));
+    let breaker = Breaker {
+        source: &tree,
+        run: Run { container: 0, first: short, end: None },
+        width: 80.0,
+        shape: None,
+        strut: None,
+        align: TextAlign::Start,
+        align_last: Default::default(),
+        wrap_style: WrapStyle::Balance,
+        em: Em::default(),
+        indent: 0.0,
+        rtl: false,
+    };
+    assert_eq!(breaker.lay_out(&mut Collect::default()).widest, 36.0);
 }

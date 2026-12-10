@@ -333,6 +333,8 @@ pub struct Node {
     /// Its border-shape (BORDER_SHAPE, CSS Borders 4 §7): drawn, with all it holds, as one picture through the shape and
     /// its stroke (unless a clip-path's shape cuts it), its border the shape's stroke; a stacking context.
     pub border_shape: Option<Box<lilyframe_compiler::clip_path::BorderShape>>,
+    /// Its anchor positioning (ANCHOR): the view resolves its rules into its insets and sizes once laid out.
+    pub anchor: Option<Box<lilyframe_compiler::anchor::AnchorSpec>>,
     /// Its backdrop-filter (BACKDROP): what is under its border box, filtered, the first thing in its layer; a stacking
     /// context (the C# `LilyNode.Backdrop`).
     pub backdrop: Option<Box<lilyframe_compiler::node::Backdrop>>,
@@ -901,6 +903,7 @@ impl Node {
                 self.clip_path = Some(Box::new(ClipPath { kind, even_odd, values, path }));
             }
             prop::BORDER_SHAPE => self.border_shape = Some(Box::new(border_shape_of(bytes)?)),
+            prop::ANCHOR => self.anchor = Some(Box::new(lilyframe_compiler::anchor::AnchorSpec::from_bytes(bytes)?)),
             prop::BACKDROP => {
                 let opacity = f64::from(r.f32()?);
                 let filter = filter_steps(&mut r)?;
@@ -1157,6 +1160,7 @@ impl Node {
             prop::MASK => self.mask = from.mask.clone(),
             prop::CLIP_PATH => self.clip_path = from.clip_path.clone(),
             prop::BORDER_SHAPE => self.border_shape = from.border_shape.clone(),
+            prop::ANCHOR => self.anchor = from.anchor.clone(),
             prop::BACKDROP => self.backdrop = from.backdrop.clone(),
             prop::BLEND => self.blend = from.blend,
             prop::SCROLLBAR => self.scrollbar = from.scrollbar.clone(),
@@ -1262,6 +1266,7 @@ impl Node {
         check(prop::BACKGROUND_BOXES, self.background_boxes == other.background_boxes);
         check(prop::CLIP_PATH, self.clip_path == other.clip_path);
         check(prop::BORDER_SHAPE, self.border_shape == other.border_shape);
+        check(prop::ANCHOR, self.anchor == other.anchor);
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
         check(prop::SCROLLBAR, self.scrollbar == other.scrollbar);

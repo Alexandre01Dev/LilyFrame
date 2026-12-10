@@ -192,6 +192,12 @@ impl Compilation {
             }
             before
         });
+        // Its starting style's values (@starting-style), before `finish`: what its first style transitions from.
+        let starting_before = (!hidden
+            && !none
+            && self.cascade.has_starting_style()
+            && c.motion.as_ref().is_some_and(|m| m.transition_properties.is_some() || m.transition_durations.is_some()))
+        .then(|| c.clone());
         let best_effort = self.options.best_effort;
         let mut style = if hidden {
             let mut sink = HashSet::new();
@@ -199,10 +205,15 @@ impl Compilation {
         } else {
             self.finish(&mut c, parent, is_root, &tag, &mut own, best_effort)
         };
-        let animations = match &before_finish {
+        let mut animations = match &before_finish {
             Some(before) => self.animations_of(element, before, parent, is_root, &tag, animated_opacity, &mut paint),
             None => None,
         };
+        if let Some(before) = &starting_before
+            && let Some(entry) = self.starting_animations(element, before, parent, is_root, &tag, animated_opacity)
+        {
+            animations.get_or_insert_with(Vec::new).extend(entry);
+        }
         // Where its lines go (a container's text-align places the lines it lays out), and its last one.
         style.text_align = text_align_of(&c);
         table_spans(&self.dom[element], &tag, &mut style);
@@ -326,6 +337,7 @@ impl Compilation {
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
+            node.anchor = c.anchor.as_deref().filter(|a| !none && !a.is_empty()).map(|a| Box::new(a.clone()));
             node.blend = if none { 0 } else { c.mix_blend };
             // Its own bars (scrollbar-width, scrollbar-color, ::-webkit-scrollbar), on a box that scrolls.
             let scrolls = |o: &str| matches!(o, "auto" | "scroll" | "overlay");
@@ -2277,6 +2289,71 @@ impl Compilation {
         result
     }
 
+    /// What an element's first style transitions from (CSS Transitions 2 §3.2): for each of its transitions, the
+    /// declarations @starting-style gives it for the properties that transition, run once as an animation from them to
+    /// its own values (named `\u{1}starting-style`, filling backwards through its delay). None without any.
+    #[allow(clippy::too_many_arguments)]
+    fn starting_animations(
+        &mut self,
+        element: ElementId,
+        before: &Computed,
+        parent: &Computed,
+        is_root: bool,
+        tag: &str,
+        own_opacity: Option<f64>,
+    ) -> Option<Vec<crate::motion::Animation>> {
+        use crate::motion::{field, Animation, Direction, Easing, Fill, TransitionSpec};
+        let declarations = self.cascade.starting_declarations(&self.dom, element);
+        if declarations.is_empty() {
+            return None;
+        }
+        let m = before.motion.as_deref()?;
+        let specs = TransitionSpec::of(
+            m.transition_properties.as_deref(),
+            m.transition_durations.as_deref(),
+            m.transition_easings.as_deref(),
+            m.transition_delays.as_deref(),
+        )?;
+        let covers = |p: &str, d: &str| p == "all" || p == d || d.starts_with(&format!("{p}-")) || p.starts_with(&format!("{d}-"));
+        // The declarations each transition (the last one naming a property) covers, grouped by timing.
+        let mut groups: Vec<(f64, f64, Easing, Vec<crate::css_parser::Declaration>)> = Vec::new();
+        for d in &declarations {
+            let Some(spec) = specs.iter().rev().find(|s| covers(&s.property, &d.property)) else { continue };
+            match groups.iter_mut().find(|g| g.0 == spec.duration && g.1 == spec.delay && g.2 == spec.easing) {
+                Some(g) => g.3.push(d.clone()),
+                None => groups.push((spec.duration, spec.delay, spec.easing.clone(), vec![d.clone()])),
+            }
+        }
+        let mut out = Vec::new();
+        for (i, (duration, delay, easing, ds)) in groups.into_iter().enumerate() {
+            let (mut fields, mut lengths) = (field::NONE, std::collections::BTreeSet::new());
+            let refs: Vec<&crate::css_parser::Declaration> = ds.iter().collect();
+            let first = self.keyframe_of(before, parent, is_root, tag, own_opacity, 0.0, &refs, easing, &mut fields, &mut lengths, &[]);
+            let last = self.keyframe_of(before, parent, is_root, tag, own_opacity, 1.0, &[], Easing::linear(), &mut fields, &mut lengths, &[]);
+            if fields == field::NONE || duration <= 0.0 {
+                continue;
+            }
+            let mut frames = vec![first, last];
+            finish_frames(&mut frames, fields);
+            out.push(Animation {
+                name: format!("\u{1}starting-style{i}"),
+                frames,
+                duration,
+                delay,
+                iterations: 1.0,
+                direction: Direction::Normal,
+                fill: Fill::Backwards,
+                paused: false,
+                fields,
+                lengths: (!lengths.is_empty()).then(|| lengths.iter().copied().collect()),
+                iteration_start: 0.0,
+                end_delay: 0.0,
+                easing: Easing::linear(),
+            });
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     /// The keyframes of an animation that moves registered custom properties of an interpolating syntax alone, each
     /// interval cut in `REGISTERED_STEPS` keyframes of their interpolated values (eased as the interval is, linear
     /// between them): what reads them then follows them, though it is no linear function of them (a colour mixed, an
@@ -2779,7 +2856,18 @@ pub(crate) fn text_wrap_of(c: &Computed) -> UiTextFlags {
         Some("break-word") => UiTextFlags::WordBreakBreakWord.0,
         _ => 0,
     };
-    UiTextFlags(overflow | word_break)
+    // text-wrap-style, or the text-wrap shorthand's (CSS Text 4 §6.1); `stable` wraps as auto.
+    let style_of = |v: &str| {
+        v.split_whitespace().find_map(|w| match w {
+            "balance" => Some(UiTextFlags::WrapBalance.0),
+            "pretty" => Some(UiTextFlags::WrapPretty.0),
+            "auto" | "stable" => Some(0),
+            _ => None,
+        })
+    };
+    // The shorthand resets the longhand where it is set (`apply`), so a longhand kept came after it.
+    let style = c.text_other.get("text-wrap-style").or_else(|| c.text_other.get("text-wrap")).and_then(|v| style_of(v)).unwrap_or(0);
+    UiTextFlags(overflow | word_break | style)
 }
 
 /// The element's `word-spacing` in pixels (any sign; `normal` is 0, when no entry is recorded), or None for a value the

@@ -838,6 +838,8 @@ impl Compilation {
                 // How words break (document ABI 41, text_flags; keep-all is normal in the core, as it breaks no CJK).
                 "overflow-wrap" => value == "break-word" || value == "anywhere",
                 "word-break" => value == "break-all" || value == "keep-all" || value == "break-word",
+                // How a block container's lines are chosen (text_flags bits 19 and 20).
+                "text-wrap" | "text-wrap-style" => value.split_whitespace().any(|w| matches!(w, "balance" | "pretty" | "auto" | "stable")),
                 _ => false,
             };
             if !compiled {

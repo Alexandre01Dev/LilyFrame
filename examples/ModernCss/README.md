@@ -9,8 +9,11 @@ découpes en `clip-path: shape(…)` (vague, ticket), et une même carte dans de
 la largeur de la sienne (`@container col (width > 400px)`, titre en `6cqi`), et trois pastilles en `light-dark()`
 selon leur `color-scheme` (`capture-schemes.png` : en haut `--color-scheme light`, en bas `--color-scheme dark`), et trois propriétés `@property` : un angle animé qui fait tourner un carré, une couleur
 qui pulse, une longueur héritée calculée chez le parent, et une même règle logique (padding-inline, border-inline-start,
-border-start-start-radius…) en ltr, en rtl et en vertical-rl. `capture-d3d11-bas.png` : la page défilée de 700 px
-(`--scroll 700`), pour ses dernières sections.
+border-start-start-radius…) en ltr, en rtl et en vertical-rl, une carte qui entre depuis son `@starting-style` (glissée et fondue), et des titres en
+`text-wrap: balance` et `pretty` à côté des mêmes en remplissage glouton, et l’anchor positioning : une bulle posée sous son bouton
+(`anchor(bottom)`, `anchor-size(width)`), une autre retournée au-dessus de son ancre par `position-try-fallbacks:
+flip-block` parce qu’en dessous elle sortait du cadre. `capture-d3d11-bas.png` : la page défilée de
+800 px (`--scroll 800`), pour ses dernières sections.
 
     FROG_ENGINE=<Engine.dll> native/froglight/target/release/froglight --site examples/ModernCss/site --size 900x1200 --capture shot.bmp
 

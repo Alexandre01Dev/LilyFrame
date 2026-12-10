@@ -238,7 +238,12 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // unicode-bidi (document ABI 41): what an inline box opens for the bidi algorithm, in text_flags bits 4 to 6 with
     // its strut fields; no other box sends it (the core reads it on inline boxes only; `inline_box_only` clears it where
     // the box stops being one).
-    s.text_flags = if s.display == UiDisplay::Inline { c.unicode_bidi } else { UiTextFlags::None };
+    // text-wrap-style (bits 19 and 20), inherited: how a block container's lines are chosen, with its strut fields.
+    s.text_flags = if s.display == UiDisplay::Inline {
+        c.unicode_bidi
+    } else {
+        UiTextFlags(super::build::text_wrap_of(c).0 & (0b11 << 19))
+    };
     // column-gap: normal is 1em in a multi-column container, a block container with a count or a width (document ABI 44:
     // the core takes the style's column gap; Blink: ComputedStyle::ColumnGap's normal, the font size).
     if c.column_gap_normal

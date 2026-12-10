@@ -1890,6 +1890,8 @@ pub(crate) struct Breaker<'s, S: Source> {
     pub align: TextAlign,
     /// `text-align-last`: the alignment of the last line and of each line a forced break ends.
     pub align_last: text::TextAlignLast,
+    /// `text-wrap-style`: balanced or pretty lines are broken in a narrower width than they are aligned in.
+    pub wrap_style: text::WrapStyle,
     /// How far the first line starts in (`text-indent`, resolved against the container's width; any sign).
     pub indent: f64,
     /// The container's font, which its inline-level children align to.
@@ -2553,11 +2555,12 @@ impl<'s, S: Source> Breaker<'s, S> {
         forced_start: bool,
         top: &mut f64,
         indent: f64,
+        narrower: f64,
     ) -> Option<(Line<'s, S>, f64, f64)> {
         let Some(shape) = self.shape else {
             let width = self.width - indent;
             return self
-                .walk(from, None, forced_start, width)
+                .walk(from, None, forced_start, (width - narrower).max(0.0))
                 .map(|line| (line, indent, width));
         };
         let least = self.strut.map_or(0.0, |strut| strut.height);
@@ -2662,7 +2665,75 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
+    /// The run's lines broken `narrower` short of its width, without placing them: their count and the last one's
+    /// width (None past `limit` lines).
+    #[inline(never)]
+    fn count_lines(&self, narrower: f64, limit: usize) -> Option<(usize, f64)> {
+        let mut top = 0.0;
+        let mut next = self.line_at(&Cursor::new(self.source, self.run, self.em), true, &mut top, self.indent, narrower);
+        let (mut count, mut last) = (0, 0.0);
+        while let Some((line, _, _)) = next {
+            count += 1;
+            if count > limit {
+                return None;
+            }
+            last = line.width;
+            next = self.line_at(&line.end, line.forced, &mut top, 0.0, narrower);
+        }
+        Some((count, last))
+    }
+
+    /// How much narrower than its width `text-wrap-style` breaks the run's lines (CSS Text 4 §6.2.1): balance, the
+    /// most that keeps their count (2 to 6 lines, as Chromium balances); pretty, the least that gives a last line
+    /// alone on it more company, within a fifth of the width. 0 beside floats, for a forced break or an unbounded
+    /// width.
+    #[inline(never)]
+    fn narrower(&self) -> f64 {
+        const STEPS: usize = 14;
+        if self.wrap_style == text::WrapStyle::Auto || self.shape.is_some() || !self.width.is_finite() || self.width <= 0.0 {
+            return 0.0;
+        }
+        let Some((count, last)) = self.count_lines(0.0, 6) else { return 0.0 };
+        if count < 2 {
+            return 0.0;
+        }
+        match self.wrap_style {
+            text::WrapStyle::Balance => {
+                // The widest narrowing that keeps the count; a narrowing past it gives more lines.
+                let (mut keeps, mut breaks) = (0.0, self.width);
+                for _ in 0..STEPS {
+                    let mid = (keeps + breaks) / 2.0;
+                    match self.count_lines(mid, count) {
+                        Some((n, _)) if n == count => keeps = mid,
+                        _ => breaks = mid,
+                    }
+                }
+                keeps
+            }
+            _ => {
+                // A last line shorter than a third of the width: the least narrowing that widens it, keeping the count.
+                if last >= self.width / 3.0 {
+                    return 0.0;
+                }
+                let (mut short, mut long) = (0.0, self.width / 5.0);
+                match self.count_lines(long, count) {
+                    Some((n, l)) if n == count && l > last + FIT_EPSILON => {}
+                    _ => return 0.0,
+                }
+                for _ in 0..STEPS {
+                    let mid = (short + long) / 2.0;
+                    match self.count_lines(mid, count) {
+                        Some((n, l)) if n == count && l > last + FIT_EPSILON => long = mid,
+                        _ => short = mid,
+                    }
+                }
+                long
+            }
+        }
+    }
+
     fn lay_out_into(&self, sink: &mut dyn Sink) -> Lines {
+        let narrower = self.narrower();
         let mut lines = Lines::default();
         let mut forced_start = true;
         let mut top = 0.0;
@@ -2672,6 +2743,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             true,
             &mut top,
             self.indent,
+            narrower,
         );
         let mut indent = self.indent;
         while let Some((line, left, line_width)) = next {
@@ -2682,7 +2754,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             {
                 next_top = shape.clearance(next_top, line.clear);
             }
-            next = self.line_at(&line.end, line.forced, &mut next_top, 0.0);
+            next = self.line_at(&line.end, line.forced, &mut next_top, 0.0, narrower);
             let room = line_width - line.width;
             let last = next.is_none() || line.forced;
             let (offset, share) = match self.align_last.of_line(self.align, last) {
@@ -2705,7 +2777,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 &line.start,
                 Some((sink, offset, share, line_box)),
                 forced_start,
-                line_width,
+                (line_width - narrower).max(0.0),
             );
             forced_start = line.forced;
             sink.line(top, height, baseline);

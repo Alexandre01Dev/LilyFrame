@@ -1655,11 +1655,11 @@ fn text_flags_round_trip_through_the_abi() {
     let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
     for (flags, wrap) in [
         (0, TextWrap::NORMAL),
-        (1, TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal }),
-        (2, TextWrap { overflow: OverflowWrap::Anywhere, word_break: WordBreak::Normal }),
-        (4, TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::BreakAll }),
-        (8, TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::KeepAll }),
-        (13, TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::BreakWord }),
+        (1, TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal, ..TextWrap::NORMAL }),
+        (2, TextWrap { overflow: OverflowWrap::Anywhere, word_break: WordBreak::Normal, ..TextWrap::NORMAL }),
+        (4, TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::BreakAll, ..TextWrap::NORMAL }),
+        (8, TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::KeepAll, ..TextWrap::NORMAL }),
+        (13, TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::BreakWord, ..TextWrap::NORMAL }),
     ] {
         let raw = RawStyle {
             font_size: 16.0,
@@ -2718,7 +2718,7 @@ fn lot_48_last_fields_round_trip_and_refuse_their_malformed_values() {
         assert_eq!((set.orientation, set.combine_upright), (orientation, combine), "{flags:#x}");
         assert_eq!(raw_style(&style).text_flags, flags);
     }
-    for malformed in [3u32 << 16, 1 << 19, 1 << 31] {
+    for malformed in [3u32 << 16, 3 << 19, 1 << 21, 1 << 31] {
         assert!(decode(&RawStyle { text_flags: malformed, ..text }).is_none(), "{malformed:#x}");
     }
     // column-height and column-wrap.

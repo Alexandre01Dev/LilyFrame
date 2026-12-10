@@ -310,6 +310,20 @@ pub enum UnicodeBidi {
 pub struct TextWrap {
     pub overflow: OverflowWrap,
     pub word_break: WordBreak,
+    /// `text-wrap-style` (CSS Text 4 §6.2), read on a block container: how its lines are chosen.
+    pub style: WrapStyle,
+}
+
+/// CSS `text-wrap-style`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WrapStyle {
+    /// Lines fill greedily.
+    #[default]
+    Auto,
+    /// Lines as even as their count allows: the narrowest width that keeps it (6 lines at most, as Chromium).
+    Balance,
+    /// Lines fill greedily, but the last one does not hold a lone short word when a slightly narrower width avoids it.
+    Pretty,
 }
 
 /// CSS `overflow-wrap`.
@@ -342,6 +356,7 @@ impl TextWrap {
     pub const NORMAL: TextWrap = TextWrap {
         overflow: OverflowWrap::Normal,
         word_break: WordBreak::Normal,
+        style: WrapStyle::Auto,
     };
 
     /// A word wider than a line of its own breaks where it overflows (CSS Text 3 §5.5).

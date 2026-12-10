@@ -143,6 +143,10 @@ pub mod prop {
     /// length and the shape as CLIP_PATH lays one out), then the shape as CLIP_PATH lays one out. Skipped by older
     /// readers (drawn as a box). 59 is BACKGROUND_BOXES.
     pub const BORDER_SHAPE: u16 = 60;
+    /// An element's anchor positioning (`anchor::AnchorSpec::to_bytes`): the names it anchors by, its default anchor,
+    /// its insets and sizes read from an anchor, its fallbacks' flips. Skipped by older readers (the insets' fallbacks
+    /// stay).
+    pub const ANCHOR: u16 = 61;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -412,6 +416,10 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     // box (a radius of percentage -1 is closest-side, -2 farthest-side), then for a path its SVG data in UTF-8 to the end.
     if let Some(clip) = n.clip_path.as_deref() {
         add(prop::CLIP_PATH, &|b| write_clip_path(b, clip));
+    }
+    // ANCHOR (61): its anchor positioning, as text lines.
+    if let Some(anchor) = n.anchor.as_deref() {
+        add(prop::ANCHOR, &|b| b.raw(&anchor.to_bytes()));
     }
     // BORDER_SHAPE (60): its stroke's width and colour, then its shape as CLIP_PATH's.
     if let Some(shape) = n.border_shape.as_deref() {

@@ -31,6 +31,7 @@ pub mod number;
 pub mod picker;
 pub mod record;
 pub mod registered;
+pub mod anchor;
 pub mod selector;
 pub mod site;
 pub mod states;
