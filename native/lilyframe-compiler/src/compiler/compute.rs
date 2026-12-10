@@ -1,6 +1,8 @@
 //! `Compilation.Compute` and the replaced elements, faces and pseudo-element readers around it (the C#
 //! `HtmlCssCompiler.cs`, from `FieldText` to `LogicalBorder`).
 
+mod svg_motion;
+
 use super::build::{is_toggle, option_texts, FILL_MARKER};
 use super::Compilation;
 use crate::cascade::Cascaded;
@@ -326,6 +328,7 @@ impl Compilation {
             walk.extend(referenced.iter().filter_map(|id| by_id.get(id).copied()).filter(|&t| !is_inside(&self.dom, t, svg)));
         }
         let mut page_styles: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
+        let mut page_motion: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
         let mut has_text = false;
         while let Some(e) = walk.pop() {
             if self.dom[e].is_text() || self.dom[e].tag == "script" || self.dom[e].tag == "foreignobject" {
@@ -344,6 +347,18 @@ impl Compilation {
             }
             if !parts.is_empty() {
                 page_styles.insert(e, parts.join(";"));
+            }
+            // Its CSS animations of SVG properties, which the host plays on the markup (`svg_motion`; its own style's
+            // too, which the page's rules lose to). (Its ancestors' page styles are known: they were walked first.)
+            let own = self.dom[e].attr("style").filter(|s| s.contains("animation")).map(str::to_string);
+            let animated = match own {
+                Some(own) => self.cascade.cascade(&self.dom, e, Some(&own), &mut Vec::new()),
+                None => cascaded,
+            };
+            if let Some(motion) = self.svg_motion(e, &animated, &custom, &color, &page_styles, svg, fill.as_deref()) {
+                // (A style written right before it, where the host puts the values of each moment.)
+                page_styles.entry(e).or_default();
+                page_motion.insert(e, motion);
             }
         }
         // Its root's style: the page's fill on it, and for a svg holding text the font it inherits from the page (the SVG
@@ -377,6 +392,7 @@ impl Compilation {
             referenced: &[String],
             custom: &crate::computed::CustomProperties,
             page_styles: &std::collections::HashMap<ElementId, String>,
+            page_motion: &std::collections::HashMap<ElementId, String>,
             markup: &mut String,
         ) {
             let el = &dom[e];
@@ -434,6 +450,12 @@ impl Compilation {
                 markup.push_str(" style=\"");
                 markup.push_str(&html_encode(&style));
                 markup.push('"');
+                // Its animations, right after its style (lilyframe-host's svg_motion.rs reads them there).
+                if let Some(motion) = page_motion.get(&e) {
+                    markup.push_str(" data-lily-motion=\"");
+                    markup.push_str(&html_encode(motion));
+                    markup.push('"');
+                }
             }
             markup.push('>');
             if root && !referenced.is_empty() {
@@ -441,20 +463,20 @@ impl Compilation {
                 for id in referenced {
                     if let Some(&target) = by_id.get(id) {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, root_style, referenced, custom, page_styles, markup);
+                            write(dom, by_id, target, false, svg, color, root_style, referenced, custom, page_styles, page_motion, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, root_style, referenced, custom, page_styles, markup);
+                write(dom, by_id, child, false, svg, color, root_style, referenced, custom, page_styles, page_motion, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &root_style, &referenced, &custom, &page_styles, &mut markup);
+        write(&self.dom, by_id, svg, true, svg, &color, &root_style, &referenced, &custom, &page_styles, &page_motion, &mut markup);
         if overflow_visible {
             // (First among its attributes: the page's rules win over its own overflow attribute.)
             const ROOT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"";

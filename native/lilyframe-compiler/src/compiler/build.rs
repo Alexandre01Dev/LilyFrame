@@ -2728,7 +2728,7 @@ fn merge_group(groups: &mut Vec<(Vec<String>, u32, Vec<u8>)>, mut merged: (Vec<S
 
 /// A @keyframes rule's blocks by offset (from 0, to 1, percentages), those of one offset merged in their order, the
 /// offsets in order; selectors outside 0% to 100% left out.
-fn keyframes_by_offset(rules: &[(String, Vec<crate::css_parser::Declaration>)]) -> Vec<(f64, Vec<crate::css_parser::Declaration>)> {
+pub(super) fn keyframes_by_offset(rules: &[(String, Vec<crate::css_parser::Declaration>)]) -> Vec<(f64, Vec<crate::css_parser::Declaration>)> {
     let mut by_offset: Vec<(f64, Vec<crate::css_parser::Declaration>)> = Vec::new();
     for (selectors, declarations) in rules {
         for selector in selectors.split(',') {
