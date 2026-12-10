@@ -1459,6 +1459,13 @@ impl Scripts {
         if let Ok(records) = changes
             && records.len() > 2
         {
+            if let Some(dir) = std::env::var_os("FROG_DUMP_RECORDS")
+                && records.len() > 100_000
+            {
+                static DUMPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let n = DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("records-{n}.txt")), records.as_bytes());
+            }
             self.apply(view, &records);
         }
         // FROG_TRACE_SCRIPTS=1: each call to the JS world over 8 ms, its script's time and its changes' (compiled into
