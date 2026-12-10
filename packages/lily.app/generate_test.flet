@@ -1,5 +1,11 @@
 import lily.app.syntax.{Diag, AppDecl, parse};
 import lily.app.generate.{emitModel, emitView, importedNames, capitalized};
+import lily.app.plugins.{PluginDecl};
+
+fun noPlugins(): List<PluginDecl> {
+    List<PluginDecl> none = [];
+    return none;
+}
 
 fun demo(): AppDecl {
     List<Diag> diags = [];
@@ -20,7 +26,7 @@ fun has(text: String, part: String) {
 }
 
 fun testModel() {
-    String model = emitModel(demo(), ["import p.{owns};"], "app.flet", "gen");
+    String model = emitModel(demo(), ["import p.{owns};"], "app.flet", "gen", noPlugins());
     has(model, "export enum Role { Admin, Member }");
     has(model, "export enum Set { Billing }");
     has(model, "export record Ask { message: String }");
@@ -33,7 +39,7 @@ fun testModel() {
 
 fun testView() {
     AppDecl app = demo();
-    String view = emitView(app, app.imports, "app.flet", "gen");
+    String view = emitView(app, app.imports, "app.flet", "gen", noPlugins());
     has(view, "return <SetBilling/>;");
     has(view, "return <AskContent/>;");
     has(view, "<header class={ui.header}><Head/></header>");

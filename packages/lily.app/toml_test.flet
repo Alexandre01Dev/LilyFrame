@@ -1,0 +1,44 @@
+import lily.app.syntax.{Diag};
+import lily.app.toml.{Document, Entry, read};
+
+fun testTables() {
+    List<Diag> diags = [];
+    String text = "# a plugin\n[plugin]\nid = \"demo.notes\" # inline comment\nversion = '0.1.0'\n\n[contributes]\n" +
+        "modes = [\"notes\", \"board\"]\npresets = \"presets/*.json\"\nweight = 3\n" +
+        "[[contributes.overlays]]\nname = \"Notes\"\ntype = \"drawer\"\n" +
+        "[[contributes.overlays]]\nname = \"Find\"\nsections = [\n    \"A\",\n    \"B # not a comment\",\n]\n" +
+        "[permissions]\nnet = []\nsecrets = [\"TOKEN\"]\nquote = \"say \\\"hi\\\"\\n\"\n";
+    Document doc = read(text, "lily.plugin.toml", diags);
+    if (diags.length > 0) {
+        panic(diags[0].render());
+    }
+    if (doc.string("plugin", 0, "id") != "demo.notes" || doc.string("plugin", 0, "version") != "0.1.0") {
+        panic("plugin");
+    }
+    if (doc.strings("contributes", 0, "modes").length != 2 || doc.count("contributes.overlays") != 2) {
+        panic("contributes");
+    }
+    List<String> sections = doc.strings("contributes.overlays", 1, "sections");
+    if (sections.length != 2 || sections[1] != "B # not a comment" || doc.string("contributes.overlays", 1, "name") != "Find") {
+        panic("sections: ${sections.length}");
+    }
+    if (doc.strings("permissions", 0, "net").length != 0 || doc.string("permissions", 0, "quote") != "say \"hi\"\n") {
+        panic("quote: " + doc.string("permissions", 0, "quote"));
+    }
+    Entry? raw = doc.get("contributes", 0, "weight");
+    if (raw == null || raw.kind != "integer") {
+        panic("weight");
+    }
+}
+
+fun testErrors() {
+    List<Diag> diags = [];
+    read("[plugin]\nid = \"a\"\nid = \"b\"\nwhat\nx = {inline = 1}\n", "p.toml", diags);
+    String codes = "";
+    for (d in diags) {
+        codes = codes + d.code + "@" + str(d.line) + ";";
+    }
+    if (codes != "LF2560@3;LF2560@4;LF2560@5;") {
+        panic(codes);
+    }
+}

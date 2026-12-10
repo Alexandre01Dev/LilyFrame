@@ -142,6 +142,8 @@ export class SectionDecl {
     var rule: RuleExpr;
     var allows: List<Allow> = [];
     var line: Int = 0;
+    /// The file that declared it, when not the app file (a lily.plugin.toml).
+    var file: String = "";
     var column: Int = 0;
 
     init(name: String, rule: RuleExpr, line: Int, column: Int) {
@@ -166,6 +168,8 @@ export class OverlayDecl {
     var shortcut: String = "";
     var allows: List<Allow> = [];
     var line: Int = 0;
+    /// The file that declared it, when not the app file (a lily.plugin.toml).
+    var file: String = "";
     var column: Int = 0;
 
     init(name: String, kind: String, rule: RuleExpr, line: Int, column: Int) {

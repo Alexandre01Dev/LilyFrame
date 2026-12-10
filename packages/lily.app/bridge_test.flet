@@ -1,0 +1,39 @@
+import lily.app.access.{access, nobody, role, everyone};
+import lily.app.overlays.{Stack, OverlayDef, OverlayKind, AppError, newStack, overlay, section, declare, signIn, depth, isFine};
+import lily.app.bridge.{PluginInfo, ModuleMessage, HostMessage, request, moduleMessage, moduleMessageName, hostMessageName};
+
+fun info(): PluginInfo {
+    List<String> none = [];
+    return PluginInfo(id: "demo.notes", version: "0.1.0", kind: "plugin", runtime: "froglet", modes: none, panels: none,
+        commands: none, net: none, secrets: none, process: none, extra: none);
+}
+
+fun testRequestGoesThroughTheRules() {
+    Stack stack = newStack(nobody());
+    OverlayDef settings = overlay("Parametres", OverlayKind.Sheet, "/parametres", "Parametres", everyone());
+    settings.sections.add(section("Facturation", "facturation", "Parametres.Facturation", role("admin")));
+    settings.sections.add(section("Compte", "compte", "Parametres.Compte", everyone()));
+    declare(stack, settings);
+    declare(stack, overlay("Notes", OverlayKind.Drawer, "/notes", "Notes", role("membre")));
+    List<String> member = ["membre"];
+    signIn(stack, access("zed", member));
+    if (isFine(request(stack, info(), ModuleMessage.RequestOverlay("Parametres", "Facturation"), ""))) {
+        panic("a member opened Facturation through a plugin");
+    }
+    if (!isFine(request(stack, info(), ModuleMessage.RequestOverlay("Notes", ""), ""))) {
+        panic("Notes refused");
+    }
+    if (depth(stack) != 1 || !isFine(request(stack, info(), ModuleMessage.RunStatus("done"), ""))) {
+        panic("depth");
+    }
+}
+
+fun testNames() {
+    ModuleMessage? m = moduleMessage("request-overlay", "Notes", "");
+    if (m == null || moduleMessageName(m) != "request-overlay" || moduleMessage("nope", "", "") != null) {
+        panic("module names");
+    }
+    if (hostMessageName(HostMessage.Locale("fr")) != "locale") {
+        panic("host names");
+    }
+}

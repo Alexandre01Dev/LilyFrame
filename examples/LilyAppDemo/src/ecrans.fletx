@@ -3,7 +3,8 @@
 include std.dom;
 include "gen/theme.moss" as ui;
 include gen.strings as t;
-import gen.model.{open, close, signIn, address, Role, Parametres, Confirmer, Partage, Commandes, confirmer, answerConfirmer};
+import gen.model.{open, close, signIn, address, plugins, Role, Parametres, Confirmer, Partage, Commandes, Notes, confirmer,
+    answerConfirmer};
 
 store {
     who: String = ""
@@ -37,6 +38,7 @@ export fun Navigation(): Node {
     return <div class={ui.list}>
         <button class={ui.navItem} id="settings" onClick={fun(e: Event) { open(Parametres.Compte); }}>{t.navSettings()}</button>
         <button class={ui.navItem} id="share" onClick={fun(e: Event) { open(Partage()); }}>{t.navShare()}</button>
+        <button class={ui.navItem} id="notes" onClick={fun(e: Event) { open(Notes()); }}>{t.notes()}</button>
         <hr/>
         <p class={ui.muted}>{t.navSignedAs(if (who() == "") "—" else who())}</p>
         <button class={ui.navItem} id="as-member" onClick={fun(e: Event) { enter("zed", false); }}>{t.navAsMember()}</button>
@@ -69,10 +71,19 @@ fun askDelete() {
     });
 }
 
+fun pluginList(): String {
+    String out = "";
+    for (p in plugins()) {
+        out = out + (if (out == "") "" else ", ") + p.id + " " + p.version + " (" + p.runtime + ")";
+    }
+    return out;
+}
+
 export fun Details(): Node {
     return <div>
         <h2 class={ui.windowTitle}>{t.asideTitle()}</h2>
         <p class={ui.muted}>{t.workspaceFiles(0)}</p>
+        <p class={ui.muted} id="plugins">{t.asidePlugins(pluginList())}</p>
     </div>;
 }
 

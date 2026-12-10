@@ -2,11 +2,12 @@
 include std.dom;
 include std.ui;
 include "theme.moss" as ui;
-import lily.app.host.{Views, Layer, installKeys};
+import lily.app.host.{Views, Layer, Command, installKeys};
 import gen.model.{appStack, openByName};
 include gen.strings as strings;
 import projets.{estProprietaire};
 import ecrans.{Entete, Navigation, Espace, Details, Pied, ParametresCompte, ParametresFacturation, ParametresApparence, ParametresNotifications, ConfirmerContent, PartageContent};
+import plugins.notes.{NotesContent, ParametresNotes};
 
 fun styleOf(name: String, flag: Bool, kind: String): Style {
     if (name == "layer") {
@@ -76,6 +77,9 @@ fun sectionOf(overlay: String, section: String): Node {
     if (overlay == "Parametres" && section == "Notifications") {
         return <ParametresNotifications/>;
     }
+    if (overlay == "Parametres" && section == "Notes") {
+        return <ParametresNotes/>;
+    }
     return <div></div>;
 }
 
@@ -86,6 +90,9 @@ fun contentOf(overlay: String): Node {
     if (overlay == "Partage") {
         return <PartageContent/>;
     }
+    if (overlay == "Notes") {
+        return <NotesContent/>;
+    }
     return <div></div>;
 }
 
@@ -93,8 +100,14 @@ fun textOf(key: String): String {
     return strings.text(key);
 }
 
+fun pluginCommands(): List<Command> {
+    List<Command> out = [Command(overlay: "Parametres", section: "Apparence", label: "graphe.theme"), Command(overlay: "Notes", section: "", label: "notes.open")];
+    return out;
+}
+
 fun views(): Views {
-    return Views(style: styleOf, section: sectionOf, content: contentOf, text: textOf, openByName: openByName);
+    return Views(style: styleOf, section: sectionOf, content: contentOf, text: textOf, openByName: openByName,
+        commands: pluginCommands());
 }
 
 /// The workspace of Demo, and the layer of its windows.

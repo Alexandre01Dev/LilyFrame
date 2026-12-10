@@ -17,7 +17,7 @@ include std.dom;
 include std.ui;
 import lily.app.access.{Access, Rule};
 import lily.app.overlays.{Stack, Entry, OverlayDef, SectionDef, OverlayKind, AppError, describeError, nextFocus, kindName,
-    isEmpty, top, depth, closeTop, selectSection, restore, address, version, visibleSections, mayOpen};
+    isEmpty, top, depth, closeTop, selectSection, restore, address, version, visibleSections, mayOpen, find};
 
 store {
     shown: Int = 0
@@ -33,7 +33,9 @@ export record Views {
     section: fun(String, String): Node,
     content: fun(String): Node,
     text: fun(String): String,
-    openByName: fun(String, String): Bool
+    openByName: fun(String, String): Bool,
+    /// The commands plugins add to the palette (their label is a text key), shown when what they open may be.
+    commands: List<Command>
 }
 
 var made = 0;
@@ -270,6 +272,27 @@ export fun commands(stack: Stack, views: Views, query: String): List<Command> {
             if (wanted == "" || label.toLower().contains(wanted)) {
                 out.add(Command(overlay: overlay.name, section: section.name, label: label));
             }
+        }
+    }
+    for (command in views.commands) {
+        Int at = find(stack, command.overlay);
+        if (at < 0 || !mayOpen(stack, stack.overlays[at])) {
+            continue;
+        }
+        if (command.section != "") {
+            Bool visible = false;
+            for (section in visibleSections(stack, stack.overlays[at])) {
+                if (section.name == command.section) {
+                    visible = true;
+                }
+            }
+            if (!visible) {
+                continue;
+            }
+        }
+        String label = views.text(command.label);
+        if (wanted == "" || label.toLower().contains(wanted)) {
+            out.add(Command(overlay: command.overlay, section: command.section, label: label));
         }
     }
     return out;

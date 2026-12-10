@@ -1,0 +1,20 @@
+# Un module embarqué sans code Froglet (données) : un mode, un panneau, une commande, et des clés que lily ne lit pas
+# mais garde telles quelles pour l'hôte (canvas.overlays, flux.nodes, presets).
+[module]
+id = "demo.graphe"
+version = "0.2.0"
+runtime = "data"
+
+[contributes]
+modes = ["graphe"]
+panels = ["demo.graphe"]
+presets = "presets/*.json"
+"canvas.overlays" = ["graphe.minimap"]
+"flux.nodes" = ["graphe.source", "graphe.filtre"]
+
+[[contributes.commands]]
+id = "graphe.theme"
+opens = "Parametres.Apparence"
+
+[permissions]
+net = []

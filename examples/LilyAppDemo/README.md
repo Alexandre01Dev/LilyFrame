@@ -22,3 +22,29 @@ Dans les composants, tout est typé : `open(Parametres.Facturation)` (une sectio
 
 `frog x lily gen` remplacera `lily.flet` quand `frog x` trouvera les commandes d'une dépendance déclarée par chemin
 (il ne regarde aujourd'hui que `.frog/packages`).
+
+## Plugins
+
+Chaque sous-dossier de `plugins/` qui contient un `lily.plugin.toml` est lu par `lily` et fusionné dans l'app :
+
+- `plugins/notes` est un plugin Froglet (`[plugin]`, `runtime = "froglet"`, `module = "plugins.notes"`). Il ajoute :
+  - le tiroir **Notes** (`/notes`, réservé au rôle `membre`) ;
+  - une section **Notes** dans Paramètres (réservée à `admin`) ;
+  - la commande `notes.open` dans la palette.
+
+  Ses composants sont dans `src/plugins/notes.fletx` et ses textes dans `plugins/notes/locales`.
+
+  Son bouton « Voir la facturation » demande la fenêtre à l'hôte (`RequestOverlay`), et la règle de la fenêtre décide : un membre est refusé, un admin la voit.
+- `plugins/graphe` est un module de données (`[module]`, `runtime = "data"`). Il apporte un mode, un panneau et une commande vers Paramètres › Apparence.
+
+  Ses clés que lily ne lit pas (`presets`, `canvas.overlays`, `flux.nodes`) sont gardées telles quelles. L'hôte les retrouve dans `plugins()`.
+
+Un plugin passe les mêmes contrôles que l'app :
+- ses rôles doivent être ceux de l'app, et chaque rôle qu'il utilise doit être déclaré dans `[permissions] roles` ;
+- ses adresses doivent être uniques ;
+- ses textes doivent exister dans chaque langue ;
+- ses sections doivent aller dans une feuille de l'hôte ;
+- ses commandes doivent ouvrir une fenêtre ou une section qui existe ;
+- les lois UX s'appliquent à lui aussi.
+
+Une erreur est signalée dans son propre fichier.

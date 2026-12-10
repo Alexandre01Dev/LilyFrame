@@ -5,13 +5,15 @@ import lily.app.overlays.{Stack, OverlayDef, SectionDef, OverlayKind, newStack, 
     openWindow, askWindow};
 include lily.app.overlays as stacks;
 include lily.app.host as host;
+import lily.app.bridge.{PluginInfo, ModuleMessage};
+include lily.app.bridge as bridge;
 import projets.{estProprietaire};
 
 /// The roles of Demo.
 export enum Role { Admin, Membre }
 
 /// The sections of the sheet Parametres: open(Parametres.Compte).
-export enum Parametres { Compte, Facturation, Apparence, Notifications }
+export enum Parametres { Compte, Facturation, Apparence, Notifications, Notes }
 
 /// The dialog Confirmer, with what it is opened with.
 export record Confirmer { message: String }
@@ -21,6 +23,9 @@ export record Partage { }
 
 /// The palette Commandes: open(Commandes()).
 export record Commandes { }
+
+/// The drawer Notes: open(Notes()).
+export record Notes { }
 
 var stack: Stack = makeStack();
 var pendingConfirmer: List<Confirmer> = [Confirmer(message: "")];
@@ -32,6 +37,7 @@ fun makeStack(): Stack {
     o0.sections.add(section("Facturation", "facturation", "Parametres.Facturation", role("admin")));
     o0.sections.add(section("Apparence", "apparence", "Parametres.Apparence", everyone()));
     o0.sections.add(section("Notifications", "notifications", "Parametres.Notifications", everyone()));
+    o0.sections.add(section("Notes", "notes", "Parametres.Notes", role("admin")));
     declare(s, o0);
     OverlayDef o1 = overlay("Confirmer", OverlayKind.Dialog, "", "Confirmer", everyone());
     declare(s, o1);
@@ -39,6 +45,8 @@ fun makeStack(): Stack {
     declare(s, o2);
     OverlayDef o3 = overlay("Commandes", OverlayKind.Palette, "", "Commandes", everyone());
     declare(s, o3);
+    OverlayDef o4 = overlay("Notes", OverlayKind.Drawer, "/notes", "Notes", role("membre"));
+    declare(s, o4);
     return s;
 }
 
@@ -74,7 +82,8 @@ export fun parametresName(target: Parametres): String {
         Parametres.Compte => "Compte",
         Parametres.Facturation => "Facturation",
         Parametres.Apparence => "Apparence",
-        Parametres.Notifications => "Notifications"
+        Parametres.Notifications => "Notifications",
+        Parametres.Notes => "Notes"
     };
 }
 
@@ -109,6 +118,10 @@ export fun open(target: Commandes): Bool {
     return host.opened(stack, openWindow(stack, "Commandes", "", host.focusedId()));
 }
 
+export fun open(target: Notes): Bool {
+    return host.opened(stack, openWindow(stack, "Notes", "", host.focusedId()));
+}
+
 /// Closes the window on top.
 export fun close() {
     host.close(stack, "");
@@ -127,4 +140,22 @@ export fun follow(path: String): Bool {
 /// Opens a window by name, for the palette.
 export fun openByName(name: String, at: String): Bool {
     return host.opened(stack, openWindow(stack, name, at, host.focusedId()));
+}
+
+fun noStrings(): List<String> {
+    List<String> none = [];
+    return none;
+}
+
+/// The plugins and modules the app carries, as their lily.plugin.toml declared them.
+export fun plugins(): List<PluginInfo> {
+    List<PluginInfo> out = [];
+    out.add(PluginInfo(id: "demo.graphe", version: "0.2.0", kind: "module", runtime: "data", modes: ["graphe"], panels: ["demo.graphe"], commands: ["graphe.theme"], net: noStrings(), secrets: noStrings(), process: noStrings(), extra: ["contributes.presets = \"presets/*.json\"", "contributes.canvas.overlays = [\"graphe.minimap\"]", "contributes.flux.nodes = [\"graphe.source\", \"graphe.filtre\"]"]));
+    out.add(PluginInfo(id: "demo.notes", version: "0.1.0", kind: "plugin", runtime: "froglet", modes: ["notes"], panels: ["notes.list"], commands: ["notes.open"], net: ["notes.example.com"], secrets: ["NOTES_TOKEN"], process: noStrings(), extra: ["contributes.inspectors = [\"notes.meta\"]"]));
+    return out;
+}
+
+/// A module's message to the host: RequestOverlay opens the window through the stack (its rule decides).
+export fun request(from: PluginInfo, message: ModuleMessage): Bool {
+    return host.opened(stack, bridge.request(stack, from, message, host.focusedId()));
 }
