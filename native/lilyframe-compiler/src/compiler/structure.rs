@@ -199,8 +199,9 @@ impl Compilation {
             }
         };
         let t2 = std::time::Instant::now();
-        // (A cascade taken again: its @font-face fonts are the site's faces already.)
-        if !reused {
+        // (A cascade taken again: its @font-face fonts are the site's faces already. One whose @font-face rules are those
+        // the page had: so are they, each face's file looked for on the disk at each of VS Code's pane toggles, 24 ms.)
+        if !reused && cascade.font_faces != self.cascade.font_faces {
             super::add_site_faces(&mut self.options, &cascade);
         }
         self.unsupported.extend(unsupported);
