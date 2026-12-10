@@ -43,6 +43,10 @@ mod win {
         pub fn K32EnumProcessModules(process: *mut c_void, modules: *mut *mut c_void, cb: u32, needed: *mut u32) -> i32;
         pub fn K32GetModuleInformation(process: *mut c_void, module: *mut c_void, info: *mut ModuleInfo, cb: u32) -> i32;
         pub fn K32GetModuleBaseNameW(process: *mut c_void, module: *mut c_void, name: *mut u16, size: u32) -> u32;
+        pub fn GetProcessTimes(process: *mut c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        pub fn GetSystemTimePreciseAsFileTime(now: *mut u64);
+        pub fn GetCurrentThread() -> *mut c_void;
+        pub fn GetThreadTimes(thread: *mut c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
     }
 
     #[link(name = "user32")]
@@ -82,6 +86,37 @@ mod mac {
         }
         (info[64 / 8] as usize, info[72 / 8] as usize, info[240 / 8] as usize)
     }
+}
+
+/// Milliseconds since the system created this process (Windows; elsewhere since first asked): a start-up stage's time
+/// counts the loader's work and the DLLs' before main, which an Instant taken in main misses.
+pub fn since_process_start_ms() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        let (mut created, mut x, mut k, mut u, mut now) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        if win::GetProcessTimes(win::GetCurrentProcess(), &mut created, &mut x, &mut k, &mut u) != 0 {
+            win::GetSystemTimePreciseAsFileTime(&mut now);
+            return now.saturating_sub(created) as f64 / 10_000.0;
+        }
+    }
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    FIRST.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// The CPU time (user and kernel) this process and this thread have had, in milliseconds (Windows; 0 elsewhere): a
+/// stage's own cost, which a machine busy with other work does not inflate as it does the wall clock's.
+pub fn cpu_ms() -> (f64, f64) {
+    #[cfg(windows)]
+    unsafe {
+        let (mut c, mut x, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+        let (mut tc, mut tx, mut tk, mut tu) = (0u64, 0u64, 0u64, 0u64);
+        if win::GetProcessTimes(win::GetCurrentProcess(), &mut c, &mut x, &mut k, &mut u) != 0
+            && win::GetThreadTimes(win::GetCurrentThread(), &mut tc, &mut tx, &mut tk, &mut tu) != 0
+        {
+            return ((k + u) as f64 / 10_000.0, (tk + tu) as f64 / 10_000.0);
+        }
+    }
+    (0.0, 0.0)
 }
 
 /// The process's working set and private bytes (macOS: the resident size and the physical footprint).

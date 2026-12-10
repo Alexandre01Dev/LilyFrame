@@ -587,6 +587,54 @@ fn project_access(
 /// The page's Froglet logic as its world: the library its site's build put in `<site>/.lily/froglet/` (lilyframe-host's
 /// froglet.rs), loaded only when `froglet-native` is granted. None, said on the standard error, otherwise: not granted,
 /// no site folder (a bundle carries no native code), no library or a broken one.
+/// A page opened on the thread `run` starts for it, handed to the main thread once, whole.
+struct OpenedElsewhere<T>(T);
+
+// SAFETY: what the page thread made (its LiveSite, its View with their Rc's, the core's document behind its pointer)
+// is reachable from this value alone and moved once, at the join: the thread has ended then, its thread-locals with it
+// (the host's are caches of their own values: rounded corners, text waves; the core keeps none outside its tests), so
+// no Rc is shared with anything still running on the other side, and the join orders the two threads' accesses.
+unsafe impl<T> Send for OpenedElsewhere<T> {}
+
+/// A site's page opened and compiled (an app's window with its manifest's title bar, `--app`; an Electron window's with
+/// the title bar its main process gave): what `run` waits for before the window shows the page.
+#[allow(clippy::too_many_arguments)]
+fn open_page(
+    site: &str,
+    page: &str,
+    (w, h): (i32, i32),
+    app: bool,
+    overlay: bool,
+    (color, symbol_color): (Option<u32>, Option<u32>),
+    options: ViewOptions,
+    electron_title_bar: Option<&electron::TitleBar>,
+) -> Result<lilyframe_host::Opened, String> {
+    if !app && electron_title_bar.is_none() {
+        return lilyframe_host::open_site(site, page, w as f64, h as f64, Some(options));
+    }
+    match electron_title_bar {
+        Some(bar) => {
+            if !overlay {
+                eprintln!("froglight: this engine cannot give the window's title bar to the page: the window keeps the system's");
+            }
+            lilyframe_host::open_app_as(site, page, w as f64, h as f64, Some(options), overlay, |_| Some(bar.app_window()))
+        }
+        None => lilyframe_host::open_app_as(site, page, w as f64, h as f64, Some(options), overlay, |live| {
+            let mut app = live.app_manifest().map(lilyframe_host::app_window::AppWindow::new)?;
+            if color.is_some() || symbol_color.is_some() {
+                app.options = Some(lilyframe_host::app_window::TitleBarOptions {
+                    page_overlay: true,
+                    system_buttons: true,
+                    color,
+                    symbol_color,
+                    ..Default::default()
+                });
+            }
+            Some(app)
+        }),
+    }
+}
+
 fn froglet_world(
     script: &lilyframe_host::froglet::Script,
     site: Option<&str>,
@@ -1323,6 +1371,7 @@ fn main() {
 fn froglight_main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
+    trace("main entered");
     let raw: Vec<String> = process_args();
     // scalpel's process reader on Windows (proc_server.rs): nothing of a window, the engine or the page is loaded.
     if raw.get(1).map(String::as_str) == Some("--scalpel-proc") {
@@ -1712,6 +1761,11 @@ fn script_input(
 }
 
 fn trace(stage: &str) {
+    // FROGLIGHT_TRACE_START=1: when each start-up stage was reached, counted from the process's creation by the system.
+    if std::env::var_os("FROGLIGHT_TRACE_START").is_some() {
+        let (process, thread) = sys::cpu_ms();
+        eprintln!("start: {stage} at {:.1} ms (cpu: process {process:.1} ms, main thread {thread:.1} ms)", sys::since_process_start_ms());
+    }
     // FROG_MEMORY_MAP=1: what each stage committed, said by owner at the end (memmap.rs).
     if memmap::on() {
         memmap::mark(stage);
@@ -1812,6 +1866,67 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         }
         None => None,
     };
+    {
+        use lilyframe_host::device;
+        let mut d = device::get();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            d.form_factor = android::form_factor();
+        }
+        if let Some(form) = args.device {
+            (d.form_factor, d.touch) = (form, form != "desktop");
+        }
+        if let Some(platform) = args.platform {
+            d.platform = platform;
+        }
+        d.marks_root = args.device.is_some() || args.platform.is_some() || args.batch.is_none() && args.capture.is_none();
+        device::set(d);
+    }
+    // The page opened (its HTML read, its style sheets compiled, its first layout's document built) on a thread of its
+    // own while this one starts the engine and makes the window: the two took turns before, and the engine's start
+    // (Direct3D, the driver's DLLs, the fonts) is mostly waiting. An Electron window's page waits for its main process's
+    // options, and FROGLIGHT_SERIAL_START=1 keeps the old order (to compare).
+    let overlay = {
+        let o = &e.optional;
+        o.window_set_decorated.is_some()
+            && if cfg!(windows) {
+                o.window_set_title_regions.is_some()
+            } else if cfg!(target_os = "macos") {
+                o.window_begin_drag.is_some() && o.window_install_system_buttons.is_some()
+            } else {
+                false
+            }
+    };
+    let early_page = match &args.site {
+        Some(site) if electron_start.is_none() && std::env::var_os("FROGLIGHT_SERIAL_START").is_none() => {
+            let (site, page, (w, h), app) = (site.clone(), args.page.clone(), args.size.unwrap_or((1000, 1000)), args.app);
+            let (color, symbol_color, page_options) = (args.overlay_color, args.overlay_symbol_color, options.clone());
+            let (app_name, app_id, icons) = (args.app_name.clone(), args.app_id.clone(), args.icons.clone());
+            std::thread::Builder::new()
+                .name("page open".into())
+                .spawn(move || {
+                    let clock = Instant::now();
+                    let opened = open_page(&site, &page, (w, h), app, overlay, (color, symbol_color), page_options, None);
+                    let took = clock.elapsed();
+                    // The app's identity and its icon's images read and decoded here too, off the main thread.
+                    let identity = opened.as_ref().ok().map(|opened| {
+                        let request = identity::Request::resolve(
+                            app_name.as_deref(),
+                            app_id.as_deref(),
+                            &icons,
+                            None,
+                            opened.view.app_window.as_ref().map(|a| &a.manifest),
+                        );
+                        let mut skipped = Vec::new();
+                        let icon = request.icon(&mut skipped);
+                        (request, icon, skipped)
+                    });
+                    OpenedElsewhere((opened, took, identity))
+                })
+                .ok()
+        }
+        _ => None,
+    };
     unsafe {
         // Everything on this thread: events, layout and GL.
         (e.engine_set_threading_mode)(1);
@@ -1838,6 +1953,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         if (e.engine_init)() == 0 {
             return Err("the engine did not start".into());
         }
+        trace("engine initialized");
         (e.font_init)();
         // Text as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel pens), before the page's fonts
         // are made; FROG_TEXT_RENDERING chooses otherwise (as the C# host since d3bc279a). An engine without text options
@@ -1862,70 +1978,31 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // The device pages are told (docs/mobile.md): the platform's (a phone or a tablet on Android), or --device and
     // --platform's. Pages get it on their root (data-platform, data-form-factor) unless they are compared with a browser
     // (--batch, --capture), and its pointer in media queries (pointer: coarse, hover: none on a touch screen).
-    {
-        use lilyframe_host::device;
-        let mut d = device::get();
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            d.form_factor = android::form_factor();
+    let mut early_identity = None;
+    let mut opened = match (&args.site, early_page) {
+        (Some(site), Some(thread)) => {
+            let OpenedElsewhere((opened, took, identity)) = thread.join().map_err(|_| "froglight: the page's opening panicked".to_string())?;
+            let opened = opened?;
+            println!("{site}: compiled in the process in {:.1} ms ({} nodes), beside the engine's start", took.as_secs_f64() * 1000.0, opened.view.page.nodes.len());
+            early_identity = identity;
+            opened
         }
-        if let Some(form) = args.device {
-            (d.form_factor, d.touch) = (form, form != "desktop");
-        }
-        if let Some(platform) = args.platform {
-            d.platform = platform;
-        }
-        d.marks_root = args.device.is_some() || args.platform.is_some() || args.batch.is_none() && args.capture.is_none();
-        device::set(d);
-    }
-    let mut opened = match &args.site {
-        Some(site) => {
-            let (w, h) = args.size.unwrap_or((1000, 1000));
+        (Some(site), None) => {
             let clock = Instant::now();
-            let opened = if args.app || electron_title_bar.is_some() {
-                // The overlay where the engine gives the window's title bar to the page: Windows, the system hit-testing
-                // the regions the page draws (window_set_title_regions); macOS, the system's own buttons put in the
-                // page's bar and its drag handed to the window server (app.rs). Elsewhere the window keeps its system
-                // title bar, and the page is a standalone app's.
-                let o = &e.optional;
-                let overlay = o.window_set_decorated.is_some()
-                    && if cfg!(windows) {
-                        o.window_set_title_regions.is_some()
-                    } else if cfg!(target_os = "macos") {
-                        o.window_begin_drag.is_some() && o.window_install_system_buttons.is_some()
-                    } else {
-                        false
-                    };
-                match &electron_title_bar {
-                    Some(bar) => {
-                        if !overlay {
-                            eprintln!("froglight: this engine cannot give the window's title bar to the page: the window keeps the system's");
-                        }
-                        lilyframe_host::open_app_as(site, &args.page, w as f64, h as f64, Some(options), overlay, |_| Some(bar.app_window()))?
-                    }
-                    None => lilyframe_host::open_app_as(site, &args.page, w as f64, h as f64, Some(options), overlay, |live| {
-                        let mut app = live.app_manifest().map(lilyframe_host::app_window::AppWindow::new)?;
-                        if args.overlay_color.is_some() || args.overlay_symbol_color.is_some() {
-                            // (The app's own colours, as an Electron window's titleBarOverlay: its page still sees the
-                            // overlay, and on macOS the system's buttons are in its bar.)
-                            app.options = Some(lilyframe_host::app_window::TitleBarOptions {
-                                page_overlay: true,
-                                system_buttons: true,
-                                color: args.overlay_color,
-                                symbol_color: args.overlay_symbol_color,
-                                ..Default::default()
-                            });
-                        }
-                        Some(app)
-                    })?,
-                }
-            } else {
-                lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?
-            };
+            let opened = open_page(
+                site,
+                &args.page,
+                args.size.unwrap_or((1000, 1000)),
+                args.app,
+                overlay,
+                (args.overlay_color, args.overlay_symbol_color),
+                options,
+                electron_title_bar.as_ref(),
+            )?;
             println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
             opened
         }
-        None => lilyframe_host::open(std::path::Path::new(bundle), Some(options))?,
+        (None, _) => lilyframe_host::open(std::path::Path::new(bundle), Some(options))?,
     };
     let mut live = opened.live.take();
     trace("bundle opened");
@@ -2135,16 +2212,25 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     // The app's name, id and icon (identity.rs), before its window: the id is a window hint (X11's WM_CLASS, Wayland's
     // app_id), Windows wants the AppUserModelID before a window shows, and the icon given to the application reaches the
     // window as it is made (the Dock at once on macOS). An engine without the exports opens the window as before.
-    let app_identity = identity::Request::resolve(
-        args.app_name.as_deref(),
-        args.app_id.as_deref(),
-        &args.icons,
-        electron_start.as_ref().and_then(|s| s.app_name.as_deref()),
-        opened.view.app_window.as_ref().map(|a| &a.manifest),
-    );
+    let (app_identity, early_icon) = match early_identity.take() {
+        Some((request, icon, skipped)) => (request, Some((icon, skipped))),
+        None => (
+            identity::Request::resolve(
+                args.app_name.as_deref(),
+                args.app_id.as_deref(),
+                &args.icons,
+                electron_start.as_ref().and_then(|s| s.app_name.as_deref()),
+                opened.view.app_window.as_ref().map(|a| &a.manifest),
+            ),
+            None,
+        ),
+    };
     {
-        let mut skipped = Vec::new();
-        let icon = app_identity.icon(&mut skipped);
+        let (icon, skipped) = early_icon.unwrap_or_else(|| {
+            let mut skipped = Vec::new();
+            (app_identity.icon(&mut skipped), skipped)
+        });
+        trace("app icon decoded");
         for why in &skipped {
             eprintln!("froglight: icon image skipped: {why}");
         }
@@ -2176,6 +2262,7 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     let window = android::create_window(e, &title);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
+    trace("engine window made");
     #[cfg(windows)]
     let main_hwnd = {
         let hwnd = win_polish::find_new_thread_window(&before_hwnds);
