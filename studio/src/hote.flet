@@ -61,6 +61,49 @@ export fun themeName(theme: String): String {
     return if (theme == "light") "neutre" else "nuit";
 }
 
+/// Le mode qu'une adresse nomme : "#/design" -> "design", "#/spec" -> "kassina.spec" (l'id entier, ou sa partie
+/// après le dernier point). "" quand l'adresse ne nomme aucun mode qu'un module apporte (une feuille, "#/bibliotheque/
+/// presets", ou rien).
+export fun modeOfAddress(plugins: List<PluginInfo>, hash: String): String {
+    if (!hash.startsWith("#/")) {
+        return "";
+    }
+    String name = hash.substring(2, hash.length - 2);
+    if (name == "" || name.contains("/")) {
+        return "";
+    }
+    for (m in modesOf(plugins)) {
+        String court = m.id;
+        while (court.contains(".")) {
+            Int dot = court.indexOf(".");
+            court = court.substring(dot + 1, court.length - dot - 1);
+        }
+        if (m.id == name || court == name) {
+            return m.id;
+        }
+    }
+    return "";
+}
+
+/// Le thème qu'une requête demande : "?theme=neutre" (ou light, clair) -> "light", "?theme=nuit" (ou dark, sombre)
+/// -> "dark", rien d'autre -> "".
+export fun themeOfQuery(search: String): String {
+    String q = "&" + (if (search.startsWith("?")) search.substring(1, search.length - 1) else search) + "&";
+    Int at = q.indexOf("&theme=");
+    if (at < 0) {
+        return "";
+    }
+    String rest = q.substring(at + 7, q.length - at - 7);
+    String v = rest.substring(0, rest.indexOf("&")).toLower();
+    if (v == "neutre" || v == "light" || v == "clair") {
+        return "light";
+    }
+    if (v == "nuit" || v == "dark" || v == "sombre") {
+        return "dark";
+    }
+    return "";
+}
+
 /// Les entrées du rail, de haut en bas : un bouton par mode des modules (dans l'ordre de `modesOf`), puis les
 /// fenêtres "bibliotheque" et "modules", puis "parametres" en bas. Rien n'y est écrit en dur pour les modes.
 export fun railEntries(plugins: List<PluginInfo>): List<String> {
