@@ -795,7 +795,8 @@ fn rewrite_url_functions(css: &str, rebase: &dyn Fn(&str) -> String) -> String {
 }
 
 /// A url()'s argument from `start` written with `quote` (or none): its address, the index past the `)`, and the quote
-/// as written.
+/// as written. A quoted one is a CSS string, to its own quote (a backslash escaping the next character): the other
+/// quote and `)` are its text (an SVG data URL's `filter='url(%23n)'`); an unquoted one ends at `)` and holds no quote.
 fn url_argument(css: &str, start: usize, quote: Option<u8>) -> Option<(String, usize, String)> {
     let b = css.as_bytes();
     let mut j = start;
@@ -806,8 +807,18 @@ fn url_argument(css: &str, start: usize, quote: Option<u8>) -> Option<(String, u
         j += 1;
     }
     let from = j;
-    while j < b.len() && !matches!(b[j], b'\'' | b'"' | b')') {
-        j += 1;
+    match quote {
+        Some(q) => {
+            while j < b.len() && b[j] != q && b[j] != b'\n' {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            j = j.min(b.len());
+        }
+        None => {
+            while j < b.len() && !matches!(b[j], b'\'' | b'"' | b')') {
+                j += 1;
+            }
+        }
     }
     let address = css[from..j].to_string();
     if let Some(q) = quote {
@@ -1828,6 +1839,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&site);
         assert_eq!(rebase_urls("a{b:url(\"../img/x.png\") url(data:x) url( y.png )}", "C:\\site\\css", "C:\\site"), "a{b:url(\"/img/x.png\") url(data:x) url(/css/y.png)}");
         assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
+    }
+
+    /// A quoted url() is a CSS string: it ends at its own quote, the other quote and `)` inside it (an SVG data URL's
+    /// `filter='url(%23n)'`, Kassina's noise) are its text, and nothing in it is rebased. Read up to the first `'` or
+    /// `)` instead, the sheet's scan went on inside it and made `url(%23n)` `url(/css/%23n)`: the SVG lost its filter
+    /// and its rect was drawn opaque black (parite-web, Kassina's glass bars black in a linked sheet only).
+    #[test]
+    fn a_quoted_url_is_one_string() {
+        let noise = "a{b:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'/%3E%3Crect filter='url(%23n)'/%3E%3C/svg%3E\")}";
+        assert_eq!(rebase_urls(noise, "C:\\site\\css", "C:\\site"), noise);
+        let single = "a{b:url('data:image/svg+xml,<svg><rect fill=\"url(%23g)\"/></svg>') url('x(1).png')}";
+        assert_eq!(rebase_urls(single, "C:\\site\\css", "C:\\site"), "a{b:url('data:image/svg+xml,<svg><rect fill=\"url(%23g)\"/></svg>') url('/css/x(1).png')}");
+        // An escaped quote is the string's text; the next url() is still rebased.
+        assert_eq!(rebase_urls("a{b:url(\"data:,a\\\")b\") url(c.png)}", "C:\\site\\css", "C:\\site"), "a{b:url(\"data:,a\\\")b\") url(/css/c.png)}");
+        assert_eq!(rebase_urls_to_address(noise, "https://h/css/s.css"), noise);
     }
 
     /// An application's own scheme (`vscode-file://…`) names the file its authority says, once one is installed (the
