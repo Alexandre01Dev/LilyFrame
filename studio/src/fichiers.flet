@@ -2,6 +2,7 @@
 /// pour eux (`provide`) : `text` donne un fichier, `write` garde ce que l'éditeur écrit (en mémoire, le temps de la
 /// page). Les autres questions de Tadpole vont à pond, comme sans hôte.
 include std.json as json;
+import diagrammes.{repondreDiagramme};
 
 /// Ce que l'éditeur a écrit, par fichier : [chemin, texte, chemin, texte…].
 var ecrits: List<String> = [];
@@ -138,5 +139,6 @@ export fun repondre(op: String, membres: String, reply: fun(String, String): Voi
         reply("{\"file\":" + json.quote(chemin) + ",\"hash\":" + json.quote(empreinte(texte)) + "}", "");
         return true;
     }
-    return false;
+    // Les diagrammes de Tadpole (Séquence, Schéma) : ceux de boutique-demo.
+    return repondreDiagramme(op, if (op == "schema") membre(membres, "db") else membre(membres, "id"), reply);
 }

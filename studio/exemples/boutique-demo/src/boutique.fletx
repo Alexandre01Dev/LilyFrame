@@ -1,0 +1,92 @@
+/// La page Commandes de boutique-demo : quatre indicateurs, le tableau de la semaine, et Exporter, qui fait le CSV
+/// (export.flet), le dit dans la console et prévient le serveur (canal api, POST /api/message).
+include std.dom;
+include std.ui;
+include "boutique.moss" as b;
+import commandes.{Commande, semaine, compter, chiffre, euros, nomStatut};
+import csv.{exporter, lignes};
+
+store {
+    occupe: Bool = false
+    message: String = ""
+    /// Le client cherché : le tableau ne montre que ses commandes.
+    recherche: String = ""
+}
+
+fun kpi(nom: String, valeur: String): Node {
+    return <div class={b.kpi} id={"kpi-" + nom}>{nom}<b class={b.kpiValeur}>{valeur}</b></div>;
+}
+
+fun ligne(c: Commande): Node {
+    return <div class={b.ligne} id={"commande-" + str(c.numero)}>
+        <span class={b.client}>{c.client}</span>
+        <span class={b.statut}>{nomStatut(c.statut)}</span>
+        <span>{euros(Int(c.total * 100.0 + 0.5))}</span>
+    </div>;
+}
+
+fun valeurDe(id: String): String {
+    Element? el = document.getElementById(id);
+    if (el == null) {
+        return "";
+    }
+    Element c = el;
+    return c.value;
+}
+
+fun exporterTout() {
+    setOccupe(true);
+    String filtre = "";
+    String csv = exporter(semaine(), filtre);
+    Int n = lignes(csv);
+    print("Export terminé : " + str(n) + " commandes, commandes.csv");
+    send("api", "{\"op\":\"export\",\"lignes\":" + str(n) + "}");
+}
+
+/// Le tableau, filtré par la recherche : en minuscule, pour être redessiné quand la recherche change.
+fun tableau(): Node {
+    List<Node> lignesTableau = [];
+    String cherche = recherche().trim();
+    for (c in semaine()) {
+        if (cherche == "" || c.client.contains(cherche)) {
+            lignesTableau.add(ligne(c));
+        }
+    }
+    if (lignesTableau.length == 0) {
+        lignesTableau.add(<div class={b.vide} id="aucune">{"Aucune commande pour « " + recherche() + " »"}</div>);
+    }
+    return <div class={b.tableau} id="tableau">{lignesTableau}</div>;
+}
+
+fun Page(): Node {
+    List<Commande> s = semaine();
+    return <main class={b.page} id="page-commandes">
+        <div class={b.tete}>
+            <h1 class={b.titre} id="titre">Commandes</h1>
+            <button type="button" class={b.exporter(occupe: occupe())} id="exporter" onClick={fun(e: Event) { exporterTout(); }}>
+                {if (occupe()) "Export…" else "Exporter"}
+            </button>
+        </div>
+        <div class={b.kpis} id="indicateurs">
+            {kpi("Nouvelles", str(compter(s, "")))}
+            {kpi("À expédier", str(compter(s, "a_expedier")))}
+            {kpi("Retours", str(compter(s, "retour")))}
+            {kpi("Chiffre", euros(chiffre(s)))}
+        </div>
+        <input class={b.recherche} id="recherche" placeholder="Chercher un client" aria-label="Chercher un client" value={recherche()}
+            onInput={fun(e: Event) { setRecherche(valeurDe("recherche")); }}/>
+        {tableau()}
+        {if (message() != "") <div class={b.bulle} id="bulle">{message()}</div> else <span></span>}
+    </main>;
+}
+
+export fun start() {
+    onMessage(fun(canal: String, contenu: String) {
+        if (canal == "api") {
+            setOccupe(false);
+            setMessage("Export prêt · commandes.csv");
+            print("Réponse du serveur : " + contenu);
+        }
+    });
+    document.body.append(<Page/>);
+}

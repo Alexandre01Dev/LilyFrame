@@ -1,0 +1,54 @@
+// Les commandes de boutique-demo et ce qu'on en tire : les indicateurs de la page.
+
+export record Commande {
+    numero: Int,
+    client: String,
+    statut: String,
+    total: Float,
+    jour: Int
+}
+
+/// Les commandes de la semaine (jour 1 = lundi).
+export fun semaine(): List<Commande> {
+    return [
+        Commande(numero: 10482, client: "Léa Martin", statut: "payee", total: 84.0, jour: 3),
+        Commande(numero: 10481, client: "Hugo Dubois", statut: "a_expedier", total: 129.5, jour: 3),
+        Commande(numero: 10479, client: "Inès Laurent", statut: "payee", total: 42.9, jour: 2),
+        Commande(numero: 10477, client: "Tom Girard", statut: "retour", total: 65.0, jour: 2),
+        Commande(numero: 10476, client: "Sarah Petit", statut: "a_expedier", total: 210.0, jour: 1),
+        Commande(numero: 10474, client: "Noé Bernard", statut: "payee", total: 37.5, jour: 1)
+    ];
+}
+
+/// Le nombre de commandes d'un statut ("" : toutes).
+export fun compter(liste: List<Commande>, statut: String): Int {
+    Int n = 0;
+    for (c in liste) {
+        if (statut == "" || c.statut == statut) {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+/// Le chiffre de la liste, en centimes.
+export fun chiffre(liste: List<Commande>): Int {
+    Float t = 0.0;
+    for (c in liste) {
+        t = t + c.total;
+    }
+    return Int(t * 100.0 + 0.5);
+}
+
+/// 29400 → « 294,00 € ».
+export fun euros(centimes: Int): String {
+    Int c = centimes % 100;
+    return str(centimes / 100) + "," + (if (c < 10) "0" + str(c) else str(c)) + " €";
+}
+
+export fun nomStatut(s: String): String {
+    if (s == "payee") { return "Payée"; }
+    if (s == "a_expedier") { return "À expédier"; }
+    if (s == "retour") { return "Retour"; }
+    return s;
+}

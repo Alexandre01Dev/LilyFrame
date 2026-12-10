@@ -1,71 +1,82 @@
-/// Le mode Exécuter : lancer l'app sur une plateforme (Web, Desktop, iOS, Android), la déboguer, la mesurer et la
-/// tester. La barre du haut lance, arrête, reprend, avance d'un pas et relance en gardant l'état ; l'aperçu au centre
-/// se comporte comme la plateforme choisie ; les outils à droite montrent un onglet à la fois (Console, Débogage,
-/// Réseau, Éléments, Perf, Tests). Une seule carte « hero » à la fois : la pause sur un point d'arrêt, ou le test qui
-/// ne passe pas. L'environnement de test se choisit en un clic : sur ce PC (des conteneurs, quand Docker ou Podman est
-/// là), un serveur de dev existant, ou un serveur de dev jetable.
+/// Le mode Exécuter : construire et lancer pour de vrai le projet ouvert (boutique-demo, le projet d'essai), le
+/// déboguer, le mesurer et le tester. La page du Studio ne peut ni construire ni lancer un processus : elle le
+/// demande au lanceur local, `node studio/tools/lily-run.mjs`, par son canal `run` (studio.html :
+/// data-route-run="fetch:http://127.0.0.1:8770/message"). Chaque envoi rend ce qui s'est passé depuis : les lignes
+/// de la console, les requêtes, l'état du build, une pause du débogueur, les résultats des tests.
+///
+/// Web : le build web servi en local, montré dans l'aperçu. Desktop : le même build dans une fenêtre FrogLight.
+/// Débogage : `frog debug` sur ce PC (la logique de l'export, src/export_cli.flet), vrais points d'arrêt. iOS et
+/// Android arrivent avec t-v5-design : leurs boutons le disent.
 include std.dom;
 include std.ui;
+include std.json as json;
 include "executer.moss" as x;
 include "serveur.moss" as s;
 include gen.strings as t;
 import icones.{trait};
 
-/// Une ligne de la console : l'heure, le message, sa sorte ("" normal, "w" avertissement, "e" erreur, "r" résultat)
-/// et le fichier d'où elle vient ("" aucun).
-record Ligne {
-    heure: String,
-    texte: String,
-    sorte: String,
-    source: String
-}
-
-/// Une requête vue par l'onglet Réseau.
-record Requete {
-    methode: String,
-    url: String,
-    code: String,
-    duree: String,
-    ms: Int
-}
+record Ligne { heure: String, texte: String, sorte: String, source: String }
+record Requete { methode: String, url: String, code: Int, ms: Int }
+record Arret { file: String, line: Int, quoi: String, actif: Bool, condition: String }
+record Cadre { nom: String, file: String, line: Int }
+record Valeur { nom: String, valeur: String, type: String }
+record Essai { nom: String, ok: Bool, ms: Int, erreur: String, ligne: String }
+record ErreurBuild { code: String, message: String, file: String, line: Int }
 
 store {
     /// La plateforme : "web", "desktop", "ios" ou "android".
     plat: String = "web"
-    /// L'app tourne ; elle est en pause sur un point d'arrêt, et sur quelle ligne.
-    lance: Bool = true
-    pause: Bool = false
-    ligneArret: Int = 18
-    /// L'outil ouvert : "console", "debug", "net", "el", "perf" ou "tests".
+    /// Le lanceur répond ; ses envois sans réponse d'affilée.
+    connecte: Bool = false
+    silence: Int = 0
+    /// "" rien, "build", "lance", "erreur", "arrete".
+    statut: String = ""
+    /// Ce qui tourne : "web", "desktop" ou "".
+    cible: String = ""
+    appUrl: String = ""
     outil: String = "console"
-    /// L'environnement : "L" sur ce PC, "R" serveur de dev existant, "D" serveur jetable ; et sa fenêtre.
     env: String = "L"
     envOuvert: Bool = false
-    /// Les conteneurs redémarrent (« Remettre les données de test »).
-    demarre: Bool = false
-    /// Les points d'arrêt actifs (dans l'ordre de la liste).
-    arrets: List<Bool> = [true, false, false]
-    /// « Choisir un élément » est armé, et l'élément choisi.
-    vise: Bool = false
-    element: String = "export"
-    /// L'export tourne ; sa bulle « Export prêt » est montrée.
-    occupe: Bool = false
-    bulle: Bool = false
-    /// Le dernier passage des tests : "fail" (un test lent) ou "ok".
-    tests: String = "fail"
-    /// Le réseau est ralenti par la simulation.
-    lent: Bool = false
-    /// Ce que la console a écrit, et les requêtes vues.
+    docker: Bool = false
+    podman: Bool = false
+    froglight: String = ""
+    projet: String = "boutique-demo"
     lignes: List<Ligne> = []
     requetes: List<Requete> = []
-    /// L'horloge de la session, en secondes depuis minuit.
-    horloge: Int = 39958
-    /// Le moteur de conteneurs trouvé sur ce PC : "docker", "podman" ou "" (aucun).
-    moteur: String = ""
-    /// Les services locaux tournent.
-    locaux: Bool = true
-    /// L'adresse du serveur de dev (choix R).
+    erreurs: List<ErreurBuild> = []
+    arrets: List<Arret> = [
+        Arret(file: "src/csv.flet", line: 13, quoi: "Chaque ligne du CSV", actif: true, condition: ""),
+        Arret(file: "src/export_cli.flet", line: 9, quoi: "Avant d'écrire le CSV", actif: false, condition: "")
+    ]
+    debug: Bool = false
+    pause: Bool = false
+    thread: Int = 1
+    pauseFile: String = ""
+    pauseLine: Int = 0
+    pauseCode: String = ""
+    pile: List<Cadre> = []
+    valeurs: List<Valeur> = []
+    vise: Bool = false
+    elTag: String = ""
+    elId: String = ""
+    elTexte: String = ""
+    elTaille: String = ""
+    elChemin: List<String> = []
+    essais: List<Essai> = []
+    testsEnCours: Bool = false
+    /// iOS ou Android cliqué : le message « plus tard ».
+    plusTard: String = ""
     adresse: String = ""
+    /// L'heure du dernier événement du lanceur (celle de ce PC).
+    heure: String = ""
+    /// Réseau lent : le délai que le serveur de l'app ajoute vraiment, 0 sinon.
+    lent: Int = 0
+    dockerVersion: String = ""
+    podmanVersion: String = ""
+    /// Ce que la sonde a gardé au dernier Relancer : "" rien, sinon "3 champs, défilement 240".
+    garde: String = ""
+    /// Les conteneurs du projet que le lanceur a démarrés.
+    services: Int = 0
 }
 
 fun rx(cle: String): String {
@@ -84,26 +95,278 @@ fun rien(): Node {
     return <span></span>;
 }
 
-fun deux(n: Int): String {
-    return if (n < 10) "0" + str(n) else str(n);
+// ---- Le canal vers le lanceur. ----
+
+fun envoyer(ordre: String) {
+    send("run", ordre);
 }
 
-fun heure(): String {
-    Int h = horloge();
-    return deux(h / 3600) + ":" + deux((h % 3600) / 60) + ":" + deux(h % 60);
+fun op(nom: String): String {
+    return "{\"op\":" + json.quote(nom) + "}";
+}
+
+var demarre: Bool = false;
+
+/// Au démarrage du Studio : on écoute le lanceur et on le cherche (toutes les 5 s tant qu'il ne répond pas).
+export fun reglerExecuter(search: String) {
+    if (demarre) {
+        return;
+    }
+    demarre = true;
+    onMessage(fun(canal: String, contenu: String) {
+        if (canal == "run") {
+            recevoir(contenu);
+        }
+    });
+    envoyer(op("etat"));
+    boucle();
+    suivreApp();
+    document.addEventListener("keydown", fun(e: Event) { touche(e); });
+}
+
+/// F5 : continuer en pause, sinon lancer ; F10 : un pas. Seulement quand Exécuter est à l'écran.
+fun touche(e: Event) {
+    if (document.getElementById("executer") == null) {
+        return;
+    }
+    if (e.key == "F5") {
+        e.preventDefault();
+        if (pause()) {
+            continuer();
+        } else if (connecte() && cible() == "" && statut() != "build") {
+            lancer();
+        }
+    } else if (e.key == "F10") {
+        e.preventDefault();
+        if (pause()) {
+            pas();
+        }
+    }
+}
+
+fun boucle() {
+    setSilence(silence() + 1);
+    if (silence() > 20 && connecte()) {
+        setConnecte(false);
+        setStatut("");
+        setCible("");
+    }
+    if (connecte() || silence() % 5 == 0) {
+        envoyer(op("poll"));
+    }
+    Int attente = if (statut() == "build" || statut() == "lance" || debug() || testsEnCours()) 350 else 1000;
+    setTimeout(fun() { boucle(); }, attente);
+}
+
+/// L'app servie, dans l'aperçu. Le runtime Froglet refuse de créer ou d'insérer une iframe (Docs/froglet/dom.md, « The
+/// checks ») : studio.html en tient une, hors de la page Froglet ; on lui donne l'adresse de l'app et on la pose
+/// exactement sur l'emplacement #app-hote, mesuré toutes les 120 ms. Sans emplacement à l'écran, elle se cache.
+fun monterApp() {
+    Element? f = document.getElementById("app-web");
+    if (f == null) {
+        return;
+    }
+    Element cadre = f;
+    Element? h = document.getElementById("app-hote");
+    String url = appUrl();
+    if (h == null || url == "") {
+        if (!cadre.hidden) {
+            cadre.hidden = true;
+        }
+        if (url == "" && cadre.getAttribute("data-url") != null) {
+            cadre.removeAttribute("data-url");
+            cadre.setAttribute("src", "about:blank");
+        }
+        return;
+    }
+    Element hote = h;
+    DOMRect r = hote.getBoundingClientRect();
+    cadre.style.setProperty("left", str(r.left) + "px");
+    cadre.style.setProperty("top", str(r.top) + "px");
+    cadre.style.setProperty("width", str(r.width) + "px");
+    cadre.style.setProperty("height", str(r.height) + "px");
+    if (cadre.getAttribute("data-url") != url) {
+        cadre.setAttribute("data-url", url);
+        cadre.setAttribute("src", url);
+    }
+    if (cadre.hidden) {
+        cadre.hidden = false;
+    }
+}
+
+fun suivreApp() {
+    monterApp();
+    setTimeout(fun() { suivreApp(); }, 120);
+}
+
+fun texte(o: Json, nom: String): String {
+    Json? v = o.get(nom);
+    if (v == null) {
+        return "";
+    }
+    Json j = v;
+    return j.text;
+}
+
+fun entier(o: Json, nom: String): Int {
+    Json? v = o.get(nom);
+    if (v == null) {
+        return 0;
+    }
+    Json j = v;
+    return j.int;
+}
+
+fun vrai(o: Json, nom: String): Bool {
+    Json? v = o.get(nom);
+    if (v == null) {
+        return false;
+    }
+    Json j = v;
+    return j.bool;
+}
+
+fun liste(o: Json, nom: String): List<Json> {
+    Json? v = o.get(nom);
+    if (v == null) {
+        List<Json> vide = [];
+        return vide;
+    }
+    Json j = v;
+    return j.items();
+}
+
+fun recevoir(contenu: String) {
+    Json? lu = json.tryParse(contenu);
+    if (lu == null) {
+        return;
+    }
+    Json e = lu;
+    String quoi = texte(e, "t");
+    setSilence(0);
+    if (texte(e, "heure") != "") {
+        setHeure(texte(e, "heure"));
+    }
+    if (!connecte()) {
+        setConnecte(true);
+        if (quoi != "etat") {
+            envoyer(op("etat"));
+        }
+    }
+    if (quoi == "etat") {
+        setDocker(vrai(e, "docker"));
+        setPodman(vrai(e, "podman"));
+        setDockerVersion(texte(e, "dockerVersion"));
+        setPodmanVersion(texte(e, "podmanVersion"));
+        setFroglight(texte(e, "froglight"));
+        setProjet(texte(e, "projet"));
+        setCible(texte(e, "lance"));
+        setAppUrl(texte(e, "app"));
+        if (texte(e, "lance") != "" && statut() == "") {
+            setStatut("lance");
+        }
+    } else if (quoi == "log") {
+        ecrire(texte(e, "texte"), texte(e, "sorte"), texte(e, "source"));
+    } else if (quoi == "statut") {
+        String st = texte(e, "statut");
+        setStatut(st);
+        if (st == "arrete" || st == "erreur") {
+            setCible("");
+            setAppUrl("");
+        }
+    } else if (quoi == "pret") {
+        setAppUrl(texte(e, "url"));
+        setCible("web");
+    } else if (quoi == "desktop") {
+        if (vrai(e, "ok")) {
+            setCible("desktop");
+        }
+    } else if (quoi == "requete") {
+        ajouterRequete(Requete(methode: texte(e, "methode"), url: texte(e, "url"), code: entier(e, "code"), ms: entier(e, "ms")));
+    } else if (quoi == "build-error") {
+        List<ErreurBuild> v = [];
+        for (b in erreurs()) {
+            v.add(b);
+        }
+        v.add(ErreurBuild(code: texte(e, "code"), message: texte(e, "message"), file: texte(e, "file"), line: entier(e, "line")));
+        setErreurs(v);
+    } else if (quoi == "erreur") {
+        setOutil("console");
+    } else if (quoi == "element") {
+        setElTag(texte(e, "tag"));
+        setElId(texte(e, "id"));
+        setElTexte(texte(e, "texte"));
+        setElTaille(str(entier(e, "l")) + " × " + str(entier(e, "h")));
+        List<String> ch = [];
+        for (c in liste(e, "chemin")) {
+            String id = texte(c, "id");
+            ch.add(texte(c, "tag") + (if (id == "") "" else "#" + id));
+        }
+        setElChemin(ch);
+        setVise(false);
+        setOutil("el");
+    } else if (quoi == "tests") {
+        List<Essai> v = [];
+        for (r in liste(e, "resultats")) {
+            v.add(Essai(nom: texte(r, "nom"), ok: vrai(r, "ok"), ms: entier(r, "ms"), erreur: texte(r, "erreur"), ligne: texte(r, "ligne")));
+        }
+        setEssais(v);
+        setTestsEnCours(false);
+    } else if (quoi == "debug-debut") {
+        setDebug(true);
+        setPause(false);
+    } else if (quoi == "pause") {
+        setThread(entier(e, "thread"));
+        setPauseFile(texte(e, "file"));
+        setPauseLine(entier(e, "line"));
+        setPauseCode(texte(e, "code"));
+        List<Cadre> p = [];
+        for (c in liste(e, "pile")) {
+            p.add(Cadre(nom: texte(c, "nom"), file: texte(c, "file"), line: entier(c, "line")));
+        }
+        setPile(p);
+        List<Valeur> vs = [];
+        for (c in liste(e, "valeurs")) {
+            vs.add(Valeur(nom: texte(c, "nom"), valeur: texte(c, "valeur"), type: texte(c, "type")));
+        }
+        setValeurs(vs);
+        setPause(true);
+        setDebug(true);
+        setOutil("debug");
+    } else if (quoi == "reprise") {
+        setPause(false);
+    } else if (quoi == "debug-fin") {
+        setDebug(false);
+        setPause(false);
+    } else if (quoi == "services") {
+        setServices(entier(e, "n"));
+    } else if (quoi == "lent") {
+        setLent(entier(e, "ms"));
+    } else if (quoi == "garde") {
+        setGarde(str(entier(e, "champs")) + " " + rx("kept.fields") + ", " + rx("kept.scroll") + " " + str(entier(e, "y")));
+    } else if (quoi == "fichier") {
+        rendreFichier(texte(e, "file"), texte(e, "texte"), texte(e, "erreur"));
+    } else if (quoi == "ecrit") {
+        rendreEcrit(texte(e, "file"), texte(e, "erreur"));
+    }
 }
 
 fun ecrire(texte: String, sorte: String, source: String) {
-    setHorloge(horloge() + 1 + lignes().length % 3);
     List<Ligne> v = [];
-    for (l in lignes()) {
-        v.add(l);
+    List<Ligne> ls = lignes();
+    Int debut = if (ls.length > 300) ls.length - 300 else 0;
+    Int i = 0;
+    for (l in ls) {
+        if (i >= debut) {
+            v.add(l);
+        }
+        i = i + 1;
     }
     v.add(Ligne(heure: heure(), texte: texte, sorte: sorte, source: source));
     setLignes(v);
 }
 
-fun requete(r: Requete) {
+fun ajouterRequete(r: Requete) {
     List<Requete> v = [];
     for (q in requetes()) {
         v.add(q);
@@ -112,209 +375,223 @@ fun requete(r: Requete) {
     setRequetes(v);
 }
 
-/// Au démarrage du Studio : « ?conteneurs=docker » ou « ?conteneurs=podman » dit ce que l'hôte a trouvé sur le PC.
-/// Sans hôte natif, la page ne peut pas le savoir et le dit.
-export fun reglerExecuter(search: String) {
-    if (search.contains("conteneurs=docker")) {
-        setMoteur("docker");
-    } else if (search.contains("conteneurs=podman")) {
-        setMoteur("podman");
+// ---- Ce que les autres modes demandent au lanceur : les fichiers du projet (le Code), l'ouverture d'une ligne. ----
+
+var lectures: Map<String, fun(String, String): Void> = {};
+var ecritures: Map<String, fun(String): Void> = {};
+var ouvrirCode: fun(String): Void = fun(lieu: String) {};
+
+/// Le nom du projet que le lanceur a ouvert.
+export fun projetExecuter(): String {
+    return projet();
+}
+
+/// Le lanceur répond : les fichiers du vrai projet peuvent être lus et écrits.
+export fun lanceurConnecte(): Bool {
+    return connecte();
+}
+
+/// Lire un fichier du projet (chemin relatif) ; la réponse arrive par `rappel(texte, erreur)`.
+export fun lireProjet(chemin: String, rappel: fun(String, String): Void) {
+    lectures[chemin] = rappel;
+    envoyer("{\"op\":\"lire\",\"file\":" + json.quote(chemin) + "}");
+}
+
+/// Écrire un fichier du projet ; `rappel(erreur)`.
+export fun ecrireProjet(chemin: String, contenu: String, rappel: fun(String): Void) {
+    ecritures[chemin] = rappel;
+    envoyer("{\"op\":\"ecrire\",\"file\":" + json.quote(chemin) + ",\"texte\":" + json.quote(contenu) + "}");
+}
+
+fun rendreFichier(chemin: String, contenu: String, erreur: String) {
+    if (lectures.containsKey(chemin)) {
+        fun(String, String): Void r = lectures[chemin];
+        lectures.remove(chemin);
+        r(contenu, erreur);
     }
 }
 
-var pret: Bool = false;
+fun rendreEcrit(chemin: String, erreur: String) {
+    if (ecritures.containsKey(chemin)) {
+        fun(String): Void r = ecritures[chemin];
+        ecritures.remove(chemin);
+        r(erreur);
+    }
+}
 
-/// L'arrivée dans Exécuter : la première fois, la console raconte le lancement ; F5 et F10 pilotent le débogueur.
+/// Comment ouvrir `fichier:ligne` dans le mode Code (l'hôte le donne).
+export fun quandOuvrirCode(f: fun(String): Void) {
+    ouvrirCode = f;
+}
+
+fun ouvrir(fichier: String, ligne: Int) {
+    if (fichier != "") {
+        ouvrirCode(fichier + ":" + str(if (ligne < 1) 1 else ligne));
+    }
+}
+
+// ---- Les commandes. ----
+
 export fun entrerExecuter() {
-    if (pret) {
-        return;
+    if (connecte()) {
+        envoyer(op("etat"));
     }
-    pret = true;
-    ecrire(rx("log.reload"), "", "");
-    ecrire(rx("log.shown"), "", "Orders.fletx:12");
-    ecrire(rx("log.small"), "w", "ExportButton.fletx:7");
-    requete(Requete(methode: "GET", url: "/api/orders?semaine", code: "200", duree: "42 ms", ms: 42));
-    window.addEventListener("keydown", fun(e: Event) { touche(e); });
-}
-
-fun touche(e: Event) {
-    if (!pause()) {
-        return;
-    }
-    if (e.key == "F5" && !e.ctrlKey && !e.shiftKey) {
-        e.preventDefault();
-        continuer();
-    } else if (e.key == "F10") {
-        e.preventDefault();
-        pas();
-    }
-}
-
-/// L'environnement de test choisi ("L", "R" ou "D"), partagé avec le Serveur (« Pour tes essais »).
-export fun essaisEnv(): String {
-    return env();
-}
-
-export fun choisirEssais(id: String) {
-    setEnv(id);
-}
-
-/// Le moteur de conteneurs trouvé ("docker", "podman", "" aucun).
-export fun moteurConteneurs(): String {
-    return moteur();
-}
-
-/// Les services locaux tournent (le Serveur peut les arrêter et les relancer).
-export fun servicesLocaux(): Bool {
-    return locaux();
-}
-
-export fun basculerLocaux() {
-    if (moteur() == "") {
-        return;
-    }
-    setLocaux(!locaux());
-}
-
-/// Le bouton Aperçu de la barre du haut : l'app est relancée et montrée dans Exécuter, sans débogueur en pause.
-export fun apercuExecuter() {
-    setPause(false);
-    setVise(false);
-    setOutil("console");
-    if (!lance()) {
-        lancer();
-    } else if (pret) {
-        ecrire(rx("log.preview"), "", "");
-    }
-}
-
-/// Le nom de la plateforme pour les titres : « Bureau · Web », « Mobile · iOS ».
-export fun plateformeExecuter(): String {
-    return (if (mobile()) rx("mobile") else rx("bureau")) + " · " + rx("plat." + plat());
 }
 
 fun mobile(): Bool {
     return plat() == "ios" || plat() == "android";
 }
 
-// ---- Ce que font les boutons. ----
+/// « Bureau · Web », « Mobile · iOS ».
+export fun plateformeExecuter(): String {
+    return (if (mobile()) rx("mobile") else rx("bureau")) + " · " + rx("plat." + plat());
+}
 
 fun lancer() {
-    setLance(true);
-    ecrire(rx("log.started") + " " + rx("plat." + plat()), "", "");
+    if (mobile()) {
+        setPlusTard(plat());
+        return;
+    }
+    List<ErreurBuild> aucune = [];
+    setErreurs(aucune);
+    List<Requete> aucuneR = [];
+    setRequetes(aucuneR);
+    setStatut("build");
+    envoyer("{\"op\":\"lancer\",\"cible\":" + json.quote(plat()) + "}");
 }
 
 fun arreter() {
-    setLance(false);
-    setPause(false);
+    envoyer(op("arreter"));
+    setVise(false);
 }
 
 fun relancer() {
-    setLance(true);
-    setPause(false);
-    ecrire(rx("log.restarted"), "", "");
+    if (cible() == "") {
+        lancer();
+        return;
+    }
+    List<ErreurBuild> aucune = [];
+    setErreurs(aucune);
+    setGarde("");
+    setStatut("build");
+    envoyer(op("relancer"));
 }
 
-fun finir() {
-    setPause(false);
-    setOccupe(true);
-    Int ms = if (lent()) 3600 else 1200;
-    setTimeout(fun() {
-        setOccupe(false);
-        setBulle(true);
-        requete(Requete(methode: "POST", url: "/api/exports", code: "202", duree: (if (lent()) "3 600 ms" else "1 200 ms"), ms: ms));
-        ecrire(rx("log.exported"), "", "ExportButton.fletx:24");
-        setTimeout(fun() { setBulle(false); }, 2600);
-    }, if (lent()) 1800 else 900);
+/// Le bouton Aperçu de la barre du haut : l'app est lancée sur la plateforme choisie si rien ne tourne.
+export fun apercuExecuter() {
+    if (!connecte()) {
+        envoyer(op("etat"));
+        return;
+    }
+    if (cible() == "" && statut() != "build") {
+        lancer();
+    }
+}
+
+fun choisirPlat(id: String) {
+    setPlat(id);
+    setVise(false);
+    setPlusTard(if (id == "ios" || id == "android") id else "");
+}
+
+fun deboguer() {
+    String a = "";
+    for (b in arrets()) {
+        if (b.actif) {
+            a = a + (if (a == "") "" else ",") + "{\"file\":" + json.quote(b.file) + ",\"line\":" + str(b.line) + (if (b.condition.trim() == "") "" else ",\"condition\":" + json.quote(b.condition.trim())) + "}";
+        }
+    }
+    setOutil("debug");
+    envoyer("{\"op\":\"deboguer\",\"arrets\":[" + a + "]}");
 }
 
 fun continuer() {
-    ecrire(rx("log.resume"), "", "");
-    finir();
+    envoyer("{\"op\":\"continuer\",\"thread\":" + str(thread()) + "}");
 }
 
 fun pas() {
-    if (ligneArret() == 18) {
-        setLigneArret(19);
-    } else {
-        finir();
-    }
+    envoyer("{\"op\":\"pas\",\"thread\":" + str(thread()) + "}");
 }
 
-fun exporter() {
-    if (vise()) {
-        viser("export");
-        return;
-    }
-    if (!lance() || occupe()) {
-        return;
-    }
-    if (arrets()[0]) {
-        setPause(true);
-        setLigneArret(18);
-        setOutil("debug");
-        ecrire(rx("log.paused"), "w", "ExportButton.fletx:18");
-    } else {
-        finir();
-    }
+fun entrer() {
+    envoyer("{\"op\":\"entrer\",\"thread\":" + str(thread()) + "}");
 }
 
-fun viser(id: String) {
-    if (!vise()) {
-        return;
-    }
-    setElement(id);
-    setVise(false);
-    setOutil("el");
+fun arreterDebug() {
+    envoyer(op("arreter-debug"));
 }
 
 fun basculerArret(i: Int) {
-    List<Bool> v = [];
+    List<Arret> v = [];
     Int k = 0;
     for (b in arrets()) {
-        v.add(if (k == i) !b else b);
+        v.add(if (k == i) Arret(file: b.file, line: b.line, quoi: b.quoi, actif: !b.actif, condition: b.condition) else b);
         k = k + 1;
     }
     setArrets(v);
 }
 
-fun remettre() {
-    if (moteur() == "") {
-        return;
+fun conditionArret(i: Int, c: String) {
+    List<Arret> v = [];
+    Int k = 0;
+    for (b in arrets()) {
+        v.add(if (k == i) Arret(file: b.file, line: b.line, quoi: b.quoi, actif: b.actif, condition: c) else b);
+        k = k + 1;
     }
-    setDemarre(true);
-    setTimeout(fun() {
-        setDemarre(false);
-        ecrire(rx("log.reset"), "", "");
-    }, 1600);
+    setArrets(v);
 }
 
-/// Ce que la console sait évaluer : les valeurs de l'app au moment présent.
+/// Les lignes où un point d'arrêt est posé dans ce fichier (la marge du mode Code les montre).
+export fun arretsDe(fichier: String): List<Int> {
+    List<Int> v = [];
+    for (b in arrets()) {
+        if (b.file == fichier && b.actif) {
+            v.add(b.line);
+        }
+    }
+    return v;
+}
+
+/// Un clic dans la marge du mode Code : pose le point d'arrêt, ou le retire s'il y est.
+export fun basculerArretCode(fichier: String, ligne: Int) {
+    List<Arret> v = [];
+    Bool trouve = false;
+    for (b in arrets()) {
+        if (b.file == fichier && b.line == ligne) {
+            trouve = true;
+        } else {
+            v.add(b);
+        }
+    }
+    if (!trouve) {
+        v.add(Arret(file: fichier, line: ligne, quoi: rx("bpFromCode"), actif: true, condition: ""));
+    }
+    setArrets(v);
+}
+
+fun basculerLent() {
+    envoyer("{\"op\":\"lent\",\"ms\":" + (if (lent() > 0) "0" else "800") + "}");
+}
+
+fun viser() {
+    Bool v = !vise();
+    setVise(v);
+    envoyer("{\"op\":\"pick\",\"on\":" + (if (v) "true" else "false") + "}");
+}
+
+fun tester() {
+    setTestsEnCours(true);
+    setOutil("tests");
+    envoyer(op("tests"));
+}
+
 fun evaluer(expr: String) {
     String e = expr.trim();
     if (e == "") {
         return;
     }
     ecrire("› " + e, "", "");
-    String r = "";
-    if (e == "commandes.taille" || e == "commandes.length") {
-        r = "38";
-    } else if (e == "filtre") {
-        r = "\"cette semaine\"";
-    } else if (e == "format") {
-        r = "\"csv\"";
-    } else if (e == "enCours") {
-        r = if (occupe()) "vrai" else "faux";
-    } else if (e == "plateforme") {
-        r = "\"" + plat() + "\"";
-    } else if (e == "aide" || e == "help") {
-        r = rx("console.help");
-    }
-    if (r == "") {
-        ecrire(rx("console.unknown") + " « " + e + " »", "e", "");
-    } else {
-        ecrire(r, "r", "");
-    }
+    envoyer("{\"op\":\"eval\",\"expr\":" + json.quote(e) + ",\"pause\":" + (if (pause()) "true" else "false") + "}");
 }
 
 fun champ(id: String): String {
@@ -334,17 +611,59 @@ fun vider(id: String) {
     }
 }
 
+// ---- Ce que l'environnement de test sait (partagé avec le Serveur, « Pour tes essais »). ----
+
+export fun essaisEnv(): String {
+    return env();
+}
+
+export fun choisirEssais(id: String) {
+    setEnv(id);
+}
+
+/// Le moteur de conteneurs que le lanceur a trouvé sur ce PC ("docker", "podman", "" aucun ou lanceur absent).
+export fun moteurConteneurs(): String {
+    if (docker()) {
+        return "docker";
+    }
+    return if (podman()) "podman" else "";
+}
+
+/// Les services locaux du projet (ses connecteurs en conteneurs) tournent : le lanceur le dit.
+export fun servicesLocaux(): Bool {
+    return services() > 0;
+}
+
+/// Démarrer ou arrêter les services locaux : le lanceur le fait, ou dit pourquoi il ne peut pas.
+export fun basculerLocaux() {
+    setOutil("console");
+    envoyer("{\"op\":\"services\",\"on\":" + (if (services() > 0) "false" else "true") + "}");
+}
+
 // ---- La barre du haut. ----
 
 fun platBtn(id: String): Node {
     Bool la = plat() == id;
+    String titre = if (id == "ios" || id == "android") rx("later.tip") else rx("tip." + id);
     return <button type="button" class={s.segBtn(sel: la)} id={"plat-" + id} aria-pressed={if (la) "true" else "false"}
-        title={rx("tip." + id)} onClick={fun(e: Event) { setPlat(id); setVise(false); }}>{rx("plat." + id)}</button>;
+        title={titre} onClick={fun(e: Event) { choisirPlat(id); }}>{rx("plat." + id)}</button>;
 }
 
-fun statut(): Node {
-    String texte = if (!lance()) rx("stat.off") else if (pause()) rx("stat.pause") else rx("stat.on");
-    return <span class={x.stat} id="statut"><i class={x.statDot(off: !lance(), pz: lance() && pause())}></i><span>{texte}</span></span>;
+fun texteStatut(): String {
+    if (!connecte()) { return rx("stat.noRunner"); }
+    String st = statut();
+    if (st == "build") { return rx("stat.build"); }
+    if (st == "erreur") { return rx("stat.error"); }
+    if (pause()) { return rx("stat.pause"); }
+    if (st == "lance") { return if (cible() == "desktop") rx("stat.desktop") else rx("stat.on"); }
+    if (debug()) { return rx("stat.debug"); }
+    return rx("stat.off");
+}
+
+fun statutNode(): Node {
+    Bool marche = connecte() && (statut() == "lance" || debug());
+    Bool attend = statut() == "build" || pause();
+    return <span class={x.stat} id="statut" role="status"><i class={x.statDot(off: !marche && !attend, pz: attend)}></i><span>{texteStatut()}</span></span>;
 }
 
 fun nomEnv(): String {
@@ -353,20 +672,22 @@ fun nomEnv(): String {
 
 fun barre(): Node {
     Bool p = pause();
+    Bool tourne = cible() != "" || statut() == "build";
     return <div class={className(x.glass) + " " + className(x.bar)}>
-        {if (lance())
+        {if (tourne)
             <button type="button" class={x.go(stop: true)} id="arreter" onClick={fun(e: Event) { arreter(); }}>{iconeS("stop")}{rx("stop")}</button>
         else
-            <button type="button" class={x.go} id="lancer" onClick={fun(e: Event) { lancer(); }}>{icone("lecture")}{rx("start")}</button>}
+            <button type="button" class={x.go} id="lancer" aria-disabled={if (connecte()) "false" else "true"}
+                onClick={fun(e: Event) { if (connecte()) { lancer(); } else { envoyer(op("etat")); } }}>{icone("lecture")}{rx("start")}</button>}
         <div class={x.ctl} role="toolbar" aria-label={rx("debugBar")}>
             <button type="button" class={x.cb(off: !p)} id="continuer" title={rx("cont") + " (F5)"} aria-label={rx("cont")}
                 aria-disabled={if (p) "false" else "true"} onClick={fun(e: Event) { if (pause()) { continuer(); } }}>{icone("lecture")}</button>
             <button type="button" class={x.cb(off: !p)} id="pas" title={rx("step") + " (F10)"} aria-label={rx("step")}
                 aria-disabled={if (p) "false" else "true"} onClick={fun(e: Event) { if (pause()) { pas(); } }}>{icone("pas")}</button>
-            <button type="button" class={x.cb} id="relancer" title={rx("restart") + " (Ctrl Maj F5)"} aria-label={rx("restart")}
-                onClick={fun(e: Event) { relancer(); }}>{icone("relancer")}</button>
+            <button type="button" class={x.cb(off: !connecte())} id="relancer" title={rx("restart")} aria-label={rx("restart")}
+                onClick={fun(e: Event) { if (connecte()) { relancer(); } }}>{icone("relancer")}</button>
         </div>
-        {statut()}
+        {statutNode()}
         <span class={x.grow}></span>
         <div class={s.seg} role="group" aria-label={rx("platGroup")}>
             {platBtn("web")}{platBtn("desktop")}{platBtn("ios")}{platBtn("android")}
@@ -392,43 +713,33 @@ fun option(id: String, ico: String): Node {
     </button>;
 }
 
-fun service(nom: String, glyphe: String, sorte: String, port: String, dernier: Bool): Node {
-    return <div class={x.svcr(last: dernier)}>
-        <span class={x.mlg(pg: sorte == "pg", rd: sorte == "rd", re: sorte == "re")}>{glyphe}</span>
-        <span>{nom}</span><span class={x.port}>{port}</span>
-        <span class={s.grow}></span>
-        <span class={x.stat}><i class={x.statDot(pz: demarre())}></i><span>{if (demarre()) rx("svc.booting") else rx("svc.ready")}</span></span>
+fun note(texte: String, alerte: Bool): Node {
+    return <div class={x.warnNote} id="note-env">
+        <span class={x.warnIcon}>{icone(if (alerte) "alerte" else "info")}</span>
+        <span>{texte}</span>
     </div>;
 }
 
-/// Sur ce PC : les conteneurs si Docker ou Podman est là ; sinon, on le dit et on propose les deux autres choix.
 fun local(): Node {
-    if (moteur() == "") {
-        return <div class={x.warnNote} id="sans-conteneurs">
-            <span class={x.warnIcon}>{icone("alerte")}</span>
-            <span>{rx("noEngine")}</span>
-        </div>;
+    if (!connecte()) {
+        return note(rx("env.noRunner"), true);
     }
-    return <div class={s.sec}>
-        <span class={x.note}>{rx("engine") + " " + (if (moteur() == "docker") "Docker" else "Podman")}</span>
-        <div class={x.card}>
-            {service("PostgreSQL 16", "Pg", "pg", ":5432", false)}
-            {service("Redis 7", "Rd", "rd", ":6379", false)}
-            {service(rx("svc.mail"), "Re", "re", ":8025", !demarre())}
-            {if (demarre()) <div class={x.svcr(last: true)}><span class={x.note}>{rx("svc.starting")}</span><span class={x.prog}><i class={x.progBar}></i></span></div> else rien()}
-        </div>
-        <div class={x.row}>
-            <button type="button" class={s.btn(s: true, sm: true)} id="remettre-donnees" onClick={fun(e: Event) { remettre(); }}>{iconeS("relancer")}{rx("reset")}</button>
-            <span class={s.btn(q: true, sm: true)}>{iconeS("base")}{rx("dataset")}</span>
-        </div>
-    </div>;
+    String m = moteurConteneurs();
+    if (m == "") {
+        return note(rx("noEngine"), true);
+    }
+    String version = if (m == "docker") dockerVersion() else podmanVersion();
+    return note((if (m == "docker") "Docker " else "Podman ") + version + " " + rx("env.engineFound"), false);
 }
 
 fun distant(): Node {
-    return <label class={x.field}>{iconeS("globe")}
-        <input class={x.fieldInput} id="adresse-dev" placeholder={rx("remoteHint")} value={adresse()}
-            onInput={fun(e: Event) { setAdresse(champ("adresse-dev")); }}/>
-    </label>;
+    return <div class={s.sec}>
+        <label class={x.field}>{iconeS("globe")}
+            <input class={x.fieldInput} id="adresse-dev" placeholder={rx("remoteHint")} value={adresse()}
+                onInput={fun(e: Event) { setAdresse(champ("adresse-dev")); }}/>
+        </label>
+        {note(rx("env.later"), false)}
+    </div>;
 }
 
 fun fenetreEnv(): Node {
@@ -441,34 +752,90 @@ fun fenetreEnv(): Node {
         {option("R", "lien")}
         {if (env() == "R") distant() else rien()}
         {option("D", "nuage")}
+        {if (env() == "D") note(rx("env.later"), false) else rien()}
         <span class={x.note}>{rx("envNote")}</span>
     </div>;
 }
 
-// ---- La carte « hero » : une seule à la fois. ----
+// ---- La carte « hero » : une seule, la plus urgente. ----
+
+fun commandeLanceur(): Node {
+    return <span class={s.mono}>node studio/tools/lily-run.mjs</span>;
+}
+
+fun premierEchec(): List<Essai> {
+    List<Essai> v = [];
+    for (r in essais()) {
+        if (!r.ok && v.length == 0) {
+            v.add(r);
+        }
+    }
+    return v;
+}
+
+fun heroTest(r: Essai): Node {
+    return <div class={s.hero} id="hero-test">
+        <span class={s.heroIcon(warn: true)}>{icone("fiole")}</span>
+        <div class={s.heroText}>
+            <b class={s.heroTitle}>{rx("failTitle") + " : " + r.nom}</b>
+            <span class={s.heroSay}>{r.erreur}</span>
+        </div>
+        {if (r.ligne == "") rien() else
+            <button type="button" class={s.btn(p: true)} onClick={fun(e: Event) { ouvrirCode(r.ligne); }}>{icone("code")}{rx("openAt") + " " + r.ligne}</button>}
+    </div>;
+}
+
+fun heroBuild(b: ErreurBuild): Node {
+    String lieu = if (b.file == "") "" else b.file + ":" + str(b.line);
+    return <div class={s.hero} id="hero-build">
+        <span class={s.heroIcon(warn: true)}>{icone("alerte")}</span>
+        <div class={s.heroText}>
+            <b class={s.heroTitle}>{rx("buildFailed") + (if (erreurs().length > 1) " (" + str(erreurs().length) + ")" else "")}</b>
+            <span class={s.heroSay}>{(if (b.code == "") "" else b.code + " · ") + b.message}</span>
+        </div>
+        {if (lieu == "") rien() else
+            <button type="button" class={s.btn(p: true)} id="erreur-ouvrir" onClick={fun(e: Event) { ouvrir(b.file, b.line); }}>{icone("code")}{rx("openAt") + " " + lieu}</button>}
+    </div>;
+}
 
 fun hero(): Node {
-    if (pause() && lance()) {
+    if (!connecte()) {
+        return <div class={s.hero} id="hero-lanceur">
+            <span class={s.heroIcon(warn: true)}>{icone("alerte")}</span>
+            <div class={s.heroText}>
+                <b class={s.heroTitle}>{rx("noRunnerTitle")}</b>
+                <span class={s.heroSay}>{rx("noRunnerSay") + " "}{commandeLanceur()}</span>
+            </div>
+            <button type="button" class={s.btn(p: true)} id="reessayer" onClick={fun(e: Event) { envoyer(op("etat")); }}>{icone("relancer")}{rx("retry")}</button>
+        </div>;
+    }
+    if (pause()) {
         return <div class={s.hero} id="hero-pause">
             <span class={s.heroIcon(warn: true)}>{icone("bogue")}</span>
             <div class={s.heroText}>
                 <b class={s.heroTitle}>{rx("pausedTitle")}</b>
-                <span class={s.heroSay}>{"ExportButton.fletx, " + rx("line") + " " + str(ligneArret()) + " : "}<span class={s.mono}>{if (ligneArret() == 18) "let lignes = commandes.filtrer(filtre)" else "enCours = vrai"}</span></span>
+                <span class={s.heroSay}>{pauseFile() + ", " + rx("line") + " " + str(pauseLine()) + " : "}<span class={s.mono}>{pauseCode()}</span></span>
             </div>
-            <button type="button" class={s.btn(q: true)} id="voir-code">{rx("seeCode")}</button>
+            <button type="button" class={s.btn(q: true)} id="voir-code" onClick={fun(e: Event) { ouvrir(pauseFile(), pauseLine()); }}>{rx("seeCode")}</button>
             <button type="button" class={s.btn(s: true)} onClick={fun(e: Event) { pas(); }}>{icone("pas")}{rx("step")}</button>
             <button type="button" class={s.btn(p: true, ok: true)} id="hero-continuer" onClick={fun(e: Event) { continuer(); }}>{icone("lecture")}{rx("cont")}</button>
         </div>;
     }
-    if (tests() == "fail" && outil() == "tests") {
-        return <div class={s.hero} id="hero-test">
-            <span class={s.heroIcon(warn: true)}>{icone("fiole")}</span>
+    if (erreurs().length > 0) {
+        return heroBuild(erreurs()[0]);
+    }
+    List<Essai> rate = premierEchec();
+    if (rate.length > 0 && outil() == "tests") {
+        return heroTest(rate[0]);
+    }
+    if (plusTard() != "") {
+        return <div class={s.hero} id="hero-plus-tard">
+            <span class={s.heroIcon(acc: true)}>{icone("mobile")}</span>
             <div class={s.heroText}>
-                <b class={s.heroTitle}>{rx("failTitle") + " " + plateformeExecuter()}</b>
-                <span class={s.heroSay}>{rx("failSay")}</span>
+                <b class={s.heroTitle}>{rx("plat." + plusTard()) + " " + rx("later.title")}</b>
+                <span class={s.heroSay}>{rx("later.say")}</span>
             </div>
-            <button type="button" class={s.btn(q: true)} onClick={fun(e: Event) { setOutil("perf"); }}>{rx("seeTrace")}</button>
-            <button type="button" class={s.btn(p: true, ok: true)} id="corriger-kassina" onClick={fun(e: Event) { setTests("ok"); ecrire(rx("log.fixed"), "", "orders_repo.flet:44"); }}>{icone("baguette")}{rx("fix")}</button>
+            <button type="button" class={s.btn(s: true)} onClick={fun(e: Event) { choisirPlat("web"); }}>{rx("later.back")}</button>
         </div>;
     }
     return rien();
@@ -476,84 +843,70 @@ fun hero(): Node {
 
 // ---- L'aperçu. ----
 
-fun cible(id: String): String {
-    Bool la = element() == id && outil() == "el";
-    return className(x.pk(sel: la, aim: vise()));
-}
-
-fun kpi(nom: String, valeur: String): Node {
-    return <div class={x.kpi}>{nom}<b class={x.kpiValue}>{valeur}</b></div>;
-}
-
-fun commande(nom: String, montant: String): Node {
-    return <div class={x.trow}><span>{nom}</span><span>{montant}</span></div>;
-}
-
-fun boutonExport(): Node {
-    return <button type="button" class={className(x.ex(busy: occupe(), mob: mobile())) + " " + cible("export")} id="apercu-exporter"
-        onClick={fun(e: Event) { exporter(); }}>{if (occupe()) rx("exporting") else rx("export")}</button>;
-}
-
-fun page(): Node {
-    return <div class={x.apg}>
-        <h3 class={x.apgTitle}><span class={cible("title")} id="apercu-titre" onClick={fun(e: Event) { viser("title"); }}>{rx("orders")}</span>
-            {if (mobile()) rien() else boutonExport()}</h3>
-        <div class={className(x.pile) + " " + cible("kpis")} id="apercu-kpis" onClick={fun(e: Event) { viser("kpis"); }}>
-            <div class={x.kp(mob: mobile())}>{kpi(rx("kpi.new"), "38")}{kpi(rx("kpi.ship"), "12")}{kpi(rx("kpi.back"), "3")}{kpi(rx("kpi.sales"), "2 940 €")}</div>
-        </div>
-        {if (mobile()) boutonExport() else rien()}
-        <div class={className(x.pile) + " " + cible("table")} id="apercu-table" onClick={fun(e: Event) { viser("table"); }}>
-            {commande("Léa Martin", "84,00 €")}{commande("Hugo Dubois", "129,50 €")}{commande("Inès Laurent", "42,90 €")}{commande("Tom Girard", "65,00 €")}
-        </div>
-    </div>;
-}
-
 fun haut(): Node {
     if (plat() == "ios") {
         return <div class={x.sbar}><span>9:41</span><b class={x.notch}></b><span>5G</span></div>;
     }
     if (plat() == "android") {
-        return <div class={x.sbar}><span>9:41</span><span>5G · 82 %</span></div>;
+        return <div class={x.sbar}><span>9:41</span><span>5G</span></div>;
     }
-    if (plat() == "desktop") {
-        return <div class={x.chrome}><i class={x.light}></i><i class={x.light(y: true)}></i><i class={x.light(g: true)}></i><span class={x.url}>{rx("desktopTitle")}</span></div>;
-    }
-    return <div class={x.chrome}><i class={x.light}></i><i class={x.light(y: true)}></i><i class={x.light(g: true)}></i><span class={x.url}>localhost:5173/orders</span></div>;
+    String url = if (appUrl() == "") (if (plat() == "desktop") rx("desktopTitle") else "127.0.0.1:5173") else appUrl().replace("http://", "");
+    return <div class={x.chrome}><i class={x.light}></i><i class={x.light(y: true)}></i><i class={x.light(g: true)}></i><span class={x.url} id="adresse-app">{url}</span></div>;
+}
+
+fun ecranVide(titre: String, dit: String, id: String): Node {
+    return <div class={x.stopped} id={id}><span class={x.stoppedTitle}>{titre}</span>{dit}</div>;
 }
 
 fun ecran(): Node {
-    if (!lance()) {
-        return <div class={x.stopped} id="app-arretee"><span class={x.stoppedTitle}>{rx("stoppedTitle")}</span>{rx("stoppedSay")}</div>;
+    if (mobile()) {
+        return ecranVide(rx("plat." + plat()) + " " + rx("later.title"), rx("later.say"), "app-plus-tard");
     }
-    return <div class={x.ecranApp}>
-        {page()}
-        {if (bulle()) <div class={x.toast} id="bulle-export">{rx("toast")}</div> else rien()}
-        {if (pause()) <div class={x.bpov}>{rx("pausedOverlay")}</div> else rien()}
-    </div>;
+    if (!connecte()) {
+        return ecranVide(rx("noRunnerTitle"), rx("noRunnerShort"), "app-sans-lanceur");
+    }
+    if (statut() == "build") {
+        return <div class={x.stopped} id="app-build"><span class={x.prog}><i class={x.progBar}></i></span><span class={x.stoppedTitle}>{rx("building")}</span>{"frog build --target web · " + projet()}</div>;
+    }
+    if (statut() == "erreur") {
+        return ecranVide(rx("buildFailed"), rx("buildFailedSay"), "app-erreur");
+    }
+    if (cible() == "desktop") {
+        return ecranVide(rx("desktopTitleRun"), rx("desktopSay"), "app-desktop");
+    }
+    if (cible() == "web" && appUrl() != "") {
+        return <div class={x.ecranApp}>
+            <div class={x.appHote} id="app-hote" data-url={appUrl()}></div>
+        </div>;
+    }
+    return ecranVide(rx("stoppedTitle"), rx("stoppedSay"), "app-arretee");
 }
 
 fun apercu(): Node {
+    Bool web = cible() == "web" && appUrl() != "" && !mobile();
     return <div class={className(x.glass) + " " + className(x.stage)}>
         <div class={x.beh}>
             <span class={x.chipA}>{iconeS(if (mobile()) "mobile" else "ecran")}<span>{plateformeExecuter()}</span></span>
-            <span>{rx("beh." + plat())}</span>
+            <span>{if (mobile()) rx("later.tip") else rx("beh." + plat())}</span>
             <span class={x.grow}></span>
-            <button type="button" class={s.btn(p: vise(), s: !vise(), sm: true)} id="choisir-element" aria-pressed={if (vise()) "true" else "false"}
-                onClick={fun(e: Event) { setVise(!vise()); }}>{iconeS("cible")}{rx("pick")}</button>
+            {if (web)
+                <button type="button" class={s.btn(p: vise(), s: !vise(), sm: true)} id="choisir-element" aria-pressed={if (vise()) "true" else "false"}
+                    onClick={fun(e: Event) { viser(); }}>{iconeS("cible")}{if (vise()) rx("pickOn") else rx("pick")}</button>
+            else rien()}
         </div>
         <div class={x.dev(web: !mobile(), mob: mobile(), picking: vise())} id="appareil" data-plateforme={plat()}>
             {haut()}
             {ecran()}
             {if (mobile()) <div class={x.navp}><i class={x.navBar}></i></div> else rien()}
         </div>
-        <span class={x.hint}>{if (mobile()) rx("hintMob") else rx("hintWeb")}</span>
+        <span class={x.hint} id="garde">{if (garde() != "") rx("kept") + " : " + garde() else if (web) rx("hintReal") else if (mobile()) rx("later.tip") else rx("hintStart")}</span>
     </div>;
 }
 
 // ---- Les outils. ----
 
 fun pastille(texte: String, sorte: String): Node {
-    if (texte == "") {
+    if (texte == "" || texte == "0") {
         return rien();
     }
     return <span class={x.bd(w: sorte == "w", e: sorte == "e")}>{texte}</span>;
@@ -579,7 +932,7 @@ fun ligneConsole(l: Ligne): Node {
 fun consoleOutil(): Node {
     List<Node> v = [];
     List<Ligne> ls = lignes();
-    Int debut = if (ls.length > 12) ls.length - 12 else 0;
+    Int debut = if (ls.length > 60) ls.length - 60 else 0;
     Int i = 0;
     for (l in ls) {
         if (i >= debut) {
@@ -587,174 +940,170 @@ fun consoleOutil(): Node {
         }
         i = i + 1;
     }
+    if (ls.length == 0) {
+        v.add(<div class={x.info}>{rx("consoleEmpty")}</div>);
+    }
     return <div class={s.sec}>
         <div class={x.lg} id="console">{v}</div>
         <label class={x.cin}><span>›</span>
-            <input class={x.cinInput} id="console-saisie" placeholder={rx("consoleHint")} aria-label={rx("tool.console")}
+            <input class={x.cinInput} id="console-saisie" placeholder={if (pause()) rx("consoleHintPause") else rx("consoleHint")} aria-label={rx("tool.console")}
                 onKeyDown={fun(e: Event) { if (e.key == "Enter") { evaluer(champ("console-saisie")); vider("console-saisie"); } }}/>
         </label>
     </div>;
 }
 
-fun arret(i: Int, quoi: String, ou: String, cond: Bool): Node {
-    Bool actif = arrets()[i];
+fun arretNode(i: Int, b: Arret): Node {
     return <div class={x.bp}>
-        <button type="button" class={x.bpDot} id={"arret-" + str(i)} aria-pressed={if (actif) "true" else "false"}
-            aria-label={rx("bpToggle")} onClick={fun(e: Event) { basculerArret(i); }}><i class={x.bpMark(sel: actif)}></i></button>
-        <span class={x.col}><span>{quoi}</span><span class={x.small}>{ou}</span></span>
-        {if (cond) <span class={x.cond}>{rx("bp.cond")}</span> else rien()}
+        <button type="button" class={x.bpDot} id={"arret-" + str(i)} aria-pressed={if (b.actif) "true" else "false"}
+            aria-label={rx("bpToggle")} onClick={fun(e: Event) { basculerArret(i); }}><i class={x.bpMark(sel: b.actif)}></i></button>
+        <span class={x.col}><span>{b.quoi}</span>
+            <button type="button" class={x.lien} onClick={fun(e: Event) { ouvrir(b.file, b.line); }}>{b.file + ":" + str(b.line)}</button>
+            <input class={x.condIn} id={"condition-" + str(i)} placeholder={rx("condHint")} value={b.condition} aria-label={rx("cond")}
+                onInput={fun(e: Event) { conditionArret(i, champ("condition-" + str(i))); }}/></span>
     </div>;
 }
 
 fun debogage(): Node {
+    List<Node> bs = [];
+    Int i = 0;
+    for (b in arrets()) {
+        bs.add(arretNode(i, b));
+        i = i + 1;
+    }
     return <div class={s.sec}>
-        <span class={x.lbl}>{rx("bps")}</span>
-        <div class={x.pile}>
-            {arret(0, rx("bp.start"), "ExportButton.fletx:18", false)}
-            {arret(1, rx("bp.write"), "orders_csv.flet:31", true)}
-            {arret(2, rx("bp.net"), rx("bp.allRequests"), false)}
+        <div class={x.row}>
+            {if (debug())
+                <button type="button" class={s.btn(s: true, sm: true)} id="arreter-debug" onClick={fun(e: Event) { arreterDebug(); }}>{iconeS("stop")}{rx("debugStop")}</button>
+            else
+                <button type="button" class={s.btn(p: true, sm: true)} id="deboguer" aria-disabled={if (connecte()) "false" else "true"}
+                    onClick={fun(e: Event) { if (connecte()) { deboguer(); } }}>{iconeS("bogue")}{rx("debugStart")}</button>}
+            {if (pause()) <button type="button" class={s.btn(s: true, sm: true)} id="entrer" onClick={fun(e: Event) { entrer(); }}>{rx("stepIn")}</button> else rien()}
         </div>
-        {if (pause()) valeurs() else <div class={x.info}>{rx("debugHelp")}</div>}
+        <span class={x.lbl}>{rx("bps")}</span>
+        <div class={x.pile}>{bs}</div>
+        {if (pause()) valeursNode() else <div class={x.info}>{rx("debugHelpReal")}</div>}
     </div>;
 }
 
-fun valeurs(): Node {
+fun valeursNode(): Node {
+    List<Node> vs = [];
+    for (v in valeurs()) {
+        vs.add(<div class={x.varRow}><span class={x.vk}>{v.nom}</span><span>{" = "}</span><span class={x.vs}>{v.valeur}</span><span class={x.vt}>{v.type}</span></div>);
+    }
+    List<Node> ps = [];
+    for (c in pile()) {
+        ps.add(<div class={x.lgRow}><span class={x.lgMsg}>{c.nom}</span>
+            <button type="button" class={x.lien} onClick={fun(e: Event) { ouvrir(c.file, c.line); }}>{c.file + ":" + str(c.line)}</button></div>);
+    }
     return <div class={s.sec}>
         <span class={x.lbl}>{rx("values")}</span>
-        <div class={x.vars} id="valeurs">
-            <div><span class={x.vk}>filtre</span><span>{" = "}</span><span class={x.vs}>"cette semaine"</span></div>
-            <div><span class={x.vk}>commandes</span><span>{" = Liste("}</span><span class={x.vn}>38</span><span>)</span></div>
-            <div><span class={x.vk}>format</span><span>{" = "}</span><span class={x.vs}>"csv"</span></div>
-            <div><span class={x.vk}>enCours</span><span>{" = "}</span><span class={x.vn}>{if (ligneArret() == 18) "faux" else "vrai"}</span></div>
-        </div>
+        <div class={x.vars} id="valeurs">{vs}</div>
         <span class={x.lbl}>{rx("stack")}</span>
-        <div class={x.lg}>
-            <div class={x.lgRow}><span class={x.lgMsg}>exporter</span><span class={x.lgSrc}>{"ExportButton.fletx:" + str(ligneArret())}</span></div>
-            <div class={x.lgRow}><span class={x.lgMsg}>auClic</span><span class={x.lgSrc}>Bouton.fletx:42</span></div>
-            <div class={x.lgRow}><span class={x.lgMsg(w: false)}>{rx("engineFrame")}</span></div>
-        </div>
+        <div class={x.lg} id="pile">{ps}</div>
     </div>;
 }
 
 fun reseau(): Node {
     List<Node> v = [];
     for (r in requetes()) {
-        Int w = r.ms / 12;
-        Int large = if (w < 4) 4 else if (w > 100) 100 else w;
-        Map<String, String> barre = {"width": str(large) + "%"};
+        Int w = r.ms * 2;
+        Int large = if (w < 3) 3 else if (w > 100) 100 else w;
+        Map<String, String> barreStyle = {"width": str(large) + "%"};
         v.add(<div class={x.ntRow}>
             <span class={x.meth(post: r.methode != "GET")}>{r.methode}</span>
             <span class={x.ntUrl}>{r.url}</span>
-            <span class={x.code(e: !r.code.startsWith("2"))}>{r.code}</span>
-            <span class={x.barBox}><div class={x.barFill} style={barre}></div></span>
-            <span class={x.dur}>{r.duree}</span>
+            <span class={x.code(e: r.code >= 400)}>{str(r.code)}</span>
+            <span class={x.barBox}><div class={x.barFill} style={barreStyle}></div></span>
+            <span class={x.dur}>{str(r.ms) + " ms"}</span>
         </div>);
     }
+    if (v.length == 0) {
+        v.add(<div class={x.info}>{rx("netEmpty")}</div>);
+    }
     return <div class={s.sec}>
+        <div class={x.row}>
+            <button type="button" class={s.btn(p: lent() > 0, s: lent() == 0, sm: true)} id="reseau-lent" aria-pressed={if (lent() > 0) "true" else "false"}
+                aria-disabled={if (connecte()) "false" else "true"} onClick={fun(e: Event) { if (connecte()) { basculerLent(); } }}>
+                {iconeS("jauge")}{if (lent() > 0) rx("slowOn") + " · " + str(lent()) + " ms" else rx("slow")}</button>
+            <span class={x.envSmall}>{rx("slowSay")}</span>
+        </div>
         <div class={x.nt} id="reseau">{v}</div>
-        <button type="button" class={s.more} id="reseau-lent" aria-pressed={if (lent()) "true" else "false"}
-            onClick={fun(e: Event) { setLent(!lent()); ecrire(if (lent()) rx("log.slow") else rx("log.fast"), if (lent()) "w" else "", ""); }}>
-            {iconeS("reglages")}{if (lent()) rx("netFast") else rx("netSlow")}
-        </button>
     </div>;
-}
-
-fun noeud(texte: String, profondeur: Int, id: String): Node {
-    Map<String, String> retrait = {"padding-left": str(6 + profondeur * 16) + "px"};
-    return <button type="button" class={x.node(sel: element() == id)} style={retrait} onClick={fun(e: Event) { setElement(id); }}>{texte}</button>;
-}
-
-fun taille(): String {
-    String e = element();
-    if (e == "page") { return "640 × 400"; }
-    if (e == "title") { return "604 × 30"; }
-    if (e == "kpis") { return "604 × 46"; }
-    if (e == "table") { return "604 × 140"; }
-    return "93 × 30";
 }
 
 fun elements(): Node {
-    return <div class={s.sec}>
-        <div class={x.tree} id="arbre-elements">
-            {noeud(rx("el.page"), 0, "page")}
-            {noeud(rx("el.bar"), 1, "title")}
-            {noeud(rx("el.title"), 2, "title")}
-            {noeud(rx("el.export"), 2, "export")}
-            {noeud(rx("el.kpis"), 1, "kpis")}
-            {noeud(rx("el.table"), 1, "table")}
-        </div>
-        <span class={x.lbl}>{rx("box")}</span>
-        <div class={x.box}><div class={x.boxIn}><div class={x.boxCore} id="taille-element">{taille()}</div></div></div>
-        <div class={x.row}>
-            <button type="button" class={s.btn(p: true, sm: true)} id="ouvrir-design">{iconeS("design")}{rx("openDesign")}</button>
-            <button type="button" class={s.btn(s: true, sm: true)}>{iconeS("code")}{rx("seeCodeEl")}</button>
-        </div>
-    </div>;
-}
-
-fun images(): Node {
-    List<Node> v = [];
-    List<Int> h = [17, 12, 19, 13, 20, 19, 19, 18, 16, 8, 15, 20, 11, 18, 8, 10, 9, 13, 15, 11, 14, 16, 9, 17, 11, 8, 19, 11, 14, 12, 10, 44, 44, 20];
-    Int i = 0;
-    for (n in h) {
-        Map<String, String> pos = {"left": str(1 + i * 29 / 10) + "%", "height": str(n) + "px"};
-        v.add(<i class={x.frame(h: n > 40)} style={pos}></i>);
-        i = i + 1;
+    if (elTag() == "") {
+        return <div class={s.sec}><div class={x.info}>{rx("elEmpty")}</div></div>;
     }
-    return <div class={x.tl} id="images-scalpel">{v}</div>;
+    List<Node> v = [];
+    Int p = 0;
+    for (c in elChemin()) {
+        Map<String, String> retrait = {"padding-left": str(6 + p * 14) + "px"};
+        Bool dernier = p == elChemin().length - 1;
+        v.add(<div class={x.node(sel: dernier)} style={retrait}>{c}</div>);
+        p = p + 1;
+    }
+    return <div class={s.sec}>
+        <div class={x.tree} id="arbre-elements">{v}</div>
+        <span class={x.lbl}>{rx("box")}</span>
+        <div class={x.box}><div class={x.boxIn}><div class={x.boxCore} id="taille-element">{elTaille()}</div></div></div>
+        {if (elTexte() == "") rien() else <span class={x.info}>{"« " + elTexte() + " »"}</span>}
+    </div>;
 }
 
 fun perf(): Node {
-    Map<String, String> a = {"width": "100%"};
-    Map<String, String> b = {"width": "78%"};
-    Map<String, String> c = {"width": "14%"};
+    Int pire = 0;
+    String lent = "";
+    for (r in requetes()) {
+        if (r.ms >= pire) {
+            pire = r.ms;
+            lent = r.url;
+        }
+    }
+    Int tms = 0;
+    for (e in essais()) {
+        tms = tms + e.ms;
+    }
     return <div class={s.sec}>
         <div class={x.metrics}>
-            <div class={x.metric}>{rx("perf.first")}<b class={x.metricValue}>180 ms</b></div>
-            <div class={x.metric}>{rx("perf.fps")}<b class={x.metricValue}>60</b></div>
-            <div class={x.metric}>{rx("perf.export")}<b class={x.metricValue(w: tests() == "fail")}>{if (tests() == "fail") "1,2 s" else "0,2 s"}</b></div>
+            <div class={x.metric}>{rx("perf.requests")}<b class={x.metricValue}>{str(requetes().length)}</b></div>
+            <div class={x.metric}>{rx("perf.slowest")}<b class={x.metricValue}>{str(pire) + " ms"}</b></div>
+            <div class={x.metric}>{rx("perf.tests")}<b class={x.metricValue}>{str(tms) + " ms"}</b></div>
         </div>
-        <span class={x.lbl}>{rx("perf.frames")}</span>
-        {images()}
-        <span class={x.lbl}>{rx("perf.where")}</span>
-        <div class={x.fl}>
-            <div class={x.flBar(a: true)} style={a}>exporter · 1 200 ms</div>
-            <div class={x.flBar(b: true)} style={b}>requête orders · 940 ms</div>
-            <div class={x.flBar(c: true)} style={c}>CSV · 170 ms</div>
-        </div>
-        <div class={x.advice}><span class={x.advIcon}>{icone("baguette")}</span><span>{rx("perf.advice")}</span></div>
-        <button type="button" class={s.more} id="ouvrir-tracy">{iconeS("jauge")}{rx("perf.tracy")}</button>
+        {if (lent == "") rien() else <span class={x.info}>{rx("perf.slowestIs") + " " + lent}</span>}
+        <div class={x.advice}><span class={x.advIcon}>{icone("jauge")}</span><span>{rx("perf.tracyHelp")}</span></div>
+        <button type="button" class={s.more} id="ouvrir-tracy" onClick={fun(e: Event) { setOutil("console"); envoyer(op("tracy")); }}>{iconeS("jauge")}{rx("perf.tracy")}</button>
     </div>;
 }
 
-fun test(nom: String, detail: String, echoue: Bool): Node {
+fun essaiNode(r: Essai): Node {
     return <div class={x.tst}>
-        <span class={x.mark(e: echoue)}>{if (echoue) "✕" else "✓"}</span>
-        <span class={x.col}><span>{nom}</span><span class={x.envSmall}>{detail}</span></span>
-        {if (echoue) <button type="button" class={s.btn(s: true, sm: true)} id="expliquer-kassina">{rx("explain")}</button> else rien()}
+        <span class={x.mark(e: !r.ok)}>{if (r.ok) "✓" else "✕"}</span>
+        <span class={x.col}><span>{r.nom}</span><span class={x.envSmall}>{if (r.ok) str(r.ms) + " ms" else r.erreur}</span></span>
     </div>;
-}
-
-fun retour(): String {
-    if (plat() == "ios") { return rx("test.backIos"); }
-    if (plat() == "android") { return rx("test.backAndroid"); }
-    return rx("test.backWeb");
 }
 
 fun testsOutil(): Node {
-    Bool rate = tests() == "fail";
+    List<Node> v = [];
+    Int ok = 0;
+    for (r in essais()) {
+        v.add(essaiNode(r));
+        if (r.ok) {
+            ok = ok + 1;
+        }
+    }
+    if (v.length == 0) {
+        v.add(<div class={x.info}>{if (testsEnCours()) rx("test.running") else rx("test.none")}</div>);
+    }
     return <div class={s.sec}>
-        <div class={x.testHead}><b id="tests-reussis">{if (rate) "3" else "4"}</b><span class={x.envSmall}>{rx("test.of") + " " + plateformeExecuter()}</span>
+        <div class={x.testHead}>
+            {if (essais().length > 0) <b id="tests-reussis">{str(ok) + " / " + str(essais().length)}</b> else rien()}
+            <span class={x.envSmall}>{rx("test.real") + " " + projet()}</span>
             <span class={x.grow}></span>
-            <button type="button" class={s.btn(s: true, sm: true)} id="relancer-tests" onClick={fun(e: Event) { ecrire(rx("log.tests"), "", ""); }}>{iconeS("lecture")}{rx("test.rerun")}</button>
+            <button type="button" class={s.btn(p: true, sm: true)} id="lancer-tests" aria-disabled={if (connecte() && !testsEnCours()) "false" else "true"}
+                onClick={fun(e: Event) { if (connecte() && !testsEnCours()) { tester(); } }}>{iconeS("lecture")}{if (testsEnCours()) rx("test.running") else rx("test.run")}</button>
         </div>
-        <div class={x.pile}>
-            {test(rx("test.csv"), "0,4 s", false)}
-            {test(rx("test.busy"), "0,2 s", false)}
-            {test(rx("test.back"), retour(), false)}
-            {test(rx("test.big"), if (rate) rx("test.slow") else "4,1 s", rate)}
-        </div>
-        <button type="button" class={s.more}>{iconeS("fiole")}{rx("test.all")}</button>
+        <div class={x.pile}>{v}</div>
     </div>;
 }
 
@@ -768,15 +1117,36 @@ fun outilOuvert(): Node {
     return consoleOutil();
 }
 
-fun outils(): Node {
-    return <div class={className(x.glass) + " " + className(x.dt)}>
+fun echecs(): Int {
+    Int n = 0;
+    for (r in essais()) {
+        if (!r.ok) {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+fun erreursConsole(): Int {
+    Int n = 0;
+    for (l in lignes()) {
+        if (l.sorte == "e") {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+/// Les six outils : la vue plein écran les met à droite, le Design les mettra dans son panneau du bas.
+export fun outilsExecuter(): Node {
+    return <div class={className(x.glass) + " " + className(x.dt)} id="outils-executer">
         <nav class={x.dtt} aria-label={rx("tools")}>
-            {ongletOutil("console", str(lignes().length), "")}
+            {ongletOutil("console", str(erreursConsole()), "e")}
             {ongletOutil("debug", if (pause()) rx("pauseBadge") else "", "w")}
             {ongletOutil("net", str(requetes().length), "")}
             {ongletOutil("el", "", "")}
             {ongletOutil("perf", "", "")}
-            {ongletOutil("tests", if (tests() == "fail") "1" else "", "e")}
+            {ongletOutil("tests", str(echecs()), "e")}
         </nav>
         <div class={x.dtb}>{outilOuvert()}</div>
     </div>;
@@ -784,9 +1154,9 @@ fun outils(): Node {
 
 /// Le mode Exécuter, sur toute la largeur.
 export fun executerCanvas(): Node {
-    return <main class={x.main} id="executer">
+    return <main class={x.main} id="executer" data-connecte={if (connecte()) "oui" else "non"}>
         {barre()}
         {hero()}
-        <div class={x.split}>{apercu()}{outils()}</div>
+        <div class={x.split}>{apercu()}{outilsExecuter()}</div>
     </main>;
 }

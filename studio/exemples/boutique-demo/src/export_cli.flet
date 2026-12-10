@@ -1,0 +1,14 @@
+// L'export, lancé seul sur ce PC : ce que le mode Exécuter met sous le débogueur (frog debug) pour ses points
+// d'arrêt. `frog run src/export_cli.flet` l'exécute sans débogueur.
+import commandes.{Commande, semaine};
+import csv.{exporter, lignes};
+
+fun main() {
+    List<Commande> commandes = semaine();
+    String filtre = "payee";
+    String csv = exporter(commandes, filtre);
+    print("Export terminé : " + str(lignes(csv)) + " commandes");
+    print(csv);
+}
+
+main();

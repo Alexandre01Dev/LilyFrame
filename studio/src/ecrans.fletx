@@ -6,6 +6,7 @@
 include std.dom;
 include std.ui;
 include "studio.moss" as st;
+include "serveur.moss" as sv;
 include gen.strings as t;
 include gen.model as modele;
 import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes, Publier, Plugins};
@@ -27,7 +28,7 @@ import bibliotheque.{poserCote, montrerCote};
 import fichiers.{repondre};
 import design.{coteDesign, designCanvas, inspecteurDesign, entrerDesign};
 import serveur.{coteServeur, serveurCanvas, inspecteurServeur, entrerServeur, tiroirServeur, ongletServeur};
-import executer.{executerCanvas, entrerExecuter, reglerExecuter, plateformeExecuter, apercuExecuter};
+import executer.{executerCanvas, entrerExecuter, reglerExecuter, plateformeExecuter, apercuExecuter, projetExecuter, quandOuvrirCode};
 import panneaux.{CoteCablage, CoteCode, FicheSelection, fichierOuvert, fichierCourant};
 
 store {
@@ -39,6 +40,8 @@ store {
     merge: String = "rest"
     /// Le nœud choisi dans le Câblage ("" pour aucun).
     cab: String = ""
+    /// La vue du Câblage : "cablage" (couloirs), "sequence" ou "schema" (les diagrammes de Tadpole).
+    vueCab: String = "cablage"
     /// Le projet ouvert, sa branche et la page en cours (jeu de démonstration « boutique-demo »).
     projet: String = "boutique-demo"
     branche: String = "main"
@@ -418,6 +421,7 @@ export fun demarrer(hash: String, search: String) {
     entrer();
     setDebug(search.contains("debug"));
     reglerExecuter(search);
+    quandOuvrirCode(fun(lieu: String) { depuisModule("tadpole", ModuleMessage.OpenFile(lieu)); });
     String theme = themeOfQuery(search);
     if (theme == "") {
         palette(true);
@@ -754,7 +758,7 @@ fun titre(): Node {
     return <p class={st.title} id="title">
         <span class={st.titleMode}>{t.text("mode." + current)}</span>
         {" "}
-        <span class={st.titlePage}>{if (current == "serveur") ongletServeur() else if (current == "executer") "boutique-demo · " + plateformeExecuter() else t.text("page." + page())}</span>
+        <span class={st.titlePage}>{if (current == "serveur") ongletServeur() else if (current == "executer") projetExecuter() + " · " + plateformeExecuter() else t.text("page." + page())}</span>
     </p>;
 }
 
@@ -984,6 +988,12 @@ fun contenu(): Node {
     String branche = viewModule(plugins(), branches(), current);
     for (v in vues) {
         if (v.module == branche) {
+            if (current == "cablage" && vuesCablagePretes()) {
+                return <section class={st.moduleView} id="module-view" data-mode={current} data-module={module} data-vue={vueCab()}>
+                    {barreCablage()}
+                    <div class={st.cabVue}>{v.dessiner()}</div>
+                </section>;
+            }
             return <section class={st.moduleView} id="module-view" data-mode={current} data-module={module}>
                 {v.dessiner()}
             </section>;
@@ -1004,6 +1014,34 @@ fun contenu(): Node {
         <p class={st.emptyText}>{t.emptyData()}</p>
         <div class={st.chips}>{chips}</div>
     </section>;
+}
+
+/// Couloirs, Séquence, Schéma : la vue du Câblage. Tadpole change de vue sur « focus » (DIAGRAMS.md) ; ses
+/// données de séquence et de schéma viennent de l'hôte (diagrammes.flet).
+fun voirCablage(vue: String) {
+    setVueCab(vue);
+    tp.fromHost("focus", vue);
+}
+
+fun boutonVue(vue: String): Node {
+    Bool la = vueCab() == vue;
+    return <button type="button" class={sv.segBtn(sel: la)} id={"vue-" + vue} aria-pressed={if (la) "true" else "false"}
+        onClick={fun(e: Event) { voirCablage(vue); }}>{t.text("cab.view." + vue)}</button>;
+}
+
+/// Séquence et Schéma viennent de Tadpole c0e3319 (SequenceView, SchemaView) ; le Studio est encore lié à 1012c87, qui
+/// ne les connaît pas (la page se fige). La barre reste éteinte jusqu'au passage à c0e3319 (t-v4-cablage).
+fun vuesCablagePretes(): Bool {
+    return false;
+}
+
+fun barreCablage(): Node {
+    return <div class={st.cabBar}>
+        <div class={sv.seg} role="group" aria-label={t.text("cab.view")}>
+            {boutonVue("cablage")}{boutonVue("sequence")}{boutonVue("schema")}
+        </div>
+        <span class={st.cabBarSay}>{t.text("cab.view." + vueCab() + ".say")}</span>
+    </div>;
 }
 
 export fun Espace(): Node {
