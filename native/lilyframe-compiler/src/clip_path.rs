@@ -784,8 +784,8 @@ fn side(r: ClipLength, cx: f64, cy: f64, width: f64, height: f64, basis: f64, ho
 /// `units` before the shape is read (its percentages stay, for the box they are of): the C# `ShapeLengthUnits` regex,
 /// `(?<![\w.\-])-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?(?:em|rem|ex|ch|vw|vh|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh|pt|pc|cm|mm|in|q)(?![\w%])`.
 pub fn resolve_shape_units(value: &str, units: &mut dyn FnMut(&str) -> String) -> String {
-    const UNITS: [&str; 20] =
-        ["em", "rem", "ex", "ch", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "pt", "pc", "cm", "mm", "in", "q"];
+    const UNITS: [&str; 40] =
+        ["em", "rem", "ex", "ch", "vw", "vh", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "pt", "pc", "cm", "mm", "in", "q", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax", "vi", "vb", "svi", "svb", "lvi", "lvb", "dvi", "dvb", "svmin", "svmax", "lvmin", "lvmax", "dvmin", "dvmax"];
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let b = value.as_bytes();
     let mut out = String::with_capacity(value.len());

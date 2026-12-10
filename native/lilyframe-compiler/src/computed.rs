@@ -322,6 +322,12 @@ pub struct Computed {
     /// corner-shape (not inherited): each corner's superellipse parameter K, top-left first, clockwise (CSS Borders 4
     /// §6; 1 is round, the initial value).
     pub corner_shape: [f64; 4],
+    /// container-type (not inherited, CSS Conditional 5 §2): 0 normal, 1 inline-size, 2 size.
+    pub container_type: u8,
+    /// color-scheme (inherited, CSS Color Adjust 1 §2): bit 1 light, 2 dark, 4 only; 0 normal.
+    pub color_scheme: u8,
+    /// container-name (not inherited): its names, None for none.
+    pub container_names: Option<Rc<[String]>>,
     pub border_style_top: String,
     pub border_style_right: String,
     pub border_style_bottom: String,
@@ -540,6 +546,9 @@ impl Computed {
             clip_path: None,
             border_shape: None,
             corner_shape: [1.0; 4],
+            container_type: 0,
+            color_scheme: 0,
+            container_names: None,
             backdrop_filter: None,
             mix_blend: 0,
             text_overflow_ellipsis: false,
@@ -592,6 +601,7 @@ impl Computed {
         c.text_align = parent.text_align.clone();
         c.direction = parent.direction.clone();
         c.writing_mode = parent.writing_mode.clone();
+        c.color_scheme = parent.color_scheme;
         c.white_space = parent.white_space.clone();
         c.text_other = parent.text_other.clone();
         c.custom = parent.custom.clone();

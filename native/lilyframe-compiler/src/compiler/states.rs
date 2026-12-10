@@ -383,9 +383,17 @@ impl Compilation {
         let flipped = self.cascade.flipped(before, after);
         self.cascade.set_media(after);
         let mut root_restyled = false;
-        if !flipped.is_empty() {
+        // The elements a light-dark() styled: restyled whatever their rules' conditions.
+        let scheme: Vec<ElementId> = self.scheme_elements.iter().copied().filter(|e| self.node_of.contains_key(e)).collect();
+        if !flipped.is_empty() || !scheme.is_empty() {
             let mut restyled: HashSet<ElementId> = HashSet::new();
-            let elements: Vec<ElementId> = self.node_of.keys().copied().collect();
+            if let Some(root) = self.root_element
+                && scheme.contains(&root)
+            {
+                root_restyled = true;
+            }
+            restyled.extend(scheme);
+            let elements: Vec<ElementId> = if flipped.is_empty() { Vec::new() } else { self.node_of.keys().copied().collect() };
             for element in elements {
                 if !self.conditions_of.contains_key(&element) {
                     let lists = self.cascade.conditions_for(&self.dom, element);

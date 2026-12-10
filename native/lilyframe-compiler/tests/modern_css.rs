@@ -215,3 +215,93 @@ fn a_rounded_corner_that_is_not_round_is_drawn_as_a_border_shape() {
     assert!(node(&p, "round").border_shape.is_none());
     assert!(node(&p, "square").border_shape.is_none());
 }
+
+#[test]
+fn container_queries_answer_against_the_nearest_container() {
+    let p = page(
+        ".wide { width: 600px; container-type: inline-size; container-name: card; }         .narrow { width: 300px; padding: 0 10px; border: 5px solid; box-sizing: border-box; container: side / inline-size; }         .sized { width: 50%; height: 200px; container-type: size; }         .item { height: 1px; }         @container (width > 400px) { .item { height: 2px; } }         @container card (400px <= inline-size <= 700px) { .item { width: 7px; } }         @container side (max-width: 300px) { .item { width: 9px; } }         @container (height > 100px) { .tall { height: 3px; } }         @container (orientation: landscape) and (min-width: 20em) { .land { height: 4px; } }         @container nothing (width > 0) { .item { min-height: 50px; } }",
+        "<div class=wide><div id=a class=item></div><div class=narrow><div id=b class=item></div></div></div>         <div class=sized><div id=c class='item tall land'></div></div><div id=d class=item></div>",
+    );
+    // In a 600 px container.
+    assert_eq!(node(&p, "a").style.height, px(2.0));
+    assert_eq!(node(&p, "a").style.width, px(7.0));
+    // Its nearest container is 300 - 2 × 10 - 2 × 5 = 270 px wide, named side: not over 400, side's query holds.
+    assert_eq!(node(&p, "b").style.height, px(1.0));
+    assert_eq!(node(&p, "b").style.width, px(9.0));
+    // 400 × 200 (half the viewport's 800, its own height): both size queries hold.
+    assert_eq!(node(&p, "c").style.height, px(4.0));
+    // Outside any container: no query holds; no container named nothing.
+    assert_eq!(node(&p, "d").style.height, px(1.0));
+    assert_eq!(node(&p, "a").style.min_height, UiLength::Auto);
+}
+
+#[test]
+fn a_height_query_on_an_inline_size_container_is_false() {
+    let p = page(
+        ".c { width: 500px; height: 300px; container-type: inline-size; } .x { height: 1px; } @container (height > 10px) { .x { height: 2px; } }",
+        "<div class=c><div id=x class=x></div></div>",
+    );
+    assert_eq!(node(&p, "x").style.height, px(1.0));
+}
+
+#[test]
+fn container_query_units_are_of_the_nearest_container() {
+    let p = page(
+        ".c { width: 400px; height: 100px; container-type: size; padding: 10px; }          .i { width: 500px; container-type: inline-size; }         #x { width: 50cqw; height: 50cqh; margin-left: 10cqmin; margin-top: 10cqmax; }         #y { width: 10cqi; height: 10cqb; }         #z { width: 10cqw; }",
+        "<div class=c><div id=x></div><div class=i><div id=y></div></div></div><div id=z></div>",
+    );
+    let x = &node(&p, "x").style;
+    assert_eq!(x.width, px(200.0));
+    assert_eq!(x.height, px(50.0));
+    assert_eq!(x.margin.left, px(10.0));
+    assert_eq!(x.margin.top, px(40.0));
+    // cqi from the inline-size container (500), cqb from the size one beyond it (100).
+    assert_eq!(node(&p, "y").style.width, px(50.0));
+    assert_eq!(node(&p, "y").style.height, px(10.0));
+    // No container: the viewport's 800.
+    assert_eq!(node(&p, "z").style.width, px(80.0));
+}
+
+fn schemed(dark: bool, css: &str, body: &str) -> CompiledPage {
+    let html = format!("<!doctype html><html><head><style>body {{ margin: 0 }} {css}</style></head><body>{body}</body></html>");
+    compile(&html, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, color_scheme_dark: Some(dark), best_effort: true, ..CompileOptions::default() })
+}
+
+#[test]
+fn light_dark_follows_the_element_s_used_colour_scheme() {
+    let css = ":root { color-scheme: light dark; --fg: light-dark(#111111, #eeeeee); }               .a { background-color: light-dark(#ffffff, #000000); border: 1px solid var(--fg); }               .only-light { color-scheme: light; background-color: light-dark(rgb(1, 2, 3), rgb(4, 5, 6)); }               .only-dark { color-scheme: only dark; background-color: light-dark(red, rgb(0, 128, 0)); }               .normal { color-scheme: normal; background-color: light-dark(#0000ff, #ffff00); }";
+    let body = "<div id=a class=a>a</div><div id=l class=only-light></div><div id=d class=only-dark></div><div id=n class=normal></div>";
+    let light = schemed(false, css, body);
+    let dark = schemed(true, css, body);
+    assert_eq!(node(&light, "a").style.rgba, 0xFFFF_FFFF);
+    assert_eq!(node(&dark, "a").style.rgba, 0x0000_00FF);
+    assert_eq!(node(&light, "a").style.border_rgba, 0x1111_11FF);
+    assert_eq!(node(&dark, "a").style.border_rgba, 0xEEEE_EEFF);
+    // color-scheme: light offers no dark one; only dark, no light one; normal is light.
+    assert_eq!(node(&dark, "l").style.rgba, 0x0102_03FF);
+    assert_eq!(node(&light, "d").style.rgba, 0x0080_00FF);
+    assert_eq!(node(&dark, "n").style.rgba, 0x0000_FFFF);
+}
+
+#[test]
+fn small_large_and_dynamic_viewport_units_are_of_their_viewports() {
+    let html = "<!doctype html><html><head><style>body { margin: 0 }        #s { width: 10svw; height: 10svh; } #l { width: 10lvw; height: 10lvh; } #d { width: 10dvw; height: 10dvh; }        #v { width: 10vw; height: 10vh; } #m { width: 10svmin; height: 10lvmax; } #i { width: 10dvi; height: 10svb; }        </style></head><body><div id=s></div><div id=l></div><div id=d></div><div id=v></div><div id=m></div><div id=i></div></body></html>";
+    let p = compile(
+        html,
+        CompileOptions {
+            viewport_width: 400.0,
+            viewport_height: 700.0,
+            small_viewport: Some((400.0, 600.0)),
+            large_viewport: Some((400.0, 800.0)),
+            best_effort: true,
+            ..CompileOptions::default()
+        },
+    );
+    let size = |name: &str| (node(&p, name).style.width, node(&p, name).style.height);
+    assert_eq!(size("s"), (px(40.0), px(60.0)));
+    assert_eq!(size("l"), (px(40.0), px(80.0)));
+    assert_eq!(size("d"), (px(40.0), px(70.0)));
+    assert_eq!(size("v"), (px(40.0), px(80.0)));
+    assert_eq!(size("m"), (px(40.0), px(80.0)));
+    assert_eq!(size("i"), (px(40.0), px(60.0)));
+}
