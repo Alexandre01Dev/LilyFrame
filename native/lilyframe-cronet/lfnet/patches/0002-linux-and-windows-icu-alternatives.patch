@@ -1,0 +1,71 @@
+Linux and Windows take lfnet's portable replacements for ICU (and no-NSS Linux)
+
+lfnet builds //net without ICU (use_platform_icu_alternatives = true). Chromium
+only ships ICU alternatives for Android and iOS (which macOS takes via
+patches/0001). On Linux and Windows, //net and //url point at lfnet's own
+portable implementations in //lilyframe/net:
+- net_string_util_lfnet.cc (Latin-1 decoding and locale-invariant upper-casing)
+- url_idna_lfnet.cc (ASCII-only IDNA, matching iOS/macOS)
+
+On 64-bit Linux (x64/arm64), time_t is 64-bit so base/time/time_exploded_icu.cc
+is dead code; skip it and its //third_party/icu dep. When built without NSS
+(use_nss_server_certs = false), net/cert/cert_verify_proc.cc uses
+CreateChromeOnlySystemTrustStore so liblfnet.so has no libnss3/libnspr4 runtime
+dependency.
+
+Against chromium/src 159.0.8154.34 (4deb883708d3d25100c5aac2148aafc95dae95ac),
+after 0001-macos-takes-the-ios-icu-alternatives.patch.
+
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+index 76fb5728..565fa49a 100644
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -2495,7 +2495,7 @@ component("base") {
+     # headers which allows representing time as int64, which makes this entire
+     # problem moot. Hence, why `!is_cronet_build` flag has been added.
+     # See crbug.com/431972096#comment10 for more information.
+-    if (!is_castos && !is_cast_android && !is_cronet_build) {
++    if (!is_castos && !is_cast_android && !is_cronet_build && !(is_linux && (current_cpu == "x64" || current_cpu == "arm64"))) {
+       sources += [ "time/time_exploded_icu.cc" ]
+ 
+       # The ICU dependency is only needed on systems with a 32-bit time_t.
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+index 487022ba..e05e1704 100644
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -1913,6 +1913,9 @@ component("net") {
+     } else if (is_ios || is_mac) {
+       # Use ICU alternative on iOS.
+       sources += [ "base/net_string_util_icu_alternatives_ios.mm" ]
++    } else if (is_linux || is_win) {
++      # Use lfnet's portable ICU alternative on Linux and Windows.
++      sources += [ "//lilyframe/net/net_string_util_lfnet.cc" ]
+     } else {
+       assert(false,
+              "ICU alternative is not implemented for platform: " + target_os)
+diff --git a/net/cert/cert_verify_proc.cc b/net/cert/cert_verify_proc.cc
+index 9946e731..38f4bcd5 100644
+--- a/net/cert/cert_verify_proc.cc
++++ b/net/cert/cert_verify_proc.cc
+@@ -423,7 +423,7 @@ scoped_refptr<CertVerifyProc> CertVerifyProc::CreateBuiltinWithChromeRootStore(
+   return CreateCertVerifyProcBuiltin(
+       std::move(cert_net_fetcher), std::move(crl_set), std::move(ct_verifier),
+       std::move(ct_policy_enforcer),
+-#if BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_CHROMEOS) || (BUILDFLAG(IS_LINUX) && !BUILDFLAG(USE_NSS_SERVER_CERTS))
+       CreateChromeOnlySystemTrustStore(std::move(chrome_root)),
+ #else
+       CreateSslSystemTrustStoreChromeRoot(std::move(chrome_root)),
+diff --git a/url/BUILD.gn b/url/BUILD.gn
+index 1b6d7b80..b95f3413 100644
+--- a/url/BUILD.gn
++++ b/url/BUILD.gn
+@@ -107,6 +107,8 @@ component("url") {
+       deps += [ ":buildflags" ]
+     } else if (is_ios || is_mac) {
+       sources += [ "url_idna_icu_alternatives_ios.mm" ]
++    } else if (is_linux || is_win) {
++      sources += [ "//lilyframe/net/url_idna_lfnet.cc" ]
+     } else {
+       assert(false,
+              "ICU alternative is not implemented for platform: " + target_os)
