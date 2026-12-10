@@ -9936,10 +9936,10 @@ fn a_run_breaks_a_word_that_overflows_its_line() {
     use crate::retained::Strut;
     use crate::text::{OverflowWrap, TextWrap, WordBreak};
     for (wrap, string, in_span, lines) in [
-        (TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal }, "abcdefghij", false, 4.0),
-        (TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal }, "abcdefghij", true, 4.0),
+        (TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal, ..TextWrap::NORMAL }, "abcdefghij", false, 4.0),
+        (TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal, ..TextWrap::NORMAL }, "abcdefghij", true, 4.0),
         (TextWrap::NORMAL, "abcdefghij", false, 1.0),
-        (TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::BreakAll }, "ab cdefgh", false, 3.0),
+        (TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::BreakAll, ..TextWrap::NORMAL }, "ab cdefgh", false, 3.0),
     ] {
         let (mut document, font) = document();
         let mut text = String::new();
@@ -9997,7 +9997,7 @@ fn a_run_s_min_content_breaks_an_anywhere_word() {
         let mut leaf = text_leaf(Style::default(), font, &mut text, "abcdefghij");
         leaf.layout.inline = true;
         if let Some(leaf_text) = leaf.text.as_mut() {
-            leaf_text.style.wrap = TextWrap { overflow, word_break: WordBreak::Normal };
+            leaf_text.style.wrap = TextWrap { overflow, word_break: WordBreak::Normal, ..TextWrap::NORMAL };
         }
         let ids = apply(
             &mut document,

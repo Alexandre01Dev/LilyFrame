@@ -173,7 +173,7 @@ fn a_default_ignorable_character_takes_no_room() {
 #[test]
 fn overflow_wrap_and_word_break_break_words() {
     let wrap = |overflow, word_break| TextStyle {
-        wrap: TextWrap { overflow, word_break },
+        wrap: TextWrap { overflow, word_break, ..TextWrap::NORMAL },
         ..STYLE
     };
     let measure_in = |style: &TextStyle, text: &str, mode: MeasureMode, size: f64| {
@@ -295,7 +295,7 @@ fn cjk_text_breaks_between_its_letters_as_edge() {
     assert_eq!(lines("★★★★", 32.0), ["★★★★"]);
     // keep-all: no break between two letters; after punctuation still.
     let keep_all = TextStyle {
-        wrap: TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::KeepAll },
+        wrap: TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::KeepAll, ..TextWrap::NORMAL },
         ..STYLE
     };
     assert_eq!(lines_in(&keep_all, "漢字漢字漢字", 48.0), ["漢字漢字漢字"]);

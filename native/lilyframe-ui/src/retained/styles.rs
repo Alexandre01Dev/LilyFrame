@@ -195,9 +195,10 @@ impl Fingerprint {
         self.number(value);
         self.word(percent.into());
         self.variant(kerning);
-        let TextWrap { overflow, word_break } = wrap;
+        let TextWrap { overflow, word_break, style } = wrap;
         self.variant(overflow);
         self.variant(word_break);
+        self.variant(style);
         self.variant(bidi);
         self.variant(orientation);
         self.word(u64::from(*combine_upright));

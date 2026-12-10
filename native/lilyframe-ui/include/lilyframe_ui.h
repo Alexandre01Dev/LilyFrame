@@ -1096,6 +1096,9 @@ typedef struct lf_ui_style {
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_UPRIGHT (1u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_ORIENTATION_SIDEWAYS (2u << 16)
 #define LF_UI_TEXT_FLAGS_TEXT_COMBINE_UPRIGHT_ALL (1u << 18)
+/* text-wrap-style (inherited) in bits 19 and 20, read on a block container: balance or pretty. 3 is malformed. */
+#define LF_UI_TEXT_FLAGS_WRAP_BALANCE (1u << 19)
+#define LF_UI_TEXT_FLAGS_WRAP_PRETTY (2u << 19)
 
 /*
  * One mutation. Every field the kind does not use must be zero (doubles: +0.0 bit pattern).

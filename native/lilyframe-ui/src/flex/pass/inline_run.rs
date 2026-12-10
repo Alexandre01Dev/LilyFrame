@@ -1026,6 +1026,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 )
             });
         let align_last = strut.map_or(Default::default(), |strut| strut.align_last);
+        let wrap_style = strut.map_or(Default::default(), |strut| strut.wrap_style);
         let mut em = em_of(strut);
         (em.ascent, em.descent) = mode.area((em.ascent, em.descent));
         // `text-indent`: the container's first line's, so only for the run its content starts with.
@@ -1060,6 +1061,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             strut: metrics,
             align,
             align_last,
+            wrap_style,
             em,
             indent,
             rtl,
@@ -1152,6 +1154,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 strut: None,
                 align: TextAlign::Start,
                 align_last: Default::default(),
+                wrap_style: Default::default(),
                 em: Em::default(),
                 indent,
                 rtl: false,

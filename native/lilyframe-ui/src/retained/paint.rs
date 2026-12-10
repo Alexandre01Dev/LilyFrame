@@ -1331,6 +1331,7 @@ impl UiDocument {
                 strut: metrics,
                 align,
                 align_last: strut.map_or(Default::default(), |strut| strut.style.align_last),
+                wrap_style: strut.map_or(Default::default(), |strut| strut.style.wrap.style),
                 em,
                 rtl: self.styles[slot as usize].layout.text_direction == crate::flex::Direction::Rtl,
                 // As the layout indents it: the run that starts the container's content.

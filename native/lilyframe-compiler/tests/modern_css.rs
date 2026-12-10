@@ -369,3 +369,33 @@ fn logical_properties_follow_the_writing_mode_and_the_direction() {
     // start-end in right to left is the top left.
     assert_eq!(kr.shape.values[8], ClipLength::new(-1.0, 0.0));
 }
+
+#[test]
+fn text_wrap_balance_and_pretty_reach_the_core() {
+    let p = page(
+        "h1 { text-wrap: balance; } p { text-wrap: pretty; } .later { text-wrap: wrap; text-wrap-style: balance; } .reset { text-wrap-style: pretty; text-wrap: wrap; }",
+        "<h1 id=h>a title</h1><p id=p>text</p><p id=l class=later>x</p><p id=r class=reset>y</p>",
+    );
+    let flags = |id: &str| node(&p, id).style.text_flags.0 >> 19;
+    assert_eq!((flags("h"), flags("p"), flags("l"), flags("r")), (1, 2, 1, 0));
+}
+
+#[test]
+fn starting_style_is_what_a_first_style_transitions_from() {
+    let p = page(
+        "#s { width: 10px; height: 10px; background-color: rgb(0, 0, 255); opacity: 1; transition: opacity 0.5s 0.1s, background-color 1s; }\
+         @starting-style { #s { opacity: 0; background-color: rgb(255, 0, 0); } }\
+         #n { width: 10px; height: 10px; opacity: 1; }\
+         @starting-style { #n { opacity: 0; } }",
+        "<div id=s></div><div id=n></div>",
+    );
+    let a = node(&p, "s").motion.as_ref().and_then(|m| m.animations.as_ref()).expect("entry animations");
+    assert_eq!(a.len(), 2, "one per timing: {:?}", a.iter().map(|a| (a.duration, a.delay)).collect::<Vec<_>>());
+    let fade = a.iter().find(|a| a.duration == 500.0).expect("the opacity's");
+    assert_eq!((fade.delay, fade.fill), (100.0, lilyframe_compiler::motion::Fill::Backwards));
+    assert_eq!((fade.frames[0].opacity, fade.frames[1].opacity), (0.0, 1.0));
+    let tint = a.iter().find(|a| a.duration == 1000.0).expect("the colour's");
+    assert_eq!((tint.frames[0].rgba, tint.frames[1].rgba), (0xFF00_00FF, 0x0000_FFFF));
+    // Without a transition, the starting style changes nothing.
+    assert!(node(&p, "n").motion.as_ref().and_then(|m| m.animations.as_ref()).is_none());
+}

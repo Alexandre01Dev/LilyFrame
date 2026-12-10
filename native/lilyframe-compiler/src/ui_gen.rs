@@ -316,6 +316,8 @@ impl UiTextFlags {
     pub const UnicodeBidiBidiOverride: Self = Self(3 << 4);
     pub const UnicodeBidiIsolateOverride: Self = Self(4 << 4);
     pub const UnicodeBidiPlaintext: Self = Self(5 << 4);
+    pub const WrapBalance: Self = Self(1 << 19);
+    pub const WrapPretty: Self = Self(2 << 19);
 }
 
 #[repr(transparent)]

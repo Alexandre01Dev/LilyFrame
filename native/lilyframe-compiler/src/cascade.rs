@@ -320,6 +320,9 @@ pub struct Cascade {
     /// The custom properties the page's @property rules register (CSS Properties and Values API 1 §3), by name: the
     /// last valid rule of a name wins.
     pub registered: HashMap<String, Rc<crate::registered::Registered>>,
+    /// The style rules inside @starting-style (CSS Transitions 2 §3.2): each selector, its rule's declarations and its
+    /// place, matched only for an element's starting style (`starting_declarations`).
+    starting: Vec<(Complex, Rc<Vec<Declaration>>, i32)>,
     /// The page's @counter-style rules by name, in the order first met (the last of a name wins, in its place), their
     /// descriptors as written (the C# `CounterStyles`).
     pub counter_styles: Vec<(String, Vec<crate::css_parser::Declaration>)>,
@@ -942,6 +945,7 @@ impl Cascade {
             warnings: Vec::new(),
             keyframes: HashMap::new(),
             registered: HashMap::new(),
+            starting: Vec::new(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
         }
@@ -1140,6 +1144,7 @@ impl Cascade {
                     let condition = format!("{CONTAINER_MARK}{container}{CONTAINER_MARK}{}", query.lower_invariant());
                     self.with_condition(Some(&condition), |c| c.flatten(rules, origin, source, layer, layer_name, unknown));
                 }
+                Rule::Block { name, rules, .. } if name == "starting-style" => self.add_starting(rules),
                 Rule::Block { name, rules, .. } if name == "scope" => {
                     let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@{name}"));
                     self.flatten(rules, origin, source, layer, layer_name, Some(&why));
@@ -1587,6 +1592,46 @@ impl Cascade {
             result &= upper.is_some_and(|u| compare(actual, op2, u));
         }
         result
+    }
+
+    /// @starting-style's rules (a grouping rule's inside it: an @media's that holds).
+    fn add_starting(&mut self, rules: &[Rule]) {
+        for rule in rules {
+            match rule {
+                Rule::Style { selectors, declarations } => {
+                    let Ok(list) = selector::parse(selectors, false) else { continue };
+                    let at = self.order;
+                    self.order += 1;
+                    let declarations = Rc::new(declarations.clone());
+                    for selector in list.selectors {
+                        self.starting.push((selector, declarations.clone(), at));
+                    }
+                }
+                Rule::Block { name, prelude, rules } if name == "media" && self.evaluate(prelude) == Some(true) => self.add_starting(rules),
+                Rule::Block { name, rules, .. } if name == "starting-style" || name == "layer" => self.add_starting(rules),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the page has @starting-style rules.
+    pub fn has_starting_style(&self) -> bool {
+        !self.starting.is_empty()
+    }
+
+    /// The declarations @starting-style gives `element` (CSS Transitions 2 §3.2), in cascade order (specificity, then
+    /// place; an important one after the others).
+    pub fn starting_declarations(&self, dom: &Dom, element: ElementId) -> Vec<Declaration> {
+        let mut found: Vec<(&Complex, &Rc<Vec<Declaration>>, i32)> = self
+            .starting
+            .iter()
+            .filter(|(s, _, _)| s.pseudo_element().is_none() && selector::matches(dom, s, element, &mut None) == Match::Yes)
+            .map(|(s, d, at)| (s, d, *at))
+            .collect();
+        found.sort_by(|a, b| a.0.specificity.cmp(&b.0.specificity).then(a.2.cmp(&b.2)));
+        let mut out: Vec<Declaration> = found.iter().flat_map(|f| f.1.iter().filter(|d| !d.important).cloned()).collect();
+        out.extend(found.iter().flat_map(|f| f.1.iter().filter(|d| d.important).cloned()));
+        out
     }
 
     /// Whether a page has @container rules: what its elements' styles then read (`containers`).

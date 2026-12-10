@@ -1133,8 +1133,12 @@ impl Compilation {
             // right are resolved with the direction where it is written (`build::text_align_of`).
             "text-align-last" => text(c, property, value, &["auto"]),
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break" | "hyphens"
-            | "text-wrap" | "text-wrap-mode" | "white-space-collapse" => {
-                text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse"])
+            | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "white-space-collapse" => {
+                if property == "text-wrap" {
+                    // The shorthand sets text-wrap-style too (CSS Text 4 §6.1).
+                    Rc::make_mut(&mut c.text_other).remove("text-wrap-style");
+                }
+                text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse", "auto"])
             }
             "float" => {
                 c.style.float = match value {

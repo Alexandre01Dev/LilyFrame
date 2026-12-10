@@ -2405,6 +2405,10 @@ const TEXT_FLAGS_UNICODE_BIDI: u32 = 0b111_0000;
 /// bit 18.
 const TEXT_FLAGS_ORIENTATION: u32 = 0b11 << 16;
 const TEXT_FLAGS_COMBINE_UPRIGHT: u32 = 1 << 18;
+/// `text-wrap-style` in bits 19 and 20 (`LF_UI_TEXT_FLAGS_WRAP_*`): auto, balance, pretty.
+const TEXT_FLAGS_WRAP_STYLE: u32 = 0b11 << 19;
+const WRAP_STYLES: [crate::text::WrapStyle; 3] =
+    [crate::text::WrapStyle::Auto, crate::text::WrapStyle::Balance, crate::text::WrapStyle::Pretty];
 const TEXT_ORIENTATIONS: [TextOrientation; 3] =
     [TextOrientation::Mixed, TextOrientation::Upright, TextOrientation::Sideways];
 const UNICODE_BIDIS: [UnicodeBidi; 6] = [
@@ -2424,7 +2428,8 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
             | TEXT_FLAGS_WORD_BREAK
             | TEXT_FLAGS_UNICODE_BIDI
             | TEXT_FLAGS_ORIENTATION
-            | TEXT_FLAGS_COMBINE_UPRIGHT)
+            | TEXT_FLAGS_COMBINE_UPRIGHT
+            | TEXT_FLAGS_WRAP_STYLE)
         != 0
     {
         return None;
@@ -2432,6 +2437,7 @@ fn text_wrap(flags: u32) -> Option<TextWrap> {
     Some(TextWrap {
         overflow: *OVERFLOW_WRAPS.get((flags & TEXT_FLAGS_OVERFLOW_WRAP) as usize)?,
         word_break: WORD_BREAKS[((flags & TEXT_FLAGS_WORD_BREAK) >> 2) as usize],
+        style: *WRAP_STYLES.get(((flags & TEXT_FLAGS_WRAP_STYLE) >> 19) as usize)?,
     })
 }
 
@@ -2445,6 +2451,7 @@ fn text_flags(text: &TextStyle) -> u32 {
         | bidi << 4
         | orientation << 16
         | if text.combine_upright { TEXT_FLAGS_COMBINE_UPRIGHT } else { 0 }
+        | (WRAP_STYLES.iter().position(|value| *value == text.wrap.style).unwrap_or(0) as u32) << 19
 }
 
 fn zero_length(raw: &RawLength) -> bool {

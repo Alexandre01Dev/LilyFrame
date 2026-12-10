@@ -153,6 +153,8 @@ pub struct Strut {
     pub align: crate::text::TextAlign,
     /// `text-align-last`: the last line's alignment, and an empty line's.
     pub align_last: crate::text::TextAlignLast,
+    /// `text-wrap-style`: how its lines are chosen.
+    pub wrap_style: crate::text::WrapStyle,
     /// The font's content area (ascent above the baseline, descent below; zero without a font): an inline box's
     /// background and borders go around it.
     pub area: (f64, f64),
