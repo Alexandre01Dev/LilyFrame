@@ -24,6 +24,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { Services } from "./lily-services.mjs";
 
 const ici = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -37,20 +38,51 @@ const FROG = arg("--frog", process.env.FROG || "frog");
 const PORT = Number(arg("--port", "8770"));
 const PORT_APP = Number(arg("--port-app", "5173"));
 const ORIGINES = (process.env.LILY_RUN_ORIGINS || "http://127.0.0.1:8766,http://localhost:8766").split(",");
+/// Le Studio a le droit d'appeler : ses origines connues, ou son port 8766 sur une adresse de ce réseau privé (le
+/// relais qui ouvre le Studio depuis un autre poste). Rien d'autre.
+function origineAdmise(o) {
+    if (ORIGINES.includes(o)) { return true; }
+    try {
+        const u = new URL(o);
+        const h = u.hostname;
+        return u.port === "8766" && (h === "localhost" || /^127./.test(h) || /^10./.test(h) || /^192.168./.test(h) || /^172.(1[6-9]|2d|3[01])./.test(h));
+    } catch { return false; }
+}
 const sortie = () => path.join(os.tmpdir(), "lily-run", path.basename(PROJET));
 const PROGRAMME = arg("--programme", "src/export_cli.flet");
 
 // ---- Les événements en attente pour la page. ----
 
 let file = [];
+// Les événements gardent un numéro ; chaque page (lecteur) a son curseur. Une page qui ne s'est pas montrée depuis
+// deux minutes est oubliée.
+let numero = 0;
+const lecteurs = new Map();
+let prochainLecteur = 1;
 function dire(evenement) {
     const d = new Date();
     evenement.quand = d.getTime();
     evenement.heure = d.toLocaleTimeString("fr-FR", { hour12: false });
-    file.push(evenement);
+    numero += 1;
+    file.push({ n: numero, e: evenement });
     if (file.length > 2000) {
         file = file.slice(-1500);
     }
+}
+function lecteurDe(id) {
+    const maintenant = Date.now();
+    for (const [k, l] of lecteurs) {
+        if (maintenant - l.vu > 120000) { lecteurs.delete(k); }
+    }
+    if (id && lecteurs.has(id)) {
+        const l = lecteurs.get(id);
+        l.vu = maintenant;
+        return [id, l];
+    }
+    const nouveau = "p" + prochainLecteur++ + "-" + maintenant.toString(36);
+    const l = { n: numero, vu: maintenant };
+    lecteurs.set(nouveau, l);
+    return [nouveau, l];
 }
 function journal(texte, sorte = "", source = "") {
     dire({ t: "log", texte, sorte, source });
@@ -111,7 +143,12 @@ function lancer(role, cmd, argv, options, surLigne, finie) {
 
 // ---- Ce que ce PC a. ----
 
+const trouves = {};
 function trouve(nom) {
+    if (nom in trouves) { return trouves[nom]; }
+    return (trouves[nom] = trouveVraiment(nom));
+}
+function trouveVraiment(nom) {
     const r = spawnSync(process.platform === "win32" ? "where" : "which", [nom], { encoding: "utf8" });
     return r.status === 0 ? r.stdout.split(/\r?\n/)[0].trim() : "";
 }
@@ -124,17 +161,36 @@ function froglight() {
 /// Un moteur de conteneurs qui répond vraiment (`docker version`), pas seulement présent sur le PATH ; gardé 30 s.
 const moteurs = {};
 function moteur(nom) {
-    const m = moteurs[nom];
-    if (m && Date.now() - m.quand < 30000) { return m; }
-    const r = { quand: Date.now(), installe: trouve(nom) !== "", marche: false, version: "" };
-    if (r.installe) {
-        const v = spawnSync(nom, ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8", timeout: 8000, windowsHide: true });
-        const t = (v.stdout || "").trim().split(/\r?\n/)[0];
-        r.marche = v.status === 0 && t !== "";
-        r.version = r.marche ? t : "";
+    const m = moteurs[nom] || { quand: 0, installe: false, marche: false, version: "", enCours: false };
+    moteurs[nom] = m;
+    // Jamais de spawnSync ici : un Docker lent (un pull, un démarrage) figeait tout le lanceur, et la page le
+    // croyait absent. La réponse vient du dernier essai ; le suivant part en tâche de fond.
+    if (!m.enCours && Date.now() - m.quand > 30000) {
+        m.enCours = true;
+        m.quand = Date.now();
+        m.installe = trouve(nom) !== "";
+        if (!m.installe) {
+            m.enCours = false;
+            return m;
+        }
+        const p = spawn(nom, ["version", "--format", "{{.Server.Version}}"], { windowsHide: true });
+        let sortie = "";
+        const minuteur = setTimeout(() => { try { p.kill(); } catch {} }, 8000);
+        p.stdout.on("data", (b) => { sortie += b; });
+        p.on("error", () => {});
+        p.on("close", (code) => {
+            clearTimeout(minuteur);
+            const t = sortie.trim().split(/\r?\n/)[0];
+            const avant = m.marche + m.version;
+            m.marche = code === 0 && t !== "";
+            m.version = m.marche ? t : "";
+            m.enCours = false;
+            if (avant !== m.marche + m.version) {
+                dire(etat());
+            }
+        });
     }
-    moteurs[nom] = r;
-    return r;
+    return m;
 }
 
 function etat() {
@@ -153,7 +209,7 @@ function etat() {
         podmanInstalle: pm.installe,
         podmanVersion: pm.version,
         lance: cible,
-        app: cible === "web" && serveurApp ? `http://127.0.0.1:${PORT_APP}${pageApp}` : "",
+        app: cible === "web" && serveurApp ? adresseApp() : "",
         debogue: processus.has("debug"),
     };
 }
@@ -236,13 +292,28 @@ function servirApp() {
     });
     serveurApp.on("error", (e) => journal(`Le serveur de l'app ne démarre pas sur ${PORT_APP} : ${e.message}`, "e"));
     serveurApp.listen(PORT_APP, "127.0.0.1", () => {
-        journal(`App servie sur http://127.0.0.1:${PORT_APP}${pageApp}`, "", "");
-        dire({ t: "pret", url: `http://127.0.0.1:${PORT_APP}${pageApp}` });
+        journal(`App servie sur ${adresseApp()} (et 127.0.0.1:${PORT_APP})`, "", "");
+        dire({ t: "pret", url: adresseApp() });
         dire({ t: "statut", statut: "lance" });
     });
 }
 
 let latence = 0;
+
+/// L'app est aussi servie par le port du lanceur (8770), à la racine : un seul port à relayer quand le Studio est
+/// ouvert depuis une autre machine (Mac -> relais -> PC). Le port 5173 reste pour qui ouvre l'app à part.
+function adresseApp() {
+    return `http://127.0.0.1:${PORT}${pageApp}`;
+}
+
+function servirParLeLanceur(req, res) {
+    const debut = Date.now();
+    if (latence > 0 && !req.url.startsWith("/__lily/")) {
+        setTimeout(() => repondreApp(req, res, debut), latence);
+        return;
+    }
+    repondreApp(req, res, debut);
+}
 
 function repondreApp(req, res, debut) {
     {
@@ -528,6 +599,7 @@ async function ordre(o) {
     switch (o.op) {
         case "etat":
             dire(etat());
+            rafraichirServices();
             break;
         case "lancer":
             arreterTout(false);
@@ -555,14 +627,39 @@ async function ordre(o) {
             arreterTout(true);
             break;
         case "services": {
-            // Les connecteurs du projet : leurs fichiers lily.connector.toml.
-            const connecteurs = lister(PROJET, /^lily\.connector\.toml$/);
-            if (connecteurs.length === 0) {
-                journal(`${path.basename(PROJET)} ne branche aucun connecteur : rien à démarrer en conteneur.`, "w", "");
-            } else {
-                journal(`${connecteurs.length} connecteur(s) déclarés ; les démarrer en conteneur n'est pas encore dans le lanceur.`, "w", "");
+            // Les services « Sur ce PC » du projet : les sections [local.*] de son lily.connector.toml, en conteneurs.
+            const sv = services();
+            if (!sv) {
+                journal("Ni Docker ni Podman ne répond sur ce PC : pas de services locaux.", "e", "");
+                break;
             }
-            dire({ t: "services", n: 0, connecteurs: connecteurs.length });
+            if (sv.declares(PROJET).length === 0) {
+                journal(`${path.basename(PROJET)} ne déclare aucun service [local.*] dans lily.connector.toml.`, "w", "");
+                break;
+            }
+            if (sv.occupe) { break; }
+            sv.occupe = true;
+            dire({ t: "services-occupe", occupe: true });
+            try {
+                if (o.on) { await sv.demarrer(PROJET); } else { await sv.arreter(PROJET); }
+            } finally {
+                sv.occupe = false;
+                await rafraichirServices();
+            }
+            break;
+        }
+        case "remettre": {
+            const sv = services();
+            if (!sv || sv.occupe) { break; }
+            sv.occupe = true;
+            dire({ t: "services-occupe", occupe: true });
+            try {
+                const r = await sv.remettre(PROJET);
+                dire({ t: "remis", resultats: r });
+            } finally {
+                sv.occupe = false;
+                await rafraichirServices();
+            }
             break;
         }
         case "lent":
@@ -666,6 +763,24 @@ function lister(dossier, motif = /\.(flet|fletx|moss|html|pad)$/) {
     return out;
 }
 
+// ---- Les services « Sur ce PC » (lily-services.mjs). ----
+
+let lesServices = null;
+function services() {
+    const m = moteur("docker").marche ? "docker" : moteur("podman").marche ? "podman" : "";
+    if (!m) { return null; }
+    if (!lesServices || lesServices.moteur !== m) {
+        lesServices = new Services(m, journal);
+    }
+    return lesServices;
+}
+
+async function rafraichirServices() {
+    const sv = services();
+    const liste = sv ? await sv.etat(PROJET) : [];
+    dire({ t: "services", n: liste.filter((x) => x.etat === "marche").length, liste, occupe: !!(sv && sv.occupe) });
+}
+
 function arreterTout(dit) {
     const avant = [...processus.keys()];
     for (const r of avant) {
@@ -688,7 +803,7 @@ function arreterTout(dit) {
 const controle = http.createServer((req, res) => {
     const origine = req.headers.origin || "";
     const entetes = {
-        "access-control-allow-origin": ORIGINES.includes(origine) ? origine : ORIGINES[0],
+        "access-control-allow-origin": origineAdmise(origine) ? origine : ORIGINES[0],
         "access-control-allow-methods": "POST, GET, OPTIONS",
         "access-control-allow-headers": "content-type",
         "cache-control": "no-store",
@@ -697,24 +812,37 @@ const controle = http.createServer((req, res) => {
         res.writeHead(204, entetes).end();
         return;
     }
-    if (origine && !ORIGINES.includes(origine)) {
+    // Tout ce qui n'est pas /message est l'app elle-même (et sa sonde), servie ici aussi quand elle tourne.
+    if (req.url !== "/message" && serveurApp) {
+        servirParLeLanceur(req, res);
+        return;
+    }
+    if (origine && !origineAdmise(origine)) {
         res.writeHead(403, entetes).end();
         return;
     }
     if (req.url === "/message" && req.method === "POST") {
         corps(req, async (texte) => {
+            let qui = null;
             try {
                 const m = JSON.parse(texte);
                 if (m.channel === "run") {
-                    await ordre(JSON.parse(m.payload || "{}"));
+                    const o = JSON.parse(m.payload || "{}");
+                    qui = lecteurDe(o.client);
+                    // Les conteneurs (téléchargement, démarrage, remise) prennent des secondes : la réponse n'attend pas.
+                    const long = o.op === "services" || o.op === "remettre";
+                    const fait = ordre(o).catch((e) => journal(`${o.op} : ${e.message}`, "e"));
+                    if (!long) { await fait; }
                 }
             } catch (e) {
                 journal(`Ordre illisible : ${e.message}`, "e");
             }
-            const sortie = file.map((e) => ["run", JSON.stringify(e)]);
-            // Toujours une réponse : la page sait ainsi que le lanceur est là.
-            sortie.push(["run", JSON.stringify({ t: "ok" })]);
-            file = [];
+            if (!qui) { qui = lecteurDe(null); }
+            const [id, l] = qui;
+            const sortie = file.filter((x) => x.n > l.n).map((x) => ["run", JSON.stringify(x.e)]);
+            l.n = numero;
+            // Toujours une réponse : la page sait ainsi que le lanceur est là, et sous quel numéro le relire.
+            sortie.push(["run", JSON.stringify({ t: "ok", client: id })]);
             res.writeHead(200, { ...entetes, "content-type": "application/json" });
             res.end(JSON.stringify(sortie));
         });
