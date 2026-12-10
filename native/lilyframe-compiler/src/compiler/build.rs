@@ -958,6 +958,7 @@ impl Compilation {
             shadow: text_shadow_of(c),
             decoration_style,
             underline_offset: if c.underline_own || c.underline_inherited { underline_offset_of(c) } else { None },
+            decoration_thickness: if c.underline_own || c.underline_inherited || c.overline_own || c.overline_inherited || c.line_through_own || c.line_through_inherited { decoration_thickness_of(c) } else { None },
         };
         let make = |part: &str, part_face: Option<String>| -> Node {
             let mut n = Node::text(part, TextStyle { face: part_face, ..ts.clone() }, Some(leaf));
@@ -2906,6 +2907,12 @@ pub(crate) fn word_spacing_of(c: &Computed) -> Option<f64> {
 /// cannot take (a percentage, a keyword): an underline drawn that far under the baseline, as Edge draws it.
 pub(crate) fn underline_offset_of(c: &Computed) -> Option<f64> {
     crate::values::px(c.text_other.get("text-underline-offset")?)
+}
+
+/// The element's `text-decoration-thickness` in pixels, None for auto or from-font (no entry recorded) or a value the
+/// host cannot take (a percentage): its lines drawn that thick, as Edge draws them (Kassina's 6px links).
+pub(crate) fn decoration_thickness_of(c: &Computed) -> Option<f64> {
+    crate::values::px(c.text_other.get("text-decoration-thickness")?).filter(|v| *v >= 0.0)
 }
 
 /// The element's `text-indent` (document ABI 38): points or a percentage of its width, any sign, `UiLength::Auto` for

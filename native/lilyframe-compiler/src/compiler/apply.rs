@@ -1207,6 +1207,9 @@ impl Compilation {
             "text-align-last" => text(c, property, value, &["auto"]),
             // Inherited: how far under the baseline an underline is drawn (`build::underline_offset_of`), auto not recorded.
             "text-underline-offset" => text(c, property, value, &["auto"]),
+            // Its lines' thickness (`build::decoration_thickness_of`), auto and from-font not recorded: kept beside the
+            // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads).
+            "text-decoration-thickness" => text(c, property, value, &["auto", "from-font"]),
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break" | "hyphens"
             | "text-wrap" | "text-wrap-mode" | "text-wrap-style" | "white-space-collapse" => {
                 if property == "text-wrap" {

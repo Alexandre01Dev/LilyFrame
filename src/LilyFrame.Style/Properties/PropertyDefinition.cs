@@ -134,6 +134,10 @@ public enum StyleValueKind
     /// <summary>An SVG dash pattern: one keyword from <see cref="PropertyDefinition.Keywords"/>, or one or more
     /// non-negative lengths or plain numbers (user units), space-separated (<c>stroke-dasharray</c>).</summary>
     DashArray,
+
+    /// <summary>OpenType feature settings: <c>normal</c>, or comma-separated quoted four-letter tags, each with an
+    /// optional <c>on</c>, <c>off</c> or whole number (<c>font-feature-settings: "cv11", "ss03"</c>).</summary>
+    FeatureSettings,
 }
 
 /// <summary>

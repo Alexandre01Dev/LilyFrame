@@ -120,6 +120,12 @@ public sealed partial class MossPropertyRegistryTests
     [InlineData("text-underline-offset: 2px", "text-underline-offset:2px;")]
     [InlineData("text-underline-offset: -0.1em", "text-underline-offset:-0.1em;")]
     [InlineData("text-underline-offset: auto", "text-underline-offset:auto;")]
+    [InlineData("text-decoration-thickness: 6px", "text-decoration-thickness:6px;")]
+    [InlineData("textDecorationThickness: from-font", "text-decoration-thickness:from-font;")]
+    [InlineData("text-decoration-thickness: auto", "text-decoration-thickness:auto;")]
+    [InlineData("font-feature-settings: \"cv11\", \"ss03\"", "font-feature-settings:\"cv11\", \"ss03\";")]
+    [InlineData("font-feature-settings: \"tnum\" on, \"liga\" 0", "font-feature-settings:\"tnum\" on, \"liga\" 0;")]
+    [InlineData("font-feature-settings: normal", "font-feature-settings:normal;")]
     [InlineData("clip: rect(0 0 0 0)", "clip:rect(0 0 0 0);")]
     [InlineData("clip: rect(1px, 20px, 10px, -2px)", "clip:rect(1px 20px 10px -2px);")]
     [InlineData("clip: auto", "clip:auto;")]
@@ -222,7 +228,7 @@ public sealed partial class MossPropertyRegistryTests
     }
 
     [Fact]
-    public void ThereAreSixtyFiveNewPropertiesAndTheOldOnesKeepTheirOrder()
+    public void ThereAreSixtySevenNewPropertiesAndTheOldOnesKeepTheirOrder()
     {
         string[] before =
         {
@@ -237,9 +243,10 @@ public sealed partial class MossPropertyRegistryTests
         // CSS of an existing sheet does not change.
         Assert.Equal(before,
             PropertyRegistry.All.Select(property => property.Name).Where(name => before.Contains(name)));
-        // 58 for hand-written sheets, then the 7 of SVG painting (fill to paint-order), last.
-        Assert.Equal(65, Added().Length);
-        Assert.Equal(before.Length + 65, PropertyRegistry.All.Length);
+        // 60 for hand-written sheets (text-decoration-thickness and font-feature-settings the last two), then the 7 of
+        // SVG painting (fill to paint-order), last.
+        Assert.Equal(67, Added().Length);
+        Assert.Equal(before.Length + 67, PropertyRegistry.All.Length);
         Assert.Equal(new[] { "fill", "fillOpacity", "stroke", "strokeWidth", "strokeOpacity", "strokeDasharray",
             "paintOrder" }, PropertyRegistry.All.TakeLast(7).Select(property => property.Name));
     }
@@ -345,6 +352,10 @@ public sealed partial class MossPropertyRegistryTests
     [InlineData("text-decoration-color: underline")]
     [InlineData("text-underline-offset: none")]
     [InlineData("text-underline-offset: 1fr")]
+    [InlineData("text-decoration-thickness: thick")]
+    [InlineData("font-feature-settings: \"cv1\"")]
+    [InlineData("font-feature-settings: \"cv11\" -1")]
+    [InlineData("font-feature-settings: cv11")]
     [InlineData("clip: none")]
     [InlineData("clip: rect(0 0 0)")]
     [InlineData("clip: rect(0 0 0 0 0)")]

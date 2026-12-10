@@ -141,6 +141,8 @@ public sealed class MossNativeConsistencyTests
             ("textDecoration", "underline", "LF1201"),
             ("textDecorationColor", "#3d63dd", "LF1201"),
             ("textUnderlineOffset", "2px", "LF1201"),
+            ("textDecorationThickness", "6px", "LF1201"),
+            ("fontFeatureSettings", "\"cv11\"", "LF1201"),
             ("clip", "rect(0 0 0 0)", "LF1201"),
             ("order", "-1", "LF1201"),
             ("textSizeAdjust", "100%", "LF1201"),
@@ -441,7 +443,7 @@ public sealed class MossNativeConsistencyTests
         "font-weight", "letter-spacing", "line-height", "list-style", "quotes", "text-align", "text-indent",
         "text-transform", "visibility", "white-space", "word-spacing", "word-break", "overflow-wrap", "hyphens",
         "tab-size", "text-shadow", "caret-color", "accent-color", "pointer-events", "font-variant-numeric",
-        "color-scheme", "border-collapse", "text-underline-offset", "text-size-adjust", "-webkit-text-size-adjust",
+        "color-scheme", "border-collapse", "text-underline-offset", "font-feature-settings", "text-size-adjust", "-webkit-text-size-adjust",
         "-webkit-font-smoothing",
         // SVG's presentation properties, inherited (SVG 2 §13.1, Fill and Stroke Properties; paint-order §13.6).
         "fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray", "paint-order",

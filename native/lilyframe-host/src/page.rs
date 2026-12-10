@@ -25,6 +25,8 @@ pub struct TextStyle {
     pub decoration_style: u8,
     /// How far under the baseline its underline is drawn (bundle prop UNDERLINE_OFFSET, CSS pixels), None for auto.
     pub underline_offset: Option<f32>,
+    /// Its lines' thickness (bundle prop DECORATION_THICKNESS, CSS pixels), None for auto.
+    pub decoration_thickness: Option<f32>,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -470,6 +472,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         shadow: None,
         decoration_style: 0,
         underline_offset: None,
+        decoration_thickness: None,
         face: r.str()?,
     })
 }
@@ -978,6 +981,7 @@ impl Node {
             prop::DECORATION_STYLE => self.text_style.decoration_style = r.u8()?,
             // After TEXT_STYLE too: where its underline goes.
             prop::UNDERLINE_OFFSET => self.text_style.underline_offset = Some(r.f32()?),
+            prop::DECORATION_THICKNESS => self.text_style.decoration_thickness = Some(r.f32()?),
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             prop::DATE_INPUT => {
@@ -1986,6 +1990,7 @@ impl Page {
                     decoration_rgba: current.text_style.decoration_rgba,
                     shadow: current.text_style.shadow.clone(),
                     underline_offset: current.text_style.underline_offset,
+                    decoration_thickness: current.text_style.decoration_thickness,
                     ..value.text_style.clone()
                 }
                     == current.text_style;

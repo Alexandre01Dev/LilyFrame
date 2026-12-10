@@ -5205,8 +5205,17 @@ impl View {
             // below the baseline (rounded up), the overline just over the font's ascent, the line-through a third of the
             // ascent over the baseline less half its thickness.
             let size = t.font_size as f32;
-            let exact = (size / 10.0).max(1.0);
-            let thickness = exact.floor().max(1.0);
+            // text-decoration-thickness when set (Kassina's 6px links), else a tenth of the size: drawn rounded to whole
+            // pixels, at least one; Blink's gap under the baseline, max(1, ceil(thickness / 2)), and the line-through
+            // centred on its place, both from the thickness as given (Edge: 1px at baseline + 1, 6px at + 3).
+            let exact = match t.decoration_thickness {
+                Some(v) => v.max(0.0),
+                None => (size / 10.0).max(1.0),
+            };
+            let thickness = match t.decoration_thickness {
+                Some(v) => v.round().max(1.0),
+                None => exact.floor().max(1.0),
+            };
             let ascent = round(self.doc.ascent_of(c.font) as f32);
             let x = round(self.bounds.x + c.rect.x);
             // In the decorating box's colour (text-decoration-color), else the text's.
@@ -5218,7 +5227,7 @@ impl View {
             // draws it (Tadpole's code panel: 3px).
             let under = match t.underline_offset {
                 Some(offset) => round(baseline + offset),
-                None => baseline + (exact / 2.0).ceil(),
+                None => baseline + (exact / 2.0).ceil().max(1.0),
             };
             let (over, through) = (baseline - ascent - thickness, round(baseline - ascent / 3.0 - exact / 2.0));
             if t.decoration_style == crate::text_lines::SOLID {

@@ -69,6 +69,8 @@ pub struct TextStyle {
     pub decoration_style: u8,
     /// How far under the baseline its underline is drawn (text-underline-offset, CSS pixels), None for auto.
     pub underline_offset: Option<f64>,
+    /// Its lines' thickness (text-decoration-thickness, CSS pixels), None for auto.
+    pub decoration_thickness: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

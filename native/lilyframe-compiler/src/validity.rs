@@ -66,7 +66,7 @@ const LENGTH_PROPERTIES: &[&str] = &[
     "padding-block-end", "inset-inline", "inset-block", "inline-size", "block-size", "min-inline-size",
     "min-block-size", "max-inline-size", "max-block-size", "border-inline-start-width", "border-inline-end-width",
     "border-block-start-width", "border-block-end-width", "grid-gap", "grid-row-gap", "grid-column-gap",
-    "letter-spacing", "word-spacing", "text-indent", "border-spacing", "text-underline-offset",
+    "letter-spacing", "word-spacing", "text-indent", "border-spacing", "text-underline-offset", "text-decoration-thickness",
     // Chromium's aliases of the logical margins and paddings.
     "-webkit-margin-start", "-webkit-margin-end", "-webkit-margin-before", "-webkit-margin-after",
     "-webkit-padding-start", "-webkit-padding-end", "-webkit-padding-before", "-webkit-padding-after",
@@ -311,6 +311,7 @@ fn lengths_valid(property: &str, tokens: &[&str]) -> bool {
                         | "-webkit-fill-available" | "-webkit-fit-content" | "-webkit-min-content" | "-webkit-max-content"
                         | "thin" | "medium" | "thick" | "content"
                 )
+                || (property == "text-decoration-thickness" && *t == "from-font")
         })
 }
 
