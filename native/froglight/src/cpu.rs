@@ -9,7 +9,7 @@
 //! 3x1 texture, quarter-pixel pens at scale 1, Skia's coverage tables and RGB565, lilyframe_svg::lcd_glyph) blended per
 //! channel; the scissor of each clip and its rounded corners; layers folded (their alpha and colour matrix into their
 //! items, as renderer.rs folds most of them). Not drawn yet: layers that need a target of their own (blend modes,
-//! backdrops, blurs, masks: their content is drawn as a folded layer's, the mask left out), dashed and dotted borders
+//! backdrops, blurs: their content is drawn as a folded layer's; mask layers are composed, `draw_in`), dashed and dotted borders
 //! (drawn solid), the halo of mode 3, colour glyphs (emoji), video and canvases on the GPU, web views. Input: the mouse's
 //! buttons, its moves and wheel, and characters typed; scripted steps --click, --move, --wheel-at, --wait and --shot; --capture.
 //!
@@ -708,29 +708,104 @@ impl<'a> Raster<'a> {
             frame.px[(y * frame.w + x0) as usize..(y * frame.w + x1) as usize].fill(0x00FF_FFFF);
         }
         let rect = [x0, y0, x1, y1];
+        if !items.iter().any(|i| i.kind == ItemKind::LayerMask) {
+            for (item, area) in items.iter().zip(areas) {
+                if area.is_some_and(|a| crate::damage::overlap(&a, &rect)) {
+                    self.item(frame, item, rect);
+                }
+            }
+            return;
+        }
+        // Mask layers (`folded`: a LayerBegin, its mask's items, a LayerMask, its content's, a LayerEnd): the mask drawn
+        // white over black into a frame of its own (its coverage in each channel), the content over a copy of what is
+        // under it, then that copy laid back through the mask: under + (content - under) × coverage, which is the
+        // content's picture multiplied by the mask and laid over what is under it, as the engine's blend mode 2 draws it.
+        let mut targets = vec![std::mem::replace(frame, Frame { w: frame.w, h: frame.h, px: Vec::new() })];
+        let mut masks: Vec<Frame> = Vec::new();
+        let blank = |f: &Frame| Frame { w: f.w, h: f.h, px: vec![0; f.px.len()] };
         for (item, area) in items.iter().zip(areas) {
-            if area.is_some_and(|a| crate::damage::overlap(&a, &rect)) {
-                self.item(frame, item, rect);
+            match item.kind {
+                ItemKind::LayerBegin => {
+                    let mask = blank(&targets[0]);
+                    targets.push(mask);
+                }
+                ItemKind::LayerMask if targets.len() > 1 => {
+                    let mask = targets.pop().expect("a mask target");
+                    masks.push(mask);
+                    let under = targets.last().expect("a target").px.clone();
+                    targets.push(Frame { w: frame_w(&targets), h: frame_h(&targets), px: under });
+                }
+                ItemKind::LayerEnd if targets.len() > 1 => {
+                    let content = targets.pop().expect("a content target");
+                    let Some(mask) = masks.pop() else {
+                        // A mask layer closed before its content began: nothing of it shows.
+                        continue;
+                    };
+                    let under = targets.last_mut().expect("a target");
+                    let w = under.w as usize;
+                    for y in y0 as usize..y1 as usize {
+                        for x in x0 as usize..x1 as usize {
+                            let i = y * w + x;
+                            let m = (mask.px[i] >> 8) & 0xFF;
+                            if m == 0 {
+                                continue;
+                            }
+                            under.px[i] = lerp_px(under.px[i], content.px[i], m);
+                        }
+                    }
+                }
+                ItemKind::LayerMask | ItemKind::LayerEnd => {}
+                _ => {
+                    if area.is_some_and(|a| crate::damage::overlap(&a, &rect)) {
+                        let target = targets.last_mut().expect("a target");
+                        self.item(target, item, rect);
+                    }
+                }
             }
         }
+        // A layer left open (a list cut short): what was drawn under it stays.
+        targets.truncate(1);
+        *frame = targets.pop().expect("the frame");
     }
 
-    /// The items as drawn, in order: layers folded into their items (alpha, colour matrix), a mask's items left out.
+    /// The items as drawn, in order: layers folded into their items (alpha, colour matrix), but a mask layer's: its
+    /// LayerBegin, the mask's items (unfaded, unfiltered: a coverage), its LayerMask, its content's items, its LayerEnd,
+    /// which `draw_in` composes (CSS clip-path, border-shape, mask-image, background-clip: text).
     fn folded(&self) -> Vec<Item> {
         let mut out = Vec::with_capacity(self.list.items.len());
         let list = self.list;
+        // Which layers are mask layers: those a LayerMask is met in before they end.
+        let mut masked_layers = vec![false; list.items.len()];
+        let mut open: Vec<usize> = Vec::new();
+        for (k, item) in list.items.iter().enumerate() {
+            match item.kind {
+                ItemKind::LayerBegin => open.push(k),
+                ItemKind::LayerMask => {
+                    if let Some(&b) = open.last() {
+                        masked_layers[b] = true;
+                    }
+                }
+                ItemKind::LayerEnd => {
+                    open.pop();
+                }
+                _ => {}
+            }
+        }
         let mut fold = 1.0f32;
         let mut filter: Option<ColorMatrix> = None;
+        // Each open layer: the alpha and matrix outside it, whether it is a mask layer.
         let mut folds: Vec<(f32, Option<ColorMatrix>, bool)> = Vec::new();
-        let mut in_mask = 0usize;
-        for item in &list.items {
+        for (k, item) in list.items.iter().enumerate() {
             match item.kind {
+                ItemKind::LayerBegin if masked_layers[k] => {
+                    // Its mask drawn as a coverage: neither faded nor filtered.
+                    folds.push((fold, filter, true));
+                    out.push(*item);
+                    (fold, filter) = (1.0, None);
+                    continue;
+                }
                 ItemKind::LayerBegin => {
                     folds.push((fold, filter, false));
-                    if in_mask > 0 {
-                        in_mask += 1;
-                        continue;
-                    }
                     fold *= item.thickness.clamp(0.0, 1.0);
                     let own = (item.texture as usize).checked_sub(1).and_then(|f| list.filters.get(f)).and_then(|f| f.color_matrix());
                     if let Some(m) = own {
@@ -742,25 +817,23 @@ impl<'a> Raster<'a> {
                     continue;
                 }
                 ItemKind::LayerMask => {
-                    if let Some(top) = folds.last_mut() {
-                        top.2 = true;
+                    // Its content, faded and filtered as what is outside it.
+                    if let Some(&(f, m, true)) = folds.last() {
+                        (fold, filter) = (f, m);
+                        out.push(*item);
                     }
-                    in_mask += 1;
                     continue;
                 }
                 ItemKind::LayerEnd => {
                     if let Some((f, m, masked)) = folds.pop() {
                         (fold, filter) = (f, m);
-                        if masked || in_mask > 0 {
-                            in_mask = in_mask.saturating_sub(1);
+                        if masked {
+                            out.push(*item);
                         }
                     }
                     continue;
                 }
                 _ => {}
-            }
-            if in_mask > 0 {
-                continue;
             }
             if fold < 1.0 || filter.is_some() {
                 let rgba = match filter {
@@ -2355,6 +2428,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mask_layer_shows_its_content_only_through_its_mask() {
+        // A clip-path's layer: its mask the left half (white), its content a black square over the whole: black on the
+        // left, white (what is under) on the right, and the mask itself never drawn.
+        let mut list = DrawList::new();
+        list.push_mask_layer();
+        list.rect(Rect::new(0.0, 0.0, 8.0, 16.0), 0xFFFF_FFFF, 0.0, None);
+        list.begin_masked_content();
+        list.push_isolated_layer(1.0, None);
+        list.rect(Rect::new(0.0, 0.0, 16.0, 16.0), 0x0000_00FF, 0.0, None);
+        list.pop_layer();
+        list.pop_layer();
+        list.rect(Rect::new(12.0, 12.0, 4.0, 4.0), 0xFF00_00FF, 0.0, None);
+        let f = drawn(&list);
+        assert_eq!(at(&f, 3, 8), 0x0000_0000, "inside the mask");
+        assert_eq!(at(&f, 11, 4), 0x00FF_FFFF, "outside the mask");
+        assert_eq!(at(&f, 14, 14), 0x00FF_0000, "drawn after the layer");
+    }
+
+    #[test]
     fn a_turned_rectangle_is_drawn_where_its_matrix_puts_it() {
         // A vertical bar through the middle turned a right angle about the middle (as an app window's close cross
         // turns its strokes): a horizontal bar.
@@ -2404,4 +2496,22 @@ mod tests {
         unsafe { std::env::remove_var("FROGLIGHT_RENDERER") };
         assert!(!wanted());
     }
+}
+
+/// `a` towards `b` (0x00RRGGBB each) by `m` / 255, channel by channel.
+fn lerp_px(a: u32, b: u32, m: u32) -> u32 {
+    let ch = |shift: u32| {
+        let (x, y) = ((a >> shift) & 0xFF, (b >> shift) & 0xFF);
+        let v = (x * (255 - m) + y * m + 127) / 255;
+        v << shift
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
+fn frame_w(targets: &[Frame]) -> i32 {
+    targets.first().map_or(0, |f| f.w)
+}
+
+fn frame_h(targets: &[Frame]) -> i32 {
+    targets.first().map_or(0, |f| f.h)
 }

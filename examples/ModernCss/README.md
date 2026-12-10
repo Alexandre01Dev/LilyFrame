@@ -7,5 +7,6 @@ CSS Values 4 et une étoile en `clip-path: polygon(round 8px, …)`.
 
     FROG_ENGINE=<Engine.dll> native/froglight/target/release/froglight --site examples/ModernCss/site --size 900x760 --capture shot.bmp
 
-`capture-d3d11.png` : le rendu du 2026-12-10 (moteur Direct3D 11). Le moteur CPU de FrogLight (`FROGLIGHT_RENDERER=cpu`)
-ne dessine pas encore les calques masqués : la forme y apparaît en blanc, comme tout clip-path.
+`capture-d3d11.png` : le rendu du 2026-12-10 (moteur Direct3D 11). `capture-cpu.png` : le même avec
+`FROGLIGHT_RENDERER=cpu`, qui compose désormais les calques masqués (clip-path, border-shape, mask). Seul le glyphe
+✓ y manque (repli de police du rendu CPU).
