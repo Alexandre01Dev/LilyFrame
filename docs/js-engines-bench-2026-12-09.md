@@ -46,3 +46,17 @@ Dossier de test de 3 fichiers, `--folder-access limited`, l'hôte d'extensions d
 - JSC : les microtâches passent à la fin de l'appel de l'hôte (JSC les vide quand le verrou du VM est rendu).
 - Les liaisons d'import des modules ES sont des copies, pas des liaisons vivantes.
 - Le `froglight.exe` de `.tools\lilyframe-next` (2026-11-25) refuse `--grant` : `launch.ps1 -Js jsc|hermes` demande un FrogLight plus récent (`-Tools`).
+
+## VS Code desktop classique (2026-12-10)
+
+VS Code 1.149.0 (Electron), profil neuf réchauffé par un premier lancement, même dossier, mêmes clics que VsCompiled. Les clics ont été pilotés par Playwright et mesurés dans la page, de l'entrée à la dernière image longue (Long Animation Frames) ou à la deuxième image après le clic. Le démarrage a été mesuré sans le lanceur de Playwright, avec les marques `code/*` de VS Code. Pendant ces mesures, la machine était chargée par d'autres compilations (rustc, clang), et les démarrages variaient du simple au triple. Ils ont donc été pris en alternance avec VsCompiled, et seul le meilleur des 3 compte.
+
+| | Démarrage (meilleur de 3) | Recherche | Explorateur | Explorateur (2e) | Mémoire |
+|---|---|---|---|---|---|
+| VS Code desktop | workbench 3,1 s, extensions 3,4 s | 76 | 29 | 41 | 9 à 11 processus, ~1,35 Go privés au total |
+| VsCompiled V8 | 3,8 s (2,1 s la veille, machine calme) | 394 | 217 | 232 | 1 processus, 290 à 375 Mo privés |
+| VsCompiled QuickJS | 2,9 s (3,5 s la veille) | 517 | 310 | 220 | 1 processus, ~200 Mo privés |
+
+Le clic sur Extensions n'est pas comparable. VS Code interroge la galerie (1,8 s jusqu'à la dernière image longue, première image à 180 ms), alors que le banc VsCompiled ne donnait pas de réseau.
+
+À retenir : le démarrage est du même ordre. VsCompiled prend 4 à 5 fois moins de mémoire. En revanche, ses clics sont 5 à 8 fois plus lents que dans VS Code, et ce n'est pas le moteur JS (voir plus haut) : c'est le rendu et la présentation de FrogLight.
