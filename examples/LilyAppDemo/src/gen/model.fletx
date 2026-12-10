@@ -28,7 +28,7 @@ export record Commandes { }
 export record Notes { }
 
 var stack: Stack = makeStack();
-var pendingConfirmer: List<Confirmer> = [Confirmer(message: "")];
+var pendingConfirmer: Confirmer = Confirmer(message: "");
 
 fun makeStack(): Stack {
     Stack s = newStack(nobody());
@@ -99,7 +99,7 @@ export fun open(target: Parametres): Bool {
 
 /// Opens the dialog Confirmer on a stack, without a page: what open() does, for a test in the VM.
 export fun openOn(s: Stack, target: Confirmer, then: fun(Bool): Void, focus: String = ""): AppError {
-    pendingConfirmer[0] = target;
+    pendingConfirmer = target;
     return askWindow(s, "Confirmer", target.message, focus, fun(value: String): Void {
         then(value == "true");
     });
@@ -117,7 +117,7 @@ export fun answerConfirmer(value: Bool) {
 
 /// What Confirmer was opened with, for its content.
 export fun confirmer(): Confirmer {
-    return pendingConfirmer[0];
+    return pendingConfirmer;
 }
 
 /// Opens Partage on a stack, without a page: what open() does, for a test in the VM.

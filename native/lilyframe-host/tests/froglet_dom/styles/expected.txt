@@ -1,0 +1,33 @@
+log: card | keep badge dim
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="box" class="card">
+      "box"
+    <span id="tag" class="keep badge dim">
+      "tag"
+log: card raised | keep card raised
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="box" class="card raised">
+      "box"
+    <span id="tag" class="keep card raised">
+      "tag"
+log: card | keep card raised badge dim
+dump:
+<html>
+  <head>
+    <title>
+      "t"
+  <body>
+    <div id="box" class="card">
+      "box"
+    <span id="tag" class="keep card raised badge dim">
+      "tag"

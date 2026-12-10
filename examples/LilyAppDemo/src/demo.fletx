@@ -2,7 +2,8 @@
 include std.dom;
 import gen.view.{Shell, startApp};
 
-export fun App(): Node {
+/// The app's tree (not exported: frog build --lib wraps exports for C, and a Node has no C mapping).
+fun App(): Node {
     return <Shell/>;
 }
 

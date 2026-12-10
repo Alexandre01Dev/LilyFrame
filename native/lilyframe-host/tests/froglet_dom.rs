@@ -284,6 +284,24 @@ fn the_bind_page_script_leaves_the_same_tree_natively_as_on_the_web() {
     same_as_the_web(&lib, "logic", &read("page.html"), &read("steps.json"), &read("expected.txt"));
 }
 
+/// std.ui's Style (MOSS's functions, a record of style functions as lily.app's host is given, addStyle, removeStyle,
+/// className): natively as on the web build. The C backend refused it before (FLETC1501, no representation for 'Style').
+#[test]
+fn the_styles_page_script_leaves_the_same_classes_natively_as_on_the_web() {
+    if std::env::var_os("LFH_FROGLET_DOM_LIB").is_some() {
+        eprintln!("LFH_FROGLET_DOM_LIB names the todo library: skipped (FROG_CLI builds this case's own)");
+        return;
+    }
+    let Some(lib) = library("styles") else {
+        eprintln!("FROG_CLI not set: skipped");
+        return;
+    };
+    let _turn = ONE_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = case("styles");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    same_as_the_web(&lib, "logic", &read("page.html"), &read("steps.json"), &read("expected.txt"));
+}
+
 /// Scalpel v3's window (native/unbound-electron/tools/scalpel-window/v3: scalpel.html, its logic scalpel.flet) given
 /// the messages its main process sends for the running trees, a tree, a second pane and French (steps.json, made from
 /// recorded views), natively and on the web build: the same tree at each dump. expected.txt is what the web build
