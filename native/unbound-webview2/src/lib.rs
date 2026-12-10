@@ -1,75 +1,85 @@
-//! Probe: the WebView2 loader's entry points, logged.
+//! unbound-webview2: a WebView2 runtime whose web views are FrogLight windows.
+//!
+//! The WebView2 loader an app links (WebView2Loader, statically in wry and most apps) looks for a runtime, and takes
+//! the folder WEBVIEW2_BROWSER_EXECUTABLE_FOLDER names first (backslashes only): it reads the ProductVersion of
+//! `<folder>\EBWebView\x64\EmbeddedBrowserWebView.dll` (build.rs gives this DLL one), loads it and calls
+//! `CreateWebViewEnvironmentWithOptionsInternal`. This DLL answers with its own environment (`com`), whose web views
+//! are FrogLight processes set inside the app's window (`host`). The app is not rebuilt nor changed.
+//!
+//! What is answered and what is not: docs/webview2-runtime.md.
 #![allow(non_snake_case)]
-use std::ffi::c_void;
-use std::io::Write;
 
-type Hresult = i32;
-const E_NOTIMPL: Hresult = 0x8000_4001u32 as i32;
+#[cfg(windows)]
+mod com;
+#[cfg(windows)]
+mod host;
+mod link;
+mod scheme;
+#[cfg(windows)]
+mod ui;
 
-fn log(line: &str) {
-    let path = std::env::var("UNBOUND_WEBVIEW2_LOG").unwrap_or_else(|_| {
-        std::env::temp_dir().join("unbound-webview2.log").to_string_lossy().into_owned()
-    });
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{} {}", std::process::id(), line);
+#[cfg(windows)]
+mod exports {
+    use std::ffi::c_void;
+
+    use webview2_com_sys::Microsoft::Web::WebView2::Win32::{ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, ICoreWebView2Environment};
+    use windows::core::{Interface, HRESULT, PCWSTR};
+    use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, S_OK};
+
+    /// What the loader calls: the environment, given to the app's handler. (`check_running`: whether a running browser
+    /// of the same user data folder is to be joined; `runtime_type`: installed, fixed version or the folder's.)
+    #[no_mangle]
+    pub unsafe extern "system" fn CreateWebViewEnvironmentWithOptionsInternal(
+        _check_running: u8,
+        _runtime_type: i32,
+        user_data: PCWSTR,
+        _options: *mut c_void,
+        handler: *mut c_void,
+    ) -> HRESULT {
+        crate::com::trace(|| format!("CreateWebViewEnvironmentWithOptionsInternal handler={handler:?}"));
+        pin();
+        let Some(handler) = ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler::from_raw_borrowed(&handler) else {
+            return E_INVALIDARG;
+        };
+        let user_data = if user_data.is_null() { String::new() } else { user_data.to_string().unwrap_or_default() };
+        let environment: ICoreWebView2Environment = crate::com::environment(user_data);
+        crate::com::trace(|| "environment made, handler invoked".into());
+        let result = handler.Invoke(S_OK, &environment);
+        crate::com::trace(|| format!("handler answered {result:?}"));
+        match result {
+            Ok(()) => S_OK,
+            Err(e) => e.code(),
+        }
     }
-}
 
-unsafe fn wide(p: *const u16) -> String {
-    if p.is_null() {
-        return "<null>".into();
+    /// The loader's shared environment (a browser process shared between apps): not offered.
+    #[no_mangle]
+    pub unsafe extern "system" fn CreateSharedWebViewEnvironmentInternal(_a: usize, _b: usize, _c: usize, _d: usize, _e: usize) -> HRESULT {
+        E_NOTIMPL
     }
-    let mut n = 0;
-    while *p.add(n) != 0 {
-        n += 1;
+
+    /// The loader frees the runtime's DLL as soon as `DllCanUnloadNow` succeeds, and S_FALSE succeeds: the app's
+    /// objects (vtables, threads) would be unmapped under it. This DLL stays loaded until the process ends.
+    #[no_mangle]
+    pub unsafe extern "system" fn DllCanUnloadNow() -> HRESULT {
+        pin();
+        HRESULT(1)
     }
-    String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
-}
 
-#[repr(C)]
-struct HandlerVtbl {
-    query_interface: usize,
-    add_ref: usize,
-    release: usize,
-    invoke: unsafe extern "system" fn(*mut c_void, Hresult, *mut c_void) -> Hresult,
-}
-
-unsafe fn fail(handler: *mut c_void) -> Hresult {
-    if !handler.is_null() {
-        let vtbl = *(handler as *const *const HandlerVtbl);
-        ((*vtbl).invoke)(handler, E_NOTIMPL, std::ptr::null_mut());
+    fn pin() {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN};
+        static PINNED: std::sync::Once = std::sync::Once::new();
+        PINNED.call_once(|| unsafe {
+            let mut module = Default::default();
+            let here = pin as *const () as *const u16;
+            if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, windows::core::PCWSTR(here), &mut module).is_err() {
+                eprintln!("unbound-webview2: the runtime's DLL could not be kept loaded");
+            }
+        });
     }
-    E_NOTIMPL
-}
 
-#[no_mangle]
-pub unsafe extern "system" fn CreateWebViewEnvironmentWithOptionsInternal(
-    check_running: i32,
-    runtime_type: i32,
-    user_data: *const u16,
-    options: *mut c_void,
-    handler: *mut c_void,
-) -> Hresult {
-    log(&format!(
-        "CreateWebViewEnvironmentWithOptionsInternal check={check_running} type={runtime_type} data={} options={options:?}",
-        wide(user_data)
-    ));
-    fail(handler)
-}
-
-#[no_mangle]
-pub unsafe extern "system" fn CreateSharedWebViewEnvironmentInternal(
-    a: usize,
-    b: usize,
-    c: usize,
-    d: usize,
-    e: usize,
-) -> Hresult {
-    log(&format!("CreateSharedWebViewEnvironmentInternal {a:x} {b:x} {c:x} {d:x} {e:x}"));
-    E_NOTIMPL
-}
-
-#[no_mangle]
-pub unsafe extern "system" fn DllCanUnloadNow() -> Hresult {
-    1
+    #[allow(dead_code)]
+    fn _interface_is_used(e: &ICoreWebView2Environment) -> *mut c_void {
+        e.as_raw()
+    }
 }

@@ -1,0 +1,122 @@
+//! Where an address's answer is kept for its window, and which of the app's filters an address matches.
+//!
+//! A page and the files it names are kept as unbound-electron keeps a scheme's files: the app's bytes written to a
+//! spool folder that mirrors the addresses (`http://tauri.localhost/assets/a.js` is
+//! `<spool>/http/tauri.localhost/assets/a.js`), which the window maps back to its addresses (INIT's `schemeSite`).
+
+use std::path::{Path, PathBuf};
+
+/// The folder that stands for `url`'s origin in the spool (`<spool>/<scheme>/<host>`), and the origin it stands for.
+pub fn site_of(spool: &Path, url: &url::Url) -> Option<(PathBuf, String)> {
+    let host = url.host_str().unwrap_or("");
+    if !safe_name(url.scheme()) || !(host.is_empty() || safe_name(host)) {
+        return None;
+    }
+    let mut root = spool.join(url.scheme());
+    root.push(if host.is_empty() { "_" } else { host });
+    let base = match url.port() {
+        Some(p) => format!("{}://{}:{p}", url.scheme(), host),
+        None => format!("{}://{}", url.scheme(), host),
+    };
+    Some((root, base))
+}
+
+/// The file `url`'s answer is kept in under its site: its path's names, `index.html` for a folder's address. None
+/// for a path that would leave the site (`..`, a drive, a separator inside a name).
+pub fn file_of(site: &Path, url: &url::Url) -> Option<PathBuf> {
+    let mut file = site.to_path_buf();
+    let path = url.path();
+    let names: Vec<&str> = path.split('/').filter(|n| !n.is_empty()).collect();
+    for name in &names {
+        let name = percent_decode(name)?;
+        if name == "." || name == ".." || name.contains(['\\', '/', ':', '\0']) {
+            return None;
+        }
+        file.push(name);
+    }
+    if names.is_empty() || path.ends_with('/') {
+        file.push("index.html");
+    }
+    Some(file)
+}
+
+/// The address a spool's page is opened at: the page's file name within its site.
+pub fn page_name(site: &Path, file: &Path) -> Option<String> {
+    let rest = file.strip_prefix(site).ok()?;
+    Some(rest.to_string_lossy().replace('\\', "/"))
+}
+
+/// WebView2's filter match: `*` stands for any run of characters, the rest is compared without case.
+pub fn matches(pattern: &str, uri: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let s: Vec<char> = uri.to_lowercase().chars().collect();
+    let (mut pi, mut si) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while si < s.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, si));
+            pi += 1;
+        } else if pi < p.len() && p[pi] == s[si] {
+            pi += 1;
+            si += 1;
+        } else if let Some((sp, ss)) = star {
+            pi = sp + 1;
+            si = ss + 1;
+            star = Some((sp, ss + 1));
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn safe_name(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'+')) && s != "." && s != ".."
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_match_as_webview2_does() {
+        assert!(matches("http://tauri.localhost/*", "http://tauri.localhost/"));
+        assert!(matches("http://tauri.localhost/*", "http://TAURI.localhost/assets/a.js"));
+        assert!(!matches("http://tauri.localhost/*", "http://ipc.localhost/cmd"));
+        assert!(matches("*", "https://example.com/"));
+        assert!(matches("http://*.localhost/*", "http://ipc.localhost/plugin%3Aevent%7Clisten"));
+        assert!(!matches("http://tauri.localhost/", "http://tauri.localhost/x"));
+    }
+
+    #[test]
+    fn a_page_is_kept_in_its_site() {
+        let spool = Path::new("spool");
+        let url = url::Url::parse("http://tauri.localhost/").unwrap();
+        let (site, base) = site_of(spool, &url).unwrap();
+        assert_eq!(base, "http://tauri.localhost");
+        let file = file_of(&site, &url).unwrap();
+        assert_eq!(page_name(&site, &file).unwrap(), "index.html");
+        let bad = url::Url::parse("http://tauri.localhost/a/%2e%2e/%2e%2e/x").unwrap();
+        assert!(file_of(&site, &bad).is_none());
+    }
+}
