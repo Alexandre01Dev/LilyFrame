@@ -2192,6 +2192,93 @@ export fun text(key: String): String {
     if (key == "cab.view.schema.say") {
         return cabViewSchemaSay();
     }
+    if (key == "design.run") {
+        return designRun();
+    }
+    if (key == "design.runCanvas") {
+        return designRunCanvas();
+    }
+    if (key == "design.runFull") {
+        return designRunFull();
+    }
+    if (key == "design.runNoRunner") {
+        return designRunNoRunner();
+    }
+    if (key == "design.runStopped") {
+        return designRunStopped();
+    }
+    if (key == "design.runAgain") {
+        return designRunAgain();
+    }
+    if (key == "design.paused") {
+        return designPaused();
+    }
+    if (key == "design.runBar") {
+        return designRunBar();
+    }
+    if (key == "design.stop") {
+        return designStop();
+    }
+    if (key == "design.cont") {
+        return designCont();
+    }
+    if (key == "design.pause") {
+        return designPause();
+    }
+    if (key == "design.restartKeep") {
+        return designRestartKeep();
+    }
+    if (key == "design.fullScreen") {
+        return designFullScreen();
+    }
+    if (key == "run.dockOpen") {
+        return runDockOpen();
+    }
+    if (key == "run.dockClose") {
+        return runDockClose();
+    }
+    if (key == "design.lock") {
+        return designLock();
+    }
+    if (key == "design.unlock") {
+        return designUnlock();
+    }
+    if (key == "design.show") {
+        return designShow();
+    }
+    if (key == "design.hide") {
+        return designHide();
+    }
+    if (key == "design.dragFrame") {
+        return designDragFrame();
+    }
+    if (key == "design.tools") {
+        return designTools();
+    }
+    if (key == "design.moveTools") {
+        return designMoveTools();
+    }
+    if (key == "design.toolMove") {
+        return designToolMove();
+    }
+    if (key == "design.toolHand") {
+        return designToolHand();
+    }
+    if (key == "design.toolFrame") {
+        return designToolFrame();
+    }
+    if (key == "design.toolShape") {
+        return designToolShape();
+    }
+    if (key == "design.toolText") {
+        return designToolText();
+    }
+    if (key == "design.toolComment") {
+        return designToolComment();
+    }
+    if (key == "design.toolLater") {
+        return designToolLater();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -3252,9 +3339,9 @@ export fun runReset(): String {
 export fun runRestart(): String {
     String current = locale();
     if (current == "en") {
-        return "Restart";
+        return "Restart, keeping the fields";
     }
-    return "Relancer";
+    return "Relancer en gardant les champs";
 }
 
 /// run.seeCode
@@ -3315,9 +3402,9 @@ export fun runStatOff(): String {
 export fun runStatOn(): String {
     String current = locale();
     if (current == "en") {
-        return "Running · hot reload";
+        return "Running · Web";
     }
-    return "En cours · rechargement à chaud";
+    return "En cours · Web";
 }
 
 /// run.stat.pause
@@ -8544,18 +8631,18 @@ export fun runDebugStop(): String {
 export fun runDesktopSay(): String {
     String current = locale();
     if (current == "en") {
-        return "The app runs in its own FrogLight window, beside the Studio. Its console lands here.";
+        return "The FrogLight window opens on the screen of the PC running the launcher, not in this browser. Its console lands here.";
     }
-    return "L'app tourne dans sa propre fenêtre FrogLight, à côté du Studio. Sa console arrive ici.";
+    return "La fenêtre FrogLight s'ouvre sur l'écran du PC où tourne le lanceur, pas dans ce navigateur. Sa console arrive ici.";
 }
 
 /// run.desktopTitleRun
 export fun runDesktopTitleRun(): String {
     String current = locale();
     if (current == "en") {
-        return "Open in a window";
+        return "Open in a window, on the PC";
     }
-    return "Ouverte dans une fenêtre";
+    return "Ouverte dans une fenêtre, sur le PC";
 }
 
 /// run.elEmpty
@@ -8616,9 +8703,9 @@ export fun runHintStart(): String {
 export fun runKept(): String {
     String current = locale();
     if (current == "en") {
-        return "Kept across the reload";
+        return "Kept by the Studio probe (Froglet hot reload is not there yet)";
     }
-    return "Gardé au rechargement";
+    return "Gardé par la sonde du Studio (le rechargement à chaud de Froglet n'est pas encore là)";
 }
 
 /// run.kept.fields
@@ -8961,6 +9048,267 @@ export fun cabViewSchemaSay(): String {
         return "The database tables and their links.";
     }
     return "Les tables de la base et leurs liens.";
+}
+
+/// design.run
+export fun designRun(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run";
+    }
+    return "Lancer";
+}
+
+/// design.runCanvas
+export fun designRunCanvas(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run on the canvas";
+    }
+    return "Lancer sur le canevas";
+}
+
+/// design.runFull
+export fun designRunFull(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run full screen";
+    }
+    return "Lancer en plein écran";
+}
+
+/// design.runNoRunner
+export fun designRunNoRunner(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The local runner does not answer";
+    }
+    return "Le lanceur local ne répond pas";
+}
+
+/// design.runStopped
+export fun designRunStopped(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The app is stopped";
+    }
+    return "L'app est arrêtée";
+}
+
+/// design.runAgain
+export fun designRunAgain(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run again";
+    }
+    return "Relancer";
+}
+
+/// design.paused
+export fun designPaused(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Paused";
+    }
+    return "En pause";
+}
+
+/// design.runBar
+export fun designRunBar(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run";
+    }
+    return "Exécution";
+}
+
+/// design.stop
+export fun designStop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Stop";
+    }
+    return "Arrêter";
+}
+
+/// design.cont
+export fun designCont(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Continue";
+    }
+    return "Continuer";
+}
+
+/// design.pause
+export fun designPause(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Pause at the next breakpoint";
+    }
+    return "Pause au prochain point d'arrêt";
+}
+
+/// design.restartKeep
+export fun designRestartKeep(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Restart, keeping the state";
+    }
+    return "Relancer en gardant l'état";
+}
+
+/// design.fullScreen
+export fun designFullScreen(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Full screen";
+    }
+    return "Plein écran";
+}
+
+/// run.dockOpen
+export fun runDockOpen(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open the tools";
+    }
+    return "Ouvrir les outils";
+}
+
+/// run.dockClose
+export fun runDockClose(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fold the tools";
+    }
+    return "Replier les outils";
+}
+
+/// design.lock
+export fun designLock(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Lock";
+    }
+    return "Verrouiller";
+}
+
+/// design.unlock
+export fun designUnlock(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Unlock";
+    }
+    return "Déverrouiller";
+}
+
+/// design.show
+export fun designShow(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Show";
+    }
+    return "Afficher";
+}
+
+/// design.hide
+export fun designHide(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Hide";
+    }
+    return "Masquer";
+}
+
+/// design.dragFrame
+export fun designDragFrame(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Drag to move the frame";
+    }
+    return "Glisser pour déplacer le cadre";
+}
+
+/// design.tools
+export fun designTools(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tools";
+    }
+    return "Outils";
+}
+
+/// design.moveTools
+export fun designMoveTools(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Move the toolbar";
+    }
+    return "Déplacer la barre d'outils";
+}
+
+/// design.toolMove
+export fun designToolMove(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Move";
+    }
+    return "Déplacer";
+}
+
+/// design.toolHand
+export fun designToolHand(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Hand";
+    }
+    return "Main";
+}
+
+/// design.toolFrame
+export fun designToolFrame(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Frame";
+    }
+    return "Cadre";
+}
+
+/// design.toolShape
+export fun designToolShape(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Shape";
+    }
+    return "Forme";
+}
+
+/// design.toolText
+export fun designToolText(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Text";
+    }
+    return "Texte";
+}
+
+/// design.toolComment
+export fun designToolComment(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Comment";
+    }
+    return "Commentaire";
+}
+
+/// design.toolLater
+export fun designToolLater(): String {
+    String current = locale();
+    if (current == "en") {
+        return "comes with the .lilydesign format";
+    }
+    return "arrive avec le format .lilydesign";
 }
 
 /// kassina.title
