@@ -399,3 +399,22 @@ fn starting_style_is_what_a_first_style_transitions_from() {
     // Without a transition, the starting style changes nothing.
     assert!(node(&p, "n").motion.as_ref().and_then(|m| m.animations.as_ref()).is_none());
 }
+
+#[test]
+fn a_resize_restyles_what_a_container_holds_and_leaves_what_no_container_holds() {
+    let mut p = page(
+        ".c { width: 50%; container-type: inline-size; } .x { height: 1px; } @container (width > 300px) { .x { height: 2px; } }",
+        "<div class=c><div id=in class=x></div></div><div id=out class=x></div>",
+    );
+    // A 400 px container at 800: the query holds; outside any container it never does.
+    assert_eq!(node(&p, "in").style.height, px(2.0));
+    assert_eq!(node(&p, "out").style.height, px(1.0));
+    let out = p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some("out")).unwrap();
+    let (_, patched) = p.resize(500.0, 600.0);
+    // 250 px now: what the container holds is computed again; the element under no container is not touched.
+    assert_eq!(node(&p, "in").style.height, px(1.0));
+    assert_eq!(node(&p, "out").style.height, px(1.0));
+    assert!(!patched.contains(&out), "the element under no container was restyled by the resize");
+    p.resize(800.0, 600.0);
+    assert_eq!(node(&p, "in").style.height, px(2.0));
+}

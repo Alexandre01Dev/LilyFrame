@@ -1207,8 +1207,12 @@ impl Compilation {
             self.root_font_size = c.font_size;
         }
         // A query container: its size as far as its style gives it (`query_box`), for the container queries and units
-        // of what it holds. Read from the viewport: compiled again as it changes, never kept in the cache.
-        if self.cascade.has_container_queries() || c.container_type != 0 {
+        // of what it holds. Read from the viewport: compiled again as it changes, never kept in the cache. So is what a
+        // container holds, whose @container rules ask that size; an element under none answers none of them (false
+        // without a container: `Cascade::container_holds`), whatever the viewport. (Every element of VS Code's page,
+        // which has five @container rules, was a viewport element, computed again at each resize and never shared
+        // through the pass's cache: 0.3 ms an element of each restyle.)
+        if c.container_type != 0 || (self.cascade.has_container_queries() && self.under_container(element)) {
             self.uses_viewport = true;
         }
         if c.container_type != 0 {
@@ -1246,6 +1250,18 @@ impl Compilation {
         let out = Computed::clone(&shared);
         self.computed.insert(element, shared);
         out
+    }
+
+    /// Whether a query container is above the element (`Cascade::containers`, ancestors' styles computed before it).
+    fn under_container(&self, element: ElementId) -> bool {
+        let mut e = self.dom[element].parent;
+        while let Some(p) = e {
+            if self.cascade.containers.contains_key(&p) {
+                return true;
+            }
+            e = self.dom[p].parent;
+        }
+        false
     }
 
     /// A query container's content box as its style and its ancestors' give it (CSS Conditional 5 §2), before any

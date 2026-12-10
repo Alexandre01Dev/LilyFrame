@@ -186,10 +186,11 @@ impl Compilation {
         [drawn, base]
     }
 
-    /// An element computed again: what is under it is built again too when what it inherits changed.
+    /// An element computed again: what is under it is built again too when what it inherits changed, or when it became
+    /// a query container or stopped being one (what is under it asks its @container rules of it, or of none now).
     pub(super) fn recomputed(&mut self, element: ElementId, now: &Computed) {
         let pass = self.pass.as_mut().unwrap();
-        if !pass.before.get(&element).is_some_and(|before| inherits_same(before, now)) {
+        if !pass.before.get(&element).is_some_and(|before| inherits_same(before, now) && before.container_type == now.container_type) {
             pass.inherit_changed.insert(element);
         }
     }
