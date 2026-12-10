@@ -46,8 +46,11 @@ store {
     erreurs: List<ErreurBuild> = []
     arrets: List<Arret> = [
         Arret(file: "src/csv.flet", line: 13, quoi: "Chaque ligne du CSV", actif: true, condition: ""),
-        Arret(file: "src/export_cli.flet", line: 9, quoi: "Avant d'écrire le CSV", actif: false, condition: "")
+        Arret(file: "src/export_cli.flet", line: 14, quoi: "Le cumul, lu à travers ref t", actif: false, condition: "t.montant > 300.0 && t.n < 5")
     ]
+    /// Les points d'arrêt que le débogueur n'a pas vérifiés ("fichier:ligne"), et pourquoi (même rang).
+    nonVerifies: List<String> = []
+    raisons: List<String> = []
     debug: Bool = false
     pause: Bool = false
     thread: Int = 1
@@ -191,20 +194,35 @@ fun monterApp() {
     }
     Element hote = h;
     DOMRect r = hote.getBoundingClientRect();
+    // L'hôte est dans le monde du Design, mis à l'échelle du zoom : l'iframe garde sa taille en monde (clientWidth)
+    // et reçoit le même scale, pour que l'app remplisse le cadre comme le dessin. Le navigateur ramène lui-même les
+    // clics d'une iframe transformée à ses coordonnées. À 100 %, l'échelle vaut 1 et rien ne change.
+    Float lw = hote.clientWidth * 1.0;
+    Float hw = hote.clientHeight * 1.0;
+    Float echelle = 1.0;
+    if (lw > 0.0 && hw > 0.0) {
+        echelle = r.width / lw;
+    } else {
+        lw = r.width;
+        hw = r.height;
+    }
     cadre.style.setProperty("left", str(r.left) + "px");
     cadre.style.setProperty("top", str(r.top) + "px");
-    cadre.style.setProperty("width", str(r.width) + "px");
-    cadre.style.setProperty("height", str(r.height) + "px");
+    cadre.style.setProperty("width", lw.toFixed(1) + "px");
+    cadre.style.setProperty("height", hw.toFixed(1) + "px");
+    cadre.style.setProperty("transform-origin", "0 0");
+    cadre.style.setProperty("transform", if (echelle > 0.999 && echelle < 1.001) "none" else "scale(" + echelle.toFixed(4) + ")");
+    cadre.setAttribute("data-echelle", echelle.toFixed(3));
     // Dans le Design, le cadre peut déborder de la planche (zoom, déplacement) : l'iframe est coupée à la planche,
     // pour ne recouvrir ni la barre ni le panneau d'outils (une partie coupée ne reçoit pas les clics).
     Element? pl = document.getElementById("planche");
     if (pl != null) {
         Element planche = pl;
         DOMRect b = planche.getBoundingClientRect();
-        Float haut = max(0.0, b.top - r.top);
-        Float gauche = max(0.0, b.left - r.left);
-        Float bas = max(0.0, r.bottom - b.bottom);
-        Float droite = max(0.0, r.right - b.right);
+        Float haut = max(0.0, b.top - r.top) / echelle;
+        Float gauche = max(0.0, b.left - r.left) / echelle;
+        Float bas = max(0.0, r.bottom - b.bottom) / echelle;
+        Float droite = max(0.0, r.right - b.right) / echelle;
         cadre.style.setProperty("clip-path", "inset(" + haut.toFixed(1) + "px " + droite.toFixed(1) + "px " + bas.toFixed(1) + "px " + gauche.toFixed(1) + "px)");
     } else {
         cadre.style.setProperty("clip-path", "none");
@@ -309,6 +327,16 @@ fun recevoir(contenu: String) {
         if (vrai(e, "ok")) {
             setCible("desktop");
         }
+    } else if (quoi == "arrets") {
+        Json? ps = e.get("poses");
+        if (ps != null) {
+            Json poses = ps;
+            for (p in poses.items()) {
+                marquerArret(texte(e, "file"), entier(p, "line"), vrai(p, "ok"), texte(p, "message"));
+            }
+        }
+    } else if (quoi == "arret-change") {
+        marquerArret(texte(e, "file"), entier(e, "line"), vrai(e, "ok"), texte(e, "message"));
     } else if (quoi == "requete") {
         ajouterRequete(Requete(methode: texte(e, "methode"), url: texte(e, "url"), code: entier(e, "code"), ms: entier(e, "ms")));
     } else if (quoi == "build-error") {
@@ -547,6 +575,49 @@ fun entrer() {
 
 fun arreterDebug() {
     envoyer(op("arreter-debug"));
+}
+
+/// Le débogueur vérifie (ou non) un point d'arrêt : on garde la raison d'un refus pour la montrer sur le point.
+fun marquerArret(fichier: String, ligne: Int, ok: Bool, message: String) {
+    String cle = fichier + ":" + str(ligne);
+    List<String> a = [];
+    List<String> b = [];
+    Int i = 0;
+    for (k in nonVerifies()) {
+        if (k != cle) {
+            a.add(k);
+            b.add(raisons()[i]);
+        }
+        i = i + 1;
+    }
+    if (!ok) {
+        a.add(cle);
+        b.add(message);
+    }
+    setNonVerifies(a);
+    setRaisons(b);
+}
+
+fun raisonArret(b: Arret): String {
+    String cle = b.file + ":" + str(b.line);
+    Int i = 0;
+    for (k in nonVerifies()) {
+        if (k == cle) {
+            return raisons()[i];
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fun estVerifie(b: Arret): Bool {
+    String cle = b.file + ":" + str(b.line);
+    for (k in nonVerifies()) {
+        if (k == cle) {
+            return false;
+        }
+    }
+    return true;
 }
 
 fun basculerArret(i: Int) {
@@ -1081,12 +1152,25 @@ fun consoleOutil(): Node {
 fun arretNode(i: Int, b: Arret): Node {
     return <div class={x.bp}>
         <button type="button" class={x.bpDot} id={"arret-" + str(i)} aria-pressed={if (b.actif) "true" else "false"}
-            aria-label={rx("bpToggle")} onClick={fun(e: Event) { basculerArret(i); }}><i class={x.bpMark(sel: b.actif)}></i></button>
+            aria-label={rx("bpToggle")} onClick={fun(e: Event) { basculerArret(i); }}><i class={x.bpMark(sel: b.actif && estVerifie(b), off: b.actif && !estVerifie(b))}></i></button>
         <span class={x.col}><span>{b.quoi}</span>
             <button type="button" class={x.lien} onClick={fun(e: Event) { ouvrir(b.file, b.line); }}>{b.file + ":" + str(b.line)}</button>
             <input class={x.condIn} id={"condition-" + str(i)} placeholder={rx("condHint")} value={b.condition} aria-label={rx("cond")}
-                onInput={fun(e: Event) { conditionArret(i, champ("condition-" + str(i))); }}/></span>
+                onInput={fun(e: Event) { conditionArret(i, champ("condition-" + str(i))); }}/>
+            {avisArret(i, b)}</span>
     </div>;
+}
+
+/// Un point que le débogueur refuse ou ne sait plus évaluer : une pastille « non vérifié » et sa raison.
+fun avisArret(i: Int, b: Arret): Node {
+    if (estVerifie(b)) {
+        return rien();
+    }
+    String r = raisonArret(b);
+    return <span class={x.bpWarn} id={"arret-avis-" + str(i)} role="status">
+        <span class={x.bpPill}>{rx("bpUnverified")}</span>
+        <span class={x.bpWhy}>{if (r == "") rx("bpUnverifiedWhy") else r}</span>
+    </span>;
 }
 
 fun debogage(): Node {

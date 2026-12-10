@@ -2279,6 +2279,87 @@ export fun text(key: String): String {
     if (key == "design.toolLater") {
         return designToolLater();
     }
+    if (key == "design.exporting") {
+        return designExporting();
+    }
+    if (key == "design.geoW") {
+        return designGeoW();
+    }
+    if (key == "design.geoH") {
+        return designGeoH();
+    }
+    if (key == "design.geoWShort") {
+        return designGeoWShort();
+    }
+    if (key == "design.geoHShort") {
+        return designGeoHShort();
+    }
+    if (key == "design.geoRot") {
+        return designGeoRot();
+    }
+    if (key == "design.geoOpacity") {
+        return designGeoOpacity();
+    }
+    if (key == "design.constraints") {
+        return designConstraints();
+    }
+    if (key == "design.consHint") {
+        return designConsHint();
+    }
+    if (key == "design.cons-gauche") {
+        return designConsGauche();
+    }
+    if (key == "design.cons-droite") {
+        return designConsDroite();
+    }
+    if (key == "design.cons-centre") {
+        return designConsCentre();
+    }
+    if (key == "design.cons-etirer") {
+        return designConsEtirer();
+    }
+    if (key == "design.cons-haut") {
+        return designConsHaut();
+    }
+    if (key == "design.cons-bas") {
+        return designConsBas();
+    }
+    if (key == "design.autoLayout") {
+        return designAutoLayout();
+    }
+    if (key == "design.on") {
+        return designOn();
+    }
+    if (key == "design.off") {
+        return designOff();
+    }
+    if (key == "design.fixForMe") {
+        return designFixForMe();
+    }
+    if (key == "design.lawsFixed") {
+        return designLawsFixed();
+    }
+    if (key == "design.fixedFitts") {
+        return designFixedFitts();
+    }
+    if (key == "design.fixedDoherty") {
+        return designFixedDoherty();
+    }
+    if (key == "design.history") {
+        return designHistory();
+    }
+    if (key == "design.historyEmpty") {
+        return designHistoryEmpty();
+    }
+    if (key == "design.justNow") {
+        return designJustNow();
+    }
+    if (key == "run.bpUnverified") {
+        return runBpUnverified();
+    }
+    if (key == "run.bpUnverifiedWhy") {
+        return runBpUnverifiedWhy();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -9309,6 +9390,249 @@ export fun designToolLater(): String {
         return "comes with the .lilydesign format";
     }
     return "arrive avec le format .lilydesign";
+}
+
+/// design.exporting
+export fun designExporting(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Exporting…";
+    }
+    return "Export…";
+}
+
+/// design.geoW
+export fun designGeoW(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Width";
+    }
+    return "Largeur";
+}
+
+/// design.geoH
+export fun designGeoH(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Height";
+    }
+    return "Hauteur";
+}
+
+/// design.geoWShort
+export fun designGeoWShort(): String {
+    String current = locale();
+    if (current == "en") {
+        return "W";
+    }
+    return "L";
+}
+
+/// design.geoHShort
+export fun designGeoHShort(): String {
+    String current = locale();
+    if (current == "en") {
+        return "H";
+    }
+    return "H";
+}
+
+/// design.geoRot
+export fun designGeoRot(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Rotation";
+    }
+    return "Rotation";
+}
+
+/// design.geoOpacity
+export fun designGeoOpacity(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Opacity";
+    }
+    return "Opacité";
+}
+
+/// design.constraints
+export fun designConstraints(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Constraints";
+    }
+    return "Contraintes";
+}
+
+/// design.consHint
+export fun designConsHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "How the layer follows its frame when the frame is resized. Click to change.";
+    }
+    return "Comment le calque suit son cadre quand le cadre change de taille. Clique pour changer.";
+}
+
+/// design.cons-gauche
+export fun designConsGauche(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Left";
+    }
+    return "Gauche";
+}
+
+/// design.cons-droite
+export fun designConsDroite(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Right";
+    }
+    return "Droite";
+}
+
+/// design.cons-centre
+export fun designConsCentre(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Center";
+    }
+    return "Centre";
+}
+
+/// design.cons-etirer
+export fun designConsEtirer(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Stretch";
+    }
+    return "Étirer";
+}
+
+/// design.cons-haut
+export fun designConsHaut(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Top";
+    }
+    return "Haut";
+}
+
+/// design.cons-bas
+export fun designConsBas(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Bottom";
+    }
+    return "Bas";
+}
+
+/// design.autoLayout
+export fun designAutoLayout(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Auto layout";
+    }
+    return "Mise en page auto";
+}
+
+/// design.on
+export fun designOn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "on";
+    }
+    return "activée";
+}
+
+/// design.off
+export fun designOff(): String {
+    String current = locale();
+    if (current == "en") {
+        return "off";
+    }
+    return "désactivée";
+}
+
+/// design.fixForMe
+export fun designFixForMe(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fix it for me";
+    }
+    return "Corriger pour moi";
+}
+
+/// design.lawsFixed
+export fun designLawsFixed(): String {
+    String current = locale();
+    if (current == "en") {
+        return "UX laws met: 44 px, and the export shows while it runs.";
+    }
+    return "Lois UX respectées : 44 px, et l'export se voit pendant qu'il tourne.";
+}
+
+/// design.fixedFitts
+export fun designFixedFitts(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fitts: height 30 → 44 px";
+    }
+    return "Fitts : hauteur 30 → 44 px";
+}
+
+/// design.fixedDoherty
+export fun designFixedDoherty(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Doherty: “Exporting…” during the export";
+    }
+    return "Doherty : « Export… » pendant l'export";
+}
+
+/// design.history
+export fun designHistory(): String {
+    String current = locale();
+    if (current == "en") {
+        return "History of this element";
+    }
+    return "Historique de cet élément";
+}
+
+/// design.historyEmpty
+export fun designHistoryEmpty(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Nothing yet for this element.";
+    }
+    return "Rien encore pour cet élément.";
+}
+
+/// design.justNow
+export fun designJustNow(): String {
+    String current = locale();
+    if (current == "en") {
+        return "just now";
+    }
+    return "à l'instant";
+}
+
+/// run.bpUnverified
+export fun runBpUnverified(): String {
+    String current = locale();
+    if (current == "en") {
+        return "unverified";
+    }
+    return "non vérifié";
+}
+
+/// run.bpUnverifiedWhy
+export fun runBpUnverifiedWhy(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The debugger could not set this breakpoint.";
+    }
+    return "Le débogueur n'a pas pu poser ce point.";
 }
 
 /// kassina.title
