@@ -2771,12 +2771,23 @@ struct RuleIndex {
     by_class: Lists,
     by_tag: Lists,
     anywhere: Box<[u32]>,
+    /// The rules of a crowded bucket (past `CROWDED` rules naming ancestors) that name ancestors, out of its list and
+    /// found by one of the ancestors they need instead (`under`), each bucket by its kind (0 id, 1 class, 2 type, 3
+    /// anywhere) and name: four hundred `.row .uN:hover > span` were each tried against every span of a page, and its
+    /// 24,000 spans spent 29 million of the matching's budget (the worst-case bench of 2026-12-10).
+    under: [HashMap<selector::Name, HashMap<u64, Box<[u32]>>>; 4],
+    /// The keys of the last parent's ancestors (`ancestor_keys_of`): its children come one after the other.
+    last_ancestors: RefCell<Option<(ElementId, Rc<[u64]>)>>,
 }
+
+/// How many rules naming ancestors a bucket holds before they are found by their ancestors.
+const CROWDED: usize = 16;
 
 impl RuleIndex {
     fn new(entries: &[Rc<Entry>], rules: Vec<usize>) -> RuleIndex {
         let (mut by_id, mut by_class, mut by_tag, mut anywhere) =
             (HashMap::<selector::Name, Vec<u32>>::new(), HashMap::<selector::Name, Vec<u32>>::new(), HashMap::<selector::Name, Vec<u32>>::new(), Vec::new());
+        let mut buckets: Vec<(u8, selector::Name)> = Vec::with_capacity(rules.len());
         // How many rules' last compounds name each class: a rule goes under the rarest class of its last compound (an
         // element must have them all), `.codicon.codicon-gear` under codicon-gear, not under codicon, which VS Code's
         // hundreds of icon rules name: its buttons were each tried against 400 rules.
@@ -2788,8 +2799,7 @@ impl RuleIndex {
                 }
             }
         }
-        for (i, &r) in rules.iter().enumerate() {
-            let i = i as u32;
+        for &r in &rules {
             let last = entries[r].selector.compounds.last().unwrap();
             let id = last.parts.iter().find_map(|p| if let Simple::Id(n) = p { Some(n) } else { None });
             let class = last
@@ -2798,18 +2808,110 @@ impl RuleIndex {
                 .filter_map(|p| if let Simple::Class(n) = p { Some(n) } else { None })
                 .min_by_key(|n| named.get(n).copied().unwrap_or(0));
             let ty = last.parts.iter().find_map(|p| if let Simple::Type(n) = p { (&**n != "*").then_some(n) } else { None });
-            if let Some(id) = id {
-                by_id.entry(id.clone()).or_default().push(i);
+            let bucket = if let Some(id) = id {
+                (0, id.clone())
             } else if let Some(class) = class {
-                by_class.entry(class.clone()).or_default().push(i);
+                (1, class.clone())
             } else if let Some(ty) = ty {
-                by_tag.entry(ty.clone()).or_default().push(i);
+                (2, ty.clone())
             } else {
-                anywhere.push(i);
-            }
+                (3, selector::Name::from(""))
+            };
+            buckets.push(bucket);
         }
         drop(named);
-        RuleIndex { rules, by_id: Lists::new(by_id), by_class: Lists::new(by_class), by_tag: Lists::new(by_tag), anywhere: anywhere.into() }
+        // Each crowded bucket's rules naming ancestors, each under the ancestor key the fewest of them need (an element
+        // must have them all above it): `.row .u7:hover > span` under u7, not under row.
+        let mut crowd: HashMap<&(u8, selector::Name), Vec<u32>> = HashMap::new();
+        for (i, bucket) in buckets.iter().enumerate() {
+            if !entries[rules[i]].ancestor_keys.is_empty() {
+                crowd.entry(bucket).or_default().push(i as u32);
+            }
+        }
+        crowd.retain(|_, list| list.len() > CROWDED);
+        let mut under: HashMap<(u8, selector::Name), HashMap<u64, Vec<u32>>> = HashMap::new();
+        let mut moved = vec![false; rules.len()];
+        for (bucket, list) in &crowd {
+            let mut needed: HashMap<u64, usize> = HashMap::new();
+            for &i in list {
+                for &key in entries[rules[i as usize]].ancestor_keys.iter() {
+                    *needed.entry(key).or_default() += 1;
+                }
+            }
+            let keyed = under.entry((*bucket).clone()).or_default();
+            for &i in list {
+                let keys = &entries[rules[i as usize]].ancestor_keys;
+                let key = *keys.iter().min_by_key(|k| (needed[k], **k)).unwrap();
+                keyed.entry(key).or_default().push(i);
+                moved[i as usize] = true;
+            }
+        }
+        drop(crowd);
+        for (i, (kind, name)) in buckets.into_iter().enumerate() {
+            if moved[i] {
+                continue;
+            }
+            let i = i as u32;
+            match kind {
+                0 => by_id.entry(name).or_default().push(i),
+                1 => by_class.entry(name).or_default().push(i),
+                2 => by_tag.entry(name).or_default().push(i),
+                _ => anywhere.push(i),
+            }
+        }
+        let mut split: [HashMap<selector::Name, HashMap<u64, Box<[u32]>>>; 4] = Default::default();
+        for ((kind, name), keyed) in under {
+            split[kind as usize].insert(name, keyed.into_iter().map(|(k, l)| (k, l.into_boxed_slice())).collect());
+        }
+        RuleIndex {
+            rules,
+            by_id: Lists::new(by_id),
+            by_class: Lists::new(by_class),
+            by_tag: Lists::new(by_tag),
+            anywhere: anywhere.into(),
+            under: split,
+            last_ancestors: RefCell::new(None),
+        }
+    }
+
+    /// The keys of `element`'s ancestors (its parent up to the document: types, ids and classes, as the ancestor
+    /// filter has them), sorted, each once; the last parent's kept for its next child.
+    fn ancestor_keys_of(&self, dom: &Dom, element: ElementId) -> Rc<[u64]> {
+        let Some(parent) = dom[element].parent else { return Rc::from([]) };
+        if let Some((known, keys)) = &*self.last_ancestors.borrow()
+            && *known == parent
+        {
+            return keys.clone();
+        }
+        let mut keys: Vec<u64> = Vec::new();
+        let mut at = Some(parent);
+        while let Some(a) = at {
+            let e = &dom[a];
+            keys.push(selector::ancestor_key(0, e.local_name()));
+            if let Some(id) = e.id() {
+                keys.push(selector::ancestor_key(1, id));
+            }
+            if let Some(classes) = e.attr("class") {
+                keys.extend(class_words(classes).map(|c| selector::ancestor_key(2, c)));
+            }
+            at = e.parent;
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        let keys: Rc<[u64]> = keys.into();
+        *self.last_ancestors.borrow_mut() = Some((parent, keys.clone()));
+        keys
+    }
+
+    /// The rules of a crowded bucket whose ancestor key `element`'s ancestors have, each called with `f`.
+    fn under<'a>(&'a self, dom: &Dom, element: ElementId, kind: u8, name: &str, ancestors: &mut Option<Rc<[u64]>>, mut f: impl FnMut(&'a [u32])) {
+        let Some(keyed) = self.under[kind as usize].get(name) else { return };
+        let keys = ancestors.get_or_insert_with(|| self.ancestor_keys_of(dom, element));
+        for key in keys.iter() {
+            if let Some(list) = keyed.get(key) {
+                f(list);
+            }
+        }
     }
 
     fn distinct_classes(dom: &Dom, element: ElementId) -> Vec<&str> {
@@ -2827,18 +2929,26 @@ impl RuleIndex {
     /// The rules whose last compound may match `element`, in order (the entries' own indices).
     fn candidates(&self, dom: &Dom, element: ElementId) -> Vec<usize> {
         let mut found: Vec<u32> = Vec::new();
-        if let Some(ids) = dom[element].id().and_then(|id| self.by_id.get(id)) {
-            found.extend_from_slice(ids);
+        let mut ancestors = None;
+        if let Some(id) = dom[element].id() {
+            if let Some(ids) = self.by_id.get(id) {
+                found.extend_from_slice(ids);
+            }
+            self.under(dom, element, 0, id, &mut ancestors, |l| found.extend_from_slice(l));
         }
         for name in Self::distinct_classes(dom, element) {
             if let Some(named) = self.by_class.get(name) {
                 found.extend_from_slice(named);
             }
+            self.under(dom, element, 1, name, &mut ancestors, |l| found.extend_from_slice(l));
         }
-        if let Some(tagged) = self.by_tag.get(dom[element].local_name()) {
+        let tag = dom[element].local_name();
+        if let Some(tagged) = self.by_tag.get(tag) {
             found.extend_from_slice(tagged);
         }
+        self.under(dom, element, 2, tag, &mut ancestors, |l| found.extend_from_slice(l));
         found.extend_from_slice(&self.anywhere);
+        self.under(dom, element, 3, "", &mut ancestors, |l| found.extend_from_slice(l));
         found.sort_unstable();
         found.into_iter().map(|i| self.rules[i as usize]).collect()
     }
@@ -2864,14 +2974,24 @@ impl RuleIndex {
                     }
                 }
             };
+            let mut keys = None;
+            let mut lists: Vec<&[u32]> = Vec::new();
             if let Some(id) = dom[element].id() {
-                try_bucket(self.by_id.get(id));
+                lists.extend(self.by_id.get(id));
+                self.under(dom, element, 0, id, &mut keys, |l| lists.push(l));
             }
             for name in Self::distinct_classes(dom, element) {
-                try_bucket(self.by_class.get(name));
+                lists.extend(self.by_class.get(name));
+                self.under(dom, element, 1, name, &mut keys, |l| lists.push(l));
             }
-            try_bucket(self.by_tag.get(dom[element].local_name()));
-            try_bucket(Some(&self.anywhere));
+            let tag = dom[element].local_name();
+            lists.extend(self.by_tag.get(tag));
+            self.under(dom, element, 2, tag, &mut keys, |l| lists.push(l));
+            lists.push(&self.anywhere);
+            self.under(dom, element, 3, "", &mut keys, |l| lists.push(l));
+            for list in lists {
+                try_bucket(Some(list));
+            }
         });
         found.sort_unstable();
         found
@@ -3187,6 +3307,36 @@ mod tests {
         let named = c.invalidation_index.as_ref().unwrap();
         assert_eq!(list(named[1].get("c7")), Some(vec![7, 1007, 2007]));
         assert_eq!(named[1].get_key_value("x5").map(|(k, v)| (k.to_string(), v.to_vec())), Some(("x5".to_string(), vec![5])));
+    }
+
+    /// 400 rules `.row .uN:hover > span` and `.list .uN .label` (a page written as badly as it can be): each span and
+    /// label is tried against the few its ancestors name, not against the 400 (each a step of the matching's budget,
+    /// 24,000 spans past it), and still against every one they name, in order, with the uncrowded rules.
+    #[test]
+    fn a_crowded_buckets_rules_are_found_by_their_ancestors() {
+        let mut css = String::from("span { color: red }
+.x .label { color: blue }
+");
+        for i in 0..400 {
+            css += &format!(".row .u{i}:hover > span {{ color: green }}
+.list .u{i} .label {{ color: gray }}
+");
+        }
+        let mut c = Cascade::new(Media { width: 800.0, height: 600.0, dark: false, scripting: true }, None);
+        c.add(&css, Origin::Author, "a.css", None, None);
+        let entries = c.entries.clone();
+        let index = RuleIndex::new(&entries, (0..entries.len()).collect());
+        assert_eq!(index.by_tag.get("span").map(<[u32]>::to_vec), Some(vec![0]), "the span rule naming no ancestor stays");
+        let dom = parse(
+            "<div class='list row'><div class='u7 u300'><span id=s>t</span><i id=l class=label>u</i></div><b class=x><i id=m class=label>v</i></b></div>",
+            false,
+        );
+        let at = |id| dom.find_by_id(DOCUMENT, id).unwrap();
+        assert_eq!(index.candidates(&dom, at("s")), [0, 2 + 2 * 7, 2 + 2 * 300]);
+        assert_eq!(index.candidates(&dom, at("l")), [3 + 2 * 7, 3 + 2 * 300], "`.x .label` with them, under x");
+        assert_eq!(index.candidates(&dom, at("m")), [1]);
+        // Any state: the same rules.
+        assert_eq!(index.may_match(&entries, &dom, at("s")), [0, 2 + 2 * 7, 2 + 2 * 300]);
     }
 
     /// A rule keeps its selectors' text, its style sheet's name shared: VS Code's workbench sheet, a long address, was
