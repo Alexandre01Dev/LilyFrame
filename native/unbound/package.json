@@ -1,0 +1,17 @@
+{
+  "name": "unbound",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LilyFrame's unbound entry point: what an unknown app embeds (unbound-detect), and the backend that runs it on FrogLight.",
+  "bin": {
+    "unbound": "bin/unbound.js",
+    "unbound-detect": "bin/unbound-detect.js",
+    "unbound-chromium": "bin/unbound-chromium.js"
+  },
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.cjs"
+  }
+}

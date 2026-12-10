@@ -445,7 +445,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * drawn_height at offset 232; lf_ui_box 264 bytes): through the box's transformation and those of its
  * ancestors, its scroll containers' offsets between them, as getBoundingClientRect and
  * IntersectionObserver read it (x, y, width and height stay the box as laid out, its size untransformed:
- * offsetWidth, ResizeObserver). Nothing else changes. Document ABIs 1 to 45 are refused.
+ * offsetWidth, ResizeObserver). Its edges stay within +-1e18 (its size within 2e18). Nothing else
+ * changes. Document ABIs 1 to 45 are refused.
  * Document ABI 47: no member changes. It is 46 with the core's lot of ABI 45 as audited (its follow-ups: a
  * clip's radii, orphans and widows in balanced columns, the stacking-context marker's hit tests, the flipped
  * axis's radii), so that a host knows it has them. Document ABIs 1 to 46 are refused.
@@ -1534,7 +1535,8 @@ typedef struct lf_ui_box {
     double drawn_y;             /* offset 240:   (getBoundingClientRect, IntersectionObserver): through its */
     double drawn_width;         /* offset 248:   own and its ancestors' transformations, the scroll offsets */
     double drawn_height;        /* offset 256:   between them (the bounds of its corners); x, y, width and
-                                 *   height when nothing transforms it; within +-1e18 */
+                                 *   height when nothing transforms it; its edges within +-1e18, so its
+                                 *   width and height at most 2e18 */
 } lf_ui_box;                    /* size 264 */
 
 /* One box per node; box_capacity must be at least node_count. Buffer and status rules as for

@@ -1180,6 +1180,18 @@
       return null;
     }
   }
+  // A Blob's image given to the host under its blob: URL as the URL is made (URL.createObjectURL, 07-window.js): a style
+  // may name the URL (a background, a list's marker, a border's image), which no img loads, and the host draws a CSS
+  // image from the bytes it was given only. Blink's style loads a blob: URL's image as any other. Before, such a
+  // background stayed blank: an img of the URL gave the host its bytes, nothing else did. A raster image by its bytes
+  // (its header, natively, whatever the Blob's type says: Blink's decoders sniff it), an SVG by its type
+  // (image/svg+xml, as Blink takes an SVG image), at most MAX_REMOTE_IMAGE_BYTES. A revoked URL's image stays with the
+  // host: what was shown of it stays shown (its FIFO lets it go). `record`: blobData's { bytes, type }.
+  function putBlobImage(url, record) {
+    if (!record || !record.bytes || !record.bytes.length || record.bytes.length > MAX_REMOTE_IMAGE_BYTES) return;
+    if (record.type !== 'image/svg+xml' && !imageInfoOf(record.bytes)) return;
+    putHostImage(url, record.bytes);
+  }
   function rememberRemoteImage(key, value) {
     if (!remoteImageCache.has(key) && remoteImageCache.size >= MAX_REMOTE_IMAGE_CACHE) {
       const oldest = remoteImageCache.keys().next().value;
@@ -1479,7 +1491,13 @@
       const target = pin || wrap(id);
       if (target) fireEvent(target, new Event(rec ? 'load' : 'error'));
     };
-    if (href !== '' && doc === N.main() && netRoute(href)) {
+    // Another origin's, answered later by the host (its record in a task of its own), this realm running meanwhile: a
+    // page from the web's asked of its network first (an Electron app's main process, as a renderer's go through its
+    // session: the page's Referer, its cookies, its webRequest listeners), the bridge's own (`net`, which carries none
+    // of them) only when the host does not answer it. (Before, a granted `net` took them first: a server checking the
+    // Referer refused the pictures of Claude's page.) One known already is the one had, however it came.
+    if (href !== '' && otherOriginImageLater(href, raw, N.getAttr(id, 'crossorigin'), settle)) return;
+    if (href !== '' && doc === N.main() && !imageResources.has(href) && netRoute(href)) {
       fetchRemoteImage(raw, href).then((rec) => {
         queueTask(() => settle(rec ? rememberImage(rec) : null));
       }, () => {
@@ -1487,8 +1505,6 @@
       });
       return;
     }
-    // Another origin's, answered later by the host (its record in a task of its own), this realm running meanwhile.
-    if (href !== '' && otherOriginImageLater(href, raw, N.getAttr(id, 'crossorigin'), settle)) return;
     queueTask(() => {
       if (imageRequests.get(id) !== n) return;
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));
@@ -1506,8 +1522,24 @@
     enumerated(c, 'crossOrigin', 'crossorigin', ['anonymous', 'use-credentials'], null, 'anonymous');
     enumerated(c, 'decoding', 'decoding', ['sync', 'async', 'auto'], 'auto', 'auto');
     enumerated(c, 'loading', 'loading', ['lazy', 'eager'], 'eager', 'eager');
+    // An img's width and height as Blink gives them (HTMLImageElement::width): an img with a box, its content box's
+    // (laid out, untransformed); one without (not in the document, display none), its attribute, else its image's
+    // natural size, else 0 (the HTML Standard: the natural size of an image not being rendered). Before, an img without
+    // a box gave its box's 0: a page sizing a picture by a preloaded `new Image()`'s width and height (an aspect ratio
+    // of 0 / 0) laid it out 0 high. A host that tells no layout: a connected img's box, as before.
     for (const p of ['width', 'height']) Object.defineProperty(c.prototype, p, {
-      get() { const n = parseNonNegative(getA(this[ID], p) ?? ''); return n ?? Math.round(boxOf(this[ID])[p]); },
+      get() {
+        const id = this[ID];
+        const l = layoutOf(id);
+        if (l && !l.none) {
+          const [a, b] = p === 'width' ? [0, 2] : [1, 3];
+          return Math.max(0, Math.round(l[p] - l.border[a] - l.border[b] - l.padding[a] - l.padding[b]));
+        }
+        const n = parseNonNegative(getA(id, p) ?? '');
+        if (n !== null && n !== undefined) return n;
+        if (!l && isConnected(id)) return Math.round(boxOf(id)[p]);
+        return imageNaturals.get(id)?.[p === 'width' ? 0 : 1] ?? 0;
+      },
       set(v) { setA(this[ID], p, String(Number(v) >>> 0)); },
       enumerable: true, configurable: true,
     });

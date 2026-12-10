@@ -1,0 +1,19 @@
+[package]
+name = "unbound-tauri-hello"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "unbound-tauri's minimal app: one window, a command, an event; run on FrogLight (default) or on wry (--no-default-features --features wry), to compare."
+
+[features]
+default = ["unbound"]
+unbound = ["dep:tauri-runtime-froglight"]
+wry = ["tauri/wry", "tauri/common-controls-v6"]
+
+[dependencies]
+tauri = { version = "=2.13.0", default-features = false, features = ["custom-protocol"] }
+tauri-runtime-froglight = { path = "../..", optional = true }
+serde_json = "1"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }

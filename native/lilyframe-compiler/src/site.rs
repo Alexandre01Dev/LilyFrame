@@ -1152,6 +1152,92 @@ pub fn register_site_face(face: &str, file: &str) {
 /// without the `@font-face` fonts of those before it.
 pub fn forget_site_faces() {
     site_face_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    face_segment_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    site_family_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// The family of a site's face named for its weight (a variable font's instance, "inter semibold"), which the name
+/// alone does not tell.
+fn site_family_table() -> &'static Mutex<HashMap<String, String>> {
+    static FAMILIES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    FAMILIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers the family of a site's face named for its weight.
+pub fn register_site_family(face: &str, family: &str) {
+    site_family_table().lock().unwrap().insert(face.to_string(), family.to_string());
+}
+
+/// The family of a site's face named for its weight; None for another face.
+pub fn site_family(face: &str) -> Option<String> {
+    site_family_table().lock().unwrap().get(face).cloned()
+}
+
+/// What sets a unicode-range subset's face name apart from its face's (`subset_face`).
+const SUBSET_MARK: &str = " ~subset ";
+
+/// The name of a face's `index`th @font-face rule when the face has several (unicode-range subsets): a face of its own,
+/// registered with its file, which no family names (`is_subset_face`).
+pub fn subset_face(face: &str, index: usize) -> String {
+    format!("{face}{SUBSET_MARK}{index}")
+}
+
+/// Whether a face is a unicode-range subset of another (`subset_face`): not a family a page can name.
+pub fn is_subset_face(face: &str) -> bool {
+    face.contains(SUBSET_MARK)
+}
+
+/// The sites' faces made of several @font-face rules, each with the faces of its rules and their unicode-ranges in the
+/// order a character's face is looked for (`face_segments`).
+fn face_segment_table() -> &'static Mutex<HashMap<String, std::sync::Arc<Vec<FaceSegment>>>> {
+    static SEGMENTS: OnceLock<Mutex<HashMap<String, std::sync::Arc<Vec<FaceSegment>>>>> = OnceLock::new();
+    SEGMENTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// One @font-face rule of a face of several: its face's name, its unicode-range (empty: every character), and its font,
+/// read the first time a character of its range is looked for (a subset no text uses is never read, as in Chromium).
+pub struct FaceSegment {
+    pub face: String,
+    pub ranges: Vec<(u32, u32)>,
+    font: OnceLock<Option<std::sync::Arc<TrueType>>>,
+}
+
+impl FaceSegment {
+    /// The segment's font, read once.
+    pub fn font(&self) -> Option<&std::sync::Arc<TrueType>> {
+        self.font.get_or_init(|| site_face_font(&self.face)).as_ref()
+    }
+}
+
+/// Registers a face's segments (`compiler::register_segmented_face`), their faces registered already; none: a face of
+/// one rule for every character.
+pub fn register_face_segments(face: &str, segments: Vec<(String, Vec<(u32, u32)>)>) {
+    let segments: Vec<FaceSegment> =
+        segments.into_iter().map(|(name, ranges)| FaceSegment { face: name, ranges, font: OnceLock::new() }).collect();
+    let mut table = face_segment_table().lock().unwrap();
+    if segments.is_empty() {
+        table.remove(face);
+    } else {
+        table.insert(face.to_string(), std::sync::Arc::new(segments));
+    }
+}
+
+/// A site face's segments in the order a character's face is looked for, the face's own among them; None for a face
+/// of one rule (or not a site's).
+pub fn face_segments(face: &str) -> Option<std::sync::Arc<Vec<FaceSegment>>> {
+    face_segment_table().lock().unwrap().get(face).cloned()
+}
+
+/// Whether a site's face (an @font-face font) has a glyph for a character in its file; None for a face that is not a
+/// site's, or whose file does not read.
+pub fn site_face_has(face: &str, c: u32) -> Option<bool> {
+    Some(site_face_font(face)?.has(c))
+}
+
+/// A site's face's font, read once (`site_face_has` for many characters).
+pub fn site_face_font(face: &str) -> Option<std::sync::Arc<TrueType>> {
+    let file = site_face_table().lock().unwrap().get(face).cloned()?;
+    loaded_font(&file)
 }
 
 /// The sites' faces registered so far.

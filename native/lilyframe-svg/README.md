@@ -41,9 +41,16 @@ text on a path, a site's own fonts (`register_face` exists, no host calls it yet
 - Switches for measuring: `LF_SVG_DWRITE_GRAY=1` (DirectWrite's own grayscale antialiasing instead of ClearType's
   averaged), `LF_SVG_NO_DWRITE=1` (glyphs from their outlines, as on other platforms), `LF_SVG_DWRITE_TRACE=1` (each glyph
   DirectWrite draws: its mode, size, box and a sum of its bytes), `LF_SVG_DWRITE_MODE=n` (a rendering mode forced),
-  `LF_SVG_DWRITE_BY_PATH=1` (font files given to DirectWrite by their path, as before 26/11/2026). Open:
-  Edge's glyphs in an SVG image show seven grey levels (k/6 of a pixel); none of DirectWrite's modes, ClearType
-  averaged or grayscale, gives them (92.7 % of the text test pixels within 8 at best).
+  `LF_SVG_DWRITE_BY_PATH=1` (font files given to DirectWrite by their path, as before 26/11/2026),
+  `LF_SVG_DWRITE_GRID=0` (outlines not fitted to the grid, as Skia asks for unhinted text: worse, 91.4 %),
+  `LF_SVG_LCD=1` (subpixel text over white where the picture is clear, see below).
+- What Edge does with an image's text (measured 2026-11-25): the "seven grey levels" are not grey. Drawn straight
+  into the page's opaque layer, an SVG image's text is ClearType, subpixel by subpixel, blended with whatever is
+  behind the image (seven values a channel: DirectWrite's 3x1 texture through Skia's tables, as HTML text); in a layer
+  (`opacity`, `will-change`) it is the ClearType averaged grey drawn here (exact). `LF_SVG_LCD=1` composites each
+  channel through its table, RGB565, over white: the text test files go from 92.7 % to 99.0 % within 8, seven of ten
+  exact. Not done: the picture is rasterized alone on a clear canvas, so the host must draw such text itself over the
+  real backdrop (side-session-notes `svg-texte-images-edge.md`).
 - Font files go to DirectWrite as bytes (its in-memory loader), not by their path. By path, a glyph's coverage depended
   on Windows' font cache, which processes share: while another process rasterized the same fonts, or from one hour to
   the next, DirectWrite handed back a glyph a few levels off (Segoe UI 21 px, Arial Bold Italic 18 px; the Georgia italic

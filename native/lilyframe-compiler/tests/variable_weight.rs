@@ -1,0 +1,69 @@
+//! A variable font given a weight range (`font-weight: 100 900`, Inter as Google Fonts serves it) is drawn and measured
+//! at the weight asked, its `wght` axis set (`var_instance`): 400, 500 and 600 are three different faces, wider and
+//! bolder in that order. Before, the range was read as its first number and every weight was the default instance.
+//! Inter's latin subset as Google Fonts serves it (the Studio's own, studio/src/polices).
+use lilyframe_compiler::site::{compile_site, desktop_options, face_file, text_width};
+use lilyframe_compiler::truetype::TrueType;
+use lilyframe_compiler::var_instance::{instance, weight_axis};
+
+/// Inter's latin subset (wght 100 to 900, opsz), WOFF 2.0.
+const INTER_LATIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../studio/src/polices/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7.woff2");
+
+/// A character's advance, in units of a 1000 px size.
+fn advance(font: &TrueType, c: char) -> f64 {
+    font.advance(c as u32, 1000.0).unwrap()
+}
+
+#[test]
+fn an_instance_has_the_weights_advances_and_outlines() {
+    let sfnt = lilyframe_compiler::woff2::to_sfnt(&std::fs::read(INTER_LATIN).unwrap()).unwrap();
+    let (min, default, max) = weight_axis(&sfnt).expect("a wght axis");
+    assert!(min <= 100.0 && max >= 900.0 && (min..=max).contains(&default), "{min} {default} {max}");
+    let at = |w: f64| TrueType::parse(&instance(&sfnt, w).expect("an instance")).expect("it reads");
+    let (light, regular, bold) = (at(300.0), at(400.0), at(700.0));
+    let original = TrueType::parse(&sfnt).unwrap();
+    // The default instance is the font itself, glyph for glyph.
+    let d = at(default);
+    for c in ['H', 'a', 'o', 'W', '0'] {
+        assert!((advance(&d, c) - advance(&original, c)).abs() < 1.0, "{c}");
+    }
+    // Wider as it is heavier (Inter's letters widen with their stems).
+    for c in ['H', 'o', 'n'] {
+        assert!(advance(&light, c) < advance(&regular, c) && advance(&regular, c) < advance(&bold, c), "{c}: {} {} {}", advance(&light, c), advance(&regular, c), advance(&bold, c));
+    }
+    // Static: no table of variations left.
+    let made = instance(&sfnt, 600.0).unwrap();
+    assert!(weight_axis(&made).is_none());
+}
+
+#[test]
+fn a_weight_range_gives_a_face_for_each_weight_asked() {
+    let folder = std::env::temp_dir().join(format!("lilyframe-variable-weight-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(INTER_LATIN, folder.join("var.woff2")).unwrap();
+    std::fs::write(
+        folder.join("index.html"),
+        "<!DOCTYPE html><html><head><style>\n\
+         @font-face { font-family: 'Var'; font-weight: 100 900; src: url(var.woff2) format('woff2'); unicode-range: U+0000-00FF; }\n\
+         p { font-family: 'Var', serif; font-size: 20px; }\n\
+         </style></head><body><p id=\"w4\" style=\"font-weight: 400\">Hamburgefonts</p><p id=\"w5\" style=\"font-weight: 500\">Hamburgefonts</p>\
+         <p id=\"w6\" style=\"font-weight: 600\">Hamburgefonts</p></body></html>",
+    )
+    .unwrap();
+    // SAFETY: this test's process alone sets it (its own test binary).
+    unsafe { std::env::set_var("LILYFRAME_CACHE", folder.join("cache")) };
+    let page = compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
+    let face_of = |id: &str| {
+        let p = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect(id);
+        page.tree.nodes.iter().find(|n| n.parent == Some(p) && n.text.is_some()).and_then(|n| n.text_style.face.clone()).expect("its face")
+    };
+    let faces = [face_of("w4"), face_of("w5"), face_of("w6")];
+    assert_eq!(faces, ["var".to_string(), "var medium".to_string(), "var semibold".to_string()]);
+    let files: Vec<String> = faces.iter().map(|f| face_file(f).unwrap()).collect();
+    assert!(files[0] != files[1] && files[1] != files[2], "{files:?}");
+    let widths: Vec<f64> = faces.iter().map(|f| text_width(f, 20.0, "Hamburgefonts").unwrap()).collect();
+    assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");
+    unsafe { std::env::remove_var("LILYFRAME_CACHE") };
+    let _ = std::fs::remove_dir_all(&folder);
+}

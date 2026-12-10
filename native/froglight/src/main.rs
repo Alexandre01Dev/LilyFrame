@@ -404,6 +404,10 @@ struct Args {
     /// `--net off|site|*|<origin>,…`: the network the page's scripts may reach (the bridge's `net` capability) over
     /// what the project's manifest grants (its `capability net …` lines); by default only the page's own site.
     net: Option<String>,
+    /// `--net-local <port>[,<port>…]`: this machine's loopback (127.0.0.1, ::1, `localhost` resolving and connecting to
+    /// the loopback only) on these ports, and nothing else of the machine or the local network (the bridge's `net`
+    /// capability's `loopbackPorts`, `net_local_ports`).
+    net_local: Vec<u16>,
     /// `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external`: what the
     /// user grants the page (lilyframe-host's `grants.rs`); nothing by default, whatever the page's path.
     grant: lilyframe_host::grants::Grants,
@@ -519,6 +523,41 @@ fn capabilities(grants: &lilyframe_host::grants::Grants, net: Option<&str>) -> S
             let words: Vec<&str> = origins.split(',').map(str::trim).filter(|o| !o.is_empty()).collect();
             text.push_str(&format!("\ncapability net {}\n", words.join(" ")));
         }
+    }
+    text
+}
+
+/// `--net-local`'s ports (`8770` or `8770,8771`): each a port from 1 to 65535, or an error that says what is expected.
+fn net_local_ports(text: &str) -> Result<Vec<u16>, String> {
+    let ports: Vec<u16> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| p.parse::<u16>().ok().filter(|&n| n > 0).ok_or_else(|| format!("--net-local <port>[,<port>…]: '{p}' is not a port (1 to 65535)")))
+        .collect::<Result<_, _>>()?;
+    if ports.is_empty() {
+        return Err("--net-local <port>[,<port>…]: no port given".to_owned());
+    }
+    Ok(ports)
+}
+
+/// The capabilities (`capabilities`) with `--net-local`'s ports: the loopback on them (the bridge's `loopbackPorts`),
+/// added to the `net` line that stands (the manifest's or `--net`'s), else a line of its own; `--net off` keeps the
+/// loopback ports alone. Nothing else of the machine or the local network: no LAN address, no other port.
+fn with_net_local(mut text: String, ports: &[u16]) -> String {
+    if ports.is_empty() {
+        return text;
+    }
+    let word = format!("loopbackPorts={}", ports.iter().map(u16::to_string).collect::<Vec<_>>().join(","));
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let standing = lines.iter().rposition(|l| l.split_whitespace().take(2).eq(["capability", "net"]));
+    match standing {
+        Some(at) if lines[at].split_whitespace().nth(2) != Some("off") => {
+            lines[at] = format!("{} {word}", lines[at].trim_end());
+            text = lines.join("\n");
+            text.push('\n');
+        }
+        _ => text.push_str(&format!("\ncapability net {word}\n")),
     }
     text
 }
@@ -916,6 +955,7 @@ fn parse() -> Result<Args, String> {
         quit_resident: false,
         scripts: true,
         net: None,
+        net_local: Vec::new(),
         grant: lilyframe_host::grants::Grants::none(),
         inspect: false,
         inspect_port: std::env::var("LILY_INSPECT_PORT").ok().and_then(|p| p.trim().parse().ok()),
@@ -1197,6 +1237,13 @@ fn parse() -> Result<Args, String> {
             "--quit-resident" => a.quit_resident = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
             "--net" => a.net = Some(value(&mut i)?),
+            "--net-local" => {
+                for port in net_local_ports(&value(&mut i)?)? {
+                    if !a.net_local.contains(&port) {
+                        a.net_local.push(port);
+                    }
+                }
+            }
             "--renderer" => {
                 let name = value(&mut i)?.to_ascii_lowercase();
                 match name.as_str() {
@@ -2150,7 +2197,13 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
     if !grants.is_empty() {
         eprintln!("froglight: the page is granted {}", grants.names().join(", "));
     }
-    let mut granted = capabilities(&grants, args.net.as_deref());
+    let mut granted = with_net_local(capabilities(&grants, args.net.as_deref()), &args.net_local);
+    if !args.net_local.is_empty() {
+        eprintln!(
+            "froglight: the page may reach this machine's loopback (127.0.0.1, ::1, localhost) on port {} only (--net-local)",
+            args.net_local.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")
+        );
+    }
     // The scripts' storage (IndexedDB), the host's alone and so its line last (a later line for a capability replaces an
     // earlier one): the application data folder of the project the user named and approved (--project), memory only
     // for a capture; without such a project, the world's own memory. Never the site's folder nor its manifest's word.
@@ -5186,6 +5239,18 @@ mod tests {
         assert_eq!(super::capabilities(&none, Some("*")).trim(), "capability net *");
         let grant = lilyframe_host::grants::Grants::parse_option("pty,clipboard-read").unwrap();
         assert_eq!(super::capabilities(&grant, None), "capability pty\ncapability clipboard-read\n");
+        // --net-local: the loopback's ports added to the net line that stands, else a line of their own.
+        let local = |net: Option<&str>, grants: &lilyframe_host::grants::Grants| super::with_net_local(super::capabilities(grants, net), &[8770, 8771]);
+        assert_eq!(local(None, &none).trim(), "capability net loopbackPorts=8770,8771");
+        assert!(local(None, &approved).ends_with("capability net https://marketplace.visualstudio.com loopbackPorts=8770,8771\n"));
+        assert!(local(Some("*"), &none).ends_with("capability net * loopbackPorts=8770,8771\n"));
+        assert!(local(Some("off"), &approved).ends_with("\ncapability net off\n\ncapability net loopbackPorts=8770,8771\n"));
+        assert_eq!(local(None, &grant), "capability pty\ncapability clipboard-read\n\ncapability net loopbackPorts=8770,8771\n");
+        assert_eq!(super::with_net_local(super::capabilities(&none, None), &[]), "");
+        assert_eq!(super::net_local_ports("8770, 8771").unwrap(), vec![8770, 8771]);
+        for bad in ["", "0", "65536", "http://127.0.0.1:8770", "8770;8771"] {
+            assert!(super::net_local_ports(bad).is_err(), "{bad}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

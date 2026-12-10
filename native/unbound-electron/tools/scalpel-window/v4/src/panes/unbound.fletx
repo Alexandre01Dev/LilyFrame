@@ -1,0 +1,68 @@
+/// Scalpel v4, an unbound run offered (v1's drawUnbound): the warning, what the run does and its limits, then what this
+/// window can say of starting it. A window that only reads the machine (std.system: no program started, no file read)
+/// cannot start the run nor read the bundle: the screen says so, and what to do (the Node window's command); the same
+/// card, `NeedsDesktop`, is what a browser's page says of the screens that need the machine.
+include std.dom;
+include std.json as json;
+include "../../styles/scalpel.moss" as s;
+include app.shared as m;
+include model.view as mv;
+
+fun cancel(pane: Int) {
+    m.focusPane(pane);
+    m.sendTo(pane, json.quote("q"));
+}
+
+fun items(list: List<String>): List<Node> {
+    var out: List<Node> = [];
+    for (i in list) { out.add(<li class={s.planItem}>{i}</li>); }
+    return out;
+}
+
+fun problemNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const problem = m.unboundOf(pane).problem;
+    if (problem != null) { out.add(<div class={s.problem}>{m.tr1("It cannot start: {problem}", "problem", problem)}</div>); }
+    return out;
+}
+
+fun commandNodes(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const command = m.unboundOf(pane).command;
+    if (command != "") {
+        out.add(<div class={s.cardTitle(compact: false)}>{m.tr("To start it")}<span class={s.sub}>{m.tr("in a terminal, from a Scalpel checkout")}</span></div>);
+        out.add(<div class={s.command}>{command}</div>);
+    }
+    return out;
+}
+
+export fun UnboundScreen(pane: Int): Node {
+    return <div>
+        <div class={s.card}>
+            <div class={s.caution}><div class={s.cautionSign}>!</div><div><h2 class={s.cautionTitle}>{m.unboundOf(pane).title}</h2><p class={s.cautionText}>{m.unboundOf(pane).warning}</p></div></div>
+            <div class={s.cardTitle(compact: false)}>{m.unboundOf(pane).app}<span class={s.sub}>{"pid " + str(m.unboundOf(pane).pid) + " · " + m.unboundOf(pane).bundle}</span></div>
+            <div class={s.plan}>
+                <div class={s.planCol}><div class={s.planHead}>{m.tr("What it does")}</div><ul>{items(m.unboundOf(pane).steps)}</ul></div>
+                <div class={s.planCol}><div class={s.planHead}>{m.tr("Its limits")}</div><ul>{items(m.unboundOf(pane).limits)}</ul></div>
+            </div>
+            {problemNodes(pane)}
+        </div>
+        <div class={s.card}>{commandNodes(pane)}</div>
+        <div class={s.actions}>
+            <button class={s.tool(primary: true)} disabled={true}>{m.tr("It cannot start")}</button>
+            <button class={s.tool} data-key="q" onClick={fun(e: Event) { cancel(pane); }}>{m.tr("Cancel")}<kbd class={s.toolKbd}>q</kbd></button>
+        </div>
+    </div>;
+}
+
+/// A screen of the desktop window a browser cannot have: a card saying what it is, why a page lacks it, and what to do.
+export fun NeedsDesktop(title: String, text: String, todo: String, command: String): Node {
+    var run: List<Node> = [];
+    if (command != "") { run.add(<div class={s.command}>{command}</div>); }
+    return <div class={s.card}><div class={s.needCard}>
+        <h2 class={s.needTitle}>{title}</h2>
+        <p class={s.needText}>{text}</p>
+        <p class={s.needText}>{todo}</p>
+        {run}
+    </div></div>;
+}

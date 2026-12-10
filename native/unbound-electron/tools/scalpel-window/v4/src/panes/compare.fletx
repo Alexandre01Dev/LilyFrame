@@ -1,0 +1,206 @@
+/// Scalpel v4, two trees side by side: the comparison (v1's drawCompare: the groups, roles and categories of the first
+/// against the second's, in MB, the difference, and what each takes beyond memory) and the split (v1's drawSplit: the
+/// two trees, each as the tree screen draws it, the one in focus said; tab gives the keys to the other).
+include std.dom;
+include std.json as json;
+include "../../styles/scalpel.moss" as s;
+include app.shared as m;
+include model.view as mv;
+import model.figures.{mb, mb1, widthOf};
+import panes.tree.{treeNodes, swHue, hue, deltaNodes, badgeKind, emptyCard};
+
+fun signed(v: Float): String {
+    var a = v;
+    if (a < 0.0) { a = 0.0 - a; }
+    if (a < 0.05) { return "0.0"; }
+    if (v > 0.0) { return "+" + a.toFixed(1); }
+    return "−" + a.toFixed(1);
+}
+
+/// "+12%" or "−5%" where the first tree held half a MB or more, nothing otherwise.
+fun ratioText(r: mv.CmpRow): String {
+    const pct = r.pct;
+    if (pct == null) { return ""; }
+    const v: Float = pct;
+    var a = v;
+    if (a < 0.0) { a = 0.0 - a; }
+    if (v >= 0.0) { return "+" + a.toFixed(0) + "%"; }
+    return "−" + a.toFixed(0) + "%";
+}
+
+fun cmpBar(v: Float, widest: Float, key: String?, second: Bool): Node {
+    var share = 0.0;
+    if (widest > 0.0) { share = v / widest; }
+    var h = FillHue.other;
+    if (key != null) {
+        h = hue(key);
+    } else if (second) {
+        h = FillHue.accent;
+    }
+    const fill = <div class={s.fill(hue: h)}></div>;
+    fill.setAttribute("style", "width:" + widthOf(share));
+    return <td class={s.cmpBarCol(compact: false)}><div class={s.track}>{fill}</div></td>;
+}
+
+fun cmpLine(r: mv.CmpRow, widest: Float, all: Bool): Node {
+    var dot: List<Node> = [];
+    const key = r.key;
+    if (key != null) { dot.add(<span class={s.sw(hue: swHue(key))}></span>); }
+    var delta: List<Node> = [];
+    deltaNodes(r.delta, false, delta);
+    if (all) {
+        return <tr class={s.tr}><td class={s.td(alignLeft: true, all: true)}>{dot}{r.label}</td><td class={s.td(num: true, all: true)}>{mb(r.a)}</td><td class={s.td(all: true)}></td><td class={s.td(num: true, all: true)}>{mb(r.b)}</td><td class={s.td(all: true)}></td><td class={s.td(num: true, all: true)}>{delta}</td><td class={s.td(num: true, muted: true, all: true)}>{ratioText(r)}</td></tr>;
+    }
+    return <tr class={s.tr}><td class={s.td(alignLeft: true)}>{dot}{r.label}</td><td class={s.td(num: true)}>{mb(r.a)}</td>{cmpBar(r.a, widest, key, false)}<td class={s.td(num: true)}>{mb(r.b)}</td>{cmpBar(r.b, widest, key, true)}<td class={s.td(num: true)}>{delta}</td><td class={s.td(num: true, muted: true)}>{ratioText(r)}</td></tr>;
+}
+
+fun cmpTable(pane: Int, what: String, rows: List<mv.CmpRow>, total: mv.CmpRow?): Node {
+    const c = m.compareOf(pane);
+    var widest = 0.001;
+    for (r in rows) {
+        if (r.a > widest) { widest = r.a; }
+        if (r.b > widest) { widest = r.b; }
+    }
+    var lines: List<Node> = [];
+    for (r in rows) { lines.add(cmpLine(r, widest, false)); }
+    if (total != null) {
+        const t: mv.CmpRow = total;
+        lines.add(cmpLine(t, widest, true));
+    }
+    var a = "";
+    var b = "";
+    if (c.names.length >= 2) {
+        a = c.names[0];
+        b = c.names[1];
+    }
+    return <table class={s.table(compact: m.placeOf(pane).compact)}>
+        <tr class={s.tr}><th class={s.th(alignLeft: true)}>{what}</th><th class={s.th}>{a}</th><th class={s.th}></th><th class={s.th}>{b}</th><th class={s.th}></th><th class={s.th}>{m.tr("difference")}</th><th class={s.th}></th></tr>
+        {lines}
+    </table>;
+}
+
+fun ratioNodes(h: mv.CmpHardware): List<Node> {
+    var out: List<Node> = [];
+    const r = h.ratio;
+    if (r != null) {
+        const v: Float = r;
+        const said: String = v.toFixed(2) + "×";
+        out.add(<span>{said}</span>);
+    }
+    return out;
+}
+
+fun hardwareCard(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const c = m.compareOf(pane);
+    if (c.hardware.length == 0) { return out; }
+    var rows: List<Node> = [];
+    for (h in c.hardware) {
+        rows.add(<tr class={s.tr} title={h.about}><td class={s.td(alignLeft: true)}>{h.label}</td><td class={s.td(num: true)}>{h.aText}</td><td class={s.td(num: true)}>{h.bText}</td><td class={s.td(num: true, muted: true)}>{ratioNodes(h)}</td></tr>);
+    }
+    const compact = m.placeOf(pane).compact;
+    var a = "";
+    var b = "";
+    if (c.names.length >= 2) {
+        a = c.names[0];
+        b = c.names[1];
+    }
+    out.add(<div class={s.card}>
+        <div class={s.cardTitle(compact: compact)}>{m.tr("Beyond memory")}<span class={s.sub}>{m.tr("beyond memory, at the last samples (ratio: the second over the first):")}</span></div>
+        <div class={s.cardBody(compact: compact)}><table class={s.table(compact: compact)}>
+            <tr class={s.tr}><th class={s.th(alignLeft: true)}></th><th class={s.th}>{a}</th><th class={s.th}>{b}</th><th class={s.th}>{m.tr("ratio")}</th></tr>
+            {rows}
+        </table></div>
+    </div>);
+    return out;
+}
+
+fun compareBody(pane: Int): List<Node> {
+    var out: List<Node> = [];
+    const c = m.compareOf(pane);
+    const compact = m.placeOf(pane).compact;
+    if (c.loading) {
+        out.add(emptyCard(c.waiting));
+        return out;
+    }
+    var p0 = 0;
+    var p1 = 0;
+    if (c.processes.length >= 2) {
+        p0 = c.processes[0];
+        p1 = c.processes[1];
+    }
+    out.add(<div class={s.card}>
+        <div class={s.cardTitle(compact: compact)}>{m.tr("Side by side")}<span class={s.sub}>{m.fill(m.fill(m.tr("MB · {a} and {b} processes · the difference is the second less the first"), "a", str(p0)), "b", str(p1))}</span></div>
+        <div class={s.cardBody(compact: compact)}>{cmpTable(pane, m.tr("group"), c.rows, c.total)}</div>
+    </div>);
+    out.add(<div class={s.card}>
+        <div class={s.cardTitle(compact: compact)}>{m.tr("By role")}<span class={s.sub}>MB</span></div>
+        <div class={s.cardBody(compact: compact)}>{cmpTable(pane, m.tr("role"), c.roles, null)}</div>
+    </div>);
+    if (c.categories.length > 0) {
+        out.add(<div class={s.card} id={"z" + str(pane) + "-bycategory"}>
+            <div class={s.cardTitle(compact: compact)}>{m.tr("By category")}<span class={s.sub}>{m.tr("MB · each summed over its processes, biggest first · the colour is its group's")}</span></div>
+            <div class={s.cardBody(compact: compact)}>{cmpTable(pane, m.tr("category"), c.categories, null)}</div>
+        </div>);
+    }
+    for (x in hardwareCard(pane)) { out.add(x); }
+    return out;
+}
+
+export fun CompareScreen(pane: Int): Node {
+    return <div>{compareBody(pane)}</div>;
+}
+
+// ---- The split: two trees, each as the tree screen draws it. ----
+
+fun focusSide(pane: Int, slot: String) {
+    m.focusPane(pane);
+    m.sendTo(pane, "{\"type\":\"focus\",\"slot\":" + json.quote(slot) + "}");
+}
+
+fun tintOf(tint: String): SplitSideTint {
+    if (tint == "unbound") { return SplitSideTint.unbound; }
+    if (tint == "froglight") { return SplitSideTint.froglight; }
+    if (tint == "electron") { return SplitSideTint.electron; }
+    if (tint == "chromium") { return SplitSideTint.chromium; }
+    if (tint == "pid") { return SplitSideTint.pid; }
+    if (tint == "picked") { return SplitSideTint.picked; }
+    return SplitSideTint.accent;
+}
+
+fun sideHead(pane: Int, side: mv.SplitSide): Node {
+    const slot = side.slot;
+    const id = m.sideId(pane, slot);
+    const t = m.cardsOf(id);
+    var kind: List<Node> = [];
+    const label = t.kindLabel;
+    if (label != null) {
+        const text: String = label;
+        kind.add(<span class={s.badge(kind: badgeKind(t.kind ?? ""))}>{text}</span>);
+    }
+    var total = "";
+    if (!(t.loading ?? false)) { total = t.totalText ?? ""; }
+    return <div class={s.splitHead} onClick={fun(e: Event) { focusSide(pane, slot); }}>
+        <span class={s.splitTag}>{slot.toUpper()}</span>
+        <span class={s.splitName}>{t.name}</span>{kind}
+        <span class={s.splitBig}>{total}</span>
+    </div>;
+}
+
+fun sideBody(pane: Int, slot: String): Node {
+    var nodes: List<Node> = [];
+    treeNodes(m.sideId(pane, slot), nodes);
+    return <div class={s.splitScroll}>{nodes}</div>;
+}
+
+fun SideView(pane: Int, side: mv.SplitSide): Node {
+    const slot = side.slot;
+    return <section class={s.splitSide(focused: side.focused, tint: tintOf(side.tint))} data-pane={slot} onClick={fun(e: Event) { if (!side.focused) { focusSide(pane, slot); } }}>
+        {sideHead(pane, side)}
+        {sideBody(pane, slot)}
+    </section>;
+}
+
+export fun SplitScreen(pane: Int): Node {
+    return <div class={s.splitBox(column: m.placeOf(pane).w < 760)}>{for (side in m.splitOf(pane).sides) key(side.slot) <SideView pane={pane} side={side}/>}</div>;
+}

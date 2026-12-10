@@ -12,7 +12,7 @@ include model.tiles as tl;
 
 // ---- What the main process sends (view.flet's records). ----
 
-import model.view.{Status, TreeItem, Trees, Spark, Measure, Trend, Group, TableGroup, TableLine, RoleTable, SinceGroup, Since, FrameWindow, Picked, Row, TreeLoading, Tree, RefView, ReportExample, ReportLabels, ReportFile, ReportNote, ReportStatement, ReportRow, ReportTable, ReportSeries, ReportSection, ReportView, TracyTab, TracyNote, Tick, Frame, TimelineRow, Block, Timeline, TracyView, View, ViewMessage, TileNode, Tiles, Theme, Lang, decodeViewMessage, decodeTreeLoading, decodeTree, decodeTiles, decodeTheme, decodeLang};
+import model.view.{Status, TreeItem, Trees, Spark, Measure, Trend, Group, TableGroup, TableLine, RoleTable, SinceGroup, Since, FrameWindow, Picked, Row, TreeLoading, Tree, RefView, ReportExample, ReportLabels, ReportFile, ReportNote, ReportStatement, ReportRow, ReportTable, ReportSeries, ReportSection, ReportView, TracyTab, TracyNote, Tick, Frame, TimelineRow, Block, Timeline, TracyView, PickRow, PickedNow, PickView, GaugeSegment, Gauge, Tile, ColumnAbout, CategoryRow, SpaceRow, IsolateRow, ProcessView, HeapsView, StageSlice, FrameLine, FrameTable, WorldLine, WindowView, FramesView, CmpRow, CmpHardware, CompareView, SplitSide, SplitView, UnboundView, View, ViewMessage, TileNode, Tiles, Theme, Lang, decodeViewMessage, decodeTreeLoading, decodeTree, decodeTiles, decodeTheme, decodeLang};
 
 // ---- What the screens show, by pane. ----
 
@@ -60,6 +60,13 @@ store {
     rows: Map<String, List<Row>> = {}
     reports: Map<String, ReportView> = {}
     tracies: Map<String, TracyView> = {}
+    picks: Map<String, PickView> = {}
+    processes: Map<String, ProcessView> = {}
+    heapsViews: Map<String, HeapsView> = {}
+    framesViews: Map<String, FramesView> = {}
+    compares: Map<String, CompareView> = {}
+    splits: Map<String, SplitView> = {}
+    unbounds: Map<String, UnboundView> = {}
     theme: String = "auto"
     systemTheme: String = "light"
     lang: String = "en"
@@ -184,6 +191,83 @@ export fun tracyOf(pane: Int): TracyView {
     return none;
 }
 
+/// A pane's pick, process, heaps, frames, comparison, split or unbound view (empty before its first).
+export fun pickOf(pane: Int): PickView {
+    const noRows: List<PickRow> = [];
+    const noNames: List<String> = [];
+    const none = PickView(listed: false, forCompare: null, filter: "", typing: false, total: 0, matching: 0, more: 0,
+        rows: noRows, picked: PickedNow(count: 0, rss: 0.0, names: noNames));
+    const key = at(pane);
+    if (picks().containsKey(key)) { return picks()[key]; }
+    return none;
+}
+
+export fun processOf(pane: Int): ProcessView {
+    const noGroups: List<Group> = [];
+    const noRows: List<CategoryRow> = [];
+    const noHeaps: List<IsolateRow> = [];
+    const noTiles: List<Tile> = [];
+    const noColumns: List<ColumnAbout> = [];
+    const none = ProcessView(pid: 0, gone: true, role: "", label: "", footprint: 0.0, groups: noGroups, marked: false,
+        rows: noRows, heaps: noHeaps, trend: null, note: null, hardware: noTiles, columns: noColumns, explain: false);
+    const key = at(pane);
+    if (processes().containsKey(key)) { return processes()[key]; }
+    return none;
+}
+
+export fun heapsOf(pane: Int): HeapsView {
+    const noIsolates: List<IsolateRow> = [];
+    const none = HeapsView(isolates: noIsolates, hint: null, sel: 0);
+    const key = at(pane);
+    if (heapsViews().containsKey(key)) { return heapsViews()[key]; }
+    return none;
+}
+
+export fun framesOf(pane: Int): FramesView {
+    const noWindows: List<WindowView> = [];
+    const noColumns: List<ColumnAbout> = [];
+    const none = FramesView(windows: noWindows, hint: null, explain: false, columns: noColumns);
+    const key = at(pane);
+    if (framesViews().containsKey(key)) { return framesViews()[key]; }
+    return none;
+}
+
+export fun compareOf(pane: Int): CompareView {
+    const noRows: List<CmpRow> = [];
+    const noHardware: List<CmpHardware> = [];
+    const noNames: List<String> = [];
+    const noCounts: List<Int> = [];
+    const none = CompareView(loading: true, waiting: "", names: noNames, processes: noCounts, rows: noRows, roles: noRows,
+        total: null, categories: noRows, hardware: noHardware);
+    const key = at(pane);
+    if (compares().containsKey(key)) { return compares()[key]; }
+    return none;
+}
+
+export fun splitOf(pane: Int): SplitView {
+    const noSides: List<SplitSide> = [];
+    const none = SplitView(focus: "a", sides: noSides);
+    const key = at(pane);
+    if (splits().containsKey(key)) { return splits()[key]; }
+    return none;
+}
+
+export fun unboundOf(pane: Int): UnboundView {
+    const noSteps: List<String> = [];
+    const none = UnboundView(app: "", pid: 0, bundle: "", title: "", warning: "", steps: noSteps, limits: noSteps,
+        problem: null, command: "");
+    const key = at(pane);
+    if (unbounds().containsKey(key)) { return unbounds()[key]; }
+    return none;
+}
+
+/// A split's side as a pane of its own for the tree's cards: its tree and rows are kept under this number, which no
+/// pane has (a pane's own number, then the side), so that the tree screen draws a side as it draws a pane.
+export fun sideId(pane: Int, slot: String): Int {
+    if (slot == "b") { return 1000000 + pane * 2 + 1; }
+    return 1000000 + pane * 2;
+}
+
 export fun placeOf(pane: Int): Place {
     const none = Place(left: "0px", top: "0px", width: "100%", height: "100%", narrow: false, compact: false,
         tiny: false, short: false, x: 0, y: 0, w: 0, h: 0);
@@ -293,10 +377,14 @@ fun toolsFrom(v: View): List<Tool> {
         return t;
     }
     if (screen == "report" || v.saved != null) {
-        // (A site's report has no main process behind it, so no keys: no tool either.)
+        // (A site's report has no main process behind it, so no keys but those it answers itself: open, the example, a
+        // comparison and its split view, the two screens a page cannot have; a window's: open and the Tracy example.)
         if (!offers(v, "o")) { return t; }
         tool(t, "o", keyLabel(v, "o"), false, false);
-        if (offers(v, "c")) { tool(t, "c", keyLabel(v, "c"), false, false); }
+        const extra: List<String> = ["e", "t", "c", "w", "s", "x"];
+        for (key in extra) {
+            if (offers(v, key)) { tool(t, key, keyLabel(v, key), false, false); }
+        }
         return t;
     }
     if (screen == "trees") {
@@ -324,10 +412,54 @@ fun toolsFrom(v: View): List<Tool> {
         tool(t, "a", tr("Auto"), st.auto, false);
         piece(t, "save", "", false);
         piece(t, "gap", "", false);
+        const sp = v.split;
+        if (sp != null) {
+            const known: SplitView = sp;
+            if (known.sides.length > 0) {
+                const first: Tree = known.sides[0].tree;
+                if (!(first.loading ?? false)) { seg(t, first.pivot ?? "", first.measure ?? ""); }
+            }
+        }
         tool(t, "w", tr("Table"), false, false);
         return t;
     }
-    if (screen == "pick" || screen == "unbound") { return t; }
+    if (screen == "pick") {
+        const found = v.pick;
+        if (found != null) {
+            const p: PickView = found;
+            const n = p.picked.count;
+            const compare = p.forCompare != null;
+            var what = tr("Open this one");
+            if (n > 0) {
+                if (compare) {
+                    what = tr1("Compare with the {n} picked", "n", str(n));
+                } else {
+                    what = tr1("Open the {n} picked", "n", str(n));
+                }
+            } else if (compare) {
+                what = tr("Compare with this one");
+            }
+            toolWith(t, "enter", what, false, n == 0 && p.rows.length == 0, "primary", "⏎", "", "");
+            var all = p.rows.length > 0;
+            for (r in p.rows) {
+                if (!r.ticked) { all = false; }
+            }
+            if (all) {
+                tool(t, "a", tr("Untick all shown"), false, p.rows.length == 0);
+            } else {
+                tool(t, "a", tr("Tick all shown"), false, p.rows.length == 0);
+            }
+            tool(t, "r", tr("List again"), false, false);
+        }
+        return t;
+    }
+    if (screen == "unbound") {
+        piece(t, "note", tr("Starting an Electron app again on unbound-electron, beside itself"), false);
+        piece(t, "gap", "", true);
+        // (This window only reads the machine: the button is there, said off, as v3's is while the bundle is read.)
+        toolWith(t, "enter", tr("Start on unbound-electron"), false, true, "primary", "⏎", "", "");
+        return t;
+    }
     if (screen == "compare") {
         tool(t, "r", tr("Sample both"), false, false);
     } else {
@@ -409,9 +541,22 @@ export fun windowsOf(t: Tree): List<FrameWindow> {
 /// What a view's screen is made of (shapeOf).
 fun shapeFrom(v: View): String {
     if (v.screen == "report" || v.screen == "tracy") { return v.screen + " " + str(reportMade); }
+    if (v.screen == "split") {
+        const found = v.split;
+        if (found == null) { return "split"; }
+        const sp: SplitView = found;
+        var shapes = "split";
+        for (side in sp.sides) { shapes = shapes + "|" + treeShape(side.tree); }
+        return shapes;
+    }
     const one = treeOf(v);
     if (v.screen != "tree" || one == null) { return v.screen; }
     const t: Tree = one;
+    return treeShape(t);
+}
+
+/// What a tree's screen is made of: which of its cards are there.
+fun treeShape(t: Tree): String {
     if (t.loading ?? false) { return "tree loading"; }
     const memory = (t.measure ?? "") == "memory";
     var short = false;
@@ -567,7 +712,72 @@ export fun showView(paneId: Int, v: View, one: Tree?) {
     if (r != null) { putReport(paneId, r); }
     const capture = v.tracy;
     if (capture != null) { putTracy(paneId, capture); }
+    const picked = v.pick;
+    if (picked != null) { putPick(pane, picked); }
+    const process = v.process;
+    if (process != null) { putProcess(pane, process); }
+    const heaps = v.heaps;
+    if (heaps != null) { putHeaps(pane, heaps); }
+    const frames = v.frames;
+    if (frames != null) { putFrames(pane, frames); }
+    const compared = v.compare;
+    if (compared != null) { putCompare(pane, compared); }
+    const split = v.split;
+    if (split != null) { putSplit(paneId, split); }
+    const unbound = v.unbound;
+    if (unbound != null) { putUnbound(pane, unbound); }
     putShape(pane, shapeFrom(v));
+}
+
+fun putPick(pane: String, v: PickView) {
+    if (picks().containsKey(pane) && str(picks()[pane]) == str(v)) { return; }
+    picks()[pane] = v;
+    touchPicks();
+}
+
+fun putProcess(pane: String, v: ProcessView) {
+    if (processes().containsKey(pane) && str(processes()[pane]) == str(v)) { return; }
+    processes()[pane] = v;
+    touchProcesses();
+}
+
+fun putHeaps(pane: String, v: HeapsView) {
+    if (heapsViews().containsKey(pane) && str(heapsViews()[pane]) == str(v)) { return; }
+    heapsViews()[pane] = v;
+    touchHeapsViews();
+}
+
+fun putFrames(pane: String, v: FramesView) {
+    if (framesViews().containsKey(pane) && str(framesViews()[pane]) == str(v)) { return; }
+    framesViews()[pane] = v;
+    touchFramesViews();
+}
+
+fun putCompare(pane: String, v: CompareView) {
+    if (compares().containsKey(pane) && str(compares()[pane]) == str(v)) { return; }
+    compares()[pane] = v;
+    touchCompares();
+}
+
+fun putUnbound(pane: String, v: UnboundView) {
+    if (unbounds().containsKey(pane) && str(unbounds()[pane]) == str(v)) { return; }
+    unbounds()[pane] = v;
+    touchUnbounds();
+}
+
+/// A split: each side's tree and rows kept as a pane's of their own (sideId), and what is left of it (which side is in
+/// focus, each one's colour) under the pane's number, its trees emptied.
+fun putSplit(paneId: Int, v: SplitView) {
+    var kept: List<SplitSide> = [];
+    for (side in v.sides) {
+        putTree(at(sideId(paneId, side.slot)), side.tree);
+        kept.add(side with { tree: loadingTree("") });
+    }
+    const pane = at(paneId);
+    const meta = SplitView(focus: v.focus, sides: kept);
+    if (splits().containsKey(pane) && str(splits()[pane]) == str(meta)) { return; }
+    splits()[pane] = meta;
+    touchSplits();
 }
 
 // ---- The panes laid out (v3's layout and placeNode): v1's gaps around the panes and between them; their places as
@@ -802,6 +1012,24 @@ export fun layout() {
         const root: TileNode = tree;
         placeNode(root, "", 0.0, 0.0, 1.0, 1.0, w, h, out, guts);
     }
+    // (A split's two sides are laid out as panes of their own: side by side in a wide pane, one above the other in a
+    // narrow one, each its size classes.)
+    for (p in tiles.panes) {
+        if (screenOf(p) == "split" && out.containsKey(at(p))) {
+            const whole = out[at(p)];
+            var sideW = Float(whole.w);
+            var sideH = Float(whole.h) / 2.0;
+            if (whole.w >= 760) {
+                sideW = Float(whole.w - 12) / 2.0;
+                sideH = Float(whole.h);
+            }
+            const slots: List<String> = ["a", "b"];
+            for (slot in slots) {
+                out[at(sideId(p, slot))] = Place(left: "0px", top: "0px", width: "100%", height: "100%", narrow: sideW < 820.0,
+                    compact: sideW < 600.0, tiny: sideW < 400.0, short: sideH < 440.0, x: 0, y: 0, w: near(sideW), h: near(sideH));
+            }
+        }
+    }
     const before = places();
     for (p in leaving()) {
         // (A pane fading out where it was.)
@@ -876,6 +1104,18 @@ fun post(channel: String, payload: String) {
 /// An input to a pane's model: a JSON value (a key's name as a JSON string, or an object).
 export fun sendTo(pane: Int, input: String) {
     if (pane == 0) { return; }
+    if (pane >= 1000000) {
+        // (A split's side: a line clicked is that side's, a measure the split's.)
+        const real = (pane - 1000000) / 2;
+        var slot = "a";
+        if ((pane - 1000000) % 2 == 1) { slot = "b"; }
+        if (input.startsWith("{\"type\":\"toggle\",")) {
+            post("input", "{\"pane\":" + str(real) + ",\"input\":{\"type\":\"toggle\",\"slot\":\"" + slot + "\"," + input.substring(17, input.length - 17) + "}");
+        } else if (input.startsWith("{\"type\":\"measure\"")) {
+            post("input", "{\"pane\":" + str(real) + ",\"input\":" + input + "}");
+        }
+        return;
+    }
     post("input", "{\"pane\":" + str(pane) + ",\"input\":" + input + "}");
 }
 

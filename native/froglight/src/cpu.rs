@@ -1663,7 +1663,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
     if !grants.is_empty() {
         eprintln!("froglight: the page is granted {}", grants.names().join(", "));
     }
-    let mut granted = crate::capabilities(&grants, args.net.as_deref());
+    let mut granted = crate::with_net_local(crate::capabilities(&grants, args.net.as_deref()), &args.net_local);
     granted.push_str(&js::storage_line(None, capture.is_some()));
     js::set_capabilities(granted);
     let has_scripts =

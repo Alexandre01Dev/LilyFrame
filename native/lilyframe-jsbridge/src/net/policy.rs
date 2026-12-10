@@ -7,15 +7,60 @@ use std::net::ToSocketAddrs;
 
 use super::url::{bad_port, is_local_ip, Host, Url};
 use crate::caps::{pattern_matches, Capabilities};
+use crate::json::Json;
 
 /// An override's word on the network (`Capabilities::restrict`): a second policy that must allow too.
 #[derive(Clone, Debug)]
 struct Narrow {
     allow: Option<Vec<String>>,
     local_network: Option<bool>,
+    loopback_ports: Option<Vec<u16>>,
+}
+
+/// `loopbackPorts`: a port (`8770`), several in a string (`"8770,8771"`, as a manifest line's `loopbackPorts=8770,8771`
+/// reads), or an array of either. None when absent; a word that is not a port is left out.
+fn ports_of(value: Option<&Json>) -> Option<Vec<u16>> {
+    let value = value?;
+    let mut out = Vec::new();
+    let mut add = |v: &Json| match v {
+        Json::Num(n) if n.fract() == 0.0 && (1.0..=65535.0).contains(n) => out.push(*n as u16),
+        Json::Str(s) => out.extend(s.split([',', ' ']).filter_map(|p| p.trim().parse::<u16>().ok()).filter(|&p| p > 0)),
+        _ => {}
+    };
+    match value {
+        Json::Arr(items) => items.iter().for_each(&mut add),
+        v => add(v),
+    }
+    Some(out)
+}
+
+/// The loopback addresses: 127.0.0.0/8 and ::1 (and ::ffff:127.x.y.z, the same written as IPv6).
+pub fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(a) => a.is_loopback(),
+        std::net::IpAddr::V6(a) => a.is_loopback() || a.to_ipv4_mapped().is_some_and(|v| v.is_loopback()),
+    }
+}
+
+/// A URL whose host is the loopback as written: a loopback literal, or `localhost` (whose addresses are then checked,
+/// `check_resolved`, and the one connected to, `check_connected`).
+fn loopback_host(url: &Url) -> bool {
+    match &url.host {
+        Host::Domain(d) => d == "localhost",
+        h => h.ip().is_some_and(is_loopback_ip),
+    }
 }
 
 impl Narrow {
+    /// Whether it lets the loopback grant reach this URL: its own `loopbackPorts` holds the port, or (without one) it
+    /// allows the origin and the local network as it would otherwise.
+    fn loopback_allowed(&self, url: &Url) -> bool {
+        match &self.loopback_ports {
+            Some(ports) => ports.contains(&url.port),
+            None => self.allow.as_ref().is_none_or(|a| a.iter().any(|p| pattern_matches(p, &url.scheme, &url.host.text(), url.port))) && self.local_allowed(url),
+        }
+    }
+
     /// Whether it lets the local network be reached for this URL: it names the origin, or says localNetwork; with
     /// neither an allow list nor a word on the local network, it leaves the host's decision alone.
     fn local_allowed(&self, url: &Url) -> bool {
@@ -53,6 +98,10 @@ pub struct Policy {
     pub max_buffered_bytes: usize,
     /// `localNetwork: true`: the user's machine and local network for every allowed origin, not only those named.
     pub local_network: bool,
+    /// `loopbackPorts`: this machine's loopback (127.0.0.1, ::1, `localhost` when it resolves and connects to the
+    /// loopback only) on these ports, whatever the allow list; no other address of the machine or the local network,
+    /// no other port (FrogLight's `--net-local <port>[,<port>…]`).
+    pub loopback_ports: Vec<u16>,
 }
 
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u32 = 30_000;
@@ -84,6 +133,7 @@ impl Policy {
             .map(|o| Narrow {
                 allow: o.get("allow").map(|a| a.array().iter().filter_map(|p| p.str().map(str::to_owned)).collect()),
                 local_network: o.get("localNetwork").and_then(|v| v.bool()),
+                loopback_ports: ports_of(o.get("loopbackPorts")),
             })
             .collect();
         Some(Policy {
@@ -96,7 +146,37 @@ impl Policy {
             max_requests: n("maxRequests", DEFAULT_MAX_REQUESTS as f64, 1024.0) as usize,
             max_buffered_bytes: n("maxBufferedBytes", DEFAULT_MAX_BUFFERED_BYTES as f64, (1u64 << 30) as f64) as usize,
             local_network: caps.get("net").and_then(|v| v.get("localNetwork")).and_then(|v| v.bool()) == Some(true),
+            loopback_ports: ports_of(caps.get("net").and_then(|v| v.get("loopbackPorts"))).unwrap_or_default(),
         })
+    }
+
+    /// Whether the loopback grant (`loopbackPorts`) reaches this URL: an http or ws address of the loopback as written
+    /// (`loopback_host`), on a port granted, which every override allows too. Its name's addresses and the address
+    /// connected to are checked apart (`check_resolved`, `check_connected`).
+    fn loopback_granted(&self, url: &Url) -> bool {
+        matches!(url.scheme.as_str(), "http" | "https" | "ws" | "wss")
+            && loopback_host(url)
+            && self.loopback_ports.contains(&url.port)
+            && self.narrow.iter().all(|n| n.loopback_allowed(url))
+    }
+
+    /// Whether a URL is reached through the loopback grant and nothing else: what it resolves to and connects to must
+    /// then be the loopback.
+    fn loopback_only(&self, url: &Url) -> bool {
+        self.loopback_granted(url) && self.check_origin(url).is_err()
+    }
+
+    /// The loopback's ports granted, for a refusal that names how to grant one.
+    fn loopback_hint(&self, url: &Url) -> String {
+        if !loopback_host(url) {
+            return String::new();
+        }
+        let ports: Vec<String> = self.loopback_ports.iter().map(u16::to_string).collect();
+        format!(
+            " (the loopback's ports granted: {}; FrogLight's --net-local {} grants this one)",
+            if ports.is_empty() { "none".to_string() } else { ports.join(", ") },
+            url.port
+        )
     }
 
     /// Whether the host's allow list names this very host (no wildcard): the explicit grant the local network needs.
@@ -115,6 +195,16 @@ impl Policy {
         if secure_page && !url.secure() {
             return Err(format!("NetworkError: {origin}: mixed content, an https page may not reach http or ws"));
         }
+        // The loopback on a port granted (`loopbackPorts`), whatever the allow list.
+        if self.loopback_granted(url) {
+            return Ok(());
+        }
+        self.check_origin(url).map_err(|e| format!("{e}{}", self.loopback_hint(url)))
+    }
+
+    /// `check`'s allow list and local network, the loopback grant apart.
+    fn check_origin(&self, url: &Url) -> Result<(), String> {
+        let origin = url.origin();
         if self.caps.get("net").and_then(|v| v.get("allow")).is_none_or(|a| a.array().is_empty()) {
             // (Audit M3: an allow list left out, or empty, grants no origin; "*" is written out.)
             return Err(format!("NotAllowedError: {origin}: the 'net' capability lists no origin (write \"*\" for every one)"));
@@ -149,7 +239,10 @@ impl Policy {
     /// (`check_connected`), before the page sees anything.
     pub fn check_resolved(&self, url: &Url) -> Result<(), String> {
         let Host::Domain(name) = &url.host else { return Ok(()) };
-        if self.local_allowed(url) {
+        // `localhost` reached through the loopback grant alone: every address it resolves to must be the loopback (a
+        // hosts file or a resolver that sends it elsewhere reaches nothing).
+        let loopback_only = self.loopback_only(url);
+        if !loopback_only && self.local_allowed(url) {
             return Ok(());
         }
         #[cfg(test)]
@@ -166,6 +259,15 @@ impl Policy {
         if addresses.is_empty() {
             return Err(format!("NetworkError: {}: the name does not resolve", url.origin()));
         }
+        if loopback_only {
+            if let Some(other) = addresses.iter().find(|ip| !is_loopback_ip(**ip)) {
+                return Err(format!(
+                    "NotAllowedError: {}: its name resolves to {other}, not the loopback, which is all --net-local (the 'net' capability's loopbackPorts) reaches",
+                    url.origin()
+                ));
+            }
+            return Ok(());
+        }
         if addresses.into_iter().any(is_local_ip) {
             return Err(format!(
                 "NotAllowedError: {}: its name resolves to the user's machine or local network, which the 'net' capability reaches only for an origin it names",
@@ -178,6 +280,16 @@ impl Policy {
     /// The address a connection really reached (the system's resolution, a proxy's address), checked as a literal one
     /// would be (audit E3). Behind a proxy on the local network, a wildcard grant reaches nothing: name the origins.
     pub fn check_connected(&self, url: &Url, ip: std::net::IpAddr) -> Result<(), String> {
+        // Reached through the loopback grant alone: the loopback and nothing else (DNS rebinding, a proxy).
+        if self.loopback_only(url) {
+            if !is_loopback_ip(ip) {
+                return Err(format!(
+                    "NotAllowedError: {}: the connection reached {ip}, not the loopback, which is all --net-local (the 'net' capability's loopbackPorts) reaches",
+                    url.origin()
+                ));
+            }
+            return Ok(());
+        }
         if is_local_ip(ip) && !self.local_allowed(url) {
             return Err(format!(
                 "NotAllowedError: {}: the connection reached the user's machine or local network, which the 'net' capability reaches only for an origin it names",
@@ -307,6 +419,59 @@ mod tests {
         assert!(local.check(&u("http://192.168.1.1:8080/"), false).is_ok());
         // A name that resolves to the machine (here: localhost by its hosts file) without being named.
         assert!(policy(r#"{"net":"*"}"#).check_resolved(&Url { scheme: "http".into(), host: Host::Domain("localhost".into()), port: 80, path: "/".into() }).is_err());
+    }
+
+    /// `loopbackPorts` (FrogLight's `--net-local`): the loopback on the ports listed, nothing else of the machine or the
+    /// local network; `localhost` only while it resolves and connects to the loopback.
+    #[test]
+    fn the_loopback_grant_reaches_the_loopback_on_its_ports_only() {
+        use std::net::IpAddr;
+        let u = |s: &str| Url::parse(s).unwrap();
+        let p = policy("capability net loopbackPorts=8770,8771");
+        assert_eq!(p.loopback_ports, vec![8770, 8771]);
+        // Allowed: the loopback as written, on a port listed.
+        for ok in ["http://127.0.0.1:8770/message", "http://[::1]:8770/", "ws://127.0.0.1:8771/", "http://localhost:8770/"] {
+            assert!(p.check(&u(ok), false).is_ok(), "{ok}");
+        }
+        // Another port, refused, the refusal naming the option that grants it.
+        let e = p.check(&u("http://127.0.0.1:8772/"), false).unwrap_err();
+        assert!(e.contains("--net-local 8772") && e.contains("8770, 8771"), "{e}");
+        assert!(p.check(&u("http://localhost:9000/"), false).is_err());
+        // The rest of the machine and the local network, refused, on a port listed or not.
+        for refused in ["http://192.168.1.20:8770/", "http://10.0.0.1:8770/", "http://0.0.0.0:8770/", "http://printer:8770/", "http://my.localhost:8770/", "https://example.com/"] {
+            assert!(p.check(&u(refused), false).is_err(), "{refused}");
+        }
+        // The address a literal connects to: the loopback, nothing else (a proxy on the local network).
+        let lit = u("http://127.0.0.1:8770/");
+        assert!(p.check_connected(&lit, IpAddr::from([127, 0, 0, 1])).is_ok());
+        assert!(p.check_connected(&lit, IpAddr::from([192, 168, 1, 20])).is_err());
+        assert!(p.check_connected(&lit, IpAddr::from([93, 184, 216, 34])).is_err());
+        // `localhost` resolving to the loopback: allowed on a port listed only (the other port is refused by `check`).
+        super::super::test_hooks::set("localhost", vec![IpAddr::from([127, 0, 0, 1]), "::1".parse().unwrap()], None);
+        let local = u("http://localhost:8770/");
+        assert!(p.check_resolved(&local).is_ok());
+        assert!(p.check_connected(&local, "::1".parse().unwrap()).is_ok());
+        assert!(p.check_connected(&local, IpAddr::from([192, 168, 1, 20])).is_err(), "rebound at connect time");
+        assert!(p.check(&u("http://localhost:8773/"), false).is_err());
+        // A name of the loopback grant that resolves elsewhere: refused, even on a port listed.
+        super::super::test_hooks::set("localhost", vec![IpAddr::from([192, 168, 1, 20])], None);
+        let e = p.check_resolved(&local).unwrap_err();
+        assert!(e.contains("192.168.1.20") && e.contains("--net-local"), "{e}");
+        super::super::test_hooks::set("localhost", vec![IpAddr::from([127, 0, 0, 1]), IpAddr::from([93, 184, 216, 34])], None);
+        assert!(p.check_resolved(&local).is_err(), "one address that is not the loopback is enough to refuse");
+        super::super::test_hooks::set("localhost", vec![IpAddr::from([127, 0, 0, 1])], None);
+        // With other origins granted: both hold, and the loopback grant opens nothing else of the machine.
+        let both = policy("capability net https://api.test loopbackPorts=8770");
+        assert!(both.check(&u("https://api.test/"), false).is_ok());
+        assert!(both.check(&u("http://127.0.0.1:8770/"), false).is_ok());
+        assert!(both.check(&u("http://127.0.0.1:8000/"), false).is_err());
+        // Without the grant (or with an override that does not list the port), the loopback stays refused.
+        assert!(policy("capability net *").check(&u("http://127.0.0.1:8770/"), false).is_err());
+        let mut narrowed = Capabilities::parse("capability net loopbackPorts=8770,8771").unwrap();
+        narrowed.restrict(&Capabilities::parse("capability net loopbackPorts=8771").unwrap());
+        let n = Policy::of(&narrowed).unwrap();
+        assert!(n.check(&u("http://127.0.0.1:8770/"), false).is_err());
+        assert!(n.check(&u("http://127.0.0.1:8771/"), false).is_ok());
     }
 
     #[test]
