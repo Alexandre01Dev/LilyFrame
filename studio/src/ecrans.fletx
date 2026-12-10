@@ -160,6 +160,10 @@ fun derivees(): List<String> {
         "primary-shadow", "inset 0 1px 0 rgb(255 255 255 / .35), 0 8px 24px -10px var(--acc)",
         "glass-blur", "blur(18px) saturate(1.2)",
         "dot-grid", "radial-gradient(var(--dot) 1px, transparent 1px) 0 0 / 22px 22px",
+        // Les fonds des vignettes de la Bibliothèque : points, quadrillage, hachures.
+        "fx-dots", "radial-gradient(color-mix(in srgb, var(--text) 45%, transparent) 1.2px, transparent 1.4px) 0 0 / 11px 11px",
+        "fx-lines", "linear-gradient(color-mix(in srgb, var(--text) 18%, transparent) 1px, transparent 1px) 0 0 / 11px 11px",
+        "fx-hatch", "repeating-linear-gradient(45deg, color-mix(in srgb, var(--text) 14%, transparent) 0 1px, transparent 1px 9px)",
         // Les boutons vivants (Kassina) : le remplissage désactivé (texte à 10 %), le verre survolé (l'accent à 8 %
         // sur le fond plein), les ombres composées des sortes Plein et Verre, l'onde de Valider.
         "disabled", "color-mix(in srgb, var(--text) 10%, transparent)",

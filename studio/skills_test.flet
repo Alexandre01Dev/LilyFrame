@@ -15,6 +15,7 @@ fun testTheTwoSidesAndTheirFamilies() {
     want("lois", str(compte("ux", "lois", none)), "36");
     want("presets UX", str(compte("ux", "", none) - compte("ux", "lois", none)), "435");
     want("familles UX", str(famillesDe("ux").length), "17");
+    want("tous les presets", str(compte("ux", "presets", none)), "435");
     want("dernière famille UX", famillesDe("ux")[famillesDe("ux").length - 1].id, "lois");
     for (f in familles()) {
         if (compte(f.cote, f.id, none) == 0) {
