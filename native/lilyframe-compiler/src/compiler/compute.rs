@@ -760,9 +760,9 @@ impl Compilation {
         let mut below: Option<Image> = None;
         for i in (0..images.len()).rev() {
             let Some(mut layer) = self.layer_image(&images[i], c, paint) else { continue };
-            let pick = |list: &Option<Vec<String>>, fallback: &String| match list {
+            let pick = |list: &Option<Vec<String>>, fallback: &str| match list {
                 Some(l) if !l.is_empty() => l[i % l.len()].clone(),
-                _ => fallback.clone(),
+                _ => fallback.to_string(),
             };
             layer.is_background = true;
             layer.size = pick(&c.background_sizes, &c.background_size);
@@ -901,7 +901,7 @@ impl Compilation {
         if memo.0 != known {
             *memo = (known, HashMap::new());
         }
-        memo.1.entry(c.font_family.clone()).or_default().push((c.lang.clone(), c.font_weight, italic, face.clone()));
+        memo.1.entry(c.font_family.to_string()).or_default().push((c.lang.as_deref().map(str::to_string), c.font_weight, italic, face.clone()));
         face
     }
 
@@ -1033,7 +1033,7 @@ impl Compilation {
             weight: c.font_weight,
             italic: c.font_style != "normal",
             monospace,
-            locale: c.lang.clone().unwrap_or_default(),
+            locale: c.lang.as_deref().unwrap_or_default().to_string(),
         };
         let runs = fallback(&request);
         if runs.is_empty() || runs.iter().all(|r| r.family.is_none()) {
@@ -1107,7 +1107,7 @@ impl Compilation {
         }
         let mut c = Computed::inherit(parent);
         if let Some(lang) = self.dom[element].attr("lang").or_else(|| self.dom[element].attr("xml:lang")) {
-            c.lang = Some(lang.trim().to_string());
+            c.lang = Some(lang.trim().into());
         }
         self.uses_viewport = false;
         self.current_element = Some(element);
@@ -1731,7 +1731,7 @@ pub(crate) struct MatchedKey {
     declarations: Vec<KeyDeclaration>,
     pseudo: Vec<(String, KeyDeclaration)>,
     hints: Vec<Declaration>,
-    lang: Option<String>,
+    lang: Option<crate::atom::Atom>,
     globals: [u64; 3],
 }
 
@@ -1772,7 +1772,7 @@ fn key_declaration(c: &Cascaded, h: &mut Fx) -> KeyDeclaration {
 }
 
 impl MatchedKey {
-    pub(crate) fn new(declarations: &[Cascaded], pseudo: &[(String, Cascaded)], hints: &[Declaration], lang: &Option<String>, globals: [u64; 3]) -> MatchedKey {
+    pub(crate) fn new(declarations: &[Cascaded], pseudo: &[(String, Cascaded)], hints: &[Declaration], lang: &Option<crate::atom::Atom>, globals: [u64; 3]) -> MatchedKey {
         use std::hash::{Hash, Hasher};
         let mut h = Fx::default();
         let declarations: Vec<KeyDeclaration> = declarations.iter().map(|d| key_declaration(d, &mut h)).collect();

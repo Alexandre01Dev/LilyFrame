@@ -423,6 +423,11 @@ pub struct Compilation {
     pub(crate) root_overscroll_y: Overscroll,
     /// The root element's window border/radius preference (`CompiledViewport::window_border`).
     pub(crate) root_window_border: WindowBorder,
+    /// `apply_declarations`' first pass: each declaration applied to the element's values in place, not to a copy kept
+    /// only when it applies (`apply`); and whether one did not, the pass then made again from the values it started
+    /// with, each on a copy.
+    pub(crate) apply_in_place: bool,
+    pub(crate) apply_refused: bool,
     pub(crate) pass: Option<states::RestylePass>,
     pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
     pub(crate) page_state: states::PageState,
@@ -604,6 +609,8 @@ impl Compilation {
             viewport_inputs: HashMap::new(),
             root_overscroll_y: Overscroll::Auto,
             root_window_border: WindowBorder::default(),
+            apply_in_place: false,
+            apply_refused: false,
             pass: None,
             state_rules: HashMap::new(),
             page_state: (None, None, None, false),

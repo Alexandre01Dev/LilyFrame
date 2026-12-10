@@ -3,6 +3,7 @@
 //! C# compiler's node tree, written as the page bundle's node records (`NODE`), so both compare byte for byte.
 
 pub mod arabic;
+pub mod atom;
 pub mod brotli;
 pub mod cascade;
 pub mod casing;

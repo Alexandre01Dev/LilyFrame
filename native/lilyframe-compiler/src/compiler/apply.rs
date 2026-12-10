@@ -78,7 +78,34 @@ impl Compilation {
         }
     }
 
+    /// The declarations applied to the element's values (`apply`), in place: each was applied to a copy of all its values
+    /// (157 of them, 50 strings), kept when it applied, some 60 copies an element of VS Code's page at each restyle,
+    /// half of the time its values took. The values it started with are kept once instead, and the pass made again
+    /// from them, each declaration on a copy as before, when one of them did not apply (its values may be half set).
     pub(crate) fn apply_declarations(
+        &mut self,
+        c: &mut Computed,
+        parent: &Computed,
+        list: &[Rc<Declaration>],
+        sink: &mut HashSet<String>,
+        not_drawn: &mut HashSet<String>,
+        is_root_element: bool,
+    ) {
+        let held = (self.apply_in_place, self.apply_refused);
+        let before = c.clone();
+        (self.apply_in_place, self.apply_refused) = (true, false);
+        self.apply_declarations_pass(c, parent, list, sink, not_drawn, is_root_element);
+        let refused = self.apply_refused;
+        (self.apply_in_place, self.apply_refused) = (false, false);
+        // (What the first pass said of the declarations, the second says again: sets.)
+        if refused {
+            *c = before;
+            self.apply_declarations_pass(c, parent, list, sink, not_drawn, is_root_element);
+        }
+        (self.apply_in_place, self.apply_refused) = held;
+    }
+
+    fn apply_declarations_pass(
         &mut self,
         c: &mut Computed,
         parent: &Computed,
@@ -390,6 +417,16 @@ impl Compilation {
         let math = resolve_math(&resolved);
         // (Only what a math function gave: a negative length written as such is no valid declaration.)
         let resolved = if math != resolved { crate::validity::clamp_resolved_math(&property, &math).unwrap_or(math) } else { math };
+        if self.apply_in_place {
+            if self.apply_one(c, parent, &property, &resolved) {
+                if property == "font-size" {
+                    font_size_kind(c, &value);
+                }
+            } else {
+                self.apply_refused = true;
+            }
+            return;
+        }
         let mut attempt = c.clone();
         if self.apply_one(&mut attempt, parent, &property, &resolved) {
             if property == "font-size" {
@@ -607,7 +644,7 @@ impl Compilation {
                     "block math" => "block-math",
                     v => v,
                 }
-                .to_string();
+                .into();
                 true
             }
             "position" => {
@@ -615,7 +652,7 @@ impl Compilation {
                 if !matches!(value, "static" | "relative" | "absolute" | "fixed" | "sticky") {
                     return false;
                 }
-                c.position = value.to_string();
+                c.position = value.into();
                 c.is_fixed = value == "fixed";
                 true
             }
@@ -873,20 +910,20 @@ impl Compilation {
                 if parts.is_empty() || parts.len() > 2 || parts.iter().any(|p| !is_overflow(p)) {
                     return false;
                 }
-                c.overflow_x = parts[0].to_string();
-                c.overflow_y = parts[parts.len() - 1].to_string();
+                c.overflow_x = parts[0].into();
+                c.overflow_y = parts[parts.len() - 1].into();
                 true
             }
             "overflow-x" => {
-                c.overflow_x = value.to_string();
+                c.overflow_x = value.into();
                 is_overflow(value)
             }
             "overflow-y" => {
-                c.overflow_y = value.to_string();
+                c.overflow_y = value.into();
                 is_overflow(value)
             }
             "scrollbar-width" => {
-                c.scrollbar_keyword = value.to_string();
+                c.scrollbar_keyword = value.into();
                 matches!(value, "auto" | "none" | "thin")
             }
             // font-size: math (MathML Core §4.5): the parent's scaled by the change of math-depth.
@@ -927,7 +964,7 @@ impl Compilation {
                 false
             }
             "font-family" => {
-                c.font_family = value.to_string();
+                c.font_family = value.into();
                 true
             }
             "font-weight" => {
@@ -963,7 +1000,7 @@ impl Compilation {
                 c.font_weight > 0
             }
             "font-style" => {
-                c.font_style = value.to_string();
+                c.font_style = value.into();
                 value == "normal" || value == "italic" || value.starts_with("oblique")
             }
             "font-stretch" => text(c, property, value, &["normal", "100%"]),
@@ -979,16 +1016,16 @@ impl Compilation {
                 // direction (Chromium's ComputedStyle::MatchParent).
                 if value == "-webkit-match-parent" {
                     c.text_align = match parent.text_align.as_str() {
-                        "start" => if parent.direction == "rtl" { "right" } else { "left" }.to_string(),
-                        "end" => if parent.direction == "rtl" { "left" } else { "right" }.to_string(),
-                        inherited => inherited.to_string(),
+                        "start" => if parent.direction == "rtl" { "right" } else { "left" }.into(),
+                        "end" => if parent.direction == "rtl" { "left" } else { "right" }.into(),
+                        _ => parent.text_align.clone(),
                     };
                     return true;
                 }
                 if value.starts_with("-webkit-") {
                     return false;
                 }
-                c.text_align = value.to_string();
+                c.text_align = value.into();
                 true
             }
             "direction" => {
@@ -996,19 +1033,19 @@ impl Compilation {
                 if !matches!(value, "ltr" | "rtl") {
                     return false;
                 }
-                c.direction = value.to_string();
+                c.direction = value.into();
                 true
             }
             "writing-mode" => {
                 // Laid out by the core (document ABI 25); the SVG 1.1 names as Chromium reads them.
-                c.writing_mode = value.to_string();
+                c.writing_mode = value.into();
                 matches!(
                     value,
                     "horizontal-tb" | "lr" | "lr-tb" | "rl" | "rl-tb" | "vertical-rl" | "tb-rl" | "tb" | "vertical-lr" | "sideways-rl" | "sideways-lr"
                 )
             }
             "white-space" => {
-                c.white_space = value.to_string();
+                c.white_space = value.into();
                 true
             }
             "grid-template-columns" | "grid-template-rows" => {

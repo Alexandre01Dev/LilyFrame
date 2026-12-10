@@ -874,6 +874,7 @@ style bpMark {
     transition: background 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
     @reduced-motion { transition: none }
     variant sel { background: var(err) }
+    variant off { background: transparent; border-color: var(muted) }
 }
 
 style col {
@@ -1237,4 +1238,33 @@ style dockBody {
     display: flex
     direction: column
     gap: 10px
+}
+
+// Un point d'arrêt que le débogueur refuse (condition invalide) ou ne sait plus évaluer pendant l'exécution.
+style bpWarn {
+    display: flex
+    align: flex-start
+    gap: 8px
+    margin-top: 6px
+    font-size: 12.5px
+    line-height: 1.45
+    animation: exPop 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style bpPill {
+    flex: none
+    padding: 2px 8px
+    radius: 999px
+    background: var(warn-s)
+    color: var(warn)
+    font-weight: 600
+    white-space: nowrap
+}
+
+style bpWhy {
+    color: var(text)
+    font-family: var(font-mono)
+    font-size: 12px
+    word-break: break-word
 }

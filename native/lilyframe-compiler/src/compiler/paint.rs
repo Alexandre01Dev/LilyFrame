@@ -122,9 +122,9 @@ impl Compilation {
                 (c.background_origins, c.background_clips) = (Some(origins), Some(clips));
                 let top = layers.iter().find(|l| l.contains("url(")).unwrap_or(&layers[0]).clone();
                 let (position, size, repeat) = layer(&top);
-                c.background_repeat = repeat;
-                c.background_position = self.units(&position, c);
-                c.background_size = self.units(&size, c);
+                c.background_repeat = repeat.into();
+                c.background_position = self.units(&position, c).into();
+                c.background_size = self.units(&size, c).into();
                 let cased_layers = split_top_level(cased, ',');
                 let (mut images, mut sizes, mut positions, mut repeats) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 for l in 0..layers.len().min(cased_layers.len()) {
@@ -178,7 +178,7 @@ impl Compilation {
                 c.appearance = if wide {
                     if inherit { parent.appearance.clone() } else { "none".into() }
                 } else {
-                    value.to_string()
+                    value.into()
                 };
             }
             "caret-color" => {
@@ -198,7 +198,7 @@ impl Compilation {
                 for token in &list {
                     let t = token.as_str();
                     if OUTLINE_STYLE_WORDS.contains(&t) {
-                        c.outline_style = t.to_string();
+                        c.outline_style = t.into();
                     } else if matches!(t, "thin" | "medium" | "thick") {
                         c.outline_width = match t {
                             "thin" => 1.0,
@@ -313,7 +313,7 @@ impl Compilation {
                     if inherit { parent.background_size.clone() } else { "auto".into() }
                 } else {
                     let first = split_top_level(value, ',').remove(0);
-                    self.units(&first, c)
+                    self.units(&first, c).into()
                 };
                 c.background_sizes = if wide {
                     if inherit { parent.background_sizes.clone() } else { None }
@@ -326,7 +326,7 @@ impl Compilation {
                     if inherit { parent.background_position.clone() } else { "0% 0%".into() }
                 } else {
                     let first = split_top_level(value, ',').remove(0);
-                    self.units(&first, c)
+                    self.units(&first, c).into()
                 };
                 c.background_positions = if wide {
                     if inherit { parent.background_positions.clone() } else { None }
@@ -338,7 +338,7 @@ impl Compilation {
                 c.background_repeat = if wide {
                     if inherit { parent.background_repeat.clone() } else { "repeat".into() }
                 } else {
-                    split_top_level(value, ',').remove(0)
+                    split_top_level(value, ',').remove(0).into()
                 };
                 c.background_repeats = if wide {
                     if inherit { parent.background_repeats.clone() } else { None }
@@ -656,7 +656,7 @@ impl Compilation {
                         ty = Some(if token.starts_with(['"', '\'']) { token } else { t });
                     }
                 }
-                c.list_style_type = ty.unwrap_or_else(|| "disc".into());
+                c.list_style_type = ty.map(crate::atom::Atom::from).unwrap_or_else(|| "disc".into());
                 if property == "list-style" {
                     c.list_inside = inside.unwrap_or(false);
                     if !image {
@@ -1379,7 +1379,7 @@ impl Compilation {
     /// The border styles of a border shorthand or of `border-style` and its sides.
     pub(crate) fn border_styles(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str) {
         let styles: [String; 4] = if value == "inherit" {
-            [parent.border_style_top.clone(), parent.border_style_right.clone(), parent.border_style_bottom.clone(), parent.border_style_left.clone()]
+            [parent.border_style_top.to_string(), parent.border_style_right.to_string(), parent.border_style_bottom.to_string(), parent.border_style_left.to_string()]
         } else if WIDE_KEYWORDS.contains(&value) {
             ["none".into(), "none".into(), "none".into(), "none".into()]
         } else {
@@ -1408,16 +1408,16 @@ impl Compilation {
         let all = property == "border" || property == "border-style";
         let [top, right, bottom, left] = styles;
         if all || property.starts_with("border-top") {
-            c.border_style_top = top;
+            c.border_style_top = top.into();
         }
         if all || property.starts_with("border-right") {
-            c.border_style_right = right;
+            c.border_style_right = right.into();
         }
         if all || property.starts_with("border-bottom") {
-            c.border_style_bottom = bottom;
+            c.border_style_bottom = bottom.into();
         }
         if all || property.starts_with("border-left") {
-            c.border_style_left = left;
+            c.border_style_left = left.into();
         }
     }
 

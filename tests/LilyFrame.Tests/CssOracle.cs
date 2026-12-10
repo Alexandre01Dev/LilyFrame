@@ -207,8 +207,8 @@ internal static class CssOracle
             ["font-family"] = string.Join("|", style.Text.FontFamily),
             ["font-size"] = Px(style.Text.FontSize),
             ["font-weight"] = style.Text.FontWeight.ToString(CultureInfo.InvariantCulture),
-            ["line-height"] = style.Text.LineHeight.IsFactor
-                ? "x" + Number(style.Text.LineHeight.Value)
+            ["line-height"] = style.Text.LineHeight.IsNormal ? "normal"
+                : style.Text.LineHeight.IsFactor ? "x" + Number(style.Text.LineHeight.Value)
                 : Px(style.Text.LineHeight.Value),
             ["letter-spacing"] = Px(style.Text.LetterSpacing),
             ["text-align"] = Kebab(style.Text.Align.ToString()),
@@ -363,6 +363,7 @@ internal static class CssOracle
             LineHeight = Get("line-height") switch
             {
                 null or "inherit" => parent?.LineHeight ?? "normal",
+                "normal" => "normal",
                 { } text when double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double f) =>
                     "x" + Number(f),
                 { } text when text.EndsWith('%') => Px(FontSize * Num(text[..^1]) / 100),

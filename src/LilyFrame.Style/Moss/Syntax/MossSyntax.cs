@@ -172,6 +172,13 @@ public sealed record TokensNode(BlockNode Body, TextSpan Span) : ItemNode(Span)
 /// <summary><c>page { button { … } * { … } }</c>: rules for elements by their tag, for the whole page.</summary>
 public sealed record PageNode(BlockNode Body, TextSpan Span) : ItemNode(Span);
 
+/// <summary>
+/// <c>page scoped</c> (or <c>page global</c>, the default): where the page base (<see cref="Page.PageBaseStylesheet"/>)
+/// applies. Scoped, it resets only what sits inside an element marked <c>data-lf-root</c>, for a component embedded
+/// in a page that is not LilyFrame's own.
+/// </summary>
+public sealed record PageResetNode(string Mode, TextSpan ModeSpan, TextSpan Span) : ItemNode(Span);
+
 /// <summary><c>breakpoints { compact: 0px … }</c>.</summary>
 public sealed record BreakpointsNode(BlockNode Body, TextSpan Span) : ItemNode(Span);
 

@@ -23,8 +23,12 @@ public interface ITextMeasurer
     LayoutSize Measure(string text, TextStyle style, MeasureRequest request);
 }
 
+/// <summary>How a text is set for <see cref="ITextMeasurer"/>.</summary>
+/// <param name="LineHeight">A multiple of the font size; 0 and unused when <paramref name="NormalLineHeight"/>.</param>
+/// <param name="NormalLineHeight">CSS <c>line-height: normal</c>: the font's own line spacing, from its metrics (Chromium
+/// on Windows: ascent, descent and line gap at the size, each rounded, summed).</param>
 public sealed record TextStyle(string FontFamily, double FontSize = 16, double LineHeight = 1.2,
-    int FontWeight = 400, double LetterSpacing = 0);
+    int FontWeight = 400, double LetterSpacing = 0, bool NormalLineHeight = false);
 
 /// <summary>Adapts the host's text shaper to intrinsic content measurement. No font or native dependency is bundled.</summary>
 public sealed class TextContent(string text, TextStyle style, ITextMeasurer measurer) : IContentMeasurer

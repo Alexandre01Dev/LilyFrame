@@ -142,20 +142,48 @@ public enum NativeCursor
     Help,
 }
 
+/// <summary>What a <see cref="NativeLineHeight"/> is.</summary>
+public enum NativeLineHeightKind
+{
+    /// <summary>An absolute size in points (a length or percentage, inherited as that size).</summary>
+    Points,
+    /// <summary>A factor of the font size (a unitless MOSS value, inherited as a factor).</summary>
+    Factor,
+    /// <summary><c>normal</c>: the font's own line spacing, which only its metrics resolve (inherited as
+    /// <c>normal</c>). Chromium on Windows: the ascent, descent and line gap at the size, each rounded, summed.</summary>
+    Normal,
+}
+
 /// <summary>
-/// A computed line height: a factor of the font size (unitless MOSS value, inherited as a factor) or an absolute
-/// size in points (a length or percentage, inherited as that size), exactly as CSS computes it.
+/// A computed line height: a factor of the font size, an absolute size in points or <c>normal</c>, exactly as CSS
+/// computes it.
 /// </summary>
-public readonly record struct NativeLineHeight(bool IsFactor, double Value)
+public readonly record struct NativeLineHeight(NativeLineHeightKind Kind, double Value)
 {
     /// <summary>A factor of the font size.</summary>
-    public static NativeLineHeight Factor(double factor) => new NativeLineHeight(true, factor);
+    public static NativeLineHeight Factor(double factor) => new NativeLineHeight(NativeLineHeightKind.Factor, factor);
 
     /// <summary>An absolute line height in points.</summary>
-    public static NativeLineHeight Points(double points) => new NativeLineHeight(false, points);
+    public static NativeLineHeight Points(double points) => new NativeLineHeight(NativeLineHeightKind.Points, points);
 
-    /// <summary>The line height in points for a font size.</summary>
-    public double ToPoints(double fontSize) => IsFactor ? Value * fontSize : Value;
+    /// <summary><c>normal</c>: resolved from the font's metrics by whoever lays the text out.</summary>
+    public static NativeLineHeight Normal { get; } = new NativeLineHeight(NativeLineHeightKind.Normal, 0);
+
+    /// <summary>Whether this is a factor of the font size.</summary>
+    public bool IsFactor => Kind == NativeLineHeightKind.Factor;
+
+    /// <summary>Whether this is <c>normal</c>.</summary>
+    public bool IsNormal => Kind == NativeLineHeightKind.Normal;
+
+    /// <summary>The line height in points for a font size; <c>normal</c> has none without the font's metrics.</summary>
+    /// <exception cref="InvalidOperationException">The line height is <c>normal</c>.</exception>
+    public double ToPoints(double fontSize) => Kind switch
+    {
+        NativeLineHeightKind.Factor => Value * fontSize,
+        NativeLineHeightKind.Points => Value,
+        _ => throw new InvalidOperationException(
+            "A `normal` line height depends on the font's metrics: check IsNormal first."),
+    };
 }
 
 /// <summary>A gradient colour stop at a fraction of the gradient line (0 start, 1 end; may be outside).</summary>
@@ -218,17 +246,19 @@ public sealed record NativeTextStyle(
     bool Ellipsis,
     bool Underline)
 {
-    /// <summary>The line height in points.</summary>
+    /// <summary>The line height in points; a <c>normal</c> one has none (<see cref="NativeLineHeight.ToPoints"/>).</summary>
     public double LineHeightPoints => LineHeight.ToPoints(FontSize);
 
     /// <summary>The text style <see cref="LilyFrame.Layout"/>'s <see cref="ITextMeasurer"/> receives; the family is
-    /// the CSS list text and the line height a factor of the font size.</summary>
+    /// the CSS list text and the line height a factor of the font size, or <see cref="TextStyle.NormalLineHeight"/>.
+    /// </summary>
     public TextStyle ToTextStyle() => new TextStyle(
         string.Join(", ", FontFamily),
         FontSize,
-        FontSize > 0 ? LineHeightPoints / FontSize : 0,
+        LineHeight.IsNormal || FontSize <= 0 ? 0 : LineHeightPoints / FontSize,
         FontWeight,
-        LetterSpacing);
+        LetterSpacing,
+        NormalLineHeight: LineHeight.IsNormal);
 }
 
 /// <summary>

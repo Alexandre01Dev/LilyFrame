@@ -306,6 +306,22 @@ public sealed class MossParser
                     return new PageNode(body, token.Span.Union(body.Span));
                 }
 
+                case "page" when PeekSignificant(1).Kind == MossTokenKind.Identifier:
+                {
+                    Advance();
+                    MossToken mode = Advance();
+                    if (mode.Text is not ("scoped" or "global"))
+                    {
+                        _diagnostics.Report(MossDiagnostics.UnexpectedTopLevel, mode.Span,
+                            $"unknown page reset `{mode.Text}`",
+                            "write `page scoped` (the page base applies inside [data-lf-root] only) or `page global`");
+                    }
+                    TextSpan span = token.Span.Union(mode.Span);
+                    if (Kind == MossTokenKind.Semicolon)
+                        span = span.Union(Advance().Span);
+                    return new PageResetNode(mode.Text, mode.Span, span);
+                }
+
                 case "breakpoints":
                 {
                     Advance();
