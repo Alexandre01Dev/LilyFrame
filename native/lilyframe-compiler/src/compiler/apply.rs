@@ -322,6 +322,42 @@ impl Compilation {
         if property == "display" && (value == "-webkit-flex" || value == "-webkit-inline-flex") {
             value = value[8..].to_string();
         }
+        // Anchor positioning: kept as the element's spec; an inset or size read from an anchor compiles its fallback.
+        let anchored = if matches!(property.as_str(), "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try")
+            || (value.contains("anchor") && crate::anchor::anchored_property(&property).is_some())
+        {
+            crate::anchor::declaration(&property, &value)
+        } else {
+            None
+        };
+        match anchored {
+            Some(crate::anchor::Anchored::Names(names)) => {
+                Rc::make_mut(c.anchor.get_or_insert_default()).names = names;
+                return;
+            }
+            Some(crate::anchor::Anchored::Target(target)) => {
+                Rc::make_mut(c.anchor.get_or_insert_default()).target = target;
+                return;
+            }
+            Some(crate::anchor::Anchored::Fallbacks(flips)) => {
+                Rc::make_mut(c.anchor.get_or_insert_default()).fallbacks = flips;
+                return;
+            }
+            Some(crate::anchor::Anchored::Rule(rule, fallback)) => {
+                let spec = Rc::make_mut(c.anchor.get_or_insert_default());
+                spec.rules.retain(|r| r.property != rule.property);
+                spec.rules.push(rule);
+                value = fallback;
+            }
+            None => {
+                // A later value of the property: the rule of an earlier one gone.
+                if let (Some(p), Some(spec)) = (crate::anchor::anchored_property(&property), c.anchor.as_mut())
+                    && spec.rules.iter().any(|r| r.property == p)
+                {
+                    Rc::make_mut(spec).rules.retain(|r| r.property != p);
+                }
+            }
+        }
         if !is_valid(&property, &value) {
             if substituted {
                 value = "unset".into();

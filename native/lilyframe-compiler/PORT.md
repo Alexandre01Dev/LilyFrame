@@ -120,6 +120,18 @@ narrower width and aligns them in the whole one: balance, the narrowest width ke
 as Chromium); pretty, the least narrowing (a fifth of the width at most) that gives company to a last line shorter
 than a third of it. Neither beside floats.
 
+Then: anchor positioning (CSS Anchor Positioning 1), out of validity.rs's refusal for the insets and sizes:
+anchor-name, position-anchor, position-try-fallbacks (and position-try) and anchor()/anchor-size() in top, right,
+bottom, left, width and height (alone or in a calc() sum with lengths) are kept as the element's rules (`anchor.rs`,
+RECORD prop ANCHOR 61); the declaration compiles the function's fallback, else auto. The host resolves the rules once
+the page is laid out (`View::resolve_anchors`): each inset from the containing block's padding box (the nearest
+positioned ancestor's, the viewport for a fixed box), each size the anchor's, and with fallbacks the first of the given
+rules and their flips (flip-block, flip-inline) that keeps the box inside its containing block; then lays the page out
+again. The anchor a name points to is the last element in tree order by that name, outside the anchored element.
+Limits: no position-area, no anchor-center, no @position-try rules, no flip-start; margins and the other insets are
+not flipped; anchor() elsewhere (margins, inset shorthands) is still dropped; a scrolled containing block is not
+accounted for; the anchors' order and acceptability (CSS Anchor 1 §3.2) are not checked.
+
 ## Written: a state's cursor on the texts under its element, Rust only (no ABI change)
 
 A text leaf carries its element's cursor (`build.rs`), and the host asks the core for the cursor at the pointer, which

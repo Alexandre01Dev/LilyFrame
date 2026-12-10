@@ -2865,6 +2865,145 @@ impl View {
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
     /// The page laid out now as it is, at the size it has (a script asking where something is after changing it: a
     /// forced reflow); its text's lines read again too when `lines`.
+    /// Resolves the anchored elements' rules (CSS Anchor Positioning 1) against their anchors' boxes as last laid out:
+    /// each inset from its containing block's padding box (the viewport for a fixed box), each size the anchor's;
+    /// with fallbacks, the first of the element's own rules and their flips that keeps it inside its containing
+    /// block. The anchor a name points to is the last element in tree order by that name, outside the anchored
+    /// one. Returns whether a style changed (the page is laid out again).
+    pub(crate) fn resolve_anchors(&mut self, viewport_w: f64, viewport_h: f64) -> bool {
+        use crate::style::{field, Length};
+        let anchored: Vec<usize> =
+            (0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].anchor.as_ref().is_some_and(|a| !a.rules.is_empty())).collect();
+        if anchored.is_empty() {
+            return false;
+        }
+        let mut named: HashMap<String, Vec<usize>> = HashMap::new();
+        for (n, node) in self.page.nodes.iter().enumerate() {
+            for name in node.anchor.as_ref().map_or(&[][..], |a| &a.names[..]) {
+                named.entry(name.clone()).or_default().push(n);
+            }
+        }
+        let inside = |page: &Page, mut n: usize, of: usize| loop {
+            if n == of {
+                return true;
+            }
+            match page.nodes[n].parent {
+                Some(p) => n = p,
+                None => return false,
+            }
+        };
+        let mut changed = false;
+        for n in anchored {
+            let spec = self.page.nodes[n].anchor.as_deref().cloned().unwrap_or_default();
+            let Some((own, _)) = self.doc.read_box(n) else { continue };
+            let position = self.page.nodes[n].style.position();
+            if position != crate::style::POSITION_ABSOLUTE && position != crate::style::POSITION_FIXED {
+                continue;
+            }
+            // The containing block's padding box.
+            let cb = if position == crate::style::POSITION_FIXED {
+                Some((self.scroll_x as f64, self.scroll_y as f64, viewport_w, viewport_h))
+            } else {
+                let mut at = self.page.nodes[n].parent;
+                let mut found = None;
+                while let Some(p) = at {
+                    if self.page.nodes[p].style.position() != 2 {
+                        found = self.doc.read_box(p).map(|(b, _)| (b.x + b.border[0], b.y + b.border[1], b.client_width, b.client_height));
+                        break;
+                    }
+                    at = self.page.nodes[p].parent;
+                }
+                found.or(Some((0.0, 0.0, viewport_w, viewport_h)))
+            };
+            let Some((cx, cy, cw, ch)) = cb else { continue };
+            let anchor_box = |view: &mut View, name: Option<&str>| -> Option<(f64, f64, f64, f64)> {
+                let name = name.or(spec.target.as_deref())?;
+                let a = *named.get(name)?.iter().rev().find(|&&a| !inside(&view.page, a, n))?;
+                view.doc.read_box(a).map(|(b, _)| (b.x, b.y, b.width, b.height))
+            };
+            // The rules' values, as given and as each fallback flips them: (property, pixels).
+            let mut options: Vec<Vec<(u8, f64)>> = Vec::new();
+            for flips in std::iter::once(0u8).chain(spec.fallbacks.iter().copied()) {
+                let mut values = Vec::new();
+                for r in &spec.rules {
+                    let (mut property, mut along) = (r.property, r.along);
+                    if flips & 1 != 0 && (property == 1 || property == 3) {
+                        (property, along) = (4 - property, 1.0 - along);
+                    }
+                    if flips & 2 != 0 && (property == 0 || property == 2) {
+                        (property, along) = (2 - property, 1.0 - along);
+                    }
+                    let Some((ax, ay, aw, ah)) = anchor_box(self, r.name.as_deref()) else { continue };
+                    let value = match property {
+                        0 => ax + along * aw - cx,
+                        1 => ay + along * ah - cy,
+                        2 => cx + cw - (ax + along * aw),
+                        3 => cy + ch - (ay + along * ah),
+                        _ => {
+                            if along == 0.0 { aw } else { ah }
+                        }
+                    } + r.offset;
+                    values.push((property, value));
+                }
+                options.push(values);
+            }
+            // The first option whose box stays inside the containing block (the element's size as laid out).
+            let fits = |values: &[(u8, f64)]| {
+                let get = |p: u8| values.iter().find(|v| v.0 == p).map(|v| v.1);
+                let w = get(4).unwrap_or(own.width);
+                let h = get(5).unwrap_or(own.height);
+                let x = get(0).or_else(|| get(2).map(|r| cw - r - w));
+                let y = get(1).or_else(|| get(3).map(|b| ch - b - h));
+                x.is_none_or(|x| x >= -0.5 && x + w <= cw + 0.5) && y.is_none_or(|y| y >= -0.5 && y + h <= ch + 0.5)
+            };
+            let chosen = options.iter().find(|o| fits(o)).or(options.first()).cloned().unwrap_or_default();
+            // Insets a rule sets in some option but not in the chosen one go back to auto.
+            let touched: Vec<u8> = options.iter().flatten().map(|v| v.0).collect();
+            let style = &self.page.nodes[n].style;
+            let at = |p: u8| [344usize, 360, 376, 392][p as usize];
+            let current = |p: u8| if p < 4 { style.length_at(at(p)) } else if p == 4 { style.length_at(88) } else { style.length_at(104) };
+            let mut writes: Vec<(u8, Length)> = Vec::new();
+            for p in 0..6u8 {
+                if !touched.contains(&p) {
+                    continue;
+                }
+                let want = chosen.iter().find(|v| v.0 == p).map_or(Length::Auto, |v| Length::Points(if p >= 4 { v.1.max(0.0) } else { v.1 }));
+                let same = match (current(p), want) {
+                    (Length::Points(a), Length::Points(b)) => (a - b).abs() < 0.01,
+                    (Length::Auto, Length::Auto) => true,
+                    _ => false,
+                };
+                if !same {
+                    writes.push((p, want));
+                }
+            }
+            if writes.is_empty() {
+                continue;
+            }
+            let mut fields = 0;
+            let style = &mut self.page.nodes[n].style;
+            for (p, length) in writes {
+                match p {
+                    0..=3 => {
+                        style.set_length(at(p), length);
+                        fields |= field::INSET;
+                    }
+                    4 => {
+                        style.set_width(length);
+                        fields |= field::WIDTH;
+                    }
+                    _ => {
+                        style.set_height(length);
+                        fields |= field::HEIGHT;
+                    }
+                }
+            }
+            self.doc.restyle(&self.page, n, fields, 0);
+            changed = true;
+        }
+        changed
+    }
+
     pub fn reflow(&mut self) {
         let (w, h) = (self.bounds.w as f64, self.bounds.h as f64);
         if w <= 0.0 || h <= 0.0 || self.doc.layout(&self.page, w, h).is_err() {
@@ -2997,6 +3136,10 @@ impl View {
         }
         if self.options.states && self.page.has_states && self.apply_states() {
             self.refused(list)?;
+            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+        }
+        // Anchor positioning: the insets and sizes read from anchors, now laid out; the page laid out again with them.
+        if self.resolve_anchors(bounds.w as f64, bounds.h as f64) {
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         }
         // A page shown no more (a restyle or its scripts' changes gave an element past the core's depth what flattening
@@ -6061,4 +6204,38 @@ pub(crate) fn css_uid(uid: &str) -> Option<(char, u32)> {
     let kind = uid.chars().next().filter(|c| matches!(c, 'a' | 't'))?;
     let number = uid[1..].split('.').next()?;
     Some((kind, number.parse().ok()?))
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    /// A tooltip under its button (`top: anchor(bottom)`, `left: anchor(center)` less half its width, `width:
+    /// anchor-size(width)`), resolved once the page is laid out; near the bottom, its fallback flips it above.
+    #[test]
+    fn an_anchored_box_sits_against_its_anchor_and_flips_when_it_overflows() {
+        let page = "<!doctype html><html><head><style>body { margin: 0 } div { box-sizing: border-box }\
+            #b { position: absolute; left: 40px; top: 30px; width: 100px; height: 20px; anchor-name: --btn }\
+            #t { position: absolute; position-anchor: --btn; top: calc(anchor(bottom) + 4px); left: anchor(left);\
+                 width: anchor-size(width); height: 10px }\
+            #c { position: absolute; left: 200px; top: 280px; width: 50px; height: 10px; anchor-name: --low }\
+            #u { position: absolute; top: anchor(--low bottom); left: anchor(--low right); height: 30px; width: 10px;\
+                 position-try-fallbacks: flip-block }\
+            </style></head><body><div id=b></div><div id=t></div><div id=c></div><div id=u></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-anchor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        view.doc.layout(&view.page, 400.0, 300.0).unwrap();
+        assert!(view.resolve_anchors(400.0, 300.0));
+        view.doc.layout(&view.page, 400.0, 300.0).unwrap();
+        assert!(!view.resolve_anchors(400.0, 300.0), "resolved once");
+        let named = |view: &super::View, id: &str| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let (t, u) = (named(view, "t"), named(view, "u"));
+        let (tb, _) = view.doc.read_box(t).unwrap();
+        assert_eq!((tb.x, tb.y, tb.width), (40.0, 54.0, 100.0));
+        // Below its anchor it would pass the bottom (290 + 30 > 300): flipped, its bottom at the anchor's top.
+        let (ub, _) = view.doc.read_box(u).unwrap();
+        assert_eq!((ub.x, ub.y + ub.height), (250.0, 280.0));
+    }
 }

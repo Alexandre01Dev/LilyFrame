@@ -337,6 +337,7 @@ impl Compilation {
                 && !matches!(node.style.display, UiDisplay::Inline | UiDisplay::Contents);
             node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
+            node.anchor = c.anchor.as_deref().filter(|a| !none && !a.is_empty()).map(|a| Box::new(a.clone()));
             node.blend = if none { 0 } else { c.mix_blend };
             // Its own bars (scrollbar-width, scrollbar-color, ::-webkit-scrollbar), on a box that scrolls.
             let scrolls = |o: &str| matches!(o, "auto" | "scroll" | "overlay");

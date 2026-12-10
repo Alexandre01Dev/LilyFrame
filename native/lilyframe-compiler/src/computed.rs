@@ -326,6 +326,8 @@ pub struct Computed {
     pub container_type: u8,
     /// color-scheme (inherited, CSS Color Adjust 1 §2): bit 1 light, 2 dark, 4 only; 0 normal.
     pub color_scheme: u8,
+    /// Its anchor positioning (`anchor-name`, `position-anchor`, insets and sizes read from an anchor); not inherited.
+    pub anchor: Option<Rc<crate::anchor::AnchorSpec>>,
     /// container-name (not inherited): its names, None for none.
     pub container_names: Option<Rc<[String]>>,
     pub border_style_top: String,
@@ -548,6 +550,7 @@ impl Computed {
             corner_shape: [1.0; 4],
             container_type: 0,
             color_scheme: 0,
+            anchor: None,
             container_names: None,
             backdrop_filter: None,
             mix_blend: 0,

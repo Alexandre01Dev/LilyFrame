@@ -2474,15 +2474,17 @@ mod tests {
     fn css_supports_is_answered_by_the_compiler_as_supports_is() {
         let asked = |arg: &str| super::host_op("css.supports", arg);
         for (arg, answer) in [
-            (r#""(top: anchor(top))""#, "false"),
+            (r#""(top: anchor(top))""#, "true"),
             (r#""(top: 10px)""#, "true"),
             (r#""display: grid""#, "true"),
             (r#""display: blocky""#, "false"),
-            (r#""(display: grid) and (top: anchor(top))""#, "false"),
+            (r#""(display: grid) and (top: anchor(top))""#, "true"),
+            (r#""(display: grid) and (margin-top: anchor(top))""#, "false"),
             (r#""selector(:is(a))""#, "true"),
-            (r#"{"property":"top","value":"anchor(top)"}"#, "false"),
+            (r#"{"property":"top","value":"anchor(top)"}"#, "true"),
+            (r#"{"property":"margin-top","value":"anchor(top)"}"#, "false"),
             (r#"{"property":"top","value":"10px"}"#, "true"),
-            (r#"{"property":"anchor-name","value":"--a"}"#, "false"),
+            (r#"{"property":"anchor-name","value":"--a"}"#, "true"),
             (r#"{"property":"color","value":"red) or (display: grid"}"#, "false"),
             (r#"{"property":"--anything","value":"anchor(top)"}"#, "true"),
         ] {

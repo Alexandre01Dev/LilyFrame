@@ -111,6 +111,14 @@
   .wraps { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 16px; }
   .wraps h3 { width: 180px; margin: 0; padding: 8px; background: #fff; font: 700 17px sans-serif; color: #212529; text-align: center; }
   .wraps .b { text-wrap: balance; } .wraps .p { text-wrap: pretty; text-align: start; } .wraps .p0 { text-align: start; } .wraps .w { width: 250px; } .wraps h3 { flex: none; }
+  /* Anchor positioning : une bulle sous son bouton, à sa largeur ; une autre retournée au-dessus quand elle déborde. */
+  .anchors { position: relative; height: 150px; margin-top: 24px; background: #fff; border-radius: 10px; font: 600 13px sans-serif; }
+  .anchors .btn { position: absolute; left: 30px; top: 20px; padding: 8px 14px; background: #1971c2; color: #fff; border-radius: 6px; anchor-name: --btn; }
+  .anchors .tip { position: absolute; position-anchor: --btn; top: calc(anchor(bottom) + 6px); left: anchor(left); width: anchor-size(width);
+    box-sizing: border-box; padding: 6px; background: #212529; color: #fff; border-radius: 6px; font-weight: 400; }
+  .anchors .low { position: absolute; left: 280px; bottom: 12px; padding: 8px 14px; background: #e8590c; color: #fff; border-radius: 6px; anchor-name: --low; }
+  .anchors .flip { position: absolute; top: calc(anchor(--low bottom) + 6px); left: anchor(--low left); width: 190px; padding: 6px;
+    background: #212529; color: #fff; border-radius: 6px; font-weight: 400; position-try-fallbacks: flip-block; }
 </style>
 </head>
 <body>
@@ -133,6 +141,7 @@
   <div class="shapes2"><div class="diamond"></div><div class="shadowed"></div></div>
   <div class="schemes"><div class="s-auto">light dark : suit le système</div><div class="s-light">light seul</div><div class="s-dark">dark seul</div></div>
   <div class="props"><div class="spinner"></div><div class="pulser">--glow</div><div class="inherits"><span>--pad hérité : 20px calculés au parent</span></div></div>
+  <div class="anchors"><div class="btn">Bouton ancre</div><div class="tip">Sous l’ancre, à sa largeur</div><div class="low">Ancre en bas</div><div class="flip">Retournée au-dessus : en dessous, elle débordait</div></div>
   <div class="entree">Entrée depuis @starting-style</div>
   <div class="wraps"><h3 class="w">Un titre bien trop long pour la ligne</h3><h3 class="b w">Un titre bien trop long pour la ligne</h3><h3 class="p">Un paragraphe dont le dernier mot finit seul</h3><h3 class="p0">Un paragraphe dont le dernier mot finit seul</h3></div>
   <div class="logical"><div class="box">ltr : début à gauche</div><div class="box" dir="rtl">rtl : début à droite</div><div class="box vert">vertical-rl</div></div>

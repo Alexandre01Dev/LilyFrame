@@ -604,6 +604,8 @@ pub struct Node {
     /// An element's border-shape of one shape (CSS Borders 4 §7): its background and what it holds drawn through the
     /// shape and its stroke, its border the stroke (BORDER_SHAPE), its border radii ignored; a stacking context.
     pub border_shape: Option<Box<crate::clip_path::BorderShape>>,
+    /// Its anchor positioning (ANCHOR), which the host resolves once the page is laid out.
+    pub anchor: Option<Box<crate::anchor::AnchorSpec>>,
     /// An element's backdrop-filter (Filter Effects 2 §3): what is under its border box drawn through it first, in its
     /// layer, a stacking context (the C# `LilyNode.Backdrop`).
     pub backdrop: Option<Box<Backdrop>>,
@@ -710,6 +712,7 @@ impl Node {
             filter: None,
             clip_path: None,
             border_shape: None,
+            anchor: None,
             backdrop: None,
             blend: 0,
             scrollbar: None,
