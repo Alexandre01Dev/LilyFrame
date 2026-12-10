@@ -1,0 +1,737 @@
+// Le style de la Bibliothèque : l'en-tête serif sur sa rayure, la colonne (segment UX / UI au pouce lime qui glisse,
+// familles et compteurs), la grille des cartes à vignettes animées. Les couleurs viennent des jetons Nuit / Neutre
+// (ecrans.fletx les pose sur la racine). Tout mouvement s'arrête sous « moins de mouvement ».
+
+@keyframes libRise {
+    from {
+        opacity: 0
+        transform: translateY(8px)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+@keyframes thumbToUi {
+    from { transform: translateX(0) }
+    to { transform: translateX(100%) }
+}
+
+@keyframes thumbToUx {
+    from { transform: translateX(100%) }
+    to { transform: translateX(0) }
+}
+
+@keyframes popIn {
+    0% { transform: scale(0.3) }
+    60% { transform: scale(1.25) }
+    100% { transform: scale(1) }
+}
+
+@keyframes ringPulse {
+    from {
+        opacity: 0.9
+        transform: scale(1)
+    }
+    to {
+        opacity: 0
+        transform: scale(2.1)
+    }
+}
+
+@keyframes blocRise {
+    0% {
+        opacity: 0.35
+        transform: translateY(4px)
+    }
+    100% {
+        opacity: 1
+        transform: none
+    }
+}
+
+@keyframes drift {
+    from { transform: translate(-6px, 0) }
+    to { transform: translate(6px, -4px) }
+}
+
+@keyframes glowPulse {
+    0% {
+        opacity: 0.45
+        transform: scale(0.85)
+    }
+    100% {
+        opacity: 1
+        transform: scale(1.15)
+    }
+}
+
+@keyframes morphShape {
+    0% { radius: 4px }
+    50% { radius: 50% }
+    100% { radius: 14px 4px }
+}
+
+@keyframes ballBounce {
+    0% { transform: translateY(-16px) }
+    50% { transform: translateY(0) scale(1.15, 0.85) }
+    100% { transform: translateY(-16px) }
+}
+
+@keyframes shimmer {
+    from { transform: translateX(-100%) }
+    to { transform: translateX(100%) }
+}
+
+@keyframes iconWiggle {
+    0% { transform: none }
+    40% { transform: rotate(-8deg) scale(1.1) }
+    100% { transform: none }
+}
+
+@keyframes focusGrow {
+    0% { shadow: 0 0 0 0 var(acc55) }
+    100% { shadow: 0 0 0 6px var(acc10) }
+}
+
+@keyframes dotsMove {
+    from { transform: translate(0, 0) }
+    to { transform: translate(-11px, -11px) }
+}
+
+style lib {
+    display: flex
+    direction: column
+    gap: 16px
+    min-height: 0
+    height: 100%
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 14px
+}
+
+style head {
+    display: flex
+    align: end
+    gap: 18px
+    flex: none
+}
+
+style headText {
+    display: flex
+    direction: column
+    gap: 4px
+    flex: 1
+    min-width: 0
+}
+
+style overline {
+    margin: 0
+    font-size: 10.5px
+    font-weight: 650
+    text-transform: uppercase
+    letter-spacing: 0.11em
+    color: var(acc)
+}
+
+style title {
+    margin: 0
+    font-family: var(font-serif)
+    font-size: 34px
+    font-weight: 400
+    line-height: 1.05
+}
+
+style stripe {
+    width: 52px
+    height: 0
+    margin-top: 4px
+    border-top: var(stripe-size) dotted var(acc)
+}
+
+style summary {
+    flex: none
+    font-size: 12.5px
+    color: var(muted)
+    white-space: nowrap
+}
+
+style search {
+    display: flex
+    align: center
+    gap: 8px
+    flex: none
+    width: 300px
+    height: 38px
+    padding: 0 12px
+    radius: 12px
+    border: 1px solid var(bd)
+    background: var(text7)
+    color: var(muted)
+    transition: border-color 150ms ease, shadow 150ms ease
+    when in search:focus-within {
+        border: 1px solid var(acc55)
+        shadow: 0 0 0 4px var(acc10)
+    }
+}
+
+style searchInput {
+    flex: 1
+    min-width: 0
+    border: none
+    background: none
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 13px
+    outline: none
+}
+
+style ico {
+    width: 16px
+    height: 16px
+    flex: none
+}
+
+style body {
+    display: flex
+    gap: 18px
+    flex: 1
+    min-height: 0
+}
+
+// ---- La colonne. ----
+
+style col {
+    display: flex
+    direction: column
+    gap: 12px
+    flex: none
+    width: 240px
+    min-height: 0
+}
+
+style segment {
+    position: relative
+    display: flex
+    flex: none
+    height: 38px
+    padding: 3px
+    box-sizing: border-box
+    radius: 12px
+    background: var(text7)
+    border: 1px solid var(bd)
+}
+
+style thumbSeg {
+    position: absolute
+    top: 3px
+    bottom: 3px
+    left: 3px
+    width: calc(50% - 3px)
+    radius: 9px
+    background: var(lime)
+    shadow: var(halo-active)
+    variant ui { transform: translateX(100%) }
+    variant moving { animation: thumbToUx 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    when ui and moving { animation: thumbToUi 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    @reduced-motion { animation: none }
+}
+
+style segBtn {
+    position: relative
+    flex: 1
+    border: none
+    background: none
+    color: var(muted)
+    font-family: var(font-ui)
+    font-size: 13px
+    font-weight: 650
+    cursor: pointer
+    transition: color 200ms ease
+    :hover { color: var(text) }
+    :focus { outline: 2px solid var(acc) }
+    variant sel { color: #152010 }
+}
+
+style famList {
+    display: flex
+    direction: column
+    gap: 2px
+    min-height: 0
+    overflow: auto
+    padding-right: 4px
+}
+
+style colLabel {
+    margin: 10px 10px 4px
+    font-size: 10.5px
+    font-weight: 650
+    text-transform: uppercase
+    letter-spacing: 0.11em
+    color: var(muted)
+}
+
+style famItem {
+    display: flex
+    align: center
+    gap: 9px
+    flex: none
+    min-height: 34px
+    padding: 0 10px
+    radius: 10px
+    border: 1px solid transparent
+    background: none
+    color: var(text)
+    font-family: var(font-ui)
+    font-size: 13px
+    text-align: left
+    cursor: pointer
+    animation: libRise 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    transition: background 150ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover {
+        background: var(hover)
+        transform: translateX(2px)
+    }
+    :focus { outline: 2px solid var(acc) }
+    variant sel {
+        background: var(acc10)
+        border: 1px solid var(acc35)
+    }
+    @reduced-motion {
+        animation: none
+        transition: none
+    }
+}
+
+style famName {
+    flex: 1
+    min-width: 0
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: ellipsis
+}
+
+style famCount {
+    flex: none
+    font-family: var(font-mono)
+    font-size: 11px
+    color: var(muted)
+}
+
+style dot {
+    display: inline-block
+    flex: none
+    width: 8px
+    height: 8px
+    radius: 50%
+}
+
+// ---- La grille. ----
+
+style main {
+    display: flex
+    direction: column
+    gap: 12px
+    flex: 1
+    min-width: 0
+    min-height: 0
+}
+
+style mainHead {
+    display: flex
+    align: baseline
+    gap: 10px
+    flex: none
+}
+
+style mainTitle {
+    margin: 0
+    font-size: 15px
+    font-weight: 650
+}
+
+style mainCount {
+    font-size: 12px
+    color: var(muted)
+}
+
+style grid {
+    flex: 1
+    min-height: 0
+    overflow: auto
+    padding: 2px 6px 12px 2px
+}
+
+style cards {
+    display: flex
+    wrap: wrap
+    gap: 12px
+}
+
+style none {
+    margin: 24px 4px
+    color: var(muted)
+}
+
+style card {
+    position: relative
+    display: flex
+    direction: column
+    gap: 10px
+    flex: 1 1 210px
+    max-width: 300px
+    padding: 10px
+    box-sizing: border-box
+    radius: 16px
+    border: 1px solid var(bd)
+    background: var(hover)
+    animation: libRise 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), shadow 220ms ease, border-color 220ms ease
+    :hover {
+        transform: translateY(-2px)
+        border: 1px solid var(acc35)
+        shadow: 0 10px 30px -12px var(acc55)
+    }
+    variant applied { border: 1px solid var(acc35) }
+    variant compact {
+        flex: 1 1 calc(50% - 6px)
+        max-width: calc(50% - 6px)
+    }
+    @reduced-motion {
+        animation: none
+        transition: none
+        :hover { transform: none }
+    }
+}
+
+style thumb {
+    position: relative
+    display: flex
+    align: center
+    justify: center
+    height: 92px
+    radius: 11px
+    overflow: hidden
+    background: var(text7)
+    border: 1px solid var(bd)
+    transition: transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    when in card:hover { transform: scale(1.03) translateY(-1px) }
+    variant law {
+        direction: column
+        align: start
+        justify: center
+        gap: 4px
+        padding: 10px 12px
+        box-sizing: border-box
+    }
+    @reduced-motion { transition: none }
+}
+
+style schema {
+    position: relative
+    width: 70%
+    height: 70%
+}
+
+style bloc {
+    position: absolute
+    radius: 3px
+    background: color-mix(in srgb, var(text) 16%, transparent)
+    when in card:hover { animation: blocRise 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    variant first { background: var(acc35) }
+    @reduced-motion { animation: none }
+}
+
+style lawQuote {
+    font-family: var(font-serif)
+    font-size: 30px
+    line-height: 0.6
+    color: var(acc)
+}
+
+style lawText {
+    font-family: var(font-serif)
+    font-size: 14px
+    line-height: 1.2
+    color: var(text)
+}
+
+style lawSeuil {
+    font-family: var(font-mono)
+    font-size: 10.5px
+    color: var(acc)
+}
+
+style cardBody {
+    display: flex
+    direction: column
+    gap: 3px
+    min-width: 0
+    padding: 0 34px 0 2px
+}
+
+style cardName {
+    margin: 0
+    font-size: 13.5px
+    font-weight: 650
+    line-height: 1.25
+}
+
+style cardMeta {
+    display: flex
+    align: center
+    gap: 6px
+    margin: 0
+    font-size: 11.5px
+    color: var(muted)
+}
+
+style inPage { color: var(acc) }
+
+style add {
+    position: absolute
+    right: 10px
+    bottom: 10px
+    display: flex
+    align: center
+    justify: center
+    width: 30px
+    height: 30px
+    padding: 0
+    radius: 50%
+    border: 1px solid var(bd2)
+    background: var(text7)
+    color: var(text)
+    cursor: pointer
+    transition: background 180ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover {
+        background: var(hover)
+        transform: scale(1.08)
+    }
+    :focus { outline: 2px solid var(acc) }
+    variant applied {
+        background: var(lime)
+        border: 1px solid var(lime)
+        color: #152010
+    }
+    variant popped { animation: popIn 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    @reduced-motion {
+        animation: none
+        transition: none
+    }
+}
+
+style ring {
+    position: absolute
+    top: -1px
+    right: -1px
+    bottom: -1px
+    left: -1px
+    radius: 50%
+    border: 2px solid var(lime)
+    pointer-events: none
+    animation: ringPulse 650ms ease-out both
+    @reduced-motion { display: none }
+}
+
+// ---- Les scènes des familles d'effets. ----
+
+style scene {
+    position: relative
+    display: flex
+    align: center
+    justify: center
+    gap: 6px
+    width: 100%
+    height: 100%
+}
+
+style blob {
+    position: absolute
+    top: 18px
+    left: 30%
+    width: 46px
+    height: 46px
+    radius: 50%
+    background: var(lime)
+    when in card:hover { animation: drift 1.4s ease-in-out infinite alternate }
+    variant second {
+        top: 34px
+        left: 48%
+        background: var(acc35)
+    }
+    @reduced-motion { animation: none }
+}
+
+style frost {
+    position: relative
+    width: 62%
+    height: 54%
+    radius: 10px
+    background: color-mix(in srgb, var(surf) 70%, transparent)
+    border: 1px solid var(bd2)
+    backdrop-filter: blur(8px)
+}
+
+style glow {
+    position: absolute
+    width: 70px
+    height: 70px
+    radius: 50%
+    background: radial-gradient(circle, var(acc55), transparent 70%)
+    when in card:hover { animation: glowPulse 900ms ease-in-out infinite alternate }
+    @reduced-motion { animation: none }
+}
+
+style glowCard {
+    position: relative
+    width: 54%
+    height: 44%
+    radius: 9px
+    background: var(solid)
+    border: 1px solid var(acc35)
+}
+
+style layer {
+    position: absolute
+    width: 50%
+    height: 46%
+    radius: 9px
+    background: var(solid)
+    border: 1px solid var(bd2)
+    shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.6)
+    transition: transform 360ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    variant n: back | mid | front {
+        back { transform: translate(-10px, -8px) }
+        mid { transform: none }
+        front { transform: translate(10px, 8px) }
+    }
+    when in card:hover { transform: none }
+    @reduced-motion { transition: none }
+}
+
+style dots {
+    position: absolute
+    top: -11px
+    left: -11px
+    right: -11px
+    bottom: -11px
+    background: var(dot-grid)
+    when in card:hover { animation: dotsMove 1.2s linear infinite }
+    @reduced-motion { animation: none }
+}
+
+style morph {
+    width: 44px
+    height: 44px
+    radius: 4px
+    background: var(acc55)
+    border: 2px solid var(acc)
+    when in card:hover { animation: morphShape 1.6s ease-in-out infinite alternate }
+    @reduced-motion { animation: none }
+}
+
+style swatch {
+    width: 22px
+    height: 44px
+    radius: 7px
+    transition: transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    when in card:hover { transform: translateY(-4px) }
+    variant n: a | b | c | d {
+        a { background: var(lime) }
+        b { background: var(acc55) }
+        c { background: var(text) }
+        d { background: var(muted) }
+    }
+    @reduced-motion { transition: none }
+}
+
+style glyph {
+    font-family: var(font-serif)
+    font-size: 40px
+    line-height: 1
+    color: var(text)
+    transition: transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1), color 300ms ease
+    when in card:hover {
+        transform: scale(1.12)
+        color: var(acc)
+    }
+    @reduced-motion { transition: none }
+}
+
+style ball {
+    width: 18px
+    height: 18px
+    radius: 50%
+    background: var(lime)
+    when in card:hover { animation: ballBounce 700ms cubic-bezier(0.34, 1.56, 0.64, 1) infinite }
+    @reduced-motion { animation: none }
+}
+
+style floor {
+    position: absolute
+    bottom: 24px
+    width: 46px
+    height: 2px
+    radius: 2px
+    background: var(bd2)
+}
+
+style miniBtn {
+    display: flex
+    align: center
+    justify: center
+    width: 36px
+    height: 36px
+    radius: 50%
+    background: var(lime)
+    color: #152010
+    when in card:hover { animation: popIn 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    @reduced-motion { animation: none }
+}
+
+style skel {
+    position: relative
+    display: block
+    height: 9px
+    radius: 5px
+    overflow: hidden
+    background: color-mix(in srgb, var(text) 12%, transparent)
+    ::after {
+        content: ""
+        position: absolute
+        top: 0
+        bottom: 0
+        left: 0
+        width: 100%
+        background: linear-gradient(90deg, transparent, color-mix(in srgb, var(text) 22%, transparent), transparent)
+        animation: shimmer 1.3s linear infinite
+    }
+    variant w: long | mid | short {
+        long { width: 70% }
+        mid { width: 52% }
+        short { width: 34% }
+    }
+    @reduced-motion {
+        ::after { animation: none }
+    }
+}
+
+style drawIcon {
+    width: 40px
+    height: 40px
+    color: var(acc)
+    when in card:hover { animation: iconWiggle 600ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
+    @reduced-motion { animation: none }
+}
+
+style focusDemo {
+    width: 60px
+    height: 28px
+    radius: 9px
+    background: var(solid)
+    border: 2px solid var(acc)
+    when in card:hover { animation: focusGrow 700ms ease-out infinite alternate }
+    @reduced-motion { animation: none }
+}

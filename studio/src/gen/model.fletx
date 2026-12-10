@@ -11,8 +11,8 @@ include lily.app.bridge as bridge;
 /// The roles of Studio.
 export enum Role { Proprietaire, Membre }
 
-/// The sections of the sheet Bibliotheque: open(Bibliotheque.Presets).
-export enum Bibliotheque { Presets, LoisUX, Combinaison }
+/// The sheet Bibliotheque: open(Bibliotheque()).
+export record Bibliotheque { }
 
 /// The sections of the sheet Modules: open(Modules.Installes).
 export enum Modules { Installes, Plugins }
@@ -28,9 +28,6 @@ var stack: Stack = makeStack();
 fun makeStack(): Stack {
     Stack s = newStack(nobody());
     OverlayDef o0 = overlay("Bibliotheque", OverlayKind.Sheet, "/bibliotheque", "Bibliotheque", everyone());
-    o0.sections.add(section("Presets", "presets", "Bibliotheque.Presets", everyone()));
-    o0.sections.add(section("LoisUX", "lois-ux", "Bibliotheque.LoisUX", everyone()));
-    o0.sections.add(section("Combinaison", "combinaison", "Bibliotheque.Combinaison", everyone()));
     declare(s, o0);
     OverlayDef o1 = overlay("Modules", OverlayKind.Sheet, "/modules", "Modules", everyone());
     o1.sections.add(section("Installes", "installes", "Modules.Installes", everyone()));
@@ -68,20 +65,11 @@ export fun signIn(user: String, roles: List<Role>, subject: String = "") {
     host.refresh(stack);
 }
 
-export fun bibliothequeName(target: Bibliotheque): String {
-    return match (target) {
-        Bibliotheque.Presets => "Presets",
-        Bibliotheque.LoisUX => "LoisUX",
-        Bibliotheque.Combinaison => "Combinaison"
-    };
-}
-
-/// Opens Bibliotheque at a section on a stack, without a page: what open() does, for a test in the VM.
+/// Opens Bibliotheque on a stack, without a page: what open() does, for a test in the VM.
 export fun openOn(s: Stack, target: Bibliotheque, focus: String = ""): AppError {
-    return openWindow(s, "Bibliotheque", bibliothequeName(target), focus);
+    return openWindow(s, "Bibliotheque", "", focus);
 }
 
-/// Opens Bibliotheque at a section (or brings it back on top there).
 export fun open(target: Bibliotheque): Bool {
     return host.opened(stack, openOn(stack, target, host.focusedId()));
 }

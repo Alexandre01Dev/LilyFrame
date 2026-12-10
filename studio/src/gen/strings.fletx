@@ -26,15 +26,6 @@ export fun text(key: String): String {
     if (key == "Bibliotheque") {
         return bibliotheque();
     }
-    if (key == "Bibliotheque.Presets") {
-        return bibliothequePresets();
-    }
-    if (key == "Bibliotheque.LoisUX") {
-        return bibliothequeLoisUX();
-    }
-    if (key == "Bibliotheque.Combinaison") {
-        return bibliothequeCombinaison();
-    }
     if (key == "Modules") {
         return modules();
     }
@@ -353,6 +344,39 @@ export fun text(key: String): String {
     if (key == "page.Commandes") {
         return pageCommandes();
     }
+    if (key == "lib.overline") {
+        return libOverline();
+    }
+    if (key == "lib.title") {
+        return libTitle();
+    }
+    if (key == "lib.ux") {
+        return libUx();
+    }
+    if (key == "lib.ui") {
+        return libUi();
+    }
+    if (key == "lib.applied") {
+        return libApplied();
+    }
+    if (key == "lib.allUx") {
+        return libAllUx();
+    }
+    if (key == "lib.allUi") {
+        return libAllUi();
+    }
+    if (key == "lib.families") {
+        return libFamilies();
+    }
+    if (key == "lib.inPage") {
+        return libInPage();
+    }
+    if (key == "lib.none") {
+        return libNone();
+    }
+    if (key == "header.libraryOpen") {
+        return headerLibraryOpen();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -444,33 +468,6 @@ export fun bibliotheque(): String {
         return "Library";
     }
     return "Bibliothèque";
-}
-
-/// Bibliotheque.Presets
-export fun bibliothequePresets(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Presets";
-    }
-    return "Presets";
-}
-
-/// Bibliotheque.LoisUX
-export fun bibliothequeLoisUX(): String {
-    String current = locale();
-    if (current == "en") {
-        return "UX laws";
-    }
-    return "Lois UX";
-}
-
-/// Bibliotheque.Combinaison
-export fun bibliothequeCombinaison(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Combination";
-    }
-    return "Combinaison";
 }
 
 /// Modules
@@ -1497,6 +1494,177 @@ export fun pageCommandes(): String {
         return "Orders";
     }
     return "Commandes";
+}
+
+/// lib.overline
+export fun libOverline(): String {
+    String current = locale();
+    if (current == "en") {
+        return "LilyFrame Studio";
+    }
+    return "LilyFrame Studio";
+}
+
+/// lib.title
+export fun libTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Library";
+    }
+    return "Bibliothèque";
+}
+
+/// lib.ux
+export fun libUx(): String {
+    String current = locale();
+    if (current == "en") {
+        return "UX skills";
+    }
+    return "Skills UX";
+}
+
+/// lib.ui
+export fun libUi(): String {
+    String current = locale();
+    if (current == "en") {
+        return "UI skills";
+    }
+    return "Skills UI";
+}
+
+/// lib.search
+export fun libSearch(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (category("en", count) == "one") "Search " + str(count) + " skill" else "Search " + str(count) + " skills");
+    }
+    return (if (category("fr", count) == "one") "Rechercher dans " + str(count) + " skill" else "Rechercher dans " + str(count) + " skills");
+}
+
+/// lib.applied
+export fun libApplied(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Applied to the page";
+    }
+    return "Appliqués à la page";
+}
+
+/// lib.allUx
+export fun libAllUx(): String {
+    String current = locale();
+    if (current == "en") {
+        return "All UX skills";
+    }
+    return "Tous les skills UX";
+}
+
+/// lib.allUi
+export fun libAllUi(): String {
+    String current = locale();
+    if (current == "en") {
+        return "All effects";
+    }
+    return "Tous les effets";
+}
+
+/// lib.families
+export fun libFamilies(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Families";
+    }
+    return "Familles";
+}
+
+/// lib.inPage
+export fun libInPage(): String {
+    String current = locale();
+    if (current == "en") {
+        return "on the page";
+    }
+    return "dans la page";
+}
+
+/// lib.add
+export fun libAdd(name: String): String {
+    String current = locale();
+    if (current == "en") {
+        return "Add " + name + " to the page";
+    }
+    return "Ajouter " + name + " à la page";
+}
+
+/// lib.remove
+export fun libRemove(name: String): String {
+    String current = locale();
+    if (current == "en") {
+        return "Remove " + name + " from the page";
+    }
+    return "Retirer " + name + " de la page";
+}
+
+/// lib.none
+export fun libNone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No skill matches this search.";
+    }
+    return "Aucun skill ne correspond à cette recherche.";
+}
+
+/// lib.presets
+export fun libPresets(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (category("en", count) == "one") str(count) + " preset" else str(count) + " presets");
+    }
+    return (if (category("fr", count) == "one") str(count) + " preset" else str(count) + " presets");
+}
+
+/// lib.laws
+export fun libLaws(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (category("en", count) == "one") str(count) + " law" else str(count) + " laws");
+    }
+    return (if (category("fr", count) == "one") str(count) + " loi" else str(count) + " lois");
+}
+
+/// lib.effects
+export fun libEffects(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (category("en", count) == "one") str(count) + " effect" else str(count) + " effects");
+    }
+    return (if (category("fr", count) == "one") str(count) + " effet" else str(count) + " effets");
+}
+
+/// lib.familiesCount
+export fun libFamiliesCount(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (category("en", count) == "one") str(count) + " family" else str(count) + " families");
+    }
+    return (if (category("fr", count) == "one") str(count) + " famille" else str(count) + " familles");
+}
+
+/// lib.shown
+export fun libShown(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (count == 0) "none" else (if (category("en", count) == "one") str(count) + " skill" else str(count) + " skills"));
+    }
+    return (if (count == 0) "aucun" else (if (category("fr", count) == "one") str(count) + " skill" else str(count) + " skills"));
+}
+
+/// header.libraryOpen
+export fun headerLibraryOpen(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open the library";
+    }
+    return "Ouvrir la bibliothèque";
 }
 
 /// kassina.title
