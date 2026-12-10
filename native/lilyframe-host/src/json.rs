@@ -73,6 +73,57 @@ pub fn parse_limited(text: &str, max_depth: u32) -> Option<Json> {
     (p.at == p.s.len()).then_some(v)
 }
 
+/// The items of the array `text` holds, parsed one at a time as they are asked for: a script's batch of DOM records
+/// (3.6 MB for a page that makes 60,000 elements again) is applied record by record, never all of it parsed at once
+/// (the tree of values was twenty times the text). Stops at the array's end, or at what is not one (`complete` then
+/// stays false: the items before it were given).
+pub fn array_items(text: &str) -> ArrayItems<'_> {
+    let mut p = Parser { s: text.as_bytes(), at: 0, depth: 0, max_depth: MAX_DEPTH };
+    p.ws();
+    let open = p.s.get(p.at) == Some(&b'[');
+    if open {
+        p.at += 1;
+        p.ws();
+    }
+    let empty = open && p.s.get(p.at) == Some(&b']');
+    if empty {
+        p.at += 1;
+    }
+    ArrayItems { p, done: !open || empty, complete: empty }
+}
+
+pub struct ArrayItems<'a> {
+    p: Parser<'a>,
+    done: bool,
+    pub complete: bool,
+}
+
+impl Iterator for ArrayItems<'_> {
+    type Item = Json;
+    fn next(&mut self) -> Option<Json> {
+        if self.done {
+            return None;
+        }
+        self.p.depth = 1;
+        let Some(v) = self.p.value() else {
+            self.done = true;
+            return None;
+        };
+        self.p.ws();
+        match self.p.s.get(self.p.at) {
+            Some(b',') => self.p.at += 1,
+            Some(b']') => {
+                self.p.at += 1;
+                self.p.ws();
+                self.done = true;
+                self.complete = self.p.at == self.p.s.len();
+            }
+            _ => self.done = true,
+        }
+        Some(v)
+    }
+}
+
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,
@@ -343,5 +394,23 @@ mod tests {
         assert!(a[1].get("v").unwrap().is_null());
         assert_eq!(quote("a\"b\n"), r#""a\"b\n""#);
         assert!(parse("[1,").is_none());
+    }
+}
+
+#[cfg(test)]
+mod array_items_tests {
+    use super::*;
+
+    #[test]
+    fn the_items_come_one_at_a_time_and_a_broken_array_stops_them() {
+        let items: Vec<Json> = array_items(r#" [ {"o":"insert","i":1}, 2, "x" ] "#).collect();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].get("o").and_then(Json::str), Some("insert"));
+        let mut all = array_items("[]");
+        assert!(all.next().is_none() && all.complete);
+        let mut broken = array_items(r#"[1, 2 3]"#);
+        assert_eq!(broken.by_ref().count(), 2);
+        assert!(!broken.complete);
+        assert_eq!(array_items("{}").count(), 0);
     }
 }
