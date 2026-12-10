@@ -7,7 +7,7 @@ import lily.app.lint.{lines};
 
 /// One `key = value`: `table` is the full name of its table ("contributes", "contributes.overlays"); `index` counts
 /// the `[[…]]` tables of that name (0 for a plain table); `items` holds an array's elements (strings unquoted).
-export class Entry {
+export class TomlEntry {
     var table: String = "";
     var index: Int = 0;
     var key: String = "";
@@ -22,18 +22,24 @@ export class Entry {
 /// A file read: its entries in order, and the `[[…]]` tables (name and count) it opened.
 export class Document {
     var file: String = "";
-    var entries: List<Entry> = [];
+    var entries: List<TomlEntry> = [];
     var tables: List<String> = [];
     var counts: List<Int> = [];
 
     /// The entry `key` of table `table` (its `index`-th when repeated), or null.
-    fun get(table: String, index: Int, key: String): Entry? {
-        for (e in this.entries) {
-            if (e.table == table && e.index == index && e.key == key) {
-                return e;
+    fun get(table: String, index: Int, key: String): TomlEntry? {
+        // An index, not the element from inside the loop: the C backend mistypes an TomlEntry? returned from a for-in.
+        Int at = -1;
+        for (i in 0..this.entries.length) {
+            TomlEntry e = this.entries[i];
+            if (at < 0 && e.table == table && e.index == index && e.key == key) {
+                at = i;
             }
         }
-        return null;
+        if (at < 0) {
+            return null;
+        }
+        return this.entries[at];
     }
 
     /// How many `[[table]]` the file opened (1 for a plain `[table]` it opened, 0 when absent).
@@ -47,7 +53,7 @@ export class Document {
     }
 
     fun string(table: String, index: Int, key: String): String {
-        Entry? e = this.get(table, index, key);
+        TomlEntry? e = this.get(table, index, key);
         if (e == null) {
             return "";
         }
@@ -55,7 +61,7 @@ export class Document {
     }
 
     fun strings(table: String, index: Int, key: String): List<String> {
-        Entry? e = this.get(table, index, key);
+        TomlEntry? e = this.get(table, index, key);
         if (e == null) {
             List<String> none = [];
             return none;
@@ -68,7 +74,7 @@ export class Document {
     }
 
     fun line(table: String, index: Int, key: String): Int {
-        Entry? e = this.get(table, index, key);
+        TomlEntry? e = this.get(table, index, key);
         if (e == null) {
             return 1;
         }
@@ -220,7 +226,7 @@ fun isInteger(text: String): Bool {
 }
 
 /// Fills `entry` from a value's text; false when it is not one lily reads.
-fun value(entry: Entry, text: String): Bool {
+fun value(entry: TomlEntry, text: String): Bool {
     String t = text.trim();
     entry.raw = t;
     String? s = unquoted(t);
@@ -244,7 +250,8 @@ fun value(entry: Entry, text: String): Bool {
         for (part in elements(t)) {
             String? item = unquoted(part);
             if (item != null) {
-                entry.items.add(item);
+                String element = item;
+                entry.items.add(element);
             } else if (part == "true" || part == "false" || isInteger(part)) {
                 entry.items.add(part);
             } else {
@@ -297,7 +304,7 @@ export fun read(text: String, file: String, diags: List<Diag>): Document {
         if (quotedKey != null) {
             key = quotedKey;
         }
-        var entry = Entry();
+        var entry = TomlEntry();
         entry.table = table;
         entry.index = index;
         entry.key = key;

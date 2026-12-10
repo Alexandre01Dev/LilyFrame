@@ -1,5 +1,5 @@
 import lily.app.syntax.{Diag};
-import lily.app.toml.{Document, Entry, read};
+import lily.app.toml.{Document, TomlEntry, read};
 
 fun testTables() {
     List<Diag> diags = [];
@@ -25,7 +25,7 @@ fun testTables() {
     if (doc.strings("permissions", 0, "net").length != 0 || doc.string("permissions", 0, "quote") != "say \"hi\"\n") {
         panic("quote: " + doc.string("permissions", 0, "quote"));
     }
-    Entry? raw = doc.get("contributes", 0, "weight");
+    TomlEntry? raw = doc.get("contributes", 0, "weight");
     if (raw == null || raw.kind != "integer") {
         panic("weight");
     }

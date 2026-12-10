@@ -38,7 +38,7 @@
 /// as written and handed to the host, not refused.
 
 import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Diag, Parser, Token, tokenize, slugOf};
-import lily.app.toml.{Document, Entry, read};
+import lily.app.toml.{Document, TomlEntry, read};
 
 /// A command a plugin adds to the palette: what it opens.
 export class CommandDecl {
