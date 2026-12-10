@@ -1,0 +1,444 @@
+/// lily.app.host — draws the windows of a [`Stack`] above the workspace, and gives them their keyboard.
+///
+/// The generated code (`frog x lily gen`) hands the host a [`Views`]: the app's styles by name, and how to draw a
+/// section, a dialog or a drawer. The host does what every window does the same way:
+///
+/// - Escape, the close button and a click on the scrim close the window on top; focus goes back where it was.
+/// - Tab and Shift+Tab stay inside the window on top ([`nextFocus`]); opening a window focuses its first field.
+/// - A sheet lists the sections the person may see, with a search; the palette lists every window and section the
+///   person may open, filtered as they type, ↑ ↓ to move and Enter to open.
+/// - The layer's `data-address` is the stack's address (the highest addressed window): a host that keeps the page's
+///   URL reads it from there, and calls [`follow`] with an address when a link is opened or Back is pressed.
+///
+/// Only the windows that change are drawn again: each is kept by its name and place, and a sheet's sections, its
+/// content and the palette's list are holes of their own, so typing in a search keeps its field.
+
+include std.dom;
+include std.ui;
+import lily.app.access.{Access, Rule};
+import lily.app.overlays.{Stack, Entry, OverlayDef, SectionDef, OverlayKind, AppError, describeError, nextFocus, kindName,
+    isEmpty, top, depth, closeTop, selectSection, restore, address, version, visibleSections, mayOpen};
+
+store {
+    shown: Int = 0
+    query: String = ""
+    active: Int = 0
+}
+
+/// What the generated code gives the host: the app's styles by name ("layer", "scrim", "navItem"…, `flag` turning on
+/// a style's yes/no variant and `kind` picking an option), how to draw a section of a sheet and the content of a
+/// dialog or a drawer, the text of a key in the current language, and how to open a window by name (the palette).
+export record Views {
+    style: fun(String, Bool, String): Style,
+    section: fun(String, String): Node,
+    content: fun(String): Node,
+    text: fun(String): String,
+    openByName: fun(String, String): Bool
+}
+
+var made = 0;
+
+/// The id of the element that has the focus, giving it one if it has none ("" for none).
+export fun focusedId(): String {
+    const active = document.activeElement;
+    if (active == null) {
+        return "";
+    }
+    const element: Element = active;
+    if (element.tagName == "BODY" || element.tagName == "body") {
+        return "";
+    }
+    if (element.id == "") {
+        made = made + 1;
+        element.id = "lily-f-" + str(made);
+    }
+    return element.id;
+}
+
+fun focusById(id: String) {
+    const found = document.getElementById(id);
+    if (found != null) {
+        const element: Element = found;
+        element.focus();
+    }
+}
+
+/// The focusable elements of the window on top, in order, each with an id.
+fun focusables(stack: Stack): List<String> {
+    List<String> ids = [];
+    if (isEmpty(stack)) {
+        return ids;
+    }
+    const found = document.getElementById(windowId(top(stack).overlay.name));
+    if (found == null) {
+        return ids;
+    }
+    const window: Element = found;
+    for (element in window.querySelectorAll("button, input, select, textarea, a[href], [tabindex]")) {
+        if (element.id == "") {
+            made = made + 1;
+            element.id = "lily-f-" + str(made);
+        }
+        ids.add(element.id);
+    }
+    return ids;
+}
+
+/// Focuses the window on top: its element marked `data-autofocus`, else its first focusable one.
+fun focusTop(stack: Stack) {
+    if (isEmpty(stack)) {
+        return;
+    }
+    const found = document.getElementById(windowId(top(stack).overlay.name));
+    if (found == null) {
+        return;
+    }
+    const window: Element = found;
+    const preferred = window.querySelector("[data-autofocus]");
+    if (preferred != null) {
+        const element: Element = preferred;
+        element.focus();
+        return;
+    }
+    List<String> ids = focusables(stack);
+    if (ids.length > 0) {
+        focusById(ids[0]);
+    }
+}
+
+export fun windowId(name: String): String {
+    return "lily-w-" + name;
+}
+
+/// Tells the views that the stack changed.
+export fun refresh(stack: Stack) {
+    setShown(version(stack));
+}
+
+/// After a window opened (or failed to): draws it and focuses it. What failed is logged, and false is returned.
+export fun opened(stack: Stack, result: AppError): Bool {
+    String problem = describeError(result);
+    if (problem != "") {
+        console.log("lily.app: " + problem);
+        return false;
+    }
+    setQuery("");
+    setActive(0);
+    refresh(stack);
+    flush();
+    focusTop(stack);
+    return true;
+}
+
+/// Closes the window on top with `result`, and gives the focus back.
+export fun close(stack: Stack, result: String) {
+    if (isEmpty(stack)) {
+        return;
+    }
+    String focus = closeTop(stack, result);
+    setQuery("");
+    setActive(0);
+    refresh(stack);
+    flush();
+    if (focus != "") {
+        focusById(focus);
+    } else {
+        focusTop(stack);
+    }
+}
+
+/// Moves the sheet on top to another of its sections, and keeps the focus on its entry in the menu.
+export fun select(stack: Stack, section: String) {
+    String problem = describeError(selectSection(stack, section));
+    if (problem != "") {
+        console.log("lily.app: " + problem);
+        return;
+    }
+    refresh(stack);
+    flush();
+    focusById(navId(top(stack).overlay.name, section));
+}
+
+/// Rebuilds the stack from an address: a link opened, Back pressed.
+export fun follow(stack: Stack, path: String): Bool {
+    String problem = describeError(restore(stack, path));
+    refresh(stack);
+    flush();
+    focusTop(stack);
+    if (problem != "") {
+        console.log("lily.app: " + problem);
+        return false;
+    }
+    return true;
+}
+
+fun navId(overlay: String, section: String): String {
+    return "lily-n-" + overlay + "-" + section;
+}
+
+/// "Ctrl+K", "Meta+K", "Ctrl+Shift+P": whether the key event is that shortcut. Ctrl also matches ⌘ on a Mac.
+export fun matches(e: Event, shortcut: String): Bool {
+    if (shortcut == "") {
+        return false;
+    }
+    String rest = shortcut;
+    Bool ctrl = false;
+    Bool shift = false;
+    Bool alt = false;
+    while (rest.contains("+")) {
+        Int at = rest.indexOf("+");
+        String part = rest.substring(0, at).toLower();
+        rest = rest.substring(at + 1, rest.length - at - 1);
+        if (part == "ctrl" || part == "meta" || part == "cmd") {
+            ctrl = true;
+        } else if (part == "shift") {
+            shift = true;
+        } else if (part == "alt") {
+            alt = true;
+        }
+    }
+    Bool command = e.ctrlKey || e.metaKey;
+    return command == ctrl && e.shiftKey == shift && e.altKey == alt && e.key.toLower() == rest.toLower();
+}
+
+/// Listens to the keyboard: Escape, Tab, the palette's shortcut and its arrows.
+export fun installKeys(stack: Stack, views: Views, palette: String, shortcut: String) {
+    document.addEventListener("keydown", fun(e: Event) {
+        if (!isEmpty(stack) && e.key == "Escape") {
+            e.preventDefault();
+            close(stack, "");
+            return;
+        }
+        if (!isEmpty(stack) && e.key == "Tab") {
+            List<String> ids = focusables(stack);
+            String next = nextFocus(ids, focusedId(), e.shiftKey);
+            if (next != "") {
+                e.preventDefault();
+                focusById(next);
+            }
+            return;
+        }
+        if (palette != "" && matches(e, shortcut)) {
+            e.preventDefault();
+            if (!isEmpty(stack) && top(stack).overlay.name == palette) {
+                close(stack, "");
+            } else {
+                views.openByName(palette, "");
+            }
+            return;
+        }
+        if (!isEmpty(stack) && top(stack).overlay.kind == OverlayKind.Palette) {
+            List<Command> found = commands(stack, views, query());
+            if (e.key == "ArrowDown") {
+                e.preventDefault();
+                setActive(if (active() + 1 >= found.length) 0 else active() + 1);
+            } else if (e.key == "ArrowUp") {
+                e.preventDefault();
+                setActive(if (active() <= 0) found.length - 1 else active() - 1);
+            } else if (e.key == "Enter" && found.length > 0) {
+                e.preventDefault();
+                Int index = if (active() < found.length) active() else 0;
+                run(stack, views, found[index]);
+            }
+        }
+    });
+}
+
+/// An entry of the palette: a window, or a section of a sheet.
+export record Command { overlay: String, section: String, label: String }
+
+/// What the person may open, filtered by `query` (every word must appear, case aside).
+export fun commands(stack: Stack, views: Views, query: String): List<Command> {
+    List<Command> out = [];
+    String wanted = query.trim().toLower();
+    for (overlay in stack.overlays) {
+        if (overlay.kind == OverlayKind.Palette || overlay.kind == OverlayKind.Dialog) {
+            continue;
+        }
+        if (!mayOpen(stack, overlay)) {
+            continue;
+        }
+        String title = views.text(overlay.titleKey);
+        if (overlay.sections.length == 0) {
+            if (title.toLower().contains(wanted)) {
+                out.add(Command(overlay: overlay.name, section: "", label: title));
+            }
+            continue;
+        }
+        for (section in visibleSections(stack, overlay)) {
+            String label = title + " › " + views.text(section.titleKey);
+            if (wanted == "" || label.toLower().contains(wanted)) {
+                out.add(Command(overlay: overlay.name, section: section.name, label: label));
+            }
+        }
+    }
+    return out;
+}
+
+fun run(stack: Stack, views: Views, command: Command) {
+    closeTop(stack, "");
+    refresh(stack);
+    views.openByName(command.overlay, command.section);
+}
+
+fun readField(id: String): String {
+    const found = document.getElementById(id);
+    if (found == null) {
+        return "";
+    }
+    const element: Element = found;
+    return element.value;
+}
+
+/// The layer that holds the windows; put it once, last, in the app's root.
+export fun Layer(stack: Stack, views: Views): Node {
+    return <div class={views.style("layer", false, "")} data-address={shownAddress(stack)}>
+        {scrim(stack, views)}
+        {for (key in openKeys(stack)) key(key) <Window stack={stack} views={views} key={key}/>}
+    </div>;
+}
+
+fun shownAddress(stack: Stack): String {
+    Int seen = shown();
+    return address(stack);
+}
+
+/// One key per open window, its name and place: a window that moves is drawn again at its new depth.
+fun openKeys(stack: Stack): List<String> {
+    Int seen = shown();
+    List<String> keys = [];
+    for (i in 0..stack.entries.length) {
+        keys.add(stack.entries[i].overlay.name + "@" + str(i));
+    }
+    return keys;
+}
+
+fun scrim(stack: Stack, views: Views): Node? {
+    Int seen = shown();
+    if (isEmpty(stack)) {
+        return null;
+    }
+    Map<String, String> place = {"z-index": str(depth(stack) * 2)};
+    return <div class={views.style("scrim", depth(stack) > 1, "")} style={place}
+        onClick={fun(e: Event) { close(stack, ""); }}></div>;
+}
+
+fun Window(stack: Stack, views: Views, key: String): Node {
+    Int at = key.indexOf("@");
+    String name = key.substring(0, at);
+    Int depth = 0;
+    Entry? found = null;
+    for (i in 0..stack.entries.length) {
+        if (stack.entries[i].overlay.name == name) {
+            found = stack.entries[i];
+            depth = i;
+        }
+    }
+    if (found == null) {
+        return <div></div>;
+    }
+    Entry entry = found;
+    OverlayDef overlay = entry.overlay;
+    String kind = kindName(overlay.kind);
+    String title = views.text(overlay.titleKey);
+    Map<String, String> place = {"z-index": str(depth * 2 + 3)};
+    if (overlay.kind == OverlayKind.Sheet) {
+        return <section class={views.style("window", false, kind)} style={place} id={windowId(name)} role="dialog"
+            aria-modal="true" aria-label={title}>
+            <div class={views.style("windowHead", false, "")}>
+                <h2 class={views.style("windowTitle", false, "")}>{title}</h2>
+                <button class={views.style("button", false, "ghost")} aria-label={views.text("lily.close")}
+                    onClick={fun(e: Event) { close(stack, ""); }}>✕</button>
+            </div>
+            <div class={views.style("sheetBody", false, "")}>
+                <nav class={views.style("sheetNav", false, "")} aria-label={title}>
+                    <input class={views.style("field", false, "")} id={"lily-q-" + name} type="search" data-autofocus
+                        placeholder={views.text("lily.search")} aria-label={views.text("lily.search")}
+                        onInput={fun(e: Event) { setQuery(readField("lily-q-" + name)); }}
+                        onChange={fun(e: Event) { setQuery(readField("lily-q-" + name)); }}/>
+                    {sectionList(stack, views, name)}
+                </nav>
+                <div class={views.style("sheetContent", false, "")} role="region" aria-live="polite">
+                    {sectionContent(stack, views, name)}
+                </div>
+            </div>
+        </section>;
+    }
+    if (overlay.kind == OverlayKind.Palette) {
+        return <div class={views.style("window", false, kind)} style={place} id={windowId(name)} role="dialog"
+            aria-modal="true" aria-label={title}>
+            <input class={views.style("paletteInput", false, "")} id="lily-palette-q" data-autofocus
+                placeholder={title} aria-label={title} role="combobox" aria-expanded="true"
+                aria-controls="lily-palette-list"
+                onInput={fun(e: Event) { setQuery(readField("lily-palette-q")); setActive(0); }}
+                onChange={fun(e: Event) { setQuery(readField("lily-palette-q")); setActive(0); }}/>
+            <div class={views.style("paletteList", false, "")} id="lily-palette-list" role="listbox">
+                {paletteList(stack, views)}
+            </div>
+        </div>;
+    }
+    String role = if (overlay.kind == OverlayKind.Dialog) "alertdialog" else "dialog";
+    return <div class={views.style("window", false, kind)} style={place} id={windowId(name)} role={role}
+        aria-modal="true" aria-label={title}>
+        {views.content(name)}
+    </div>;
+}
+
+/// The menu of a sheet: the sections the person may see, filtered by the search.
+fun sectionList(stack: Stack, views: Views, name: String): List<Node> {
+    Int seen = shown();
+    String wanted = query().trim().toLower();
+    List<Node> out = [];
+    Entry? found = entryOf(stack, name);
+    if (found == null) {
+        return out;
+    }
+    Entry entry = found;
+    for (section in visibleSections(stack, entry.overlay)) {
+        String label = views.text(section.titleKey);
+        if (wanted != "" && !label.toLower().contains(wanted)) {
+            continue;
+        }
+        String target = section.name;
+        Bool selected = entry.section == target;
+        out.add(<button class={views.style("navItem", selected, "")} id={navId(name, target)}
+            aria-current={if (selected) "page" else null}
+            onClick={fun(e: Event) { select(stack, target); }}>{label}</button>);
+    }
+    return out;
+}
+
+fun sectionContent(stack: Stack, views: Views, name: String): Node {
+    Int seen = shown();
+    Entry? found = entryOf(stack, name);
+    if (found == null) {
+        return <div></div>;
+    }
+    Entry entry = found;
+    return views.section(name, entry.section);
+}
+
+fun entryOf(stack: Stack, name: String): Entry? {
+    for (entry in stack.entries) {
+        if (entry.overlay.name == name) {
+            return entry;
+        }
+    }
+    return null;
+}
+
+fun paletteList(stack: Stack, views: Views): List<Node> {
+    List<Command> found = commands(stack, views, query());
+    Int current = active();
+    List<Node> out = [];
+    for (i in 0..found.length) {
+        Command command = found[i];
+        out.add(<button class={views.style("paletteItem", i == current, "")} role="option"
+            aria-selected={if (i == current) "true" else "false"}
+            onClick={fun(e: Event) { run(stack, views, command); }}>{command.label}</button>);
+    }
+    if (found.length == 0) {
+        out.add(<div class={views.style("muted", false, "")}>{views.text("lily.nothing")}</div>);
+    }
+    return out;
+}

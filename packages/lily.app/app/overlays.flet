@@ -1,0 +1,359 @@
+/// lily.app.overlays — the windows an app opens above its workspace, and the stack that holds them.
+///
+/// An app is one workspace that never changes page. Above it, a [`Stack`] holds the open windows, most recent on top:
+/// sheets (large windows with sections and a search, like a settings window), dialogs (which give a value back),
+/// drawers and the command palette. The rules every window follows live here, apart from any DOM:
+///
+/// - Back, Escape and a click outside close the window on top ([`closeTop`]), and focus goes back to the element that
+///   had it when the window opened (the id [`closeTop`] returns); inside, Tab stays in the window ([`nextFocus`]).
+/// - Only a window declared with an address has one. The page's address is the address of the highest addressed
+///   window, with its section ([`address`]); opening a link rebuilds the stack from it ([`restore`]).
+/// - A window or a section whose rule the person does not pass cannot be opened, and a forbidden section is left out
+///   of its window's menu ([`visibleSections`]).
+/// - The workspace's state lives below and is not touched: the stack only says what is above it.
+///
+/// Records and functions only, for the web build. A Stack's lists are changed in place; its access and its version
+/// are one-element lists for the same reason.
+
+import lily.app.access.{Access, Rule, allows, describe, nobody};
+
+/// Why a window could not be opened or an address read; `Fine` when it could. (The web build has no Result yet.)
+export enum AppError {
+    Fine,
+    UnknownOverlay(String),
+    UnknownSection(String, String),
+    /// The rule of the window or the section refuses the person: what was asked, and the rule.
+    Denied(String, String),
+    /// An address no window declares.
+    NoSuchAddress(String)
+}
+
+export fun describeError(error: AppError): String {
+    return match (error) {
+        AppError.Fine => "",
+        AppError.UnknownOverlay(name) => "no window named '${name}'",
+        AppError.UnknownSection(overlay, section) => "the window '${overlay}' has no section '${section}'",
+        AppError.Denied(what, rule) => "'${what}' requires ${rule}",
+        AppError.NoSuchAddress(path) => "no window has the address '${path}'"
+    };
+}
+
+/// The four kinds of window.
+export enum OverlayKind { Sheet, Dialog, Drawer, Palette }
+
+export fun kindName(kind: OverlayKind): String {
+    return match (kind) {
+        OverlayKind.Sheet => "sheet",
+        OverlayKind.Dialog => "dialog",
+        OverlayKind.Drawer => "drawer",
+        OverlayKind.Palette => "palette"
+    };
+}
+
+/// A section of a sheet: its name, its address segment, the key of its title, and who may see it.
+export record SectionDef { name: String, slug: String, titleKey: String, rule: Rule }
+
+/// A window an app declares; `address` is "" when it has none.
+export record OverlayDef { name: String, kind: OverlayKind, address: String, titleKey: String, rule: Rule, sections: List<SectionDef> }
+
+/// An open window: what it is, its current section, the element to focus when it closes, what a dialog was opened
+/// with, and what to call with the value it closes with.
+export record Entry { overlay: OverlayDef, section: String, returnFocus: String, payload: String, onClose: fun(String): Void }
+
+/// The windows above the workspace, the top one last.
+export record Stack { overlays: List<OverlayDef>, entries: List<Entry>, who: List<Access>, versions: List<Int>, base: String }
+
+export fun section(name: String, slug: String, titleKey: String, rule: Rule): SectionDef {
+    return SectionDef(name: name, slug: slug, titleKey: titleKey, rule: rule);
+}
+
+export fun overlay(name: String, kind: OverlayKind, address: String, titleKey: String, rule: Rule): OverlayDef {
+    List<SectionDef> none = [];
+    return OverlayDef(name: name, kind: kind, address: address, titleKey: titleKey, rule: rule, sections: none);
+}
+
+export fun newStack(who: Access): Stack {
+    List<OverlayDef> overlays = [];
+    List<Entry> entries = [];
+    List<Access> people = [who];
+    List<Int> versions = [0];
+    return Stack(overlays: overlays, entries: entries, who: people, versions: versions, base: "/");
+}
+
+/// Declares a window.
+export fun declare(stack: Stack, def: OverlayDef) {
+    stack.overlays.add(def);
+}
+
+export fun who(stack: Stack): Access {
+    return stack.who[0];
+}
+
+/// Another person signs in: every window closes (what they may see is not what the last one could).
+export fun signIn(stack: Stack, person: Access) {
+    closeAll(stack);
+    stack.who[0] = person;
+    bump(stack);
+}
+
+/// Bumped at each change, for a view that redraws when it moves.
+export fun version(stack: Stack): Int {
+    return stack.versions[0];
+}
+
+fun bump(stack: Stack) {
+    stack.versions[0] = stack.versions[0] + 1;
+}
+
+export fun isEmpty(stack: Stack): Bool {
+    return stack.entries.length == 0;
+}
+
+export fun depth(stack: Stack): Int {
+    return stack.entries.length;
+}
+
+/// The window on top; check [`isEmpty`] first.
+export fun top(stack: Stack): Entry {
+    return stack.entries[stack.entries.length - 1];
+}
+
+export fun isFine(error: AppError): Bool {
+    return match (error) {
+        AppError.Fine => true,
+        _ => false
+    };
+}
+
+/// The place of the window named `name` among the declared ones, -1 when there is none.
+export fun find(stack: Stack, name: String): Int {
+    for (i in 0..stack.overlays.length) {
+        if (stack.overlays[i].name == name) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/// A section chosen for a window, or why none could be.
+record Choice { section: String, error: AppError }
+
+export fun sectionIndex(def: OverlayDef, name: String): Int {
+    for (i in 0..def.sections.length) {
+        if (def.sections[i].name == name) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/// The sections of `def` the person may see, in their declared order: the window's menu.
+export fun visibleSections(stack: Stack, def: OverlayDef): List<SectionDef> {
+    List<SectionDef> shown = [];
+    for (s in def.sections) {
+        if (allows(s.rule, who(stack))) {
+            shown.add(s);
+        }
+    }
+    return shown;
+}
+
+/// Whether the person may open the window.
+export fun mayOpen(stack: Stack, def: OverlayDef): Bool {
+    return allows(def.rule, who(stack));
+}
+
+fun ignore(value: String): Void {
+}
+
+/// Opens `name` on top, at `section` ("" for its first visible one), remembering the focused element.
+export fun openWindow(stack: Stack, name: String, section: String, returnFocus: String): AppError {
+    return openWith(stack, name, section, returnFocus, "", ignore);
+}
+
+/// Opens a dialog with its message; `onClose` receives the value it closes with ("" when dismissed).
+export fun askWindow(stack: Stack, name: String, payload: String, returnFocus: String, onClose: fun(String): Void): AppError {
+    return openWith(stack, name, "", returnFocus, payload, onClose);
+}
+
+fun openWith(stack: Stack, name: String, section: String, returnFocus: String, payload: String, onClose: fun(String): Void): AppError {
+    Int index = find(stack, name);
+    if (index < 0) {
+        return AppError.UnknownOverlay(name);
+    }
+    OverlayDef def = stack.overlays[index];
+    if (!allows(def.rule, who(stack))) {
+        return AppError.Denied(name, describe(def.rule));
+    }
+    Choice choice = allowedSection(stack, def, section);
+    if (!isFine(choice.error)) {
+        return choice.error;
+    }
+    String chosen = choice.section;
+    // A window already open comes back on top instead of opening twice.
+    for (i in 0..stack.entries.length) {
+        if (stack.entries[i].overlay.name == name) {
+            Entry again = stack.entries.removeAt(i) with { section: chosen };
+            stack.entries.add(again);
+            bump(stack);
+            return AppError.Fine;
+        }
+    }
+    var entry = Entry(overlay: def, section: chosen, returnFocus: returnFocus, payload: payload, onClose: onClose);
+    stack.entries.add(entry);
+    bump(stack);
+    return AppError.Fine;
+}
+
+fun allowedSection(stack: Stack, def: OverlayDef, section: String): Choice {
+    if (def.sections.length == 0) {
+        if (section != "") {
+            return Choice(section: "", error: AppError.UnknownSection(def.name, section));
+        }
+        return Choice(section: "", error: AppError.Fine);
+    }
+    if (section == "") {
+        List<SectionDef> shown = visibleSections(stack, def);
+        if (shown.length == 0) {
+            return Choice(section: "", error: AppError.Denied(def.name, "a section the person may see"));
+        }
+        return Choice(section: shown[0].name, error: AppError.Fine);
+    }
+    Int index = sectionIndex(def, section);
+    if (index < 0) {
+        return Choice(section: "", error: AppError.UnknownSection(def.name, section));
+    }
+    SectionDef found = def.sections[index];
+    if (!allows(found.rule, who(stack))) {
+        return Choice(section: "", error: AppError.Denied(def.name + "." + section, describe(found.rule)));
+    }
+    return Choice(section: section, error: AppError.Fine);
+}
+
+/// Moves the top window to another of its sections.
+export fun selectSection(stack: Stack, section: String): AppError {
+    if (stack.entries.length == 0) {
+        return AppError.Fine;
+    }
+    Int last = stack.entries.length - 1;
+    Entry current = stack.entries[last];
+    Choice choice = allowedSection(stack, current.overlay, section);
+    if (!isFine(choice.error)) {
+        return choice.error;
+    }
+    stack.entries[last] = current with { section: choice.section };
+    bump(stack);
+    return AppError.Fine;
+}
+
+/// Closes the top window with `result` (what a dialog gives back): its `onClose` runs, and the id of the element to
+/// focus again is returned ("" when nothing was open).
+export fun closeTop(stack: Stack, result: String): String {
+    if (stack.entries.length == 0) {
+        return "";
+    }
+    Entry closed = stack.entries.removeAt(stack.entries.length - 1);
+    bump(stack);
+    closed.onClose(result);
+    return closed.returnFocus;
+}
+
+/// Closes every window, top first; the element to focus again.
+export fun closeAll(stack: Stack): String {
+    String focus = "";
+    while (stack.entries.length > 0) {
+        focus = closeTop(stack, "");
+    }
+    return focus;
+}
+
+/// The address of the highest addressed window, with its section's segment; the base when none has one.
+export fun address(stack: Stack): String {
+    Int i = stack.entries.length - 1;
+    while (i >= 0) {
+        Entry entry = stack.entries[i];
+        if (entry.overlay.address != "") {
+            if (entry.section != "") {
+                Int index = sectionIndex(entry.overlay, entry.section);
+                return entry.overlay.address + "/" + entry.overlay.sections[index].slug;
+            }
+            return entry.overlay.address;
+        }
+        i = i - 1;
+    }
+    return stack.base;
+}
+
+/// Rebuilds the stack from an address (a link opened, Back): the windows above go, and the addressed window opens
+/// at the section the address names. The base closes everything.
+export fun restore(stack: Stack, path: String): AppError {
+    String clean = if (path.length > 1 && path.endsWith("/")) path.substring(0, path.length - 1) else path;
+    if (clean == stack.base || clean == "") {
+        closeAll(stack);
+        return AppError.Fine;
+    }
+    for (def in stack.overlays) {
+        if (def.address != "" && (clean == def.address || clean.startsWith(def.address + "/"))) {
+            String rest = if (clean == def.address) "" else clean.substring(def.address.length + 1, clean.length - def.address.length - 1);
+            String wanted = "";
+            if (rest != "") {
+                for (candidate in def.sections) {
+                    if (candidate.slug == rest) {
+                        wanted = candidate.name;
+                    }
+                }
+                if (wanted == "") {
+                    return AppError.UnknownSection(def.name, rest);
+                }
+            }
+            // What is above the addressed window closes; the window itself stays where it is if it is open.
+            Int at = -1;
+            for (i in 0..stack.entries.length) {
+                if (stack.entries[i].overlay.name == def.name) {
+                    at = i;
+                }
+            }
+            if (at >= 0) {
+                while (stack.entries.length > at + 1) {
+                    closeTop(stack, "");
+                }
+                return selectSection(stack, wanted);
+            }
+            closeAll(stack);
+            return openWindow(stack, def.name, wanted, "");
+        }
+    }
+    return AppError.NoSuchAddress(clean);
+}
+
+/// The stack as text, bottom first: "Settings/Billing > Confirm".
+export fun describeStack(stack: Stack): String {
+    String out = "";
+    for (i in 0..stack.entries.length) {
+        Entry entry = stack.entries[i];
+        out = out + (if (i > 0) " > " else "") + entry.overlay.name + (if (entry.section != "") "/" + entry.section else "");
+    }
+    return if (out == "") "(workspace)" else out;
+}
+
+/// The element Tab (or Shift+Tab with `backwards`) moves the focus to inside a window whose focusable elements are
+/// `ids`, in order: the focus wraps around and never leaves. From an element outside the window it goes to the first
+/// (the last backwards).
+export fun nextFocus(ids: List<String>, current: String, backwards: Bool): String {
+    if (ids.length == 0) {
+        return "";
+    }
+    Int at = -1;
+    for (i in 0..ids.length) {
+        if (ids[i] == current) {
+            at = i;
+        }
+    }
+    if (at < 0) {
+        return if (backwards) ids[ids.length - 1] else ids[0];
+    }
+    if (backwards) {
+        return if (at == 0) ids[ids.length - 1] else ids[at - 1];
+    }
+    return if (at == ids.length - 1) ids[0] else ids[at + 1];
+}

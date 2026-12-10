@@ -1,4 +1,4 @@
-import syntax.{parse, Diag, AppDecl, OverlayDecl, SectionDecl, Slot, Param, RuleExpr, Allow, slugOf};
+import lily.app.syntax.{parse, Diag, AppDecl, OverlayDecl, SectionDecl, Slot, Param, RuleExpr, Allow, slugOf};
 
 fun sample(): String {
     return "use lily.app;\n" +

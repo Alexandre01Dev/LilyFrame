@@ -1,4 +1,4 @@
-import color.{Oklch, Rgb, Palette, Swatch, Pair, parseHex, parseColor, toOklch, toRgb, fit, contrast, derive, fixed};
+import lily.app.color.{Oklch, Rgb, Palette, Swatch, Pair, parseHex, parseColor, toOklch, toRgb, fit, contrast, derive, fixed};
 
 fun want(label: String, got: String, expected: String) {
     if (got != expected) {

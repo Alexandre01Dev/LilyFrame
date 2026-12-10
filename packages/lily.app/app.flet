@@ -1,0 +1,7 @@
+/// lily.app — LilyFrame's app model. The modules are lily.app.access (roles and rules), lily.app.overlays (the stack
+/// of windows above the workspace), lily.app.syntax (the app file), lily.app.color (themes).
+import lily.app.overlays.{Stack};
+
+export fun version(): String {
+    return "0.1.0";
+}

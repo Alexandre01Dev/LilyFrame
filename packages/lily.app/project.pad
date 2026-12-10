@@ -5,5 +5,4 @@ project lily.app {
     froglet     = "0.1"
     description = "LilyFrame's app model: workspace, overlay stack, addresses, permissions, themes, i18n, UX lints"
     include std
-    sources = "src"
 }
