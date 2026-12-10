@@ -644,7 +644,7 @@ impl Compilation {
                     "block math" => "block-math",
                     v => v,
                 }
-                .to_string();
+                .into();
                 true
             }
             "position" => {
@@ -652,7 +652,7 @@ impl Compilation {
                 if !matches!(value, "static" | "relative" | "absolute" | "fixed" | "sticky") {
                     return false;
                 }
-                c.position = value.to_string();
+                c.position = value.into();
                 c.is_fixed = value == "fixed";
                 true
             }
@@ -911,7 +911,7 @@ impl Compilation {
                     return false;
                 }
                 c.overflow_x = parts[0].into();
-                c.overflow_y = parts[parts.len() - 1].to_string();
+                c.overflow_y = parts[parts.len() - 1].into();
                 true
             }
             "overflow-x" => {
@@ -919,7 +919,7 @@ impl Compilation {
                 is_overflow(value)
             }
             "overflow-y" => {
-                c.overflow_y = value.to_string();
+                c.overflow_y = value.into();
                 is_overflow(value)
             }
             "scrollbar-width" => {
@@ -964,7 +964,7 @@ impl Compilation {
                 false
             }
             "font-family" => {
-                c.font_family = value.to_string();
+                c.font_family = value.into();
                 true
             }
             "font-weight" => {

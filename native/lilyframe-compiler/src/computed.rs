@@ -152,8 +152,8 @@ pub mod context {
 pub struct Computed {
     /// Shared with the element's node and the elements of the same style once a page kept for its states is interned.
     pub style: SharedStyle,
-    pub display: String,
-    pub position: String,
+    pub display: Atom,
+    pub position: Atom,
     pub border_left: f64,
     pub border_top: f64,
     pub border_right: f64,
@@ -163,7 +163,7 @@ pub struct Computed {
     pub styled_right: bool,
     pub styled_bottom: bool,
     pub overflow_x: Atom,
-    pub overflow_y: String,
+    pub overflow_y: Atom,
     pub scrollbar_keyword: Atom,
     pub logical: i32,
     // Inherited.
@@ -177,16 +177,16 @@ pub struct Computed {
     pub math_compact: bool,
     pub math_shift_compact: bool,
     /// The display of the element whose box this one's is laid out in: its parent's, past display: contents.
-    pub parent_display: Option<String>,
+    pub parent_display: Option<Atom>,
     pub counter_reset: Option<String>,
     pub counter_increment: Option<String>,
     pub counter_set: Option<String>,
     pub line_height: f64,
     pub line_height_kind: LineHeightKind,
-    pub font_family: String,
+    pub font_family: Atom,
     /// The element's language (its lang attribute, else its parent's): CSS's generic families and the fallback font of
     /// Han are chosen by it, as Edge chooses them.
-    pub lang: Option<String>,
+    pub lang: Option<Atom>,
     pub font_weight: i32,
     pub font_style: Atom,
     pub letter_spacing: f64,
