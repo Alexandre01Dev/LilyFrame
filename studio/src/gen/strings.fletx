@@ -1169,6 +1169,15 @@ export fun text(key: String): String {
     if (key == "page.Architecture") {
         return pageArchitecture();
     }
+    if (key == "spec.waitTitle") {
+        return specWaitTitle();
+    }
+    if (key == "spec.waitSay") {
+        return specWaitSay();
+    }
+    if (key == "spec.waitSide") {
+        return specWaitSide();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -4860,6 +4869,33 @@ export fun pageArchitecture(): String {
         return "Architecture";
     }
     return "Architecture";
+}
+
+/// spec.waitTitle
+export fun specWaitTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Spec arrives with Kassina";
+    }
+    return "Spec arrive avec Kassina";
+}
+
+/// spec.waitSay
+export fun specWaitSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The living specification of boutique-demo (125 elements, 60 tasks) will open here as soon as Kassina is plugged in, on the element chosen in Wiring or Design.";
+    }
+    return "La spécification vivante de boutique-demo (125 éléments, 60 tâches) s'ouvrira ici dès que Kassina sera branchée, sur l'élément choisi dans le Câblage ou le Design.";
+}
+
+/// spec.waitSide
+export fun specWaitSide(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The spec tree arrives with Kassina.";
+    }
+    return "L'arbre de la spec arrive avec Kassina.";
 }
 
 /// kassina.title

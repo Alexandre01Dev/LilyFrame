@@ -402,5 +402,8 @@
     "server.dev": "Dev",
     "server.recette": "Staging",
     "server.prod": "Prod",
-    "page.Architecture": "Architecture"
+    "page.Architecture": "Architecture",
+    "spec.waitTitle": "Spec arrives with Kassina",
+    "spec.waitSay": "The living specification of boutique-demo (125 elements, 60 tasks) will open here as soon as Kassina is plugged in, on the element chosen in Wiring or Design.",
+    "spec.waitSide": "The spec tree arrives with Kassina."
 }
