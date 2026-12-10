@@ -82,7 +82,7 @@ impl Compilation {
         &mut self,
         c: &mut Computed,
         parent: &Computed,
-        list: &[Declaration],
+        list: &[Rc<Declaration>],
         sink: &mut HashSet<String>,
         not_drawn: &mut HashSet<String>,
         is_root_element: bool,
@@ -131,15 +131,15 @@ impl Compilation {
         // A font shorthand with a var() (expand kept it whole): split now that the custom properties are known, in its
         // place, so that a longhand after it still wins (font: var(--body); font-size: 10px). Invalid at computed-value
         // time: unset (CSS Variables 1 §3).
-        let split: Vec<Declaration>;
-        let list: &[Declaration] = if list.iter().any(|d| d.property == "font") {
+        let split: Vec<Rc<Declaration>>;
+        let list: &[Rc<Declaration>] = if list.iter().any(|d| d.property == "font") {
             let mut out = Vec::with_capacity(list.len() + 8);
             for d in list {
                 if d.property != "font" {
                     out.push(d.clone());
                     continue;
                 }
-                out.extend(self.font_longhands_now(c, d, sink));
+                out.extend(self.font_longhands_now(c, d, sink).into_iter().map(Rc::new));
             }
             split = out;
             &split
@@ -1973,7 +1973,7 @@ impl Compilation {
     /// The registered custom properties the element declares, computed (CSS Properties and Values API 1 §2.4): their
     /// var() substituted, their lengths made pixels at the element's font size, checked against their syntax; one that
     /// does not match is invalid at computed-value time (its parent's value where it inherits, else its initial one).
-    fn registered_values(&mut self, c: &mut Computed, parent: &Computed, list: &[Declaration], is_root_element: bool) {
+    fn registered_values(&mut self, c: &mut Computed, parent: &Computed, list: &[Rc<Declaration>], is_root_element: bool) {
         if self.cascade.registered.is_empty() {
             return;
         }

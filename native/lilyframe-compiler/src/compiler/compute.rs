@@ -1156,20 +1156,22 @@ impl Compilation {
         self.selection(&pseudo, &mut c);
         self.pseudo_of.insert(element, pseudo);
         let author = declarations.iter().position(|d| !d.source.starts_with("the browser's defaults"));
-        let mut ordered: Vec<Declaration> = declarations.iter().map(|d| (*d.declaration).clone()).collect();
+        // (The rules' declarations shared, not copied: an element of VS Code's page took some 60 of them, each a property
+        // and a value cloned at every restyle.)
+        let mut ordered: Vec<Rc<Declaration>> = declarations.iter().map(|d| Rc::clone(&d.declaration)).collect();
         let at = author.unwrap_or(ordered.len());
-        ordered.splice(at..at, hints);
+        ordered.splice(at..at, hints.into_iter().map(Rc::new));
         // What the host's animations give it discretely (`animate_declarations`): the animations origin (CSS Cascade 5
         // §6.1), over the normal declarations of every origin and under the important ones.
         if let Some(animated) = self.animated.get(&element) {
             let at = ordered.iter().position(|d| d.important).unwrap_or(ordered.len());
-            ordered.splice(at..at, animated.iter().cloned());
+            ordered.splice(at..at, animated.iter().cloned().map(Rc::new));
         }
         let list = expand(ordered, sink, &mut self.warnings);
         self.apply_declarations(&mut c, parent, &list, sink, not_drawn, is_root_element);
         if !self.cascade.registered.is_empty() && c.motion.as_ref().is_some_and(|m| m.animations.is_some()) {
             let dependents: Vec<crate::css_parser::Declaration> =
-                list.iter().filter(|d| !d.property.starts_with("--") && super::apply::has_substitution(&d.value)).cloned().collect();
+                list.iter().filter(|d| !d.property.starts_with("--") && super::apply::has_substitution(&d.value)).map(|d| (**d).clone()).collect();
             self.var_dependents.insert(element, Rc::new(dependents));
             self.uses_viewport = true;
         }
@@ -1438,11 +1440,12 @@ fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<Strin
 }
 
 /// The `font` shorthand into its longhands, and the two-sided logical borders into the physical sides.
-pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>, warnings: &mut HashSet<String>) -> Vec<Declaration> {
-    let mut list = Vec::with_capacity(declarations.len());
+pub(crate) fn expand(declarations: impl IntoIterator<Item = Rc<Declaration>>, sink: &mut HashSet<String>, warnings: &mut HashSet<String>) -> Vec<Rc<Declaration>> {
+    let declarations = declarations.into_iter();
+    let mut list = Vec::with_capacity(declarations.size_hint().0);
     for d in declarations {
         if let Some(sides) = logical_border(&d) {
-            list.extend(sides);
+            list.extend(sides.into_iter().map(Rc::new));
             continue;
         }
         if d.property != "font" {
@@ -1455,7 +1458,7 @@ pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>,
             continue;
         }
         if let Some(longhands) = font_longhands(&d, &d.value, sink, warnings) {
-            list.extend(longhands);
+            list.extend(longhands.into_iter().map(Rc::new));
         }
     }
     list

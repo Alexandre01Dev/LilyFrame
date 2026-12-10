@@ -99,7 +99,7 @@ impl Compilation {
         let mut sink = HashSet::new();
         let mut not_drawn = HashSet::new();
         let mut p = Computed::inherit(c);
-        let expanded = expand(declarations.clone(), &mut sink, &mut self.warnings);
+        let expanded = expand(declarations.iter().cloned().map(Rc::new), &mut sink, &mut self.warnings);
         // Its lengths in viewport units are its element's (a resize restyles it: h5up-forty's `width: calc(100vw + 3em)`
         // kept the width it had at the last width a media condition flipped at). The C# Generated.
         let before = std::mem::replace(&mut self.uses_viewport, false);
@@ -611,7 +611,7 @@ impl Compilation {
         }
         let mut ignored = HashSet::new();
         let mut not_drawn = HashSet::new();
-        let expanded = expand(declarations.clone(), &mut ignored, &mut self.warnings);
+        let expanded = expand(declarations.iter().cloned().map(Rc::new), &mut ignored, &mut self.warnings);
         self.apply_declarations(p, c, &expanded, &mut ignored, &mut not_drawn, false);
         let Some(given) = declarations.iter().rev().find(|d| d.property == "content") else { return Some(None) };
         let value = given.value.trim();
@@ -670,7 +670,7 @@ impl Compilation {
     /// it a drop cap, else it is inline); whether it floats. Its reasons go to `sink` and `not_drawn`.
     fn first_letter_box(&mut self, c: &Computed, declarations: Vec<Declaration>, letter: &str, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> (NodeId, bool) {
         let mut p = Computed::inherit(c);
-        let expanded = expand(declarations, sink, &mut self.warnings);
+        let expanded = expand(declarations.into_iter().map(Rc::new), sink, &mut self.warnings);
         self.apply_declarations(&mut p, c, &expanded, sink, not_drawn, false);
         let best_effort = self.options.best_effort;
         let mut style = self.finish(&mut p, c, false, "::first-letter", sink, best_effort);
