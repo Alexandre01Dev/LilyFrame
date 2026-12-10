@@ -6,6 +6,7 @@
 include std.dom;
 include std.ui;
 include std.math as mt;
+include std.json as json;
 include "design.moss" as d;
 include gen.strings as t;
 import gen.model.{open, Bibliotheque};
@@ -61,6 +62,21 @@ store {
     verrous: List<String> = []
     /// L'outil de la barre flottante : "v" (déplacer, choisir) ou "h" (main : glisser déplace la planche).
     outil: String = "v"
+    /// Les retouches de l'inspecteur, par calque : le calque retIds[i] a six nombres dans retNum (décalage x, y,
+    /// largeur, hauteur, rotation, opacité ; largeur et hauteur 0 = libres) et trois choix dans retTxt (contrainte
+    /// horizontale, verticale, mise en page auto).
+    retIds: List<String> = []
+    retNum: List<Float> = []
+    retTxt: List<String> = []
+    /// La boîte du calque choisi, mesurée dans son cadre (px du monde) : x, y, largeur, hauteur.
+    boite: List<Int> = [0, 0, 0, 0]
+    /// L'historique des éléments, du plus ancien au plus récent : le calque et ce qui a changé ("@clé" = texte traduit).
+    histIds: List<String> = ["bouton-exporter", "bouton-exporter", "bouton-exporter"]
+    histTxt: List<String> = ["@change3", "@change2", "@change1"]
+    voirHisto: Bool = false
+    /// « Corriger pour moi » des lois UX du bouton Exporter : 44 px (Fitts) et un retour pendant l'export (Doherty).
+    loisCorrigees: Bool = false
+    exportEnCours: Bool = false
 }
 
 // ---- La planche, façon Figma : déplacement et zoom hors du store (rien n'est reconstruit pendant un geste). ----
@@ -708,7 +724,7 @@ fun ligneCalque(id: String, nom: String, ico: String, profondeur: Int, rang: Int
     Bool fige = verrou(id);
     return <div class={d.layer(sel: la, deep: profondeur > 0, enter: entre(), hid: cache)} style={delai(rang)}>
         <button type="button" class={d.layerPick} id={"calque-" + id} aria-pressed={if (la) "true" else "false"}
-            onClick={fun(e: Event) { setCalque(id); }}>
+            onClick={fun(e: Event) { setCalque(id); mesurerPlusTard(); }}>
             <span class={d.rowIcon}>{icone(ico)}</span><span class={d.layerName}>{nom}</span>
         </button>
         <button type="button" class={d.layerTog(actif: fige)} id={"verrou-" + id} aria-pressed={if (fige) "true" else "false"}
@@ -759,6 +775,7 @@ fun verrou(id: String): Bool {
 fun choisirCalque(id: String) {
     if (!verrou(id) && outil() == "v" && !lance()) {
         setCalque(id);
+        mesurerPlusTard();
     }
 }
 
@@ -768,7 +785,7 @@ fun zone(id: String, dedans: Node): Node {
         return <span class={d.gone} data-calque={id}></span>;
     }
     Bool la = calque() == id && !lance();
-    return <div class={d.zone(sel: la, locked: verrou(id))} data-calque={id} id={"zone-" + id}
+    return <div class={d.zone(sel: la, locked: verrou(id))} data-calque={id} id={"zone-" + id} style={styleZone(id)}
         onClick={fun(e: Event) { e.stopPropagation(); choisirCalque(id); }}>
         {dedans}
         {if (la) poignees() else <span class={d.gone}></span>}
@@ -1013,12 +1030,22 @@ fun kpi(nom: String, valeur: String, rang: Int): Node {
 fun boutonExporter(): Node {
     Bool la = calque() == "bouton-exporter";
     return <div class={d.exportWrap(sel: la)}>
-        <button type="button" class={d.exportBtn} id="apercu-exporter">
-            {icone("telecharger")}{libelle()}
+        <button type="button" class={d.exportBtn(tall: loisCorrigees(), busy: exportEnCours())} id="apercu-exporter"
+            onClick={fun(e: Event) { exporterApercu(); }}>
+            {if (exportEnCours()) <span class={d.spin} aria-hidden="true"></span> else icone("telecharger")}{if (exportEnCours()) dt("exporting") else libelle()}
         </button>
         {if (la) <span class={d.specTag}>e-export-button</span> else <span></span>}
-        {if (la) <span class={d.fitts}>{"30 px · Fitts"}</span> else <span></span>}
+        {if (la && !loisCorrigees()) <span class={d.fitts}>{"30 px · Fitts"}</span> else <span></span>}
     </div>;
+}
+
+/// Avec la loi de Doherty corrigée, l'export se voit : « Export… » le temps qu'il tourne (1,2 s dans l'aperçu).
+fun exporterApercu() {
+    if (!loisCorrigees() || exportEnCours()) {
+        return;
+    }
+    setExportEnCours(true);
+    setTimeout(fun() { setExportEnCours(false); }, 1200);
 }
 
 fun ligneTableau(c: Commande, i: Int, n: Int): Node {
@@ -1327,6 +1354,339 @@ fun nomCalque(id: String): String {
     return dt("exportButton");
 }
 
+// ---- Les retouches : lues et posées par calque. ----
+
+fun rangRetouche(id: String): Int {
+    Int i = 0;
+    for (x in retIds()) {
+        if (x == id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fun nombreDefaut(k: Int): Float {
+    if (k == 5) {
+        return 100.0;
+    }
+    return 0.0;
+}
+
+fun choixDefaut(k: Int): String {
+    if (k == 0) {
+        return "gauche";
+    }
+    if (k == 1) {
+        return "haut";
+    }
+    return "non";
+}
+
+fun nombre(id: String, k: Int): Float {
+    Int r = rangRetouche(id);
+    if (r < 0) {
+        return nombreDefaut(k);
+    }
+    return retNum()[r * 6 + k];
+}
+
+fun choix(id: String, k: Int): String {
+    Int r = rangRetouche(id);
+    if (r < 0) {
+        return choixDefaut(k);
+    }
+    return retTxt()[r * 3 + k];
+}
+
+/// Une retouche de plus : les listes sont recopiées (le store voit le changement), puis l'historique la note.
+fun poserNombre(id: String, k: Int, v: Float, quoi: String) {
+    Int r = rangRetouche(id);
+    List<String> ids = [];
+    List<Float> ns = [];
+    List<String> ts = [];
+    for (x in retIds()) {
+        ids.add(x);
+    }
+    for (x in retNum()) {
+        ns.add(x);
+    }
+    for (x in retTxt()) {
+        ts.add(x);
+    }
+    if (r < 0) {
+        r = ids.length;
+        ids.add(id);
+        Int j = 0;
+        while (j < 6) {
+            ns.add(nombreDefaut(j));
+            j = j + 1;
+        }
+        ts.add(choixDefaut(0));
+        ts.add(choixDefaut(1));
+        ts.add(choixDefaut(2));
+    }
+    List<Float> nv = [];
+    Int i = 0;
+    for (x in ns) {
+        nv.add(if (i == r * 6 + k) v else x);
+        i = i + 1;
+    }
+    setRetIds(ids);
+    setRetNum(nv);
+    setRetTxt(ts);
+    noter(id, quoi);
+    mesurerPlusTard();
+}
+
+fun poserChoix(id: String, k: Int, v: String, quoi: String) {
+    if (rangRetouche(id) < 0) {
+        poserNombre(id, 5, 100.0, quoi);
+    } else {
+        noter(id, quoi);
+    }
+    Int r = rangRetouche(id);
+    List<String> ts = [];
+    Int i = 0;
+    for (x in retTxt()) {
+        ts.add(if (i == r * 3 + k) v else x);
+        i = i + 1;
+    }
+    setRetTxt(ts);
+}
+
+fun noter(id: String, quoi: String) {
+    List<String> a = [];
+    List<String> b = [];
+    for (x in histIds()) {
+        a.add(x);
+    }
+    for (x in histTxt()) {
+        b.add(x);
+    }
+    a.add(id);
+    b.add(quoi);
+    setHistIds(a);
+    setHistTxt(b);
+}
+
+/// Les retouches posées sur la zone : décalage et rotation par transform, taille fixée si on l'a donnée.
+fun styleZone(id: String): Map<String, String> {
+    Float x = nombre(id, 0);
+    Float y = nombre(id, 1);
+    Float l = nombre(id, 2);
+    Float h = nombre(id, 3);
+    Float r = nombre(id, 4);
+    Float o = nombre(id, 5) / 100.0;
+    String fixe = "";
+    String larg = "";
+    String haut = "";
+    if (l > 0.0) {
+        larg = l.toFixed(0) + "px";
+        fixe = "none";
+    }
+    if (h > 0.0) {
+        haut = h.toFixed(0) + "px";
+        fixe = "none";
+    }
+    String tr = "translate(" + x.toFixed(0) + "px, " + y.toFixed(0) + "px) rotate(" + r.toFixed(0) + "deg)";
+    String op = o.toFixed(2);
+    Map<String, String> m = {"transform": tr, "opacity": op, "width": larg, "height": haut, "flex": fixe};
+    return m;
+}
+
+/// La boîte du calque choisi dans son cadre, en px du monde (hors rotation : largeur et hauteur de mise en page).
+fun mesurerPlusTard() {
+    setTimeout(fun() { mesurerCalque(); }, 40);
+}
+
+fun mesurerCalque() {
+    Element? z = document.getElementById("zone-" + calque());
+    Element? c = document.getElementById("cadre-bureau");
+    if (z == null || c == null) {
+        return;
+    }
+    Element zone = z;
+    Element cadre = c;
+    DOMRect a = zone.getBoundingClientRect();
+    DOMRect b = cadre.getBoundingClientRect();
+    // Le centre ne bouge pas quand le calque tourne (la rotation se fait autour de lui) : x et y en partent.
+    Float cx = (a.left + a.width / 2.0 - b.left) / zoom;
+    Float cy = (a.top + a.height / 2.0 - b.top) / zoom;
+    Int x = Int(mt.round(cx - zone.clientWidth / 2.0));
+    Int y = Int(mt.round(cy - zone.clientHeight / 2.0));
+    List<Int> v = [x, y, zone.clientWidth, zone.clientHeight];
+    List<Int> avant = boite();
+    if (avant[0] != v[0] || avant[1] != v[1] || avant[2] != v[2] || avant[3] != v[3]) {
+        setBoite(v);
+    }
+}
+
+fun lireNombre(id: String): Float {
+    String brut = champ(id).trim().replace(",", ".").replace("%", "").replace("°", "").trim();
+    Json? j = json.tryParse(brut);
+    if (j == null) {
+        return -100000.0;
+    }
+    Json n = j;
+    if (!n.isNumber) {
+        return -100000.0;
+    }
+    return n.float;
+}
+
+/// Une valeur de géométrie validée par Entrée, ou poussée par les flèches (1 px, 10 avec Maj), comme dans Figma.
+fun geoTouche(k: Int, e: Event) {
+    Float pas = if (e.shiftKey) 10.0 else 1.0;
+    Float v = 0.0;
+    if (e.key == "ArrowUp") {
+        e.preventDefault();
+        v = valeurGeo(k) + pas;
+    } else if (e.key == "ArrowDown") {
+        e.preventDefault();
+        v = valeurGeo(k) - pas;
+    } else if (e.key == "Enter") {
+        v = lireNombre("geo-" + str(k));
+        if (v < -99999.0) {
+            return;
+        }
+    } else {
+        return;
+    }
+    poserGeo(k, v);
+}
+
+fun valeurGeo(k: Int): Float {
+    if (k < 4) {
+        return boite()[k] * 1.0;
+    }
+    return nombre(calque(), k);
+}
+
+fun poserGeo(k: Int, v: Float) {
+    String id = calque();
+    if (verrou(id)) {
+        return;
+    }
+    if (k == 0) {
+        poserNombre(id, 0, nombre(id, 0) + v - boite()[0], "X " + v.toFixed(0));
+    } else if (k == 1) {
+        poserNombre(id, 1, nombre(id, 1) + v - boite()[1], "Y " + v.toFixed(0));
+    } else if (k == 2) {
+        poserNombre(id, 2, max(1.0, v), dt("geoW") + " " + max(1.0, v).toFixed(0) + " px");
+    } else if (k == 3) {
+        poserNombre(id, 3, max(1.0, v), dt("geoH") + " " + max(1.0, v).toFixed(0) + " px");
+    } else if (k == 4) {
+        poserNombre(id, 4, v, dt("geoRot") + " " + v.toFixed(0) + "°");
+    } else {
+        Float o = min(100.0, max(0.0, v));
+        poserNombre(id, 5, o, dt("geoOpacity") + " " + o.toFixed(0) + " %");
+    }
+}
+
+fun geoChamp(k: Int, nom: String, valeur: String): Node {
+    return <label class={d.geoField(off: verrou(calque()))}>
+        <span class={d.geoName}>{nom}</span>
+        <input class={d.geoInput} id={"geo-" + str(k)} value={valeur} aria-label={nom} readonly={verrou(calque())}
+            onKeyDown={fun(e: Event) { geoTouche(k, e); }}/>
+    </label>;
+}
+
+fun geometrie(): Node {
+    String id = calque();
+    List<Int> b = boite();
+    return <div class={d.geo} id="inspecteur-geo">
+        {geoChamp(0, "X", str(b[0]))}
+        {geoChamp(1, "Y", str(b[1]))}
+        {geoChamp(2, dt("geoWShort"), str(b[2]))}
+        {geoChamp(3, dt("geoHShort"), str(b[3]))}
+        {geoChamp(4, "↻", nombre(id, 4).toFixed(0) + "°")}
+        {geoChamp(5, dt("geoOpacity"), nombre(id, 5).toFixed(0) + " %")}
+    </div>;
+}
+
+fun suivant(liste: List<String>, v: String): String {
+    Int i = 0;
+    for (x in liste) {
+        if (x == v) {
+            return liste[(i + 1) % liste.length];
+        }
+        i = i + 1;
+    }
+    return liste[0];
+}
+
+/// Les contraintes : comment le calque suit son cadre quand le cadre change de taille (une plateforme, une variante).
+fun contraintes(): Node {
+    String id = calque();
+    String h = choix(id, 0);
+    String v = choix(id, 1);
+    Bool auto = choix(id, 2) == "oui";
+    return <div class={d.consRow} role="group" aria-label={dt("constraints")}>
+        <button type="button" class={d.cons} id="contrainte-h" title={dt("consHint")}
+            onClick={fun(e: Event) { String n = suivant(["gauche", "droite", "centre", "etirer"], h); poserChoix(id, 0, n, dt("constraints") + " · " + dt("cons-" + n)); }}>{dt("cons-" + h)}</button>
+        <button type="button" class={d.cons} id="contrainte-v" title={dt("consHint")}
+            onClick={fun(e: Event) { String n = suivant(["haut", "bas", "centre", "etirer"], v); poserChoix(id, 1, n, dt("constraints") + " · " + dt("cons-" + n)); }}>{dt("cons-" + v)}</button>
+        <button type="button" class={d.cons(actif: auto)} id="contrainte-auto" aria-pressed={if (auto) "true" else "false"}
+            onClick={fun(e: Event) { poserChoix(id, 2, if (auto) "non" else "oui", dt("autoLayout") + " · " + (if (auto) dt("off") else dt("on"))); }}>{dt("autoLayout")}</button>
+    </div>;
+}
+
+/// Les lois UX du bouton Exporter, et la correction : 44 px de haut (Fitts), un retour pendant l'export (Doherty).
+fun lois(): Node {
+    if (calque() != "bouton-exporter") {
+        return <span></span>;
+    }
+    if (loisCorrigees()) {
+        return <div class={d.lawsOk} id="lois-ok">{icone("coche")}<span>{dt("lawsFixed")}</span></div>;
+    }
+    return <div class={d.laws} id="lois-ux">
+        <span class={d.lawsIcon}>{icone("alerte")}</span>
+        <span class={d.lawsText}>
+            <b class={d.lawsTitle}>{dt("lawsTitle")}</b>
+            <span>{dt("lawFitts")}</span>
+            <span>{dt("lawDoherty")}</span>
+            <button type="button" class={d.lawsFix} id="corriger-lois" onClick={fun(e: Event) { corrigerLois(); }}>{iconeBtn("baguette")}{dt("fixForMe")}</button>
+        </span>
+    </div>;
+}
+
+fun corrigerLois() {
+    setLoisCorrigees(true);
+    noter("bouton-exporter", dt("fixedFitts"));
+    noter("bouton-exporter", dt("fixedDoherty"));
+    // La hauteur grandit avec un ressort de 380 ms : la boîte est mesurée une fois le bouton posé.
+    setTimeout(fun() { mesurerCalque(); }, 450);
+}
+
+/// L'historique de l'élément choisi, le plus récent d'abord.
+fun historique(): Node {
+    String id = calque();
+    List<Node> v = [];
+    Int i = histIds().length - 1;
+    Int rang = 0;
+    while (i >= 0) {
+        if (histIds()[i] == id) {
+            String brut = histTxt()[i];
+            String texte = if (brut.startsWith("@")) dt(brut.substring(1)) else brut;
+            v.add(<span class={d.histItem} style={delai(rang)}><span class={d.histDot}></span>{texte}
+                <span class={d.when}>{if (rang == 0) dt("justNow") else "#" + str(i + 1)}</span></span>);
+            rang = rang + 1;
+        }
+        i = i - 1;
+    }
+    if (rang == 0) {
+        v.add(<span class={d.histItem}>{dt("historyEmpty")}</span>);
+    }
+    Bool ouvert = voirHisto();
+    return <div class={d.hist}>
+        <button type="button" class={d.histHead} id="historique-element" aria-expanded={if (ouvert) "true" else "false"}
+            onClick={fun(e: Event) { setVoirHisto(!ouvert); }}>{icone("horloge")}{dt("history")}<span class={d.histCount}>{str(rang)}</span></button>
+        {if (ouvert) <div class={d.histList} id="historique-liste">{v}</div> else <span></span>}
+    </div>;
+}
+
 fun styleCalque(): Node {
     if (calque() != "bouton-exporter") {
         return <div class={className(d.card) + " " + className(d.props)}>
@@ -1339,7 +1699,7 @@ fun styleCalque(): Node {
         {propriete(dt("variant"), <span class={d.propValue}>{dt("darkPrimary")}{icone("chevron")}</span>, false)}
         {propriete(dt("label"), <input class={d.propInput} id="prop-libelle" value={libelle()} aria-label={dt("label")}
             onInput={fun(e: Event) { setLibelle(champ("prop-libelle")); }}/>, false)}
-        {propriete(dt("height"), <span class={d.propMono(tone: PropMonoTone.warn)}>30 px</span>, false)}
+        {propriete(dt("height"), <span class={d.propMono(tone: if (loisCorrigees()) PropMonoTone.text else PropMonoTone.warn)}>{if (loisCorrigees()) "44 px" else "30 px"}</span>, false)}
         {propriete(dt("specElement"), <span class={d.propMono(tone: PropMonoTone.acc)}>e-export-button</span>, true)}
     </div>;
 }
@@ -1367,7 +1727,14 @@ fun ongletCourant(): Node {
             {propriete(dt("target"), <span class={d.propMono(tone: PropMonoTone.warn)}>30 × 30 px</span>, true)}
         </div>;
     }
-    return styleCalque();
+    return <div class={d.styleCol}>
+        {geometrie()}
+        <span class={d.lbl}>{dt("constraints")}</span>
+        {contraintes()}
+        {styleCalque()}
+        {lois()}
+        {historique()}
+    </div>;
 }
 
 fun envoyer() {
@@ -1430,23 +1797,13 @@ export fun inspecteurDesign(): Node {
                     <span class={d.compName}>{nomCalque(calque())}</span>
                     <span class={d.compSub}>{if (calque() == "bouton-exporter") dt("componentStem") else dt("layerOfPage")}</span>
                 </div>
+                <button type="button" class={d.layerTog(actif: verrou(calque()))} id="insp-verrou" title={if (verrou(calque())) dt("unlock") else dt("lock")}
+                    aria-pressed={if (verrou(calque())) "true" else "false"} onClick={fun(e: Event) { setVerrous(basculer(verrous(), calque())); }}>{icone(if (verrou(calque())) "cadenas" else "cadenas-ouvert")}</button>
+                <button type="button" class={d.layerTog(actif: masque(calque()))} id="insp-oeil" title={if (masque(calque())) dt("show") else dt("hide")}
+                    aria-pressed={if (masque(calque())) "true" else "false"} onClick={fun(e: Event) { setMasques(basculer(masques(), calque())); }}>{icone(if (masque(calque())) "oeil-barre" else "apercu")}</button>
             </div>
             <span class={d.stripe} aria-hidden="true"></span>
             {ongletCourant()}
-            {if (calque() == "bouton-exporter") <button type="button" class={d.laws}>
-                <span class={d.lawsIcon}>{icone("alerte")}</span>
-                <span class={d.lawsText}>
-                    <b class={d.lawsTitle}>{dt("lawsTitle")}</b>
-                    <span>{dt("lawFitts")}</span>
-                    <span>{dt("lawDoherty")}</span>
-                </span>
-            </button> else <span></span>}
-            <span class={className(d.lbl) + " " + className(d.recentLbl)}>{dt("recent")}</span>
-            <div class={d.changes}>
-                {changement("texte", dt("change1"), "2 min", 0)}
-                {changement("lien", dt("change2"), "9 min", 1)}
-                {changement("calques", dt("change3"), "12 min", 2)}
-            </div>
         </div>
         <div class={d.grow}></div>
         <div class={d.assistant}>
