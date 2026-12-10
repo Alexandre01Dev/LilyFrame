@@ -163,6 +163,10 @@ pub trait Host: Textures {
     fn svg_overflow(&self, _address: &str, _width: f32, _height: f32) -> Option<[f64; 4]> {
         None
     }
+    /// Whether an SVG has no view box (`Images::svg_without_view_box`): an area of it can be drawn alone.
+    fn svg_without_view_box(&self, _address: &str) -> bool {
+        false
+    }
     fn clipboard_set(&mut self, text: &str);
     fn clipboard_get(&mut self) -> Option<String>;
     /// The picture of an iframe's page when the host shows that iframe itself (the web view module; later a nested view
@@ -4323,6 +4327,10 @@ impl View {
                 // (Tadpole's graph, scaled by its zoom, drew its wires at full size and cut).
                 let (cw, ch) = self.laid_out_size(n, w, h);
                 let mut at_size = format!("{}|{pw}x{ph}|{cw}x{ch}", image.address);
+                // Where its user space's origin is painted, and how many pixels of the page a user unit covers.
+                let (ox, oy, kx, ky) = (x, y, w / cw, h / ch);
+                // The part of its user space it draws: its box, or with its overflow visible what it draws past it.
+                let mut drawn = [0.0, 0.0, f64::from(cw), f64::from(ch)];
                 // An inline svg whose overflow is visible (the compiler writes it on its root): what it draws past its box
                 // drawn too, its raster covering that area and not cut at the box (Tadpole's graph draws its wires in an
                 // svg of 1×1 px). Its ancestors' clips still cut it.
@@ -4332,13 +4340,47 @@ impl View {
                     && !repeat_y
                     && let Some(a) = host.svg_overflow(&image.address, cw, ch)
                 {
-                    let (kx, ky) = (w / cw, h / ch);
+                    drawn = a;
                     let (ax, ay) = (x + a[0] as f32 * kx, y + a[1] as f32 * ky);
                     let (aw, ah) = ((a[2] - a[0]) as f32 * kx, (a[3] - a[1]) as f32 * ky);
                     let (apw, aph) = (round(aw * density).max(1.0) as u32, round(ah * density).max(1.0) as u32);
                     let past = format!("{}|{apw}x{aph}|{cw}x{ch}|@{},{},{},{}", image.address, a[0], a[1], a[2], a[3]);
                     if apw <= 8192 && aph <= 8192 && host.has_image(&past) {
                         at_size = past;
+                        (x, y, w, h) = (ax, ay, aw, ah);
+                        (start_x, start_y, end_x, end_y) = (ax, ay, ax + aw, ay + ah);
+                        clip = Rect::new(ax, ay, aw, ah);
+                    }
+                }
+                // Too large for one texture (8192 px a side, Direct3D 11 at feature level 10's; Tadpole's Files view draws
+                // its call lines in one svg of 1012×11409 px, which was not drawn at all): only what of it is in the
+                // window, an area of its user space on a grid of 512 units (a pan draws it again only past a step).
+                const LARGEST: f32 = 8192.0;
+                const STEP: f64 = 512.0;
+                let (full_w, full_h) = ((drawn[2] - drawn[0]) as f32 * kx * density, (drawn[3] - drawn[1]) as f32 * ky * density);
+                if (full_w > LARGEST || full_h > LARGEST)
+                    && !image.is_background
+                    && !mask
+                    && !repeat_x
+                    && !repeat_y
+                    && !list.has_matrix()
+                    && kx > 0.0
+                    && ky > 0.0
+                    && host.svg_without_view_box(&image.address)
+                {
+                    let view = self.bounds;
+                    let unit = |p: f32, o: f32, k: f32| f64::from((p - o) / k);
+                    let a = [
+                        drawn[0].max((unit(view.x, ox, kx) / STEP).floor() * STEP - STEP),
+                        drawn[1].max((unit(view.y, oy, ky) / STEP).floor() * STEP - STEP),
+                        drawn[2].min((unit(view.x + view.w, ox, kx) / STEP).ceil() * STEP + STEP),
+                        drawn[3].min((unit(view.y + view.h, oy, ky) / STEP).ceil() * STEP + STEP),
+                    ];
+                    let (ax, ay) = (ox + a[0] as f32 * kx, oy + a[1] as f32 * ky);
+                    let (aw, ah) = ((a[2] - a[0]) as f32 * kx, (a[3] - a[1]) as f32 * ky);
+                    let (apw, aph) = (round(aw * density).max(1.0) as u32, round(ah * density).max(1.0) as u32);
+                    let part = format!("{}|{apw}x{aph}|{cw}x{ch}|@{},{},{},{}", image.address, a[0], a[1], a[2], a[3]);                    if a[2] > a[0] && a[3] > a[1] && (apw as f32) <= LARGEST && (aph as f32) <= LARGEST && host.has_image(&part) {
+                        at_size = part;
                         (x, y, w, h) = (ax, ay, aw, ah);
                         (start_x, start_y, end_x, end_y) = (ax, ay, ax + aw, ay + ah);
                         clip = Rect::new(ax, ay, aw, ah);
