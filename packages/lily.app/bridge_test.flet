@@ -5,7 +5,7 @@ import lily.app.bridge.{PluginInfo, ModuleMessage, HostMessage, request, moduleM
 fun info(): PluginInfo {
     List<String> none = [];
     return PluginInfo(id: "demo.notes", version: "0.1.0", kind: "plugin", runtime: "froglet", modes: none, panels: none,
-        commands: none, net: none, secrets: none, process: none, extra: none);
+        commands: none, net: none, secrets: none, process: none, fs: none, extra: none);
 }
 
 fun testRequestGoesThroughTheRules() {

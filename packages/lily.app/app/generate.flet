@@ -15,7 +15,7 @@
 /// (`SettingsBilling`), of a dialog or a drawer `<Overlay>Content`, of a part of the shell the one the app file
 /// names; a missing one is a compile error in view.fletx, which names it.
 
-import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Param, Slot};
+import lily.app.syntax.{AppDecl, OverlayDecl, SectionDecl, RuleExpr, Param, Slot, titleOf, sectionTitleOf, hasSections};
 import lily.app.color.{Palette, Swatch, Oklch, Rgb};
 import lily.app.strings.{literal};
 import lily.app.hoststyle.{hostStyles};
@@ -144,7 +144,7 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
     out = out + " }\n";
     for (overlay in app.overlays) {
         out = out + "\n";
-        if (overlay.kind == "sheet") {
+        if (hasSections(overlay)) {
             out = out + "/// The sections of the sheet ${overlay.name}: open(${overlay.name}.${if (overlay.sections.length > 0) overlay.sections[0].name else "…"}).\nexport enum " + overlay.name + " { ";
             for (i in 0..overlay.sections.length) {
                 out = out + (if (i > 0) ", " else "") + overlay.sections[i].name;
@@ -173,11 +173,11 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
         String rule = if (overlay.hasRule) rules.code(overlay.rule) else "everyone()";
         String o = "o" + str(i);
         out = out + "    OverlayDef " + o + " = overlay(" + literal(overlay.name) + ", " + kindCase(overlay.kind) + ", " +
-            literal(overlay.address) + ", " + literal(overlay.name) + ", " + rule + ");\n";
+            literal(overlay.address) + ", " + literal(titleOf(overlay)) + ", " + rule + ");\n";
         for (section in overlay.sections) {
             String sectionRule = if (section.hasRule) rules.code(section.rule) else "everyone()";
             out = out + "    " + o + ".sections.add(section(" + literal(section.name) + ", " + literal(section.slug) + ", " +
-                literal(overlay.name + "." + section.name) + ", " + sectionRule + "));\n";
+                literal(sectionTitleOf(overlay, section)) + ", " + sectionRule + "));\n";
         }
         out = out + "    declare(s, " + o + ");\n";
     }
@@ -197,7 +197,7 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
         "    host.refresh(stack);\n}\n";
     for (overlay in app.overlays) {
         String name = overlay.name;
-        if (overlay.kind == "sheet") {
+        if (hasSections(overlay)) {
             out = out + "\nexport fun " + lowered(name) + "Name(target: " + name + "): String {\n    return match (target) {\n";
             for (i in 0..overlay.sections.length) {
                 String s = overlay.sections[i].name;
@@ -239,7 +239,7 @@ export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String,
         out = out + "    out.add(PluginInfo(id: " + literal(plugin.id) + ", version: " + literal(plugin.version) + ", kind: " +
             literal(plugin.kind) + ", runtime: " + literal(plugin.runtime) + ", modes: " + listOf(plugin.modes) + ", panels: " +
             listOf(plugin.panels) + ", commands: " + listOf(commandIds(plugin.commands)) + ", net: " + listOf(plugin.net) +
-            ", secrets: " + listOf(plugin.secrets) + ", process: " + listOf(plugin.process) + ", extra: " + listOf(plugin.extra) + "));\n";
+            ", secrets: " + listOf(plugin.secrets) + ", process: " + listOf(plugin.process) + ", fs: " + listOf(plugin.fs) + ", extra: " + listOf(plugin.extra) + "));\n";
     }
     out = out + "    return out;\n}\n";
     out = out + "\n/// A module's message to the host: RequestOverlay opens the window through the stack (its rule decides).\n" +
@@ -304,7 +304,7 @@ export fun emitView(app: AppDecl, viewImports: List<String>, from: String, modul
     out = out + "    return <div></div>;\n}\n";
     out = out + "\nfun contentOf(overlay: String): Node {\n";
     for (overlay in app.overlays) {
-        if (overlay.kind == "dialog" || overlay.kind == "drawer") {
+        if (overlay.kind == "dialog" || overlay.kind == "drawer" || (overlay.kind == "sheet" && !hasSections(overlay))) {
             out = out + "    if (overlay == " + literal(overlay.name) + ") {\n        return <" + overlay.name + "Content/>;\n    }\n";
         }
     }
@@ -313,14 +313,14 @@ export fun emitView(app: AppDecl, viewImports: List<String>, from: String, modul
     String commands = "";
     for (plugin in plugins) {
         for (command in plugin.commands) {
-            if (command.opens == "") {
+            if (command.target == "") {
                 continue;
             }
-            Int dot = command.opens.indexOf(".");
-            String window = if (dot < 0) command.opens else command.opens.substring(0, dot);
-            String section = if (dot < 0) "" else command.opens.substring(dot + 1, command.opens.length - dot - 1);
+            Int dot = command.target.indexOf(".");
+            String window = if (dot < 0) command.target else command.target.substring(0, dot);
+            String section = if (dot < 0) "" else command.target.substring(dot + 1, command.target.length - dot - 1);
             commands = commands + (if (commands == "") "" else ", ") + "Command(overlay: " + literal(window) + ", section: " +
-                literal(section) + ", label: " + literal(command.id) + ")";
+                literal(section) + ", label: " + literal(command.title) + ")";
         }
     }
     out = out + "\nfun pluginCommands(): List<Command> {\n    List<Command> out = [" + commands + "];\n    return out;\n}\n";

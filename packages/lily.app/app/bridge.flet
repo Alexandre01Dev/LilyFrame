@@ -49,6 +49,8 @@ export record PluginInfo {
     net: List<String>,
     secrets: List<String>,
     process: List<String>,
+    /// Files it may touch: "read:<glob>" or "write:<glob>".
+    fs: List<String>,
     /// Every key lily does not read, "table.key = value" with the value as written (inspectors, canvas.overlays…).
     extra: List<String>
 }

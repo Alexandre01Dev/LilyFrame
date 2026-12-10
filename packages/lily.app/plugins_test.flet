@@ -1,6 +1,6 @@
 import lily.app.syntax.{Diag, AppDecl, OverlayDecl, SectionDecl, parse};
 import lily.app.check.{check};
-import lily.app.plugins.{PluginDecl, readPlugin, merge};
+import lily.app.plugins.{PluginDecl, CommandDecl, readPlugin, merge, typeNameOf};
 
 fun host(): AppDecl {
     List<Diag> diags = [];
@@ -67,4 +67,52 @@ fun testRefusals() {
     want("refusals", codes(diags),
         "LF2562@${p}:2;LF2531@${p}:2;LF2566@${p}:2;LF2567@${p}:12;LF2568@${p}:18;" +
         "LF2535@${p}:15;LF8002@${p}:15;LF8002@${p}:6;LF2531@${p}:9;");
+}
+
+fun kassina(): String {
+    return "[plugin]\nid = \"kassina\"\nversion = \"0.1.5\"\nruntime = \"froglet\"\nmodule = \"kassina.app\"\n" +
+        "[[contributes.overlays]]\nname = \"kassina.reglages\"\ntype = \"sheet\"\n" +
+        "[[contributes.overlays]]\nname = \"kassina.pilotage\"\ntype = \"sheet\"\n" +
+        "[[contributes.overlays]]\nname = \"kassina.flux\"\ntype = \"sheet\"\nneeds = [\"tadpole\"]\n" +
+        "[[contributes.sections]]\nsheet = \"kassina.reglages\"\nname = \"kassina.reglages.modeles\"\n" +
+        "[[contributes.commands]]\nid = \"kassina.reglages\"\ntitle = \"kassina.commandes.reglages\"\nopens = \"kassina.reglages.modeles\"\n" +
+        "[[contributes.commands]]\nid = \"kassina.flux\"\nopens = \"kassina.flux\"\n" +
+        "[permissions]\nnet = [\"127.0.0.1\"]\nfs = [\"read:spec/\", \"write:.kassina/**\"]\n" +
+        "[kassina]\ncore = \"http://127.0.0.1\"\n";
+}
+
+fun testIdsTitlesNeedsAndOwnTables() {
+    want("type names", typeNameOf("kassina.reglages") + " " + typeNameOf("demo-notes_x") + " " + typeNameOf("Notes"),
+        "KassinaReglages DemoNotesX Notes");
+    List<Diag> diags = [];
+    AppDecl app = host();
+    String p = "plugins/kassina/lily.plugin.toml";
+    PluginDecl plugin = readPlugin(kassina(), p, "plugins/kassina", diags);
+    List<PluginDecl> all = [plugin];
+    merge(app, all, diags);
+    check(app, diags);
+    // flux needs tadpole, absent: it and its command are left out, with warnings; a sheet without sections is fine.
+    want("warnings", codes(diags), "LF2572@${p}:13;LF2572@${p}:24;");
+    want("windows", app.overlays[2].name + " " + app.overlays[2].titleKey + " " + app.overlays[3].name + " " + str(app.overlays.length),
+        "KassinaReglages kassina.reglages KassinaPilotage 4");
+    SectionDecl section = app.overlays[2].sections[0];
+    want("section", section.name + " " + section.titleKey + " " + section.slug, "Modeles kassina.reglages.modeles modeles");
+    want("commands", plugin.commands[0].target + " " + plugin.commands[0].title + " [" + plugin.commands[1].target + "] " +
+        plugin.commands[1].title, "KassinaReglages.Modeles kassina.commandes.reglages [] kassina.flux");
+    want("fs and extra", plugin.fs[1] + " " + plugin.extra[0], "write:.kassina/** kassina.core = \"http://127.0.0.1\"");
+}
+
+fun testSchemaMistakes() {
+    List<Diag> diags = [];
+    AppDecl app = host();
+    String bad = "[plugin]\nid = \"k\"\nversion = \"1\"\nruntime = \"froglet\"\n" +
+        "[contributes]\noverlays = [\"k.a\"]\nsections = [\"k.a.b\"]\npermissions = [\"net:x\"]\n" +
+        "[[contributes.overlays]]\nname = \"k.palette\"\ntype = \"palette\"\nshortcut = \"Ctrl+J\"\n" +
+        "[[contributes.overlays]]\nname = \"k.autre\"\ntype = \"palette\"\nshortcut = \"Ctrl+L\"\n" +
+        "[permissions]\nfs = [\"spec/\", \"read:\"]\n";
+    String p = "k.toml";
+    List<PluginDecl> all = [readPlugin(bad, p, "k", diags)];
+    merge(app, all, diags);
+    check(app, diags);
+    want("mistakes", codes(diags), "LF2570@${p}:6;LF2570@${p}:7;LF2570@${p}:8;LF2571@${p}:18;LF2571@${p}:18;LF2536@${p}:14;");
 }

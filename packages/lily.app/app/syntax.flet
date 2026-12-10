@@ -143,6 +143,8 @@ export class SectionDecl {
     var allows: List<Allow> = [];
     var line: Int = 0;
     /// The file that declared it, when not the app file (a lily.plugin.toml).
+    /// Its title's text key, when not the default (a plugin's id, such as "kassina.reglages").
+    var titleKey: String = "";
     var file: String = "";
     var column: Int = 0;
 
@@ -169,6 +171,10 @@ export class OverlayDecl {
     var allows: List<Allow> = [];
     var line: Int = 0;
     /// The file that declared it, when not the app file (a lily.plugin.toml).
+    /// Its title's text key, when not the default (a plugin's id, such as "kassina.reglages").
+    /// The modules or plugins it needs (a lily.plugin.toml's `needs`): without one of them it is left out.
+    var needs: List<String> = [];
+    var titleKey: String = "";
     var file: String = "";
     var column: Int = 0;
 
@@ -192,6 +198,21 @@ export class Slot {
         this.component = component;
         this.line = line;
     }
+}
+
+/// The text key of a window's title: its own, else its name.
+export fun titleOf(overlay: OverlayDecl): String {
+    return if (overlay.titleKey != "") overlay.titleKey else overlay.name;
+}
+
+/// The text key of a section's title: its own, else "Window.Section".
+export fun sectionTitleOf(overlay: OverlayDecl, section: SectionDecl): String {
+    return if (section.titleKey != "") section.titleKey else overlay.name + "." + section.name;
+}
+
+/// A sheet with sections (an enum of them in the code); a sheet without is one content, like a drawer.
+export fun hasSections(overlay: OverlayDecl): Bool {
+    return overlay.kind == "sheet" && overlay.sections.length > 0;
 }
 
 export class AppDecl {

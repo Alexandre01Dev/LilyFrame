@@ -111,14 +111,15 @@ export fun check(app: AppDecl, diags: List<Diag>) {
         }
         if (overlay.kind == "palette") {
             palettes = palettes + 1;
+            if (palettes == 2) {
+                report(app, diags, "LF2536", "'${overlay.name}' is a second palette; an app has one",
+                    "one shortcut, one place to find everything: a plugin's commands join the host's palette",
+                    "remove this palette and declare [[contributes.commands]] instead", overlay.line, overlay.column);
+            }
             if (overlay.shortcut == "") {
                 report(app, diags, "LF2533", "the palette '${overlay.name}' has no shortcut",
                     "a palette is opened from the keyboard", "write shortcut \"Ctrl+K\"; in its braces", overlay.line, overlay.column);
             }
-        }
-        if (overlay.kind == "sheet" && overlay.sections.length == 0) {
-            report(app, diags, "LF2534", "the sheet '${overlay.name}' has no section",
-                "a sheet is a window of sections", "add section Name; or make it a drawer", overlay.line, overlay.column);
         }
         if (overlay.kind != "sheet" && overlay.sections.length > 0) {
             report(app, diags, "LF2534", "only a sheet has sections", "a ${overlay.kind} shows one content",
@@ -152,10 +153,6 @@ export fun check(app: AppDecl, diags: List<Diag>) {
         }
     }
     where[0] = "";
-    if (palettes > 1) {
-        report(app, diags, "LF2536", "an app has one palette", "one shortcut, one place to find everything",
-            "keep one palette", app.line, 1);
-    }
     List<String> slots = [];
     for (slot in app.shell) {
         if (slots.contains(slot.slot)) {
