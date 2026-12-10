@@ -51,11 +51,13 @@ style rail {
     display: flex
     direction: column
     align: center
-    gap: 6px
+    gap: 4px
+    box-sizing: border-box
     padding: 12px 0 14px
     color: var(text)
     font-family: var(font-ui)
-    font-size: 14px
+    font-size: 16px
+    letter-spacing: -0.08px
 }
 
 style logo {
@@ -67,29 +69,32 @@ style logo {
     height: 44px
     radius: 14px
     background: var(lime)
-    color: #152010
-    shadow: var(logo-halo)
-    margin-bottom: 12px
+    shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15), 0 10px 30px -10px var(lime)
+    margin-bottom: 14px
 }
 
 style railButton {
+    position: relative
     display: flex
     direction: column
     align: center
     justify: center
-    gap: 4px
+    gap: 5px
     flex: none
+    box-sizing: border-box
     width: 66px
-    height: 56px
-    padding: 0
+    min-height: 56px
+    margin: 0
+    padding: 7px 0 6px
     radius: 14px
     border: 1px solid transparent
     background: none
     color: var(muted)
-    font-family: var(font-ui)
+    font-family: inherit
     font-size: 11px
-    font-weight: 600
-    line-height: 1.1
+    font-weight: 500
+    letter-spacing: inherit
+    line-height: inherit
     cursor: pointer
     :hover {
         background: var(hover)
@@ -108,7 +113,7 @@ style railModes {
     display: flex
     direction: column
     align: center
-    gap: 6px
+    gap: 4px
     flex: none
 }
 
@@ -135,29 +140,25 @@ style railPill {
 
 // L'icône d'une entrée et sa pastille chiffrée ; l'icône gonfle à 1,08 sous le pointeur.
 style railIconBox {
-    position: relative
+    position: static
     display: flex
     flex: none
 }
 
 style railBadge {
     position: absolute
-    top: -6px
-    right: -9px
+    top: 5px
+    right: 12px
     display: flex
     align: center
     justify: center
-    min-width: 16px
-    height: 16px
-    padding: 0 4px
-    box-sizing: border-box
-    radius: 999px
-    background: var(lime)
-    color: #152010
-    font-size: 10px
-    font-weight: 750
-    line-height: 1
-    shadow: 0 0 0 2px var(page)
+    min-width: 15px
+    height: 15px
+    radius: 5px
+    background: var(acc)
+    color: var(on-acc)
+    font-size: 9.5px
+    font-weight: 700
     variant enter { animation: pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both }
     @reduced-motion { animation: none }
 }
@@ -174,10 +175,10 @@ style railIcon {
 
 style railSep {
     flex: none
-    width: 36px
+    width: 32px
     height: 1px
     margin: 6px 0
-    background: var(bd2)
+    background: var(bd)
 }
 
 style railSpacer {
@@ -189,15 +190,14 @@ style avatar {
     align: center
     justify: center
     flex: none
-    width: 38px
-    height: 38px
+    width: 32px
+    height: 32px
     margin-top: 6px
-    radius: 50%
-    background: var(acc10)
-    border: 1px solid var(acc35)
-    color: var(text)
-    font-size: 13px
-    font-weight: 650
+    radius: 11px
+    background: linear-gradient(135deg, #7fa86a, #3f6b52)
+    color: #ffffff
+    font-size: 12px
+    font-weight: 600
 }
 
 // ---- La barre du haut, sans fond. ----
@@ -206,43 +206,47 @@ style bar {
     position: fixed
     top: 0
     left: 84px
-    right: 12px
+    right: 0
     height: 60px
     z-index: 3
     display: flex
     align: center
-    gap: 14px
+    gap: 12px
+    box-sizing: border-box
+    padding: 0 14px 0 2px
     color: var(text)
     font-family: var(font-ui)
-    font-size: 14px
+    font-size: 16px
+    letter-spacing: -0.08px
 }
 
 style projectPill {
-    display: flex
+    display: inline-flex
     align: center
-    gap: 9px
+    gap: 8px
     flex: none
+    box-sizing: border-box
     height: 38px
-    padding: 0 10px 0 13px
-    radius: 999px
-    background: var(text7)
+    margin: 0
+    padding: 0 13px
+    radius: 12px
+    background: var(surf)
     border: 1px solid var(bd)
+    shadow: inset 0 1px 0 var(hi)
+    backdrop-filter: blur(14px)
     color: var(text)
-    font-family: var(font-ui)
+    font-family: inherit
+    font-size: 13px
+    letter-spacing: inherit
+    line-height: inherit
     cursor: pointer
-    transition: background 150ms ease
-    :hover { background: var(hover) }
+    :hover { border: 1px solid var(bd2) }
     :focus { outline: 2px solid var(acc) }
-    variant open {
-        background: var(hover)
-        border: 1px solid var(acc35)
-    }
-    @reduced-motion { transition: none }
+    variant open { border: 1px solid var(acc35) }
 }
 
 style chevron {
     display: flex
-    color: var(muted)
     transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1)
     variant open { transform: rotate(180deg) }
     @reduced-motion { transition: none }
@@ -326,17 +330,17 @@ style menuMono {
 }
 
 style projectName {
-    font-size: 13px
-    font-weight: 650
+    font-weight: 600
     white-space: nowrap
 }
 
 style branch {
-    display: flex
+    display: inline-flex
     align: center
     gap: 4px
     font-family: var(font-mono)
-    font-size: 11.5px
+    letter-spacing: 0
+    font-size: 11px
     color: var(muted)
     white-space: nowrap
 }
@@ -346,18 +350,16 @@ style progress {
     align: center
     gap: 10px
     flex: none
+    padding-left: 4px
 }
 
 style ring {
-    display: flex
-    align: center
-    justify: center
+    display: block
     flex: none
-    width: 34px
-    height: 34px
+    width: 26px
+    height: 26px
     radius: 50%
-    // L'avancement (51,2 %) en accent, le reste à 12 % du texte.
-    background: conic-gradient(var(acc) 0 51.2%, color-mix(in srgb, var(text) 12%, transparent) 0)
+    background: conic-gradient(var(acc) 0 51%, var(text12) 0)
 }
 
 style ringHole {
@@ -375,13 +377,12 @@ style ringHole {
 style progressLines {
     display: flex
     direction: column
-    gap: 1px
-    font-size: 12px
     line-height: 1.25
     white-space: nowrap
 }
 
 style progressMain {
+    font-size: 12.5px
     font-weight: 600
 }
 
@@ -390,18 +391,16 @@ style mutedText {
 }
 
 style title {
-    flex: 1
-    min-width: 0
+    position: absolute
+    left: 50%
+    transform: translateX(-50%)
     margin: 0
-    text-align: center
-    font-size: 15px
+    font-size: 14px
     white-space: nowrap
-    overflow: hidden
-    text-overflow: ellipsis
 }
 
 style titleMode {
-    font-weight: 700
+    font-weight: 650
 }
 
 style titlePage {
@@ -409,27 +408,32 @@ style titlePage {
 }
 
 style search {
-    display: flex
+    display: inline-flex
     align: center
     gap: 8px
     flex: none
+    box-sizing: border-box
     width: 250px
     height: 38px
-    padding: 0 6px 0 12px
+    margin: 0
+    padding: 0 13px
     radius: 12px
     border: 1px solid var(bd)
-    background: var(text7)
+    background: var(surf)
+    shadow: inset 0 1px 0 var(hi)
+    backdrop-filter: blur(14px)
     color: var(muted)
-    font-family: var(font-ui)
+    font-family: inherit
     font-size: 13px
+    letter-spacing: inherit
+    line-height: inherit
     text-align: left
     cursor: pointer
-    :hover { color: var(text) }
+    :hover { border: 1px solid var(bd2) }
     :focus { outline: 2px solid var(acc) }
 }
 
 style searchText {
-    flex: 1
     white-space: nowrap
 }
 
@@ -579,17 +583,18 @@ style btn {
     display: inline-flex
     align: center
     justify: center
-    gap: 6px
     flex: none
     box-sizing: border-box
-    height: 36px
+    height: 38px
     padding: 0 16px
     border: 0
-    radius: 10px
+    radius: 12px
+    gap: 7px
     font-family: var(font-ui)
     font-size: 13.5px
     font-weight: 600
-    line-height: 1
+    letter-spacing: inherit
+    line-height: inherit
     white-space: nowrap
     cursor: pointer
     transition: background 150ms ease, shadow 150ms ease, color 150ms ease, opacity 150ms ease, transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)
@@ -675,11 +680,10 @@ style btnPrimary extends btn {
 }
 
 style btnGlass extends btn {
-    background: var(elev)
+    background: var(text7)
     color: var(text)
     radius: 12px
     shadow: var(btn-glass-shadow)
-    backdrop-filter: var(btn-glass-blur)
     :hover {
         background: var(glass-hover)
         transform: translateY(-1px)
@@ -812,7 +816,7 @@ style btnLabel {
     position: static
     display: inline-flex
     align: center
-    gap: 6px
+    gap: 7px
 }
 
 // Ce qu'un bouton montre à la place de son libellé pendant qu'il charge : un anneau qui tourne (immobile sous
@@ -906,6 +910,7 @@ style glass {
     color: var(text)
     font-family: var(font-ui)
     font-size: 14px
+    letter-spacing: -0.08px
     overflow: auto
 }
 
@@ -913,15 +918,16 @@ style side extends glass {
     top: 60px
     left: 84px
     bottom: 12px
-    width: 248px
-    padding: 18px 12px
+    width: 256px
+    box-sizing: border-box
+    padding: 14px 10px 12px
     gap: 4px
 }
 
 style stage {
     position: fixed
     top: 60px
-    left: 344px
+    left: 352px
     right: 364px
     bottom: 12px
     z-index: 2
@@ -936,7 +942,13 @@ style stage {
     color: var(text)
     font-family: var(font-ui)
     font-size: 14px
+    letter-spacing: -0.08px
     overflow: auto
+    variant flush {
+        padding: 0
+        align: stretch
+        overflow: visible
+    }
 }
 
 style inspector extends glass {
@@ -944,8 +956,14 @@ style inspector extends glass {
     right: 12px
     bottom: 12px
     width: 340px
+    box-sizing: border-box
     padding: 18px 16px
     gap: 14px
+    variant flush {
+        padding: 0
+        gap: 0
+        overflow: hidden
+    }
 }
 
 style sectionLabel {
@@ -1599,4 +1617,48 @@ style grain {
     background: var(lime)
     animation: grainOut 700ms cubic-bezier(0.22, 1, 0.36, 1) both
     @reduced-motion { display: none }
+}
+
+style railStripe {
+    position: absolute
+    bottom: -1px
+    left: 50%
+    transform: translateX(-50%)
+    width: 22px
+    height: 0
+    border-top: var(stripe-size) dotted var(acc)
+}
+
+style progressSub {
+    font-size: 11.5px
+    color: var(muted)
+}
+
+style barEnd {
+    margin-left: auto
+    display: flex
+    align: center
+    gap: 8px
+}
+
+style searchKbd {
+    margin-left: auto
+    font-family: var(font-mono)
+    font-size: 10.5px
+    padding: 2px 6px
+    radius: 6px
+    border: 1px solid var(bd2)
+    color: var(muted)
+}
+
+style iconS {
+    width: 15px
+    height: 15px
+    flex: none
+}
+
+style iconB {
+    width: 16px
+    height: 16px
+    flex: none
 }

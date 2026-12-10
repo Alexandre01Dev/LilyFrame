@@ -99,5 +99,5 @@ fun testPixelStripe() {
     String screens = fs.readText("src/ecrans.fletx");
     has(screens, "ecrans", "\"stripe-size\", \"4px\"");
     has(screens, "ecrans", "\"stripe-size\", \"0px\"");
-    has(screens, "ecrans", "st.stripe(tab: true)");
+    has(screens, "ecrans", "st.railStripe");
 }

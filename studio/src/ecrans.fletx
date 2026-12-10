@@ -4,11 +4,13 @@
 /// sélection), et le contenu des feuilles Bibliothèque, Modules et Paramètres. Les couleurs des thèmes « Nuit » et
 /// « Neutre » sont posées ici, sur la racine, en propriétés personnalisées que studio.moss lit par var().
 include std.dom;
+include std.ui;
 include "studio.moss" as st;
 include gen.strings as t;
 include gen.model as modele;
 import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes, Publier, Plugins};
 import extensions.{actifs};
+import icones.{trait, logo};
 import publication.{etatPublication};
 import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, hostMessageName, moduleMessage};
 include tadpole.studio as tp;
@@ -191,7 +193,9 @@ fun nuit(): List<String> {
         "lime", "#c3e46a", "ok", "#9fd99a", "warn", "#ecc373", "err", "#f3a08c",
         "halo1", "rgb(150 178 96 / .26)", "halo2", "rgb(74 120 86 / .30)", "halo3", "rgb(186 190 140 / .12)",
         "dot", "rgb(255 255 255 / .045)",
-        "glass-shadow", "inset 0 1px 0 var(--hi), 0 24px 50px -24px rgb(0 0 0 / .65)",
+        "glass-shadow", "inset 0 1px 0 var(--hi), 0 24px 60px -28px rgb(0 0 0 / .75)",
+        "shadow", "0 24px 60px -28px rgb(0 0 0 / .75)",
+        "ok-s", "rgb(140 214 130 / .13)", "warn-s", "rgb(236 195 115 / .13)", "err-s", "rgb(243 160 140 / .13)",
         "acc-hover", "#cae77c", "success", "#8fb07a", "on-success", "#101310", "stripe-size", "4px"];
     return v;
 }
@@ -205,7 +209,9 @@ fun neutre(): List<String> {
         "lime", "#b6dc4c", "ok", "#2f7046", "warn", "#8d5f10", "err", "#ad3f2b",
         "halo1", "rgb(200 232 140 / .55)", "halo2", "rgb(160 205 170 / .55)", "halo3", "rgb(220 236 190 / .6)",
         "dot", "rgb(20 50 30 / .07)",
-        "glass-shadow", "inset 0 1px 0 var(--hi), 0 20px 44px -24px rgb(20 40 25 / .28)",
+        "glass-shadow", "inset 0 1px 0 var(--hi), 0 24px 60px -30px rgb(30 60 40 / .35)",
+        "shadow", "0 24px 60px -30px rgb(30 60 40 / .35)",
+        "ok-s", "rgb(47 112 70 / .11)", "warn-s", "rgb(200 140 30 / .14)", "err-s", "rgb(173 63 43 / .10)",
         "acc-hover", "#244f3a", "success", "#3a6b2f", "on-success", "#fff", "stripe-size", "0px"];
     return v;
 }
@@ -215,6 +221,15 @@ fun derivees(): List<String> {
     List<String> v = ["acc10", "color-mix(in srgb, var(--acc) 10%, transparent)",
         "acc11", "color-mix(in srgb, var(--acc) 11%, transparent)",
         "acc35", "color-mix(in srgb, var(--acc) 35%, transparent)",
+        "acc12", "color-mix(in srgb, var(--acc) 12%, transparent)",
+        "acc14", "color-mix(in srgb, var(--acc) 14%, transparent)",
+        "acc15", "color-mix(in srgb, var(--acc) 15%, transparent)",
+        "acc20", "color-mix(in srgb, var(--acc) 20%, transparent)",
+        "acc30", "color-mix(in srgb, var(--acc) 30%, transparent)",
+        "acc40", "color-mix(in srgb, var(--acc) 40%, transparent)",
+        "text6", "color-mix(in srgb, var(--text) 6%, transparent)",
+        "text12", "color-mix(in srgb, var(--text) 12%, transparent)",
+        "lime50", "color-mix(in srgb, var(--lime) 50%, transparent)",
         "acc55", "color-mix(in srgb, var(--acc) 55%, transparent)",
         "text7", "color-mix(in srgb, var(--text) 7%, transparent)",
         "text8", "color-mix(in srgb, var(--text) 8%, transparent)",
@@ -240,10 +255,10 @@ fun derivees(): List<String> {
         "disabled", "color-mix(in srgb, var(--text) 10%, transparent)",
         "glass-hover", "color-mix(in srgb, var(--acc) 8%, var(--solid))",
         "on-acc30", "color-mix(in srgb, var(--on-acc) 30%, transparent)",
-        "btn-primary-shadow", "inset 0 1px 0 rgb(255 255 255 / .16), 0 1px 2px rgb(0 0 0 / .14), 0 8px 18px -10px var(--acc)",
+        "btn-primary-shadow", "inset 0 1px 0 rgb(255 255 255 / .35), 0 8px 24px -10px var(--acc)",
         "btn-primary-hover", "inset 0 1px 0 rgb(255 255 255 / .24), 0 10px 22px -10px var(--acc)",
         "btn-primary-press", "inset 0 1px 2px rgb(0 0 0 / .22)",
-        "btn-glass-shadow", "inset 0 0 0 1px var(--bd), inset 0 1px 0 var(--hi), 0 1px 2px rgb(0 0 0 / .04)",
+        "btn-glass-shadow", "inset 0 0 0 1px var(--bd), inset 0 1px 0 var(--hi)",
         "btn-glass-hover", "inset 0 0 0 1px var(--bd2), 0 6px 14px -8px rgb(0 0 0 / .2)",
         "btn-glass-press", "inset 0 0 0 1px var(--bd2)",
         "btn-glass-blur", "blur(8px) saturate(1.3)",
@@ -489,13 +504,21 @@ fun chemin(name: String): String {
 }
 
 fun icone(name: String): Node {
-    return <svg class={st.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin(name)}/></svg>;
+    return trait(name, className(st.icon));
+}
+
+/// La petite icône (15 px) de la barre du haut.
+fun iconeS(name: String): Node {
+    return trait(name, className(st.iconS));
+}
+
+/// L'icône d'un bouton (16 px).
+fun iconeB(name: String): Node {
+    return trait(name, className(st.iconB));
 }
 
 fun iconeRail(name: String, actif: Bool): Node {
-    return <svg class={st.railIcon(active: actif)} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-        stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin(name)}/></svg>;
+    return trait(name, className(st.railIcon(active: actif)));
 }
 
 fun iconeModule(name: String, actif: Bool): Node {
@@ -538,7 +561,7 @@ fun libelleFenetre(id: String): String {
 fun rayureOnglet(actif: Bool): List<Node> {
     List<Node> out = [];
     if (actif) {
-        out.add(<span class={st.stripe(tab: true)} aria-hidden="true"></span>);
+        out.add(<span class={st.railStripe} aria-hidden="true"></span>);
     }
     return out;
 }
@@ -764,49 +787,61 @@ fun menuProjetOuvert(): List<Node> {
     return out;
 }
 
+/// La hauteur de ligne des maquettes (« normal », celle de la police) : MOSS n'écrit pas encore ce mot-clé.
+fun normal(): Map<String, String> {
+    return {"line-height": "normal"};
+}
+
+/// Le trou de l'anneau d'avancement : un masque (MOSS n'a pas encore mask), comme la maquette.
+fun anneau(): Map<String, String> {
+    return {"-webkit-mask": "radial-gradient(circle 9px, transparent 98%, #000)", "mask": "radial-gradient(circle 9px, transparent 98%, #000)"};
+}
+
 export fun Entete(): Node {
     return <div class={st.chrome}>
         <div class={st.fond} aria-hidden="true"></div>
-        <nav class={st.rail} aria-label={t.railModes()}>
-            <span class={st.logo} title={t.appTitle()}>{iconeRail("logo", false)}</span>
+        <nav class={st.rail} aria-label={t.railModes()} style={normal()}>
+            <span class={st.logo} title={t.appTitle()}>{logo()}</span>
             {boutonsRail()}
             <span class={st.avatar} role="img" aria-label={t.railAccount()}>A</span>
         </nav>
-        <div class={st.bar}>
+        <div class={st.bar} style={normal()}>
             <button type="button" class={st.projectPill(open: menuProjet())} id="project-pill" aria-label={t.topProjectMenu()}
                 aria-haspopup="menu" aria-expanded={if (menuProjet()) "true" else "false"}
                 onClick={fun(e: Event) { setMenuProjet(!menuProjet()); }}>
-                {icone("projet")}
+                {iconeS("projet")}
                 <span class={st.projectName}>{projet()}</span>
-                <span class={st.branch}>{icone("branche")}{branche()}</span>
-                <span class={st.chevron(open: menuProjet())}>{icone("chevron")}</span>
+                <span class={st.branch}>{iconeS("branche")}{branche()}</span>
+                <span class={st.chevron(open: menuProjet())}>{iconeS("chevron")}</span>
             </button>
             {menuProjetOuvert()}
             <div class={st.progress} aria-label={t.topProgress()}>
-                <span class={st.ring} aria-hidden="true"><span class={st.ringHole}>51%</span></span>
+                <span class={st.ring} aria-hidden="true" style={anneau()}></span>
                 <span class={st.progressLines}>
-                    <span class={st.progressMain}>{t.topElements(64)}</span>
-                    <span class={st.mutedText}>{t.topTasks(21)}</span>
+                    <b class={st.progressMain}>{t.topElements(64)}</b>
+                    <span class={st.progressSub}>{t.topTasks(21)}</span>
                 </span>
             </div>
             {titre()}
+            <div class={st.barEnd}>
             <button class={st.search} id="open-palette" aria-label={t.headerPalette()}
                 onClick={fun(e: Event) { open(Commandes()); }}>
-                {icone("palette")}
+                {iconeS("loupe")}
                 <span class={st.searchText}>{t.topSearch()}</span>
-                <span class={st.kbd}>Ctrl K</span>
+                <span class={st.searchKbd}>Ctrl K</span>
             </button>
-            <button type="button" class={st.btnGlass} id="preview">{icone("apercu")}{t.topPreview()}</button>
+            <button type="button" class={st.btnGlass} id="preview">{iconeB("apercu")}{t.topPreview()}</button>
             <button type="button" class={st.btnPrimary(state: etatPlein(etatPublication()), act: BtnPrimaryAct.launch)} id="publish"
                 aria-busy={if (etatPublication() == "loading") "true" else "false"}
                 onClick={fun(e: Event) { open(Publier()); }}>
                 <span class={st.btnLabel}>
-                    <span class={st.btnTile}>{icone("publier")}</span>
+                    {iconeB("publier")}
                     {t.topPublish()}
                     {marques(etatPublication(), true)}
                 </span>
                 {eclat()}
             </button>
+            </div>
         </div>
     </div>;
 }
@@ -859,7 +894,7 @@ fun ouvrirFichier(chemin: String) {
 /// Le panneau de gauche suit le mode : le Câblage ses calques et ses briques, le Code ses fichiers, le Serveur son
 /// état ; les autres modes, et Plugins, la liste des modules.
 export fun Navigation(): Node {
-    return <div class={st.side} id="side">{cote()}</div>;
+    return <div class={st.side} id="side" style={normal()}>{cote()}</div>;
 }
 
 /// Ce que le panneau de gauche range pour le mode montré (lu dans l'expression : il suit le mode).
@@ -943,7 +978,7 @@ fun contenu(): Node {
 }
 
 export fun Espace(): Node {
-    return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1)}>{contenu()}</div>;
+    return <div class={st.stage(enter: anime(), alt: entrees() % 2 == 1, flush: modeActif() == "design")} style={normal()}>{contenu()}</div>;
 }
 
 // ---- L'inspecteur : la sélection de l'hôte. ----
@@ -961,7 +996,7 @@ fun choixDemo(): List<Node> {
 }
 
 export fun Inspecteur(): Node {
-    return <div class={st.inspector}>{inspecteurDuMode()}</div>;
+    return <div class={st.inspector(flush: modeActif() == "design")} style={normal()}>{inspecteurDuMode()}</div>;
 }
 
 /// Le Design a son inspecteur (le calque choisi) ; les autres modes la fiche de la sélection.

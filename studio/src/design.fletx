@@ -4,12 +4,14 @@
 /// l'inspecteur du calque choisi (Style, Données, Spec, Accès), les lois UX à revoir, les changements récents et
 /// l'assistant de design. La page montrée est Commandes de boutique-demo.
 include std.dom;
+include std.ui;
 include "design.moss" as d;
 include gen.strings as t;
 import gen.model.{open, Bibliotheque};
 import catalogue.{Skill};
 import skills.{visibles, famillesDe, nomSkill, nomFamille, appliquesDe, estApplique, skillDe};
 import bibliotheque.{appliquesPage, basculerSkill, montrerCote};
+import icones.{trait};
 
 store {
     /// Le format du canevas : "bureau", "tablette" ou "mobile".
@@ -40,6 +42,306 @@ store {
     entre: Bool = true
     /// Le libellé du bouton Exporter (l'inspecteur le change, l'aperçu le suit).
     libelle: String = "Exporter"
+    /// La taille de la planche (mesurée à l'arrivée et quand la fenêtre change) : le cadre Bureau la remplit.
+    largeur: Int = 1088
+    hauteur: Int = 760
+}
+
+// ---- La planche, façon Figma : déplacement et zoom hors du store (rien n'est reconstruit pendant un geste). ----
+
+var panX: Float = 0.0;
+var panY: Float = 0.0;
+var zoom: Float = 1.0;
+var espace: Bool = false;
+var glisse: Bool = false;
+var dernierX: Float = 0.0;
+var dernierY: Float = 0.0;
+var branche: Bool = false;
+
+const Z_MIN: Float = 0.05;
+const Z_MAX: Float = 8.0;
+const ECART: Int = 120;
+const TITRE: Int = 24;
+
+fun planche(): Element? {
+    return document.getElementById("planche");
+}
+
+/// Le cadre Bureau : toute la planche, moins sa marge (16 px de chaque côté, l'étiquette au-dessus).
+fun bureauL(): Int { return max(320, largeur() - 32); }
+fun bureauH(): Int { return max(320, hauteur() - 62); }
+
+/// Les cadres visibles, en monde : [x, y, largeur, hauteur] l'un après l'autre.
+fun cadresVisibles(): List<Int> {
+    if (duo()) {
+        return [0, 0, bureauL(), bureauH(), bureauL() + ECART, 0, 390, 844];
+    }
+    if (format() == "mobile") {
+        return [0, 0, 390, 844];
+    }
+    if (format() == "tablette") {
+        return [0, 0, 834, 1112];
+    }
+    return [0, 0, bureauL(), bureauH()];
+}
+
+/// Pose la transformation du monde, la grille de points et l'étiquette des cadres (taille constante), puis la valeur du HUD.
+fun appliquer() {
+    Element? b = planche();
+    Element? m = document.getElementById("monde");
+    if (b == null || m == null) {
+        return;
+    }
+    Element pl = b;
+    Element mo = m;
+    mo.style.setProperty("transform", "translate(" + panX.toFixed(2) + "px, " + panY.toFixed(2) + "px) scale(" + zoom.toFixed(4) + ")");
+    Float pas = 22.0 * zoom;
+    pl.style.setProperty("background-size", pas.toFixed(2) + "px " + pas.toFixed(2) + "px");
+    pl.style.setProperty("background-position", panX.toFixed(2) + "px " + panY.toFixed(2) + "px");
+    Float inverse = 1.0 / zoom;
+    for (titre in mo.querySelectorAll("[data-titre]")) {
+        titre.style.setProperty("transform", "scale(" + inverse.toFixed(4) + ")");
+    }
+    Element? v = document.getElementById("zoom-val");
+    if (v != null) {
+        Element val = v;
+        Float pc = zoom * 100.0;
+        val.textContent = pc.toFixed(0) + " %";
+    }
+}
+
+/// Le monde glisse au ressort (380 ms) pour Ajuster ; les autres mouvements suivent le geste sans délai.
+fun anime(oui: Bool) {
+    Element? m = document.getElementById("monde");
+    if (m == null) {
+        return;
+    }
+    Element mo = m;
+    mo.className = className(d.world(anim: oui));
+}
+
+/// Mesure la planche ; le cadre Bureau suit sa taille.
+fun mesurer(): Bool {
+    Element? b = planche();
+    if (b == null) {
+        return false;
+    }
+    Element pl = b;
+    Int l = pl.clientWidth;
+    Int h = pl.clientHeight;
+    if (l <= 0 || h <= 0) {
+        return false;
+    }
+    if (l != largeur() || h != hauteur()) {
+        setLargeur(l);
+        setHauteur(h);
+    }
+    return true;
+}
+
+/// Ajuster : tous les cadres visibles tiennent avec 16 px de marge, au plus 100 %, centrés.
+fun ajuster(animer: Bool) {
+    if (!mesurer()) {
+        return;
+    }
+    List<Int> c = cadresVisibles();
+    Int x0 = c[0];
+    Int y0 = c[1] - TITRE;
+    Int x1 = c[0] + c[2];
+    Int y1 = c[1] + c[3];
+    Int i = 4;
+    while (i < c.length) {
+        x0 = min(x0, c[i]);
+        y0 = min(y0, c[i + 1] - TITRE);
+        x1 = max(x1, c[i] + c[i + 2]);
+        y1 = max(y1, c[i + 1] + c[i + 3]);
+        i = i + 4;
+    }
+    Float lw = (largeur() - 32) * 1.0;
+    Float lh = (hauteur() - 32) * 1.0;
+    Float bw = (x1 - x0) * 1.0;
+    Float bh = (y1 - y0) * 1.0;
+    Float z = min(1.0, min(lw / bw, lh / bh));
+    zoom = clamp(z, Z_MIN, Z_MAX);
+    panX = (largeur() * 1.0 - bw * zoom) / 2.0 - x0 * zoom;
+    panY = (hauteur() * 1.0 - bh * zoom) / 2.0 - y0 * zoom;
+    anime(animer);
+    appliquer();
+    if (animer) {
+        setTimeout(fun() { anime(false); }, 400);
+    }
+}
+
+/// Zoome autour d'un point de la planche (le curseur, ou le centre).
+fun zoomer(facteur: Float, ox: Float, oy: Float) {
+    Float nz = clamp(zoom * facteur, Z_MIN, Z_MAX);
+    Float wx = (ox - panX) / zoom;
+    Float wy = (oy - panY) / zoom;
+    zoom = nz;
+    panX = ox - wx * nz;
+    panY = oy - wy * nz;
+    anime(false);
+    appliquer();
+}
+
+fun zoomCentre(facteur: Float) {
+    zoomer(facteur, largeur() / 2.0, hauteur() / 2.0);
+}
+
+fun zoomCent() {
+    zoomer(1.0 / zoom, largeur() / 2.0, hauteur() / 2.0);
+}
+
+/// La molette déplace (Maj : à l'horizontale) ; Ctrl ou Cmd + molette, ou le pincement du pavé, zoome au curseur.
+fun molette(e: Event) {
+    e.preventDefault();
+    Float dx = e.deltaX * 1.0;
+    Float dy = e.deltaY * 1.0;
+    if (e.ctrlKey || e.metaKey) {
+        Element? b = planche();
+        if (b == null) {
+            return;
+        }
+        Element pl = b;
+        DOMRect r = pl.getBoundingClientRect();
+        Float f = 1.0 - clamp(dy, -100.0, 100.0) * 0.0025;
+        zoomer(f, (e.clientX - r.left) * 1.0, (e.clientY - r.top) * 1.0);
+        return;
+    }
+    if (e.shiftKey && dx == 0.0) {
+        dx = dy;
+        dy = 0.0;
+    }
+    panX = panX - dx;
+    panY = panY - dy;
+    anime(false);
+    appliquer();
+}
+
+/// Le curseur de la planche : la main quand Espace est tenu, la main fermée pendant un déplacement.
+fun curseur() {
+    Element? b = planche();
+    if (b == null) {
+        return;
+    }
+    Element pl = b;
+    pl.className = className(d.board(grab: espace && !glisse, panning: glisse));
+    Element? m = document.getElementById("monde");
+    if (m != null) {
+        Element mo = m;
+        mo.className = className(d.world(pan: glisse || espace));
+    }
+}
+
+/// Glisser déplace : sur le fond vide, avec le bouton du milieu, ou n'importe où avec Espace tenu.
+fun appui(e: Event) {
+    Element? c = e.target;
+    Bool fond = false;
+    if (c != null) {
+        Element cible = c;
+        fond = cible.id == "planche" || cible.id == "monde";
+    }
+    if (!(espace || e.button == 1 || (fond && e.button == 0))) {
+        return;
+    }
+    e.preventDefault();
+    glisse = true;
+    dernierX = e.clientX * 1.0;
+    dernierY = e.clientY * 1.0;
+    curseur();
+}
+
+fun bouge(e: Event) {
+    if (!glisse) {
+        return;
+    }
+    panX = panX + e.clientX - dernierX;
+    panY = panY + e.clientY - dernierY;
+    dernierX = e.clientX * 1.0;
+    dernierY = e.clientY * 1.0;
+    appliquer();
+}
+
+fun lache(e: Event) {
+    if (!glisse) {
+        return;
+    }
+    glisse = false;
+    curseur();
+}
+
+/// Un champ de saisie a le clavier : les raccourcis de la planche se taisent.
+fun saisie(): Bool {
+    Element? a = document.activeElement;
+    if (a == null) {
+        return false;
+    }
+    Element el = a;
+    return el.tagName == "INPUT" || el.tagName == "TEXTAREA";
+}
+
+/// Espace (main), Ctrl+0 (100 %), Ctrl + / Ctrl − (zoom au centre), Maj+1 (Ajuster).
+fun touche(e: Event) {
+    if (planche() == null || saisie()) {
+        return;
+    }
+    if (e.key == " " || e.code == "Space") {
+        e.preventDefault();
+        if (!espace) {
+            espace = true;
+            curseur();
+        }
+        return;
+    }
+    Bool cmd = e.ctrlKey || e.metaKey;
+    if (cmd && (e.code == "Digit0" || e.code == "Numpad0")) {
+        e.preventDefault();
+        zoomCent();
+        return;
+    }
+    if (cmd && (e.key == "+" || e.key == "=" || e.code == "Equal" || e.code == "NumpadAdd")) {
+        e.preventDefault();
+        zoomCentre(1.25);
+        return;
+    }
+    if (cmd && (e.key == "-" || e.code == "Minus" || e.code == "NumpadSubtract" || e.code == "Digit6")) {
+        e.preventDefault();
+        zoomCentre(0.8);
+        return;
+    }
+    if (e.shiftKey && !cmd && (e.code == "Digit1" || e.key == "!")) {
+        e.preventDefault();
+        ajuster(true);
+    }
+}
+
+fun relache(e: Event) {
+    if (e.key == " " || e.code == "Space") {
+        espace = false;
+        curseur();
+    }
+}
+
+/// Une fois : le clavier, le déplacement hors de la planche et le redimensionnement de la fenêtre.
+fun brancher() {
+    if (branche) {
+        return;
+    }
+    branche = true;
+    window.addEventListener("keydown", fun(e: Event) { touche(e); });
+    window.addEventListener("keyup", fun(e: Event) { relache(e); });
+    window.addEventListener("pointermove", fun(e: Event) { bouge(e); });
+    window.addEventListener("pointerup", fun(e: Event) { lache(e); });
+    window.addEventListener("resize", fun(e: Event) {
+        if (planche() != null) {
+            setTimeout(fun() { ajuster(false); }, 0);
+        }
+    });
+}
+
+/// Après que le format change : la planche se réajuste au ressort, une fois les cadres posés.
+fun reajuster() {
+    setTimeout(fun() { ajuster(true); }, 0);
 }
 
 /// Ce qu'un champ de saisie contient.
@@ -56,58 +358,29 @@ fun champ(id: String): String {
 export fun entrerDesign() {
     setEntre(true);
     setTimeout(fun() { setEntre(false); }, 450);
+    brancher();
+    setTimeout(fun() { ajuster(false); setTimeout(fun() { ajuster(false); }, 30); }, 0);
 }
 
 fun dt(cle: String): String {
     return t.text("design." + cle);
 }
 
-// ---- Icônes au trait. ----
+// ---- Icônes au trait (celles des maquettes, src/icones.fletx). ----
 
-fun trace(chemin: String): Node {
-    return <svg class={d.ico} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={chemin}/></svg>;
+/// 15 px, la petite icône de presque tout.
+fun icone(nom: String): Node {
+    return trait(nom, className(d.ic));
 }
 
-fun icone(nom: String): Node {
-    if (nom == "bureau") { return trace("M3 5h18v11H3z M8 20h8 M12 16v4"); }
-    if (nom == "tablette") { return trace("M6 3h12v18H6z M11 18h2"); }
-    if (nom == "mobile") { return trace("M8 3h8v18H8z M11 18h2"); }
-    if (nom == "duo") { return trace("M2 6h13v10H2z M18 8h4v12h-4z"); }
-    if (nom == "plus") { return trace("M12 5v14 M5 12h14"); }
-    if (nom == "chevron") { return trace("M6 9l6 6 6-6"); }
-    if (nom == "droite") { return trace("M9 6l6 6-6 6"); }
-    if (nom == "maison") { return trace("M4 11l8-7 8 7v9H4z M10 20v-5h4v5"); }
-    if (nom == "liste") { return trace("M5 4h14v16H5z M8 9h8 M8 13h8 M8 17h5"); }
-    if (nom == "etiquette") { return trace("M3 12V4h8l10 10-8 8z M7.5 8h.01"); }
-    if (nom == "panier") { return trace("M3 4h2l2.5 11h11L21 7H6 M9 20h.01 M18 20h.01"); }
-    if (nom == "clients") { return trace("M9 11a4 4 0 1 0 0-8a4 4 0 1 0 0 8z M2 21c0-4 3-6 7-6s7 2 7 6 M17 11a3 3 0 1 0 0-6 M22 21c0-3-2-5-5-5"); }
-    if (nom == "barre") { return trace("M3 5h18v14H3z M3 10h18"); }
-    if (nom == "grille") { return trace("M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z"); }
-    if (nom == "lignes") { return trace("M4 6h16 M4 12h16 M4 18h16"); }
-    if (nom == "telecharger") { return trace("M12 4v11 M7 10l5 5 5-5 M4 20h16"); }
-    if (nom == "tableau") { return trace("M3 5h18v14H3z M3 10h18 M9 10v9"); }
-    if (nom == "fichier") { return trace("M6 3h9l4 4v14H6z M14 3v5h5"); }
-    if (nom == "loupe") { return trace("M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-4-4"); }
-    if (nom == "calendrier") { return trace("M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4"); }
-    if (nom == "coche") { return trace("M5 12.5l4.5 4.5L19 7"); }
-    if (nom == "colis") { return trace("M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10"); }
-    if (nom == "camion") { return trace("M2 6h12v10H2z M14 10h4l3 3v3h-7 M6 19a2 2 0 1 0 0-4a2 2 0 1 0 0 4z M17 19a2 2 0 1 0 0-4a2 2 0 1 0 0 4z"); }
-    if (nom == "palette") { return trace("M12 3a9 9 0 1 0 0 18c1.5 0 2-1 2-2s-1-1.5-1-2.5 1-1.5 2-1.5h2a4 4 0 0 0 4-4c0-4.4-4-8-9-8z M7.5 11h.01 M10 7h.01 M15 7h.01"); }
-    if (nom == "base") { return trace("M5 6c0-1.7 3-3 7-3s7 1.3 7 3-3 3-7 3-7-1.3-7-3z M5 6v12c0 1.7 3 3 7 3s7-1.3 7-3V6"); }
-    if (nom == "cadenas") { return trace("M6 11h12v10H6z M8 11V8a4 4 0 0 1 8 0v3"); }
-    if (nom == "alerte") { return trace("M12 4l9 16H3z M12 10v4 M12 17h.01"); }
-    if (nom == "texte") { return trace("M5 6h14 M12 6v13"); }
-    if (nom == "lien") { return trace("M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1 M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"); }
-    if (nom == "calques") { return trace("M12 3l9 5-9 5-9-5z M3 13l9 5 9-5"); }
-    if (nom == "baguette") { return trace("M4 20L16 8 M14 4l1 2 2 1-2 1-1 2-1-2-2-1 2-1z M19 11l.5 1 1 .5-1 .5-.5 1-.5-1-1-.5 1-.5z"); }
-    if (nom == "fleche") { return trace("M12 19V5 M6 11l6-6 6 6"); }
-    if (nom == "eclair") { return trace("M13 3L5 14h6l-1 7 8-11h-6z"); }
-    if (nom == "route") { return trace("M4 5h16v5H4z M4 14h16v5H4z"); }
-    if (nom == "livre") { return trace("M4 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4z M20 4h-5a3 3 0 0 0-3 3"); }
-    if (nom == "fermer") { return trace("M6 6l12 12 M18 6L6 18"); }
-    if (nom == "lance") { return trace("M7 5l12 7-12 7z"); }
-    return trace("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z");
+/// 16 px, dans un bouton.
+fun iconeBtn(nom: String): Node {
+    return trait(nom, className(d.ic(btn: true)));
+}
+
+/// 13 px, dans une pastille.
+fun iconeChip(nom: String): Node {
+    return trait(nom, className(d.ic(chip: true)));
 }
 
 fun delai(rang: Int): Map<String, String> {
@@ -121,11 +394,11 @@ record Commande { client: String, statut: String, total: String, date: String, n
 
 fun commandes(): List<Commande> {
     List<Commande> v = [
-        Commande(client: "Léa Martin", statut: "payee", total: "84,00 €", date: "9 déc.", numero: "18482", etape: 1),
-        Commande(client: "Hugo Dubois", statut: "expedier", total: "129,50 €", date: "9 déc.", numero: "18481", etape: 2),
-        Commande(client: "Inès Laurent", statut: "payee", total: "42,90 €", date: "8 déc.", numero: "18479", etape: 1),
-        Commande(client: "Tom Girard", statut: "retour", total: "65,00 €", date: "8 déc.", numero: "18476", etape: 3),
-        Commande(client: "Sarah Petit", statut: "expedier", total: "210,00 €", date: "7 déc.", numero: "18471", etape: 2)
+        Commande(client: "Léa Martin", statut: "payee", total: "84,00 €", date: "9 déc.", numero: "10482", etape: 1),
+        Commande(client: "Hugo Dubois", statut: "expedier", total: "129,50 €", date: "9 déc.", numero: "10481", etape: 2),
+        Commande(client: "Inès Laurent", statut: "payee", total: "42,90 €", date: "8 déc.", numero: "10479", etape: 1),
+        Commande(client: "Tom Girard", statut: "retour", total: "65,00 €", date: "8 déc.", numero: "10476", etape: 3),
+        Commande(client: "Sarah Petit", statut: "expedier", total: "210,00 €", date: "7 déc.", numero: "10471", etape: 2)
     ];
     return v;
 }
@@ -140,83 +413,111 @@ fun statut(s: String): Node {
 
 fun lignePage(id: String, nom: String, chemin: String, ico: String, rang: Int): Node {
     Bool la = page() == id;
-    return <button type="button" class={d.navRow(sel: la, enter: entre())} style={delai(rang)} id={"page-" + id}
-        onClick={fun(e: Event) { setPage(id); }}>
-        <span class={d.navIcon}>{icone(ico)}</span>
-        <span class={d.navName}>{nom}</span>
-        <span class={d.navPath}>{chemin}</span>
+    return <button type="button" class={d.row(sel: la, enter: entre())} style={delai(rang)} id={"page-" + id}
+        aria-current={if (la) "page" else "false"} onClick={fun(e: Event) { setPage(id); }}>
+        <span class={d.rowIcon}>{icone(ico)}</span>{nom}<span class={d.path}>{chemin}</span>
     </button>;
 }
 
 fun ligneCalque(id: String, nom: String, ico: String, profondeur: Int, rang: Int): Node {
     Bool la = calque() == id;
-    Map<String, String> place = {"padding-left": str(10 + profondeur * 18) + "px", "animation-delay": str(rang * 30) + "ms"};
-    return <button type="button" class={d.navRow(sel: la, enter: entre())} style={place} id={"calque-" + id}
+    return <button type="button" class={d.row(sel: la, deep: profondeur > 0, enter: entre())} style={delai(rang)} id={"calque-" + id}
         onClick={fun(e: Event) { setCalque(id); }}>
-        <span class={d.navIcon}>{icone(ico)}</span>
-        <span class={d.navName}>{nom}</span>
+        <span class={d.rowIcon}>{icone(ico)}</span>{nom}
     </button>;
 }
 
-fun titre(texte: String, droite: Node): Node {
-    return <div class={d.sideHead}>
-        <span class={d.sideLabel}>{texte}</span>
-        {droite}
-    </div>;
-}
-
-fun jauge(nom: String, fait: Int, tout: Int): Node {
-    Map<String, String> largeur = {"width": str(fait * 100 / tout) + "%"};
+fun jauge(nom: String, fait: Int, tout: Int, part: Int): Node {
+    Map<String, String> largeur = {"width": str(part) + "%"};
     return <div class={d.meter}>
-        <div class={d.meterHead}><span>{nom}</span><span class={d.mono}>{str(fait) + " / " + str(tout)}</span></div>
-        <div class={d.track}><span class={d.fill} style={largeur}></span></div>
+        <span class={d.meterHead}>{nom}<span class={d.mono}>{str(fait) + " / " + str(tout)}</span></span>
+        <span class={d.track}><span class={d.fill(enter: entre())} style={largeur}></span></span>
     </div>;
 }
 
 /// Le panneau de gauche du Design.
 export fun coteDesign(lancer: fun(): Void): Node {
     return <div class={d.side}>
-        {titre(dt("pages"), <button type="button" class={d.iconBtn} aria-label={dt("addPage")}>{icone("plus")}</button>)}
+        <div class={d.head}>
+            <span class={d.lbl}>{dt("pages")}</span>
+            <button type="button" class={d.ib} aria-label={dt("addPage")}>{icone("plus")}</button>
+        </div>
         <div class={d.navList}>
             {lignePage("catalogue", dt("pageCatalogue"), "/", "maison", 0)}
-            {lignePage("commandes", dt("pageOrders"), "/orders", "liste", 1)}
+            {lignePage("commandes", dt("pageOrders"), "/orders", "recu", 1)}
             {lignePage("fiche", dt("pageProduct"), "/p/:id", "etiquette", 2)}
             {lignePage("panier", dt("pageCart"), "/cart", "panier", 3)}
             {lignePage("clients", dt("pageClients"), "/clients", "clients", 4)}
         </div>
-        <span class={d.rule}></span>
-        {titre(dt("layers"), <span class={d.tagAcc}>{dt("tView")}</span>)}
+        <div class={d.rule}></div>
+        <div class={d.head}>
+            <span class={d.lbl}>{dt("layers")}</span>
+            <span class={d.chip(tone: ChipTone.a)}>{dt("tView")}</span>
+        </div>
         <div class={d.navList}>
             {ligneCalque("barre", dt("layerBar"), "barre", 0, 5)}
             {ligneCalque("indicateurs", dt("layerKpis"), "grille", 1, 6)}
-            {ligneCalque("tige", dt("layerStem"), "lignes", 0, 7)}
+            {ligneCalque("tige", dt("layerStem"), "liste", 0, 7)}
             {ligneCalque("bouton-exporter", dt("layerExport"), "telecharger", 1, 8)}
             {ligneCalque("tableau", dt("layerTable"), "tableau", 1, 9)}
             {ligneCalque("detail", dt("layerDetail"), "fichier", 0, 10)}
         </div>
         <div class={d.grow}></div>
-        <div class={d.kassina}>
-            <div class={d.kassinaHead}>
-                <span class={d.navIcon}>{icone("livre")}</span>
-                <b class={d.kassinaName}>Kassina</b>
-                <span class={d.tagAcc}>{dt("oneProposal")}</span>
+        <div class={d.card}>
+            <div class={d.kassina(enter: entre())}>
+                <div class={d.kassinaHead}>
+                    {icone("doc")}Kassina<span class={d.chip(tone: ChipTone.w, push: true)}>{dt("oneProposal")}</span>
+                </div>
+                {jauge(dt("specElements"), 64, 125, 51)}
+                {jauge(dt("tasksDone"), 21, 60, 35)}
+                <button type="button" class={className(d.b(kind: BKind.p, sm: true)) + " " + className(d.launch)} id="lancer-tache" onClick={fun(e: Event) { lancer(); }}>
+                    <span class={d.launchDot}></span>{dt("launch") + " t-export-csv"}
+                </button>
             </div>
-            {jauge(dt("specElements"), 64, 125)}
-            {jauge(dt("tasksDone"), 21, 60)}
-            <button type="button" class={d.launch} id="lancer-tache" onClick={fun(e: Event) { lancer(); }}>
-                <span class={d.launchDot}></span>{dt("launch") + " t-export-csv"}
-            </button>
         </div>
     </div>;
 }
 
-// ---- La barre du canevas : formats, UX et UI, ajouter. ----
+// ---- La barre du canevas : formats, la pastille appliquée, UX et UI, côte à côte. ----
 
 fun formatBtn(id: String, nom: String): Node {
     Bool la = format() == id && !duo();
     return <button type="button" class={d.seg(sel: la)} id={"format-" + id} aria-pressed={if (la) "true" else "false"}
-        onClick={fun(e: Event) { setDuo(false); setFormat(id); setTour(tour() + 1); }}>
-        {icone(id)}<span>{nom}</span>
+        onClick={fun(e: Event) { setDuo(false); setFormat(id); setTour(tour() + 1); reajuster(); }}>
+        {icone(id)}{nom}
+    </button>;
+}
+
+/// La pastille du premier skill appliqué (× le retire), puis « +N » pour les autres (le menu UX les montre).
+fun pastilles(): List<Node> {
+    List<String> ids = appliquesDe("ux", appliquesPage());
+    for (id in appliquesDe("ui", appliquesPage())) {
+        ids.add(id);
+    }
+    List<Node> out = [];
+    if (ids.length == 0) {
+        return out;
+    }
+    String premier = ids[0];
+    out.add(<span class={d.chip(tone: ChipTone.a, apl: true)} id="pastille-skill">
+        <span>{nomDe(premier)}</span>
+        <button type="button" class={d.x} aria-label={dt("remove") + " " + nomDe(premier)}
+            onClick={fun(e: Event) { basculerSkill(premier); }}>{trait("fermer", className(d.ic(tiny: true)))}</button>
+    </span>);
+    if (ids.length > 1) {
+        out.add(<span class={d.chip(tone: ChipTone.n)} id="pastille-plus" title={dt("allApplied")}
+            onClick={fun(e: Event) { basculerMenu("ux"); }}><span>{"+" + str(ids.length - 1)}</span></span>);
+    }
+    return out;
+}
+
+fun boutonCote(c: String): Node {
+    Bool ouvert = menu() == c;
+    Int n = appliquesDe(c, appliquesPage()).length;
+    return <button type="button" class={className(d.b(kind: BKind.q, sm: true, skill: true)) + " " + className(d.skb(sel: ouvert))} id={"menu-" + c}
+        aria-expanded={if (ouvert) "true" else "false"} aria-label={if (c == "ux") "Skills UX" else "Skills UI"}
+        onClick={fun(e: Event) { basculerMenu(c); }}>
+        {icone(if (c == "ux") "calques" else "palette")}{if (c == "ux") "UX" else "UI"}<span class={d.cnt}><span>{str(n)}</span></span>
     </button>;
 }
 
@@ -234,39 +535,6 @@ fun nomDe(id: String): String {
     }
     Skill k = s;
     return nomSkill(k, t.locale());
-}
-
-/// La pastille du premier skill appliqué (× le retire), puis « +N » pour les autres (le menu UX les montre).
-fun pastilles(): List<Node> {
-    List<String> ids = appliquesDe("ux", appliquesPage());
-    for (id in appliquesDe("ui", appliquesPage())) {
-        ids.add(id);
-    }
-    List<Node> out = [];
-    if (ids.length == 0) {
-        return out;
-    }
-    String premier = ids[0];
-    out.add(<button type="button" class={d.applied} id="pastille-skill" title={dt("remove") + " " + nomDe(premier)}
-        onClick={fun(e: Event) { basculerSkill(premier); }}>
-        {icone("tableau")}<span>{nomDe(premier)}</span><span class={d.x}>{icone("fermer")}</span>
-    </button>);
-    if (ids.length > 1) {
-        out.add(<button type="button" class={d.more} id="pastille-plus" title={dt("allApplied")}
-            onClick={fun(e: Event) { basculerMenu("ux"); }}>{"+" + str(ids.length - 1)}</button>);
-    }
-    return out;
-}
-
-fun boutonCote(c: String): Node {
-    Bool ouvert = menu() == c;
-    Int n = appliquesDe(c, appliquesPage()).length;
-    return <button type="button" class={d.sideBtn(sel: ouvert)} id={"menu-" + c} aria-expanded={if (ouvert) "true" else "false"}
-        onClick={fun(e: Event) { basculerMenu(c); }}>
-        <b>{if (c == "ux") "UX" else "UI"}</b>
-        <span class={d.count}>{str(n)}</span>
-        <span class={d.chev(sel: ouvert)}>{icone("chevron")}</span>
-    </button>;
 }
 
 fun itemMenu(s: Skill, rang: Int): Node {
@@ -312,7 +580,7 @@ fun menuSkills(): Node {
                 <b>{if (c == "ux") dt("uxTitle") else dt("uiTitle")}</b>
                 <span class={d.itemSay}>{if (c == "ux") dt("uxHint") else dt("uiHint")}</span>
             </div>
-            <button type="button" class={d.iconBtn} aria-label={t.libClose()} onClick={fun(e: Event) { setMenu(""); }}>{icone("fermer")}</button>
+            <button type="button" class={d.ib} aria-label={t.libClose()} onClick={fun(e: Event) { setMenu(""); }}>{icone("fermer")}</button>
         </div>
         <label class={d.search}>
             {icone("loupe")}
@@ -326,23 +594,22 @@ fun menuSkills(): Node {
     </div>;
 }
 
+
 fun barre(): Node {
-    return <div class={d.bar}>
+    return <div class={className(d.glassBar) + " " + className(d.bar)}>
         <div class={d.segs} role="group" aria-label={dt("formats")}>
             {formatBtn("bureau", dt("desktop"))}
             {formatBtn("tablette", dt("tablet"))}
             {formatBtn("mobile", dt("mobile"))}
         </div>
         <div class={d.grow}></div>
-        <div class={d.skillsBar}>
-            {pastilles()}
-            {boutonCote("ux")}
-            {boutonCote("ui")}
-            <span class={d.sep}></span>
-            <button type="button" class={d.duo(sel: duo())} id="format-duo" title={dt("duoHint")} aria-label={dt("duoHint")}
-                aria-pressed={if (duo()) "true" else "false"}
-                onClick={fun(e: Event) { setDuo(!duo()); setTour(tour() + 1); }}>{icone("mobile")}</button>
-        </div>
+        {pastilles()}
+        {boutonCote("ux")}
+        {boutonCote("ui")}
+        <span class={d.sep}></span>
+        <button type="button" class={className(d.b(kind: BKind.q, sm: true, square: true)) + " " + className(d.duo(sel: duo()))} id="format-duo" title={dt("duoHint")}
+            aria-label={dt("duoHint")} aria-pressed={if (duo()) "true" else "false"}
+            onClick={fun(e: Event) { setDuo(!duo()); setTour(tour() + 1); reajuster(); }}>{icone("mobile")}</button>
         {menuSkills()}
     </div>;
 }
@@ -350,47 +617,50 @@ fun barre(): Node {
 // ---- L'aperçu de la page Commandes. ----
 
 fun kpi(nom: String, valeur: String, rang: Int): Node {
-    return <div class={d.kpi(enter: entre())} style={delai(rang)}><span class={d.kpiName}>{nom}</span><b class={d.kpiValue}>{valeur}</b></div>;
+    return <div class={d.kpi(enter: entre())} style={delai(rang)}><div class={d.kpiName}>{nom}</div><div class={d.kpiValue}>{valeur}</div></div>;
 }
 
 fun boutonExporter(): Node {
     Bool la = calque() == "bouton-exporter";
-    return <div class={d.exportWrap}>
-        {if (la) <span class={d.specTag}>e-export-button</span> else <span></span>}
-        <button type="button" class={d.exportBtn(sel: la)} id="apercu-exporter" onClick={fun(e: Event) { setCalque("bouton-exporter"); }}>
+    return <div class={d.exportWrap(sel: la)}>
+        <button type="button" class={d.exportBtn} id="apercu-exporter" onClick={fun(e: Event) { setCalque("bouton-exporter"); }}>
             {icone("telecharger")}{libelle()}
         </button>
+        {if (la) <span class={d.specTag}>e-export-button</span> else <span></span>}
         {if (la) <span class={d.fitts}>{"30 px · Fitts"}</span> else <span></span>}
     </div>;
 }
 
-fun ligneTableau(c: Commande, i: Int): Node {
+fun ligneTableau(c: Commande, i: Int, n: Int): Node {
     Bool la = ligne() == i;
-    return <button type="button" class={d.tr(sel: la, enter: entre())} style={delai(i + 4)} onClick={fun(e: Event) { setLigne(i); setCalque("tableau"); }}>
+    return <button type="button" class={d.tr(sel: la, last: i == n - 1, enter: entre())} style={delai(i + 4)}
+        onClick={fun(e: Event) { setLigne(i); setCalque("tableau"); }}>
         <span class={d.tdName}>{c.client}</span>
-        <span class={d.tdStatus}>{statut(c.statut)}</span>
+        <span>{statut(c.statut)}</span>
         <span class={d.tdTotal}>{c.total}</span>
     </button>;
 }
 
 fun etape(nom: String, ico: String, faite: Bool): Node {
-    return <div class={d.step(done: faite)}>{icone(ico)}<span>{nom}</span></div>;
+    return <span class={d.step(done: faite)}>{icone(ico)}{nom}</span>;
 }
 
 fun detail(): Node {
     Commande c = commandes()[ligne()];
     return <div class={d.detail} id="apercu-detail">
-        <b class={d.detailName}>{c.client}</b>
-        <span class={d.mono}>{dt("order") + " " + c.numero}</span>
+        <div class={d.blk}>
+            <div class={d.detailName}>{c.client}</div>
+            <div class={d.detailNum}>{dt("order") + " " + c.numero}</div>
+        </div>
         <div class={d.steps}>
             {etape(dt("paid") + " · " + c.date + " 10:14", "coche", true)}
             {etape(dt("preparing"), "colis", c.etape >= 2)}
-            {etape(dt("shipping"), "camion", c.etape >= 3)}
+            {etape(dt("shipping"), "nuage", c.etape >= 3)}
         </div>
         <div class={d.lines}>
-            <div class={d.lineRow}><span>{dt("mug")}</span><span>48,00 €</span></div>
-            <div class={d.lineRow}><span>{dt("teapot")}</span><span>36,00 €</span></div>
-            <div class={d.lineRow(total: true)}><span>Total</span><span>{c.total}</span></div>
+            <span class={d.lineRow}><span>{dt("mug")}</span><span>48,00 €</span></span>
+            <span class={d.lineRow}><span>{dt("teapot")}</span><span>36,00 €</span></span>
+            <span class={d.lineRow(total: true)}><span>Total</span><span>{c.total}</span></span>
         </div>
         <button type="button" class={d.prepare}>{icone("colis")}{dt("prepare")}</button>
     </div>;
@@ -399,28 +669,31 @@ fun detail(): Node {
 fun pageBureau(): Node {
     List<Node> rangs = [];
     Int i = 0;
+    Int n = commandes().length;
     for (c in commandes()) {
-        rangs.add(ligneTableau(c, i));
+        rangs.add(ligneTableau(c, i, n));
         i = i + 1;
     }
-    return <div class={d.page}>
+    return <div class={d.pageFill}>
         <div class={d.pageHead}>
-            <b class={d.pageTitle}>{dt("pageOrders")}</b>
-            <span class={d.week}>{icone("calendrier")}{dt("thisWeek")}</span>
-        </div>
-        <div class={d.kpis}>
-            {kpi(dt("kpiNew"), "38", 0)}
-            {kpi(dt("kpiToShip"), "12", 1)}
-            {kpi(dt("kpiReturns"), "3", 2)}
-            {kpi(dt("kpiRevenue"), "2 940 €", 3)}
+            <div class={d.headRow}>
+                <span class={d.pageTitle}>{dt("pageOrders")}</span>
+                <span class={d.week}>{icone("calendrier")}{dt("thisWeek")}</span>
+            </div>
+            <div class={d.kpis}>
+                {kpi(dt("kpiNew"), "38", 0)}
+                {kpi(dt("kpiToShip"), "12", 1)}
+                {kpi(dt("kpiReturns"), "3", 2)}
+                {kpi(dt("kpiRevenue"), "2 940 €", 3)}
+            </div>
         </div>
         <div class={d.split}>
             <div class={d.listCol}>
                 <div class={d.tools}>
-                    <span class={d.fakeSearch}>{icone("loupe")}{dt("search")}</span>
+                    <div class={d.fakeSearch}>{icone("loupe")}{dt("search")}</div>
                     {boutonExporter()}
                 </div>
-                <div class={d.th}><span class={d.tdName}>{dt("client")}</span><span class={d.tdStatus}>{dt("status")}</span><span class={d.tdTotal}>Total</span></div>
+                <div class={d.th}><span>{dt("client")}</span><span>{dt("status")}</span><span class={d.tdTotal}>Total</span></div>
                 {rangs}
             </div>
             {detail()}
@@ -455,6 +728,15 @@ fun pageMobile(): Node {
     </div>;
 }
 
+fun telephone(proposition: Bool): Node {
+    return <div class={d.phoneCol} id="apercu-mobile">
+        {if (proposition) <span class={d.proposal}>{icone("baguette")}{dt("proposalUnder")}</span> else <span></span>}
+        <div class={d.phone}>{pageMobile()}</div>
+        <p class={d.caption}>{dt("mobileCaption")}</p>
+    </div>;
+}
+
+
 fun navigateur(large: Bool): Node {
     return <div class={d.browser(narrow: !large)} id="apercu-bureau">
         <div class={d.chrome}>
@@ -465,51 +747,70 @@ fun navigateur(large: Bool): Node {
     </div>;
 }
 
-fun telephone(proposition: Bool): Node {
-    return <div class={d.phoneCol} id="apercu-mobile">
-        {if (proposition) <span class={d.proposal}>{icone("baguette")}{dt("proposalUnder")}</span> else <span></span>}
-        <div class={d.phone}>{pageMobile()}</div>
-        <p class={d.caption}>{dt("mobileCaption")}</p>
+/// Un cadre d'appareil posé dans le monde, son étiquette façon Figma au-dessus.
+fun cadre(nom: String, x: Int, y: Int, l: Int, h: Int, dedans: Node): Node {
+    Map<String, String> place = {"left": str(x) + "px", "top": str(y) + "px", "width": str(l) + "px", "height": str(h) + "px"};
+    return <div class={d.frame} style={place}>
+        <span class={d.frameTitle} data-titre="1">{nom + " · " + str(l) + " × " + str(h)}</span>
+        {dedans}
     </div>;
+}
+
+fun cadreMobile(x: Int): Node {
+    return cadre(dt("mobile"), x, 0, 390, 844, <div class={d.phoneBig} id="apercu-mobile"><div class={d.phone}>{pageMobile()}</div></div>);
 }
 
 fun apercu(): Node {
     // Deux noms d'animation en alternance : changer de format rejoue l'entrée du canevas.
     Bool pair = tour() % 2 == 0;
+    Bool vient = tour() > 0;
     if (duo()) {
-        return <div class={d.stage(alt: pair, duo: true)}>{navigateur(true)}{telephone(true)}</div>;
+        return <div class={d.stage(alt: pair, duo: true, enter: vient)}>
+            {cadre(dt("desktop"), 0, 0, bureauL(), bureauH(), navigateur(true))}
+            {cadreMobile(bureauL() + ECART)}
+        </div>;
     }
     if (format() == "mobile") {
-        return <div class={d.stage(alt: pair)}>{telephone(true)}</div>;
+        return <div class={d.stage(alt: pair, enter: vient)}>{cadreMobile(0)}</div>;
     }
     if (format() == "tablette") {
-        return <div class={d.stage(alt: pair)}>{navigateur(false)}</div>;
+        return <div class={d.stage(alt: pair, enter: vient)}>{cadre(dt("tablet"), 0, 0, 834, 1112, navigateur(false))}</div>;
     }
-    return <div class={d.stage(alt: pair)}>{navigateur(true)}</div>;
+    return <div class={d.stage(alt: pair, enter: vient)}>{cadre(dt("desktop"), 0, 0, bureauL(), bureauH(), navigateur(true))}</div>;
 }
 
-/// Un maillon de la chaîne (l'icône du premier seulement : la chaîne tient en une ligne à 1440 px).
+/// Le HUD du zoom : l'aide, −, la valeur (un clic remet à 100 %), +, Ajuster.
+fun hud(): Node {
+    return <div class={d.hud} id="hud-zoom">
+        <span class={d.hudHint}>{dt("hudHint")}</span>
+        <button type="button" class={d.hudBtn} id="zoom-moins" aria-label={dt("zoomOut")} onClick={fun(e: Event) { zoomCentre(0.8); }}>−</button>
+        <button type="button" class={className(d.hudBtn) + " " + className(d.hudVal)} id="zoom-val" title={dt("zoomReset")} onClick={fun(e: Event) { zoomCent(); }}>100 %</button>
+        <button type="button" class={d.hudBtn} id="zoom-plus" aria-label={dt("zoomIn")} onClick={fun(e: Event) { zoomCentre(1.25); }}>+</button>
+        <button type="button" class={d.hudBtn} id="zoom-ajuster" onClick={fun(e: Event) { ajuster(true); }}>{icone("bureau")}{dt("fit")}</button>
+    </div>;
+}
+
+/// Un maillon de la chaîne : une pastille en mono, son icône de 13 px.
 fun maillon(ico: String, texte: String, accent: Bool): Node {
-    if (ico == "") {
-        return <span class={d.link(acc: accent)}>{texte}</span>;
-    }
-    return <span class={d.link(acc: accent)}>{icone(ico)}{texte}</span>;
+    return <span class={d.chip(tone: if (accent) ChipTone.a else ChipTone.n, mono: true)}>{iconeChip(ico)}{texte}</span>;
 }
 
 /// Le canevas du Design : la barre, l'aperçu, et ce que l'élément choisi est branché.
 export fun designCanvas(versCablage: fun(): Void): Node {
     return <div class={d.canvas} id="design">
         {barre()}
-        <div class={d.board} onClick={fun(e: Event) { if (menu() != "") { setMenu(""); } }}>{apercu()}</div>
-        <div class={d.wired}>
-            <span class={d.sideLabel}>{dt("wiredTo")}</span>
-            <div class={d.chain}>
-                {maillon("eclair", dt("onClick"), false)}{icone("droite")}
-                {maillon("", "export-commandes", true)}{icone("droite")}
-                {maillon("", "GET /api/orders.csv", false)}{icone("droite")}
-                {maillon("", "orders", false)}
-            </div>
-            <button type="button" class={d.seeWiring} onClick={fun(e: Event) { versCablage(); }}>{dt("seeWiring")}{icone("droite")}</button>
+        <div class={d.board} id="planche" onClick={fun(e: Event) { if (menu() != "") { setMenu(""); } }}
+            onWheel={fun(e: Event) { molette(e); }} onPointerDown={fun(e: Event) { appui(e); }}>
+            <div class={d.world} id="monde">{apercu()}</div>
+            {hud()}
+        </div>
+        <div class={className(d.glassBar) + " " + className(d.wired)}>
+            <span class={className(d.lbl) + " " + className(d.wiredLbl)}>{dt("wiredTo")}</span>
+            {maillon("eclair", dt("onClick"), false)}{icone("droite")}
+            {maillon("cablage", "export-commandes", true)}{icone("droite")}
+            {maillon("serveur", "GET /api/orders.csv", false)}{icone("droite")}
+            {maillon("base", "orders", false)}
+            <button type="button" class={d.b(kind: BKind.q, sm: true, push: true)} onClick={fun(e: Event) { versCablage(); }}>{dt("seeWiring")}{iconeBtn("droite")}</button>
         </div>
     </div>;
 }
@@ -518,17 +819,18 @@ export fun designCanvas(versCablage: fun(): Void): Node {
 
 fun onglet(id: String, nom: String, ico: String): Node {
     Bool la = onglet() == id;
-    return <button type="button" class={d.tab(sel: la)} id={"onglet-" + id} onClick={fun(e: Event) { setOnglet(id); }}>
-        {icone(ico)}<span>{nom}</span>
+    return <button type="button" class={d.tab(sel: la)} id={"onglet-" + id} role="tab" aria-selected={if (la) "true" else "false"}
+        onClick={fun(e: Event) { setOnglet(id); }}>
+        <span class={d.tabIcon}>{icone(ico)}</span>{nom}
     </button>;
 }
 
-fun propriete(nom: String, valeur: Node): Node {
-    return <div class={d.prop}><span class={d.propName}>{nom}</span>{valeur}</div>;
+fun propriete(nom: String, valeur: Node, derniere: Bool): Node {
+    return <div class={d.prop(last: derniere)}><span class={d.propName}>{nom}</span>{valeur}</div>;
 }
 
 fun changement(ico: String, texte: String, quand: String, rang: Int): Node {
-    return <div class={d.change(enter: entre())} style={delai(rang)}>{icone(ico)}<span class={d.changeText}>{texte}</span><span class={d.mono}>{quand}</span></div>;
+    return <span class={d.change(enter: entre())} style={delai(rang)}><span class={d.changeIcon}>{icone(ico)}</span>{texte}<span class={d.when}>{quand}</span></span>;
 }
 
 fun nomCalque(id: String): String {
@@ -542,42 +844,42 @@ fun nomCalque(id: String): String {
 
 fun styleCalque(): Node {
     if (calque() != "bouton-exporter") {
-        return <div class={d.props}>
-            {propriete(dt("variant"), <span class={d.propValue}>{dt("default")}</span>)}
-            {propriete(dt("gap"), <span class={d.propMono}>16 px</span>)}
-            {propriete(dt("specElement"), <span class={d.propMono}>e-liste-commandes</span>)}
+        return <div class={className(d.card) + " " + className(d.props)}>
+            {propriete(dt("variant"), <span class={d.propValue}>{dt("default")}</span>, false)}
+            {propriete(dt("gap"), <span class={d.propMono(tone: PropMonoTone.warn)}>16 px</span>, false)}
+            {propriete(dt("specElement"), <span class={d.propMono(tone: PropMonoTone.acc)}>e-liste-commandes</span>, true)}
         </div>;
     }
-    return <div class={d.props}>
-        {propriete(dt("variant"), <span class={d.propValue}>{dt("darkPrimary")}{icone("chevron")}</span>)}
+    return <div class={className(d.card) + " " + className(d.props)}>
+        {propriete(dt("variant"), <span class={d.propValue}>{dt("darkPrimary")}{icone("chevron")}</span>, false)}
         {propriete(dt("label"), <input class={d.propInput} id="prop-libelle" value={libelle()} aria-label={dt("label")}
-            onInput={fun(e: Event) { setLibelle(champ("prop-libelle")); }}/>)}
-        {propriete(dt("height"), <span class={d.propMono}>30 px</span>)}
-        {propriete(dt("specElement"), <span class={d.propMono}>e-export-button</span>)}
+            onInput={fun(e: Event) { setLibelle(champ("prop-libelle")); }}/>, false)}
+        {propriete(dt("height"), <span class={d.propMono(tone: PropMonoTone.warn)}>30 px</span>, false)}
+        {propriete(dt("specElement"), <span class={d.propMono(tone: PropMonoTone.acc)}>e-export-button</span>, true)}
     </div>;
 }
 
 fun ongletCourant(): Node {
     String o = onglet();
     if (o == "donnees") {
-        return <div class={d.props}>
-            {propriete(dt("source"), <span class={d.propMono}>GET /api/orders.csv</span>)}
-            {propriete(dt("fields"), <span class={d.propMono}>id, client, total</span>)}
-            {propriete(dt("filter"), <span class={d.propMono}>filtre</span>)}
+        return <div class={className(d.card) + " " + className(d.props)}>
+            {propriete(dt("source"), <span class={d.propMono(tone: PropMonoTone.text)}>GET /api/orders.csv</span>, false)}
+            {propriete(dt("fields"), <span class={d.propMono(tone: PropMonoTone.text)}>id, client, total</span>, false)}
+            {propriete(dt("filter"), <span class={d.propMono(tone: PropMonoTone.text)}>filtre</span>, true)}
         </div>;
     }
     if (o == "spec") {
-        return <div class={d.props}>
+        return <div class={className(d.card) + " " + className(d.props)}>
             <p class={d.para}>{t.specExportText()}</p>
             <p class={d.para}><b>{t.inspectorCriterion() + " · "}</b>{t.specExportCriterion()}</p>
         </div>;
     }
     if (o == "acces") {
-        return <div class={d.props}>
-            {propriete(dt("role"), <span class={d.propMono}>button</span>)}
-            {propriete(dt("name"), <span class={d.propValue}>{libelle()}</span>)}
-            {propriete(dt("contrast"), <span class={d.propMono}>7,8 : 1 · AAA</span>)}
-            {propriete(dt("target"), <span class={d.propWarn}>30 × 30 px</span>)}
+        return <div class={className(d.card) + " " + className(d.props)}>
+            {propriete(dt("role"), <span class={d.propMono(tone: PropMonoTone.text)}>button</span>, false)}
+            {propriete(dt("name"), <span class={d.propValue}>{libelle()}</span>, false)}
+            {propriete(dt("contrast"), <span class={d.propMono(tone: PropMonoTone.text)}>7,8 : 1 · AAA</span>, false)}
+            {propriete(dt("target"), <span class={d.propMono(tone: PropMonoTone.warn)}>30 × 30 px</span>, true)}
         </div>;
     }
     return styleCalque();
@@ -598,9 +900,9 @@ fun envoyer() {
 }
 
 fun messages(): List<Node> {
-    List<Node> out = [<p class={d.bubble}>{dt("assistantAsk")}</p>];
+    List<Node> out = [<div class={d.bubble}>{dt("assistantAsk")}</div>];
     for (m in envoyes()) {
-        out.add(<p class={d.bubble(me: true)}>{m}</p>);
+        out.add(<div class={d.bubble(enter: true)}>{m}</div>);
     }
     return out;
 }
@@ -613,14 +915,16 @@ fun blocProposition(): Node {
     if (p == "rejetee") {
         return <div class={d.done(muted: true)}>{dt("proposalRejected")}</div>;
     }
-    return <div class={d.proposalCard}>
-        <b class={d.propTitle}>{icone("baguette")}{dt("proposalTitle")}</b>
-        <span class={d.propLine}>{icone("plus")}{dt("proposal1")}</span>
-        <span class={d.propLine}>{icone("eclair")}{dt("proposal2")}</span>
-        <span class={d.propLine}>{icone("eclair")}{dt("proposal3")}</span>
+    return <div class={className(d.card) + " " + className(d.proposalCard)}>
+        <span class={d.propTitle}>{icone("baguette")}{dt("proposalTitle")}</span>
+        <span class={d.propLine(tone: PropLineTone.ok)}>{icone("plus")}<span class={d.propLineText}>{dt("proposal1")}</span></span>
+        <span class={d.propLine(tone: PropLineTone.warn)}>{icone("vague")}<span class={d.propLineText}>{dt("proposal2")}</span></span>
+        <span class={d.propLine(tone: PropLineTone.warn)}>{icone("vague")}<span class={d.propLineText}>{dt("proposal3")}</span></span>
         <div class={d.propActions}>
-            <button type="button" class={d.accept} id="valider-proposition" onClick={fun(e: Event) { setProposition("validee"); }}>{icone("coche")}{dt("acceptAll")}</button>
-            <button type="button" class={d.reject} id="rejeter-proposition" onClick={fun(e: Event) { setProposition("rejetee"); }}>{dt("reject")}</button>
+            <button type="button" class={className(d.b(kind: BKind.p, sm: true)) + " " + className(d.acceptBtn)} id="valider-proposition"
+                onClick={fun(e: Event) { setProposition("validee"); }}>{iconeBtn("coche")}{dt("acceptAll")}</button>
+            <button type="button" class={className(d.b(kind: BKind.s, sm: true)) + " " + className(d.rejectBtn)} id="rejeter-proposition"
+                onClick={fun(e: Event) { setProposition("rejetee"); }}>{dt("reject")}</button>
         </div>
     </div>;
 }
@@ -628,42 +932,49 @@ fun blocProposition(): Node {
 /// L'inspecteur du Design : le calque choisi, ses onglets, les lois UX à revoir, les changements et l'assistant.
 export fun inspecteurDesign(): Node {
     return <div class={d.inspector} id="inspecteur-design">
-        <div class={d.tabs}>
+        <div class={d.tabs} role="tablist">
             {onglet("style", dt("tabStyle"), "palette")}
             {onglet("donnees", dt("tabData"), "base")}
-            {onglet("spec", dt("tabSpec"), "fichier")}
+            {onglet("spec", dt("tabSpec"), "doc")}
             {onglet("acces", dt("tabAccess"), "cadenas")}
         </div>
-        <div class={d.compHead}>
-            <span class={d.compIcon}>{icone(if (calque() == "bouton-exporter") "telecharger" else "calques")}</span>
-            <div class={d.compTitle}>
-                <b>{nomCalque(calque())}</b>
-                <span class={d.itemSay}>{if (calque() == "bouton-exporter") dt("componentStem") else dt("layerOfPage")}</span>
+        <div class={d.body}>
+            <div class={d.compHead}>
+                <span class={d.compIcon}>{icone(if (calque() == "bouton-exporter") "telecharger" else "calques")}</span>
+                <div class={d.compTitle}>
+                    <span class={d.compName}>{nomCalque(calque())}</span>
+                    <span class={d.compSub}>{if (calque() == "bouton-exporter") dt("componentStem") else dt("layerOfPage")}</span>
+                </div>
+            </div>
+            <span class={d.stripe} aria-hidden="true"></span>
+            {ongletCourant()}
+            {if (calque() == "bouton-exporter") <button type="button" class={d.laws}>
+                <span class={d.lawsIcon}>{icone("alerte")}</span>
+                <span class={d.lawsText}>
+                    <b class={d.lawsTitle}>{dt("lawsTitle")}</b>
+                    <span>{dt("lawFitts")}</span>
+                    <span>{dt("lawDoherty")}</span>
+                </span>
+            </button> else <span></span>}
+            <span class={className(d.lbl) + " " + className(d.recentLbl)}>{dt("recent")}</span>
+            <div class={d.changes}>
+                {changement("texte", dt("change1"), "2 min", 0)}
+                {changement("lien", dt("change2"), "9 min", 1)}
+                {changement("calques", dt("change3"), "12 min", 2)}
             </div>
         </div>
-        <span class={d.stripe} aria-hidden="true"></span>
-        {ongletCourant()}
-        {if (calque() == "bouton-exporter") <div class={d.laws}>
-            <b class={d.lawsTitle}>{icone("alerte")}{dt("lawsTitle")}</b>
-            <span>{dt("lawFitts")}</span>
-            <span>{dt("lawDoherty")}</span>
-        </div> else <span></span>}
-        <p class={d.sideLabel}>{dt("recent")}</p>
-        <div class={d.changes}>
-            {changement("texte", dt("change1"), "2 min", 0)}
-            {changement("lien", dt("change2"), "9 min", 1)}
-            {changement("calques", dt("change3"), "12 min", 2)}
-        </div>
+        <div class={d.grow}></div>
         <div class={d.assistant}>
-            <div class={d.sideHead}><span class={d.sideLabel}>{dt("assistant")}</span><span class={d.tag}>Claude</span></div>
+            <div class={d.assistantHead}><span class={d.lbl}>{dt("assistant")}</span><span class={d.chip(tone: ChipTone.n, push: true)}>Claude</span></div>
             {messages()}
             {blocProposition()}
-            <div class={d.ask}>
-                <input class={d.askInput} id="assistant-q" value={message()} placeholder={dt("describe")} aria-label={dt("describe")}
+            <label class={d.ask}>
+                <span class={d.hidden}>{dt("describe")}</span>
+                <input class={d.askInput} id="assistant-q" value={message()} placeholder={dt("describe")}
                     onInput={fun(e: Event) { setMessage(champ("assistant-q")); }}
                     onKeyDown={fun(e: Event) { if (e.key == "Enter") { envoyer(); } }}/>
-                <button type="button" class={d.send} aria-label={dt("send")} onClick={fun(e: Event) { envoyer(); }}>{icone("fleche")}</button>
-            </div>
+                <button type="button" class={className(d.b(kind: BKind.p)) + " " + className(d.send)} aria-label={dt("send")} onClick={fun(e: Event) { envoyer(); }}>{iconeBtn("fleche")}</button>
+            </label>
         </div>
     </div>;
 }
