@@ -152,6 +152,7 @@ public sealed class MossPipelineTests
             "zIndex", "transformOrigin", "pointerEvents", "userSelect", "appRegion", "colorScheme", "content",
             // Added to port a hand-written sheet (list markers, decorations, clamps, print).
             "lineClamp", "listStyle", "textDecoration", "textDecorationColor", "textUnderlineOffset", "clip", "order",
+            "textDecorationThickness", "fontFeatureSettings",
             "textSizeAdjust", "fontSmoothing", "scrollPaddingTop",
             // SVG painting.
             "fill", "fillOpacity", "stroke", "strokeWidth", "strokeOpacity", "strokeDasharray", "paintOrder",
