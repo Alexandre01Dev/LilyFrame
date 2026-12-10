@@ -736,6 +736,13 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
     let lower = arg.to_ascii_lowercase();
     let classes: Vec<&str> = arg.split_ascii_whitespace().collect();
     let mut ids = Vec::new();
+    // By id under a document's tree: its index, not a walk (getElementById).
+    if how == 3
+        && valid(w, root)
+        && let Some(found) = dom.indexed_by_id(root, arg, true)
+    {
+        return out_ids(w, found, length);
+    }
     if valid(w, root) {
         let mut steps = 0;
         for id in dom.descendants(root) {
