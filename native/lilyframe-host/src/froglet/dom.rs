@@ -549,7 +549,8 @@ impl FrogletWorld {
         let noted = self.dom.as_ref().and_then(|d| d.ids.get(id)).cloned().unwrap_or_default();
         self.spend(1 + noted.len() as u64)?;
         let still: Vec<i32> = noted.into_iter().filter(|&e| self.is_element(e) && self.attr(e, "id") == Some(id)).collect();
-        let in_page: Vec<i32> = still.iter().copied().filter(|&e| e != top && self.top_of(e) == top).collect();
+        // (A template's contents are inert: getElementById never finds them, as in a browser.)
+        let in_page: Vec<i32> = still.iter().copied().filter(|&e| e != top && self.top_of(e) == top && !self.in_template(e)).collect();
         if let Some(dom) = self.dom.as_mut() {
             if still.is_empty() {
                 dom.ids.remove(id);
@@ -565,7 +566,7 @@ impl FrogletWorld {
                     if self.is_element(n)
                         && let Some(v) = self.attr(n, "id")
                     {
-                        if first.is_none() && v == id {
+                        if first.is_none() && v == id && !self.in_template(n) {
                             first = Some(n);
                         }
                         met.push((n, v.to_string()));
@@ -605,7 +606,7 @@ impl FrogletWorld {
     fn by_id_walking(&self, top: i32, id: &str) -> Option<i32> {
         let mut stack: Vec<i32> = self.nodes.get(&top).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
         while let Some(n) = stack.pop() {
-            if self.is_element(n) && self.attr(n, "id") == Some(id) {
+            if self.is_element(n) && self.attr(n, "id") == Some(id) && !self.in_template(n) {
                 return Some(n);
             }
             if let Some(node) = self.nodes.get(&n) {
@@ -3545,6 +3546,27 @@ mod tests {
         assert_eq!(ask(&mut w, 55, body, -1, -1, None, None).0, 0);
         assert!(w.nodes[&6].children.is_empty());
         assert_eq!(w.nodes[&1].children, [2, 6]);
+    }
+
+    /// A template's contents are inert: `document.getElementById` (op 10) and the world's `byId` find the copy the
+    /// page made of them in the body, never the original inside the template. (A page whose templates come first in
+    /// the body, as fletx's do, rendered into the template's copy: nothing was drawn, the compiler looking past a
+    /// template's children.)
+    #[test]
+    fn a_templates_contents_are_out_of_the_documents_ids() {
+        const WITH_TEMPLATE: &str = r##"{"document":{"i":0,"t":"#document","a":{},"c":[{"i":1,"t":"html","a":{},"c":[
+            {"i":2,"t":"head","a":{},"c":[]},
+            {"i":3,"t":"body","a":{},"c":[
+            {"i":4,"t":"template","a":{"id":"tpl"},"c":[{"i":5,"t":"div","a":{"id":"tree"},"c":[]}]},
+            {"i":6,"t":"div","a":{"id":"tree"},"c":[]}]}]}]}}"##;
+        let mut w = world(WITH_TEMPLATE);
+        let (status, found, _, _) = ask(&mut w, 10, 0, 0, 0, t("tree"), t(""));
+        assert_eq!(status, 0);
+        assert_eq!(found, handle(6), "getElementById finds the body's, not the template's own");
+        assert_eq!(w.element("tree"), Some(6), "byId finds the body's too");
+        // The template's content still holds its own (a copy the page takes from, `content`).
+        let content = w.content(4).expect("a template's content");
+        assert_eq!(w.nodes.get(&content).map(|n| n.children.len()), Some(1), "the content holds the template's child");
     }
 
     /// Handles past an i32 do not wrap onto a node; the selector's length, the listeners, the message listeners and

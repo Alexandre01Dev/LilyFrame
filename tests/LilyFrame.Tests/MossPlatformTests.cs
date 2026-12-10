@@ -255,7 +255,8 @@ public sealed class MossPlatformTests
             + $"@media (prefers-color-scheme:dark){{:where(:root):not([data-theme]) .{name}{{color:#eeeeee;}}}}", dark);
         Assert.Contains(":hover{color:#ffffff;}@media (prefers-color-scheme:dark){:where(:root):not([data-theme]) .",
             dark);
-        Assert.EndsWith(":hover{color:#ffffff;}}", dark);
+        // (Closed by its lf-base layer.)
+        Assert.EndsWith(":hover{color:#ffffff;}}}", dark);
     }
 
     [Fact]

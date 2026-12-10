@@ -2224,7 +2224,9 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         if let Some(shot) = &capture {
             let soon = Duration::from_secs(1);
-            let scripts_idle = (world.is_none() || scripts.as_ref().is_some_and(|s| !s.wakes_within(soon))) && !view.frame_timers_due_within(soon)
+            let scripts_idle = (world.is_none()
+                || scripts.as_ref().is_some_and(|s| !s.wakes_within_page_time(&view, soon.as_millis() as f64)))
+                && !view.frame_timers_due_within(soon)
                 || started.elapsed().as_secs() >= 10;
             if view.frames >= args.frames
                 && crate::steps_finished(steps_done, args.steps.len(), Instant::now(), wait_until)

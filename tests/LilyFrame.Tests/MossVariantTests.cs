@@ -16,6 +16,11 @@ namespace LilyFrame.Tests;
 /// </summary>
 public sealed class MossVariantTests
 {
+    /// <summary>What main emitted for <c>style s { width: 1px; variant on { width: 2px } }</c> before every sheet
+    /// was layered (bd7181fa): a sheet with variants keeps it byte for byte.</summary>
+    private const string VARIED_BEFORE = "@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;"
+        + "@layer lf-base{.lf-1a4c47a3c773{width:1px;}}@layer lf-variants.v0{.lf-93f8d139619a{width:2px;}}";
+
     /// <summary>The example of the plan (LILYFRAME_FLETX_MOSS_PLAN.md §3.2).</summary>
     internal const string ITEM = """
         style item {
@@ -390,22 +395,42 @@ public sealed class MossVariantTests
     // ------------------------------------------------------------ CSS layers
 
     [Fact]
-    public void ASheetWithoutVariantsIsNotLayeredAndKeepsItsClasses()
+    public void ASheetWithoutVariantsIsLayeredInTheSameOrderAsOneWithVariants()
     {
+        // Regression: a sheet without variants came out without its layers, and its rules, outside every layer, won
+        // over every layered sheet of the page (the Studio's, the host's lf-page) and broke its layout.
         CssEmission plain = Emit("style a { width: 1px; :hover { width: 2px } @medium { width: 3px } }");
 
-        Assert.False(plain.IsLayered);
-        Assert.DoesNotContain("@layer", plain.Css);
-        // The historical address of an atom: condition, property, value; the class names below were emitted by
-        // the emitter before variants existed (MossPipelineTests and the fixtures compare whole sheets).
+        Assert.True(plain.IsLayered);
+        Assert.StartsWith(MossLayers.Statement(0, 0) + "@layer lf-base{", plain.Css);
+        Assert.Equal(1, plain.Css.Split("@layer lf-page").Length - 1);
         CssStyleClasses style = Assert.Single(plain.Styles);
         Same(plain.ClassesFor("a"), style.Base);
         Assert.Empty(style.Variants);
         Assert.Empty(style.Combinations);
         Same(plain.ClassesFor("a"), plain.ClassesFor("a", null));
         LayeredCss model = LayeredCss.Parse(plain.Css);
-        Assert.Empty(model.Layers);
-        Assert.All(model.Rules, rule => Assert.Null(rule.Layer));
+        Assert.Equal(new[] { "lf-page", "lf-elements", "lf-base", "lf-variants", "lf-combos" }, model.Layers);
+        Assert.All(model.Rules, rule => Assert.Equal("lf-base", rule.Layer));
+        Assert.Equal(3, model.Rules.Count(rule => rule.Property == "width"));
+
+        // The same layers as a sheet with variants, in the same order: its base, hover and breakpoint alike.
+        CssEmission varied = Emit("style a { width: 1px; :hover { width: 2px } @medium { width: 3px } variant on { width: 4px } }");
+        LayeredCss variedModel = LayeredCss.Parse(varied.Css);
+        Assert.Equal(model.Rules.Select(rule => (rule.Layer, rule.Property, rule.Value)),
+            variedModel.Rules.Where(rule => rule.Layer == "lf-base").Select(rule => (rule.Layer, rule.Property, rule.Value)));
+
+        // A sheet of tokens alone declares the order all the same, for the sheets loaded after it.
+        Assert.StartsWith(MossLayers.Statement(0, 0) + ":root{", Emit("tokens { space.sm: 4px }").Css);
+    }
+
+    [Fact]
+    public void ASheetWithVariantsIsEmittedAsBeforeTheLayersOfSheetsWithout()
+    {
+        // Byte for byte the sheet main emitted before every sheet was layered (bd7181fa).
+        CssEmission emission = Emit("style s { width: 1px; variant on { width: 2px } }");
+
+        Assert.Equal(VARIED_BEFORE, emission.Css);
     }
 
     [Fact]
@@ -630,8 +655,8 @@ public sealed class MossVariantTests
     [Fact]
     public void ThePrecedenceHoldsInEveryOrderOfSheetsAndNextToAnUnlayeredSheet()
     {
-        // `plain` has no variant: its sheet is not layered, and its atom says the same as `layered`'s base. Rules
-        // outside a layer win over layered ones, so the two bases must not share a class.
+        // `plain` has no variant: its sheet is layered all the same, its atoms in lf-base like `layered`'s base, so
+        // the two bases share their classes (the same rule twice, in the same layer).
         CssEmission plain = Emit("style plain { width: 1px; :hover { width: 1px } }");
         CssEmission layered = Emit("style s { width: 1px; :hover { width: 1px } variant on { width: 2px } }");
         // A third sheet whose only variant rules are in its second sub-layer: it names v0 all the same.
@@ -640,7 +665,7 @@ public sealed class MossVariantTests
             style s { width: 1px; variant on { width: 2px } }
             """);
 
-        Assert.Empty(plain.ClassesFor("plain").Intersect(layered.ClassesFor("s", Values("on", "true"))));
+        Same(plain.ClassesFor("plain"), layered.ClassesFor("s"));
         Assert.StartsWith("@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-variants.v1,lf-combos.c0;", sparse.Css);
         // The same style in two layered sheets has the same classes: the sheets can be loaded together.
         Same(layered.ClassesFor("s", Values("on", "true")).Skip(2),
@@ -965,13 +990,16 @@ public sealed class MossVariantTests
     }
 
     [Fact]
-    public void AStaticPageWithoutVariantsKeepsItsUnlayeredStylesheet()
+    public void AStaticPageWithoutVariantsHasItsBaseInTheLowestLayerToo()
     {
         HtmlPageResult page = StaticHtmlEmitter.EmitPage(new Node(NodeKind.Box).WithStyles("s"),
             Compile("style s { display: none }"), new HtmlPageOptions("Plain"));
 
         Assert.True(page.IsSuccess);
-        Assert.StartsWith(":where(html){", page.Css);
-        Assert.DoesNotContain("@layer", page.Css);
+        Assert.StartsWith("@layer lf-page{:where(html){", page.Css);
+        LayeredCss model = LayeredCss.Parse(page.Css!);
+        Assert.All(model.Rules, rule => Assert.NotNull(rule.Layer));
+        CssEmission emission = AtomicCssEmitter.Emit(Compile("style s { display: none }").Styles);
+        Assert.Equal("none", model.Cascade(emission.ClassesFor("s"), 1000, NativeStates.None, NO_ROOT)["display"]);
     }
 }

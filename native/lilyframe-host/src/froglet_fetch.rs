@@ -33,7 +33,7 @@ use crate::json::{self, Json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -318,6 +318,17 @@ impl Channels {
         }
         all
     }
+
+    /// Whether any transport has an answer waiting: the host's frame pump must run for them even when a timer
+    /// is the next thing due.
+    pub fn has_arrivals(&self) -> bool {
+        self.fetchers.values().any(|f| f.has_arrivals())
+    }
+
+    /// Whether a request of any transport is still queued or on the wire: what the page waits for.
+    pub fn in_flight(&self) -> bool {
+        self.fetchers.values().any(|f| f.in_flight())
+    }
 }
 
 /// What a request brought back.
@@ -338,6 +349,8 @@ pub struct Fetcher {
     inbox: Arc<Mutex<VecDeque<Arrival>>>,
     /// Set when the transport is dropped (its page closed): the requests still queued are not sent.
     closed: Arc<AtomicBool>,
+    /// The requests queued or on the wire whose answer has not come back: a page waiting for one is not idle.
+    in_flight: Arc<AtomicUsize>,
 }
 
 impl Fetcher {
@@ -358,6 +371,7 @@ impl Fetcher {
             threads: Mutex::new(0),
             inbox: Arc::new(Mutex::new(VecDeque::new())),
             closed: Arc::new(AtomicBool::new(false)),
+            in_flight: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -368,7 +382,9 @@ impl Fetcher {
         let queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
         let Some(tx) = queue.as_ref() else { return Err("froglet: the fetch transport is closed".into()) };
         match tx.try_send(body) {
-            Ok(()) => {}
+            Ok(()) => {
+                self.in_flight.fetch_add(1, Ordering::SeqCst);
+            }
             Err(TrySendError::Full(_)) => {
                 return Err(format!("froglet: {MAX_QUEUED} requests already wait on the fetch channel; this one is dropped"));
             }
@@ -376,11 +392,17 @@ impl Fetcher {
         }
         let mut threads = self.threads.lock().unwrap_or_else(|p| p.into_inner());
         if *threads < WORKERS {
-            let (endpoint, header, jobs, inbox, closed) =
-                (self.endpoint.clone(), self.header.clone(), self.jobs.clone(), self.inbox.clone(), self.closed.clone());
+            let (endpoint, header, jobs, inbox, closed, in_flight) = (
+                self.endpoint.clone(),
+                self.header.clone(),
+                self.jobs.clone(),
+                self.inbox.clone(),
+                self.closed.clone(),
+                self.in_flight.clone(),
+            );
             let started = std::thread::Builder::new()
                 .name("froglet-fetch".into())
-                .spawn(move || worker(&endpoint, (*header).as_ref(), &jobs, &inbox, &closed));
+                .spawn(move || worker(&endpoint, (*header).as_ref(), &jobs, &inbox, &closed, &in_flight));
             if started.is_ok() {
                 *threads += 1;
             } else if *threads == 0 {
@@ -393,6 +415,16 @@ impl Fetcher {
     /// What came back since the last call.
     pub fn take(&self) -> Vec<Arrival> {
         self.inbox.lock().unwrap_or_else(|p| p.into_inner()).drain(..).collect()
+    }
+
+    /// Whether an answer waits in the inbox.
+    pub fn has_arrivals(&self) -> bool {
+        !self.inbox.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
+    /// Whether a request is still queued or on the wire: its answer has not come back.
+    pub fn in_flight(&self) -> bool {
+        self.in_flight.load(Ordering::SeqCst) > 0
     }
 }
 
@@ -413,14 +445,19 @@ fn worker(
     jobs: &Mutex<Receiver<String>>,
     inbox: &Mutex<VecDeque<Arrival>>,
     closed: &AtomicBool,
+    in_flight: &AtomicUsize,
 ) {
     loop {
         let job = jobs.lock().unwrap_or_else(|p| p.into_inner()).recv();
         let Ok(body) = job else { return };
         if closed.load(Ordering::SeqCst) {
+            in_flight.fetch_sub(1, Ordering::SeqCst);
             continue;
         }
-        let arrivals = match post_with(endpoint, header, &body) {
+        let answered = post_with(endpoint, header, &body);
+        // (Its answer is here, whatever it holds: the page is no longer waiting for this one.)
+        in_flight.fetch_sub(1, Ordering::SeqCst);
+        let arrivals = match answered {
             Ok(answer) => read_answer(&answer),
             Err(why) => vec![Arrival::Error(format!(
                 "froglet: the fetch channel's request to http://{}{} failed: {why}",

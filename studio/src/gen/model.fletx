@@ -14,6 +14,12 @@ export enum Role { Proprietaire, Membre }
 /// The sheet Bibliotheque: open(Bibliotheque()).
 export record Bibliotheque { }
 
+/// The sheet Publier: open(Publier()).
+export record Publier { }
+
+/// The sheet Plugins: open(Plugins()).
+export record Plugins { }
+
 /// The sections of the sheet Modules: open(Modules.Installes).
 export enum Modules { Installes, Plugins }
 
@@ -29,17 +35,21 @@ fun makeStack(): Stack {
     Stack s = newStack(nobody());
     OverlayDef o0 = overlay("Bibliotheque", OverlayKind.Sheet, "/bibliotheque", "Bibliotheque", everyone());
     declare(s, o0);
-    OverlayDef o1 = overlay("Modules", OverlayKind.Sheet, "/modules", "Modules", everyone());
-    o1.sections.add(section("Installes", "installes", "Modules.Installes", everyone()));
-    o1.sections.add(section("Plugins", "plugins", "Modules.Plugins", everyone()));
+    OverlayDef o1 = overlay("Publier", OverlayKind.Sheet, "/publier", "Publier", everyone());
     declare(s, o1);
-    OverlayDef o2 = overlay("Parametres", OverlayKind.Sheet, "/parametres", "Parametres", everyone());
-    o2.sections.add(section("Apparence", "apparence", "Parametres.Apparence", everyone()));
-    o2.sections.add(section("Raccourcis", "raccourcis", "Parametres.Raccourcis", everyone()));
-    o2.sections.add(section("Boutons", "boutons", "Parametres.Boutons", everyone()));
+    OverlayDef o2 = overlay("Plugins", OverlayKind.Sheet, "/plugins", "Plugins", everyone());
     declare(s, o2);
-    OverlayDef o3 = overlay("Commandes", OverlayKind.Palette, "", "Commandes", everyone());
+    OverlayDef o3 = overlay("Modules", OverlayKind.Sheet, "/modules", "Modules", everyone());
+    o3.sections.add(section("Installes", "installes", "Modules.Installes", everyone()));
+    o3.sections.add(section("Plugins", "plugins", "Modules.Plugins", everyone()));
     declare(s, o3);
+    OverlayDef o4 = overlay("Parametres", OverlayKind.Sheet, "/parametres", "Parametres", everyone());
+    o4.sections.add(section("Apparence", "apparence", "Parametres.Apparence", everyone()));
+    o4.sections.add(section("Raccourcis", "raccourcis", "Parametres.Raccourcis", everyone()));
+    o4.sections.add(section("Boutons", "boutons", "Parametres.Boutons", everyone()));
+    declare(s, o4);
+    OverlayDef o5 = overlay("Commandes", OverlayKind.Palette, "", "Commandes", everyone());
+    declare(s, o5);
     return s;
 }
 
@@ -71,6 +81,24 @@ export fun openOn(s: Stack, target: Bibliotheque, focus: String = ""): AppError 
 }
 
 export fun open(target: Bibliotheque): Bool {
+    return host.opened(stack, openOn(stack, target, host.focusedId()));
+}
+
+/// Opens Publier on a stack, without a page: what open() does, for a test in the VM.
+export fun openOn(s: Stack, target: Publier, focus: String = ""): AppError {
+    return openWindow(s, "Publier", "", focus);
+}
+
+export fun open(target: Publier): Bool {
+    return host.opened(stack, openOn(stack, target, host.focusedId()));
+}
+
+/// Opens Plugins on a stack, without a page: what open() does, for a test in the VM.
+export fun openOn(s: Stack, target: Plugins, focus: String = ""): AppError {
+    return openWindow(s, "Plugins", "", focus);
+}
+
+export fun open(target: Plugins): Bool {
     return host.opened(stack, openOn(stack, target, host.focusedId()));
 }
 
@@ -146,7 +174,7 @@ fun noStrings(): List<String> {
 /// The plugins and modules the app carries, as their lily.plugin.toml declared them.
 export fun plugins(): List<PluginInfo> {
     List<PluginInfo> out = [];
-    out.add(PluginInfo(id: "kassina", version: "0.1.0", kind: "module", runtime: "data", modes: ["kassina.spec"], panels: ["kassina.element", "kassina.execution", "kassina.idee"], commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 10"]));
+    out.add(PluginInfo(id: "kassina", version: "0.1.0", kind: "module", runtime: "froglet", modes: ["kassina.spec"], panels: ["kassina.element", "kassina.execution", "kassina.idee"], commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 10"]));
     out.add(PluginInfo(id: "lily.design", version: "0.1.0", kind: "module", runtime: "data", modes: ["design"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 30", "contributes.presets = [\"atelier\", \"graphite\", \"carte\"]"]));
     out.add(PluginInfo(id: "lily.editor", version: "0.1.0", kind: "module", runtime: "data", modes: ["code"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 40", "contributes.editor.languages = [\"flet\", \"fletx\", \"moss\"]"]));
     out.add(PluginInfo(id: "lily.server", version: "0.1.0", kind: "module", runtime: "data", modes: ["serveur"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 50", "contributes.data.connectors = [\"fichiers\", \"http\"]", "contributes.exporters = [\"web\", \"natif\"]"]));

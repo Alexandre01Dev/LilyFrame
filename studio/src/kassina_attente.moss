@@ -1,0 +1,79 @@
+// L'attente de Kassina dans le mode Spec : une icône qui respire, un titre, une phrase.
+
+@keyframes kIn {
+    from {
+        opacity: 0
+        transform: translateY(10px) scale(0.96)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+@keyframes kBreathe {
+    0% { transform: scale(1) }
+    50% { transform: scale(1.06) }
+    100% { transform: scale(1) }
+}
+
+style wait {
+    display: flex
+    direction: column
+    align: center
+    justify: center
+    gap: 10px
+    flex: 1
+    align-self: stretch
+    padding: 40px
+    text-align: center
+    animation: kIn 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style icon {
+    display: flex
+    align: center
+    justify: center
+    width: 56px
+    height: 56px
+    radius: 16px
+    border: 1px solid var(acc35)
+    background: var(acc10)
+    color: var(acc)
+    animation: kBreathe 2600ms ease-in-out infinite
+    @reduced-motion { animation: none }
+}
+
+style svg {
+    width: 26px
+    height: 26px
+}
+
+style title {
+    margin: 6px 0 0
+    font-family: var(font-serif)
+    font-size: 26px
+    font-weight: 500
+    color: var(text)
+}
+
+style say {
+    margin: 0
+    max-width: 420px
+    font-size: 13.5px
+    line-height: 1.5
+    color: var(muted)
+}
+
+style chip {
+    padding: 3px 10px
+    radius: 8px
+    border: 1px solid var(bd)
+    font-family: var(font-mono)
+    font-size: 12px
+    color: var(muted)
+    // Une variante : la feuille sort alors en couches @layer, comme les autres (sans elle, sa base de page
+    // sans couche passerait devant tout le Studio).
+    variant sel { color: var(acc) }
+}

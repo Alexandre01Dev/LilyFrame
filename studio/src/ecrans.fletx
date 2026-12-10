@@ -7,9 +7,14 @@ include std.dom;
 include "studio.moss" as st;
 include gen.strings as t;
 include gen.model as modele;
-import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes};
+import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes, Publier, Plugins};
+import extensions.{actifs};
+import publication.{etatPublication};
 import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, hostMessageName, moduleMessage};
 include tadpole.studio as tp;
+// Kassina (le mode Spec) : son attente tant que le paquet kassina n'est pas une dépendance ; ensuite
+// `include kassina.spec as ka;` (mêmes noms : KassinaSpec, fromHost, onModuleMessage, provide).
+include kassina_attente as ka;
 import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
     setLocale, railEntries, viewModule, receive, modeOfAddress, themeOfQuery, hostArg};
 import cablage.{Cablage, CNode, specOf, codeAt, read};
@@ -19,7 +24,8 @@ import skills.{coteOfPath};
 import bibliotheque.{poserCote, montrerCote};
 import fichiers.{repondre};
 import design.{coteDesign, designCanvas, inspecteurDesign, entrerDesign};
-import panneaux.{CoteCablage, CoteCode, CoteServeur, FicheSelection, fichierOuvert, fichierCourant};
+import serveur.{coteServeur, serveurCanvas, inspecteurServeur, entrerServeur};
+import panneaux.{CoteCablage, CoteCode, FicheSelection, fichierOuvert, fichierCourant};
 
 store {
     mode: String = ""
@@ -118,6 +124,17 @@ fun brancherModules() {
     brancher("tadpole", tp.TadpoleStudio);
     brancher("lily.editor", tp.CodeView);
     brancher("lily.design", fun(): Node { return designCanvas(fun() { choisir("cablage"); }); });
+    brancher("lily.server", fun(): Node { return serveurCanvas(); });
+    brancher("kassina", ka.KassinaSpec);
+    modele.listen("kassina", fun(message: HostMessage) { ka.fromHost(hostMessageName(message), hostArg(message)); });
+    ka.onModuleMessage(fun(name: String, arg: String) {
+        ModuleMessage? m = moduleMessage(name, arg, "");
+        if (m != null) {
+            ModuleMessage dit = m;
+            depuisModule("kassina", dit);
+        }
+    });
+    ka.provide(repondre);
     for (m in ["tadpole", "lily.editor"]) {
         modele.listen(m, fun(message: HostMessage) { tp.fromHost(hostMessageName(message), hostArg(message)); });
     }
@@ -154,7 +171,7 @@ fun ouvrirNoeud(n: CNode) {
 
 /// Le mode montré : celui choisi s'il est encore apporté par un module, sinon le premier.
 fun modeActif(): String {
-    return activeMode(plugins(), mode());
+    return activeMode(actifs(plugins()), mode());
 }
 
 /// Les éléments de démonstration que l'inspecteur propose de sélectionner.
@@ -301,6 +318,9 @@ fun choisir(id: String) {
         adresseMode(id);
         if (id == "design") {
             entrerDesign();
+        }
+        if (id == "serveur") {
+            entrerServeur();
         }
         // Le Code ne s'ouvre jamais vide : sans fichier choisi, il montre celui de l'élément en cours.
         if (id == "code" && fichierCourant() == "") {
@@ -498,7 +518,7 @@ fun ouvrirFenetre(id: String) {
     if (id == "bibliotheque") {
         open(Bibliotheque());
     } else if (id == "modules") {
-        open(Modules.Installes);
+        open(Plugins());
     } else {
         open(Parametres.Apparence);
     }
@@ -569,7 +589,7 @@ fun boutonsRail(): List<Node> {
     List<Node> modes = [];
     List<Node> out = [];
     Int index = -1;
-    for (entry in railEntries(plugins())) {
+    for (entry in railEntries(actifs(plugins()))) {
         String id = entry;
         if (moduleOf(plugins(), id) != "") {
             Bool actif = id == current;
@@ -697,7 +717,7 @@ fun titre(): Node {
     return <p class={st.title} id="title">
         <span class={st.titleMode}>{t.text("mode." + current)}</span>
         {" "}
-        <span class={st.titlePage}>{t.text("page." + page())}</span>
+        <span class={st.titlePage}>{t.text("page." + (if (current == "serveur") "Architecture" else page()))}</span>
     </p>;
 }
 
@@ -777,13 +797,13 @@ export fun Entete(): Node {
                 <span class={st.kbd}>Ctrl K</span>
             </button>
             <button type="button" class={st.btnGlass} id="preview">{icone("apercu")}{t.topPreview()}</button>
-            <button type="button" class={st.btnPrimary(state: etatPlein(publish()), act: BtnPrimaryAct.launch)} id="publish"
-                aria-busy={if (publish() == "loading") "true" else "false"}
-                onClick={fun(e: Event) { publier(); }}>
+            <button type="button" class={st.btnPrimary(state: etatPlein(etatPublication()), act: BtnPrimaryAct.launch)} id="publish"
+                aria-busy={if (etatPublication() == "loading") "true" else "false"}
+                onClick={fun(e: Event) { open(Publier()); }}>
                 <span class={st.btnLabel}>
                     <span class={st.btnTile}>{icone("publier")}</span>
                     {t.topPublish()}
-                    {marques(publish(), true)}
+                    {marques(etatPublication(), true)}
                 </span>
                 {eclat()}
             </button>
@@ -852,10 +872,13 @@ fun cote(): Node {
         return CoteCode(ouvrirFichier);
     }
     if (m == "serveur") {
-        return CoteServeur();
+        return coteServeur();
     }
     if (m == "design") {
         return coteDesign(fun() { choisir("cablage"); });
+    }
+    if (m == "spec" || m == "kassina.spec") {
+        return <p class={st.sideCount}>{t.text("spec.waitSide")}</p>;
     }
     Map<String, String> colonne = {"flex-direction": "column", "gap": "4px"};
     return <div style={colonne}>
@@ -945,6 +968,9 @@ export fun Inspecteur(): Node {
 fun inspecteurDuMode(): Node {
     if (modeActif() == "design") {
         return inspecteurDesign();
+    }
+    if (modeActif() == "serveur") {
+        return inspecteurServeur();
     }
     Map<String, String> colonne = {"flex-direction": "column", "gap": "14px"};
     return <div style={colonne}>

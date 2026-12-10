@@ -3464,7 +3464,7 @@ impl View {
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale, view),
                 core::PAINT_TEXT => {
                     // A single-line field's text, and its selection, within the field (`field_text_clip`).
-                    let clip = self.field_text_clip(owner);
+                    let clip = self.field_text_clip(owner, c);
                     if let Some(clip) = clip {
                         list.push_clip(clip);
                     }
@@ -5636,13 +5636,26 @@ impl View {
     /// to its inner editor, which spans the field's content box (`TextControlInnerEditorElement`, overflow-x: scroll),
     /// inside the field's own `overflow: clip` at its padding box (html.css). A text area is a scroll container of its
     /// own (the core clips it at its padding box): None, as for any other text.
-    pub(crate) fn field_text_clip(&self, leaf: Option<usize>) -> Option<Rect> {
-        let n = self.page.nodes[leaf?].parent?;
+    ///
+    /// That box is the one the run is drawn in, which a canvas zoomed or scrolled does not leave where the scene lays it
+    /// out: its `run` is the text command's own rectangle, and the clip is the field's box carried onto it (Tadpole's
+    /// graph at 85 %, where a block's value showed its chip's background with no text in it: the field's clip stayed at
+    /// the layout's place, 35 px right and 30 px above the glyphs it held).
+    pub(crate) fn field_text_clip(&self, leaf: Option<usize>, run: &core::PaintCommand) -> Option<Rect> {
+        let leaf = leaf?;
+        let n = self.page.nodes[leaf].parent?;
         if self.page.nodes[n].field.as_ref()?.kind == crate::page::FieldKind::TextArea {
             return None;
         }
         let (content, padding) = (self.field_inner(n, true)?, self.field_inner(n, false)?);
-        Some(Rect::new(content.x, padding.y, content.w, padding.h))
+        let clip = Rect::new(content.x, padding.y, content.w, padding.h);
+        // Where the run is drawn against where the leaf was laid out: none, and the clip stays where it is.
+        let Some(laid) = self.doc.box_of(leaf) else { return Some(clip) };
+        let (dx, dy) = (run.rect.x - laid.x as f32, run.rect.y - laid.y as f32);
+        if dx.abs() <= 0.5 && dy.abs() <= 0.5 {
+            return Some(clip);
+        }
+        Some(Rect::new(clip.x + dx, clip.y + dy, clip.w, clip.h))
     }
 
     pub(crate) fn field_offset_y(&self, leaf: Option<usize>) -> f32 {

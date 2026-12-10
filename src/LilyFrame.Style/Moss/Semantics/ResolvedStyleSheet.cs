@@ -360,9 +360,12 @@ public sealed record ResolvedStyleSheet(
     /// <summary>The rules of the <c>page</c> sections, in source order.</summary>
     public ImmutableArray<ResolvedPageRule> PageRules { get; init; } = ImmutableArray<ResolvedPageRule>.Empty;
 
-    /// <summary>Whether the sheet is emitted in cascade layers: a style has a variant or a <c>when</c>, or the
-    /// sheet has page rules.</summary>
-    public bool IsLayered => !PageRules.IsDefaultOrEmpty || (!Styles.IsDefault && Styles.Any(style => style.HasVariants));
+    /// <summary>Whether the sheet is emitted in cascade layers: every sheet with anything in it, with or without variants, in the same
+    /// order (<see cref="MossLayers.Statement"/>). A sheet without variants outside every layer would win over every
+    /// layered sheet of the page (an application's, the host's base rules in <c>lf-page</c>) whatever their
+    /// specificity, which broke the Studio's layout. An empty sheet alone emits nothing.</summary>
+    public bool IsLayered => !Tokens.IsDefaultOrEmpty || !Styles.IsDefaultOrEmpty || !Keyframes.IsDefaultOrEmpty
+        || !PageRules.IsDefaultOrEmpty;
 
     public ResolvedStyle? FindStyle(string name) => Styles.FirstOrDefault(s => s.Name == name);
 

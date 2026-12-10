@@ -1145,6 +1145,9 @@ pub struct Scripts {
     /// The viewport the page's scripts were last told of (`__lily_viewport`): its size in CSS pixels and its
     /// `devicePixelRatio`, which follows the view's (`View::device_pixel_ratio`) at each frame.
     viewport: (f64, f64, f64),
+    /// Whether the world had news for the page at its last frame (`JsWorld::pending`: a fetch transport's answers
+    /// waiting in it): not idle then, whatever its timers say.
+    world_pending: bool,
 }
 
 /// A page's Node programs end with it (its view destroyed, the page replaced): a back-end is its page's, as a renderer's
@@ -1351,6 +1354,7 @@ impl Scripts {
             live,
             compiles: 0,
             viewport: (viewport.0, viewport.1, view.device_pixel_ratio()),
+            world_pending: false,
         };
         // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
         if trusted_bytecode {
@@ -1455,6 +1459,13 @@ impl Scripts {
         if let Ok(records) = changes
             && records.len() > 2
         {
+            if let Some(dir) = std::env::var_os("FROG_DUMP_RECORDS")
+                && records.len() > 100_000
+            {
+                static DUMPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let n = DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("records-{n}.txt")), records.as_bytes());
+            }
             self.apply(view, &records);
         }
         // FROG_TRACE_SCRIPTS=1: each call to the JS world over 8 ms, its script's time and its changes' (compiled into
@@ -1539,7 +1550,11 @@ impl Scripts {
         // A worker's news (a message, a request of the host, served as the page is entered): pumped now.
         let news = worker_news();
         let woken = news != self.seen_news.replace(news);
-        if !woken && self.next_due.is_some_and(|due| due > now) {
+        // A fetch transport's answers wait in the world until the pump takes them: pump for them too, not only
+        // for workers' news or a due timer.
+        let waiting = world.pending();
+        self.world_pending = waiting;
+        if !woken && !waiting && self.next_due.is_some_and(|due| due > now) {
             return;
         }
         let next = self.call(world, view, "__lily_pump", &format!("{now:.3}"));
@@ -1673,7 +1688,16 @@ impl Scripts {
     /// `LilyTopFrame.Idle`: a timer further away (a carousel's 5 s interval, a clock's minute) is not waited for, as
     /// Edge's screenshot after the page loads does not wait for it, and an interval never ends.
     pub fn wakes_within(&self, within: std::time::Duration) -> bool {
-        self.next_wake().is_some_and(|due| due.saturating_duration_since(Instant::now()) <= within)
+        // An answer the page waits for (a fetch transport's, in its world) is a wake-up due now: a capture waits for
+        // it as it waits for a timer, or it would shoot the page before what it asked for came.
+        self.world_pending || self.next_wake().is_some_and(|due| due.saturating_duration_since(Instant::now()) <= within)
+    }
+
+    /// [`wakes_within`] against the page's own clock (`within_ms` in its milliseconds): a capture runs the page's
+    /// timers on a virtual clock, frames apart, so a timer 16 ms away in the page is due now, not in real time.
+    pub fn wakes_within_page_time(&self, view: &View, within_ms: f64) -> bool {
+        let now = self.clock(view);
+        self.world_pending || self.next_due.is_some_and(|due| due - now <= within_ms)
     }
 
     /// A mouse event on the node under the pointer (mousedown, mouseup, click…); true when a handler cancelled it.

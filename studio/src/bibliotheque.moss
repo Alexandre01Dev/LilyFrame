@@ -234,6 +234,7 @@ style search {
         border: 1px solid var(acc55)
         shadow: 0 0 0 4px var(acc10)
     }
+    @reduced-motion { transition: none }
 }
 
 style searchInput {
@@ -288,6 +289,7 @@ style segBtn {
     :hover { color: var(text) }
     :focus { outline: 2px solid var(acc) }
     variant sel { color: #152010 }
+    @reduced-motion { transition: none }
 }
 
 style famList {

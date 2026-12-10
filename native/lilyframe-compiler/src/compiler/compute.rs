@@ -299,7 +299,8 @@ impl Compilation {
             }
         }
         references(&self.dom, by_id, svg, &mut referenced);
-        // The page's fill on the svg, from the cascade (presentation attributes lose to it).
+        // The page's SVG properties on the svg itself, from the cascade (presentation attributes lose to it): viewBox is
+        // theirs as much as fill's, and an icon's `stroke: currentColor` on the svg's class is what colours its paths.
         let inline = self.dom[svg].attr("style").map(str::to_string);
         let cascaded = self.cascade.cascade(&self.dom, svg, inline.as_deref(), &mut Vec::new());
         // Its overflow from the page's rules: hidden unless they say otherwise (svg.css: `svg:not(:root) { overflow:
@@ -314,11 +315,6 @@ impl Compilation {
         // A value naming the page's custom properties (fill="var(--bs-secondary-color)", Bootstrap's theme colours) takes
         // their values here, as Edge resolves them: the SVG renderer reads plain colours (the C# host's 0e5a24f9).
         let custom = c.custom.clone();
-        let fill = cascaded
-            .iter()
-            .rev()
-            .find(|d| d.declaration.property == "fill")
-            .map(|d| resolved(d.declaration.value.trim(), &custom));
         // The page's rules on what the svg holds (and on what its uses point to elsewhere): their SVG properties, as a
         // style before the element's own, since Edge cascades the page's CSS into an inline svg and presentation
         // attributes lose to it (sb-new-age's gradient stops take their stop-color from the page).
@@ -361,11 +357,15 @@ impl Compilation {
                 page_motion.insert(e, motion);
             }
         }
-        // Its root's style: the page's fill on it, and for a svg holding text the font it inherits from the page (the SVG
-        // engine would set it in Times New Roman 16 px otherwise).
+        // Its root's style: the page's SVG properties on it (an icon's paths inherit their stroke and fill from the
+        // svg's classes; without them a stroked path, its fill none, drew nothing at all), and for a svg holding text the
+        // font it inherits from the page (the SVG engine would set it in Times New Roman 16 px otherwise).
         let mut root_style: Vec<String> = Vec::new();
-        if let Some(fill) = &fill {
-            root_style.push(format!("fill:{}", replace_current_color(fill, &color)));
+        for property in SVG_PAGE_PROPERTIES {
+            if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
+                let value = resolved(d.declaration.value.trim(), &custom);
+                root_style.push(format!("{property}:{}", replace_current_color(&value, &color)));
+            }
         }
         if has_text {
             root_style.push(format!("font-family:{}", c.font_family));

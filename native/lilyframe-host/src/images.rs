@@ -674,8 +674,12 @@ impl ImageStore {
     }
 
     pub fn is_svg(&self, address: &str) -> bool {
-        let lower = address.to_ascii_lowercase();
-        self.svgs.contains(address) || lower.ends_with(".svg") || lower.starts_with("data:image/svg+xml") || web_image_is_svg(address)
+        // (Compared in place, case aside: an address is not lowered whole at every call, a data: URL's megabytes
+        // included.)
+        let bytes = address.as_bytes();
+        let ends = bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".svg");
+        let data = bytes.get(..18).is_some_and(|start| start.eq_ignore_ascii_case(b"data:image/svg+xml"));
+        self.svgs.contains(address) || ends || data || web_image_is_svg(address)
     }
 
     /// An SVG image the bundle does not carry, by its address or a sized key (`address|PWxPH|WxH`): its text and natural
@@ -1230,6 +1234,18 @@ pub fn downscale(rgba: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<u
 
 #[cfg(test)]
 mod tests {
+    /// An address is an svg's by its extension or its data: URL's type, whatever their case; nothing else is.
+    #[test]
+    fn an_svg_is_known_by_its_extension_or_its_type_whatever_their_case() {
+        let store = super::ImageStore::new(std::collections::HashMap::new());
+        for address in ["icons/a.svg", "ICONS/A.SVG", "data:image/svg+xml,<svg/>", "DATA:Image/SVG+XML;base64,PHN2Zy8+"] {
+            assert!(store.is_svg(address), "{address}");
+        }
+        for address in ["a.svgz", "svg", "", "a.png", "data:image/png;base64,iVBOR", "data:image/svg", "é.sv"] {
+            assert!(!store.is_svg(address), "{address}");
+        }
+    }
+
     /// An inline svg whose overflow is visible (Tadpole's wires, in an svg of 1×1 px): the store says what it draws past
     /// its box, and a key naming that area is drawn over all of it; its key's address, pixels and box are read as before.
     #[test]

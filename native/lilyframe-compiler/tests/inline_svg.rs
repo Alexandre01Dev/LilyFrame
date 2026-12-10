@@ -104,3 +104,17 @@ fn the_svgs_css_fill_takes_custom_properties_and_current_colour() {
     assert!(markup.replace(' ', "").contains("fill:#123456"), "{markup}");
     assert!(markup.contains("stroke=\"#abcdef\""), "{markup}");
 }
+
+#[test]
+fn the_pages_rules_on_the_svg_itself_go_into_its_style() {
+    // Tadpole's icons: an svg its class draws (`fill: none; stroke: currentColor`), the path inside carrying neither.
+    // The page's stroke on the svg is what coloured the path; without it the icon drew nothing at all (its fill none,
+    // its path no stroke), and a window full of them showed an empty toolbar.
+    let markup = markup(
+        "<!DOCTYPE html><html><head><style>.icon { fill: none; stroke: #e9efe7; stroke-width: 1.5px }</style></head>         <body><svg class=\"icon\" viewBox=\"0 0 16 16\"><path d=\"M2 4h12\"/></svg></body></html>",
+    );
+    let root = markup.split('>').next().unwrap_or("");
+    assert!(root.contains("stroke:#e9efe7"), "{markup}");
+    assert!(root.contains("stroke-width:1.5px"), "{markup}");
+    assert!(root.contains("fill:none"), "{markup}");
+}

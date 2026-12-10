@@ -1989,14 +1989,19 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
         cfg!(target_os = "macos") && electron_start.is_none() && capture.is_none() && !args.hidden && !window_motion::hidden_by_env();
     let title = match electron_start.as_ref().and_then(|s| s.title.clone()) {
         Some(t) => t,
-        None => format!(
-        "FrogLight — {}",
-        opened
-            .meta
-            .get("site")
-            .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
-            .unwrap_or_else(|| bundle.to_owned())
-        ),
+        // An app's own window is titled by the app it was started as (a browser's PWA window shows the app, not the
+        // folder it was installed in); the page's `<title>` replaces it as a script sets one.
+        None => match (args.app, args.app_name.as_ref()) {
+            (true, Some(name)) => name.clone(),
+            _ => format!(
+                "FrogLight — {}",
+                opened
+                    .meta
+                    .get("site")
+                    .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
+                    .unwrap_or_else(|| bundle.to_owned())
+            ),
+        },
     };
     // (The page's file: a query or a fragment is its address's only.)
     let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
@@ -4209,7 +4214,8 @@ fn run(args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>) -> 
             let scripts_idle = if args.capture_steps.is_some() {
                 world.is_none() || scenario_done || started.elapsed().as_secs() >= 60
             } else {
-                (world.is_none() || scripts.as_ref().is_some_and(|s| !s.wakes_within(soon))) && !view.frame_timers_due_within(soon)
+                (world.is_none() || scripts.as_ref().is_some_and(|s| !s.wakes_within_page_time(&view, soon.as_millis() as f64)))
+                    && !view.frame_timers_due_within(soon)
                     || started.elapsed().as_secs() >= 10
             };
             // (A web view without its page or picture yet keeps it waiting up to 15 s.)
