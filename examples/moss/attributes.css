@@ -1,6 +1,9 @@
-.lf-be4d4d87a245{display:flex;}
-.lf-380c1adacbfc{border:1px solid #e4e7ec;}
-.lf-09615cb67b3f[aria-invalid="true"]{border-color:#c2412d;}
-.lf-375b7bcda97f[hidden]{display:none;}
-.lf-2b18729da280[readonly]{border-style:dashed;}
-.lf-4ed9f961422a[readonly]:focus{border-color:#e4e7ec;}
+@layer lf-page,lf-elements,lf-base,lf-variants,lf-combos;
+@layer lf-base{
+.lf-6ee4d30a7f80{display:flex;}
+.lf-ba29587e8228{border:1px solid #e4e7ec;}
+.lf-faeb9a30286e[aria-invalid="true"]{border-color:#c2412d;}
+.lf-b4b4d914f44f[hidden]{display:none;}
+.lf-81d71fe238e7[readonly]{border-style:dashed;}
+.lf-e6821c06604a[readonly]:focus{border-color:#e4e7ec;}
+}

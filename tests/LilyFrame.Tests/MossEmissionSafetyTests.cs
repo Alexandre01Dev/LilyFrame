@@ -29,8 +29,10 @@ public sealed class MossEmissionSafetyTests
             AssertCssStringAfter(css, "font-family:", PAYLOAD);
             string structure = WithoutStrings(css);
             Assert.DoesNotContain(".proof", structure, StringComparison.Ordinal);
-            Assert.Equal(2, structure.Count(c => c == '{'));
-            Assert.Equal(2, structure.Count(c => c == '}'));
+            // (The atomic sheet's atom is in its lf-base layer: one block more.)
+            int blocks = css == atomic.Css ? 3 : 2;
+            Assert.Equal(blocks, structure.Count(c => c == '{'));
+            Assert.Equal(blocks, structure.Count(c => c == '}'));
         }
     }
 

@@ -45,7 +45,8 @@ public sealed class StaticHtmlPageTests
             $"<p><span>Read </span><a class=\"{Classes("link")}\" href=\"/docs\">the docs</a></p></div></body>\n" +
             "</html>\n",
             page.Html);
-        Assert.Equal(PageBaseStylesheet.Css(PageDefaults.Standard) + "\n" + css.Css + "\n", page.Css);
+        Assert.Equal("@layer lf-page{" + PageBaseStylesheet.Css(PageDefaults.Standard) + "}\n" + css.Css + "\n",
+            page.Css);
         Assert.Equal("assets/site.css", page.StylesheetHref);
     }
 
@@ -82,7 +83,7 @@ public sealed class StaticHtmlPageTests
             MossCompiler.Compile(MOSS), new HtmlPageOptions("Order"));
         string baseCss = PageBaseStylesheet.Css(PageDefaults.Standard);
 
-        Assert.StartsWith(baseCss, page.Css!, StringComparison.Ordinal);
+        Assert.StartsWith("@layer lf-page{" + baseCss + "}", page.Css!, StringComparison.Ordinal);
         Assert.All(Regex.Matches(baseCss, "(^|})([^{}]+)\\{").Select(match => match.Groups[2].Value),
             selector => Assert.Matches("^:where\\([^)]*\\)(>:where\\([^)]*\\))?$", selector));
     }

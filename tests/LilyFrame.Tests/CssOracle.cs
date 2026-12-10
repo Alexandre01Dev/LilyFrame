@@ -39,10 +39,21 @@ internal static class CssOracle
 
     public sealed record Rule(string? Media, string Class, string? Pseudo, string Property, string Value, int Order);
 
-    /// <summary>Parses atomic CSS: <c>.c{p:v;}</c>, <c>.c:hover{…}</c>, <c>@media q{…}</c>; skips the rest.
-    /// </summary>
+    /// <summary>Parses atomic CSS: <c>.c{p:v;}</c>, <c>.c:hover{…}</c>, <c>@media q{…}</c>, those of the
+    /// <c>lf-base</c> layer as if outside it (every sheet is layered; a sheet without variants has all its atoms in
+    /// that one layer); skips the rest (the layer statement, the variants' layers).</summary>
     public static List<Rule> ParseAtoms(string css)
     {
+        string statement = css.StartsWith("@layer ", StringComparison.Ordinal) ? css[..(css.IndexOf(';') + 1)] : "";
+        css = css[statement.Length..];
+        const string BASE = "@layer " + LilyFrame.Style.Moss.MossLayers.BASE + "{";
+        int layer = css.IndexOf(BASE, StringComparison.Ordinal);
+        if (layer >= 0)
+        {
+            int end = SkipBlock(css, layer);
+            css = css[..layer] + css[(layer + BASE.Length)..(end - 1)] + css[end..];
+        }
+
         List<Rule> rules = new List<Rule>();
         int index = 0;
         while (index < css.Length)

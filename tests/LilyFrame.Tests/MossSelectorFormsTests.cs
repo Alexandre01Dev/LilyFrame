@@ -63,7 +63,8 @@ public sealed class MossSelectorFormsTests
         Assert.Contains(":not(:first-child){opacity:0.2;}", css);
         Assert.Contains(":last-child:hover{opacity:0.3;}", css);
         Assert.Contains(":only-child{opacity:0.4;}", css);
-        Assert.DoesNotContain("@layer", css);
+        // Without variants, its atoms all in lf-base.
+        Assert.Equal(1, css.Split("@layer lf-base{").Length - 1);
         // The plain rule first, so that a condition of the same weight comes later and wins.
         Assert.True(css.IndexOf("{opacity:1;}", StringComparison.Ordinal)
             < css.IndexOf(":first-child{", StringComparison.Ordinal));

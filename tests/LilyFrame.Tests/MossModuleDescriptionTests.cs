@@ -278,7 +278,7 @@ public sealed class MossModuleDescriptionTests
         Assert.Equal(new[] { "LF1118", "LF1134" }, informed.Diagnostics.Select(d => d.Code).Order());
         Assert.All(informed.Diagnostics, diagnostic => Assert.False(diagnostic.IsError));
         Assert.Single(informed.Styles);
-        Assert.False(informed.IsLayered);
+        Assert.True(informed.IsLayered);
 
         // The sheet compiles, its emission fails (a token that names a keyframe, LF1125): described as a failure.
         MossModuleDescription failed = MossModuleDescriber.Describe(
@@ -322,22 +322,24 @@ public sealed class MossModuleDescriptionTests
     }
 
     [Fact]
-    public void ThePageCssOfAnUnlayeredSheetIsTheBaseAsItIsWithSelectorsThatWeighNothing()
+    public void ThePageCssOfASheetWithoutVariantsIsTheBaseInTheLowestLayerWithSelectorsThatWeighNothing()
     {
         MossModuleDescription module = MossModuleDescriber.Describe("style s { display: none }");
         string baseCss = PageBaseStylesheet.Css(new PageDefaults());
 
-        Assert.False(module.IsLayered);
-        Assert.Equal(baseCss, module.PageCss);
-        Assert.Equal(baseCss + "\n" + module.Css, module.FullCss);
-        Assert.DoesNotContain("@layer", module.FullCss);
+        // Layered without variants: a sheet outside every layer would win over the application's layered ones.
+        Assert.True(module.IsLayered);
+        Assert.Equal("@layer lf-page{" + baseCss + "}", module.PageCss);
+        // Its layer statement first in the whole file, as a sheet with variants has it.
+        string statement = MossLayers.Statement(0, 0);
+        Assert.Equal(statement + module.PageCss + "\n" + module.Css[statement.Length..], module.FullCss);
         // Every selector of the base is made of :where() only: specificity zero, below any class.
         string[] selectors = baseCss.Split('}', StringSplitOptions.RemoveEmptyEntries)
             .Select(rule => rule[..rule.IndexOf('{')]).ToArray();
         Assert.NotEmpty(selectors);
         Assert.All(selectors, selector => Assert.Matches(@"^(:where\([^()]*\)>?)+$", selector));
         LayeredCss model = LayeredCss.Parse(module.FullCss);
-        Assert.Empty(model.Layers);
+        Assert.Equal(new[] { "lf-page", "lf-elements", "lf-base", "lf-variants", "lf-combos" }, model.Layers);
         Assert.Equal("none", model.Cascade(module.ClassesFor("s", null), 1000, NativeStates.None, NO_ROOT)["display"]);
         // A failed module has neither.
         MossModuleDescription failed = MossModuleDescriber.Describe("style s { nothing: 1 }");
