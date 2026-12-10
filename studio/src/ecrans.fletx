@@ -8,9 +8,9 @@ include "studio.moss" as st;
 include gen.strings as t;
 include gen.model as modele;
 import gen.model.{open, plugins, Bibliotheque, Modules, Parametres, Commandes};
-import lily.app.bridge.{PluginInfo, HostMessage};
+import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage};
 import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
-    setLocale, railEntries};
+    setLocale, railEntries, viewModule, receive};
 
 store {
     mode: String = ""
@@ -29,6 +29,42 @@ fun remettre(to: String, message: HostMessage): Int {
 
 /// L'état de l'hôte (hote.flet) ; le store ci-dessus en garde ce que les vues montrent.
 var hote: Hote = newHote(remettre);
+
+/// Le composant qu'un module Froglet a branché pour ses modes : son id et ce qui le dessine.
+record Vue { module: String, dessiner: fun(): Node }
+
+/// Les composants branchés. Vide tant qu'aucun module Froglet n'est une dépendance du Studio (README, Modules).
+var vues: List<Vue> = [];
+
+/// Un module Froglet branche son composant : l'espace le montre pour ses modes, à la place de l'état vide.
+export fun brancher(module: String, dessiner: fun(): Node) {
+    vues.add(Vue(module: module, dessiner: dessiner));
+}
+
+fun branches(): List<String> {
+    List<String> out = [];
+    for (v in vues) {
+        out.add(v.module);
+    }
+    return out;
+}
+
+/// Un module parle à l'hôte (hote.receive) : open-file passe en mode Code, selection-changed change la sélection,
+/// request-overlay ouvre la fenêtre par la pile (`request` du modèle, sa règle décide). Les vues suivent.
+export fun depuisModule(from: String, message: ModuleMessage): Bool {
+    if (!receive(hote, plugins(), from, message)) {
+        return false;
+    }
+    PluginInfo? found = pluginById(plugins(), from);
+    if (found != null) {
+        PluginInfo p = found;
+        modele.request(p, message);
+    }
+    setMode(hote.mode[0]);
+    setSelection(hote.selection[0]);
+    noteSent();
+    return true;
+}
 
 /// Le mode montré : celui choisi s'il est encore apporté par un module, sinon le premier.
 fun modeActif(): String {
@@ -491,13 +527,21 @@ fun contenu(): Node {
         </section>;
     }
     String module = moduleOf(plugins(), current);
+    String branche = viewModule(plugins(), branches(), current);
+    for (v in vues) {
+        if (v.module == branche) {
+            return <section class={st.moduleView} id="module-view" data-mode={current} data-module={module}>
+                {v.dessiner()}
+            </section>;
+        }
+    }
     PluginInfo? found = pluginById(plugins(), module);
     List<Node> chips = [];
     if (found != null) {
         PluginInfo p = found;
         chips = panneaux(p);
     }
-    // Un module « froglet » apportera ici son composant ; tant qu'aucun ne l'a, l'état vide le remplace.
+    // Aucun composant branché pour ce mode (module de données, ou module Froglet absent) : l'état vide.
     return <section class={st.empty} id="empty-state" data-mode={current} aria-labelledby="empty-title">
         <div class={st.tile}>{grandeIcone(module)}</div>
         <p class={st.overline}>{t.text("mode." + current) + " · " + module}</p>

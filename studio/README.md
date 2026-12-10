@@ -81,11 +81,15 @@ latérale disparaissent ; si son mode était actif, l'hôte revient au premier.
 
 ## Ce qui reste à brancher
 
-- **Les composants des modules.** Aucun module n'a encore de code : leurs modes affichent l'état vide. Un module
-  Froglet (`[plugin]`, `runtime = "froglet"`, `module = "…"`) apportera son panneau ; il restera à dire dans `Espace`
-  quel composant dessiner pour quel mode, et à l'abonner aux messages de l'hôte avec `listen`.
-- **Les messages des modules vers l'hôte** (`ModuleMessage` : `SelectionChanged`, `OpenFile`…) : seul
-  `RequestOverlay` est traité, par le `request` que lily génère.
+- **Les composants des modules.** L'hôte sait les montrer : un module Froglet appelle `brancher(module, vue)`
+  (ecrans.fletx) et l'espace dessine sa vue pour ses modes à la place de l'état vide (`viewModule`, hote.flet : il
+  faut `runtime = "froglet"` et un composant branché). Aucun ne l'est encore : Tadpole et Kassina ne peuvent pas être
+  des dépendances de chemin aujourd'hui (docs/decisions.md, D1, liste ce qui leur manque). Les plugins restent
+  `runtime = "data"`.
+- **Les messages des modules vers l'hôte** passent par `depuisModule(from, message)` (ecrans.fletx, `receive` de
+  hote.flet) : `open-file` passe en mode Code et y envoie `open`, `selection-changed` devient la sélection et va aux
+  autres modules, `request-overlay` ouvre la fenêtre par le `request` généré. `proposal-ready` et `run-status` sont
+  seulement gardés (`heard`).
 - **Le cadre des fenêtres.** Le cadre, l'en-tête, la navigation des feuilles, la palette et le voile sont dessinés par
   lily.app avec ses styles générés (classes atomiques en `lf-base`) : `studio.moss` ne peut pas les restyler (ses
   règles de page sont en `lf-elements`, sous toute classe, et MOSS n'a pas `!important`). Ils suivent Nuit et Neutre

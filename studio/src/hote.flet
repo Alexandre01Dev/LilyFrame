@@ -7,7 +7,7 @@
 /// hub à eux (`lily.app.bridge.deliver`). Un module de données (runtime "data") n'a pas encore de code : il reçoit
 /// quand même ses messages. Changer de mode garde la sélection, et la renvoie au module du nouveau mode.
 
-import lily.app.bridge.{PluginInfo, HostMessage, hostMessageName};
+import lily.app.bridge.{PluginInfo, HostMessage, ModuleMessage, hostMessageName, moduleMessageName};
 
 /// Un mode, onglet de l'en-tête : son id (la clé de son texte est "mode.<id>") et le module qui l'apporte.
 export record Mode { id: String, module: String }
@@ -22,6 +22,8 @@ export record Hote {
     locale: List<String>,
     /// Le dernier message envoyé, "select e-102" (à qui : `lastSent()` du modèle, ou le hub du test).
     last: List<String>,
+    /// Le dernier message reçu d'un module, "kassina: open-file src/app.flet".
+    heard: List<String>,
     /// La remise : à un module (`to`), ou à tous quand `to` est vide ; combien l'ont reçu.
     deliver: fun(String, HostMessage): Int
 }
@@ -29,7 +31,7 @@ export record Hote {
 /// Un hôte neuf qui remet ses messages par `deliver` : aucun mode, rien de sélectionné, thème sombre « Nuit », en
 /// français.
 export fun newHote(deliver: fun(String, HostMessage): Int): Hote {
-    return Hote(mode: [""], selection: [""], theme: ["dark"], locale: ["fr"], last: [""], deliver: deliver);
+    return Hote(mode: [""], selection: [""], theme: ["dark"], locale: ["fr"], last: [""], heard: [""], deliver: deliver);
 }
 
 /// Les modes des modules, dans l'ordre des modules puis de leurs déclarations.
@@ -179,4 +181,83 @@ export fun setTheme(h: Hote, dark: Bool) {
 export fun setLocale(h: Hote, locale: String) {
     h.locale[0] = locale;
     post(h, "", HostMessage.Locale(locale));
+}
+
+// ---- Les composants des modules, et ce que les modules disent à l'hôte. ----
+
+/// Le module dont l'espace montre le composant pour `mode` : celui qui apporte le mode, quand il tourne en Froglet
+/// (runtime "froglet") et qu'il a branché un composant (`branched`, les ids qui en ont un) ; "" sinon, et l'espace
+/// garde l'état vide du mode.
+export fun viewModule(plugins: List<PluginInfo>, branched: List<String>, mode: String): String {
+    String module = moduleOf(plugins, mode);
+    PluginInfo? found = pluginById(plugins, module);
+    if (found == null) {
+        return "";
+    }
+    PluginInfo p = found;
+    if (p.runtime != "froglet") {
+        return "";
+    }
+    for (id in branched) {
+        if (id == module) {
+            return module;
+        }
+    }
+    return "";
+}
+
+/// Le mode qui ouvre les fichiers : le premier du module qui déclare des langages ("contributes.editor.languages", lily.editor) ;
+/// "" quand aucun module n'en déclare.
+export fun editorMode(plugins: List<PluginInfo>): String {
+    for (p in plugins) {
+        if (extraList(p, "contributes.editor.languages").length > 0 && p.modes.length > 0) {
+            return p.modes[0];
+        }
+    }
+    return "";
+}
+
+/// L'argument d'un message de module (le nom et la section d'une fenêtre demandée).
+fun argOf(message: ModuleMessage): String {
+    return match (message) {
+        ModuleMessage.SelectionChanged(v) => v,
+        ModuleMessage.ProposalReady(v) => v,
+        ModuleMessage.RunStatus(v) => v,
+        ModuleMessage.OpenFile(v) => v,
+        ModuleMessage.RequestOverlay(name, section) => if (section == "") name else name + " " + section
+    };
+}
+
+/// Ce qu'un message de module dit, pour l'inspecteur : "open-file src/app.flet".
+export fun describeModule(message: ModuleMessage): String {
+    return moduleMessageName(message) + " " + argOf(message);
+}
+
+/// Un module (`from`) parle à l'hôte. Un module que l'app ne porte pas n'est pas écouté (false). `open-file` passe au
+/// mode qui ouvre les fichiers (Code) et y envoie `open` ; `selection-changed` devient la sélection de l'hôte, que
+/// les autres modules reçoivent (pas celui qui l'a dite : il la connaît). Les autres messages sont gardés pour
+/// l'inspecteur ; `request-overlay` est ouvert par l'appelant, qui a la pile des fenêtres (`request` du modèle).
+export fun receive(h: Hote, plugins: List<PluginInfo>, from: String, message: ModuleMessage): Bool {
+    if (pluginById(plugins, from) == null) {
+        return false;
+    }
+    h.heard[0] = from + ": " + describeModule(message);
+    String name = moduleMessageName(message);
+    String arg = argOf(message);
+    if (name == "open-file") {
+        String mode = editorMode(plugins);
+        if (mode != "" && chooseMode(h, plugins, mode)) {
+            post(h, moduleOf(plugins, mode), HostMessage.Open(arg));
+        }
+    }
+    if (name == "selection-changed") {
+        h.selection[0] = arg;
+        h.last[0] = describe(HostMessage.Select(arg));
+        for (p in plugins) {
+            if (p.id != from) {
+                h.deliver(p.id, HostMessage.Select(arg));
+            }
+        }
+    }
+    return true;
 }
