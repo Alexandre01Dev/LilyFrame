@@ -19,7 +19,8 @@ import skills.{coteOfPath};
 import bibliotheque.{poserCote, montrerCote};
 import fichiers.{repondre};
 import design.{coteDesign, designCanvas, inspecteurDesign, entrerDesign};
-import panneaux.{CoteCablage, CoteCode, CoteServeur, FicheSelection, fichierOuvert, fichierCourant};
+import serveur.{coteServeur, serveurCanvas, inspecteurServeur, entrerServeur};
+import panneaux.{CoteCablage, CoteCode, FicheSelection, fichierOuvert, fichierCourant};
 
 store {
     mode: String = ""
@@ -118,6 +119,7 @@ fun brancherModules() {
     brancher("tadpole", tp.TadpoleStudio);
     brancher("lily.editor", tp.CodeView);
     brancher("lily.design", fun(): Node { return designCanvas(fun() { choisir("cablage"); }); });
+    brancher("lily.server", fun(): Node { return serveurCanvas(); });
     for (m in ["tadpole", "lily.editor"]) {
         modele.listen(m, fun(message: HostMessage) { tp.fromHost(hostMessageName(message), hostArg(message)); });
     }
@@ -301,6 +303,9 @@ fun choisir(id: String) {
         adresseMode(id);
         if (id == "design") {
             entrerDesign();
+        }
+        if (id == "serveur") {
+            entrerServeur();
         }
         // Le Code ne s'ouvre jamais vide : sans fichier choisi, il montre celui de l'élément en cours.
         if (id == "code" && fichierCourant() == "") {
@@ -697,7 +702,7 @@ fun titre(): Node {
     return <p class={st.title} id="title">
         <span class={st.titleMode}>{t.text("mode." + current)}</span>
         {" "}
-        <span class={st.titlePage}>{t.text("page." + page())}</span>
+        <span class={st.titlePage}>{t.text("page." + (if (current == "serveur") "Architecture" else page()))}</span>
     </p>;
 }
 
@@ -852,7 +857,7 @@ fun cote(): Node {
         return CoteCode(ouvrirFichier);
     }
     if (m == "serveur") {
-        return CoteServeur();
+        return coteServeur();
     }
     if (m == "design") {
         return coteDesign(fun() { choisir("cablage"); });
@@ -945,6 +950,9 @@ export fun Inspecteur(): Node {
 fun inspecteurDuMode(): Node {
     if (modeActif() == "design") {
         return inspecteurDesign();
+    }
+    if (modeActif() == "serveur") {
+        return inspecteurServeur();
     }
     Map<String, String> colonne = {"flex-direction": "column", "gap": "14px"};
     return <div style={colonne}>
