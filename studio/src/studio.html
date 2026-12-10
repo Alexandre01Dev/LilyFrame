@@ -18,6 +18,9 @@
 <link rel="stylesheet" href="theme.css">
 </head>
 <body>
-<script type="application/froglet" src="studio.fletx"></script>
+<!-- L'app lancée par Exécuter : la logique Froglet ne crée pas d'iframe (dom.md, les vérifications), elle donne
+     son adresse à celle-ci et la pose sur l'aperçu. -->
+<iframe id="app-web" title="L'app lancée" hidden style="position:fixed;left:0;top:0;width:0;height:0;border:0;z-index:5;background:#fff"></iframe>
+<script type="application/froglet" src="studio.fletx" data-route-run="fetch:http://127.0.0.1:8770/message"></script>
 </body>
 </html>

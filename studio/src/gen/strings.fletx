@@ -2018,6 +2018,180 @@ export fun text(key: String): String {
     if (key == "Plugins") {
         return plugins();
     }
+    if (key == "run.bpFromCode") {
+        return runBpFromCode();
+    }
+    if (key == "run.buildFailed") {
+        return runBuildFailed();
+    }
+    if (key == "run.buildFailedSay") {
+        return runBuildFailedSay();
+    }
+    if (key == "run.building") {
+        return runBuilding();
+    }
+    if (key == "run.cond") {
+        return runCond();
+    }
+    if (key == "run.condHint") {
+        return runCondHint();
+    }
+    if (key == "run.consoleEmpty") {
+        return runConsoleEmpty();
+    }
+    if (key == "run.consoleHintPause") {
+        return runConsoleHintPause();
+    }
+    if (key == "run.debugHelpReal") {
+        return runDebugHelpReal();
+    }
+    if (key == "run.debugStart") {
+        return runDebugStart();
+    }
+    if (key == "run.debugStop") {
+        return runDebugStop();
+    }
+    if (key == "run.desktopSay") {
+        return runDesktopSay();
+    }
+    if (key == "run.desktopTitleRun") {
+        return runDesktopTitleRun();
+    }
+    if (key == "run.elEmpty") {
+        return runElEmpty();
+    }
+    if (key == "run.env.engineFound") {
+        return runEnvEngineFound();
+    }
+    if (key == "run.env.later") {
+        return runEnvLater();
+    }
+    if (key == "run.env.noRunner") {
+        return runEnvNoRunner();
+    }
+    if (key == "run.hintReal") {
+        return runHintReal();
+    }
+    if (key == "run.hintStart") {
+        return runHintStart();
+    }
+    if (key == "run.kept") {
+        return runKept();
+    }
+    if (key == "run.kept.fields") {
+        return runKeptFields();
+    }
+    if (key == "run.kept.scroll") {
+        return runKeptScroll();
+    }
+    if (key == "run.later.back") {
+        return runLaterBack();
+    }
+    if (key == "run.later.say") {
+        return runLaterSay();
+    }
+    if (key == "run.later.tip") {
+        return runLaterTip();
+    }
+    if (key == "run.later.title") {
+        return runLaterTitle();
+    }
+    if (key == "run.netEmpty") {
+        return runNetEmpty();
+    }
+    if (key == "run.noRunnerSay") {
+        return runNoRunnerSay();
+    }
+    if (key == "run.noRunnerShort") {
+        return runNoRunnerShort();
+    }
+    if (key == "run.noRunnerTitle") {
+        return runNoRunnerTitle();
+    }
+    if (key == "run.openAt") {
+        return runOpenAt();
+    }
+    if (key == "run.perf.requests") {
+        return runPerfRequests();
+    }
+    if (key == "run.perf.slowest") {
+        return runPerfSlowest();
+    }
+    if (key == "run.perf.slowestIs") {
+        return runPerfSlowestIs();
+    }
+    if (key == "run.perf.tests") {
+        return runPerfTests();
+    }
+    if (key == "run.perf.tracyHelp") {
+        return runPerfTracyHelp();
+    }
+    if (key == "run.pickOn") {
+        return runPickOn();
+    }
+    if (key == "run.retry") {
+        return runRetry();
+    }
+    if (key == "run.slow") {
+        return runSlow();
+    }
+    if (key == "run.slowOn") {
+        return runSlowOn();
+    }
+    if (key == "run.slowSay") {
+        return runSlowSay();
+    }
+    if (key == "run.stat.build") {
+        return runStatBuild();
+    }
+    if (key == "run.stat.debug") {
+        return runStatDebug();
+    }
+    if (key == "run.stat.desktop") {
+        return runStatDesktop();
+    }
+    if (key == "run.stat.error") {
+        return runStatError();
+    }
+    if (key == "run.stat.noRunner") {
+        return runStatNoRunner();
+    }
+    if (key == "run.stepIn") {
+        return runStepIn();
+    }
+    if (key == "run.test.none") {
+        return runTestNone();
+    }
+    if (key == "run.test.real") {
+        return runTestReal();
+    }
+    if (key == "run.test.run") {
+        return runTestRun();
+    }
+    if (key == "run.test.running") {
+        return runTestRunning();
+    }
+    if (key == "cab.view") {
+        return cabView();
+    }
+    if (key == "cab.view.cablage") {
+        return cabViewCablage();
+    }
+    if (key == "cab.view.sequence") {
+        return cabViewSequence();
+    }
+    if (key == "cab.view.schema") {
+        return cabViewSchema();
+    }
+    if (key == "cab.view.cablage.say") {
+        return cabViewCablageSay();
+    }
+    if (key == "cab.view.sequence.say") {
+        return cabViewSequenceSay();
+    }
+    if (key == "cab.view.schema.say") {
+        return cabViewSchemaSay();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -2385,9 +2559,9 @@ export fun runConsoleUnknown(): String {
 export fun runConsoleHint(): String {
     String current = locale();
     if (current == "en") {
-        return "Type a Froglet expression, for instance commandes.taille";
+        return "Evaluate in the app's page (JavaScript), e.g. document.title";
     }
-    return "Tape une expression Froglet, par exemple commandes.taille";
+    return "Évaluer dans la page de l'app (JavaScript), ex. document.title";
 }
 
 /// run.cont
@@ -2934,9 +3108,9 @@ export fun runPausedOverlay(): String {
 export fun runPausedTitle(): String {
     String current = locale();
     if (current == "en") {
-        return "The app is paused on your breakpoint";
+        return "The logic is paused at your breakpoint";
     }
-    return "L'app est en pause sur ton point d'arrêt";
+    return "La logique est en pause sur ton point d'arrêt";
 }
 
 /// run.perf.advice
@@ -8265,6 +8439,528 @@ export fun plugins(): String {
         return "Plugins";
     }
     return "Plugins";
+}
+
+/// run.bpFromCode
+export fun runBpFromCode(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Set from Code";
+    }
+    return "Posé depuis le Code";
+}
+
+/// run.buildFailed
+export fun runBuildFailed(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The build failed";
+    }
+    return "Le build a échoué";
+}
+
+/// run.buildFailedSay
+export fun runBuildFailedSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fix the error in Code, then run again: nothing runs while the build fails.";
+    }
+    return "Corrige l'erreur dans le Code, puis relance : rien ne tourne tant que le build échoue.";
+}
+
+/// run.building
+export fun runBuilding(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Building…";
+    }
+    return "Construction en cours…";
+}
+
+/// run.cond
+export fun runCond(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Break condition";
+    }
+    return "Condition d'arrêt";
+}
+
+/// run.condHint
+export fun runCondHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Condition, e.g. lignes == 2";
+    }
+    return "Condition, ex. lignes == 2";
+}
+
+/// run.consoleEmpty
+export fun runConsoleEmpty(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Nothing yet. Run the app: what it writes, and what the build says, lands here.";
+    }
+    return "Rien encore. Lance l'app : ce qu'elle écrit, et ce que le build dit, arrive ici.";
+}
+
+/// run.consoleHintPause
+export fun runConsoleHintPause(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Evaluate in the pause (e.g. lignes)";
+    }
+    return "Évaluer dans la pause (ex. lignes)";
+}
+
+/// run.debugHelpReal
+export fun runDebugHelpReal(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The debugger runs the project's logic on this PC (frog debug) and stops at the checked breakpoints, with the real values.";
+    }
+    return "Le débogueur lance la logique du projet sur ce PC (frog debug) et s'arrête aux points cochés, avec les vraies valeurs.";
+}
+
+/// run.debugStart
+export fun runDebugStart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Debug on this PC";
+    }
+    return "Déboguer sur ce PC";
+}
+
+/// run.debugStop
+export fun runDebugStop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Stop debugging";
+    }
+    return "Arrêter le débogage";
+}
+
+/// run.desktopSay
+export fun runDesktopSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The app runs in its own FrogLight window, beside the Studio. Its console lands here.";
+    }
+    return "L'app tourne dans sa propre fenêtre FrogLight, à côté du Studio. Sa console arrive ici.";
+}
+
+/// run.desktopTitleRun
+export fun runDesktopTitleRun(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open in a window";
+    }
+    return "Ouverte dans une fenêtre";
+}
+
+/// run.elEmpty
+export fun runElEmpty(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Click “Pick an element”, then an element of the app: you see its place and size here.";
+    }
+    return "Clique sur « Choisir un élément », puis sur un élément de l'app : tu vois sa place et sa taille ici.";
+}
+
+/// run.env.engineFound
+export fun runEnvEngineFound(): String {
+    String current = locale();
+    if (current == "en") {
+        return "answers on this PC: connectors can start locally.";
+    }
+    return "répond sur ce PC : les connecteurs peuvent démarrer en local.";
+}
+
+/// run.env.later
+export fun runEnvLater(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Not wired yet: for now, the app runs on this PC.";
+    }
+    return "Pas encore branché : pour l'instant, l'app tourne sur ce PC.";
+}
+
+/// run.env.noRunner
+export fun runEnvNoRunner(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The local runner does not answer: I cannot tell whether Docker or Podman run.";
+    }
+    return "Le lanceur local ne répond pas : je ne peux pas savoir si Docker ou Podman tournent.";
+}
+
+/// run.hintReal
+export fun runHintReal(): String {
+    String current = locale();
+    if (current == "en") {
+        return "This is the real app, served on this PC: everything is clickable";
+    }
+    return "C'est la vraie app, servie sur ce PC : tout est cliquable";
+}
+
+/// run.hintStart
+export fun runHintStart(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run the app: it builds and opens here";
+    }
+    return "Lance l'app : elle se construit et s'ouvre ici";
+}
+
+/// run.kept
+export fun runKept(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kept across the reload";
+    }
+    return "Gardé au rechargement";
+}
+
+/// run.kept.fields
+export fun runKeptFields(): String {
+    String current = locale();
+    if (current == "en") {
+        return "field(s)";
+    }
+    return "champ(s)";
+}
+
+/// run.kept.scroll
+export fun runKeptScroll(): String {
+    String current = locale();
+    if (current == "en") {
+        return "scroll";
+    }
+    return "défilement";
+}
+
+/// run.later.back
+export fun runLaterBack(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Back to Web";
+    }
+    return "Revenir au Web";
+}
+
+/// run.later.say
+export fun runLaterSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Running on a phone comes with the next version (t-v5-design). For now: Web and Desktop.";
+    }
+    return "Lancer sur un téléphone arrive avec la version suivante (t-v5-design). Pour l'instant : Web et Desktop.";
+}
+
+/// run.later.tip
+export fun runLaterTip(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Coming later (t-v5-design)";
+    }
+    return "Arrive plus tard (t-v5-design)";
+}
+
+/// run.later.title
+export fun runLaterTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "comes later";
+    }
+    return "arrive plus tard";
+}
+
+/// run.netEmpty
+export fun runNetEmpty(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No request yet: the app's real requests will show here.";
+    }
+    return "Aucune requête encore : les vraies requêtes de l'app s'afficheront ici.";
+}
+
+/// run.noRunnerSay
+export fun runNoRunnerSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "To build and run the project for real, start it in a terminal:";
+    }
+    return "Pour construire et lancer le projet pour de vrai, démarre-le dans un terminal :";
+}
+
+/// run.noRunnerShort
+export fun runNoRunnerShort(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Start the local runner, then Run.";
+    }
+    return "Démarre le lanceur local, puis Lancer.";
+}
+
+/// run.noRunnerTitle
+export fun runNoRunnerTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The local runner does not answer";
+    }
+    return "Le lanceur local ne répond pas";
+}
+
+/// run.openAt
+export fun runOpenAt(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open";
+    }
+    return "Ouvrir";
+}
+
+/// run.perf.requests
+export fun runPerfRequests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Requests";
+    }
+    return "Requêtes";
+}
+
+/// run.perf.slowest
+export fun runPerfSlowest(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Slowest";
+    }
+    return "La plus lente";
+}
+
+/// run.perf.slowestIs
+export fun runPerfSlowestIs(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Slowest:";
+    }
+    return "La plus lente :";
+}
+
+/// run.perf.tests
+export fun runPerfTests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Test time";
+    }
+    return "Durée des tests";
+}
+
+/// run.perf.tracyHelp
+export fun runPerfTracyHelp(): String {
+    String current = locale();
+    if (current == "en") {
+        return "To see where the time goes, function by function, open the logic under Tracy.";
+    }
+    return "Pour voir où part le temps, fonction par fonction, ouvre la logique sous Tracy.";
+}
+
+/// run.pickOn
+export fun runPickOn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Click in the app…";
+    }
+    return "Clique dans l'app…";
+}
+
+/// run.retry
+export fun runRetry(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Retry";
+    }
+    return "Réessayer";
+}
+
+/// run.slow
+export fun runSlow(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Slow network";
+    }
+    return "Réseau lent";
+}
+
+/// run.slowOn
+export fun runSlowOn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Slow network";
+    }
+    return "Réseau lent";
+}
+
+/// run.slowSay
+export fun runSlowSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The app's server really waits before each answer.";
+    }
+    return "Le serveur de l'app attend vraiment avant chaque réponse.";
+}
+
+/// run.stat.build
+export fun runStatBuild(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Building…";
+    }
+    return "Construction…";
+}
+
+/// run.stat.debug
+export fun runStatDebug(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Debugging";
+    }
+    return "Débogage";
+}
+
+/// run.stat.desktop
+export fun runStatDesktop(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Running · FrogLight window";
+    }
+    return "En cours · fenêtre FrogLight";
+}
+
+/// run.stat.error
+export fun runStatError(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Build failed";
+    }
+    return "Build en échec";
+}
+
+/// run.stat.noRunner
+export fun runStatNoRunner(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No runner";
+    }
+    return "Lanceur absent";
+}
+
+/// run.stepIn
+export fun runStepIn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Step in";
+    }
+    return "Entrer";
+}
+
+/// run.test.none
+export fun runTestNone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run the tests: the project's own, run on this PC.";
+    }
+    return "Lance les tests : ce sont ceux du projet, exécutés sur ce PC.";
+}
+
+/// run.test.real
+export fun runTestReal(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Real tests of";
+    }
+    return "Tests réels de";
+}
+
+/// run.test.run
+export fun runTestRun(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run the tests";
+    }
+    return "Lancer les tests";
+}
+
+/// run.test.running
+export fun runTestRunning(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tests running…";
+    }
+    return "Tests en cours…";
+}
+
+/// cab.view
+export fun cabView(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Wiring view";
+    }
+    return "Vue du Câblage";
+}
+
+/// cab.view.cablage
+export fun cabViewCablage(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Wiring";
+    }
+    return "Câblage";
+}
+
+/// cab.view.sequence
+export fun cabViewSequence(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Sequence";
+    }
+    return "Séquence";
+}
+
+/// cab.view.schema
+export fun cabViewSchema(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Schema";
+    }
+    return "Schéma";
+}
+
+/// cab.view.cablage.say
+export fun cabViewCablageSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The bricks and their wires: who calls whom.";
+    }
+    return "Les briques et leurs fils : qui appelle qui.";
+}
+
+/// cab.view.sequence.say
+export fun cabViewSequenceSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "One action's path, call by call, in order.";
+    }
+    return "Le chemin d'une action, appel par appel, dans l'ordre.";
+}
+
+/// cab.view.schema.say
+export fun cabViewSchemaSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The database tables and their links.";
+    }
+    return "Les tables de la base et leurs liens.";
 }
 
 /// kassina.title

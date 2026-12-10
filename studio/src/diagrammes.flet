@@ -1,0 +1,124 @@
+// Les diagrammes de boutique-demo que le Studio sert à Tadpole (ops sequences, sequence, schemas, schema ;
+// tadpole/app/DIAGRAMS.md) : deux séquences (l'export des commandes, celui que le mode Exécuter débogue, et le
+// paiement d'une commande) et la base « boutique ». Données de démonstration, comme le reste du Studio : rien n'est
+// lu dans un projet de l'utilisateur.
+
+const EXPORT = "{\"id\":\"export-commandes\",\"title\":\"Exporter les commandes\",\"numbered\":true," +
+    "\"participants\":[" +
+    "{\"id\":\"vendeur\",\"label\":\"Vendeur\",\"kind\":\"actor\",\"sub\":\"Back-office\"}," +
+    "{\"id\":\"bouton\",\"label\":\"ExportButton\",\"kind\":\"service\",\"sub\":\"ExportButton.fletx\",\"file\":\"ExportButton.fletx\",\"line\":18}," +
+    "{\"id\":\"api\",\"label\":\"API\",\"kind\":\"service\",\"sub\":\"orders_csv.flet\",\"file\":\"api/orders_csv.flet\",\"line\":31}," +
+    "{\"id\":\"db\",\"label\":\"orders\",\"kind\":\"db\",\"sub\":\"PostgreSQL\"}," +
+    "{\"id\":\"file\",\"label\":\"Exports\",\"kind\":\"queue\",\"sub\":\"Tâches de fond\"}," +
+    "{\"id\":\"mail\",\"label\":\"E-mail\",\"kind\":\"external\",\"sub\":\"Resend\"}" +
+    "]," +
+    "\"messages\":[" +
+    "{\"from\":\"vendeur\",\"to\":\"bouton\",\"label\":\"Exporter (cette semaine)\"}," +
+    "{\"from\":\"bouton\",\"to\":\"bouton\",\"label\":\"enCours = vrai\"}," +
+    "{\"from\":\"bouton\",\"to\":\"api\",\"label\":\"POST /api/exports\"}," +
+    "{\"from\":\"api\",\"to\":\"db\",\"label\":\"SELECT orders WHERE created_at\"}," +
+    "{\"from\":\"db\",\"to\":\"api\",\"label\":\"38 lignes\",\"kind\":\"return\"}," +
+    "{\"from\":\"api\",\"to\":\"bouton\",\"label\":\"202 commandes.csv\",\"kind\":\"return\"}," +
+    "{\"from\":\"api\",\"to\":\"file\",\"label\":\"exporter-gros(10 000)\",\"kind\":\"async\"}," +
+    "{\"from\":\"file\",\"to\":\"db\",\"label\":\"SELECT par lots\"}," +
+    "{\"from\":\"db\",\"to\":\"file\",\"label\":\"lot suivant\",\"kind\":\"return\"}," +
+    "{\"from\":\"file\",\"to\":\"mail\",\"label\":\"lien de téléchargement\",\"kind\":\"async\"}," +
+    "{\"from\":\"bouton\",\"to\":\"vendeur\",\"label\":\"Export prêt\",\"kind\":\"return\"}" +
+    "]," +
+    "\"fragments\":[" +
+    "{\"kind\":\"opt\",\"from\":6,\"to\":9,\"label\":\"plus de 10 000 commandes\"}," +
+    "{\"kind\":\"loop\",\"from\":7,\"to\":8,\"label\":\"par lots de 1 000\"}" +
+    "]," +
+    "\"notes\":[{\"after\":3,\"over\":[\"api\",\"db\"],\"text\":\"Sans index sur created_at : 940 ms\"}]}";
+
+const PAIEMENT = "{\"id\":\"commande-paiement\",\"title\":\"Commande → paiement\",\"numbered\":true," +
+    "\"participants\":[" +
+    "{\"id\":\"client\",\"label\":\"Client\",\"kind\":\"actor\",\"sub\":\"Navigateur\"}," +
+    "{\"id\":\"web\",\"label\":\"Boutique\",\"kind\":\"service\",\"sub\":\"Panier.fletx\"}," +
+    "{\"id\":\"api\",\"label\":\"API\",\"kind\":\"service\",\"sub\":\"orders.flet\"}," +
+    "{\"id\":\"psp\",\"label\":\"Stripe\",\"kind\":\"external\",\"sub\":\"Connecteur Paiement\"}," +
+    "{\"id\":\"db\",\"label\":\"orders\",\"kind\":\"db\",\"sub\":\"PostgreSQL\"}" +
+    "]," +
+    "\"messages\":[" +
+    "{\"from\":\"client\",\"to\":\"web\",\"label\":\"Valider le panier\"}," +
+    "{\"from\":\"web\",\"to\":\"api\",\"label\":\"POST /api/orders\"}," +
+    "{\"from\":\"api\",\"to\":\"db\",\"label\":\"INSERT orders\"}," +
+    "{\"from\":\"db\",\"to\":\"api\",\"label\":\"order_id\",\"kind\":\"return\"}," +
+    "{\"from\":\"api\",\"to\":\"psp\",\"label\":\"créer le paiement\"}," +
+    "{\"from\":\"psp\",\"to\":\"api\",\"label\":\"statut\",\"kind\":\"return\"}," +
+    "{\"from\":\"api\",\"to\":\"db\",\"label\":\"UPDATE payée\",\"kind\":\"async\"}," +
+    "{\"from\":\"api\",\"to\":\"web\",\"label\":\"201 Created\",\"kind\":\"return\"}," +
+    "{\"from\":\"api\",\"to\":\"api\",\"label\":\"journaliser l'échec\"}," +
+    "{\"from\":\"api\",\"to\":\"web\",\"label\":\"402 refusé\",\"kind\":\"return\"}," +
+    "{\"from\":\"web\",\"to\":\"client\",\"label\":\"Confirmation\",\"kind\":\"return\"}" +
+    "]," +
+    "\"fragments\":[" +
+    "{\"kind\":\"loop\",\"from\":4,\"to\":5,\"label\":\"3 essais au plus\"}," +
+    "{\"kind\":\"alt\",\"from\":6,\"to\":9,\"label\":\"paiement accepté\",\"operands\":[{\"from\":8,\"guard\":\"refusé\"}]}" +
+    "]}";
+
+const BOUTIQUE = "{\"db\":\"boutique\",\"title\":\"boutique-demo · PostgreSQL\",\"tables\":[" +
+    "{\"name\":\"customers\",\"schema\":\"public\",\"columns\":[" +
+    "{\"name\":\"id\",\"type\":\"uuid\",\"pk\":true,\"default\":\"gen_random_uuid()\"}," +
+    "{\"name\":\"email\",\"type\":\"text\",\"unique\":true,\"index\":true}," +
+    "{\"name\":\"name\",\"type\":\"text\"}," +
+    "{\"name\":\"created_at\",\"type\":\"timestamptz\",\"default\":\"now()\"}]}," +
+    "{\"name\":\"orders\",\"schema\":\"public\",\"file\":\"api/orders_csv.flet\",\"line\":31,\"comment\":\"Pas d'index sur created_at : l'export lit toute la table\",\"columns\":[" +
+    "{\"name\":\"id\",\"type\":\"bigint\",\"pk\":true}," +
+    "{\"name\":\"customer_id\",\"type\":\"uuid\",\"fk\":\"customers.id\",\"index\":true}," +
+    "{\"name\":\"status\",\"type\":\"order_status\",\"default\":\"'payee'\"}," +
+    "{\"name\":\"total\",\"type\":\"numeric(10,2)\"}," +
+    "{\"name\":\"created_at\",\"type\":\"timestamptz\",\"default\":\"now()\"}]}," +
+    "{\"name\":\"products\",\"schema\":\"public\",\"columns\":[" +
+    "{\"name\":\"id\",\"type\":\"bigint\",\"pk\":true}," +
+    "{\"name\":\"name\",\"type\":\"text\"}," +
+    "{\"name\":\"price\",\"type\":\"numeric(10,2)\"}," +
+    "{\"name\":\"stock\",\"type\":\"int\",\"default\":\"0\"}]}," +
+    "{\"name\":\"order_items\",\"schema\":\"public\",\"columns\":[" +
+    "{\"name\":\"order_id\",\"type\":\"bigint\",\"pk\":true,\"fk\":\"orders.id\"}," +
+    "{\"name\":\"product_id\",\"type\":\"bigint\",\"pk\":true,\"fk\":\"products.id\"}," +
+    "{\"name\":\"quantity\",\"type\":\"int\",\"default\":\"1\"}]}," +
+    "{\"name\":\"shipments\",\"schema\":\"public\",\"columns\":[" +
+    "{\"name\":\"id\",\"type\":\"bigint\",\"pk\":true}," +
+    "{\"name\":\"order_id\",\"type\":\"bigint\",\"fk\":\"orders.id\",\"unique\":true}," +
+    "{\"name\":\"carrier\",\"type\":\"text\",\"nullable\":true}," +
+    "{\"name\":\"shipped_at\",\"type\":\"timestamptz\",\"nullable\":true}]}," +
+    "{\"name\":\"exports\",\"schema\":\"public\",\"columns\":[" +
+    "{\"name\":\"id\",\"type\":\"uuid\",\"pk\":true}," +
+    "{\"name\":\"customer_id\",\"type\":\"uuid\",\"fk\":\"customers.id\",\"nullable\":true}," +
+    "{\"name\":\"format\",\"type\":\"text\",\"default\":\"'csv'\"}," +
+    "{\"name\":\"rows\",\"type\":\"int\"}," +
+    "{\"name\":\"created_at\",\"type\":\"timestamptz\",\"default\":\"now()\"}]}" +
+    "]," +
+    "\"enums\":[{\"name\":\"order_status\",\"values\":[\"payee\",\"a_expedier\",\"expediee\",\"retour\"]}]}";
+
+/// La réponse aux ops des diagrammes (true : l'hôte a répondu). `cle` est l'argument (`id` ou `db`).
+export fun repondreDiagramme(op: String, cle: String, reply: fun(String, String): Void): Bool {
+    if (op == "sequences") {
+        reply("[{\"id\":\"export-commandes\",\"title\":\"Exporter les commandes\"},{\"id\":\"commande-paiement\",\"title\":\"Commande → paiement\"}]", "");
+        return true;
+    }
+    if (op == "sequence") {
+        if (cle == "export-commandes") {
+            reply(EXPORT, "");
+        } else if (cle == "commande-paiement") {
+            reply(PAIEMENT, "");
+        } else {
+            reply("", cle + " : pas de séquence de ce nom dans boutique-demo");
+        }
+        return true;
+    }
+    if (op == "schemas") {
+        reply("[{\"db\":\"boutique\",\"title\":\"boutique-demo · PostgreSQL\"}]", "");
+        return true;
+    }
+    if (op == "schema") {
+        if (cle == "boutique") {
+            reply(BOUTIQUE, "");
+        } else {
+            reply("", cle + " : pas de base de ce nom dans boutique-demo");
+        }
+        return true;
+    }
+    return false;
+}

@@ -1,0 +1,45 @@
+// L'export CSV des commandes : la logique que le bouton Exporter appelle, testée (export_test.flet) et déboguée
+// seule sur ce PC (export_cli.flet).
+import commandes.{Commande, nomStatut};
+
+/// Les commandes du filtre ("" : toutes), en CSV avec un en-tête.
+export fun exporter(liste: List<Commande>, statut: String): String {
+    String csv = "numero;client;statut;total\n";
+    Int lignes = 0;
+    for (c in liste) {
+        if (statut != "" && c.statut != statut) {
+            continue;
+        }
+        csv = csv + ligne(c);
+        lignes = lignes + 1;
+    }
+    return csv;
+}
+
+fun ligne(c: Commande): String {
+    return str(c.numero) + ";" + c.client + ";" + nomStatut(c.statut) + ";" + str(c.total) + "\n";
+}
+
+/// Le nombre de lignes de données d'un CSV (sans l'en-tête).
+export fun lignes(csv: String): Int {
+    Int n = 0;
+    Int i = 0;
+    while (i < csv.length) {
+        if (csv.substring(i, 1) == "\n") {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n - 1;
+}
+
+/// n commandes fabriquées, pour mesurer l'export d'un gros volume.
+export fun beaucoup(n: Int): List<Commande> {
+    List<Commande> v = [];
+    Int i = 0;
+    while (i < n) {
+        v.add(Commande(numero: 20000 + i, client: "Client " + str(i), statut: if (i % 3 == 0) "a_expedier" else "payee", total: 10.0 + Float(i % 90), jour: 1 + i % 5));
+        i = i + 1;
+    }
+    return v;
+}
