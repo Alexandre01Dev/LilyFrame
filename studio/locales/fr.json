@@ -32,7 +32,7 @@
     "run.close": "Fermer",
     "run.console.help": "Valeurs connues : commandes.taille, filtre, format, enCours, plateforme",
     "run.console.unknown": "Je ne connais pas",
-    "run.consoleHint": "Évaluer dans la page de l'app (JavaScript), ex. document.title",
+    "run.consoleHint": "Expression Froglet dans l'app (ex. occupe(), semaine()) ; un champ de store se lit count()",
     "run.cont": "Continuer",
     "run.dataset": "Jeu « démo » · 120 commandes",
     "run.debugBar": "Débogage",
@@ -693,7 +693,7 @@
     "run.cond": "Condition d'arrêt",
     "run.condHint": "Condition, ex. lignes == 2",
     "run.consoleEmpty": "Rien encore. Lance l'app : ce qu'elle écrit, et ce que le build dit, arrive ici.",
-    "run.consoleHintPause": "Évaluer dans la pause (ex. lignes)",
+    "run.consoleHintPause": "Expression Froglet dans la pause (ex. t.montant) ; pas d'appel ni d'affectation",
     "run.debugHelpReal": "Le débogueur lance la logique du projet sur ce PC (frog debug) et s'arrête aux points cochés, avec les vraies valeurs.",
     "run.debugStart": "Déboguer sur ce PC",
     "run.debugStop": "Arrêter le débogage",
@@ -799,5 +799,10 @@
     "design.historyEmpty": "Rien encore pour cet élément.",
     "design.justNow": "à l'instant",
     "run.bpUnverified": "non vérifié",
-    "run.bpUnverifiedWhy": "Le débogueur n'a pas pu poser ce point."
+    "run.bpUnverifiedWhy": "Le débogueur n'a pas pu poser ce point.",
+    "run.scope": "Portée de la Console",
+    "run.scopeGlobalTip": "Le module d'entrée de l'app",
+    "run.scopeModuleTip": "Les variables et les champs de store du module",
+    "run.scopePause": "cadre arrêté",
+    "run.scopePauseTip": "En pause, la Console évalue dans le cadre où le programme est arrêté"
 }

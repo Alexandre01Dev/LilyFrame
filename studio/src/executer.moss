@@ -1268,3 +1268,43 @@ style bpWhy {
     font-size: 12px
     word-break: break-word
 }
+
+// La portée de la Console : global, puis chaque écran ou store de l'app.
+style scope {
+    display: inline-flex
+    flex: none
+    gap: 2px
+    padding: 2px
+    radius: 8px
+    background: rgba(255, 255, 255, 0.06)
+    font-family: var(font-ui)
+    font-size: 11.5px
+    variant fixe {
+        padding: 3px 8px
+        color: var(warn)
+        background: var(warn-s)
+        font-weight: 600
+    }
+}
+
+style scopeBtn {
+    padding: 3px 8px
+    radius: 6px
+    border: 0
+    background: none
+    color: var(ed-t)
+    opacity: 0.7
+    font-family: var(font-mono)
+    font-size: 11.5px
+    cursor: pointer
+    transition: background 160ms ease, opacity 160ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover { opacity: 1 }
+    :active { transform: scale(0.94) }
+    @reduced-motion { transition: none }
+    variant sel {
+        background: var(acc)
+        color: var(on-acc)
+        opacity: 1
+        font-weight: 600
+    }
+}

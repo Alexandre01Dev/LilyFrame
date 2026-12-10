@@ -32,7 +32,7 @@
     "run.close": "Close",
     "run.console.help": "Known values: commandes.taille, filtre, format, enCours, plateforme",
     "run.console.unknown": "Unknown value",
-    "run.consoleHint": "Evaluate in the app's page (JavaScript), e.g. document.title",
+    "run.consoleHint": "Froglet expression in the app (e.g. occupe(), semaine()); a store field reads count()",
     "run.cont": "Continue",
     "run.dataset": "“Demo” set · 120 orders",
     "run.debugBar": "Debugging",
@@ -693,7 +693,7 @@
     "run.cond": "Break condition",
     "run.condHint": "Condition, e.g. lignes == 2",
     "run.consoleEmpty": "Nothing yet. Run the app: what it writes, and what the build says, lands here.",
-    "run.consoleHintPause": "Evaluate in the pause (e.g. lignes)",
+    "run.consoleHintPause": "Froglet expression in the pause (e.g. t.montant); no calls nor assignments",
     "run.debugHelpReal": "The debugger runs the project's logic on this PC (frog debug) and stops at the checked breakpoints, with the real values.",
     "run.debugStart": "Debug on this PC",
     "run.debugStop": "Stop debugging",
@@ -799,5 +799,10 @@
     "design.historyEmpty": "Nothing yet for this element.",
     "design.justNow": "just now",
     "run.bpUnverified": "unverified",
-    "run.bpUnverifiedWhy": "The debugger could not set this breakpoint."
+    "run.bpUnverifiedWhy": "The debugger could not set this breakpoint.",
+    "run.scope": "Console scope",
+    "run.scopeGlobalTip": "The app's entry module",
+    "run.scopeModuleTip": "The variables and store fields of the module",
+    "run.scopePause": "stopped frame",
+    "run.scopePauseTip": "While paused, the Console evaluates in the frame where the program stopped"
 }
