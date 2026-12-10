@@ -337,7 +337,9 @@ impl Compilation {
             let mut parts: Vec<String> = Vec::new();
             for property in SVG_PAGE_PROPERTIES {
                 if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
-                    parts.push(format!("{property}:{}", replace_current_color(&resolved(d.declaration.value.trim(), &custom), &color)));
+                    // Its math evaluated (`min(calc(1.5px * 4), 8px)`: 6px), which the SVG engine does not read.
+                    let value = crate::values::resolve_math(&resolved(d.declaration.value.trim(), &custom));
+                    parts.push(format!("{property}:{}", replace_current_color(&value, &color)));
                 }
             }
             if !parts.is_empty() {
