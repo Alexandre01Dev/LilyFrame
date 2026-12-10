@@ -53,6 +53,9 @@ export fun text(key: String): String {
     if (key == "Parametres.Raccourcis") {
         return parametresRaccourcis();
     }
+    if (key == "Parametres.Boutons") {
+        return parametresBoutons();
+    }
     if (key == "Commandes") {
         return commandes();
     }
@@ -230,6 +233,72 @@ export fun text(key: String): String {
     if (key == "top.publish") {
         return topPublish();
     }
+    if (key == "board.intro") {
+        return boardIntro();
+    }
+    if (key == "board.live") {
+        return boardLive();
+    }
+    if (key == "board.state.rest") {
+        return boardStateRest();
+    }
+    if (key == "board.state.hover") {
+        return boardStateHover();
+    }
+    if (key == "board.state.press") {
+        return boardStatePress();
+    }
+    if (key == "board.state.focus") {
+        return boardStateFocus();
+    }
+    if (key == "board.state.loading") {
+        return boardStateLoading();
+    }
+    if (key == "board.state.success") {
+        return boardStateSuccess();
+    }
+    if (key == "board.state.disabled") {
+        return boardStateDisabled();
+    }
+    if (key == "board.kind.primary") {
+        return boardKindPrimary();
+    }
+    if (key == "board.kind.glass") {
+        return boardKindGlass();
+    }
+    if (key == "board.kind.quiet") {
+        return boardKindQuiet();
+    }
+    if (key == "board.kind.icon") {
+        return boardKindIcon();
+    }
+    if (key == "btn.launch") {
+        return btnLaunch();
+    }
+    if (key == "btn.compare") {
+        return btnCompare();
+    }
+    if (key == "btn.later") {
+        return btnLater();
+    }
+    if (key == "btn.settings") {
+        return btnSettings();
+    }
+    if (key == "btn.validate") {
+        return btnValidate();
+    }
+    if (key == "btn.reject") {
+        return btnReject();
+    }
+    if (key == "btn.merge") {
+        return btnMerge();
+    }
+    if (key == "btn.undo") {
+        return btnUndo();
+    }
+    if (key == "btn.redo") {
+        return btnRedo();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -402,6 +471,15 @@ export fun parametresRaccourcis(): String {
         return "Shortcuts";
     }
     return "Raccourcis";
+}
+
+/// Parametres.Boutons
+export fun parametresBoutons(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Buttons";
+    }
+    return "Boutons";
 }
 
 /// Commandes
@@ -996,6 +1074,204 @@ export fun topPublish(): String {
         return "Publish";
     }
     return "Publier";
+}
+
+/// board.intro
+export fun boardIntro(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The four kinds of buttons in their seven states, then the same ones live: hover, press.";
+    }
+    return "Les quatre sortes de boutons dans leurs sept états, puis les mêmes en vrai : survolez, appuyez.";
+}
+
+/// board.live
+export fun boardLive(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Live";
+    }
+    return "En vrai";
+}
+
+/// board.state.rest
+export fun boardStateRest(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Rest";
+    }
+    return "Repos";
+}
+
+/// board.state.hover
+export fun boardStateHover(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Hover";
+    }
+    return "Survol";
+}
+
+/// board.state.press
+export fun boardStatePress(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Press";
+    }
+    return "Appui";
+}
+
+/// board.state.focus
+export fun boardStateFocus(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Focus";
+    }
+    return "Focus";
+}
+
+/// board.state.loading
+export fun boardStateLoading(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Loading";
+    }
+    return "Chargement";
+}
+
+/// board.state.success
+export fun boardStateSuccess(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Success";
+    }
+    return "Succès";
+}
+
+/// board.state.disabled
+export fun boardStateDisabled(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Disabled";
+    }
+    return "Désactivé";
+}
+
+/// board.kind.primary
+export fun boardKindPrimary(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Filled";
+    }
+    return "Plein";
+}
+
+/// board.kind.glass
+export fun boardKindGlass(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Glass";
+    }
+    return "Verre";
+}
+
+/// board.kind.quiet
+export fun boardKindQuiet(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Quiet";
+    }
+    return "Discret";
+}
+
+/// board.kind.icon
+export fun boardKindIcon(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Icon";
+    }
+    return "Icône";
+}
+
+/// btn.launch
+export fun btnLaunch(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Launch";
+    }
+    return "Lancer";
+}
+
+/// btn.compare
+export fun btnCompare(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Compare";
+    }
+    return "Comparer";
+}
+
+/// btn.later
+export fun btnLater(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Later";
+    }
+    return "Plus tard";
+}
+
+/// btn.settings
+export fun btnSettings(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Settings";
+    }
+    return "Réglages";
+}
+
+/// btn.validate
+export fun btnValidate(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Validate";
+    }
+    return "Valider";
+}
+
+/// btn.reject
+export fun btnReject(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reject";
+    }
+    return "Rejeter";
+}
+
+/// btn.merge
+export fun btnMerge(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Merge";
+    }
+    return "Fusionner";
+}
+
+/// btn.undo
+export fun btnUndo(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Undo";
+    }
+    return "Annuler";
+}
+
+/// btn.redo
+export fun btnRedo(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Redo";
+    }
+    return "Rétablir";
 }
 
 /// kassina.title

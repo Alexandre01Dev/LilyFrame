@@ -1,10 +1,9 @@
 // Chaque fenêtre du Studio s'ouvre par son adresse typée, sur la pile que lily a générée depuis app.flet.
 //
-// open(Bibliotheque.Presets) passe par host.focusedId(), qui lit document : le test de la VM n'a pas de page
-// (FLET3301). Il emprunte donc le même chemin sans le DOM : le nom typé de la section (bibliothequeName…), puis
-// openWindow sur appStack(), exactement ce que fait open(), et restore pour l'aller-retour depuis l'adresse.
-import lily.app.overlays.{Stack, openWindow, closeAll, restore, address, describeError, depth, top};
-import gen.model.{appStack, bibliothequeName, modulesName, parametresName, Bibliotheque, Modules, Parametres};
+// openOn(pile, cible) est ce que fait open(cible), sans la page : la VM des tests n'a pas de document. Chaque section
+// s'ouvre par son nom typé, donne son adresse, puis se rouvre depuis cette adresse.
+import lily.app.overlays.{Stack, AppError, closeAll, restore, address, describeError, depth, top};
+import gen.model.{appStack, openOn, Bibliotheque, Modules, Parametres, Commandes};
 
 fun want(label: String, got: String, expected: String) {
     if (got != expected) {
@@ -12,40 +11,48 @@ fun want(label: String, got: String, expected: String) {
     }
 }
 
-/// Ouvre une fenêtre à une section, vérifie son adresse, puis la rouvre depuis cette adresse.
-fun roundTrip(name: String, section: String, expected: String) {
-    Stack stack = appStack();
-    closeAll(stack);
-    want(name + "." + section + " opened", describeError(openWindow(stack, name, section, "")), "");
-    want(name + "." + section, address(stack), expected);
-    closeAll(stack);
-    want("closed", address(stack), "/");
-    want(expected + " restored", describeError(restore(stack, expected)), "");
-    want(expected + " top", top(stack).overlay.name + "." + top(stack).section, name + "." + section);
-    closeAll(stack);
+/// La pile de l'app, vidée.
+fun pile(): Stack {
+    Stack s = appStack();
+    closeAll(s);
+    return s;
+}
+
+/// Vérifie une fenêtre que `opened` vient d'ouvrir sur `s` : son adresse, puis l'aller-retour depuis l'adresse.
+fun roundTrip(s: Stack, opened: AppError, name: String, expected: String) {
+    want(name + " opened", describeError(opened), "");
+    want(name, address(s), expected);
+    closeAll(s);
+    want("closed", address(s), "/");
+    want(expected + " restored", describeError(restore(s, expected)), "");
+    want(expected + " top", top(s).overlay.name + "." + top(s).section, name);
+    closeAll(s);
 }
 
 fun testBibliotheque() {
-    roundTrip("Bibliotheque", bibliothequeName(Bibliotheque.Presets), "/bibliotheque/presets");
-    roundTrip("Bibliotheque", bibliothequeName(Bibliotheque.LoisUX), "/bibliotheque/lois-ux");
-    roundTrip("Bibliotheque", bibliothequeName(Bibliotheque.Combinaison), "/bibliotheque/combinaison");
+    Stack s = pile();
+    roundTrip(s, openOn(s, Bibliotheque.Presets), "Bibliotheque.Presets", "/bibliotheque/presets");
+    roundTrip(s, openOn(s, Bibliotheque.LoisUX), "Bibliotheque.LoisUX", "/bibliotheque/lois-ux");
+    roundTrip(s, openOn(s, Bibliotheque.Combinaison), "Bibliotheque.Combinaison", "/bibliotheque/combinaison");
 }
 
 fun testModules() {
-    roundTrip("Modules", modulesName(Modules.Installes), "/modules/installes");
-    roundTrip("Modules", modulesName(Modules.Plugins), "/modules/plugins");
+    Stack s = pile();
+    roundTrip(s, openOn(s, Modules.Installes), "Modules.Installes", "/modules/installes");
+    roundTrip(s, openOn(s, Modules.Plugins), "Modules.Plugins", "/modules/plugins");
 }
 
 fun testParametres() {
-    roundTrip("Parametres", parametresName(Parametres.Apparence), "/parametres/apparence");
-    roundTrip("Parametres", parametresName(Parametres.Raccourcis), "/parametres/raccourcis");
+    Stack s = pile();
+    roundTrip(s, openOn(s, Parametres.Apparence), "Parametres.Apparence", "/parametres/apparence");
+    roundTrip(s, openOn(s, Parametres.Raccourcis), "Parametres.Raccourcis", "/parametres/raccourcis");
+    roundTrip(s, openOn(s, Parametres.Boutons), "Parametres.Boutons", "/parametres/boutons");
 }
 
 fun testPaletteHasNoAddress() {
-    Stack stack = appStack();
-    closeAll(stack);
-    want("palette", describeError(openWindow(stack, "Commandes", "", "")), "");
-    want("palette address", address(stack), "/");
-    want("depth", str(depth(stack)), "1");
-    closeAll(stack);
+    Stack s = pile();
+    want("palette", describeError(openOn(s, Commandes())), "");
+    want("palette address", address(s), "/");
+    want("depth", str(depth(s)), "1");
+    closeAll(s);
 }

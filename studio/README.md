@@ -12,7 +12,7 @@ workspace that never changes page, whose modes come from the modules it carries,
   `fr` et `en`, shell `header Entete; sidebar Navigation; main Espace; aside Inspecteur;`, et au-dessus :
   - la feuille **Bibliothèque** `/bibliotheque` (Presets, Lois UX `/bibliotheque/lois-ux`, Combinaison) ;
   - la feuille **Modules** `/modules` (Installés, Plugins) ;
-  - la feuille **Paramètres** `/parametres` (Apparence, Raccourcis) ;
+  - la feuille **Paramètres** `/parametres` (Apparence, Raccourcis, Boutons : la planche des boutons vivants) ;
   - la palette **Commandes** (Ctrl+K).
 
   Tout passe les contrôles de `lily` (Hick, Fitts, Von Restorff, contraste AA, textes dans les deux langues) sans
@@ -40,19 +40,27 @@ workspace that never changes page, whose modes come from the modules it carries,
 - `src/hote.flet` : l'hôte sans le DOM. Les modes viennent de `plugins()` ; le mode demandé retombe sur le premier
   quand son module a disparu ; la sélection vit dans l'hôte, changer de mode la garde et la renvoie au module du
   nouveau mode (`HostMessage.Focus` puis `HostMessage.Select`) ; le thème (`HostMessage.Theme`, sombre « Nuit » par
-  défaut, clair « Neutre ») et la langue (`HostMessage.Locale`) vont à tous les modules. Un module branché s'abonne par
-  `listen(hote, id, fun(HostMessage): Void)`.
+  défaut, clair « Neutre ») et la langue (`HostMessage.Locale`) vont à tous les modules. Les messages partent par
+  `send` et `broadcast` du modèle généré (gen.model) ; un module branché s'abonne par `listen(id, fun(HostMessage))`
+  du même modèle.
 - `src/studio.moss` : le style du Studio. Chaque partie est en position fixe au-dessus des cases du shell de lily.app
-  (qui gardent leur fond), sur un `fond` qui couvre la fenêtre : halos flous et grille de points. Les gradients
-  radiaux et coniques, `color-mix` et les ombres composées passent par `var()` : MOSS n'écrit qu'un `linear-gradient`.
+  (qui gardent leur fond), sur un `fond` qui couvre la fenêtre : halos flous (radial-gradient) et grille de points ;
+  l'anneau d'avancement est un conic-gradient. Seules la grille (MOSS n'a pas `background-size`) et les ombres
+  composées passent par `var()`. Les **boutons vivants** de Kassina (spec/design.md, e-boutons-vivants) : `btnPrimary`
+  (plein), `btnGlass` (verre), `btnQuiet` (discret), `btnIcon` (icône), chacun en sept états (repos, survol, appui,
+  focus, chargement, succès, désactivé), forcés par `state:` ou réels ; Lancer rebondit, Valider ondule, Rejeter
+  secoue, tout s'arrête sous « moins de mouvement ». La **rayure pixel** (4 px de points en accent en Nuit, rien en
+  Neutre) passe sous les titres de zone et sous l'onglet actif du rail. Les fenêtres de lily.app prennent le cadre du
+  Studio par `theme { window { … } palette { … } }` dans app.flet.
   Polices : Inter, Instrument Serif, JetBrains Mono, avec Segoe UI, Georgia et Cascadia Mono en repli (aucune n'est
   embarquée). Icônes au trait de 1,7.
 - `src/gen/` est écrit par `lily` (ne pas l'éditer) mais versionné, pour que le Studio se construise sans lancer
   `lily`.
 - Tests : `hote_test.flet` (les modes viennent des plugins, retirer un dossier de plugin retire son mode sans
   erreur, changer de mode garde la sélection, le thème va à chaque module, les clés gardées se relisent) et
-  `fenetres_test.flet` (chaque section de chaque feuille s'ouvre par son nom typé à son adresse, et se rouvre depuis
-  cette adresse).
+  `fenetres_test.flet` (chaque section de chaque feuille s'ouvre par `openOn(pile, cible)` à son adresse, et se
+  rouvre depuis cette adresse), `boutons_test.flet` (chaque sorte de bouton a ses sept états, ses animations et leur
+  arrêt sous « moins de mouvement », la rayure pixel).
 
 ## Lancer
 
@@ -61,7 +69,7 @@ Il faut un `frog` construit avec le MOSS de LilyFrame (`Froglet.Moss`) et `frog 
 ```
 frog install --allow-capability fs        # lily.app, par chemin
 frog x lily gen                            # app.flet + locales + plugins + src -> src/gen (vérifié d'abord)
-frog test                                  # hote_test.flet, fenetres_test.flet
+frog test                                  # hote_test.flet, fenetres_test.flet, boutons_test.flet
 frog build --target web -o <dossier>       # le site : <dossier>/src/studio.html
 ```
 

@@ -5,7 +5,7 @@ include "theme.moss" as ui;
 import lily.app.host.{Views, Layer, Command, installKeys, installHistory};
 import gen.model.{appStack, openByName};
 include gen.strings as strings;
-import ecrans.{Entete, Navigation, Espace, Inspecteur, BibliothequePresets, BibliothequeLoisUX, BibliothequeCombinaison, ModulesInstalles, ModulesPlugins, ParametresApparence, ParametresRaccourcis};
+import ecrans.{Entete, Navigation, Espace, Inspecteur, BibliothequePresets, BibliothequeLoisUX, BibliothequeCombinaison, ModulesInstalles, ModulesPlugins, ParametresApparence, ParametresRaccourcis, ParametresBoutons};
 
 fun styleOf(name: String, flag: Bool, kind: String): Style {
     if (name == "layer") {
@@ -83,6 +83,9 @@ fun sectionOf(overlay: String, section: String): Node {
     }
     if (overlay == "Parametres" && section == "Raccourcis") {
         return <ParametresRaccourcis/>;
+    }
+    if (overlay == "Parametres" && section == "Boutons") {
+        return <ParametresBoutons/>;
     }
     return <div></div>;
 }

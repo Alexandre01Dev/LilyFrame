@@ -1,13 +1,30 @@
 use lily.app;
 
 import ecrans.{Entete, Navigation, Espace, Inspecteur, BibliothequePresets, BibliothequeLoisUX, BibliothequeCombinaison,
-    ModulesInstalles, ModulesPlugins, ParametresApparence, ParametresRaccourcis};
+    ModulesInstalles, ModulesPlugins, ParametresApparence, ParametresRaccourcis, ParametresBoutons};
 
 // LilyFrame Studio, l'hôte de modules : un espace de travail qui ne change jamais de page, dont les modes viennent des
 // modules (plugins/*/lily.plugin.toml, lus par lily), et trois feuilles plus la palette au-dessus.
 app Studio {
     roles { proprietaire; membre }
-    theme = "#c3e46a";
+    // Les fenêtres de lily.app prennent les couleurs du Studio : Neutre en clair (vert sapin), Nuit en sombre (citron
+    // vert sur #101310), un cadre de 24 px sur un halo d'accent, le fond flouté derrière.
+    theme {
+        light = "#2b5d44";
+        dark {
+            base = "#c3e46a";
+            bg = "#101310";
+        }
+        window {
+            radius = 24;
+            background = "radial-gradient(900px 560px at 100% 0%, primarySoft, transparent 62%), surface";
+            blur = 6;
+            title = 20;
+        }
+        palette {
+            radius = 16;
+        }
+    }
     locales = ["fr", "en"];
     shell {
         header Entete;
@@ -17,7 +34,7 @@ app Studio {
     }
     overlay Bibliotheque "/bibliotheque" sheet {
         section Presets;
-        section LoisUX "lois-ux";
+        section LoisUX;
         section Combinaison;
     }
     overlay Modules "/modules" sheet {
@@ -27,6 +44,7 @@ app Studio {
     overlay Parametres "/parametres" sheet {
         section Apparence;
         section Raccourcis;
+        section Boutons;
     }
     overlay Commandes palette {
         shortcut "Ctrl+K";

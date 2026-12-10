@@ -1,0 +1,103 @@
+// Les boutons vivants du Studio (spec Kassina, e-boutons-vivants) : chaque sorte de bouton a ses sept états dans
+// src/studio.moss, avec les vrais :hover, :active, :focus et :disabled, et ses animations s'arrêtent sous « moins de
+// mouvement ». Le test lit le MOSS comme texte : la VM des tests n'a pas de page pour mesurer un rendu.
+include std.fs as fs;
+
+fun want(label: String, ok: Bool) {
+    if (!ok) {
+        panic(label);
+    }
+}
+
+fun moss(): String {
+    return fs.readText("src/studio.moss");
+}
+
+/// Le corps d'un style, de son en-tête au style ou aux images clés qui suivent.
+fun bloc(text: String, head: String): String {
+    Int start = text.indexOf(head);
+    want("missing: " + head, start >= 0);
+    Int from = start + head.length;
+    String rest = text.substring(from, text.length - from);
+    Int end = rest.length;
+    Int nextStyle = rest.indexOf("\nstyle ");
+    if (nextStyle >= 0 && nextStyle < end) {
+        end = nextStyle;
+    }
+    Int nextFrames = rest.indexOf("\n@keyframes ");
+    if (nextFrames >= 0 && nextFrames < end) {
+        end = nextFrames;
+    }
+    return text.substring(start, head.length + end);
+}
+
+fun has(where: String, label: String, needle: String) {
+    want(label + ": no '" + needle + "'", where.indexOf(needle) >= 0);
+}
+
+fun sortes(): List<String> {
+    List<String> v = ["btnPrimary", "btnGlass", "btnQuiet", "btnIcon"];
+    return v;
+}
+
+/// `btn` déclare les sept états et dessine ceux que les quatre sortes partagent : focus, chargement, succès (le
+/// libellé s'efface sous la marque), désactivé.
+fun testBaseDeclaresTheSevenStates() {
+    String base = bloc(moss(), "style btn {");
+    has(base, "btn", "variant state: rest | hover | press | focus | loading | success | disabled {");
+    has(base, "btn", ":focus {");
+    has(base, "btn", ":disabled {");
+    has(base, "btn.focus", "outline: 2px solid var(acc)");
+    has(base, "btn.loading", "cursor: progress");
+    has(base, "btn.success", "color: transparent");
+    has(base, "btn", "disabled { cursor: not-allowed }");
+    has(base, "btn", "@reduced-motion");
+}
+
+/// Chaque sorte étend `btn` et dessine elle-même survol, appui, succès et désactivé, forcés (`when state.…`) comme
+/// réels (:hover, :active, :disabled) ; repos est son propre corps.
+fun testEachKindHasItsSevenStates() {
+    String text = moss();
+    for (k in sortes()) {
+        String kind = k;
+        String b = bloc(text, "style " + kind + " extends btn {");
+        has(b, kind, ":hover {");
+        has(b, kind, ":active {");
+        has(b, kind, ":disabled {");
+        has(b, kind, "when state.hover");
+        has(b, kind, "when state.press");
+        has(b, kind, "when state.success");
+        has(b, kind, "when state.disabled");
+        has(b, kind, "background: var(success)");
+        has(b, kind, "@reduced-motion");
+    }
+}
+
+/// Lancer rebondit, Valider ondule, Rejeter secoue, le chargement tourne, la coche surgit ; rien ne bouge sous
+/// « moins de mouvement ».
+fun testMotionAndReducedMotion() {
+    String text = moss();
+    for (f in ["bounce", "bounceAgain", "ripple", "shake", "spin", "pop"]) {
+        has(text, "keyframes", "@keyframes " + f + " {");
+    }
+    String base = bloc(text, "style btn {");
+    has(base, "validate", ":active { animation: ripple 500ms ease-out }");
+    has(base, "reject", ":active { animation: shake 320ms ease-in-out }");
+    String tile = bloc(text, "style btnTile {");
+    has(tile, "btnTile", "animation: bounce 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both");
+    has(tile, "btnTile", "when in btnPrimary:hover { animation: bounceAgain 450ms");
+    has(tile, "btnTile", "@reduced-motion { animation: none }");
+    has(bloc(text, "style btnSpinner {"), "btnSpinner", "@reduced-motion { animation: none }");
+    has(bloc(text, "style btnMark {"), "btnMark", "@reduced-motion { animation: none }");
+}
+
+/// La rayure pixel : des points en accent, de l'épaisseur que le thème donne (4 px en Nuit, 0 en Neutre).
+fun testPixelStripe() {
+    String stripe = bloc(moss(), "style stripe {");
+    has(stripe, "stripe", "border-top: var(stripe-size) dotted var(acc)");
+    has(stripe, "stripe", "variant tab");
+    String screens = fs.readText("src/ecrans.fletx");
+    has(screens, "ecrans", "\"stripe-size\", \"4px\"");
+    has(screens, "ecrans", "\"stripe-size\", \"0px\"");
+    has(screens, "ecrans", "st.stripe(tab: true)");
+}
