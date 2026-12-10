@@ -1,0 +1,16 @@
+// LilyFrame Studio, l'hôte de modules, déclaré dans app.flet. `frog x lily gen` écrit src/gen ;
+// `frog build --target web -o <dossier>` construit le site (src/studio.html).
+project {
+    include std
+    // lily (le générateur) lit app.flet, locales/, plugins/ et src/, et écrit src/gen.
+    capability fs-read "."
+    capability fs "src/gen"
+    sources = "src"
+    site    = "dist"
+    dependencies {
+        lily.app { path = "../packages/lily.app" }
+    }
+    app {
+        title = "LilyFrame Studio"
+    }
+}

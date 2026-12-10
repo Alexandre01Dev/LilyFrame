@@ -1,0 +1,17 @@
+{
+  "formatVersion": 2,
+  "requires": {
+    "lily.app": "path:../packages/lily.app"
+  },
+  "packages": {
+    "lily.app": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "capabilities": [
+        "fs"
+      ],
+      "dependencies": {},
+      "path": "../packages/lily.app"
+    }
+  }
+}
