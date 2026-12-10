@@ -1,0 +1,3 @@
+SET panier:lea "2 articles"
+SET panier:hugo "1 article"
+SET session:demo "ouverte"

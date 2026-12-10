@@ -129,7 +129,7 @@ export fun depuisModule(from: String, message: ModuleMessage): Bool {
 fun brancherModules() {
     brancher("tadpole", tp.TadpoleStudio);
     brancher("lily.editor", tp.CodeView);
-    brancher("lily.design", fun(): Node { return designCanvas(fun() { choisir("cablage"); }); });
+    brancher("lily.design", fun(): Node { return designCanvas(fun() { choisir("cablage"); }, fun() { choisir("executer"); }); });
     brancher("lily.server", fun(): Node { return serveurCanvas(); });
     brancher("lily.run", fun(): Node { return executerCanvas(); });
     brancher("kassina", ka.KassinaSpec);
@@ -632,6 +632,11 @@ fun boutonsRail(): List<Node> {
     Int index = -1;
     for (entry in railEntries(actifs(plugins()))) {
         String id = entry;
+        // Exécuter vit dans le Design (Lancer sur le canevas) ; sa page plein écran reste, par #/executer ou le bouton
+        // Plein écran, sans place dans le rail.
+        if (id == "executer") {
+            continue;
+        }
         if (moduleOf(plugins(), id) != "") {
             Bool actif = id == current;
             if (actif) {

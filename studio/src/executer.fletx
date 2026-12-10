@@ -97,8 +97,16 @@ fun rien(): Node {
 
 // ---- Le canal vers le lanceur. ----
 
+/// Qui lit : le lanceur donne un numéro à la page à sa première réponse, la page le renvoie ensuite à chaque ordre ;
+/// ainsi chaque page (un autre onglet, le Mac) reçoit tous les événements, pas seulement ceux que les autres ont laissés.
+var lecteur: String = "";
+
 fun envoyer(ordre: String) {
-    send("run", ordre);
+    if (lecteur == "" || !ordre.startsWith("{")) {
+        send("run", ordre);
+        return;
+    }
+    send("run", "{\"client\":" + json.quote(lecteur) + "," + ordre.substring(1));
 }
 
 fun op(nom: String): String {
@@ -172,6 +180,8 @@ fun monterApp() {
     if (h == null || url == "") {
         if (!cadre.hidden) {
             cadre.hidden = true;
+            // [hidden] seul ne suffit pas : une règle display du site le défait, et l'iframe vide prenait les clics.
+            cadre.style.setProperty("display", "none");
         }
         if (url == "" && cadre.getAttribute("data-url") != null) {
             cadre.removeAttribute("data-url");
@@ -185,12 +195,27 @@ fun monterApp() {
     cadre.style.setProperty("top", str(r.top) + "px");
     cadre.style.setProperty("width", str(r.width) + "px");
     cadre.style.setProperty("height", str(r.height) + "px");
+    // Dans le Design, le cadre peut déborder de la planche (zoom, déplacement) : l'iframe est coupée à la planche,
+    // pour ne recouvrir ni la barre ni le panneau d'outils (une partie coupée ne reçoit pas les clics).
+    Element? pl = document.getElementById("planche");
+    if (pl != null) {
+        Element planche = pl;
+        DOMRect b = planche.getBoundingClientRect();
+        Float haut = max(0.0, b.top - r.top);
+        Float gauche = max(0.0, b.left - r.left);
+        Float bas = max(0.0, r.bottom - b.bottom);
+        Float droite = max(0.0, r.right - b.right);
+        cadre.style.setProperty("clip-path", "inset(" + haut.toFixed(1) + "px " + droite.toFixed(1) + "px " + bas.toFixed(1) + "px " + gauche.toFixed(1) + "px)");
+    } else {
+        cadre.style.setProperty("clip-path", "none");
+    }
     if (cadre.getAttribute("data-url") != url) {
         cadre.setAttribute("data-url", url);
         cadre.setAttribute("src", url);
     }
     if (cadre.hidden) {
         cadre.hidden = false;
+        cadre.style.setProperty("display", "block");
     }
 }
 
@@ -243,6 +268,9 @@ fun recevoir(contenu: String) {
     }
     Json e = lu;
     String quoi = texte(e, "t");
+    if (quoi == "ok" && lecteur == "" && texte(e, "client") != "") {
+        lecteur = texte(e, "client");
+    }
     setSilence(0);
     if (texte(e, "heure") != "") {
         setHeure(texte(e, "heure"));
@@ -638,6 +666,104 @@ export fun servicesLocaux(): Bool {
 export fun basculerLocaux() {
     setOutil("console");
     envoyer("{\"op\":\"services\",\"on\":" + (if (services() > 0) "false" else "true") + "}");
+}
+
+// ---- Exécuter dans le Design : le même moteur, piloté depuis le canevas. ----
+
+/// Quelque chose tourne ou se construit.
+export fun executionEnCours(): Bool {
+    return cible() != "" || statut() == "build";
+}
+
+export fun executionEnPause(): Bool {
+    return pause();
+}
+
+/// « En cours · Web », « Construction… », « En pause » : l'état court pour la pastille du cadre lancé.
+export fun etatExecution(): String {
+    return texteStatut();
+}
+
+/// Où la pause est : « src/csv.flet:13 ».
+export fun lieuPause(): String {
+    return pauseFile() + ":" + str(pauseLine());
+}
+
+export fun lanceurPresent(): Bool {
+    return connecte();
+}
+
+/// Lancer l'app web depuis le Design (le cadre choisi la montre) : la même commande que le bouton Lancer d'Exécuter.
+export fun lancerDepuisDesign() {
+    if (!connecte()) {
+        envoyer(op("etat"));
+        return;
+    }
+    setPlat("web");
+    setPlusTard("");
+    if (cible() == "" && statut() != "build") {
+        lancer();
+    }
+}
+
+export fun arreterExecution() {
+    if (debug()) {
+        arreterDebug();
+    }
+    arreter();
+}
+
+export fun relancerExecution() {
+    relancer();
+}
+
+/// Pause/Continuer de la barre du Design : en pause on continue ; sinon le débogueur démarre et s'arrête au premier
+/// point d'arrêt actif (la logique du projet tourne sous frog debug).
+export fun pauseOuContinuer() {
+    if (pause()) {
+        continuer();
+    } else if (!debug()) {
+        deboguer();
+    }
+}
+
+export fun pasSuivant() {
+    if (pause()) {
+        pas();
+    }
+}
+
+/// Le panneau du bas du Design : cinq outils (Perf reste dans la page plein écran), repliable.
+export fun outilsBas(ouvert: Bool, basculer: fun(): Void): Node {
+    return <div class={className(x.glass) + " " + className(x.dock(open: ouvert))} id="outils-design">
+        <nav class={x.dtt} aria-label={rx("tools")}>
+            {ongletBas("console", str(erreursConsole()), "e", ouvert, basculer)}
+            {ongletBas("debug", if (pause()) rx("pauseBadge") else "", "w", ouvert, basculer)}
+            {ongletBas("net", str(requetes().length), "", ouvert, basculer)}
+            {ongletBas("el", "", "", ouvert, basculer)}
+            {ongletBas("tests", str(echecs()), "e", ouvert, basculer)}
+            <span class={x.grow}></span>
+            {if (pause())
+                <span class={x.row}>
+                    <button type="button" class={s.btn(s: true, sm: true)} id="dock-pas" onClick={fun(e: Event) { pas(); }}>{iconeS("pas")}{rx("step")}</button>
+                    <button type="button" class={s.btn(p: true, sm: true)} id="dock-continuer" onClick={fun(e: Event) { continuer(); }}>{iconeS("lecture")}{rx("cont")}</button>
+                </span>
+            else rien()}
+            <button type="button" class={s.ib} id="dock-basculer" aria-expanded={if (ouvert) "true" else "false"}
+                aria-label={if (ouvert) rx("dockClose") else rx("dockOpen")} onClick={fun(e: Event) { basculer(); }}>{icone(if (ouvert) "bas" else "haut")}</button>
+        </nav>
+        {if (ouvert) <div class={x.dockBody}>{outilOuvert()}</div> else rien()}
+    </div>;
+}
+
+/// Un onglet du panneau du bas : replié, le choisir l'ouvre.
+fun ongletBas(id: String, compte: String, sorte: String, ouvert: Bool, basculer: fun(): Void): Node {
+    Bool la = ouvert && outil() == id;
+    return <button type="button" class={x.dtTab(sel: la)} id={"dock-" + id} aria-selected={if (la) "true" else "false"}
+        onClick={fun(e: Event) { setOutil(id); if (!ouvert) { basculer(); } }}>
+        <span>{rx("tool." + id)}</span>{pastille(compte, sorte)}
+        {if (la) <span class={x.dtLine}></span> else rien()}
+    </button>;
 }
 
 // ---- La barre du haut. ----

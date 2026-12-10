@@ -1212,3 +1212,29 @@ style appHote {
     direction: column
     min-height: 0
 }
+
+// ---- Le panneau du bas du Design (Exécuter dans le canevas) : replié, ses onglets seuls ; ouvert, ~170 px d'outil. ----
+
+style dock {
+    flex: none
+    display: flex
+    direction: column
+    min-height: 0
+    radius: 16px
+    overflow: hidden
+    animation: exIn 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+    variant open {
+        height: 230px
+    }
+}
+
+style dockBody {
+    flex: 1
+    min-height: 0
+    overflow: auto
+    padding: 10px 16px 12px
+    display: flex
+    direction: column
+    gap: 10px
+}
