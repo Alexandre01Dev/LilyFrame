@@ -356,26 +356,77 @@ export fun text(key: String): String {
     if (key == "lib.ui") {
         return libUi();
     }
-    if (key == "lib.applied") {
-        return libApplied();
-    }
-    if (key == "lib.allUx") {
-        return libAllUx();
-    }
     if (key == "lib.allUi") {
         return libAllUi();
-    }
-    if (key == "lib.families") {
-        return libFamilies();
-    }
-    if (key == "lib.inPage") {
-        return libInPage();
     }
     if (key == "lib.none") {
         return libNone();
     }
     if (key == "header.libraryOpen") {
         return headerLibraryOpen();
+    }
+    if (key == "lib.close") {
+        return libClose();
+    }
+    if (key == "lib.searchUx") {
+        return libSearchUx();
+    }
+    if (key == "lib.searchUi") {
+        return libSearchUi();
+    }
+    if (key == "lib.combination") {
+        return libCombination();
+    }
+    if (key == "lib.rules") {
+        return libRules();
+    }
+    if (key == "lib.lawsUx") {
+        return libLawsUx();
+    }
+    if (key == "lib.presetsLabel") {
+        return libPresetsLabel();
+    }
+    if (key == "lib.allPresets") {
+        return libAllPresets();
+    }
+    if (key == "lib.effectsLabel") {
+        return libEffectsLabel();
+    }
+    if (key == "lib.about.matieres") {
+        return libAboutMatieres();
+    }
+    if (key == "lib.about.lumiere") {
+        return libAboutLumiere();
+    }
+    if (key == "lib.about.profondeur") {
+        return libAboutProfondeur();
+    }
+    if (key == "lib.about.fonds") {
+        return libAboutFonds();
+    }
+    if (key == "lib.about.formes") {
+        return libAboutFormes();
+    }
+    if (key == "lib.about.couleur") {
+        return libAboutCouleur();
+    }
+    if (key == "lib.about.typographie") {
+        return libAboutTypographie();
+    }
+    if (key == "lib.about.mouvement") {
+        return libAboutMouvement();
+    }
+    if (key == "lib.about.micro") {
+        return libAboutMicro();
+    }
+    if (key == "lib.about.etats") {
+        return libAboutEtats();
+    }
+    if (key == "lib.about.icones") {
+        return libAboutIcones();
+    }
+    if (key == "lib.about.accessibilite") {
+        return libAboutAccessibilite();
     }
     if (key == "kassina.title") {
         return kassinaTitle();
@@ -1532,33 +1583,6 @@ export fun libUi(): String {
     return "Skills UI";
 }
 
-/// lib.search
-export fun libSearch(count: Int): String {
-    String current = locale();
-    if (current == "en") {
-        return (if (category("en", count) == "one") "Search " + str(count) + " skill" else "Search " + str(count) + " skills");
-    }
-    return (if (category("fr", count) == "one") "Rechercher dans " + str(count) + " skill" else "Rechercher dans " + str(count) + " skills");
-}
-
-/// lib.applied
-export fun libApplied(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Applied to the page";
-    }
-    return "Appliqués à la page";
-}
-
-/// lib.allUx
-export fun libAllUx(): String {
-    String current = locale();
-    if (current == "en") {
-        return "All UX skills";
-    }
-    return "Tous les skills UX";
-}
-
 /// lib.allUi
 export fun libAllUi(): String {
     String current = locale();
@@ -1566,24 +1590,6 @@ export fun libAllUi(): String {
         return "All effects";
     }
     return "Tous les effets";
-}
-
-/// lib.families
-export fun libFamilies(): String {
-    String current = locale();
-    if (current == "en") {
-        return "Families";
-    }
-    return "Familles";
-}
-
-/// lib.inPage
-export fun libInPage(): String {
-    String current = locale();
-    if (current == "en") {
-        return "on the page";
-    }
-    return "dans la page";
 }
 
 /// lib.add
@@ -1640,15 +1646,6 @@ export fun libEffects(count: Int): String {
     return (if (category("fr", count) == "one") str(count) + " effet" else str(count) + " effets");
 }
 
-/// lib.familiesCount
-export fun libFamiliesCount(count: Int): String {
-    String current = locale();
-    if (current == "en") {
-        return (if (category("en", count) == "one") str(count) + " family" else str(count) + " families");
-    }
-    return (if (category("fr", count) == "one") str(count) + " famille" else str(count) + " familles");
-}
-
 /// lib.shown
 export fun libShown(count: Int): String {
     String current = locale();
@@ -1665,6 +1662,222 @@ export fun headerLibraryOpen(): String {
         return "Open the library";
     }
     return "Ouvrir la bibliothèque";
+}
+
+/// lib.close
+export fun libClose(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Close the library";
+    }
+    return "Fermer la bibliothèque";
+}
+
+/// lib.searchUx
+export fun libSearchUx(): String {
+    String current = locale();
+    if (current == "en") {
+        return "UX preset or law";
+    }
+    return "Preset ou loi UX";
+}
+
+/// lib.searchUi
+export fun libSearchUi(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Effect, material, motion…";
+    }
+    return "Effet, matière, mouvement…";
+}
+
+/// lib.page
+export fun libPage(page: String): String {
+    String current = locale();
+    if (current == "en") {
+        return "Page " + page;
+    }
+    return "Page " + page;
+}
+
+/// lib.combination
+export fun libCombination(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Combination of the page";
+    }
+    return "Combinaison de la page";
+}
+
+/// lib.rules
+export fun libRules(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Rules";
+    }
+    return "Règles";
+}
+
+/// lib.lawsUx
+export fun libLawsUx(): String {
+    String current = locale();
+    if (current == "en") {
+        return "UX laws";
+    }
+    return "Lois UX";
+}
+
+/// lib.presetsLabel
+export fun libPresetsLabel(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Presets";
+    }
+    return "Presets";
+}
+
+/// lib.allPresets
+export fun libAllPresets(): String {
+    String current = locale();
+    if (current == "en") {
+        return "All presets";
+    }
+    return "Tous les presets";
+}
+
+/// lib.effectsLabel
+export fun libEffectsLabel(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Effects";
+    }
+    return "Effets";
+}
+
+/// lib.firstShown
+export fun libFirstShown(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (category("en", count) == "one") "the first shown" else "the first " + str(count) + " shown") + ". Narrow it with the search.";
+    }
+    return (if (category("fr", count) == "one") "le premier affiché" else "les " + str(count) + " premiers affichés") + ". Affine avec la recherche.";
+}
+
+/// lib.inPageCount
+export fun libInPageCount(count: Int): String {
+    String current = locale();
+    if (current == "en") {
+        return (if (category("en", count) == "one") str(count) + " on the page" else str(count) + " on the page");
+    }
+    return (if (category("fr", count) == "one") str(count) + " dans la page" else str(count) + " dans la page");
+}
+
+/// lib.about.matieres
+export fun libAboutMatieres(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A surface with a material: glass, grain, sheen.";
+    }
+    return "Une surface qui a une matière : verre, grain, reflet.";
+}
+
+/// lib.about.lumiere
+export fun libAboutLumiere(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Light leads the eye: halos, glows, accent sheens.";
+    }
+    return "La lumière guide l'œil : halos, lueurs, reflets d'accent.";
+}
+
+/// lib.about.profondeur
+export fun libAboutProfondeur(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Planes that overlap and give relief.";
+    }
+    return "Des plans qui se superposent et donnent du relief.";
+}
+
+/// lib.about.fonds
+export fun libAboutFonds(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A background that lives without getting in the way.";
+    }
+    return "Un fond qui vit sans gêner : points, grilles, halos.";
+}
+
+/// lib.about.formes
+export fun libAboutFormes(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Shapes and radii that give character.";
+    }
+    return "Des formes et des rayons qui donnent un caractère.";
+}
+
+/// lib.about.couleur
+export fun libAboutCouleur(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Hues, gradients and contrast that carry meaning.";
+    }
+    return "Teintes, dégradés et contrastes au service du sens.";
+}
+
+/// lib.about.typographie
+export fun libAboutTypographie(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Titles with a voice, text that reads well.";
+    }
+    return "Des titres qui ont une voix, un texte qui se lit.";
+}
+
+/// lib.about.mouvement
+export fun libAboutMouvement(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Motion explains what changes, without imposing.";
+    }
+    return "Le mouvement explique ce qui change, sans s'imposer.";
+}
+
+/// lib.about.micro
+export fun libAboutMicro(): String {
+    String current = locale();
+    if (current == "en") {
+        return "An immediate answer to every gesture.";
+    }
+    return "Une réponse immédiate à chaque geste.";
+}
+
+/// lib.about.etats
+export fun libAboutEtats(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Loading, empty, error: every state is cared for.";
+    }
+    return "Chargement, vide, erreur : chaque état est soigné.";
+}
+
+/// lib.about.icones
+export fun libAboutIcones(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tinted icons and images, of one family.";
+    }
+    return "Icônes et images teintées, de la même famille.";
+}
+
+/// lib.about.accessibilite
+export fun libAboutAccessibilite(): String {
+    String current = locale();
+    if (current == "en") {
+        return "A visible focus, contrast kept, nothing forgotten.";
+    }
+    return "Un focus visible, des contrastes tenus, rien d'oublié.";
 }
 
 /// kassina.title

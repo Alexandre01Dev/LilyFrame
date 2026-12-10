@@ -1,25 +1,46 @@
 /// La Bibliothèque de LilyFrame Studio : les skills UX (presets de mise en page, lois UX) et UI (effets de style),
-/// par famille, avec ce qui est appliqué à la page. La fenêtre (lily.app, une feuille sans sections) montre l'en-tête,
-/// la colonne (segment UX / UI, « Appliqués à la page », « Tous », les familles et leurs compteurs) et la grille des
-/// cartes ; le Design réemploie les cartes dans ses popovers UX et UI.
+/// par famille, avec ce qui est appliqué à la page. La fenêtre (lily.app, une feuille sans sections) est retaillée à
+/// 1100 x 708 et perd sa barre de titre : la Bibliothèque dessine son en-tête (surtitre, titre serif, rayure, croix),
+/// sa colonne (recherche, segment UX / UI, la page, les règles, les familles) et sa grille de cartes à trois colonnes.
+/// Le Design réemploie les cartes dans ses popovers UX et UI.
 include std.dom;
 include "bibliotheque.moss" as b;
 include gen.strings as t;
-import catalogue.{Famille, Skill};
+import gen.model.{close};
+import catalogue.{Famille, Skill, skills};
 import skills.{nomSkill, nomFamille, famillesDe, familleDe, visibles, compte, basculer, estApplique,
-    appliquesParDefaut, appliquesDe, skillDe};
+    appliquesParDefaut};
+
+/// Combien de cartes la grille montre au plus : la recherche affine le reste.
+var plafond: Int = 90;
 
 store {
     /// "ux" ou "ui".
     cote: String = "ux"
-    /// La famille choisie dans la colonne : "" pour toutes, "appliques" pour la page.
-    famille: String = ""
+    /// La famille choisie dans la colonne : "presets" (tous sauf les lois) ou "" (tous les effets), "appliques" pour
+    /// la page, "lois", ou l'id d'une famille.
+    famille: String = "presets"
     recherche: String = ""
     appliques: List<String> = appliquesParDefaut()
     /// Le pouce du segment glisse (450 ms après un changement de côté).
     glisse: Bool = false
     /// Le dernier skill ajouté : sa coche surgit et son anneau pulse.
     ajoute: String = ""
+    /// Les cartes et les familles entrent (450 ms après l'ouverture, un changement de côté, de famille ou de
+    /// recherche) ; après, plus d'animation d'entrée : un onglet en arrière-plan ne les laisse jamais transparentes.
+    entree: Bool = true
+}
+
+/// Rejoue l'entrée des cartes.
+fun entrer() {
+    setEntree(true);
+    setTimeout(fun() { setEntree(false); }, 450);
+}
+
+/// Choisit une famille de la colonne.
+fun choisirFamille(id: String) {
+    setFamille(id);
+    entrer();
 }
 
 /// Le côté que montre la Bibliothèque ("ux" ou "ui"), pour l'hôte et le Design.
@@ -27,10 +48,14 @@ export fun coteBibliotheque(): String {
     return cote();
 }
 
+fun tousDe(c: String): String {
+    return if (c == "ux") "presets" else "";
+}
+
 /// Pose le côté sans animation (l'adresse « #/bibliotheque/ui » au chargement).
 export fun poserCote(c: String) {
     setCote(c);
-    setFamille("");
+    setFamille(tousDe(c));
 }
 
 /// Change de côté : la famille revient à « Tous », le pouce glisse.
@@ -39,7 +64,8 @@ export fun montrerCote(c: String) {
         return;
     }
     setCote(c);
-    setFamille("");
+    setFamille(tousDe(c));
+    entrer();
     setGlisse(true);
     setTimeout(fun() { setGlisse(false); }, 450);
 }
@@ -61,14 +87,50 @@ export fun basculerSkill(id: String) {
 
 // ---- Icônes. ----
 
-fun trace(d: String, cls: String): Node {
-    return <svg class={b.ico} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+fun trace(d: String): Node {
+    return <svg class={b.ico} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={d}/></svg>;
 }
 
-fun plus(): Node { return trace("M12 5v14 M5 12h14", ""); }
-fun coche(): Node { return trace("M5 12.5l4.5 4.5L19 7", ""); }
-fun loupe(): Node { return trace("M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-4-4", ""); }
+fun plus(): Node { return trace("M12 5v14 M5 12h14"); }
+fun coche(): Node { return trace("M5 12.5l4.5 4.5L19 7"); }
+fun loupe(): Node { return trace("M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-4-4"); }
+fun croix(): Node { return trace("M6 6l12 12 M18 6L6 18"); }
+
+/// Le tracé de l'icône d'une famille (au trait, 24 x 24).
+export fun iconeFamille(id: String): String {
+    if (id == "appliques") { return "M4 5h16v14H4z M8 9h8 M8 13h5"; }
+    if (id == "lois") { return "M12 3v18 M5 7h14 M5 7l-3 7h6z M19 7l-3 7h6z M8 21h8"; }
+    if (id == "presets" || id == "") { return "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z"; }
+    if (id == "parcours-de-lecture") { return "M4 6h16 M4 10h11 M4 14h16 M4 18h8"; }
+    if (id == "structure-et-navigation") { return "M4 4h16v16H4z M9 4v16 M9 9h11"; }
+    if (id == "densite-et-revelation") { return "M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6z M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z"; }
+    if (id == "mise-en-page") { return "M4 4h16v16H4z M4 10h16 M12 10v10"; }
+    if (id == "pages-de-contenu") { return "M6 3h9l4 4v14H6z M14 3v5h5 M9 13h7 M9 17h5"; }
+    if (id == "e-commerce") { return "M5 8h14l-1 12H6z M9 8V6a3 3 0 0 1 6 0v2"; }
+    if (id == "saas-et-produit") { return "M12 3l8 4.5v9L12 21l-8-4.5v-9z M12 12l8-4.5 M12 12v9 M12 12L4 7.5"; }
+    if (id == "administration-et-donnees") { return "M5 6c0-1.7 3-3 7-3s7 1.3 7 3-3 3-7 3-7-1.3-7-3z M5 6v12c0 1.7 3 3 7 3s7-1.3 7-3V6 M5 12c0 1.7 3 3 7 3s7-1.3 7-3"; }
+    if (id == "visualisation") { return "M4 20V10 M10 20V4 M16 20v-7 M22 20H2"; }
+    if (id == "communication-et-social") { return "M4 5h16v11H9l-5 4z"; }
+    if (id == "formulaires-et-saisie") { return "M4 6h16v4H4z M4 14h16v4H4z M7 8h4"; }
+    if (id == "etats-et-micro-interactions") { return "M13 3L5 14h6l-1 7 8-11h-6z"; }
+    if (id == "mobile-et-gestes") { return "M7 3h10v18H7z M11 18h2"; }
+    if (id == "outils-de-creation") { return "M4 20l4-1 11-11-3-3L5 16z M14 6l3 3"; }
+    if (id == "profils-d-acces") { return "M12 4a3 3 0 1 0 0 6a3 3 0 1 0 0-6z M5 20c1-4 4-6 7-6s6 2 7 6"; }
+    if (id == "autres-surfaces") { return "M3 5h18v11H3z M8 20h8 M12 16v4"; }
+    if (id == "matieres") { return "M4 4h16v16H4z M4 14l6-6 10 10"; }
+    if (id == "lumiere") { return "M12 3v2 M12 19v2 M3 12h2 M19 12h2 M6 6l1.5 1.5 M16.5 16.5L18 18 M6 18l1.5-1.5 M16.5 7.5L18 6 M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z"; }
+    if (id == "profondeur") { return "M3 8l9-5 9 5-9 5z M3 13l9 5 9-5 M3 18l9 5 9-5"; }
+    if (id == "fonds") { return "M6 5a1 1 0 1 0 0 2a1 1 0 1 0 0-2z M12 5a1 1 0 1 0 0 2a1 1 0 1 0 0-2z M18 5a1 1 0 1 0 0 2a1 1 0 1 0 0-2z M6 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2z M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2z M18 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2z M6 17a1 1 0 1 0 0 2a1 1 0 1 0 0-2z M12 17a1 1 0 1 0 0 2a1 1 0 1 0 0-2z M18 17a1 1 0 1 0 0 2a1 1 0 1 0 0-2z"; }
+    if (id == "formes") { return "M4 20V9a5 5 0 0 1 5-5h11v11a5 5 0 0 1-5 5z"; }
+    if (id == "couleur") { return "M12 3a9 9 0 1 0 0 18c1.5 0 2-1 2-2s-1-2 0-3 3 0 4-1 3-3 3-5c0-4-4-7-9-7z M8 10h.01 M12 7h.01 M16 10h.01"; }
+    if (id == "typographie") { return "M4 20L10 4l6 16 M6.5 14h7 M17 20v-6a2.5 2.5 0 0 1 5 0v6"; }
+    if (id == "mouvement") { return "M3 12h4 M2 7h6 M4 17h4 M15 6a6 6 0 1 0 0 12a6 6 0 1 0 0-12z"; }
+    if (id == "micro") { return "M9 11V5a2 2 0 0 1 4 0v6 M13 9a2 2 0 0 1 4 0v4 M17 11a2 2 0 0 1 3 1.5V15a6 6 0 0 1-6 6h-2a6 6 0 0 1-5-3l-3-5a1.8 1.8 0 0 1 3-2l2 2"; }
+    if (id == "etats") { return "M12 3a9 9 0 1 0 9 9 M12 7v5l3 2"; }
+    if (id == "icones") { return "M4 4h16v16H4z M9 9a1.5 1.5 0 1 0 0 .1z M20 15l-5-5-9 10"; }
+    return "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z";
+}
 
 // ---- Les teintes des familles : un point par famille, réparti sur le cercle. ----
 
@@ -134,86 +196,112 @@ fun schema(forme: String): Node {
     return <span class={b.schema}>{out}</span>;
 }
 
-/// La petite scène d'une famille d'effets : elle s'anime sous le pointeur (et s'arrête sous « moins de mouvement »).
-fun scene(famille: String): Node {
-    if (famille == "matieres") {
-        return <span class={b.scene}><span class={b.blob}></span><span class={b.blob(second: true)}></span><span class={b.frost}></span></span>;
+/// Le rang d'un effet dans sa famille, modulo 3 : chaque famille a trois variantes de sa scène.
+fun variante(s: Skill): Int {
+    Int i = 0;
+    for (x in skills()) {
+        if (x.id == s.id) {
+            break;
+        }
+        if (x.famille == s.famille) {
+            i = i + 1;
+        }
     }
-    if (famille == "lumiere") {
-        return <span class={b.scene}><span class={b.glow}></span><span class={b.glowCard}></span></span>;
-    }
-    if (famille == "profondeur") {
-        return <span class={b.scene}><span class={b.layer(n: LayerN.back)}></span><span class={b.layer(n: LayerN.mid)}></span><span class={b.layer(n: LayerN.front)}></span></span>;
-    }
-    if (famille == "fonds") {
-        return <span class={b.scene}><span class={b.dots}></span></span>;
-    }
-    if (famille == "formes") {
-        return <span class={b.scene}><span class={b.morph}></span></span>;
-    }
-    if (famille == "couleur") {
-        return <span class={b.scene}><span class={b.swatch(n: SwatchN.a)}></span><span class={b.swatch(n: SwatchN.b)}></span><span class={b.swatch(n: SwatchN.c)}></span><span class={b.swatch(n: SwatchN.d)}></span></span>;
-    }
-    if (famille == "typographie") {
-        return <span class={b.scene}><span class={b.glyph}>Aa</span></span>;
-    }
-    if (famille == "mouvement") {
-        return <span class={b.scene}><span class={b.ball}></span><span class={b.floor}></span></span>;
-    }
-    if (famille == "micro") {
-        return <span class={b.scene}><span class={b.miniBtn}>{coche()}</span></span>;
-    }
-    if (famille == "etats") {
-        return <span class={b.scene}><span class={b.skel(w: SkelW.long)}></span><span class={b.skel(w: SkelW.mid)}></span><span class={b.skel(w: SkelW.short)}></span></span>;
-    }
-    if (famille == "icones") {
-        return <span class={b.scene}><svg class={b.drawIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7l9-4 9 4-9 4z M3 12l9 4 9-4 M3 17l9 4 9-4"/></svg></span>;
-    }
-    return <span class={b.scene}><span class={b.focusDemo}></span></span>;
+    return i % 3;
 }
 
-fun vignette(s: Skill): Node {
+/// La scène d'une famille d'effets, dans sa variante : elle s'anime sous le pointeur (et s'arrête sous « moins de
+/// mouvement »).
+fun scene(famille: String, v: Int): Node {
+    if (famille == "matieres") {
+        return <span class={b.scene}><span class={b.blob(two: v == 1, three: v == 2)}></span><span class={b.blob(two: v == 1, three: v == 2, second: true)}></span>
+            <span class={b.frost(two: v == 1, three: v == 2)}></span></span>;
+    }
+    if (famille == "lumiere") {
+        return <span class={b.scene}><span class={b.glow(two: v == 1, three: v == 2)}></span><span class={b.glowCard}></span></span>;
+    }
+    if (famille == "profondeur") {
+        return <span class={b.scene(two: v == 1, three: v == 2)}><span class={b.layer(n: LayerN.back)}></span><span class={b.layer(n: LayerN.mid)}></span>
+            <span class={b.layer(n: LayerN.front)}></span></span>;
+    }
+    if (famille == "fonds") {
+        return <span class={b.scene}><span class={b.dots(two: v == 1, three: v == 2)}></span><span class={b.glow(three: true)}></span></span>;
+    }
+    if (famille == "formes") {
+        return <span class={b.scene}><span class={b.morph(two: v == 1, three: v == 2)}></span></span>;
+    }
+    if (famille == "couleur") {
+        return <span class={b.scene}><span class={b.gradient(two: v == 1, three: v == 2)}></span></span>;
+    }
+    if (famille == "typographie") {
+        String g = if (v == 0) "Aa" else if (v == 1) "Ag" else "&";
+        return <span class={b.scene}><span class={b.glyph(two: v == 1, three: v == 2)}>{g}</span></span>;
+    }
+    if (famille == "mouvement") {
+        return <span class={b.scene}><span class={b.ball(two: v == 1, three: v == 2)}></span><span class={b.floor}></span></span>;
+    }
+    if (famille == "micro") {
+        return <span class={b.scene}><span class={b.pill(two: v == 1, three: v == 2)}>{if (v == 2) coche() else plus()}</span></span>;
+    }
+    if (famille == "etats") {
+        return <span class={b.scene(two: v == 1, three: v == 2)}><span class={b.skel(w: SkelW.long)}></span><span class={b.skel(w: SkelW.mid)}></span>
+            <span class={b.skel(w: SkelW.short)}></span></span>;
+    }
+    if (famille == "icones") {
+        String d = if (v == 0) "M3 7l9-4 9 4-9 4z M3 12l9 4 9-4 M3 17l9 4 9-4"
+            else if (v == 1) "M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.5 6.7 19.4l1.2-6L3.4 9.3l6-.7z"
+            else "M4 5h16v14H4z M9 10a1.5 1.5 0 1 0 0 .1z M20 15l-5-5-9 9";
+        return <span class={b.scene}><span class={b.iconTile(two: v == 1, three: v == 2)}><svg class={b.tileIcon} viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d={d}/></svg></span></span>;
+    }
+    return <span class={b.scene}><span class={b.focusDemo(two: v == 1, three: v == 2)}></span></span>;
+}
+
+fun vignette(s: Skill, la: Bool, bouton: Node): Node {
     if (s.forme == "loi") {
-        return <span class={b.thumb(law: true)}><span class={b.lawQuote}>“</span><span class={b.lawText}>{s.dit}</span>
-            <span class={b.lawSeuil}>{s.seuil}</span></span>;
+        return <span class={b.thumb(law: true)}><span class={b.lawQuote}>“</span><span class={b.lawText}>{s.seuil}</span>{bouton}</span>;
     }
     if (s.cote == "ui") {
-        return <span class={b.thumb}>{scene(s.famille)}</span>;
+        return <span class={b.thumb}><span class={b.thumbDots}></span><span class={b.thumbHalo}></span>{scene(s.famille, variante(s))}{bouton}</span>;
     }
-    return <span class={b.thumb}>{schema(s.forme)}</span>;
+    return <span class={b.thumb}><span class={b.thumbDots}></span><span class={b.thumbHalo}></span>{schema(s.forme)}{bouton}</span>;
+}
+
+/// Ce qu'une carte dit sous son nom : la description du skill, ou celle de sa famille pour un effet.
+fun description(s: Skill): String {
+    if (s.dit != "") {
+        return s.dit;
+    }
+    return t.text("lib.about." + s.famille);
 }
 
 // ---- Une carte. ----
 
-/// La carte d'un skill : vignette, nom, point et nom de famille, « dans la page » quand il y est, et le bouton + qui
-/// devient une coche (elle surgit, un anneau pulse). `rang` décale son entrée.
+/// La carte d'un skill : vignette (avec le + qui devient une coche, surgit et pulse), nom, deux lignes de description,
+/// le point et le nom de sa famille avec son contexte. `rang` décale son entrée.
 export fun CarteSkill(s: Skill, rang: Int, compacte: Bool): Node {
     Bool la = estApplique(appliques(), s.id);
     String id = s.id;
     String nom = nomSkill(s, t.locale());
     Int r = if (rang > 7) 7 else rang;
     Map<String, String> delai = {"animation-delay": str(r * 25) + "ms"};
-    List<Node> marque = [];
-    if (la) {
-        marque.add(<span class={b.inPage}>{" · " + t.libInPage()}</span>);
-    }
     List<Node> anneau = [];
     if (ajoute() == id) {
         anneau.add(<span class={b.ring} aria-hidden="true"></span>);
     }
-    return <article class={b.card(applied: la, compact: compacte)} style={delai} id={"skill-" + id}>
-        {vignette(s)}
-        <div class={b.cardBody}>
-            <p class={b.cardName}>{nom}</p>
-            <p class={b.cardMeta}><span class={b.dot} style={{"background": teinte(s.famille)}}></span>{nomDeFamille(s.famille)}{marque}</p>
-        </div>
-        <button type="button" class={b.add(applied: la, popped: ajoute() == id)} aria-pressed={if (la) "true" else "false"}
-            aria-label={if (la) t.libRemove(nom) else t.libAdd(nom)} id={"toggle-" + id}
-            onClick={fun(e: Event) { basculerSkill(id); }}>
-            {if (la) coche() else plus()}
-            {anneau}
-        </button>
+    String meta = nomDeFamille(s.famille) + (if (s.contexte != "") " · " + s.contexte else if (s.groupe != "") " · " + s.groupe else "");
+    Node bouton = <button type="button" class={b.add(applied: la, popped: ajoute() == id)} aria-pressed={if (la) "true" else "false"}
+        aria-label={if (la) t.libRemove(nom) else t.libAdd(nom)} id={"toggle-" + id}
+        onClick={fun(e: Event) { basculerSkill(id); }}>
+        {if (la) coche() else plus()}
+        {anneau}
+    </button>;
+    return <article class={b.card(applied: la, compact: compacte, enter: entree())} style={delai} id={"skill-" + id}>
+        {vignette(s, la, bouton)}
+        <p class={b.cardName}>{nom}</p>
+        <p class={b.cardText}>{description(s)}</p>
+        <p class={b.cardMeta}><span class={b.dot} style={{"background": teinte(s.famille)}}></span><span class={b.metaText}>{meta}</span></p>
     </article>;
 }
 
@@ -230,67 +318,16 @@ fun segment(): Node {
     </div>;
 }
 
-fun ligne(id: String, label: String, n: Int, teinteDot: String, rang: Int): Node {
+fun ligne(id: String, label: String, n: Int, rang: Int): Node {
     Bool choisi = famille() == id;
     Int r = if (rang > 7) 7 else rang;
     Map<String, String> delai = {"animation-delay": str(r * 25) + "ms"};
-    List<Node> dot = [];
-    if (teinteDot != "") {
-        dot.add(<span class={b.dot} style={{"background": teinteDot}}></span>);
-    }
-    return <button type="button" class={b.famItem(sel: choisi)} id={"fam-" + (if (id == "") "tous" else id)} style={delai}
-        aria-current={if (choisi) "true" else "false"} onClick={fun(e: Event) { setFamille(id); }}>
-        {dot}
+    return <button type="button" class={b.famItem(sel: choisi, enter: entree())} id={"fam-" + (if (id == "") "tous" else id)} style={delai}
+        aria-current={if (choisi) "true" else "false"} onClick={fun(e: Event) { choisirFamille(id); }}>
+        <span class={b.famIcon}>{trace(iconeFamille(id))}</span>
         <span class={b.famName}>{label}</span>
         <span class={b.famCount}>{str(n)}</span>
     </button>;
-}
-
-fun colonne(): Node {
-    String c = cote();
-    List<Node> items = [];
-    items.add(ligne("appliques", t.libApplied(), compte(c, "appliques", appliques()), "", 0));
-    items.add(ligne("", if (c == "ux") t.libAllUx() else t.libAllUi(), compte(c, "", appliques()), "", 1));
-    items.add(<p class={b.colLabel}>{t.libFamilies()}</p>);
-    Int rang = 2;
-    for (f in famillesDe(c)) {
-        items.add(ligne(f.id, nomFamille(f, t.locale()), compte(c, f.id, appliques()), teinte(f.id), rang));
-        rang = rang + 1;
-    }
-    return <aside class={b.col}>{segment()}<div class={b.famList}>{items}</div></aside>;
-}
-
-fun resume(): String {
-    String c = cote();
-    List<String> none = [];
-    if (c == "ux") {
-        Int lois = compte("ux", "lois", none);
-        return t.libPresets(compte("ux", "", none) - lois) + " · " + t.libLaws(lois);
-    }
-    return t.libEffects(compte("ui", "", none)) + " · " + t.libFamiliesCount(famillesDe("ui").length);
-}
-
-fun grille(): Node {
-    List<Skill> vus = visibles(cote(), famille(), recherche(), appliques());
-    List<Node> cartes = [];
-    Int i = 0;
-    for (s in vus) {
-        cartes.add(CarteSkill(s, i, false));
-        i = i + 1;
-    }
-    if (cartes.length == 0) {
-        cartes.add(<p class={b.none}>{t.libNone()}</p>);
-    }
-    String titreGrille = if (famille() == "appliques") t.libApplied()
-        else if (famille() == "") (if (cote() == "ux") t.libAllUx() else t.libAllUi())
-        else nomDeFamille(famille());
-    return <section class={b.main} aria-live="polite">
-        <div class={b.mainHead}>
-            <h3 class={b.mainTitle}>{titreGrille}</h3>
-            <span class={b.mainCount}>{t.libShown(vus.length)}</span>
-        </div>
-        <div class={b.grid}><div class={b.cards} id="skills">{cartes}</div></div>
-    </section>;
 }
 
 fun lireRecherche(e: Event) {
@@ -298,25 +335,141 @@ fun lireRecherche(e: Event) {
     if (el != null) {
         Element champ = el;
         setRecherche(champ.value);
+        entrer();
     }
 }
 
+fun colonne(): Node {
+    String c = cote();
+    List<Node> items = [];
+    items.add(<p class={b.colLabel}>{t.libPage(t.pageCommandes())}</p>);
+    items.add(ligne("appliques", t.libCombination(), compte(c, "appliques", appliques()), 0));
+    Int rang = 1;
+    if (c == "ux") {
+        items.add(<p class={b.colLabel}>{t.libRules()}</p>);
+        items.add(ligne("lois", t.libLawsUx(), compte(c, "lois", appliques()), 1));
+        items.add(<p class={b.colLabel}>{t.libPresetsLabel()}</p>);
+        items.add(ligne("presets", t.libAllPresets(), compte(c, "presets", appliques()), 2));
+        rang = 3;
+    } else {
+        items.add(<p class={b.colLabel}>{t.libEffectsLabel()}</p>);
+        items.add(ligne("", t.libAllUi(), compte(c, "", appliques()), 1));
+        rang = 2;
+    }
+    for (f in famillesDe(c)) {
+        if (f.id != "lois") {
+            items.add(ligne(f.id, nomFamille(f, t.locale()), compte(c, f.id, appliques()), rang));
+            rang = rang + 1;
+        }
+    }
+    String indice = if (c == "ux") t.libSearchUx() else t.libSearchUi();
+    return <aside class={b.col}>
+        <label class={b.search}>
+            {loupe()}
+            <input class={b.searchInput} id="lib-q" type="search" placeholder={indice} aria-label={indice}
+                value={recherche()} onInput={fun(e: Event) { lireRecherche(e); }}/>
+        </label>
+        {segment()}
+        <div class={b.famList}>{items}</div>
+    </aside>;
+}
+
+/// « 435 presets », « 36 lois », « 93 effets » : ce que la grille montre, compté selon ce qu'elle montre.
+fun combien(n: Int): String {
+    String f = famille();
+    if (cote() == "ui") {
+        return t.libEffects(n);
+    }
+    if (f == "lois") {
+        return t.libLaws(n);
+    }
+    if (f == "appliques") {
+        return t.libShown(n);
+    }
+    return t.libPresets(n);
+}
+
+fun grille(): Node {
+    List<Skill> vus = visibles(cote(), famille(), recherche(), appliques());
+    List<Node> cartes = [];
+    Int i = 0;
+    for (s in vus) {
+        if (i >= plafond) {
+            break;
+        }
+        cartes.add(CarteSkill(s, i, false));
+        i = i + 1;
+    }
+    if (cartes.length == 0) {
+        cartes.add(<p class={b.none}>{t.libNone()}</p>);
+    }
+    String f = famille();
+    String titreGrille = if (f == "appliques") t.libCombination()
+        else if (f == "presets") t.libAllPresets()
+        else if (f == "") t.libAllUi()
+        else if (f == "lois") t.libLawsUx()
+        else nomDeFamille(f);
+    String sous = combien(vus.length) + (if (vus.length > plafond) ", " + t.libFirstShown(plafond) else ".");
+    Int dansPage = compte(cote(), "appliques", appliques());
+    return <section class={b.main} aria-live="polite">
+        <div class={b.mainHead}>
+            <div class={b.mainText}>
+                <h3 class={b.mainTitle}>{titreGrille}</h3>
+                <p class={b.mainCount}>{sous}</p>
+            </div>
+            <button type="button" class={b.inPagePill} id="lib-dans-page" onClick={fun(e: Event) { choisirFamille("appliques"); }}>
+                {trace("M4 4h16v16H4z M8 8h8v8H8z")}{t.libInPageCount(dansPage)}
+            </button>
+        </div>
+        <div class={b.grid}><div class={b.cards} id="skills">{cartes}</div></div>
+    </section>;
+}
+
+/// La feuille de lily.app est retaillée (1100 x 708, centrée) et sa barre de titre cachée : la Bibliothèque a son
+/// en-tête. Repris à chaque rendu, sans effet quand c'est déjà fait ; l'entrée des cartes s'éteint 450 ms après.
+fun ajusterFenetre() {
+    if (entree()) {
+        setTimeout(fun() { setEntree(false); }, 450);
+    }
+    setTimeout(fun() {
+        Element? el = document.getElementById("lib");
+        if (el == null) {
+            return;
+        }
+        Element racine = el;
+        Element? w = racine.closest("[role=dialog]");
+        if (w == null) {
+            return;
+        }
+        Element fenetre = w;
+        fenetre.style.setProperty("width", "1100px");
+        fenetre.style.setProperty("height", "708px");
+        fenetre.style.setProperty("max-height", "94vh");
+        fenetre.style.setProperty("margin-left", "0");
+        fenetre.style.setProperty("left", "max(3vw, calc(50% - 550px))");
+        fenetre.style.setProperty("top", "max(3vh, calc(50% - 354px))");
+        Element? tete = fenetre.firstElementChild;
+        if (tete != null) {
+            Element barre = tete;
+            if (barre.id != "lib") {
+                barre.style.setProperty("display", "none");
+            }
+        }
+    }, 0);
+}
+
 export fun BibliothequeContent(): Node {
-    List<String> none = [];
-    Int total = compte(cote(), "", none);
-    return <div class={b.lib}>
+    ajusterFenetre();
+    return <div class={b.lib} id="lib">
         <header class={b.head}>
             <div class={b.headText}>
                 <p class={b.overline}>{t.libOverline()}</p>
                 <h2 class={b.title}>{t.libTitle()}</h2>
                 <span class={b.stripe} aria-hidden="true"></span>
             </div>
-            <span class={b.summary}>{resume()}</span>
-            <label class={b.search}>
-                {loupe()}
-                <input class={b.searchInput} id="lib-q" type="search" placeholder={t.libSearch(total)} aria-label={t.libSearch(total)}
-                    value={recherche()} onInput={fun(e: Event) { lireRecherche(e); }}/>
-            </label>
+            <button type="button" class={b.close} id="lib-fermer" aria-label={t.libClose()} onClick={fun(e: Event) { close(); }}>
+                {croix()}
+            </button>
         </header>
         <div class={b.body}>
             {colonne()}

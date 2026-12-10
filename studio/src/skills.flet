@@ -2,7 +2,6 @@
 /// skills qu'une famille, une recherche ou « Appliqués à la page » laisse voir, et ce qui est appliqué à la page.
 import catalogue.{Famille, Skill, familles, skills};
 
-/// Le nom d'un skill ou d'une famille dans la langue `locale` ("fr" ou "en").
 /// Le nom d'un skill ou d'une famille dans la langue `locale` ("fr" ou "en") ; le français quand le catalogue n'a pas
 /// d'anglais (les presets et les lois n'en ont pas encore).
 export fun nomSkill(s: Skill, locale: String): String {
@@ -43,8 +42,8 @@ fun contient(liste: List<String>, id: String): Bool {
     return false;
 }
 
-/// Les skills d'un côté que montrent la famille choisie ("" : toutes ; "appliques" : ceux de la page) et la recherche
-/// (sur le nom dans les deux langues, la famille et ce que le skill dit, sans casse).
+/// Les skills d'un côté que montrent la famille choisie ("" : toutes ; "appliques" : ceux de la page ; "presets" :
+/// tous sauf les lois) et la recherche (sur le nom dans les deux langues, la famille et ce que le skill dit, sans casse).
 export fun visibles(cote: String, famille: String, recherche: String, appliques: List<String>): List<Skill> {
     String q = recherche.trim().toLower();
     List<Skill> out = [];
@@ -55,7 +54,10 @@ export fun visibles(cote: String, famille: String, recherche: String, appliques:
         if (famille == "appliques" && !contient(appliques, s.id)) {
             continue;
         }
-        if (famille != "" && famille != "appliques" && s.famille != famille) {
+        if (famille == "presets" && s.famille == "lois") {
+            continue;
+        }
+        if (famille != "" && famille != "appliques" && famille != "presets" && s.famille != famille) {
             continue;
         }
         if (q != "") {
@@ -72,7 +74,7 @@ export fun visibles(cote: String, famille: String, recherche: String, appliques:
     return out;
 }
 
-/// Combien de skills d'un côté (famille "" : tous ; "appliques" : ceux de la page).
+/// Combien de skills d'un côté (famille "" : tous ; "appliques" : ceux de la page ; "presets" : tous sauf les lois).
 export fun compte(cote: String, famille: String, appliques: List<String>): Int {
     return visibles(cote, famille, "", appliques).length;
 }
