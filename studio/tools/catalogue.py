@@ -1,5 +1,5 @@
 # Écrit studio/src/catalogue.flet depuis catalogue/ux.json (les 435 presets et les 36 lois du catalogue) et
-# catalogue/ui.json (les 93 effets en 12 familles) : les skills de la Bibliothèque.
+# catalogue/ui.json (les 93 effets en 12 familles, chacun avec sa description) : les skills de la Bibliothèque.
 # Depuis studio/ : py tools/catalogue.py .  (à relancer après chaque changement des JSON)
 import json, re, sys, unicodedata
 root = sys.argv[1]
@@ -57,8 +57,10 @@ for l in ux["lois"]:
                        dit=l.get("d", ""), contexte="", groupe=l.get("f", ""), regle=l.get("r", ""), seuil=l.get("s", "")))
 for fid, fr, en, items in ui["familles"]:
     fams.append(("ui", fid, fr, en))
-    for sfr, sen in items:
-        skills.append(dict(id="fx-" + slug(sfr), cote="ui", famille=fid, fr=sfr, en=sen, forme=fid, dit="", contexte="",
+    for item in items:
+        sfr, sen = item[0], item[1]
+        dit = item[2] if len(item) > 2 else ""
+        skills.append(dict(id="fx-" + slug(sfr), cote="ui", famille=fid, fr=sfr, en=sen, forme=fid, dit=dit, contexte="",
                            groupe="", regle="", seuil=""))
 ids = [s["id"] for s in skills]
 dups = sorted({i for i in ids if ids.count(i) > 1})
