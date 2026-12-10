@@ -18,6 +18,40 @@ use std::rc::Rc;
 
 #[path = "cascade_inspect.rs"]
 mod inspect;
+
+/// An @font-face rule as the cascade keeps it: its face (as the platform's are named), its sources' addresses, and its
+/// unicode-range as inclusive code point ranges (empty: every character).
+pub type FontFaceRule = (String, Vec<String>, Vec<(u32, u32)>);
+
+/// An @font-face rule's `unicode-range` (CSS Fonts 4 §4.5): `U+0-7F`, `U+0131`, `U+4??` (a wildcard), comma-separated,
+/// as inclusive ranges. None for a value that does not read (the descriptor is then invalid and the rule keeps every
+/// character, as a browser drops an invalid descriptor).
+pub fn unicode_range(value: &str) -> Option<Vec<(u32, u32)>> {
+    let mut out = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        let rest = part.strip_prefix("U+").or_else(|| part.strip_prefix("u+"))?;
+        let (start, end) = if let Some((a, b)) = rest.split_once('-') {
+            (u32::from_str_radix(a, 16).ok()?, u32::from_str_radix(b, 16).ok()?)
+        } else if rest.contains('?') {
+            let (low, high) = (rest.replace('?', "0"), rest.replace('?', "F"));
+            (u32::from_str_radix(&low, 16).ok()?, u32::from_str_radix(&high, 16).ok()?)
+        } else {
+            let v = u32::from_str_radix(rest, 16).ok()?;
+            (v, v)
+        };
+        if rest.is_empty() || rest.len() > 13 || start > end || start > 0x10FFFF {
+            return None;
+        }
+        out.push((start, end.min(0x10FFFF)));
+    }
+    Some(out)
+}
+
+/// Whether a unicode-range (empty: every character) holds a character.
+pub fn range_covers(ranges: &[(u32, u32)], c: u32) -> bool {
+    ranges.is_empty() || ranges.iter().any(|&(a, b)| (a..=b).contains(&c))
+}
 pub use inspect::{set_edits, DeclarationEdit, EditKey, MatchedDeclaration, MatchedRule};
 
 /// Where a stylesheet comes from, the first criterion of the cascade.
@@ -206,7 +240,7 @@ pub struct CascadeSeed {
     /// The cascade's state after each input.
     states: Vec<Rc<SheetState>>,
     entries: Vec<Rc<Entry>>,
-    font_faces: Vec<(String, Vec<String>)>,
+    font_faces: Vec<FontFaceRule>,
     index: Option<Rc<RuleIndex>>,
     stateful: Option<Rc<RuleIndex>>,
     conditional: Option<Rc<RuleIndex>>,
@@ -223,7 +257,7 @@ pub struct SeedSnapshot {
     inputs: Vec<SheetInput>,
     states: Vec<Rc<SheetState>>,
     entries: Vec<Rc<Entry>>,
-    font_faces: Vec<(String, Vec<String>)>,
+    font_faces: Vec<FontFaceRule>,
 }
 
 impl SeedSnapshot {
@@ -330,8 +364,10 @@ pub struct Cascade {
     /// descriptors as written (the C# `CounterStyles`).
     pub counter_styles: Vec<(String, Vec<crate::css_parser::Declaration>)>,
     /// The style sheets' @font-face fonts: (face as the platform's are named, e.g. "codicon" or "inter bold italic",
-    /// its sources' addresses in order, as the sheet wrote them, rebased to the site's root).
-    pub font_faces: Vec<(String, Vec<String>)>,
+    /// its sources' addresses in order, as the sheet wrote them, rebased to the site's root, its unicode-range). A face
+    /// may have several rules, one per unicode-range subset (Google Fonts' latin, latin-ext, cyrillic...), in the
+    /// order the sheets declare them.
+    pub font_faces: Vec<FontFaceRule>,
 }
 
 /// What a change on an element can restyle under it (`Cascade::invalidation`): every element (`all`), or those of
@@ -1280,8 +1316,11 @@ impl Cascade {
             return;
         }
         let face = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
-        if !self.font_faces.iter().any(|(f, _)| *f == face) {
-            self.font_faces.push((face, files));
+        // Its unicode-range: the characters it is used for (Google Fonts' families come as one rule per subset, the
+        // latin one last of seven); one that does not read is dropped, as a browser drops an invalid descriptor.
+        let ranges = value("unicode-range").and_then(|r| unicode_range(&r)).unwrap_or_default();
+        if !self.font_faces.iter().any(|(f, _, r)| *f == face && *r == ranges) {
+            self.font_faces.push((face, files, ranges));
         }
     }
 

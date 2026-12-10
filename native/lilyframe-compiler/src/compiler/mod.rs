@@ -832,16 +832,23 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
     if let Some((root, directory)) = options.site.clone() {
         // (Each face's first source asked at once of an authority that fetches them, its answer taken below: a page
         // from the web's fonts, which its Electron main process fetched one at a time before.)
-        for (_, addresses) in &cascade.font_faces {
+        for (_, addresses, _) in &cascade.font_faces {
             if let Some(first) = addresses.first() {
                 crate::site::resolve_ahead(&root, &directory, first);
             }
         }
-        for (face, addresses) in &cascade.font_faces {
+        // Each face's rules, in the order declared: one per unicode-range subset (Google Fonts' families), or one.
+        let mut faces: Vec<(&str, Vec<(String, Vec<(u32, u32)>)>)> = Vec::new();
+        for (face, addresses, ranges) in &cascade.font_faces {
             // The first source the host reads (a WOFF 2.0 that does not decode gives way to the next).
-            if let Some(file) = addresses.iter().find_map(|address| crate::site::font_source(&root, &directory, address)) {
-                crate::site::register_site_face(face, &file);
+            let Some(file) = addresses.iter().find_map(|address| crate::site::font_source(&root, &directory, address)) else { continue };
+            match faces.iter_mut().find(|(f, _)| *f == face.as_str()) {
+                Some((_, rules)) => rules.push((file, ranges.clone())),
+                None => faces.push((face, vec![(file, ranges.clone())])),
             }
+        }
+        for (face, rules) in faces {
+            register_segmented_face(face, &rules);
         }
     }
     let faces = crate::site::site_faces();
@@ -852,8 +859,45 @@ pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
         known.extend(faces.iter().map(|(f, _)| f.clone()));
     }
     if let Some(installed) = options.installed_families.as_mut() {
-        installed.extend(faces.iter().map(|(f, _)| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")));
+        installed.extend(
+            faces
+                .iter()
+                .filter(|(f, _)| !crate::site::is_subset_face(f))
+                .map(|(f, _)| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")),
+        );
     }
+}
+
+/// A site's face from its @font-face rules (each a file and its unicode-range, in the order declared), as Chromium's
+/// segmented font face reads them: the face's own name is the rule that draws Latin text (the last whose range holds
+/// `a`, else the last without a range, else the first), what the compiler takes for its characters' face and the host
+/// loads; each other rule is a face of its own (`site::subset_face`), which the characters of its range are drawn in
+/// (`site::face_segments`, read by `fallback_runs`). Before, the first rule declared was the face's whole: Google Fonts'
+/// cyrillic-ext subset of Inter, which has no Latin letter, and every text set in Inter was drawn as boxes.
+pub(crate) fn register_segmented_face(face: &str, rules: &[(String, Vec<(u32, u32)>)]) {
+    if rules.is_empty() {
+        return;
+    }
+    let primary = rules
+        .iter()
+        .rposition(|(_, r)| !r.is_empty() && crate::cascade::range_covers(r, 'a' as u32))
+        .or_else(|| rules.iter().rposition(|(_, r)| r.is_empty()))
+        .unwrap_or(0);
+    crate::site::register_site_face(face, &rules[primary].0);
+    if rules.len() == 1 && rules[0].1.is_empty() {
+        crate::site::register_face_segments(face, Vec::new());
+        return;
+    }
+    // The segments as a character's face is looked for: the last declared first (Chromium's CSSSegmentedFontFace).
+    let mut segments = Vec::new();
+    for (i, (file, ranges)) in rules.iter().enumerate().rev() {
+        let name = if i == primary { face.to_string() } else { crate::site::subset_face(face, i) };
+        if i != primary {
+            crate::site::register_site_face(&name, file);
+        }
+        segments.push((name, ranges.clone()));
+    }
+    crate::site::register_face_segments(face, segments);
 }
 
 /// `StringComparer.Ordinal`: UTF-16 code unit order.
