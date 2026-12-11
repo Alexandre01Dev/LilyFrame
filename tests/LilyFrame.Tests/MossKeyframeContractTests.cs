@@ -514,7 +514,8 @@ public sealed class MossKeyframeContractTests
     {
         string directory = Path.Combine(AppContext.BaseDirectory, "Fixtures");
         string source = File.ReadAllText(Path.Combine(directory, "keyframe-contract.moss"));
-        string expected = File.ReadAllText(Path.Combine(directory, "keyframe-contract.css"));
+        // (Line ends as the emitter writes them: a checkout with core.autocrlf makes the fixture's CRLF.)
+        string expected = File.ReadAllText(Path.Combine(directory, "keyframe-contract.css")).ReplaceLineEndings("\n");
         CssEmission emission = AtomicCssEmitter.Emit(Compile(source).Styles);
         Assert.True(emission.IsSuccess);
         Assert.Equal(expected, emission.Css + "\n");

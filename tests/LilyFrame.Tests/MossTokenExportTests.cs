@@ -248,7 +248,8 @@ public sealed class MossTokenExportTests
         AssertFailure(AtomicCssEmitter.Emit(compilation.Styles), "LF1125");
         CssEmission emission = AtomicCssEmitter.Emit(compilation.Styles, exports);
         Assert.True(emission.IsSuccess);
-        Assert.Equal(File.ReadAllText(Path.Combine(directory, "token-export.css")), emission.Css + "\n");
+        // (Line ends as the emitter writes them: a checkout with core.autocrlf makes the fixture's CRLF.)
+        Assert.Equal(File.ReadAllText(Path.Combine(directory, "token-export.css")).ReplaceLineEndings("\n"), emission.Css + "\n");
         string consumer = File.ReadAllText(Path.Combine(directory, "token-export-consumer.css"));
         Assert.Contains("animation: var(--lf-motion)", consumer, StringComparison.Ordinal);
         Assert.Contains("font-family: var(--lf-family)", consumer, StringComparison.Ordinal);
