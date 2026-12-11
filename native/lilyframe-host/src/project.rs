@@ -33,6 +33,13 @@ pub const JSBRIDGE: &str = "lilyframe.jsbridge";
 /// The JS bridge built on V8 instead of QuickJS: the same C API and the same library name (`lilyframe_jsbridge`), so a
 /// project lists it or `lilyframe.jsbridge`, never both.
 pub const JSBRIDGE_V8: &str = "lilyframe.jsbridge_v8";
+/// The JS bridge built on JavaScriptCore (WebKit's Windows build, its JavaScriptCore.dll and ICU beside the bridge or
+/// in its jsc folder): the same C API and library name.
+pub const JSBRIDGE_JSC: &str = "lilyframe.jsbridge_jsc";
+/// The JS bridge built on Static Hermes (linked in it): the same C API and library name.
+pub const JSBRIDGE_HERMES: &str = "lilyframe.jsbridge_hermes";
+/// The JS bridges, one build each of one module: a project lists one of them at most.
+pub const JSBRIDGES: [&str; 4] = [JSBRIDGE, JSBRIDGE_V8, JSBRIDGE_JSC, JSBRIDGE_HERMES];
 /// The web view's package.
 pub const WEBVIEW: &str = "lilyframe.webview";
 
@@ -40,7 +47,7 @@ pub const WEBVIEW: &str = "lilyframe.webview";
 const OLD_NAMES: [(&str, &str); 2] = [(JSBRIDGE, "lilyframe_jsbridge"), (WEBVIEW, "lilyframe_webview")];
 
 /// Packages of which a project may list one only: two builds of one module.
-const EXCLUSIVE: [&[&str]; 1] = [&[JSBRIDGE, JSBRIDGE_V8]];
+const EXCLUSIVE: [&[&str]; 1] = [&JSBRIDGES];
 
 /// A package's name before `owner.name` (`lilyframe_jsbridge` for `lilyframe.jsbridge`), when it had another.
 pub fn old_name(package: &str) -> Option<&'static str> {
@@ -256,9 +263,9 @@ impl ProjectModules {
         self.installed.iter().find(|m| m.package == package)
     }
 
-    /// The JS bridge the project turned on: `lilyframe.jsbridge` or `lilyframe.jsbridge_v8` (one at most).
+    /// The JS bridge the project turned on: one of `JSBRIDGES` (QuickJS, V8, JavaScriptCore or Hermes; one at most).
     pub fn bridge(&self) -> Option<&Module> {
-        self.get(JSBRIDGE).or_else(|| self.get(JSBRIDGE_V8))
+        JSBRIDGES.iter().find_map(|p| self.get(p))
     }
 }
 
@@ -730,6 +737,37 @@ mod tests {
         let loaded = load_project(&root, &[JSBRIDGE, WEBVIEW]);
         assert!(loaded.bridge().is_none());
         assert_eq!(loaded.warnings, ["lilyframe.jsbridge_v8 is in frog.lock but this application is not built with it"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_javascriptcore_and_hermes_bridges_are_chosen_as_v8_is_and_never_with_another() {
+        for (name, package) in [("jsc", JSBRIDGE_JSC), ("hermes", JSBRIDGE_HERMES)] {
+            let library = format!(".frog/packages/{package}/native/{}/{}", platform(), library_file("lilyframe_jsbridge"));
+            let root = pad_project(name, &[package], &[(package, "lilyframe_jsbridge", &library)]);
+            shipped(&root, package, "lilyframe_jsbridge");
+            let loaded = load_project(&root, &[JSBRIDGES.as_slice(), &[WEBVIEW]].concat());
+            assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+            assert_eq!(loaded.bridge().map(|m| m.package.as_str()), Some(package));
+            assert!(loaded.bridge().unwrap().library("lilyframe_jsbridge").unwrap().is_file());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let jsc = format!(".frog/packages/{JSBRIDGE_JSC}/native/{}/{}", platform(), library_file("lilyframe_jsbridge"));
+        let hermes = format!(".frog/packages/{JSBRIDGE_HERMES}/native/{}/{}", platform(), library_file("lilyframe_jsbridge"));
+        let root = pad_project(
+            "jsc-and-hermes",
+            &[JSBRIDGE_JSC, JSBRIDGE_HERMES],
+            &[(JSBRIDGE_JSC, "lilyframe_jsbridge", &jsc), (JSBRIDGE_HERMES, "lilyframe_jsbridge", &hermes)],
+        );
+        shipped(&root, JSBRIDGE_JSC, "lilyframe_jsbridge");
+        shipped(&root, JSBRIDGE_HERMES, "lilyframe_jsbridge");
+        let loaded = load_project(&root, &JSBRIDGES);
+        assert_eq!(
+            loaded.errors,
+            ["lilyframe.jsbridge_jsc and lilyframe.jsbridge_hermes are both in frog.lock: a project uses one of them only; \
+              remove one (frog remove <name>)"]
+        );
+        assert!(loaded.bridge().is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 

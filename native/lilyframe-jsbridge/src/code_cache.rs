@@ -715,7 +715,7 @@ fn housekeep(dir: &Path, engine: &str) {
 // ---- QuickJS's side (lilyjs.c): its files named, checked and written here. ----
 
 /// This QuickJS's name in the cache's files (its version: another build's bytecode is not read).
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 fn quickjs_tag() -> &'static str {
     static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TAG.get_or_init(|| {
@@ -731,7 +731,7 @@ fn quickjs_tag() -> &'static str {
 ///
 /// # Safety
 /// `path` has room for `capacity` bytes.
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 unsafe fn give_path(p: &Path, path: *mut std::ffi::c_char, capacity: usize) -> std::ffi::c_int {
     let text = p.to_string_lossy();
     if text.len() + 1 > capacity || text.contains('\0') {
@@ -751,7 +751,7 @@ unsafe fn give_path(p: &Path, path: *mut std::ffi::c_char, capacity: usize) -> s
 ///
 /// # Safety
 /// `code` has `length` bytes; `name` is NULL or NUL-terminated; `path` has room for `capacity` bytes.
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lilyjs_cache_file(code: *const std::ffi::c_char, length: usize, module: std::ffi::c_int, name: *const std::ffi::c_char, path: *mut std::ffi::c_char, capacity: usize) -> std::ffi::c_int {
     if name.is_null() || !cacheable(&unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy()) {
@@ -772,7 +772,7 @@ pub unsafe extern "C" fn lilyjs_cache_file(code: *const std::ffi::c_char, length
 ///
 /// # Safety
 /// `path` is NUL-terminated UTF-8; `code` has `length` bytes, `data` `size`.
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lilyjs_cache_check(path: *const std::ffi::c_char, code: *const std::ffi::c_char, length: usize, module: std::ffi::c_int, data: *const u8, size: usize) -> usize {
     let path = PathBuf::from(unsafe { std::ffi::CStr::from_ptr(path) }.to_string_lossy().into_owned());
@@ -796,7 +796,7 @@ pub unsafe extern "C" fn lilyjs_cache_check(path: *const std::ffi::c_char, code:
 ///
 /// # Safety
 /// `path` is NUL-terminated UTF-8; `data` has `length` bytes, `code` `code_length`.
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lilyjs_cache_store(path: *const std::ffi::c_char, data: *const u8, length: usize, code: *const std::ffi::c_char, code_length: usize, module: std::ffi::c_int) {
     let path = PathBuf::from(unsafe { std::ffi::CStr::from_ptr(path) }.to_string_lossy().into_owned());
@@ -814,7 +814,7 @@ pub unsafe extern "C" fn lilyjs_cache_store(path: *const std::ffi::c_char, data:
 ///
 /// # Safety
 /// `code` has `length` bytes; `path` has room for `capacity` bytes.
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lilyjs_host_cache_file(code: *const std::ffi::c_char, length: usize, module: std::ffi::c_int, path: *mut std::ffi::c_char, capacity: usize) -> std::ffi::c_int {
     let source = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
@@ -833,7 +833,7 @@ pub unsafe extern "C" fn lilyjs_host_cache_file(code: *const std::ffi::c_char, l
 ///
 /// # Safety
 /// `code` has `length` bytes; `out` has room for 16.
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lilyjs_source_digest(code: *const std::ffi::c_char, length: usize, out: *mut u8) -> std::ffi::c_int {
     let source = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
@@ -848,7 +848,7 @@ pub unsafe extern "C" fn lilyjs_source_digest(code: *const std::ffi::c_char, len
 ///
 /// # Safety
 /// `path` is NUL-terminated UTF-8.
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lilyjs_cache_forget(path: *const std::ffi::c_char) {
     forget(Path::new(&*unsafe { std::ffi::CStr::from_ptr(path) }.to_string_lossy()));
@@ -861,7 +861,7 @@ pub mod testing {
     use super::*;
 
     /// The host cache file of a source (lilyjs_host_cache_file's).
-    #[cfg(not(feature = "v8"))]
+    #[cfg(lfjs_quickjs)]
     pub fn host_file(source: &[u8], module: bool) -> PathBuf {
         file_in(&dir().expect("a cache folder"), quickjs_tag(), source, module)
     }
@@ -883,7 +883,7 @@ pub mod testing {
         Some(file[..n].to_vec())
     }
 
-    #[cfg(not(feature = "v8"))]
+    #[cfg(lfjs_quickjs)]
     pub fn engine() -> &'static str {
         quickjs_tag()
     }

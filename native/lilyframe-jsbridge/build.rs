@@ -16,11 +16,25 @@ fn main() {
     println!("cargo:rerun-if-changed=vendor/quickjs-bellard/quickjs.h");
     let bellard = std::env::var_os("CARGO_FEATURE_BELLARD").is_some();
     let v8 = std::env::var_os("CARGO_FEATURE_V8").is_some();
-    if bellard && v8 {
-        panic!("the features bellard and v8 each choose the engine: take one");
+    let jsc = std::env::var_os("CARGO_FEATURE_JSC").is_some();
+    let hermes = std::env::var_os("CARGO_FEATURE_HERMES").is_some();
+    if [bellard, v8, jsc, hermes].iter().filter(|&&f| f).count() > 1 {
+        panic!("the features bellard, v8, jsc and hermes each choose the engine: take one");
+    }
+    // lfjs_quickjs: lilyjs.c is the engine's side (quickjs-ng or Bellard's), its bytecode and code cache with it.
+    if !(v8 || jsc || hermes) {
+        println!("cargo:rustc-cfg=lfjs_quickjs");
     }
     let mut build = cc::Build::new();
-    fingerprint(&build, bellard, v8);
+    fingerprint(&build, bellard, v8 || jsc || hermes);
+    if jsc {
+        link_jsc();
+        return;
+    }
+    if hermes {
+        link_hermes();
+        return;
+    }
     if v8 {
         // The node runtime's native addons bind their `napi_*` to the process's images (src/node/napi.rs): the
         // examples' executables export them (and keep them, which -dead_strip would not).
@@ -74,6 +88,34 @@ fn main() {
     } else if bellard {
         // Bellard's QuickJS takes its threads (Atomics.wait) from winpthreads.
         println!("cargo:rustc-link-lib=pthread");
+    }
+}
+
+/// JavaScriptCore as WebKit's Windows port (WinCairo) builds it: JavaScriptCore.dll, whose exports have its C API
+/// (JavaScript.h) and VM::drainMicrotasks, with ICU's DLLs beside it. LFJS_JSC_DIR/lib holds an import library made
+/// from its exports (lib /def). The DLL is delay-loaded: jscworld.rs loads it first from beside the bridge (or from
+/// LFJS_JSC_BIN), so that it and ICU are found wherever the host runs from.
+fn link_jsc() {
+    println!("cargo:rerun-if-env-changed=LFJS_JSC_DIR");
+    let dir = std::env::var("LFJS_JSC_DIR").expect("the feature jsc needs LFJS_JSC_DIR: lib/JavaScriptCore.lib, an import library of WebKit's JavaScriptCore.dll");
+    println!("cargo:rustc-link-search=native={dir}/lib");
+    println!("cargo:rustc-link-lib=dylib=JavaScriptCore");
+    println!("cargo:rustc-link-lib=dylib=delayimp");
+    println!("cargo:rustc-cdylib-link-arg=/DELAYLOAD:JavaScriptCore.dll");
+}
+
+/// Static Hermes's C ABI (API/hermes_abi) and its VM, from a CMake build of the static_h branch (LFJS_HERMES_BUILD).
+fn link_hermes() {
+    println!("cargo:rerun-if-env-changed=LFJS_HERMES_BUILD");
+    let dir = std::env::var("LFJS_HERMES_BUILD").expect("the feature hermes needs LFJS_HERMES_BUILD, a CMake build of Hermes's static_h");
+    for sub in ["API/hermes_abi", "lib", "jsi", "external/boost/boost_1_86_0/libs/context"] {
+        println!("cargo:rustc-link-search=native={dir}/{sub}");
+    }
+    for lib in ["hermesabi", "hermesvm_a", "hermescompiler", "boost_context"] {
+        println!("cargo:rustc-link-lib=static={lib}");
+    }
+    for lib in ["advapi32", "user32", "dbghelp", "psapi", "shlwapi", "winmm"] {
+        println!("cargo:rustc-link-lib=dylib={lib}");
     }
 }
 

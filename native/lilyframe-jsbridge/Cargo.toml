@@ -16,6 +16,11 @@ default = ["net-apple", "net-cronet"]
 bellard = []
 # V8 (the v8 crate's prebuilt library, downloaded by its build): the bridge's side in Rust (src/v8world.rs).
 v8 = ["dep:v8"]
+# JavaScriptCore (Bun's static WebKit build for Windows, LFJS_JSC_DIR): the bridge's side in Rust (src/neutral.rs,
+# src/jscworld.rs).
+jsc = []
+# Static Hermes (Meta's static_h line, its C ABI, a CMake build in LFJS_HERMES_BUILD): src/neutral.rs, src/hermesworld.rs.
+hermes = []
 # macOS: the network over NSURLSession (src/net/apple.rs).
 net-apple = []
 # Chromium's network (src/net/cronet.rs, docs/cronet.md), used only when the process names Chromium's library at
@@ -46,4 +51,4 @@ cc = "1"
 
 # lfcrypto_apple_check: type-checks the macOS Web Crypto backend (src/crypto/apple.rs) on another system.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lfcrypto_apple_check)", "cfg(lfcrypto_apple)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lfcrypto_apple_check)", "cfg(lfcrypto_apple)", "cfg(lfjs_quickjs)"] }

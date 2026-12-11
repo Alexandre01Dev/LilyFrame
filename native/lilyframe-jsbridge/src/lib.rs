@@ -83,9 +83,9 @@ macro_rules! dom_source {
         )
     };
 }
-#[cfg(not(feature = "v8"))]
+#[cfg(any(lfjs_quickjs, feature = "hermes"))]
 pub static DOM_SOURCE: &str = dom_source!(include_str!("dom/js/015-intl.js"),);
-#[cfg(feature = "v8")]
+#[cfg(any(feature = "v8", feature = "jsc"))]
 pub static DOM_SOURCE: &str = dom_source!();
 
 // The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.
@@ -100,8 +100,19 @@ mod v8world;
 pub mod node;
 #[cfg(feature = "v8")]
 use v8world::*;
+// JavaScriptCore or Hermes: the same functions over an engine-neutral layer (neutral.rs), ES modules rewritten (esm.rs).
+#[cfg(any(feature = "jsc", feature = "hermes"))]
+mod esm;
+#[cfg(any(feature = "jsc", feature = "hermes"))]
+mod neutral;
+#[cfg(feature = "jsc")]
+mod jscworld;
+#[cfg(feature = "hermes")]
+mod hermesworld;
+#[cfg(any(feature = "jsc", feature = "hermes"))]
+use neutral::*;
 
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 unsafe extern "C" {
     fn lilyjs_engine_version() -> *const c_char;
     fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize, family: *const c_void) -> *mut Lfjs;
@@ -258,7 +269,7 @@ pub unsafe extern "C" fn lfjs_heap_stats(js: *mut Lfjs, length: *mut usize) -> *
         worlds.extend(HEAPS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|h| h.hub == hub && h.js != js as usize).map(|h| h.json.clone()));
     }
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let engine = if cfg!(feature = "v8") { "v8" } else { "quickjs" };
+    let engine = if cfg!(feature = "v8") { "v8" } else if cfg!(feature = "jsc") { "javascriptcore" } else if cfg!(feature = "hermes") { "hermes" } else { "quickjs" };
     let text = format!("{{\"engine\":\"{engine}\",\"at\":{at},\"worlds\":[{}]}}\0", worlds.join(","));
     HEAP_TEXT.with(|t| {
         let mut t = t.borrow_mut();
@@ -437,6 +448,14 @@ pub(crate) unsafe fn new_world(
             status = lilyjs_eval(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), 0);
         }
         if status != LFJS_OK {
+            // (LFJS_DOM_DEBUG: why the DOM did not start, on stderr.)
+            if std::env::var_os("LFJS_DOM_DEBUG").is_some() {
+                let mut length = 0;
+                let text = lilyjs_error(js, &mut length);
+                if !text.is_null() {
+                    eprintln!("lily-dom.js: {}", String::from_utf8_lossy(std::slice::from_raw_parts(text as *const u8, length)));
+                }
+            }
             lfjs_free(js);
             return std::ptr::null_mut();
         }
@@ -841,7 +860,7 @@ pub unsafe extern "C" fn lfjs_load_bytecode(js: *mut Lfjs, data: *const u8, leng
 ///
 /// # Safety
 /// `js` is a live world; `path` is NUL-terminated.
-#[cfg(not(any(feature = "bellard", feature = "v8")))]
+#[cfg(all(lfjs_quickjs, not(feature = "bellard")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_load_bytecode_file(js: *mut Lfjs, path: *const c_char) -> c_int {
     if !bytecode_trusted(js) {
@@ -850,7 +869,7 @@ pub unsafe extern "C" fn lfjs_load_bytecode_file(js: *mut Lfjs, path: *const c_c
     unsafe { lilyjs_add_bytecode_file(js, path) }
 }
 
-#[cfg(not(feature = "v8"))]
+#[cfg(lfjs_quickjs)]
 unsafe extern "C" {
     fn lilyjs_cache_script(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int;
     fn lilyjs_give_cached(js: *mut Lfjs, code: *const c_char, length: usize, module: c_int) -> c_int;
@@ -866,11 +885,11 @@ unsafe extern "C" {
 /// `js` is a live world; `code` has `length` bytes; `filename` is null or NUL-terminated.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_cache_script(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int {
-    #[cfg(not(feature = "v8"))]
+    #[cfg(lfjs_quickjs)]
     {
         unsafe { lilyjs_cache_script(js, code, length, filename, module) }
     }
-    #[cfg(feature = "v8")]
+    #[cfg(not(lfjs_quickjs))]
     {
         let _ = (js, code, length, filename, module);
         -1
@@ -893,11 +912,11 @@ pub unsafe extern "C" fn lfjs_give_cached_script(js: *mut Lfjs, code: *const c_c
     if world::World::of(js).is_some_and(|w| w.serving.get().is_some()) {
         return 0;
     }
-    #[cfg(not(feature = "v8"))]
+    #[cfg(lfjs_quickjs)]
     {
         unsafe { lilyjs_give_cached(js, code, length, module) }
     }
-    #[cfg(feature = "v8")]
+    #[cfg(not(lfjs_quickjs))]
     {
         let _ = (js, code, length, module);
         -1

@@ -1,0 +1,39 @@
+diff --git a/API/hermes_abi/hermes_vtable.cpp b/API/hermes_abi/hermes_vtable.cpp
+index 9762e32..8164877 100644
+--- a/API/hermes_abi/hermes_vtable.cpp
++++ b/API/hermes_abi/hermes_vtable.cpp
+@@ -381,7 +381,17 @@ void writeToBuf(HermesABIGrowableBuffer *buf, llvh::StringRef ref) {
+ }
+ 
+ HermesABIRuntime *make_hermes_runtime(const HermesABIRuntimeConfig *config) {
+-  return new HermesABIRuntimeImpl({});
++  // LilyFrame: let/const per iteration and async generators, as the web's code needs them; large sources compiled
++  // lazily (a function's body when it is first called).
++  auto *rt = new HermesABIRuntimeImpl(hermes::vm::RuntimeConfig::Builder()
++                                          .withES6BlockScoping(true)
++                                          .withEnableAsyncGenerators(true)
++                                          .withMicrotaskQueue(true)
++                                          .build());
++  rt->compileFlags.enableES6BlockScoping = true;
++  rt->compileFlags.enableAsyncGenerators = true;
++  rt->compileFlags.lazy = true;
++  return rt;
+ }
+ 
+ bool is_hermes_bytecode(const uint8_t *data, size_t len) {
+diff --git a/lib/VM/JSObject.cpp b/lib/VM/JSObject.cpp
+index a1c230a..7862634 100644
+--- a/lib/VM/JSObject.cpp
++++ b/lib/VM/JSObject.cpp
+@@ -327,8 +327,9 @@ CallResult<bool> JSObject::setParent(
+   // so we also make the global object be an immutable prototype object
+   // because modifying the parent of a global object can lead to bizarre
+   // states like Proxies in the parent chain of the global object.
+-  if (LLVM_UNLIKELY(self == runtime.objectPrototypeRawPtr) ||
+-      LLVM_UNLIKELY(self == runtime.getGlobal().get())) {
++  // LilyFrame: the global's prototype is the host's to set (its DOM makes it Window.prototype), as QuickJS and V8
++  // let it: only %Object.prototype% is immutable here.
++  if (LLVM_UNLIKELY(self == runtime.objectPrototypeRawPtr)) {
+     if (opFlags.getThrowOnError()) {
+       return runtime.raiseTypeError(
+           "Cannot set prototype of immutable prototype object");
