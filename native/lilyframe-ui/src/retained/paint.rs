@@ -590,6 +590,78 @@ pub(super) fn inner(radii: Radii, border: Edges) -> Radii {
 
 impl UiDocument {
     /// Write the committed document's display list into `sink`, allocating nothing, and count it.
+    /// Paints from now on only the in-flow boxes some of whose in-flow content is in the band from `top` to `bottom`
+    /// of the page's space (a window's view of a long page, and a margin), or everything (None). What is positioned,
+    /// fixed, transformed or a stacking context is always painted; a box that clips its content vertically bounds
+    /// it. A page of 60,000 rows painted every one of them, its glyphs and their commands kept and walked at each frame.
+    pub fn set_paint_window(&self, window: Option<(f64, f64)>) {
+        self.paint_window.set(window.filter(|(top, bottom)| top <= bottom));
+    }
+
+    /// The vertical extent of each slot's in-flow content, its own box with its in-flow children's (empty: +inf, -inf),
+    /// found again when the scene or the document changed since.
+    #[inline(never)]
+    pub(crate) fn flow_extent(&self, slot: u32) -> (f64, f64) {
+        {
+            let cached = self.flow_extents.borrow();
+            if cached.0 == self.scene_revision && cached.1 == self.document_revision {
+                return cached.2.get(slot as usize).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+            }
+        }
+        let mut extents = vec![(f64::INFINITY, f64::NEG_INFINITY); self.slots.len()];
+        if let Some(root) = self.root {
+            // Post-order without recursion: a slot is summed once its children are.
+            let mut stack: Vec<(u32, bool)> = vec![(root, false)];
+            let mut steps = self.slots.len().saturating_mul(2) + 2;
+            while let Some((slot, done)) = stack.pop() {
+                steps = match steps.checked_sub(1) {
+                    Some(s) => s,
+                    None => break,
+                };
+                let Some(node) = self.slots.get(slot as usize).and_then(|s| s.node.as_ref()) else { continue };
+                if !done {
+                    stack.push((slot, true));
+                    let mut child = node.first_child;
+                    let mut count = self.live_count;
+                    while let Some(c) = child {
+                        stack.push((c, false));
+                        count = match count.checked_sub(1) {
+                            Some(n) => n,
+                            None => break,
+                        };
+                        child = self.slots.get(c as usize).and_then(|s| s.node.as_ref()).and_then(|n| n.next_sibling);
+                    }
+                    continue;
+                }
+                let mut extent = match node.rect {
+                    Some(r) if r.y.is_finite() && r.height.is_finite() => (r.y, r.y + r.height.max(0.0)),
+                    _ => (f64::INFINITY, f64::NEG_INFINITY),
+                };
+                let clips_y = self.styles[slot as usize].layout.clip_axes().1;
+                if !(clips_y && node.rect.is_some()) {
+                    let mut child = node.first_child;
+                    let mut count = self.live_count;
+                    while let Some(c) = child {
+                        let layout = &self.styles[c as usize].layout;
+                        if layout.display != Display::None && self.layer(c) == Layer::Flow {
+                            let (top, bottom) = extents[c as usize];
+                            extent = (extent.0.min(top), extent.1.max(bottom));
+                        }
+                        count = match count.checked_sub(1) {
+                            Some(n) => n,
+                            None => break,
+                        };
+                        child = self.slots.get(c as usize).and_then(|s| s.node.as_ref()).and_then(|n| n.next_sibling);
+                    }
+                }
+                extents[slot as usize] = extent;
+            }
+        }
+        let found = extents.get(slot as usize).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+        *self.flow_extents.borrow_mut() = (self.scene_revision, self.document_revision, extents);
+        found
+    }
+
     pub fn paint(&self, sink: &mut impl PaintSink) -> PaintCounts {
         let mut painter = Painter {
             document: self,
@@ -2375,11 +2447,27 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 if depth + 2 < DEPTH {
                     self.flow(current, depth + 1);
                 }
-            } else if self.document.layer(current) == Layer::Flow {
+            } else if self.document.layer(current) == Layer::Flow && !self.outside_window(current, depth) {
                 self.flow_box(current, depth);
             }
             child = self.next_sibling(current, &mut steps);
         }
+    }
+
+    /// Whether the in-flow box `current` (a child of the box at `depth`) and all its in-flow content are painted out of
+    /// the band the document paints (`UiDocument::set_paint_window`), where the box at `depth` places them.
+    // Kept out of `flow`, which recurses as deep as the tree: inlined, its frame grew every level's.
+    #[inline(never)]
+    fn outside_window(&self, current: u32, depth: usize) -> bool {
+        let Some((top, bottom)) = self.document.paint_window.get() else { return false };
+        let (from, to) = self.document.flow_extent(current);
+        if !(from <= to) {
+            return false;
+        }
+        let map = self.frames[depth].inner;
+        let (a, b) = (map.y(from), map.y(to));
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        b < top || a > bottom
     }
 
     /// `flow`'s step for an in-flow box that paints itself (`current`, a child of the box at `depth`): it, its

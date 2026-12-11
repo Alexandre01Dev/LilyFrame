@@ -1248,3 +1248,53 @@ fn hover_rebase_keeps_canvas_bitmap_mapped_to_its_rebased_node() {
     assert_eq!(imgs_after.len(), 1, "canvas bitmap still drawn after hover rebase");
     assert_eq!(imgs_after[0], imgs_before[0], "canvas bitmap stays on `#minimap` instead of jumping to an earlier node");
 }
+
+/// A page much longer than the band painted around the window (`View::follow_paint_window`): 300 lines of 40 px under
+/// a root that scrolls. Its far lines are not drawn at the top, are once the page is scrolled to its end (the band
+/// follows the root's own scroll), and a selection of all of it, copied, holds every line, painted or not.
+#[test]
+fn a_page_longer_than_its_painted_band_draws_where_it_is_scrolled_and_copies_whole() {
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let mut root = block(0xFFFFFFFF);
+    root.set_u32(32, 3); // overflow auto
+    root.set_f64(560, 15.0); // scrollbar width
+    let mut nodes = vec![box_node(-1, root, Some("#viewport"), vec![])];
+    for i in 0..300 {
+        let mut line = block(0);
+        line.set_length(104, Length::Points(40.0));
+        let at = nodes.len() as i32;
+        nodes.push(box_node(0, line, None, vec![]));
+        nodes.push(text_node(at, &format!("line{i}")));
+    }
+    let path = write("long", &bundle(&nodes, &[], &[]));
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let glyphs = |list: &DrawList| list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count();
+    let at_top = glyphs(&list);
+    assert!(at_top > 0, "the first lines drawn");
+    assert!(opened.view.max_scroll_y() > 11_000.0);
+    // At the end: the last lines drawn, the band moved with the root's scroll.
+    opened.view.key(&mut host, keys::END, keys::PRESS, 0);
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert!(glyphs(&list) > 0, "the last lines drawn");
+    opened.view.key(&mut host, keys::HOME, keys::PRESS, 0);
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert_eq!(glyphs(&list), at_top, "the same lines at the top again");
+    // All of it selected and copied: the lines far below the band too.
+    opened.view.select_all();
+    let text = opened.view.selected_text();
+    assert!(text.contains("line0") && text.contains("line150") && text.contains("line299"), "{}", &text[..text.len().min(200)]);
+    opened.view.key(&mut host, keys::C, keys::PRESS, keys::MOD_CONTROL);
+    assert!(host.clipboard.contains("line299"));
+    // While the selection lasts the whole page is painted; drawn, it is still the window's.
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert!(glyphs(&list) > 0);
+    std::fs::remove_file(path).ok();
+}

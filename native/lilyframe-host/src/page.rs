@@ -1446,6 +1446,8 @@ pub struct Page {
     /// Why the page is shown no more: a restyle, or its scripts' changes, gave an element past the core's depth what
     /// flattening would lose (the audit's counter-check of 2026-11-25, M-1: the image before stayed shown).
     refusal: Option<String>,
+    /// One copy of each style of the nodes a restructure brings (`rebase`).
+    styles: crate::style::StyleTable,
 }
 
 /// What a change of states did to one node.
@@ -1561,6 +1563,7 @@ impl Page {
             live: None,
             tree_change: None,
             refusal: None,
+            styles: crate::style::StyleTable::default(),
         })
     }
 
@@ -1692,6 +1695,7 @@ impl Page {
                 return Err(format!("node {p}: its parent is not before it"));
             }
             (node.parent, node.children) = (Some(parent), Vec::new());
+            node.style = self.styles.intern(&node.style);
             fresh.push(node);
         }
         // The nodes before the first splice whose children reach past it: the ancestors of the node there.
@@ -1760,6 +1764,7 @@ impl Page {
                 (fresh.text, fresh.text_style.rgba) = (kept.text.clone(), kept.text_style.rgba);
             }
             fresh.parent = kept.parent;
+            fresh.style = if *fresh.style == *kept.style { kept.style.clone() } else { self.styles.intern(&fresh.style) };
             fresh.children = std::mem::take(&mut self.nodes[p].children);
             self.nodes[p] = fresh;
         }

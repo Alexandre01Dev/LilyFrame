@@ -2032,7 +2032,7 @@ impl Scripts {
 
     /// The DOM's changes compiled into the page's tree and shown (`LiveStates::restructure`, `View::rebase`); false when
     /// that cannot be done (the page is then compiled again: the view may be half changed).
-    fn restructure(&mut self, view: &mut View, changes: &lilyframe_compiler::compiler::DomChanges, list: &Json) -> bool {
+    fn restructure(&mut self, view: &mut View, changes: &lilyframe_compiler::compiler::DomChanges, list: &str) -> bool {
         // (Taken even when the page has no states: those it may have later copy its DOM whole.)
         let Some(touched) = self.live.as_mut().map(crate::live::LiveSite::take_touched) else { return false };
         let Some(live) = self.live.as_ref() else { return false };
@@ -2337,11 +2337,11 @@ impl Scripts {
     }
 
     fn apply_records(&mut self, view: &mut View, records: &str) {
-        let Some(list) = json::parse(records) else { return };
         let before = self.needs_compile;
         let mut compile = false;
         let mut props = false;
-        for m in list.array() {
+        for m in json::array_items(records) {
+            let m = &m;
             if let Some(live) = self.live.as_mut() {
                 compile |= live.apply(m);
                 // A field's value, a checkbox's checkedness: what the page shows of them changes.
@@ -2409,14 +2409,14 @@ impl Scripts {
             let media = crate::app_window::viewport_media(view.bounds.w as f64, view.bounds.h as f64, lilyframe_compiler::site::platform_dark());
             app.theme_color = crate::app_window::theme_color_of(live.dom(), media);
         }
-        if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, &list) {
+        if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, records) {
             self.reclaim(view);
             return;
         }
         // A page compiled in the process is compiled again, with what changed (a text changed in place needs nothing).
         if (self.needs_compile > before || props) && compile {
             if crate::trace::enabled() {
-                eprintln!("trace: batch {}", batch_kinds(&list));
+                eprintln!("trace: batch {}", batch_kinds(records));
             }
             self.recompile(view);
             self.reclaim(view);
@@ -2455,12 +2455,12 @@ fn window_state(view: &View, width: f32) -> Option<String> {
 }
 
 /// A batch's kinds of change and how many of each (a class and an inline style apart from other attributes).
-fn batch_kinds(list: &Json) -> String {
-    let mut kinds: HashMap<&str, u32> = HashMap::new();
-    for m in list.array() {
+fn batch_kinds(records: &str) -> String {
+    let mut kinds: HashMap<String, u32> = HashMap::new();
+    for m in json::array_items(records) {
         let o = m.get("o").and_then(Json::str).unwrap_or("?");
         let key = if o == "attr" { m.get("n").and_then(Json::str).map(|n| if n == "class" || n == "style" { n } else { "attr" }).unwrap_or("attr") } else { o };
-        *kinds.entry(key).or_default() += 1;
+        *kinds.entry(key.to_string()).or_default() += 1;
     }
     let mut kinds: Vec<_> = kinds.into_iter().collect();
     kinds.sort();

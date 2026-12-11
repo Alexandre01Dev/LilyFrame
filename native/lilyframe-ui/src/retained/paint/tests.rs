@@ -19836,3 +19836,53 @@ fn a_leaf_of_white_space_alone_at_a_line_s_start_has_its_run() {
     // A space is 4 wide, a letter 8.
     assert_eq!(lines, [(ids[1], 0.0, 16.0), (ids[2], 16.0, 16.0)]);
 }
+
+/// A paint window (`UiDocument::set_paint_window`): the rows of a long column painted are those in the band; a row
+/// whose child reaches into it is painted though its own box is out; a positioned box is painted wherever it is; no
+/// window paints them all.
+#[test]
+fn a_paint_window_paints_the_rows_in_its_band() {
+    let mut document = UiDocument::new().unwrap();
+    let fixed_static = |mut style: Style| {
+        style.layout.position = crate::flex::Position::Static;
+        style
+    };
+    let mut page = fixed_static(sized(100.0, 2000.0));
+    page.layout.direction = FlexDirection::Column;
+    let mut operations = vec![insert(None, page)];
+    for _ in 0..100 {
+        let mut row = fixed_static(sized(100.0, 20.0));
+        row.rgba = 0xff00_00ff;
+        operations.push(insert(Some(0), row));
+    }
+    // Row 2 (40 to 60) holds a box pushed down to 500 to 520 (a negative margin would do the same upwards).
+    let mut far = fixed_static(sized(10.0, 20.0));
+    far.layout.margin = EdgeLengths { top: Length::Points(460.0), ..EdgeLengths::ZERO };
+    far.rgba = 0x00ff_00ff;
+    operations.push(insert(Some(3), far));
+    // A positioned box at the end of the column, painted with the positioned boxes, never culled.
+    let mut positioned = sized(10.0, 10.0);
+    positioned.layout.position = crate::flex::Position::Relative;
+    positioned.rgba = 0x0000_ffff;
+    operations.push(insert(Some(0), positioned));
+    let ids = apply(&mut document, &operations, "");
+    let fills = |document: &UiDocument| -> Vec<NodeId> {
+        document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                PaintCommand::Fill { node, .. } => Some(*node),
+                _ => None,
+            })
+            .collect()
+    };
+    let all = fills(&document);
+    assert_eq!(all.len(), 102);
+    document.set_paint_window(Some((490.0, 530.0)));
+    let band = fills(&document);
+    // Rows 24 to 26 (480 to 540), row 2 for its far child, the far child, the positioned box.
+    assert_eq!(band, vec![ids[3], ids[101], ids[25], ids[26], ids[27], ids[102]]);
+    document.set_paint_window(None);
+    assert_eq!(fills(&document), all);
+}

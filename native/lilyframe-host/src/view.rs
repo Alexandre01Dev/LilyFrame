@@ -3030,6 +3030,30 @@ impl View {
         let _ = self.doc.refresh_scene();
     }
 
+    /// The band of the page the core paints: the window's, two windows above it and two below (a long page's rows
+    /// off screen are neither painted nor walked at each frame), moved when the page is scrolled within half a window
+    /// of its edge, the list then read again. FROGLIGHT_PAINT_WINDOW=0 paints the whole page.
+    fn follow_paint_window(&mut self) {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ENABLED.get_or_init(|| std::env::var("FROGLIGHT_PAINT_WINDOW").map_or(true, |v| v != "0")) {
+            return;
+        }
+        // A selection, its drag, a field being edited: their lines are the whole page's (`measure_lines`).
+        if !self.selection.is_empty() || self.selecting || self.editing.is_some() || self.field_selecting {
+            self.doc.set_paint_window(None);
+            return;
+        }
+        let h = (self.bounds.h as f64).max(1.0);
+        let y = self.scroll_y as f64;
+        if let Some((top, bottom)) = self.doc.paint_window()
+            && top <= y - h * 0.5
+            && bottom >= y + h * 1.5
+        {
+            return;
+        }
+        self.doc.set_paint_window(Some((y - 2.0 * h, y + 3.0 * h)));
+    }
+
     /// The text's lines (`selection.lines`) as the page is drawn now, its display list read again if it changed: for a
     /// script's text ranges.
     pub fn measure_current_lines(&mut self) {
@@ -3218,6 +3242,7 @@ impl View {
         self.place_sticky();
         self.select_step();
 
+        self.follow_paint_window();
         self.doc.refresh_paint()?;
         // The text's lines, read from the display list only while something uses them: a selection, a field being edited,
         // a drag (input reads them on its own when it needs them): a page laid out again need not measure every line.
@@ -4962,6 +4987,12 @@ impl View {
     /// A text line: each glyph the core placed, the host's rasterized glyph on the pixel grid at its pen.
     /// The text's lines, read from the display list as drawn now (nothing to do when they already are).
     pub(crate) fn measure_lines(&mut self) {
+        // The text's lines are the whole page's, not those of the band painted around the window (a selection made
+        // across more than it, a caret moved line by line past it): the whole page is painted while they are used.
+        if self.doc.paint_window().is_some() {
+            self.doc.set_paint_window(None);
+            let _ = self.doc.refresh_paint();
+        }
         let origin = (self.bounds.x, self.bounds.y);
         let shifts: Vec<f32> = (0..self.page.nodes.len()).map(|n| self.shift(Some(n))).collect();
         self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
