@@ -52,6 +52,12 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
   answered from its folder (a file's type by its extension, 404 when it is not there, never above the folder), after
   the app's own `WebResourceRequested` handlers, which may still answer it first. The access kind is not applied:
   FrogLight's pages reach only what this process answers.
+- **The web** (`net.rs`): an address no filter of the app and no virtual host answers is fetched over WinHTTP (the
+  system's proxy settings and certificates, HTTP/2, one session whose connections are reused), on a thread of its own:
+  pages (the page of a redirect is the address it ended at), their files and their `fetch`es. The jar's cookies go on
+  the request and its `Set-Cookie` come back to the jar (WinHTTP's own cookies are off). `examples/minimal` with
+  `MINIMAL_URL=https://example.com/` opens it. UNBOUND_WEBVIEW2_NO_WEB=1 turns the web off. Not done: the cache, the
+  intermediate answers of a redirect (their cookies), a request's body streamed.
 - **Cookies** (`cookies.rs`): one jar for the process, filled by the app's answers' `Set-Cookie`, the pages'
   `document.cookie` and `ICoreWebView2CookieManager` (`CookieManager`, `GetCookies`, `AddOrUpdateCookie`, the deletes),
   and put on the requests the app's handlers see (`Cookie`). RFC 6265's domain, path, Secure, HttpOnly, Max-Age and
@@ -60,8 +66,6 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
 
 ## Not yet
 
-- **The web**: an address no filter of the app takes is not opened (`NavigationCompleted` with `IsSuccess` false); the
-  runtime has no network of its own. A Tauri app's pages are all the app's.
 - The later interfaces (`ICoreWebView2_2`…`_27`, `Environment2`…, `Settings2`…, `Profile`): an app that needs one gets
   `E_NOINTERFACE`. wry asks for most of them with a fallback; `ICoreWebView2_2` to `_4` are implemented (Tauri asks for `_4`
   when it builds a web view).
@@ -90,3 +94,9 @@ its compiled form between runs the way Edge keeps its own caches.
 Making FrogLight's window a child of the app's joins the two processes' input queues; with them joined, each IPC
 answer waited about 300 ms in one trace. They are kept apart (`AttachThreadInput(.., false)`); one run each way did
 not show a clear difference, and `UNBOUND_WEBVIEW2_ATTACHED_INPUT=1` leaves them joined to compare.
+
+What the trace of those 300 ms more likely showed (found on 11 December): the thread that makes FrogLight's window a
+child of the app's held the window's lock while it called `SetParent` and `SetWindowLongPtr`, which wait for
+FrogLight's thread; that thread waited for an answer of the UI thread, which waited for the lock. Answers arrived
+late, or not before FrogLight's 30 s gave up (a page of the web whose script file was asked during it). The lock is
+no longer held over those calls.

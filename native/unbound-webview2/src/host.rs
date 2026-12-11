@@ -282,30 +282,43 @@ fn attach(win: Arc<Mutex<Window>>, pid: u32, generation: u32) {
                 return;
             }
             if let Some(frog) = find_window(pid) {
-                let mut w = win.lock().unwrap_or_else(|e| e.into_inner());
+                // (The window's lock is not held over these calls: each waits for FrogLight's thread to answer the
+                // messages it sends, and that thread may itself be waiting for an answer of the UI thread, which takes
+                // the lock: held, both waited until FrogLight's request gave up, 30 s.)
+                let (id, parent, r) = {
+                    let w = win.lock().unwrap_or_else(|e| e.into_inner());
+                    (w.id, w.parent, w.bounds)
+                };
                 unsafe {
                     let style = GetWindowLongPtrW(frog, GWL_STYLE);
                     let off = (WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0 as isize;
                     SetWindowLongPtrW(frog, GWL_STYLE, (style & !off) | (WS_CHILD | WS_CLIPSIBLINGS).0 as isize);
                     let ex = GetWindowLongPtrW(frog, GWL_EXSTYLE);
                     SetWindowLongPtrW(frog, GWL_EXSTYLE, ex & !((WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME).0 as isize));
-                    let _ = SetParent(frog, Some(HWND(w.parent as *mut _)));
+                    let _ = SetParent(frog, Some(HWND(parent as *mut _)));
                     // (A child window of another process joins its input queue to the parent's thread: each message
                     // one of them waits on stalls the other, ~300 ms an IPC answer was measured. The queues are kept
                     // apart: UNBOUND_WEBVIEW2_ATTACHED_INPUT=1 leaves them joined, to compare.)
                     if std::env::var_os("UNBOUND_WEBVIEW2_ATTACHED_INPUT").is_none() {
                         let frog_thread = GetWindowThreadProcessId(frog, None);
-                        let app_thread = GetWindowThreadProcessId(HWND(w.parent as *mut _), None);
+                        let app_thread = GetWindowThreadProcessId(HWND(parent as *mut _), None);
                         if frog_thread != 0 && app_thread != 0 {
                             let detached = AttachThreadInput(frog_thread, app_thread, false).as_bool();
-                            crate::com::trace(|| format!("web view {}: input queues apart: {detached}", w.id));
+                            crate::com::trace(|| format!("web view {id}: input queues apart: {detached}"));
                         }
                     }
-                    let r = w.bounds;
                     let _ = SetWindowPos(frog, None, r.left, r.top, (r.right - r.left).max(0), (r.bottom - r.top).max(0), SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
                 }
+                let mut w = win.lock().unwrap_or_else(|e| e.into_inner());
+                if w.closed || w.generation != generation {
+                    return;
+                }
                 w.frog = frog.0 as isize;
-                crate::com::trace(|| format!("web view {}: FrogLight's window {:?} set in {:#x}", w.id, frog.0, w.parent));
+                crate::com::trace(|| format!("web view {id}: FrogLight's window {:?} set in {parent:#x}", frog.0));
+                // (Bounds changed meanwhile: placed again.)
+                if w.bounds != r {
+                    w.place();
+                }
                 let visible = w.visible;
                 w.show(visible);
                 return;
