@@ -82,7 +82,7 @@ function lecteurDe(id) {
     const nouveau = "p" + prochainLecteur++ + "-" + maintenant.toString(36);
     // Une page qui arrive reçoit d'abord ce que la console et le réseau ont déjà montré (les 300 dernières lignes),
     // pas les changements d'état passés : l'ordre etat les redonne.
-    const deja = file.filter((x) => x.e.t === "log" || x.e.t === "requete" || x.e.t === "portees").slice(-300);
+    const deja = file.filter((x) => x.e.t === "log" || x.e.t === "requete" || x.e.t === "portees" || x.e.t === "design-alerte").slice(-300);
     const l = { n: numero, vu: maintenant, deja };
     lecteurs.set(nouveau, l);
     return [nouveau, l];
@@ -629,7 +629,38 @@ function repondreApp(req, res, debut) {
     }
 }
 
+// ---- Ce que l'app voit : la géométrie de ses éléments (sans retouches), mesurée par la sonde, et l'alerte quand le
+// fichier de design en sort un de la vue (à gauche, à droite ou au-dessus ; en dessous, la page défile). ----
+
+let geoApp = null;
+
+function verifierDesign() {
+    if (!geoApp) { return; }
+    const liste = [];
+    let fichiers = [];
+    try { fichiers = fs.readdirSync(path.join(PROJET, "design")).filter((n) => n.endsWith(".design.json")); } catch { fichiers = []; }
+    for (const n of fichiers) {
+        let doc;
+        try { doc = JSON.parse(fs.readFileSync(path.join(PROJET, "design", n), "utf8")); } catch { continue; }
+        for (const c of Array.isArray(doc.calques) ? doc.calques : []) {
+            const b = geoApp.boites[c.id];
+            if (!b) { continue; }
+            const x = b[0] + (Number(c.x) || 0), y = b[1] + (Number(c.y) || 0);
+            const l = Number(c.largeur) > 0 ? Number(c.largeur) : b[2], h = Number(c.hauteur) > 0 ? Number(c.hauteur) : b[3];
+            const hors = x + l <= 0 || x >= geoApp.vw || y + h <= 0;
+            const coupe = !hors && (x < -0.5 || x + l > geoApp.vw + 0.5 || y < -0.5);
+            if (hors || coupe) { liste.push({ id: c.id, quoi: hors ? "hors" : "coupe", vw: geoApp.vw }); }
+        }
+    }
+    dire({ t: "design-alerte", liste, vw: geoApp.vw });
+}
+
 function recuSonde(e) {
+    if (e.t === "geo" && e.boites) {
+        geoApp = e;
+        verifierDesign();
+        return;
+    }
     if (e.t === "log") {
         const sorte = e.sorte === "error" ? "e" : e.sorte === "warn" ? "w" : e.sorte === "result" ? "r" : "";
         journal(e.texte, sorte, e.source || "");
@@ -1000,8 +1031,12 @@ async function ordre(o) {
                 dire({ t: "ecrit", file: o.file, erreur: `${o.file} : pas dans ${path.basename(PROJET)}` });
             } else {
                 fs.writeFileSync(f, o.texte, "utf8");
-                journal(`Enregistré : ${o.file}`, "", "");
                 dire({ t: "ecrit", file: o.file, erreur: "" });
+                if (o.file.endsWith(".design.json")) {
+                    verifierDesign();
+                } else {
+                    journal(`Enregistré : ${o.file}`, "", "");
+                }
             }
             break;
         }
@@ -1239,6 +1274,17 @@ const SONDE = `(() => {
     scrollTo(e.x, e.y);
     P({ t: "garde", champs: e.champs.length, y: e.y });
   };
+  const CIBLES = ${JSON.stringify(CIBLES_DESIGN)};
+  const geo = () => {
+    const b = {};
+    for (const [id, sel] of Object.entries(CIBLES)) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      const r = el.getBoundingClientRect(), m = new DOMMatrix(getComputedStyle(el).transform);
+      b[id] = [r.left + scrollX - m.e, r.top + scrollY - m.f, r.width, r.height];
+    }
+    P({ t: "geo", vw: innerWidth, vh: innerHeight, boites: b });
+  };
   const cmd = async () => {
     try {
       const c = await (await fetch("/__lily/cmd")).json();
@@ -1250,10 +1296,11 @@ const SONDE = `(() => {
           if (fl) { fl.message("froglet.eval", x.payload); }
         }
         if (x.op === "reload") { garder(); location.reload(); return; }
+        if (x.op === "geo") { geo(); }
       }
     } catch (e) {}
     setTimeout(cmd, 300);
   };
   cmd();
-  addEventListener("load", () => { setTimeout(rendre, 50); P({ t: "page", url: location.pathname, titre: document.title }); });
+  addEventListener("load", () => { setTimeout(rendre, 50); setTimeout(geo, 400); P({ t: "page", url: location.pathname, titre: document.title }); });
 })();`;

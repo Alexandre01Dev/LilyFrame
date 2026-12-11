@@ -2333,6 +2333,24 @@ export fun text(key: String): String {
     if (key == "design.redone") {
         return designRedone();
     }
+    if (key == "design.outOfApp") {
+        return designOutOfApp();
+    }
+    if (key == "design.clippedInApp") {
+        return designClippedInApp();
+    }
+    if (key == "design.outOfFrame") {
+        return designOutOfFrame();
+    }
+    if (key == "design.appWidth") {
+        return designAppWidth();
+    }
+    if (key == "design.outShort") {
+        return designOutShort();
+    }
+    if (key == "design.outMany") {
+        return designOutMany();
+    }
     if (key == "design.geoW") {
         return designGeoW();
     }
@@ -9618,6 +9636,60 @@ export fun designRedone(): String {
         return "Redone";
     }
     return "Rétabli";
+}
+
+/// design.outOfApp
+export fun designOutOfApp(): String {
+    String current = locale();
+    if (current == "en") {
+        return "leaves the app's view";
+    }
+    return "sort de la vue de l'app";
+}
+
+/// design.clippedInApp
+export fun designClippedInApp(): String {
+    String current = locale();
+    if (current == "en") {
+        return "overflows the app's view";
+    }
+    return "dépasse de la vue de l'app";
+}
+
+/// design.outOfFrame
+export fun designOutOfFrame(): String {
+    String current = locale();
+    if (current == "en") {
+        return "leaves its frame";
+    }
+    return "sort de son cadre";
+}
+
+/// design.appWidth
+export fun designAppWidth(): String {
+    String current = locale();
+    if (current == "en") {
+        return "App view measured:";
+    }
+    return "Vue de l'app mesurée :";
+}
+
+/// design.outShort
+export fun designOutShort(): String {
+    String current = locale();
+    if (current == "en") {
+        return "out of the app's view";
+    }
+    return "hors de la vue de l'app";
+}
+
+/// design.outMany
+export fun designOutMany(): String {
+    String current = locale();
+    if (current == "en") {
+        return "elements out of the app's view";
+    }
+    return "éléments hors de la vue de l'app";
 }
 
 /// design.geoW

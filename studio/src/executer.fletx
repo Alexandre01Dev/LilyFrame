@@ -26,6 +26,9 @@ record ErreurBuild { code: String, message: String, file: String, line: Int }
 store {
     /// Le dernier rechargement à chaud : "" (aucun), "encours", "conserve", "reinitialise", "erreur", "echec",
     /// "indisponible" ; sa raison, où (fichier:ligne pour une erreur de compilation) et sa durée.
+    /// Les éléments que le fichier de design sort de la vue de l'app : "id:hors" ou "id:coupe", et sa largeur mesurée.
+    alertesApp: List<String> = []
+    largeurApp: Int = 0
     recharge: String = ""
     rechargeRaison: String = ""
     rechargeOu: String = ""
@@ -361,6 +364,17 @@ fun recevoir(contenu: String) {
                 }
             }
         }
+    } else if (quoi == "design-alerte") {
+        List<String> v = [];
+        Json? l = e.get("liste");
+        if (l != null) {
+            Json liste = l;
+            for (a in liste.items()) {
+                v.add(texte(a, "id") + ":" + texte(a, "quoi"));
+            }
+        }
+        setAlertesApp(v);
+        setLargeurApp(entier(e, "vw"));
     } else if (quoi == "rechargement") {
         setRecharge(texte(e, "etat"));
         setRechargeRaison(texte(e, "raison"));
@@ -1488,4 +1502,13 @@ export fun badgeRechargement(court: Bool): Node {
         <span class={x.hotText}>{if (court) texteCourt() else texteRechargement()}</span>
         {if (suite == "" || court) <span></span> else <span class={x.hotMore}>{suite}</span>}
     </span>;
+}
+
+/// Pour le Design : les éléments que les retouches sortent de la vue de l'app ("id:hors" ou "id:coupe").
+export fun alertesDeLApp(): List<String> {
+    return alertesApp();
+}
+
+export fun largeurDeLApp(): Int {
+    return largeurApp();
 }

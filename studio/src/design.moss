@@ -2039,6 +2039,11 @@ style zone {
     variant locked {
         cursor: not-allowed
     }
+    // Ses retouches le sortent de la vue de l'app (ou de son cadre) : contour ambre en tirets.
+    variant warn {
+        outline: 2px dashed #f59e0b
+        outline-offset: 2px
+    }
 }
 
 style handles {
@@ -2434,4 +2439,31 @@ style spin {
     border: 2px solid rgba(255, 255, 255, 0.35)
     border-top: 2px solid #ffffff
     animation: dSpin 800ms linear infinite
+}
+
+// La puce de l'alerte, sur l'étiquette du cadre : ambre, elle choisit les éléments concernés.
+style outChip {
+    display: flex
+    align: center
+    gap: 5px
+    margin-left: 6px
+    padding: 2px 8px
+    radius: 999px
+    border: 1px solid rgba(245, 158, 11, 0.6)
+    background: rgba(245, 158, 11, 0.14)
+    color: #fbbf24
+    font-size: 12px
+    font-weight: 600
+    white-space: nowrap
+    cursor: pointer
+    animation: dChip 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+    :hover {
+        background: rgba(245, 158, 11, 0.24)
+    }
+}
+
+style frameAfter {
+    display: flex
+    align: center
 }
