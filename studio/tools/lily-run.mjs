@@ -743,8 +743,21 @@ function moteurFrog() {
     return fs.existsSync(d) ? d : "";
 }
 
+/// Le pont JS de FrogLight (lilyframe_jsbridge.dll) : --jsbridge, sinon FROG_JSBRIDGE, sinon à côté de froglight.exe.
+/// "" quand il n'est nulle part : les tests de bout en bout refusent alors de tourner, plutôt qu'un repli muet.
+function pontJs() {
+    const a = arg("--jsbridge", process.env.FROG_JSBRIDGE || "");
+    if (a && fs.existsSync(a)) { return a; }
+    const exe = froglight();
+    if (exe) {
+        const d = path.join(path.dirname(exe), "lilyframe_jsbridge.dll");
+        if (fs.existsSync(d)) { return d; }
+    }
+    return "";
+}
+
 const essais = creerTests({
-    PROJET, FROG, dire, journal, lancer, tuer, froglight, moteurFrog,
+    PROJET, FROG, dire, journal, lancer, tuer, froglight, moteurFrog, pontJs,
     dossierTravail: () => path.join(os.tmpdir(), "lily-run", path.basename(PROJET) + "-tests"),
 });
 
