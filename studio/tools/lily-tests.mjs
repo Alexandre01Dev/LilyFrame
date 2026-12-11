@@ -311,6 +311,7 @@ export function creerTests(ctx) {
         const a = lireBmp(reference), b = lireBmp(actuel);
         const l = Math.min(a.l, b.l), h = Math.min(a.h, b.h);
         const px = Buffer.alloc(l * h * 3);
+        const changes = [];
         let n = 0;
         for (let y = 0; y < h; y++) {
             for (let x = 0; x < l; x++) {
@@ -318,10 +319,19 @@ export function creerTests(ctx) {
                 const diff = Math.abs(a.px[ia] - b.px[ib]) + Math.abs(a.px[ia + 1] - b.px[ib + 1]) + Math.abs(a.px[ia + 2] - b.px[ib + 2]);
                 if (diff > 24) {
                     n++;
+                    changes.push(x, y);
+                }
+                const g = Math.round((a.px[ia] + a.px[ia + 1] + a.px[ia + 2]) / 3 * 0.35 + 150);
+                px[d] = g; px[d + 1] = g; px[d + 2] = g;
+            }
+        }
+        // Chaque pixel changé est entouré d'un carré rouge de 9 px : un seul pixel reste visible en vignette.
+        for (let k = 0; k < changes.length; k += 2) {
+            const cx = changes[k], cy = changes[k + 1];
+            for (let y = Math.max(0, cy - 4); y <= Math.min(h - 1, cy + 4); y++) {
+                for (let x = Math.max(0, cx - 4); x <= Math.min(l - 1, cx + 4); x++) {
+                    const d = (y * l + x) * 3;
                     px[d] = 255; px[d + 1] = 30; px[d + 2] = 60;
-                } else {
-                    const g = Math.round((a.px[ia] + a.px[ia + 1] + a.px[ia + 2]) / 3 * 0.35 + 150);
-                    px[d] = g; px[d + 1] = g; px[d + 2] = g;
                 }
             }
         }
@@ -368,9 +378,9 @@ export function creerTests(ctx) {
                         return;
                     }
                     r.captures = [
+                        { nom: `Différence : ${d.n} pixels`, url: servir(sortieDiff) },
                         { nom: "Référence", url: servir(reference) },
                         { nom: "Obtenu", url: servir(actuel) },
-                        { nom: `Différence : ${d.n} pixels`, url: servir(sortieDiff) },
                         ...r.captures,
                     ];
                     r.diff = servir(sortieDiff);

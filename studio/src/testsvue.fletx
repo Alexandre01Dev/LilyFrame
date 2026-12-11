@@ -1,0 +1,835 @@
+/// L'écran Tests : les tests du projet lancés pour de vrai par le lanceur (tools/lily-tests.mjs) et lus ici.
+/// « Tout tester » fait tourner `frog test` (unitaires, fonctionnels, intégration, perfs) puis
+/// `froglight --test --test-reporter jsonl` (de bout en bout, visuels) ; chaque résultat arrive un par un, avec sa
+/// plateforme, ses étapes, ses captures, son code et son journal. Rien n'est écrit en dur : sans lanceur, l'écran le
+/// dit et n'affiche aucun résultat.
+///
+/// FrogLight est la plateforme Desktop. Web, iOS et Android ne sont pas lancés par l'écran Tests aujourd'hui : leurs
+/// pastilles disent « non lancé ». Expliquer et Corriger passeraient par Kassina (`proposal-ready`), qui n'est pas
+/// encore branché dans le Studio : leurs boutons le disent et n'écrivent rien.
+include std.dom;
+include std.ui;
+include std.json as json;
+include "testsvue.moss" as v;
+include gen.strings as t;
+import icones.{trait};
+import executer.{quandTests, envoyerLanceur, lanceurConnecte, lireProjet, ouvrirDansCode, reglerExecuter};
+
+record Etape { ligne: Int, texte: String, etat: String }
+record Capture { nom: String, url: String }
+record Resultat {
+    id: String,
+    famille: String,
+    fichier: String,
+    nom: String,
+    etat: String,
+    ms: Int,
+    desktop: String,
+    source: String,
+    message: String,
+    ligne: Int,
+    lieu: String,
+    journal: List<String>,
+    etapes: List<Etape>,
+    captures: List<Capture>,
+    diff: String,
+    pixels: Int
+}
+
+store {
+    resultats: List<Resultat> = []
+    enCours: Bool = false
+    lance: Bool = false
+    auto: Bool = false
+    plat: String = "toutes"
+    famille: String = ""
+    seulEchecs: Bool = false
+    cherche: String = ""
+    choisi: String = ""
+    onglet: String = "etapes"
+    rapportDesktop: Int = 0
+    dureeMs: Int = 0
+    erreur: String = ""
+    codeFichier: String = ""
+    codeTexte: String = ""
+    kassina: String = ""
+    // L'enregistreur.
+    enr: Bool = false
+    enrApp: String = ""
+    enrLignes: List<String> = []
+    enrNom: String = "commandes"
+    enrQuoi: String = ""
+    enrSauve: String = ""
+}
+
+/// Le lanceur sert l'app et les captures sur le même port que ses messages.
+const LANCEUR = "http://127.0.0.1:8770";
+
+fun familleIds(): List<String> {
+    return ["unitaires", "fonctionnels", "integration", "e2e", "visuels", "performance"];
+}
+
+fun tx(cle: String): String {
+    return t.text("tests." + cle);
+}
+
+fun rien(): Node {
+    return <span></span>;
+}
+
+fun tiret(): Node {
+    return <span>–</span>;
+}
+
+fun icone(nom: String): Node {
+    return trait(nom, className(v.ic));
+}
+
+// ---- Les événements du lanceur. ----
+
+fun texte(o: Json, nom: String): String {
+    Json? x = o.get(nom);
+    if (x == null) {
+        return "";
+    }
+    Json j = x;
+    return j.text;
+}
+
+fun entier(o: Json, nom: String): Int {
+    Json? x = o.get(nom);
+    if (x == null) {
+        return 0;
+    }
+    Json j = x;
+    return j.int;
+}
+
+fun vrai(o: Json, nom: String): Bool {
+    Json? x = o.get(nom);
+    if (x == null) {
+        return false;
+    }
+    Json j = x;
+    return j.bool;
+}
+
+fun liste(o: Json, nom: String): List<Json> {
+    Json? x = o.get(nom);
+    if (x == null) {
+        List<Json> vide = [];
+        return vide;
+    }
+    Json j = x;
+    return j.items();
+}
+
+fun objet(o: Json, nom: String): Json {
+    Json? x = o.get(nom);
+    if (x == null) {
+        return o;
+    }
+    Json j = x;
+    return j;
+}
+
+fun lireResultat(r: Json): Resultat {
+    List<String> j = [];
+    for (l in liste(r, "journal")) {
+        j.add(l.text);
+    }
+    List<Etape> e = [];
+    for (s in liste(r, "etapes")) {
+        e.add(Etape(ligne: entier(s, "ligne"), texte: texte(s, "texte"), etat: texte(s, "etat")));
+    }
+    List<Capture> c = [];
+    for (k in liste(r, "captures")) {
+        c.add(Capture(nom: texte(k, "nom"), url: texte(k, "url")));
+    }
+    return Resultat(id: texte(r, "id"), famille: texte(r, "famille"), fichier: texte(r, "fichier"), nom: texte(r, "nom"),
+        etat: texte(r, "etat"), ms: entier(r, "ms"), desktop: texte(objet(r, "plat"), "desktop"), source: texte(r, "source"),
+        message: texte(r, "message"), ligne: entier(r, "ligne"), lieu: texte(r, "lieu"), journal: j, etapes: e, captures: c,
+        diff: texte(r, "diff"), pixels: entier(r, "pixels"));
+}
+
+/// Un résultat remplace celui du même test (un test relancé), sinon s'ajoute.
+fun poser(r: Resultat) {
+    List<Resultat> out = [];
+    Bool vu = false;
+    for (x in resultats()) {
+        if (x.id == r.id) {
+            out.add(r);
+            vu = true;
+        } else {
+            out.add(x);
+        }
+    }
+    if (!vu) {
+        out.add(r);
+    }
+    setResultats(out);
+    if (choisi() == "" && r.etat == "echec") {
+        choisir(r.id);
+    }
+}
+
+fun recevoir(contenu: String) {
+    Json? lu = json.tryParse(contenu);
+    if (lu == null) {
+        return;
+    }
+    Json e = lu;
+    String quoi = texte(e, "t");
+    if (quoi == "t-debut") {
+        setEnCours(true);
+        setLance(true);
+        setErreur("");
+        setRapportDesktop(0);
+        if (texte(e, "pourquoi") != "sauvegarde") {
+            List<Resultat> vide = [];
+            setResultats(vide);
+            setChoisi("");
+        }
+    } else if (quoi == "t-resultat") {
+        poser(lireResultat(objet(e, "r")));
+    } else if (quoi == "t-rapport") {
+        setRapportDesktop(rapportDesktop() + entier(e, "total"));
+    } else if (quoi == "t-fin") {
+        setEnCours(false);
+        setDureeMs(entier(e, "ms"));
+        if (choisi() == "" && resultats().length > 0) {
+            choisir(premierEchecOuPremier());
+        }
+    } else if (quoi == "t-fin-un") {
+        setEnCours(false);
+    } else if (quoi == "t-erreur") {
+        setErreur(texte(e, "message"));
+    } else if (quoi == "t-auto") {
+        setAuto(vrai(e, "on"));
+    } else if (quoi == "t-enr") {
+        setEnrApp(texte(e, "app"));
+    } else if (quoi == "t-geste") {
+        if (enr()) {
+            List<String> l = [];
+            for (x in enrLignes()) {
+                l.add(x);
+            }
+            l.add(texte(e, "ligne"));
+            setEnrLignes(l);
+            if (texte(e, "quoi") != "verif") {
+                setEnrQuoi(texte(e, "quoi"));
+            }
+        }
+    } else if (quoi == "t-sauve") {
+        String f = texte(e, "fichier");
+        setEnrSauve(f);
+        setEnr(false);
+        envoyerLanceur("{\"op\":\"t-enr\",\"on\":false}");
+        setEnCours(true);
+        envoyerLanceur("{\"op\":\"t-un\",\"fichier\":" + json.quote(f) + ",\"nom\":\"\"}");
+    }
+}
+
+var branche: Bool = false;
+
+export fun entrerTests() {
+    if (!branche) {
+        branche = true;
+        reglerExecuter("");
+        quandTests(fun(c: String) { recevoir(c); });
+    }
+}
+
+// ---- Les ordres. ----
+
+fun toutTester() {
+    if (!lanceurConnecte() || enCours()) {
+        return;
+    }
+    setEnCours(true);
+    envoyerLanceur("{\"op\":\"t-tout\"}");
+}
+
+fun relancer(r: Resultat) {
+    if (!lanceurConnecte() || enCours()) {
+        return;
+    }
+    setEnCours(true);
+    envoyerLanceur("{\"op\":\"t-un\",\"fichier\":" + json.quote(r.fichier) + ",\"nom\":" + json.quote(if (r.source == "frog test") "" else r.nom) + "}");
+}
+
+fun basculerAuto() {
+    if (!lanceurConnecte()) {
+        return;
+    }
+    envoyerLanceur("{\"op\":\"t-auto\",\"on\":" + (if (auto()) "false" else "true") + "}");
+}
+
+fun choisir(id: String) {
+    setChoisi(id);
+    setKassina("");
+    if (onglet() == "code") {
+        chargerCode();
+    }
+}
+
+fun choisirOnglet(o: String) {
+    setOnglet(o);
+    if (o == "code") {
+        chargerCode();
+    }
+}
+
+fun chargerCode() {
+    Resultat? r = courant();
+    if (r == null) {
+        return;
+    }
+    Resultat c = r;
+    String f = c.fichier;
+    if (f == codeFichier()) {
+        return;
+    }
+    setCodeFichier(f);
+    setCodeTexte("");
+    lireProjet(f, fun(texteLu: String, err: String) { setCodeTexte(if (err != "") err else texteLu); });
+}
+
+fun premierEchecOuPremier(): String {
+    for (r in resultats()) {
+        if (r.etat == "echec") {
+            return r.id;
+        }
+    }
+    return if (resultats().length > 0) resultats()[0].id else "";
+}
+
+fun courant(): Resultat? {
+    for (r in resultats()) {
+        if (r.id == choisi()) {
+            return r;
+        }
+    }
+    return null;
+}
+
+// ---- Les comptes. ----
+
+fun reussis(): Int {
+    Int n = 0;
+    for (r in resultats()) {
+        if (r.etat == "ok") {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+fun echecs(): Int {
+    Int n = 0;
+    for (r in resultats()) {
+        if (r.etat == "echec") {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+fun surPlateforme(r: Resultat, p: String): Bool {
+    if (p == "toutes") {
+        return true;
+    }
+    if (p == "desktop") {
+        return r.desktop != "";
+    }
+    return false;
+}
+
+fun compteDesktop(): Int {
+    Int n = 0;
+    for (r in resultats()) {
+        if (r.desktop != "") {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+fun garde(r: Resultat): Bool {
+    if (seulEchecs() && r.etat != "echec") {
+        return false;
+    }
+    if (famille() != "" && r.famille != famille()) {
+        return false;
+    }
+    if (!surPlateforme(r, plat())) {
+        return false;
+    }
+    String c = cherche().trim().toLower();
+    if (c != "" && !r.nom.toLower().contains(c) && !r.fichier.toLower().contains(c)) {
+        return false;
+    }
+    return true;
+}
+
+fun duree(ms: Int): String {
+    if (ms < 1000) {
+        return str(ms) + " ms";
+    }
+    Int d = (ms % 1000) / 100;
+    return str(ms / 1000) + "," + str(d) + " s";
+}
+
+// ---- La barre du haut. ----
+
+fun barre(): Node {
+    Bool pret = lanceurConnecte() && !enCours();
+    return <div class={v.barre} id="tests-barre">
+        <button type="button" class={v.go(busy: enCours())} id="tout-tester" aria-disabled={if (pret) "false" else "true"}
+            onClick={fun(e: Event) { toutTester(); }}>
+            {icone("lecture")}{if (enCours()) tx("running") else tx("runAll")}
+        </button>
+        <span class={v.compte} id="compte-ok"><b class={v.ok}>{str(reussis())}</b>{" " + tx("passed")}</span>
+        <span class={v.compte} id="compte-echecs"><b class={v.ko}>{str(echecs())}</b>{" " + tx("failed")}</span>
+        {if (dureeMs() > 0 && !enCours()) <span class={v.compte}>{duree(dureeMs())}</span> else rien()}
+        <span class={v.grow}></span>
+        <button type="button" class={v.bascule(actif: auto())} id="auto" role="switch" aria-checked={if (auto()) "true" else "false"}
+            title={tx("autoHint")} onClick={fun(e: Event) { basculerAuto(); }}>
+            <span class={v.piste(actif: auto())}><span class={v.bouton(actif: auto())}></span></span>
+            {tx("onSave")}
+        </button>
+        <div class={v.seg} role="tablist" id="plateformes">
+            {segPlat("toutes", tx("all"))}{segPlat("web", "Web")}{segPlat("desktop", "Desktop")}{segPlat("ios", "iOS")}{segPlat("android", "Android")}
+        </div>
+        <button type="button" class={v.enreg} id="enregistrer" onClick={fun(e: Event) { commencerEnregistrement(); }}>
+            {icone("cible")}{tx("record")}
+        </button>
+    </div>;
+}
+
+fun segPlat(id: String, nom: String): Node {
+    return <button type="button" class={v.segb(sel: plat() == id)} id={"plat-" + id} role="tab"
+        aria-selected={if (plat() == id) "true" else "false"} onClick={fun(e: Event) { setPlat(id); }}>{nom}</button>;
+}
+
+// ---- Le bandeau des échecs. ----
+
+fun bandeau(): Node {
+    if (!lanceurConnecte()) {
+        return <div class={v.bandeau(info: true)} id="sans-lanceur">
+            <div class={v.bandeauTexte}>
+                <b>{tx("noRunner")}</b>
+                <span>{tx("noRunnerHint")}</span>
+            </div>
+        </div>;
+    }
+    if (erreur() != "") {
+        return <div class={v.bandeau} id="tests-erreur"><div class={v.bandeauTexte}><b>{tx("runError")}</b><span>{erreur()}</span></div></div>;
+    }
+    Int n = echecs();
+    if (n == 0) {
+        return rien();
+    }
+    List<String> noms = [];
+    for (r in resultats()) {
+        if (r.etat == "echec" && noms.length < 2) {
+            noms.add(r.nom);
+        }
+    }
+    String dit = noms[0] + (if (noms.length > 1) " · " + noms[1] else "") + (if (n > 2) " · …" else "");
+    return <div class={v.bandeau} id="bandeau-echecs">
+        <span class={v.flacon}>{icone("fiole")}</span>
+        <div class={v.bandeauTexte}>
+            <b>{str(n) + " " + (if (n > 1) tx("failingMany") else tx("failingOne"))}</b>
+            <span>{dit}</span>
+        </div>
+        <button type="button" class={v.lien} id="voir-premier" onClick={fun(e: Event) { setSeulEchecs(false); setFamille(""); choisir(premierEchecOuPremier()); }}>{tx("seeFirst")}</button>
+        {boutonKassina("corriger-tout", tx("fixKassina"), true)}
+    </div>;
+}
+
+/// Un bouton Kassina : non branché. Il le dit et n'écrit rien.
+fun boutonKassina(id: String, nom: String, fort: Bool): Node {
+    return <button type="button" class={v.kassina(fort: fort)} id={id} data-branche="non" title={tx("kassinaOff")}
+        onClick={fun(e: Event) { setKassina(id); }}>
+        {icone("baguette")}{nom}<span class={v.nonBranche}>{tx("notWired")}</span>
+    </button>;
+}
+
+// ---- Les familles. ----
+
+fun familles(): Node {
+    List<Node> out = [];
+    for (f in familleIds()) {
+        String fid = f;
+        Int total = 0;
+        Int ok = 0;
+        for (r in resultats()) {
+            if (r.famille == fid) {
+                total = total + 1;
+                if (r.etat == "ok") {
+                    ok = ok + 1;
+                }
+            }
+        }
+        Int ko = total - ok;
+        Int pc = if (total == 0) 0 else (ok * 100) / total;
+        Map<String, String> barreOk = {"width": str(pc) + "%"};
+        out.add(<button type="button" class={v.famille(sel: famille() == fid, vide: total == 0)} id={"famille-" + fid}
+            aria-pressed={if (famille() == fid) "true" else "false"}
+            onClick={fun(e: Event) { setFamille(if (famille() == fid) "" else fid); }}>
+            <span class={v.famTete}>
+                <b>{tx("fam." + fid)}</b>
+                <span class={v.famCompte(ko: ko > 0)}>{if (total == 0) tx("none") else if (ko > 0) str(ko) + " " + tx("failShort") + " · " + str(ok) + "/" + str(total) else str(ok) + "/" + str(total)}</span>
+            </span>
+            <span class={v.famDit}>{tx("fam." + fid + ".say")}</span>
+            <span class={v.jauge}><span class={v.jaugeOk(ko: ko > 0)} style={barreOk}></span></span>
+        </button>);
+    }
+    return <aside class={v.colonne(fam: true)} id="familles">
+        <h2 class={v.titreCol}>{tx("families")}</h2>
+        {out}
+        <div class={v.pied}>
+            <b>{tx("where")}</b>
+            <span>{tx("whereSay")}</span>
+        </div>
+    </aside>;
+}
+
+// ---- La liste, par fichier. ----
+
+fun pastille(lettre: String, etat: String, titre: String): Node {
+    return <span class={v.pastille(ok: etat == "ok", ko: etat == "echec", off: etat == "")} data-etat={if (etat == "") "nonlance" else etat}
+        title={titre}>{lettre}</span>;
+}
+
+fun pastilles(r: Resultat): Node {
+    if (r.desktop == "") {
+        return <span class={v.pastilles}><span class={v.vm} title={tx("vmHint")}>VM</span></span>;
+    }
+    return <span class={v.pastilles}>
+        {pastille("W", "", "Web · " + tx("notRun"))}
+        {pastille("D", r.desktop, "Desktop · FrogLight")}
+        {pastille("i", "", "iOS · " + tx("notRun"))}
+        {pastille("A", "", "Android · " + tx("notRun"))}
+    </span>;
+}
+
+fun ligneTest(r: Resultat, i: Int): Node {
+    String id = r.id;
+    return <button type="button" class={v.test(sel: choisi() == id, ko: r.etat == "echec")} id={"test-" + str(i)}
+        data-etat={r.etat} data-id={id} onClick={fun(e: Event) { choisir(id); }}>
+        <span class={v.etat(ok: r.etat == "ok", ko: r.etat == "echec")}>{if (r.etat == "ok") icone("coche") else icone("fermer")}</span>
+        <span class={v.nomTest}>{r.nom}</span>
+        {pastilles(r)}
+        <span class={v.ms}>{duree(r.ms)}</span>
+    </button>;
+}
+
+fun listeTests(): Node {
+    List<Node> out = [];
+    String fichier = "";
+    Int i = 0;
+    Int montres = 0;
+    for (r in resultats()) {
+        if (garde(r)) {
+            if (r.fichier != fichier) {
+                fichier = r.fichier;
+                Int n = 0;
+                for (x in resultats()) {
+                    if (x.fichier == fichier && garde(x)) {
+                        n = n + 1;
+                    }
+                }
+                out.add(<div class={v.fichier}>{icone("fichier")}<span class={v.chemin}>{fichier}</span><span class={v.grow}></span><span>{str(n) + " " + (if (n > 1) tx("tests") else tx("test"))}</span></div>);
+            }
+            out.add(ligneTest(r, i));
+            montres = montres + 1;
+        }
+        i = i + 1;
+    }
+    if (montres == 0) {
+        out.add(<p class={v.vide} id="liste-vide">{if (enCours()) tx("running") else if (resultats().length == 0) tx("empty") else tx("noMatch")}</p>);
+    }
+    return <section class={v.colonne} id="liste-tests">
+        <div class={v.filtres}>
+            <label class={v.cherche}>{icone("loupe")}
+                <input class={v.champ} id="chercher-test" placeholder={tx("search")} value={cherche()}
+                    onInput={fun(e: Event) { setCherche(valeur("chercher-test")); }}/>
+            </label>
+            <button type="button" class={v.filtre(actif: seulEchecs())} id="seulement-echecs" aria-pressed={if (seulEchecs()) "true" else "false"}
+                onClick={fun(e: Event) { setSeulEchecs(!seulEchecs()); }}>{icone("entonnoir")}{tx("onlyFailures")}</button>
+        </div>
+        {if (plat() == "web" || plat() == "ios" || plat() == "android") <p class={v.note} id="plat-non-lancee">{tx("platNotRun")}</p> else rien()}
+        {if (plat() == "desktop") <p class={v.note} id="rapport-desktop">{tx("desktopCount") + " " + str(compteDesktop()) + " · " + tx("jsonlCount") + " " + str(rapportDesktop())}</p> else rien()}
+        <div class={v.defile}>{out}</div>
+    </section>;
+}
+
+fun valeur(id: String): String {
+    Element? el = document.getElementById(id);
+    if (el == null) {
+        return "";
+    }
+    Element c = el;
+    return c.value;
+}
+
+// ---- Le détail. ----
+
+fun puce(nom: String, etat: String, ms: Int): Node {
+    return <span class={v.puce(ok: etat == "ok", ko: etat == "echec", off: etat == "")} data-etat={if (etat == "") "nonlance" else etat}>
+        {if (etat == "ok") icone("coche") else if (etat == "echec") icone("fermer") else rien()}
+        {nom + (if (etat == "") " · " + tx("notRun") else if (ms > 0 && etat == "ok") " · " + duree(ms) else "")}
+    </span>;
+}
+
+fun ongletBtn(id: String, nom: String): Node {
+    return <button type="button" class={v.onglet(sel: onglet() == id)} id={"onglet-" + id} role="tab"
+        aria-selected={if (onglet() == id) "true" else "false"} onClick={fun(e: Event) { choisirOnglet(id); }}>{nom}</button>;
+}
+
+/// « expect(…).toBeVisible() : obtenu no element » : ce qui était attendu, ce qui a été obtenu.
+fun attenduObtenu(message: String): Node {
+    Int i = message.indexOf(" : obtenu ");
+    if (i < 0) {
+        return <div class={v.explique}><b>{tx("error")}</b>{" " + message}</div>;
+    }
+    String a = message.substring(0, i);
+    String o = message.substring(i + 10, message.length - i - 10);
+    return <div class={v.explique} id="attendu-obtenu">
+        <span><b>{tx("expected")}</b>{" " + a}</span>
+        <span><b>{tx("got")}</b>{" " + o}</span>
+    </div>;
+}
+
+fun etapes(r: Resultat): Node {
+    List<Node> out = [];
+    if (r.source == "frog test") {
+        out.add(<div class={v.etape(ok: r.etat == "ok", ko: r.etat == "echec")}>
+            <span class={v.etat(ok: r.etat == "ok", ko: r.etat == "echec")}>{if (r.etat == "ok") icone("coche") else icone("fermer")}</span>
+            <code class={v.code}>{r.nom + "()"}</code>
+            <span class={v.ms}>{duree(r.ms)}</span>
+        </div>);
+        if (r.etat == "echec") {
+            out.add(<div class={v.explique} id="attendu-obtenu"><span><b>{tx("error")}</b>{" " + r.message}</span>
+                {if (r.lieu != "") <span><b>{tx("where2")}</b>{" " + r.lieu}</span> else rien()}</div>);
+        }
+        for (s in r.etapes) {
+            out.add(<div class={v.sortie}>{s.texte}</div>);
+        }
+        return <div class={v.etapes} id="etapes">{out}</div>;
+    }
+    for (s in r.etapes) {
+        Bool ko = s.etat == "echec";
+        out.add(<div class={v.etape(ok: s.etat == "ok", ko: ko, off: s.etat == "nonjoue")} data-etat={s.etat}>
+            <span class={v.etat(ok: s.etat == "ok", ko: ko)}>{if (s.etat == "ok") icone("coche") else if (ko) icone("fermer") else tiret()}</span>
+            <code class={v.code}>{s.texte}</code>
+            <span class={v.ms}>{if (s.etat == "nonjoue") tx("notPlayed") else ":" + str(s.ligne)}</span>
+        </div>);
+        if (ko) {
+            out.add(attenduObtenu(r.message));
+        }
+    }
+    if (r.etat == "echec" && r.etapes.length == 0) {
+        out.add(attenduObtenu(r.message));
+    }
+    Node apercu = rien();
+    if (r.captures.length > 0) {
+        Capture c = r.captures[0];
+        apercu = <figure class={v.apercu}>
+            <img src={LANCEUR + c.url} alt={c.nom} id="apercu-etape"/>
+            <figcaption>{c.nom}</figcaption>
+        </figure>;
+    }
+    return <div class={v.etapesAvec} id="etapes"><div class={v.etapes}>{out}</div>{apercu}</div>;
+}
+
+fun captures(r: Resultat): Node {
+    List<Node> out = [];
+    Int i = 0;
+    for (c in r.captures) {
+        out.add(<figure class={v.capture(diff: c.url == r.diff && r.diff != "")} id={"capture-" + str(i)}>
+            <img class={v.vignette} src={LANCEUR + c.url} alt={c.nom}/>
+            <figcaption>{c.nom}</figcaption>
+        </figure>);
+        i = i + 1;
+    }
+    if (out.length == 0) {
+        out.add(<p class={v.vide}>{if (r.desktop == "") tx("noCaptureVm") else tx("noCapture")}</p>);
+    }
+    return <div class={v.captures} id="captures">{out}</div>;
+}
+
+fun code(r: Resultat): Node {
+    if (codeTexte() == "" || codeFichier() != r.fichier) {
+        return <p class={v.vide}>{tx("loading")}</p>;
+    }
+    List<Node> out = [];
+    Int n = 1;
+    String reste = codeTexte();
+    Bool encore = true;
+    while (encore) {
+        Int fin = reste.indexOf("\n");
+        String l = reste;
+        if (fin < 0) {
+            encore = false;
+        } else {
+            l = reste.substring(0, fin);
+            reste = reste.substring(fin + 1, reste.length - fin - 1);
+        }
+        out.add(<div class={v.ligneCode(ko: n == r.ligne && r.etat == "echec")} data-ligne={str(n)}>
+            <span class={v.num}>{str(n)}</span><span class={v.src}>{l}</span>
+        </div>);
+        n = n + 1;
+    }
+    return <div class={v.blocCode} id="code-test">{out}</div>;
+}
+
+fun journalDe(r: Resultat): Node {
+    List<Node> out = [];
+    for (l in r.journal) {
+        out.add(<div class={v.jl}>{l}</div>);
+    }
+    if (out.length == 0) {
+        out.add(<p class={v.vide}>{tx("noLog")}</p>);
+    }
+    return <div class={v.journal} id="journal-test">
+        <div class={v.jsrc}>{r.source + " · " + r.fichier}</div>
+        {out}
+    </div>;
+}
+
+fun detail(): Node {
+    Resultat? x = courant();
+    if (x == null) {
+        return <section class={v.colonne(detail: true)} id="detail-test">
+            <p class={v.vide}>{if (resultats().length == 0) tx("pickNone") else tx("pick")}</p>
+        </section>;
+    }
+    Resultat r = x;
+    Node corps = rien();
+    String o = onglet();
+    if (o == "captures") {
+        corps = captures(r);
+    } else if (o == "code") {
+        corps = code(r);
+    } else if (o == "journal") {
+        corps = journalDe(r);
+    } else {
+        corps = etapes(r);
+    }
+    return <section class={v.colonne(detail: true)} id="detail-test" data-id={r.id}>
+        <div class={v.detTete}>
+            <span class={v.tag}>{tx("fam." + r.famille)}</span>
+            <code class={v.chemin}>{r.fichier}</code>
+        </div>
+        <h2 class={v.detNom} id="detail-nom">{r.nom}</h2>
+        <div class={v.puces} id="detail-plateformes">
+            {if (r.desktop == "") <span class={v.puce(ok: r.etat == "ok", ko: r.etat == "echec")} title={tx("vmHint")}>{(if (r.etat == "ok") "✓ " else "✗ ") + "VM Froglet · " + duree(r.ms)}</span>
+             else <span class={v.puces}>{puce("Web", "", 0)}{puce("Desktop", r.desktop, r.ms)}{puce("iOS", "", 0)}{puce("Android", "", 0)}</span>}
+        </div>
+        <div class={v.onglets} role="tablist">
+            {ongletBtn("etapes", tx("steps"))}{ongletBtn("captures", tx("captures") + (if (r.captures.length > 0) " · " + str(r.captures.length) else ""))}{ongletBtn("code", tx("code"))}{ongletBtn("journal", tx("log"))}
+        </div>
+        {if (kassina() != "") <div class={v.kassinaNote} id="kassina-non-branche" role="status">
+            <b>{tx("kassinaOffTitle")}</b><span>{tx("kassinaOff")}</span></div> else rien()}
+        <div class={v.corps}>{corps}</div>
+        <div class={v.actions}>
+            {if (r.etat == "echec") boutonKassina("corriger", tx("fixKassina"), true) else rien()}
+            {if (r.etat == "echec") boutonKassina("expliquer", tx("explain"), false) else rien()}
+            <button type="button" class={v.action} id="relancer-test" aria-disabled={if (enCours()) "true" else "false"}
+                onClick={fun(e: Event) { relancer(r); }}>{icone("lecture")}{tx("rerun")}</button>
+            <span class={v.grow}></span>
+            <button type="button" class={v.lien} id="ouvrir-code" onClick={fun(e: Event) { ouvrirDansCode(r.fichier, r.ligne); }}>{icone("code")}{tx("openCode")}</button>
+        </div>
+    </section>;
+}
+
+// ---- L'enregistreur. ----
+
+fun commencerEnregistrement() {
+    if (!lanceurConnecte()) {
+        return;
+    }
+    List<String> vide = [];
+    setEnrLignes(vide);
+    setEnrQuoi("");
+    setEnrSauve("");
+    setEnrApp("");
+    setEnr(true);
+    envoyerLanceur("{\"op\":\"t-enr\",\"on\":true}");
+}
+
+fun annulerEnregistrement() {
+    setEnr(false);
+    envoyerLanceur("{\"op\":\"t-enr\",\"on\":false}");
+}
+
+fun texteEnregistre(): String {
+    String s = "test(" + json.quote(enrNom()) + ") {\n";
+    for (l in enrLignes()) {
+        s = s + "    " + l + "\n";
+    }
+    return s + "}\n";
+}
+
+fun sauver() {
+    if (enrLignes().length == 0) {
+        return;
+    }
+    envoyerLanceur("{\"op\":\"t-sauver\",\"nom\":" + json.quote(enrNom()) + ",\"texte\":" + json.quote(texteEnregistre()) + "}");
+}
+
+fun enregistreur(): Node {
+    List<Node> lignes = [];
+    Int n = 1;
+    lignes.add(<div class={v.ligneCode}><span class={v.num}>{str(n)}</span><span class={v.src}>{"test(" + json.quote(enrNom()) + ") {"}</span></div>);
+    for (l in enrLignes()) {
+        n = n + 1;
+        lignes.add(<div class={v.ligneCode(neuf: n == enrLignes().length + 1)}><span class={v.num}>{str(n)}</span><span class={v.src}>{"    " + l}</span></div>);
+    }
+    n = n + 1;
+    lignes.add(<div class={v.ligneCode}><span class={v.num}>{str(n)}</span><span class={v.src}>{"}"}</span></div>);
+    return <div class={v.enrPage} id="enregistreur">
+        <section class={v.colonne(app: true)}>
+            <div class={v.enrTete}><span class={v.point}></span><b>{tx("rec.on")}</b><span>{tx("rec.say")}</span></div>
+            <div class={v.scene}>
+                {if (enrApp() == "") <p class={v.vide} id="enr-attente">{tx("rec.building")}</p>
+                 else <div class={v.cadreApp} id="app-hote" data-url={enrApp()} aria-label={tx("rec.app")}></div>}
+            </div>
+            <p class={v.note}>{tx("rec.real")}</p>
+        </section>
+        <section class={v.colonne(detail: true)}>
+            <span class={v.tag(large: true)}>{tx("fam.e2e") + " · FrogLight"}</span>
+            <label class={v.nomEnr}>{tx("rec.name")}
+                <input class={v.nomChamp} id="enr-nom" value={enrNom()} onInput={fun(e: Event) { setEnrNom(valeur("enr-nom")); }}/>
+            </label>
+            <p class={v.famDit}>{tx("rec.hint")}</p>
+            <div class={v.blocCode} id="enr-code">{lignes}</div>
+            <button type="button" class={v.action} id="enr-verifier" aria-disabled={if (enrQuoi() == "") "true" else "false"}
+                onClick={fun(e: Event) { if (enrQuoi() != "") { envoyerLanceur("{\"op\":\"t-verifier\"}"); } }}>
+                {icone("coche")}{tx("rec.check1") + " « " + (if (enrQuoi() == "") "…" else enrQuoi()) + " » " + tx("rec.check2")}
+            </button>
+            <span class={v.grow}></span>
+            <div class={v.actions}>
+                <button type="button" class={v.go} id="enr-sauver" aria-disabled={if (enrLignes().length == 0) "true" else "false"}
+                    onClick={fun(e: Event) { sauver(); }}>{icone("coche")}{tx("rec.save")}</button>
+                <button type="button" class={v.lien} id="enr-annuler" onClick={fun(e: Event) { annulerEnregistrement(); }}>{tx("rec.cancel")}</button>
+            </div>
+        </section>
+    </div>;
+}
+
+// ---- L'écran. ----
+
+export fun testsCanvas(): Node {
+    return <main class={v.main} id="tests" data-connecte={if (lanceurConnecte()) "oui" else "non"} data-encours={if (enCours()) "oui" else "non"}>
+        {barre()}
+        {if (enr()) enregistreur() else <div class={v.ecran}>
+            {bandeau()}
+            {if (enrSauve() != "") <p class={v.note(ok: true)} id="enr-sauve">{tx("rec.saved") + " " + enrSauve()}</p> else rien()}
+            <div class={v.trois}>{familles()}{listeTests()}{detail()}</div>
+        </div>}
+    </main>;
+}

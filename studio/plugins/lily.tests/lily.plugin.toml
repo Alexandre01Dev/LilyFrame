@@ -1,0 +1,13 @@
+# lily.tests, l'écran Tests : lancer pour de vrai les tests du projet (frog test, froglight --test), les lire par
+# plateforme, et enregistrer un parcours dans l'app lancée.
+[module]
+id = "lily.tests"
+version = "0.1.0"
+runtime = "data"
+
+[contributes]
+modes = ["tests"]
+rail = 42
+
+[permissions]
+net = []

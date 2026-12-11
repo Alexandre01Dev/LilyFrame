@@ -2510,6 +2510,240 @@ export fun text(key: String): String {
     if (key == "publish.base.mobile") {
         return publishBaseMobile();
     }
+    if (key == "tests.title") {
+        return testsTitle();
+    }
+    if (key == "tests.allPlatforms") {
+        return testsAllPlatforms();
+    }
+    if (key == "tests.runAll") {
+        return testsRunAll();
+    }
+    if (key == "tests.running") {
+        return testsRunning();
+    }
+    if (key == "tests.passed") {
+        return testsPassed();
+    }
+    if (key == "tests.failed") {
+        return testsFailed();
+    }
+    if (key == "tests.onSave") {
+        return testsOnSave();
+    }
+    if (key == "tests.autoHint") {
+        return testsAutoHint();
+    }
+    if (key == "tests.all") {
+        return testsAll();
+    }
+    if (key == "tests.record") {
+        return testsRecord();
+    }
+    if (key == "tests.noRunner") {
+        return testsNoRunner();
+    }
+    if (key == "tests.noRunnerHint") {
+        return testsNoRunnerHint();
+    }
+    if (key == "tests.runError") {
+        return testsRunError();
+    }
+    if (key == "tests.failingOne") {
+        return testsFailingOne();
+    }
+    if (key == "tests.failingMany") {
+        return testsFailingMany();
+    }
+    if (key == "tests.seeFirst") {
+        return testsSeeFirst();
+    }
+    if (key == "tests.fixKassina") {
+        return testsFixKassina();
+    }
+    if (key == "tests.explain") {
+        return testsExplain();
+    }
+    if (key == "tests.notWired") {
+        return testsNotWired();
+    }
+    if (key == "tests.kassinaOffTitle") {
+        return testsKassinaOffTitle();
+    }
+    if (key == "tests.kassinaOff") {
+        return testsKassinaOff();
+    }
+    if (key == "tests.families") {
+        return testsFamilies();
+    }
+    if (key == "tests.none") {
+        return testsNone();
+    }
+    if (key == "tests.failShort") {
+        return testsFailShort();
+    }
+    if (key == "tests.fam.unitaires") {
+        return testsFamUnitaires();
+    }
+    if (key == "tests.fam.unitaires.say") {
+        return testsFamUnitairesSay();
+    }
+    if (key == "tests.fam.fonctionnels") {
+        return testsFamFonctionnels();
+    }
+    if (key == "tests.fam.fonctionnels.say") {
+        return testsFamFonctionnelsSay();
+    }
+    if (key == "tests.fam.integration") {
+        return testsFamIntegration();
+    }
+    if (key == "tests.fam.integration.say") {
+        return testsFamIntegrationSay();
+    }
+    if (key == "tests.fam.e2e") {
+        return testsFamE2e();
+    }
+    if (key == "tests.fam.e2e.say") {
+        return testsFamE2eSay();
+    }
+    if (key == "tests.fam.visuels") {
+        return testsFamVisuels();
+    }
+    if (key == "tests.fam.visuels.say") {
+        return testsFamVisuelsSay();
+    }
+    if (key == "tests.fam.performance") {
+        return testsFamPerformance();
+    }
+    if (key == "tests.fam.performance.say") {
+        return testsFamPerformanceSay();
+    }
+    if (key == "tests.where") {
+        return testsWhere();
+    }
+    if (key == "tests.whereSay") {
+        return testsWhereSay();
+    }
+    if (key == "tests.vmHint") {
+        return testsVmHint();
+    }
+    if (key == "tests.notRun") {
+        return testsNotRun();
+    }
+    if (key == "tests.tests") {
+        return testsTests();
+    }
+    if (key == "tests.test") {
+        return testsTest();
+    }
+    if (key == "tests.empty") {
+        return testsEmpty();
+    }
+    if (key == "tests.noMatch") {
+        return testsNoMatch();
+    }
+    if (key == "tests.search") {
+        return testsSearch();
+    }
+    if (key == "tests.onlyFailures") {
+        return testsOnlyFailures();
+    }
+    if (key == "tests.platNotRun") {
+        return testsPlatNotRun();
+    }
+    if (key == "tests.desktopCount") {
+        return testsDesktopCount();
+    }
+    if (key == "tests.jsonlCount") {
+        return testsJsonlCount();
+    }
+    if (key == "tests.error") {
+        return testsError();
+    }
+    if (key == "tests.expected") {
+        return testsExpected();
+    }
+    if (key == "tests.got") {
+        return testsGot();
+    }
+    if (key == "tests.where2") {
+        return testsWhere2();
+    }
+    if (key == "tests.notPlayed") {
+        return testsNotPlayed();
+    }
+    if (key == "tests.noCapture") {
+        return testsNoCapture();
+    }
+    if (key == "tests.noCaptureVm") {
+        return testsNoCaptureVm();
+    }
+    if (key == "tests.loading") {
+        return testsLoading();
+    }
+    if (key == "tests.noLog") {
+        return testsNoLog();
+    }
+    if (key == "tests.pick") {
+        return testsPick();
+    }
+    if (key == "tests.pickNone") {
+        return testsPickNone();
+    }
+    if (key == "tests.steps") {
+        return testsSteps();
+    }
+    if (key == "tests.captures") {
+        return testsCaptures();
+    }
+    if (key == "tests.code") {
+        return testsCode();
+    }
+    if (key == "tests.log") {
+        return testsLog();
+    }
+    if (key == "tests.rerun") {
+        return testsRerun();
+    }
+    if (key == "tests.openCode") {
+        return testsOpenCode();
+    }
+    if (key == "tests.rec.on") {
+        return testsRecOn();
+    }
+    if (key == "tests.rec.say") {
+        return testsRecSay();
+    }
+    if (key == "tests.rec.building") {
+        return testsRecBuilding();
+    }
+    if (key == "tests.rec.app") {
+        return testsRecApp();
+    }
+    if (key == "tests.rec.real") {
+        return testsRecReal();
+    }
+    if (key == "tests.rec.name") {
+        return testsRecName();
+    }
+    if (key == "tests.rec.hint") {
+        return testsRecHint();
+    }
+    if (key == "tests.rec.check1") {
+        return testsRecCheck1();
+    }
+    if (key == "tests.rec.check2") {
+        return testsRecCheck2();
+    }
+    if (key == "tests.rec.save") {
+        return testsRecSave();
+    }
+    if (key == "tests.rec.cancel") {
+        return testsRecCancel();
+    }
+    if (key == "tests.rec.saved") {
+        return testsRecSaved();
+    }
     if (key == "kassina.title") {
         return kassinaTitle();
     }
@@ -2563,6 +2797,15 @@ export fun text(key: String): String {
     }
     if (key == "mode.serveur.hint") {
         return modeServeurHint();
+    }
+    if (key == "lily.tests.title") {
+        return lilyTestsTitle();
+    }
+    if (key == "mode.tests") {
+        return modeTests();
+    }
+    if (key == "mode.tests.hint") {
+        return modeTestsHint();
     }
     if (key == "tadpole.title") {
         return tadpoleTitle();
@@ -10235,6 +10478,708 @@ export fun publishBaseMobile(): String {
     return "Mobile";
 }
 
+/// tests.title
+export fun testsTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tests";
+    }
+    return "Tests";
+}
+
+/// tests.allPlatforms
+export fun testsAllPlatforms(): String {
+    String current = locale();
+    if (current == "en") {
+        return "all platforms";
+    }
+    return "toutes les plateformes";
+}
+
+/// tests.runAll
+export fun testsRunAll(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run all tests";
+    }
+    return "Tout tester";
+}
+
+/// tests.running
+export fun testsRunning(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Running tests…";
+    }
+    return "Tests en cours…";
+}
+
+/// tests.passed
+export fun testsPassed(): String {
+    String current = locale();
+    if (current == "en") {
+        return "passed";
+    }
+    return "réussis";
+}
+
+/// tests.failed
+export fun testsFailed(): String {
+    String current = locale();
+    if (current == "en") {
+        return "failed";
+    }
+    return "échecs";
+}
+
+/// tests.onSave
+export fun testsOnSave(): String {
+    String current = locale();
+    if (current == "en") {
+        return "On every save";
+    }
+    return "À chaque sauvegarde";
+}
+
+/// tests.autoHint
+export fun testsAutoHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Runs every test again as soon as a .flet, .fletx or .moss file of the project is saved.";
+    }
+    return "Relance tous les tests dès qu'un fichier .flet, .fletx ou .moss du projet est enregistré.";
+}
+
+/// tests.all
+export fun testsAll(): String {
+    String current = locale();
+    if (current == "en") {
+        return "All";
+    }
+    return "Toutes";
+}
+
+/// tests.record
+export fun testsRecord(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Record a test";
+    }
+    return "Enregistrer un test";
+}
+
+/// tests.noRunner
+export fun testsNoRunner(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The runner does not answer";
+    }
+    return "Le lanceur ne répond pas";
+}
+
+/// tests.noRunnerHint
+export fun testsNoRunnerHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tests run on this PC: start node studio/tools/lily-run.mjs. No result is shown without it.";
+    }
+    return "Les tests tournent sur ce PC : lancez node studio/tools/lily-run.mjs. Aucun résultat n'est affiché sans lui.";
+}
+
+/// tests.runError
+export fun testsRunError(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The tests could not run";
+    }
+    return "Les tests n'ont pas pu tourner";
+}
+
+/// tests.failingOne
+export fun testsFailingOne(): String {
+    String current = locale();
+    if (current == "en") {
+        return "test fails";
+    }
+    return "test échoue";
+}
+
+/// tests.failingMany
+export fun testsFailingMany(): String {
+    String current = locale();
+    if (current == "en") {
+        return "tests fail";
+    }
+    return "tests échouent";
+}
+
+/// tests.seeFirst
+export fun testsSeeFirst(): String {
+    String current = locale();
+    if (current == "en") {
+        return "See the first";
+    }
+    return "Voir le premier";
+}
+
+/// tests.fixKassina
+export fun testsFixKassina(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fix with Kassina";
+    }
+    return "Corriger avec Kassina";
+}
+
+/// tests.explain
+export fun testsExplain(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Explain";
+    }
+    return "Expliquer";
+}
+
+/// tests.notWired
+export fun testsNotWired(): String {
+    String current = locale();
+    if (current == "en") {
+        return "not wired";
+    }
+    return "non branché";
+}
+
+/// tests.kassinaOffTitle
+export fun testsKassinaOffTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Kassina is not wired into the Studio yet";
+    }
+    return "Kassina n'est pas encore branché dans le Studio";
+}
+
+/// tests.kassinaOff
+export fun testsKassinaOff(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Fix and Explain will go through a Kassina proposal (proposal-ready) to approve before anything is written. Today the Studio only holds a placeholder for Kassina: nothing is proposed, nothing is written.";
+    }
+    return "Corriger et Expliquer passeront par une proposition de Kassina (proposal-ready) à valider avant toute écriture. Le Studio n'embarque aujourd'hui qu'une attente de Kassina : rien n'est proposé, rien n'est écrit.";
+}
+
+/// tests.families
+export fun testsFamilies(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Families";
+    }
+    return "Familles";
+}
+
+/// tests.none
+export fun testsNone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "no test";
+    }
+    return "aucun test";
+}
+
+/// tests.failShort
+export fun testsFailShort(): String {
+    String current = locale();
+    if (current == "en") {
+        return "failed";
+    }
+    return "échec";
+}
+
+/// tests.fam.unitaires
+export fun testsFamUnitaires(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Unit";
+    }
+    return "Unitaires";
+}
+
+/// tests.fam.unitaires.say
+export fun testsFamUnitairesSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Logic and computations, no screen. frog test";
+    }
+    return "Logique et calculs, sans écran. frog test";
+}
+
+/// tests.fam.fonctionnels
+export fun testsFamFonctionnels(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Functional";
+    }
+    return "Fonctionnels";
+}
+
+/// tests.fam.fonctionnels.say
+export fun testsFamFonctionnelsSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Screens and business rules, no browser. frog test";
+    }
+    return "Écrans et règles métier, sans navigateur. frog test";
+}
+
+/// tests.fam.integration
+export fun testsFamIntegration(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Integration";
+    }
+    return "Intégration";
+}
+
+/// tests.fam.integration.say
+export fun testsFamIntegrationSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Database, cache, e-mails and APIs, in containers. frog test";
+    }
+    return "Base, cache, e-mails et API, dans les conteneurs. frog test";
+}
+
+/// tests.fam.e2e
+export fun testsFamE2e(): String {
+    String current = locale();
+    if (current == "en") {
+        return "End to end";
+    }
+    return "De bout en bout";
+}
+
+/// tests.fam.e2e.say
+export fun testsFamE2eSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Like a real user, in FrogLight. froglight --test";
+    }
+    return "Comme un vrai utilisateur, dans FrogLight. froglight --test";
+}
+
+/// tests.fam.visuels
+export fun testsFamVisuels(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Visual";
+    }
+    return "Visuels";
+}
+
+/// tests.fam.visuels.say
+export fun testsFamVisuelsSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Screenshots compared pixel for pixel. toHaveScreenshot";
+    }
+    return "Captures comparées au pixel près. toHaveScreenshot";
+}
+
+/// tests.fam.performance
+export fun testsFamPerformance(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Performance";
+    }
+    return "Performance";
+}
+
+/// tests.fam.performance.say
+export fun testsFamPerformanceSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Time budgets and load. frog test";
+    }
+    return "Budgets de temps et montée en charge. frog test";
+}
+
+/// tests.where
+export fun testsWhere(): String {
+    String current = locale();
+    if (current == "en") {
+        return "On this PC";
+    }
+    return "Sur ce PC";
+}
+
+/// tests.whereSay
+export fun testsWhereSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "frog test and FrogLight run here, in real processes. Web, iOS and Android are not run by this screen yet.";
+    }
+    return "frog test et FrogLight tournent ici, dans de vrais processus. Web, iOS et Android ne sont pas encore lancés par cet écran.";
+}
+
+/// tests.vmHint
+export fun testsVmHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "frog test: the Froglet VM, the same code on every platform.";
+    }
+    return "frog test : la VM Froglet, le même code sur toutes les plateformes.";
+}
+
+/// tests.notRun
+export fun testsNotRun(): String {
+    String current = locale();
+    if (current == "en") {
+        return "not run";
+    }
+    return "non lancé";
+}
+
+/// tests.tests
+export fun testsTests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "tests";
+    }
+    return "tests";
+}
+
+/// tests.test
+export fun testsTest(): String {
+    String current = locale();
+    if (current == "en") {
+        return "test";
+    }
+    return "test";
+}
+
+/// tests.empty
+export fun testsEmpty(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No result: run all tests.";
+    }
+    return "Aucun résultat : lancez Tout tester.";
+}
+
+/// tests.noMatch
+export fun testsNoMatch(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No test matches.";
+    }
+    return "Aucun test ne correspond.";
+}
+
+/// tests.search
+export fun testsSearch(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Search a test, a file…";
+    }
+    return "Chercher un test, un fichier…";
+}
+
+/// tests.onlyFailures
+export fun testsOnlyFailures(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Failures only";
+    }
+    return "Seulement les échecs";
+}
+
+/// tests.platNotRun
+export fun testsPlatNotRun(): String {
+    String current = locale();
+    if (current == "en") {
+        return "This platform is not run by the Tests screen yet: no result is made up for it.";
+    }
+    return "Cette plateforme n'est pas encore lancée par l'écran Tests : aucun résultat n'y est inventé.";
+}
+
+/// tests.desktopCount
+export fun testsDesktopCount(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Desktop results:";
+    }
+    return "Résultats Desktop :";
+}
+
+/// tests.jsonlCount
+export fun testsJsonlCount(): String {
+    String current = locale();
+    if (current == "en") {
+        return "FrogLight jsonl report:";
+    }
+    return "rapport jsonl FrogLight :";
+}
+
+/// tests.error
+export fun testsError(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Error:";
+    }
+    return "Erreur :";
+}
+
+/// tests.expected
+export fun testsExpected(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Expected:";
+    }
+    return "Attendu :";
+}
+
+/// tests.got
+export fun testsGot(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Got:";
+    }
+    return "Obtenu :";
+}
+
+/// tests.where2
+export fun testsWhere2(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Where:";
+    }
+    return "Où :";
+}
+
+/// tests.notPlayed
+export fun testsNotPlayed(): String {
+    String current = locale();
+    if (current == "en") {
+        return "not played";
+    }
+    return "non joué";
+}
+
+/// tests.noCapture
+export fun testsNoCapture(): String {
+    String current = locale();
+    if (current == "en") {
+        return "No screenshot for this test.";
+    }
+    return "Pas de capture pour ce test.";
+}
+
+/// tests.noCaptureVm
+export fun testsNoCaptureVm(): String {
+    String current = locale();
+    if (current == "en") {
+        return "frog test takes no screenshot: there is no screen.";
+    }
+    return "frog test ne fait pas de capture : il n'y a pas d'écran.";
+}
+
+/// tests.loading
+export fun testsLoading(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Reading the file…";
+    }
+    return "Lecture du fichier…";
+}
+
+/// tests.noLog
+export fun testsNoLog(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Nothing was written.";
+    }
+    return "Rien n'a été écrit.";
+}
+
+/// tests.pick
+export fun testsPick(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Pick a test in the list.";
+    }
+    return "Choisissez un test dans la liste.";
+}
+
+/// tests.pickNone
+export fun testsPickNone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run all tests: each result comes here, with its steps, screenshots, code and log.";
+    }
+    return "Lancez Tout tester : chaque résultat arrive ici, avec ses étapes, ses captures, son code et son journal.";
+}
+
+/// tests.steps
+export fun testsSteps(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Steps";
+    }
+    return "Étapes";
+}
+
+/// tests.captures
+export fun testsCaptures(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Screenshots";
+    }
+    return "Captures";
+}
+
+/// tests.code
+export fun testsCode(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Code";
+    }
+    return "Code";
+}
+
+/// tests.log
+export fun testsLog(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Log";
+    }
+    return "Journal";
+}
+
+/// tests.rerun
+export fun testsRerun(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run this test again";
+    }
+    return "Relancer ce test";
+}
+
+/// tests.openCode
+export fun testsOpenCode(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Open in Code";
+    }
+    return "Ouvrir dans Code";
+}
+
+/// tests.rec.on
+export fun testsRecOn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Recording";
+    }
+    return "Enregistrement";
+}
+
+/// tests.rec.say
+export fun testsRecSay(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Click, type, navigate: each gesture becomes a test line.";
+    }
+    return "Clique, tape, navigue : chaque geste devient une ligne de test.";
+}
+
+/// tests.rec.building
+export fun testsRecBuilding(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Building the app…";
+    }
+    return "Construction de l'app…";
+}
+
+/// tests.rec.app
+export fun testsRecApp(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The running app";
+    }
+    return "L'app lancée";
+}
+
+/// tests.rec.real
+export fun testsRecReal(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The app really runs, served by the runner.";
+    }
+    return "L'app tourne pour de vrai, servie par le lanceur.";
+}
+
+/// tests.rec.name
+export fun testsRecName(): String {
+    String current = locale();
+    if (current == "en") {
+        return "New test";
+    }
+    return "Nouveau test";
+}
+
+/// tests.rec.hint
+export fun testsRecHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "The test fills in as you click. Add a check on the last element you touched.";
+    }
+    return "Le test se remplit pendant que tu cliques. Ajoute une vérification sur le dernier élément touché.";
+}
+
+/// tests.rec.check1
+export fun testsRecCheck1(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Check that";
+    }
+    return "Vérifier que";
+}
+
+/// tests.rec.check2
+export fun testsRecCheck2(): String {
+    String current = locale();
+    if (current == "en") {
+        return "is visible";
+    }
+    return "est visible";
+}
+
+/// tests.rec.save
+export fun testsRecSave(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Save the test";
+    }
+    return "Enregistrer le test";
+}
+
+/// tests.rec.cancel
+export fun testsRecCancel(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Cancel";
+    }
+    return "Annuler";
+}
+
+/// tests.rec.saved
+export fun testsRecSaved(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Test saved and replayed in FrogLight:";
+    }
+    return "Test enregistré et rejoué dans FrogLight :";
+}
+
 /// kassina.title
 export fun kassinaTitle(): String {
     String current = locale();
@@ -10395,6 +11340,33 @@ export fun modeServeurHint(): String {
         return "Connect data and export the app for the web or as native.";
     }
     return "Brancher les données et exporter l’application pour le web ou en natif.";
+}
+
+/// lily.tests.title
+export fun lilyTestsTitle(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tests";
+    }
+    return "Tests";
+}
+
+/// mode.tests
+export fun modeTests(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tests";
+    }
+    return "Tests";
+}
+
+/// mode.tests.hint
+export fun modeTestsHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Run the project's tests for real, by family and platform, and record a journey.";
+    }
+    return "Lancer les tests du projet pour de vrai, par famille et par plateforme, et enregistrer un parcours.";
 }
 
 /// tadpole.title
