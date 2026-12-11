@@ -1,0 +1,11 @@
+// De bout en bout, dans FrogLight : la page Commandes comme un utilisateur la voit.
+test("la page Commandes montre la semaine") {
+    expect(page.getByText("Commandes")).toBeVisible();
+    expect(page.getByText("Léa Martin")).toBeVisible();
+    expect(page.getByRole("button", { name: "Exporter" })).toBeVisible();
+}
+
+test("la recherche prend la saisie") {
+    page.getByPlaceholder("Chercher un client").fill("Léa");
+    expect(page.getByPlaceholder("Chercher un client")).toHaveValue("Léa");
+}

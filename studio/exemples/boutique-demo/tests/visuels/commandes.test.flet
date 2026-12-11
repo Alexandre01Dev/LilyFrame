@@ -1,0 +1,5 @@
+// Visuel : la page Commandes au repos, comparée à son image de référence (écrite au premier passage).
+test("Commandes au repos") {
+    page.setViewportSize({ width: 480, height: 360 });
+    expect(page).toHaveScreenshot("commandes.bmp");
+}
