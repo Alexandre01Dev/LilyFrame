@@ -12,6 +12,7 @@ use lilyframe_compiler::site::{decode_text, desktop_options, page_options, platf
 
 use crate::bundle::Bundle;
 use crate::json::{self, Json};
+use crate::record::{Node, NodeKind, Record};
 
 /// A compiled page's states (`:hover`, `:active`, `:focus`, media queries, viewport units): its compilation, which
 /// restyles its nodes (the C# `LilyPageStates`), and each node's place in the page. A restyle that gives an element
@@ -1497,7 +1498,7 @@ impl LiveSite {
     /// the node's ids, and its children are matched to the node's the same way, those not found made (`materialize`):
     /// what `reconcile` would make of the node built then matched to it, without building it. A page building a list
     /// of 60,000 rows again at each hover built 60,000 elements, kept both lists, then matched them; it now walks it.
-    fn found_again(&mut self, parent: ElementId, before: Option<ElementId>, n: &Json) -> Option<ElementId> {
+    fn found_again(&mut self, parent: ElementId, before: Option<ElementId>, n: &Node) -> Option<ElementId> {
         let was = self.batch.children_before.get(&parent)?;
         if self.batch.made.contains(&parent) || self.dom.is_free(parent) {
             return None;
@@ -1517,9 +1518,8 @@ impl LiveSite {
 
     /// Whether `old` may be found again as `n`: nothing of it changed in the batch, it holds no more than its
     /// attributes say, it is the same itself, and `n` is no node the page has (one moved).
-    fn may_find_again(&self, old: ElementId, n: &Json) -> bool {
-        let id = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
-        !self.by_id.contains_key(&id)
+    fn may_find_again(&self, old: ElementId, n: &Node) -> bool {
+        !self.by_id.contains_key(&n.id)
             && !self.batch.made.contains(&old)
             && !self.changes.attributes.contains(&old)
             && !self.changes.parents.contains(&old)
@@ -1529,32 +1529,31 @@ impl LiveSite {
     }
 
     /// Whether an element is itself what a node sent is: tag, attributes (in any order), text.
-    fn own_same(&self, e: ElementId, n: &Json) -> bool {
+    fn own_same(&self, e: ElementId, n: &Node) -> bool {
         let el = &self.dom[e];
         if el.local.is_some() || el.namespace.is_some() {
             return false;
         }
-        let Some(tag) = n.get("t").and_then(Json::str) else {
-            return el.is_text() && el.children.is_empty() && el.text.as_deref() == Some(n.get("x").and_then(Json::str).unwrap_or(""));
-        };
-        if el.tag != tag || el.text.as_deref() != n.get("r").and_then(Json::str) {
-            return false;
-        }
-        match n.get("a") {
-            Some(Json::Object(a)) => el.attributes.len() == a.len() && a.iter().all(|(k, v)| el.attributes.iter().any(|(k2, v2)| k == k2 && v2 == v.str().unwrap_or(""))),
-            _ => el.attributes.is_empty(),
+        match &n.kind {
+            NodeKind::Text(x) => el.is_text() && el.children.is_empty() && el.text.as_deref() == Some(x.as_str()),
+            NodeKind::Element { tag, attrs, raw, .. } => {
+                el.tag == *tag
+                    && el.text == *raw
+                    && el.attributes.len() == attrs.len()
+                    && attrs.iter().all(|(k, v)| el.attributes.iter().any(|(k2, v2)| k == k2 && v == v2))
+            }
         }
     }
 
     /// `old`, found again as `n`, given its ids; its children matched to `n`'s in their places, found again or made.
-    fn take_ids(&mut self, old: ElementId, n: &Json) {
-        let new = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
+    fn take_ids(&mut self, old: ElementId, n: &Node) {
+        let new = n.id;
         if let Some(was) = self.ids.remove(&old) {
             self.by_id.remove(&was);
             self.batch.renamed.push((was, new));
         }
         self.register(old, new);
-        let sent = n.get("c").map(Json::array).unwrap_or(&[]);
+        let sent = n.children();
         if self.dom[old].is_text() {
             return;
         }
@@ -1751,21 +1750,26 @@ impl LiveSite {
         }
     }
 
+    /// A record from its JSON applied (`apply`).
+    pub fn apply_json(&mut self, m: &Json) -> bool {
+        self.apply(&Record::from_json(m))
+    }
+
     /// Applies one of the DOM's change records (`__lily_mutations`) to the compiler's DOM; whether it may change what
     /// is drawn (and so needs the page compiled again).
-    pub fn apply(&mut self, m: &Json) -> bool {
-        let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
-        let get = |live: &LiveSite, k: &str| id(k).and_then(|i| live.by_id.get(&i).copied());
-        match m.get("o").and_then(Json::str).unwrap_or("") {
-            "img" => {
-                let Some(e) = get(self, "i") else { return false };
+    pub fn apply(&mut self, m: &Record) -> bool {
+        let get = |live: &LiveSite, i: i32| live.by_id.get(&i).copied();
+        match m {
+            &Record::Img { i } => {
+                let Some(e) = get(self, i) else { return false };
                 self.changes.attributes.insert(e);
                 let before = self.dom[e].attr("src").map(str::to_string);
                 self.changes.note_previous(e, "src", before.as_deref());
                 true
             }
-            "attr" => {
-                let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
+            Record::Attr { i, n: name, v } => {
+                let Some(e) = get(self, *i) else { return false };
+                let name = name.as_str();
                 if !name.starts_with("on") {
                     self.changes.attributes.insert(e);
                     self.changes.sheets |= self.is_sheet(e);
@@ -1773,8 +1777,8 @@ impl LiveSite {
                     let before = self.dom[e].attr(name).map(str::to_string);
                     self.changes.note_previous(e, name, before.as_deref());
                 }
-                match m.get("v").and_then(Json::str) {
-                    Some(v) => self.dom.el(e).set_attr(name, v.to_string()),
+                match v {
+                    Some(v) => self.dom.el(e).set_attr(name, v.clone()),
                     None => {
                         self.dom.el(e).remove_attr(name);
                     }
@@ -1783,10 +1787,10 @@ impl LiveSite {
             }
             // A field's value, a checkbox's checkedness, an option's selectedness: what the page shows of them is what the
             // compiler reads from their attributes.
-            "prop" => {
-                let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
+            Record::Prop { i, n: name, v: value } => {
+                let Some(e) = get(self, *i) else { return false };
+                let name = name.as_str();
                 self.changes.attributes.insert(e);
-                let value = m.get("v");
                 // Noted as the attribute the compiler reads it from, with its value before (a textarea's value, its
                 // text): what a rule naming it can reach is restyled, no more (`[value]`, `:checked`, `:empty`). Monaco
                 // sets its textarea's value at each key.
@@ -1801,7 +1805,10 @@ impl LiveSite {
                 }
                 match name {
                     "value" => {
-                        let v = value.and_then(Json::str).unwrap_or("").to_string();
+                        let v = match value {
+                            crate::record::PropValue::Text(v) => v.clone(),
+                            _ => String::new(),
+                        };
                         if self.dom[e].tag == "textarea" {
                             let children = std::mem::take(&mut self.dom.el(e).children);
                             for c in children {
@@ -1815,7 +1822,7 @@ impl LiveSite {
                         }
                     }
                     "checked" | "selected" => {
-                        let on = value.and_then(Json::boolean).unwrap_or(false);
+                        let on = *value == crate::record::PropValue::On(true);
                         if on {
                             self.dom.el(e).set_attr(name, String::new());
                         } else {
@@ -1826,8 +1833,8 @@ impl LiveSite {
                 }
                 true
             }
-            "text" => {
-                let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
+            Record::Text { i, x, t } => {
+                let Some(e) = get(self, *i) else { return false };
                 self.note_children(e);
                 self.changes.sheets |= self.is_sheet(e);
                 // An element holding one text whose text is set again (a counter, a table's cells rewritten each tick):
@@ -1836,7 +1843,7 @@ impl LiveSite {
                 // which a text changed in place never asks for: a page rewriting 1,000 cells four times a second grew
                 // FrogLight by some 75 MB a minute. (The old text node, if its script still holds it and puts it back,
                 // comes back whole, as a node the page does not have.)
-                if let (Some(t), [only]) = (id("t"), self.dom[e].children.as_slice())
+                if let (Some(t), [only]) = (*t, self.dom[e].children.as_slice())
                     && self.dom[*only].is_text()
                     && !self.by_id.contains_key(&t)
                 {
@@ -1856,7 +1863,7 @@ impl LiveSite {
                     self.dom.el(c).parent = None;
                     self.detached.push(c);
                 }
-                if let Some(t) = id("t") {
+                if let Some(t) = *t {
                     let node = self.dom.create(Element { tag: "#text".into(), text: Some(x.to_string()), ..Default::default() });
                     self.register(node, t);
                     self.batch.made.insert(node);
@@ -1864,8 +1871,8 @@ impl LiveSite {
                 }
                 true
             }
-            "data" | "raw" => {
-                let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
+            Record::Data { i, x } | Record::Raw { i, x } => {
+                let Some(e) = get(self, *i) else { return false };
                 // A text node's data: its element's children changed; a style element's or a script's own text.
                 self.batch.texts_changed.insert(e);
                 match self.dom[e].parent {
@@ -1877,12 +1884,11 @@ impl LiveSite {
                     _ => self.changes.sheets |= self.is_sheet(e),
                 }
                 self.dom.el(e).text = Some(x.to_string());
-                m.get("o").and_then(Json::str) == Some("data") || self.dom[e].tag == "style"
+                matches!(m, Record::Data { .. }) || self.dom[e].tag == "style"
             }
-            "insert" => {
-                let Some(parent) = get(self, "p") else { return false };
-                let before = id("b").and_then(|b| self.by_id.get(&b).copied());
-                let Some(n) = m.get("n") else { return false };
+            Record::Insert { p, b, n } => {
+                let Some(parent) = get(self, *p) else { return false };
+                let before = b.and_then(|b| self.by_id.get(&b).copied());
                 let node = match self.found_again(parent, before, n) {
                     Some(old) => old,
                     None => self.materialize(n),
@@ -1901,8 +1907,8 @@ impl LiveSite {
                 self.changes.sheets |= self.holds_sheet(node);
                 true
             }
-            "remove" => {
-                let (Some(p), Some(e)) = (get(self, "p"), get(self, "i")) else { return false };
+            &Record::Remove { p, i } => {
+                let (Some(p), Some(e)) = (get(self, p), get(self, i)) else { return false };
                 self.note_children(p);
                 self.changes.sheets |= self.holds_sheet(e);
                 self.dom.detach(e);
@@ -1963,30 +1969,30 @@ impl LiveSite {
     }
 
     /// A node the DOM sent: one the page already has (it moved), or a new one built from it.
-    fn materialize(&mut self, n: &Json) -> ElementId {
-        let id = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
+    fn materialize(&mut self, n: &Node) -> ElementId {
+        let id = n.id;
         if let Some(&existing) = self.by_id.get(&id) {
             self.sync(existing, n);
             return existing;
         }
-        let Some(tag) = n.get("t").and_then(Json::str) else {
-            let text = n.get("x").and_then(Json::str).unwrap_or("").to_string();
-            let node = self.dom.create(Element { tag: "#text".into(), text: Some(text), ..Default::default() });
-            self.register(node, id);
-            self.batch.made.insert(node);
-            return node;
+        let (tag, attrs, raw, children) = match &n.kind {
+            NodeKind::Text(text) => {
+                let node = self.dom.create(Element { tag: "#text".into(), text: Some(text.clone()), ..Default::default() });
+                self.register(node, id);
+                self.batch.made.insert(node);
+                return node;
+            }
+            NodeKind::Element { tag, attrs, raw, children } => (tag, attrs, raw, children),
         };
         let mut element = Element::new(tag);
-        element.text = n.get("r").and_then(Json::str).map(str::to_string);
-        if let Some(Json::Object(attributes)) = n.get("a") {
-            for (k, v) in attributes {
-                element.set_attr(k, v.str().unwrap_or("").to_string());
-            }
+        element.text = raw.clone();
+        for (k, v) in attrs {
+            element.set_attr(k, v.clone());
         }
         let node = self.dom.create(element);
         self.register(node, id);
         self.batch.made.insert(node);
-        for c in n.get("c").map(Json::array).unwrap_or(&[]) {
+        for c in children {
             let child = self.materialize(c);
             // A node the page had, moved into the new one: it leaves its parent.
             if let Some(from) = self.dom[child].parent {
@@ -2001,9 +2007,11 @@ impl LiveSite {
     /// the DOM records nothing: VS Code's terminal group emptied while its panel was detached came back with its old
     /// child, a ghost that pushed the new terminal out of sight): its text, attributes and children made what is sent,
     /// what differs noted as changed.
-    fn sync(&mut self, node: ElementId, n: &Json) {
-        if n.get("t").and_then(Json::str).is_none() {
-            let text = n.get("x").and_then(Json::str).unwrap_or("");
+    fn sync(&mut self, node: ElementId, n: &Node) {
+        let (attrs, raw, children) = match &n.kind {
+            NodeKind::Element { attrs, raw, children, .. } => (attrs, raw, children),
+            NodeKind::Text(text) => {
+                let text = text.as_str();
             if self.dom[node].text.as_deref() != Some(text) {
                 self.batch.texts_changed.insert(node);
                 if let Some(p) = self.dom[node].parent {
@@ -2014,11 +2022,9 @@ impl LiveSite {
                 self.dom.el(node).text = Some(text.to_string());
             }
             return;
-        }
-        let sent: Vec<(&String, &str)> = match n.get("a") {
-            Some(Json::Object(a)) => a.iter().map(|(k, v)| (k, v.str().unwrap_or(""))).collect(),
-            _ => Vec::new(),
+            }
         };
+        let sent: Vec<(&String, &str)> = attrs.iter().map(|(k, v)| (k, v.as_str())).collect();
         let same = self.dom[node].attributes.len() == sent.len() && sent.iter().all(|(k, v)| self.dom[node].attr(k) == Some(*v));
         if !same {
             self.changes.attributes.insert(node);
@@ -2031,14 +2037,14 @@ impl LiveSite {
                 element.set_attr(k, v.to_string());
             }
         }
-        if let Some(raw) = n.get("r").and_then(Json::str) {
+        if let Some(raw) = raw.as_deref() {
             if self.dom[node].text.as_deref() != Some(raw) {
                 self.dom.el(node).text = Some(raw.to_string());
                 self.changes.sheets |= self.is_sheet(node);
             }
             return;
         }
-        let kids: Vec<ElementId> = n.get("c").map(Json::array).unwrap_or(&[]).iter().map(|c| self.materialize(c)).collect();
+        let kids: Vec<ElementId> = children.iter().map(|c| self.materialize(c)).collect();
         if self.dom[node].children != kids {
             // (Its kids are made already, but not yet put in it: it is as it was.)
             self.note_children(node);
@@ -2240,8 +2246,8 @@ mod tests {
     use super::*;
 
     /// A record (`__lily_mutations`) from its JSON.
-    fn record_of(text: &str) -> Json {
-        crate::json::parse(text).unwrap_or_else(|| panic!("not JSON: {text}"))
+    fn record_of(text: &str) -> Record {
+        Record::from_json(&crate::json::parse(text).unwrap_or_else(|| panic!("not JSON: {text}")))
     }
 
     /// A list a script builds again from scratch (its children cleared, three rows made again, one of them changed): the

@@ -73,6 +73,7 @@ pub fn take_paste_gesture() -> bool {
     at != 0 && process_ms() - at <= 1000
 }
 use crate::json::{self, Json};
+use crate::record::Record;
 use crate::view::View;
 
 /// A world of the JS bridge, as a host binds it (FrogLight loads `lilyframe_jsbridge.dll`).
@@ -108,6 +109,41 @@ pub trait JsWorld {
     /// (`frames_wake_at`). A world that cannot say has none.
     fn pending(&self) -> bool {
         false
+    }
+    /// The DOM's changes since the last call, as they are (a world in this process, the Froglet one): None for a world
+    /// that gives them as JSON (`__lily_mutations`).
+    fn take_records(&mut self) -> Option<Vec<Record>> {
+        None
+    }
+}
+
+/// A call's DOM changes: as a world in the process made them, or the JSON a JS world wrote.
+enum Changes {
+    Typed(Vec<Record>),
+    Text(String),
+}
+
+impl Changes {
+    fn of(world: &mut dyn JsWorld) -> Result<Changes, String> {
+        match world.take_records() {
+            Some(records) => Ok(Changes::Typed(records)),
+            None => world.call("__lily_mutations", "").map(Changes::Text),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Changes::Typed(r) => r.is_empty(),
+            Changes::Text(t) => t.len() <= 2,
+        }
+    }
+
+    /// How much, for a trace: so many records, or so many bytes of them.
+    fn size(&self) -> String {
+        match self {
+            Changes::Typed(r) => format!("{} records", r.len()),
+            Changes::Text(t) => format!("{} bytes of records", t.len()),
+        }
     }
 }
 
@@ -376,6 +412,20 @@ const PAGE_TIME_OFFSET: f64 = 1.0;
 
 /// A host operation the DOM asked for (`__lily_host(op, arg)`), answered from the view being run; `None`: no answer.
 /// A host's `lfjs_host` callback calls this.
+/// A forced reflow (`host_op` "reflow") with the records a world in the process made as they are: applied and the page
+/// laid out. False, the records not taken, outside a call of `Scripts`.
+pub fn reflow_records(records: &mut Vec<Record>) -> bool {
+    let Some((_, view, scripts)) = HOST.with(|h| h.borrow().clone()) else { return false };
+    // SAFETY: as in `host_op`.
+    let (view, scripts) = unsafe { (&mut *view, &mut *scripts) };
+    let records = std::mem::take(records);
+    if !records.is_empty() {
+        scripts.apply(view, &records);
+    }
+    view.reflow();
+    true
+}
+
 pub fn host_op(op: &str, arg: &str) -> Option<String> {
     if op == "css.supports" {
         // (Asks nothing of the page: any realm, any view, or none.)
@@ -433,7 +483,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // changed applied now (the records it gives) and the page laid out, before the question it asks next.
         let scripts = unsafe { &mut *scripts };
         if arg.len() > 2 {
-            scripts.apply(view, arg);
+            scripts.apply_text(view, arg);
         }
         view.reflow();
         return Some("1".into());
@@ -1408,7 +1458,7 @@ impl Scripts {
         let (result, jobs, changes) = crate::electron::in_frame(web_frame.as_ref(), || {
             let result = world.eval(code, filename);
             let jobs = world.run_jobs();
-            (result, jobs, world.call("__lily_mutations", ""))
+            (result, jobs, Changes::of(world))
         });
         HOST.with(|h| *h.borrow_mut() = None);
         if let Err(e) = &result {
@@ -1417,10 +1467,17 @@ impl Scripts {
         if let Err(e) = jobs {
             eprintln!("script: Uncaught (in promise) {e}");
         }
-        if let Ok(records) = changes
-            && records.len() > 2
+        if let Ok(changes) = changes
+            && !changes.is_empty()
         {
-            self.apply(view, &records);
+            self.apply_changes(view, changes);
+        }
+    }
+
+    fn apply_changes(&mut self, view: &mut View, changes: Changes) {
+        match changes {
+            Changes::Typed(records) => self.apply(view, &records),
+            Changes::Text(text) => self.apply_text(view, &text),
         }
     }
 
@@ -1434,7 +1491,7 @@ impl Scripts {
         let (result, jobs, changes) = crate::electron::in_frame(web_frame.as_ref(), || {
             let result = world.call(name, arg);
             let jobs = world.run_jobs();
-            (result, jobs, world.call("__lily_mutations", ""))
+            (result, jobs, Changes::of(world))
         });
         // What the call asked for next (an event's handler requesting an animation frame, a timer): the host wakes for
         // it, not at the time the last pump gave (a click's frame waited for the next timer, seconds later).
@@ -1449,24 +1506,29 @@ impl Scripts {
         }
         HOST.with(|h| *h.borrow_mut() = None);
         let js = started.elapsed();
-        let records = changes.as_ref().map(|r| r.len()).unwrap_or(0);
+        let records = changes.as_ref().map(Changes::size).unwrap_or_default();
         if let Err(e) = &result {
             eprintln!("script: Uncaught {e}");
         }
         if let Err(e) = jobs {
             eprintln!("script: Uncaught (in promise) {e}");
         }
-        if let Ok(records) = changes
-            && records.len() > 2
+        if let Ok(changes) = changes
+            && !changes.is_empty()
         {
-            if let Some(dir) = std::env::var_os("FROG_DUMP_RECORDS")
-                && records.len() > 100_000
-            {
-                static DUMPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                let n = DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("records-{n}.txt")), records.as_bytes());
+            if let Some(dir) = std::env::var_os("FROG_DUMP_RECORDS") {
+                let text = match &changes {
+                    Changes::Typed(r) if r.len() > 1000 => Some(crate::record::to_json_list(r)),
+                    Changes::Text(t) if t.len() > 100_000 => Some(t.clone()),
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    static DUMPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    let n = DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("records-{n}.txt")), text.as_bytes());
+                }
             }
-            self.apply(view, &records);
+            self.apply_changes(view, changes);
         }
         // FROG_TRACE_SCRIPTS=1: each call to the JS world over 8 ms, its script's time and its changes' (compiled into
         // the page) apart.
@@ -1474,7 +1536,7 @@ impl Scripts {
         if total.as_secs_f64() > 0.008 && std::env::var_os("FROG_TRACE_SCRIPTS").is_some() {
             let what = if name == "__lily_event" { arg.split(',').find(|p| p.contains("\"type\"")).unwrap_or(arg) } else { name };
             eprintln!(
-                "trace: {} {:.0} ms: script {:.0} ms, changes {:.0} ms ({} bytes of records)",
+                "trace: {} {:.0} ms: script {:.0} ms, changes {:.0} ms ({})",
                 what.chars().take(60).collect::<String>(),
                 total.as_secs_f64() * 1000.0,
                 js.as_secs_f64() * 1000.0,
@@ -2028,7 +2090,7 @@ impl Scripts {
 
     /// The DOM's changes compiled into the page's tree and shown (`LiveStates::restructure`, `View::rebase`); false when
     /// that cannot be done (the page is then compiled again: the view may be half changed).
-    fn restructure(&mut self, view: &mut View, changes: &lilyframe_compiler::compiler::DomChanges, list: &str) -> bool {
+    fn restructure(&mut self, view: &mut View, changes: &lilyframe_compiler::compiler::DomChanges, list: &[Record]) -> bool {
         // (Taken even when the page has no states: those it may have later copy its DOM whole.)
         let Some(touched) = self.live.as_mut().map(crate::live::LiveSite::take_touched) else { return false };
         let Some(live) = self.live.as_ref() else { return false };
@@ -2209,29 +2271,24 @@ impl Scripts {
 
     /// The records of a batch applied (`apply_records`), then what the page's scripts did to its text controls shown in
     /// the view's fields: a value set (typed in the page's DOM, or set by a script), a selection moved.
-    fn apply(&mut self, view: &mut View, records: &str) {
+    fn apply_text(&mut self, view: &mut View, records: &str) {
         // Records the reader refuses (nested past json::MAX_DEPTH: a subtree a script nested over a thousand deep) are not
         // applied, and said so as a script error (audit of 2026-11-25, N4).
-        let Some(list) = json::parse(records) else {
+        let Some(list) = crate::record::from_json_list(records) else {
             eprintln!("console.error: the page's changes were not applied: nested deeper than {} levels, or not JSON.", json::MAX_DEPTH);
             return;
         };
+        self.apply(view, &list);
+    }
+
+    fn apply(&mut self, view: &mut View, records: &[Record]) {
         let mut fields: Vec<(i32, Option<String>, Option<(usize, usize)>)> = Vec::new();
         let mut animations: Vec<&Json> = Vec::new();
-        for m in list.array() {
-            let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
-            match m.get("o").and_then(Json::str) {
-                Some("anim") => animations.push(m),
-                Some("prop") if m.get("n").and_then(Json::str) == Some("value") => {
-                    if let (Some(e), Some(v)) = (id("i"), m.get("v").and_then(Json::str)) {
-                        fields.push((e, Some(v.to_string()), None));
-                    }
-                }
-                Some("sel") => {
-                    if let (Some(e), Some(s), Some(end)) = (id("i"), id("s"), id("e")) {
-                        fields.push((e, None, Some((s.max(0) as usize, end.max(0) as usize))));
-                    }
-                }
+        for m in records {
+            match m {
+                Record::Other(m) if m.get("o").and_then(Json::str) == Some("anim") => animations.push(m),
+                Record::Prop { i, n, v: crate::record::PropValue::Text(v) } if n == "value" => fields.push((*i, Some(v.clone()), None)),
+                &Record::Sel { i, s, e } => fields.push((i, None, Some((s.max(0) as usize, e.max(0) as usize)))),
                 _ => {}
             }
         }
@@ -2332,65 +2389,52 @@ impl Scripts {
         }
     }
 
-    fn apply_records(&mut self, view: &mut View, records: &str) {
+    fn apply_records(&mut self, view: &mut View, records: &[Record]) {
         let before = self.needs_compile;
         let mut compile = false;
         let mut props = false;
         let tracing = std::env::var_os("LF_TRACE_LIVE").is_some();
-        let (mut parse, mut applying, mut count) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0usize);
-        let mut items = json::array_items(records);
-        loop {
-            let parsing = std::time::Instant::now();
-            let Some(m) = items.next() else { break };
-            parse += parsing.elapsed();
-            count += 1;
-            let m = &m;
+        let applying = std::time::Instant::now();
+        for m in records {
             if let Some(live) = self.live.as_mut() {
-                let at = std::time::Instant::now();
                 compile |= live.apply(m);
-                applying += at.elapsed();
                 // A field's value, a checkbox's checkedness: what the page shows of them changes.
-                props |= m.get("o").and_then(Json::str) == Some("prop");
+                props |= matches!(m, Record::Prop { .. });
                 // A text node whose element the live DOM gave to the text that replaced it: no longer the page's.
                 for old in live.take_forgotten() {
                     self.text_parent.remove(&old);
                 }
             }
-            let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
-            match m.get("o").and_then(Json::str).unwrap_or("") {
-                "attr" => {
-                    if !m.get("n").and_then(Json::str).is_some_and(|n| n.starts_with("on")) {
+            match m {
+                Record::Attr { n, .. } => {
+                    if !n.starts_with("on") {
                         self.needs_compile += 1;
                     }
                 }
-                "text" => {
-                    let (Some(e), Some(x)) = (id("i"), m.get("x").and_then(Json::str)) else { continue };
-                    if let Some(t) = id("t") {
-                        self.text_parent.insert(t, e);
+                Record::Text { i, x, t } => {
+                    if let Some(t) = *t {
+                        self.text_parent.insert(t, *i);
                     }
-                    if !self.in_place(view, e, x) {
+                    if !self.in_place(view, *i, x) {
                         self.needs_compile += 1;
                     }
                 }
-                "data" => {
-                    let (Some(t), Some(x)) = (id("i"), m.get("x").and_then(Json::str)) else { continue };
-                    match self.text_parent.get(&t).copied() {
-                        Some(e) if self.in_place(view, e, x) => {}
-                        _ => self.needs_compile += 1,
-                    }
-                }
-                "raw" => {
+                Record::Data { i, x } => match self.text_parent.get(i).copied() {
+                    Some(e) if self.in_place(view, e, x) => {}
+                    _ => self.needs_compile += 1,
+                },
+                Record::Raw { i, .. } => {
                     // A script's text is the script's business; a style sheet's restyles the page.
-                    if id("i").is_some_and(|e| self.styles.contains(&e)) {
+                    if self.styles.contains(i) {
                         self.needs_compile += 1;
                     }
                 }
-                "insert" | "remove" | "img" => self.needs_compile += 1,
+                Record::Insert { .. } | Record::Remove { .. } | Record::Img { .. } => self.needs_compile += 1,
                 _ => {}
             }
         }
-        if tracing && records.len() > 4096 {
-            eprintln!("trace: live: {count} records ({} bytes) parsed in {:.2} ms, applied to the DOM in {:.2} ms", records.len(), parse.as_secs_f64() * 1000.0, applying.as_secs_f64() * 1000.0);
+        if tracing && records.len() > 1000 {
+            eprintln!("trace: live: {} records applied to the DOM in {:.2} ms", records.len(), applying.elapsed().as_secs_f64() * 1000.0);
         }
         // The subtrees the batch made again as they were kept, with the new ids (`LiveSite::reconcile`): the maps keyed
         // by the bridge's ids follow.
@@ -2463,11 +2507,13 @@ fn window_state(view: &View, width: f32) -> Option<String> {
 }
 
 /// A batch's kinds of change and how many of each (a class and an inline style apart from other attributes).
-fn batch_kinds(records: &str) -> String {
+fn batch_kinds(records: &[Record]) -> String {
     let mut kinds: HashMap<String, u32> = HashMap::new();
-    for m in json::array_items(records) {
-        let o = m.get("o").and_then(Json::str).unwrap_or("?");
-        let key = if o == "attr" { m.get("n").and_then(Json::str).map(|n| if n == "class" || n == "style" { n } else { "attr" }).unwrap_or("attr") } else { o };
+    for m in records {
+        let key = match m {
+            Record::Attr { n, .. } if n == "class" || n == "style" => n.as_str(),
+            _ => m.kind(),
+        };
         *kinds.entry(key.to_string()).or_default() += 1;
     }
     let mut kinds: Vec<_> = kinds.into_iter().collect();
