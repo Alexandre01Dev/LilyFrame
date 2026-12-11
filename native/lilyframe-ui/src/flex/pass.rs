@@ -4080,6 +4080,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.store_intrinsic(node, flags, bits, present, value)?;
             return Ok(value);
         }
+        // A row's block size at a known width is its line laid out, each item at the width it flexes to: a wrapping
+        // text that shares the row with a button is as high as its lines there, not at the whole row's width
+        // (Chromium lays a flex container out for its block size; Edge 158, Kassina's natif-repro 11: a card whose
+        // description wraps in a column that overflows keeps its two lines, 67 high, not 52).
+        if !row
+            && style.display == Display::Flex
+            && is_row(&style)
+            && style.wrap == FlexWrap::NoWrap
+            && style.height.is_auto()
+            && style.min_height.is_auto()
+            && dimension(style.max_height, cb_height, extra_height, &style).is_none()
+            && inner_width.is_some()
+            && known_height.is_none_or(f64::is_nan)
+        {
+            let width = inner_width.unwrap_or(0.0) + extra_width + scroll_gutter(&style);
+            let record =
+                self.compute(node, depth, cb_width, None, Some(width), None, None, None, false, true)?;
+            let laid = self.ws.records[record as usize].height;
+            let value = (laid - extra_height - scroll_gutter_block(&style)).max(0.0);
+            self.store_intrinsic(node, flags, bits, present, value)?;
+            return Ok(value);
+        }
         // A column-wrap flex container's max-content width with a definite height (or maximum height): its items in
         // the columns that height breaks them into, each as wide as its widest item, side by side (Chromium; WPT
         // css-flexbox `intrinsic-size/col-wrap-*`).

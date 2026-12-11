@@ -5390,3 +5390,71 @@ fn a_negative_inset_modified_containing_block_gives_way_at_the_end() {
     assert_eq!(lay_out(25.0, p(10.0), 0.0, true, true), (25.0, 25.0, 10.0, 10.0));
     assert_eq!(lay_out(25.0, p(10.0), 0.0, false, false), (25.0, 25.0, 10.0, 10.0));
 }
+
+/// Kassina's "Ce qui bloque" cards (natif-repro 11): a row card whose text wraps, in a column that overflows. Its
+/// automatic minimum height is its content's at its own width (the text on two lines), so it shrinks no further than
+/// that, as in Edge (67 px there, not the 52 of a single line).
+#[test]
+fn a_wrapping_row_card_in_an_overflowing_column_keeps_its_content_height() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(300.0),
+        height: p(100.0),
+        ..Style::default()
+    });
+    tree.add(
+        NodeId::ROOT,
+        Style {
+            height: p(150.0),
+            shrink: 0.0,
+            ..Style::default()
+        },
+    )
+    .unwrap();
+    // In a section that is a column too, as Kassina's.
+    let section = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                direction: FlexDirection::Column,
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let card = tree
+        .add(
+            section,
+            Style {
+                padding: EdgeLengths::all(p(10.0)),
+                align_items: Align::FlexStart,
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let mut measurer = IntrinsicMeasurer::default();
+    // 270 wide on one line: in the card's 280 it would fit, in the 240 the button leaves it, two lines, 40 high.
+    let text = measurer.add(
+        &mut tree,
+        card,
+        Style {
+            grow: 1.0,
+            min_width: p(0.0),
+            ..Style::default()
+        },
+        40.0,
+        270.0,
+    );
+    tree.add(
+        card,
+        Style {
+            width: p(30.0),
+            height: p(20.0),
+            shrink: 0.0,
+            ..Style::default()
+        },
+    )
+    .unwrap();
+    let layout = measurer.lay_out(&tree, Constraints::default());
+    equal(40.0, bounds(&layout, text).height);
+    equal(60.0, bounds(&layout, card).height);
+}
