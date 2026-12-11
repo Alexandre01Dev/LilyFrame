@@ -1,0 +1,18 @@
+// Fonctionnels : les règles de la page Commandes, sans navigateur.
+import commandes.{semaine, compter, nomStatut};
+
+fun testLesStatutsSontNommes() {
+    if (nomStatut("a_expedier") != "À expédier") {
+        panic("a_expedier : " + nomStatut("a_expedier"));
+    }
+    if (nomStatut("payee") != "Payée") {
+        panic("payee : " + nomStatut("payee"));
+    }
+}
+
+fun testUnSeulRetourCetteSemaine() {
+    Int n = compter(semaine(), "retour");
+    if (n != 1) {
+        panic("retours : " + str(n) + ", attendu 1");
+    }
+}

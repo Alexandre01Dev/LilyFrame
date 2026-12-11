@@ -64,7 +64,7 @@ export fun formes(nom: String): List<Node> {
         v = [p("M12 14l4-4"), p("M3.3 19a10 10 0 1 1 17.4 0")];
     } else if (nom == "gauche") {
         v = [p("m15 18-6-6 6-6")];
-    } else if (nom == "fiole") {
+    } else if (nom == "fiole" || nom == "tests" || nom == "lily.tests") {
         v = [p("M9 3h6M10 3v6L4 20a1 1 0 0 0 .9 1.5h14.2A1 1 0 0 0 20 20l-6-11V3")];
     } else if (nom == "globe") {
         v = [c("12", "12", "10"), p("M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20")];
@@ -159,6 +159,8 @@ export fun formes(nom: String): List<Node> {
         v = [p("M4 14c2-4 4-4 8 0s6 4 8 0")];
     } else if (nom == "fleche") {
         v = [p("M12 19V5M5 12l7-7 7 7")];
+    } else if (nom == "entonnoir") {
+        v = [p("M3 5h18l-7 8v6l-4 2v-8z")];
     } else if (nom == "lance") {
         v = [p("M7 5l12 7-12 7z")];
     } else {

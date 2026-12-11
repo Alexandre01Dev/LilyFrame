@@ -1,0 +1,5 @@
+{
+    "lily.tests.title": "Tests",
+    "mode.tests": "Tests",
+    "mode.tests.hint": "Lancer les tests du projet pour de vrai, par famille et par plateforme, et enregistrer un parcours."
+}

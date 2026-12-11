@@ -312,6 +312,10 @@ fun recevoir(contenu: String) {
             envoyer(op("etat"));
         }
     }
+    if (quoi.startsWith("t-")) {
+        surTests(contenu);
+        return;
+    }
     if (quoi == "etat") {
         setDocker(vrai(e, "docker"));
         setPodman(vrai(e, "podman"));
@@ -519,6 +523,22 @@ fun rendreEcrit(chemin: String, erreur: String) {
         ecritures.remove(chemin);
         r(erreur);
     }
+}
+
+/// L'écran Tests écoute les événements t-… du lanceur et lui envoie ses ordres par le même canal.
+var surTests: fun(String): Void = fun(contenu: String) {};
+
+export fun quandTests(f: fun(String): Void) {
+    surTests = f;
+}
+
+export fun envoyerLanceur(ordre: String) {
+    envoyer(ordre);
+}
+
+/// Ouvrir fichier:ligne dans le mode Code, depuis un autre écran.
+export fun ouvrirDansCode(fichier: String, ligne: Int) {
+    ouvrir(fichier, ligne);
 }
 
 /// Comment ouvrir `fichier:ligne` dans le mode Code (l'hôte le donne).

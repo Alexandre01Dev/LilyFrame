@@ -246,7 +246,8 @@ fun pastilles(ids: List<String>): List<Node> {
 fun lignesManifeste(e: Ext): List<Node> {
     List<Node> out = [];
     for (l in e.manifeste) {
-        out.add(<span class={x.code(head: l.startsWith("["))}>{if (l == "") " " else l}</span>);
+        String ligne = l;
+        out.add(<span class={x.code(head: ligne.startsWith("["))}>{if (ligne == "") " " else ligne}</span>);
     }
     return out;
 }

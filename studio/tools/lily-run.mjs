@@ -25,6 +25,7 @@ import os from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Services } from "./lily-services.mjs";
+import { creerTests } from "./lily-tests.mjs";
 
 const ici = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -156,6 +157,10 @@ function trouveVraiment(nom) {
     return r.status === 0 ? r.stdout.split(/\r?\n/)[0].trim() : "";
 }
 function froglight() {
+    const a = arg("--froglight", "");
+    if (a && fs.existsSync(a)) {
+        return a;
+    }
     if (process.env.FROGLIGHT && fs.existsSync(process.env.FROGLIGHT)) {
         return process.env.FROGLIGHT;
     }
@@ -214,6 +219,8 @@ function etat() {
         lance: cible,
         app: cible === "web" && serveurApp ? adresseApp() : "",
         debogue: processus.has("debug"),
+        tests: essais.etat(),
+        moteur: moteurFrog(),
     };
 }
 
@@ -582,7 +589,7 @@ function repondreApp(req, res, debut) {
             return;
         }
         if (url.pathname === "/__lily/cmd") {
-            const c = commandesSonde;
+            const c = enregistre ? [{ op: "enr", on: true }, ...commandesSonde] : commandesSonde;
             commandesSonde = [];
             res.writeHead(200, { "content-type": types[".json"], "cache-control": "no-store" });
             res.end(JSON.stringify(c));
@@ -656,6 +663,10 @@ function verifierDesign() {
 }
 
 function recuSonde(e) {
+    if (e.t === "geste") {
+        geste(e);
+        return;
+    }
     if (e.t === "geo" && e.boites) {
         geoApp = e;
         verifierDesign();
@@ -720,6 +731,80 @@ function lancerDesktop() {
     journal(`FrogLight lancé (processus ${pid})`, "", "");
     dire({ t: "desktop", ok: true, pid });
     dire({ t: "statut", statut: "lance" });
+}
+
+// ---- L'écran Tests : frog test et froglight --test (lily-tests.mjs). ----
+
+/// Le moteur que FrogLight charge (FROG_ENGINE) : --frog-engine, sinon celui que frog installe (~/.frog/bin).
+function moteurFrog() {
+    const a = arg("--frog-engine", process.env.FROG_ENGINE || "");
+    if (a && fs.existsSync(a)) { return a; }
+    const d = path.join(os.homedir(), ".frog", "bin", "Engine.dll");
+    return fs.existsSync(d) ? d : "";
+}
+
+const essais = creerTests({
+    PROJET, FROG, dire, journal, lancer, tuer, froglight, moteurFrog,
+    dossierTravail: () => path.join(os.tmpdir(), "lily-run", path.basename(PROJET) + "-tests"),
+});
+
+// ---- L'enregistreur : les gestes dans l'app lancée deviennent des lignes de test (.test.flet). ----
+
+let enregistre = false;
+let derniereCible = "";
+
+const chaine = (t) => JSON.stringify(String(t));
+
+/// Le localisateur d'un élément touché, à la façon de Playwright : son rôle et son nom, sinon son texte d'aide,
+/// son data-testid ou son texte.
+function localisateur(g) {
+    const nom = (g.nom || "").trim();
+    if (g.role === "textbox") {
+        if (g.placeholder) { return `page.getByPlaceholder(${chaine(g.placeholder)})`; }
+        if (nom) { return `page.getByLabel(${chaine(nom)})`; }
+    }
+    if (g.testid) { return `page.getByTestId(${chaine(g.testid)})`; }
+    if (g.role && nom) { return `page.getByRole(${chaine(g.role)}, { name: ${chaine(nom)} })`; }
+    const texte = (g.texte || nom).trim();
+    if (texte) { return `page.getByText(${chaine(texte)})`; }
+    if (g.id) { return `page.locator(${chaine("#" + g.id)})`; }
+    return "";
+}
+
+function geste(g) {
+    if (!enregistre) { return; }
+    const loc = localisateur(g);
+    if (!loc) { return; }
+    derniereCible = loc;
+    const ligne = g.quoi === "fill" ? `${loc}.fill(${chaine(g.valeur || "")});` : `${loc}.click();`;
+    const quoi = (g.nom || g.placeholder || g.texte || g.id || "").trim().slice(0, 40);
+    dire({ t: "t-geste", ligne, cible: loc, quoi });
+}
+
+function enregistrer(on) {
+    enregistre = !!on;
+    derniereCible = "";
+    if (enregistre && !(cible === "web" && serveurApp)) {
+        arreterTout(false);
+        cible = "web";
+        construire(() => { servirApp(); dire({ t: "t-enr", on: true, app: adresseApp() }); });
+        return;
+    }
+    dire({ t: "t-enr", on: enregistre, app: serveurApp ? adresseApp() : "" });
+}
+
+/// Le test enregistré, écrit dans tests/e2e (un nom libre, jamais par-dessus un fichier qui existe).
+function sauverEnregistre(nom, texte) {
+    const base = String(nom || "parcours").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "parcours";
+    const dossier = path.join(PROJET, "tests", "e2e");
+    fs.mkdirSync(dossier, { recursive: true });
+    let f = path.join(dossier, base + ".test.flet");
+    for (let i = 2; fs.existsSync(f); i++) { f = path.join(dossier, `${base}-${i}.test.flet`); }
+    fs.writeFileSync(f, texte, "utf8");
+    const r = path.relative(PROJET, f).replace(/\\/g, "/");
+    journal(`Test enregistré : ${r}`, "", "tests");
+    dire({ t: "t-sauve", fichier: r });
 }
 
 // ---- Les tests : `frog test`, un résultat par test. ----
@@ -914,6 +999,9 @@ function deboguer(points) {
 // ---- Les ordres de la page. ----
 
 async function ordre(o) {
+    if (typeof o.op === "string" && o.op.startsWith("t-") && essais.ordre(o)) {
+        return;
+    }
     switch (o.op) {
         case "etat":
             dire(etat());
@@ -1013,6 +1101,15 @@ async function ordre(o) {
             }
             break;
         }
+        case "t-enr":
+            enregistrer(o.on);
+            break;
+        case "t-verifier":
+            if (derniereCible) { dire({ t: "t-geste", ligne: `expect(${derniereCible}).toBeVisible();`, cible: derniereCible, quoi: "verif" }); }
+            break;
+        case "t-sauver":
+            sauverEnregistre(o.nom, o.texte);
+            break;
         case "tests":
             tester();
             break;
@@ -1182,6 +1279,10 @@ const controle = http.createServer((req, res) => {
         res.writeHead(204, entetes).end();
         return;
     }
+    if (req.url.startsWith("/__tests/f?")) {
+        essais.servirFichier(req, res, entetes);
+        return;
+    }
     // Tout ce qui n'est pas /message est l'app elle-même (et sa sonde), servie ici aussi quand elle tourne.
     if (req.url !== "/message" && serveurApp) {
         servirParLeLanceur(req, res);
@@ -1254,6 +1355,21 @@ const SONDE = `(() => {
     const el = e.target; el.style.outline = "2px solid #e0457b"; setTimeout(() => { el.style.outline = ""; }, 1600);
     P(infos(el));
   }, true);
+  let enr = false;
+  const roleDe = (el) => { const t = el.tagName.toLowerCase(), r = el.getAttribute("role"); if (r) return r; if (t === "button") return "button"; if (t === "a") return "link"; if (t === "input" && (el.type === "checkbox" || el.type === "radio")) return el.type; if (t === "input" || t === "textarea") return "textbox"; return ""; };
+  const nomDe = (el) => (el.getAttribute("aria-label") || el.innerText || "").trim().replace(/\\s+/g, " ").slice(0, 60);
+  document.addEventListener("click", (e) => {
+    if (!enr || vise) return;
+    const el = e.target.closest("button, a, [role], input, textarea, select, [data-testid]") || e.target;
+    const role = roleDe(el);
+    if (role === "textbox") return;
+    P({ t: "geste", quoi: "click", role, nom: nomDe(el), texte: (el.textContent || "").trim().replace(/\\s+/g, " ").slice(0, 60), testid: el.getAttribute("data-testid") || "", id: el.id || "" });
+  }, true);
+  document.addEventListener("change", (e) => {
+    const el = e.target;
+    if (!enr || !/^(input|textarea)$/i.test(el.tagName) || el.type === "checkbox" || el.type === "radio") return;
+    P({ t: "geste", quoi: "fill", role: "textbox", nom: el.getAttribute("aria-label") || "", placeholder: el.placeholder || "", valeur: el.value, id: el.id || "" });
+  }, true);
   const champs = () => [...document.querySelectorAll("input, textarea, select")];
   const garder = () => {
     const e = { y: scrollY, x: scrollX, champs: champs().map((c) => ({ id: c.id, v: c.value, k: c.checked })) };
@@ -1297,6 +1413,7 @@ const SONDE = `(() => {
         }
         if (x.op === "reload") { garder(); location.reload(); return; }
         if (x.op === "geo") { geo(); }
+        if (x.op === "enr") { enr = !!x.on; }
       }
     } catch (e) {}
     setTimeout(cmd, 300);
