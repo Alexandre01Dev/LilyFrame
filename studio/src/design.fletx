@@ -14,7 +14,7 @@ import catalogue.{Skill};
 import skills.{visibles, famillesDe, nomSkill, nomFamille, appliquesDe, estApplique, skillDe};
 import bibliotheque.{appliquesPage, basculerSkill, montrerCote};
 import icones.{trait};
-import executer.{lireProjet, ecrireProjet, lanceurConnecte, executionEnCours, executionEnPause, etatExecution, lieuPause, lanceurPresent, lancerDepuisDesign,
+import executer.{badgeRechargement, lireProjet, ecrireProjet, lanceurConnecte, executionEnCours, executionEnPause, etatExecution, lieuPause, lanceurPresent, lancerDepuisDesign,
     arreterExecution, relancerExecution, pauseOuContinuer, pasSuivant, outilsBas};
 
 store {
@@ -1053,6 +1053,7 @@ fun barreExecution(): Node {
         <button type="button" class={d.b(kind: BKind.q, sm: true, square: true)} id="design-relancer" title={dt("restartKeep")}
             aria-label={dt("restartKeep")} onClick={fun(e: Event) { relancerExecution(); }}>{iconeBtn("relancer")}</button>
         <span class={d.runState(pause: p)} id="design-etat"><i class={d.runDot}></i>{etatExecution()}</span>
+        {badgeRechargement(true)}
         <button type="button" class={d.b(kind: BKind.q, sm: true, square: true)} id="design-plein-ecran" title={dt("fullScreen") + " (Maj F5)"}
             aria-label={dt("fullScreen")} onClick={fun(e: Event) { pleinEcran(); }}>{iconeBtn("ecran")}</button>
     </div>;

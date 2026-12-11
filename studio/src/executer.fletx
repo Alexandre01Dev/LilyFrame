@@ -24,6 +24,12 @@ record Essai { nom: String, ok: Bool, ms: Int, erreur: String, ligne: String }
 record ErreurBuild { code: String, message: String, file: String, line: Int }
 
 store {
+    /// Le dernier rechargement à chaud : "" (aucun), "encours", "conserve", "reinitialise", "erreur", "echec",
+    /// "indisponible" ; sa raison, où (fichier:ligne pour une erreur de compilation) et sa durée.
+    recharge: String = ""
+    rechargeRaison: String = ""
+    rechargeOu: String = ""
+    rechargeMs: Int = 0
     /// La plateforme : "web", "desktop", "ios" ou "android".
     plat: String = "web"
     /// Le lanceur répond ; ses envois sans réponse d'affilée.
@@ -323,6 +329,7 @@ fun recevoir(contenu: String) {
         if (st == "arrete" || st == "erreur") {
             setCible("");
             setAppUrl("");
+            setRecharge("");
         }
     } else if (quoi == "pret") {
         setAppUrl(texte(e, "url"));
@@ -354,6 +361,12 @@ fun recevoir(contenu: String) {
                 }
             }
         }
+    } else if (quoi == "rechargement") {
+        setRecharge(texte(e, "etat"));
+        setRechargeRaison(texte(e, "raison"));
+        setRechargeMs(entier(e, "ms"));
+        String f = texte(e, "fichier");
+        setRechargeOu(if (f == "") "" else f + ":" + str(entier(e, "ligne")));
     } else if (quoi == "arret-change") {
         marquerArret(texte(e, "file"), entier(e, "line"), vrai(e, "ok"), texte(e, "message"));
     } else if (quoi == "requete") {
@@ -904,7 +917,7 @@ fun texteStatut(): String {
 fun statutNode(): Node {
     Bool marche = connecte() && (statut() == "lance" || debug());
     Bool attend = statut() == "build" || pause();
-    return <span class={x.stat} id="statut" role="status"><i class={x.statDot(off: !marche && !attend, pz: attend)}></i><span>{texteStatut()}</span></span>;
+    return <span class={x.stat} id="statut" role="status" data-nowrap="1"><i class={x.statDot(off: !marche && !attend, pz: attend)}></i><span>{texteStatut()}</span></span>;
 }
 
 fun nomEnv(): String {
@@ -929,6 +942,7 @@ fun barre(): Node {
                 onClick={fun(e: Event) { if (connecte()) { relancer(); } }}>{icone("relancer")}</button>
         </div>
         {statutNode()}
+        {badgeRechargement(false)}
         <span class={x.grow}></span>
         <div class={s.seg} role="group" aria-label={rx("platGroup")}>
             {platBtn("web")}{platBtn("desktop")}{platBtn("ios")}{platBtn("android")}
@@ -1413,4 +1427,65 @@ export fun executerCanvas(): Node {
         {hero()}
         <div class={x.split}>{apercu()}{outilsExecuter()}</div>
     </main>;
+}
+
+// ---- Le rechargement à chaud : ce que la page a gardé, ou pourquoi elle ne l'a pas pris. ----
+
+fun texteRechargement(): String {
+    String r = recharge();
+    if (r == "encours") {
+        return rx("hot.busy");
+    }
+    if (r == "conserve") {
+        return rx("hot.kept") + (if (rechargeMs() > 0) " · " + str(rechargeMs()) + " ms" else "");
+    }
+    if (r == "reinitialise") {
+        return rx("hot.reset") + " : " + rechargeRaison();
+    }
+    if (r == "erreur") {
+        return rx("hot.compile") + (if (rechargeOu() == "") "" else " · " + rechargeOu()) + " : " + rechargeRaison();
+    }
+    if (r == "echec") {
+        return rx("hot.failed") + " : " + rechargeRaison();
+    }
+    return rx("hot.unavailable");
+}
+
+/// Ce que le badge court du canevas dit : l'état seul ; le reste est dans son infobulle.
+fun texteCourt(): String {
+    String r = recharge();
+    if (r == "conserve") {
+        return rx("hot.keptShort");
+    }
+    if (r == "reinitialise") {
+        return rx("hot.resetShort");
+    }
+    if (r == "erreur") {
+        return rx("hot.compile");
+    }
+    if (r == "echec") {
+        return rx("hot.failed");
+    }
+    if (r == "encours") {
+        return rx("hot.busy");
+    }
+    return rx("hot.unavailableShort");
+}
+
+/// Le badge du dernier rechargement (vide tant qu'aucun n'a eu lieu). Son infobulle dit les limites ; `court` (le
+/// canevas, où la barre est étroite) ne montre que l'état, le détail passe dans l'infobulle.
+export fun badgeRechargement(court: Bool): Node {
+    String r = recharge();
+    if (r == "" || cible() != "web") {
+        return <span></span>;
+    }
+    String ton = if (r == "conserve") "ok" else (if (r == "reinitialise" || r == "encours" || r == "indisponible") "w" else "e");
+    String suite = if (r == "erreur") rx("hot.keepsOld") else (if (r == "echec") rx("hot.oldRuns") else "");
+    String detail = texteRechargement() + (if (suite == "") "" else " — " + suite);
+    return <span class={x.hot(ok: ton == "ok", w: ton == "w", e: ton == "e", court: court)} id="recharge-badge" data-etat={r} role="status"
+        title={(if (court) detail + "\n\n" else "") + rx("hot.limits")} aria-label={detail}>
+        <i class={x.hotDot(ok: ton == "ok", w: ton == "w", e: ton == "e")}></i>
+        <span class={x.hotText}>{if (court) texteCourt() else texteRechargement()}</span>
+        {if (suite == "" || court) <span></span> else <span class={x.hotMore}>{suite}</span>}
+    </span>;
 }

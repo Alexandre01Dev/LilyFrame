@@ -150,6 +150,8 @@ style cb {
 style stat {
     display: flex
     align: center
+    flex: none
+    white-space: nowrap
     gap: 8px
     font-size: 13.5px
     color: var(muted)
@@ -1307,4 +1309,61 @@ style scopeBtn {
         opacity: 1
         font-weight: 600
     }
+}
+
+// Le badge du rechargement à chaud : vert (état conservé), ambre (réinitialisé), rouge (erreur, refus).
+style hot {
+    display: flex
+    align: center
+    gap: 7px
+    max-width: 520px
+    min-width: 0
+    flex: 0 1 auto
+    variant court {
+        max-width: 190px
+        flex: none
+    }
+    padding: 4px 10px
+    radius: 999px
+    font-size: 12.5px
+    border: 1px solid var(bd)
+    background: var(sunk)
+    color: var(text)
+    animation: exPop 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+    variant ok {
+        border: 1px solid rgba(74, 222, 128, 0.45)
+        background: rgba(74, 222, 128, 0.10)
+    }
+    variant w {
+        border: 1px solid rgba(251, 191, 36, 0.5)
+        background: rgba(251, 191, 36, 0.10)
+    }
+    variant e {
+        border: 1px solid rgba(248, 113, 113, 0.55)
+        background: rgba(248, 113, 113, 0.10)
+    }
+}
+
+style hotDot {
+    width: 7px
+    height: 7px
+    radius: 50%
+    flex: none
+    background: var(muted)
+    variant ok { background: #4ade80 }
+    variant w { background: #fbbf24 }
+    variant e { background: #f87171 }
+}
+
+style hotText {
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+    min-width: 0
+}
+
+style hotMore {
+    color: var(muted)
+    white-space: nowrap
 }

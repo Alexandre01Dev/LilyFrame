@@ -354,11 +354,107 @@ function construireDev(fini) {
             return;
         }
         const r = await ouvrirHote(entree);
+        if (r.ok) { surveiller(); }
         portees = porteesDuProjet();
         dire({ t: "portees", liste: portees });
         journal(r.ok ? `Console Froglet prête : ${path.basename(entree)} (build --dev)` : `Console Froglet indisponible : ${r.message}`, r.ok ? "" : "w", "");
         fini();
     });
+}
+
+// ---- Le rechargement à chaud (Docs/froglet/web.md, « Hot reload ») : à chaque enregistrement d'un fichier de
+// src, l'hôte fait le build --dev du module édité (PrepareReload) et la page le prend sans perdre ses stores. Une
+// erreur de compilation laisse l'app sur sa version d'avant. Seuls les stores survivent : les variables d'écran et
+// state repartent de zéro, start est rejoué ; seules les pages std.dom en build --dev ont l'agent.
+
+let surveillant = null;
+let minuterieRecharge = null;
+let rechargeAttendue = null;
+
+/// Un fichier d'un diagnostic, relatif au projet : les deux chemins passés par realpath (un dossier temporaire peut
+/// arriver sous son nom court, ALEXAN~1) ; hors du projet, son nom seul.
+function cheminDuProjet(f) {
+    if (!f) { return ""; }
+    const vrai = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+    const rel = path.relative(vrai(PROJET), vrai(path.resolve(PROJET, f)));
+    return (rel.startsWith("..") || path.isAbsolute(rel) ? path.basename(f) : rel).replace(/\\/g, "/");
+}
+
+function surveiller() {
+    if (surveillant) { return; }
+    try {
+        journal("Rechargement à chaud prêt : à chaque enregistrement de src, seuls les stores survivent (variables d'écran et state repartent, start est rejoué).", "", "rechargement");
+        surveillant = fs.watch(path.join(PROJET, "src"), { recursive: true }, (_, nom) => {
+            if (!nom || !/\.(fletx|flet|moss)$/.test(String(nom))) { return; }
+            clearTimeout(minuterieRecharge);
+            minuterieRecharge = setTimeout(() => { rechargerAChaud(String(nom)); }, 250);
+        });
+    } catch (e) {
+        journal(`Rechargement à chaud : je ne peux pas surveiller src (${e.message})`, "w", "");
+    }
+}
+
+function arreterSurveillance() {
+    if (surveillant) { surveillant.close(); surveillant = null; }
+    clearTimeout(minuterieRecharge);
+}
+
+async function rechargerAChaud(nom) {
+    if (cible !== "web" || !serveurApp || !hoteEval || hoteEval.exitCode !== null) { return; }
+    const entree = entreePage();
+    if (!entree) { return; }
+    dire({ t: "rechargement", etat: "encours", fichier: nom });
+    const debut = Date.now();
+    const r = await demanderHote({ op: "reload", entry: entree });
+    if (r.message && /unknown op/.test(r.message)) {
+        dire({ t: "rechargement", etat: "indisponible", raison: "ce frog n'a pas le rechargement à chaud : relance l'app" });
+        journal("Rechargement à chaud indisponible avec ce frog : relance l'app pour voir la modification.", "w", "");
+        return;
+    }
+    if (Array.isArray(r.diagnostics)) {
+        // La page n'a rien reçu : elle garde sa version d'avant.
+        const premier = r.diagnostics[0] || { message: r.message || "le build a échoué" };
+        for (const d of r.diagnostics) {
+            const fichier = cheminDuProjet(d.file);
+            dire({ t: "build-error", code: d.code || "", message: d.message, file: fichier, line: d.line || 0, col: d.column || 0 });
+            journal(`${d.code ? d.code + " : " : ""}${d.message}`, "e", fichier ? `${fichier}:${d.line}` : "");
+        }
+        dire({ t: "rechargement", etat: "erreur", raison: premier.message, code: premier.code || "",
+            fichier: cheminDuProjet(premier.file), ligne: premier.line || 0, colonne: premier.column || 0 });
+        journal("Erreur de compilation : l'app garde sa version d'avant.", "w", "rechargement");
+        return;
+    }
+    if (!r.payload) {
+        dire({ t: "rechargement", etat: "echec", raison: r.message || "pas de réponse de l'hôte" });
+        return;
+    }
+    rechargeAttendue = { debut, nom };
+    commandesSonde.push({ op: "feval", payload: r.payload });
+    setTimeout(() => {
+        if (rechargeAttendue && rechargeAttendue.debut === debut) {
+            rechargeAttendue = null;
+            dire({ t: "rechargement", etat: "echec", raison: "la page n'a pas répondu (l'agent froglet.eval est-il là ?)" });
+        }
+    }, 8000);
+}
+
+/// La notice de la page après un rechargement : reloaded (état conservé ou non, et pourquoi) ou reloadFailed.
+function noticeRechargement(n) {
+    const ms = rechargeAttendue ? Date.now() - rechargeAttendue.debut : 0;
+    rechargeAttendue = null;
+    if (n.type === "reloaded") {
+        const etat = n.statePreserved ? "conserve" : "reinitialise";
+        dire({ t: "rechargement", etat, raison: n.reason || "", ms });
+        journal(n.statePreserved ? `Rechargé à chaud en ${ms} ms · état conservé` : `Rechargé à chaud en ${ms} ms · état réinitialisé : ${n.reason || ""}`,
+            n.statePreserved ? "" : "w", "rechargement");
+        // Les fichiers servis suivent, pour qu'un F5 ne rende pas l'ancienne version.
+        const entree = entreePage();
+        const dossier = path.join(sortie(), path.relative(PROJET, path.dirname(entree)));
+        lancer("build-dev", FROG, ["build", "--target", "web", "--dev", entree, "-o", dossier], { cwd: PROJET }, () => {}, () => {});
+    } else if (n.type === "reloadFailed") {
+        dire({ t: "rechargement", etat: "echec", raison: n.reason || "" });
+        journal(`Rechargement refusé par la page : ${n.reason || ""} ; l'ancienne version continue.`, "e", "rechargement");
+    }
 }
 
 /// Une réponse d'évaluation, à la Console : la valeur (et son type, son temps), ou l'erreur et sa position.
@@ -546,8 +642,13 @@ function recuSonde(e) {
         dire(e);
     }
     if (e.t === "feval" && typeof e.payload === "string") {
-        let id = "";
-        try { id = JSON.parse(e.payload).id; } catch {}
+        let id = "", type = "";
+        try { const q = JSON.parse(e.payload); id = q.id; type = q.type || ""; } catch {}
+        if (type) {
+            // Une notice de rechargement : l'hôte la prend (sa console compile désormais contre le nouveau programme).
+            demanderHote({ op: "complete", payload: e.payload }).then(() => noticeRechargement(JSON.parse(e.payload)));
+            return;
+        }
         const demande = evals.get(id);
         if (!demande) { return; }
         evals.delete(id);
@@ -1025,6 +1126,7 @@ function arreterTout(dit) {
         avant.push("serveur");
     }
     cible = "";
+    arreterSurveillance();
     if (dit) {
         journal(avant.length ? `Arrêté : ${avant.join(", ")}` : "Rien ne tournait", "", "");
         dire({ t: "statut", statut: "arrete" });
