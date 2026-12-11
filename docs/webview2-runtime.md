@@ -43,6 +43,11 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
   `NavigationCompleted`, `DocumentTitleChanged`, `WindowCloseRequested`. The handlers of the others are kept (their
   tokens remove them) and never called.
 - `NavigateToString`: the page is kept as `http://unbound-webview2.invalid/`.
+- **Another page** in the same web view (`Navigate` again, or the page's own: a link, `location.href`, a GET form):
+  FrogLight takes its page at its start, so the web view's FrogLight is started again on the new page, in the same place
+  (as unbound-electron does for a BrowserWindow's `loadURL`); the one before is ended, and what it leaves behind (its
+  link's end, its window found late) is not taken for the new one's. Each new page costs a FrogLight start (about
+  1.6 s on the loaded PC of 11 December). `GoBack`/`GoForward` and a history are not kept yet.
 - **Virtual hosts** (`SetVirtualHostNameToFolderMapping`, `Clear…`): an http or https address of a mapped host is
   answered from its folder (a file's type by its extension, 404 when it is not there, never above the folder), after
   the app's own `WebResourceRequested` handlers, which may still answer it first. The access kind is not applied:
@@ -57,7 +62,6 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
 
 - **The web**: an address no filter of the app takes is not opened (`NavigationCompleted` with `IsSuccess` false); the
   runtime has no network of its own. A Tauri app's pages are all the app's.
-- **A second navigation** in the same web view: FrogLight takes its page at its start.
 - The later interfaces (`ICoreWebView2_2`…`_27`, `Environment2`…, `Settings2`…, `Profile`): an app that needs one gets
   `E_NOINTERFACE`. wry asks for most of them with a fallback; `ICoreWebView2_2` to `_4` are implemented (Tauri asks for `_4`
   when it builds a web view).

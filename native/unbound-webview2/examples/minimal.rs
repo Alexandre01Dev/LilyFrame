@@ -4,6 +4,8 @@
 //! WEBVIEW2_BROWSER_EXECUTABLE_FOLDER names its folder.
 //!
 //! Prints MINIMAL_* lines with the milliseconds since main; MINIMAL_EXIT=1 ends it once the script answered.
+//! MINIMAL_SECOND=1: then the app navigates the web view to a second page (Navigate), whose script goes to a third
+//! (`location.href`, a navigation the page starts); MINIMAL_EXIT ends it once the third page said it is there.
 
 use std::sync::mpsc;
 use std::time::Instant;
@@ -32,6 +34,21 @@ try {
 }
 </script></body></html>"#;
 
+/// The second page: the app navigated to it; it says so, then goes to the third itself.
+const PAGE2: &str = r#"<!doctype html>
+<html><head><title>second</title><link rel="stylesheet" href="style.css"></head>
+<body><h1>second page</h1>
+<script>
+window.chrome.webview.postMessage({ step: 'second', title: document.title });
+setTimeout(function () { location.href = 'three.html'; }, 50);
+</script></body></html>"#;
+
+/// The third page, which the second went to.
+const PAGE3: &str = r#"<!doctype html>
+<html><head><title>third</title></head>
+<body><h1>third page</h1>
+<script>window.chrome.webview.postMessage({ step: 'third', title: document.title });</script></body></html>"#;
+
 const CSS: &str = "body { font-family: sans-serif; background: #203040; color: #e0f0ff; margin: 24px }\nh1 { color: #9fd }\n";
 
 fn ms(t0: Instant) -> f64 {
@@ -56,6 +73,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 fn main() -> Result<()> {
     let t0 = Instant::now();
     let exit = std::env::var_os("MINIMAL_EXIT").is_some_and(|v| v != "0");
+    let second = std::env::var_os("MINIMAL_SECOND").is_some_and(|v| v != "0");
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
 
     let hwnd = unsafe {
@@ -134,7 +152,15 @@ fn main() -> Result<()> {
                 let mut uri = PWSTR::null();
                 args.Request()?.Uri(&mut uri)?;
                 let uri = take_pwstr(uri);
-                let (body, kind) = if uri.ends_with("/style.css") { (CSS, "text/css") } else { (PAGE, "text/html; charset=utf-8") };
+                let (body, kind) = if uri.ends_with("/style.css") {
+                    (CSS, "text/css")
+                } else if uri.ends_with("/two.html") {
+                    (PAGE2, "text/html; charset=utf-8")
+                } else if uri.ends_with("/three.html") {
+                    (PAGE3, "text/html; charset=utf-8")
+                } else {
+                    (PAGE, "text/html; charset=utf-8")
+                };
                 let stream = SHCreateMemStream(Some(body.as_bytes()));
                 let response = env.CreateWebResourceResponse(stream.as_ref(), 200, w!("OK"), &HSTRING::from(format!("Content-Type: {kind}")))?;
                 args.SetResponse(&response)?;
@@ -165,13 +191,23 @@ fn main() -> Result<()> {
                 println!("MINIMAL_MESSAGE {:.1} ms {json}", ms(t0));
                 if json.contains("\"hello\"") {
                     sender.PostWebMessageAsJson(w!(r#"{"text":"pong"}"#))?;
+                } else if json.contains("\"second\"") {
+                    println!("MINIMAL_SECOND {:.1} ms", ms(t0));
+                } else if json.contains("\"third\"") {
+                    println!("MINIMAL_THIRD {:.1} ms", ms(t0));
+                    if exit {
+                        PostQuitMessage(0);
+                    }
                 } else if json.contains("\"got\"") {
+                    let view = sender.clone();
                     sender.ExecuteScript(
                         w!("document.getElementById('h').textContent + ' / ' + getComputedStyle(document.body).backgroundColor"),
                         &ExecuteScriptCompletedHandler::create(Box::new(move |code, result| {
                             println!("MINIMAL_SCRIPT {:.1} ms {:?} {result}", ms(t0), code);
                             println!("MINIMAL_READY {:.1} ms", ms(t0));
-                            if exit {
+                            if second {
+                                view.Navigate(w!("http://app.localhost/two.html"))?;
+                            } else if exit {
                                 PostQuitMessage(0);
                             }
                             Ok(())

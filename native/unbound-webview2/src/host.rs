@@ -44,6 +44,9 @@ pub struct Window {
     /// FrogLight's own window, once found (an HWND as a number).
     pub frog: isize,
     pub closed: bool,
+    /// Which FrogLight of the window this is: a navigation to another page starts another (`restart`), and what the
+    /// one before leaves behind (its link's end, its window found late) is then not taken for the new one's.
+    pub generation: u32,
 }
 
 impl Window {
@@ -79,6 +82,20 @@ impl Window {
         if self.frog != 0 {
             self.command(&serde_json::json!({ "op": if visible { "showInactive" } else { "hide" } }));
         }
+    }
+
+    /// The window's FrogLight ended for another page: the window stays, its next FrogLight is started anew.
+    pub fn restart(&mut self) {
+        if let Some(link) = self.link.take() {
+            link.send(link::COMMAND, br#"{"op":"destroy"}"#);
+            link.close();
+        }
+        if let Some(child) = self.child.take() {
+            let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+        }
+        self.generation += 1;
+        (self.inited, self.init, self.frog) = (false, None, 0);
+        self.queue.clear();
     }
 
     pub fn end(&mut self) {
@@ -148,6 +165,7 @@ impl Host {
             child: None,
             frog: 0,
             closed: false,
+            generation: 0,
         }));
         self.windows.lock().unwrap_or_else(|e| e.into_inner()).insert(id, win.clone());
         win
@@ -227,7 +245,8 @@ impl Host {
         }
         let pid = child.id();
         win.lock().unwrap_or_else(|e| e.into_inner()).child = Some(Arc::new(Mutex::new(child)));
-        attach(win.clone(), pid);
+        let generation = win.lock().unwrap_or_else(|e| e.into_inner()).generation;
+        attach(win.clone(), pid, generation);
         Ok(())
     }
 }
@@ -249,12 +268,15 @@ fn froglight_path() -> Option<PathBuf> {
 }
 
 /// FrogLight's window found (it opens hidden), made a child of the controller's parent and placed.
-fn attach(win: Arc<Mutex<Window>>, pid: u32) {
+fn attach(win: Arc<Mutex<Window>>, pid: u32, generation: u32) {
     let _ = std::thread::Builder::new().name("unbound-webview2 attach".into()).spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            if win.lock().unwrap_or_else(|e| e.into_inner()).closed {
-                return;
+            {
+                let w = win.lock().unwrap_or_else(|e| e.into_inner());
+                if w.closed || w.generation != generation {
+                    return;
+                }
             }
             if std::env::var_os("UNBOUND_WEBVIEW2_NO_PARENT").is_some() {
                 return;
@@ -362,13 +384,13 @@ fn serve(stream: std::net::TcpStream) {
     let _ = stream.set_read_timeout(None);
     crate::com::trace(|| format!("web view {}: FrogLight linked", hello.get("window").and_then(Value::as_u64).unwrap_or(0)));
     let link = Arc::new(Link::new(stream));
-    let (id, ui) = {
+    let (id, ui, generation) = {
         let mut w = win.lock().unwrap_or_else(|e| e.into_inner());
         w.link = Some(link.clone());
         if let Some(init) = w.init.take() {
             send_init(&mut w, &link, init);
         }
-        (w.id, w.ui)
+        (w.id, w.ui, w.generation)
     };
     loop {
         let (kind, body) = match link::read_frame(&mut reader) {
@@ -398,5 +420,5 @@ fn serve(stream: std::net::TcpStream) {
             break;
         }
     }
-    ui::post(ui, Box::new(move || crate::com::gone(id)));
+    ui::post(ui, Box::new(move || crate::com::gone(id, generation)));
 }

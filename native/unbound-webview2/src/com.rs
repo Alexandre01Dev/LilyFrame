@@ -1435,12 +1435,6 @@ fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
         trace(|| format!("controller {id}: navigation to {uri} cancelled by the app"));
         return;
     }
-    if st.started.get() {
-        // (A second page in the same web view: FrogLight takes its page at its start. Not yet: docs.)
-        eprintln!("unbound-webview2: a web view's second navigation ({uri}) is not followed yet");
-        completed(&sender, &st, false, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED);
-        return;
-    }
     if let Some(bytes) = given {
         start(&sender, &st, &uri, &bytes);
         return;
@@ -1473,6 +1467,14 @@ fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
 
 fn start(sender: &ICoreWebView2, st: &Rc<State>, uri: &str, page: &[u8]) {
     trace(|| format!("web view {}: page answered ({} bytes), FrogLight starts", st.id, page.len()));
+    // Another page in the same web view: FrogLight takes its page at its start, so the window's FrogLight is started
+    // again on it (as unbound-electron does for a BrowserWindow's loadURL), the window and its place kept.
+    if st.started.get() {
+        trace(|| format!("web view {}: another page, FrogLight started again", st.id));
+        st.with(|w| w.restart());
+        st.started.set(false);
+        st.loaded.set(false);
+    }
     let result = (|| -> std::result::Result<(), String> {
         let host = host::host()?;
         let parsed = url::Url::parse(uri).map_err(|e| format!("{uri}: {e}"))?;
@@ -1689,7 +1691,13 @@ pub fn request(id: u32, link: Arc<Link>, request_id: u64, msg: Value) {
             );
         }
         "navigate" => {
+            // (The page asked to go elsewhere: a link followed, location set, a form sent as GET.)
             link.reply(request_id, "1");
+            let r = msg.get("request").unwrap_or(&msg);
+            if let Some(to) = r.get("url").and_then(Value::as_str) {
+                let to = url::Url::parse(&st.source.borrow()).ok().and_then(|base| base.join(to).ok()).map(|u| u.to_string()).unwrap_or_else(|| to.to_owned());
+                navigate(id, to, None);
+            }
         }
         "cookie-get" => {
             let header = url_of(&msg).map(|u| crate::cookies::with(|jar| jar.header(&u, true, crate::cookies::now()))).unwrap_or_default();
@@ -1929,11 +1937,15 @@ impl ICoreWebView2CookieList_Impl for CookieList_Impl {
 }
 
 /// The window's FrogLight ended.
-pub fn gone(id: u32) {
+pub fn gone(id: u32, generation: u32) {
     // (ProcessFailed is not raised yet: its arguments, the failure's kind and exit code, are not made.)
     let Some((_, st)) = view(id) else { return };
-    if st.win.lock().unwrap_or_else(|e| e.into_inner()).closed {
-        return;
+    {
+        let w = st.win.lock().unwrap_or_else(|e| e.into_inner());
+        // (Closed, or the FrogLight of a page navigated away from.)
+        if w.closed || w.generation != generation {
+            return;
+        }
     }
     let child = st.with(|w| w.child.clone());
     let mut status = None;
