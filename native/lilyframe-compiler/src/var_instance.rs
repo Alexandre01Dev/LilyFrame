@@ -665,6 +665,22 @@ fn origins() -> &'static std::sync::Mutex<std::collections::HashMap<String, (Str
     ORIGINS.get_or_init(Default::default)
 }
 
+/// The faces whose font has no opsz axis to set (not variable, or variable without one).
+fn plain_faces() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static PLAIN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    PLAIN.get_or_init(Default::default)
+}
+
+/// Whether the variable font behind `face` has an opsz axis (its file read; false for a face that is not variable).
+fn has_opsz(face: &str) -> bool {
+    let Some(file) = crate::site::face_file(face) else { return false };
+    let variable = origins().lock().unwrap_or_else(|e| e.into_inner()).get(&file).map(|o| o.0.clone()).unwrap_or(file);
+    if variables().lock().unwrap_or_else(|e| e.into_inner()).get(&variable) == Some(&false) {
+        return false;
+    }
+    std::fs::read(&variable).ok().is_some_and(|sfnt| axis(&sfnt, b"opsz").is_some())
+}
+
 /// Whether a font file is variable (fvar and gvar), for each file `optical_face` read.
 fn variables() -> &'static std::sync::Mutex<std::collections::HashMap<String, bool>> {
     static VARIABLES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::OnceLock::new();
@@ -685,6 +701,14 @@ fn optical_cache() -> &'static std::sync::Mutex<std::collections::HashMap<Optica
     CACHE.get_or_init(Default::default)
 }
 const OPTICAL_CACHE: usize = 512;
+
+/// Forgets the faces made and what was told of faces by name (`site::forget_site_faces`: the next page's faces may
+/// bear the same names).
+pub fn forget_faces() {
+    plain_faces().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    optical_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    derived().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 
 /// The face `face` stands for when it is one `optical_face` made; else `face`.
 pub fn base_face(face: &str) -> String {
@@ -725,6 +749,10 @@ pub fn optical_face(face: &str, size: f64, auto: bool, settings: &str) -> Option
     if face.is_empty() || (!auto && settings.trim().is_empty()) {
         return None;
     }
+    // (Most texts' faces have no axis to set: told apart without a key made, as face_of is asked for each text.)
+    if settings.is_empty() && plain_faces().lock().unwrap_or_else(|e| e.into_inner()).contains(face) {
+        return None;
+    }
     // (A quarter pixel apart: the instances a page's sizes make stay few.)
     let quarter = (size * 4.0).round() as i64;
     let key: OpticalKey = (face.to_string(), quarter, auto, settings.to_string());
@@ -732,6 +760,9 @@ pub fn optical_face(face: &str, size: f64, auto: bool, settings: &str) -> Option
         return found.clone();
     }
     let made = optical_made(face, quarter as f64 / 4.0, auto, settings);
+    if made.is_none() && settings.is_empty() && !has_opsz(face) {
+        plain_faces().lock().unwrap_or_else(|e| e.into_inner()).insert(face.to_string());
+    }
     let mut cache = optical_cache().lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= OPTICAL_CACHE {
         cache.clear();
