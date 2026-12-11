@@ -56,6 +56,8 @@ mod resident;
 mod private_dir;
 mod proc_server;
 mod screen;
+mod pwserve;
+mod pwtest;
 mod snapshot;
 mod sys;
 // Android: the activity's arguments and window, and the fingers as the page's pointer, scroll and pinch (android.rs).
@@ -443,6 +445,24 @@ struct Args {
     /// `--view-out <socket>` (macOS): this window is a WebContentsView's page host, its page shown by the window its view
     /// is in, which connects to that socket (view_out.rs); its own window is never shown.
     view_out: Option<String>,
+    /// `--test <file.flet | folder>`: the page tested through the Playwright-named API of pwtest.rs, hidden, off screen.
+    test: Option<String>,
+    /// `--test-grep <text>`: only the tests whose name holds it; `--test-list`: the tests listed, none run;
+    /// `--test-reporter jsonl`: events as `PWTEST {json}` lines (the Studio's).
+    test_grep: Option<String>,
+    test_list: bool,
+    test_json: bool,
+    /// `--test-isolation file`: one page for the whole file (default `test`: a fresh page for each test).
+    test_isolate: bool,
+    /// `--test-serve`: a FrogLight kept on for tests (pwserve.rs); `--test-server`: this --test sent to it;
+    /// `--test-addr`: where (127.0.0.1:7979).
+    test_serve: bool,
+    test_server: bool,
+    test_addr: String,
+    /// `--test-workers n`: that many servers run the files at once (started if they are not on); `--test-watch`: run
+    /// again each time the site or a test changes.
+    test_workers: usize,
+    test_watch: bool,
 }
 
 /// A `--key` / `--chord` value (`enter`, `ctrl+backquote`, `cmd+p`): its key and modifiers. Every part must be a
@@ -501,6 +521,23 @@ fn key_code(name: &str) -> Option<i32> {
 }
 
 /// The GLFW key that types a character on a US layout (letters, digits, space), 0 for any other (typed text).
+/// A key or a chord as Playwright names them ("Enter", "Control+A", "ArrowDown", "Shift+Tab", "a").
+fn playwright_chord(v: &str) -> Option<(i32, i32)> {
+    let mut mods = 0;
+    let mut key = None;
+    let parts: Vec<&str> = if v == "+" { vec!["+"] } else { v.split('+').collect() };
+    for part in parts {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "controlormeta" => mods |= keys::MOD_CONTROL,
+            "shift" => mods |= keys::MOD_SHIFT,
+            "alt" => mods |= keys::MOD_ALT,
+            "meta" | "super" | "win" => mods |= keys::MOD_SUPER,
+            p => key = key_code(p.strip_prefix("arrow").unwrap_or(p)),
+        }
+    }
+    key.map(|k| (k, mods))
+}
+
 fn key_of_char(c: char) -> i32 {
     match c {
         'a'..='z' | 'A'..='Z' => c.to_ascii_uppercase() as i32,
@@ -976,6 +1013,16 @@ fn parse() -> Result<Args, String> {
         electron_window: 0,
         view_out: None,
         project_window: ProjectWindowArgs::default(),
+        test: None,
+        test_grep: None,
+        test_list: false,
+        test_json: false,
+        test_isolate: true,
+        test_serve: false,
+        test_server: false,
+        test_addr: pwserve::DEFAULT_ADDR.to_owned(),
+        test_workers: 0,
+        test_watch: false,
     };
     let args: Vec<String> = process_args().into_iter().skip(1).collect();
     let mut i = 0;
@@ -1228,6 +1275,16 @@ fn parse() -> Result<Args, String> {
             }
             "--type" => a.type_text = Some(value(&mut i)?),
             "--stats" => a.stats = true,
+            "--test" => a.test = Some(value(&mut i)?),
+            "--test-grep" => a.test_grep = Some(value(&mut i)?),
+            "--test-list" => a.test_list = true,
+            "--test-reporter" => a.test_json = value(&mut i)? == "jsonl",
+            "--test-isolation" => a.test_isolate = value(&mut i)? != "file",
+            "--test-serve" => a.test_serve = true,
+            "--test-server" => a.test_server = true,
+            "--test-addr" => a.test_addr = value(&mut i)?,
+            "--test-workers" => a.test_workers = value(&mut i)?.parse().map_err(|_| "--test-workers n")?,
+            "--test-watch" => a.test_watch = true,
             "--steps-after" => a.steps_after = value(&mut i)?.parse().map_err(|_| "--steps-after ms")?,
             "--hidden" => a.hidden = true,
             "--inspect" => a.inspect = true,
@@ -1470,6 +1527,52 @@ fn froglight_main() {
                 std::process::exit(1);
             }
         }
+    }
+    // Several test files (a folder), several servers at once, or a watch: run on the FrogLights kept on for tests,
+    // started as needed (pwserve.rs).
+    if !args.test_list
+        && let (Some(path), Some(site)) = (&args.test, &args.site)
+        && (args.test_workers > 0 || args.test_watch || std::path::Path::new(path).is_dir())
+    {
+        let plan = pwserve::Plan {
+            addr: args.test_addr.clone(),
+            workers: args.test_workers.max(1),
+            site: site.clone(),
+            page: args.page.clone(),
+            files: pwserve::test_files(path),
+            grep: args.test_grep.clone(),
+            isolate: args.test_isolate,
+        };
+        if plan.files.is_empty() {
+            eprintln!("froglight test: no test file in {path}");
+            std::process::exit(64);
+        }
+        if args.test_watch {
+            pwserve::watch(&plan, path);
+        }
+        std::process::exit(pwserve::run_plan(&plan));
+    }
+    // A test file sent to the FrogLight kept on for tests, when one listens.
+    if args.test_server
+        && !args.test_list
+        && let (Some(file), Some(site)) = (&args.test, &args.site)
+    {
+        match pwserve::client(&args.test_addr, site, &args.page, file, args.test_grep.as_deref(), args.test_isolate) {
+            Some(code) => std::process::exit(code),
+            None => println!("froglight test: no test server on {}: run here", args.test_addr),
+        }
+    }
+    // A test server started with no site opens a blank page until its first request.
+    if args.test_serve && args.site.is_none() && args.bundle.is_none() {
+        let blank = std::env::temp_dir().join("froglight-test-serve");
+        let _ = std::fs::create_dir_all(&blank);
+        let _ = std::fs::write(blank.join("index.html"), "<!DOCTYPE html><html><body></body></html>");
+        args.site = Some(blank.to_string_lossy().into_owned());
+        args.page = "index.html".to_owned();
+    }
+    // Tests run hidden, as a capture does.
+    if args.test.is_some() || args.test_serve {
+        args.hidden = true;
     }
     let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
         eprintln!(
@@ -2128,7 +2231,28 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         Some(size) => size,
         None => args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32)),
     };
-    let capture = args.capture.clone();
+    let mut tester = match &args.test {
+        Some(file) => Some(pwtest::Driver::load(file, args.test_grep.as_deref(), args.test_json)?),
+        None => None,
+    };
+    if let Some(t) = tester.as_ref().filter(|_| args.test_list) {
+        t.list();
+        std::process::exit(0);
+    }
+    if let Some(t) = tester.as_mut() {
+        t.set_isolation(args.test_isolate);
+        println!("froglight test: {} ({} tests)", args.test.as_deref().unwrap_or(""), t.count());
+    }
+    let mut server = if args.test_serve { Some(pwserve::Server::bind(&args.test_addr)?) } else { None };
+    // The page the tests open again for a fresh context (the site, its page), and a request to open it.
+    let mut test_page: Option<(String, String)> = args.site.clone().map(|s| (s, args.page.clone()));
+    let mut reload_to: Option<(String, String)> = None;
+    // A test runs as a capture does: hidden, off screen, on the virtual clock, as fast as it can draw.
+    let capture = args
+        .capture
+        .clone()
+        .or_else(|| args.test.as_ref().map(|t| format!("{t}.frame.bmp")))
+        .or_else(|| args.test_serve.then(|| "test-serve.frame.bmp".to_owned()));
     // macOS: a window of FrogLight's own (not an Electron one: its main process says when) shown at its first frame.
     let mut show_at_first_frame =
         cfg!(target_os = "macos") && electron_start.is_none() && capture.is_none() && !args.hidden && !window_motion::hidden_by_env();
@@ -2250,6 +2374,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         None => None,
     };
     let froglet_page = froglet_script.is_some();
+    // A Froglet page's world is made from its script (below): a test's fresh page is that page kept (no reload).
+    if froglet_page {
+        test_page = None;
+    }
     let mut world = if let Some(script) = &froglet_script {
         // Where its sends go: its script's data-channel and data-route-* (as the web build's runtime reads them), the
         // host's --channel (else FROGLIGHT_CHANNEL) in place of the data-channel (a relative fetch: URL has no meaning
@@ -2661,6 +2789,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut spares_due = false;
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
+    let mut exit_tester = false;
     let mut app_chrome = app::AppChrome::default();
     app_chrome.title_from_main = electron_start.is_some();
     // macOS: the last press on the page's title bar (a second one soon after is a double click), and whether the release
@@ -4353,6 +4482,150 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         {
             shots.take(e, fb_w, fb_h, view.frames);
         }
+        // The tests' driver (pwtest.rs), once a frame, after it is drawn: what it asks done, as the user's input.
+        if let Some(driver) = tester.as_mut() {
+            let frame_now = view.frames;
+            for todo in driver.tick(&mut view, frame_now) {
+                match todo {
+                    pwtest::Do::Click(x, y, button, count) => {
+                        for _ in 0..count {
+                            scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), button);
+                        }
+                    }
+                    pwtest::Do::Move(x, y) => scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y)),
+                    pwtest::Do::Press(chord) => match playwright_chord(&chord) {
+                        Some((k, mods)) => {
+                            let name = keys::name(k, mods);
+                            let typed = (keys::printable(k) && mods & (keys::MOD_CONTROL | keys::MOD_ALT | keys::MOD_SUPER) == 0)
+                                .then(|| name.chars().next())
+                                .flatten();
+                            scripted_key(&mut world, &mut scripts, &mut view, &mut host, k, mods, typed);
+                        }
+                        None => println!("        press: unknown key {chord}"),
+                    },
+                    pwtest::Do::Type(text) => {
+                        for c in text.chars() {
+                            let mods = if c.is_ascii_uppercase() { keys::MOD_SHIFT } else { 0 };
+                            scripted_key(&mut world, &mut scripts, &mut view, &mut host, key_of_char(c), mods, Some(c));
+                        }
+                    }
+                    pwtest::Do::Viewport(w, h) => viewport = Some((w, h)),
+                    pwtest::Do::Screenshot(path, clip) => {
+                        let full = if clip.is_some() || path.starts_with('?') {
+                            format!("{}.full.bmp", args.test.as_deref().unwrap_or("test"))
+                        } else {
+                            path.clone()
+                        };
+                        #[cfg(target_os = "macos")]
+                        let ok = capture_window(e, compositor.as_ref(), &full, fb_w, fb_h, win_w);
+                        #[cfg(not(target_os = "macos"))]
+                        let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&full).as_ptr(), fb_w, fb_h) } == 0;
+                        if !ok {
+                            println!("        screenshot: not captured");
+                        }
+                        driver.after_capture(&full, &path, clip, scale);
+                        if full != path && !path.starts_with('?') {
+                            let _ = std::fs::remove_file(&full);
+                        }
+                    }
+                    pwtest::Do::Reload => match &test_page {
+                        Some(p) => reload_to = Some(p.clone()),
+                        None => driver.reloaded(),
+                    },
+                    pwtest::Do::Exit(code) => {
+                        if let Some(sv) = server.as_mut() {
+                            // The file is done; the server waits for the next one, or ends past its budget.
+                            sv.served += 1;
+                            let (_, private) = sys::memory();
+                            if sv.served >= pwserve::RECYCLE_FILES || private >= pwserve::RECYCLE_BYTES {
+                                println!("froglight test server: recycled after {} files, private {}", sv.served, sys::mb(private));
+                                unsafe { (e.window_destroy)(window) };
+                                std::process::exit(0);
+                            }
+                            exit_tester = true;
+                            continue;
+                        }
+                        unsafe { (e.window_destroy)(window) };
+                        std::process::exit(code);
+                    }
+                }
+            }
+        }
+        if exit_tester {
+            tester = None;
+            exit_tester = false;
+        }
+        // A test server with no file running: the next request, if one came (else a short sleep, not a busy loop).
+        if tester.is_none()
+            && let Some(sv) = server.as_mut()
+        {
+            match sv.poll() {
+                Some((request, stream)) => match pwtest::Driver::load(&request.file, request.grep.as_deref(), true) {
+                    Ok(mut d) => {
+                        d.set_isolation(request.isolate);
+                        d.serve_to(stream);
+                        test_page = Some((request.site.clone(), request.page.clone()));
+                        tester = Some(d);
+                    }
+                    Err(err) => {
+                        let mut stream = stream;
+                        let _ = std::io::Write::write_all(
+                            &mut stream,
+                            format!("froglight test: {err}\nPWTEST {{\"event\":\"end\",\"passed\":0,\"failed\":1,\"total\":0,\"ms\":0}}\n").as_bytes(),
+                        );
+                    }
+                },
+                None => std::thread::sleep(Duration::from_millis(15)),
+            }
+        }
+        // A fresh page for the next test: the site compiled again, a new view, a new JS world, nothing kept.
+        if let Some((site, page)) = reload_to.take() {
+            let (ww, wh) = viewport.map(|(w, h)| (w as f64, h as f64)).unwrap_or((width as f64, height as f64));
+            match lilyframe_host::open_site(&site, &page, ww, wh, Some(snapshot_options.clone())) {
+                Ok(mut o) => {
+                    let mut v = o.view;
+                    if let Some(bar) = args.scrollbar.clone() {
+                        v.bar_style(bar);
+                    }
+                    let page_file = page.split(['?', '#']).next().unwrap_or(&page).to_owned();
+                    v.frame_site = frame_site(Some(&site), &page_file, &site, &o.meta);
+                    v.motion_virtual_clock = true;
+                    v.worlds = view.worlds.take();
+                    view = v;
+                    let displayed = host.images.displayed;
+                    host.images = ImageStore::new(std::mem::take(&mut o.images));
+                    host.images.displayed = displayed;
+                    host.images.set_site(o.site.clone());
+                    host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
+                    dom = o.dom.take();
+                    bytecode = std::mem::take(&mut o.scripts);
+                    live = o.live.take();
+                    let page_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
+                    scripts = None;
+                    world = if page_scripts && args.scripts { js::JsBridge::new() } else { None };
+                    scripts_started_at = None;
+                    script_viewport = None;
+                    reopen = None;
+                    splash = None;
+                    if world.is_none() {
+                        if let (Some(d), Some(_)) = (&dom, &live) {
+                            reopen = Some(lilyframe_host::live::Reopen::new(&site, &page, &d.map));
+                        }
+                        (dom, bytecode, live) = (None, Vec::new(), None);
+                    }
+                    settle = 3;
+                    if let Some(t) = tester.as_mut() {
+                        t.reloaded();
+                    }
+                }
+                Err(err) => {
+                    println!("froglight test: {site}/{page} not opened: {err}");
+                    if let Some(t) = tester.as_mut() {
+                        t.reloaded();
+                    }
+                }
+            }
+        }
         // A capture at each step a scenario logs (TODO-STEP <name>), once its changes are laid out and drawn.
         if let (Some(prefix), Some(s)) = (&args.capture_steps, scripts.as_ref()) {
             let messages = s.messages();
@@ -4370,7 +4643,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             steps_seen = messages.len();
         }
-        if let Some(shot) = &capture {
+        if let Some(shot) = capture.as_ref().filter(|_| tester.is_none() && server.is_none()) {
             let frames = view.frames;
             // After the frames asked for, and once what moves on its own has come to rest (a scroll easing: the C#
             // host reaches it by drawing at the screen's rate; this capture draws as fast as it can).
