@@ -178,7 +178,10 @@ fn find() -> Option<std::path::PathBuf> {
     }
 }
 
-/// Where the bridge is without a project: `FROG_JSBRIDGE`, beside the executable, the bridge's own build, the C# module's runtimes.
+/// Where the bridge is without a project: `FROG_JSBRIDGE`, then beside the executable. A debug build also looks in the
+/// developers' own builds (the bridge's in the same repository, the lf-wt worktrees), with a warning; a release build
+/// never does: a forgotten old bridge there ran a page's scripts without their events (the Studio's driver, 11/12: no
+/// click reached the page, so nothing changed on screen).
 fn search() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     if let Ok(p) = std::env::var("FROG_JSBRIDGE")
@@ -186,15 +189,37 @@ fn search() -> Option<std::path::PathBuf> {
     {
         return Some(PathBuf::from(p));
     }
+    let mut beside = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for name in ["lilyframe_jsbridge.dll", "liblilyframe_jsbridge.dylib", "liblilyframe_jsbridge.so"] {
+            beside.push(dir.join(name));
+        }
+    }
+    if let Some(found) = beside.into_iter().find(|p| p.exists()) {
+        return Some(found);
+    }
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let found = developer_builds().into_iter().find(|p| p.exists())?;
+    eprintln!(
+        "scripts: WARNING: no JS bridge in FROG_JSBRIDGE nor beside froglight: this debug build takes a developer's build, {}, which may be older than froglight",
+        found.display()
+    );
+    Some(found)
+}
+
+/// The developers' own builds of the bridge (debug builds only): the bridge's in the same repository (native/froglight/
+/// target/debug -> native/lilyframe-jsbridge/target/release), then the lf-wt worktrees'.
+fn developer_builds() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        candidates.push(dir.join("lilyframe_jsbridge.dll"));
-        // macOS and Linux: beside it too, then the bridge's own build in the same repository (native/froglight/target/
-        // release -> native/lilyframe-jsbridge/target/release).
-        for name in ["liblilyframe_jsbridge.dylib", "liblilyframe_jsbridge.so"] {
-            candidates.push(dir.join(name));
+        for name in ["lilyframe_jsbridge.dll", "liblilyframe_jsbridge.dylib", "liblilyframe_jsbridge.so"] {
             candidates.push(dir.join("../../../lilyframe-jsbridge/target/release").join(name));
         }
     }
@@ -207,7 +232,7 @@ fn search() -> Option<std::path::PathBuf> {
             home.join(r"RiderProjects\lf-wt\lily-iframe\LilyFrame.JsBridge\runtimes\win-x64\native\lilyframe_jsbridge.dll"),
         );
     }
-    candidates.into_iter().find(|p| p.exists())
+    candidates
 }
 
 /// Whether the bridge can be found and loaded (loading it if it is not yet).
