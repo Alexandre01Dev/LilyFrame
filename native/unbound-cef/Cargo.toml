@@ -1,0 +1,18 @@
+[package]
+name = "unbound-cef"
+version = "0.1.0"
+edition = "2021"
+description = "A libcef.dll (CEF 127's C API) whose browsers are FrogLight windows"
+
+[workspace]
+
+[lib]
+# (The name of the library the CEF apps load.)
+name = "libcef"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+panic = "abort"

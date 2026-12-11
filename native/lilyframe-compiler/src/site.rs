@@ -1154,6 +1154,7 @@ pub fn forget_site_faces() {
     site_face_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
     face_segment_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
     site_family_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    crate::var_instance::forget_faces();
 }
 
 /// The family of a site's face named for its weight (a variable font's instance, "inter semibold"), which the name

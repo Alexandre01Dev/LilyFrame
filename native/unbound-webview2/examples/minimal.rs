@@ -6,6 +6,8 @@
 //! Prints MINIMAL_* lines with the milliseconds since main; MINIMAL_EXIT=1 ends it once the script answered.
 //! MINIMAL_SECOND=1: then the app navigates the web view to a second page (Navigate), whose script goes to a third
 //! (`location.href`, a navigation the page starts); MINIMAL_EXIT ends it once the third page said it is there.
+//! MINIMAL_URL=<address of the web>: the web view opens that page instead (no filter of the app takes it); MINIMAL_EXIT
+//! ends it once it is loaded, and the page's title is printed.
 
 use std::sync::mpsc;
 use std::time::Instant;
@@ -74,6 +76,8 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let exit = std::env::var_os("MINIMAL_EXIT").is_some_and(|v| v != "0");
     let second = std::env::var_os("MINIMAL_SECOND").is_some_and(|v| v != "0");
+    let web_page = std::env::var("MINIMAL_URL").ok().filter(|u| !u.is_empty());
+    let web = web_page.is_some();
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
 
     let hwnd = unsafe {
@@ -182,6 +186,24 @@ fn main() -> Result<()> {
             &mut token,
         )?;
 
+        // (A page of the web: its title, which comes once it is loaded, ends the run.)
+        webview.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(Box::new(move |sender, _| {
+                let Some(view) = sender else { return Ok(()) };
+                let mut title = PWSTR::null();
+                view.DocumentTitle(&mut title)?;
+                let title = take_pwstr(title);
+                if web && !title.is_empty() {
+                    println!("MINIMAL_WEB_TITLE {:.1} ms {title}", ms(t0));
+                    if exit {
+                        PostQuitMessage(0);
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         webview.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
                 let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
@@ -219,7 +241,10 @@ fn main() -> Result<()> {
             &mut token,
         )?;
 
-        webview.Navigate(w!("http://app.localhost/"))?;
+        match &web_page {
+            Some(url) => webview.Navigate(&HSTRING::from(url.as_str()))?,
+            None => webview.Navigate(w!("http://app.localhost/"))?,
+        }
     }
 
     let mut msg = MSG::default();

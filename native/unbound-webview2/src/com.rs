@@ -1303,6 +1303,8 @@ pub struct Answer {
     pub reason: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// The address the answer came from, when the web redirected the request elsewhere.
+    pub url: Option<String>,
 }
 
 fn answer_of(r: &ICoreWebView2WebResourceResponse) -> Answer {
@@ -1313,7 +1315,7 @@ fn answer_of(r: &ICoreWebView2WebResourceResponse) -> Answer {
         let _ = r.ReasonPhrase(&mut reason);
         let headers = r.Headers().and_then(|h| h.GetIterator()).map(|i| iterate(&i)).unwrap_or_default();
         let body = r.Content().map(|s| bytes_of(&s)).unwrap_or_default();
-        Answer { status, reason: take(reason), headers, body }
+        Answer { status, reason: take(reason), headers, body, url: None }
     }
 }
 
@@ -1329,7 +1331,8 @@ fn resource(
     context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
     done: Box<dyn FnOnce(Option<Answer>)>,
 ) {
-    // A virtual host's file answers what the app's handlers leave unanswered (as WebView2 serves it after them).
+    // A virtual host's file answers what the app's handlers leave unanswered (as WebView2 serves it after them), then
+    // the web (net.rs).
     let mapped = {
         let hosts = st.hosts.borrow().clone();
         let uri = uri.to_owned();
@@ -1344,6 +1347,11 @@ fn resource(
             headers.push(("Cookie".into(), cookie));
         }
     }
+    let web = {
+        let (ui, uri, method) = (st.with(|w| w.ui), uri.to_owned(), method.to_owned());
+        let (request_headers, request_body) = (headers.clone(), body.to_vec());
+        move |done: Box<dyn FnOnce(Option<Answer>)>| from_web(ui, uri, method, request_headers, request_body, done)
+    };
     let done: Box<dyn FnOnce(Option<Answer>)> = Box::new(move |answer: Option<Answer>| {
         if let (Some(a), Some(u)) = (&answer, &address) {
             let lines: Vec<&str> = a.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.as_str()).collect();
@@ -1361,7 +1369,10 @@ fn resource(
     });
     let taken = st.filters.borrow().iter().any(|(f, c)| (c.0 == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL.0 || c.0 == context.0) && scheme::matches(f, uri));
     if !taken {
-        done(mapped());
+        match mapped() {
+            Some(a) => done(Some(a)),
+            None => web(done),
+        }
         return;
     }
     let request: ICoreWebView2WebResourceRequest = Request {
@@ -1383,13 +1394,53 @@ fn resource(
         let args = args.clone();
         move || {
             let response = args.response.borrow().clone();
-            done(response.map(|r| answer_of(&r)).or_else(mapped));
+            match response.map(|r| answer_of(&r)).or_else(mapped) {
+                Some(a) => done(Some(a)),
+                None => web(done),
+            }
         }
     };
     if call.deferred.get() && !call.completed.get() {
         *call.done.borrow_mut() = Some(Box::new(finish));
     } else {
         finish();
+    }
+}
+
+thread_local! {
+    /// What waits for the web's answers, by request.
+    static WAITING: RefCell<HashMap<u64, Box<dyn FnOnce(Option<Answer>)>>> = RefCell::new(HashMap::new());
+}
+
+/// An address of the web, fetched on a thread of its own (net.rs), its answer handed to `done` on the UI thread. None
+/// for an address that is not of the web, when the web is off (UNBOUND_WEBVIEW2_NO_WEB=1) or unreachable.
+fn from_web(ui: ui::Dispatcher, uri: String, method: String, headers: Vec<(String, String)>, body: Vec<u8>, done: Box<dyn FnOnce(Option<Answer>)>) {
+    let of_web = uri.starts_with("http://") || uri.starts_with("https://");
+    if !of_web || std::env::var_os("UNBOUND_WEBVIEW2_NO_WEB").is_some_and(|v| v != "0") {
+        done(None);
+        return;
+    }
+    let id = next_token() as u64;
+    WAITING.with(|w| w.borrow_mut().insert(id, done));
+    let spawned = std::thread::Builder::new().name("unbound-webview2 web".into()).spawn(move || {
+        let fetched = crate::net::fetch(&uri, &method, &headers, &body);
+        if let Err(e) = &fetched {
+            eprintln!("unbound-webview2: {e}");
+        }
+        trace(|| format!("web: {method} {uri}: {}", match &fetched { Ok(f) => format!("{} {} ({} bytes)", f.status, f.reason, f.body.len()), Err(e) => e.clone() }));
+        let answer = fetched.ok().map(|f| Answer { status: f.status, reason: f.reason, headers: f.headers, body: f.body, url: Some(f.url) });
+        let answer = std::sync::Mutex::new(answer);
+        ui::post(ui, Box::new(move || {
+            let answer = answer.into_inner().unwrap_or_else(|e| e.into_inner());
+            if let Some(done) = WAITING.with(|w| w.borrow_mut().remove(&id)) {
+                done(answer);
+            }
+        }));
+    });
+    if spawned.is_err() {
+        if let Some(done) = WAITING.with(|w| w.borrow_mut().remove(&id)) {
+            done(None);
+        }
     }
 }
 
@@ -1405,7 +1456,7 @@ fn mapped_answer(hosts: &[(String, std::path::PathBuf)], uri: &str) -> Option<An
         return None;
     }
     let Some(file) = scheme::mapped_file(hosts, &url) else {
-        return Some(Answer { status: 404, reason: "Not Found".into(), headers: Vec::new(), body: Vec::new() });
+        return Some(Answer { status: 404, reason: "Not Found".into(), headers: Vec::new(), body: Vec::new(), url: None });
     };
     Some(match std::fs::read(&file) {
         Ok(body) => Answer {
@@ -1413,8 +1464,9 @@ fn mapped_answer(hosts: &[(String, std::path::PathBuf)], uri: &str) -> Option<An
             reason: "OK".into(),
             headers: vec![("Content-Type".into(), scheme::content_type(&file).into())],
             body,
+            url: None,
         },
-        Err(_) => Answer { status: 404, reason: "Not Found".into(), headers: Vec::new(), body: Vec::new() },
+        Err(_) => Answer { status: 404, reason: "Not Found".into(), headers: Vec::new(), body: Vec::new(), url: None },
     })
 }
 
@@ -1451,14 +1503,16 @@ fn navigate(id: u32, uri: String, given: Option<Vec<u8>>) {
         &[],
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
         Box::new(move |answer| match answer {
-            Some(a) if (200..300).contains(&a.status) => start(&sender2, &st2, &uri2, &a.body),
+            // (A page the web redirected is the page of the address it ended at: its files are named from there.)
+            Some(a) if (200..300).contains(&a.status) => start(&sender2, &st2, a.url.as_deref().unwrap_or(&uri2), &a.body),
             Some(a) => {
                 eprintln!("unbound-webview2: {uri2} answered {} {}", a.status, a.reason);
                 completed(&sender2, &st2, false, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN);
             }
             None => {
-                // (A page of the web, not the app's: this runtime has no network of its own yet.)
-                eprintln!("unbound-webview2: {uri2} is not one of the app's addresses (its WebResourceRequested filters); pages of the web are not opened yet");
+                // (Not the app's, no virtual host's, and the web did not answer: unreachable, not of the web, or the web
+                // off.)
+                eprintln!("unbound-webview2: {uri2}: no answer (not the app's, and the web did not answer)");
                 completed(&sender2, &st2, false, COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT);
             }
         }),

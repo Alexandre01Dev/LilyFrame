@@ -15,6 +15,7 @@ mod cookies;
 #[cfg(windows)]
 mod host;
 mod link;
+pub mod net;
 mod scheme;
 #[cfg(windows)]
 mod ui;
