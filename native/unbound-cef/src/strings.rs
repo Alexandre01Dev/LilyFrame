@@ -605,7 +605,7 @@ mod tests {
             let text = "a€𝄞";
             let mut s = empty();
             assert_eq!(cef_string_utf8_to_utf16(text.as_ptr() as _, text.len(), &mut s), 1);
-            assert_eq!(s.length, 5);
+            assert_eq!(s.length, 4, "a, €, and a surrogate pair");
             let mut back = CefStringUtf8 { str: std::ptr::null_mut(), length: 0, dtor: None };
             assert_eq!(cef_string_utf16_to_utf8(s.str, s.length, &mut back), 1);
             assert_eq!(std::slice::from_raw_parts(back.str as *const u8, back.length), text.as_bytes());
