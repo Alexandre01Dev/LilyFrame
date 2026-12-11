@@ -1,0 +1,734 @@
+// L'écran Thèmes : la barre (thèmes, Suivre l'appareil, exports, Kassina), le bandeau AA, puis trois colonnes : la
+// palette, la marque et les rôles (ou un export), l'aperçu de l'app lancée. Texte de 13 px au moins, cibles de 24 px.
+
+style seg {
+    display: flex
+    gap: 2px
+    padding: 4px
+    radius: 13px
+    background: var(text6)
+}
+
+style segb {
+    height: 36px
+    padding: 0 12px
+    border: 0
+    radius: 10px
+    background: transparent
+    color: var(muted)
+    font: inherit
+    font-size: 14px
+    cursor: pointer
+    transition: background 160ms ease, color 160ms ease
+    :hover { color: var(text) }
+    variant sel {
+        background: var(acc)
+        color: var(on-acc)
+        font-weight: 600
+    }
+}
+
+style bascule {
+    display: flex
+    align: center
+    gap: 10px
+    height: 40px
+    padding: 0 8px
+    border: 0
+    radius: 12px
+    background: transparent
+    color: var(text)
+    font: inherit
+    font-size: 14.5px
+    font-weight: 600
+    cursor: pointer
+    white-space: nowrap
+    :hover { background: var(hover) }
+    variant actif { color: var(text) }
+}
+
+style piste {
+    position: relative
+    width: 38px
+    height: 22px
+    radius: 11px
+    background: var(bd2)
+    transition: background 200ms ease
+    variant actif { background: var(acc) }
+}
+
+style bouton {
+    position: absolute
+    top: 3px
+    left: 3px
+    width: 16px
+    height: 16px
+    radius: 50%
+    background: var(solid)
+    transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    @reduced-motion { transition: none }
+    variant actif { transform: translateX(16px) }
+}
+
+style bandeau {
+    display: flex
+    align: center
+    gap: 16px
+    padding: 14px 18px
+    flex: none
+    radius: 18px
+    background: var(acc11)
+    border: 1px solid var(acc35)
+    animation: tIn 380ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    @reduced-motion { animation: none }
+    variant ok {
+        background: var(surf)
+        border-color: var(bd)
+    }
+    variant ko {
+        background: var(err-s)
+        border-color: var(err)
+    }
+}
+
+style bandeauTexte {
+    flex: 1
+    min-width: 0
+    display: flex
+    direction: column
+    gap: 3px
+    font-size: 14px
+    color: var(muted)
+}
+
+style pastille {
+    display: flex
+    align: center
+    justify: center
+    width: 20px
+    height: 20px
+    radius: 6px
+    font-size: 11px
+    font-weight: 700
+    background: var(text6)
+    color: var(faint)
+    variant ok {
+        background: var(ok-s)
+        color: var(ok)
+    }
+    variant ko {
+        background: var(err-s)
+        color: var(err)
+    }
+    variant off { opacity: 0.7 }
+}
+
+style kassina {
+    display: flex
+    align: center
+    gap: 6px
+    height: 36px
+    padding: 0 10px
+    radius: 12px
+    border: 1px solid var(bd)
+    background: var(elev)
+    color: var(muted)
+    font: inherit
+    font-size: 14px
+    font-weight: 600
+    cursor: not-allowed
+    white-space: nowrap
+}
+
+style trois {
+    flex: 1
+    min-height: 0
+    display: flex
+    gap: 12px
+}
+
+style colonne {
+    display: flex
+    direction: column
+    min-height: 0
+    flex: none
+    width: 232px
+    padding: 14px
+    gap: 10px
+    background: var(surf)
+    border: 1px solid var(bd)
+    radius: 18px
+    overflow: auto
+}
+
+style note {
+    margin: 0
+    padding: 8px 12px
+    radius: 10px
+    background: var(text6)
+    font-size: 13px
+    color: var(muted)
+    variant ok {
+        background: var(ok-s)
+        color: var(text)
+    }
+}
+
+@keyframes tIn {
+    from {
+        opacity: 0
+        transform: translateY(6px)
+    }
+    to {
+        opacity: 1
+        transform: none
+    }
+}
+
+style main {
+    flex: 1
+    min-width: 0
+    min-height: 0
+    overflow: hidden
+    display: flex
+    direction: column
+    gap: 12px
+    color: var(text)
+    font-family: var(font-ui)
+}
+
+style ic {
+    width: 17px
+    height: 17px
+    flex: none
+}
+
+style grow {
+    flex: 1
+}
+
+style go {
+    display: flex
+    align: center
+    gap: 9px
+    height: 44px
+    padding: 0 20px
+    radius: 13px
+    border: 0
+    font: inherit
+    font-size: 15px
+    font-weight: 600
+    cursor: pointer
+    white-space: nowrap
+    background: var(acc)
+    color: var(on-acc)
+    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 150ms ease
+    :hover { transform: translateY(-1px) }
+    :active { transform: scale(0.96) }
+    @reduced-motion { transition: none }
+    variant busy {
+        opacity: 0.75
+        cursor: progress
+    }
+}
+
+
+style dim {
+    font-size: 13px
+    color: var(muted)
+}
+
+style mono {
+    font-family: var(font-mono)
+    font-size: 13px
+}
+
+style petit {
+    font-size: 12px
+    font-family: var(font-mono)
+}
+
+style nb {
+    padding: 2px 7px
+    radius: 6px
+    background: var(warn-s)
+    color: var(warn)
+    font-size: 12px
+    font-weight: 700
+}
+
+style barre {
+    display: flex
+    align: center
+    gap: 8px
+    padding: 10px 12px
+    flex: none
+    wrap: wrap
+    background: var(surf)
+    border: 1px solid var(bd)
+    radius: 18px
+    shadow: inset 0 1px 0 var(hi), var(shadow)
+}
+
+style chip {
+    height: 32px
+    padding: 0 9px
+    radius: 9px
+    border: 1px solid var(bd)
+    background: var(text6)
+    color: var(text)
+    font: inherit
+    font-size: 13.5px
+    cursor: pointer
+    transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), background 150ms ease
+    :hover { transform: translateY(-1px) }
+    @reduced-motion { transition: none }
+    variant sel {
+        background: var(acc)
+        color: var(on-acc)
+        border-color: var(acc)
+        font-weight: 600
+    }
+}
+
+style chips {
+    display: flex
+    gap: 6px
+    wrap: wrap
+}
+
+style etiq {
+    margin: 4px 0 0
+    font-size: 12.5px
+    font-weight: 700
+    letter-spacing: 0.06em
+    text-transform: uppercase
+    color: var(muted)
+}
+
+style palette {
+    display: flex
+    align: center
+    gap: 12px
+    padding: 10px 12px
+    radius: 14px
+    border: 1px solid var(bd)
+    variant sel {
+        border-color: var(acc)
+        background: var(acc11)
+    }
+}
+
+style bandes {
+    display: flex
+    width: 44px
+    height: 28px
+    radius: 8px
+    overflow: hidden
+    flex: none
+}
+
+style bande {
+    flex: 1
+}
+
+style paletteTexte {
+    display: flex
+    direction: column
+    gap: 2px
+    font-size: 14px
+}
+
+style carte {
+    display: flex
+    direction: column
+    gap: 6px
+    padding: 12px
+    radius: 14px
+    background: var(text6)
+    font-size: 14px
+}
+
+style appliquer {
+    display: flex
+    align: center
+    justify: center
+    gap: 8px
+    min-height: 44px
+    margin-top: 6px
+    radius: 12px
+    border: 1px solid var(acc35)
+    background: var(acc11)
+    color: var(text)
+    font: inherit
+    font-size: 14px
+    font-weight: 600
+    cursor: pointer
+    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover { transform: translateY(-1px) }
+    :active { transform: scale(0.97) }
+    @reduced-motion { transition: none }
+}
+
+style milieu {
+    flex: 1
+    min-width: 0
+    min-height: 0
+    display: flex
+    direction: column
+    gap: 12px
+    padding: 14px
+    background: var(surf)
+    border: 1px solid var(bd)
+    radius: 18px
+    overflow: auto
+}
+
+style marque {
+    display: flex
+    direction: column
+    gap: 12px
+    flex: none
+}
+
+style marqueTete {
+    display: flex
+    gap: 14px
+    align: center
+}
+
+style marqueTexte {
+    flex: 1
+    display: flex
+    direction: column
+    gap: 2px
+    font-size: 15px
+}
+
+style presets {
+    display: flex
+    gap: 8px
+    align: center
+}
+
+style preset {
+    width: 36px
+    height: 36px
+    radius: 11px
+    border: 2px solid transparent
+    cursor: pointer
+    transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover { transform: scale(1.08) }
+    @reduced-motion { transition: none }
+    variant sel {
+        border-color: var(text)
+        shadow: 0 0 0 3px var(acc35)
+    }
+}
+
+style hex {
+    width: 92px
+    height: 36px
+    padding: 0 10px
+    radius: 10px
+    border: 1px solid var(bd)
+    background: var(text6)
+    color: var(text)
+    font-family: var(font-mono)
+    font-size: 13.5px
+    :focus {
+        border-color: var(acc)
+        outline: none
+    }
+}
+
+style echelle {
+    display: grid
+    grid: repeat(10, 1fr)
+    gap: 6px
+}
+
+style tuile {
+    height: 54px
+    radius: 10px
+    padding: 6px 8px
+    display: flex
+    align: flex-end
+    font-family: var(font-mono)
+    font-size: 12px
+    color: #1c211e
+    variant sombre { color: #f4f6f5 }
+}
+
+style roles {
+    display: flex
+    direction: column
+    gap: 2px
+}
+
+style rolesTete {
+    display: flex
+    align: center
+    justify: space-between
+    gap: 12px
+    margin-bottom: 4px
+}
+
+style rang {
+    display: grid
+    grid: 0.9fr repeat(3, 1fr)
+    gap: 4px
+    align: center
+    padding: 6px 0
+    border-bottom: 1px solid var(bd)
+    variant tete {
+        border-bottom: 0
+        padding: 0
+    }
+}
+
+style th {
+    font-size: 12.5px
+    font-weight: 700
+    letter-spacing: 0.06em
+    text-transform: uppercase
+    color: var(muted)
+    variant sel { color: var(acc) }
+}
+
+style roleNom {
+    display: flex
+    direction: column
+    gap: 1px
+    font-size: 14.5px
+    min-width: 0
+}
+
+style cell {
+    display: flex
+    align: center
+    gap: 6px
+    min-height: 44px
+    padding: 0 6px
+    radius: 10px
+    border: 1px solid transparent
+    background: transparent
+    color: var(text)
+    font: inherit
+    cursor: pointer
+    text-align: left
+    min-width: 0
+    transition: background 150ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover { background: var(hover) }
+    @reduced-motion { transition: none }
+    variant sel {
+        border-color: var(acc)
+        background: var(acc11)
+    }
+    variant manque { color: var(err) }
+}
+
+style carre {
+    width: 20px
+    height: 20px
+    radius: 7px
+    flex: none
+    border: 1px solid var(bd2)
+    variant vide {
+        border: 1.5px dashed var(err)
+    }
+}
+
+style ratio {
+    padding: 2px 6px
+    radius: 6px
+    background: var(ok-s)
+    color: var(ok)
+    font-family: var(font-mono)
+    font-size: 12px
+    font-weight: 700
+    variant ko {
+        background: var(warn-s)
+        color: var(warn)
+    }
+}
+
+style editeur {
+    display: flex
+    direction: column
+    gap: 10px
+    padding: 12px
+    radius: 14px
+    border: 1px solid var(acc35)
+    background: var(elev)
+    animation: tIn 320ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    @reduced-motion { animation: none }
+}
+
+style editeurTete {
+    display: flex
+    align: center
+    gap: 10px
+    wrap: wrap
+    font-size: 14.5px
+}
+
+style lien {
+    display: flex
+    align: center
+    gap: 6px
+    min-height: 32px
+    padding: 0 10px
+    border: 0
+    radius: 9px
+    background: transparent
+    color: var(muted)
+    font: inherit
+    font-size: 13.5px
+    cursor: pointer
+    :hover {
+        background: var(hover)
+        color: var(text)
+    }
+}
+
+style choixRang {
+    display: grid
+    grid: repeat(10, 1fr)
+    gap: 6px
+}
+
+style choix {
+    display: flex
+    direction: column
+    align: flex-start
+    justify: flex-end
+    gap: 2px
+    height: 58px
+    padding: 6px 8px
+    radius: 10px
+    border: 2px solid transparent
+    font-family: var(font-mono)
+    font-size: 12.5px
+    color: #1c211e
+    cursor: pointer
+    transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover { transform: translateY(-2px) }
+    @reduced-motion { transition: none }
+    variant sombre { color: #f4f6f5 }
+    variant sel { border-color: var(text) }
+}
+
+style exportP {
+    display: flex
+    direction: column
+    gap: 10px
+    min-height: 0
+}
+
+style verif {
+    display: flex
+    align: center
+    gap: 6px
+    padding: 4px 10px
+    radius: 8px
+    background: var(ok-s)
+    color: var(text)
+    font-size: 13px
+    variant ko {
+        background: var(err-s)
+        color: var(err)
+    }
+}
+
+style fichiers {
+    display: flex
+    direction: column
+    gap: 10px
+}
+
+style fichier {
+    display: flex
+    direction: column
+    gap: 6px
+}
+
+style code {
+    margin: 0
+    padding: 12px
+    radius: 12px
+    background: var(sunk)
+    color: var(text)
+    font-family: var(font-mono)
+    font-size: 13px
+    line-height: 1.5
+    white-space: pre
+    overflow: auto
+    max-height: 340px
+}
+
+style apercu {
+    flex: none
+    width: 400px
+    min-height: 0
+    display: flex
+    direction: column
+    gap: 10px
+    padding: 14px
+    background: var(surf)
+    border: 1px solid var(bd)
+    radius: 18px
+}
+
+style apercuTete {
+    display: flex
+    align: center
+    gap: 10px
+}
+
+style cadre {
+    flex: 1
+    min-height: 0
+    display: flex
+    justify: center
+    radius: 14px
+    overflow: hidden
+    background: var(sunk)
+    border: 1px solid var(bd)
+    variant mobile { padding: 10px 0 }
+}
+
+style hote {
+    width: 100%
+    height: 100%
+    max-width: 100%
+    variant mobile {
+        width: 390px
+        radius: 22px
+        overflow: hidden
+    }
+}
+
+style attente {
+    flex: 1
+    display: flex
+    direction: column
+    align: center
+    justify: center
+    gap: 12px
+    radius: 14px
+    background: var(sunk)
+    font-size: 14px
+    text-align: center
+    padding: 20px
+}
+
+style refTon {
+    font-family: var(font-mono)
+    font-size: 12.5px
+    white-space: nowrap
+    overflow: hidden
+    text-overflow: ellipsis
+    min-width: 0
+    flex: 1
+}
