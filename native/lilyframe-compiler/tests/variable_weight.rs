@@ -46,7 +46,7 @@ fn a_weight_range_gives_a_face_for_each_weight_asked() {
         folder.join("index.html"),
         "<!DOCTYPE html><html><head><style>\n\
          @font-face { font-family: 'Var'; font-weight: 100 900; src: url(var.woff2) format('woff2'); unicode-range: U+0000-00FF; }\n\
-         p { font-family: 'Var', serif; font-size: 20px; }\n\
+         p { font-family: 'Var', serif; font-size: 20px; font-optical-sizing: none; }\n\
          </style></head><body><p id=\"w4\" style=\"font-weight: 400\">Hamburgefonts</p><p id=\"w5\" style=\"font-weight: 500\">Hamburgefonts</p>\
          <p id=\"w6\" style=\"font-weight: 600\">Hamburgefonts</p></body></html>",
     )

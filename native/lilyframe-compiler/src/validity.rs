@@ -20,6 +20,7 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
         "position" => vec!["static", "relative", "absolute", "fixed", "sticky"],
         // Inherited, laid out by the core (document ABI 39): without its keywords font-kerning: none would be dropped.
         "font-kerning" => vec!["auto", "normal", "none"],
+        "font-optical-sizing" => vec!["auto", "none"],
         "box-sizing" => vec!["content-box", "border-box"],
         "margin-trim" => vec!["none", "block", "inline", "block-start", "block-end", "inline-start", "inline-end"],
         "flex-direction" => vec!["row", "row-reverse", "column", "column-reverse"],
@@ -277,6 +278,10 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     // A CSS-wide keyword, or a value with a function in it (calc(), var(), min()…): valid when the property is.
     if WIDE_KEYWORDS.contains(&value) || starts_with_function(value) || value.contains('(') {
         return known(property);
+    }
+    // A variable font's axes: normal, or quoted four-letter tags each with a number.
+    if property == "font-variation-settings" {
+        return value == "normal" || !crate::var_instance::variation_settings(value).is_empty();
     }
     if property == "font-size" && FONT_SIZE_KEYWORDS.contains(&value) {
         return true;

@@ -1202,6 +1202,9 @@ impl Compilation {
             }
             // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
             "font-kerning" => text(c, property, value, &["auto", "normal"]),
+            // Inherited: a variable font's opsz at the size (auto) or not, and its axes as given (`compute::face_of`).
+            "font-optical-sizing" => text(c, property, value, &["auto"]),
+            "font-variation-settings" => text(c, property, value, &["normal"]),
             // Inherited (document ABI 48, text_align's bits 8 to 11): the keyword as written, auto not recorded; left and
             // right are resolved with the direction where it is written (`build::text_align_of`).
             "text-align-last" => text(c, property, value, &["auto"]),

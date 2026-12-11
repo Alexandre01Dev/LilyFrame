@@ -1098,7 +1098,7 @@ impl Compilation {
     fn leaf_face(&self, c: &Computed) -> Option<String> {
         let faces = self.options.font_faces.as_ref()?;
         let face = self.face_of(c);
-        if self.options.best_effort && !faces.contains(&face) {
+        if self.options.best_effort && !faces.contains(&crate::var_instance::base_face(&face)) {
             return None;
         }
         Some(face)

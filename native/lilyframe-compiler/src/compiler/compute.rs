@@ -843,7 +843,7 @@ impl Compilation {
     pub(crate) fn check_text(&mut self, c: &Computed, sink: &mut HashSet<String>) {
         let face = self.face_of(c);
         if let Some(faces) = &self.options.font_faces {
-            if !faces.contains(&face) {
+            if !faces.contains(&crate::var_instance::base_face(&face)) {
                 sink.insert(format!("text in a font the host does not measure ({face})"));
             }
         }
@@ -861,6 +861,8 @@ impl Compilation {
                 "text-indent" => super::build::text_indent_of(c).is_some(),
                 "word-spacing" => super::build::word_spacing_of(c).is_some(),
                 "font-kerning" => value == "none",
+                // A variable font's axes (`var_instance::optical_face`).
+                "font-optical-sizing" | "font-variation-settings" => true,
                 // Where the last line goes (document ABI 48, text_align's bits 8 to 11).
                 "text-align-last" => true,
                 // The underline's place, drawn by the host (bundle prop UNDERLINE_OFFSET).
@@ -880,8 +882,17 @@ impl Compilation {
         }
     }
 
-    /// The face a text is drawn in (see the C# `FaceOf`).
+    /// The face a text is drawn in (see the C# `FaceOf`): a variable font's at the text's optical size and
+    /// `font-variation-settings` (`var_instance::optical_face`).
     pub(crate) fn face_of(&self, c: &Computed) -> String {
+        let face = self.weighted_face_of(c);
+        let auto = c.text_other.get("font-optical-sizing").map(String::as_str) != Some("none");
+        let settings = c.text_other.get("font-variation-settings").map(String::as_str).unwrap_or("");
+        crate::var_instance::optical_face(&face, c.font_size, auto, settings).unwrap_or(face)
+    }
+
+    /// The face of the text's family and weight.
+    fn weighted_face_of(&self, c: &Computed) -> String {
         let italic = c.font_style != "normal";
         // (Found once for each family list, language, weight and slant while the faces and families known stay those
         // counted: VS Code's long font list was walked, lowered and its faces' names formatted for each element and
