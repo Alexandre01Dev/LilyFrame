@@ -2,6 +2,7 @@
 /// (export.flet), le dit dans la console et prévient le serveur (canal api, POST /api/message).
 include std.dom;
 include std.ui;
+include "theme.moss" as th;
 include "boutique.moss" as b;
 import commandes.{Commande, semaine, compter, chiffre, euros, nomStatut};
 import csv.{exporter, lignes};
@@ -20,7 +21,7 @@ fun kpi(nom: String, valeur: String): Node {
 fun ligne(c: Commande): Node {
     return <div class={b.ligne} id={"commande-" + str(c.numero)}>
         <span class={b.client}>{c.client}</span>
-        <span class={b.statut}>{nomStatut(c.statut)}</span>
+        <span class={b.statut(payee: c.statut == "payee", attente: c.statut == "a_expedier", retour: c.statut == "retour")}>{nomStatut(c.statut)}</span>
         <span>{euros(Int(c.total * 100.0 + 0.5))}</span>
     </div>;
 }

@@ -7,8 +7,8 @@ style page {
     padding: 20px 24px
     min-height: 100vh
     box-sizing: border-box
-    background: #fbfaf7
-    color: #1d221b
+    background: var(lf-fond)
+    color: var(lf-texte)
     font-family: system-ui, sans-serif
     font-size: 14px
 }
@@ -31,8 +31,8 @@ style exporter {
     padding: 0 18px
     border: 0
     radius: 10px
-    background: #1f3b2b
-    color: #ffffff
+    background: var(lf-accent)
+    color: var(lf-surAccent)
     font: inherit
     font-weight: 600
     cursor: pointer
@@ -53,14 +53,15 @@ style kpi {
     direction: column
     gap: 2px
     padding: 10px 12px
-    border: 1px solid #e3e2dc
+    border: 1px solid var(lf-bordure)
     radius: 10px
-    color: #6b7166
+    background: var(lf-surface)
+    color: var(lf-texteAttenue)
     font-size: 12.5px
 }
 
 style kpiValeur {
-    color: #1d221b
+    color: var(lf-texte)
     font-size: 20px
 }
 
@@ -73,7 +74,7 @@ style ligne {
     display: flex
     gap: 12px
     padding: 10px 4px
-    border-bottom: 1px solid #e3e2dc
+    border-bottom: 1px solid var(lf-bordure)
 }
 
 style client {
@@ -81,16 +82,19 @@ style client {
 }
 
 style statut {
-    color: #6b7166
+    color: var(lf-texteAttenue)
     min-width: 90px
+    variant payee { color: var(lf-succes) }
+    variant attente { color: var(lf-alerte) }
+    variant retour { color: var(lf-erreur) }
 }
 
 style bulle {
     align-self: flex-start
     padding: 10px 14px
     radius: 10px
-    background: #1f3b2b
-    color: #ffffff
+    background: var(lf-accent)
+    color: var(lf-surAccent)
     animation: monte 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both
     @reduced-motion { animation: none }
 }
@@ -104,19 +108,19 @@ style recherche {
     min-height: 44px
     padding: 0 14px
     radius: 10px
-    border: 1px solid #d9dcd3
-    background: #ffffff
-    color: #1c1f1a
+    border: 1px solid var(lf-bordure)
+    background: var(lf-surface)
+    color: var(lf-texte)
     font-size: 15px
     transition: border-color 160ms ease
     :focus {
-        border-color: #3f6b2f
+        border-color: var(lf-accent)
         outline: none
     }
 }
 
 style vide {
     padding: 18px 4px
-    color: #6b7166
+    color: var(lf-texteAttenue)
     font-size: 14px
 }

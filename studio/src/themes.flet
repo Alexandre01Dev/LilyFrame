@@ -6,7 +6,70 @@
 /// relecture rend les valeurs que chaque fichier donne vraiment, comparées à celles du thème.
 ///
 /// Les valeurs d'un thème tiennent dans une table "theme:role" → "famille.ton" ("sombre:texte" → "gris.50").
-import lily.app.color.{Oklch, Rgb, parseHex, toOklch, fit, contrast, fixed};
+import lily.app.color.{Oklch, Rgb, toOklch, fit, fixed};
+include std.math as fmath;
+
+/// "#rrggbb" (ou "#rgb") lu sans toUtf8, que la build web n'a pas ; null sinon.
+export fun parseHex(texte: String): Rgb? {
+    String s = texte.trim();
+    if (!s.startsWith("#")) {
+        return null;
+    }
+    String chiffres = "0123456789abcdef0123456789ABCDEF";
+    List<Int> d = [];
+    for (i in 1..s.length) {
+        Int k = chiffres.indexOf(s.substring(i, 1));
+        if (k < 0) {
+            return null;
+        }
+        d.add(k % 16);
+    }
+    if (d.length == 3) {
+        return Rgb(Float(d[0] * 17) / 255.0, Float(d[1] * 17) / 255.0, Float(d[2] * 17) / 255.0);
+    }
+    if (d.length != 6) {
+        return null;
+    }
+    return Rgb(Float(d[0] * 16 + d[1]) / 255.0, Float(d[2] * 16 + d[3]) / 255.0, Float(d[4] * 16 + d[5]) / 255.0);
+}
+
+fun lineaire(c: Float): Float {
+    Float x = if (c < 0.0) 0.0 else (if (c > 1.0) 1.0 else c);
+    if (x <= 0.04045) {
+        return x / 12.92;
+    }
+    return fmath.pow((x + 0.055) / 1.055, 2.4);
+}
+
+/// La luminance relative de WCAG 2, de la couleur telle qu'elle s'affiche (8 bits).
+export fun luminance(rgb: Rgb): Float {
+    Rgb? affiche = parseHex(rgb.hex());
+    Rgb a = rgb;
+    if (affiche != null) {
+        a = affiche;
+    }
+    return 0.2126 * lineaire(a.r) + 0.7152 * lineaire(a.g) + 0.0722 * lineaire(a.b);
+}
+
+export fun contrast(a: Rgb, b: Rgb): Float {
+    Float la = luminance(a);
+    Float lb = luminance(b);
+    Float clair = if (la > lb) la else lb;
+    Float fonce = if (la > lb) lb else la;
+    return (clair + 0.05) / (fonce + 0.05);
+}
+
+/// Les éléments d'une liste, séparés (la build web n'a pas List.join).
+export fun joindre(l: List<String>, sep: String): String {
+    String out = "";
+    for (i in 0..l.length) {
+        if (i > 0) {
+            out = out + sep;
+        }
+        out = out + l[i];
+    }
+    return out;
+}
 
 export record Role { id: String, css: String, nom: String }
 export record Paire { avant: String, fond: String, grand: Bool }
@@ -163,8 +226,8 @@ export fun valeur(v: Map<String, String>, theme: String, role: String): String {
 export fun valeursDeDepart(): Map<String, String> {
     Map<String, String> v = {};
     List<String> rs = ["fond", "surface", "texte", "texteAttenue", "accent", "surAccent", "bordure", "succes", "alerte", "erreur"];
-    List<String> clair = ["gris.50", "gris.100", "gris.900", "gris.600", "marque.700", "gris.50", "gris.200", "vert.700", "ambre.700", "rouge.700"];
-    List<String> sombre = ["gris.900", "gris.800", "gris.50", "gris.500", "marque.300", "gris.900", "gris.700", "vert.300", "ambre.300", "rouge.300"];
+    List<String> clair = ["gris.50", "gris.100", "gris.900", "gris.700", "marque.700", "gris.50", "gris.200", "vert.700", "ambre.700", "rouge.700"];
+    List<String> sombre = ["gris.900", "gris.800", "gris.50", "gris.300", "marque.300", "gris.900", "gris.700", "vert.300", "ambre.300", "rouge.300"];
     List<String> fort = ["gris.50", "gris.50", "gris.900", "gris.800", "marque.800", "gris.50", "gris.900", "vert.800", "ambre.800", "rouge.800"];
     for (i in 0..rs.length) {
         v[cle("clair", rs[i])] = clair[i];
