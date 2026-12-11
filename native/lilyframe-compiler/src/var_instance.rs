@@ -65,16 +65,22 @@ fn axes(fvar: &[u8]) -> Option<Vec<([u8; 4], f64, f64, f64)>> {
         .collect()
 }
 
-/// The normalized coordinates (F2DOT14 precision) of the font's axes with `wght` at `weight`, the others at default.
-fn coordinates(t: &[([u8; 4], &[u8])], weight: f64) -> Option<Vec<f64>> {
+/// The font's axis `tag`: (minimum, default, maximum); None when it has none.
+pub fn axis(sfnt: &[u8], tag: &[u8; 4]) -> Option<(f64, f64, f64)> {
+    let t = tables(sfnt)?;
+    let fvar = table(&t, b"fvar")?;
+    axes(fvar)?.into_iter().find(|a| &a.0 == tag).map(|a| (a.1, a.2, a.3))
+}
+
+/// The normalized coordinates (F2DOT14 precision) of the font's axes with each of `values` at its value (the last
+/// given for a tag wins), the others at default.
+fn coordinates(t: &[([u8; 4], &[u8])], values: &[([u8; 4], f64)]) -> Option<Vec<f64>> {
     let axes = axes(table(t, b"fvar")?)?;
     let mut coords: Vec<f64> = axes
         .iter()
         .map(|&(tag, min, default, max)| {
-            if &tag != b"wght" {
-                return 0.0;
-            }
-            let v = weight.clamp(min, max);
+            let Some(&(_, value)) = values.iter().rev().find(|(t, _)| *t == tag) else { return 0.0 };
+            let v = value.clamp(min, max);
             if v < default && default > min {
                 (v - default) / (default - min)
             } else if v > default && max > default {
@@ -416,11 +422,16 @@ fn read_simple(g: &[u8], contours: usize) -> Option<(Vec<usize>, Vec<bool>, Vec<
 /// The font `sfnt` with `wght` at `weight`, static; None for a font it cannot instance (not TrueType outlines, no
 /// gvar, a table that does not read).
 pub fn instance(sfnt: &[u8], weight: f64) -> Option<Vec<u8>> {
+    instance_at(sfnt, &[(*b"wght", weight)])
+}
+
+/// The font `sfnt` with each axis of `values` at its value (the others at default), static.
+pub fn instance_at(sfnt: &[u8], values: &[([u8; 4], f64)]) -> Option<Vec<u8>> {
     let t = tables(sfnt)?;
     let gvar = table(&t, b"gvar")?;
     let (glyf, loca, head, hhea, hmtx, maxp) =
         (table(&t, b"glyf")?, table(&t, b"loca")?, table(&t, b"head")?, table(&t, b"hhea")?, table(&t, b"hmtx")?, table(&t, b"maxp")?);
-    let coords = coordinates(&t, weight)?;
+    let coords = coordinates(&t, values)?;
     let hvar = table(&t, b"HVAR");
     let glyphs = u16_at(maxp, 4)? as usize;
     let long_loca = i16_at(head, 50)? != 0;
@@ -555,7 +566,9 @@ pub fn instance(sfnt: &[u8], weight: f64) -> Option<Vec<u8>> {
             b"hhea" => new_hhea.clone(),
             b"OS/2" if data.len() >= 6 => {
                 let mut os2 = data.to_vec();
-                os2[4..6].copy_from_slice(&(weight.round().clamp(1.0, 1000.0) as u16).to_be_bytes());
+                if let Some(&(_, weight)) = values.iter().rev().find(|(t, _)| t == b"wght") {
+                    os2[4..6].copy_from_slice(&(weight.round().clamp(1.0, 1000.0) as u16).to_be_bytes());
+                }
                 os2
             }
             _ => data.to_vec(),
@@ -616,15 +629,23 @@ pub fn instance_file(file: &str, weight: i32) -> Option<String> {
     let sfnt = std::fs::read(file).ok()?;
     let (_, default, _) = weight_axis(&sfnt)?;
     if (weight as f64 - default).abs() < 0.5 {
+        origins().lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_string(), (file.to_string(), weight as f64));
         return Some(file.to_string());
     }
+    let path = written(&sfnt, &format!("wght{weight}"), &[(*b"wght", weight as f64)])?;
+    origins().lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), (file.to_string(), weight as f64));
+    Some(path)
+}
+
+/// The instance of `sfnt` at `values` in the font cache, named by the font's bytes and `suffix`: written once.
+fn written(sfnt: &[u8], suffix: &str, values: &[([u8; 4], f64)]) -> Option<String> {
     let folder = crate::woff::cache_folder()?;
-    let name = format!("{:016x}-wght{weight}.ttf", crate::woff::fnv1a(&sfnt));
+    let name = format!("{:016x}-{suffix}.ttf", crate::woff::fnv1a(sfnt));
     let path = if cfg!(windows) { crate::site::combine(&folder, &name) } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
     if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Some(path);
     }
-    let made = instance(&sfnt, weight as f64)?;
+    let made = instance_at(sfnt, values)?;
     std::fs::create_dir_all(&folder).ok()?;
     let temporary = format!("{path}.{}.tmp", std::process::id());
     std::fs::write(&temporary, &made).ok()?;
@@ -635,6 +656,142 @@ pub fn instance_file(file: &str, weight: i32) -> Option<String> {
         }
     }
     Some(path)
+}
+
+/// Each weight's instance file (and a variable font's own file at its default weight): the variable font it was made
+/// of and its weight, which an optical size or `font-variation-settings` instances again.
+fn origins() -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, f64)>> {
+    static ORIGINS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, f64)>>> = std::sync::OnceLock::new();
+    ORIGINS.get_or_init(Default::default)
+}
+
+/// Whether a font file is variable (fvar and gvar), for each file `optical_face` read.
+fn variables() -> &'static std::sync::Mutex<std::collections::HashMap<String, bool>> {
+    static VARIABLES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::OnceLock::new();
+    VARIABLES.get_or_init(Default::default)
+}
+
+/// The faces `optical_face` made, each the face it was made of.
+fn derived() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static DERIVED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    DERIVED.get_or_init(Default::default)
+}
+
+type OpticalKey = (String, i64, bool, String);
+
+/// `optical_face`'s answers (at most `OPTICAL_CACHE`; forgotten all at once past it).
+fn optical_cache() -> &'static std::sync::Mutex<std::collections::HashMap<OpticalKey, Option<String>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<OpticalKey, Option<String>>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+const OPTICAL_CACHE: usize = 512;
+
+/// The face `face` stands for when it is one `optical_face` made; else `face`.
+pub fn base_face(face: &str) -> String {
+    derived().lock().unwrap_or_else(|e| e.into_inner()).get(face).cloned().unwrap_or_else(|| face.to_string())
+}
+
+/// `font-variation-settings`' axes: `"wght" 650, "opsz" 20` (quoted four-letter tags and numbers); empty for `normal`
+/// or a value that does not read (dropped as a browser drops it).
+pub fn variation_settings(value: &str) -> Vec<([u8; 4], f64)> {
+    let value = value.trim();
+    if value.is_empty() || value == "normal" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        let quote = match part.chars().next() {
+            Some(q @ ('"' | '\'')) => q,
+            _ => return Vec::new(),
+        };
+        let Some(end) = part[1..].find(quote).map(|e| e + 1) else { return Vec::new() };
+        let tag = &part[1..end];
+        let Ok(tag): Result<[u8; 4], _> = tag.as_bytes().try_into() else { return Vec::new() };
+        let Ok(v) = part[end + 1..].trim().parse::<f64>() else { return Vec::new() };
+        out.push((tag, v));
+    }
+    out
+}
+
+/// The face a text in the site's face `face` at `size` px is drawn in, as Chromium sets a variable font's axes: `opsz`
+/// at the size when `auto` (font-optical-sizing: auto, CSS Fonts 4 §7.1), clamped to the axis, then the axes of
+/// `settings` (font-variation-settings, which win). The face is a weight's instance (`instance_file`) or a variable
+/// font: the variable font is instanced again with its weight and those axes, registered as a face of its own (its
+/// family and segments the face's). None when nothing changes (not a variable font, no such axis, the axes at the
+/// instance's), and the face is drawn as it is. Before, Inter (opsz 14 to 32) was drawn at opsz 14 at every size, its
+/// text at 16 px about 1 % wider than Edge's.
+pub fn optical_face(face: &str, size: f64, auto: bool, settings: &str) -> Option<String> {
+    if face.is_empty() || (!auto && settings.trim().is_empty()) {
+        return None;
+    }
+    // (A quarter pixel apart: the instances a page's sizes make stay few.)
+    let quarter = (size * 4.0).round() as i64;
+    let key: OpticalKey = (face.to_string(), quarter, auto, settings.to_string());
+    if let Some(found) = optical_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return found.clone();
+    }
+    let made = optical_made(face, quarter as f64 / 4.0, auto, settings);
+    let mut cache = optical_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= OPTICAL_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, made.clone());
+    made
+}
+
+fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<String> {
+    let file = crate::site::face_file(face)?;
+    let known = origins().lock().unwrap_or_else(|e| e.into_inner()).get(&file).cloned();
+    let (variable, weight) = match known {
+        Some((variable, weight)) => (variable, Some(weight)),
+        None => (file.clone(), None),
+    };
+    // (Most faces are not variable, the platform's among them: each file read once to tell.)
+    if variables().lock().unwrap_or_else(|e| e.into_inner()).get(&variable) == Some(&false) {
+        return None;
+    }
+    let sfnt = std::fs::read(&variable).ok()?;
+    let is_variable = tables(&sfnt).is_some_and(|t| table(&t, b"fvar").is_some() && table(&t, b"gvar").is_some());
+    variables().lock().unwrap_or_else(|e| e.into_inner()).insert(variable.clone(), is_variable);
+    if !is_variable {
+        return None;
+    }
+    let mut values: Vec<([u8; 4], f64)> = Vec::new();
+    if let Some(w) = weight {
+        values.push((*b"wght", w));
+    }
+    let mut changed = false;
+    if auto && let Some((min, default, max)) = axis(&sfnt, b"opsz") {
+        let opsz = size.clamp(min, max);
+        changed |= (opsz - default).abs() >= 0.125;
+        values.push((*b"opsz", opsz));
+    }
+    for (tag, v) in variation_settings(settings) {
+        if let Some((min, default, max)) = axis(&sfnt, &tag) {
+            let now = values.iter().rev().find(|(t, _)| *t == tag).map_or(default, |x| x.1);
+            changed |= (v.clamp(min, max) - now).abs() >= 0.125;
+            values.retain(|(t, _)| *t != tag);
+            values.push((tag, v));
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let suffix: Vec<String> = values.iter().map(|(t, v)| format!("{}{}", String::from_utf8_lossy(t), (v * 100.0).round() / 100.0)).collect();
+    let suffix = suffix.join("-");
+    let path = written(&sfnt, &suffix, &values)?;
+    let name = format!("{face} @{suffix}");
+    crate::site::register_site_face(&name, &path);
+    if let Some(family) = crate::site::site_family(face) {
+        crate::site::register_site_family(&name, &family);
+    }
+    if let Some(segments) = crate::site::face_segments(face) {
+        let renamed = segments.iter().map(|s| (if s.face == face { name.clone() } else { s.face.clone() }, s.ranges.clone())).collect();
+        crate::site::register_face_segments(&name, renamed);
+    }
+    derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+    Some(name)
 }
 
 #[cfg(test)]
