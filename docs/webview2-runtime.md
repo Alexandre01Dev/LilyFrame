@@ -25,8 +25,11 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
 
 - **Environment**: `CreateCoreWebView2Controller` makes a controller for the app's window; `CreateWebResourceResponse`;
   `BrowserVersionString`.
-- **Controller**: its web view is a FrogLight process (`--site <spool> --page … --electron tcp:… --net site`), linked to
-  the app by unbound-electron's frames. Its window is found by process (GLFW's class), made a child of the controller's
+- **Controller**: its web view is a FrogLight process (`--electron tcp:… --net site`), linked to the app by
+  unbound-electron's frames. It is started with the controller, before the app has answered its first page: its process
+  start, its engine and its graphics device (which FrogLight asks for before it waits on the link) overlap the app's
+  navigation; the INIT that names the page (`site`, `page`, the size) is sent once the page is kept
+  (`UNBOUND_WEBVIEW2_LATE_START=1`: started with the page instead, to compare). Its window is found by process (GLFW's class), made a child of the controller's
   parent window (`WS_CHILD`, `SetParent`) and placed at the controller's bounds; `SetBounds`, `SetIsVisible`,
   `SetZoomFactor`, `MoveFocus` follow. The processes are in a job object that kills them when the app ends.
 - **Pages of the app** (`AddWebResourceRequestedFilter` + `WebResourceRequested`, Tauri's `http://tauri.localhost/*`):
@@ -40,6 +43,15 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
   `NavigationCompleted`, `DocumentTitleChanged`, `WindowCloseRequested`. The handlers of the others are kept (their
   tokens remove them) and never called.
 - `NavigateToString`: the page is kept as `http://unbound-webview2.invalid/`.
+- **Virtual hosts** (`SetVirtualHostNameToFolderMapping`, `Clear…`): an http or https address of a mapped host is
+  answered from its folder (a file's type by its extension, 404 when it is not there, never above the folder), after
+  the app's own `WebResourceRequested` handlers, which may still answer it first. The access kind is not applied:
+  FrogLight's pages reach only what this process answers.
+- **Cookies** (`cookies.rs`): one jar for the process, filled by the app's answers' `Set-Cookie`, the pages'
+  `document.cookie` and `ICoreWebView2CookieManager` (`CookieManager`, `GetCookies`, `AddOrUpdateCookie`, the deletes),
+  and put on the requests the app's handlers see (`Cookie`). RFC 6265's domain, path, Secure, HttpOnly, Max-Age and
+  Expires rules; the persistent cookies kept in the app's user data folder (`unbound-webview2-cookies.json`). Not done:
+  the public suffix list, SameSite across sites, the count and size limits.
 
 ## Not yet
 
@@ -47,9 +59,9 @@ $env:UNBOUND_WEBVIEW2_FROGLIGHT = "C:\...\froglight.exe"                        
   runtime has no network of its own. A Tauri app's pages are all the app's.
 - **A second navigation** in the same web view: FrogLight takes its page at its start.
 - The later interfaces (`ICoreWebView2_2`…`_27`, `Environment2`…, `Settings2`…, `Profile`): an app that needs one gets
-  `E_NOINTERFACE`. wry asks for most of them with a fallback; `ICoreWebView2_2` to `_4` are implemented (Tauri asks for `_4` when it builds a web view; `CookieManager` and
-  `SetVirtualHostNameToFolderMapping` answer `E_NOTIMPL`).
-- `ProcessFailed` (not raised), DevTools, `CapturePreview`, host objects, printing, cookies (`CookieManager`), the
+  `E_NOINTERFACE`. wry asks for most of them with a fallback; `ICoreWebView2_2` to `_4` are implemented (Tauri asks for `_4`
+  when it builds a web view).
+- `ProcessFailed` (not raised), DevTools, `CapturePreview`, host objects, printing, the
   default context menus and script dialogs' settings (kept, not applied), `SetParentWindow` to another window.
 - x86 and ARM64 runtimes: the folder holds `EBWebView\x64` only.
 

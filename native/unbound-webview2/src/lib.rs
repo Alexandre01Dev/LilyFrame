@@ -11,6 +11,7 @@
 
 #[cfg(windows)]
 mod com;
+mod cookies;
 #[cfg(windows)]
 mod host;
 mod link;

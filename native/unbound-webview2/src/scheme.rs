@@ -73,6 +73,47 @@ pub fn matches(pattern: &str, uri: &str) -> bool {
     pi == p.len()
 }
 
+/// The file a virtual host mapping (`SetVirtualHostNameToFolderMapping`) gives `url`: an http or https address whose
+/// host is one of `hosts` (compared without case), its path's names under that host's folder, `index.html` for a
+/// folder's address. None for another address or a path that would leave the folder.
+pub fn mapped_file(hosts: &[(String, PathBuf)], url: &url::Url) -> Option<PathBuf> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let (_, folder) = hosts.iter().find(|(h, _)| *h == host)?;
+    file_of(folder, url)
+}
+
+/// The type a mapped file is served as, by its extension (what a browser would be told of the common ones).
+pub fn content_type(file: &Path) -> &'static str {
+    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain; charset=utf-8",
+        "xml" => "application/xml",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
 fn safe_name(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'+')) && s != "." && s != ".."
 }
@@ -99,6 +140,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn virtual_hosts_map_to_their_folder_only() {
+        let hosts = vec![("appassets.example".to_owned(), PathBuf::from("C:/app/assets"))];
+        let at = |u: &str| mapped_file(&hosts, &url::Url::parse(u).unwrap());
+        assert_eq!(at("https://AppAssets.example/js/a.js"), Some(PathBuf::from("C:/app/assets").join("js").join("a.js")));
+        assert_eq!(at("http://appassets.example/"), Some(PathBuf::from("C:/app/assets").join("index.html")));
+        assert_eq!(at("https://appassets.example/a%20b.png"), Some(PathBuf::from("C:/app/assets").join("a b.png")));
+        assert_eq!(at("https://appassets.example/%2e%2e/secret"), Some(PathBuf::from("C:/app/assets").join("secret")), "never above the folder");
+        assert_eq!(at("https://other.example/a.js"), None);
+        assert_eq!(at("file:///C:/app/assets/a.js"), None);
+        assert_eq!(content_type(Path::new("x/a.JS")), "text/javascript; charset=utf-8");
+        assert_eq!(content_type(Path::new("x/a")), "application/octet-stream");
+    }
+
+    #[test]
     fn filters_match_as_webview2_does() {
         assert!(matches("http://tauri.localhost/*", "http://tauri.localhost/"));
         assert!(matches("http://tauri.localhost/*", "http://TAURI.localhost/assets/a.js"));
@@ -116,7 +171,9 @@ mod tests {
         assert_eq!(base, "http://tauri.localhost");
         let file = file_of(&site, &url).unwrap();
         assert_eq!(page_name(&site, &file).unwrap(), "index.html");
-        let bad = url::Url::parse("http://tauri.localhost/a/%2e%2e/%2e%2e/x").unwrap();
-        assert!(file_of(&site, &bad).is_none());
+        // (The URL parser resolves dot segments, `%2e%2e` among them, as the WHATWG URL standard says: the path cannot
+        // climb above its site.)
+        let climbing = url::Url::parse("http://tauri.localhost/a/%2e%2e/%2e%2e/x").unwrap();
+        assert_eq!(file_of(&site, &climbing).unwrap(), site.join("x"));
     }
 }

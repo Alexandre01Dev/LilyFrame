@@ -267,6 +267,8 @@ struct State {
     title: RefCell<String>,
     scripts: RefCell<Vec<(String, String)>>,
     filters: RefCell<Vec<(String, COREWEBVIEW2_WEB_RESOURCE_CONTEXT)>>,
+    /// The virtual host mappings: a host (lower case) and its folder.
+    hosts: RefCell<Vec<(String, std::path::PathBuf)>>,
     navigation: Cell<u64>,
     started: Cell<bool>,
     loaded: Cell<bool>,
@@ -371,6 +373,7 @@ fn make_controller(parent: HWND, env: ICoreWebView2Environment) -> Result<ICoreW
         title: RefCell::new(String::new()),
         scripts: RefCell::new(Vec::new()),
         filters: RefCell::new(Vec::new()),
+        hosts: RefCell::new(Vec::new()),
         navigation: Cell::new(0),
         started: Cell::new(false),
         loaded: Cell::new(false),
@@ -904,7 +907,7 @@ impl ICoreWebView2_2_Impl for WebView_Impl {
     }
 
     fn CookieManager(&self) -> Result<ICoreWebView2CookieManager> {
-        Err(E_NOTIMPL.into())
+        Ok(CookieManager.into())
     }
 
     fn Environment(&self) -> Result<ICoreWebView2Environment> {
@@ -928,11 +931,24 @@ impl ICoreWebView2_3_Impl for WebView_Impl {
         put_bool(out, false)
     }
 
-    fn SetVirtualHostNameToFolderMapping(&self, _host: &PCWSTR, _folder: &PCWSTR, _access: COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND) -> Result<()> {
-        Err(E_NOTIMPL.into())
+    fn SetVirtualHostNameToFolderMapping(&self, host: &PCWSTR, folder: &PCWSTR, _access: COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND) -> Result<()> {
+        // (The access kind says which other origins may reach the files; FrogLight's pages reach only what this process
+        // answers, so every kind is served the same.)
+        let host = read(host).to_ascii_lowercase();
+        let folder = std::path::PathBuf::from(read(folder));
+        if host.is_empty() || !folder.is_dir() {
+            return Err(E_INVALIDARG.into());
+        }
+        trace(|| format!("controller {}: {host} mapped to {}", self.st.id, folder.display()));
+        let mut hosts = self.st.hosts.borrow_mut();
+        hosts.retain(|(h, _)| *h != host);
+        hosts.push((host, folder));
+        Ok(())
     }
 
-    fn ClearVirtualHostNameToFolderMapping(&self, _host: &PCWSTR) -> Result<()> {
+    fn ClearVirtualHostNameToFolderMapping(&self, host: &PCWSTR) -> Result<()> {
+        let host = read(host).to_ascii_lowercase();
+        self.st.hosts.borrow_mut().retain(|(h, _)| *h != host);
         Ok(())
     }
 }
@@ -1313,9 +1329,39 @@ fn resource(
     context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
     done: Box<dyn FnOnce(Option<Answer>)>,
 ) {
+    // A virtual host's file answers what the app's handlers leave unanswered (as WebView2 serves it after them).
+    let mapped = {
+        let hosts = st.hosts.borrow().clone();
+        let uri = uri.to_owned();
+        move || mapped_answer(&hosts, &uri)
+    };
+    // The jar's cookies on the request, and those the answer sets taken into it.
+    let address = url::Url::parse(uri).ok();
+    let mut headers = headers;
+    if let Some(u) = address.as_ref().filter(|_| !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie"))) {
+        let cookie = crate::cookies::with(|jar| jar.header(u, false, crate::cookies::now()));
+        if !cookie.is_empty() {
+            headers.push(("Cookie".into(), cookie));
+        }
+    }
+    let done: Box<dyn FnOnce(Option<Answer>)> = Box::new(move |answer: Option<Answer>| {
+        if let (Some(a), Some(u)) = (&answer, &address) {
+            let lines: Vec<&str> = a.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).map(|(_, v)| v.as_str()).collect();
+            if !lines.is_empty() {
+                crate::cookies::with(|jar| {
+                    let at = crate::cookies::now();
+                    for line in lines {
+                        jar.set_line(u, line, false, at);
+                    }
+                    jar.save();
+                });
+            }
+        }
+        done(answer)
+    });
     let taken = st.filters.borrow().iter().any(|(f, c)| (c.0 == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL.0 || c.0 == context.0) && scheme::matches(f, uri));
     if !taken {
-        done(None);
+        done(mapped());
         return;
     }
     let request: ICoreWebView2WebResourceRequest = Request {
@@ -1337,7 +1383,7 @@ fn resource(
         let args = args.clone();
         move || {
             let response = args.response.borrow().clone();
-            done(response.map(|r| answer_of(&r)));
+            done(response.map(|r| answer_of(&r)).or_else(mapped));
         }
     };
     if call.deferred.get() && !call.completed.get() {
@@ -1345,6 +1391,31 @@ fn resource(
     } else {
         finish();
     }
+}
+
+/// A virtual host's file for `uri`: 200 with the file, 404 when the host is mapped and the file is not there, None
+/// for an address of no mapped host.
+fn mapped_answer(hosts: &[(String, std::path::PathBuf)], uri: &str) -> Option<Answer> {
+    if hosts.is_empty() {
+        return None;
+    }
+    let url = url::Url::parse(uri).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if !hosts.iter().any(|(h, _)| *h == host) {
+        return None;
+    }
+    let Some(file) = scheme::mapped_file(hosts, &url) else {
+        return Some(Answer { status: 404, reason: "Not Found".into(), headers: Vec::new(), body: Vec::new() });
+    };
+    Some(match std::fs::read(&file) {
+        Ok(body) => Answer {
+            status: 200,
+            reason: "OK".into(),
+            headers: vec![("Content-Type".into(), scheme::content_type(&file).into())],
+            body,
+        },
+        Err(_) => Answer { status: 404, reason: "Not Found".into(), headers: Vec::new(), body: Vec::new() },
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1621,14 +1692,239 @@ pub fn request(id: u32, link: Arc<Link>, request_id: u64, msg: Value) {
             link.reply(request_id, "1");
         }
         "cookie-get" => {
-            link.reply(request_id, "\"\"");
+            let header = url_of(&msg).map(|u| crate::cookies::with(|jar| jar.header(&u, true, crate::cookies::now()))).unwrap_or_default();
+            link.reply(request_id, &Value::String(header).to_string());
         }
         "cookie-set" => {
+            let line = msg.get("cookie").and_then(Value::as_str).unwrap_or("");
+            if let Some(u) = url_of(&msg) {
+                crate::cookies::with(|jar| {
+                    if jar.set_line(&u, line, true, crate::cookies::now()) {
+                        jar.save();
+                    }
+                });
+            }
             link.reply(request_id, "1");
         }
         other => {
             link.reply(request_id, &json!({ "error": format!("no request {other}") }).to_string());
         }
+    }
+}
+
+/// A request's `url` as an address.
+fn url_of(msg: &Value) -> Option<url::Url> {
+    url::Url::parse(msg.get("url")?.as_str()?).ok()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Cookies: the process's jar (cookies.rs) as WebView2's cookie manager
+
+#[implement(ICoreWebView2CookieManager)]
+struct CookieManager;
+
+#[implement(ICoreWebView2Cookie)]
+struct CookieObj {
+    c: RefCell<crate::cookies::Cookie>,
+}
+
+#[implement(ICoreWebView2CookieList)]
+struct CookieList {
+    items: Vec<ICoreWebView2Cookie>,
+}
+
+fn cookie_of(c: crate::cookies::Cookie) -> ICoreWebView2Cookie {
+    CookieObj { c: RefCell::new(c) }.into()
+}
+
+/// What a cookie the app hands back holds (ours, or another's read through its properties).
+fn cookie_from(cookie: &ICoreWebView2Cookie) -> Result<crate::cookies::Cookie> {
+    unsafe {
+        let (mut name, mut value, mut domain, mut path) = (PWSTR::null(), PWSTR::null(), PWSTR::null(), PWSTR::null());
+        cookie.Name(&mut name)?;
+        cookie.Value(&mut value)?;
+        cookie.Domain(&mut domain)?;
+        cookie.Path(&mut path)?;
+        let (mut expires, mut http_only, mut secure, mut same_site) = (0f64, BOOL(0), BOOL(0), COREWEBVIEW2_COOKIE_SAME_SITE_KIND(1));
+        cookie.Expires(&mut expires)?;
+        cookie.IsHttpOnly(&mut http_only)?;
+        cookie.IsSecure(&mut secure)?;
+        cookie.SameSite(&mut same_site)?;
+        let domain = take(domain).to_ascii_lowercase();
+        let path = take(path);
+        Ok(crate::cookies::Cookie {
+            name: take(name),
+            value: take(value),
+            host_only: !domain.starts_with('.'),
+            domain: domain.trim_start_matches('.').to_owned(),
+            path: if path.is_empty() { "/".into() } else { path },
+            secure: secure.as_bool(),
+            http_only: http_only.as_bool(),
+            expires: (expires >= 0.0).then_some(expires),
+            same_site: same_site.0,
+        })
+    }
+}
+
+impl ICoreWebView2CookieManager_Impl for CookieManager_Impl {
+    fn CreateCookie(&self, name: &PCWSTR, value: &PCWSTR, domain: &PCWSTR, path: &PCWSTR) -> Result<ICoreWebView2Cookie> {
+        let (name, domain, path) = (read(name), read(domain).to_ascii_lowercase(), read(path));
+        if name.is_empty() || domain.is_empty() {
+            return Err(E_INVALIDARG.into());
+        }
+        Ok(cookie_of(crate::cookies::Cookie {
+            name,
+            value: read(value),
+            host_only: !domain.starts_with('.'),
+            domain: domain.trim_start_matches('.').to_owned(),
+            path: if path.is_empty() { "/".into() } else { path },
+            secure: false,
+            http_only: false,
+            expires: None,
+            same_site: 1,
+        }))
+    }
+
+    fn CopyCookie(&self, cookie: Ref<ICoreWebView2Cookie>) -> Result<ICoreWebView2Cookie> {
+        Ok(cookie_of(cookie_from(cookie.ok()?)?))
+    }
+
+    fn GetCookies(&self, uri: &PCWSTR, handler: Ref<ICoreWebView2GetCookiesCompletedHandler>) -> Result<()> {
+        let uri = read(uri);
+        let at = crate::cookies::now();
+        let found = if uri.is_empty() {
+            crate::cookies::with(|jar| jar.all(at))
+        } else {
+            match url::Url::parse(&uri) {
+                Ok(u) => crate::cookies::with(|jar| jar.for_url(&u, false, at)),
+                Err(_) => return Err(E_INVALIDARG.into()),
+            }
+        };
+        let list: ICoreWebView2CookieList = CookieList { items: found.into_iter().map(cookie_of).collect() }.into();
+        if let Some(h) = handler.cloned() {
+            unsafe { h.Invoke(S_OK, &list)? };
+        }
+        Ok(())
+    }
+
+    fn AddOrUpdateCookie(&self, cookie: Ref<ICoreWebView2Cookie>) -> Result<()> {
+        let c = cookie_from(cookie.ok()?)?;
+        crate::cookies::with(|jar| {
+            jar.put(c, false, crate::cookies::now());
+            jar.save();
+        });
+        Ok(())
+    }
+
+    fn DeleteCookie(&self, cookie: Ref<ICoreWebView2Cookie>) -> Result<()> {
+        let c = cookie_from(cookie.ok()?)?;
+        crate::cookies::with(|jar| {
+            jar.remove_where(|k| k.name == c.name && k.domain == c.domain && k.path == c.path);
+            jar.save();
+        });
+        Ok(())
+    }
+
+    fn DeleteCookies(&self, name: &PCWSTR, uri: &PCWSTR) -> Result<()> {
+        let name = read(name);
+        let u = url::Url::parse(&read(uri)).map_err(|_| windows::core::Error::from(E_INVALIDARG))?;
+        crate::cookies::with(|jar| {
+            jar.remove_where(|k| k.name == name && k.matches(&u));
+            jar.save();
+        });
+        Ok(())
+    }
+
+    fn DeleteCookiesWithDomainAndPath(&self, name: &PCWSTR, domain: &PCWSTR, path: &PCWSTR) -> Result<()> {
+        let (name, path) = (read(name), read(path));
+        let domain = read(domain).to_ascii_lowercase();
+        let domain = domain.trim_start_matches('.').to_owned();
+        crate::cookies::with(|jar| {
+            jar.remove_where(|k| k.name == name && (domain.is_empty() || k.domain == domain) && (path.is_empty() || k.path == path));
+            jar.save();
+        });
+        Ok(())
+    }
+
+    fn DeleteAllCookies(&self) -> Result<()> {
+        crate::cookies::with(|jar| {
+            jar.remove_where(|_| true);
+            jar.save();
+        });
+        Ok(())
+    }
+}
+
+impl ICoreWebView2Cookie_Impl for CookieObj_Impl {
+    fn Name(&self, out: *mut PWSTR) -> Result<()> {
+        give(out, &self.c.borrow().name)
+    }
+
+    fn Value(&self, out: *mut PWSTR) -> Result<()> {
+        give(out, &self.c.borrow().value)
+    }
+
+    fn SetValue(&self, value: &PCWSTR) -> Result<()> {
+        self.c.borrow_mut().value = read(value);
+        Ok(())
+    }
+
+    fn Domain(&self, out: *mut PWSTR) -> Result<()> {
+        give(out, &self.c.borrow().shown_domain())
+    }
+
+    fn Path(&self, out: *mut PWSTR) -> Result<()> {
+        give(out, &self.c.borrow().path)
+    }
+
+    fn Expires(&self, out: *mut f64) -> Result<()> {
+        put(out, self.c.borrow().expires.unwrap_or(-1.0))
+    }
+
+    fn SetExpires(&self, expires: f64) -> Result<()> {
+        self.c.borrow_mut().expires = (expires >= 0.0).then_some(expires);
+        Ok(())
+    }
+
+    fn IsHttpOnly(&self, out: *mut BOOL) -> Result<()> {
+        put_bool(out, self.c.borrow().http_only)
+    }
+
+    fn SetIsHttpOnly(&self, v: BOOL) -> Result<()> {
+        self.c.borrow_mut().http_only = v.as_bool();
+        Ok(())
+    }
+
+    fn SameSite(&self, out: *mut COREWEBVIEW2_COOKIE_SAME_SITE_KIND) -> Result<()> {
+        put(out, COREWEBVIEW2_COOKIE_SAME_SITE_KIND(self.c.borrow().same_site))
+    }
+
+    fn SetSameSite(&self, v: COREWEBVIEW2_COOKIE_SAME_SITE_KIND) -> Result<()> {
+        self.c.borrow_mut().same_site = v.0;
+        Ok(())
+    }
+
+    fn IsSecure(&self, out: *mut BOOL) -> Result<()> {
+        put_bool(out, self.c.borrow().secure)
+    }
+
+    fn SetIsSecure(&self, v: BOOL) -> Result<()> {
+        self.c.borrow_mut().secure = v.as_bool();
+        Ok(())
+    }
+
+    fn IsSession(&self, out: *mut BOOL) -> Result<()> {
+        put_bool(out, self.c.borrow().expires.is_none())
+    }
+}
+
+impl ICoreWebView2CookieList_Impl for CookieList_Impl {
+    fn Count(&self, out: *mut u32) -> Result<()> {
+        put(out, self.items.len() as u32)
+    }
+
+    fn GetValueAtIndex(&self, index: u32) -> Result<ICoreWebView2Cookie> {
+        self.items.get(index as usize).cloned().ok_or_else(|| E_INVALIDARG.into())
     }
 }
 
@@ -1652,5 +1948,6 @@ pub fn gone(id: u32) {
 }
 
 pub fn environment(user_data: String) -> ICoreWebView2Environment {
+    crate::cookies::keep_in(std::path::Path::new(&user_data));
     Environment { user_data }.into()
 }
