@@ -466,6 +466,13 @@ function repondreApp(req, res, debut) {
                 dire({ t: "requete", methode: req.method, url: url.pathname + url.search, code, ms: Date.now() - debut, taille });
             }
         };
+        if (url.pathname === "/__lily/design.css") {
+            const css = feuilleDesign();
+            res.writeHead(200, { "content-type": "text/css; charset=utf-8", "cache-control": "no-store" });
+            res.end(css);
+            noter(200, css.length);
+            return;
+        }
         if (url.pathname === "/__lily/sonde.js") {
             res.writeHead(200, { "content-type": types[".js"], "cache-control": "no-store" });
             res.end(SONDE);
@@ -518,7 +525,7 @@ function repondreApp(req, res, debut) {
         let donnees = fs.readFileSync(fichier);
         const ext = path.extname(fichier);
         if (ext === ".html") {
-            donnees = Buffer.from(donnees.toString("utf8").replace("</head>", "<script src=\"/__lily/sonde.js\"></script>\n</head>"));
+            donnees = Buffer.from(donnees.toString("utf8").replace("</head>", "<script src=\"/__lily/sonde.js\"></script>\n<link rel=\"stylesheet\" href=\"/__lily/design.css\">\n</head>"));
         }
         res.writeHead(200, { "content-type": types[ext] || "application/octet-stream", "cache-control": "no-store" });
         res.end(donnees);
@@ -929,6 +936,50 @@ async function ordre(o) {
 }
 
 /// Un chemin relatif du projet, sans sortir du projet ; "" sinon.
+// ---- Le fichier de design : chaque calque du canevas a son élément dans l'app (les ids de boutique.fletx). ----
+
+const CIBLES_DESIGN = {
+    "barre": "#page-commandes > :first-child",
+    "indicateurs": "#indicateurs",
+    "bouton-exporter": "#exporter",
+    "tableau": "#tableau",
+    "kpi-0": '[id="kpi-Nouvelles"]',
+    "kpi-1": '[id="kpi-À expédier"]',
+    "kpi-2": '[id="kpi-Retours"]',
+    "kpi-3": '[id="kpi-Chiffre"]',
+};
+
+/// Les règles d'un fichier de design (calques retouchés, ordre des indicateurs, éléments libres). Une feuille sans
+/// couche (@layer) passe devant celles de MOSS, rangées dans leurs couches.
+function feuilleDesign() {
+    const dossier = path.join(PROJET, "design");
+    let regles = [];
+    let fichiers = [];
+    try { fichiers = fs.readdirSync(dossier).filter((n) => n.endsWith(".design.json")); } catch { return "/* pas de dossier design */\n"; }
+    for (const n of fichiers) {
+        let doc;
+        try { doc = JSON.parse(fs.readFileSync(path.join(dossier, n), "utf8")); } catch (e) { regles.push(`/* ${n} illisible : ${e.message} */`); continue; }
+        const libres = new Set(Array.isArray(doc.libres) ? doc.libres : []);
+        if (libres.size) { regles.push("#indicateurs { position: relative; }"); }
+        for (const c of Array.isArray(doc.calques) ? doc.calques : []) {
+            const sel = CIBLES_DESIGN[c.id];
+            if (!sel) { regles.push(`/* ${c.id} : pas d'élément dans l'app */`); continue; }
+            const d = [];
+            const x = Number(c.x) || 0, y = Number(c.y) || 0, r = Number(c.rotation) || 0;
+            if (x || y || r || libres.has(c.id)) { d.push(`transform: translate(${x}px, ${y}px) rotate(${r}deg)`); }
+            if (Number(c.largeur) > 0) { d.push(`width: ${Number(c.largeur)}px`, "flex: none", "box-sizing: border-box"); }
+            if (Number(c.hauteur) > 0) { d.push(`height: ${Number(c.hauteur)}px`, "box-sizing: border-box"); }
+            if (c.opacite !== undefined && Number(c.opacite) !== 100) { d.push(`opacity: ${Number(c.opacite) / 100}`); }
+            if (libres.has(c.id)) { d.push("position: absolute", "left: 0", "top: 0", "margin: 0"); }
+            if (d.length) { regles.push(`${sel} { ${d.join("; ")}; }`); }
+        }
+        if (Array.isArray(doc.ordreKpis)) {
+            doc.ordreKpis.forEach((k, i) => { const sel = CIBLES_DESIGN["kpi-" + k]; if (sel) { regles.push(`${sel} { order: ${i}; }`); } });
+        }
+    }
+    return `/* lily-run : design/*.design.json du projet, posé sur l'app (relancer pour voir une retouche) */\n${regles.join("\n")}\n`;
+}
+
 function dansProjet(rel) {
     if (typeof rel !== "string" || rel === "") { return ""; }
     const f = path.normalize(path.join(PROJET, rel));

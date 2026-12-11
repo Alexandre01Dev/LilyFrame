@@ -787,6 +787,7 @@ style week {
 }
 
 style kpis {
+    position: relative
     display: grid
     grid: repeat(4, minmax(0px, 1fr))
     gap: 10px
@@ -2050,46 +2051,108 @@ style handles {
     z-index: 4
 }
 
+// Le calque de mesure d'un cadre, par-dessus la page : les traits et étiquettes y sont posés pendant un geste.
+style measures {
+    position: absolute
+    left: 0
+    top: 0
+    right: 0
+    bottom: 0
+    pointer-events: none
+    z-index: 6
+}
+
+// Les repères d'alignement et les distances : rose, comme dans Figma.
+style mGuide {
+    position: absolute
+    display: none
+    background: #ff4fa3
+}
+
+// Une distance ou une taille : une pastille rose, 11 px d'écran (le code pose l'échelle).
+style mLabel {
+    position: absolute
+    display: none
+    background: #ff4fa3
+    color: #ffffff
+    font-size: 11px
+    font-weight: 600
+    line-height: 1
+    padding: 3px 5px
+    radius: 4px
+    white-space: nowrap
+    transform-origin: center
+    variant size {
+        background: var(acc)
+        color: var(on-acc)
+    }
+}
+
+// Le trait d'insertion d'une mise en page auto.
+style mInsert {
+    position: absolute
+    display: none
+    background: var(acc)
+    radius: 2px
+}
+
+// Le rectangle de sélection.
+style lasso {
+    position: absolute
+    display: none
+    background: rgba(255, 79, 163, 0.08)
+    border: 1px solid #ff4fa3
+}
+
 style handle {
     position: absolute
-    width: 8px
-    height: 8px
-    margin-left: -4px
-    margin-top: -4px
+    width: 9px
+    height: 9px
+    margin-left: -4.5px
+    margin-top: -4.5px
     background: #fff
     border: 1.5px solid var(acc)
     radius: 2px
+    pointer-events: auto
     animation: dChip 240ms cubic-bezier(0.34, 1.56, 0.64, 1) both
     @reduced-motion { animation: none }
     variant nw {
+        cursor: nwse-resize
         left: 0
         top: 0
     }
     variant n {
+        cursor: ns-resize
         left: 50%
         top: 0
     }
     variant ne {
+        cursor: nesw-resize
         left: 100%
         top: 0
     }
     variant e {
+        cursor: ew-resize
         left: 100%
         top: 50%
     }
     variant se {
+        cursor: nwse-resize
         left: 100%
         top: 100%
     }
     variant s {
+        cursor: ns-resize
         left: 50%
         top: 100%
     }
     variant sw {
+        cursor: nesw-resize
         left: 0
         top: 100%
     }
     variant w {
+        cursor: ew-resize
         left: 0
         top: 50%
     }
