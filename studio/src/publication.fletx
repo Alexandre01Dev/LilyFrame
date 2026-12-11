@@ -6,6 +6,7 @@ include std.dom;
 include "publication.moss" as u;
 include gen.strings as t;
 import gen.model.{close};
+import design.{Variante, variantesExport, nomExport};
 
 store {
     /// L'environnement visé : "recette" ou "prod".
@@ -37,6 +38,10 @@ export fun etatPublication(): String {
 
 fun toutes(): List<String> {
     List<String> v = ["web", "windows", "android", "ios", "docker", "frogpkg"];
+    // Chaque variante du Design est une cible de plus ("v-" + son id).
+    for (x in variantesExport()) {
+        v.add("v-" + x.id);
+    }
     return v;
 }
 
@@ -130,7 +135,41 @@ fun avancer() {
 }
 
 fun nomCible(id: String): String {
+    Variante? v = varianteDe(id);
+    if (v != null) {
+        Variante x = v;
+        return x.nom;
+    }
     return pt("t." + id);
+}
+
+/// La variante du Design derrière une cible "v-…".
+fun varianteDe(id: String): Variante? {
+    for (x in variantesExport()) {
+        if ("v-" + x.id == id) {
+            return x;
+        }
+    }
+    return null;
+}
+
+/// Ce que dit une cible sous son nom ; pour une variante : sa plateforme, sa taille, sa chaîne.
+fun ditCible(id: String): String {
+    Variante? v = varianteDe(id);
+    if (v != null) {
+        Variante x = v;
+        return pt("variantOf") + " " + pt("base." + x.base) + " · " + str(x.largeur) + " × " + str(x.hauteur) + " · " + nomExport(x.cible);
+    }
+    return pt("d." + id);
+}
+
+fun iconeCible(id: String): Node {
+    Variante? v = varianteDe(id);
+    if (v != null) {
+        Variante x = v;
+        return icone(x.cible);
+    }
+    return icone(id);
 }
 
 /// Où va une cible : l'adresse ou le fichier que la publication produit.
@@ -141,6 +180,15 @@ fun sortie(id: String): String {
     if (id == "android") { return "dist/natif/boutique-demo.apk"; }
     if (id == "docker") { return if (prod) "registry/boutique/api:1.9.0" else "registry/boutique/api:1.9.1-rc"; }
     if (id == "frogpkg") { return "paiement-0.3.0.frogpkg"; }
+    Variante? v = varianteDe(id);
+    if (v != null) {
+        Variante x = v;
+        String nom = x.nom.toLower().replace(" ", "-");
+        if (x.cible == "web") { return (if (prod) "https://boutique-demo.app/" else "https://recette.boutique-demo.app/") + nom; }
+        if (x.cible == "ios") { return "dist/natif/boutique-demo-" + nom + ".ipa"; }
+        if (x.cible == "android") { return "dist/natif/boutique-demo-" + nom + ".apk"; }
+        return "dist/natif/boutique-demo-" + nom + "-setup.exe";
+    }
     return "";
 }
 
@@ -159,10 +207,20 @@ fun cible(id: String, rang: Int): Node {
     return <button type="button" class={u.target(sel: coche, off: bloque)} style={d} id={"cible-" + id}
         aria-pressed={if (coche) "true" else "false"} aria-disabled={if (bloque) "true" else "false"}
         onClick={fun(e: Event) { basculer(id); }}>
-        <span class={u.targetIcon(sel: coche)}>{icone(id)}</span>
-        <span class={u.targetText}><b>{nomCible(id)}</b><span class={u.say}>{pt("d." + id)}</span></span>
+        <span class={u.targetIcon(sel: coche)}>{iconeCible(id)}</span>
+        <span class={u.targetText}><b>{nomCible(id)}</b><span class={u.say}>{ditCible(id)}</span></span>
         <span class={u.box(sel: coche)}>{if (coche) icone("coche") else <span></span>}</span>
     </button>;
+}
+
+fun ciblesVariantes(): List<Node> {
+    List<Node> v = [];
+    Int i = 6;
+    for (x in variantesExport()) {
+        v.add(cible("v-" + x.id, i));
+        i = i + 1;
+    }
+    return v;
 }
 
 fun verif(ok: Bool, texte: String): Node {
@@ -177,6 +235,7 @@ fun colonne(): Node {
         <span class={u.label}>{pt("targets")}</span>
         <div class={u.targets}>
             {cible("web", 0)}{cible("windows", 1)}{cible("android", 2)}{cible("ios", 3)}{cible("docker", 4)}{cible("frogpkg", 5)}
+            {ciblesVariantes()}
         </div>
         <span class={u.label}>{pt("checks")}</span>
         {verif(true, pt("chkTests"))}
@@ -218,7 +277,7 @@ fun ligneChaine(id: String, rang: Int): Node {
     Map<String, String> d = {"animation-delay": str(rang * 60) + "ms"};
     return <div class={u.lane(done: finie)} style={d} id={"chaine-" + id}>
         <div class={u.laneHead}>
-            <span class={u.targetIcon(sel: true)}>{icone(id)}</span>
+            <span class={u.targetIcon(sel: true)}>{iconeCible(id)}</span>
             <b class={u.laneName}>{nomCible(id)}</b>
             {if (finie) <span class={u.out}>{icone("lien")}{sortie(id)}</span> else <span></span>}
         </div>

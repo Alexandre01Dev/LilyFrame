@@ -2463,7 +2463,149 @@ style outChip {
     }
 }
 
+// Dans l'inspecteur : le calque n'est pas dans le cadre montré.
+style absent {
+    display: flex
+    align: center
+    gap: 8px
+    padding: 10px 12px
+    radius: 12px
+    border: 1px dashed var(bd2)
+    color: var(muted)
+    font-size: 12.5px
+    margin-bottom: 8px
+}
+
 style frameAfter {
     display: flex
     align: center
+}
+
+// ---- Plateformes et variantes ----
+
+// Le petit texte d'une plateforme dans sa pastille (« Web · Desktop », « ↳ Mobile »).
+style psub {
+    font-size: 11px
+    font-weight: 500
+    color: var(muted)
+    opacity: 0.8
+    white-space: nowrap
+    variant sel {
+        color: var(on-acc)
+        opacity: 0.75
+    }
+}
+
+// Une variante dans la barre : elle entre d'un ressort, et porte son × quand elle est montrée.
+style vseg {
+    position: relative
+    display: inline-flex
+    align: center
+    animation: dChip 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+    variant sel {
+        z-index: 1
+    }
+}
+
+style vdel {
+    display: inline-flex
+    align: center
+    justify: center
+    width: 24px
+    height: 24px
+    margin-left: -4px
+    padding: 0
+    radius: 7px
+    border: 0
+    background: none
+    color: var(muted)
+    cursor: pointer
+    transition: background 160ms ease, color 160ms ease
+    :hover {
+        background: var(text6)
+        color: var(text)
+    }
+}
+
+style padd {
+    display: inline-flex
+    align: center
+    justify: center
+    width: 28px
+    height: 28px
+    padding: 0
+    radius: 9px
+    border: 1px dashed var(bd2)
+    background: none
+    color: var(muted)
+    cursor: pointer
+    transition: background 180ms ease, color 180ms ease, transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1)
+    :hover {
+        color: var(text)
+        background: var(text6)
+    }
+    :active { transform: scale(0.9) }
+    @reduced-motion { transition: none }
+    variant sel {
+        color: var(acc)
+        border-color: var(acc)
+        transform: rotate(45deg)
+    }
+}
+
+// La fenêtre « Nouvelle variante », sous le bouton + (à gauche de la barre).
+style npMenu {
+    position: absolute
+    top: 46px
+    left: 8px
+    z-index: 20
+    display: flex
+    direction: column
+    gap: 8px
+    width: 380px
+    padding: 12px
+    radius: 16px
+    border: 1px solid var(bd2)
+    background: var(solid)
+    shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.55)
+    transform-origin: top left
+    animation: dMenu 280ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+}
+
+style npFields {
+    display: grid
+    grid: minmax(0px, 2fr) minmax(0px, 1fr) minmax(0px, 1fr)
+    gap: 6px
+}
+
+// Dans une variante : d'où vient le calque (hérité) ou ce qui a changé ici.
+style herit {
+    display: flex
+    align: center
+    gap: 10px
+    padding: 10px 12px
+    margin-bottom: 10px
+    radius: 12px
+    border: 1px solid var(bd)
+    background: var(text3)
+    color: var(muted)
+    font-size: 12.5px
+    animation: dChip 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both
+    @reduced-motion { animation: none }
+    variant ici {
+        border-color: var(acc)
+        background: var(acc14)
+        color: var(acc)
+    }
+}
+
+style heritText {
+    flex: 1
+    min-width: 0
+    display: flex
+    direction: column
+    gap: 2px
+    color: var(text)
 }

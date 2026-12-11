@@ -2351,6 +2351,9 @@ export fun text(key: String): String {
     if (key == "design.outMany") {
         return designOutMany();
     }
+    if (key == "design.notInFrame") {
+        return designNotInFrame();
+    }
     if (key == "design.geoW") {
         return designGeoW();
     }
@@ -2429,20 +2432,83 @@ export fun text(key: String): String {
     if (key == "run.bpUnverifiedWhy") {
         return runBpUnverifiedWhy();
     }
-    if (key == "run.scope") {
-        return runScope();
+    if (key == "design.inheritsShort") {
+        return designInheritsShort();
     }
-    if (key == "run.scopeGlobalTip") {
-        return runScopeGlobalTip();
+    if (key == "design.variantOf") {
+        return designVariantOf();
     }
-    if (key == "run.scopeModuleTip") {
-        return runScopeModuleTip();
+    if (key == "design.variantDelete") {
+        return designVariantDelete();
     }
-    if (key == "run.scopePause") {
-        return runScopePause();
+    if (key == "design.sugLarge") {
+        return designSugLarge();
     }
-    if (key == "run.scopePauseTip") {
-        return runScopePauseTip();
+    if (key == "design.sugWindow") {
+        return designSugWindow();
+    }
+    if (key == "design.sugLandscape") {
+        return designSugLandscape();
+    }
+    if (key == "design.sugSmallAndroid") {
+        return designSugSmallAndroid();
+    }
+    if (key == "design.sugBigIphone") {
+        return designSugBigIphone();
+    }
+    if (key == "design.exportTo") {
+        return designExportTo();
+    }
+    if (key == "design.newVariant") {
+        return designNewVariant();
+    }
+    if (key == "design.newVariantHint") {
+        return designNewVariantHint();
+    }
+    if (key == "design.startsFrom") {
+        return designStartsFrom();
+    }
+    if (key == "design.suggestions") {
+        return designSuggestions();
+    }
+    if (key == "design.variantName") {
+        return designVariantName();
+    }
+    if (key == "design.createVariant") {
+        return designCreateVariant();
+    }
+    if (key == "design.variantNoChange") {
+        return designVariantNoChange();
+    }
+    if (key == "design.variantOneChange") {
+        return designVariantOneChange();
+    }
+    if (key == "design.variantChanges") {
+        return designVariantChanges();
+    }
+    if (key == "design.changedIn") {
+        return designChangedIn();
+    }
+    if (key == "design.inheritedFrom") {
+        return designInheritedFrom();
+    }
+    if (key == "design.restore") {
+        return designRestore();
+    }
+    if (key == "design.restoredFrom") {
+        return designRestoredFrom();
+    }
+    if (key == "publish.variantOf") {
+        return publishVariantOf();
+    }
+    if (key == "publish.base.bureau") {
+        return publishBaseBureau();
+    }
+    if (key == "publish.base.tablette") {
+        return publishBaseTablette();
+    }
+    if (key == "publish.base.mobile") {
+        return publishBaseMobile();
     }
     if (key == "kassina.title") {
         return kassinaTitle();
@@ -2811,9 +2877,9 @@ export fun runConsoleUnknown(): String {
 export fun runConsoleHint(): String {
     String current = locale();
     if (current == "en") {
-        return "Froglet expression in the app (e.g. occupe(), semaine()); a store field reads count()";
+        return "Evaluate in the app's page (JavaScript), e.g. document.title";
     }
-    return "Expression Froglet dans l'app (ex. occupe(), semaine()) ; un champ de store se lit count()";
+    return "Évaluer dans la page de l'app (JavaScript), ex. document.title";
 }
 
 /// run.cont
@@ -8868,9 +8934,9 @@ export fun runConsoleEmpty(): String {
 export fun runConsoleHintPause(): String {
     String current = locale();
     if (current == "en") {
-        return "Froglet expression in the pause (e.g. t.montant); no calls nor assignments";
+        return "Evaluate in the pause (e.g. lignes)";
     }
-    return "Expression Froglet dans la pause (ex. t.montant) ; pas d'appel ni d'affectation";
+    return "Évaluer dans la pause (ex. lignes)";
 }
 
 /// run.debugHelpReal
@@ -9692,6 +9758,15 @@ export fun designOutMany(): String {
     return "éléments hors de la vue de l'app";
 }
 
+/// design.notInFrame
+export fun designNotInFrame(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Not in this frame: no position or size on";
+    }
+    return "Pas dans ce cadre : position et taille n'existent pas sur";
+}
+
 /// design.geoW
 export fun designGeoW(): String {
     String current = locale();
@@ -9926,49 +10001,238 @@ export fun runBpUnverifiedWhy(): String {
     return "Le débogueur n'a pas pu poser ce point.";
 }
 
-/// run.scope
-export fun runScope(): String {
+/// design.inheritsShort
+export fun designInheritsShort(): String {
     String current = locale();
     if (current == "en") {
-        return "Console scope";
+        return "inherits";
     }
-    return "Portée de la Console";
+    return "hérite de";
 }
 
-/// run.scopeGlobalTip
-export fun runScopeGlobalTip(): String {
+/// design.variantOf
+export fun designVariantOf(): String {
     String current = locale();
     if (current == "en") {
-        return "The app's entry module";
+        return "Variant of";
     }
-    return "Le module d'entrée de l'app";
+    return "Variante de";
 }
 
-/// run.scopeModuleTip
-export fun runScopeModuleTip(): String {
+/// design.variantDelete
+export fun designVariantDelete(): String {
     String current = locale();
     if (current == "en") {
-        return "The variables and store fields of the module";
+        return "Delete the variant";
     }
-    return "Les variables et les champs de store du module";
+    return "Supprimer la variante";
 }
 
-/// run.scopePause
-export fun runScopePause(): String {
+/// design.sugLarge
+export fun designSugLarge(): String {
     String current = locale();
     if (current == "en") {
-        return "stopped frame";
+        return "Large screen";
     }
-    return "cadre arrêté";
+    return "Grand écran";
 }
 
-/// run.scopePauseTip
-export fun runScopePauseTip(): String {
+/// design.sugWindow
+export fun designSugWindow(): String {
     String current = locale();
     if (current == "en") {
-        return "While paused, the Console evaluates in the frame where the program stopped";
+        return "Desktop window";
     }
-    return "En pause, la Console évalue dans le cadre où le programme est arrêté";
+    return "Fenêtre Desktop";
+}
+
+/// design.sugLandscape
+export fun designSugLandscape(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Landscape tablet";
+    }
+    return "Tablette paysage";
+}
+
+/// design.sugSmallAndroid
+export fun designSugSmallAndroid(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Small Android";
+    }
+    return "Petit Android";
+}
+
+/// design.sugBigIphone
+export fun designSugBigIphone(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Large iPhone";
+    }
+    return "Grand iPhone";
+}
+
+/// design.exportTo
+export fun designExportTo(): String {
+    String current = locale();
+    if (current == "en") {
+        return "export";
+    }
+    return "export";
+}
+
+/// design.newVariant
+export fun designNewVariant(): String {
+    String current = locale();
+    if (current == "en") {
+        return "New variant";
+    }
+    return "Nouvelle variante";
+}
+
+/// design.newVariantHint
+export fun designNewVariantHint(): String {
+    String current = locale();
+    if (current == "en") {
+        return "It inherits from its platform, keeps only what changes and becomes an export target.";
+    }
+    return "Elle hérite de sa plateforme, ne garde que ce qui change et devient une cible d'export.";
+}
+
+/// design.startsFrom
+export fun designStartsFrom(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Starts from";
+    }
+    return "Part de";
+}
+
+/// design.suggestions
+export fun designSuggestions(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Suggestions";
+    }
+    return "Suggestions";
+}
+
+/// design.variantName
+export fun designVariantName(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Name";
+    }
+    return "Nom";
+}
+
+/// design.createVariant
+export fun designCreateVariant(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Create the variant";
+    }
+    return "Créer la variante";
+}
+
+/// design.variantNoChange
+export fun designVariantNoChange(): String {
+    String current = locale();
+    if (current == "en") {
+        return "no change";
+    }
+    return "aucun changement";
+}
+
+/// design.variantOneChange
+export fun designVariantOneChange(): String {
+    String current = locale();
+    if (current == "en") {
+        return "1 change";
+    }
+    return "1 changement";
+}
+
+/// design.variantChanges
+export fun designVariantChanges(): String {
+    String current = locale();
+    if (current == "en") {
+        return "changes";
+    }
+    return "changements";
+}
+
+/// design.changedIn
+export fun designChangedIn(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Changed in";
+    }
+    return "Changé dans";
+}
+
+/// design.inheritedFrom
+export fun designInheritedFrom(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Inherited from";
+    }
+    return "Hérité de";
+}
+
+/// design.restore
+export fun designRestore(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Restore";
+    }
+    return "Rétablir";
+}
+
+/// design.restoredFrom
+export fun designRestoredFrom(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Restored: inherits";
+    }
+    return "Rétabli : hérite de";
+}
+
+/// publish.variantOf
+export fun publishVariantOf(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Variant of";
+    }
+    return "Variante de";
+}
+
+/// publish.base.bureau
+export fun publishBaseBureau(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Desktop";
+    }
+    return "Bureau";
+}
+
+/// publish.base.tablette
+export fun publishBaseTablette(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Tablet";
+    }
+    return "Tablette";
+}
+
+/// publish.base.mobile
+export fun publishBaseMobile(): String {
+    String current = locale();
+    if (current == "en") {
+        return "Mobile";
+    }
+    return "Mobile";
 }
 
 /// kassina.title
