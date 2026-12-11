@@ -2272,7 +2272,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     if has_scripts && args.scripts && world.is_none() && !froglet_page {
         if bridge_listed {
             eprintln!(
-                "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
+                "scripts: ERROR: the page has scripts but no JS bridge was found: set FROG_JSBRIDGE or put lilyframe_jsbridge.dll beside froglight (its scripts do not run)"
             );
         } else {
             eprintln!(
@@ -3705,10 +3705,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     println!("edit: no field named {name}");
                 }
             }
+            // Typed as the user types, each character a key pressed and released through the page's scripts (keydown,
+            // beforeinput, input, keyup), as the steps' `type`: written straight into the field, a capture could not
+            // show a page answering it (the Studio's Tests screen, 11/12).
             if frames == 3
-                && let Some(t) = &args.type_text
+                && let Some(t) = args.type_text.clone()
             {
-                view.type_text(t);
+                for c in t.chars() {
+                    let mods = if c.is_ascii_uppercase() { keys::MOD_SHIFT } else { 0 };
+                    scripted_key(&mut world, &mut scripts, &mut view, &mut host, key_of_char(c), mods, Some(c));
+                }
             }
             // (Held while a web view has no picture yet, up to 15 s: what a person sees before acting.)
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending());
