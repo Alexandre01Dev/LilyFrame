@@ -138,6 +138,37 @@ export fun themeOfQuery(search: String): String {
     return "";
 }
 
+/// La langue qu'une requête demande : "?lang=en" -> "en", "?lang=fr" -> "fr", rien d'autre -> "".
+export fun langOfQuery(search: String): String {
+    String q = "&" + (if (search.startsWith("?")) search.substring(1, search.length - 1) else search) + "&";
+    Int at = q.indexOf("&lang=");
+    if (at < 0) {
+        return "";
+    }
+    String rest = q.substring(at + 6, q.length - at - 6);
+    String v = rest.substring(0, rest.indexOf("&")).toLower();
+    if (v == "fr" || v == "en") {
+        return v;
+    }
+    return "";
+}
+
+/// La requête avec la langue `l` (posée ou remplacée), les autres paramètres gardés dans leur ordre.
+export fun withLang(search: String, l: String): String {
+    String q = if (search.startsWith("?")) search.substring(1, search.length - 1) else search;
+    String out = "";
+    String reste = q + "&";
+    while (reste != "") {
+        Int fin = reste.indexOf("&");
+        String p = reste.substring(0, fin);
+        reste = reste.substring(fin + 1, reste.length - fin - 1);
+        if (p != "" && !p.startsWith("lang=")) {
+            out = out + (if (out == "") "" else "&") + p;
+        }
+    }
+    return "?" + out + (if (out == "") "" else "&") + "lang=" + l;
+}
+
 /// Les entrées du rail, de haut en bas : un bouton par mode des modules (dans l'ordre de `modesOf`), puis les
 /// fenêtres "bibliotheque" et "modules", puis "parametres" en bas. Rien n'y est écrit en dur pour les modes.
 export fun railEntries(plugins: List<PluginInfo>): List<String> {

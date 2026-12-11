@@ -19,7 +19,7 @@ include tadpole.studio as tp;
 // `include kassina.spec as ka;` (mêmes noms : KassinaSpec, fromHost, onModuleMessage, provide).
 include kassina_attente as ka;
 import hote.{Hote, newHote, Mode, modesOf, activeMode, moduleOf, pluginById, extraList, chooseMode, select, setTheme,
-    setLocale, railEntries, viewModule, receive, modeOfAddress, themeOfQuery, hostArg};
+    setLocale, railEntries, viewModule, receive, modeOfAddress, themeOfQuery, langOfQuery, withLang, hostArg};
 import cablage.{Cablage, CNode, specOf, codeAt, read};
 import cablagevue.{CablageVue};
 import cablage_essai.{essai};
@@ -386,11 +386,26 @@ fun appliquerTheme(sombre: Bool) {
     noteSent();
 }
 
-fun changerLangue() {
-    t.setLocale(if (t.locale() == "fr") "en" else "fr");
-    document.documentElement.setAttribute("lang", t.locale());
-    setLocale(hote, t.locale());
+/// Passe le Studio en `l` ("fr" ou "en") : textes, attribut lang, hôte, et l'adresse (?lang=) pour F5.
+fun changerLangue(l: String) {
+    if (l == t.locale()) {
+        return;
+    }
+    t.setLocale(l);
+    document.documentElement.setAttribute("lang", l);
+    setLocale(hote, l);
+    history.replaceState("0", withLang(location.search, l) + location.hash);
     noteSent();
+}
+
+fun choixLangue(l: String, nom: String, dit: String): Node {
+    Bool la = t.locale() == l;
+    return <button type="button" class={st.choice(chosen: la)} id={"lang-" + l} lang={l} aria-pressed={if (la) "true" else "false"}
+        onClick={fun(e: Event) { changerLangue(l); }}>
+        <span class={st.langCode}>{if (l == "fr") "FR" else "EN"}</span>
+        <strong>{nom}</strong>
+        <span class={st.quiet}>{dit}</span>
+    </button>;
 }
 
 /// Avant le shell : une adresse de mode (« #/design ») n'est pas une fenêtre de lily.app, qui la suivrait sans la
@@ -430,6 +445,11 @@ export fun demarrer(hash: String, search: String) {
         setDark(sombre);
         palette(sombre);
         setTheme(hote, sombre);
+    }
+    String langue = langOfQuery(search);
+    if (langue != "" && langue != t.locale()) {
+        t.setLocale(langue);
+        setLocale(hote, langue);
     }
     document.documentElement.setAttribute("lang", t.locale());
     String voulu = modeOfAddress(plugins(), hash);
@@ -1183,7 +1203,10 @@ export fun ParametresApparence(): Node {
             </button>
         </div>
         <p class={st.groupLabel}>{t.settingsLanguage()}</p>
-        <div><button type="button" class={st.btnGlass} id="language" onClick={fun(e: Event) { changerLangue(); }}>{t.settingsSwitchLanguage()}</button></div>
+        <div class={st.grid} role="group" aria-label={t.settingsLanguage()} id="langues">
+            {choixLangue("fr", "Français", "Interface, menus et messages en français")}
+            {choixLangue("en", "English", "Interface, menus and messages in English")}
+        </div>
     </div>;
 }
 

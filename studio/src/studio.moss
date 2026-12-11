@@ -1543,6 +1543,20 @@ style headCell {
     color: var(muted)
 }
 
+// Le code de la langue dans son choix (FR, EN), à la place de la pastille de couleur du thème.
+style langCode {
+    display: inline-flex
+    align: center
+    justify: center
+    width: 34px
+    height: 24px
+    radius: 7px
+    border: 1px solid var(bd2)
+    font-size: 11.5px
+    font-weight: 700
+    letter-spacing: 0.04em
+}
+
 style choice {
     flex: 1 1 180px
     min-height: 96px
