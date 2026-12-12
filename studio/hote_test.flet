@@ -87,7 +87,7 @@ fun testModesComeFromThePlugins() {
     List<PluginInfo> plugins = load("", diags);
     want("diagnostics", codes(diags), "");
     want("modes", modeIds(plugins),
-        "kassina.spec@kassina,cablage@tadpole,design@lily.design,code@lily.editor,tests@lily.tests,executer@lily.run,serveur@lily.server");
+        "kassina.spec@kassina,cablage@tadpole,design@lily.design,code@lily.editor,tests@lily.tests,themes@lily.themes,executer@lily.run,serveur@lily.server");
     want("first", activeMode(plugins, ""), "kassina.spec");
     want("kept", activeMode(plugins, "code"), "code");
     want("owner", moduleOf(plugins, "cablage"), "tadpole");
@@ -97,7 +97,7 @@ fun testRemovingAPluginFolderRemovesItsMode() {
     List<Diag> diags = [];
     List<PluginInfo> plugins = load("tadpole", diags);
     want("diagnostics", codes(diags), "");
-    want("modes", modeIds(plugins), "kassina.spec@kassina,design@lily.design,code@lily.editor,tests@lily.tests,executer@lily.run,serveur@lily.server");
+    want("modes", modeIds(plugins), "kassina.spec@kassina,design@lily.design,code@lily.editor,tests@lily.tests,themes@lily.themes,executer@lily.run,serveur@lily.server");
     // L'onglet Câblage était actif : l'hôte revient au premier mode, sans erreur.
     want("fallback", activeMode(plugins, "cablage"), "kassina.spec");
     Hote h = hoteOn(newHub(), plugins);
@@ -171,10 +171,10 @@ fun testDefaultThemeIsNuitAndTheRailListsThePluginModes() {
     List<PluginInfo> plugins = load("", diags);
     want("diagnostics", codes(diags), "");
     want("rail", joined(railEntries(plugins)),
-        "kassina.spec|cablage|design|code|tests|executer|serveur|bibliotheque|modules|parametres");
+        "kassina.spec|cablage|design|code|tests|themes|executer|serveur|bibliotheque|modules|parametres");
     // Retirer le dossier kassina retire son bouton du rail.
     List<PluginInfo> fewer = load("kassina", diags);
-    want("rail without kassina", joined(railEntries(fewer)), "cablage|design|code|tests|executer|serveur|bibliotheque|modules|parametres");
+    want("rail without kassina", joined(railEntries(fewer)), "cablage|design|code|tests|themes|executer|serveur|bibliotheque|modules|parametres");
 }
 
 /// Les plugins, avec `id` passé en module Froglet (runtime "froglet") : un module présent.
@@ -251,7 +251,7 @@ fun testAnAddressOpensAModeAndAQueryForcesTheTheme() {
 fun testTheRailFollowsTheOrderThePluginsDeclare() {
     List<Diag> diags = [];
     List<PluginInfo> plugins = load("", diags);
-    want("rail", joined(railEntries(plugins)), "kassina.spec|cablage|design|code|tests|executer|serveur|bibliotheque|modules|parametres");
+    want("rail", joined(railEntries(plugins)), "kassina.spec|cablage|design|code|tests|themes|executer|serveur|bibliotheque|modules|parametres");
     want("tadpole", str(railOrder(byId(plugins, "tadpole"))), "20");
     want("executer", str(railOrder(byId(plugins, "lily.run"))), "45");
 }

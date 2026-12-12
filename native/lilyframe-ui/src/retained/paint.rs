@@ -1289,6 +1289,24 @@ impl UiDocument {
         content_box: PaintRect,
         out: &mut Counting<'_, S>,
     ) {
+        // A vertical container's lines are set in its own frame and turned onto the page through matrices that hold
+        // the moves around it (`Turn`): what they draw is not moved again.
+        let caller = out.shift;
+        let turn = Turn::of(self.styles[slot as usize].layout.writing_mode, content_box, caller);
+        if turn.is_some() {
+            out.shift = Map::IDENTITY;
+        }
+        self.set_runs(slot, content_box, turn, out);
+        out.shift = caller;
+    }
+
+    fn set_runs<S: PaintSink>(
+        &self,
+        slot: u32,
+        content_box: PaintRect,
+        turn: Option<Turn>,
+        out: &mut Counting<'_, S>,
+    ) {
         // A block the columns broke between its lines (multicol step 2b): its lines are broken again in its first
         // fragment's content box (`frame`, from its own: the union of its fragments'), and each later group of them
         // moved to its column.
@@ -1306,6 +1324,8 @@ impl UiDocument {
             None => content_box,
         };
         let shifts = moved.map_or(&[][..], |(_, shifts)| shifts);
+        // Its lines' length: turned, the content box's height.
+        let inline_size = if turn.is_some() { content_box.height } else { content_box.width };
         // Its runs between blocks the columns broke between their lines (multicol step 2b): each its own shifts, from
         // where its first line went (`Workspace::column_runs`, in the order of the runs, by their first child).
         let (column_runs, all_shifts) = self.slots[slot as usize]
@@ -1334,11 +1354,11 @@ impl UiDocument {
         // (`frame.rs`): the painter does the same (`MirrorSink`; To do 0j: an `rtl` line "ABC" laid out at 541 was
         // painted at 0, and its pieces in the order of the start edge).
         let mirror = (self.styles[slot as usize].layout.text_direction == crate::flex::Direction::Rtl)
-            .then_some(content_box.width);
+            .then_some(inline_size);
         let em = self.em_of(slot);
         let source = PaintSource {
             document: self,
-            containing: content_box.width,
+            containing: inline_size,
         };
         let mut child = boxes.first_child(slot);
         // The container's first child that is shown, in flow and not a float: its first line's (`text-indent`).
@@ -1386,7 +1406,7 @@ impl UiDocument {
                 .and_then(|identity| self.engine.float_rooms(identity.era, identity.children, first))
                 .map(|rooms| crate::flex::pass::float::ReplayShape {
                     rooms,
-                    width: content_box.width,
+                    width: inline_size,
                     next: std::cell::Cell::new(0),
                 });
             let breaker = Breaker {
@@ -1396,7 +1416,7 @@ impl UiDocument {
                     first,
                     end,
                 },
-                width: content_box.width,
+                width: inline_size,
                 shape: replay
                     .as_ref()
                     .map(|replay| replay as &dyn crate::inline::Shape),
@@ -1409,7 +1429,7 @@ impl UiDocument {
                 // As the layout indents it: the run that starts the container's content.
                 indent: match strut {
                     Some(strut) if starts == Some(first) => {
-                        strut.style.indent.resolve(content_box.width)
+                        strut.style.indent.resolve(inline_size)
                     }
                     _ => 0.0,
                 },
@@ -1429,13 +1449,18 @@ impl UiDocument {
                 }
                 None => (shifts, None),
             };
+            // Turned, the run is set in its frame (`Turn`).
+            let (left, anchor) = match turn {
+                Some(_) => (0.0, None),
+                None => (content_box.x, anchor),
+            };
             if fragments {
                 let mut sink = FragmentPainter {
                     document: self,
                     out: &mut *out,
                     shifts: Shifts::of(self, slot, content_box),
-                    left: content_box.x,
-                    containing: content_box.width,
+                    left,
+                    containing: inline_size,
                     anchor,
                     open: [OpenBox::NONE; MAX_OPEN],
                     depth: 0,
@@ -1447,6 +1472,10 @@ impl UiDocument {
                     line_right: f64::NEG_INFINITY,
                     text: None,
                     text_started: None,
+                    turn,
+                    seed: None,
+                    placed: None,
+                    middle: None,
                 };
                 lay_out_moved(&breaker, &mut sink, shifts, mirror);
                 sink.end();
@@ -1458,12 +1487,18 @@ impl UiDocument {
                 document: self,
                 out: &mut *out,
                 shifts: Shifts::of(self, slot, content_box),
-                left: content_box.x,
+                left,
                 anchor,
                 current: None,
+                turn,
+                seed: None,
+                placed: None,
+                held: [None; TURNED_PER_LINE],
+                holding: 0,
+                middle: 0.0,
             };
             lay_out_moved(&breaker, &mut sink, shifts, mirror);
-            sink.flush();
+            sink.end();
             child = end;
         }
     }
@@ -1796,6 +1831,120 @@ impl Shifts {
     }
 }
 
+/// How a vertical container's runs reach the page (CSS Writing Modes 3 §7.1). They are set in the container's own
+/// frame, lines as long as its content box is high, then each line is turned a quarter: its glyphs sideways, their
+/// tops to the line's over side (the right in `vertical-rl`, `vertical-lr` and `sideways-rl`, the left in
+/// `sideways-lr`). A run's frame: `u` along its lines from their start, `v` across them from the run's top.
+#[derive(Clone, Copy, Debug)]
+struct Turn {
+    mode: crate::flex::WritingMode,
+    /// The container's content box on the page, as laid out.
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    /// The scroll offsets and transformations of the boxes it is inside (`Counting::shift`), applied after the turn.
+    caller: Map,
+}
+
+impl Turn {
+    fn of(mode: crate::flex::WritingMode, content_box: PaintRect, caller: Map) -> Option<Turn> {
+        mode.is_vertical().then_some(Turn {
+            mode,
+            x: content_box.x,
+            y: content_box.y,
+            width: content_box.width,
+            height: content_box.height,
+            caller,
+        })
+    }
+
+    /// Where the run's top stands across the lines (`v` 0, as `matrix` takes it), from the first text leaf it sets:
+    /// its box on the page (`left`, `width` wide, not moved by its inline boxes: its lines' content areas) starts, on
+    /// the block's start side, with its first line's, whose glyphs are set on `baseline` (from the run's top) with
+    /// `ascent` and `descent` in the line whose middle is `center`. The glyphs' tops face the over side.
+    fn anchor(self, left: f64, width: f64, baseline: f64, ascent: f64, descent: f64, center: f64) -> f64 {
+        use crate::flex::WritingMode;
+        match self.mode {
+            // The first line on the left, its baseline `descent` in.
+            WritingMode::VerticalLr => left + descent - self.x - 2.0 * center + baseline,
+            // The first line on the left, its baseline `ascent` in.
+            WritingMode::SidewaysLr => left + ascent - self.x - baseline,
+            // The first line on the right, its baseline `ascent` in.
+            _ => self.x + self.width - (left + width) + ascent - baseline,
+        }
+    }
+
+    /// The matrix from the run's frame to the page for the line whose middle is `center` (from the run's top).
+    /// `vertical-rl` and `sideways-rl` stack their lines leftwards: a quarter turn clockwise about the content box's
+    /// top right. `vertical-lr` stacks them rightwards with their over side still on the right: each line turned
+    /// clockwise in its own place. `sideways-lr` sets them bottom to top: a quarter turn anticlockwise about the bottom
+    /// left. Composed with `caller`, as a transformed box's is (`Painter::paint_node`).
+    fn matrix(self, anchor: f64, center: f64) -> [f64; 6] {
+        use crate::flex::WritingMode;
+        let [a, b, c, d, e, f] = match self.mode {
+            WritingMode::VerticalLr => [0.0, 1.0, -1.0, 0.0, self.x + anchor + 2.0 * center, self.y],
+            WritingMode::SidewaysLr => [0.0, -1.0, 1.0, 0.0, self.x + anchor, self.y + self.height],
+            _ => [0.0, 1.0, -1.0, 0.0, self.x + self.width - anchor, self.y],
+        };
+        let m = self.caller;
+        [m.sx * a, m.sy * b, m.sx * c, m.sy * d, m.sx * e + m.tx, m.sy * f + m.ty]
+    }
+
+    /// An offset on the page (`Shifts::at`) in the run's frame: along the lines, across them.
+    fn along(self, (dx, dy): (f64, f64)) -> (f64, f64) {
+        match self.mode {
+            crate::flex::WritingMode::SidewaysLr => (-dy, dx),
+            _ => (dy, -dx),
+        }
+    }
+
+    /// A box's edges on the page in the run's frame: `left` its line-start edge, `top` its over edge.
+    fn edges(self, edges: Edges) -> Edges {
+        match self.mode {
+            crate::flex::WritingMode::SidewaysLr => Edges {
+                left: edges.bottom,
+                top: edges.left,
+                right: edges.top,
+                bottom: edges.right,
+            },
+            _ => Edges {
+                left: edges.top,
+                top: edges.right,
+                right: edges.bottom,
+                bottom: edges.left,
+            },
+        }
+    }
+}
+
+/// What a turned run's painter holds until its line ends (`Turn`): the commands of one line, drawn through the line's
+/// matrix once its middle is known (`vertical-lr` turns each line in its own place). Past this many, the line's
+/// commands are drawn about their own text's middle.
+const TURNED_PER_LINE: usize = 16;
+
+/// The first text leaf a turned run sets, from which its frame is placed (`Turn::anchor`): its node and baseline.
+type Seed = Option<(u32, f64)>;
+
+/// The first text leaf of a turned run, if it has a box: what places the run's frame.
+fn seed_of(document: &UiDocument, node: u32, baseline: f64) -> Seed {
+    let placed = document.slots[node as usize].node.and_then(|entry| entry.rect).is_some();
+    (placed && document.styles[node as usize].text.is_some()).then_some((node, baseline))
+}
+
+/// Where a turned run's top stands across its lines (`Turn::anchor`), from its seed set in the line whose middle is
+/// `center`.
+fn placed(document: &UiDocument, turn: Turn, shifts: Shifts, seed: Seed, center: f64) -> Option<f64> {
+    let (node, baseline) = seed?;
+    let rect = document.slots[node as usize].node?.rect?;
+    let leaf = document.styles[node as usize].text?;
+    let font = document.font(leaf.font)?;
+    let (ascent, descent) = text::content_area(font, &leaf.style);
+    // Where its box would be, not moved by the inline boxes it is in.
+    let moved = shifts.at(document, node).0;
+    Some(turn.anchor(rect.x - moved, rect.width, baseline, ascent, descent, center)).filter(|anchor| anchor.is_finite())
+}
+
 struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
     document: &'d UiDocument,
     out: &'a mut Counting<'b, S>,
@@ -1818,6 +1967,12 @@ struct FragmentPainter<'d, 'a, 'b, S: PaintSink> {
     /// A painted text run's fragment on this line, and the last such run that had one.
     text: Option<Fragment>,
     text_started: Option<u32>,
+    /// In a vertical container, as `RunPainter`'s: how its lines are turned, the leaf that places them, where, and the
+    /// middle of the line being painted.
+    turn: Option<Turn>,
+    seed: Seed,
+    placed: Option<f64>,
+    middle: Option<f64>,
 }
 
 impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
@@ -1827,7 +1982,12 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
     }
 
     fn anchor_at(&mut self, node: u32, baseline: f64) {
-        if self.anchor.is_none() {
+        if self.turn.is_some() {
+            if self.seed.is_none() {
+                self.seed = seed_of(self.document, node, baseline);
+                self.anchor = self.seed.map(|_| 0.0);
+            }
+        } else if self.anchor.is_none() {
             // Where its box would be, not moved by the inline boxes it is in.
             let moved = self.shifts.at(self.document, node).1;
             let entry = self.document.slots[node as usize].node;
@@ -1893,7 +2053,10 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
                 )
             }
         };
-        let (dx, dy) = self.shifts.at(document, fragment.node);
+        // Turned: its edges and moves in the run's frame (`Turn`).
+        let inset = self.turn.map_or(inset, |turn| turn.edges(inset));
+        let shift = self.shifts.at(document, fragment.node);
+        let (dx, dy) = self.turn.map_or(shift, |turn| turn.along(shift));
         let baseline = anchor + fragment.baseline + dy;
         let top = baseline - area.0 - inset.top;
         let rect = PaintRect {
@@ -1910,15 +2073,7 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
             style.border_radii().keep(fragment.first, fragment.last, fragment.last, fragment.first),
             rect,
         );
-        if visible(style.rgba) {
-            self.out.command(PaintCommand::Fill {
-                node,
-                rect,
-                radii,
-                rgba: style.rgba,
-            });
-        }
-        let border = layout.border;
+        let border = self.turn.map_or(layout.border, |turn| turn.edges(layout.border));
         let widths = Edges {
             left: if fragment.first { border.left } else { 0.0 },
             top: border.top,
@@ -1927,7 +2082,33 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
         };
         let bordered =
             widths.left > 0.0 || widths.top > 0.0 || widths.right > 0.0 || widths.bottom > 0.0;
-        if bordered && visible(style.border_rgba) {
+        let filled = visible(style.rgba);
+        let outlined = bordered && visible(style.border_rgba);
+        if !filled && !outlined {
+            return;
+        }
+        // Turned through its line's matrix (about its own middle when the line's is not known yet).
+        let mut turned = false;
+        if let Some(turn) = self.turn {
+            let center = self.middle.unwrap_or(fragment.baseline + (area.1 - area.0) / 2.0);
+            if self.placed.is_none() {
+                self.placed = placed(document, turn, self.shifts, self.seed, center);
+            }
+            let Some(placed) = self.placed else {
+                return;
+            };
+            self.out.command(PaintCommand::PushTransform { node, matrix: turn.matrix(placed, center) });
+            turned = true;
+        }
+        if filled {
+            self.out.command(PaintCommand::Fill {
+                node,
+                rect,
+                radii,
+                rgba: style.rgba,
+            });
+        }
+        if outlined {
             self.out.command(PaintCommand::Border {
                 node,
                 rect,
@@ -1935,6 +2116,9 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
                 widths,
                 rgba: style.border_rgba,
             });
+        }
+        if turned {
+            self.out.command(PaintCommand::PopTransform { node });
         }
     }
 
@@ -1984,6 +2168,11 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
             .layout
             .margin
             .resolve(Some(self.containing));
+        // Turned, it is as long along the line as it is high on the page; the run is placed by its text.
+        if self.turn.is_some() {
+            self.hold(x, x + rect.height + margins.top + margins.bottom);
+            return;
+        }
         if self.anchor.is_none() {
             let moved = self.shifts.at(document, node).1;
             self.anchor = Some(rect.y - moved - margins.top - top);
@@ -2038,7 +2227,7 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
         });
     }
 
-    fn line(&mut self, _top: f64, _height: f64, baseline: f64) {
+    fn line(&mut self, top: f64, height: f64, baseline: f64) {
         self.flush_text(false);
         // The boxes still open go on to the next line: their fragments here end with what the line holds.
         for index in 0..self.depth {
@@ -2060,7 +2249,9 @@ impl<S: PaintSink> inline::Sink for FragmentPainter<'_, '_, '_, S> {
             }
             self.open[index].first = false;
         }
+        self.middle = Some(top + height / 2.0);
         self.paint_line();
+        self.middle = None;
         self.line_left = f64::INFINITY;
         self.line_right = f64::NEG_INFINITY;
     }
@@ -2078,9 +2269,57 @@ struct RunPainter<'d, 'a, 'b, S: PaintSink> {
     anchor: Option<f64>,
     /// The line being set: (node, baseline, its first word's x, its end, its first glyph).
     current: Option<(u32, f64, f64, f64, usize)>,
+    /// In a vertical container: how its lines are turned (`Turn`; the run is set in its frame, `left` 0 and `anchor`
+    /// 0), the leaf that places them, where (once known), and the line's `Text` commands held until it ends, with the
+    /// middle of the last one's text.
+    turn: Option<Turn>,
+    seed: Seed,
+    placed: Option<f64>,
+    held: [Option<PaintCommand>; TURNED_PER_LINE],
+    holding: usize,
+    middle: f64,
 }
 
 impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
+    /// A turned run's command, held until its line ends (drawn about the middle of its own text past
+    /// `TURNED_PER_LINE`).
+    fn hold(&mut self, command: PaintCommand, middle: f64) {
+        if self.holding == TURNED_PER_LINE {
+            self.turned(self.middle);
+        }
+        self.held[self.holding] = Some(command);
+        self.holding += 1;
+        self.middle = middle;
+    }
+
+    /// The line's held commands, each through the line's matrix (the line's middle at `center`).
+    fn turned(&mut self, center: f64) {
+        let Some(turn) = self.turn else {
+            return;
+        };
+        if self.placed.is_none() {
+            self.placed = placed(self.document, turn, self.shifts, self.seed, center);
+        }
+        let held = std::mem::take(&mut self.holding);
+        let Some(anchor) = self.placed else {
+            return;
+        };
+        let matrix = turn.matrix(anchor, center);
+        for index in 0..held {
+            if let Some(command @ PaintCommand::Text { node, .. }) = self.held[index].take() {
+                self.out.command(PaintCommand::PushTransform { node, matrix });
+                self.out.command(command);
+                self.out.command(PaintCommand::PopTransform { node });
+            }
+        }
+    }
+
+    /// The run is set: what is left of its last line.
+    fn end(&mut self) {
+        self.flush();
+        self.turned(self.middle);
+    }
+
     fn flush(&mut self) {
         let Some((slot, baseline, start, end, first_glyph)) = self.current.take() else {
             return;
@@ -2097,10 +2336,12 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
             return;
         }
         let metrics = text::line_metrics(font, &leaf.style);
-        let (dx, dy) = self.shifts.at(document, slot);
-        let baseline = baseline + anchor + dy;
+        let shift = self.shifts.at(document, slot);
+        let (dx, dy) = self.turn.map_or(shift, |turn| turn.along(shift));
+        let set = baseline + anchor;
+        let baseline = set + dy;
         let glyphs = self.out.counts.glyphs;
-        self.out.command(PaintCommand::Text {
+        let command = PaintCommand::Text {
             node: document.id_of(slot),
             line: PaintRect {
                 x: self.left + start + dx,
@@ -2114,7 +2355,11 @@ impl<S: PaintSink> RunPainter<'_, '_, '_, S> {
             rgba: style.text_rgba,
             first_glyph: saturate(first_glyph),
             glyph_count: saturate(glyphs - first_glyph),
-        });
+        };
+        match self.turn {
+            Some(_) => self.hold(command, set - metrics.baseline + metrics.height / 2.0),
+            None => self.out.command(command),
+        }
     }
 }
 
@@ -2132,8 +2377,9 @@ impl<S: PaintSink> LineSink for GlyphsOut<'_, '_, S> {
 impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
     /// A line ends its text: a `Text` command is one line of a text leaf, even where the next line sits on the same
     /// baseline (the lines of a block the columns broke, each at the top of its column).
-    fn line(&mut self, _top: f64, _height: f64, _baseline: f64) {
+    fn line(&mut self, top: f64, height: f64, _baseline: f64) {
         self.flush();
+        self.turned(top + height / 2.0);
     }
 
     /// White space the line keeps: the text run it is in covers it (a run of its own when it is all its leaf has on the
@@ -2150,7 +2396,13 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
 
     fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
         let document = self.document;
-        if self.anchor.is_none() {
+        if self.turn.is_some() {
+            // Set in its frame: placed by the first leaf that has a box (`Turn::anchor`).
+            if self.seed.is_none() {
+                self.seed = seed_of(document, node, baseline);
+                self.anchor = self.seed.map(|_| 0.0);
+            }
+        } else if self.anchor.is_none() {
             let moved = self.shifts.at(document, node).1;
             let entry = document.slots[node as usize].node;
             let first = entry.and_then(|entry| Some(entry.rect?.y + entry.baseline));
@@ -2175,7 +2427,8 @@ impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
             && visible(style.text_rgba)
             && let Some(font) = document.font(leaf.font)
         {
-            let dx = self.shifts.at(document, node).0;
+            let shift = self.shifts.at(document, node);
+            let dx = self.turn.map_or(shift, |turn| turn.along(shift)).0;
             text::place_word(
                 font,
                 &leaf.style,

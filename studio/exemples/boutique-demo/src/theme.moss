@@ -1,0 +1,28 @@
+// Thème « Marque » de boutique-demo, écrit par l'écran Thèmes de LilyFrame Studio : le réécrire là-bas.
+// Clair, et sombre quand l'appareil le demande. Le contraste élevé est dans theme.flet.
+
+tokens {
+    fond: #f5f7f6
+    surface: #e9ecea
+    texte: #2c302e
+    texteAttenue: #5a615d
+    accent: #17704b
+    surAccent: #f5f7f6
+    bordure: #d5dad7
+    succes: #0f7235
+    alerte: #845200
+    erreur: #a72b27
+}
+
+tokens @dark {
+    fond: #2c302e
+    surface: #424844
+    texte: #f5f7f6
+    texteAttenue: #bdc4c0
+    accent: #93d4b0
+    surAccent: #2c302e
+    bordure: #5a615d
+    succes: #90d69e
+    alerte: #eeb775
+    erreur: #ffa89e
+}

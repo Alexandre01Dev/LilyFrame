@@ -125,56 +125,25 @@ pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
     let path = engine::find().ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
     let (width, height) = args.size.unwrap_or((1000, 1000));
-    // As `run` starts the engine for a capture: one thread, the lightest backend, the interface memory profile, Edge's
-    // text, a hidden window, no vsync, a render target the window's size.
-    unsafe {
-        (e.engine_set_threading_mode)(1);
-        let lightest = if cfg!(windows) { 4 } else if cfg!(target_os = "macos") { 2 } else { 0 };
-        if let Some(request) = e.optional.engine_request_backend
-            && e.optional.engine_set_ui_memory_profile.is_some()
-        {
-            let wanted = args.renderer.unwrap_or(lightest);
-            if wanted != 0 {
-                request(wanted);
-            }
+    // Under --hot (hot.rs), a DLL after the first: the engine, the window and its render target the first one started,
+    // adopted as they are; the plan taken up at the shot the DLL before stopped at.
+    let key = format!("batch.next:{plan_path}");
+    let first = crate::hot::kept_numbers(&key).and_then(|v| v.first().copied()).unwrap_or(0).max(0) as usize;
+    let (window, fbo, (fb_w, fb_h), (win_w, _)) = match crate::hot::kept_numbers("batch.window").filter(|v| v.len() == 6) {
+        Some(v) => {
+            let window = v[0] as i32;
+            unsafe { (e.window_make_context_current)(window) };
+            (window, v[1] as u32, (v[2] as i32, v[3] as i32), (v[4] as i32, v[5] as i32))
         }
-        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
-            profile(args.memory_profile as i32);
+        None => {
+            let started = start(e, &args, width, height)?;
+            let (window, fbo, (fb_w, fb_h), (win_w, win_h)) = started;
+            let kept = [window.into(), fbo.into(), fb_w.into(), fb_h.into(), win_w.into(), win_h.into()];
+            crate::hot::keep_numbers("batch.window", &kept);
+            started
         }
-        if (e.engine_init)() == 0 {
-            return Err("the engine did not start".into());
-        }
-        (e.font_init)();
-        if std::env::var_os("FROG_TEXT_RENDERING").is_none_or(|v| v.is_empty())
-            && let Some(preset) = e.optional.font_set_render_preset
-        {
-            preset(c("edge").as_ptr());
-        }
-        (e.window_set_hidden_hint)(1);
-    }
-    let window = unsafe { (e.window_create)(width, height, c("FrogLight batch").as_ptr(), 0) };
-    if window < 0 {
-        return Err("the engine could not open a window".into());
-    }
-    unsafe {
-        (e.window_set_hidden_hint)(0);
-        (e.window_make_context_current)(window);
-        (e.window_set_vsync)(window, 0);
-    }
-    let mut renderer = renderer::Renderer::new(e, window)?;
-    let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
-    unsafe {
-        (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
-        (e.window_get_size)(window, &mut win_w, &mut win_h);
-    }
-    let fbo = {
-        let (mut fbo, mut tex, mut rbo) = (0u32, 0u32, 0u32);
-        let status = unsafe { (e.engine_create_render_target)(fb_w, fb_h, &mut fbo, &mut tex, &mut rbo) };
-        if status != 0 {
-            return Err("no render target".into());
-        }
-        fbo
     };
+    let mut renderer = renderer::Renderer::new(e, window)?;
     let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
     let options = ViewOptions {
         states: args.states,
@@ -193,7 +162,13 @@ pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
     // A reference FrogLight draws itself (`site:<folder>|<page>` in Edge's column: a WPT reftest's `rel=match`), kept for
     // the next lines that name it: the reftests sharing a reference are planned one after the other.
     let mut references: Vec<(String, Result<diff::Picture, String>)> = Vec::new();
-    for shot in &shots {
+    for (at, shot) in shots.iter().enumerate().skip(first) {
+        // A newer build of FrogLight ready (--hot): this DLL lets go here, the next one goes on from this shot.
+        if crate::hot::newer() {
+            crate::hot::keep_numbers(&key, &[at as i64]);
+            crate::hot::reload();
+            return Ok(());
+        }
         let clock = Instant::now();
         let picture = [".bmp", ".png"].iter().any(|x| shot.bundle.to_ascii_lowercase().ends_with(x));
         let result = if picture {
@@ -259,9 +234,65 @@ pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
             Err(why) => println!("ERROR\t{}\t{}\t{why}", shot.name, shot.index),
         }
     }
+    crate::hot::keep_numbers(&key, &[]);
     let _ = std::fs::remove_file(&scratch);
     unsafe { (e.window_destroy)(window) };
     Ok(())
+}
+
+/// The engine started as `run` starts it for a capture (one thread, the lightest backend, the interface memory profile,
+/// Edge's text, no vsync), a hidden window of the plan's size and a render target the window's size: the window, the
+/// target, the framebuffer's size and the window's.
+#[allow(clippy::type_complexity)]
+fn start(e: &Engine, args: &Args, width: i32, height: i32) -> Result<(i32, u32, (i32, i32), (i32, i32)), String> {
+    unsafe {
+        (e.engine_set_threading_mode)(1);
+        let lightest = if cfg!(windows) { 4 } else if cfg!(target_os = "macos") { 2 } else { 0 };
+        if let Some(request) = e.optional.engine_request_backend
+            && e.optional.engine_set_ui_memory_profile.is_some()
+        {
+            let wanted = args.renderer.unwrap_or(lightest);
+            if wanted != 0 {
+                request(wanted);
+            }
+        }
+        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
+            profile(args.memory_profile as i32);
+        }
+        if (e.engine_init)() == 0 {
+            return Err("the engine did not start".into());
+        }
+        (e.font_init)();
+        if std::env::var_os("FROG_TEXT_RENDERING").is_none_or(|v| v.is_empty())
+            && let Some(preset) = e.optional.font_set_render_preset
+        {
+            preset(c("edge").as_ptr());
+        }
+        (e.window_set_hidden_hint)(1);
+    }
+    let window = unsafe { (e.window_create)(width, height, c("FrogLight batch").as_ptr(), 0) };
+    if window < 0 {
+        return Err("the engine could not open a window".into());
+    }
+    unsafe {
+        (e.window_set_hidden_hint)(0);
+        (e.window_make_context_current)(window);
+        (e.window_set_vsync)(window, 0);
+    }
+    let (mut fb_w, mut fb_h, mut win_w, mut win_h) = (0, 0, 0, 0);
+    unsafe {
+        (e.window_get_framebuffer_size)(window, &mut fb_w, &mut fb_h);
+        (e.window_get_size)(window, &mut win_w, &mut win_h);
+    }
+    let fbo = {
+        let (mut fbo, mut tex, mut rbo) = (0u32, 0u32, 0u32);
+        let status = unsafe { (e.engine_create_render_target)(fb_w, fb_h, &mut fbo, &mut tex, &mut rbo) };
+        if status != 0 {
+            return Err("no render target".into());
+        }
+        fbo
+    };
+    Ok((window, fbo, (fb_w, fb_h), (win_w, win_h)))
 }
 
 /// One shot: the bundle opened afresh at its scroll, drawn until it has settled as `--capture` waits for it (the frames

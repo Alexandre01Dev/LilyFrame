@@ -316,6 +316,10 @@ fun recevoir(contenu: String) {
         surTests(contenu);
         return;
     }
+    if (quoi.startsWith("theme-")) {
+        surThemes(contenu);
+        return;
+    }
     if (quoi == "etat") {
         setDocker(vrai(e, "docker"));
         setPodman(vrai(e, "podman"));
@@ -530,6 +534,13 @@ var surTests: fun(String): Void = fun(contenu: String) {};
 
 export fun quandTests(f: fun(String): Void) {
     surTests = f;
+}
+
+/// L'écran Thèmes écoute les événements theme-… (les exports écrits puis relus).
+var surThemes: fun(String): Void = fun(contenu: String) {};
+
+export fun quandThemes(f: fun(String): Void) {
+    surThemes = f;
 }
 
 export fun envoyerLanceur(ordre: String) {

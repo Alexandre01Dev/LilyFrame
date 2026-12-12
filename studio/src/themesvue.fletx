@@ -1,0 +1,690 @@
+/// L'écran Thèmes : une couleur de marque donne une échelle de 10 tons ; chaque rôle (fond, surface, texte…) prend un
+/// ton dans chacun des 3 thèmes (clair, sombre, contraste élevé) ; chaque paire texte/fond est mesurée au contraste
+/// AA, et « Prendre le ton » pose le ton le plus proche qui passe. L'aperçu est l'app lancée elle-même : chaque
+/// changement part au lanceur, qui pose les jetons (--lf-…) sur la page sans la recharger. Les exports (CSS, Froglet,
+/// iOS, Android, variables Figma) sont écrits dans design/exports par le lanceur, puis relus depuis le disque et
+/// comparés au thème. Le calcul est dans themes.flet.
+include std.dom;
+include std.ui;
+include std.json as json;
+include "themesvue.moss" as v;
+include gen.strings as t;
+import icones.{trait};
+import executer.{quandThemes, envoyerLanceur, lanceurConnecte, lireProjet, ecrireProjet, projetExecuter, lanceurPresent,
+    executionEnCours, lancerDepuisDesign};
+import themes.{Role, Echec, Fichier, tons, themeIds, familleIds, roles, paires, echelle, familles, famille, ton, hexDe,
+    cle, valeur, valeursDeDepart, manquants, echecs, corriger, ratio, texteRatio, pirePaire, nombrePaires, couleurs,
+    exporter, exportsIds, relire, ecarts, nombreValeurs, joindre};
+
+store {
+    charge: Bool = false
+    marque: String = "#4fb383"
+    nom: String = "Marque"
+    palette: String = "Nénuphar"
+    suivre: Bool = true
+    /// Les valeurs, "theme:role=famille.ton" ; une valeur vide est un rôle manquant.
+    valeurs: List<String> = []
+    theme: String = "sombre"
+    edite: String = ""
+    familleEditee: String = ""
+    exportOuvert: String = ""
+    /// Les exports relus depuis le disque : "id|valeurs|écarts|chemins".
+    relus: List<String> = []
+    appareil: String = "bureau"
+    note: String = ""
+    hexSaisi: String = ""
+}
+
+fun tx(k: String): String {
+    return t.text("themes." + k);
+}
+
+fun rien(): Node {
+    return <span></span>;
+}
+
+fun icone(nom: String): Node {
+    return trait(nom, className(v.ic));
+}
+
+// ---- Les valeurs. ----
+
+fun table(): Map<String, String> {
+    Map<String, String> m = {};
+    for (e in valeurs()) {
+        Int p = e.indexOf("=");
+        if (p > 0) {
+            m[e.substring(0, p)] = e.substring(p + 1, e.length - p - 1);
+        }
+    }
+    return m;
+}
+
+fun versListe(m: Map<String, String>): List<String> {
+    List<String> out = [];
+    for (th in themeIds()) {
+        for (r in roles()) {
+            out.add(cle(th, r.id) + "=" + valeur(m, th, r.id));
+        }
+    }
+    return out;
+}
+
+fun fams(): Map<String, List<String>> {
+    return familles(marque());
+}
+
+fun nomTheme(th: String): String {
+    return tx("theme." + th);
+}
+
+fun nomRole(id: String): String {
+    for (r in roles()) {
+        if (r.id == id) {
+            return r.nom;
+        }
+    }
+    return id;
+}
+
+fun cssRole(id: String): String {
+    for (r in roles()) {
+        if (r.id == id) {
+            return r.css;
+        }
+    }
+    return id;
+}
+
+/// Un changement : les valeurs gardées, le thème posé sur l'app lancée, design/theme.json réécrit.
+fun changer(m: Map<String, String>) {
+    setValeurs(versListe(m));
+    pousserTheme(theme(), m);
+    sauverValeurs(m, suivre());
+}
+
+fun pousser() {
+    pousserTheme(theme(), table());
+}
+
+/// Le thème posé sur l'app lancée : le thème et les valeurs sont passés tels quels, sans relire le store juste après
+/// l'avoir changé.
+fun pousserTheme(th: String, m: Map<String, String>) {
+    Map<String, List<String>> f = fams();
+    String vars = "";
+    for (r in roles()) {
+        String hex = hexDe(valeur(m, th, r.id), f);
+        if (hex != "") {
+            if (vars != "") {
+                vars = vars + ",";
+            }
+            vars = vars + json.quote("--lf-" + r.id) + ":" + json.quote(hex);
+        }
+    }
+    envoyerLanceur("{\"op\":\"theme\",\"mode\":" + json.quote(th) + ",\"vars\":{" + vars + "}}");
+}
+
+fun sauver() {
+    sauverValeurs(table(), suivre());
+}
+
+fun sauverValeurs(m: Map<String, String>, suit: Bool) {
+    String vals = "";
+    for (th in themeIds()) {
+        for (r in roles()) {
+            if (vals != "") {
+                vals = vals + ",\n";
+            }
+            vals = vals + "    " + json.quote(cle(th, r.id)) + ": " + json.quote(valeur(m, th, r.id));
+        }
+    }
+    String texte = "{\n  \"nom\": " + json.quote(nom()) + ",\n  \"palette\": " + json.quote(palette()) + ",\n  \"marque\": " + json.quote(marque()) + ",\n  \"suivre\": " + (if (suit) "true" else "false") + ",\n  \"valeurs\": {\n" + vals + "\n  }\n}\n";
+    ecrireProjet("design/theme.json", texte, fun(erreur: String) {
+        if (erreur != "") {
+            setNote(erreur);
+        }
+    });
+}
+
+fun lireTexte(o: Json, k: String, defaut: String): String {
+    Json? x = o.get(k);
+    if (x == null) {
+        return defaut;
+    }
+    Json j = x;
+    return j.text;
+}
+
+fun charger(contenu: String, erreur: String) {
+    Map<String, String> m = valeursDeDepart();
+    Json? lu = json.tryParse(contenu);
+    if (erreur == "" && lu != null) {
+        Json o = lu;
+        setMarque(lireTexte(o, "marque", marque()));
+        setNom(lireTexte(o, "nom", nom()));
+        setPalette(lireTexte(o, "palette", palette()));
+        Json? s = o.get("suivre");
+        if (s != null) {
+            Json sj = s;
+            setSuivre(sj.bool);
+        }
+        Json? vs = o.get("valeurs");
+        if (vs != null) {
+            Json vo = vs;
+            Map<String, String> lues = {};
+            Int n = 0;
+            for (th in themeIds()) {
+                for (r in roles()) {
+                    Json? x = vo.get(cle(th, r.id));
+                    if (x != null) {
+                        Json xj = x;
+                        lues[cle(th, r.id)] = xj.text;
+                        n = n + 1;
+                    } else {
+                        lues[cle(th, r.id)] = "";
+                    }
+                }
+            }
+            // Un fichier neuf ({} sans valeurs) prend le thème de départ ; sinon, un rôle absent reste manquant.
+            if (n > 0) {
+                m = lues;
+            }
+        }
+    } else if (erreur != "") {
+        setNote(erreur);
+    }
+    setValeurs(versListe(m));
+    setCharge(true);
+    pousserTheme(theme(), m);
+}
+
+export fun entrerThemes() {
+    quandThemes(fun(contenu: String) { recevoir(contenu); });
+    setNote("");
+    lireProjet("design/theme.json", fun(contenu: String, erreur: String) { charger(contenu, erreur); });
+}
+
+fun recevoir(contenu: String) {
+    Json? lu = json.tryParse(contenu);
+    if (lu == null) {
+        return;
+    }
+    Json e = lu;
+    if (lireTexte(e, "t", "") != "theme-exporte") {
+        return;
+    }
+    String id = lireTexte(e, "id", "");
+    List<Fichier> fs = [];
+    String chemins = "";
+    Json? l = e.get("fichiers");
+    if (l != null) {
+        Json lj = l;
+        for (f in lj.items()) {
+            fs.add(Fichier(chemin: lireTexte(f, "file", ""), texte: lireTexte(f, "texte", "")));
+            chemins = chemins + (if (chemins == "") "" else ", ") + lireTexte(f, "chemin", "");
+        }
+    }
+    Map<String, String> attendu = couleurs(table(), marque());
+    Map<String, String> relu = relire(id, fs, theme());
+    List<String> ec = ecarts(attendu, relu, themeIds());
+    List<String> autres = [];
+    for (r in relus()) {
+        if (!r.startsWith(id + "|")) {
+            autres.add(r);
+        }
+    }
+    autres.add(id + "|" + str(nombreValeurs(relu)) + "|" + joindre(ec, " ; ") + "|" + chemins);
+    setRelus(autres);
+}
+
+// ---- Les gestes. ----
+
+fun viderRelus() {
+    List<String> aucun = [];
+    setRelus(aucun);
+}
+
+fun choisirTheme(th: String) {
+    setTheme(th);
+    setEdite("");
+    pousserTheme(th, table());
+}
+
+fun choisirMarque(hex: String) {
+    if (echelle(hex).length != 10) {
+        setNote(tx("badHex"));
+        return;
+    }
+    setNote("");
+    setMarque(hex);
+    viderRelus();
+    changer(table());
+}
+
+fun editer(th: String, role: String) {
+    String k = cle(th, role);
+    if (edite() == k) {
+        setEdite("");
+        return;
+    }
+    setEdite(k);
+    String fam = famille(valeur(table(), th, role));
+    setFamilleEditee(if (fam == "") "gris" else fam);
+}
+
+fun poser(th: String, role: String, refTon: String) {
+    Map<String, String> m = table();
+    m[cle(th, role)] = refTon;
+    viderRelus();
+    changer(m);
+}
+
+fun prendre(x: Echec) {
+    Map<String, String> m = table();
+    m[cle(x.theme, x.avant)] = x.propose;
+    setTheme(x.theme);
+    viderRelus();
+    setValeurs(versListe(m));
+    pousserTheme(x.theme, m);
+    sauverValeurs(m, suivre());
+}
+
+fun basculerSuivre() {
+    Bool suit = !suivre();
+    setSuivre(suit);
+    sauverValeurs(table(), suit);
+}
+
+fun ecrireExport(id: String) {
+    List<Fichier> fs = exporter(id, projetExecuter(), nom(), couleurs(table(), marque()), suivre(), theme());
+    String l = "";
+    for (f in fs) {
+        if (l != "") {
+            l = l + ",";
+        }
+        l = l + "{\"file\":" + json.quote(f.chemin) + ",\"texte\":" + json.quote(f.texte) + "}";
+    }
+    envoyerLanceur("{\"op\":\"theme-exporter\",\"id\":" + json.quote(id) + ",\"fichiers\":[" + l + "]}");
+}
+
+/// Appliquer à l'app : src/theme.moss et src/theme.flet réécrits ; l'app lancée se reconstruit d'elle-même.
+fun appliquer() {
+    List<Fichier> fs = exporter("froglet", projetExecuter(), nom(), couleurs(table(), marque()), suivre(), theme());
+    for (f in fs) {
+        String chemin = "src/" + f.chemin;
+        ecrireProjet(chemin, f.texte, fun(erreur: String) {
+            setNote(if (erreur == "") tx("applied") + " " + chemin else erreur);
+        });
+    }
+}
+
+// ---- La barre. ----
+
+fun barre(): Node {
+    List<Node> segs = [];
+    for (th in themeIds()) {
+        segs.add(<button type="button" class={v.segb(sel: theme() == th)} id={"theme-" + th} role="tab"
+            aria-selected={if (theme() == th) "true" else "false"} onClick={fun(e: Event) { choisirTheme(th); }}>{nomTheme(th)}</button>);
+    }
+    List<Node> chips = [];
+    for (id in exportsIds()) {
+        chips.add(<button type="button" class={v.chip(sel: exportOuvert() == id)} id={"export-" + id}
+            onClick={fun(e: Event) { setExportOuvert(if (exportOuvert() == id) "" else id); }}>{tx("export." + id)}</button>);
+    }
+    return <div class={v.barre} id="themes-barre">
+        <div class={v.seg} role="tablist">{segs}</div>
+        <button type="button" class={v.bascule} id="suivre" role="switch" aria-checked={if (suivre()) "true" else "false"}
+            title={tx("followHint")} onClick={fun(e: Event) { basculerSuivre(); }}>
+            <span class={v.piste(actif: suivre())}><span class={v.bouton(actif: suivre())}></span></span>
+            {tx("follow")}
+        </button>
+        <span class={v.grow}></span>
+        <span class={v.dim}>{tx("exportedTo")}</span>
+        {chips}
+        <button type="button" class={v.kassina} id="proposer-kassina" data-branche="non" title={tx("kassinaHint")}>
+            {icone("baguette")}{tx("kassina")}<span class={v.nb}>{tx("notWired")}</span>
+        </button>
+    </div>;
+}
+
+// ---- Le bandeau : un rôle manquant, sinon le premier contraste sous AA (le thème choisi d'abord). ----
+
+fun premierEchec(): Echec? {
+    List<Echec> e = echecs(table(), fams());
+    for (x in e) {
+        if (x.theme == theme()) {
+            return x;
+        }
+    }
+    if (e.length > 0) {
+        return e[0];
+    }
+    return null;
+}
+
+fun bandeau(): Node {
+    Map<String, String> m = table();
+    List<String> manque = manquants(m, fams());
+    if (manque.length > 0) {
+        String k = manque[0];
+        Int p = k.indexOf(":");
+        String th = k.substring(0, p);
+        String role = k.substring(p + 1, k.length - p - 1);
+        String depart = valeur(valeursDeDepart(), th, role);
+        return <div class={v.bandeau(ko: true)} id="bandeau-manquant" data-nombre={str(manque.length)}>
+            <span class={v.pastille(ko: true)}>{icone("alerte")}</span>
+            <div class={v.bandeauTexte}>
+                <b>{str(manque.length) + " " + tx("missingTitle")}</b>
+                <span>{nomRole(role) + " · " + nomTheme(th) + " : " + tx("missingHint")}</span>
+            </div>
+            <button type="button" class={v.go} id="remettre-role" onClick={fun(e: Event) { poser(th, role, depart); }}>
+                {icone("coche")}{tx("putBack") + " " + depart}</button>
+        </div>;
+    }
+    Echec? pe = premierEchec();
+    if (pe == null) {
+        return <div class={v.bandeau(ok: true)} id="aa-ok">
+            <span class={v.pastille(ok: true)}>{icone("coche")}</span>
+            <div class={v.bandeauTexte}>
+                <b>{tx("allPass")}</b>
+                <span>{str(nombrePaires()) + " " + tx("pairsChecked")}</span>
+            </div>
+        </div>;
+    }
+    Echec x = pe;
+    String detail = tx("contrast") + " " + texteRatio(x.ratio) + " " + tx("for") + " " + texteRatio(x.seuil) + " " + tx("asked") + ".";
+    if (x.propose != "") {
+        detail = detail + " " + tx("tone") + " " + ton(x.propose) + " " + tx("insteadOf") + " " + ton(x.actuel) + " " + tx("reaches") + " " + texteRatio(x.nouveau) + ".";
+    }
+    return <div class={v.bandeau} id="bandeau-contraste" data-theme={x.theme} data-role={x.avant}>
+        <span class={v.pastille}>{icone("alerte")}</span>
+        <div class={v.bandeauTexte}>
+            <b>{nomRole(x.avant) + " " + tx("onBg") + " " + nomRole(x.fond) + " · " + nomTheme(x.theme) + " : " + tx("tooWeak")}</b>
+            <span>{detail}</span>
+        </div>
+        {if (x.propose != "") <button type="button" class={v.go} id="corriger-contraste" onClick={fun(e: Event) { prendre(x); }}>
+            {icone("coche")}{tx("take") + " " + ton(x.propose)}</button>
+        else <span class={v.dim}>{tx("noFix")}</span>}
+    </div>;
+}
+
+// ---- La colonne de gauche : la palette. ----
+
+fun gauche(): Node {
+    List<String> e = echelle(marque());
+    List<Node> bandes = [];
+    for (i in [1, 3, 5, 7]) {
+        if (i < e.length) {
+            bandes.add(<span class={v.bande} style={{"background": e[i]}}></span>);
+        }
+    }
+    return <aside class={v.colonne} id="palettes">
+        <h3 class={v.etiq}>{tx("palettes")}</h3>
+        <div class={v.palette(sel: true)} id="palette-marque">
+            <span class={v.bandes}>{bandes}</span>
+            <span class={v.paletteTexte}><b>{nom()}</b><span class={v.dim}>{palette() + " · 3 " + tx("themesWord")}</span></span>
+        </div>
+        <h3 class={v.etiq}>{tx("byPlatform")}</h3>
+        <div class={v.carte}>
+            <b>{tx("platformTitle")}</b>
+            <span class={v.dim}>{tx("platformHint")}</span>
+        </div>
+        <button type="button" class={v.appliquer} id="appliquer" onClick={fun(e: Event) { appliquer(); }}>
+            {icone("coche")}{tx("apply")}</button>
+        <span class={v.dim}>{tx("applyHint")}</span>
+        {if (note() != "") <p class={v.note} id="themes-note">{note()}</p> else rien()}
+    </aside>;
+}
+
+// ---- Le milieu : la marque, l'échelle, les rôles. ----
+
+fun presets(): List<String> {
+    return ["#4fb383", "#3a9fb5", "#6b4fc8", "#c4614a", "#c4953f", "#c44f9a"];
+}
+
+fun marqueBloc(): Node {
+    List<Node> ps = [];
+    for (pr in presets()) {
+        String p = pr;
+        ps.add(<button type="button" class={v.preset(sel: marque() == p)} id={"marque-" + p.substring(1, 6)} style={{"background": p}}
+            aria-label={p} onClick={fun(e: Event) { choisirMarque(p); }}></button>);
+    }
+    List<String> e = echelle(marque());
+    List<String> ts = tons();
+    List<Node> tuiles = [];
+    for (i in 0..e.length) {
+        tuiles.add(<span class={v.tuile(sombre: i >= 5)} id={"echelle-" + ts[i]} data-hex={e[i]} style={{"background": e[i]}}>{ts[i]}</span>);
+    }
+    return <div class={v.marque}>
+        <div class={v.marqueTete}>
+            <div class={v.marqueTexte}><b>{tx("brand")}</b><span class={v.dim}>{tx("brandHint")}</span></div>
+            <div class={v.presets}>{ps}
+                <input class={v.hex} id="marque-hex" value={marque()} aria-label={tx("brandHex")} spellcheck="false"
+                    onChange={fun(e: Event) { choisirMarque(valeurChamp("marque-hex")); }}/>
+            </div>
+        </div>
+        <div class={v.echelle} id="echelle" data-marque={marque()}>{tuiles}</div>
+    </div>;
+}
+
+fun valeurChamp(id: String): String {
+    Element? el = document.getElementById(id);
+    if (el == null) {
+        return "";
+    }
+    Element c = el;
+    return c.value.trim();
+}
+
+fun avecPaire(role: String): Bool {
+    for (p in paires()) {
+        if (p.avant == role) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fun seuilDe(role: String): Float {
+    for (p in paires()) {
+        if (p.avant == role && !p.grand) {
+            return 4.5;
+        }
+    }
+    return 3.0;
+}
+
+fun cellule(th: String, r: Role): Node {
+    Map<String, String> m = table();
+    Map<String, List<String>> f = fams();
+    String refTon = valeur(m, th, r.id);
+    String hex = hexDe(refTon, f);
+    String k = cle(th, r.id);
+    if (hex == "") {
+        return <button type="button" class={v.cell(sel: edite() == k, manque: true)} id={"cell-" + th + "-" + r.id} data-manque="oui"
+            onClick={fun(e: Event) { editer(th, r.id); }}>
+            <span class={v.carre(vide: true)}></span><span class={v.mono}>{tx("missing")}</span>
+        </button>;
+    }
+    Node badge = rien();
+    String ra = "";
+    if (avecPaire(r.id)) {
+        Float x = pirePaire(m, f, th, r.id);
+        ra = texteRatio(x);
+        badge = <span class={v.ratio(ko: x < seuilDe(r.id))} data-etat={if (x < seuilDe(r.id)) "ko" else "ok"}>{ra}</span>;
+    }
+    return <button type="button" class={v.cell(sel: edite() == k)} id={"cell-" + th + "-" + r.id} data-ref={refTon} data-hex={hex}
+        data-ratio={ra} onClick={fun(e: Event) { editer(th, r.id); }}>
+        <span class={v.carre} style={{"background": hex}}></span><span class={v.refTon}>{refTon}</span>{badge}
+    </button>;
+}
+
+/// Le choix d'un ton pour la case éditée : la famille, puis ses 10 tons avec le contraste que chacun donnerait.
+fun choixTon(): Node {
+    String k = edite();
+    Int p = k.indexOf(":");
+    if (p < 0) {
+        return rien();
+    }
+    String th = k.substring(0, p);
+    String role = k.substring(p + 1, k.length - p - 1);
+    Map<String, String> m = table();
+    Map<String, List<String>> f = fams();
+    List<Node> fs = [];
+    for (fam in familleIds()) {
+        fs.add(<button type="button" class={v.chip(sel: familleEditee() == fam)} id={"famille-" + fam}
+            onClick={fun(e: Event) { setFamilleEditee(fam); }}>{tx("family." + fam)}</button>);
+    }
+    String fond = "";
+    for (pa in paires()) {
+        if (pa.avant == role && fond == "") {
+            fond = hexDe(valeur(m, th, pa.fond), f);
+        }
+    }
+    List<String> e = f[familleEditee()];
+    List<String> ts = tons();
+    List<Node> choix = [];
+    for (i in 0..e.length) {
+        String r = familleEditee() + "." + ts[i];
+        String ra = if (fond == "") "" else texteRatio(ratio(e[i], fond));
+        choix.add(<button type="button" class={v.choix(sel: valeur(m, th, role) == r, sombre: i >= 5)} id={"ton-" + ts[i]} data-ref={r}
+            style={{"background": e[i]}} onClick={fun(ev: Event) { poser(th, role, r); }}>
+            <span>{ts[i]}</span><span class={v.petit}>{ra}</span></button>);
+    }
+    return <div class={v.editeur} id="choix-ton" data-cle={k}>
+        <div class={v.editeurTete}>
+            <b>{nomRole(role) + " · " + nomTheme(th)}</b>
+            <span class={v.dim}>{if (fond == "") tx("noPair") else tx("ratioOn")}</span>
+            <span class={v.grow}></span>
+            <div class={v.chips}>{fs}</div>
+            <button type="button" class={v.lien} id="retirer-ton" onClick={fun(ev: Event) { poser(th, role, ""); }}>{tx("remove")}</button>
+            <button type="button" class={v.lien} id="fermer-ton" aria-label={tx("close")} onClick={fun(ev: Event) { setEdite(""); }}>{icone("fermer")}</button>
+        </div>
+        <div class={v.choixRang}>{choix}</div>
+    </div>;
+}
+
+fun rolesTable(): Node {
+    List<Node> tete = [<span class={v.th}>{tx("role")}</span>];
+    for (th in themeIds()) {
+        tete.add(<span class={v.th(sel: th == theme())}>{nomTheme(th)}</span>);
+    }
+    List<Node> lignes = [];
+    for (r in roles()) {
+        List<Node> cs = [<span class={v.roleNom}><b>{r.nom}</b><span class={v.mono}>{"couleur." + r.css}</span></span>];
+        for (th in themeIds()) {
+            cs.add(cellule(th, r));
+        }
+        lignes.add(<div class={v.rang} id={"role-" + r.id}>{cs}</div>);
+    }
+    return <div class={v.roles} id="roles">
+        <div class={v.rolesTete}><h3 class={v.etiq}>{tx("roles")}</h3><span class={v.dim}>{tx("rolesHint")}</span></div>
+        {if (edite() != "") choixTon() else rien()}
+        <div class={v.rang(tete: true)}>{tete}</div>
+        {lignes}
+    </div>;
+}
+
+// ---- Les exports. ----
+
+fun releve(id: String): String {
+    for (r in relus()) {
+        if (r.startsWith(id + "|")) {
+            return r;
+        }
+    }
+    return "";
+}
+
+fun champ(s: String, i: Int): String {
+    String reste = s;
+    Int n = 0;
+    while (n < i) {
+        Int p = reste.indexOf("|");
+        if (p < 0) {
+            return "";
+        }
+        reste = reste.substring(p + 1, reste.length - p - 1);
+        n = n + 1;
+    }
+    Int q = reste.indexOf("|");
+    return if (q < 0) reste else reste.substring(0, q);
+}
+
+fun exportPanneau(): Node {
+    String id = exportOuvert();
+    Map<String, String> h = couleurs(table(), marque());
+    List<Fichier> fs = exporter(id, projetExecuter(), nom(), h, suivre(), theme());
+    Map<String, String> memoire = relire(id, fs, theme());
+    List<String> ecMem = ecarts(h, memoire, themeIds());
+    List<Node> blocs = [];
+    for (f in fs) {
+        blocs.add(<div class={v.fichier}>
+            <span class={v.mono}>{"design/exports/" + f.chemin}</span>
+            <pre class={v.code}>{f.texte}</pre>
+        </div>);
+    }
+    String r = releve(id);
+    Node disque = <span class={v.dim} id="export-disque">{tx("notWritten")}</span>;
+    if (r != "") {
+        String ec = champ(r, 2);
+        disque = <span class={v.verif(ko: ec != "")} id="export-disque" data-valeurs={champ(r, 1)} data-ecarts={ec}>
+            {if (ec == "") icone("coche") else icone("alerte")}
+            {tx("reread") + " " + champ(r, 3) + " : " + champ(r, 1) + " " + tx("values") + ", " + (if (ec == "") tx("same") else ec)}
+        </span>;
+    }
+    return <div class={v.exportP} id="export-panneau" data-id={id}>
+        <div class={v.editeurTete}>
+            <b>{tx("export." + id)}</b>
+            <span class={v.verif(ko: ecMem.length > 0)} id="export-memoire" data-valeurs={str(nombreValeurs(memoire))}>
+                {str(nombreValeurs(memoire)) + " " + tx("values") + " · " + (if (ecMem.length == 0) tx("same") else joindre(ecMem, " ; "))}</span>
+            <span class={v.grow}></span>
+            <button type="button" class={v.go} id="ecrire-export" onClick={fun(e: Event) { ecrireExport(id); }}>{icone("telecharger")}{tx("write")}</button>
+            <button type="button" class={v.lien} id="fermer-export" aria-label={tx("close")} onClick={fun(e: Event) { setExportOuvert(""); }}>{icone("fermer")}</button>
+        </div>
+        {disque}
+        <div class={v.fichiers}>{blocs}</div>
+    </div>;
+}
+
+fun milieu(): Node {
+    return <section class={v.milieu} id="themes-milieu">
+        {marqueBloc()}
+        {if (exportOuvert() != "") exportPanneau() else rolesTable()}
+    </section>;
+}
+
+// ---- L'aperçu : l'app lancée, avec le thème posé en direct. ----
+
+fun apercu(): Node {
+    Node corps = rien();
+    if (!lanceurPresent()) {
+        corps = <div class={v.attente}><b>{tx("noRunner")}</b><span class={v.mono}>node studio/tools/lily-run.mjs</span></div>;
+    } else if (!executionEnCours()) {
+        corps = <div class={v.attente}><b>{tx("notRunning")}</b>
+            <button type="button" class={v.go} id="lancer-apercu" onClick={fun(e: Event) { lancerDepuisDesign(); }}>{icone("lecture")}{tx("run")}</button>
+        </div>;
+    } else {
+        corps = <div class={v.cadre(mobile: appareil() == "mobile")}><div class={v.hote(mobile: appareil() == "mobile")} id="app-hote"></div></div>;
+    }
+    return <aside class={v.apercu} id="themes-apercu" data-theme={theme()}>
+        <div class={v.apercuTete}>
+            <h3 class={v.etiq}>{tx("preview." + theme())}</h3>
+            <span class={v.grow}></span>
+            <div class={v.seg}>
+                <button type="button" class={v.segb(sel: appareil() == "bureau")} id="apercu-bureau" onClick={fun(e: Event) { setAppareil("bureau"); }}>{tx("desktop")}</button>
+                <button type="button" class={v.segb(sel: appareil() == "mobile")} id="apercu-mobile-btn" onClick={fun(e: Event) { setAppareil("mobile"); }}>{tx("mobile")}</button>
+            </div>
+        </div>
+        {corps}
+        <span class={v.dim}>{tx("previewHint")}</span>
+    </aside>;
+}
+
+export fun themesCanvas(): Node {
+    return <main class={v.main} id="themes" data-charge={if (charge()) "oui" else "non"} data-connecte={if (lanceurConnecte()) "oui" else "non"}>
+        {barre()}
+        {bandeau()}
+        <div class={v.trois}>{gauche()}{milieu()}{apercu()}</div>
+    </main>;
+}
