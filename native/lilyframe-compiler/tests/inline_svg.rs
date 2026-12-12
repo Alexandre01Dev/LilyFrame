@@ -118,3 +118,39 @@ fn the_pages_rules_on_the_svg_itself_go_into_its_style() {
     assert!(root.contains("stroke-width:1.5px"), "{markup}");
     assert!(root.contains("fill:none"), "{markup}");
 }
+
+#[test]
+fn a_mask_or_a_fill_of_another_svg_comes_with_the_svg_that_uses_it() {
+    // Discord's avatars: their status dot masked by a mask of a hidden svg elsewhere in the page (drawn as a square
+    // without it), and a gradient by url() in a style.
+    let markup = markup(
+        "<!DOCTYPE html><html><body><svg width=\"92\" height=\"80\" viewBox=\"0 0 92 80\">\
+         <rect width=\"16\" height=\"16\" x=\"60\" y=\"60\" fill=\"#23a55a\" mask=\"url(#svg-mask-status-online)\"/>\
+         <rect width=\"8\" height=\"8\" style=\"fill: url('#shade')\"/></svg>\
+         <svg viewBox=\"0 0 1 1\" style=\"position: absolute; width: 1px; height: 1px\">\
+         <mask id=\"svg-mask-status-online\" maskContentUnits=\"objectBoundingBox\" viewBox=\"0 0 1 1\"><circle fill=\"white\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\"/></mask>\
+         <linearGradient id=\"shade\"><stop offset=\"0\" stop-color=\"red\"/></linearGradient></svg></body></html>",
+    );
+    assert!(markup.contains("<defs><mask id=\"svg-mask-status-online\""), "{markup}");
+    assert!(markup.contains("<circle"), "{markup}");
+    assert!(markup.contains("id=\"shade\""), "{markup}");
+}
+
+#[test]
+fn a_foreign_object_holding_a_picture_alone_is_an_image_of_it() {
+    // Discord's avatar: an img in a div in a foreignObject, masked, its object-fit cover; other HTML is still left out.
+    let options = CompileOptions { best_effort: true, resolve_image: Some(std::rc::Rc::new(|src: &str| Some(format!("site/{src}")))), ..CompileOptions::default() };
+    let page = compile(
+        "<!DOCTYPE html><html><head><style>.avatar { object-fit: cover }</style></head><body><svg width=\"92\" height=\"80\" viewBox=\"0 0 92 80\">\
+         <foreignObject x=\"0\" y=\"0\" width=\"80\" height=\"80\" mask=\"url(#m)\"><div><img class=\"avatar\" src=\"a.png\"></div></foreignObject>\
+         <foreignObject width=\"10\" height=\"10\"><p>text</p></foreignObject>\
+         <mask id=\"m\"><circle fill=\"white\" cx=\"40\" cy=\"40\" r=\"40\"/></mask></svg></body></html>",
+        options,
+    );
+    let svg = page.tree.nodes.iter().find(|n| n.tag.as_deref() == Some("svg")).expect("the svg");
+    let address = svg.image.as_ref().or(svg.background.as_ref()).expect("its picture").address.clone();
+    let markup = unescape(address.strip_prefix("data:image/svg+xml,").unwrap());
+    assert!(markup.contains("<image href=\"site/a.png\" preserveAspectRatio=\"xMidYMid slice\""), "{markup}");
+    assert!(markup.contains("mask=\"url(#m)\""), "{markup}");
+    assert!(!markup.contains("text"), "{markup}");
+}

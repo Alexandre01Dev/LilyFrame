@@ -285,6 +285,9 @@ pub struct ImageStore {
     clock: u64,
     frame: u64,
     dropped: Vec<u32>,
+    /// The svgs drawn before all the pictures their `image`s name were here (`svg_pictures`): drawn again at their next
+    /// draw in another frame, their texture let go.
+    incomplete: std::collections::HashSet<String>,
     /// Each texture uploaded: its bytes, and the last of the host's frames that drew it (`release_undrawn`).
     held: HashMap<u32, (usize, u64)>,
     /// How long a decode is waited for (`decode::MAX_TIME`; a test sets less).
@@ -468,6 +471,7 @@ impl ImageStore {
             clock: 0,
             frame: 0,
             dropped: Vec::new(),
+            incomplete: Default::default(),
             held: HashMap::new(),
             decode_time: crate::decode::MAX_TIME,
             motion_time: 0.0,
@@ -600,6 +604,42 @@ impl ImageStore {
     /// for" was not "at an earlier frame". A size asked for the first time just after another size's decode had ended
     /// got its pixels in the same call, so the image's other sizes drawn earlier in that frame were given back, and
     /// FrogLight deleted a texture of the list it was about to draw (12 items in 9,000 frames of a resize).
+    /// The pictures the `image`s of an svg's markup name, by their href, as this store has them now (a page's file, a
+    /// web image the page loaded), and whether it has them all.
+    fn svg_pictures(&self, text: &str) -> (HashMap<String, crate::svg::Picture>, bool) {
+        let mut pictures = HashMap::new();
+        let mut all = true;
+        let mut rest = text;
+        while let Some(at) = rest.find("<image ") {
+            rest = &rest[at + 7..];
+            let head = &rest[..rest.find('>').unwrap_or(rest.len())];
+            let Some(start) = head.find(" href=\"").map(|i| i + 7).or_else(|| head.strip_prefix("href=\"").map(|_| 6)) else { continue };
+            let Some(len) = head[start..].find('"') else { continue };
+            let href = decode_entities(&head[start..start + len]);
+            if pictures.contains_key(&href) {
+                continue;
+            }
+            match self.picture(&href) {
+                Some(p) => {
+                    pictures.insert(href, p);
+                }
+                None => all = false,
+            }
+        }
+        (pictures, all)
+    }
+
+    /// The pixels of a raster picture at `address` (`raster_address`: a web image the page loaded, or a file it may read).
+    fn picture(&self, address: &str) -> Option<crate::svg::Picture> {
+        let found = self.raster_address(address)?;
+        let bytes: Vec<u8> = match web_image_bytes(&found) {
+            Some(b) => b.to_vec(),
+            None => std::fs::read(&found).ok()?,
+        };
+        let (w, h, rgba) = crate::decode::decode_here(&bytes)?;
+        Some((w as usize, h as usize, std::sync::Arc::from(rgba)))
+    }
+
     pub fn take_dropped(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.dropped)
     }
@@ -1163,6 +1203,19 @@ impl ImageStore {
         // An inline svg with CSS animations (`svg_motion`, its key in `moments`): drawn at this frame's moment, its
         // texture of an earlier moment let go (never one drawn in this frame: one moment a frame).
         let moment = self.moments.get(&cache_key).copied();
+        if self.incomplete.contains(&cache_key)
+            && let Some(t) = self.uploaded.get(&cache_key).copied()
+        {
+            if self.held.get(&t.texture).is_some_and(|h| h.1 == self.frame) {
+                return Some(t);
+            }
+            self.uploaded.remove(&cache_key);
+            self.incomplete.remove(&cache_key);
+            if t.texture != 0 {
+                self.uncount(t.texture);
+                self.dropped.push(t.texture);
+            }
+        }
         if let Some(t) = self.uploaded.get(&cache_key).copied() {
             match moment {
                 None => return Some(t),
@@ -1199,10 +1252,14 @@ impl ImageStore {
         };
         // One with no view box nor size takes its user units from the box it fills; one whose overflow is visible covers
         // the area of them its key names, past that box.
-        let mut rgba = match svg_area(key).1 {
-            Some(area) => crate::svg::render_area(&text, w, h, vw, vh, area)?,
-            None => crate::svg::render_in(&text, w, h, vw, vh)?,
-        };
+        // The pictures its `image`s name (an inline svg's foreignObject holding an img: the compiler's), as this store
+        // has them now; one not here yet draws nothing, and the svg is drawn again (not kept) until they all are.
+        let (pictures, all_here) = self.svg_pictures(&text);
+        let rendered = crate::svg::with_images(Box::new(move |href| pictures.get(href).cloned()), || match svg_area(key).1 {
+            Some(area) => crate::svg::render_area(&text, w, h, vw, vh, area),
+            None => crate::svg::render_in(&text, w, h, vw, vh),
+        });
+        let mut rgba = rendered?;
         if let Some((rw, rh, r)) = rounded {
             crate::paint::round_corners(&mut rgba, w as usize, h as usize, rw, rh, r);
         }
@@ -1210,6 +1267,9 @@ impl ImageStore {
         let t = ImageTexture { texture, width: natural.0, height: natural.1 };
         if texture != 0 {
             self.count_upload(texture, rgba.len());
+        }
+        if !all_here {
+            self.incomplete.insert(cache_key.clone());
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
@@ -1699,4 +1759,9 @@ mod tests {
         assert!(!super::trace_once(&key, format_args!("again")));
         assert!(super::trace_once(&format!("{key} other"), format_args!("another")));
     }
+}
+
+/// An attribute's value with the five XML entities the compiler writes decoded.
+fn decode_entities(text: &str) -> String {
+    text.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&")
 }

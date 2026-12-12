@@ -19,9 +19,17 @@ pub(crate) struct PatternShader {
     height: usize,
     /// From the canvas's pixels to the tile's pixels (repeating).
     inverse: D6,
+    /// A picture's edges held (an `image`), not wrapped around (a pattern's tile).
+    clamp: bool,
 }
 
 impl PatternShader {
+    /// A picture of `width`×`height` pixels (straight RGBA) as a shader: `inverse` takes the canvas's pixels to its own.
+    /// (Its edge pixels held past it: the shape it fills is the picture's own area, or less.)
+    pub fn picture(tile: Vec<u8>, width: usize, height: usize, inverse: D6) -> Option<PatternShader> {
+        (width > 0 && height > 0 && tile.len() >= width * height * 4).then_some(PatternShader { tile, width, height, inverse, clamp: true })
+    }
+
     /// The colour at the centre of pixel (x, y): straight r, g, b in 0..255, alpha in 0..1.
     pub fn at(&self, x: usize, y: usize) -> [f64; 4] {
         let (u, v) = self.inverse.apply(x as f64 + 0.5, y as f64 + 0.5);
@@ -31,7 +39,7 @@ impl PatternShader {
         let (fu, fv) = (u - u0, v - v0);
         let (w, h) = (self.width as i64, self.height as i64);
         let texel = |i: i64, j: i64| -> [f64; 4] {
-            let (i, j) = (i.rem_euclid(w) as usize, j.rem_euclid(h) as usize);
+            let (i, j) = if self.clamp { (i.clamp(0, w - 1) as usize, j.clamp(0, h - 1) as usize) } else { (i.rem_euclid(w) as usize, j.rem_euclid(h) as usize) };
             let p = &self.tile[(j * self.width + i) * 4..(j * self.width + i) * 4 + 4];
             let a = p[3] as f64 / 255.0;
             [p[0] as f64 * a, p[1] as f64 * a, p[2] as f64 * a, a]
@@ -170,7 +178,7 @@ impl Context<'_> {
         // The canvas's pixels to the tile's: back through the canvas map, then from the tile's corner.
         let to_tile_pixels = D6 { a: kx, b: 0.0, c: 0.0, d: ky, e: -x * kx, f: -y * ky };
         let inverse = total.inverse()?.then(&to_tile_pixels);
-        Some(PatternShader { tile: tile.rgba, width: tile_w, height: tile_h, inverse })
+        Some(PatternShader { tile: tile.rgba, width: tile_w, height: tile_h, inverse, clamp: false })
     }
 
     /// The mask `mask: url(#id)` makes on `e` drawn in `local`, the canvas being `width`×`height`; None when it names
