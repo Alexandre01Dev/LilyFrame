@@ -31,6 +31,11 @@ static SAMPLES: Mutex<Option<HashMap<usize, Sample>>> = Mutex::new(None);
 /// and gave back (a transient peak the live samples no longer show). Bounded; past it, the oldest are kept.
 static CHURN: Mutex<Vec<Sample>> = Mutex::new(Vec::new());
 const CHURN_KEPT: usize = 1 << 16;
+/// The samples alive when the live bytes last reached a new peak (taken again each time the peak grows by
+/// `PEAK_STEP`): what holds the memory at the peak, which the samples alive at the end no longer show.
+static AT_PEAK: Mutex<Vec<(usize, [usize; FRAMES])>> = Mutex::new(Vec::new());
+static AT_PEAK_LIVE: AtomicUsize = AtomicUsize::new(0);
+const PEAK_STEP: usize = 4 << 20;
 
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
@@ -93,6 +98,9 @@ fn record(ptr: *mut u8, size: usize) {
     }
     let live = LIVE.fetch_add(size, Relaxed) + size;
     PEAK.fetch_max(live, Relaxed);
+    if live >= AT_PEAK_LIVE.load(Relaxed) + PEAK_STEP {
+        snapshot_peak(live);
+    }
     if COUNTDOWN.fetch_sub(size as isize, Relaxed) - (size as isize) > 0 {
         return;
     }
@@ -116,6 +124,24 @@ fn record(ptr: *mut u8, size: usize) {
         }
         if let Ok(mut map) = SAMPLES.lock() {
             map.get_or_insert_with(HashMap::new).insert(ptr as usize, sample);
+        }
+        inside.set(false);
+    });
+}
+
+/// The samples alive now, kept as those of the peak (`AT_PEAK`).
+fn snapshot_peak(live: usize) {
+    INSIDE.with(|inside| {
+        if inside.get() {
+            return;
+        }
+        inside.set(true);
+        AT_PEAK_LIVE.store(live, Relaxed);
+        if let (Ok(map), Ok(mut at)) = (SAMPLES.lock(), AT_PEAK.lock()) {
+            at.clear();
+            if let Some(m) = map.as_ref() {
+                at.extend(m.values().map(|s| (s.size, s.frames)));
+            }
         }
         inside.set(false);
     });
@@ -279,6 +305,16 @@ fn report_inside() {
         samples.len()
     );
     by_sites(process, &mut names, &samples, 40, true);
+    let at_peak: Vec<(usize, [usize; FRAMES])> = AT_PEAK.lock().map(|a| a.clone()).unwrap_or_default();
+    if !at_peak.is_empty() {
+        println!(
+            "heap profile: {:.1} MB live at the peak (within {} MB of it), {} samples alive then",
+            mb(AT_PEAK_LIVE.load(Relaxed)),
+            PEAK_STEP >> 20,
+            at_peak.len()
+        );
+        by_sites(process, &mut names, &at_peak, 40, false);
+    }
     let churn: Vec<(usize, [usize; FRAMES])> = match CHURN.lock() {
         Ok(mut c) => c.drain(..).map(|s| (s.size, s.frames)).collect(),
         Err(_) => return,

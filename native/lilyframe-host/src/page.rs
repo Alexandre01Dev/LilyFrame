@@ -1689,19 +1689,20 @@ impl Page {
     /// before the first splice keep theirs, but for its ancestors' children); a kept node whose content changed made
     /// again from its record, with what the host keeps in it (a field's typed text).
     pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
+        let Some(live) = self.live.take() else { return Err("the page is not compiled in the process".into()) };
+        let rebased = self.rebase_with(change, &|n| live.record_of(n));
+        self.live = Some(live);
+        rebased
+    }
+
+    /// `rebase`, the records made by `record_of` (the compilation's node's record as the page is now), one at a time as
+    /// the nodes are made: none held past its node.
+    pub(crate) fn rebase_with(&mut self, change: &crate::live::TreeChange, record_of: &dyn Fn(lilyframe_compiler::node::NodeId) -> Vec<u8>) -> Result<(), String> {
         if change.old_count != self.nodes.len() {
             return Err(format!("a change of {} places for a page of {}", change.old_count, self.nodes.len()));
         }
-        let mut fresh: Vec<Node> = Vec::with_capacity(change.added());
-        for (p, &parent) in change.inserted().zip(&change.inserted_parents) {
-            let record = change.record(p).ok_or_else(|| format!("node {p}: neither kept nor recorded"))?;
-            let mut node = Node::from_record(record).ok_or_else(|| format!("node {p}: a malformed record"))?;
-            if parent >= p {
-                return Err(format!("node {p}: its parent is not before it"));
-            }
-            (node.parent, node.children) = (Some(parent), Vec::new());
-            node.style = self.styles.intern(&node.style);
-            fresh.push(node);
+        if let Some((p, _)) = change.inserted().zip(&change.inserted_parents).find(|&(p, &parent)| parent >= p) {
+            return Err(format!("node {p}: its parent is not before it"));
         }
         // The nodes before the first splice whose children reach past it: the ancestors of the node there.
         let first = change.splices.first().map_or(self.nodes.len(), |s| s.at);
@@ -1711,7 +1712,30 @@ impl Page {
             ancestors.push(a);
             up = self.nodes[a].parent;
         }
+        // The new nodes made from their records as the splice puts them in (not all made first: a script's first build
+        // of 57,000 nodes held them twice, 37 MB made and 37 MB spliced). The first one that cannot be made is said.
+        let mut failed: Option<String> = None;
+        let styles = &mut self.styles;
+        let fresh = change.inserted().zip(&change.inserted_parents).map(|(p, &parent)| {
+            if failed.is_some() {
+                return Node::default();
+            }
+            let Some(record) = change.recorded(p).map(record_of) else {
+                failed = Some(format!("node {p}: neither kept nor recorded"));
+                return Node::default();
+            };
+            let Some(mut node) = Node::from_record(&record) else {
+                failed = Some(format!("node {p}: a malformed record"));
+                return Node::default();
+            };
+            (node.parent, node.children) = (Some(parent), Vec::new());
+            node.style = styles.intern(&node.style);
+            node
+        });
         crate::live::splice_all(&mut self.nodes, &change.splices, fresh);
+        if let Some(why) = failed {
+            return Err(why);
+        }
         if self.nodes.len() != change.count {
             return Err(format!("{} places spliced for {}", self.nodes.len(), change.count));
         }
@@ -1751,12 +1775,11 @@ impl Page {
             }
         }
         // The kept nodes whose content changed, made again from their records (in order: a parent before its children).
-        for (p, record) in &change.records {
-            let p = *p;
+        for &(p, n) in &change.records {
             if change.is_new(p) {
                 continue;
             }
-            let mut fresh = Node::from_record(record).ok_or_else(|| format!("node {p}: a malformed record"))?;
+            let mut fresh = Node::from_record(&record_of(n)).ok_or_else(|| format!("node {p}: a malformed record"))?;
             let kept = &self.nodes[p];
             // What the host keeps for itself: a field's text as typed, and its colour (`View::rebase` shows them in the
             // field's new colours); its font as restyled.

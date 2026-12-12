@@ -1823,7 +1823,7 @@ mod recolour_tests {
             count: c + 1,
             splices: vec![crate::live::Splice { at: c, removed: 0, inserted: 1, to: c }],
             inserted_parents: vec![body],
-            records: vec![(c, Vec::new())],
+            records: vec![(c, 0)],
             ..Default::default()
         };
         doc.rebase(page, &change).unwrap();
