@@ -57,7 +57,16 @@ pub fn source_of(url: &str) -> Source {
         return Source::Blank;
     }
     let lower = url.to_ascii_lowercase();
-    if let Some(rest) = lower.starts_with("file://").then(|| &url[7..]) {
+    // OBS's local files (a browser source's "Local file"): http://absolute/<path>, which its scheme handler factory
+    // serves (slice 4 calls the factories): a page on disk.
+    let local = if lower.starts_with("file://") {
+        Some(&url[7..])
+    } else if lower.starts_with("http://absolute/") {
+        Some(&url[16..])
+    } else {
+        None
+    };
+    if let Some(rest) = local {
         // file:///C:/a/b.html (or file://C:/...): the path, %-decoded, query and fragment dropped.
         let rest = rest.trim_start_matches('/');
         let rest = rest.split(['?', '#']).next().unwrap_or("");
@@ -117,6 +126,22 @@ pub struct Inner {
     frame: AtomicUsize,
     /// Whether the browser let go of its own reference to itself (close).
     released: AtomicBool,
+    /// Windowless: the app takes its frames as a shared texture (`shared_texture_enabled`), else as pixels.
+    shared_texture: bool,
+    /// Windowless: the most frames a second the app takes (`windowless_frame_rate`); FrogLight's others are dropped.
+    frame_rate: i32,
+    /// Windowless: FrogLight's frames (frames.rs), the last one not painted yet, and the frames painted.
+    #[cfg(windows)]
+    frames: Mutex<Option<Arc<crate::frames::Section>>>,
+    #[cfg(windows)]
+    unpainted: Mutex<Option<crate::frames::Frame>>,
+    painted: Mutex<Painted>,
+}
+
+#[derive(Default)]
+struct Painted {
+    count: u32,
+    since: Option<Instant>,
 }
 
 /// What the browser structure is of: its last release lets go of the host and the frame.
@@ -134,6 +159,23 @@ impl Drop for BrowserData {
 }
 
 static NEXT_ID: AtomicI32 = AtomicI32::new(1);
+
+/// The UI thread's Direct3D device and each windowless browser's shared texture (d3d.rs: used on that thread only).
+#[cfg(windows)]
+#[derive(Default)]
+struct Textures {
+    device: Option<Result<crate::d3d::Device, String>>,
+    /// Each browser's ring of textures, and the next one to write: OBS holds the last one painted open, and draws it,
+    /// until the next paint, so a frame is written into another one, as Chromium's pool of textures does.
+    textures: std::collections::HashMap<i32, (Vec<crate::d3d::SharedTexture>, usize)>,
+}
+/// The textures a windowless browser paints into in turn.
+#[cfg(windows)]
+const RING: usize = 3;
+#[cfg(windows)]
+thread_local! {
+    static TEXTURES: std::cell::RefCell<Textures> = std::cell::RefCell::default();
+}
 static OPEN: LazyLock<Mutex<Vec<Arc<Inner>>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 #[cfg(windows)]
 static JOB: LazyLock<isize> = LazyLock::new(crate::win32::kill_on_close_job);
@@ -295,10 +337,6 @@ impl Inner {
                 self.load_error(ERR_NOT_IMPLEMENTED, "pages of the web come with slice 4 (docs/cef-runtime.md)", url);
                 self.loading_state(false);
             }
-            Source::Local { .. } if self.windowless => {
-                self.load_error(ERR_NOT_IMPLEMENTED, "windowless browsers need FrogLight's frames shared on Windows, slice 3b (docs/cef-runtime.md)", url);
-                self.loading_state(false);
-            }
             Source::Local { site, page } => match self.start_froglight(&site, &page, generation) {
                 Ok(()) => {}
                 Err(why) => {
@@ -313,12 +351,21 @@ impl Inner {
     fn start_froglight(self: &Arc<Inner>, site: &std::path::Path, page: &str, generation: u32) -> Result<(), String> {
         use std::os::windows::io::AsRawHandle;
         let exe = froglight_path().ok_or("FrogLight was not found (UNBOUND_CEF_FROGLIGHT, or froglight.exe beside libcef.dll)")?;
-        let (w, h) = (self.bounds.right - self.bounds.left, self.bounds.bottom - self.bounds.top);
+        let (w, h) = if self.windowless { self.view_size() } else { (self.bounds.right - self.bounds.left, self.bounds.bottom - self.bounds.top) };
         let mut command = std::process::Command::new(&exe);
         command.arg("--site").arg(site).arg("--page").arg(page).arg("--hidden");
         if w > 0 && h > 0 {
             command.arg("--size").arg(format!("{w}x{h}"));
         }
+        // Windowless: its frames come through a shared section, read by a thread of the browser's.
+        let section = if self.windowless {
+            let section = Arc::new(crate::frames::Section::new(self.id)?);
+            command.arg("--frames-out").arg(&section.name).arg("--frames-rate").arg(self.frame_rate.to_string());
+            *self.frames.lock().unwrap() = Some(section.clone());
+            Some(section)
+        } else {
+            None
+        };
         // FrogLight is a console program: no console window for it (CREATE_NO_WINDOW).
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
         let child = command.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
@@ -328,6 +375,10 @@ impl Inner {
         self.shown.lock().unwrap().child = Some(child);
         let me = self.clone();
         let _ = std::thread::Builder::new().name("unbound-cef attach".into()).spawn(move || me.attach(pid, generation));
+        if let Some(section) = section {
+            let me = self.clone();
+            let _ = std::thread::Builder::new().name("unbound-cef frames".into()).spawn(move || me.read_frames(section, generation));
+        }
         Ok(())
     }
 
@@ -363,7 +414,12 @@ impl Inner {
             std::thread::sleep(Duration::from_millis(20));
         };
         unsafe {
-            if self.window != 0 && IsWindow(self.window) != 0 {
+            if self.windowless {
+                let style = GetWindowLongPtrW(frog, GWL_STYLE);
+                SetWindowLongPtrW(frog, GWL_STYLE, (style & !(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_POPUP);
+                let (w, h) = self.view_size();
+                SetWindowPos(frog, 0, 0, 0, w.max(1), h.max(1), SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            } else if self.window != 0 && IsWindow(self.window) != 0 {
                 let style = GetWindowLongPtrW(frog, GWL_STYLE);
                 let style = (style & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_CHILD | WS_CLIPSIBLINGS;
                 SetWindowLongPtrW(frog, GWL_STYLE, style);
@@ -372,7 +428,9 @@ impl Inner {
                 GetClientRect(self.window, &mut r);
                 SetWindowPos(frog, 0, 0, 0, r.right, r.bottom, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             }
-            ShowWindow(frog, SW_SHOWNA);
+            if !self.windowless {
+                ShowWindow(frog, SW_SHOWNA);
+            }
         }
         {
             let mut shown = self.shown.lock().unwrap();
@@ -392,6 +450,135 @@ impl Inner {
     #[cfg(not(windows))]
     fn attach(self: Arc<Inner>, _: u32, _: u32) {}
 
+    /// The view's size the app's render handler gives (`get_view_rect`), 800 x 600 when it gives none.
+    fn view_size(&self) -> (i32, i32) {
+        let mut rect = [0i32; 4];
+        unsafe {
+            self.tell("get_render_handler", vtables::RENDER_HANDLER, "get_view_rect", |h, f| {
+                let f: unsafe extern "system" fn(usize, usize, *mut [i32; 4]) = std::mem::transmute(f);
+                f(h, self.given(self.browser()), &mut rect);
+            });
+        }
+        if rect[2] > 0 && rect[3] > 0 { (rect[2], rect[3]) } else { (800, 600) }
+    }
+
+    /// FrogLight's frames, as they come: the last one kept, and a paint posted to the UI thread when none is pending.
+    #[cfg(windows)]
+    fn read_frames(self: Arc<Inner>, section: Arc<crate::frames::Section>, generation: u32) {
+        let mut seen = 0;
+        let pace = Duration::from_secs_f64(1.0 / self.frame_rate.max(1) as f64);
+        let mut due = Instant::now();
+        loop {
+            let came = section.wait(250);
+            {
+                let shown = self.shown.lock().unwrap();
+                if shown.closed || shown.generation != generation {
+                    return;
+                }
+            }
+            if !came || section.published() == seen {
+                continue;
+            }
+            // No more than the app's frame rate: the frame due then, the last FrogLight drew by that time.
+            let now = Instant::now();
+            if now < due {
+                std::thread::sleep(due - now);
+            }
+            due = due.max(now) + pace;
+            let reuse = self.unpainted.lock().unwrap().take().map(|f| f.pixels).unwrap_or_default();
+            let Some(frame) = section.latest(reuse) else { continue };
+            seen = frame.number;
+            let posted = self.unpainted.lock().unwrap().replace(frame).is_some();
+            if !posted {
+                let me = self.clone();
+                process::post_own(process::TID_UI, move || me.paint());
+            }
+        }
+    }
+
+    /// The last frame given to the app: a shared texture (`on_accelerated_paint`) or its pixels (`on_paint`).
+    #[cfg(windows)]
+    fn paint(self: &Arc<Inner>) {
+        let Some(frame) = self.unpainted.lock().unwrap().take() else { return };
+        if self.shown.lock().unwrap().closed {
+            return;
+        }
+        let rect = [0, 0, frame.width as i32, frame.height as i32];
+        unsafe {
+            if self.shared_texture {
+                let handle = TEXTURES.with(|t| {
+                    let mut t = t.borrow_mut();
+                    let t = &mut *t;
+                    let device = t.device.get_or_insert_with(|| crate::d3d::Device::new().map_err(|why| {
+                        trace(&format!("browser {}: no Direct3D 11 device: {why}", self.id));
+                        why
+                    }));
+                    let Ok(device) = device.as_ref() else { return None };
+                    let fits = t.textures.get(&self.id).is_some_and(|(ring, _)| ring.iter().all(|x| x.width == frame.width && x.height == frame.height));
+                    if !fits {
+                        let ring: Result<Vec<_>, _> = (0..RING).map(|_| device.shared_texture(frame.width, frame.height)).collect();
+                        match ring {
+                            Ok(ring) => {
+                                t.textures.insert(self.id, (ring, 0));
+                            }
+                            Err(why) => {
+                                trace(&format!("browser {}: {why}", self.id));
+                                return None;
+                            }
+                        }
+                    }
+                    let (ring, next) = t.textures.get_mut(&self.id)?;
+                    let texture = &ring[*next];
+                    *next = (*next + 1) % ring.len();
+                    device.upload(texture, &frame.pixels);
+                    Some(texture.handle)
+                });
+                let Some(handle) = handle else { return };
+                // cef_accelerated_paint_info_t: the handle, then cef_color_type_t's CEF_COLOR_TYPE_BGRA_8888.
+                #[repr(C)]
+                struct Info {
+                    handle: isize,
+                    format: i32,
+                }
+                // A handle of its own for each frame, closed once the app has opened it, as CEF hands them: valid for the
+                // call only (OBS opens a texture from it at each paint, gs_texture_open_nt_shared).
+                let Some(handle) = crate::win32::duplicate_handle(handle) else { return };
+                let info = Info { handle, format: 1 };
+                self.tell("get_render_handler", vtables::RENDER_HANDLER, "on_accelerated_paint", |h, f| {
+                    let f: unsafe extern "system" fn(usize, usize, i32, usize, *const [i32; 4], *const Info) = std::mem::transmute(f);
+                    f(h, self.given(self.browser()), 0, 1, &rect, &info);
+                });
+                crate::win32::CloseHandle(handle);
+            } else {
+                self.tell("get_render_handler", vtables::RENDER_HANDLER, "on_paint", |h, f| {
+                    let f: unsafe extern "system" fn(usize, usize, i32, usize, *const [i32; 4], *const u8, i32, i32) = std::mem::transmute(f);
+                    f(h, self.given(self.browser()), 0, 1, &rect, frame.pixels.as_ptr(), frame.width as i32, frame.height as i32);
+                });
+            }
+        }
+        // Frames painted, said every 5 s (what a measure reads: FrogLight draws a frame when the page changes).
+        let mut p = self.painted.lock().unwrap();
+        p.count += 1;
+        let since = *p.since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= Duration::from_secs(5) {
+            let secs = since.elapsed().as_secs_f64();
+            trace(&format!("browser {}: {} frames painted in {secs:.1} s ({:.1} a second, {}x{}, {})", self.id, p.count, p.count as f64 / secs, frame.width, frame.height, if self.shared_texture { "shared texture" } else { "pixels" }));
+            *p = Painted { count: 0, since: Some(Instant::now()) };
+        }
+    }
+
+    /// The app's view changed size (`was_resized`): FrogLight's window follows, and draws its frames at that size.
+    fn resized(&self) {
+        #[cfg(windows)]
+        if self.windowless {
+            let frog = self.shown.lock().unwrap().frog;
+            if frog != 0 {
+                let (w, h) = self.view_size();
+                unsafe { crate::win32::SetWindowPos(frog, 0, 0, 0, w.max(1), h.max(1), crate::win32::SWP_NOZORDER | crate::win32::SWP_NOACTIVATE) };
+            }
+        }
+    }
+
     /// Closes the browser: the life span handler asked (`do_close`), FrogLight ended, `on_before_close`, and what the
     /// browser held let go.
     fn close(self: &Arc<Inner>) {
@@ -404,6 +591,12 @@ impl Inner {
             end_child(&mut shown);
         }
         trace(&format!("browser {}: closed", self.id));
+        #[cfg(windows)]
+        {
+            let _ = TEXTURES.try_with(|t| t.borrow_mut().textures.remove(&self.id));
+            self.frames.lock().unwrap().take();
+            self.unpainted.lock().unwrap().take();
+        }
         unsafe {
             self.tell("get_life_span_handler", vtables::LIFE_SPAN_HANDLER, "do_close", |h, f| {
                 let f: unsafe extern "system" fn(usize, usize) -> i32 = std::mem::transmute(f);
@@ -580,6 +773,9 @@ unsafe extern "system" fn h_set_focus(at: *mut c_void, focus: i32) {
 unsafe extern "system" fn h_window_handle(at: *mut c_void) -> HWND {
     unsafe { inner_of::<N_HOST>(at).window }
 }
+unsafe extern "system" fn h_was_resized(at: *mut c_void) {
+    unsafe { inner_of::<N_HOST>(at).resized() }
+}
 unsafe extern "system" fn h_get_client(at: *mut c_void) -> usize {
     unsafe {
         let me = inner_of::<N_HOST>(at);
@@ -662,7 +858,7 @@ fn own_window(info: Option<&WindowInfo>, bounds: RECT) -> HWND {
 }
 
 /// A browser for `client` (whose reference it takes) in `info`'s window, its structures made, not yet told to anyone.
-pub unsafe fn make(info: *const WindowInfo, client: usize) -> Arc<Inner> {
+pub unsafe fn make(info: *const WindowInfo, client: usize, frame_rate: i32) -> Arc<Inner> {
     let info = unsafe { info.as_ref() };
     let bounds = info.map(|i| RECT { left: i.bounds[0], top: i.bounds[1], right: i.bounds[0] + i.bounds[2], bottom: i.bounds[1] + i.bounds[3] }).unwrap_or_default();
     let inner = Arc::new(Inner {
@@ -677,6 +873,13 @@ pub unsafe fn make(info: *const WindowInfo, client: usize) -> Arc<Inner> {
         host: AtomicUsize::new(0),
         frame: AtomicUsize::new(0),
         released: AtomicBool::new(false),
+        shared_texture: info.is_some_and(|i| i.shared_texture_enabled != 0),
+        frame_rate,
+        #[cfg(windows)]
+        frames: Mutex::new(None),
+        #[cfg(windows)]
+        unpainted: Mutex::new(None),
+        painted: Mutex::new(Painted::default()),
     });
     let b = vtables::BROWSER;
     let browser = object::<N_BROWSER, _>(b, vtables::BROWSER_FLOAT, BrowserData(inner.clone()), &[
@@ -704,6 +907,7 @@ pub unsafe fn make(info: *const WindowInfo, client: usize) -> Arc<Inner> {
         ("get_window_handle", h_window_handle as *const () as usize),
         ("get_client", h_get_client as *const () as usize),
         ("was_hidden", h_was_hidden as *const () as usize),
+        ("was_resized", h_was_resized as *const () as usize),
         ("is_window_rendering_disabled", h_is_windowless as *const () as usize),
     ]);
     let frame = object::<N_FRAME, _>(vtables::FRAME, vtables::FRAME_FLOAT, inner.clone(), &[
@@ -733,23 +937,34 @@ pub fn close_all() {
     }
 }
 
+/// cef_browser_settings_t's windowless_frame_rate (after its size): 30 when the settings give none, as CEF.
+unsafe fn frame_rate_of(settings: *const c_void) -> i32 {
+    unsafe {
+        let rate = if crate::refcount::has_member(settings, 8, 4) { (settings as *const u8).add(8).cast::<i32>().read() } else { 0 };
+        if rate > 0 { rate.min(240) } else { 30 }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn cef_browser_host_create_browser_sync(
     info: *const WindowInfo,
     client: *mut c_void,
     url: *const CefStringUtf16,
-    _settings: *const c_void,
+    settings: *const c_void,
     extra_info: *mut c_void,
     request_context: *mut c_void,
 ) -> *mut c_void {
+    unsafe { create(info, client, &strings::to_string(url), frame_rate_of(settings), extra_info, request_context) }
+}
+
+unsafe fn create(info: *const WindowInfo, client: *mut c_void, url: &str, frame_rate: i32, extra_info: *mut c_void, request_context: *mut c_void) -> *mut c_void {
     unsafe {
         release(extra_info as *mut CefBase);
         release(request_context as *mut CefBase);
-        let url = strings::to_string(url);
-        let me = make(info, client as usize);
+        let me = make(info, client as usize, frame_rate);
         trace(&format!("browser {}: created for {url} ({})", me.id, if me.windowless { "windowless" } else { "windowed" }));
         me.on_after_created();
-        me.load(&url);
+        me.load(url);
         me.given(me.browser()) as *mut c_void
     }
 }
@@ -768,7 +983,7 @@ pub unsafe extern "C" fn cef_browser_host_create_browser(
         let copy = info.as_ref().map(|i| (i.ex_style, i.style, i.bounds, i.parent_window, i.menu, i.windowless_rendering_enabled, i.shared_texture_enabled, i.external_begin_frame_enabled, i.window, i.runtime_style));
         let url = strings::to_string(url);
         let (client, extra_info, request_context) = (client as usize, extra_info as usize, request_context as usize);
-        let _ = settings;
+        let frame_rate = frame_rate_of(settings);
         process::post_own(process::TID_UI, move || {
             let info = copy.map(|c| WindowInfo {
                 ex_style: c.0,
@@ -784,8 +999,7 @@ pub unsafe extern "C" fn cef_browser_host_create_browser(
                 runtime_style: c.9,
             });
             let info = info.as_ref().map_or(std::ptr::null(), |c| c as *const WindowInfo);
-            let u = utf16(&url);
-            let b = cef_browser_host_create_browser_sync(info, client as *mut c_void, &u.0, std::ptr::null(), extra_info as *mut c_void, request_context as *mut c_void);
+            let b = create(info, client as *mut c_void, &url, frame_rate, extra_info as *mut c_void, request_context as *mut c_void);
             release(b as *mut CefBase);
         })
         .into()
@@ -803,6 +1017,7 @@ mod tests {
         assert_eq!(source_of("about:blank"), Source::Blank);
         assert_eq!(source_of(""), Source::Blank);
         assert_eq!(source_of("https://obsproject.com/"), Source::Web("https://obsproject.com/".into()));
+        assert_eq!(source_of("http://absolute/H:/obs/overlay.html"), Source::Local { site: PathBuf::from(r"H:\obs"), page: "overlay.html".into() });
     }
 
     #[test]

@@ -10,11 +10,16 @@
 
 pub mod browser;
 pub mod command_line;
+#[cfg(windows)]
+pub mod d3d;
+#[cfg(windows)]
+pub mod frames;
 pub mod objects;
 pub mod pending;
 pub mod process;
 pub mod refcount;
 pub mod strings;
+pub mod uri;
 pub mod values;
 pub mod version;
 pub mod vtables;
