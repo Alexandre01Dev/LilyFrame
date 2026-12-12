@@ -7,9 +7,12 @@
 //! compared in place of FrogLight's; or a site's folder: its index.html compiled in the process, as `--site` shows
 //! it), scroll, Edge's picture, the C# host's picture
 //! (PNG or BMP; `-` for none), where to keep FrogLight's picture (`-`: not kept), and optionally the page's site folder (its iframes' pages,
-//! as `--site`; never the folder the bundle names). Each shot prints a line:
-//! `RESULT name shot fl_vs_edge cs_vs_edge fl_vs_cs ms frames` (the share of pixels within 8 on every channel, in %), or
-//! `ERROR name shot why`. With `FROGLIGHT_BATCH_BOXES=1`, a line a node with a box-shadow:
+//! as `--site`; never the folder the bundle names). Edge's picture may be `site:<folder>|<page>`: a page FrogLight draws
+//! itself as the reference (a WPT reftest's `rel=match`), kept for the next lines that name it. Each shot prints a line:
+//! `RESULT name shot fl_vs_edge cs_vs_edge fl_vs_cs ms frames differing max flat` (the share of pixels within 8 on every
+//! channel, in %; then against Edge's picture or the reference, the pixels differing at all and the largest difference
+//! on a channel, -1 without one; flat 1 when FrogLight's picture is of one colour), or `ERROR name shot why` (`why`
+//! begins with `the reference:` when the reference could not be drawn). With `FROGLIGHT_BATCH_BOXES=1`, a line a node with a box-shadow:
 //! `BOX name shot node tag name x y width height` (its border box in the page).
 
 use std::time::{Duration, Instant};
@@ -71,6 +74,50 @@ fn within8(a: &diff::Picture, b: &diff::Picture) -> f64 {
         }
     }
     100.0 * ok as f64 / (w * h) as f64
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Comparison {
+    /// The share of pixels within 8 on every channel, in %.
+    within8: f64,
+    /// Pixels differing at all, and the largest difference on a channel: a WPT reftest's `<meta name=fuzzy>` bounds.
+    differing: usize,
+    max: u8,
+}
+
+/// `a` against `b` over the area both cover; pictures of two sizes differ by every pixel of the larger one's rest.
+fn compare(a: &diff::Picture, b: &diff::Picture) -> Comparison {
+    let (w, h) = (a.width.min(b.width), a.height.min(b.height));
+    if w == 0 || h == 0 {
+        return Comparison { within8: 0.0, differing: a.width * a.height, max: 255 };
+    }
+    let (mut ok, mut differing, mut max) = (0usize, 0usize, 0u8);
+    for y in 0..h {
+        let (ra, rb) = (&a.rgb[y * a.width * 3..][..w * 3], &b.rgb[y * b.width * 3..][..w * 3]);
+        for (p, q) in ra.chunks_exact(3).zip(rb.chunks_exact(3)) {
+            let d = p[0].abs_diff(q[0]).max(p[1].abs_diff(q[1])).max(p[2].abs_diff(q[2]));
+            ok += usize::from(d <= 8);
+            differing += usize::from(d > 0);
+            max = max.max(d);
+        }
+    }
+    let outside = (a.width * a.height).max(b.width * b.height) - w * h;
+    if outside > 0 {
+        max = 255;
+    }
+    Comparison { within8: 100.0 * ok as f64 / (w * h) as f64, differing: differing + outside, max }
+}
+
+/// A picture of one colour: nothing drawn, or a test that draws nothing on purpose.
+fn flat(p: &diff::Picture) -> bool {
+    p.rgb.len() < 3 || p.rgb.chunks_exact(3).all(|px| px == &p.rgb[..3])
+}
+
+/// What a page uploaded, let go of.
+fn release(e: &Engine, window: i32, host: &mut host::EngineHost) {
+    for t in host.textures.drain().map(|(_, t)| t).chain(host.images.take_textures()) {
+        unsafe { (e.texture_delete)(t, window) };
+    }
 }
 
 pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
@@ -143,33 +190,70 @@ pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
     let mut list = DrawList::new();
     let scratch = std::env::temp_dir().join(format!("froglight-batch-{}.bmp", std::process::id()));
     let scratch = scratch.to_string_lossy().into_owned();
+    // A reference FrogLight draws itself (`site:<folder>|<page>` in Edge's column: a WPT reftest's `rel=match`), kept for
+    // the next lines that name it: the reftests sharing a reference are planned one after the other.
+    let mut references: Vec<(String, Result<diff::Picture, String>)> = Vec::new();
     for shot in &shots {
         let clock = Instant::now();
         let picture = [".bmp", ".png"].iter().any(|x| shot.bundle.to_ascii_lowercase().ends_with(x));
         let result = if picture {
             diff::read(&shot.bundle).map(|p| (p, 0))
         } else {
-            capture(e, window, fbo, (fb_w, fb_h), scale, &args, &options, &mut host, &mut renderer, &mut list, shot, &scratch)
+            let r = capture(e, window, fbo, (fb_w, fb_h), scale, &args, &options, &mut host, &mut renderer, &mut list, shot, &scratch);
+            release(e, window, &mut host);
+            r
         };
-        // What the page uploaded, let go of.
-        for t in host.textures.drain().map(|(_, t)| t).chain(host.images.take_textures()) {
-            unsafe { (e.texture_delete)(t, window) };
+        let drawn = shot.edge.as_deref().filter(|r| r.starts_with("site:"));
+        if let Some(reference) = drawn
+            && result.is_ok()
+            && !references.iter().any(|(k, _)| k == reference)
+        {
+            let as_shot = Shot {
+                name: shot.name.clone(),
+                index: shot.index.clone(),
+                bundle: reference.to_string(),
+                scroll: 0.0,
+                edge: None,
+                cs: None,
+                keep: None,
+                site: None,
+            };
+            let r = capture(e, window, fbo, (fb_w, fb_h), scale, &args, &options, &mut host, &mut renderer, &mut list, &as_shot, &scratch);
+            release(e, window, &mut host);
+            if references.len() >= 8 {
+                drop(references.remove(0));
+            }
+            references.push((reference.to_string(), r.map(|(p, _)| p)));
         }
         match result {
             Ok((picture, frames)) => {
-                let edge = shot.edge.as_deref().and_then(|p| diff::read(p).ok());
+                let read = shot.edge.as_deref().filter(|_| drawn.is_none()).and_then(|p| diff::read(p).ok());
+                let edge = match drawn {
+                    Some(reference) => match references.iter().find(|(k, _)| k == reference).map(|(_, r)| r) {
+                        Some(Ok(p)) => Some(p),
+                        Some(Err(why)) => {
+                            println!("ERROR\t{}\t{}\tthe reference: {why}", shot.name, shot.index);
+                            continue;
+                        }
+                        None => None,
+                    },
+                    None => read.as_ref(),
+                };
                 let cs = shot.cs.as_deref().and_then(|p| diff::read(p).ok());
-                let fl_edge = edge.as_ref().map_or(f64::NAN, |e| within8(&picture, e));
-                let cs_edge = match (&cs, &edge) {
+                let against = edge.map(|e| compare(&picture, e));
+                let fl_edge = against.map_or(f64::NAN, |c| c.within8);
+                let cs_edge = match (&cs, edge) {
                     (Some(c), Some(e)) => within8(c, e),
                     _ => f64::NAN,
                 };
                 let fl_cs = cs.as_ref().map_or(f64::NAN, |c| within8(&picture, c));
+                let (differing, max) = against.map_or((-1, -1), |c| (c.differing as i64, i64::from(c.max)));
                 println!(
-                    "RESULT\t{}\t{}\t{fl_edge:.4}\t{cs_edge:.4}\t{fl_cs:.4}\t{}\t{frames}",
+                    "RESULT\t{}\t{}\t{fl_edge:.4}\t{cs_edge:.4}\t{fl_cs:.4}\t{}\t{frames}\t{differing}\t{max}\t{}",
                     shot.name,
                     shot.index,
-                    clock.elapsed().as_millis()
+                    clock.elapsed().as_millis(),
+                    u8::from(flat(&picture))
                 );
             }
             Err(why) => println!("ERROR\t{}\t{}\t{why}", shot.name, shot.index),
@@ -274,5 +358,41 @@ fn capture(
         }
         // Presented even off screen: a frame never presented leaves its buffers queued in the driver.
         unsafe { (e.render_swap_buffers)(window) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(width: usize, height: usize, rgb: &[u8]) -> diff::Picture {
+        diff::Picture { width, height, rgb: rgb.repeat(width * height) }
+    }
+
+    #[test]
+    fn a_reftest_counts_every_differing_pixel_and_the_largest_difference() {
+        let a = picture(4, 2, &[10, 20, 30]);
+        let mut b = picture(4, 2, &[10, 20, 30]);
+        assert_eq!(compare(&a, &b), Comparison { within8: 100.0, differing: 0, max: 0 });
+        b.rgb[1] = 25; // one pixel 5 off on green: still within 8
+        b.rgb[6 * 3 + 2] = 130; // another 100 off on blue
+        let c = compare(&a, &b);
+        assert_eq!((c.differing, c.max), (2, 100));
+        assert!((c.within8 - 87.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pictures_of_two_sizes_differ_by_what_only_one_covers() {
+        let c = compare(&picture(4, 2, &[0, 0, 0]), &picture(4, 3, &[0, 0, 0]));
+        assert_eq!((c.differing, c.max), (4, 255));
+    }
+
+    #[test]
+    fn a_picture_of_one_colour_is_flat() {
+        let mut p = picture(3, 3, &[255, 255, 255]);
+        assert!(flat(&p));
+        p.rgb[8 * 3] = 254;
+        assert!(!flat(&p));
+        assert!(flat(&diff::Picture { width: 0, height: 0, rgb: Vec::new() }));
     }
 }

@@ -13,6 +13,12 @@ crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+# Slice 4, the web: the crates unbound-webview2 already uses, for its modules this crate shares (lib.rs).
+serde_json = "1"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
 
 [profile.release]
 panic = "abort"

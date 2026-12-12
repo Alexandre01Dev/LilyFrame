@@ -2,6 +2,11 @@
 //!   cargo run --release --example page -- <site root> <page, relative to the root> [--ms <host time, 15000>] [--wpt]
 //! Scripts and fetches are the site's files (a path from the root, or relative to the page). The host's clock moves
 //! as fast as timers are due. --wpt: the page is a web-platform test; each subtest's result is printed (WPT lines).
+//! [--href <the page's address>]: an absolute address of another site is then a file under the root named by its host
+//! (`<root>/<host>/<path>`), as unbound-cef's spool keeps a page of the web and its files
+//! (`%TEMP%\unbound-cef-<pid>\https`): its document runs again from there, without the network.
+//! [--stack <MiB>]: what the scripts may use of the thread's stack (1, as FrogLight gives them); the page runs on a
+//! thread of 64 MiB, as FrogLight's main thread.
 
 use lilyframe_jsbridge::*;
 use std::ffi::{CString, c_char, c_int, c_void};
@@ -16,6 +21,11 @@ struct Site {
 fn file_for(site: &Site, address: &str) -> Option<PathBuf> {
     let address = address.split(['?', '#']).next().unwrap_or("");
     let address = address.strip_prefix("http://web-platform.test:8000").unwrap_or(address);
+    // Another site's file, from the spool's mirror: <root>/<host>/<path>.
+    if let Some(rest) = address.strip_prefix("https://").or_else(|| address.strip_prefix("http://")) {
+        let path = site.root.join(rest.trim_end_matches('/'));
+        return path.is_file().then_some(path);
+    }
     let path = match address.strip_prefix('/') {
         Some(rooted) => site.root.join(rooted),
         None => site.page_dir.join(address),
@@ -173,6 +183,10 @@ console.log('WPT ' + ['PASS', 'FAIL', 'TIMEOUT', 'NOTRUN', 'PRECONDITION_FAILED'
 console.log('WPT-DONE ' + status.status + ' ' + (status.message || '')); });</script>";
 
 fn main() {
+    std::thread::Builder::new().stack_size(64 << 20).spawn(run).expect("a thread").join().expect("the page ran");
+}
+
+fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (root, page) = (PathBuf::from(&args[0]), args[1].replace('\\', "/"));
     let mut ms: u64 = 15000;
@@ -180,6 +194,8 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--ms") {
         ms = args[i + 1].parse().unwrap();
     }
+    let option = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
+    let stack = option("--stack").map(|m| (m.parse::<f64>().unwrap() * 1048576.0) as usize).unwrap_or(1 << 20);
     let file = root.join(&page);
     let mut html = std::fs::read_to_string(&file).expect("the page");
     if page.ends_with(".any.js") || page.ends_with(".window.js") {
@@ -202,7 +218,7 @@ fn main() {
         }
     }
     let mut site = Box::new(Site { root: root.clone(), page_dir: file.parent().unwrap_or(Path::new(".")).to_path_buf(), done: false });
-    let js = unsafe { lfjs_new(Some(host), &mut *site as *mut Site as *mut c_void, 512 << 20, 8 << 20, LFJS_DOM) };
+    let js = unsafe { lfjs_new(Some(host), &mut *site as *mut Site as *mut c_void, 512 << 20, stack, LFJS_DOM) };
     assert!(!js.is_null(), "the DOM did not start");
     unsafe { lfjs_set_budget(js, 20000) };
     // The site's bytecode (examples/compile --site, or FrogEngine's build): each script whose source has an envelope
@@ -215,7 +231,9 @@ fn main() {
         }
     }
     // As wptserve serves them: a `.https.` page from the secure origin (a secure context: crypto.subtle, for one).
-    let href = if page.contains(".https.") {
+    let href = if let Some(href) = option("--href") {
+        href
+    } else if page.contains(".https.") {
         format!("https://web-platform.test:8443/{page}")
     } else {
         format!("http://web-platform.test:8000/{page}")

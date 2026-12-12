@@ -78,7 +78,7 @@ Everything else goes through the structures of function pointers these return an
        sizes it (`get_window_handle`), and FrogLight's window fills it. A local page (`file://`) runs in that
        FrogLight (`--site`, `--page`, `--hidden`, no console). FrogLight's window is the process's `GLFW30` that is
        not the engine's hidden `SharedContext` one. A kill-on-close job ends FrogLight with the app.
-     - A page of the web gets `on_load_error` with `ERR_NOT_IMPLEMENTED` (slice 4).
+     - A page of the web comes with slice 4.
      - Closing (`close_browser`, `try_close_browser`, `cef_shutdown`): `do_close`, FrogLight ended,
        `on_before_close`. The host and frame answer until the app releases the browser, as CEF's do.
      - `cef_process_message_create` and its `cef_list_value_t` keep nulls, booleans, numbers and strings. A frame's
@@ -108,14 +108,82 @@ Everything else goes through the structures of function pointers these return an
        its own (the app's `background_color` is not read yet).
    - Still pending: input to windowless browsers (`send_mouse_*`, `send_key_event`),
      `cef_request_context_create_context`.
-4. The pages' sources: scheme handler factories, files, then the web (as unbound-webview2's `net.rs`); the parsers
-   (`cef_parse_url`, `cef_parse_json`, base64, MIME types).
+4. The pages' sources.
+   - **The web, done** (`src/web.rs`, with unbound-webview2's `net.rs`, `link.rs`, `scheme.rs` and `cookies.rs`, the
+     same files through `#[path]`): an `http(s)://` page, in a windowed or a windowless browser.
+     - Its document is fetched on a thread of its own (WinHTTP, with the cookies the jar holds for it; its
+       `Set-Cookie` answers go into the jar), and kept in a spool folder that mirrors the address
+       (`%TEMP%\unbound-cef-<pid>\<scheme>\<host>\<path>`). A redirect moves the address the app shows
+       (`on_address_change`).
+     - FrogLight runs on that file, linked to this library as an Electron window to its main process (`--electron
+       <endpoint> --electron-window <id>`, the token in `UNBOUND_ELECTRON_TOKEN`, `--net site`). The link's INIT names
+       the spool's folder as the page's origin (`schemeSite`) and says the page is of the network (no native logic,
+       no script budget).
+     - The page's other files (scripts, sheets, pictures) come as `protocol` requests: fetched into their place in
+       the spool, their path answered. Its own requests (`fetch`, `XMLHttpRequest`) come as `protocol-fetch`: made
+       with its origin, answered whole. `document.cookie` reads and writes the same jar (`cookie-get`, `cookie-set`).
+     - A link followed or `location` set (`navigate`): the browser loads that address again, as the app's `load_url`
+       does (a new FrogLight).
+     - `on_load_end` gets the web's status. A page that does not come gets `on_load_error` with
+       `ERR_CONNECTION_FAILED` (-104).
+   - Still pending: the scheme handler factories OBS registers (`cef_register_scheme_handler_factory`), the parsers
+     (`cef_parse_url`, `cef_parse_json`, base64, MIME types), the cookie jar kept between runs.
 5. The page's side: the process messages between the app and its page, and the `obsstudio` object (V8 values).
 
 ## OBS against it
 
 Checked on 12 December 2026 with a portable copy of OBS 31.1.2 (`H:\lf-build\obs-unbound`, `portable_mode.txt`; the
 installed OBS is untouched), its `libcef.dll` swapped for this one, and a scene holding one browser source.
+
+Slice 4, with the browser source on a page of the web (`scripts\obs-web.ps1 -Url <address>` points it there for one
+run, then puts the scene back):
+
+- A test site served on `http://127.0.0.1:8777/` (`H:\lf-build\obs-unbound\test-web`: a sheet, an SVG picture, a
+  script that sets and reads a cookie, `fetch`es a JSON file and, with `?go`, sets `location` a second later). OBS's
+  preview shows the page styled, the picture, `cookie: seen=yes` and the fetched text, over the scene (transparent
+  background). The trace has the document, then each file as a `protocol` request, `cookie-set`, `cookie-get`, the
+  `protocol-fetch`, FrogLight's `did-finish-load` and the page's title. With `?go`, the `navigate` request: the browser
+  loads `next.html` in a new FrogLight, which shows it.
+- `https://example.com/` over TLS: the page and its script (`/s.js`, which adds the text in other languages) come and
+  show. Windows being in dark mode, its `light-dark()` background is the dark one and, since FrogLight resolves
+  `color`'s initial CanvasText against the used colour scheme (lilyframe-compiler `computed::canvas_text`), its text is
+  light, as Chromium's.
+- The scripts run only with the JS bridge beside FrogLight (`lilyframe_jsbridge.dll`, or `FROG_JSBRIDGE`); without
+  it FrogLight says so and the page shows without them.
+- Every request carries Chromium's user agent (`Mozilla/5.0 (Windows NT 10.0; Win64; x64) ... Chrome/127.0.0.0
+  Safari/537.36`, or the app's `user_agent` / `user_agent_product` from `cef_settings_t`) and an `Accept-Language` made
+  from its `locale`, and the page's `navigator.userAgent` is the same. With WinHTTP's own agent, YouTube's live chat
+  answered with its "your browser is too old" page.
+
+The real chat docks (`scripts\obs-docks.ps1 -Docks <title>,<address>,...`, run on a second portable copy,
+`H:\lf-build\obs-unbound-test`, so as to leave the first one to its user):
+
+- YouTube's live chat (`https://www.youtube.com/live_chat?v=<id>`): with Chromium's user agent, the chat's app comes
+  (the document, 2.5 MB of sheets, 10 MB of scripts) and draws its own message in French ("Le chat a été désactivé
+  ...", the locale's Accept-Language); its scripts report `InjectionToken(SHEET_CONTROLLER_TOKEN)` and an
+  `Uncaught undefined` back to YouTube, and the centred line runs past the dock's right edge.
+- Twitch's popout chat (`https://www.twitch.tv/popout/<channel>/chat?popout=`): the document (200 KB) and its 60-odd
+  files (sheets, fonts, 3 MB of scripts) come, the title becomes "Twitch", but the dock stays white: its scripts end on
+  `RangeError: Maximum call stack size exceeded` in FrogLight's JS bridge, and the page asks Kasada's bot check
+  (`k.twitchcdn.net/.../p.js`, `x-kpsdk-*` headers), which a browser that is not Chromium may not pass.
+
+## The package
+
+`tools\package.ps1 -Out <folder> [-Engine <Engine.dll>] [-Obs <OBS folder>]` builds FrogLight, the JS bridge and this
+library (release, `-j 4`, FrogLight and the bridge in one target folder) and lays them out as OBS loads them:
+
+```
+<OBS>\obs-plugins\64bit\libcef.dll           this library (OBS's own kept once as libcef.cef127.dll)
+<OBS>\obs-plugins\64bit\froglight\froglight.exe
+                                    \lilyframe_jsbridge.dll   (FrogLight takes it from beside itself only)
+                                    \Engine.dll, libwinpthread-1.dll   (FrogEngine-CPP's, MinGW)
+```
+
+The library finds FrogLight as `UNBOUND_CEF_FROGLIGHT`, else `froglight\froglight.exe` beside itself, else
+`froglight.exe` beside itself. `-Obs` copies into an OBS folder (it must hold `obs-plugins\64bit\obs-browser.dll`);
+putting OBS's CEF back is copying `libcef.cef127.dll` over `libcef.dll`. Checked on 12 December 2026: built, installed
+into the second copy, OBS showed example.com through the packaged FrogLight with no `UNBOUND_CEF_FROGLIGHT` or
+`FROG_ENGINE` set.
 
 Slice 3b, with the browser source showing a local file (`test-page/source.html`: a dot moved by a CSS animation):
 

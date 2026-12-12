@@ -2367,6 +2367,10 @@ mod tests {
     }
 }
 
+/// Canvas (CSS Color 4 §6.2) in a dark colour scheme, as Chromium's: a window's page of a dark used scheme that paints
+/// no background of its own shows on it instead of white.
+pub const CANVAS_DARK: u32 = 0x1212_12FF;
+
 /// The window LilyFrameDesktop shows the page in: the page's viewport as a box around its root (its overflow, its
 /// scrollbar's width, its canvas, white when the page leaves it transparent).
 pub fn viewport_root(page: &mut CompiledPage) -> Option<crate::node::NodeId> {
@@ -2375,7 +2379,8 @@ pub fn viewport_root(page: &mut CompiledPage) -> Option<crate::node::NodeId> {
 
 /// The box a compiled page fills (`LilyIframePages.Viewport`): its root in a box of the window's size that scrolls as
 /// the page says (not at all with `no_scrolling`, an iframe's `scrolling="no"`), its canvas the page's background, or
-/// `canvas` when it has none (white for a window, transparent, 0, for an iframe: its parent shows through).
+/// `canvas` when it has none (white for a window, `CANVAS_DARK` when the page's scheme is dark, transparent, 0, for an
+/// iframe: its parent shows through).
 pub fn viewport_root_in(page: &mut CompiledPage, canvas: u32, no_scrolling: bool) -> Option<crate::node::NodeId> {
     use crate::ui::{UiDisplay, UiOverflow, UiStyle};
     let root = page.root?;
@@ -2384,7 +2389,11 @@ pub fn viewport_root_in(page: &mut CompiledPage, canvas: u32, no_scrolling: bool
         display: UiDisplay::Block,
         overflow: if no_scrolling { UiOverflow::Hidden } else { viewport.overflow },
         scrollbar_width: if no_scrolling { 0.0 } else { viewport.scrollbar_width },
-        rgba: if viewport.canvas_rgba != 0 { viewport.canvas_rgba } else { canvas },
+        rgba: match viewport.canvas_rgba {
+            0 if viewport.dark && canvas == 0xFFFF_FFFF => CANVAS_DARK,
+            0 => canvas,
+            page => page,
+        },
         ..UiStyle::initial()
     });
     node.name = Some("#viewport".into());

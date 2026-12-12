@@ -510,4 +510,19 @@ if (process.platform === 'darwin') {
 
 const app = new App();
 
+/**
+ * Electron's app methods are native bindings that work detached from `app` (`const { whenReady } = app`, a method
+ * handed on as a callback): Discord's bootstrap calls `whenReady` so. Each method of App's own is bound to the one app,
+ * the accessors and EventEmitter's methods left as they are.
+ */
+function bindMethods(target, proto) {
+  for (const name of Object.getOwnPropertyNames(proto)) {
+    if (name === 'constructor') continue;
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    if (!d || typeof d.value !== 'function' || Object.prototype.hasOwnProperty.call(target, name)) continue;
+    Object.defineProperty(target, name, { value: d.value.bind(target), writable: true, configurable: true, enumerable: false });
+  }
+}
+bindMethods(app, App.prototype);
+
 module.exports = { app, App };

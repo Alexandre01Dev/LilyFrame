@@ -71,6 +71,7 @@ impl Compilation {
             scrollbar,
             overscroll_y: self.root_overscroll_y,
             window_border: self.root_window_border,
+            dark: self.root_dark,
         }
     }
 

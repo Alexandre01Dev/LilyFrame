@@ -201,6 +201,9 @@ pub struct CompiledViewport {
     pub scrollbar: Option<CompiledScrollbar>,
     pub overscroll_y: Overscroll,
     pub window_border: WindowBorder,
+    /// The root element's used colour scheme is dark (CSS Color Adjust 1 §2.1): a window's canvas left to the host is
+    /// then Canvas's dark colour, as Chromium's, not white (`site::viewport_root_in`).
+    pub dark: bool,
 }
 
 /// Optional host window frame chrome hints read from the root element (`window-border`, `window-border-inactive`,
@@ -423,6 +426,8 @@ pub struct Compilation {
     pub(crate) root_overscroll_y: Overscroll,
     /// The root element's window border/radius preference (`CompiledViewport::window_border`).
     pub(crate) root_window_border: WindowBorder,
+    /// The root element's used colour scheme is dark (`CompiledViewport::dark`).
+    pub(crate) root_dark: bool,
     /// `apply_declarations`' first pass: each declaration applied to the element's values in place, not to a copy kept
     /// only when it applies (`apply`); and whether one did not, the pass then made again from the values it started
     /// with, each on a copy.
@@ -609,6 +614,7 @@ impl Compilation {
             viewport_inputs: HashMap::new(),
             root_overscroll_y: Overscroll::Auto,
             root_window_border: WindowBorder::default(),
+            root_dark: false,
             apply_in_place: false,
             apply_refused: false,
             pass: None,

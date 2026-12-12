@@ -36,6 +36,21 @@ fun commandNodes(pane: Int): List<Node> {
     return out;
 }
 
+fun start(pane: Int) {
+    m.focusPane(pane);
+    m.sendTo(pane, json.quote("x"));
+}
+
+/// Start, once the bundle was read and nothing keeps it from starting; said off while it is read, or when it cannot.
+fun startButton(pane: Int): Node {
+    const u = m.unboundOf(pane);
+    if (u.ready) {
+        return <button class={s.tool(primary: true)} data-key="x" onClick={fun(e: Event) { start(pane); }}>{m.tr("Start on unbound-electron")}<kbd class={s.toolKbd}>x</kbd></button>;
+    }
+    if (u.reading) { return <button class={s.tool(primary: true)} disabled={true}>{m.tr1("still reading {app}'s bundle…", "app", u.app)}</button>; }
+    return <button class={s.tool(primary: true)} disabled={true}>{m.tr("It cannot start")}</button>;
+}
+
 export fun UnboundScreen(pane: Int): Node {
     return <div>
         <div class={s.card}>
@@ -49,7 +64,7 @@ export fun UnboundScreen(pane: Int): Node {
         </div>
         <div class={s.card}>{commandNodes(pane)}</div>
         <div class={s.actions}>
-            <button class={s.tool(primary: true)} disabled={true}>{m.tr("It cannot start")}</button>
+            {startButton(pane)}
             <button class={s.tool} data-key="q" onClick={fun(e: Event) { cancel(pane); }}>{m.tr("Cancel")}<kbd class={s.toolKbd}>q</kbd></button>
         </div>
     </div>;
