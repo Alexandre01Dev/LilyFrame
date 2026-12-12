@@ -62,6 +62,19 @@ function besideApp(specifier) {
   return require('fs').existsSync(there) ? there : null;
 }
 
+/**
+ * A required asar archive (`require('./core.asar')`) resolved as Electron resolves it, to the archive as a folder: here
+ * the folder it is unpacked into (lib/asar.cjs). Any other resolution is left as it is.
+ */
+function archiveAsFolder(resolved, context, nextResolve) {
+  const url = resolved && resolved.url;
+  if (typeof url !== 'string' || !url.startsWith('file:') || !url.toLowerCase().endsWith('.asar')) return resolved;
+  const asar = require('./asar.cjs');
+  const file = require('node:url').fileURLToPath(url);
+  if (!asar.isArchive(file)) return resolved;
+  return nextResolve(asar.unpacked(file), context);
+}
+
 function register({ kind = 'main' } = {}) {
   if (registered) return registered;
   const target = kind === 'utility' ? UTILITY : MAIN;
@@ -79,7 +92,7 @@ function register({ kind = 'main' } = {}) {
         return nextResolve(specifier.endsWith('/promises') ? 'node:fs/promises' : 'node:fs', context);
       }
       try {
-        return nextResolve(specifier, context);
+        return archiveAsFolder(nextResolve(specifier, context), context, nextResolve);
       } catch (error) {
         const beside = besideApp(specifier);
         if (beside) return nextResolve(beside, context);
