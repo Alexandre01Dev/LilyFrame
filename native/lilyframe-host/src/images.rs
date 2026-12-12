@@ -295,6 +295,22 @@ pub struct ImageStore {
     motion_time: f64,
     moments: HashMap<String, (f64, bool)>,
     moved_in: Option<u64>,
+    /// The animated raster images (GIF, WebP: `decode::decode_frames_here`) by key: their frames at the size last
+    /// decoded and the moment (`motion_time`) they started, as Blink starts an image's animation when it is first
+    /// shown; their frames' pixels in all (`animation_pixels`, within `PAGE_ANIMATION_PIXELS`).
+    animations: HashMap<String, Animated>,
+    pub animation_pixels: u64,
+    /// The frame each texture of an animated image shows (by its key among the uploaded ones) and its size.
+    showing: HashMap<String, (usize, (u32, u32))>,
+    /// The moment the next frame of an animated image drawn in a frame of the host's comes (`next_change`), and that
+    /// frame.
+    next_frame: Option<(u64, f64)>,
+}
+
+/// An animated raster image's frames (at the size decoded) and when it started.
+struct Animated {
+    animation: crate::decode::Animation,
+    start: f64,
 }
 
 /// A texture of a raster image: its key among the uploaded ones, its pixels in the page's budget, when it was last
@@ -313,6 +329,8 @@ struct Decoded {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+    /// An animated image's frames at that size (`rgba` the first), None for a still one.
+    motion: Option<crate::decode::Animation>,
 }
 
 /// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, an image is not
@@ -329,6 +347,10 @@ pub const DECODES_AT_ONCE: usize = 2;
 pub const NATURAL_TEXTURE_PIXELS: u64 = 1 << 22;
 /// The step of the widths such an image is uploaded at, in pixels.
 pub const SIZE_STEP: f64 = 64.0;
+/// The most pixels the frames of a page's animated images may hold together (2^25: 128 MB of RGBA, each image within
+/// `decode::MAX_ANIMATION_PIXELS`), kept in memory for their loops and uploaded one frame at a time (one texture an
+/// image and size, replaced when its frame changes). Past it, a newly decoded animation shows its first frame still.
+pub const PAGE_ANIMATION_PIXELS: u64 = 1 << 25;
 
 /// The decodes running in the process, those a store gave up on (`decode::MAX_TIME`) included until they end: no more
 /// than `DECODES_AT_ONCE` whatever the stores, so that slow decodes cannot pile up (F1).
@@ -451,6 +473,10 @@ impl ImageStore {
             motion_time: 0.0,
             moments: HashMap::new(),
             moved_in: None,
+            animations: HashMap::new(),
+            animation_pixels: 0,
+            showing: HashMap::new(),
+            next_frame: None,
         }
     }
 
@@ -593,6 +619,61 @@ impl ImageStore {
     /// Whether an svg drawn in this frame has animations still running: the host draws the window again.
     pub fn moving(&self) -> bool {
         self.moved_in == Some(self.frame)
+    }
+
+    /// When (`motion_time`'s ms) an animated raster image drawn in this frame shows its next frame: the host draws the
+    /// window again then, and not before (a page whose GIFs are scrolled away, or have played their loops, rests).
+    pub fn next_change(&self) -> Option<f64> {
+        self.next_frame.filter(|(frame, _)| *frame == self.frame).map(|(_, at)| at)
+    }
+
+    /// An animated image's next frame at `at` noted for this frame of the host's.
+    fn note_next(&mut self, at: Option<f64>) {
+        if let Some(at) = at {
+            self.next_frame = Some(match self.next_frame {
+                Some((frame, other)) if frame == self.frame => (frame, other.min(at)),
+                _ => (self.frame, at),
+            });
+        }
+    }
+
+    /// The texture of an animated image under `cache_key` showing the frame of this moment: uploaded again (the frame
+    /// before let go) when its frame changed, unless it was drawn in this frame already (one frame a frame).
+    fn animate(
+        &mut self,
+        key: &str,
+        cache_key: &str,
+        upload_key: &str,
+        t: ImageTexture,
+        rounded: Option<(f32, f32, f32)>,
+        upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
+    ) -> ImageTexture {
+        let Some(a) = self.animations.get(key) else { return t };
+        let (index, next) = a.animation.frame_at(self.motion_time - a.start);
+        let next = next.map(|n| a.start + n);
+        let size = (a.animation.width, a.animation.height);
+        self.note_next(next);
+        let Some(&(shown, at_size)) = self.showing.get(cache_key) else { return t };
+        if shown == index || at_size != size || self.held.get(&t.texture).is_some_and(|h| h.1 == self.frame) {
+            return t;
+        }
+        let Some(mut rgba) = self.animations.get(key).and_then(|a| a.animation.frames.get(index)).cloned() else { return t };
+        if let Some((bw, bh, r)) = rounded {
+            crate::paint::round_corners(&mut rgba, size.0 as usize, size.1 as usize, bw, bh, r);
+        }
+        let texture = upload(upload_key, size.0, size.1, &rgba);
+        if texture == 0 {
+            return t;
+        }
+        if t.texture != 0 && t.texture != texture {
+            self.uncount(t.texture);
+            self.dropped.push(t.texture);
+        }
+        self.count_upload(texture, rgba.len());
+        let now = ImageTexture { texture, ..t };
+        self.uploaded.insert(cache_key.to_owned(), now);
+        self.showing.insert(cache_key.to_owned(), (index, size));
+        now
     }
 
     /// The folder of the site the page is compiled from (`open_site`'s): its raster images are read from it (trust's
@@ -750,7 +831,7 @@ impl ImageStore {
             }
             let _place = Place;
             let decoded = if let Some(bytes) = from.as_deref().and_then(web_image_bytes) {
-                crate::decode::decode_here(&bytes)
+                crate::decode::decode_frames_here(&bytes)
             } else {
                 let still = |a: &String| {
                     a.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"))
@@ -758,12 +839,28 @@ impl ImageStore {
                         || within_granted_image_roots(a)
                         || lilyframe_compiler::site::scheme_answer(a)
                 };
-                from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).and_then(|bytes| crate::decode::decode_here(&bytes))
+                from.filter(still).and_then(|a| lilyframe_compiler::site::read_image(&a)).and_then(|bytes| crate::decode::decode_frames_here(&bytes))
             };
-            // Made smaller here, not by the paint's thread, when it is drawn smaller than it is.
-            let decoded = decoded.map(|(w, h, rgba)| match shrunk {
-                Some((tw, th)) if tw < w && th < h => Decoded { natural: (w, h), width: tw, height: th, rgba: downscale(&rgba, w as usize, h as usize, tw as usize, th as usize) },
-                _ => Decoded { natural: (w, h), width: w, height: h, rgba },
+            // Made smaller here, not by the paint's thread, when it is drawn smaller than it is (each frame of an
+            // animated one).
+            let decoded = decoded.and_then(|mut a| {
+                let (w, h) = (a.width, a.height);
+                let (kw, kh) = match shrunk {
+                    Some((tw, th)) if tw < w && th < h => {
+                        for f in &mut a.frames {
+                            *f = downscale(f, w as usize, h as usize, tw as usize, th as usize);
+                        }
+                        (tw, th)
+                    }
+                    _ => (w, h),
+                };
+                (a.width, a.height) = (kw, kh);
+                if a.is_animated() {
+                    let rgba = a.frames.first()?.clone();
+                    Some(Decoded { natural: (w, h), width: kw, height: kh, rgba, motion: Some(a) })
+                } else {
+                    Some(Decoded { natural: (w, h), width: kw, height: kh, rgba: a.frames.into_iter().next()?, motion: None })
+                }
             });
             let _ = send.send(decoded);
         });
@@ -960,11 +1057,14 @@ impl ImageStore {
         }
         let upload_key = cache_key.clone();
         cache_key.push_str(suffix);
-        if let Some(t) = self.uploaded.get(&cache_key) {
+        if let Some(t) = self.uploaded.get(&cache_key).copied() {
             if let Some(v) = self.variants.get_mut(key).and_then(|all| all.iter_mut().find(|v| v.key == cache_key)) {
                 (v.used, v.frame) = (self.clock, self.frame);
             }
-            return Some(*t);
+            if self.animations.contains_key(key) {
+                return Some(self.animate(key, &cache_key, &upload_key, t, rounded, upload));
+            }
+            return Some(t);
         }
         // When this texture was first asked for: those of the image not drawn since are no longer shown.
         let asked = *self.asked.entry(cache_key.clone()).or_insert(self.clock);
@@ -980,6 +1080,26 @@ impl ImageStore {
         // since; and its natural size as the codec gave it, an icon's being its first image's.)
         let (tw, th, mut rgba) = (decoded.width, decoded.height, decoded.rgba);
         let (width, height) = decoded.natural;
+        // An animated one: its frames kept for its loops (within the page's `PAGE_ANIMATION_PIXELS`), started when
+        // first shown, the frame of this moment uploaded.
+        let mut shown_frame = None;
+        if let Some(animation) = decoded.motion {
+            let pixels = animation.frames.len() as u64 * u64::from(tw) * u64::from(th);
+            let before = self.animations.get(key).map_or(0, |a| a.animation.frames.len() as u64 * u64::from(a.animation.width) * u64::from(a.animation.height));
+            if self.animation_pixels - before + pixels <= PAGE_ANIMATION_PIXELS {
+                let start = self.animations.get(key).map_or(self.motion_time, |a| a.start);
+                let (index, next) = animation.frame_at(self.motion_time - start);
+                if let Some(frame) = animation.frames.get(index) {
+                    rgba.clone_from(frame);
+                }
+                self.note_next(next.map(|n| start + n));
+                self.animation_pixels = self.animation_pixels - before + pixels;
+                self.animations.insert(key.to_owned(), Animated { animation, start });
+                shown_frame = Some(index);
+            } else {
+                trace_image!("animation", key, "{}: shown still, the page's animations hold {} pixels already", traced(key), self.animation_pixels);
+            }
+        }
         self.rasters.borrow_mut().insert(key.to_owned(), Some(decoded.natural));
         // The image's textures not drawn since this one was asked for (another size of it: a window resized) are let
         // go, their pixels given back to the page's budget, before this one is counted; but none drawn in this frame of
@@ -1009,6 +1129,9 @@ impl ImageStore {
         }
         let texture = upload(&upload_key, tw, th, &rgba);
         trace_image!("uploaded", cache_key, "{}: uploaded at {tw}x{th}, texture {texture}", traced(key));
+        if let Some(index) = shown_frame {
+            self.showing.insert(cache_key.clone(), (index, (tw, th)));
+        }
         let t = ImageTexture { texture, width, height };
         if texture != 0 {
             self.count_upload(texture, rgba.len());
@@ -1227,6 +1350,7 @@ impl ImageStore {
 
     /// Every texture uploaded, let go of (a host done with the page: FrogLight's `--batch` between pages).
     pub fn take_textures(&mut self) -> Vec<u32> {
+        self.showing.clear();
         self.textures = 0;
         self.texture_bytes = 0;
         self.held.clear();
