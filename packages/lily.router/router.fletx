@@ -13,10 +13,10 @@
 /// }
 ///
 /// export fun App(): Node {
-///     startRouter(routes());
 ///     guard(fun(to: Match): Decision {
 ///         return if (to.path.startsWith("/reservations") && !signedIn()) Decision.Redirect("/login") else Decision.Allow;
 ///     });
+///     startRouter(routes());
 ///     return <div><nav><RouteLink to="/">Home</RouteLink></nav><RouterView notFound={NotFound}/></div>;
 /// }
 /// ```
@@ -27,12 +27,14 @@
 ///   browser's Back and Forward are followed. [`RouteLink`] is a link that navigates without reloading the page.
 /// - **Guards** ([`guard`]): asked before every navigation, in the order they were added; the first that does not
 ///   answer `Allow` decides (`Redirect(address)` or `Block`). The router knows no role: a guard is any function.
+///   Add them before [`startRouter`], which checks the first address at once.
 /// - **Where the address lives** ([`routerMode`]): `Hash` (the default) keeps it after `#`, which works from a file, on any
 ///   static host and in LilyFrame's native host; `Path` uses the real path (the server must answer every path with
 ///   the page); `Memory` keeps it in the router alone (no history: tests, a host without one).
 /// - **Hooks**: [`onNavigated`] is called after each navigation (a title, a scroll, a log).
 ///
-/// Records and functions only, so that it runs on every backend: the VM, IL, native C and the web build.
+/// Records and functions only, so that it can run on every backend. Checked on the VM (`frog test`), the web build in
+/// Edge, and that build in FrogLight (examples/LilyRouterDemo).
 
 include std.dom;
 include std.ui;
