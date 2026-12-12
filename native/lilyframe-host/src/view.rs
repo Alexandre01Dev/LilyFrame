@@ -19,6 +19,9 @@ use crate::scroll::{ScrollAnimation, ScrollBehavior};
 use crate::scrollbar::{Geometry, Scrollbar, ScrollbarStyle, Textures};
 use crate::selection::{SelectionStyle, TextSelection};
 
+#[path = "view_dormant.rs"]
+mod dormant;
+
 
 /// A glyph as the host rasterized it, in logical pixels: its atlas, size, bearings and UVs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -364,6 +367,11 @@ pub struct View {
     /// The canvases a page's scripts drew into, by their element's id (`set_canvas`), and the node each is now.
     pub canvases: HashMap<i32, CanvasPicture>,
     pub canvas_at: HashMap<usize, i32>,
+    /// What the page rested at when its elements far from the screen were last looked at (`sleep_offscreen`): its
+    /// geometry, scroll, boxes' scrolls and nodes.
+    dormant_key: Option<(u64, u32, u64, usize)>,
+    /// The scroll containers' offsets to put back once the page is laid out after elements slept or woke (by place).
+    dormant_scrolls: Vec<(usize, f64, f64)>,
     /// Element-to-node places produced by the latest `View::rebase` (including `:hover` and `@media` restyles) not yet
     /// consumed by `Scripts`, so JS element<->node maps stay synchronized when boxes are added or removed outside `Scripts`.
     pub(crate) pending_element_places: Option<ElementPlaces>,
@@ -991,6 +999,8 @@ impl View {
             quad_buf: Vec::new(),
             canvases: HashMap::new(),
             canvas_at: HashMap::new(),
+            dormant_key: None,
+            dormant_scrolls: Vec::new(),
             pending_element_places: None,
             content_height: 0.0,
             scroll_x: 0.0,
@@ -3106,6 +3116,8 @@ impl View {
         if self.options.states && self.page.is_live() {
             if (self.states_width, self.states_height) != (width, height) && width > 0.0 && height > 0.0 {
                 (self.states_width, self.states_height) = (width, height);
+                // (What slept was laid out in the window as it was: woken to be laid out in this one.)
+                self.wake_all_asleep();
                 let unapplied = self.page.unapplied();
                 let changes = self.page.resize(width as f64, height as f64);
                 self.restyled(changes);
@@ -3202,7 +3214,16 @@ impl View {
             self.adopted(*adoption);
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         }
+        if !self.dormant_scrolls.is_empty() {
+            self.restore_dormant_scrolls();
+        }
         self.doc.refresh_scene()?;
+        // Elements asleep that come near the screen woken before it is drawn (`dormant`).
+        if self.wake_near() {
+            self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
+            self.restore_dormant_scrolls();
+            self.doc.refresh_scene()?;
+        }
         if self.fixed.is_none() {
             self.fixed = Some(self.subtrees(|n| self.page.nodes[n].fixed, false));
         }

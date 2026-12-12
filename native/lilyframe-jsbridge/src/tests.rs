@@ -357,6 +357,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             "/lib/counter.js" | "/C:/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
             "/lib/app.js" | "/C:/site/lib/app.js" | "lib/app.js" => Some(APP_MODULE.to_string()),
             "/site/lib/counter.js" => Some(COUNTER_MODULE.to_string()),
+            "../assets/entry.js" | "/site/assets/entry.js" => Some(ENTRY_MODULE.to_string()),
             _ => None,
         },
         _ => None,
@@ -562,6 +563,30 @@ fn navigator_says_the_machine_the_bridge_runs_on() {
     }
     // Everything past the first "/", as Blink's NavigatorID::appVersion (navigator_id.cc).
     assert_eq!(w.eval("navigator.appVersion"), agent.trim_start_matches("Mozilla/"));
+}
+
+/// What Chromium's renderer always has and an app's start uses without asking: Lunar Client's React renderer called
+/// navigator.mediaSession.setActionHandler while it rendered, read undefined, and its window showed its error page.
+#[test]
+fn navigator_has_the_media_session_gamepads_media_devices_and_notifications() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.eval("navigator.mediaSession.setActionHandler('nexttrack', () => {}); navigator.mediaSession.setActionHandler('seekto', null);");
+    w.eval("navigator.mediaSession.metadata = new MediaMetadata({ title: 'Song', artist: 'Band', artwork: [{ src: 'a.png', sizes: '96x96' }] });");
+    assert_eq!(w.eval("navigator.mediaSession.metadata.title + '|' + navigator.mediaSession.metadata.artist + '|' + navigator.mediaSession.metadata.artwork.length"), "Song|Band|1");
+    assert_eq!(w.eval("navigator.mediaSession.playbackState"), "none");
+    w.eval("navigator.mediaSession.playbackState = 'playing'; navigator.mediaSession.playbackState = 'bogus';");
+    assert_eq!(w.eval("navigator.mediaSession.playbackState"), "playing");
+    w.eval("navigator.mediaSession.setPositionState({ duration: 60, position: 5, playbackRate: 1 }); navigator.mediaSession.setPositionState();");
+    assert_eq!(w.eval("try { navigator.mediaSession.setActionHandler('dance', () => {}); 'no' } catch (e) { e.constructor.name }"), "TypeError");
+    assert_eq!(w.eval("try { navigator.mediaSession.metadata = {}; 'no' } catch (e) { e.constructor.name }"), "TypeError");
+    assert_eq!(w.eval("String(navigator.mediaSession) + ' ' + typeof MediaSession"), "[object MediaSession] function");
+    assert_eq!(w.eval("JSON.stringify(navigator.getGamepads())"), "[null,null,null,null]");
+    assert_eq!(w.eval("typeof navigator.mediaDevices.enumerateDevices + ' ' + typeof navigator.mediaDevices.addEventListener"), "function function");
+    w.eval("navigator.mediaDevices.enumerateDevices().then((d) => { globalThis.devices = d.length; }); navigator.mediaDevices.getUserMedia({ audio: true }).catch((e) => { globalThis.denied = e.name; });");
+    w.eval("Notification.requestPermission().then((p) => { globalThis.permission = p; });");
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("devices + ' ' + denied + ' ' + permission + ' ' + Notification.permission"), "0 NotFoundError denied denied");
 }
 
 /// The user agent the host gives a page (`userAgent` in its first __lily_load: an Electron app's webContents' user agent,
@@ -2372,6 +2397,29 @@ fn a_module_in_a_folder_imports_from_its_folder() {
     }
     assert_eq!(w.eval("String(globalThis.counterRuns)"), "1", "{:?} {:?}", w.host.console, w.host.asked.iter().filter(|(op, _)| op == "script.load").collect::<Vec<_>>());
     assert!(w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg == "/site/lib/counter.js"), "{:?}", w.host.asked);
+}
+
+const ENTRY_MODULE: &str = "globalThis.entryMeta = import.meta.url; globalThis.entryAsset = new URL('boosted-frames.webp', import.meta.url).href;";
+
+/// A page's own module script has its import.meta.url, as the modules it imports do: Vite's `new URL('a.webp',
+/// import.meta.url)` in an app's entry module (Lunar Client's main window, from a folder `dist/html/main.html#/` whose
+/// script is `../assets/main.js`) read undefined and threw, and the app never started. An inline module has one too.
+#[test]
+fn a_pages_own_module_script_has_its_import_meta_url() {
+    let w = World::new();
+    const PAGE: &str = r##"{"href":"file:///site/html/main.html#/","document":{"i":0,"t":"#document","c":[
+     {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+      {"i":3,"t":"script","a":{"type":"module","src":"../assets/entry.js"}},
+      {"i":4,"t":"script","a":{"type":"module"},"r":"globalThis.inlineMeta = typeof import.meta.url;"}
+     ]}]}]}}"##;
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    for t in 0..3 {
+        w.call("__lily_pump", &format!("{}", 100 + t * 20));
+    }
+    assert_eq!(w.eval("String(globalThis.entryMeta)"), "file:///site/assets/entry.js", "{:?}", w.host.console);
+    assert_eq!(w.eval("String(globalThis.entryAsset)"), "file:///site/assets/boosted-frames.webp");
+    assert_eq!(w.eval("String(globalThis.inlineMeta)"), "string");
 }
 
 /// A page from the web in an Electron app's window (its load says `network`, as lilyframe-host's does for one): its

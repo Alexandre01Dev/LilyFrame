@@ -25,7 +25,7 @@ pub struct VertexAttribute {
 
 /// The engine's library, opened once and kept for the process.
 #[cfg(windows)]
-mod os {
+pub(crate) mod os {
     use std::ffi::c_void;
     #[link(name = "kernel32")]
     unsafe extern "system" {

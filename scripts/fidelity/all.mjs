@@ -6,6 +6,13 @@
 //   reftests  WPT's reftests by picture, the test and its reference drawn and compared by FrogLight (reftest.mjs).
 //
 //   node all.mjs <config.json> [--only bench,boxes,reftests] [--label text] [--before <run folder>]
+//                [--hot <froglight_core.dll>] [--watch]
+//
+// --hot (or "hotCore" in the config): every FrogLight of the run runs from that DLL (froglight --hot: the build of
+// native/froglight-core, `cargo build --profile hot`, seconds after a change where the release build of froglight.exe
+// takes minutes); the run takes a copy of it first, so a build landing during the run is the next run's. --watch (with
+// --hot): once the run is done, each new build of the DLL runs the suites again (--only's), each run compared with the one
+// before in its report. WPT's boxes are lilyframe-wpt's, not FrogLight's: --hot leaves them to their own build.
 //
 // The config (JSON; paths of this machine, kept outside the repository):
 //   { "froglight": froglight.exe, "engine": Engine.dll, "wptBench": lilyframe-wpt.exe, "workers": 8,
@@ -21,7 +28,7 @@ import { spawn, spawnSync } from 'node:child_process';
 const argv = process.argv.slice(2);
 const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
 if (!argv[0] || argv[0].startsWith('--')) {
-  console.error('node all.mjs <config.json> [--only bench,boxes,reftests] [--label text] [--before <run folder>]');
+  console.error('node all.mjs <config.json> [--only bench,boxes,reftests] [--label text] [--before <run folder>] [--hot <froglight_core.dll>] [--watch]');
   process.exit(2);
 }
 const config = JSON.parse(fs.readFileSync(argv[0], 'utf8'));
@@ -38,6 +45,16 @@ const before = flag('--before') ?? (previous ? path.join(runs, previous) : null)
 const out = path.join(runs, stamp + (label ? '-' + label : ''));
 fs.mkdirSync(out, { recursive: true });
 const workers = config.workers || 8;
+// --hot: this run's FrogLights on a copy of the DLL as it is now (FROGLIGHT_HOT, which froglight.exe reads), removed at
+// the end.
+const hotDll = flag('--hot') ?? config.hotCore ?? null;
+let hotCopy = null;
+if (hotDll) {
+  if (!fs.existsSync(hotDll)) { console.error(`${hotDll} not found: cargo build --profile hot --manifest-path native/froglight-core/Cargo.toml`); process.exit(2); }
+  hotCopy = path.join(out, path.basename(hotDll));
+  fs.copyFileSync(hotDll, hotCopy);
+  process.env.FROGLIGHT_HOT = hotCopy;
+}
 const t0 = Date.now();
 const seconds = (t) => Math.round((Date.now() - t) / 1000);
 
@@ -144,7 +161,7 @@ const pct = (n, d) => (d ? (100 * n / d).toFixed(1) + ' %' : '–');
 const mean = (o) => { const v = Object.values(o); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN; };
 
 let md = `# Fidelity against Edge 158, ${stamp}${label ? ` (${label})` : ''}\n\n`;
-md += `FrogLight \`${config.froglight}\`, engine \`${config.engine}\`, ${workers} processes a suite. ${seconds(t0)} s in all`
+md += `FrogLight \`${config.froglight}\`${hotDll ? ` running \`${hotDll}\` (--hot)` : ''}, engine \`${config.engine}\`, ${workers} processes a suite. ${seconds(t0)} s in all`
   + ` (${Object.entries(steps).map(([k, v]) => `${k} ${v.seconds} s`).join(', ')}).${before ? ` Compared with \`${path.basename(before)}\`.` : ''}\n\n`;
 md += '| Suite | What | Result | Before |\n|---|---|---|---|\n';
 for (const [suite, pages] of Object.entries(now.bench)) {
@@ -195,3 +212,27 @@ fs.writeFileSync(path.join(out, 'report.md'), md);
 fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify({ stamp, label, seconds: seconds(t0), steps, ...now }, null, 0));
 console.log('\n' + md.split('\n## ')[0].trim());
 console.log(`\n${out}\\report.md`);
+if (hotCopy) fs.rmSync(hotCopy, { force: true });
+
+// --watch: each new build of the DLL (its size or time changed, then still for 400 ms) runs the suites again, as this
+// command without --watch; Ctrl+C ends it.
+if (hotDll && argv.includes('--watch')) {
+  const script = new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+  const once = argv.filter((a) => a !== '--watch');
+  const stampOf = () => { try { const st = fs.statSync(hotDll); return `${st.size}:${st.mtimeMs}`; } catch { return null; } };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let last = stampOf();
+  for (;;) {
+    console.log(`\nwatching ${hotDll}: the next build runs ${only ? only.join(', ') : 'every suite'} again (Ctrl+C to stop)`);
+    for (;;) {
+      await sleep(300);
+      const now = stampOf();
+      if (!now || now === last) continue;
+      await sleep(400);
+      if (stampOf() !== now) continue;
+      last = now;
+      break;
+    }
+    await new Promise((resolve) => spawn(process.execPath, [script, ...once], { stdio: 'inherit', windowsHide: true }).on('close', resolve));
+  }
+}

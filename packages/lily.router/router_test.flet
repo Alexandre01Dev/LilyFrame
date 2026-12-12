@@ -1,0 +1,155 @@
+include std.dom;
+import lily.router.{Route, Match, Decision, Mode, route, routerMode, startRouter, guard, onNavigated, go, replace, back, current,
+    currentPath, hrefOf, param, intParam, query, pathFor};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+// The views are never drawn here (the VM has no page): the tests follow the router's state.
+fun blank(m: Match): Node {
+    return document.createElement("div");
+}
+
+fun routes(): List<Route> {
+    return [
+        route("/", blank),
+        route("/login", blank),
+        route("/reservations/{id:int}", blank),
+        route("/reservations/benevole", blank),
+        route("/docs/{*path}", blank)
+    ];
+}
+
+fun where(): String {
+    Match? m = current();
+    if (m == null) {
+        return "nowhere";
+    }
+    return m.address + " (" + (if (m.route < 0) "not found" else m.pattern) + ")";
+}
+
+var signedIn: List<Bool> = [false];
+var seen: List<String> = [];
+
+fun mustSignIn(to: Match): Decision {
+    if (to.path.startsWith("/reservations") && !signedIn[0]) {
+        return Decision.Redirect("/login?next=" + to.path);
+    }
+    return Decision.Allow;
+}
+
+fun noBenevole(to: Match): Decision {
+    return if (to.pattern == "/reservations/benevole") Decision.Block else Decision.Allow;
+}
+
+fun record(m: Match) {
+    seen.add(m.path);
+}
+
+fun testStartsAtTheRootInMemory() {
+    routerMode(Mode.Memory);
+    startRouter(routes());
+    want("start", where(), "/ (/)");
+    want("path", currentPath(), "/");
+}
+
+fun testGoesAndComesBack() {
+    routerMode(Mode.Memory);
+    startRouter(routes());
+    go("/reservations/42?tab=lines");
+    want("go", where(), "/reservations/42?tab=lines (/reservations/{id:int})");
+    Match? m = current();
+    if (m == null) {
+        panic("no match");
+        return;
+    }
+    want("param", param(m, "id"), "42");
+    want("int", str(intParam(m, "id") + 1), "43");
+    want("query", query(m, "tab") ?? "-", "lines");
+    want("absent param", param(m, "nope"), "");
+    go("/docs/guide/intro");
+    want("rest", where(), "/docs/guide/intro (/docs/{*path})");
+    back();
+    want("back", where(), "/reservations/42?tab=lines (/reservations/{id:int})");
+    back();
+    want("back again", where(), "/ (/)");
+    back();
+    want("nothing before the first step", where(), "/ (/)");
+}
+
+fun testReplaceRewritesTheStep() {
+    routerMode(Mode.Memory);
+    startRouter(routes());
+    go("/docs/a");
+    replace("/docs/b");
+    back();
+    want("replaced step is gone", where(), "/ (/)");
+}
+
+fun testGoingAfterBackDropsWhatWasAhead() {
+    routerMode(Mode.Memory);
+    startRouter(routes());
+    go("/docs/a");
+    go("/docs/b");
+    back();
+    go("/login");
+    back();
+    want("a stays", where(), "/docs/a (/docs/{*path})");
+}
+
+fun testUnknownAddressesShowAsNotFound() {
+    routerMode(Mode.Memory);
+    startRouter(routes());
+    go("/nothing");
+    want("not found", where(), "/nothing (not found)");
+    go("/reservations/abc");
+    want("int refuses a word", where(), "/reservations/abc (not found)");
+}
+
+fun testGuardsRedirectAndBlock() {
+    guard(mustSignIn);
+    guard(noBenevole);
+    routerMode(Mode.Memory);
+    startRouter(routes());
+    go("/reservations/7");
+    want("redirected", where(), "/login?next=/reservations/7 (/login)");
+    signedIn[0] = true;
+    go("/reservations/7");
+    want("allowed", where(), "/reservations/7 (/reservations/{id:int})");
+    go("/reservations/benevole");
+    want("blocked stays", where(), "/reservations/7 (/reservations/{id:int})");
+    back();
+    want("the redirect replaced its step", where(), "/login?next=/reservations/7 (/login)");
+}
+
+fun testBackToARefusedStepStays() {
+    routerMode(Mode.Memory);
+    startRouter(routes());
+    go("/reservations/1");
+    go("/docs/x");
+    guard(mustSignIn);
+    back();
+    // Back lands on /reservations/1, which the guard now sends to /login: the redirect takes that step.
+    want("redirected on back", where(), "/login?next=/reservations/1 (/login)");
+}
+
+fun testListenersFollowNavigations() {
+    onNavigated(record);
+    routerMode(Mode.Memory);
+    startRouter(routes());
+    go("/login");
+    go("/nope");
+    want("seen", seen[0] + " " + seen[1] + " " + seen[2], "/ /login /nope");
+}
+
+fun testLinksAndPaths() {
+    routerMode(Mode.Memory);
+    startRouter(routes());
+    want("hash href", hrefOf("/reservations/3"), "#/reservations/3");
+    want("no slash", hrefOf("login"), "#/login");
+    want("path for", pathFor("/reservations/{id:int}", ["id"], ["42"]), "/reservations/42");
+    want("encoded", pathFor("/docs/{*path}", ["path"], ["a b/c"]), "/docs/a%20b/c");
+}

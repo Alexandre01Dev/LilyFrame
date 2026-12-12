@@ -1,0 +1,45 @@
+[package]
+name = "froglight_core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "FrogLight built as a DLL for `froglight --hot`: the whole of FrogLight (compiler, core, host, renderer) reloaded in a running FrogLight after each build, its window, engine and kept bundles staying (docs/froglight.md, \"Engine hot reload\")."
+
+# The same sources as FrogLight's own binary (one crate root, ../froglight/src/main.rs): only the crate type differs, so
+# what the DLL does is what froglight.exe does. A package of its own so that `cargo build` of FrogLight never builds it.
+[lib]
+name = "froglight_core"
+path = "../froglight/src/main.rs"
+crate-type = ["cdylib"]
+
+[features]
+default = ["hot-core"]
+# Built as the DLL `froglight --hot` loads: exports froglight_hot_main (hot.rs).
+hot-core = []
+
+[dependencies]
+lilyframe_host = { path = "../lilyframe-host" }
+lilyframe_ui = { path = "../lilyframe-ui" }
+lilyframe_svg = { path = "../lilyframe-svg" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints.rust]
+# main() and what only the binary calls are dead in the DLL.
+dead_code = "allow"
+
+# The build to edit against: incremental, no link-time optimisation, so a change to the core relinks in seconds instead
+# of the release build's minutes; the code is optimised as release's (opt-level 3), so pictures and timings match it.
+#   cargo build --profile hot --manifest-path native/froglight-core/Cargo.toml
+[profile.hot]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4

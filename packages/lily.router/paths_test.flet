@@ -1,0 +1,126 @@
+import lily.router.paths.{Pattern, Params, noParams, compile, matches, rank, get, fill, params, parseQuery, splitAddress,
+    normalize, percentEncode, percentDecode, isInt, toInt};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun yes(label: String, got: Bool) {
+    if (!got) {
+        panic("${label}: expected true");
+    }
+}
+
+fun no(label: String, got: Bool) {
+    if (got) {
+        panic("${label}: expected false");
+    }
+}
+
+fun found(p: Pattern, path: String): Params {
+    Params out = noParams();
+    if (!matches(p, path, out)) {
+        panic("'${p.source}' should match '${path}'");
+    }
+    return out;
+}
+
+fun testCompilesSegments() {
+    Pattern p = compile("/reservations/{id:int}/lines/{line}/{*rest}");
+    want("error", p.error, "");
+    want("count", str(p.segments.length), "5");
+    want("literal", str(p.segments[0].kind) + p.segments[0].text, "0reservations");
+    want("int", str(p.segments[1].kind) + p.segments[1].text, "2id");
+    want("param", str(p.segments[3].kind) + p.segments[3].text, "1line");
+    want("rest", str(p.segments[4].kind) + p.segments[4].text, "3rest");
+    want("root", str(compile("/").segments.length), "0");
+}
+
+fun testRefusesBadPatterns() {
+    no("no slash", compile("reservations").error == "");
+    no("open brace", compile("/a/{id").error == "");
+    no("empty name", compile("/a/{}").error == "");
+    no("unknown type", compile("/a/{id:float}").error == "");
+    no("rest not last", compile("/a/{*rest}/b").error == "");
+    no("same name twice", compile("/a/{id}/{id}").error == "");
+    no("brace inside a segment", compile("/a/x{id}").error == "");
+}
+
+fun testMatchesLiteralsAndParameters() {
+    Pattern p = compile("/reservations/{id}");
+    want("id", get(found(p, "/reservations/42"), "id") ?? "-", "42");
+    want("trailing slash", get(found(p, "/reservations/42/"), "id") ?? "-", "42");
+    want("decoded", get(found(p, "/reservations/caf%C3%A9%20noir"), "id") ?? "-", "café noir");
+    no("too short", matches(p, "/reservations", noParams()));
+    no("too long", matches(p, "/reservations/42/x", noParams()));
+    no("other literal", matches(p, "/batches/42", noParams()));
+    yes("root", matches(compile("/"), "/", noParams()));
+    yes("empty is root", matches(compile("/"), "", noParams()));
+    no("root is not a page", matches(compile("/"), "/login", noParams()));
+}
+
+fun testIntParametersOnlyTakeNumbers() {
+    Pattern p = compile("/reservations/{id:int}");
+    want("number", get(found(p, "/reservations/0042"), "id") ?? "-", "0042");
+    yes("negative", matches(p, "/reservations/-3", noParams()));
+    no("word", matches(p, "/reservations/benevole", noParams()));
+    no("mixed", matches(p, "/reservations/4x", noParams()));
+    yes("isInt", isInt("-17"));
+    no("isInt empty", isInt(""));
+    no("isInt minus alone", isInt("-"));
+    want("toInt", str(toInt("0042")), "42");
+    want("toInt negative", str(toInt("-17")), "-17");
+    want("toInt not a number", str(toInt("x1")), "0");
+}
+
+fun testRestTakesWhatIsLeft() {
+    Pattern p = compile("/docs/{*path}");
+    want("several", get(found(p, "/docs/guide/router/intro"), "path") ?? "-", "guide/router/intro");
+    want("none", get(found(p, "/docs"), "path") ?? "-", "");
+    want("decoded", get(found(p, "/docs/a%2Fb/c"), "path") ?? "-", "a/b/c");
+}
+
+fun testRankPrefersTheMostPreciseRoute() {
+    yes("literal beats parameter", rank(compile("/reservations/benevole")) > rank(compile("/reservations/{id}")));
+    yes("int beats text", rank(compile("/reservations/{id:int}")) > rank(compile("/reservations/{id}")));
+    yes("parameter beats rest", rank(compile("/reservations/{id}")) > rank(compile("/reservations/{*rest}")));
+    yes("longer literal path first", rank(compile("/a/b")) > rank(compile("/a")));
+}
+
+fun testFillsPatterns() {
+    want("one", fill("/reservations/{id:int}", params(["id"], ["42"])), "/reservations/42");
+    want("each by name", fill("/a/{x}/b/{y}", params(["y", "x"], ["2", "1"])), "/a/1/b/2");
+    want("encoded", fill("/u/{name}", params(["name"], ["a b/c"])), "/u/a%20b%2Fc");
+    want("rest keeps slashes", fill("/docs/{*path}", params(["path"], ["guide/a b"])), "/docs/guide/a%20b");
+    want("missing stays empty", fill("/u/{name}", noParams()), "/u/");
+}
+
+fun testReadsAddresses() {
+    want("path", splitAddress("/a/b?x=1#top").path, "/a/b");
+    want("query", splitAddress("/a/b?x=1#top").query, "x=1");
+    want("no query", splitAddress("/a").query, "");
+    want("normalize empty", normalize(""), "/");
+    want("normalize no slash", normalize("a/b/"), "/a/b");
+    want("normalize double", normalize("//a//b"), "/a/b");
+    Params q = parseQuery("tab=lines&name=caf%C3%A9+noir&flag&tab=again");
+    want("first", get(q, "tab") ?? "-", "lines");
+    want("plus is space", get(q, "name") ?? "-", "café noir");
+    want("flag", get(q, "flag") ?? "-", "");
+    want("absent", get(q, "nope") ?? "null", "null");
+}
+
+fun testPercentEncoding() {
+    want("plain", percentEncode("abc-._~09"), "abc-._~09");
+    want("space and slash", percentEncode("a b/c"), "a%20b%2Fc");
+    want("beyond ascii stays", percentEncode("é 🐸"), "é%20🐸");
+    want("reserved", percentEncode("?#%&=+"), "%3F%23%25%26%3D%2B");
+    want("utf-8 decoded", percentDecode("%C3%A9t%C3%A9"), "été");
+    want("4 bytes", percentDecode("%F0%9F%90%B8"), "🐸");
+    want("lower hex", percentDecode("%c3%a9"), "é");
+    want("not utf-8 kept", percentDecode("%C3x%FF"), "%C3x%FF");
+    want("cut sequence kept", percentDecode("%E2%82"), "%E2%82");
+    want("bad escape kept", percentDecode("100%"), "100%");
+    want("round trip", percentDecode(percentEncode("réservation n°4 / été")), "réservation n°4 / été");
+}
