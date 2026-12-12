@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { firstPage, hotReloadOf, isSource, syncInto, worthSaying } from "./lily-dev.mjs";
+import { bytecodeOf, firstPage, hotReloadOf, isLogicSource, isSource, syncInto, worthSaying } from "./lily-dev.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -52,6 +52,17 @@ test("a build is copied file by file, only what changed", () => {
     fs.writeFileSync(path.join(from, "src", "app.css"), "p{color:red}");
     assert.deepEqual(syncInto(from, to), ["src/app.css"], "the same bytes written again are no change");
     assert.equal(fs.readFileSync(path.join(to, "src", "app.css"), "utf8"), "p{color:red}");
+});
+
+test("a Froglet page's logic goes beside its library as bytecode, rebuilt by its sources' saves", () => {
+    const site = path.join(os.tmpdir(), "site");
+    assert.equal(bytecodeOf(site, path.join(site, "logic.flet")), path.join(site, ".lily", "froglet", "logic.fletbc"));
+    assert.equal(bytecodeOf(site, path.join(os.tmpdir(), "app", "shop.fletx")), path.join(site, ".lily", "froglet", "shop.fletbc"));
+    assert.equal(isLogicSource("logic.flet"), true);
+    assert.equal(isLogicSource(path.join("styles", "shop.moss")), true);
+    assert.equal(isLogicSource(path.join(".lily", "froglet", "logic.flet")), false);
+    assert.equal(isLogicSource("index.html"), false, "the page's markup FrogLight watches itself");
+    assert.equal(isLogicSource(path.join(".lily", "froglet", "logic.fletbc")), false);
 });
 
 test("only what an agent should see is said", () => {

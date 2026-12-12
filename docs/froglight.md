@@ -298,6 +298,7 @@ is no change (a build that writes every file brings up only what it changed).
 | The HTML of a page without scripts | **reopen**: the same, its file read again | The scroll, the focus, running transitions, what was typed in fields the page still has |
 | The HTML or the scripts of a page with JavaScript | **reload**: a fresh page and a fresh JS world in the same window | The scroll, and the text of its fields (by `id`, else by rank) |
 | The markup or the logic of a page whose logic is Froglet | **restyle** only; the line names the files and says FrogLight must be started again | Everything; the change itself is not shown |
+| The markup or the logic's bytecode (`.lily/froglet/<name>.fletbc`) of a Froglet page run on FletVm (`--fletvm`) | **reload**: a fresh page and a fresh world, which opens the bytecode as it is now | The scroll, and the text of its fields |
 
 Each change, once drawn, prints one line on stdout:
 
@@ -309,12 +310,26 @@ HOTRELOAD {"event":"reloaded","kind":"restyle","ms":41.3,"files":["css/site.css"
 again; the page as it was stays. `--watch-capture` captures the window after each change (the same file each time),
 for an agent that edits the site and looks at the result. With `--inspect-port`, the same report goes to the
 agents on the inspector's endpoint as a `hotreload` event, and the MCP bridge's `inspect_hot_reload` waits for it
-(inspector.md, "Plugins and agents"). Reloading a Froglet page's logic waits for it to run on
-the VM (a native `logic.dll` is loaded once).
+(inspector.md, "Plugins and agents").
+
+A Froglet page's native `logic.dll` is loaded once. In development, `--fletvm <runner>` (else `FROGLIGHT_FLETVM`) runs
+its logic from its bytecode instead: `<site>/.lily/froglet/<name>.fletbc`, which `frog build --bytecode` writes (with
+the page, in a project with a site folder), run by FletVm, the Froglet machine written in Froglet, whose page runner is
+built once as a library (`frog build --lib Tools/FletVm/PageLogic.flet --name fletvm_page` in Froglet's repository; on
+Windows with MinGW's gcc, `--cc`, 6 MB, about 3 minutes). The runner speaks the page logic's contract
+(froglet-page-logic.md, ABI 1) and opens the bytecode; the bytecode is found and refused as the library is (`locate`),
+and runs with the same grant (`froglet-native`). The watcher sees that one file of the hidden `.lily` folder; a new
+build of it reloads the page, without compiling native code (the logic's sources saved, `.flet`, change nothing until
+their build lands). Measured on the counter page (2026-12-12): `frog build --bytecode` 0.5 to 0.7 s, the reload 31 to
+34 ms, the runtime made in 1 to 2 ms. `lily dev --site <folder> --logic logic.flet --fletvm <runner>` runs that loop.
+Without a `.fletbc`, the native library runs, as without `--fletvm`. A page's std.dom logic (ABI 2) does not run on
+FletVm yet.
 
 `node scripts/lily-dev.mjs` (`lily dev`) is the loop in one command: `--site <folder>` opens a site, `--project
 <folder>` builds a Froglet project (`frog build --target web`, into `<project>/.lily/dev-site` or `--out`) at the start
-and after each change of its sources, FrogLight watching what the build wrote. Its MOSS classes are stable
+and after each change of its sources, FrogLight watching what the build wrote; `--site <folder> --logic <file.flet>
+--fletvm <runner>` (else `FLETVM_PAGE`) builds a native Froglet page's logic as bytecode into the site after each save
+of a `.flet`, `.fletx` or `.moss` file of its folder, FrogLight running it on FletVm. Its MOSS classes are stable
 (`FROGLET_MOSS_CLASSES=stable`, moss.md "Classes"): a value edited in a `.moss` file restyles the page, its state
 kept. It starts FrogLight with `--watch`, a capture and the inspector's endpoint, and says what happens as one JSON
 object per line: `ready` (the site, the
