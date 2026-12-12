@@ -315,9 +315,10 @@ agents on the inspector's endpoint as a `hotreload` event, and the MCP bridge's 
 A Froglet page's native `logic.dll` is loaded once. In development, `--fletvm <runner>` (else `FROGLIGHT_FLETVM`) runs
 its logic from its bytecode instead: `<site>/.lily/froglet/<name>.fletbc`, which `frog build --bytecode` writes (with
 the page, in a project with a site folder), run by FletVm, the Froglet machine written in Froglet, whose page runner is
-built once as a library (`frog build --lib Tools/FletVm/PageLogic.flet --name fletvm_page` in Froglet's repository; on
-Windows with MinGW's gcc, `--cc`, 6 MB, about 3 minutes). The runner speaks the page logic's contract
-(froglet-page-logic.md, ABI 1) and opens the bytecode; the bytecode is found and refused as the library is (`locate`),
+built once as a library (`frog build --lib Tools/FletVm/PageLogic.flet --name fletvm_page` in Froglet's repository,
+Froglet main a1e5b5b8 or later on Windows: LLVM's clang for MSVC, no `--cc`; 6 MB, 1 to 2 minutes). The runner speaks
+the page logic's contract (froglet-page-logic.md, ABI 1) and opens the bytecode; the bytecode is found and refused as
+the library is (`locate`),
 and runs with the same grant (`froglet-native`). The watcher sees that one file of the hidden `.lily` folder; a new
 build of it reloads the page, without compiling native code (the logic's sources saved, `.flet`, change nothing until
 their build lands). Measured on the counter page (2026-12-12): `frog build --bytecode` 0.5 to 0.7 s, the reload 31 to

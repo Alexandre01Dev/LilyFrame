@@ -1585,6 +1585,11 @@ fn froglight_main() {
             std::process::exit(64);
         }
     };
+    // Frames handed to another process (`--frames-out`): the page's canvas transparent where it paints none, as a CEF
+    // windowless browser's, which the app composites (OBS's browser source over its scene).
+    if args.frames_out.is_some() {
+        lilyframe_host::live::set_window_canvas(0);
+    }
     if let Some(plan) = args.batch.clone() {
         if let Err(e) = batch::run(args, &plan) {
             eprintln!("froglight: {e}");
@@ -4505,8 +4510,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             },
             None => (None, 0xFFFF_FFFF),
         };
+        // (Frames handed to another process, `--frames-out`: on a transparent background, as a CEF windowless browser
+        // paints a page without one, which the app composites: OBS's browser source over its scene.)
         #[cfg(not(target_os = "macos"))]
-        let (out_fbo, clear): (Option<u32>, u32) = (None, 0xFFFF_FFFF);
+        let (out_fbo, clear): (Option<u32>, u32) = (None, if args.frames_out.is_some() { 0 } else { 0xFFFF_FFFF });
         unsafe {
             match out_fbo.or(target) {
                 Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),

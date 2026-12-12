@@ -5,16 +5,21 @@
 //! The section (little endian), as unbound-cef's frames.rs reads it:
 //! - 0 `magic` "UBF1", 4 `capacity` (bytes of one slot), 8 `published` (frames written, counted), 12 `slot` (0 or 1,
 //!   the last frame written whole);
-//! - 16 and 32: each slot's header, `width`, `height`, `frame` (the count it was written as), `opaque` (1: its alpha
-//!   is not the page's);
+//! - 16 and 32: each slot's header, `width`, `height`, `frame` (the count it was written as), `kind` (0: its pixels,
+//!   with the page's alpha; 1: its pixels, opaque; 2: no pixels, the frame is in the shared texture
+//!   `<name>-gpu-<width>x<height>`);
+//! - 48 `host` (the host's flags, set before FrogLight starts): bit 0, it takes frames of kind 2;
 //! - 64: slot 0's pixels, then slot 1's at 64 + capacity: BGRA, premultiplied, the top row first, `width * 4` a row.
 //!
 //! The next frame goes into the other slot, so the host reads one while the next is written; it checks the slot's
 //! `frame` again after its copy, and reads again when it changed.
 //!
-//! Its pixels come from the engine's `engine_read_framebuffer` (RGBA with the page's alpha, the bottom row first, as
-//! glReadPixels), or, from an engine without it, from `engine_debug_capture_framebuffer` through a file (24 bits:
-//! opaque, and slower).
+//! A frame goes, first choice, through the GPU: the engine's `engine_share_framebuffer` copies it into a texture the
+//! host opens by its name (Direct3D 11: an NT handle with a keyed mutex, 0 for FrogLight to write, 1 for the host to
+//! read), when the host takes them and the engine's backend can. Nothing comes back to the CPU, and a frame the host
+//! has not taken yet is not waited for: the next one is skipped. Else its pixels come from the engine's
+//! `engine_read_framebuffer` (RGBA with the page's alpha, the bottom row first, as glReadPixels), or, from an engine
+//! without it, from `engine_debug_capture_framebuffer` through a file (24 bits: opaque, and slower).
 
 use crate::engine::{c, Engine};
 use std::ffi::c_void;
@@ -23,6 +28,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub const MAGIC: u32 = u32::from_le_bytes(*b"UBF1");
 pub const HEADER: usize = 64;
 const SLOT_HEADER: [usize; 2] = [16, 32];
+/// The host's flags.
+const HOST: usize = 48;
+/// The host takes frames of kind 2 (in the shared texture).
+pub const HOST_TAKES_TEXTURES: u32 = 1;
+/// A slot's kinds.
+pub const KIND_PIXELS: u32 = 0;
+pub const KIND_OPAQUE_PIXELS: u32 = 1;
+pub const KIND_TEXTURE: u32 = 2;
+
+/// The shared texture a frame of `width` x `height` goes through, for the section `name`.
+pub fn texture_name(name: &str, width: i32, height: i32) -> String {
+    format!("{name}-gpu-{width}x{height}")
+}
 
 #[allow(non_snake_case)]
 mod win {
@@ -45,6 +63,9 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 pub struct FramesOut {
+    name: String,
+    /// The frames go through the GPU (`engine_share_framebuffer`): the host takes them, and the engine could so far.
+    through_gpu: bool,
     mapping: *mut c_void,
     event: *mut c_void,
     view: *mut u8,
@@ -86,7 +107,21 @@ impl FramesOut {
             }
             let through = std::env::temp_dir().join(format!("froglight-frames-out-{}.bmp", std::process::id()));
             let pace = rate.filter(|r| *r > 0.0).map(|r| std::time::Duration::from_secs_f64(1.0 / r));
-            Ok(FramesOut { mapping, event, view, capacity, published: 0, rgba: Vec::new(), through, said_too_big: false, pace, due: std::time::Instant::now() })
+            let through_gpu = (view.add(HOST) as *const u32).read_volatile() & HOST_TAKES_TEXTURES != 0;
+            Ok(FramesOut {
+                name: name.to_string(),
+                through_gpu,
+                mapping,
+                event,
+                view,
+                capacity,
+                published: 0,
+                rgba: Vec::new(),
+                through,
+                said_too_big: false,
+                pace,
+                due: std::time::Instant::now(),
+            })
         }
     }
 
@@ -106,6 +141,23 @@ impl FramesOut {
                 std::thread::sleep(self.due - now);
             }
             self.due = self.due.max(now) + pace;
+        }
+        if self.through_gpu {
+            match e.optional.engine_share_framebuffer {
+                Some(share) => match unsafe { share(c(&texture_name(&self.name, width, height)).as_ptr(), width, height) } {
+                    0 => {
+                        self.publish_slot(width, height, KIND_TEXTURE);
+                        return;
+                    }
+                    // The host has not taken the last frame: this one is dropped, not waited for.
+                    1 => return,
+                    _ => {
+                        eprintln!("froglight: --frames-out: the engine's backend shares no texture: its frames are read back");
+                        self.through_gpu = false;
+                    }
+                },
+                None => self.through_gpu = false,
+            }
         }
         let (w, h) = (width as usize, height as usize);
         if w * h * 4 > self.capacity {
@@ -130,8 +182,7 @@ impl FramesOut {
                 true
             }
         };
-        let current = self.word(12).load(Ordering::Acquire) as usize;
-        let slot = if self.published == 0 { 0 } else { 1 - current.min(1) };
+        let slot = self.next_slot();
         // SAFETY: the slot's pixels lie within the section: HEADER + 2 * capacity bytes, checked above for w * h * 4.
         let out = unsafe { std::slice::from_raw_parts_mut(self.view.add(HEADER + slot * self.capacity), w * h * 4) };
         if opaque {
@@ -150,11 +201,28 @@ impl FramesOut {
                 }
             }
         }
+        self.write_slot(slot, width, height, if opaque { KIND_OPAQUE_PIXELS } else { KIND_PIXELS });
+    }
+
+    /// The slot after the last one written.
+    fn next_slot(&self) -> usize {
+        let current = self.word(12).load(Ordering::Acquire) as usize;
+        if self.published == 0 { 0 } else { 1 - current.min(1) }
+    }
+
+    /// A frame without pixels (kind 2) published in the next slot.
+    fn publish_slot(&mut self, width: i32, height: i32, kind: u32) {
+        let slot = self.next_slot();
+        self.write_slot(slot, width, height, kind);
+    }
+
+    /// `slot`'s header written, the slot published and the host told.
+    fn write_slot(&mut self, slot: usize, width: i32, height: i32, kind: u32) {
         self.published += 1;
         let at = SLOT_HEADER[slot];
         self.word(at).store(width as u32, Ordering::Relaxed);
         self.word(at + 4).store(height as u32, Ordering::Relaxed);
-        self.word(at + 12).store(opaque as u32, Ordering::Relaxed);
+        self.word(at + 12).store(kind, Ordering::Relaxed);
         self.word(at + 8).store(self.published, Ordering::Release);
         self.word(12).store(slot as u32, Ordering::Release);
         self.word(8).store(self.published, Ordering::Release);
@@ -215,5 +283,11 @@ mod tests {
         assert!(bgra_of_bmp24(&bmp, 2, 2, &mut out));
         assert_eq!(out, [0, 255, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255, 0, 0, 255, 255]);
         assert!(!bgra_of_bmp24(&bmp[..60], 2, 2, &mut out));
+    }
+
+    #[test]
+    fn a_frames_texture_is_named_after_its_section_and_size() {
+        // unbound-cef's frames.rs opens it under this name: a new size, a new texture.
+        assert_eq!(texture_name("Local\\unbound-cef-12-1", 800, 600), "Local\\unbound-cef-12-1-gpu-800x600");
     }
 }
