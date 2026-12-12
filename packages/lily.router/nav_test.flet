@@ -1,5 +1,5 @@
 import lily.router.paths.{get};
-import lily.router.nav.{Match, Decision, Outcome, Table, table, addPattern, addGuard, find, resolve, describe};
+import lily.router.{Match, Decision, Outcome, Table, table, addPattern, addGuard, find, resolve, describe};
 
 fun want(label: String, got: String, expected: String) {
     if (got != expected) {
