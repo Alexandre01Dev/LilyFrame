@@ -36,6 +36,9 @@ fn a_z_index_written_with_a_math_function_is_its_integer() {
         // The literal, as before.
         ("-1", Some(-1)),
         ("+7", Some(7)),
+        // Past an int's range: clamped to it.
+        ("99999999999", Some(i32::MAX)),
+        ("-99999999999", Some(i32::MIN)),
         ("auto", None),
         // A length or a percentage is no integer: the declaration is not z-index's, which stays auto.
         ("calc(1px)", None),

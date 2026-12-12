@@ -1583,7 +1583,9 @@ fn stacking_reason(property: &str, value: &str) -> Option<u16> {
 fn z_index(value: &str) -> Option<i32> {
     let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
     if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-        return value.parse::<i32>().ok();
+        // Past an int's range: clamped to it, as Blink holds it (an overlay's `z-index: 99999999999` is the topmost, not
+        // auto).
+        return Some(value.parse::<i32>().unwrap_or(if value.starts_with('-') { i32::MIN } else { i32::MAX }));
     }
     if !["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
         return None;
