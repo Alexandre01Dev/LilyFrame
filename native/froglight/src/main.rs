@@ -731,7 +731,19 @@ impl UnboundArgs {
                 let froglight = std::env::current_exe().ok();
                 let bridge = std::env::var_os("FROG_JSBRIDGE").filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(|| {
                     let dir = froglight.as_ref()?.parent()?.to_path_buf();
-                    ["lilyframe_jsbridge.dll", "liblilyframe_jsbridge.dylib", "liblilyframe_jsbridge.so"].iter().map(|n| dir.join(n)).find(|p| p.exists())
+                    // (The V8 build first, `lilyframe_jsbridge_v8`, when it sits beside: an app's pages may need
+                    // WebAssembly or a regular expression QuickJS lacks; the QuickJS build after it.)
+                    [
+                        "lilyframe_jsbridge_v8.dll",
+                        "liblilyframe_jsbridge_v8.dylib",
+                        "liblilyframe_jsbridge_v8.so",
+                        "lilyframe_jsbridge.dll",
+                        "liblilyframe_jsbridge.dylib",
+                        "liblilyframe_jsbridge.so",
+                    ]
+                    .iter()
+                    .map(|n| dir.join(n))
+                    .find(|p| p.exists())
                 });
                 Some(access.with_binaries(froglight, engine::find(), bridge))
             }

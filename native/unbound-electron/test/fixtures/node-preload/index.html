@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>node preload</title>
+<p>node preload</p>
+<script>
+(async () => {
+  const seen = {};
+  const api = window.nodeApi;
+  try {
+    seen.kind = typeof api;
+    seen.data = api.data;
+    seen.readData = api.readData();
+    seen.readDataAsync = await api.readDataAsync();
+    seen.sha = api.sha('abc');
+    seen.sum = api.sum(2, 3);
+    const bytes = api.bytes();
+    seen.bytes = [Object.prototype.toString.call(bytes), Array.from(bytes)];
+    seen.info = api.info();
+    seen.deep = api.nested.deep.fn();
+    seen.inList = api.nested.list[1]();
+    try { api.throws(); seen.throws = 'did not throw'; } catch (e) { seen.throws = e.name + ': ' + e.message; }
+    try { await api.rejects(); seen.rejects = 'did not reject'; } catch (e) { seen.rejects = e.message; }
+    seen.later = await new Promise((resolve) => api.later((a, b) => resolve([a, b])));
+    seen.ping = await new Promise((resolve) => api.onPing(resolve));
+    seen.echo = await api.invokeEcho('hi');
+    seen.sync = api.syncQuestion(21);
+    seen.loaded = api.loaded();
+    seen.pageHasRequire = typeof require;
+  } catch (e) {
+    seen.error = String(e && e.stack || e);
+  }
+  api.report(seen);
+})();
+</script>

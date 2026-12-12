@@ -988,6 +988,35 @@ before its scripts. FrogLight runs it through `lilyframe-host`'s `Scripts::start
    function Electron wraps a sandboxed preload in (`require`, `process`, `module`, `exports`, `__filename`,
    `__dirname`, `global`…). A preload that is missing or does not parse is reported, and the others still run.
 
+### Preloads that are not sandboxed
+
+A preload of a window with `sandbox: false` (or `nodeIntegration: true` without `sandbox: true`), with
+`contextIsolation` on, has all of Node in Electron. It does not run in the page: `lib/node-preload.cjs` runs it in
+the main process, in a scope of its own for each page the window loads (a navigation starts FrogLight again, and the
+preload again).
+- `require` gives Node's modules (`fs`, `original-fs`, `child_process`, `https`, `zlib`…) and the app's files, but
+  `electron` is the renderer's (`ipcRenderer`, `contextBridge`, `webFrame`, `webUtils`, `crashReporter`,
+  `nativeImage`) and `process` is the main process's seen as a renderer's (`type` `renderer`, `sandboxed` false, its
+  own events: `loaded` once the preloads ran).
+- `window`, `self`, `global` and `globalThis` are a global of the preload's own whose missing names are the main
+  process's. `document`, `location` and `navigator` are small stand-ins: no DOM. `window`'s `load` and `document`'s
+  `DOMContentLoaded` come with the page's `did-finish-load`.
+- `ipcRenderer` reaches `webContents.ipc` and `ipcMain` in the same process, values cloned by the codec;
+  `webContents.send` reaches its listeners.
+- `contextBridge.exposeInMainWorld` sends its value to the page (`lib/renderer/bridge.cjs`): plain values copied
+  (getters read when sent), functions and promises proxied. What is exposed while the preload runs is defined before
+  the page's scripts; what is exposed later, when it arrives. The page's call of an exposed function is synchronous (a
+  `bridge-call` `REQUEST`, as `sendSync`) and returns its value or throws its error. A function the page passes (a
+  callback) is called with a message and returns `undefined` to the preload.
+
+Not as in Electron: the preload shares the main process's Node (module cache, `process.env`, uncaught errors and
+unhandled rejections, which are the main process's), modules it requires get the main process's `electron`,
+`ipcRenderer.sendSync` answers only what a listener sets before it returns, MessagePorts sent to it by
+`webContents.postMessage` do not arrive, and native addons it loads must be built for this Node, not Electron's.
+Without `contextIsolation` the preload runs in the page, sandboxed, as before.
+
+### IPC on the main side
+
 On the main side (`lib/electron/ipc.cjs`), a message goes first to the WebContents's own `ipc`, then to `ipcMain`,
 as in Electron.
 - `handle` answers `invoke`.
