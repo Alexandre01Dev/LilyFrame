@@ -926,12 +926,10 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
 }
 
 /// The `Origin` a WebSocket's handshake carries: the page's origin as the bridge's script gives it, kept only when it is
-/// one (`null`, or an http(s) URL's origin, nothing past it); anything else sends none.
+/// an http(s) URL's origin (nothing past it). A page of no such origin (a file, `null`) sends none, as the audit's
+/// P13 asks of a page on the disk; anything else sends none.
 fn page_origin(given: Option<&str>) -> Option<String> {
     let given = given?;
-    if given == "null" {
-        return Some(given.to_string());
-    }
     let url = Url::parse(given).ok()?;
     ((url.scheme == "http" || url.scheme == "https") && url.origin() == given).then(|| given.to_string())
 }

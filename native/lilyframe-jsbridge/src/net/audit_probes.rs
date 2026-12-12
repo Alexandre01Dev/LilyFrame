@@ -1054,7 +1054,8 @@ fn probe_p13_what_goes_on_the_wire() {
     for head in heads.iter() {
         let text = String::from_utf8_lossy(head).to_ascii_lowercase();
         eprintln!("P13 wire:\n{}", text.replace("\r\n", " | "));
-        // No Origin, Referer, Cookie, nor credentials of WinHTTP's own, on a request nor on a handshake.
+        // No Origin (a page on the disk has none to send; an http(s) page's goes with its WebSockets, tests.rs),
+        // Referer, Cookie, nor credentials of WinHTTP's own, on a request nor on a handshake.
         for name in ["\r\norigin:", "\r\nreferer:", "\r\ncookie:", "\r\nauthorization:"] {
             assert!(!text.contains(name), "{name} in {text}");
         }
