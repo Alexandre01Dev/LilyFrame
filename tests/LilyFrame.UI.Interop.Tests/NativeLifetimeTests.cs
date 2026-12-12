@@ -117,7 +117,8 @@ public sealed class NativeLifetimeTests
         for (int attempt = 0; attempt < 3; attempt++)
         {
             NotSupportedException error = Assert.Throws<NotSupportedException>(() => new RustUiDocument(path));
-            Assert.Contains("document ABI 3", error.Message, StringComparison.Ordinal);
+            Assert.Contains($"document ABI {RustUiDocument.EXPECTED_DOCUMENT_ABI_VERSION},", error.Message,
+                StringComparison.Ordinal);
             Assert.Contains("reported 98", error.Message, StringComparison.Ordinal);
             Assert.False(IsLoaded(path));
         }
