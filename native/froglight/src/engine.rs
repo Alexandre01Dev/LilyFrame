@@ -200,6 +200,10 @@ pub struct Optional {
     /// The bound framebuffer read into memory (RGBA, the bottom row first, as glReadPixels; 0 when read): frames handed
     /// to another process (frames_out.rs) without a file.
     pub engine_read_framebuffer: Option<unsafe extern "C" fn(*mut u8, i32, i32) -> i32>,
+    /// The bound framebuffer copied on the GPU into a texture shared under a name (FrogEngine-CPP
+    /// engine_frame_share.cpp, Direct3D 11: a named NT handle with a keyed mutex): 0 copied, 1 skipped (the reader
+    /// still holds the last copy), -1 where the backend cannot share.
+    pub engine_share_framebuffer: Option<unsafe extern "C" fn(*const c_char, i32, i32) -> i32>,
 }
 
 /// frog_cursor_from_rgba(rgba, width, height, hot x, hot y): the pixels top row first (copied), the hotspot from the top left.
@@ -328,6 +332,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, CursorFromRgbaFn>(p)),
                         engine_read_framebuffer: find(b"engine_read_framebuffer\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut u8, i32, i32) -> i32>(p)),
+                        engine_share_framebuffer: find(b"engine_share_framebuffer\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char, i32, i32) -> i32>(p)),
                     };
                     // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
                     // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).

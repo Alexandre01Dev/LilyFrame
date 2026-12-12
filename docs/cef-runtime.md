@@ -96,9 +96,16 @@ Everything else goes through the structures of function pointers these return an
        `on_paint` gets the pixels. `was_resized` sizes FrogLight's window to the new view.
      - OBS's "local file" pages come as `http://absolute/<path>`: they load as `file://` ones. `cef_uriencode` and
        `cef_uridecode` answer as Chromium's.
-     - FrogLight reads its frame back with the engine's `engine_read_framebuffer` when the engine has it, else through
-       `engine_debug_capture_framebuffer`'s BMP, which has no alpha: the page's transparent background comes out
-       opaque until the engine exports the first.
+     - A frame takes the GPU when it can: with `shared_texture_enabled` this library says so in the section (flag at
+       48), and FrogLight's engine copies its back buffer into a texture of its own, shared under the name
+       `<section>-gpu-<W>x<H>` with a keyed mutex (`engine_share_framebuffer`, FrogEngine-CPP engine_frame_share.cpp,
+       Direct3D 11). The slot then holds no pixels (kind 2); this library opens that texture by its name, takes it
+       with key 1, copies it into the ring's next texture on the GPU and gives it back with key 0. FrogLight never
+       waits: a frame whose texture this library has not given back yet is skipped.
+     - Otherwise FrogLight reads the frame back with the engine's `engine_read_framebuffer` (RGBA with the page's
+       alpha), or, from an older engine, through `engine_debug_capture_framebuffer`'s BMP (no alpha: opaque).
+     - The page is drawn on a transparent background, as a CEF windowless browser draws one without a background of
+       its own (the app's `background_color` is not read yet).
    - Still pending: input to windowless browsers (`send_mouse_*`, `send_key_event`),
      `cef_request_context_create_context`.
 4. The pages' sources: scheme handler factories, files, then the web (as unbound-webview2's `net.rs`); the parsers
@@ -113,14 +120,20 @@ installed OBS is untouched), its `libcef.dll` swapped for this one, and a scene 
 Slice 3b, with the browser source showing a local file (`test-page/source.html`: a dot moved by a CSS animation):
 
 - OBS's preview shows the page, moving, painted through `on_accelerated_paint` at 30 frames a second (the log counts
-  them every 5 s), on an opaque background (the BMP read back). OBS exits with 0 and writes no crash report.
+  them every 5 s). OBS exits with 0 and writes no crash report.
 - Windows's per-process "Dedicated GPU memory" of OBS grows by a texture at each paint (2.5 GB in 35 s): OBS opens a
   texture made in its own process each time. The process's "Local Usage" (47 MB) and "Total Committed" (78 MB) and
   the adapter's memory stay flat: the counter's accounting, not memory (`src/d3d.rs`).
-- Against OBS's own CEF, same scene, 3 runs each (memory 15 s after the start, CPU and GPU over the next 30 s): 5
-  processes instead of 7, working set 240 MB instead of 452, private bytes 270 MB instead of 321, GPU local memory
-  79 MB instead of 64, CPU 30 % of a core instead of 18 %, GPU 3 % instead of 2 %. The CPU is FrogLight's frame read
-  back through a BMP file 30 times a second: `engine_read_framebuffer` is the next step.
+- Against OBS's own CEF, same scene, 3 runs each (memory 15 s after the start, CPU and GPU over the next 30 s), with
+  FrogLight's frames read back through a BMP file: 5 processes instead of 7, working set 240 MB instead of 452, private
+  bytes 270 MB instead of 321, GPU local memory 79 MB instead of 64, CPU 30 % of a core instead of 18 %, GPU 3 %
+  instead of 2 %.
+- With the frames on the GPU (FrogEngine-CPP bb51c7c's `engine_share_framebuffer`, `scripts\obs-perf.ps1 -Engine`),
+  same measure: 3 processes instead of 7 (OBS and two FrogLights, no console host left), working set 203 MB instead of
+  452, private bytes 247 MB instead of 321, CPU 14 % of a core instead of 18 % (12 to 17 % over the runs), GPU 2 %
+  against 1.6 %, GPU local memory 80 MB instead of 65 (committed 106 against 98), started in 2.6 s instead of 4.1 to
+  10.9 s, 30 frames a second, all through FrogLight's texture. The page's background is transparent: the scene shows
+  under it. (The first run counted three processes that were not OBS's in its memory; the figures are the other two.)
 
 Slice 3a, with a custom browser dock (`file:///H:/lf-build/obs-unbound/test-page/index.html`) added:
 

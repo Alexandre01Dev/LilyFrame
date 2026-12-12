@@ -7,9 +7,9 @@
 //!   window the app gave (`parent_window`, `bounds`) as a child, as unbound-webview2 does. The load handler hears
 //!   `on_loading_state_change`, `on_load_start`, and `on_load_end` once FrogLight's window is there.
 //! - **A page of the web**: refused with `ERR_NOT_IMPLEMENTED` through `on_load_error`, until slice 4 brings the web.
-//! - **Windowless** (`windowless_rendering_enabled`, OBS's browser source): FrogLight cannot hand its frames to another
-//!   process on Windows yet (slice 3b, a shared D3D texture for `on_accelerated_paint`), so the load is refused the same
-//!   way. The browser exists, the app's calls on it answer.
+//! - **Windowless** (`windowless_rendering_enabled`, OBS's browser source, slice 3b): FrogLight's hidden window hands
+//!   its frames through a shared section (src/frames.rs), each in a shared D3D texture of FrogLight's when the app takes
+//!   textures, painted with `on_accelerated_paint` (else `on_paint`'s pixels); the page's background is transparent.
 //!
 //! Closing (`close_browser`, `try_close_browser`, `cef_shutdown`): `do_close`, FrogLight ended, `on_before_close`, and
 //! the browser lets go of what it held (the client, its structures).
@@ -168,6 +168,8 @@ struct Textures {
     /// Each browser's ring of textures, and the next one to write: OBS holds the last one painted open, and draws it,
     /// until the next paint, so a frame is written into another one, as Chromium's pool of textures does.
     textures: std::collections::HashMap<i32, (Vec<crate::d3d::SharedTexture>, usize)>,
+    /// Each browser's FrogLight texture (frames of kind 2), opened by its name: a new size, a new one.
+    named: std::collections::HashMap<i32, crate::d3d::NamedTexture>,
 }
 /// The textures a windowless browser paints into in turn.
 #[cfg(windows)]
@@ -359,15 +361,24 @@ impl Inner {
         }
         // Windowless: its frames come through a shared section, read by a thread of the browser's.
         let section = if self.windowless {
-            let section = Arc::new(crate::frames::Section::new(self.id)?);
+            let section = Arc::new(crate::frames::Section::new(self.id, self.shared_texture)?);
             command.arg("--frames-out").arg(&section.name).arg("--frames-rate").arg(self.frame_rate.to_string());
             *self.frames.lock().unwrap() = Some(section.clone());
             Some(section)
         } else {
             None
         };
-        // FrogLight is a console program: no console window for it (CREATE_NO_WINDOW).
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        // FrogLight is a console program: no console at all for it (DETACHED_PROCESS; CREATE_NO_WINDOW still started a
+        // conhost.exe for each FrogLight), its output dropped as a GUI app's.
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0000_0008);
+        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        // UNBOUND_CEF_FROGLIGHT_LOG: FrogLight's output appended to that file instead.
+        let log = std::env::var_os("UNBOUND_CEF_FROGLIGHT_LOG").filter(|l| !l.is_empty());
+        if let Some(file) = log.and_then(|l| std::fs::OpenOptions::new().create(true).append(true).open(l).ok()) {
+            if let Ok(again) = file.try_clone() {
+                command.stdout(file).stderr(again);
+            }
+        }
         let child = command.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
         unsafe { crate::win32::AssignProcessToJobObject(*JOB, child.as_raw_handle() as isize) };
         let pid = child.id();
@@ -530,7 +541,27 @@ impl Inner {
                     let (ring, next) = t.textures.get_mut(&self.id)?;
                     let texture = &ring[*next];
                     *next = (*next + 1) % ring.len();
-                    device.upload(texture, &frame.pixels);
+                    match &frame.texture {
+                        // FrogLight's own texture: copied on the GPU.
+                        Some(name) => {
+                            if t.named.get(&self.id).is_none_or(|n| &n.name != name) {
+                                match device.open_named(name) {
+                                    Ok(n) => {
+                                        t.named.insert(self.id, n);
+                                    }
+                                    Err(why) => {
+                                        trace(&format!("browser {}: {why}", self.id));
+                                        return None;
+                                    }
+                                }
+                            }
+                            if !device.copy_named(t.named.get(&self.id)?, texture) {
+                                trace(&format!("browser {}: frame {} not taken from {name}", self.id, frame.number));
+                                return None;
+                            }
+                        }
+                        None => device.upload(texture, &frame.pixels),
+                    }
                     Some(texture.handle)
                 });
                 let Some(handle) = handle else { return };
@@ -562,7 +593,12 @@ impl Inner {
         let since = *p.since.get_or_insert_with(Instant::now);
         if since.elapsed() >= Duration::from_secs(5) {
             let secs = since.elapsed().as_secs_f64();
-            trace(&format!("browser {}: {} frames painted in {secs:.1} s ({:.1} a second, {}x{}, {})", self.id, p.count, p.count as f64 / secs, frame.width, frame.height, if self.shared_texture { "shared texture" } else { "pixels" }));
+            let how = match (self.shared_texture, frame.texture.is_some()) {
+                (true, true) => "shared texture, from FrogLight's on the GPU",
+                (true, false) => "shared texture, from pixels",
+                (false, _) => "pixels",
+            };
+            trace(&format!("browser {}: {} frames painted in {secs:.1} s ({:.1} a second, {}x{}, {how})", self.id, p.count, p.count as f64 / secs, frame.width, frame.height));
             *p = Painted { count: 0, since: Some(Instant::now()) };
         }
     }
@@ -593,7 +629,11 @@ impl Inner {
         trace(&format!("browser {}: closed", self.id));
         #[cfg(windows)]
         {
-            let _ = TEXTURES.try_with(|t| t.borrow_mut().textures.remove(&self.id));
+            let _ = TEXTURES.try_with(|t| {
+                let mut t = t.borrow_mut();
+                t.textures.remove(&self.id);
+                t.named.remove(&self.id);
+            });
             self.frames.lock().unwrap().take();
             self.unpainted.lock().unwrap().take();
         }

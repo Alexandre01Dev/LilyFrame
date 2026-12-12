@@ -5,6 +5,7 @@
 //! - Slice 2: the process — sub-processes, initialize and shutdown, the message loop, tasks on CEF's threads, the
 //!   command line and the log.
 //! - Slice 3a: a browser, its host and its frame; a local page in a FrogLight window set in the app's.
+//! - Slice 3b: windowless browsers' frames (OBS's browser source), on the GPU when FrogLight's engine shares them.
 
 #![allow(clippy::missing_safety_doc)]
 

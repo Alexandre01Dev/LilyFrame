@@ -931,6 +931,16 @@ fn holds_more_than_attributes(e: &Element) -> bool {
 }
 
 
+/// The colour under a window's page that paints no canvas of its own (RRGGBBAA): white, as Chromium's, unless the host
+/// says otherwise (`set_window_canvas`: FrogLight's `--frames-out`, transparent, as a CEF windowless browser paints a
+/// page without a background). An iframe's stays transparent.
+static WINDOW_CANVAS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xFFFF_FFFF);
+
+/// The colour under the window's pages from now on (`WINDOW_CANVAS`).
+pub fn set_window_canvas(rgba: u32) {
+    WINDOW_CANVAS.store(rgba, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A file's address: `file:///` and its path in forward slashes, `file:///C:/site/page.html` on Windows and
 /// `file:///Users/me/site/page.html` on macOS and Linux (a path there starts with its slash: `file:///` and it made
 /// `file:////Users/...`, whose addresses the host's site files did not match, so a site's bytecode was never used).
@@ -1287,7 +1297,7 @@ impl LiveSite {
     fn bundle(&self, mut page: CompiledPage, dom: &Dom) -> Result<Bundle, String> {
         let (canvas, no_scrolling) = match self.frame {
             Some(no_scrolling) => (0, no_scrolling),
-            None => (0xFFFFFFFF, false),
+            None => (WINDOW_CANVAS.load(std::sync::atomic::Ordering::Relaxed), false),
         };
         let overscroll = page.viewport.as_ref().map(|v| v.overscroll_y).unwrap_or_default();
         let window_border = page.viewport.as_ref().map(|v| v.window_border).unwrap_or_default();
