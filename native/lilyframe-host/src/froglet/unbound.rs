@@ -303,7 +303,28 @@ pub fn reach(target: &Path, at: &Path) -> std::io::Result<()> {
     }
 }
 
-/// A folder copied with all it holds (links followed).
+/// The folders of a Windows profile the shell hands out as known folders, made in a run's scratch home.
+#[cfg(windows)]
+const WINDOWS_PROFILE_FOLDERS: &[&str] = &[
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Music",
+    "Pictures",
+    "Videos",
+    "Favorites",
+    "Links",
+    "Saved Games",
+    "Contacts",
+    "Searches",
+    r"AppData\LocalLow",
+    r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
+    r"AppData\Roaming\Microsoft\Windows\Recent",
+    r"AppData\Roaming\Microsoft\Windows\SendTo",
+    r"AppData\Roaming\Microsoft\Windows\Templates",
+    r"AppData\Local\Temp",
+];
+
 #[cfg_attr(unix, allow(dead_code))]
 /// `from` made again at `to`: its folders new ones, its files hard links (a copy where none can be made).
 fn link_tree(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -323,6 +344,24 @@ fn link_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `from`'s files laid over the folder `to`, each one replacing the file of its name (unlinked first: a file there may
+/// be a hard link to the app's own, which must stay as it is).
+fn overlay_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !std::fs::metadata(from)?.is_dir() {
+        if std::fs::symlink_metadata(to).is_ok() {
+            std::fs::remove_file(to)?;
+        }
+        return link_tree(from, to);
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        overlay_tree(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+/// A folder copied with all it holds (links followed).
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -1122,6 +1161,11 @@ impl Job {
             let local = home.join("AppData").join("Local");
             std::fs::create_dir_all(&roaming).map_err(|e| format!("no AppData folder: {e}"))?;
             std::fs::create_dir_all(&local).map_err(|e| format!("no AppData folder: {e}"))?;
+            // The shell resolves a known folder (Desktop, Start Menu...) under USERPROFILE and fails when it does not
+            // exist; some apps cannot take that failure (Discord's updater panics asking for the desktop's).
+            for folder in WINDOWS_PROFILE_FOLDERS {
+                let _ = std::fs::create_dir_all(home.join(folder));
+            }
             own_env.push(("USERPROFILE", shown(&home)));
             own_env.push(("APPDATA", shown(&roaming)));
             own_env.push(("LOCALAPPDATA", shown(&local)));
@@ -1164,6 +1208,31 @@ impl Job {
                 exe
             }
             super::unbound_runtime::Runner::Cached(exe) => {
+                // (Laid over the app's rebuilt install, the official Electron runs from the app's own folder: what the
+                // app derives from process.execPath, a module beside it or the folder it checks it runs from (Discord's
+                // updater relaunches a host it finds elsewhere), is the app's. Its resources stay the app's.)
+                let mirror = resources.parent().filter(|m| *m != dir.as_path()).map(Path::to_path_buf);
+                let exe = match (mirror, exe.parent(), exe.file_name()) {
+                    (Some(mirror), Some(runtime), Some(name)) => {
+                        let laid = (|| -> std::io::Result<()> {
+                            for entry in std::fs::read_dir(runtime)? {
+                                let entry = entry?;
+                                if entry.file_name() != "resources" {
+                                    overlay_tree(&entry.path(), &mirror.join(entry.file_name()))?;
+                                }
+                            }
+                            Ok(())
+                        })();
+                        match laid {
+                            Ok(()) => mirror.join(name),
+                            Err(e) => {
+                                say(format!("the official Electron could not be laid over the app's install ({e}): it runs from its own folder"));
+                                exe
+                            }
+                        }
+                    }
+                    _ => exe,
+                };
                 say(format!("its main process runs on the official Electron of its version, as Node ({})", short_path(&exe)));
                 own_env.push(("ELECTRON_RUN_AS_NODE", "1".to_owned()));
                 exe
@@ -1537,6 +1606,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_runtime_laid_over_a_rebuilt_install_leaves_the_apps_own_files_alone() {
+        let dir = folder("overlay");
+        let (app, runtime, mirror) = (dir.join("app"), dir.join("runtime"), dir.join("mirror"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(runtime.join("locales")).unwrap();
+        let big = vec![7u8; 2 << 20];
+        std::fs::write(app.join("ffmpeg.dll"), &big).unwrap();
+        std::fs::write(app.join("updater.node"), b"app's").unwrap();
+        std::fs::write(runtime.join("ffmpeg.dll"), b"official").unwrap();
+        std::fs::write(runtime.join("locales").join("en-US.pak"), b"pak").unwrap();
+        link_tree(&app, &mirror).unwrap();
+        overlay_tree(&runtime, &mirror).unwrap();
+        assert_eq!(std::fs::read(mirror.join("ffmpeg.dll")).unwrap(), b"official");
+        assert_eq!(std::fs::read(mirror.join("updater.node")).unwrap(), b"app's");
+        assert_eq!(std::fs::read(mirror.join("locales").join("en-US.pak")).unwrap(), b"pak");
+        // (The app's file, hard-linked into the mirror, is untouched.)
+        assert_eq!(std::fs::read(app.join("ffmpeg.dll")).unwrap(), big);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An asar archive of `files` (path, bytes; folders made from the paths), the paths of `unpacked` kept outside it in
