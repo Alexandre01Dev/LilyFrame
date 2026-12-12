@@ -290,6 +290,14 @@ impl JsBridge {
         JsBridge(Inner::Froglet(world))
     }
 
+    /// Whether the page's Froglet logic runs from its bytecode on FletVm (--fletvm): a new build of it is a new world.
+    pub fn froglet_on_fletvm(&self) -> bool {
+        match &self.0 {
+            Inner::Froglet(f) => f.on_fletvm(),
+            Inner::Js(_) => false,
+        }
+    }
+
     /// Whether the page's Froglet logic may read the machine (std.system): false for a JavaScript page.
     pub fn system_granted(&self) -> bool {
         match &self.0 {

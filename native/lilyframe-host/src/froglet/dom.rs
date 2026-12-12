@@ -3126,6 +3126,7 @@ mod tests {
             dom_forget: None,
             start_void: Some(start_void),
             debug_live_cells: None,
+            open_bytecode: None,
             in_use: AtomicBool::new(true),
             load_time: Duration::ZERO,
         }
