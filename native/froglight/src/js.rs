@@ -410,4 +410,10 @@ impl JsWorld for JsBridge {
     fn runs_host_scripts(&self) -> bool {
         self.world_ref().runs_host_scripts()
     }
+
+    /// The Froglet world's records as they are: without this the host fell back to `__lily_mutations`, and a page
+    /// building 60,000 rows again at each hover wrote 3.7 MB of JSON there for the host to parse back.
+    fn take_records(&mut self) -> Option<Vec<lilyframe_host::record::Record>> {
+        self.world().take_records()
+    }
 }
