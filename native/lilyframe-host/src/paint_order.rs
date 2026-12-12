@@ -77,6 +77,18 @@ fn belongs_outside(page: &Page, p: usize, r: usize) -> bool {
     z > 0 || (z < 0 && page.nodes[p].contexts_marked)
 }
 
+/// The context a fixed box `n` not under a transformation is painted from: its nearest positioned ancestor `positioned`
+/// (CSS 2 Appendix E: a positioned box of z-index auto or 0 is painted in tree order among the positioned boxes of the
+/// context it is in), or, when it has a z-index of its own, its nearest stacking context `real` (`None`: the root). It is
+/// painted there with no clip around it: the clips of the boxes between (a scrolling box it is in) do not hold it.
+/// Painted from the root always, a fixed background (Discord's login artwork, in a scrolling positioned box) went over
+/// the boxes positioned after it in that box, the login form among them.
+fn hoist_host_of(page: &Page, n: usize, positioned: Option<usize>, real: Option<usize>) -> Option<usize> {
+    let root = page.root();
+    let host = if z(page, n) == 0 { positioned } else { real };
+    host.filter(|&h| h != root)
+}
+
 /// Precomputed flat node tables for `plan_into`: O(1) subtree checks and jump pointers over positioned / real contexts,
 /// with zero per-context hash tables.
 struct Tables {
@@ -85,6 +97,8 @@ struct Tables {
     is_real: Vec<bool>,
     is_hoisted: Vec<bool>,
     hoisted_list: Vec<usize>,
+    /// The context each hoisted fixed box is painted from (`hoist_host`), by box; `None` for the root.
+    hoist_host: Vec<Option<usize>>,
     tin: Vec<u32>,
     tout: Vec<u32>,
     interesting_self_or_parent: Vec<Option<usize>>,
@@ -247,6 +261,7 @@ pub fn plan_into(
     let mut real_parent = vec![None; node_count];
     let mut is_hoisted = vec![false; node_count];
     let mut hoisted_list = Vec::new();
+    let mut hoist_host = vec![None; node_count];
     let mut timer = 0u32;
     let mut stack: Vec<(usize, bool, bool)> = Vec::new();
     let root = page.root();
@@ -263,12 +278,13 @@ pub fn plan_into(
             }
             timer += 1;
             tin[n] = timer;
+            let p = page.nodes[n].parent;
+            let ip = p.and_then(|par| interesting_self_or_parent[par]);
             if spans[n].is_some() && n != root && page.nodes[n].fixed && !has_trans_anc {
                 is_hoisted[n] = true;
                 hoisted_list.push(n);
+                hoist_host[n] = hoist_host_of(page, n, ip, p.and_then(|par| real_self_or_parent[par]));
             }
-            let p = page.nodes[n].parent;
-            let ip = p.and_then(|par| interesting_self_or_parent[par]);
             interesting_parent[n] = ip;
             interesting_self_or_parent[n] = if is_pos[n] || is_hoisted[n] { Some(n) } else { ip };
 
@@ -292,6 +308,7 @@ pub fn plan_into(
         is_real,
         is_hoisted,
         hoisted_list,
+        hoist_host,
         tin,
         tout,
         interesting_self_or_parent,
@@ -323,11 +340,16 @@ fn context(
     }
     let stamp = tables.stamp;
     let mut deferred: Vec<(usize, Vec<usize>)> = Vec::new();
-    // The root paints the fixed boxes hoisted to it, with no clip around them.
-    if ctx == page.root() {
+    // The fixed boxes hoisted to this context (`hoist_host`), with no clip around them: the root's, and those of a
+    // positioned box they are in, among its positioned boxes in tree order.
+    {
+        let host = if ctx == page.root() { None } else { Some(ctx) };
         for idx in 0..tables.hoisted_list.len() {
             let h = tables.hoisted_list[idx];
-            if tables.spans[h].is_some_and(|s| s.first >= first && s.last <= last) && tables.seen[h] != stamp {
+            if tables.hoist_host[h] != host || (host.is_some() && !tables.inside(h, ctx)) {
+                continue;
+            }
+            if tables.spans[h].is_some_and(|s| s.first >= first && s.last <= last || host.is_some()) && tables.seen[h] != stamp {
                 tables.seen[h] = stamp;
                 deferred.push((h, Vec::new()));
             }
@@ -376,7 +398,7 @@ fn context(
             layer = None;
             lifted = None;
         }
-        // In a fixed box painted from the root: not here.
+        // In a fixed box painted from the context it is hoisted to (the root, or a positioned box it is in): not here.
         if let Some(h) = lifted
             && let Some(span) = tables.spans[h]
             && span.last >= i

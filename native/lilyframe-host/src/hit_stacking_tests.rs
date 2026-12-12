@@ -273,3 +273,31 @@ fn boxes_are_found_in_the_order_they_are_painted_not_in_tree_order() {
     all(&o.view, 120.0, 120.0, "inside");
     both(&o.view, 180.0, 180.0, "second");
 }
+
+/// The index in the draw list of the last item of colour `rgba` (0xRRGGBBAA).
+fn last_of(list: &DrawList, rgba: u32) -> Option<usize> {
+    list.items.iter().rposition(|i| i.rgba == rgba)
+}
+
+#[test]
+fn a_fixed_box_in_a_scrolling_positioned_box_is_painted_in_tree_order_among_its_positioned_boxes() {
+    // Discord's login: a fixed artwork first in a positioned box that scrolls (`overflow: auto`), then a relative logo
+    // and an absolute wrapper holding the form. Painted from the root, the artwork went over both.
+    let page = "<!doctype html><html><head><style>body { margin: 0 } #bg { position: relative; overflow: auto; min-height: 100vh; width: 100vw } #art { position: fixed; left: 0; top: 0; width: 100%; height: 100%; background: #ff0000 } #logo { position: relative; left: 10px; top: 10px; width: 50px; height: 20px; background: #00ff00 } #wrap { position: absolute; left: 0; top: 0; width: 100%; height: 100% } #form { margin: 100px; width: 100px; height: 50px; background: #0000ff }</style></head><body><div id=bg><div id=art></div><div id=logo></div><div id=wrap><div id=form></div></div></div><div id=over style='position:fixed;left:0;top:0;width:5px;height:5px;background:#ffff00'></div></body></html>";
+    let dir = std::env::temp_dir().join(format!("lf-fixed-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    let mut list = DrawList::new();
+    opened.view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+    std::fs::remove_dir_all(&dir).ok();
+    let art = last_of(&list, 0xFF00_00FF).expect("the artwork drawn");
+    let logo = last_of(&list, 0x00FF_00FF).expect("the logo drawn");
+    let form = last_of(&list, 0x0000_FFFF).expect("the form drawn");
+    let over = last_of(&list, 0xFFFF_00FF).expect("the later fixed box drawn");
+    assert!(art < logo && art < form, "the artwork under the logo and the form: {art} {logo} {form}");
+    assert!(over > form, "a fixed box after them in the tree, over them");
+    // Found as painted: the form over the artwork, and beside it the wrapper (transparent, over the artwork too).
+    assert_eq!(name_of(&opened.view, opened.view.node_at(150.0, 120.0)), "form");
+    assert_eq!(name_of(&opened.view, opened.view.node_at(300.0, 250.0)), "wrap");
+}
