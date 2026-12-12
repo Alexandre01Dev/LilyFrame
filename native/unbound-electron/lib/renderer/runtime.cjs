@@ -11,7 +11,7 @@
 // LilyFrame has no isolated worlds: the preload runs in the page's realm, and `contextBridge.exposeInMainWorld` defines
 // the API on the page's window as it is (docs/electron-compat.md: contextIsolation is emulated, not enforced).
 
-function unboundElectronRenderer(unboundCodec, init) {
+function unboundElectronRenderer(unboundCodec, init, unboundBridge) {
   'use strict';
   const G = globalThis;
   const lf = G.lilyframe;
@@ -97,6 +97,25 @@ function unboundElectronRenderer(unboundCodec, init) {
 
   const post = (msg) => plugin.call('send', JSON.stringify(msg));
   const setImmediate = (fn, ...args) => G.setTimeout(() => fn(...args), 0);
+
+  // ---- What a preload run in the main process (a non-sandboxed one) exposed: renderer/bridge.cjs. ----
+  const bridge = unboundBridge
+    ? unboundBridge(codec, 'p', {
+        post,
+        call: (id, a) => {
+          const answer = JSON.parse(plugin.call('sendSync', JSON.stringify({ t: 'bridge-call', id, a })) || '{}');
+          if (answer.error) throw new Error(`contextBridge: ${answer.error}`);
+          return answer;
+        },
+      })
+    : null;
+  const exposeRemote = (key, value) => {
+    if (Object.prototype.hasOwnProperty.call(G, key)) {
+      console.error(`contextBridge: Cannot bind an API on top of an existing property on the window object (${key})`);
+      return;
+    }
+    Object.defineProperty(G, key, { value: bridge.decode(value), enumerable: true, configurable: false, writable: false });
+  };
   const clearImmediate = (id) => G.clearTimeout(id);
 
   // ---- MessagePorts: a page port bridged to the main process by an id. ----
@@ -354,6 +373,13 @@ function unboundElectronRenderer(unboundCodec, init) {
       case 'zoom':
         zoomLevel = Number(msg.level) || 0;
         break;
+      case 'bridge-expose':
+        if (bridge) exposeRemote(String(msg.key), msg.v);
+        break;
+      case 'bridge-settle':
+      case 'bridge-callback':
+        if (bridge) bridge.handle(msg);
+        break;
       case 'exec': {
         Promise.resolve()
           .then(() => (0, G.eval)(String(msg.code)))
@@ -399,6 +425,8 @@ function unboundElectronRenderer(unboundCodec, init) {
         post({ t: 'preload-error', file: filename, e: safeEncode(e) });
       }
     },
+    /** What a preload run in the main process exposed before the page's scripts (`value` encoded by its bridge). */
+    exposeRemote,
     done() {
       post({ t: 'preloaded' });
     },
