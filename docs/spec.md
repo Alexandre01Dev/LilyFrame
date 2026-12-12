@@ -708,7 +708,8 @@ LilyFrame 0.1 is functional when it can:
 - routing beyond a static route table, and any form of data loading convention;
 - server-side rendering at request time; `static` and `hydrate` are build-time emission;
 - a component library — LilyFrame 0.1 ships node kinds, not a design system;
-- hot reload of a running document;
+- hot reload of a running document in a shipped app; development has FrogLight's `--watch` since 2026-12-12
+  (docs/froglight.md, "Hot reload");
 - `async`/`await` surface syntax, per section 8.4;
 - unit literals, per section 4.3;
 - the platform accessibility bridge on native, which section 3.2 must not preclude.

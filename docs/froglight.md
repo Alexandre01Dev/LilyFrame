@@ -284,6 +284,31 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   captures and PNG screenshots over their common area: the share of identical pixels, the share within 8, the mean
   difference, and a picture of where they differ.
 
+## Hot reload (`--watch`)
+
+`froglight --site <folder> --watch [--watch-capture shot.bmp]` watches the site's files while the page runs and
+brings each save up in the same window, without starting FrogLight again (`hotreload.rs`). Hidden files and folders
+(`.git`, `.lily`, an editor's), `node_modules`, `target`, `bin` and `obj` are not watched; the files are polled every
+100 ms, and a save is taken once nothing more changed for 60 ms.
+
+| What changed | How it is brought up | What stays |
+| --- | --- | --- |
+| A style sheet, an image, a font (any file that is not markup or script) | **restyle**: the page compiled again from its DOM as it is, as a resize does | Everything: the scripts' and the Froglet logic's state, the DOM they built, the scroll, the focus, what was typed |
+| The HTML of a page without scripts | **reopen**: the same, its file read again | The scroll, the focus, running transitions, what was typed in fields the page still has |
+| The HTML or the scripts of a page with JavaScript | **reload**: a fresh page and a fresh JS world in the same window | The scroll, and the text of its fields (by `id`, else by rank) |
+| The markup or the logic of a page whose logic is Froglet | **restyle** only; the line names the files and says FrogLight must be started again | Everything; the change itself is not shown |
+
+Each change, once drawn, prints one line on stdout:
+
+```
+HOTRELOAD {"event":"reloaded","kind":"restyle","ms":41.3,"files":["css/site.css"],"fieldsKept":0,"logicStatePreserved":true,"capture":"shot.bmp","captured":true}
+```
+
+`ms` runs from the save seen to the frame drawn. `event` is `failed`, with `error`, when the page cannot be opened
+again; the page as it was stays. `--watch-capture` captures the window after each change (the same file each time),
+for an agent that edits the site and looks at the result. Reloading a Froglet page's logic waits for it to run on
+the VM (a native `logic.dll` is loaded once).
+
 ## The pieces
 
 | Piece | Role |

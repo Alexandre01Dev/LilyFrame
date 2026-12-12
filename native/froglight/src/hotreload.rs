@@ -1,0 +1,364 @@
+//! `--watch`: the site's files watched while the page runs, and the page brought up to date in the same window at each
+//! save, without starting FrogLight again (docs/froglight.md, "Hot reload"). Three ways, from the cheapest:
+//!
+//! - **restyle**: a style sheet, an image or a font changed. The page is compiled again from its DOM as it is
+//!   (`View::recompile_wanted`, as a resize does): the scripts' and the Froglet logic's state, the DOM they built, the
+//!   scroll and the focus stay.
+//! - **reopen**: a page without scripts whose file changed. The same, its file read again (`live::Reopen`).
+//! - **reload**: a page with JavaScript whose HTML or scripts changed. A fresh page and a fresh JS world in the same
+//!   window; the scroll and what was typed in its fields (by `id`, else by rank) is put back.
+//!
+//! A page whose logic is Froglet keeps its logic: its style is brought up to date, and a change to its markup or its
+//! logic is reported as needing a restart (its logic is native code, loaded once; reloading it comes with the VM).
+//!
+//! Each change is reported on stdout as one line `HOTRELOAD {json}` once it is on screen (`ms`: from the save seen to
+//! the frame drawn), with the capture `--watch-capture` names, for an agent that edits and looks.
+//!
+//! The watcher is a thread polling the files' sizes and times every `POLL` (std only, no crate, the same on every
+//! system); a change is taken once nothing more changed for `QUIET` (an editor's save in several writes).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant, SystemTime};
+
+use lilyframe_host::view::View;
+
+const POLL: Duration = Duration::from_millis(100);
+const QUIET: Duration = Duration::from_millis(60);
+/// A site this big is not watched beyond it (a folder given by mistake: a drive, a home).
+const MAX_FILES: usize = 20_000;
+
+/// What a file's change asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Restyle,
+    Reopen,
+    Reload,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Restyle => "restyle",
+            Kind::Reopen => "reopen",
+            Kind::Reload => "reload",
+        }
+    }
+}
+
+pub struct Watcher {
+    changes: Receiver<Vec<String>>,
+}
+
+impl Watcher {
+    /// Watches `root` from a thread of its own, which wakes the window's loop (`wake`) at each change.
+    pub fn start(root: &str, wake: fn()) -> Watcher {
+        let (send, changes) = channel();
+        let root = PathBuf::from(root);
+        std::thread::Builder::new()
+            .name("froglight-watch".into())
+            .spawn(move || watch(&root, &send, wake))
+            .expect("the watch thread");
+        Watcher { changes }
+    }
+
+    /// The files changed since the last call (relative to the site, `/`-separated), several changes merged.
+    pub fn take(&self) -> Option<Vec<String>> {
+        let mut all: Vec<String> = Vec::new();
+        while let Ok(files) = self.changes.try_recv() {
+            all.extend(files);
+        }
+        all.sort();
+        all.dedup();
+        (!all.is_empty()).then_some(all)
+    }
+}
+
+type Stamps = HashMap<PathBuf, (u64, Option<SystemTime>)>;
+
+fn watch(root: &Path, send: &Sender<Vec<String>>, wake: fn()) {
+    let mut seen = stamps(root);
+    loop {
+        std::thread::sleep(POLL);
+        let mut now = stamps(root);
+        if now == seen {
+            continue;
+        }
+        // Settled: nothing more changed for QUIET.
+        loop {
+            std::thread::sleep(QUIET);
+            let again = stamps(root);
+            if again == now {
+                break;
+            }
+            now = again;
+        }
+        let mut files: Vec<String> = now.iter().filter(|(p, s)| seen.get(*p) != Some(s)).map(|(p, _)| relative(root, p)).collect();
+        files.extend(seen.keys().filter(|p| !now.contains_key(*p)).map(|p| relative(root, p)));
+        seen = now;
+        if files.is_empty() {
+            continue;
+        }
+        if send.send(files).is_err() {
+            return;
+        }
+        wake();
+    }
+}
+
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// Every file under `root` with its size and time, the folders no page reads left out: hidden ones (`.git`, `.lily`,
+/// an editor's), the build outputs, the packages.
+fn stamps(root: &Path) -> Stamps {
+    let mut out = Stamps::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if skipped(&name) {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                if !matches!(&*name, "node_modules" | "target" | "bin" | "obj") {
+                    folders.push(entry.path());
+                }
+            } else if let Ok(meta) = entry.metadata() {
+                out.insert(entry.path(), (meta.len(), meta.modified().ok()));
+                if out.len() >= MAX_FILES {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A hidden file or folder, or an editor's temporary file.
+fn skipped(name: &str) -> bool {
+    name.starts_with('.') || name.ends_with('~') || name.ends_with(".swp") || name.ends_with(".tmp") || name.starts_with("#")
+}
+
+/// Whether a file is the page's code (its markup or its scripts), not what it shows (style, images, fonts).
+fn is_code(file: &str) -> bool {
+    let ext = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "html" | "htm" | "xhtml" | "js" | "mjs" | "cjs" | "flet" | "lfb" | "json")
+}
+
+/// What the changed `files` ask of a page: `scripts`, it runs JavaScript; `froglet`, its logic is Froglet. The second
+/// value: the files a Froglet page cannot take without a restart.
+pub fn decide(files: &[String], scripts: bool, froglet: bool) -> (Kind, Vec<String>) {
+    let code: Vec<String> = files.iter().filter(|f| is_code(f)).cloned().collect();
+    if code.is_empty() {
+        return (Kind::Restyle, Vec::new());
+    }
+    if froglet {
+        return (Kind::Restyle, code);
+    }
+    (if scripts { Kind::Reload } else { Kind::Reopen }, Vec::new())
+}
+
+/// What the page had that a new compilation loses: its fields' text, by the node's name (its `id`; else its rank among the
+/// fields), and the scroll.
+pub struct Kept {
+    scroll: f32,
+    fields: Vec<(Option<String>, usize, Vec<char>)>,
+}
+
+pub fn keep(view: &View) -> Kept {
+    let mut nodes: Vec<usize> = view.fields.keys().copied().collect();
+    nodes.sort_unstable();
+    let fields = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(rank, n)| {
+            let f = &view.fields[n];
+            (!f.value.is_empty()).then(|| (view.page.nodes.get(*n).and_then(|node| node.name.clone()), rank, f.value.clone()))
+        })
+        .collect();
+    Kept { scroll: view.scroll_y(), fields }
+}
+
+impl Kept {
+    /// How many fields had text to keep.
+    pub fn len(&self) -> usize {
+        self.fields.len()
+    }
+}
+
+/// Puts back what `keep` took; returns how many fields hold their kept text afterwards. A field already holding text (kept by the
+/// compilation itself) is left as it is.
+pub fn restore(view: &mut View, kept: &Kept, scroll: bool) -> usize {
+    if scroll && (view.scroll_y() - kept.scroll).abs() > 0.5 {
+        view.set_scroll_y(kept.scroll);
+    }
+    let mut nodes: Vec<usize> = view.fields.keys().copied().collect();
+    nodes.sort_unstable();
+    let mut restored = 0;
+    for (name, rank, value) in &kept.fields {
+        let target = match name {
+            Some(name) => nodes.iter().copied().find(|&n| view.page.nodes.get(n).and_then(|node| node.name.as_deref()) == Some(name.as_str())),
+            None => nodes.get(*rank).copied(),
+        };
+        let Some(n) = target else { continue };
+        let Some(f) = view.fields.get_mut(&n) else { continue };
+        let put_back = f.value.is_empty();
+        if put_back {
+            f.value = value.clone();
+            f.caret = f.value.len();
+            f.anchor = f.caret;
+        }
+        if f.value == *value {
+            restored += 1;
+        }
+        // Shown again (a page compiled again keeps the value, not its text leaf); one put back is also an edit the
+        // page's scripts are told of, as if typed.
+        if put_back {
+            view.field_edited(n);
+        } else {
+            view.script_field(n, None, None);
+        }
+    }
+    restored
+}
+
+/// A change on its way to the screen.
+pub struct Pending {
+    pub kind: Kind,
+    files: Vec<String>,
+    restart: Vec<String>,
+    seen: Instant,
+    pub kept: Option<Kept>,
+    /// Frames still to draw before it is reported (the first puts the kept state back).
+    pub frames: u32,
+    error: Option<String>,
+    fields: usize,
+}
+
+impl Pending {
+    pub fn new(kind: Kind, files: Vec<String>, restart: Vec<String>, kept: Kept) -> Pending {
+        Pending { kind, files, restart, seen: Instant::now(), kept: Some(kept), frames: 3, error: None, fields: 0 }
+    }
+
+    pub fn restored(&mut self, fields: usize) {
+        self.fields = fields;
+    }
+
+    pub fn failed(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
+    /// The `HOTRELOAD {json}` line, the capture's path (or why none) in it.
+    pub fn report(&self, capture: Option<(&str, bool)>) -> String {
+        let mut line = format!(
+            "HOTRELOAD {{\"event\":\"{}\",\"kind\":\"{}\",\"ms\":{:.1},\"files\":[{}],\"fieldsKept\":{}",
+            if self.error.is_some() { "failed" } else { "reloaded" },
+            self.kind.name(),
+            self.seen.elapsed().as_secs_f64() * 1000.0,
+            self.files.iter().map(|f| json_string(f)).collect::<Vec<_>>().join(","),
+            self.fields
+        );
+        let state = matches!(self.kind, Kind::Restyle | Kind::Reopen);
+        line.push_str(&format!(",\"logicStatePreserved\":{state}"));
+        if !self.restart.is_empty() {
+            line.push_str(&format!(
+                ",\"needsRestart\":[{}],\"reason\":\"the page's logic is Froglet native code, loaded once: its markup and logic need FrogLight started again\"",
+                self.restart.iter().map(|f| json_string(f)).collect::<Vec<_>>().join(",")
+            ));
+        }
+        if let Some(e) = &self.error {
+            line.push_str(&format!(",\"error\":{}", json_string(e)));
+        }
+        if let Some((path, ok)) = capture {
+            line.push_str(&format!(",\"capture\":{},\"captured\":{ok}", json_string(path)));
+        }
+        line.push('}');
+        line
+    }
+}
+
+fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_style_sheet_restyles_every_page() {
+        let files = vec!["css/site.css".to_string(), "img/logo.png".to_string()];
+        assert_eq!(decide(&files, false, false), (Kind::Restyle, vec![]));
+        assert_eq!(decide(&files, true, false), (Kind::Restyle, vec![]));
+        assert_eq!(decide(&files, false, true), (Kind::Restyle, vec![]));
+    }
+
+    #[test]
+    fn markup_reopens_a_page_without_scripts_and_reloads_one_with() {
+        let files = vec!["index.html".to_string(), "site.css".to_string()];
+        assert_eq!(decide(&files, false, false).0, Kind::Reopen);
+        assert_eq!(decide(&["app.js".to_string()], true, false).0, Kind::Reload);
+    }
+
+    #[test]
+    fn a_froglet_page_keeps_its_logic_and_names_what_needs_a_restart() {
+        let (kind, restart) = decide(&["index.html".to_string(), "main.flet".to_string(), "a.css".to_string()], false, true);
+        assert_eq!(kind, Kind::Restyle);
+        assert_eq!(restart, vec!["index.html".to_string(), "main.flet".to_string()]);
+    }
+
+    #[test]
+    fn the_watcher_sees_a_save_and_ignores_hidden_folders() {
+        let root = std::env::temp_dir().join(format!("froglight-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".lily")).unwrap();
+        std::fs::write(root.join("site.css"), "a{}").unwrap();
+        let w = Watcher::start(root.to_str().unwrap(), || {});
+        std::thread::sleep(Duration::from_millis(250));
+        std::fs::write(root.join(".lily").join("cache.bin"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(w.take(), None, "a hidden folder's file is not the page's");
+        std::fs::write(root.join("site.css"), "a{color:red}").unwrap();
+        let mut got = None;
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(50));
+            got = w.take();
+            if got.is_some() {
+                break;
+            }
+        }
+        assert_eq!(got, Some(vec!["site.css".to_string()]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_report_is_one_json_line() {
+        let mut p = Pending::new(Kind::Restyle, vec!["a \"b\".css".into()], vec![], Kept { scroll: 0.0, fields: vec![] });
+        p.restored(2);
+        let line = p.report(Some(("C:\\shot.bmp", true)));
+        assert!(line.starts_with("HOTRELOAD {\"event\":\"reloaded\",\"kind\":\"restyle\""), "{line}");
+        assert!(line.contains("\"files\":[\"a \\\"b\\\".css\"]"), "{line}");
+        assert!(line.contains("\"capture\":\"C:\\\\shot.bmp\",\"captured\":true}"), "{line}");
+        assert!(line.contains("\"fieldsKept\":2"), "{line}");
+    }
+}
