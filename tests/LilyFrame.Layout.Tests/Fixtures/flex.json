@@ -337,5 +337,15 @@
       { "id": "n", "style": { "display": "block", "height": 5 } }
     ] },
     "expected": { "root": [0,0,100,35], "p": [0,0,100,30], "c": [0,0,100,49], "n": [0,30,100,5] }
+  },
+  {
+    "name": "a column's automatic minimum height counts each item at its hypothetical size, a shrinking basis above its content too",
+    "tree": { "id": "root", "style": { "width": 200, "direction": "column" }, "children": [
+      { "id": "item", "style": { "direction": "column", "grow": 1, "shrink": 1, "basis": 20, "boxSizing": "border-box", "padding": { "top": 2, "bottom": 6 } }, "children": [
+        { "id": "a", "style": { "grow": 0, "shrink": 2, "basis": 8, "boxSizing": "border-box", "padding": { "top": 4, "bottom": 2 }, "margin": { "top": 2, "bottom": 6 } } },
+        { "id": "b", "style": { "grow": 0, "shrink": 0, "basis": 30 } }
+      ] }
+    ] },
+    "expected": { "root": [0,0,200,54], "item": [0,0,200,54], "a": [0,4,200,8], "b": [0,18,200,30] }
   }
 ]

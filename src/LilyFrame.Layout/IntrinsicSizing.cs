@@ -103,7 +103,9 @@ internal sealed partial class LayoutPass
             return total + Math.Max(0, columns - 1) * columnGap;
         }
         bool sum = style.Display is Display.Block or Display.FlowRoot ? !row : IsRow(style) == row;
-        if (minimum && style.Display == Display.Flex && style.Wrap != FlexWrap.NoWrap && IsRow(style) == row) {
+        // A wrapping column of indefinite height is one line, as high as its items together (as the Rust core).
+        bool multiLine = style.Wrap != FlexWrap.NoWrap && (row || innerH.HasValue);
+        if (minimum && style.Display == Display.Flex && multiLine && IsRow(style) == row) {
             sum = false;
         }
         double value = 0;
@@ -114,7 +116,7 @@ internal sealed partial class LayoutPass
             double contribution = Intrinsic(child, row, minimum, innerW, innerH) + margins;
             if (flexMain) {
                 (contribution, double least) = FlexContribution(style, child, row, minimum,
-                    style.Wrap != FlexWrap.NoWrap, innerW, innerH, contribution, margins);
+                    multiLine, innerW, innerH, contribution, margins);
                 floor = Math.Max(floor, least);
             }
             value = sum ? value + contribution : Math.Max(value, contribution);
@@ -146,6 +148,13 @@ internal sealed partial class LayoutPass
             contribution = ClampDimension(main, style, row, reference, extra) + margins;
         }
         bool grows = style.Grow != 0, shrinks = style.Shrink != 0;
+        // A column's block size is its line laid out: each item at its hypothetical main size, whether it grows or
+        // shrinks, for a minimum size as for a maximum one (as the Rust core; Chromium lays such a column out).
+        if (!row && !multiLine && Dimension(style.Basis, null, extra, style) is double columnBasis) {
+            double columnMaximum = Dimension(style.MaxHeight, reference, extra, style) ?? double.PositiveInfinity;
+            return (Math.Max(Math.Min(columnBasis, columnMaximum), MinimumMain(child, row, innerW, innerH, cross))
+                + margins, 0);
+        }
         if ((grows && shrinks) || (minimum && multiLine)
             || Dimension(style.Basis, null, extra, style) is not double basis) {
             return (contribution, 0);

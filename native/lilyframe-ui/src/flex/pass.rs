@@ -4338,7 +4338,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         0.0
                     };
             if flex_main {
-                let multi_line = style.wrap != FlexWrap::NoWrap;
+                // A wrapping column of indefinite height is one line (above).
+                let multi_line = style.wrap != FlexWrap::NoWrap && (row || inner_height.is_some());
                 let (capped, least) = self.flex_contribution(
                     &style,
                     child,
@@ -4426,6 +4427,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
         if minimum && multi_line {
             return Ok((contribution, 0.0));
+        }
+        // A column's block size is its line laid out: each item at its hypothetical main size, its definite flex basis
+        // within its maximum and its minimum, whether it grows or shrinks, for a minimum size as for a maximum one
+        // (Chromium lays a column of indefinite height out to size it; Edge 159: a `flex: 0 2 8px` item with 6 of
+        // padding and no content makes 8 of the automatic minimum height of the column it is in, not 6).
+        if !row
+            && !multi_line
+            && let Some(basis) = dimension(style.basis, None, extra, &style)
+        {
+            let maximum = dimension(style.max_height, reference, extra, &style).unwrap_or(INFINITY);
+            let least = self.minimum_main(child, depth + 1, row, inner_width, inner_height, cross)?;
+            return Ok((basis.min(maximum).max(least) + margins, 0.0));
         }
         // A wrapping row's max-content width is never below an item's min-content contribution, whatever the
         // margins take from the sum (Chromium `FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer`,
