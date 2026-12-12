@@ -96,21 +96,77 @@ fn a_page_that_recurses_without_end_gets_an_error_on_a_small_thread() {
 }
 
 #[test]
-fn scripts_get_half_of_what_the_thread_has_left_a_megabyte_at_most() {
+fn scripts_get_half_of_what_the_thread_has_left_32_mib_at_most() {
     use lilyframe_host::jsbridge::script_stack;
     let on = |stack: usize| std::thread::Builder::new().stack_size(stack).spawn(script_stack).unwrap().join().unwrap();
     if on(64 << 20) == Some(0) {
         // (A system that does not say what its threads' stacks are: the bridge's own size, as before.)
         return;
     }
-    // A large thread: QuickJS's megabyte, as it always was.
-    assert_eq!(on(64 << 20), Some(1 << 20));
-    assert_eq!(on(8 << 20), Some(1 << 20));
-    // Small ones: half of what is left (a little under half of the thread: the thread's start took some).
-    for stack in [512usize << 10, 1 << 20, 3 << 19] {
+    // A larger thread than FrogLight's: 32 MiB, as deep as Chromium lets a page recurse (QuickJS's megabyte before:
+    // Twitch's chat overflowed it).
+    assert_eq!(on(128 << 20), Some(32 << 20));
+    // Small ones, FrogLight's main thread (64 MiB) among them: half of what is left (a little under half of the thread:
+    // the thread's start took some).
+    for stack in [512usize << 10, 1 << 20, 3 << 19, 8 << 20, 64 << 20] {
         let given = on(stack).unwrap_or_else(|| panic!("no script on a thread of {} KiB", stack >> 10));
         assert!(given <= stack / 2 && given >= stack / 2 - (64 << 10), "{} KiB of a thread of {} KiB", given >> 10, stack >> 10);
     }
     // Too little left to run any script: none (the page then runs without).
     assert_eq!(on(128 << 10), None);
+}
+
+/// The depth a page may recurse to on a thread as FrogLight's main one (64 MiB), printed for the parent.
+fn deep_child(bridge: String) {
+    let run = move || {
+        // 3 000 calls of a function with locals (React's commit on Twitch's chat went 1 200 deep: QuickJS's megabyte
+        // held 330), then the depth where QuickJS says RangeError.
+        let page = r#"<!doctype html><html><head><title>no script ran</title></head><body><script>
+function g(a, b, c) { var x = a + 1, y = b + 2, z = c + 3, w = [x, y, z]; return a === 0 ? 0 : 1 + g(a - 1, y, z) + w.length * 0; }
+let deep;
+try { deep = g(3000, 1, 2); } catch (e) { deep = e && e.constructor ? e.constructor.name : typeof e; }
+let n = 0;
+function f() { n++; return f() + 1; }
+try { f(); } catch (e) {}
+document.title = 'deep:' + deep + ' limit:' + n;
+</script></body></html>"#;
+        let dir = site("thread-stack-deep", &[("index.html", page)]);
+        let host = LfhHost::new();
+        let view = open(&dir, "index.html", Some(&bridge), "");
+        let mut t = String::new();
+        for _ in 0..200 {
+            frames(view, &host, 1);
+            t = title(view);
+            if t.starts_with("deep:") {
+                break;
+            }
+        }
+        println!("TITLE {t}");
+        destroy(view);
+        let _ = std::fs::remove_dir_all(&dir);
+    };
+    std::thread::Builder::new().stack_size(64 << 20).spawn(run).expect("a thread").join().expect("the thread's work");
+}
+
+#[test]
+fn a_page_recurses_thousands_deep_on_froglights_main_thread() {
+    let Some(bridge) = bridge() else { return };
+    if !fonts() {
+        return;
+    }
+    if std::env::var("LFH_STACK_DEEP_CHILD").is_ok() {
+        deep_child(bridge);
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_page_recurses_thousands_deep_on_froglights_main_thread", "--nocapture", "--test-threads=1"])
+        .env("LFH_STACK_DEEP_CHILD", "1")
+        .output()
+        .expect("the test run again");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "the process ended ({:?}):\n{text}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+    let title = text.lines().find_map(|l| l.split_once("TITLE ").map(|p| p.1)).unwrap_or_else(|| panic!("no title:\n{text}"));
+    assert!(title.starts_with("deep:3000 "), "3 000 calls did not fit: {title}");
+    let limit: u32 = title.split("limit:").nth(1).and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("{title}"));
+    assert!(limit >= 5000, "a page recursed only {limit} deep before RangeError: {title}");
 }
