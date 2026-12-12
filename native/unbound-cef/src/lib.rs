@@ -4,12 +4,18 @@
 //!   string lists, maps and multimaps it builds every call with.
 //! - Slice 2: the process — sub-processes, initialize and shutdown, the message loop, tasks on CEF's threads, the
 //!   command line and the log.
+//! - Slice 3a: a browser, its host and its frame; a local page in a FrogLight window set in the app's.
 
 #![allow(clippy::missing_safety_doc)]
 
+pub mod browser;
 pub mod command_line;
+pub mod objects;
 pub mod pending;
 pub mod process;
 pub mod refcount;
 pub mod strings;
+pub mod values;
 pub mod version;
+pub mod vtables;
+pub mod win32;

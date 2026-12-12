@@ -69,17 +69,40 @@ Everything else goes through the structures of function pointers these return an
      OBS), 440 without.
    - The other 21 functions OBS imports are in `src/pending.rs`: each answers null or 0 and says so in the log, so
      that Windows loads the library. No browser is made yet.
-3. A browser: `cef_browser_host_create_browser_sync` starting FrogLight in the window OBS gives (or windowless, the
-   browser source: frames painted to the app's `on_paint`), its `cef_browser_t`, `cef_frame_t`, the client's life
-   span and load handlers. Also `cef_request_context_create_context`.
+3. A browser, in two parts.
+   - **3a, done** (`src/browser.rs`, `src/objects.rs`, `src/values.rs`, `src/win32.rs`, `src/vtables.rs` made by
+     `tools/vtables.py` from the headers):
+     - `cef_browser_host_create_browser(_sync)` make the `cef_browser_t`, its `cef_browser_host_t` and main
+       `cef_frame_t`, then tell the client's life span handler (`on_after_created`) and load handler.
+     - A windowed browser gets its own window inside the app's (class `UnboundCefBrowser`), as CEF's does: the app
+       sizes it (`get_window_handle`), and FrogLight's window fills it. A local page (`file://`) runs in that
+       FrogLight (`--site`, `--page`, `--hidden`, no console). FrogLight's window is the process's `GLFW30` that is
+       not the engine's hidden `SharedContext` one. A kill-on-close job ends FrogLight with the app.
+     - A page of the web, and any windowless browser, get `on_load_error` with `ERR_NOT_IMPLEMENTED` (slices 3b and 4).
+     - Closing (`close_browser`, `try_close_browser`, `cef_shutdown`): `do_close`, FrogLight ended,
+       `on_before_close`. The host and frame answer until the app releases the browser, as CEF's do.
+     - `cef_process_message_create` and its `cef_list_value_t` keep nulls, booleans, numbers and strings. A frame's
+       `send_process_message` logs the message and releases it (slice 5 sends it).
+   - **3b**: windowless browsers (OBS's browser source). FrogLight's frames handed to the app as a shared D3D11
+     texture (`on_accelerated_paint`), which FrogLight does only on macOS (IOSurface) today.
+   - Still pending: `cef_request_context_create_context`.
 4. The pages' sources: scheme handler factories, files, then the web (as unbound-webview2's `net.rs`); the parsers
    (`cef_parse_url`, `cef_parse_json`, base64, URI encoding, MIME types).
 5. The page's side: the process messages between the app and its page, and the `obsstudio` object (V8 values).
 
 ## OBS against it
 
-Checked on 12 December 2026 with a portable copy of OBS 30 (`H:\lf-build\obs-unbound`, `portable_mode.txt`; the
-installed OBS is untouched), its `libcef.dll` swapped for this one, and a scene holding one browser source:
+Checked on 12 December 2026 with a portable copy of OBS 31.1.2 (`H:\lf-build\obs-unbound`, `portable_mode.txt`; the
+installed OBS is untouched), its `libcef.dll` swapped for this one, and a scene holding one browser source.
+
+Slice 3a, with a custom browser dock (`file:///H:/lf-build/obs-unbound/test-page/index.html`) added:
+
+- The dock shows the page, drawn by FrogLight inside OBS's window (checked on screen), and follows the dock's size.
+- The browser source's browser is made windowless: its load is refused (slice 3b), OBS's messages to its page
+  (`Visibility`, `Active`, `DispatchJSEvent`) are logged.
+- Closing OBS's window: both browsers close, FrogLight ends, OBS exits with 0 and writes no crash report.
+
+Slice 2 alone:
 
 - OBS loads `obs-browser.dll`, which reports CEF 127.0.6533.120 from `cef_version_info`.
 - The log (`UNBOUND_CEF_LOG`) shows, in order: `cef_initialize` (single-threaded loop), the command line with the
@@ -88,4 +111,4 @@ installed OBS is untouched), its `libcef.dll` swapped for this one, and a scene 
   `cef_browser_host_create_browser_sync` (slice 3): the browser source is where slice 2 ends.
 - Closing OBS's window: the loop quits, `cef_shutdown` runs, OBS exits with 0 and writes no crash report.
 
-The browser source shows nothing yet: that is slice 3.
+The browser source shows nothing yet: that is slice 3b.
