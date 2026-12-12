@@ -215,6 +215,10 @@ impl Host for CpuHost {
         self.images.moving()
     }
 
+    fn images_next_change(&self) -> Option<f64> {
+        self.images.next_change()
+    }
+
     fn has_image(&self, key: &str) -> bool {
         self.images.has(key)
     }

@@ -17,6 +17,7 @@ const { codec } = require('../codec.cjs');
 const { Server, TO_WINDOW, FROM_WINDOW } = require('../transport.cjs');
 const { spawnWindow } = require('../froglight.cjs');
 const { buildPreload } = require('../preload.cjs');
+const { NodePreload, nodePreloads } = require('../node-preload.cjs');
 const { IpcMain, ipcMain } = require('./ipc.cjs');
 const ports = require('./ports.cjs');
 const versions = require('./versions.cjs');
@@ -599,6 +600,10 @@ class WebContents extends EventEmitter {
         break;
       case 'preloaded':
         break;
+      case 'bridge-settle':
+      case 'bridge-callback':
+        if (this._nodePreload) this._nodePreload.handle(msg);
+        break;
       case 'console':
         this.emit('console-message', this._event({ level: msg.level, message: msg.message, lineNumber: msg.line || 0, sourceId: msg.source || '' }), msg.levelNumber || 0, msg.message, msg.line || 0, msg.source || '');
         break;
@@ -671,6 +676,8 @@ class WebContents extends EventEmitter {
   _gone() {
     if (this._destroyed) return;
     this._destroyed = true;
+    if (this._nodePreload) this._nodePreload.dispose();
+    this._nodePreload = null;
     for (const p of this._execs.values()) p.reject(new Error('unbound-electron: the window closed'));
     this._execs.clear();
     this._dropSubframes();
@@ -999,7 +1006,27 @@ class BrowserWindow extends EventEmitter {
       freeMemoryKB: Math.round(os.freemem() / 1024),
       systemVersion: versions.systemVersion(),
     };
-    const { text, errors } = buildPreload(init, files);
+    // (Preloads that are not sandboxed run with Node, in this process, for this page: node-preload.cjs. The scope of
+    // the page before goes with it.)
+    if (wc._nodePreload) wc._nodePreload.dispose();
+    wc._nodePreload = null;
+    let pageFiles = files;
+    const nodeErrors = [];
+    if (files.length && nodePreloads(this._prefs)) {
+      try {
+        wc._nodePreload = new NodePreload(wc, files, init, { ipcMain, fromId: (id) => contents.get(id) || null });
+        nodeErrors.push(...wc._nodePreload.run());
+      } catch (error) {
+        nodeErrors.push({ file: files[0], error });
+      }
+      pageFiles = [];
+    }
+    const { text, errors } = buildPreload(init, pageFiles, wc._nodePreload ? wc._nodePreload.exposed() : []);
+    if (wc._nodePreload) wc._nodePreload.attached();
+    for (const { file, error } of nodeErrors) {
+      process.stderr.write(`unbound-electron: Unable to load preload script: ${file}\n${(error && error.stack) || error}\n`);
+      wc.emit('preload-error', wc._event(), file, error);
+    }
     for (const { file, error } of errors) {
       process.stderr.write(`unbound-electron: the preload ${file} could not be used: ${error.message}\n`);
       wc.emit('preload-error', wc._event(), file, error);
@@ -1231,6 +1258,10 @@ class BrowserWindow extends EventEmitter {
     switch (msg && msg.t) {
       case 'sendSync':
         wc._sendSync(msg, answer);
+        break;
+      case 'bridge-call':
+        // (A function a preload run with Node exposed, called by the page: node-preload.cjs.)
+        answer(wc._nodePreload ? wc._nodePreload.callFromPage(msg) : JSON.stringify({ error: 'no preload exposed it' }));
         break;
       case 'protocol':
         // (A file the page names: its script, style sheet, image, font, frame; asked as the page's, by its type.)
@@ -1549,6 +1580,8 @@ class BrowserWindow extends EventEmitter {
   }
   _toPage(msg) {
     if (this._destroyed) return;
+    // (What reaches the page's preload reaches it too when it runs with Node, here.)
+    if (msg.t === 'send' && this.webContents._nodePreload) this.webContents._nodePreload.toRenderer(msg);
     if (this._link) this._link.sendJson(TO_WINDOW.TO_PAGE, msg);
     else this._queue.push([TO_WINDOW.TO_PAGE, msg]);
   }

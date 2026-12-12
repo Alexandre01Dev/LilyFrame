@@ -11,8 +11,9 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { unboundCodec } = require('./codec.cjs');
 const { unboundElectronRenderer } = require('./renderer/runtime.cjs');
+const { unboundBridge } = require('./renderer/bridge.cjs');
 
-const RUNTIME = `${unboundCodec.toString()}\n${unboundElectronRenderer.toString()}\n`;
+const RUNTIME = `${unboundCodec.toString()}\n${unboundBridge.toString()}\n${unboundElectronRenderer.toString()}\n`;
 
 /** Whether `text` parses as the body of a preload's function (the error if not). */
 function preloadSyntaxError(text, filename) {
@@ -25,17 +26,19 @@ function preloadSyntaxError(text, filename) {
 }
 
 /**
- * The preload of a window: `init` its renderer init (JSON-able), `files` the app's preloads (absolute paths). Returns
- * `{ text, errors }`, `errors` those of the files that could not be used.
+ * The preload of a window: `init` its renderer init (JSON-able), `files` the app's preloads (absolute paths), run in the
+ * page, `exposed` what the preloads run in the main process (node-preload.cjs) exposed so far, `[key, encoded]` pairs,
+ * defined before the page's scripts. Returns `{ text, errors }`, `errors` those of the files that could not be used.
  */
-function buildPreload(init, files = []) {
+function buildPreload(init, files = [], exposed = []) {
   const parts = [
     '(function () {',
     RUNTIME,
-    `const unboundRuntime = unboundElectronRenderer(unboundCodec, ${JSON.stringify(init)});`,
+    `const unboundRuntime = unboundElectronRenderer(unboundCodec, ${JSON.stringify(init)}, unboundBridge);`,
     // (The preload's own `process` and `require`, as a sandboxed Electron preload sees them; the page's scripts see
     // neither, as with contextIsolation.)
   ];
+  for (const [key, value] of exposed) parts.push(`unboundRuntime.exposeRemote(${JSON.stringify(key)}, ${JSON.stringify(value)});`);
   const errors = [];
   for (const file of files) {
     let text;
