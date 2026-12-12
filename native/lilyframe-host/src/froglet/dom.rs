@@ -1788,6 +1788,23 @@ impl FrogletWorld {
                     Err(why) => return refuse(why),
                 }
             }
+            // std.unbound (froglet/unbound.rs): Scalpel starts an Electron app's code on unbound-electron, through the
+            // one launcher FrogLight was given; refused without the grant (an app's, by name only) or for another verb.
+            192 => {
+                if self.unbound.is_none() {
+                    return refuse("std.unbound: this page is not granted `unbound` (FrogLight's --grant unbound).");
+                }
+                self.spend(SYSTEM_CALL_WORK)?;
+                let Some(access) = self.unbound.as_mut() else { unreachable!("std.unbound was granted just above") };
+                match super::unbound::operate(access, &t1, &t2) {
+                    // (As std.project's: the answer's length is work; a poll gives 500 lines at most.)
+                    Ok(text) => {
+                        self.spend(text.len() as u64 / 64)?;
+                        Answer::Text(Some(text))
+                    }
+                    Err(why) => return refuse(why),
+                }
+            }
             // std.dom's session history (DomApi.OpHistory): the page's addresses, nothing loaded. back's popstate is
             // fired on the window at the next pump, as a browser fires it in a later task.
             200 => Answer::Node(Some(HISTORY)),
@@ -3297,6 +3314,39 @@ mod tests {
         assert!(!w.project_close_requested());
         assert_eq!(ask(&mut w, 191, 0, 0, 0, t("close"), t("")).0, 0);
         assert!(w.project_close_requested());
+    }
+
+    /// Operation 192 (std.unbound) is refused without the `unbound` grant, and with it answers its verbs only
+    /// (froglet/unbound.rs's tests start a stand-in launcher).
+    #[test]
+    fn std_unbound_is_refused_without_the_grant_and_off_its_list() {
+        let mut w = world(PAGE);
+        let (status, _, text, _) = ask(&mut w, 192, 0, 0, 0, t("available"), t(""));
+        assert_ne!(status, 0);
+        assert!(text.unwrap().contains("not granted `unbound`"));
+        assert!(!w.unbound_granted());
+        let (status, _, _, _) = ask(&mut w, 192, 0, 0, 0, t("probe"), t("C:/nowhere"));
+        assert_ne!(status, 0, "probe is refused too without the grant");
+        let dir = std::env::temp_dir().join(format!("lilyframe-dom-unbound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let launcher = dir.join("unbound-electron.js");
+        std::fs::write(&launcher, b"").unwrap();
+        let node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+        std::fs::write(&node, b"").unwrap();
+        let access = super::super::unbound::UnboundAccess::new(&launcher, Some(&node)).unwrap();
+        w.grant_unbound(access);
+        assert!(w.unbound_granted());
+        assert_eq!(ask(&mut w, 192, 0, 0, 0, t("available"), t("")).2.as_deref(), Some("true"));
+        assert_eq!(ask(&mut w, 192, 0, 0, 0, t("poll"), t("")).2.as_deref(), Some("[]"));
+        let (status, _, text, _) = ask(&mut w, 192, 0, 0, 0, t("probe"), t(&dir.join("missing").to_string_lossy()));
+        assert_eq!(status, 0);
+        assert!(text.unwrap().starts_with("{\"problem\":"));
+        let (status, _, text, _) = ask(&mut w, 192, 0, 0, 0, t("run"), t("node"));
+        assert_ne!(status, 0);
+        assert!(text.unwrap().contains("no verb"));
+        let (status, _, _, _) = ask(&mut w, 192, 0, 0, 0, t("start"), t("not json"));
+        assert_ne!(status, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A std.project call costs its fixed work and its answer's length (as std.system's): frog's output is not free for
