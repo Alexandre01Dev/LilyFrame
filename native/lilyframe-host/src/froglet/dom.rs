@@ -404,6 +404,36 @@ fn node_of(h: i64) -> Option<i32> {
     (1..=i32::MAX as i64 + 1).contains(&h).then(|| (h - 1) as i32)
 }
 
+/// `FROG_TRACE_DOM_OPS=1`: each outermost call into the logic said with the time its page calls took in the host, by
+/// op (`DomCall::op`): what the library's own code took is the rest.
+fn dom_ops_traced() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FROG_TRACE_DOM_OPS").is_some())
+}
+
+thread_local! {
+    /// By op: how many page calls, and the nanoseconds the host took for them (`dom_ops_traced`).
+    static DOM_OP_TIMES: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The page calls' times gathered since the last report, said and cleared (`dom_ops_traced`).
+fn report_dom_ops(call_ms: f64) {
+    let times = DOM_OP_TIMES.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let calls: u64 = times.iter().map(|t| t.0).sum();
+    if calls < 100 {
+        return;
+    }
+    let host_ms = times.iter().map(|t| t.1).sum::<u64>() as f64 / 1e6;
+    let mut ops: Vec<(usize, u64, u64)> = times.iter().enumerate().filter(|t| t.1.0 > 0).map(|(op, t)| (op, t.0, t.1)).collect();
+    ops.sort_unstable_by_key(|o| std::cmp::Reverse(o.2));
+    let list: Vec<String> = ops.iter().take(10).map(|&(op, n, ns)| format!("op {op} x{n} {:.1} ms", ns as f64 / 1e6)).collect();
+    eprintln!(
+        "trace: dom ops: a call into the logic of {call_ms:.1} ms, {calls} page calls taking {host_ms:.1} ms in the host ({:.0} %): {}",
+        host_ms * 100.0 / call_ms.max(0.001),
+        list.join(", ")
+    );
+}
+
 /// The host's function the library calls for each of its page calls.
 ///
 /// # Safety
@@ -420,7 +450,20 @@ pub(super) unsafe extern "C" fn dom_host(context: *mut c_void, call: *const DomC
     let world = unsafe { &mut *(context as *mut FrogletWorld) };
     // SAFETY: the library's call, read here only.
     let call = unsafe { &*call };
+    let traced = dom_ops_traced().then(Instant::now);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.dom_call(call)));
+    if let Some(t) = traced {
+        let ns = t.elapsed().as_nanos() as u64;
+        DOM_OP_TIMES.with(|times| {
+            let mut times = times.borrow_mut();
+            let op = (call.op as usize).min(1023);
+            if times.len() <= op {
+                times.resize(op + 1, (0, 0));
+            }
+            times[op].0 += 1;
+            times[op].1 += ns;
+        });
+    }
     let Some(dom) = world.dom.as_mut() else { return };
     let answer = match outcome {
         Ok(Ok(answer)) => answer,
@@ -2021,9 +2064,13 @@ impl FrogletWorld {
             attach(rt, None, std::ptr::null_mut());
             status
         };
-        if let Some(dom) = self.dom.as_mut() {
+        let outermost = self.dom.as_mut().is_none_or(|dom| {
             dom.open -= 1;
             dom.measures.truncate(measures);
+            dom.open == 0
+        });
+        if outermost && dom_ops_traced() {
+            report_dom_ops(started.elapsed().as_secs_f64() * 1000.0);
         }
         self.forget_unnamed();
         self.stats.time += started.elapsed();
