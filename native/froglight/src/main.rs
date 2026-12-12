@@ -63,6 +63,8 @@ mod sys;
 // Android: the activity's arguments and window, and the fingers as the page's pointer, scroll and pinch (android.rs).
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod android;
+#[cfg(windows)]
+mod frames_out;
 #[cfg(target_os = "macos")]
 mod view_out;
 #[cfg(target_os = "macos")]
@@ -445,6 +447,11 @@ struct Args {
     /// `--view-out <socket>` (macOS): this window is a WebContentsView's page host, its page shown by the window its view
     /// is in, which connects to that socket (view_out.rs); its own window is never shown.
     view_out: Option<String>,
+    /// `--frames-out <name>` (Windows): this hidden window's frames handed to the process that made the shared section
+    /// `name` (frames_out.rs: unbound-cef's windowless browsers).
+    frames_out: Option<String>,
+    /// `--frames-rate <n>`: the most frames a second `--frames-out` hands over (the host's; none: as drawn).
+    frames_rate: Option<f64>,
     /// `--test <file.flet | folder>`: the page tested through the Playwright-named API of pwtest.rs, hidden, off screen.
     test: Option<String>,
     /// `--test-grep <text>`: only the tests whose name holds it; `--test-list`: the tests listed, none run;
@@ -1012,6 +1019,8 @@ fn parse() -> Result<Args, String> {
         electron: None,
         electron_window: 0,
         view_out: None,
+        frames_out: None,
+        frames_rate: None,
         project_window: ProjectWindowArgs::default(),
         test: None,
         test_grep: None,
@@ -1130,6 +1139,8 @@ fn parse() -> Result<Args, String> {
                 unsafe { std::env::set_var("LILYFRAME_USER_AGENT", agent.trim()) };
             }
             "--view-out" => a.view_out = Some(value(&mut i)?),
+            "--frames-out" => a.frames_out = Some(value(&mut i)?),
+            "--frames-rate" => a.frames_rate = Some(value(&mut i)?.parse().map_err(|_| "--frames-rate <frames a second>")?),
             // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
             "--allow-clipboard-read" => a.grant.clipboard_read = true,
             "--project" => a.project = Some(value(&mut i)?),
@@ -1355,6 +1366,10 @@ fn parse() -> Result<Args, String> {
     // shown itself.
     if a.view_out.is_some() {
         a.renderer = Some(0);
+        a.hidden = true;
+    }
+    // A window whose frames another process shows is never shown itself.
+    if a.frames_out.is_some() {
         a.hidden = true;
     }
     Ok(a)
@@ -2756,6 +2771,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut steps_done = 0usize;
     // A `--shot` step's file: captured once the next frame is drawn (the step's changes laid out).
     let mut pending_shot: Option<String> = None;
+    #[cfg(windows)]
+    let mut frames_out = args.frames_out.as_deref().and_then(|name| match frames_out::FramesOut::open(name, args.frames_rate) {
+        Ok(f) => Some(f),
+        Err(why) => {
+            eprintln!("froglight: --frames-out: {why}");
+            None
+        }
+    });
     // When the last scripted step ran: a web view repaints what it did a little later.
     let mut last_step_at = Instant::now();
     let mut wait_until = Instant::now();
@@ -4690,6 +4713,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });
                 }
             }
+        }
+        #[cfg(windows)]
+        if let Some(out) = frames_out.as_mut() {
+            out.publish(e, fb_w, fb_h);
         }
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         let present_started = Instant::now();

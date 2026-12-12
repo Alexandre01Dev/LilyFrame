@@ -30,8 +30,6 @@ pending! { "4":
     cef_parse_url -> i32 = 0;
     cef_parse_json -> *mut c_void = std::ptr::null_mut();
     cef_base64encode -> *mut c_void = std::ptr::null_mut();
-    cef_uriencode -> *mut c_void = std::ptr::null_mut();
-    cef_uridecode -> *mut c_void = std::ptr::null_mut();
 }
 
 pending! { "5":

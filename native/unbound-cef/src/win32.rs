@@ -87,6 +87,9 @@ extern "system" {
     pub fn GetModuleHandleExW(flags: u32, name: *const c_void, module: *mut isize) -> BOOL;
     pub fn GetModuleFileNameW(module: isize, out: *mut u16, len: u32) -> u32;
     pub fn GetModuleHandleW(name: *const u16) -> isize;
+    pub fn GetCurrentProcess() -> HANDLE;
+    pub fn DuplicateHandle(from_process: HANDLE, h: HANDLE, to_process: HANDLE, out: *mut HANDLE, access: u32, inherit: BOOL, options: u32) -> BOOL;
+    pub fn CloseHandle(h: HANDLE) -> BOOL;
 }
 
 /// The windows of process `pid` that have no owner window above them (its top-level windows).
@@ -200,5 +203,15 @@ pub fn browser_window(parent: HWND, r: RECT) -> HWND {
         });
         let style = (WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as u32;
         CreateWindowExW(0, name.as_ptr(), std::ptr::null(), style, r.left, r.top, (r.right - r.left).max(0), (r.bottom - r.top).max(0), parent, 0, instance, std::ptr::null())
+    }
+}
+
+/// Another handle of this process to what `h` is (DUPLICATE_SAME_ACCESS), or None.
+#[cfg(windows)]
+pub fn duplicate_handle(h: HANDLE) -> Option<HANDLE> {
+    let mut out = 0;
+    unsafe {
+        let me = GetCurrentProcess();
+        (DuplicateHandle(me, h, me, &mut out, 0, 0, 2) != 0 && out != 0).then_some(out)
     }
 }

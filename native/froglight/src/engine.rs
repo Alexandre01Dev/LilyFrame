@@ -197,6 +197,9 @@ pub struct Optional {
     /// A cursor from straight RGBA pixels (engine_cursors.cpp): `cursor: none`'s, a transparent one, where the engine's
     /// `frog_cursor_css` has no cursor for the keyword (`cursor_for_keyword`).
     pub frog_cursor_from_rgba: Option<CursorFromRgbaFn>,
+    /// The bound framebuffer read into memory (RGBA, the bottom row first, as glReadPixels; 0 when read): frames handed
+    /// to another process (frames_out.rs) without a file.
+    pub engine_read_framebuffer: Option<unsafe extern "C" fn(*mut u8, i32, i32) -> i32>,
 }
 
 /// frog_cursor_from_rgba(rgba, width, height, hot x, hot y): the pixels top row first (copied), the hotspot from the top left.
@@ -323,6 +326,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, crate::identity::SetIconFn>(p)),
                         frog_cursor_from_rgba: find(b"frog_cursor_from_rgba\0")
                             .map(|p| std::mem::transmute::<*mut c_void, CursorFromRgbaFn>(p)),
+                        engine_read_framebuffer: find(b"engine_read_framebuffer\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut u8, i32, i32) -> i32>(p)),
                     };
                     // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
                     // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).
