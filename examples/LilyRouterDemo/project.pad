@@ -1,6 +1,6 @@
 // The lily.router demo: a home page, a sign-in page, reservations behind a guard ({id:int}), docs ({*path}) and a
-// page for unknown addresses. `frog build --target web . -o <folder>` builds the site (src/demo.html),
-// `frog build --lib src/demo.fletx --page <page.html>` the logic for LilyFrame's native host.
+// page for unknown addresses. `frog build --target web . -o <folder>` builds the site for a browser (src/demo.html),
+// `frog build --lib src/demo.fletx --shared` the page and its logic in C for LilyFrame's native host (dist/).
 project {
     include std
     sources = "src"
