@@ -1,0 +1,148 @@
+// Les tests des thèmes (src/themes.flet) : l'échelle de 10 tons, les rôles des 3 thèmes, le contraste AA et sa
+// correction, et les 5 exports relus.
+import lily.app.color.{Rgb};
+include std.fs as disque;
+import themes.{exportFroglet, parseHex, luminance, Echec, Fichier, echelle, familles, tons, themeIds, roles, valeursDeDepart, manquants, echecs, corriger,
+    hexDe, valeur, cle, ratio, couleurs, exporter, exportsIds, relire, ecarts, nombreValeurs, texteRatio, pirePaire};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun lum(hex: String): Float {
+    Rgb? r = parseHex(hex);
+    if (r == null) {
+        panic("pas une couleur : " + hex);
+        return 0.0;
+    }
+    Rgb x = r;
+    return luminance(x);
+}
+
+fun testUneCouleurDonneDixTonsDuPlusClairAuPlusFonce() {
+    for (m in ["#4fb383", "#3b82f6", "#c0392b", "#7c3aed", "#f2c14e", "#111111", "#ffffff"]) {
+        List<String> e = echelle(m);
+        want(m + " : tons", str(e.length), "10");
+        for (i in 1..10) {
+            if (lum(e[i]) >= lum(e[i - 1])) {
+                panic(m + " : le ton " + tons()[i] + " (" + e[i] + ") n'est pas plus foncé que " + tons()[i - 1] + " (" + e[i - 1] + ")");
+            }
+        }
+    }
+}
+
+fun testLaMemeCouleurRedonneLaMemeEchelle() {
+    want("même échelle", echelle("#4fb383").join(","), echelle("#4fb383").join(","));
+    want("majuscules", echelle("#4FB383").join(","), echelle("#4fb383").join(","));
+    if (echelle("#4fb383").join(",") == echelle("#3b82f6").join(",")) {
+        panic("deux marques, une échelle");
+    }
+    want("pas une couleur", str(echelle("vert").length), "0");
+}
+
+fun testChaqueRoleAUneValeurDansLesTroisThemes() {
+    Map<String, String> v = valeursDeDepart();
+    Map<String, List<String>> f = familles("#4fb383");
+    want("manquants", manquants(v, f).join(","), "");
+    want("valeurs", str(roles().length * themeIds().length), "30");
+    v[cle("sombre", "accent")] = "";
+    v[cle("contraste", "bordure")] = "gris.950";
+    want("un rôle vidé est signalé", manquants(v, f).join(","), "sombre:accent,contraste:bordure");
+}
+
+fun testUnePaireSousLeSeuilEstSignaleeEtCorrigee() {
+    Map<String, List<String>> f = familles("#4fb383");
+    Map<String, String> v = valeursDeDepart();
+    v[cle("sombre", "texteAttenue")] = "gris.700";
+    List<Echec> e = echecs(v, f);
+    Bool vu = false;
+    for (x in e) {
+        if (x.theme == "sombre" && x.avant == "texteAttenue") {
+            vu = true;
+            if (x.ratio >= 4.5) {
+                panic("le ratio signalé passe : " + texteRatio(x.ratio));
+            }
+            if (x.propose == "" || x.nouveau < 4.5) {
+                panic("pas de correction : " + x.propose);
+            }
+            // Le plus proche : le ton juste à côté ne passe pas.
+            want("ton proposé", x.propose, corriger(v, f, "sombre", "texteAttenue"));
+        }
+    }
+    if (!vu) {
+        panic("la paire texte atténué / fond du thème sombre n'est pas signalée");
+    }
+    v[cle("sombre", "texteAttenue")] = corriger(v, f, "sombre", "texteAttenue");
+    for (x in echecs(v, f)) {
+        if (x.theme == "sombre" && x.avant == "texteAttenue") {
+            panic("toujours sous le seuil après correction : " + x.actuel);
+        }
+    }
+    if (pirePaire(v, f, "sombre", "texteAttenue") < 4.5) {
+        panic("pire paire sous 4,5");
+    }
+}
+
+fun testLaCorrectionEstLeTonLePlusProche() {
+    Map<String, List<String>> f = familles("#4fb383");
+    Map<String, String> v = valeursDeDepart();
+    v[cle("clair", "texte")] = "gris.300";
+    String p = corriger(v, f, "clair", "texte");
+    List<String> ts = tons();
+    Int i = 0;
+    for (k in 0..10) {
+        if ("gris." + ts[k] == p) {
+            i = k;
+        }
+    }
+    // Tous les tons entre l'actuel (300 = 3) et le proposé échouent.
+    for (k in 4..i) {
+        v[cle("clair", "texte")] = "gris." + ts[k];
+        Bool passe = ratio(hexDe("gris." + ts[k], f), hexDe(valeur(v, "clair", "fond"), f)) >= 4.5 && ratio(hexDe("gris." + ts[k], f), hexDe(valeur(v, "clair", "surface"), f)) >= 4.5;
+        if (passe) {
+            panic("gris." + ts[k] + " passe déjà, plus près que " + p);
+        }
+    }
+}
+
+fun testLesCinqExportsDonnentLesMemesValeurs() {
+    Map<String, String> h = couleurs(valeursDeDepart(), "#4fb383");
+    for (id in exportsIds()) {
+        List<Fichier> fs = exporter(id, "boutique-demo", "Marque", h, true, "clair");
+        Map<String, String> lu = relire(id, fs, "clair");
+        want(id + " : écarts", ecarts(h, lu, themeIds()).join(" | "), "");
+        if (nombreValeurs(lu) != 30) {
+            panic(id + " : " + str(nombreValeurs(lu)) + " valeurs relues");
+        }
+    }
+}
+
+fun testUnExportFausseEstVuALaRelecture() {
+    Map<String, String> h = couleurs(valeursDeDepart(), "#4fb383");
+    List<Fichier> fs = exporter("css", "boutique-demo", "Marque", h, true, "clair");
+    String juste = valeur(h, "sombre", "texte");
+    List<Fichier> faux = [Fichier(chemin: fs[0].chemin, texte: fs[0].texte.replace(juste + ";", "#123456;"))];
+    if (ecarts(h, relire("css", faux, "clair"), themeIds()).length == 0) {
+        panic("une valeur changée dans le CSS passe la relecture");
+    }
+}
+
+fun testLeThemeDeDepartPasseAAPourChaqueMarque() {
+    for (m in ["#4fb383", "#3a9fb5", "#6b4fc8", "#c4614a", "#c4953f", "#c44f9a"]) {
+        List<String> faux = [];
+        for (x in echecs(valeursDeDepart(), familles(m))) {
+            faux.add(x.theme + ":" + x.avant + "/" + x.fond + " " + str(x.ratio));
+        }
+        want("départ " + m, faux.join(", "), "");
+    }
+}
+
+/// La démo porte le thème de départ (marque #4fb383) tel que l'écran Thèmes l'écrit avec « Appliquer ».
+fun testLeThemeDeLaDemoEstCeluiDeDepart() {
+    List<Fichier> fs2 = exportFroglet("boutique-demo", "Marque", couleurs(valeursDeDepart(), "#4fb383"), true, "clair");
+    for (x in fs2) {
+        want("exemples/boutique-demo/src/" + x.chemin, disque.readText("exemples/boutique-demo/src/" + x.chemin).replace("\r\n", "\n"), x.texte);
+    }
+}

@@ -19,7 +19,7 @@ import path from "node:path";
 const FAMILLES = ["unitaires", "fonctionnels", "integration", "e2e", "visuels", "performance"];
 
 export function creerTests(ctx) {
-    const { PROJET, FROG, dire, journal, lancer, tuer, dossierTravail, froglight, moteurFrog } = ctx;
+    const { PROJET, FROG, dire, journal, lancer, tuer, dossierTravail, froglight, moteurFrog, pontJs } = ctx;
     const travail = dossierTravail();
     let enCours = false;
     let encore = false;
@@ -165,6 +165,10 @@ export function creerTests(ctx) {
             const m = moteurFrog();
             if (m) { env.FROG_ENGINE = m; }
         }
+        // Le pont JS que FrogLight charge : sans lui, il retombe sur un vieux pont de développement qui ne transmet pas
+        // les clics, et la page ne réagit plus. lancerPage refuse de tourner sans pont trouvé.
+        const pont = pontJs();
+        if (pont) { env.FROG_JSBRIDGE = pont; }
         return env;
     }
 
@@ -401,6 +405,12 @@ export function creerTests(ctx) {
             return;
         }
         if (fichiers.length === 0) { fini([], []); return; }
+        if (!pontJs()) {
+            dire({ t: "t-erreur", quoi: "pont", message: "Pont JS de FrogLight introuvable (lilyframe_jsbridge.dll) : lancer lily-run avec --jsbridge <chemin>, définir FROG_JSBRIDGE, ou le poser à côté de froglight.exe. Sans lui, les clics n'arrivent pas à la page : les tests de bout en bout ne sont pas lancés." });
+            journal("Tests de bout en bout refusés : pont JS de FrogLight introuvable", "e", "tests");
+            fini([], []);
+            return;
+        }
         construireSite((site) => {
             if (!site) { fini([], []); return; }
             const vers = copierTests();
@@ -520,6 +530,6 @@ export function creerTests(ctx) {
         },
         servirFichier,
         arreter,
-        etat: () => ({ auto, enCours, froglight: froglight() }),
+        etat: () => ({ auto, enCours, froglight: froglight(), pont: pontJs() }),
     };
 }

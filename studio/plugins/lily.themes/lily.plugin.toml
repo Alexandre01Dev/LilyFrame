@@ -1,0 +1,13 @@
+# lily.themes, l'écran Thèmes : une couleur de marque, son échelle de 10 tons, les rôles des 3 thèmes (clair, sombre,
+# contraste élevé) au contraste AA, l'aperçu sur l'app lancée, et les exports CSS, Froglet, iOS, Android et Figma.
+[module]
+id = "lily.themes"
+version = "0.1.0"
+runtime = "data"
+
+[contributes]
+modes = ["themes"]
+rail = 43
+
+[permissions]
+net = []

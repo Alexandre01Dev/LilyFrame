@@ -1,0 +1,95 @@
+import lily.router.paths.{get};
+import lily.router.{Match, Decision, Outcome, Table, table, addPattern, addGuard, find, resolve, describe};
+
+fun want(label: String, got: String, expected: String) {
+    if (got != expected) {
+        panic("${label}: got '${got}', want '${expected}'");
+    }
+}
+
+fun app(): Table {
+    Table t = table();
+    addPattern(t, "/");
+    addPattern(t, "/login");
+    addPattern(t, "/reservations/{id}");
+    addPattern(t, "/reservations/{id:int}");
+    addPattern(t, "/reservations/benevole");
+    addPattern(t, "/docs/{*path}");
+    return t;
+}
+
+fun allowAll(m: Match): Decision {
+    return Decision.Allow;
+}
+
+// The visitor is not signed in: the reservations send them to /login, the rest is open.
+fun signedOut(m: Match): Decision {
+    if (m.path.startsWith("/reservations")) {
+        return Decision.Redirect("/login?next=" + m.path);
+    }
+    return Decision.Allow;
+}
+
+fun noBenevole(m: Match): Decision {
+    return if (m.pattern == "/reservations/benevole") Decision.Block else Decision.Allow;
+}
+
+fun bounce(m: Match): Decision {
+    return if (m.path == "/login") Decision.Redirect("/") else Decision.Redirect("/login");
+}
+
+fun testFindsTheMostPreciseRoute() {
+    Table t = app();
+    want("literal", str(find(t, "/reservations/benevole").route), "4");
+    want("int", str(find(t, "/reservations/42").route), "3");
+    want("text", str(find(t, "/reservations/abc").route), "2");
+    want("param", get(find(t, "/reservations/42").params, "id") ?? "-", "42");
+    want("root", str(find(t, "").route), "0");
+    want("rest", get(find(t, "/docs/a/b").params, "path") ?? "-", "a/b");
+    want("none", str(find(t, "/nothing/here").route), "-1");
+}
+
+fun testReadsTheQueryAndKeepsTheAddress() {
+    Match m = find(app(), "/reservations/7/?tab=lines#top");
+    want("path", m.path, "/reservations/7");
+    want("query", get(m.query, "tab") ?? "-", "lines");
+    want("address", m.address, "/reservations/7/?tab=lines#top");
+    want("pattern", m.pattern, "/reservations/{id:int}");
+}
+
+fun testWithoutGuardsEverythingShows() {
+    want("show", describe(resolve(app(), "/reservations/42")), "show /reservations/{id:int} /reservations/42");
+    want("not found", describe(resolve(app(), "/nope")), "not found /nope");
+}
+
+fun testGuardsRedirectAndBlock() {
+    Table t = app();
+    addGuard(t, allowAll);
+    addGuard(t, signedOut);
+    addGuard(t, noBenevole);
+    want("open", describe(resolve(t, "/docs/x")), "show /docs/{*path} /docs/x");
+    // The first guard that does not allow decides: signedOut redirects before noBenevole would block.
+    want("redirect", describe(resolve(t, "/reservations/benevole")), "show /login /login?next=/reservations/benevole");
+}
+
+fun testBlockStays() {
+    Table t = app();
+    addGuard(t, noBenevole);
+    want("block", describe(resolve(t, "/reservations/benevole")), "blocked");
+    want("others", describe(resolve(t, "/reservations/3")), "show /reservations/{id:int} /reservations/3");
+}
+
+fun testRedirectLoopsStop() {
+    Table t = app();
+    addGuard(t, bounce);
+    want("loop", describe(resolve(t, "/login")), "loop /login");
+}
+
+fun testBadPatternsAreReported() {
+    Table t = table();
+    want("fine", addPattern(t, "/a/{id}"), "");
+    want("refused", addPattern(t, "/a/{id"), "'{id': a parameter takes a whole segment, written {name}");
+    // A refused pattern keeps its place, so the indexes of the routes after it stay right.
+    addPattern(t, "/b");
+    want("index", str(find(t, "/b").route), "2");
+}

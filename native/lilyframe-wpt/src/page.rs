@@ -4,7 +4,6 @@
 //! then every element child in document order, an svg's, a media element's and a template's content left out; each
 //! element's border box, the body's in the page, the others' relative to the body's.
 
-use lilyframe_compiler::compiler::compile_dom;
 use lilyframe_compiler::html::{DOCUMENT, Dom, ElementId};
 use lilyframe_compiler::site::{decode_text, desktop_options, full_path, os_path, site_options};
 use lilyframe_host::json::quote;
@@ -90,9 +89,7 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
         }
     };
 
-    // What the compiler says of the page (its approximations, each element's display): a compilation of its own, with
-    // the options the host's has (`LiveSite::open`), since the host keeps neither.
-    let (options, file) = site_options(&root, page, desktop_options(VIEWPORT, VIEWPORT));
+    let (_, file) = site_options(&root, page, desktop_options(VIEWPORT, VIEWPORT));
     lap("options");
     let html = decode_text(&std::fs::read(&*os_path(&file)).map_err(|e| format!("{page}: {e}"))?);
     // Only for a page that links WPT's /fonts/ahem.css, as Edge's reference had it served.
@@ -103,26 +100,25 @@ pub fn lay_out(wpt: &str, page: &str, ahem: Option<&str>) -> Result<Laid, String
     {
         lilyframe_compiler::site::register_site_face("ahem", &sfnt);
     }
-    let dom = lilyframe_compiler::html::parse_with(&html, options.xhtml, options.scripting);
-    let compiled = compile_dom(dom, options);
-    let mut unsupported: Vec<String> = compiled.unsupported.clone();
-    unsupported.extend(compiled.elements.iter().flat_map(|e| e.unsupported.iter().cloned()));
-    unsupported.sort();
-    unsupported.dedup();
-    laid.unsupported = unsupported;
-    let display_of: HashMap<ElementId, String> = compiled
-        .built
-        .iter()
-        .map(|(&e, &n)| (e, DISPLAYS.get(compiled.tree[n].style.display.0 as usize).copied().unwrap_or("?").to_string()))
-        .collect();
-    drop(compiled.dom);
-    lap("compiled");
 
-    // The host's own path.
+    // The host's own path. What the compiler says of the page (its approximations, each element's display) is read
+    // from the same compilation (it was a second one of its own, two thirds of a page's time).
     let mut live = LiveSite::open(&root, page, VIEWPORT, VIEWPORT)?;
     // (Edge's bar, which the expectations were measured with: not LilyFrame's own overlay one.)
     live.set_gutters(&lilyframe_host::scrollbar::ScrollbarStyle::windows11());
-    let bundle = live.compile()?;
+    let mut display_of: HashMap<ElementId, String> = HashMap::new();
+    let bundle = live.compile_inspected(|compiled| {
+        let mut unsupported: Vec<String> = compiled.unsupported.clone();
+        unsupported.extend(compiled.elements.iter().flat_map(|e| e.unsupported.iter().cloned()));
+        unsupported.sort();
+        unsupported.dedup();
+        laid.unsupported = unsupported;
+        display_of = compiled
+            .built
+            .iter()
+            .map(|(&e, &n)| (e, DISPLAYS.get(compiled.tree[n].style.display.0 as usize).copied().unwrap_or("?").to_string()))
+            .collect();
+    })?;
     lap("compiled by the host");
     let node_of: HashMap<i32, i32> = bundle.dom.as_ref().map(|d| d.map.iter().copied().collect()).unwrap_or_default();
     let mut opened = lilyframe_host::open_bundle(bundle, None)?;
