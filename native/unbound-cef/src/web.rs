@@ -87,6 +87,13 @@ fn host() -> Result<&'static Host, String> {
 /// `url` fetched (GET, the jar's cookies on it, its answer's put in the jar).
 fn fetch(url: &str, method: &str, mut headers: Vec<(String, String)>, body: &[u8]) -> Result<net::Fetched, String> {
     let parsed = url::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
+    // (A browser's own headers, when the page gave none: without them a site answers as to an old browser.)
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
+        headers.push(("User-Agent".into(), crate::process::user_agent()));
+    }
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept-language")) {
+        headers.push(("Accept-Language".into(), crate::process::accept_language()));
+    }
     if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie")) {
         let jar = cookies::with(|jar| jar.header(&parsed, false, cookies::now()));
         if !jar.is_empty() {
@@ -141,6 +148,8 @@ pub fn launch(browser: &Arc<Inner>, browser_id: i32, doc: &Document, width: i32,
         "schemeSite": { "root": doc.site.to_string_lossy(), "base": doc.base },
         "network": true,
         "appName": "unbound-cef",
+        // (navigator.userAgent: the one the page's requests carry.)
+        "userAgent": crate::process::user_agent(),
     });
     host.windows.lock().unwrap_or_else(|e| e.into_inner()).insert(
         window,

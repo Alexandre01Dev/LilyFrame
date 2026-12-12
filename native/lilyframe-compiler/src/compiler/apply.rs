@@ -186,6 +186,14 @@ impl Compilation {
                 c.color_scheme = scheme;
             }
         }
+        // `color` still CanvasText (no rule gave one, here or above): resolved against this element's used colour
+        // scheme, before any rule reads currentcolor.
+        if c.color_canvas_text {
+            c.color = crate::computed::canvas_text(self.used_dark(c));
+        }
+        if is_root_element {
+            self.root_dark = self.used_dark(c);
+        }
         for first in ["math-style", "math-shift", "math-depth", "font-family", "font-size"] {
             for d in list.iter().filter(|d| d.property == first) {
                 self.apply(c, parent, d, sink, not_drawn, is_root_element);
