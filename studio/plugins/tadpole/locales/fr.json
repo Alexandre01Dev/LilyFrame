@@ -1,5 +1,6 @@
 {
     "tadpole.title": "Tadpole",
     "mode.cablage": "Câblage",
-    "mode.cablage.hint": "Relier les sources, les filtres et les vues en un flux."
+    "mode.cablage.hint": "Relier les sources, les filtres et les vues en un flux.",
+    "panel.tadpole.regles": "Règles"
 }

@@ -571,6 +571,8 @@
     "page.Architecture": "Architecture",
     "spec.waitTitle": "Spec arrives with Kassina",
     "spec.waitSay": "The living specification of boutique-demo (125 elements, 60 tasks) will open here as soon as Kassina is plugged in, on the element chosen in Wiring or Design.",
+    "spec.rulesWaitTitle": "Rules arrive with Kassina",
+    "spec.rulesWaitSay": "hyla will check the specification of boutique-demo here: an element done without a passing proof, a resource nothing reads, a task without an element. The code's rules are in the Rules panel of Wiring.",
     "spec.waitSide": "The spec tree arrives with Kassina.",
     "publish.overline": "Publish boutique-demo",
     "publish.title": "Publish",

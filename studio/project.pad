@@ -9,9 +9,11 @@ project {
     site    = "dist"
     dependencies {
         lily.app { path = "../packages/lily.app" }
-        // Tadpole (pond, main 1012c87, tadpole/app, extrait par git archive dans H:/lf-build/tadpole-1012c87) : le
-        // Câblage et le Code, des composants Froglet (EMBED.md) ; showLanes(hidden) masque des couloirs.
-        tadpole { path = "../../tadpole-1012c87/tadpole/app" }
+        // Tadpole (frog-graph 726d2eb, tadpole/ et hyla/ extraits par git archive dans H:/lf-build/tadpole-726d2eb) : le
+        // Câblage, le Code et le rapport Règles (RulesView, hyla sur le graphe pond du projet), des composants Froglet
+        // (EMBED.md) ; showLanes(hidden) masque des couloirs. frog.lock accorde `fs` à hyla : sa commande le déclare,
+        // le composant ne lit aucun fichier.
+        tadpole { path = "../../tadpole-726d2eb/tadpole/app" }
     }
     app {
         title = "LilyFrame Studio"

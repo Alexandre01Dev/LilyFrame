@@ -278,9 +278,24 @@ internal sealed partial class LayoutPass
         // the margins they leave pending.
         double y = top.HasValue ? top.Value + margins.Top
             : bottom.HasValue ? cbHeight - bottom.Value - box.Bounds.Height - margins.Bottom
-            : frame.BlockY is double blockY ? blockY + margins.Top
+            : frame.BlockY is double blockY ? blockY + margins.Top + BlockStaticShift(style, box.Bounds.Height, margins)
             : frame.Y + StaticPosition(parentStyle, style, false, frame.Height, box.Bounds.Height, margins);
         return (box, x, y, margins);
+    }
+
+    /// <summary>
+    /// How far an absolute box moves in the block axis from its static position in a block container, by its own
+    /// align-self (the parent's align-items does not apply in block layout): the static position rectangle has no
+    /// thickness there, so flex-end ends its margin box at the static position and center centers it on it (CSS
+    /// Position 3 §4.1, CSS Box Alignment 3 §6.2; as the Rust core's <c>block_static_shift</c>).
+    /// </summary>
+    private static double BlockStaticShift(LayoutStyle style, double height, Edges margins) {
+        double outer = height + margins.Vertical;
+        return style.AlignSelf switch {
+            Align.FlexEnd => -outer,
+            Align.Center => -Length.UnitDiv(outer, 2),
+            _ => 0
+        };
     }
 
     /// <summary>

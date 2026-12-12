@@ -132,8 +132,8 @@ y ouvre le fichier. L'hôte répond à Tadpole pour les fichiers de boutique-dem
 ## Lancer
 
 Il faut un `frog` construit avec le MOSS de LilyFrame (`Froglet.Moss`) et `frog x` (Froglet main 68c04379 ou après),
-et Tadpole (pond 1012c87, `tadpole/app`) au chemin que nomme `project.pad` : `../../tadpole-1012c87/tadpole/app`,
-c'est-à-dire à côté du dépôt (voir « Ce qui reste à brancher ») :
+et Tadpole (frog-graph 726d2eb, `tadpole/` et `hyla/` extraits ensemble) au chemin que nomme `project.pad` :
+`../../tadpole-726d2eb/tadpole/app`, c'est-à-dire à côté du dépôt (voir « Ce qui reste à brancher ») :
 
 ```
 frog install --allow-capability fs        # lily.app, par chemin
@@ -148,10 +148,23 @@ fragment (`studio.html#/bibliotheque/presets`), le bouton Retour ferme la fenêt
 Retirer un module : supprimer son dossier de `plugins/`, puis `frog x lily gen`. Son onglet et sa ligne dans la barre
 latérale disparaissent ; si son mode était actif, l'hôte revient au premier.
 
+## Les panneaux des modules
+
+Un module déclare ses panneaux dans `panels` de son `lily.plugin.toml` ; un module Froglet en branche un par
+`brancherPanneau(nom, composant)` (ecrans.fletx). L'inspecteur montre alors une rangée « Sélection · <panneaux du module
+actif> » et ouvre le panneau choisi à la place de la fiche. Deux sont branchés, tous deux « Règles » (hyla) :
+
+- `tadpole.regles` (mode Câblage) : `tp.RulesView`, le rapport Règles de Tadpole, hyla sur le graphe que pond donne du
+  projet ; un clic sur un lieu ouvre le Code. Cette page ne route aucun canal vers pond : le panneau dit au bout de
+  20 s que pond ne répond pas.
+- `kassina.regles` (mode Spec) : `ka.KassinaRegles`, l'attente de Kassina tant que son paquet n'est pas une dépendance
+  (la fenêtre `kassina.regles` de Kassina montre déjà les problèmes de hyla sur la spec).
+
 ## Ce qui reste à brancher
 
-- **Tadpole depuis un clone frais.** `project.pad` dépend de `../../tadpole-1012c87/tadpole/app`, un dossier extrait
-  par `git archive` qui n'existe que sur la machine de build (`H:/lf-build`) : un clone frais du dépôt ne résout pas
+- **Tadpole depuis un clone frais.** `project.pad` dépend de `../../tadpole-726d2eb/tadpole/app`, un dossier extrait
+  par `git archive HEAD tadpole hyla` de frog-graph qui n'existe que sur la machine de build (`H:/lf-build`) ; Tadpole
+  y prend hyla par `../../hyla`. Un clone frais du dépôt ne résout pas
   le Studio. C'est le défaut que D1 voulait éviter (docs/decisions.md) ; il faut un emplacement de Tadpole que tout
   clone peut avoir.
 - **Kassina.** Le mode Spec montre une attente ; le paquet kassina n'est pas encore embarquable (D1, ce qui lui
