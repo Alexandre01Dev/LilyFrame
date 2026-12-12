@@ -288,8 +288,9 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 
 `froglight --site <folder> --watch [--watch-capture shot.bmp]` watches the site's files while the page runs and
 brings each save up in the same window, without starting FrogLight again (`hotreload.rs`). Hidden files and folders
-(`.git`, `.lily`, an editor's), `node_modules`, `target`, `bin` and `obj` are not watched; the files are polled every
-100 ms, and a save is taken once nothing more changed for 60 ms.
+(`.git`, `.lily`, an editor's), logs (`*.log`), `node_modules`, `target`, `bin` and `obj` are not watched; the files are polled every
+100 ms, and a save is taken once nothing more changed for 60 ms. A file up to 1 MB written again with the same bytes
+is no change (a build that writes every file brings up only what it changed).
 
 | What changed | How it is brought up | What stays |
 | --- | --- | --- |
@@ -306,8 +307,18 @@ HOTRELOAD {"event":"reloaded","kind":"restyle","ms":41.3,"files":["css/site.css"
 
 `ms` runs from the save seen to the frame drawn. `event` is `failed`, with `error`, when the page cannot be opened
 again; the page as it was stays. `--watch-capture` captures the window after each change (the same file each time),
-for an agent that edits the site and looks at the result. Reloading a Froglet page's logic waits for it to run on
+for an agent that edits the site and looks at the result. With `--inspect-port`, the same report goes to the
+agents on the inspector's endpoint as a `hotreload` event, and the MCP bridge's `inspect_hot_reload` waits for it
+(inspector.md, "Plugins and agents"). Reloading a Froglet page's logic waits for it to run on
 the VM (a native `logic.dll` is loaded once).
+
+`node scripts/lily-dev.mjs` (`lily dev`) is the loop in one command: `--site <folder>` opens a site, `--project
+<folder>` builds a Froglet project (`frog build --target web`, into `<project>/.lily/dev-site` or `--out`) at the start
+and after each change of its sources, FrogLight watching what the build wrote. It starts FrogLight with `--watch`,
+a capture and the inspector's endpoint, and says what happens as one JSON object per line: `ready` (the site, the
+page, the endpoint's address, the capture's path), `build` (status, ms, the output's last lines), `hotreload` (the
+HOTRELOAD line), `log` (FrogLight's errors and warnings; all its lines with `--verbose`) and `exit`. Its tests:
+`node --test scripts/lily-dev.test.mjs` (with `FROGLIGHT` set, also against FrogLight).
 
 ## The pieces
 

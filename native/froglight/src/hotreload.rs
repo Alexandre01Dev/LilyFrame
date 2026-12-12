@@ -28,6 +28,8 @@ const POLL: Duration = Duration::from_millis(100);
 const QUIET: Duration = Duration::from_millis(60);
 /// A site this big is not watched beyond it (a folder given by mistake: a drive, a home).
 const MAX_FILES: usize = 20_000;
+/// A file up to this size is compared by its bytes, not only its size and time.
+const HASHED_AT_MOST: u64 = 1 << 20;
 
 /// What a file's change asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,6 +81,12 @@ type Stamps = HashMap<PathBuf, (u64, Option<SystemTime>)>;
 
 fn watch(root: &Path, send: &Sender<Vec<String>>, wake: fn()) {
     let mut seen = stamps(root);
+    // What the small files hold (a build that writes every file again changes their times, not their bytes).
+    let mut sums: HashMap<PathBuf, u64> = seen
+        .iter()
+        .filter(|(_, (len, _))| *len <= HASHED_AT_MOST)
+        .filter_map(|(p, _)| digest(p).map(|d| (p.clone(), d)))
+        .collect();
     loop {
         std::thread::sleep(POLL);
         let mut now = stamps(root);
@@ -94,8 +102,23 @@ fn watch(root: &Path, send: &Sender<Vec<String>>, wake: fn()) {
             }
             now = again;
         }
-        let mut files: Vec<String> = now.iter().filter(|(p, s)| seen.get(*p) != Some(s)).map(|(p, _)| relative(root, p)).collect();
-        files.extend(seen.keys().filter(|p| !now.contains_key(*p)).map(|p| relative(root, p)));
+        let mut files: Vec<String> = Vec::new();
+        for (p, s) in now.iter().filter(|(p, s)| seen.get(*p) != Some(*s)) {
+            // (A file written again with the same bytes is no change.)
+            let sum = (s.0 <= HASHED_AT_MOST).then(|| digest(p)).flatten();
+            let same = sum.is_some() && sums.get(p) == sum.as_ref();
+            match sum {
+                Some(d) => sums.insert(p.clone(), d),
+                None => sums.remove(p),
+            };
+            if !same {
+                files.push(relative(root, p));
+            }
+        }
+        for p in seen.keys().filter(|p| !now.contains_key(*p)) {
+            sums.remove(p);
+            files.push(relative(root, p));
+        }
         seen = now;
         if files.is_empty() {
             continue;
@@ -105,6 +128,16 @@ fn watch(root: &Path, send: &Sender<Vec<String>>, wake: fn()) {
         }
         wake();
     }
+}
+
+/// FNV-1a of a file's bytes.
+fn digest(path: &Path) -> Option<u64> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in bytes {
+        hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    Some(hash)
 }
 
 fn relative(root: &Path, path: &Path) -> String {
@@ -140,9 +173,14 @@ fn stamps(root: &Path) -> Stamps {
     out
 }
 
-/// A hidden file or folder, or an editor's temporary file.
+/// A hidden file or folder, an editor's temporary file, or a log (the engine writes `glfw_debug.log` where it runs).
 fn skipped(name: &str) -> bool {
-    name.starts_with('.') || name.ends_with('~') || name.ends_with(".swp") || name.ends_with(".tmp") || name.starts_with("#")
+    name.starts_with('.')
+        || name.ends_with('~')
+        || name.ends_with(".swp")
+        || name.ends_with(".tmp")
+        || name.ends_with(".log")
+        || name.starts_with('#')
 }
 
 /// Whether a file is the page's code (its markup or its scripts), not what it shows (style, images, fonts).
@@ -183,13 +221,6 @@ pub fn keep(view: &View) -> Kept {
         })
         .collect();
     Kept { scroll: view.scroll_y(), fields }
-}
-
-impl Kept {
-    /// How many fields had text to keep.
-    pub fn len(&self) -> usize {
-        self.fields.len()
-    }
 }
 
 /// Puts back what `keep` took; returns how many fields hold their kept text afterwards. A field already holding text (kept by the
@@ -255,10 +286,23 @@ impl Pending {
     }
 
     /// The `HOTRELOAD {json}` line, the capture's path (or why none) in it.
+    #[cfg(test)]
     pub fn report(&self, capture: Option<(&str, bool)>) -> String {
+        self.reports(capture).0
+    }
+
+    /// The stdout line, and the same as the inspector's event for its agents (`{"event":"hotreload","status":…}`,
+    /// docs/inspector.md): one measure for both.
+    pub fn reports(&self, capture: Option<(&str, bool)>) -> (String, String) {
+        let status = if self.error.is_some() { "failed" } else { "reloaded" };
+        let fields = self.fields_json(capture);
+        (format!("HOTRELOAD {{\"event\":\"{status}\",{fields}}}"), format!("{{\"event\":\"hotreload\",\"status\":\"{status}\",{fields}}}"))
+    }
+
+    /// Everything but the event's name, without its braces.
+    fn fields_json(&self, capture: Option<(&str, bool)>) -> String {
         let mut line = format!(
-            "HOTRELOAD {{\"event\":\"{}\",\"kind\":\"{}\",\"ms\":{:.1},\"files\":[{}],\"fieldsKept\":{}",
-            if self.error.is_some() { "failed" } else { "reloaded" },
+            "\"kind\":\"{}\",\"ms\":{:.1},\"files\":[{}],\"fieldsKept\":{}",
             self.kind.name(),
             self.seen.elapsed().as_secs_f64() * 1000.0,
             self.files.iter().map(|f| json_string(f)).collect::<Vec<_>>().join(","),
@@ -278,7 +322,6 @@ impl Pending {
         if let Some((path, ok)) = capture {
             line.push_str(&format!(",\"capture\":{},\"captured\":{ok}", json_string(path)));
         }
-        line.push('}');
         line
     }
 }
@@ -352,6 +395,39 @@ mod tests {
     }
 
     #[test]
+    fn logs_and_editors_files_are_not_watched() {
+        for name in ["glfw_debug.log", ".git", "site.css~", "#site.css#", "a.swp", "b.tmp"] {
+            assert!(skipped(name), "{name}");
+        }
+        assert!(!skipped("site.css") && !skipped("catalog.json"));
+    }
+
+    #[test]
+    fn a_file_written_again_with_the_same_bytes_is_no_change() {
+        let root = std::env::temp_dir().join(format!("froglight-watch-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.html"), "<p>a</p>").unwrap();
+        std::fs::write(root.join("site.css"), "p{}").unwrap();
+        let w = Watcher::start(root.to_str().unwrap(), || {});
+        std::thread::sleep(Duration::from_millis(250));
+        // A build writing every file again, one of them changed.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("index.html"), "<p>a</p>").unwrap();
+        std::fs::write(root.join("site.css"), "p{color:red}").unwrap();
+        let mut got = None;
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(50));
+            got = w.take();
+            if got.is_some() {
+                break;
+            }
+        }
+        assert_eq!(got, Some(vec!["site.css".to_string()]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_report_is_one_json_line() {
         let mut p = Pending::new(Kind::Restyle, vec!["a \"b\".css".into()], vec![], Kept { scroll: 0.0, fields: vec![] });
         p.restored(2);
@@ -360,5 +436,19 @@ mod tests {
         assert!(line.contains("\"files\":[\"a \\\"b\\\".css\"]"), "{line}");
         assert!(line.contains("\"capture\":\"C:\\\\shot.bmp\",\"captured\":true}"), "{line}");
         assert!(line.contains("\"fieldsKept\":2"), "{line}");
+    }
+
+    #[test]
+    fn the_agents_event_says_the_same_as_the_line() {
+        let mut p = Pending::new(Kind::Reload, vec!["index.html".into()], vec![], Kept { scroll: 0.0, fields: vec![] });
+        p.failed("index.html: not found".into());
+        let (line, event) = p.reports(None);
+        let event_json = lilyframe_host::json::parse(&event).expect("the event is JSON");
+        assert_eq!(event_json.get("event").and_then(lilyframe_host::json::Json::str), Some("hotreload"));
+        assert_eq!(event_json.get("status").and_then(lilyframe_host::json::Json::str), Some("failed"));
+        assert_eq!(event_json.get("kind").and_then(lilyframe_host::json::Json::str), Some("reload"));
+        let line_json = lilyframe_host::json::parse(line.strip_prefix("HOTRELOAD ").unwrap()).expect("the line is JSON");
+        assert_eq!(line_json.get("error").and_then(lilyframe_host::json::Json::str), Some("index.html: not found"));
+        assert_eq!(line_json.get("ms").map(|m| format!("{m:?}")), event_json.get("ms").map(|m| format!("{m:?}")), "one measure");
     }
 }
