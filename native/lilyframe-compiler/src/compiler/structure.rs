@@ -314,8 +314,9 @@ impl Compilation {
         // their 15,000 rules at each key.
         let mut keeps_rules: HashSet<ElementId> = HashSet::new();
         let mut reached: HashSet<ElementId> = region.clone();
+        let mut siblings_walked: HashSet<ElementId> = HashSet::new();
         for p in parents {
-            match self.reach_of_children(p) {
+            match self.reach_of_children(p, &mut siblings_walked) {
                 Some(reach) => {
                     // (The element first, then what it reaches.)
                     reached.extend(reach.iter().skip(1).copied());
@@ -672,7 +673,11 @@ impl Compilation {
     /// change (the element's own values, restyled, reach them through `Compilation::kept` when they changed). None when
     /// the children that stay are in another order than their nodes (a move within the element): the caller restyles
     /// everything under it.
-    fn reach_of_children(&mut self, p: ElementId) -> Option<Vec<ElementId>> {
+    ///
+    /// `siblings_walked`: the next siblings already looked at for another element whose children changed (what they
+    /// reach is the same from any of their previous siblings): the walk ends at the first of them. 5,908 rows of a list
+    /// of 3,000 put to sleep at once walked 9 million siblings (9.3 s).
+    fn reach_of_children(&mut self, p: ElementId, siblings_walked: &mut HashSet<ElementId>) -> Option<Vec<ElementId>> {
         let node = *self.node_of.get(&p)?;
         let drawn = self.drawn_children(p, node);
         let children: Vec<ElementId> = self.dom[p].children.iter().copied().filter(|&c| !self.dom[c].is_text()).collect();
@@ -721,6 +726,9 @@ impl Compilation {
         }
         let grand = self.dom[p].parent.filter(|&q| q != crate::html::DOCUMENT);
         for sibling in self.dom.next_elements(p) {
+            if !siblings_walked.insert(sibling) {
+                break;
+            }
             let (subtree, itself) = reach(&self.dom[sibling], grand.map(|q| &self.dom[q]), &for_siblings);
             if subtree {
                 out.extend(self.dom.descendants_and_self(sibling));
@@ -1412,6 +1420,18 @@ impl CompiledPage {
         c.element_of.get(&n).copied().filter(|e| c.node_of.get(e) == Some(&n))
     }
 
+    /// Whether `element` (one with a node) may sleep (`ASLEEP`): its children taken out of the page's copy of the DOM
+    /// change nothing anything else matches or numbers. Not with a `:has()` asked of the page (what it finds above
+    /// them), nor a counter's value shown (the numbers after them), nor a rule naming `:empty` whose subject it may be.
+    pub fn may_sleep(&mut self, element: ElementId) -> bool {
+        let Some(c) = self.compilation.as_deref_mut() else { return false };
+        if !c.has_asked.is_empty() || c.counters_read || !c.node_of.contains_key(&element) {
+            return false;
+        }
+        let Some(e) = self.dom.nodes.get(element) else { return false };
+        !c.cascade.changes_own_rules(&[(4, "empty".to_string())], e)
+    }
+
     /// The kept nodes whose child list a restructure or a restyle made another since the last call
     /// (`Compilation::reparented`): what the host's places follow. Empty after a compaction, whose ids are others.
     pub fn take_reparented(&mut self) -> Vec<NodeId> {
@@ -1472,11 +1492,18 @@ impl Compilation {
     }
 }
 
-/// The room kept after a tree's nodes for a restyling pass's (a hover builds a few, dropped once it is patched): as many
-/// as the tree has, from 16 up to 4,096 (`compile_dom`'s reserve; on Windows a block that large is committed whole).
+/// The attribute an element of a page's copy of its DOM carries while it sleeps, its value the height of its border box
+/// in CSS pixels: built as an empty box of that height, its children out of the copy. The host puts an element far from
+/// the screen to sleep, and wakes it before it comes back (`LiveStates::sleep`): what is under it has no node, no values
+/// kept, nothing in the host's page nor in the core's document. (A `data-` attribute: no rule a page has names it, and a
+/// change of it restyles the element alone.)
+pub const ASLEEP: &str = "data-lf-asleep";
+
 /// The nodes a pass patches and adopts from which their styles are shared once it is done (`Tree::intern_unshared`).
 const INTERN_AFTER: usize = 1024;
 
+/// The room kept after a tree's nodes for a restyling pass's (a hover builds a few, dropped once it is patched): as many
+/// as the tree has, from 16 up to 4,096 (`compile_dom`'s reserve; on Windows a block that large is committed whole).
 pub(crate) fn pass_room(nodes: usize) -> usize {
     nodes.clamp(16, 4096)
 }

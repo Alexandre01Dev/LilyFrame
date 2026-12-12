@@ -1043,9 +1043,13 @@ impl Document {
         if self.ids.len() != change.old_count {
             return Err(CoreError(format!("a change of {} places for a document of {}", change.old_count, self.ids.len())));
         }
-        // The topmost of each subtree taken out.
+        // The topmost of each subtree taken out, a batch at most LF_UI_MAX_OPERATIONS long (elements put to sleep take
+        // out tens of thousands: `LiveStates::sleep`).
         let mut ops: Vec<Op> = Vec::new();
         for &o in &change.removed_roots {
+            if ops.len() >= core::MAX_OPERATIONS {
+                self.flush_inserts(page, &mut ops, &mut Vec::new())?;
+            }
             self.recoloured.remove(&self.ids[o]);
             ops.push(Op {
                 kind: core::OP_REMOVE_SUBTREE,
@@ -1067,9 +1071,7 @@ impl Document {
                 self.nodes_by_id.remove(id);
             }
         }
-        for s in change.splices.iter().rev() {
-            self.ids.splice(s.at..s.at + s.removed, std::iter::repeat_n(NodeId::default(), s.inserted));
-        }
+        crate::live::splice_all(&mut self.ids, &change.splices, std::iter::repeat_n(NodeId::default(), change.added()));
         if let Some(first) = change.splices.first().map(|s| s.at) {
             for p in self.nodes_by_id.values_mut() {
                 if *p >= first {
