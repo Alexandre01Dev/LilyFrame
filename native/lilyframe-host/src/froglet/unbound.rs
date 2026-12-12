@@ -307,7 +307,12 @@ pub fn reach(target: &Path, at: &Path) -> std::io::Result<()> {
 #[cfg_attr(unix, allow(dead_code))]
 /// `from` made again at `to`: its folders new ones, its files hard links (a copy where none can be made).
 fn link_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    if !std::fs::metadata(from)?.is_dir() {
+    let meta = std::fs::metadata(from)?;
+    if !meta.is_dir() {
+        // (A small file may be written in place, a database or a state: a copy keeps the app's own untouched.)
+        if meta.len() < (1 << 20) {
+            return std::fs::copy(from, to).map(|_| ());
+        }
         return std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()));
     }
     std::fs::create_dir_all(to)?;
@@ -1031,7 +1036,14 @@ impl Job {
                 mb(source.bytes),
                 dir.display()
             ));
-            let resources = dir.join("resources");
+            // (A Windows or Linux app, its resources beside its executable, is made again at
+            // `<scratch>/install/<its folder>`, so what it derives from its executable's place (Discord: its modules beside
+            // it, its updater's database in the folder above) is there; else the resources alone, at `<scratch>/resources`.)
+            let mirrored = source.resources == request.bundle.join("resources") && request.bundle.file_name().is_some();
+            let resources = match request.bundle.file_name() {
+                Some(name) if mirrored => dir.join("install").join(name).join("resources"),
+                _ => dir.join("resources"),
+            };
             let app = resources.join("app.asar");
             let stopped = self.stopped.clone();
             let (files, bytes) = extract_asar(&source.path, &app, &move || stopped.load(Ordering::SeqCst))?;
@@ -1045,18 +1057,32 @@ impl Job {
                     say(format!("{} is not reachable beside the app: {e}", entry.file_name().to_string_lossy()));
                 }
             }
-            // (Beside `resources`, the bundle's other entries, as the app finds them next to its resources and its
-            // executable: a Windows app's `modules`, its exe. Folders are made anew, their files hard links or copies, so
-            // what the app writes there, an updater's new versions, stays in the scratch folder.)
-            if source.resources == request.bundle.join("resources") {
+            // (Beside `resources`, the bundle's other entries, and for a Squirrel install the files of the folder above it. Folders are made
+            // anew, their small files copied and their large ones hard links, so what the app writes there, an updater's
+            // database or its new versions, stays in the scratch folder.)
+            if mirrored {
+                let mirror = resources.parent().unwrap_or(&dir).to_path_buf();
                 if let Ok(entries) = std::fs::read_dir(&request.bundle) {
                     for entry in entries.flatten() {
                         if entry.file_name() == "resources" {
                             continue;
                         }
                         self.check()?;
-                        if let Err(e) = link_tree(&entry.path(), &dir.join(entry.file_name())) {
+                        if let Err(e) = link_tree(&entry.path(), &mirror.join(entry.file_name())) {
                             say(format!("{} is not reachable beside the app: {e}", entry.file_name().to_string_lossy()));
+                        }
+                    }
+                }
+                // (A Squirrel.Windows install, `<root>/app-1.2.3/`, keeps its updater's state in the root: its files too.)
+                let squirrel = request.bundle.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.strip_prefix("app-").is_some_and(|v| !v.is_empty() && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
+                });
+                if let (true, Some(parent), Some(root)) = (squirrel, request.bundle.parent(), mirror.parent()) {
+                    if let Ok(entries) = std::fs::read_dir(parent) {
+                        for entry in entries.flatten() {
+                            if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                                let _ = link_tree(&entry.path(), &root.join(entry.file_name()));
+                            }
                         }
                     }
                 }
@@ -1088,6 +1114,18 @@ impl Job {
             ("UNBOUND_ELECTRON_PACKAGED", "1".to_owned()),
         ]);
         own_env.extend(isolated_env);
+        // (On Windows an app finds its data through USERPROFILE, APPDATA and LOCALAPPDATA, not HOME: they point into
+        // the scratch home too, so the app's own data, %APPDATA%\<app>, is neither read nor changed.)
+        #[cfg(windows)]
+        {
+            let roaming = home.join("AppData").join("Roaming");
+            let local = home.join("AppData").join("Local");
+            std::fs::create_dir_all(&roaming).map_err(|e| format!("no AppData folder: {e}"))?;
+            std::fs::create_dir_all(&local).map_err(|e| format!("no AppData folder: {e}"))?;
+            own_env.push(("USERPROFILE", shown(&home)));
+            own_env.push(("APPDATA", shown(&roaming)));
+            own_env.push(("LOCALAPPDATA", shown(&local)));
+        }
         if let Some(settings) = &request.settings {
             if !settings.args.is_empty() || !settings.env.is_empty() {
                 let mut words: Vec<String> = settings.args.clone();
@@ -1107,7 +1145,7 @@ impl Job {
         // (app.getPath('exe') is the app's executable, as in Electron: its copy beside the unpacked resources when there
         // is one, so the paths the app derives from it stay in the scratch folder.)
         if let Some((exe, _)) = &found {
-            let copy = exe.file_name().map(|n| dir.join(n)).filter(|c| c.is_file());
+            let copy = exe.file_name().and_then(|n| resources.parent().map(|m| m.join(n))).filter(|c| c.is_file());
             own_env.push(("UNBOUND_ELECTRON_EXE", shown(copy.as_deref().unwrap_or(exe))));
         }
         let choice = match choice {
