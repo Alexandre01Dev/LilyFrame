@@ -149,11 +149,19 @@ internal sealed partial class LayoutPass
         }
         bool grows = style.Grow != 0, shrinks = style.Shrink != 0;
         // A column's block size is its line laid out: each item at its hypothetical main size, whether it grows or
-        // shrinks, for a minimum size as for a maximum one (as the Rust core; Chromium lays such a column out).
-        if (!row && !multiLine && Dimension(style.Basis, null, extra, style) is double columnBasis) {
-            double columnMaximum = Dimension(style.MaxHeight, reference, extra, style) ?? double.PositiveInfinity;
-            return (Math.Max(Math.Min(columnBasis, columnMaximum), MinimumMain(child, row, innerW, innerH, cross))
-                + margins, 0);
+        // shrinks, for a minimum size as for a maximum one (as the Rust core; Chromium lays such a column out). A
+        // percentage basis of the column's indefinite height is `content`, the item's content height, its own height
+        // ignored (§7.2.3, as the Rust core).
+        if (!row && !multiLine) {
+            double? columnBasis = Dimension(style.Basis, null, extra, style);
+            if (columnBasis is null && style.Basis.Unit == LengthUnit.Percent && reference is null) {
+                columnBasis = IntrinsicContent(child, row, minimum, innerW, innerH, double.NaN) + extra;
+            }
+            if (columnBasis is double basisOfColumn) {
+                double columnMaximum = Dimension(style.MaxHeight, reference, extra, style) ?? double.PositiveInfinity;
+                return (Math.Max(Math.Min(basisOfColumn, columnMaximum), MinimumMain(child, row, innerW, innerH, cross))
+                    + margins, 0);
+            }
         }
         if ((grows && shrinks) || (minimum && multiLine)
             || Dimension(style.Basis, null, extra, style) is not double basis) {

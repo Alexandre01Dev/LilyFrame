@@ -347,5 +347,15 @@
       ] }
     ] },
     "expected": { "root": [0,0,200,54], "item": [0,0,200,54], "a": [0,4,200,8], "b": [0,18,200,30] }
+  },
+  {
+    "name": "a percentage basis in a column of automatic height is the item's content, not its height, in the column's own height too",
+    "tree": { "id": "root", "style": { "width": 200, "alignItems": "flex-start" }, "children": [
+      { "id": "col", "style": { "direction": "column" }, "children": [
+        { "id": "a", "style": { "grow": 2, "shrink": 2, "basis": "44%", "height": 63, "padding": { "top": 2 }, "margin": { "top": 2, "bottom": 6 } } },
+        { "id": "b", "style": { "height": 10 } }
+      ] }
+    ] },
+    "expected": { "root": [0,0,200,20], "col": [0,0,0,20], "a": [0,2,0,2], "b": [0,10,0,10] }
   }
 ]
