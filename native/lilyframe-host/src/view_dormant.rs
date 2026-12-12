@@ -258,6 +258,28 @@ impl View {
         change.is_some_and(|c| self.take_dormant_change(c))
     }
 
+    /// The core's document made afresh (`Document::start_afresh`) once most of the page is dormant: what it kept for
+    /// the nodes put aside given back, the focus put back after its next layout (`refocus`).
+    fn doc_afresh(&mut self) {
+        let started = std::time::Instant::now();
+        let (focused, visible) = self.doc.focused();
+        if let Err(e) = self.doc.start_afresh() {
+            eprintln!("froglight: the page's document cannot be made afresh ({}): kept as it is", e.0);
+            return;
+        }
+        if self.refocus.is_none() {
+            self.refocus = focused.map(|n| (n, visible));
+        }
+        if crate::trace::enabled() {
+            eprintln!(
+                "trace: dormant: document made afresh in {:.1} ms ({} nodes, {:.1} MB)",
+                started.elapsed().as_secs_f64() * 1000.0,
+                self.page.nodes.len(),
+                crate::trace::private_mb()
+            );
+        }
+    }
+
     /// A tree changed by sleeping or waking shown (`rebase`); the page compiled again when that cannot be done. The
     /// scroll containers' offsets are put back once it is laid out (`restore_dormant_scrolls`): the core clamps them
     /// after each batch to what its boxes as last laid out reach, which the elements taken out of the asleep ones no
@@ -270,6 +292,8 @@ impl View {
                 if let Err(e) = self.rebase(&change) {
                     eprintln!("froglight: the page's elements far from the screen cannot sleep or wake in place ({e}): compiled again");
                     self.recompile_wanted = true;
+                } else if self.doc.wants_afresh() {
+                    self.doc_afresh();
                 }
                 // (What it rested at is new: looked at again once it rests.)
                 self.dormant_key = None;

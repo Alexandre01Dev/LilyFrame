@@ -207,6 +207,8 @@ pub struct DrawList {
     /// The masks the frame may still open, its rounded clips' and others' (`take_mask`): `MAX_ROUNDED_MASKS` when cleared.
     /// An iframe's page drawn into the list is lent half of what is left (`frames`), as `dash_budget`.
     pub mask_budget: u32,
+    /// The small masks the frame may still open (`MAX_SMALL_ROUNDED_MASKS` when cleared; a rounded clip's own budget).
+    pub small_mask_budget: u32,
     /// The kernel taps box-shadow textures may still cost this frame (`shadow::BLUR_WORK_PER_FRAME` when cleared).
     pub blur_budget: u64,
     /// The shadows' stand-ins this frame may still make (`shadow::STAND_INS_PER_FRAME` when cleared).
@@ -259,6 +261,15 @@ pub const NO_OWNER: u32 = u32::MAX;
 /// what reaches a rounded corner is drawn as it is, its corner square (a page of a thousand rounded cards, or one drawing
 /// in and out of its corners at every item, costs no more than this many targets).
 pub const MAX_ROUNDED_MASKS: u32 = 32;
+
+/// A rounded clip's mask no larger than this many device pixels (64 × 64) is a small one: it costs a target of that size
+/// at most, and comes out of `MAX_SMALL_ROUNDED_MASKS` instead. Before, a page's large masks and its translucent shadows
+/// spent the 32 first, and its dots and avatars were drawn square after (Lunar Client's news cards' status dots, three
+/// of four square, depending on what else the page drew).
+pub const SMALL_MASK_PIXELS: f32 = 64.0 * 64.0;
+
+/// The most small rounded clips' masks a frame opens (`SMALL_MASK_PIXELS`): 256 targets of 64 × 64 at most, 4 MB.
+pub const MAX_SMALL_ROUNDED_MASKS: u32 = 256;
 
 /// A rounded clip in force: its rectangle and radii, the squares its corners are rounded in (on screen), the clip and
 /// matrix it was pushed in, and whether its mask is open.
@@ -354,6 +365,7 @@ impl DrawList {
             masking: false,
             unmasked: false,
             mask_budget: MAX_ROUNDED_MASKS,
+            small_mask_budget: MAX_SMALL_ROUNDED_MASKS,
             blur_budget: crate::shadow::BLUR_WORK_PER_FRAME,
             stand_ins: crate::shadow::STAND_INS_PER_FRAME,
             shapes: Vec::new(),
@@ -391,6 +403,7 @@ impl DrawList {
         self.masking = false;
         self.unmasked = false;
         self.mask_budget = MAX_ROUNDED_MASKS;
+        self.small_mask_budget = MAX_SMALL_ROUNDED_MASKS;
         self.blur_budget = crate::shadow::BLUR_WORK_PER_FRAME;
         self.stand_ins = crate::shadow::STAND_INS_PER_FRAME;
         self.shapes.clear();
@@ -980,6 +993,13 @@ impl DrawList {
                 let most = std::array::from_fn(|c| outer.radii[c].max(r[c]));
                 self.clip_rounds[at] = ClipRound { rect, radii: fit_corners(most, rect.w, rect.h) };
                 shader = true;
+            } else if self.mask_budget == 0 {
+                // The frame's masks spent: its own corners cut by the renderer, the ones around it no longer (they were
+                // the mask's to keep). Before, none was cut and what it held was drawn square: Lunar Client's round
+                // status dots, past the 32 masks its launch button and cards had taken, poking out of their cards'
+                // rounded corners.
+                self.clip_rounds[at] = inner;
+                shader = true;
             }
         }
         if trace_masks() && !shader {
@@ -1115,13 +1135,24 @@ impl DrawList {
     /// Opens a rounded clip's mask, in the clip and matrix it was pushed in: its rounded rectangle in white, then what
     /// follows one picture multiplied by it.
     fn open_mask(&mut self, level: usize) {
-        if self.mask_budget == 0 {
+        let l = self.rounded[level].clone();
+        // Its size on screen in device pixels (in the matrix it was pushed in): a small one from its own budget.
+        let (matrix_now, s) = (self.current_matrix, self.pixel_scale);
+        self.current_matrix = l.matrix;
+        let on_screen = self.on_screen(l.rect);
+        self.current_matrix = matrix_now;
+        if on_screen.w * on_screen.h * s * s <= SMALL_MASK_PIXELS && self.small_mask_budget > 0 {
+            self.small_mask_budget -= 1;
+        } else if self.mask_budget > 0 {
+            self.mask_budget -= 1;
+        } else {
+            if trace_masks() {
+                eprintln!("[mask] rounded clip {:?}: the frame's masks spent, drawn square", l.rect);
+            }
             return;
         }
-        self.mask_budget -= 1;
         self.masking = true;
         let (clip, matrix) = (self.current, self.current_matrix);
-        let l = self.rounded[level].clone();
         (self.current, self.current_matrix) = (l.clip, l.matrix);
         self.push_mask_layer();
         match l.radii_y {
@@ -1845,8 +1876,8 @@ mod tests {
         let mut list = DrawList::new();
         let taken = (0..100).filter(|_| list.take_mask()).count();
         assert_eq!(taken, MAX_ROUNDED_MASKS as usize);
-        // The budget spent, a rounded clip draws what reaches its corners as it is: no mask layer.
-        let card = Rect::new(0.0, 0.0, 50.0, 50.0);
+        // The budget spent, a rounded clip larger than a small one draws what reaches its corners as it is: no mask layer.
+        let card = Rect::new(0.0, 0.0, 100.0, 100.0);
         list.push_rounded_clip(card, [12.0; 4], 1.0);
         list.rect(card, 0xFF, 0.0, None);
         list.pop_rounded_clip(true);
@@ -1857,8 +1888,70 @@ mod tests {
     }
 
     #[test]
+    fn a_small_rounded_clip_is_masked_past_the_large_masks_budget() {
+        let mut list = DrawList::new();
+        while list.take_mask() {}
+        // A dot's 16 px clip: masked still, from the small masks' budget.
+        let dot = Rect::new(6.0, 6.0, 16.0, 16.0);
+        list.push_rounded_clip(dot, [8.0; 4], 1.0);
+        list.rect(dot, 0x00FF_00FF, 0.0, None);
+        list.pop_rounded_clip(true);
+        assert!(marks(&list).contains('M'), "{}", marks(&list));
+        assert_eq!(list.small_mask_budget, MAX_SMALL_ROUNDED_MASKS - 1);
+        // A card's: square, as before.
+        let mut list = DrawList::new();
+        while list.take_mask() {}
+        let card = Rect::new(0.0, 0.0, 200.0, 120.0);
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.rect(card, 0xFF, 0.0, None);
+        list.pop_rounded_clip(true);
+        assert!(!marks(&list).contains('M'), "{}", marks(&list));
+        // At a scale of 4, the dot is 64 × 64 device pixels: small still; at 5, a large one.
+        for (scale, small) in [(4.0, true), (5.0, false)] {
+            let mut list = DrawList { pixel_scale: scale, ..DrawList::new() };
+            while list.take_mask() {}
+            list.push_rounded_clip(dot, [8.0; 4], scale);
+            list.rect(dot, 0x00FF_00FF, 0.0, None);
+            list.pop_rounded_clip(true);
+            assert_eq!(marks(&list).contains('M'), small, "scale {scale}: {}", marks(&list));
+        }
+        // The small budget spent too: square.
+        let mut list = DrawList { small_mask_budget: 0, ..DrawList::new() };
+        while list.take_mask() {}
+        list.push_rounded_clip(dot, [8.0; 4], 1.0);
+        list.rect(dot, 0x00FF_00FF, 0.0, None);
+        list.pop_rounded_clip(true);
+        assert!(!marks(&list).contains('M'));
+    }
+
+    #[test]
+    fn past_the_masks_budget_a_rounded_clip_in_another_keeps_its_own_corners() {
+        let cutting = || DrawList { round_clips: true, ..DrawList::new() };
+        let (card, dot) = (Rect::new(10.0, 10.0, 200.0, 120.0), Rect::new(6.0, 6.0, 16.0, 16.0));
+        let draw = |list: &mut DrawList| {
+            list.push_rounded_clip(card, [16.0; 4], 1.0);
+            list.push_rounded_clip(dot, [8.0; 4], 1.0);
+            list.rect(dot, 0x00FF_00FF, 0.0, None);
+            list.pop_rounded_clip(true);
+            list.pop_rounded_clip(true);
+        };
+        // With masks left: the dot, out of its card's corner, is masked.
+        let mut list = cutting();
+        draw(&mut list);
+        assert!(marks(&list).contains('M'), "{}", marks(&list));
+        // With none left: no mask, and the renderer cuts the dot's own corners off it.
+        let mut list = cutting();
+        while list.take_mask() {}
+        draw(&mut list);
+        assert!(!marks(&list).contains('M'), "{}", marks(&list));
+        let fill = list.items.iter().find(|i| i.kind == ItemKind::Rect).unwrap();
+        assert_eq!(list.clip_rounds[fill.clip as usize], ClipRound { rect: dot, radii: [8.0; 4] });
+    }
+
+    #[test]
     fn a_frame_opens_a_bounded_number_of_rounded_masks() {
-        // A thousand rounded cards, each drawn to its corners: the first ones masked, the rest drawn as they are.
+        // A thousand small rounded cards, each drawn to its corners: the first ones masked (the small masks' budget, then
+        // the others'), the rest drawn as they are.
         let mut list = DrawList::new();
         for i in 0..1000 {
             let card = Rect::new((i % 40) as f32 * 30.0, (i / 40) as f32 * 30.0, 28.0, 28.0);
@@ -1867,7 +1960,7 @@ mod tests {
             list.pop_rounded_clip(true);
         }
         let begins = list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).count();
-        assert_eq!(begins, 2 * MAX_ROUNDED_MASKS as usize);
+        assert_eq!(begins, 2 * (MAX_SMALL_ROUNDED_MASKS + MAX_ROUNDED_MASKS) as usize);
         assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::LayerEnd).count(), begins);
         assert_eq!(list.items.iter().filter(|i| i.rgba == 0xFF).count(), 1000, "every card drawn");
         // A new frame (the list cleared) has its own.

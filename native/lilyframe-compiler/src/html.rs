@@ -11,7 +11,7 @@ pub type ElementId = usize;
 pub const DOCUMENT: ElementId = 0;
 
 /// An element, or a text node (tag `#text`), of a page.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Element {
     /// The tag in lower case; `#text` for text, `#document` for the document. A foreign element's (see `namespace`) is
     /// `{namespace}local`: none of HTML's tags, so nothing of HTML's meaning applies to it.
@@ -95,12 +95,157 @@ pub fn class_words(classes: &str) -> impl Iterator<Item = &str> {
 /// A page's elements: the document at 0, then every element and text node.
 #[derive(Clone, Debug)]
 pub struct Dom {
-    pub nodes: Vec<Element>,
+    pub nodes: Nodes,
 }
 
 impl Default for Dom {
     fn default() -> Self {
-        Dom { nodes: vec![Element::new("#document")] }
+        Dom { nodes: Nodes(vec![std::sync::Arc::new(Element::new("#document"))]) }
+    }
+}
+
+/// A DOM's arena of elements, each shared with the copies of the DOM made since and changed in one copy alone
+/// (copied on write): a copy of a DOM (`Dom::clone`, a live page's states following its site's DOM) holds a pointer by
+/// element, not the elements again. Indexing reads an element; indexing to change it (`IndexMut`, `get_mut`) gives the
+/// copy one of its own first if another copy shares it.
+#[derive(Clone, Debug, Default)]
+pub struct Nodes(Vec<std::sync::Arc<Element>>);
+
+impl Nodes {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn push(&mut self, element: Element) {
+        self.0.push(std::sync::Arc::new(element));
+    }
+
+    pub fn get(&self, id: ElementId) -> Option<&Element> {
+        self.0.get(id).map(|e| &**e)
+    }
+
+    /// The element, to change it (one of this copy's own).
+    pub fn get_mut(&mut self, id: ElementId) -> Option<&mut Element> {
+        self.0.get_mut(id).map(std::sync::Arc::make_mut)
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Element> + ExactSizeIterator + '_ {
+        self.0.iter().map(|e| &**e)
+    }
+
+    pub fn first(&self) -> Option<&Element> {
+        self.0.first().map(|e| &**e)
+    }
+
+    pub fn last(&self) -> Option<&Element> {
+        self.0.last().map(|e| &**e)
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+
+    pub fn reserve(&mut self, additional: usize) {
+        self.0.reserve(additional);
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.0.shrink_to_fit();
+    }
+
+    /// Element `id` replaced by `element` (whoever shares the one it was keeps it).
+    pub fn set(&mut self, id: ElementId, element: Element) {
+        self.0[id] = std::sync::Arc::new(element);
+    }
+
+    /// Element `id` made an empty one (no tag: a freed place), the same for all such places.
+    pub fn set_empty(&mut self, id: ElementId) {
+        static EMPTY: std::sync::LazyLock<std::sync::Arc<Element>> = std::sync::LazyLock::new(|| std::sync::Arc::new(Element::default()));
+        self.0[id] = EMPTY.clone();
+    }
+
+    /// Element `id` made `other`'s (shared, not copied).
+    pub fn share(&mut self, id: ElementId, other: &Nodes) {
+        self.0[id] = other.0[id].clone();
+    }
+
+    /// `other`'s elements from `from` on added at the end (shared, not copied).
+    pub fn share_from(&mut self, other: &Nodes, from: usize) {
+        self.0.extend_from_slice(&other.0[from..]);
+    }
+
+    /// Element `id` taken out of the arena (`attach` puts it back): an empty element with no parent left in its place,
+    /// the same for all such places, and none of those `set_empty` leaves. Nothing walks up from what was under it,
+    /// and the element itself is neither copied nor changed (it may be shared with another arena).
+    pub fn detach(&mut self, id: ElementId) -> std::sync::Arc<Element> {
+        std::mem::replace(&mut self.0[id], DETACHED.clone())
+    }
+
+    /// Element `id` put back as `detach` took it out, unless its place holds another one since (whether it did).
+    pub fn attach(&mut self, id: ElementId, element: std::sync::Arc<Element>) -> bool {
+        match self.0.get_mut(id) {
+            Some(at) if std::sync::Arc::ptr_eq(at, &DETACHED) => {
+                *at = element;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether element `id` is one `detach` took out (and nothing put in its place since).
+    pub fn is_detached(&self, id: ElementId) -> bool {
+        self.0.get(id).is_some_and(|at| std::sync::Arc::ptr_eq(at, &DETACHED))
+    }
+
+    /// Element `id` as held, shared (None past the end).
+    pub fn shared(&self, id: ElementId) -> Option<std::sync::Arc<Element>> {
+        self.0.get(id).cloned()
+    }
+
+    /// Whether element `id` is the very one `other` holds there (shared, neither copy having changed it since).
+    pub fn same(&self, id: ElementId, other: &Nodes) -> bool {
+        match (self.0.get(id), other.0.get(id)) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// What `Nodes::detach` leaves in an element's place.
+static DETACHED: std::sync::LazyLock<std::sync::Arc<Element>> = std::sync::LazyLock::new(|| std::sync::Arc::new(Element::default()));
+
+impl std::ops::Index<ElementId> for Nodes {
+    type Output = Element;
+    fn index(&self, id: ElementId) -> &Element {
+        &self.0[id]
+    }
+}
+
+impl std::ops::IndexMut<ElementId> for Nodes {
+    fn index_mut(&mut self, id: ElementId) -> &mut Element {
+        std::sync::Arc::make_mut(&mut self.0[id])
+    }
+}
+
+impl<'a> IntoIterator for &'a Nodes {
+    type Item = &'a Element;
+    type IntoIter = std::iter::Map<std::slice::Iter<'a, std::sync::Arc<Element>>, fn(&'a std::sync::Arc<Element>) -> &'a Element>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|e| &**e)
+    }
+}
+
+impl FromIterator<Element> for Nodes {
+    fn from_iter<I: IntoIterator<Item = Element>>(items: I) -> Nodes {
+        Nodes(items.into_iter().map(std::sync::Arc::new).collect())
     }
 }
 

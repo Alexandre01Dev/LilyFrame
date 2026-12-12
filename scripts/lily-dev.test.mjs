@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { bytecodeOf, firstPage, hotReloadOf, isLogicSource, isSource, syncInto, worthSaying } from "./lily-dev.mjs";
+import { bytecodeOf, firstPage, hotReloadOf, isLogicSource, isSource, syncInto, tierOf, worthSaying } from "./lily-dev.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -17,6 +17,17 @@ test("a HOTRELOAD line becomes a hotreload event, its status kept", () => {
     assert.deepEqual(hotReloadOf(line), { event: "hotreload", status: "failed", kind: "reload", ms: 3.5, files: ["index.html"], error: "x" });
     assert.equal(hotReloadOf("froglight: watching C:/site"), null);
     assert.equal(hotReloadOf("HOTRELOAD {broken"), null);
+});
+
+test("a #fletvm-tier line becomes a tier event: native, stale, failed", () => {
+    assert.deepEqual(tierOf("#fletvm-tier 3 function(s) native from C:/c/fletvm-2-9-ab, 2412 ms after the build started"),
+        { event: "tier", status: "native", functions: 3, folder: "C:/c/fletvm-2-9-ab", buildMs: 2412 });
+    assert.deepEqual(tierOf("#fletvm-tier 3 function(s) native from C:/c/fletvm-2-9-ab"),
+        { event: "tier", status: "native", functions: 3, folder: "C:/c/fletvm-2-9-ab", cached: true });
+    assert.deepEqual(tierOf("#fletvm-tier stale build stopped after 640 ms (C:/c/fletvm-2-8-cd)"),
+        { event: "tier", status: "stale", ms: 640, folder: "C:/c/fletvm-2-8-cd" });
+    assert.equal(tierOf("#fletvm-tier build failed (exit 1), see C:/c/tier.log").status, "failed");
+    assert.equal(tierOf("froglight: watching C:/site"), null);
 });
 
 test("the build's output and hidden folders are not sources", () => {

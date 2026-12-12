@@ -358,7 +358,10 @@ impl View {
         }
         // The text's lines for a press, a release or a drag (a move over the page needs none: the text cursor is found from
         // the text commands' boxes; measuring every line of a big page at each move brought all of it back in memory).
-        if e.kind != PointerKind::Move || self.selecting || self.field_selecting {
+        // Nor does the wheel, which only scrolls (a text area under it measures its own text, `field_wheel`): each notch
+        // painted the whole page to measure its lines, and its band again at the next frame, 250 to 600 ms a notch on
+        // the worst page's 57,000 nodes.
+        if matches!(e.kind, PointerKind::Down | PointerKind::Up) || self.selecting || self.field_selecting {
             self.measure_lines();
         }
         let local = (e.x - self.bounds.x, e.y - self.bounds.y);
@@ -1411,6 +1414,12 @@ impl View {
         // it, which the page keeps at its top; the wheel stopped there).
         if matches!(self.page.nodes[n].style.overflow_y(), crate::style::OVERFLOW_HIDDEN | crate::style::OVERFLOW_CLIP) {
             return false;
+        }
+        // (How far it scrolls is read from its text's lines: those alone measured, the page's are not for a wheel.)
+        if let Some(leaf) = self.fields.get(&n).and_then(|f| f.spec.leaf) {
+            let origin = (self.bounds.x, self.bounds.y);
+            let dy = self.shift(Some(leaf));
+            self.selection.measure_leaf(&self.page, &mut self.doc, origin, leaf, dy);
         }
         let max = self.field_max_scroll_y(n);
         let now = self.field_scroll_y.get(&n).copied().unwrap_or(0.0);

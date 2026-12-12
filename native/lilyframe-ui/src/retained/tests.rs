@@ -2244,8 +2244,10 @@ fn the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main() {
     assert_eq!(total, LAYOUT_ENTRIES_ON_MAIN);
 }
 
-/// `the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main`'s count on main 6ff451b.
-const LAYOUT_ENTRIES_ON_MAIN: usize = 322;
+/// `the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main`'s count on main 6ff451b (322), with the three
+/// fixtures of 2026-12-12 (a column's automatic minimum height, a percentage basis in a column of automatic height, an
+/// absolute box aligned on its static position): 12, 12 and 11 entries more. The 39 fixtures before them still leave 322.
+const LAYOUT_ENTRIES_ON_MAIN: usize = 357;
 
 #[test]
 fn a_slot_does_not_carry_its_style() {
@@ -2358,4 +2360,51 @@ fn a_document_holds_more_nodes_than_the_flat_layout() {
     }
     assert_eq!(document.snapshot().rects.len(), 3 * MAX_OPERATIONS + 1);
     const { assert!(3 * MAX_OPERATIONS + 1 > MAX_NODES) };
+}
+
+/// A tree most of whose nodes are taken out gives back what it held for them: their styles leave the table, which
+/// compacts, and the layout's era ends at the next layout, its pools trimmed to the tree as it is (offscreen dormancy
+/// left 6,800 of 57,000 nodes and every store kept its room for 57,000). The boxes left are laid out as before.
+#[test]
+fn a_tree_that_shrank_gives_back_its_styles_and_layout_room() {
+    use super::test_documents::sized;
+    let mut document = UiDocument::new().unwrap();
+    // (Enough that the layout's pools, grown and trimmed by whole chunks of 4,096, hold many chunks.)
+    let count = 48_000usize;
+    let root = Style { layout: flex::Style { direction: flex::FlexDirection::Column, ..sized(100.0, 100.0).layout }, ..sized(100.0, 100.0) };
+    let mut ids = vec![only_id(&apply(&mut document, &[insert(None, None, root)]))];
+    // (In batches within the core's count of operations.)
+    for start in (0..count).step_by(MAX_OPERATIONS / 2) {
+        let operations: Vec<Mutation> = (start..(start + MAX_OPERATIONS / 2).min(count))
+            .map(|i| insert(Some(NodeRef::Existing(ids[0])), None, Style { rgba: i as u32 + 1, ..sized(10.0, 1.0) }))
+            .collect();
+        ids.extend(apply(&mut document, &operations).inserted_ids.iter().map(|id| id.unwrap()));
+    }
+    let report = |document: &UiDocument, name: &str| document.heap_report().iter().find(|(n, _)| *n == name).map_or(0, |(_, b)| *b);
+    let (styles_before, records_before) = (report(&document, "styles"), report(&document, "records"));
+    assert_eq!(document.distinct_styles(), (count + 1, count + 1));
+    // All but one child in sixteen taken out.
+    let removals: Vec<Mutation> = (1..=count).filter(|i| i % 16 != 0).map(|i| Mutation::RemoveSubtree { target: NodeRef::Existing(ids[i]) }).collect();
+    for batch in removals.chunks(MAX_OPERATIONS / 2) {
+        apply(&mut document, batch);
+    }
+    let kept = count / 16;
+    let (live, distinct) = document.distinct_styles();
+    assert_eq!(live, kept + 1);
+    // The kept nodes' styles, the root's, and the default the slots taken out were given.
+    assert_eq!(distinct, kept + 2);
+    let styles_after = report(&document, "styles");
+    assert!(styles_after * 4 < styles_before, "styles: {styles_after} bytes after, {styles_before} before");
+    // The next layout (a patch) opens a new era on the small tree: the records' pool trimmed.
+    apply(&mut document, &[Mutation::Patch { target: NodeRef::Existing(ids[16]), fields: Patch { rgba: Some(7), ..Patch::default() }.into() }]);
+    let records_after = report(&document, "records");
+    assert!(records_after * 2 < records_before, "records: {records_after} bytes after, {records_before} before");
+    // The kept boxes, one under the other.
+    let snapshot = document.snapshot();
+    assert_eq!(snapshot.rects.len(), kept + 1);
+    let rects: std::collections::HashMap<_, _> = snapshot.rects.iter().map(|r| (r.id, r)).collect();
+    for (k, i) in (16..=count).step_by(16).enumerate() {
+        let rect = rects.get(&ids[i]).expect("a kept node is laid out");
+        assert_eq!(rect.y, k as f64, "node {i}");
+    }
 }

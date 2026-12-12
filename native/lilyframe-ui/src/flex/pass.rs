@@ -723,12 +723,25 @@ pub(crate) struct Workspace {
     /// each time the room changes: a cached layout that read another room is not taken up (`LayoutEntry::room`).
     room: [u64; 2],
     room_stamp: u32,
+    /// How many nodes the tree laid out next holds alive (`set_live_nodes`; 0: not said): an era whose opening layout
+    /// had many times more boxes ends, its pools trimmed to the tree as it is (`prepare`).
+    live_nodes: usize,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
 }
 
+/// An era ends once the tree holds this many times fewer nodes than its opening layout had boxes (beyond a chunk's
+/// worth): a page that shrank, most of it taken out (offscreen dormancy left 6,800 of 57,000 nodes), gives back the
+/// pools sized for it at the next layout, which lays out the whole tree as it is now.
+const SPARSE_FACTOR: usize = 4;
+
 impl Workspace {
+    /// How many nodes the tree laid out next holds alive (`SPARSE_FACTOR`).
+    pub(crate) fn set_live_nodes(&mut self, live: usize) {
+        self.live_nodes = live;
+    }
+
     /// Reserve per-node storage and scratch for trees of up to `nodes` nodes.
     pub(crate) fn reserve(&mut self, nodes: usize) -> Result<(), FlexError> {
         let failed = |_| FlexError::AllocationFailed;
@@ -1126,6 +1139,8 @@ impl Workspace {
                 || outgrown(self.measures.len(), baseline.measures)
             {
                 self.clear();
+            } else if self.live_nodes > 0 && baseline.records > SPARSE_FACTOR * self.live_nodes + CHUNK {
+                self.clear();
             }
         }
         if self.sources.len() < capacity {
@@ -1169,9 +1184,12 @@ impl Workspace {
         fn ensure<T>(vec: &mut Vec<T>, base: usize, slack: usize) {
             let slack = pool_slack(base, slack);
             let needed = (ERA_FACTOR + 1) * base + 2 * slack;
+            let generous = (ERA_FACTOR + 2) * base + 4 * slack;
             if vec.capacity() < needed {
-                let generous = (ERA_FACTOR + 2) * base + 4 * slack;
                 let _ = vec.try_reserve(generous.saturating_sub(vec.len()));
+            } else if vec.capacity() > 2 * generous {
+                // (An era that opened on a tree many times smaller than the last one's gives the room back.)
+                vec.shrink_to(generous);
             }
         }
         // A pool is not given the era's worth of room at once: it grows by chunks, which move nothing, as the era's
@@ -1201,6 +1219,9 @@ impl Workspace {
         ensure(&mut self.measures, baseline.measures, slack);
         // The next era's compaction copies at most the pool it compacts.
         let spare = self.measures.capacity();
+        if self.spare_measures.capacity() > 2 * spare {
+            self.spare_measures.shrink_to(spare);
+        }
         let _ = self.spare_measures.try_reserve(spare);
     }
 }
@@ -4338,7 +4359,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         0.0
                     };
             if flex_main {
-                let multi_line = style.wrap != FlexWrap::NoWrap;
+                // A wrapping column of indefinite height is one line (above).
+                let multi_line = style.wrap != FlexWrap::NoWrap && (row || inner_height.is_some());
                 let (capped, least) = self.flex_contribution(
                     &style,
                     child,
@@ -4426,6 +4448,35 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
         if minimum && multi_line {
             return Ok((contribution, 0.0));
+        }
+        // A column's block size is its line laid out: each item at its hypothetical main size, its definite flex basis
+        // within its maximum and its minimum, whether it grows or shrinks, for a minimum size as for a maximum one
+        // (Chromium lays a column of indefinite height out to size it; Edge 159: a `flex: 0 2 8px` item with 6 of
+        // padding and no content makes 8 of the automatic minimum height of the column it is in, not 6). A percentage
+        // basis of the column's indefinite height is `content` (§7.2.3), the item's content height, its own height
+        // ignored (Edge 159: a `flex-basis: 44%; height: 63px` item with 2 of padding and no content is 2 high in a
+        // column of automatic height, and makes 2 of its height).
+        if !row && !multi_line {
+            let basis = match dimension(style.basis, None, extra, &style) {
+                None if style.basis.has_percent() && reference.is_none() => Some(
+                    self.intrinsic_content(
+                        child,
+                        depth + 1,
+                        row,
+                        minimum,
+                        inner_width,
+                        inner_height,
+                        OWN_HEIGHT_INDEFINITE,
+                    )? + extra
+                        + scroll_gutter_block(&style),
+                ),
+                basis => basis,
+            };
+            if let Some(basis) = basis {
+                let maximum = dimension(style.max_height, reference, extra, &style).unwrap_or(INFINITY);
+                let least = self.minimum_main(child, depth + 1, row, inner_width, inner_height, cross)?;
+                return Ok((basis.min(maximum).max(least) + margins, 0.0));
+            }
         }
         // A wrapping row's max-content width is never below an item's min-content contribution, whatever the
         // margins take from the sum (Chromium `FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer`,

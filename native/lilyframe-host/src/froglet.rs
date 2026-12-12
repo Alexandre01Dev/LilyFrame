@@ -953,8 +953,9 @@ const DOUBLE_CLICK_MS: f64 = 500.0;
 pub struct FrogletWorld {
     lib: &'static Library,
     rt: *mut c_void,
-    /// The page's nodes (elements and texts) by the host's ids, as the effects left them.
-    nodes: HashMap<i32, Node>,
+    /// The page's nodes (elements and texts) by the host's ids, as the effects left them. Boxed: the table holds a
+    /// pointer by slot, not the node (a page of 57,000 nodes had a table of 131,072 slots of 112 bytes, half empty).
+    nodes: HashMap<i32, Box<Node>>,
     /// The document's element (`<html>`); its body (`body()`) is where keys, text and resizes go when nothing has the focus.
     root: Option<i32>,
     /// The DOM's elements by their `id` attribute (the first one, as getElementById), each one's `id`, its handlers
@@ -1218,7 +1219,7 @@ impl FrogletWorld {
                 if tag == Some("html") && self.root.is_none() {
                     self.root = Some(id);
                 }
-                self.nodes.insert(id, node);
+                self.nodes.insert(id, Box::new(node));
                 self.index_one(id);
             }
             if tag.is_none() {
@@ -1358,12 +1359,12 @@ impl FrogletWorld {
         self.next_node = self.next_node.saturating_add(1);
         match f {
             Frag::Text(text) => {
-                self.nodes.insert(id, Node { text: Some(text.clone()), ..Node::default() });
+                self.nodes.insert(id, Box::new(Node { text: Some(text.clone()), ..Node::default() }));
                 self.attach(id, parent, before);
                 SentNode { id, kind: NodeKind::Text(text.clone()) }
             }
             Frag::Element { tag, attrs, children } => {
-                self.nodes.insert(id, Node { tag: Some(tag.clone()), attrs: attrs.clone(), ..Node::default() });
+                self.nodes.insert(id, Box::new(Node { tag: Some(tag.clone()), attrs: attrs.clone(), ..Node::default() }));
                 self.attach(id, parent, before);
                 self.index_one(id);
                 let children = children.iter().map(|c| self.make(c, id, None)).collect();
@@ -1746,7 +1747,7 @@ impl FrogletWorld {
                     for c in self.nodes.get_mut(&element).map(|n| std::mem::take(&mut n.children)).unwrap_or_default() {
                         self.forget(c);
                     }
-                    self.nodes.insert(node, Node { text: Some(text.clone()), ..Node::default() });
+                    self.nodes.insert(node, Box::new(Node { text: Some(text.clone()), ..Node::default() }));
                     self.attach(node, element, None);
                     self.record(Record::Text { i: element, x: text.clone(), t: Some(node) });
                 }

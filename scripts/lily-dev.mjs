@@ -6,6 +6,7 @@
 //   {"event":"ready","site":…,"page":…,"inspector":"ws://127.0.0.1:…","capture":…}
 //   {"event":"build","status":"ok"|"failed","ms":…,"changed":[…],"output":[…]}   (with --project)
 //   {"event":"hotreload","status":"reloaded"|"failed","kind":…,"ms":…,"files":[…],…} (FrogLight's HOTRELOAD)
+//   {"event":"tier","status":"native"|"stale"|"failed"|…,…}                       (with --logic: FletVm's native tier)
 //   {"event":"log","line":…}                                                     (FrogLight's errors and warnings)
 //   {"event":"exit","code":…}
 //
@@ -20,7 +21,10 @@
 // still keeps the page's state, and FrogLight never sees a build half written. --logic: a native Froglet page's logic,
 // built as bytecode (`frog build --bytecode`) into <site>/.lily/froglet at the start and after each save of a .flet,
 // .fletx or .moss file of its folder; FrogLight runs it on FletVm (--fletvm, else FLETVM_PAGE, granted froglet-native)
-// and reloads the page with each build. The inspector's endpoint is always on (--inspect-port 0): its address is in `ready`, and the MCP bridge
+// and reloads the page with each build. FletVm compiles the bytecode's pure Int/Float/Bool functions to a library in
+// the background with the same frog (FLETVM_FROG), and moves their calls there once it is built, the page still
+// running: a `tier` event says when (`native`, with `functions` and `buildMs`), or that a newer build made one
+// `stale`. The inspector's endpoint is always on (--inspect-port 0): its address is in `ready`, and the MCP bridge
 // (scripts/inspector-mcp.py) finds it, `inspect_hot_reload` waiting for each change. Node only, no package.
 
 import { spawn } from "node:child_process";
@@ -69,6 +73,25 @@ export function hotReloadOf(line) {
     } catch {
         return null;
     }
+}
+
+/// A `#fletvm-tier` line of FletVm's native tier (FLETVM_TIER_VERBOSE) as a `tier` event: `native` when the page's
+/// functions moved to their library (`functions`, and `buildMs` from the build's start, or `cached`), `stale` when a
+/// newer bytecode stopped the build, `failed`, else `info` with the line.
+export function tierOf(line) {
+    const at = line.indexOf("#fletvm-tier ");
+    if (at < 0) return null;
+    const text = line.slice(at + "#fletvm-tier ".length).trim();
+    let m = text.match(/^(\d+) function\(s\) native from (.+?)(?:, (\d+) ms after the build started)?$/);
+    if (m) {
+        const event = { event: "tier", status: "native", functions: Number(m[1]), folder: m[2] };
+        return m[3] === undefined ? { ...event, cached: true } : { ...event, buildMs: Number(m[3]) };
+    }
+    m = text.match(/^stale build stopped after (\d+) ms \((.+)\)$/);
+    if (m) return { event: "tier", status: "stale", ms: Number(m[1]), folder: m[2] };
+    if (/failed|could not start|refused/.test(text)) return { event: "tier", status: "failed", line: text };
+    if (/^no function leaves/.test(text)) return { event: "tier", status: "none", line: text };
+    return { event: "tier", status: "info", line: text };
 }
 
 /// Whether a line of FrogLight's says something an agent should see: an error, a warning, a panic, the page's console.
@@ -221,12 +244,18 @@ async function main() {
     // (The page's logic is the user's own, run from its site: granted as a native Froglet page's library is.)
     if (fletvm) args.push("--fletvm", fletvm, "--grant", "froglet-native");
     // (Not run in the site: the engine writes its log where it runs.)
-    const froglight = spawn(findFroglight(), args, { cwd: os.tmpdir(), stdio: ["ignore", "pipe", "pipe"] });
+    // (FletVm's native tier builds the page's library with the frog that built its bytecode, and says what it did.)
+    const env = fletvm
+        ? { ...process.env, FLETVM_FROG: process.env.FLETVM_FROG ?? frog, FLETVM_TIER_VERBOSE: process.env.FLETVM_TIER_VERBOSE ?? "1" }
+        : process.env;
+    const froglight = spawn(findFroglight(), args, { cwd: os.tmpdir(), env, stdio: ["ignore", "pipe", "pipe"] });
     let readySaid = false;
     const verbose = flag("--verbose");
     const onLine = (line) => {
         const reload = hotReloadOf(line);
         if (reload) return say(reload);
+        const tier = tierOf(line);
+        if (tier) return say(tier);
         const agents = line.match(/agents at (ws:\/\/\S+)/);
         if (agents && !readySaid) {
             readySaid = true;
