@@ -84,13 +84,34 @@ fn region_value(text: Option<&str>, default: f64, bbox_units: bool, of: f64) -> 
 /// The view box mapped into a `w`×`h` viewport by `preserveAspectRatio` (none, else contained and centred, as the
 /// root's).
 pub(crate) fn fit(view: [f64; 4], w: f64, h: f64, aspect: Option<&str>) -> M {
-    let (mut sx, mut sy, mut tx, mut ty) = (w / view[2], h / view[3], 0.0, 0.0);
-    if !aspect.is_some_and(|v| v.trim().starts_with("none")) {
-        let s = sx.min(sy);
-        (tx, ty) = ((w - view[2] * s) / 2.0, (h - view[3] * s) / 2.0);
-        (sx, sy) = (s, s);
-    }
+    let (sx, sy, tx, ty) = aspect_fit(view, w, h, aspect);
     M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - view[0] * sx) as f32, (ty - view[1] * sy) as f32)
+}
+
+/// The scale along each axis and the offset placing the view box `view` (x, y, width, height) in `w` by `h` as
+/// `preserveAspectRatio` says (SVG 2 §8.6): `none` stretched; else one scale, the smaller (`meet`, the default) or the
+/// larger (`slice`: covering, the rest cut), aligned by `xMin`/`xMid`/`xMax` and `YMin`/`YMid`/`YMax` (`xMidYMid` by
+/// default). Before, every value but `none` was `xMidYMid meet`: Discord's login artwork (`xMinYMin slice`, an image
+/// covering the window) was drawn narrower than the window, centred, bars at its sides.
+pub(crate) fn aspect_fit(view: [f64; 4], w: f64, h: f64, aspect: Option<&str>) -> (f64, f64, f64, f64) {
+    let (sx, sy) = (w / view[2], h / view[3]);
+    let mut words = aspect.unwrap_or("").split_ascii_whitespace();
+    let mut align = words.next().unwrap_or("xMidYMid");
+    if align == "defer" {
+        align = words.next().unwrap_or("xMidYMid");
+    }
+    if align == "none" {
+        return (sx, sy, 0.0, 0.0);
+    }
+    let slice = words.next() == Some("slice");
+    let s = if slice { sx.max(sy) } else { sx.min(sy) };
+    let part = |at: Option<&str>| match at {
+        Some(a) if a.ends_with("Min") => 0.0,
+        Some(a) if a.ends_with("Max") => 1.0,
+        _ => 0.5,
+    };
+    let (ax, ay) = if align.len() == 8 { (part(align.get(0..4)), part(align.get(4..8))) } else { (0.5, 0.5) };
+    (s, s, (w - view[2] * s) * ax, (h - view[3] * s) * ay)
 }
 
 impl Context<'_> {

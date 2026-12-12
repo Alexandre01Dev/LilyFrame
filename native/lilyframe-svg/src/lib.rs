@@ -11,7 +11,7 @@
 //! and its own clip-path); `text` and `tspan` in the platform's fonts (text.rs, fonts.rs; on Windows Edge's glyphs
 //! through DirectWrite, dwrite.rs); `transform`; groups; `use`; the document's `<style>` rules by element, class and
 //! id, and `style` attributes, over presentation attributes; the root's `viewBox` and `preserveAspectRatio` (`none`, or
-//! centred and contained); patterns and masks (pattern.rs); filters (filter.rs: blur, offset, flood, colour matrix,
+//! aligned, contained or covering); patterns and masks (pattern.rs); filters (filter.rs: blur, offset, flood, colour matrix,
 //! blend, composite, merge, drop shadow). Embedded images are left out. Coverage is antialiased: five
 //! samples down each pixel row, exact spans across. The arithmetic is the C#'s: points and transforms in single
 //! precision (System.Numerics), opacities and compositing in double, rounding half to even; gradients in double.
@@ -1073,18 +1073,15 @@ fn render_counted(
     if b[2] <= 0.0 || b[3] <= 0.0 {
         return None;
     }
-    // The view box into the pixels: stretched for none, else contained and centred (xMidYMid meet). An area past the box
+    // The view box into the pixels as preserveAspectRatio says (`pattern::aspect_fit`). An area past the box
     // (`render_area`): that area stretched into the pixels, which have its proportions.
     let (mut sx, mut sy) = (w / b[2], h / b[3]);
     let (mut tx, mut ty) = (0.0, 0.0);
     if let Some(a) = area {
         (sx, sy) = (w / (a[2] - a[0]), h / (a[3] - a[1]));
         (tx, ty) = (-a[0] * sx + b[0] * sx, -a[1] * sy + b[1] * sy);
-    } else if !root.attr("preserveAspectRatio").is_some_and(|v| v.trim().starts_with("none")) {
-        let s = sx.min(sy);
-        tx = (w - b[2] * s) / 2.0;
-        ty = (h - b[3] * s) / 2.0;
-        (sx, sy) = (s, s);
+    } else {
+        (sx, sy, tx, ty) = pattern::aspect_fit(b, w, h, root.attr("preserveAspectRatio"));
     }
     let view = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32);
     let mut canvas = Canvas::new(width as usize, height as usize);
@@ -1815,12 +1812,7 @@ impl Context<'_> {
             && width > 0.0
             && height > 0.0
         {
-            let (mut sx, mut sy, mut tx, mut ty) = (width / b[2], height / b[3], 0.0, 0.0);
-            if !target.attr("preserveAspectRatio").is_some_and(|v| v.trim().starts_with("none")) {
-                let s = sx.min(sy);
-                (tx, ty) = ((width - b[2] * s) / 2.0, (height - b[3] * s) / 2.0);
-                (sx, sy) = (s, s);
-            }
+            let (sx, sy, tx, ty) = pattern::aspect_fit(b, width, height, target.attr("preserveAspectRatio"));
             local = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32).then(&local);
             viewport = v2(b[2] as f32, b[3] as f32);
         }
@@ -2834,6 +2826,28 @@ mod tests {
         assert_eq!(natural_size("<svg viewBox='0 0 40 10'></svg>"), Some((300.0, 75.0)));
         assert_eq!(natural_size("<svg viewBox='0 0 10 10' width='30px'></svg>"), Some((30.0, 30.0)));
         assert_eq!(natural_size("<html/>"), None);
+    }
+
+    #[test]
+    fn preserve_aspect_ratio_aligns_and_slices() {
+        // A 2 by 1 view box, its left half red and its right half blue, in 4 by 4 pixels.
+        let svg = |aspect: &str| format!("<svg viewBox='0 0 2 1' preserveAspectRatio='{aspect}'><rect width='1' height='1' fill='#ff0000'/><rect x='1' width='1' height='1' fill='#0000ff'/></svg>");
+        let px = |rgba: &[u8], x: usize, y: usize| [rgba[(y * 4 + x) * 4], rgba[(y * 4 + x) * 4 + 2], rgba[(y * 4 + x) * 4 + 3]];
+        // meet (the default): 4 by 2, centred: rows 1 and 2 painted, rows 0 and 3 empty.
+        let meet = render(&svg("xMidYMid meet"), 4, 4).unwrap();
+        assert_eq!(px(&meet, 0, 1), [255, 0, 255]);
+        assert_eq!(px(&meet, 0, 0)[2], 0);
+        // xMinYMin slice: 8 by 4 from the top left corner: all of it red, the blue half cut.
+        let slice = render(&svg("xMinYMin slice"), 4, 4).unwrap();
+        assert_eq!(px(&slice, 0, 0), [255, 0, 255]);
+        assert_eq!(px(&slice, 3, 3), [255, 0, 255]);
+        // xMaxYMid slice: the right half shown, blue.
+        let right = render(&svg("xMaxYMid slice"), 4, 4).unwrap();
+        assert_eq!(px(&right, 0, 0), [0, 255, 255]);
+        // xMinYMax meet: at the bottom.
+        let bottom = render(&svg("xMinYMax meet"), 4, 4).unwrap();
+        assert_eq!(px(&bottom, 0, 3)[2], 255);
+        assert_eq!(px(&bottom, 0, 1)[2], 0);
     }
 
     #[test]
