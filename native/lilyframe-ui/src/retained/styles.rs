@@ -17,6 +17,9 @@ use crate::text::{LineHeight, TextIndent, TextStyle, TextWrap};
 
 const NONE: u32 = u32::MAX;
 
+/// The fewest distinct styles a table holds before `compact` renumbers them.
+const COMPACT_MIN: usize = 1024;
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StyleTable {
     /// Each slot's style: an index into `unique`.
@@ -522,6 +525,61 @@ impl StyleTable {
         self.release(old);
     }
 
+    /// A slot whose node was taken out given `default` (a committed batch's: nothing rolls it back), its style let go:
+    /// a slot taken out kept its style counted until it was reused (51,000 nodes of a page put to sleep kept 22,000
+    /// distinct styles of 840 bytes). Returns the style it had, None when it had `default` already, or when `default`
+    /// is not held and cannot be made (the slot then keeps its style).
+    pub(crate) fn release_slot(&mut self, index: usize, default: Style) -> Option<Style> {
+        let old = self.ids[index];
+        let style = self.unique[old as usize];
+        if style == default {
+            return None;
+        }
+        let id = self.intern(default).ok()?;
+        self.ids[index] = id;
+        self.release(old);
+        Some(style)
+    }
+
+    /// Once most distinct styles are free, those still used numbered again from 0 and the room of the others given
+    /// back (between batches, `settle` done: nothing waits in `released`, and a batch's journal holds styles, not ids).
+    /// Whether it did.
+    pub(crate) fn compact(&mut self) -> bool {
+        let len = self.unique.len();
+        if !self.released.is_empty() || len < COMPACT_MIN || self.free.len() * 4 < len * 3 {
+            return false;
+        }
+        let kept = len - self.free.len();
+        let mut map = vec![NONE; len];
+        let (mut unique, mut counts) = (Vec::with_capacity(kept), Vec::with_capacity(kept));
+        for id in 0..len {
+            if self.counts[id] > 0 {
+                map[id] = unique.len() as u32;
+                unique.push(self.unique[id]);
+                counts.push(self.counts[id]);
+            }
+        }
+        for id in &mut self.ids {
+            if *id != NONE {
+                *id = map[*id as usize];
+            }
+        }
+        let kept = unique.len();
+        let mut next = vec![NONE; kept];
+        let mut heads: HashMap<u64, u32> = HashMap::with_capacity(kept);
+        for id in 0..kept {
+            let k = key(&unique[id]);
+            next[id] = heads.get(&k).copied().unwrap_or(NONE);
+            heads.insert(k, id as u32);
+        }
+        (self.unique, self.counts, self.next, self.heads) = (unique, counts, next, heads);
+        self.queued = vec![false; kept];
+        // (Room for every id in the release and free lists, as `intern` keeps: releasing allocates nothing.)
+        self.free = Vec::with_capacity(kept);
+        self.released = Vec::with_capacity(kept);
+        true
+    }
+
     /// The slots from `len` on removed.
     pub(crate) fn truncate(&mut self, len: usize) {
         while self.ids.len() > len {
@@ -729,5 +787,46 @@ mod tests {
         table.settle();
         table.verify();
         assert_eq!((rgba(&table, 1), rgba(&table, 3), rgba(&table, 4)), (Some(1), Some(5), Some(6)));
+    }
+
+    /// The slots taken out let their styles go (`release_slot`); once most distinct styles are free, `compact` numbers
+    /// the others again from 0, each slot still reads its own style, and the table gives the room back.
+    #[test]
+    fn styles_of_slots_taken_out_are_let_go_and_the_table_compacts() {
+        let mut table = StyleTable::default();
+        let count = 4 * COMPACT_MIN;
+        for i in 0..count {
+            table.push(colored(i as u32 + 1)).unwrap();
+        }
+        table.settle();
+        table.verify();
+        assert!(!table.compact(), "nothing is free yet");
+        // Every slot but one in eight taken out.
+        for i in 0..count {
+            if i % 8 != 0 {
+                assert_eq!(table.release_slot(i, Style::default()).map(|s| s.rgba), Some(i as u32 + 1));
+                assert!(table.release_slot(i, Style::default()).is_none(), "released once");
+            }
+        }
+        table.settle();
+        table.verify();
+        let held = table.heap_bytes();
+        assert!(table.compact());
+        table.verify();
+        assert_eq!(table.distinct(), count / 8 + 1);
+        assert!(table.heap_bytes() * 4 < held, "{} bytes after, {held} before", table.heap_bytes());
+        for i in 0..count {
+            let expected = if i % 8 == 0 { i as u32 + 1 } else { Style::default().rgba };
+            assert_eq!(table.get(i).map(|style| style.rgba), Some(expected), "slot {i}");
+        }
+        // Styles found again by their key, new ones interned, freed ones reused.
+        table.set(1, colored(1)).unwrap();
+        table.push(colored(u32::MAX)).unwrap();
+        table.set(0, colored(7)).unwrap();
+        table.settle();
+        table.verify();
+        assert_eq!(table.get(1).map(|s| s.rgba), Some(1));
+        assert_eq!(table.get(count).map(|s| s.rgba), Some(u32::MAX));
+        assert_eq!(table.get(0).map(|s| s.rgba), Some(7));
     }
 }

@@ -153,6 +153,15 @@ fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize, what: &str) -> Resu
 
 /// A colour patch held back from the core (`Document::deferred`) put under a later patch of its node: the later one's
 /// values win; the held-back background stands only where it gives none (None is the page's own).
+/// A buffer's room past a quarter more than it holds given back, when that room is four times what it holds and more
+/// than a few thousand entries: a page that shrank (offscreen dormancy) keeps none of its larger lists' buffers.
+fn give_back_room<T>(buffer: &mut Vec<T>) {
+    let len = buffer.len();
+    if buffer.capacity() > 4 * len + 4096 {
+        buffer.shrink_to(len + len / 4 + 16);
+    }
+}
+
 fn under_held(later: &mut Pending, held: Pending) {
     if later.fields & field::RGBA == 0 {
         later.rgba = held.rgba;
@@ -262,7 +271,20 @@ pub struct Document {
     deferred: Vec<(usize, Pending)>,
     /// The nodes with a fill in the list last read (a colour can only be given to a fill that is drawn).
     filled: Option<std::collections::HashSet<NodeId>>,
+    /// What the documents this one replaced (`start_afresh`) counted in all: the revision it shows goes on from there.
+    revision_base: u64,
+    /// The most nodes the core's document held (`wants_afresh`): its stores keep room for them whatever it holds now.
+    high_water: usize,
+    /// What a document made afresh puts back once built: the scroll containers' offsets (by node) and the band it
+    /// paints.
+    restore: Option<(Vec<(usize, f64, f64)>, Option<(f64, f64)>)>,
 }
+
+/// A document holding this many times fewer nodes than it once held, past `AFRESH_MIN` nodes, is made again from
+/// nothing (`View`'s offscreen dormancy: 6,800 nodes left in a document that held 57,000, whose stores kept 41 MB of room
+/// for them).
+const AFRESH_FACTOR: usize = 4;
+const AFRESH_MIN: usize = 16_384;
 
 /// What the core asks of a replaced element's leaf (the C# `NaturalSizes.Answer`): a side it fixed gives the other by
 /// the ratio (none: the natural length); both fixed, as given; none, the natural size.
@@ -367,11 +389,43 @@ impl Document {
             cursor_images: Vec::new(),
             naturals: Box::default(),
             natural_keys: HashMap::new(),
+            revision_base: 0,
+            high_water: 0,
+            restore: None,
         })
     }
 
+    /// Whether the core's document holds many times fewer nodes than it once did (`AFRESH_FACTOR`): it keeps room for
+    /// all of them, which only a document made afresh gives back (`start_afresh`).
+    pub fn wants_afresh(&self) -> bool {
+        self.built && self.high_water > AFRESH_MIN && self.ids.len() * AFRESH_FACTOR < self.high_water
+    }
+
+    /// The core's document made again from nothing for the same page, its next layout building it whole: what the old
+    /// one kept for nodes long gone (its slots, styles, strings, the layout's pools) given back. The scroll containers'
+    /// offsets and the painted band are put back once it is built; the focus is the caller's to put back
+    /// (`View::refocus`). The revisions the view reads go on from where they were; the fonts' files, the replaced
+    /// elements' natural sizes and the cursors' images are kept.
+    pub fn start_afresh(&mut self) -> Result<(), CoreError> {
+        let offsets: Vec<(usize, f64, f64)> = self.scroll_offsets().collect();
+        let mut fresh = Document::new(self.take_fonts(), self.ids.len())?;
+        fresh.revision_base = self.revision_base + self.revision + 1;
+        fresh.geometry_revision = self.geometry_revision + 1;
+        fresh.order_revision = self.order_revision + 1;
+        fresh.offsets_serial = self.offsets_serial + 1;
+        fresh.batches = self.batches;
+        fresh.paint_reads = self.paint_reads + 1;
+        fresh.scrolled = std::mem::take(&mut self.scrolled);
+        fresh.cursor_images = std::mem::take(&mut self.cursor_images);
+        fresh.naturals = std::mem::take(&mut self.naturals);
+        fresh.natural_keys = std::mem::take(&mut self.natural_keys);
+        fresh.restore = Some((offsets, self.paint_window));
+        *self = fresh;
+        Ok(())
+    }
+
     pub fn revision(&self) -> u64 {
-        self.revision
+        self.revision_base + self.revision
     }
 
     pub fn node_of(&self, id: NodeId) -> Option<usize> {
@@ -800,6 +854,16 @@ impl Document {
         // batch grows them again only as far as it needs).
         self.text = Vec::new();
         self.commands = vec![core::SceneCommand::default(); 256];
+        self.high_water = self.ids.len();
+        // A document made afresh (`start_afresh`): its scroll containers where they were, its band as it was.
+        if let Some((offsets, window)) = self.restore.take() {
+            for (n, x, y) in offsets {
+                self.scroll(n, x, y);
+            }
+            if window.is_some() {
+                self.set_paint_window(window);
+            }
+        }
         Ok(())
     }
 
@@ -892,6 +956,13 @@ impl Document {
         }
         self.revision = result.document_revision;
         self.batches += 1;
+        // The commands' room a far larger batch made (one inserting or taking out a whole page) given back: every call
+        // passes all of it.
+        let used = result.command_count as usize;
+        if self.commands.len() > 4 * used + 4096 {
+            self.commands.truncate((2 * used).max(256));
+            self.commands.shrink_to_fit();
+        }
         // (A batch clamps the offsets again to what now overflows, and drops a removed node's.)
         if !self.offsets.is_empty() {
             self.read_offsets();
@@ -1136,6 +1207,7 @@ impl Document {
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
+        self.high_water = self.high_water.max(change.old_count).max(self.ids.len());
         // The kept nodes whose content changed: sent again whole at the next layout.
         for &(p, _) in &change.records {
             if !change.is_new(p) {
@@ -1340,6 +1412,9 @@ impl Document {
         }
         self.paint.truncate(info.command_count as usize);
         self.glyphs.truncate(info.glyph_count as usize);
+        // (The room a far larger list left given back: each read fills the buffers to their capacity.)
+        give_back_room(&mut self.paint);
+        give_back_room(&mut self.glyphs);
         self.paint_revision = self.revision;
         self.paint_reads += 1;
         Ok(())
@@ -1495,6 +1570,7 @@ impl Document {
             return Err(CoreError(format!("reading the scene: status {status}")));
         }
         self.scene.truncate(info.item_count as usize);
+        give_back_room(&mut self.scene);
         self.scene_index = self.scene.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
         self.scene_revision = self.revision;
         self.scene_geometry = self.geometry_revision;
@@ -1758,5 +1834,50 @@ mod recolour_tests {
         assert!(doc.paint.iter().all(|cmd| doc.node_of(cmd.node).is_some()), "a command of a node the page no longer has");
         assert_eq!(fill_of(doc, c), Some(0xEEEEEEFF), "the new box drawn");
         assert_eq!(fill_of(doc, a), Some(0xFF0000FF), "the hover's colour kept");
+    }
+
+    /// A document made afresh (`start_afresh`) is built whole at its next layout: the same boxes, the same list, its
+    /// scroll container where it was, its revision past the old one's (what the view keys its caches by).
+    #[test]
+    fn a_document_made_afresh_is_built_again_as_it_was() {
+        let arial = ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"];
+        if !arial.iter().any(|f| std::path::Path::new(f).exists()) {
+            return;
+        }
+        let page = "<!doctype html><html><head><style>body { font: 16px Arial; margin: 0 } #s { height: 100px; overflow: auto } \
+                    #s div { height: 40px }</style></head><body><div id=\"a\" style=\"background: #eeeeee\">a</div>\
+                    <div id=\"s\"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div></div></body></html>";
+        let dir = std::env::temp_dir().join(format!("lf-afresh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
+        let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let view = &mut opened.view;
+        let (doc, page) = (&mut view.doc, &mut view.page);
+        doc.layout(page, 400.0, 300.0).unwrap();
+        let a = page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).expect("#a");
+        let scroller = page.nodes.iter().position(|n| n.name.as_deref() == Some("s")).expect("#s");
+        assert!(doc.scroll(scroller, 0.0, 50.0).is_some());
+        doc.refresh_scene().unwrap();
+        doc.refresh_paint().unwrap();
+        let boxes: Vec<Option<core::SceneItem>> = (0..page.nodes.len()).map(|n| doc.box_of(n)).collect();
+        let commands = doc.paint.len();
+        let (revision, geometry, reads) = (doc.revision(), doc.geometry_revision(), doc.paint_read());
+
+        doc.start_afresh().unwrap();
+        assert!(!doc.wants_afresh());
+        doc.layout(page, 400.0, 300.0).unwrap();
+        doc.refresh_scene().unwrap();
+        doc.refresh_paint().unwrap();
+
+        assert!(doc.revision() > revision && doc.geometry_revision() > geometry && doc.paint_read() > reads);
+        assert_eq!(doc.scroll_offsets().collect::<Vec<_>>(), vec![(scroller, 0.0, 50.0)], "the scroll container where it was");
+        for (n, was) in boxes.iter().enumerate() {
+            let now = doc.box_of(n);
+            assert_eq!(now.map(|b| (b.x, b.y, b.width, b.height)), was.map(|b| (b.x, b.y, b.width, b.height)), "node {n}");
+        }
+        assert_eq!(doc.paint.len(), commands);
+        assert!(doc.paint.iter().all(|cmd| doc.node_of(cmd.node).is_some()));
+        assert_eq!(fill_of(doc, a), Some(0xEEEEEEFF));
     }
 }

@@ -723,12 +723,25 @@ pub(crate) struct Workspace {
     /// each time the room changes: a cached layout that read another room is not taken up (`LayoutEntry::room`).
     room: [u64; 2],
     room_stamp: u32,
+    /// How many nodes the tree laid out next holds alive (`set_live_nodes`; 0: not said): an era whose opening layout
+    /// had many times more boxes ends, its pools trimmed to the tree as it is (`prepare`).
+    live_nodes: usize,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
 }
 
+/// An era ends once the tree holds this many times fewer nodes than its opening layout had boxes (beyond a chunk's
+/// worth): a page that shrank, most of it taken out (offscreen dormancy left 6,800 of 57,000 nodes), gives back the
+/// pools sized for it at the next layout, which lays out the whole tree as it is now.
+const SPARSE_FACTOR: usize = 4;
+
 impl Workspace {
+    /// How many nodes the tree laid out next holds alive (`SPARSE_FACTOR`).
+    pub(crate) fn set_live_nodes(&mut self, live: usize) {
+        self.live_nodes = live;
+    }
+
     /// Reserve per-node storage and scratch for trees of up to `nodes` nodes.
     pub(crate) fn reserve(&mut self, nodes: usize) -> Result<(), FlexError> {
         let failed = |_| FlexError::AllocationFailed;
@@ -1126,6 +1139,8 @@ impl Workspace {
                 || outgrown(self.measures.len(), baseline.measures)
             {
                 self.clear();
+            } else if self.live_nodes > 0 && baseline.records > SPARSE_FACTOR * self.live_nodes + CHUNK {
+                self.clear();
             }
         }
         if self.sources.len() < capacity {
@@ -1169,9 +1184,12 @@ impl Workspace {
         fn ensure<T>(vec: &mut Vec<T>, base: usize, slack: usize) {
             let slack = pool_slack(base, slack);
             let needed = (ERA_FACTOR + 1) * base + 2 * slack;
+            let generous = (ERA_FACTOR + 2) * base + 4 * slack;
             if vec.capacity() < needed {
-                let generous = (ERA_FACTOR + 2) * base + 4 * slack;
                 let _ = vec.try_reserve(generous.saturating_sub(vec.len()));
+            } else if vec.capacity() > 2 * generous {
+                // (An era that opened on a tree many times smaller than the last one's gives the room back.)
+                vec.shrink_to(generous);
             }
         }
         // A pool is not given the era's worth of room at once: it grows by chunks, which move nothing, as the era's
@@ -1201,6 +1219,9 @@ impl Workspace {
         ensure(&mut self.measures, baseline.measures, slack);
         // The next era's compaction copies at most the pool it compacts.
         let spare = self.measures.capacity();
+        if self.spare_measures.capacity() > 2 * spare {
+            self.spare_measures.shrink_to(spare);
+        }
         let _ = self.spare_measures.try_reserve(spare);
     }
 }

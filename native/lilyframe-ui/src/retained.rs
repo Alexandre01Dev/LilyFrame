@@ -2703,6 +2703,7 @@ impl UiDocument {
             failed: false,
             missing: false,
         };
+        self.engine.set_live_nodes(self.staged_live_count);
         let outcome = self
             .engine
             .layout(&tree, root, Constraints::default(), Some(&mut measuring));
@@ -3131,6 +3132,21 @@ impl UiDocument {
         }
     }
 
+    /// The styles of the slots the batch took out (`staged_free` past its low water: freed in it and not reused) let go,
+    /// each slot given the default style, the counts of styles with a z-index, an outline or columns following.
+    fn release_removed_styles(&mut self) {
+        for at in self.free_low_water..self.staged_free.len() {
+            let index = self.staged_free[at] as usize;
+            if let Some(old) = self.styles.release_slot(index, Style::default()) {
+                let default = Style::default();
+                self.z_indexed = (self.z_indexed + usize::from(default.z_index.is_some())).saturating_sub(usize::from(old.z_index.is_some()));
+                self.outlined = (self.outlined + usize::from(default.outline)).saturating_sub(usize::from(old.outline));
+                self.multicols =
+                    (self.multicols + usize::from(multicol_container(&default))).saturating_sub(usize::from(multicol_container(&old)));
+            }
+        }
+    }
+
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
         if let Some(pending) = self.pending.take() {
@@ -3148,10 +3164,18 @@ impl UiDocument {
                 self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
                 self.recount_restyled(committed_len);
+                self.release_removed_styles();
                 // Room was reserved while staging: these copies allocate nothing.
                 self.texts.commit(committed_len);
                 self.labels.commit(committed_len);
                 self.grids.commit(committed_len);
+                // The strings of the slots the batch took out given back.
+                for at in self.free_low_water..self.staged_free.len() {
+                    let index = self.staged_free[at] as usize;
+                    self.texts.release_slot(index);
+                    self.labels.release_slot(index);
+                    self.grids.release_slot(index);
+                }
                 self.free.truncate(self.free_low_water);
                 self.free
                     .extend_from_slice(&self.staged_free[self.free_low_water..]);
@@ -3169,6 +3193,7 @@ impl UiDocument {
             self.touched.clear();
             self.restyled.clear();
             self.forget_journal();
+            self.styles.compact();
             #[cfg(test)]
             if self.verify_commits {
                 self.shadow = (self.slots.clone(), self.styles.clone());

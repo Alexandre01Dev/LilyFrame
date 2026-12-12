@@ -135,6 +135,17 @@ impl SlotStrings {
         self.journal.clear();
     }
 
+    /// A slot whose node a committed batch took out made empty, its storage in both copies given back (a removed slot
+    /// kept its strings until it was reused). Between batches only: both copies stay equal.
+    pub(super) fn release_slot(&mut self, slot: usize) {
+        if let Some(committed) = self.committed.get_mut(slot) {
+            *committed = String::new();
+        }
+        if let Some(staged) = self.staged.get_mut(slot) {
+            *staged = String::new();
+        }
+    }
+
     /// Restore the committed strings. A staged string never shrinks its storage, so this allocates nothing.
     pub(super) fn discard(&mut self, committed_len: usize) {
         for &slot in &self.journal {

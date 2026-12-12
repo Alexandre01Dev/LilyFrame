@@ -31,7 +31,7 @@ pub struct LiveStates {
     how: &'static str,
     /// The elements asleep (`sleep`), each with its children as they were in the page's copy of the DOM, out of it while
     /// it sleeps, and the width and height it was laid out at.
-    asleep: HashMap<ElementId, (Vec<ElementId>, f64, f64)>,
+    asleep: HashMap<ElementId, (Vec<(ElementId, std::sync::Arc<lilyframe_compiler::html::Element>)>, f64, f64)>,
 }
 
 /// The elements of a site's DOM its scripts' records changed since the page's states last took them
@@ -270,12 +270,13 @@ impl LiveStates {
     /// compiled again since, and this one kept) or longer than it. `LF_VERIFY_LIVE_DOM` checks the copy against the DOM
     /// (and copies it whole when they differ).
     ///
-    /// The elements asleep that the records touched, or under which they touched something, are woken first (their
+    /// The elements asleep that the records changed, or under which they changed something, are woken first (their
     /// children back in the copy), and all of them when the copy is made whole: returned with the height each slept at,
-    /// for the change to build them again (`with_woken`).
+    /// for the change to build them again (`with_woken`). Those the records touched and left as they were sleep on
+    /// (`asleep_changed`).
     fn follow(&mut self, dom: &Dom, touched: &Touched) -> (Option<usize>, Vec<(ElementId, Option<String>)>) {
         let whole = touched.epoch != self.epoch || self.page.dom.nodes.len() > dom.nodes.len();
-        let woken = if whole { self.asleep.keys().copied().collect() } else { self.asleep_under(dom, &touched.elements) };
+        let woken = if whole { self.asleep.keys().copied().collect() } else { self.asleep_changed(dom, &touched.elements) };
         let woken: Vec<(ElementId, Option<String>)> = woken.into_iter().map(|e| (e, self.wake_in_copy(e))).collect();
         let copy = &mut self.page.dom;
         if whole {
@@ -285,19 +286,34 @@ impl LiveStates {
         }
         let kept = copy.nodes.len();
         let mut copied = 0;
+        // (Shared with the site's DOM, not copied: the copy holds the site's elements until one changes in either.)
         for &e in &touched.elements {
-            if e < kept {
-                copy.nodes[e].clone_from(&dom.nodes[e]);
-                copied += 1;
+            if e >= kept {
+                continue;
             }
+            // An element still asleep, and a child of one out of the copy, as the batch left them (`asleep_changed`):
+            // kept as the copy has them, the child held as the site's now (the one put back when its parent wakes).
+            if self.asleep.contains_key(&e) {
+                continue;
+            }
+            if copy.nodes.is_detached(e) {
+                if let Some(p) = dom.nodes.get(e).and_then(|x| x.parent)
+                    && let Some((held, _, _)) = self.asleep.get_mut(&p)
+                    && let Some(h) = held.iter_mut().find(|h| h.0 == e)
+                    && let Some(now) = dom.nodes.shared(e)
+                {
+                    h.1 = now;
+                }
+                continue;
+            }
+            copy.nodes.share(e, &dom.nodes);
+            copied += 1;
         }
-        copy.nodes.extend_from_slice(&dom.nodes[kept..]);
-        // A woken element's children as the site has them, under it (those it had when it fell asleep were taken out of
-        // the copy, and may have been copied since).
+        copy.nodes.share_from(&dom.nodes, kept);
+        // A woken element as the site has it, its children under it (the copy's own was made when it fell asleep).
         for &(e, _) in &woken {
-            let children = copy.nodes[e].children.clone();
-            for c in children {
-                copy.nodes[c].parent = Some(e);
+            if e < copy.nodes.len() {
+                copy.nodes.share(e, &dom.nodes);
             }
         }
         if self.asleep.is_empty() && std::env::var_os("LF_VERIFY_LIVE_DOM").is_some() {
@@ -310,8 +326,11 @@ impl LiveStates {
         (Some(copied + dom.nodes.len() - kept), woken)
     }
 
-    /// The elements asleep at or above `elements` in the site's DOM (`dom`).
-    fn asleep_under(&self, dom: &Dom, elements: &[ElementId]) -> Vec<ElementId> {
+    /// The elements asleep at or above `elements` in the site's DOM (`dom`) under which one of them is not as the copy
+    /// knows it: touched and left as it was, it lets it sleep on. A page that builds its 3,000 rows again at each hover
+    /// has each of them put back as it was (`LiveSite::reconcile`), touched: every row asleep woke, the whole page
+    /// built again and put to sleep again, 3 to 4.6 s a hover.
+    fn asleep_changed(&self, dom: &Dom, elements: &[ElementId]) -> Vec<ElementId> {
         let mut found = HashSet::new();
         if self.asleep.is_empty() {
             return Vec::new();
@@ -320,7 +339,9 @@ impl LiveStates {
             let mut e = Some(t);
             while let Some(x) = e {
                 if self.asleep.contains_key(&x) {
-                    found.insert(x);
+                    if !found.contains(&x) && self.changed_under(dom, x, t) {
+                        found.insert(x);
+                    }
                     break;
                 }
                 e = dom.nodes.get(x).and_then(|n| n.parent);
@@ -329,21 +350,46 @@ impl LiveStates {
         found.into_iter().collect()
     }
 
+    /// Whether the site's element `t`, `x` asleep or under it, is not as the copy knows it: `x` itself but for the
+    /// attribute its sleep set and its children, which are those it fell asleep with; a child of it taken out of the
+    /// copy as it was held; one under those as the copy has it.
+    fn changed_under(&self, dom: &Dom, x: ElementId, t: ElementId) -> bool {
+        let Some(now) = dom.nodes.get(t) else { return true };
+        let Some((held, _, _)) = self.asleep.get(&x) else { return true };
+        let copy = &self.page.dom.nodes;
+        if t == x {
+            let Some(was) = copy.get(t) else { return true };
+            let asleep = lilyframe_compiler::compiler::ASLEEP;
+            return now.tag != was.tag
+                || now.local != was.local
+                || now.namespace != was.namespace
+                || now.text != was.text
+                || now.parent != was.parent
+                || !now.attributes.iter().filter(|a| a.0 != asleep).eq(was.attributes.iter().filter(|a| a.0 != asleep))
+                || now.children.len() != held.len()
+                || now.children.iter().zip(held).any(|(&c, h)| c != h.0);
+        }
+        if copy.is_detached(t) {
+            return held.iter().find(|h| h.0 == t).is_none_or(|h| *h.1 != *now);
+        }
+        copy.get(t).is_none_or(|was| was != now)
+    }
+
     /// An element asleep woken in the page's copy of the DOM: its children back under it, its attribute taken off; the
     /// height it slept at (its attribute's value).
     fn wake_in_copy(&mut self, e: ElementId) -> Option<String> {
-        let (children, _, _) = self.asleep.remove(&e)?;
+        let (held, _, _) = self.asleep.remove(&e)?;
         let copy = &mut self.page.dom;
+        // (Each child put back as it was taken out, shared with the site's DOM, unless the site's was copied in since.)
+        let mut children = Vec::with_capacity(held.len());
+        for (c, element) in held {
+            copy.nodes.attach(c, element);
+            children.push(c);
+        }
         let node = copy.nodes.get_mut(e)?;
         let height = node.attr(lilyframe_compiler::compiler::ASLEEP).map(str::to_string);
         node.remove_attr(lilyframe_compiler::compiler::ASLEEP);
         node.children = children;
-        let children = node.children.clone();
-        for c in children {
-            if let Some(child) = copy.nodes.get_mut(c) {
-                child.parent = Some(e);
-            }
-        }
         height
     }
 
@@ -380,16 +426,22 @@ impl LiveStates {
                 continue;
             }
             let copy = &mut self.page.dom;
+            // (The element is made the copy's own. Its children are taken out of the copy, as they are, neither copied
+            // nor changed: what the compilation reads of them while it sleeps is an element of no parent, as a child
+            // taken out is. With their parent still it, each child's node was the element's drawn child to the
+            // restructure (`drawn_children`), its siblings and all under them built again, for each element: the
+            // first sleep of 5,908 rows took 13.8 s instead of 0.9 s.)
             let children = std::mem::take(&mut copy.nodes[e].children);
+            let mut held = Vec::with_capacity(children.len());
             for &c in &children {
-                copy.nodes[c].parent = None;
                 under.extend(copy.descendants_and_self(c));
+                held.push((c, copy.nodes.detach(c)));
             }
             copy.nodes[e].set_attr(lilyframe_compiler::compiler::ASLEEP, format!("{height}"));
             changes.note_children(e, Some(false));
             changes.attributes.insert(e);
             changes.note_previous(e, lilyframe_compiler::compiler::ASLEEP, None);
-            self.asleep.insert(e, (children, width, height));
+            self.asleep.insert(e, (held, width, height));
         }
         if changes.is_empty() {
             return Ok(None);
@@ -2325,7 +2377,7 @@ impl TrackedDom {
     fn create(&mut self, element: Element) -> ElementId {
         match self.free.pop() {
             Some(e) => {
-                self.dom.nodes[e] = element;
+                self.dom.nodes.set(e, element);
                 self.note(e);
                 e
             }
@@ -2336,7 +2388,7 @@ impl TrackedDom {
     /// Frees an element out of the tree whose children are freed too: what it holds let go, its place given to the next
     /// element made. Noted, for the states' copy to let go of it as well.
     fn free(&mut self, e: ElementId) {
-        self.dom.nodes[e] = Element::default();
+        self.dom.nodes.set_empty(e);
         self.note(e);
         self.free.push(e);
     }
@@ -2518,6 +2570,59 @@ mod tests {
         assert_eq!(first_difference(&states.page.dom, live.dom()), None);
         let b = live.dom()[lis[100]].children[0];
         assert_eq!(live.dom()[live.dom()[b].children[0]].text.as_deref(), Some("row hovered"));
+    }
+
+    /// Rows asleep that a script builds again as they were (the worst-case page at each hover: its whole list made again,
+    /// one row changed) sleep on: only an asleep row the batch changed wakes, and once all are woken the states' copy is
+    /// the scripts' DOM.
+    #[test]
+    fn rows_asleep_built_again_as_they_were_sleep_on() {
+        let rows = 200;
+        let mut html = String::from("<!doctype html><style>p:hover{color:red}</style><body><div id=w><div class=l>");
+        for k in 0..rows {
+            html.push_str(&format!("<div class=r{k}><b>row {k}</b></div>"));
+        }
+        html.push_str("</div></div></body>");
+        let options = desktop_options(800.0, 600.0);
+        let mut live = LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), &html, None, 800.0, 600.0);
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let w = live.dom().find_by_id(DOCUMENT, "w").unwrap();
+        let list = live.dom()[w].children[0];
+        let lis = live.dom()[list].children.clone();
+        let plan: Vec<(ElementId, f64, f64)> = lis[100..].iter().map(|&e| (e, 18.0, 800.0)).collect();
+        assert!(states.sleep(&plan).unwrap().is_some());
+        assert_eq!(states.asleep_count(), 100);
+        let wid = live.js_id(w).unwrap();
+        let mut next = 70_000;
+        let mut render = |live: &mut LiveSite, states: &mut LiveStates, changed: &[usize]| {
+            let mut id = || {
+                next += 1;
+                next
+            };
+            let items: Vec<String> = (0..rows)
+                .map(|k| {
+                    let text = if changed.contains(&k) { format!("row {k} changed") } else { format!("row {k}") };
+                    format!(r#"{{"i":{},"t":"div","a":{{"class":"r{k}"}},"c":[{{"i":{},"t":"b","a":{{}},"c":[{{"i":{},"x":"{text}"}}]}}]}}"#, id(), id(), id())
+                })
+                .collect();
+            let made = format!(r#"{{"i":{},"t":"div","a":{{"class":"l"}},"c":[{}]}}"#, id(), items.join(","));
+            live.apply(&record_of(&format!(r#"{{"o":"text","i":{wid},"x":""}}"#)));
+            live.apply(&record_of(&format!(r#"{{"o":"insert","p":{wid},"b":null,"n":{made}}}"#)));
+            live.reconcile();
+            let (touched, changes) = (live.take_touched(), live.take_changes());
+            assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+        };
+        // An awake row changed: the rows asleep, all put back as they were, sleep on.
+        render(&mut live, &mut states, &[10]);
+        assert_eq!(live.dom()[list].children, lis, "the rows found again");
+        assert_eq!(states.asleep_count(), 100);
+        // An asleep row changed: it alone wakes.
+        render(&mut live, &mut states, &[10, 150]);
+        assert_eq!(states.asleep_count(), 99);
+        assert!(states.wake(None).unwrap().is_some());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        let b = live.dom()[lis[150]].children[0];
+        assert_eq!(live.dom()[live.dom()[b].children[0]].text.as_deref(), Some("row 150 changed"));
     }
 
     #[test]
