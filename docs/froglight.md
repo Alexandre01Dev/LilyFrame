@@ -382,7 +382,9 @@ lands (400 ms to settle, then the 14 MB DLL copied and loaded: 0.4 s on that dis
 window's page is then drawn and captured again in about 0.1 s, a batch goes on at its next shot (the first one
 after a reload 0.3 s, the engine's glyphs made again). Tested: 48 shots of a batch, the build switched at the 14th,
 none lost or drawn twice and every page's picture the same before and after; watch.mjs on a page, two builds taken
-in its window, the same share of pixels as Edge each time.
+in its window, the same share of pixels as Edge each time; `watch.mjs --build` with a real edit of the renderer
+(red and blue swapped) saved: built in 27 s, taken and compared 31 s after the save (100 % to 96.02 % of pixels
+within 8 of Edge), the edit undone: back to 100 % 14 s after the save.
 
 `node scripts/fidelity/watch.mjs <site> --froglight froglight.exe --build native/froglight-core/Cargo.toml` is the loop
 for one page against Edge: the DLL built at start and again at each save of a `.rs` under `native/`, FrogLight taking
