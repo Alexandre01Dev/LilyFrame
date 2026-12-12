@@ -65,6 +65,8 @@ mod sys;
 // Android: the activity's arguments and window, and the fingers as the page's pointer, scroll and pinch (android.rs).
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod android;
+#[cfg(windows)]
+mod frames_out;
 #[cfg(target_os = "macos")]
 mod view_out;
 #[cfg(target_os = "macos")]
@@ -324,6 +326,11 @@ struct Args {
     watch: bool,
     /// `--watch-capture <shot.bmp>`: after each change brought up, the window captured there.
     watch_capture: Option<String>,
+    /// `--fletvm <runner library>` (else FROGLIGHT_FLETVM): a Froglet page's logic run from its bytecode
+    /// (`<site>/.lily/froglet/<name>.fletbc`, `frog build --bytecode`) by FletVm's page runner, built as a library
+    /// (`frog build --lib Tools/FletVm/PageLogic.flet --name fletvm_page`), in place of its native library: with
+    /// --watch, each new build of the logic is reloaded in the window. For development.
+    fletvm: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
     /// `--channel <transport>` (else FROGLIGHT_CHANNEL): where a Froglet page's sends go, in place of its script's
@@ -451,6 +458,11 @@ struct Args {
     /// `--view-out <socket>` (macOS): this window is a WebContentsView's page host, its page shown by the window its view
     /// is in, which connects to that socket (view_out.rs); its own window is never shown.
     view_out: Option<String>,
+    /// `--frames-out <name>` (Windows): this hidden window's frames handed to the process that made the shared section
+    /// `name` (frames_out.rs: unbound-cef's windowless browsers).
+    frames_out: Option<String>,
+    /// `--frames-rate <n>`: the most frames a second `--frames-out` hands over (the host's; none: as drawn).
+    frames_rate: Option<f64>,
     /// `--test <file.flet | folder>`: the page tested through the Playwright-named API of pwtest.rs, hidden, off screen.
     test: Option<String>,
     /// `--test-grep <text>`: only the tests whose name holds it; `--test-list`: the tests listed, none run;
@@ -717,6 +729,26 @@ fn open_page(
     }
 }
 
+/// `--fletvm` (else FROGLIGHT_FLETVM), for a Froglet page: FletVm's page runner, which runs the page's logic from its
+/// bytecode (`froglet_world`). Set once, by main.
+static FLETVM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Where a Froglet page's sends go: its script's data-channel and data-route-* (as the web build's runtime reads them),
+/// the host's --channel (else FROGLIGHT_CHANNEL) in place of the data-channel (a relative fetch: URL has no meaning for a
+/// page read from a folder). The token its fetch requests carry, in the header its data-fetch-token names, comes from
+/// FROGLIGHT_FETCH_TOKEN: a page read from a folder has no #token= in its address, and an environment variable stays out
+/// of the process list.
+fn froglet_channels(document: Option<&str>, args: &Args) -> lilyframe_host::froglet_fetch::Channels {
+    let page = document.map(lilyframe_host::froglet_fetch::page_channels).unwrap_or_default();
+    let channel = args.channel.clone().or_else(|| std::env::var("FROGLIGHT_CHANNEL").ok().filter(|c| !c.trim().is_empty()));
+    let token = std::env::var("FROGLIGHT_FETCH_TOKEN").ok().filter(|t| !t.is_empty());
+    let (channels, notes) = lilyframe_host::froglet_fetch::Channels::resolve(&page, channel.as_deref(), token.as_deref());
+    for note in notes {
+        eprintln!("{note}");
+    }
+    channels
+}
+
 fn froglet_world(
     script: &lilyframe_host::froglet::Script,
     site: Option<&str>,
@@ -738,15 +770,35 @@ fn froglet_world(
         return None;
     };
     // Only a library in the site's own `.lily/froglet` folder, a site of this disk (not a folder that mirrors a server
-    // or an app's protocol handler), for a page that did not come from the web: lilyframe-host's `locate`.
-    let path = match lilyframe_host::froglet::locate(std::path::Path::new(site), script) {
-        Ok(path) => path,
+    // or an app's protocol handler), for a page that did not come from the web: lilyframe-host's `locate`. With
+    // --fletvm, the logic's bytecode there (`locate_bytecode`, refused alike) when its build wrote one, run by FletVm's
+    // page runner: each new build of it is a new world, reloaded in the window (--watch, hotreload.rs).
+    let bytecode = FLETVM.get().and_then(|runner| match lilyframe_host::froglet::locate_bytecode(std::path::Path::new(site), script) {
+        Ok(bytecode) => Some((runner, bytecode)),
         Err(why) => {
-            eprintln!("{why}");
-            return None;
+            eprintln!("{why}: its native library runs instead (--fletvm)");
+            None
+        }
+    });
+    let on_fletvm = bytecode.is_some();
+    let (path, opened) = match bytecode {
+        Some((runner, bytecode)) => {
+            let opened = lilyframe_host::froglet::FrogletWorld::open_bytecode(std::path::Path::new(runner), &bytecode);
+            (bytecode, opened)
+        }
+        None => {
+            let path = match lilyframe_host::froglet::locate(std::path::Path::new(site), script) {
+                Ok(path) => path,
+                Err(why) => {
+                    eprintln!("{why}");
+                    return None;
+                }
+            };
+            let opened = lilyframe_host::froglet::FrogletWorld::open(&path, &script.prefix);
+            (path, opened)
         }
     };
-    match lilyframe_host::froglet::FrogletWorld::open(&path, &script.prefix) {
+    match opened {
         Ok(mut world) => {
             if let Some(channels) = channels {
                 world.set_channels(channels);
@@ -768,8 +820,9 @@ fn froglet_world(
             }
             let stats = world.stats();
             eprintln!(
-                "froglet: the page's logic runs from {} (loaded in {:.2} ms, its runtime made in {:.3} ms)",
+                "froglet: the page's logic runs from {}{} (loaded in {:.2} ms, its runtime made in {:.3} ms)",
                 path.display(),
+                if on_fletvm { " on FletVm" } else { "" },
                 stats.load.as_secs_f64() * 1000.0,
                 stats.create.as_secs_f64() * 1000.0
             );
@@ -958,6 +1011,7 @@ fn parse() -> Result<Args, String> {
         capture: None,
         watch: false,
         watch_capture: None,
+        fletvm: std::env::var("FROGLIGHT_FLETVM").ok().filter(|p| !p.trim().is_empty()),
         site: None,
         channel: None,
         app: false,
@@ -1020,6 +1074,8 @@ fn parse() -> Result<Args, String> {
         electron: None,
         electron_window: 0,
         view_out: None,
+        frames_out: None,
+        frames_rate: None,
         project_window: ProjectWindowArgs::default(),
         test: None,
         test_grep: None,
@@ -1061,6 +1117,7 @@ fn parse() -> Result<Args, String> {
             }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--watch" => a.watch = true,
+            "--fletvm" => a.fletvm = Some(value(&mut i)?),
             "--watch-capture" => {
                 a.watch = true;
                 a.watch_capture = Some(value(&mut i)?);
@@ -1143,6 +1200,8 @@ fn parse() -> Result<Args, String> {
                 unsafe { std::env::set_var("LILYFRAME_USER_AGENT", agent.trim()) };
             }
             "--view-out" => a.view_out = Some(value(&mut i)?),
+            "--frames-out" => a.frames_out = Some(value(&mut i)?),
+            "--frames-rate" => a.frames_rate = Some(value(&mut i)?.parse().map_err(|_| "--frames-rate <frames a second>")?),
             // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
             "--allow-clipboard-read" => a.grant.clipboard_read = true,
             "--project" => a.project = Some(value(&mut i)?),
@@ -1368,6 +1427,10 @@ fn parse() -> Result<Args, String> {
     // shown itself.
     if a.view_out.is_some() {
         a.renderer = Some(0);
+        a.hidden = true;
+    }
+    // A window whose frames another process shows is never shown itself.
+    if a.frames_out.is_some() {
         a.hidden = true;
     }
     Ok(a)
@@ -2391,19 +2454,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     if froglet_page {
         test_page = None;
     }
+    if let Some(runner) = args.fletvm.clone().filter(|_| froglet_page) {
+        let _ = FLETVM.set(runner);
+    }
     let mut world = if let Some(script) = &froglet_script {
-        // Where its sends go: its script's data-channel and data-route-* (as the web build's runtime reads them), the
-        // host's --channel (else FROGLIGHT_CHANNEL) in place of the data-channel (a relative fetch: URL has no meaning
-        // for a page read from a folder). The token its fetch requests carry, in the header its data-fetch-token names,
-        // comes from FROGLIGHT_FETCH_TOKEN: a page read from a folder has no #token= in its address, and an environment
-        // variable stays out of the process list.
-        let page = dom.as_ref().map(|d| lilyframe_host::froglet_fetch::page_channels(&d.document)).unwrap_or_default();
-        let channel = args.channel.clone().or_else(|| std::env::var("FROGLIGHT_CHANNEL").ok().filter(|c| !c.trim().is_empty()));
-        let token = std::env::var("FROGLIGHT_FETCH_TOKEN").ok().filter(|t| !t.is_empty());
-        let (channels, notes) = lilyframe_host::froglet_fetch::Channels::resolve(&page, channel.as_deref(), token.as_deref());
-        for note in notes {
-            eprintln!("{note}");
-        }
+        let channels = froglet_channels(dom.as_ref().map(|d| d.document.as_str()), &args);
         froglet_world(script, args.site.as_deref(), &grants, Some(channels), args.app, Some(&args.project_window))
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
@@ -2782,6 +2837,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut steps_done = 0usize;
     // A `--shot` step's file: captured once the next frame is drawn (the step's changes laid out).
     let mut pending_shot: Option<String> = None;
+    #[cfg(windows)]
+    let mut frames_out = args.frames_out.as_deref().and_then(|name| match frames_out::FramesOut::open(name, args.frames_rate) {
+        Ok(f) => Some(f),
+        Err(why) => {
+            eprintln!("froglight: --frames-out: {why}");
+            None
+        }
+    });
     // When the last scripted step ran: a web view repaints what it did a little later.
     let mut last_step_at = Instant::now();
     let mut wait_until = Instant::now();
@@ -3627,7 +3690,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // --watch: a save seen, brought up the cheapest way that shows it (hotreload.rs). A page that nothing compiles
         // again in place (no scripts' world, no reopening) is opened again.
         if let Some(files) = watcher.as_ref().filter(|_| tester.is_none() && hot.is_none()).and_then(|w| w.take()) {
-            let (mut kind, restart) = hotreload::decide(&files, world.is_some() && !froglet_page, froglet_page);
+            // (A Froglet page on FletVm, --fletvm: its world made again on the new page, which opens its bytecode again;
+            // also when the last one could not be made, the logic's top level failing.)
+            let fletvm_page = froglet_page && FLETVM.get().is_some() && world.as_ref().is_none_or(|w| w.froglet_on_fletvm());
+            let (mut kind, restart) = hotreload::decide(&files, world.is_some() && !froglet_page, froglet_page, fletvm_page);
             if kind != hotreload::Kind::Reload && reopen.is_none() && world.is_none() {
                 kind = hotreload::Kind::Reload;
             }
@@ -4648,7 +4714,17 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     live = o.live.take();
                     let page_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
                     scripts = None;
-                    world = if page_scripts && args.scripts { js::JsBridge::new() } else { None };
+                    // (A Froglet page on FletVm, --fletvm: its world made again, which opens the logic's bytecode as
+                    // it is now. The last one let go first: the runner runs one page at a time.)
+                    drop(world.take());
+                    world = match froglet_script.as_ref().filter(|_| FLETVM.get().is_some()) {
+                        Some(script) => {
+                            let channels = froglet_channels(dom.as_ref().map(|d| d.document.as_str()), &args);
+                            froglet_world(script, Some(&site), &grants, Some(channels), args.app, Some(&args.project_window))
+                        }
+                        None if page_scripts && args.scripts => js::JsBridge::new(),
+                        None => None,
+                    };
                     scripts_started_at = None;
                     script_viewport = None;
                     reopen = None;
@@ -4768,6 +4844,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });
                 }
             }
+        }
+        #[cfg(windows)]
+        if let Some(out) = frames_out.as_mut() {
+            out.publish(e, fb_w, fb_h);
         }
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         let present_started = Instant::now();

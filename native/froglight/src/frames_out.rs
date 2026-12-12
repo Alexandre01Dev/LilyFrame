@@ -1,0 +1,219 @@
+//! Windows: `--frames-out <name>`, the frames of a hidden window handed to another process (unbound-cef's windowless
+//! browsers: OBS's browser source). The host makes a shared memory section named `<name>` and an event named
+//! `<name>-frame`; each frame drawn is read back from the engine, written into the section, and the event set.
+//!
+//! The section (little endian), as unbound-cef's frames.rs reads it:
+//! - 0 `magic` "UBF1", 4 `capacity` (bytes of one slot), 8 `published` (frames written, counted), 12 `slot` (0 or 1,
+//!   the last frame written whole);
+//! - 16 and 32: each slot's header, `width`, `height`, `frame` (the count it was written as), `opaque` (1: its alpha
+//!   is not the page's);
+//! - 64: slot 0's pixels, then slot 1's at 64 + capacity: BGRA, premultiplied, the top row first, `width * 4` a row.
+//!
+//! The next frame goes into the other slot, so the host reads one while the next is written; it checks the slot's
+//! `frame` again after its copy, and reads again when it changed.
+//!
+//! Its pixels come from the engine's `engine_read_framebuffer` (RGBA with the page's alpha, the bottom row first, as
+//! glReadPixels), or, from an engine without it, from `engine_debug_capture_framebuffer` through a file (24 bits:
+//! opaque, and slower).
+
+use crate::engine::{c, Engine};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+pub const MAGIC: u32 = u32::from_le_bytes(*b"UBF1");
+pub const HEADER: usize = 64;
+const SLOT_HEADER: [usize; 2] = [16, 32];
+
+#[allow(non_snake_case)]
+mod win {
+    use std::ffi::c_void;
+    pub const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
+    pub const EVENT_MODIFY_STATE: u32 = 0x0002;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn OpenFileMappingW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
+        pub fn MapViewOfFile(mapping: *mut c_void, access: u32, high: u32, low: u32, bytes: usize) -> *mut c_void;
+        pub fn UnmapViewOfFile(at: *const c_void) -> i32;
+        pub fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
+        pub fn SetEvent(event: *mut c_void) -> i32;
+        pub fn CloseHandle(h: *mut c_void) -> i32;
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+pub struct FramesOut {
+    mapping: *mut c_void,
+    event: *mut c_void,
+    view: *mut u8,
+    capacity: usize,
+    published: u32,
+    rgba: Vec<u8>,
+    /// The file the capture goes through, for an engine without `engine_read_framebuffer`.
+    through: std::path::PathBuf,
+    said_too_big: bool,
+    /// The host's frame rate (`--frames-rate`): a frame no sooner than `pace` after the last one, which paces the
+    /// whole loop (the page's animations then step at that rate).
+    pace: Option<std::time::Duration>,
+    due: std::time::Instant,
+}
+
+impl FramesOut {
+    /// The host's section and event, opened.
+    pub fn open(name: &str, rate: Option<f64>) -> Result<FramesOut, String> {
+        unsafe {
+            let mapping = win::OpenFileMappingW(win::FILE_MAP_ALL_ACCESS, 0, wide(name).as_ptr());
+            if mapping.is_null() {
+                return Err(format!("no shared section {name}"));
+            }
+            let view = win::MapViewOfFile(mapping, win::FILE_MAP_ALL_ACCESS, 0, 0, 0) as *mut u8;
+            if view.is_null() {
+                win::CloseHandle(mapping);
+                return Err(format!("the section {name} could not be mapped"));
+            }
+            let event = win::OpenEventW(win::EVENT_MODIFY_STATE, 0, wide(&format!("{name}-frame")).as_ptr());
+            let magic = (view as *const u32).read_volatile();
+            let capacity = (view.add(4) as *const u32).read_volatile() as usize;
+            if magic != MAGIC || event.is_null() {
+                win::UnmapViewOfFile(view as *const c_void);
+                win::CloseHandle(mapping);
+                if !event.is_null() {
+                    win::CloseHandle(event);
+                }
+                return Err(format!("{name} is not a frames section (or has no event)"));
+            }
+            let through = std::env::temp_dir().join(format!("froglight-frames-out-{}.bmp", std::process::id()));
+            let pace = rate.filter(|r| *r > 0.0).map(|r| std::time::Duration::from_secs_f64(1.0 / r));
+            Ok(FramesOut { mapping, event, view, capacity, published: 0, rgba: Vec::new(), through, said_too_big: false, pace, due: std::time::Instant::now() })
+        }
+    }
+
+    fn word(&self, offset: usize) -> &AtomicU32 {
+        // SAFETY: the view is at least HEADER bytes (the host made it so), aligned; shared with the host's process.
+        unsafe { &*(self.view.add(offset) as *const AtomicU32) }
+    }
+
+    /// The frame bound now (the window's back buffer, before it is presented) read back and handed to the host.
+    pub fn publish(&mut self, e: &Engine, width: i32, height: i32) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        if let Some(pace) = self.pace {
+            let now = std::time::Instant::now();
+            if now < self.due {
+                std::thread::sleep(self.due - now);
+            }
+            self.due = self.due.max(now) + pace;
+        }
+        let (w, h) = (width as usize, height as usize);
+        if w * h * 4 > self.capacity {
+            if !self.said_too_big {
+                eprintln!("froglight: --frames-out: a {w}x{h} frame is more than the section holds ({} bytes)", self.capacity);
+                self.said_too_big = true;
+            }
+            return;
+        }
+        let opaque = match e.optional.engine_read_framebuffer {
+            Some(read) => {
+                self.rgba.resize(w * h * 4, 0);
+                if unsafe { read(self.rgba.as_mut_ptr(), width, height) } != 0 {
+                    return;
+                }
+                false
+            }
+            None => {
+                if !self.read_through_file(e, width, height) {
+                    return;
+                }
+                true
+            }
+        };
+        let current = self.word(12).load(Ordering::Acquire) as usize;
+        let slot = if self.published == 0 { 0 } else { 1 - current.min(1) };
+        // SAFETY: the slot's pixels lie within the section: HEADER + 2 * capacity bytes, checked above for w * h * 4.
+        let out = unsafe { std::slice::from_raw_parts_mut(self.view.add(HEADER + slot * self.capacity), w * h * 4) };
+        if opaque {
+            // (read_through_file left BGRA, top row first, in rgba.)
+            out.copy_from_slice(&self.rgba[..w * h * 4]);
+        } else {
+            for y in 0..h {
+                let src = &self.rgba[(h - 1 - y) * w * 4..(h - y) * w * 4];
+                let dst = &mut out[y * w * 4..(y + 1) * w * 4];
+                for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    // RGBA as the engine drew it, premultiplied: BGRA.
+                    d[0] = s[2];
+                    d[1] = s[1];
+                    d[2] = s[0];
+                    d[3] = s[3];
+                }
+            }
+        }
+        self.published += 1;
+        let at = SLOT_HEADER[slot];
+        self.word(at).store(width as u32, Ordering::Relaxed);
+        self.word(at + 4).store(height as u32, Ordering::Relaxed);
+        self.word(at + 12).store(opaque as u32, Ordering::Relaxed);
+        self.word(at + 8).store(self.published, Ordering::Release);
+        self.word(12).store(slot as u32, Ordering::Release);
+        self.word(8).store(self.published, Ordering::Release);
+        unsafe { win::SetEvent(self.event) };
+    }
+
+    /// The frame through the engine's 24-bit BMP capture: rgba holds BGRA, top row first, alpha 255.
+    fn read_through_file(&mut self, e: &Engine, width: i32, height: i32) -> bool {
+        let path = self.through.to_string_lossy().into_owned();
+        if unsafe { (e.engine_debug_capture_framebuffer)(c(&path).as_ptr(), width, height) } != 0 {
+            return false;
+        }
+        let Ok(bmp) = std::fs::read(&self.through) else { return false };
+        bgra_of_bmp24(&bmp, width as usize, height as usize, &mut self.rgba)
+    }
+}
+
+impl Drop for FramesOut {
+    fn drop(&mut self) {
+        unsafe {
+            win::UnmapViewOfFile(self.view as *const c_void);
+            win::CloseHandle(self.mapping);
+            win::CloseHandle(self.event);
+        }
+        let _ = std::fs::remove_file(&self.through);
+    }
+}
+
+/// A 24-bit bottom-up BMP (the engine's capture: 54 bytes of header, rows padded to 4 bytes) as BGRA, top row first.
+pub fn bgra_of_bmp24(bmp: &[u8], w: usize, h: usize, out: &mut Vec<u8>) -> bool {
+    let row = (w * 3 + 3) & !3;
+    if bmp.len() < 54 + row * h {
+        return false;
+    }
+    out.resize(w * h * 4, 0);
+    for y in 0..h {
+        let src = &bmp[54 + (h - 1 - y) * row..54 + (h - 1 - y) * row + w * 3];
+        let dst = &mut out[y * w * 4..(y + 1) * w * 4];
+        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
+            d[..3].copy_from_slice(s);
+            d[3] = 255;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bmp_is_read_top_row_first() {
+        // 2x2: bottom row blue, red; top row green, white (BGR), each row padded to 8 bytes.
+        let mut bmp = vec![0u8; 54];
+        bmp.extend_from_slice(&[255, 0, 0, 0, 0, 255, 0, 0]);
+        bmp.extend_from_slice(&[0, 255, 0, 255, 255, 255, 0, 0]);
+        let mut out = Vec::new();
+        assert!(bgra_of_bmp24(&bmp, 2, 2, &mut out));
+        assert_eq!(out, [0, 255, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255, 0, 0, 255, 255]);
+        assert!(!bgra_of_bmp24(&bmp[..60], 2, 2, &mut out));
+    }
+}

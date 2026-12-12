@@ -148,6 +148,19 @@ fn relative(root: &Path, path: &Path) -> String {
 /// an editor's), the build outputs, the packages.
 fn stamps(root: &Path) -> Stamps {
     let mut out = Stamps::new();
+    // But a page's logic as bytecode (`frog build --bytecode`), which a Froglet page runs on FletVm in development
+    // (--fletvm): the one file of the hidden `.lily` folder that changes as the page is edited.
+    if let Ok(entries) = std::fs::read_dir(root.join(".lily").join("froglet")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fletbc"))
+                && let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                out.insert(path, (meta.len(), meta.modified().ok()));
+            }
+        }
+    }
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else { continue };
@@ -186,15 +199,21 @@ fn skipped(name: &str) -> bool {
 /// Whether a file is the page's code (its markup or its scripts), not what it shows (style, images, fonts).
 fn is_code(file: &str) -> bool {
     let ext = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "html" | "htm" | "xhtml" | "js" | "mjs" | "cjs" | "flet" | "lfb" | "json")
+    matches!(ext.as_str(), "html" | "htm" | "xhtml" | "js" | "mjs" | "cjs" | "flet" | "fletbc" | "lfb" | "json")
 }
 
-/// What the changed `files` ask of a page: `scripts`, it runs JavaScript; `froglet`, its logic is Froglet. The second
-/// value: the files a Froglet page cannot take without a restart.
-pub fn decide(files: &[String], scripts: bool, froglet: bool) -> (Kind, Vec<String>) {
+/// What the changed `files` ask of a page: `scripts`, it runs JavaScript; `froglet`, its logic is Froglet; `bytecode`,
+/// that logic runs from its .fletbc on FletVm (--fletvm), which the reloaded page's world opens again. The second value:
+/// the files a Froglet page cannot take without a restart (its logic native code, loaded once).
+pub fn decide(files: &[String], scripts: bool, froglet: bool, bytecode: bool) -> (Kind, Vec<String>) {
     let code: Vec<String> = files.iter().filter(|f| is_code(f)).cloned().collect();
     if code.is_empty() {
         return (Kind::Restyle, Vec::new());
+    }
+    if froglet && bytecode {
+        // (Its sources, saved beside the page, are not what runs: their build, the .fletbc, is reloaded when it lands.)
+        let sources = code.iter().all(|f| f.ends_with(".flet") || f.ends_with(".fletx"));
+        return (if sources { Kind::Restyle } else { Kind::Reload }, Vec::new());
     }
     if froglet {
         return (Kind::Restyle, code);
@@ -351,23 +370,63 @@ mod tests {
     #[test]
     fn a_style_sheet_restyles_every_page() {
         let files = vec!["css/site.css".to_string(), "img/logo.png".to_string()];
-        assert_eq!(decide(&files, false, false), (Kind::Restyle, vec![]));
-        assert_eq!(decide(&files, true, false), (Kind::Restyle, vec![]));
-        assert_eq!(decide(&files, false, true), (Kind::Restyle, vec![]));
+        assert_eq!(decide(&files, false, false, false), (Kind::Restyle, vec![]));
+        assert_eq!(decide(&files, true, false, false), (Kind::Restyle, vec![]));
+        assert_eq!(decide(&files, false, true, false), (Kind::Restyle, vec![]));
+        assert_eq!(decide(&files, false, true, true), (Kind::Restyle, vec![]));
     }
 
     #[test]
     fn markup_reopens_a_page_without_scripts_and_reloads_one_with() {
         let files = vec!["index.html".to_string(), "site.css".to_string()];
-        assert_eq!(decide(&files, false, false).0, Kind::Reopen);
-        assert_eq!(decide(&["app.js".to_string()], true, false).0, Kind::Reload);
+        assert_eq!(decide(&files, false, false, false).0, Kind::Reopen);
+        assert_eq!(decide(&["app.js".to_string()], true, false, false).0, Kind::Reload);
     }
 
     #[test]
     fn a_froglet_page_keeps_its_logic_and_names_what_needs_a_restart() {
-        let (kind, restart) = decide(&["index.html".to_string(), "main.flet".to_string(), "a.css".to_string()], false, true);
+        let (kind, restart) = decide(&["index.html".to_string(), "main.flet".to_string(), "a.css".to_string()], false, true, false);
         assert_eq!(kind, Kind::Restyle);
         assert_eq!(restart, vec!["index.html".to_string(), "main.flet".to_string()]);
+    }
+
+    #[test]
+    fn a_froglet_page_on_fletvm_reloads_its_markup_and_its_logic() {
+        let bytecode = ".lily/froglet/logic.fletbc".to_string();
+        assert_eq!(decide(&[bytecode.clone()], false, true, true), (Kind::Reload, vec![]));
+        assert_eq!(decide(&["index.html".to_string()], false, true, true), (Kind::Reload, vec![]));
+        // (Its source saved is not yet what runs: the page waits for the build's bytecode.)
+        assert_eq!(decide(&["logic.flet".to_string()], false, true, true), (Kind::Restyle, vec![]));
+        assert_eq!(decide(&["logic.flet".to_string(), bytecode.clone()], false, true, true), (Kind::Reload, vec![]));
+        // (The same file for a page whose logic is its native library: a restart.)
+        assert_eq!(decide(&[bytecode.clone()], false, true, false), (Kind::Restyle, vec![bytecode]));
+    }
+
+    #[test]
+    fn the_watcher_sees_a_pages_bytecode_in_its_hidden_folder() {
+        let root = std::env::temp_dir().join(format!("froglight-watch-bytecode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let froglet = root.join(".lily").join("froglet");
+        std::fs::create_dir_all(&froglet).unwrap();
+        std::fs::write(froglet.join("logic.fletbc"), "v1").unwrap();
+        let w = Watcher::start(root.to_str().unwrap(), || {});
+        std::thread::sleep(Duration::from_millis(250));
+        // (A build writes beside and moves over: the partial file is not the page's.)
+        std::fs::write(froglet.join("logic.fletbc.partial"), "v2").unwrap();
+        std::fs::write(froglet.join("logic.dll"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(w.take(), None, "only the bytecode of the hidden folder is the page's");
+        std::fs::rename(froglet.join("logic.fletbc.partial"), froglet.join("logic.fletbc")).unwrap();
+        let mut got = None;
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(50));
+            got = w.take();
+            if got.is_some() {
+                break;
+            }
+        }
+        assert_eq!(got, Some(vec![".lily/froglet/logic.fletbc".to_string()]));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

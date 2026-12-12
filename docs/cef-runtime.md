@@ -78,16 +78,31 @@ Everything else goes through the structures of function pointers these return an
        sizes it (`get_window_handle`), and FrogLight's window fills it. A local page (`file://`) runs in that
        FrogLight (`--site`, `--page`, `--hidden`, no console). FrogLight's window is the process's `GLFW30` that is
        not the engine's hidden `SharedContext` one. A kill-on-close job ends FrogLight with the app.
-     - A page of the web, and any windowless browser, get `on_load_error` with `ERR_NOT_IMPLEMENTED` (slices 3b and 4).
+     - A page of the web gets `on_load_error` with `ERR_NOT_IMPLEMENTED` (slice 4).
      - Closing (`close_browser`, `try_close_browser`, `cef_shutdown`): `do_close`, FrogLight ended,
        `on_before_close`. The host and frame answer until the app releases the browser, as CEF's do.
      - `cef_process_message_create` and its `cef_list_value_t` keep nulls, booleans, numbers and strings. A frame's
        `send_process_message` logs the message and releases it (slice 5 sends it).
-   - **3b**: windowless browsers (OBS's browser source). FrogLight's frames handed to the app as a shared D3D11
-     texture (`on_accelerated_paint`), which FrogLight does only on macOS (IOSurface) today.
-   - Still pending: `cef_request_context_create_context`.
+   - **3b, done** (`src/frames.rs`, `src/d3d.rs`, `src/uri.rs`; FrogLight's `src/frames_out.rs`): windowless
+     browsers (OBS's browser source).
+     - FrogLight runs hidden with `--frames-out <section> --frames-rate <n> --size WxH`, the view's size from the render
+       handler's `get_view_rect`. The section (`Local\unbound-cef-<pid>-<browser>`, made by this library) holds two
+       slots of 3840 x 2160 BGRA pixels, each with its width, height, frame number and opacity; FrogLight writes a
+       frame into the slot not last published, publishes it, then sets the event `<section>-frame`.
+     - FrogLight hands over at most `--frames-rate` frames a second (`windowless_frame_rate`, 30 when 0), which paces
+       its loop. A thread of this library waits on the event and posts each new frame to the UI thread.
+     - With `shared_texture_enabled` the frame is copied into one of three D3D11 textures (B8G8R8A8, NT handle, no
+       keyed mutex), in turn, and `on_accelerated_paint` gets a handle of its own, closed after the call. Without it,
+       `on_paint` gets the pixels. `was_resized` sizes FrogLight's window to the new view.
+     - OBS's "local file" pages come as `http://absolute/<path>`: they load as `file://` ones. `cef_uriencode` and
+       `cef_uridecode` answer as Chromium's.
+     - FrogLight reads its frame back with the engine's `engine_read_framebuffer` when the engine has it, else through
+       `engine_debug_capture_framebuffer`'s BMP, which has no alpha: the page's transparent background comes out
+       opaque until the engine exports the first.
+   - Still pending: input to windowless browsers (`send_mouse_*`, `send_key_event`),
+     `cef_request_context_create_context`.
 4. The pages' sources: scheme handler factories, files, then the web (as unbound-webview2's `net.rs`); the parsers
-   (`cef_parse_url`, `cef_parse_json`, base64, URI encoding, MIME types).
+   (`cef_parse_url`, `cef_parse_json`, base64, MIME types).
 5. The page's side: the process messages between the app and its page, and the `obsstudio` object (V8 values).
 
 ## OBS against it
@@ -95,11 +110,22 @@ Everything else goes through the structures of function pointers these return an
 Checked on 12 December 2026 with a portable copy of OBS 31.1.2 (`H:\lf-build\obs-unbound`, `portable_mode.txt`; the
 installed OBS is untouched), its `libcef.dll` swapped for this one, and a scene holding one browser source.
 
+Slice 3b, with the browser source showing a local file (`test-page/source.html`: a dot moved by a CSS animation):
+
+- OBS's preview shows the page, moving, painted through `on_accelerated_paint` at 30 frames a second (the log counts
+  them every 5 s), on an opaque background (the BMP read back). OBS exits with 0 and writes no crash report.
+- Windows's per-process "Dedicated GPU memory" of OBS grows by a texture at each paint (2.5 GB in 35 s): OBS opens a
+  texture made in its own process each time. The process's "Local Usage" (47 MB) and "Total Committed" (78 MB) and
+  the adapter's memory stay flat: the counter's accounting, not memory (`src/d3d.rs`).
+- Against OBS's own CEF, same scene, 3 runs each (memory 15 s after the start, CPU and GPU over the next 30 s): 5
+  processes instead of 7, working set 240 MB instead of 452, private bytes 270 MB instead of 321, GPU local memory
+  79 MB instead of 64, CPU 30 % of a core instead of 18 %, GPU 3 % instead of 2 %. The CPU is FrogLight's frame read
+  back through a BMP file 30 times a second: `engine_read_framebuffer` is the next step.
+
 Slice 3a, with a custom browser dock (`file:///H:/lf-build/obs-unbound/test-page/index.html`) added:
 
 - The dock shows the page, drawn by FrogLight inside OBS's window (checked on screen), and follows the dock's size.
-- The browser source's browser is made windowless: its load is refused (slice 3b), OBS's messages to its page
-  (`Visibility`, `Active`, `DispatchJSEvent`) are logged.
+- OBS's messages to the source's page (`Visibility`, `Active`, `DispatchJSEvent`) are logged.
 - Closing OBS's window: both browsers close, FrogLight ends, OBS exits with 0 and writes no crash report.
 
 Slice 2 alone:
@@ -110,5 +136,3 @@ Slice 2 alone:
   `cef_register_scheme_handler_factory` (slice 4), `cef_run_message_loop`, `on_context_initialized`, then
   `cef_browser_host_create_browser_sync` (slice 3): the browser source is where slice 2 ends.
 - Closing OBS's window: the loop quits, `cef_shutdown` runs, OBS exits with 0 and writes no crash report.
-
-The browser source shows nothing yet: that is slice 3b.

@@ -277,6 +277,22 @@ pub fn library_path(site: &Path, script: &Script) -> PathBuf {
 ///   in a site's tree (a cloned repository, an unpacked archive) naming a library elsewhere on the disk;
 /// - a prefix that is no lower-case C identifier (`script_of` gives only such ones; a `Script` made by hand may not).
 pub fn locate(site: &Path, script: &Script) -> Result<PathBuf, String> {
+    locate_file(site, script, library_path, "--lib")
+}
+
+/// Where a site's build put the logic of `script` as Froglet bytecode: `<site>/.lily/froglet/<prefix>.fletbc`
+/// (`frog build --bytecode`), which a host runs on FletVm in development (`FrogletWorld::open_bytecode`).
+pub fn bytecode_path(site: &Path, script: &Script) -> PathBuf {
+    site.join(LIBRARY_DIR).join(format!("{}.fletbc", script.prefix))
+}
+
+/// The bytecode of `script` that a host may run for a page of the site `site`: `bytecode_path` as it is on this disk, or
+/// why none, refused as `locate` refuses a library (FletVm runs it as the page's logic, with the library's powers).
+pub fn locate_bytecode(site: &Path, script: &Script) -> Result<PathBuf, String> {
+    locate_file(site, script, bytecode_path, "--bytecode")
+}
+
+fn locate_file(site: &Path, script: &Script, file: fn(&Path, &Script) -> PathBuf, build: &str) -> Result<PathBuf, String> {
     if !is_prefix(&script.prefix) {
         return Err(format!("froglet: '{}' is no library's name (a C identifier in lower case)", script.prefix));
     }
@@ -299,9 +315,10 @@ pub fn locate(site: &Path, script: &Script) -> Result<PathBuf, String> {
             ));
         }
     }
-    let path = library_path(&real_site, script);
-    let shown = library_path(site, script);
-    let missing = || format!("froglet: no library at {} (build it: frog build --lib {}.flet -o {LIBRARY_DIR})", shown.display(), script.prefix);
+    let path = file(&real_site, script);
+    let shown = file(site, script);
+    let (what, output) = if build == "--lib" { ("library", format!(" -o {LIBRARY_DIR}")) } else { ("bytecode", String::new()) };
+    let missing = || format!("froglet: no {what} at {} (build it: frog build {build} {}.flet{output})", shown.display(), script.prefix);
     if std::fs::symlink_metadata(&path).is_err() {
         return Err(missing());
     }
@@ -391,6 +408,12 @@ type HandleEventFn =
 type TimerFn = unsafe extern "C" fn(*mut c_void, i64, *mut FletString) -> i32;
 type MessageFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *mut FletString) -> i32;
 type LiveCellsFn = unsafe extern "C" fn() -> u64;
+/// FletVm's page runner's `open(path)` (Froglet's Tools/FletVm/PageLogic.flet): "" when the bytecode runs, else why not.
+type OpenFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut FletString) -> i32;
+
+/// The prefix of the library FletVm's page runner is built as (`frog build --lib Tools/FletVm/PageLogic.flet --name
+/// fletvm_page`): the contract's exports, and `open`, which reads a page's bytecode in place of its native code.
+pub const FLETVM_RUNNER: &str = "fletvm_page";
 
 /// A Froglet library's entry points, loaded for the process (never freed).
 pub struct Library {
@@ -417,6 +440,8 @@ pub struct Library {
     /// `<prefix>_debug_live_cells`: the Froglet cells alive in its runtime, in a library built with
     /// -DFROGLET_TRACK_ALLOCATIONS only (for the tests that bound a page script's memory).
     debug_live_cells: Option<LiveCellsFn>,
+    /// `<prefix>_open`: FletVm's page runner's (`FLETVM_RUNNER`), a page's bytecode opened in its runtime.
+    open_bytecode: Option<OpenFn>,
     /// Whether a world holds its runtime (Froglet's ABI: one runtime at a time).
     in_use: AtomicBool,
     /// How long loading it took.
@@ -480,6 +505,7 @@ fn open(path: &Path, prefix: &str) -> Result<Library, String> {
             dom_forget: if page { sym("dom_forget").map(|p| std::mem::transmute::<*mut c_void, dom::ForgetFn>(p)) } else { None },
             start_void: if page { Some(std::mem::transmute::<*mut c_void, dom::StartVoidFn>(need("start")?)) } else { None },
             debug_live_cells: sym("debug_live_cells").map(|p| std::mem::transmute::<*mut c_void, LiveCellsFn>(p)),
+            open_bytecode: if prefix == FLETVM_RUNNER { sym("open").map(|p| std::mem::transmute::<*mut c_void, OpenFn>(p)) } else { None },
             in_use: AtomicBool::new(false),
             load_time: started.elapsed(),
         })
@@ -978,6 +1004,29 @@ impl FrogletWorld {
         Ok(FrogletWorld::from_parts(lib, rt, create))
     }
 
+    /// The page's world on its logic's bytecode `bytecode` (`frog build --bytecode`, `locate_bytecode`), run by FletVm's
+    /// page runner, the library at `runner` (`FLETVM_RUNNER`). For development: a new build of the logic is a new world
+    /// that opens the new bytecode, with no native code compiled and no host started again (FrogLight's --watch).
+    pub fn open_bytecode(runner: &Path, bytecode: &Path) -> Result<FrogletWorld, String> {
+        let mut world = FrogletWorld::open(runner, FLETVM_RUNNER)?;
+        let open = world
+            .lib
+            .open_bytecode
+            .ok_or_else(|| format!("froglet: {} is no FletVm page runner (it has no {FLETVM_RUNNER}_open)", runner.display()))?;
+        let path = bytecode.to_string_lossy().into_owned();
+        let rt = world.rt;
+        let started = Instant::now();
+        // SAFETY: the runtime this world holds; a UTF-8 text with its length; where to write the result.
+        let why = world.call_text(|out| unsafe { open(rt, path.as_ptr(), path.len(), out) })?;
+        // (Opening is the logic's top-level code: counted as its creation, not as a call.)
+        world.stats.create += started.elapsed();
+        (world.stats.calls, world.stats.time) = (0, Duration::ZERO);
+        if !why.is_empty() {
+            return Err(format!("froglet: the page's bytecode did not run on FletVm: {why}"));
+        }
+        Ok(world)
+    }
+
     /// A world on a library's runtime already made.
     fn from_parts(lib: &'static Library, rt: *mut c_void, create: Duration) -> FrogletWorld {
         FrogletWorld {
@@ -1048,6 +1097,11 @@ impl FrogletWorld {
     /// Whether the library is a page script (std.dom) rather than a logic returning effects.
     pub fn is_page_script(&self) -> bool {
         self.dom.is_some()
+    }
+
+    /// Whether the logic runs from its bytecode on FletVm's page runner (`open_bytecode`), not as native code.
+    pub fn on_fletvm(&self) -> bool {
+        self.lib.open_bytecode.is_some()
     }
 
     fn note(&mut self, line: String) {
@@ -2299,6 +2353,48 @@ mod tests {
         Script { src: "logic.flet".into(), prefix: "logic".into() }
     }
 
+    /// The logic's bytecode sits where its library does, and is refused as the library is (`locate_bytecode`).
+    #[test]
+    fn a_page_s_bytecode_sits_beside_its_library_and_is_refused_alike() {
+        let site = scratch("bytecode");
+        assert!(locate_bytecode(&site, &logic()).unwrap_err().contains("frog build --bytecode logic.flet"));
+        std::fs::create_dir_all(site.join(LIBRARY_DIR)).unwrap();
+        std::fs::write(bytecode_path(&site, &logic()), b"x").unwrap();
+        assert!(locate_bytecode(&site, &logic()).unwrap().ends_with("logic.fletbc"));
+        // (The library is not the bytecode: either is looked for under its own name.)
+        assert!(locate(&site, &logic()).unwrap_err().contains("no library"));
+        let upper = Script { src: "Logic.flet".into(), prefix: "Logic".into() };
+        assert!(locate_bytecode(&site, &upper).is_err());
+        let _ = std::fs::remove_dir_all(&site);
+    }
+
+    /// FletVm's page runner (FLETVM_PAGE: `frog build --lib Tools/FletVm/PageLogic.flet --name fletvm_page`) runs the
+    /// counter page's bytecode (FLETVM_COUNTER: `frog build --bytecode` of Froglet's Tests/Froglet.Js.Tests/Web/counter/
+    /// logic.flet) as its native library would, and a second world, made once the first is let go, opens the bytecode
+    /// as it is then: how FrogLight reloads a page's logic (--fletvm --watch). Skipped without both.
+    #[test]
+    fn fletvm_runs_a_page_s_bytecode_and_a_new_world_opens_its_new_build() {
+        let (Some(runner), Some(counter)) = (std::env::var_os("FLETVM_PAGE"), std::env::var_os("FLETVM_COUNTER")) else {
+            eprintln!("FLETVM_PAGE and FLETVM_COUNTER not set: skipped");
+            return;
+        };
+        let (runner, counter) = (PathBuf::from(runner), PathBuf::from(counter));
+        let missing = FrogletWorld::open_bytecode(&runner, &counter.with_extension("missing")).err().unwrap();
+        assert!(missing.contains("cannot read"), "{missing}");
+        let mut world = FrogletWorld::open_bytecode(&runner, &counter).unwrap();
+        assert!(world.on_fletvm());
+        assert!(world.call_raw("start", &[]).unwrap().contains("text\tcount\tCount: 0\n"));
+        world.call_raw("handle", &["click", "increment", "increment"]).unwrap();
+        let two = world.call_raw("handle", &["click", "increment", "increment"]).unwrap();
+        assert!(two.contains("Count: 2"), "{two}");
+        assert_eq!(world.stats().calls, 3);
+        // One runtime at a time: the next world once this one is let go.
+        assert!(FrogletWorld::open_bytecode(&runner, &counter).err().unwrap().contains("one runtime at a time"));
+        drop(world);
+        let mut again = FrogletWorld::open_bytecode(&runner, &counter).unwrap();
+        assert!(again.call_raw("start", &[]).unwrap().contains("Count: 0"), "a new world starts the page again");
+    }
+
     /// A link at `link` to the folder `target`: a junction on Windows (no privilege needed), a symbolic link elsewhere.
     fn folder_link(link: &Path, target: &Path) -> bool {
         #[cfg(windows)]
@@ -2730,6 +2826,7 @@ mod tests {
             dom_forget: None,
             start_void: None,
             debug_live_cells: None,
+            open_bytecode: None,
             in_use: AtomicBool::new(false),
             load_time: Duration::ZERO,
         }));
