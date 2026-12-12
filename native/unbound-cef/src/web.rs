@@ -42,6 +42,8 @@ pub struct Launch {
     pub endpoint: String,
     pub token: String,
     pub window: u32,
+    /// A page of the web (its files and requests asked of this library: `--net site`), not one on disk.
+    pub web: bool,
 }
 
 /// One FrogLight of a browser's, on a page of the web.
@@ -53,6 +55,8 @@ struct Window {
     /// Its INIT, until it links.
     init: Option<String>,
     link: Option<Arc<Link>>,
+    /// What the app sent the page before it linked (`TO_PAGE` messages), sent once it does.
+    early: Vec<String>,
 }
 
 struct Host {
@@ -102,7 +106,24 @@ fn fetch(url: &str, method: &str, mut headers: Vec<(String, String)>, body: &[u8
             headers.push(("Cookie".into(), jar));
         }
     }
-    let fetched = net::fetch(url, method, &headers, body)?;
+    // (An address the app's scheme handler factory answers is the app's, as in CEF; schemes.rs.)
+    let mut asked = url.to_owned();
+    let mut hops = 0;
+    let fetched = loop {
+        let asker = ASKER.with(|a| a.borrow().as_ref().and_then(Weak::upgrade));
+        let give = || asker.as_ref().map_or((0, 0), |b| b.cef_pointers());
+        match crate::schemes::answer(&asked, method, &headers, asker.as_ref().map(|_| &give as &dyn Fn() -> (usize, usize))) {
+            None => break net::fetch(&asked, method, &headers, body)?,
+            Some(Err(why)) => return Err(format!("{asked}: {why}")),
+            Some(Ok(a)) => match a.redirect {
+                Some(to) if hops < 10 => {
+                    hops += 1;
+                    asked = to;
+                }
+                _ => break net::Fetched { status: a.status, reason: a.reason, headers: a.headers, body: a.body, url: a.url },
+            },
+        }
+    };
     if let Ok(ended) = url::Url::parse(&fetched.url) {
         cookies::with(|jar| {
             let mut changed = false;
@@ -124,6 +145,19 @@ fn keep(file: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     std::fs::write(file, bytes).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+thread_local! {
+    /// The browser whose page asks what this thread fetches (`asked_by`): an app's scheme handler is told it.
+    static ASKER: std::cell::RefCell<Option<Weak<Inner>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with what this thread fetches asked by `browser`'s page.
+pub fn asked_by<R>(browser: &Weak<Inner>, f: impl FnOnce() -> R) -> R {
+    let before = ASKER.with(|a| a.replace(Some(browser.clone())));
+    let r = f();
+    ASKER.with(|a| *a.borrow_mut() = before);
+    r
 }
 
 /// The process's jar kept in `folder` (the app's profile folder): what earlier runs kept read now, written again as
@@ -167,12 +201,85 @@ pub fn launch(browser: &Arc<Inner>, browser_id: i32, doc: &Document, width: i32,
         "appName": "unbound-cef",
         // (navigator.userAgent: the one the page's requests carry.)
         "userAgent": crate::process::user_agent(),
+        // (What the app's render process would do beside the page: its messages, `window.obsstudio`.)
+        "preload": crate::page_messages::preload(crate::process::app_is_obs()),
     });
+    Ok(keep_window(host, window, browser, browser_id, &doc.url, init, true))
+}
+
+/// A FrogLight for `browser`'s page on disk, `page` in the folder `site` (OBS's local files): linked to this library
+/// as a page of the web is, for its messages (slice 5) only, its files read from its folder as before.
+pub fn launch_local(browser: &Arc<Inner>, browser_id: i32, site: &std::path::Path, page: &str, url: &str, width: i32, height: i32) -> Result<Launch, String> {
+    let host = host()?;
+    let window = host.next.fetch_add(1, Ordering::Relaxed);
+    // (No `url`: the page's address stays its file's, as FrogLight gives a page on disk.)
+    let init = json!({
+        "site": site.to_string_lossy(),
+        "page": page,
+        "width": width,
+        "height": height,
+        "show": false,
+        "appName": "unbound-cef",
+        "userAgent": crate::process::user_agent(),
+        "preload": crate::page_messages::preload(crate::process::app_is_obs()),
+    });
+    Ok(keep_window(host, window, browser, browser_id, url, init, false))
+}
+
+/// What the app sent a browser's page before it had a FrogLight (`to_page`), by browser: its first page gets it.
+static BEFORE_PAGE: Mutex<Vec<(i32, Vec<String>)>> = Mutex::new(Vec::new());
+/// The most messages kept for a browser without a page.
+const BEFORE_PAGE_MOST: usize = 64;
+
+fn keep_window(host: &Host, window: u32, browser: &Arc<Inner>, browser_id: i32, url: &str, init: Value, web: bool) -> Launch {
+    let early = {
+        let mut before = BEFORE_PAGE.lock().unwrap_or_else(|e| e.into_inner());
+        before.iter().position(|(id, _)| *id == browser_id).map(|i| before.swap_remove(i).1).unwrap_or_default()
+    };
     host.windows.lock().unwrap_or_else(|e| e.into_inner()).insert(
         window,
-        Window { browser: Arc::downgrade(browser), browser_id, url: doc.url.clone(), init: Some(init.to_string()), link: None },
+        Window { browser: Arc::downgrade(browser), browser_id, url: url.to_owned(), init: Some(init.to_string()), link: None, early },
     );
-    Ok(Launch { endpoint: host.endpoint.clone(), token: host.token.clone(), window })
+    Launch { endpoint: host.endpoint.clone(), token: host.token.clone(), window, web }
+}
+
+/// A message for `browser_id`'s page (page_messages.rs), sent on its FrogLight's link, or kept until it links (or,
+/// before the browser has a FrogLight, until its first: CEF keeps what is sent to a page's process before it runs).
+/// False when too many wait.
+pub fn to_page(browser_id: i32, msg: &Value) -> bool {
+    let text = msg.to_string();
+    let before_page = |text: String| {
+        let mut before = BEFORE_PAGE.lock().unwrap_or_else(|e| e.into_inner());
+        let i = match before.iter().position(|(id, _)| *id == browser_id) {
+            Some(i) => i,
+            None => {
+                before.push((browser_id, Vec::new()));
+                before.len() - 1
+            }
+        };
+        let kept = &mut before[i].1;
+        (kept.len() < BEFORE_PAGE_MOST).then(|| kept.push(text)).is_some()
+    };
+    let Some(Ok(host)) = HOST.get() else { return before_page(text) };
+    let mut windows = host.windows.lock().unwrap_or_else(|e| e.into_inner());
+    // (The browser's latest FrogLight: an earlier page's windows are forgotten when it loads another.)
+    let Some(w) = windows.iter_mut().filter(|(_, w)| w.browser_id == browser_id).max_by_key(|(id, _)| **id).map(|(_, w)| w) else {
+        drop(windows);
+        return before_page(text);
+    };
+    match &w.link {
+        Some(link) => link.send(link::TO_PAGE, text.as_bytes()),
+        None => {
+            w.early.push(text);
+            true
+        }
+    }
+}
+
+/// A browser closed: what was kept for its page let go, its FrogLights' windows forgotten.
+pub fn closed(browser_id: i32) {
+    BEFORE_PAGE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != browser_id);
+    forget(browser_id);
 }
 
 /// A browser closed, or loading another page: its FrogLights' windows forgotten (their links closed).
@@ -211,20 +318,26 @@ fn serve(stream: std::net::TcpStream) {
             match windows.get_mut(&id) {
                 Some(w) => {
                     w.link = Some(link.clone());
-                    w.init.take()
+                    // (INIT first, then what the app sent the page before: both under the lock, before any other.)
+                    w.init.take().map(|init| {
+                        link.send(link::INIT, init.as_bytes());
+                        for early in w.early.drain(..) {
+                            link.send(link::TO_PAGE, early.as_bytes());
+                        }
+                        init
+                    })
                 }
                 None => None,
             }
         }
         _ => None,
     };
-    let (Some(id), Some(init)) = (window, init) else {
+    let (Some(id), Some(_)) = (window, init) else {
         link.close();
         return;
     };
     let _ = reader.set_read_timeout(None);
     trace(&format!("web: window {id} linked"));
-    link.send(link::INIT, init.as_bytes());
     loop {
         let (kind, body) = match link::read_frame(&mut reader) {
             Ok(Some(f)) => f,
@@ -237,7 +350,16 @@ fn serve(stream: std::net::TcpStream) {
                 let link = link.clone();
                 let _ = std::thread::Builder::new().name("unbound-cef request".into()).spawn(move || answer(id, &link, request, &msg));
             }
-            // (The page's messages and events: slice 5.)
+            // A call of the page's `window.obsstudio`: heard by the browser's client on its thread (page_messages.rs).
+            link::FROM_PAGE => {
+                let msg = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+                match (crate::page_messages::from_page(&msg), window_of(id).and_then(|(_, b)| b.upgrade())) {
+                    (Some((name, args)), Some(browser)) => {
+                        crate::process::post_own(crate::process::TID_UI, move || browser.message_from_page(&name, args));
+                    }
+                    _ => trace(&format!("web: window {id}: page message not heard: {}", String::from_utf8_lossy(&body[..body.len().min(120)]))),
+                }
+            }
             other => trace(&format!("web: window {id}: frame {other} {}", String::from_utf8_lossy(&body[..body.len().min(120)]))),
         }
     }
@@ -260,7 +382,13 @@ fn answer(id: u32, link: &Link, request: u64, msg: &Value) {
     };
     let t = msg.get("t").and_then(Value::as_str).unwrap_or("");
     trace(&format!("web: window {id}: request {request} {}", msg.to_string().chars().take(200).collect::<String>()));
-    let reply = match t {
+    let reply = asked_by(&browser, || answer_of(t, msg, &page, &browser));
+    link.reply(request, &reply.to_string());
+}
+
+/// What a request of type `t` of the page at `page` is answered.
+fn answer_of(t: &str, msg: &Value, page: &str, browser: &Weak<Inner>) -> Value {
+    match t {
         // A file the page names (a script, a sheet, a picture): fetched into the spool, its path answered.
         "protocol" => {
             let url = msg.get("url").and_then(Value::as_str).unwrap_or("");
@@ -298,8 +426,7 @@ fn answer(id: u32, link: &Link, request: u64, msg: &Value) {
             json!(1)
         }
         other => json!({ "error": format!("no request {other}") }),
-    };
-    link.reply(request, &reply.to_string());
+    }
 }
 
 fn url_of(msg: &Value) -> Option<url::Url> {

@@ -30,3 +30,24 @@ pub const PROCESS_MESSAGE_FLOAT: &[&str] = &[];
 
 pub const LIST_VALUE: &[&str] = &["is_valid", "is_owned", "is_read_only", "is_same", "is_equal", "copy", "set_size", "get_size", "clear", "remove", "get_type", "get_value", "get_bool", "get_int", "get_double", "get_string", "get_binary", "get_dictionary", "get_list", "set_value", "set_null", "set_bool", "set_int", "set_double", "set_string", "set_binary", "set_dictionary", "set_list"];
 pub const LIST_VALUE_FLOAT: &[&str] = &["get_double"];
+
+pub const SCHEME_HANDLER_FACTORY: &[&str] = &["create"];
+pub const SCHEME_HANDLER_FACTORY_FLOAT: &[&str] = &[];
+
+pub const RESOURCE_HANDLER: &[&str] = &["open", "process_request", "get_response_headers", "skip", "read", "read_response", "cancel"];
+pub const RESOURCE_HANDLER_FLOAT: &[&str] = &[];
+
+pub const RESOURCE_READ_CALLBACK: &[&str] = &["cont"];
+pub const RESOURCE_READ_CALLBACK_FLOAT: &[&str] = &[];
+
+pub const CALLBACK: &[&str] = &["cont", "cancel"];
+pub const CALLBACK_FLOAT: &[&str] = &[];
+
+pub const REQUEST: &[&str] = &["is_read_only", "get_url", "set_url", "get_method", "set_method", "set_referrer", "get_referrer_url", "get_referrer_policy", "get_post_data", "set_post_data", "get_header_map", "set_header_map", "get_header_by_name", "set_header_by_name", "set", "get_flags", "set_flags", "get_first_party_for_cookies", "set_first_party_for_cookies", "get_resource_type", "get_transition_type", "get_identifier"];
+pub const REQUEST_FLOAT: &[&str] = &[];
+
+pub const RESPONSE: &[&str] = &["is_read_only", "get_error", "set_error", "get_status", "set_status", "get_status_text", "set_status_text", "get_mime_type", "set_mime_type", "get_charset", "set_charset", "get_header_by_name", "set_header_by_name", "get_header_map", "set_header_map", "get_url", "set_url"];
+pub const RESPONSE_FLOAT: &[&str] = &[];
+
+pub const STREAM_READER: &[&str] = &["read", "seek", "tell", "eof", "may_block"];
+pub const STREAM_READER_FLOAT: &[&str] = &[];

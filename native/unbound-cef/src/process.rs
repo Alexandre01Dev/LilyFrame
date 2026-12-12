@@ -115,6 +115,8 @@ impl Settings {
 /// cef_thread_id_t: TID_UI, TID_FILE_BACKGROUND, TID_FILE_USER_VISIBLE, TID_FILE_USER_BLOCKING, TID_PROCESS_LAUNCHER,
 /// TID_IO, TID_RENDERER (only in a page's process: none here).
 pub const TID_UI: i32 = 0;
+/// The thread an app's scheme handlers are called on (schemes.rs), as CEF calls them.
+pub const TID_IO: i32 = 5;
 const THREADS: usize = 6;
 
 enum Job {
@@ -161,6 +163,17 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::defaul
 /// The user agent a page of this process is given and its requests carry: the app's own, or Chromium's on Windows
 /// with the app's product (`Chrome/127.0.0.0`, CEF 127's, when it gives none). A page of the web that reads another
 /// (WinHTTP's own) takes the browser for an old one: YouTube's live chat answers "update your browser".
+/// CEF runs: initialized, not shut down (its threads take this library's work).
+pub fn running() -> bool {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).initialized && !STOP.load(Ordering::Acquire)
+}
+
+/// The app is OBS (its user agent product says so): its pages get obs-browser's `window.obsstudio` (page_messages.rs).
+pub fn app_is_obs() -> bool {
+    let product = STATE.lock().unwrap_or_else(|e| e.into_inner()).settings.user_agent_product.clone();
+    crate::page_messages::app_is_obs(&product)
+}
+
 pub fn user_agent() -> String {
     let settings = STATE.lock().unwrap_or_else(|e| e.into_inner()).settings.clone();
     user_agent_of(&settings)
@@ -583,13 +596,14 @@ pub unsafe extern "C" fn cef_post_delayed_task(tid: i32, task: *mut CefTask, del
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::AtomicI32;
     use std::sync::mpsc;
 
-    /// One test at a time: the runtime is the process's.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    /// One test at a time: the runtime is the process's (and `cef_shutdown` closes every browser: browser.rs's tests
+    /// take it too).
+    pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
 
     // An app's reference counted structure, counting its references in a static.
     macro_rules! counted {

@@ -350,13 +350,50 @@ impl Inner {
                 self.loading_state(false);
             }
             Source::Web(url) => self.load_web(url, generation),
-            Source::Local { site, page } => match self.start_froglight(&site, &page, generation, None) {
+            Source::Local { site, page } => match self.start_local(&site, &page, url, generation) {
                 Ok(()) => {}
                 Err(why) => {
                     self.load_error(ERR_NOT_IMPLEMENTED, &why, url);
                     self.loading_state(false);
                 }
             },
+        }
+    }
+
+    /// A page on disk: FrogLight on its file, linked to this library for the page's messages (slice 5).
+    #[cfg(windows)]
+    fn start_local(self: &Arc<Inner>, site: &std::path::Path, page: &str, url: &str, generation: u32) -> Result<(), String> {
+        let (w, h) = self.size_for_froglight();
+        // (No link to be had: the page still shows, without its messages.)
+        let launch = crate::web::launch_local(self, self.id, site, page, url, w, h)
+            .inspect_err(|why| trace(&format!("browser {}: no link for the page's messages: {why}", self.id)))
+            .ok();
+        self.start_froglight(site, page, generation, launch.as_ref())
+    }
+
+    #[cfg(not(windows))]
+    fn start_local(self: &Arc<Inner>, site: &std::path::Path, page: &str, _: &str, generation: u32) -> Result<(), String> {
+        self.start_froglight(site, page, generation, None)
+    }
+
+    /// The browser and its main frame, each with a reference for whom they are given to (an app's scheme handler
+    /// factory, schemes.rs).
+    pub(crate) fn cef_pointers(&self) -> (usize, usize) {
+        (self.given(self.browser()), self.given(self.frame()))
+    }
+
+    /// A message of the page (a call of its `window.obsstudio`, page_messages.rs), heard by the client's
+    /// `on_process_message_received` as the app's render process had sent it.
+    pub(crate) fn message_from_page(&self, name: &str, args: Vec<crate::values::Value>) {
+        unsafe {
+            let Some(f) = app_member(self.client, vtables::CLIENT, "on_process_message_received") else {
+                trace(&format!("browser {}: page message {name} not heard: the client hears none", self.id));
+                return;
+            };
+            let f: unsafe extern "system" fn(usize, usize, usize, i32, usize) -> i32 = std::mem::transmute(f);
+            let message = crate::values::message(name, args);
+            let heard = f(self.client, self.given(self.browser()), self.given(self.frame()), crate::page_messages::PID_RENDERER, message);
+            trace(&format!("browser {}: page message {name} heard ({heard})", self.id));
         }
     }
 
@@ -372,7 +409,7 @@ impl Inner {
     fn load_web(self: &Arc<Inner>, url: String, generation: u32) {
         let me = self.clone();
         let spawned = std::thread::Builder::new().name("unbound-cef fetch".into()).spawn(move || {
-            let doc = crate::web::document(&url);
+            let doc = crate::web::asked_by(&Arc::downgrade(&me), || crate::web::document(&url));
             process::post_own(process::TID_UI, move || me.web_answered(&url, doc, generation));
         });
         if let Err(e) = spawned {
@@ -449,12 +486,16 @@ impl Inner {
         }
         // A page of the web: linked to this library (web.rs), which fetches its other files and its requests (`--net
         // site`: they all come here), as unbound-webview2 does; no budget on its scripts, as a browser's have none.
+        // A page on disk is linked too, for its messages only (slice 5).
         if let Some(web) = web {
-            command.arg("--electron").arg(&web.endpoint).arg("--electron-window").arg(web.window.to_string()).arg("--net").arg("site");
+            command.arg("--electron").arg(&web.endpoint).arg("--electron-window").arg(web.window.to_string());
             command.env("UNBOUND_ELECTRON_TOKEN", &web.token);
-            for (name, value) in [("LFJS_MEMORY_MB", "0"), ("LFJS_BUDGET_MS", "0")] {
-                if std::env::var_os(name).is_none() {
-                    command.env(name, value);
+            if web.web {
+                command.arg("--net").arg("site");
+                for (name, value) in [("LFJS_MEMORY_MB", "0"), ("LFJS_BUDGET_MS", "0")] {
+                    if std::env::var_os(name).is_none() {
+                        command.env(name, value);
+                    }
                 }
             }
         }
@@ -756,7 +797,7 @@ impl Inner {
         trace(&format!("browser {}: closed", self.id));
         #[cfg(windows)]
         {
-            crate::web::forget(self.id);
+            crate::web::closed(self.id);
             let _ = TEXTURES.try_with(|t| {
                 let mut t = t.borrow_mut();
                 t.textures.remove(&self.id);
@@ -1002,13 +1043,23 @@ unsafe extern "system" fn h_send_capture_lost_event(_: *mut c_void) {}
 
 // ---- cef_frame_t ----
 
-/// The message reaches no page before slice 5: it is traced and released (the frame owns what it is sent).
-unsafe extern "system" fn f_send_process_message(at: *mut c_void, _target: i32, message: *mut c_void) {
+/// A message for the page (OBS's callbacks, events, visibility): given to its preload on the page's link
+/// (page_messages.rs), then released (the frame owns what it is sent).
+unsafe extern "system" fn f_send_process_message(at: *mut c_void, target: i32, message: *mut c_void) {
     unsafe {
-        if !message.is_null() {
-            let (name, args) = crate::values::read_message(message);
-            trace(&format!("browser {}: message {name} ({} arguments) not sent: the page's link comes with slice 5", inner_of::<N_FRAME>(at).id, args.len()));
-            release(message);
+        if message.is_null() {
+            return;
+        }
+        let (name, args) = crate::values::read_message(message);
+        release(message);
+        let id = inner_of::<N_FRAME>(at).id;
+        let sent = match crate::page_messages::to_page(&name, &args) {
+            #[cfg(windows)]
+            Some(msg) if target == crate::page_messages::PID_RENDERER => crate::web::to_page(id, &msg),
+            _ => false,
+        };
+        if !sent {
+            trace(&format!("browser {id}: message {name} ({} arguments) for process {target} not sent", args.len()));
         }
     }
 }
@@ -1022,10 +1073,18 @@ unsafe extern "system" fn f_load_url(at: *mut c_void, url: *const CefStringUtf16
         inner_of::<N_FRAME>(at).clone().load(&url);
     }
 }
+/// The code run in the page by its preload (page_messages.rs), once it is linked.
 unsafe extern "system" fn f_execute_java_script(at: *mut c_void, code: *const CefStringUtf16, _url: *const CefStringUtf16, _line: i32) {
     unsafe {
-        let n = strings::to_string(code).chars().count();
-        trace(&format!("browser {}: execute_java_script ({n} characters) not run: the page's link comes with slice 5", inner_of::<N_FRAME>(at).id));
+        let code = strings::to_string(code);
+        let id = inner_of::<N_FRAME>(at).id;
+        #[cfg(windows)]
+        let sent = crate::web::to_page(id, &crate::page_messages::exec(&code));
+        #[cfg(not(windows))]
+        let sent = false;
+        if !sent {
+            trace(&format!("browser {id}: execute_java_script ({} characters) not run: the page has no link", code.chars().count()));
+        }
     }
 }
 unsafe extern "system" fn f_yes(_: *mut c_void) -> i32 {
@@ -1324,6 +1383,8 @@ mod tests {
 
     #[test]
     fn a_windowless_browser_lives_and_closes() {
+        // (Not while a test of process.rs shuts the runtime down: that closes every browser.)
+        let _serial = crate::process::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         HEARD.lock().unwrap().clear();
         let life = vt::<5>(vtables::LIFE_SPAN_HANDLER, &[("on_after_created", after_created as *const () as usize), ("do_close", do_close as *const () as usize), ("on_before_close", before_close as *const () as usize)]);
         let load = vt::<4>(vtables::LOAD_HANDLER, &[("on_loading_state_change", loading as *const () as usize), ("on_load_start", load_start as *const () as usize), ("on_load_end", load_end as *const () as usize), ("on_load_error", load_error as *const () as usize)]);
