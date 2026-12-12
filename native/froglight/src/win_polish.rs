@@ -106,6 +106,28 @@ pub fn draw_fallback_border(
     let thickness = (1.0 / scale.max(1.0)).max(0.5);
     list.ring(Rect::new(0.0, 0.0, width_css, height_css), rgba, thickness, radius);
 }
+/// A window's size limits as the system's tracking sizes (WM_GETMINMAXINFO's ptMinTrackSize and ptMaxTrackSize, the
+/// whole window's in pixels): `min` and `max` are its content's, in CSS pixels (an Electron app's minWidth / maxHeight;
+/// 0 a side not limited), `dpi` the window's, `frame` what its frame adds across and down. The `system` sizes are kept
+/// for a side not limited, and a maximum is never under the minimum.
+pub fn track_limits(min: (i32, i32), max: (i32, i32), dpi: u32, frame: (i32, i32), system: [i32; 4]) -> [i32; 4] {
+    let px = |points: i32, frame: i32| (f64::from(points) * f64::from(dpi.max(1)) / 96.0).round() as i32 + frame;
+    let mut out = system;
+    if min.0 > 0 {
+        out[0] = out[0].max(px(min.0, frame.0));
+    }
+    if min.1 > 0 {
+        out[1] = out[1].max(px(min.1, frame.1));
+    }
+    if max.0 > 0 {
+        out[2] = px(max.0, frame.0).max(out[0]);
+    }
+    if max.1 > 0 {
+        out[3] = px(max.1, frame.1).max(out[1]);
+    }
+    out
+}
+
 /// Maps `CursorShape` to a Win32 `IDC_*` standard cursor resource ID (`None` only for CSS `cursor: none`).
 pub fn cursor_resource_id(shape: CursorShape) -> Option<u16> {
     let keyword = match shape {
@@ -199,6 +221,8 @@ mod imp {
         fn CreateCursor(h_inst: *mut c_void, x_hot: i32, y_hot: i32, w: i32, h: i32, and_plane: *const u8, xor_plane: *const u8) -> Hcursor;
         fn SetWindowRgn(h_wnd: Hwnd, h_rgn: Hrgn, b_redraw: i32) -> i32;
         fn GetWindowRect(h_wnd: Hwnd, lp_rect: *mut [i32; 4]) -> i32;
+        fn GetClientRect(h_wnd: Hwnd, lp_rect: *mut [i32; 4]) -> i32;
+        fn GetDpiForWindow(h_wnd: Hwnd) -> u32;
         fn IsZoomed(h_wnd: Hwnd) -> i32;
         fn GetForegroundWindow() -> Hwnd;
         fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
@@ -288,6 +312,8 @@ mod imp {
         shadow_extended: bool,
         applied: bool,
         rgn_size: Option<(i32, i32, i32, bool)>,
+        /// The content's minimum and maximum size the app asked for (CSS pixels; 0 a side not limited).
+        limits: [i32; 4],
     }
 
     thread_local! {
@@ -300,8 +326,30 @@ mod imp {
                 shadow_extended: false,
                 applied: false,
                 rgn_size: None,
+                limits: [0; 4],
             })
         };
+    }
+
+    /// The content's size limits an Electron app asks for (BrowserWindow's minWidth…, setMinimumSize, setMaximumSize),
+    /// kept by the window's own procedure (WM_GETMINMAXINFO) when the engine has no glfwSetWindowSizeLimits: before, the
+    /// window shrank past them, and a page laid out for no less (Lunar Client's main window, minWidth 1100) was cut.
+    pub fn set_size_limits(min: Option<(i32, i32)>, max: Option<(i32, i32)>) -> bool {
+        let (min, max) = (min.unwrap_or((0, 0)), max.unwrap_or((0, 0)));
+        HOOK.with(|cell| {
+            let mut st = cell.borrow_mut();
+            st.limits = [min.0, min.1, max.0, max.1];
+            st.orig_proc != 0
+        })
+    }
+
+    #[repr(C)]
+    struct MinMaxInfo {
+        reserved: [i32; 2],
+        max_size: [i32; 2],
+        max_position: [i32; 2],
+        min_track: [i32; 2],
+        max_track: [i32; 2],
     }
 
     unsafe extern "system" fn enum_thread_cb(hwnd: Hwnd, lparam: isize) -> i32 {
@@ -374,12 +422,29 @@ mod imp {
             }
         }
         let orig = HOOK.with(|cell| cell.borrow().orig_proc);
-        if orig != 0 {
+        let result = if orig != 0 {
             let proc: WndProc = unsafe { std::mem::transmute(orig) };
             unsafe { CallWindowProcW(proc, hwnd, msg, w, l) }
         } else {
             0
+        };
+        let limits = HOOK.with(|cell| cell.borrow().limits);
+        if msg == 0x0024 && l != 0 && limits != [0; 4] {
+            // WM_GETMINMAXINFO: the app's limits over what the engine's procedure gave.
+            let (mut outer, mut inner) = ([0i32; 4], [0i32; 4]);
+            let frame = if unsafe { GetWindowRect(hwnd, &mut outer) } != 0 && unsafe { GetClientRect(hwnd, &mut inner) } != 0 {
+                (((outer[2] - outer[0]) - inner[2]).max(0), ((outer[3] - outer[1]) - inner[3]).max(0))
+            } else {
+                (0, 0)
+            };
+            let info = unsafe { &mut *(l as *mut MinMaxInfo) };
+            let system = [info.min_track[0], info.min_track[1], info.max_track[0], info.max_track[1]];
+            let dpi = unsafe { GetDpiForWindow(hwnd) };
+            let t = super::track_limits((limits[0], limits[1]), (limits[2], limits[3]), if dpi == 0 { 96 } else { dpi }, frame, system);
+            (info.min_track, info.max_track) = ([t[0], t[1]], [t[2], t[3]]);
+            return 0;
         }
+        result
     }
 
     thread_local! {
@@ -502,7 +567,7 @@ pub use imp::dwm_calls;
 #[cfg(windows)]
 pub use imp::{
     apply_cursor_keyword_now, apply_cursor_shape, apply_frame, find_new_thread_window, install_hook,
-    is_win10_fallback, is_window_active, is_window_maximized, set_hook_cursor, thread_windows,
+    is_win10_fallback, is_window_active, is_window_maximized, set_hook_cursor, set_size_limits, thread_windows,
 };
 
 #[cfg(not(windows))]
@@ -513,6 +578,18 @@ pub fn is_win10_fallback() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Electron app's minimum content size, kept by the window's procedure when the engine has none to set: the
+    /// whole window's tracking size, at the window's DPI with its frame; a side not limited keeps the system's.
+    #[test]
+    fn size_limits_are_the_windows_tracking_sizes() {
+        let system = [136, 39, 3000, 2000];
+        assert_eq!(track_limits((1100, 0), (0, 0), 96, (16, 39), system), [1116, 39, 3000, 2000]);
+        assert_eq!(track_limits((1100, 600), (0, 0), 144, (0, 0), system), [1650, 900, 3000, 2000]);
+        assert_eq!(track_limits((0, 0), (800, 500), 96, (0, 0), system), [136, 39, 800, 500]);
+        // A maximum under the minimum is the minimum.
+        assert_eq!(track_limits((900, 0), (800, 0), 96, (0, 0), system), [900, 39, 900, 2000]);
+    }
 
     #[test]
     fn converts_rgba_to_win32_colorref() {
