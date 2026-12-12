@@ -114,7 +114,13 @@ fun testReadsAddresses() {
 fun testPercentEncoding() {
     want("plain", percentEncode("abc-._~09"), "abc-._~09");
     want("space and slash", percentEncode("a b/c"), "a%20b%2Fc");
-    want("utf-8", percentEncode("é"), "%C3%A9");
+    want("beyond ascii stays", percentEncode("é 🐸"), "é%20🐸");
+    want("reserved", percentEncode("?#%&=+"), "%3F%23%25%26%3D%2B");
+    want("utf-8 decoded", percentDecode("%C3%A9t%C3%A9"), "été");
+    want("4 bytes", percentDecode("%F0%9F%90%B8"), "🐸");
+    want("lower hex", percentDecode("%c3%a9"), "é");
+    want("not utf-8 kept", percentDecode("%C3x%FF"), "%C3x%FF");
+    want("cut sequence kept", percentDecode("%E2%82"), "%E2%82");
     want("bad escape kept", percentDecode("100%"), "100%");
     want("round trip", percentDecode(percentEncode("réservation n°4 / été")), "réservation n°4 / été");
 }

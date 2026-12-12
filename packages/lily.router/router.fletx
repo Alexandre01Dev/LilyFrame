@@ -2,7 +2,7 @@
 ///
 /// ```froglet
 /// include std.dom;
-/// import lily.router.{Route, Match, Decision, route, start, guard, go, param, intParam, RouterView, RouteLink};
+/// import lily.router.{Route, Match, Decision, route, startRouter, guard, go, param, intParam, RouterView, RouteLink};
 ///
 /// fun routes(): List<Route> {
 ///     return [
@@ -13,7 +13,7 @@
 /// }
 ///
 /// export fun App(): Node {
-///     start(routes());
+///     startRouter(routes());
 ///     guard(fun(to: Match): Decision {
 ///         return if (to.path.startsWith("/reservations") && !signedIn()) Decision.Redirect("/login") else Decision.Allow;
 ///     });
@@ -27,7 +27,7 @@
 ///   browser's Back and Forward are followed. [`RouteLink`] is a link that navigates without reloading the page.
 /// - **Guards** ([`guard`]): asked before every navigation, in the order they were added; the first that does not
 ///   answer `Allow` decides (`Redirect(address)` or `Block`). The router knows no role: a guard is any function.
-/// - **Where the address lives** ([`Mode`]): `Hash` (the default) keeps it after `#`, which works from a file, on any
+/// - **Where the address lives** ([`routerMode`]): `Hash` (the default) keeps it after `#`, which works from a file, on any
 ///   static host and in LilyFrame's native host; `Path` uses the real path (the server must answer every path with
 ///   the page); `Memory` keeps it in the router alone (no history: tests, a host without one).
 /// - **Hooks**: [`onNavigated`] is called after each navigation (a title, a scroll, a log).
@@ -216,7 +216,7 @@ export enum Mode {
     Memory
 }
 
-/// What [`start`] was given: the routes' table, their views, the mode.
+/// What [`startRouter`] was given: the routes' table, their views, the mode.
 export record Setup { table: Table, views: List<fun(Match): Node>, mode: Mode }
 
 store {
@@ -236,14 +236,16 @@ fun emptySetup(): Setup {
     return Setup(table: table(), views: views, mode: Mode.Hash);
 }
 
-/// Starts the router on these routes, the address after `#` ([`Mode`]`.Hash`), and shows the route of the current
-/// address. Guards added before stay. A pattern that cannot be read is reported on the console and matches nothing.
-export fun start(routes: List<Route>) {
-    start(routes, Mode.Hash);
+/// Where the next [`startRouter`] keeps the address: `Mode.Hash` unless this says otherwise.
+export fun routerMode(mode: Mode) {
+    setup[0] = Setup(table: setup[0].table, views: setup[0].views, mode: mode);
 }
 
-/// [`start`], with the address kept as `mode` says.
-export fun start(routes: List<Route>, mode: Mode) {
+/// Starts the router on these routes and shows the route of the current address. The mode is [`routerMode`]'s
+/// (`Hash` by default); guards added before stay. A pattern that cannot be read is reported on the console and
+/// matches nothing.
+export fun startRouter(routes: List<Route>) {
+    Mode mode = setup[0].mode;
     List<Pattern> patterns = [];
     Table t = Table(patterns: patterns, guards: setup[0].table.guards);
     List<fun(Match): Node> views = [];
@@ -296,7 +298,7 @@ export fun back() {
     }
 }
 
-/// Where the router is: the current match, or null before [`start`]. A hole or an effect that reads it follows
+/// Where the router is: the current match, or null before [`startRouter`]. A hole or an effect that reads it follows
 /// the navigations.
 export fun current(): Match? {
     Int seen = revision();
@@ -306,7 +308,7 @@ export fun current(): Match? {
     return shown[0];
 }
 
-/// The current path ("/" before [`start`]); followed as [`current`] is.
+/// The current path ("/" before [`startRouter`]); followed as [`current`] is.
 export fun currentPath(): String {
     Match? m = current();
     return if (m == null) "/" else m.path;

@@ -12,7 +12,10 @@
 /// the most precise wins ([`rank`]): a literal before `{id:int}`, before `{id}`, before the end of the path, before
 /// `{*rest}`, compared segment by segment from the left.
 ///
-/// Records and functions only, so that it runs on every backend: the VM, IL, native C and the web build.
+/// Records, functions and the String members every backend has (no bytes: the web build has none), so that it runs on
+/// the VM, IL, native C and the web build alike.
+
+include std.json as json;
 
 /// A pattern's segment: 0 a literal, 1 `{name}`, 2 `{name:int}`, 3 `{*name}`; `text` is the literal or the name.
 export record Segment { kind: Int, text: String }
@@ -50,14 +53,13 @@ export fun get(p: Params, name: String): String? {
 /// The segments of a path, without the empty ones: "/a//b/" gives `a`, `b`; "/" and "" give none.
 export fun segmentsOf(path: String): List<String> {
     List<String> parts = [];
-    List<UInt8> bytes = toUtf8(path);
-    Int start = 0;
-    for (i in 0..(bytes.length + 1)) {
-        if (i == bytes.length || bytes[i] == 47) {
-            if (i > start) {
-                parts.add(fromUtf8(bytes[start:i]));
-            }
-            start = i + 1;
+    String rest = path;
+    while (rest != "") {
+        Int slash = rest.indexOf("/");
+        String part = if (slash < 0) rest else rest.substring(0, slash);
+        rest = if (slash < 0) "" else rest.substring(slash + 1, rest.length - slash - 1);
+        if (part != "") {
+            parts.add(part);
         }
     }
     return parts;
@@ -86,18 +88,21 @@ export fun splitAddress(address: String): Address {
     return Address(path: rest.substring(0, mark), query: rest.substring(mark + 1, rest.length - mark - 1));
 }
 
-fun isNameByte(c: Int, first: Bool): Bool {
-    Bool letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
-    return letter || (!first && c >= 48 && c <= 57);
+fun letters(): String {
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_";
+}
+
+fun digits(): String {
+    return "0123456789";
 }
 
 fun isName(text: String): Bool {
-    List<UInt8> bytes = toUtf8(text);
-    if (bytes.length == 0) {
+    if (text == "") {
         return false;
     }
-    for (i in 0..bytes.length) {
-        if (!isNameByte(bytes[i], i == 0)) {
+    for (i in 0..text.length) {
+        String c = text.substring(i, 1);
+        if (letters().indexOf(c) < 0 && (i == 0 || digits().indexOf(c) < 0)) {
             return false;
         }
     }
@@ -273,13 +278,12 @@ export fun parseQuery(query: String): Params {
 
 /// Whether `text` is a whole number: digits, a leading `-` allowed.
 export fun isInt(text: String): Bool {
-    List<UInt8> bytes = toUtf8(text);
-    Int start = if (bytes.length > 0 && bytes[0] == 45) 1 else 0;
-    if (bytes.length <= start) {
+    Int start = if (text.startsWith("-")) 1 else 0;
+    if (text.length <= start) {
         return false;
     }
-    for (i in start..bytes.length) {
-        if (bytes[i] < 48 || bytes[i] > 57) {
+    for (i in start..text.length) {
+        if (digits().indexOf(text.substring(i, 1)) < 0) {
             return false;
         }
     }
@@ -291,66 +295,148 @@ export fun toInt(text: String): Int {
     if (!isInt(text)) {
         return 0;
     }
-    List<UInt8> bytes = toUtf8(text);
-    Bool negative = bytes[0] == 45;
+    Bool negative = text.startsWith("-");
     Int out = 0;
-    for (i in (if (negative) 1 else 0)..bytes.length) {
-        Int digit = bytes[i];
-        out = out * 10 + (digit - 48);
+    for (i in (if (negative) 1 else 0)..text.length) {
+        out = out * 10 + digits().indexOf(text.substring(i, 1));
     }
     return if (negative) -out else out;
 }
 
-/// `text` as a URL segment or query value: letters, digits and `-._~` stay, every other byte is `%XX` of its UTF-8.
+// The web build has no bytes (no toUtf8, no UInt8) and no character codes: a printable ASCII character's code is its
+// place in this text plus 32, and any other character is made from its code by std.json (`"\u00e9"`).
+fun ascii(): String {
+    return " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+}
+
+fun hexDigits(): String {
+    return "0123456789ABCDEF";
+}
+
+fun hex2(n: Int): String {
+    return hexDigits().substring(n / 16, 1) + hexDigits().substring(n % 16, 1);
+}
+
+fun hex4(n: Int): String {
+    return hex2(n / 256) + hex2(n % 256);
+}
+
+fun hexValue(c: String): Int {
+    Int upper = hexDigits().indexOf(c);
+    return if (upper >= 0) upper else "0123456789abcdef".indexOf(c);
+}
+
+/// `text` as a URL segment or query value: letters, digits and `-._~` stay, the other ASCII characters become `%XX`.
+/// The characters beyond ASCII stay as they are: browsers take them in an address and encode them when they send it.
 export fun percentEncode(text: String): String {
-    String digits = "0123456789ABCDEF";
     String out = "";
-    for (byte in toUtf8(text)) {
-        Int b = byte;
-        Bool plain = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
-            b == 45 || b == 46 || b == 95 || b == 126;
-        if (plain) {
-            List<UInt8> one = [byte];
-            out = out + fromUtf8(one);
+    for (i in 0..text.length) {
+        String c = text.substring(i, 1);
+        Int code = ascii().indexOf(c);
+        Bool plain = letters().indexOf(c) >= 0 && c != "_" || digits().indexOf(c) >= 0 || c == "-" || c == "." ||
+            c == "_" || c == "~";
+        if (code < 0 || plain) {
+            out = out + c;
         } else {
-            out = out + "%" + digits.substring(b / 16, 1) + digits.substring(b % 16, 1);
+            out = out + "%" + hex2(code + 32);
         }
     }
     return out;
 }
 
-fun hexValue(c: Int): Int {
-    if (c >= 48 && c <= 57) {
-        return c - 48;
+// The byte that the `%XX` at `i` writes, or -1 when there is none.
+fun byteAt(text: String, i: Int): Int {
+    if (i + 2 >= text.length || text.substring(i, 1) != "%") {
+        return -1;
     }
-    if (c >= 97 && c <= 102) {
-        return c - 87;
-    }
-    if (c >= 65 && c <= 70) {
-        return c - 55;
-    }
-    return -1;
+    Int high = hexValue(text.substring(i + 1, 1));
+    Int low = hexValue(text.substring(i + 2, 1));
+    return if (high < 0 || low < 0) -1 else high * 16 + low;
 }
 
-/// `%XX` decoded (and `+` as a space when `plusIsSpace`, as in a query); a `%` without two hex digits is kept.
-export fun percentDecode(text: String, plusIsSpace: Bool = false): String {
-    List<UInt8> bytes = toUtf8(text);
-    List<UInt8> out = [];
-    Int i = 0;
-    while (i < bytes.length) {
-        Int c = bytes[i];
-        if (c == 37 && i + 2 < bytes.length && hexValue(bytes[i + 1]) >= 0 && hexValue(bytes[i + 2]) >= 0) {
-            UInt8 decoded = hexValue(bytes[i + 1]) * 16 + hexValue(bytes[i + 2]);
-            out.add(decoded);
-            i = i + 3;
-        } else if (c == 43 && plusIsSpace) {
-            UInt8 space = 32;
-            out.add(space);
-            i = i + 1;
+// The character whose code point is `cp`.
+fun charOf(cp: Int): String {
+    if (cp >= 32 && cp < 127) {
+        return ascii().substring(cp - 32, 1);
+    }
+    String escaped = "";
+    if (cp < 65536) {
+        escaped = "\\u" + hex4(cp);
+    } else {
+        Int v = cp - 65536;
+        escaped = "\\u" + hex4(55296 + v / 1024) + "\\u" + hex4(56320 + v % 1024);
+    }
+    return json.parse("\"" + escaped + "\"").text;
+}
+
+// UTF-8 bytes as text; a byte that does not start a whole, well-formed sequence stays written as `%XX`.
+fun fromBytes(bytes: List<Int>): String {
+    String out = "";
+    Int k = 0;
+    while (k < bytes.length) {
+        Int b = bytes[k];
+        Int need = -1;
+        Int cp = 0;
+        Int least = 0;
+        if (b < 128) {
+            need = 0;
+            cp = b;
+        } else if (b >= 194 && b <= 223) {
+            need = 1;
+            cp = b - 192;
+            least = 128;
+        } else if (b >= 224 && b <= 239) {
+            need = 2;
+            cp = b - 224;
+            least = 2048;
+        } else if (b >= 240 && b <= 244) {
+            need = 3;
+            cp = b - 240;
+            least = 65536;
+        }
+        Bool fine = need >= 0 && k + need < bytes.length;
+        if (fine) {
+            for (j in 1..(need + 1)) {
+                Int c = bytes[k + j];
+                if (c < 128 || c > 191) {
+                    fine = false;
+                } else {
+                    cp = cp * 64 + (c - 128);
+                }
+            }
+        }
+        if (fine && (cp < least || cp > 1114111 || (cp >= 55296 && cp <= 57343))) {
+            fine = false;
+        }
+        if (fine) {
+            out = out + charOf(cp);
+            k = k + need + 1;
         } else {
-            out.add(bytes[i]);
-            i = i + 1;
+            out = out + "%" + hex2(b);
+            k = k + 1;
         }
     }
-    return fromUtf8(out);
+    return out;
+}
+
+/// `%XX` decoded as UTF-8 (and `+` as a space when `plusIsSpace`, as in a query); a `%` without two hex digits, or
+/// bytes that are not UTF-8, are kept as written.
+export fun percentDecode(text: String, plusIsSpace: Bool = false): String {
+    String out = "";
+    Int i = 0;
+    while (i < text.length) {
+        if (byteAt(text, i) >= 0) {
+            List<Int> bytes = [];
+            while (byteAt(text, i) >= 0) {
+                bytes.add(byteAt(text, i));
+                i = i + 3;
+            }
+            out = out + fromBytes(bytes);
+            continue;
+        }
+        String c = text.substring(i, 1);
+        out = out + (if (c == "+" && plusIsSpace) " " else c);
+        i = i + 1;
+    }
+    return out;
 }

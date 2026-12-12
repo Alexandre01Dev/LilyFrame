@@ -1,5 +1,5 @@
 include std.dom;
-import lily.router.{Route, Match, Decision, Mode, route, start, guard, onNavigated, go, replace, back, current,
+import lily.router.{Route, Match, Decision, Mode, route, routerMode, startRouter, guard, onNavigated, go, replace, back, current,
     currentPath, hrefOf, param, intParam, query, pathFor};
 
 fun want(label: String, got: String, expected: String) {
@@ -50,13 +50,15 @@ fun record(m: Match) {
 }
 
 fun testStartsAtTheRootInMemory() {
-    start(routes(), Mode.Memory);
+    routerMode(Mode.Memory);
+    startRouter(routes());
     want("start", where(), "/ (/)");
     want("path", currentPath(), "/");
 }
 
 fun testGoesAndComesBack() {
-    start(routes(), Mode.Memory);
+    routerMode(Mode.Memory);
+    startRouter(routes());
     go("/reservations/42?tab=lines");
     want("go", where(), "/reservations/42?tab=lines (/reservations/{id:int})");
     Match? m = current();
@@ -79,7 +81,8 @@ fun testGoesAndComesBack() {
 }
 
 fun testReplaceRewritesTheStep() {
-    start(routes(), Mode.Memory);
+    routerMode(Mode.Memory);
+    startRouter(routes());
     go("/docs/a");
     replace("/docs/b");
     back();
@@ -87,7 +90,8 @@ fun testReplaceRewritesTheStep() {
 }
 
 fun testGoingAfterBackDropsWhatWasAhead() {
-    start(routes(), Mode.Memory);
+    routerMode(Mode.Memory);
+    startRouter(routes());
     go("/docs/a");
     go("/docs/b");
     back();
@@ -97,7 +101,8 @@ fun testGoingAfterBackDropsWhatWasAhead() {
 }
 
 fun testUnknownAddressesShowAsNotFound() {
-    start(routes(), Mode.Memory);
+    routerMode(Mode.Memory);
+    startRouter(routes());
     go("/nothing");
     want("not found", where(), "/nothing (not found)");
     go("/reservations/abc");
@@ -107,7 +112,8 @@ fun testUnknownAddressesShowAsNotFound() {
 fun testGuardsRedirectAndBlock() {
     guard(mustSignIn);
     guard(noBenevole);
-    start(routes(), Mode.Memory);
+    routerMode(Mode.Memory);
+    startRouter(routes());
     go("/reservations/7");
     want("redirected", where(), "/login?next=/reservations/7 (/login)");
     signedIn[0] = true;
@@ -120,7 +126,8 @@ fun testGuardsRedirectAndBlock() {
 }
 
 fun testBackToARefusedStepStays() {
-    start(routes(), Mode.Memory);
+    routerMode(Mode.Memory);
+    startRouter(routes());
     go("/reservations/1");
     go("/docs/x");
     guard(mustSignIn);
@@ -131,14 +138,16 @@ fun testBackToARefusedStepStays() {
 
 fun testListenersFollowNavigations() {
     onNavigated(record);
-    start(routes(), Mode.Memory);
+    routerMode(Mode.Memory);
+    startRouter(routes());
     go("/login");
     go("/nope");
     want("seen", seen[0] + " " + seen[1] + " " + seen[2], "/ /login /nope");
 }
 
 fun testLinksAndPaths() {
-    start(routes(), Mode.Memory);
+    routerMode(Mode.Memory);
+    startRouter(routes());
     want("hash href", hrefOf("/reservations/3"), "#/reservations/3");
     want("no slash", hrefOf("login"), "#/login");
     want("path for", pathFor("/reservations/{id:int}", ["id"], ["42"]), "/reservations/42");
