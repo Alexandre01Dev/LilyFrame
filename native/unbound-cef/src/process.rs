@@ -171,6 +171,11 @@ fn post(tid: i32, job: Job, delay: Duration) -> bool {
     true
 }
 
+/// Runs `f` on CEF's thread `tid` (this library's own work, as the app's tasks).
+pub fn post_own(tid: i32, f: impl FnOnce() + Send + 'static) -> bool {
+    post(tid, Job::Own(Box::new(f)), Duration::ZERO)
+}
+
 fn thread_name(tid: i32) -> &'static str {
     ["ui", "file-background", "file-user-visible", "file-user-blocking", "process-launcher", "io"].get(tid as usize).copied().unwrap_or("?")
 }
@@ -437,10 +442,14 @@ pub extern "C" fn cef_quit_message_loop() {
 #[no_mangle]
 pub extern "C" fn cef_shutdown() {
     let (app, handler, ui, workers) = {
-        let mut state = STATE.lock().unwrap();
+        let state = STATE.lock().unwrap();
         if !state.initialized {
             return;
         }
+        drop(state);
+        // The browsers still open are closed first, as CEF does: their handlers hear it.
+        crate::browser::close_all();
+        let mut state = STATE.lock().unwrap();
         STOP.store(true, Ordering::Release);
         (state.app, state.handler, state.ui.take(), std::mem::take(&mut state.workers))
     };

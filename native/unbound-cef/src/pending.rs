@@ -19,7 +19,6 @@ macro_rules! pending {
 }
 
 pending! { "3":
-    cef_browser_host_create_browser_sync -> *mut c_void = std::ptr::null_mut();
     cef_request_context_create_context -> *mut c_void = std::ptr::null_mut();
 }
 
@@ -36,7 +35,6 @@ pending! { "4":
 }
 
 pending! { "5":
-    cef_process_message_create -> *mut c_void = std::ptr::null_mut();
     cef_v8context_get_current_context -> *mut c_void = std::ptr::null_mut();
     cef_v8value_create_array -> *mut c_void = std::ptr::null_mut();
     cef_v8value_create_bool -> *mut c_void = std::ptr::null_mut();
