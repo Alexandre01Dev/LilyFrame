@@ -78,7 +78,7 @@ Everything else goes through the structures of function pointers these return an
        sizes it (`get_window_handle`), and FrogLight's window fills it. A local page (`file://`) runs in that
        FrogLight (`--site`, `--page`, `--hidden`, no console). FrogLight's window is the process's `GLFW30` that is
        not the engine's hidden `SharedContext` one. A kill-on-close job ends FrogLight with the app.
-     - A page of the web gets `on_load_error` with `ERR_NOT_IMPLEMENTED` (slice 4).
+     - A page of the web comes with slice 4.
      - Closing (`close_browser`, `try_close_browser`, `cef_shutdown`): `do_close`, FrogLight ended,
        `on_before_close`. The host and frame answer until the app releases the browser, as CEF's do.
      - `cef_process_message_create` and its `cef_list_value_t` keep nulls, booleans, numbers and strings. A frame's
@@ -108,14 +108,47 @@ Everything else goes through the structures of function pointers these return an
        its own (the app's `background_color` is not read yet).
    - Still pending: input to windowless browsers (`send_mouse_*`, `send_key_event`),
      `cef_request_context_create_context`.
-4. The pages' sources: scheme handler factories, files, then the web (as unbound-webview2's `net.rs`); the parsers
-   (`cef_parse_url`, `cef_parse_json`, base64, MIME types).
+4. The pages' sources.
+   - **The web, done** (`src/web.rs`, with unbound-webview2's `net.rs`, `link.rs`, `scheme.rs` and `cookies.rs`, the
+     same files through `#[path]`): an `http(s)://` page, in a windowed or a windowless browser.
+     - Its document is fetched on a thread of its own (WinHTTP, with the cookies the jar holds for it; its
+       `Set-Cookie` answers go into the jar), and kept in a spool folder that mirrors the address
+       (`%TEMP%\unbound-cef-<pid>\<scheme>\<host>\<path>`). A redirect moves the address the app shows
+       (`on_address_change`).
+     - FrogLight runs on that file, linked to this library as an Electron window to its main process (`--electron
+       <endpoint> --electron-window <id>`, the token in `UNBOUND_ELECTRON_TOKEN`, `--net site`). The link's INIT names
+       the spool's folder as the page's origin (`schemeSite`) and says the page is of the network (no native logic,
+       no script budget).
+     - The page's other files (scripts, sheets, pictures) come as `protocol` requests: fetched into their place in
+       the spool, their path answered. Its own requests (`fetch`, `XMLHttpRequest`) come as `protocol-fetch`: made
+       with its origin, answered whole. `document.cookie` reads and writes the same jar (`cookie-get`, `cookie-set`).
+     - A link followed or `location` set (`navigate`): the browser loads that address again, as the app's `load_url`
+       does (a new FrogLight).
+     - `on_load_end` gets the web's status. A page that does not come gets `on_load_error` with
+       `ERR_CONNECTION_FAILED` (-104).
+   - Still pending: the scheme handler factories OBS registers (`cef_register_scheme_handler_factory`), the parsers
+     (`cef_parse_url`, `cef_parse_json`, base64, MIME types), the cookie jar kept between runs.
 5. The page's side: the process messages between the app and its page, and the `obsstudio` object (V8 values).
 
 ## OBS against it
 
 Checked on 12 December 2026 with a portable copy of OBS 31.1.2 (`H:\lf-build\obs-unbound`, `portable_mode.txt`; the
 installed OBS is untouched), its `libcef.dll` swapped for this one, and a scene holding one browser source.
+
+Slice 4, with the browser source on a page of the web (`scripts\obs-web.ps1 -Url <address>` points it there for one
+run, then puts the scene back):
+
+- A test site served on `http://127.0.0.1:8777/` (`H:\lf-build\obs-unbound\test-web`: a sheet, an SVG picture, a
+  script that sets and reads a cookie, `fetch`es a JSON file and, with `?go`, sets `location` a second later). OBS's
+  preview shows the page styled, the picture, `cookie: seen=yes` and the fetched text, over the scene (transparent
+  background). The trace has the document, then each file as a `protocol` request, `cookie-set`, `cookie-get`, the
+  `protocol-fetch`, FrogLight's `did-finish-load` and the page's title. With `?go`, the `navigate` request: the browser
+  loads `next.html` in a new FrogLight, which shows it.
+- `https://example.com/` over TLS: the page and its script (`/s.js`, which adds the text in other languages) come and
+  show. Windows being in dark mode, its `light-dark()` background is the dark one, but FrogLight keeps the text black
+  where Chromium makes it light for `color-scheme: light dark`: a FrogLight style gap, not this library's.
+- The scripts run only with the JS bridge beside FrogLight (`lilyframe_jsbridge.dll`, or `FROG_JSBRIDGE`); without
+  it FrogLight says so and the page shows without them.
 
 Slice 3b, with the browser source showing a local file (`test-page/source.html`: a dot moved by a CSS animation):
 

@@ -6,7 +6,10 @@
 //! - **A local page** (`file://`): a FrogLight window runs it (`--site` its folder, `--page` its file), set inside the
 //!   window the app gave (`parent_window`, `bounds`) as a child, as unbound-webview2 does. The load handler hears
 //!   `on_loading_state_change`, `on_load_start`, and `on_load_end` once FrogLight's window is there.
-//! - **A page of the web**: refused with `ERR_NOT_IMPLEMENTED` through `on_load_error`, until slice 4 brings the web.
+//! - **A page of the web** (slice 4, src/web.rs): its document fetched (WinHTTP, the browser's cookies), kept in a
+//!   spool folder that stands for its origin, and FrogLight started on it, linked to this library as unbound-webview2's
+//!   are: the page's other files, its requests and its cookies come here; a link it follows loads again here.
+//!   `on_load_end` has the web's status; a page that does not come, `on_load_error` with `ERR_CONNECTION_FAILED`.
 //! - **Windowless** (`windowless_rendering_enabled`, OBS's browser source, slice 3b): FrogLight's hidden window hands
 //!   its frames through a shared section (src/frames.rs), each in a shared D3D texture of FrogLight's when the app takes
 //!   textures, painted with `on_accelerated_paint` (else `on_paint`'s pixels); the page's background is transparent.
@@ -36,6 +39,9 @@ const N_FRAME: usize = vtables::FRAME.len();
 
 /// cef_errorcode_t's ERR_NOT_IMPLEMENTED.
 pub const ERR_NOT_IMPLEMENTED: i32 = -11;
+/// cef_errorcode_t's ERR_FAILED and ERR_CONNECTION_FAILED (a page of the web that did not come).
+pub const ERR_FAILED: i32 = -2;
+pub const ERR_CONNECTION_FAILED: i32 = -104;
 
 unsafe fn inner_of<'a, const N: usize>(at: *mut c_void) -> &'a Arc<Inner> {
     unsafe { data_of::<N, Arc<Inner>>(at) }
@@ -109,6 +115,8 @@ struct Shown {
     frog: HWND,
     /// Which FrogLight this is: a later load starts another, and the earlier one's news are then dropped.
     generation: u32,
+    /// The page's HTTP status (`on_load_end`'s): 200 for a local page, the web's answer for a page of the web.
+    status: i32,
 }
 
 pub struct Inner {
@@ -324,9 +332,13 @@ impl Inner {
             end_child(&mut shown);
             shown.url = url.to_owned();
             shown.has_document = false;
+            shown.status = 200;
             shown.generation += 1;
             shown.generation
         };
+        // (The earlier page's links to this library, if it was of the web, closed.)
+        #[cfg(windows)]
+        crate::web::forget(self.id);
         self.address(url);
         self.loading_state(true);
         self.load_start();
@@ -335,11 +347,8 @@ impl Inner {
                 self.load_end(200);
                 self.loading_state(false);
             }
-            Source::Web(_) => {
-                self.load_error(ERR_NOT_IMPLEMENTED, "pages of the web come with slice 4 (docs/cef-runtime.md)", url);
-                self.loading_state(false);
-            }
-            Source::Local { site, page } => match self.start_froglight(&site, &page, generation) {
+            Source::Web(url) => self.load_web(url, generation),
+            Source::Local { site, page } => match self.start_froglight(&site, &page, generation, None) {
                 Ok(()) => {}
                 Err(why) => {
                     self.load_error(ERR_NOT_IMPLEMENTED, &why, url);
@@ -349,21 +358,111 @@ impl Inner {
         }
     }
 
+    /// A page of the web followed (a link, `location` set: web.rs's `navigate`): loaded as the app's `load_url` would.
     #[cfg(windows)]
-    fn start_froglight(self: &Arc<Inner>, site: &std::path::Path, page: &str, generation: u32) -> Result<(), String> {
+    pub(crate) fn navigate(self: &Arc<Inner>, url: &str) {
+        self.load(url);
+    }
+
+    /// A page of the web: its document fetched on a thread of its own (this waits for the web), then FrogLight started on
+    /// it, linked to this library for the page's other files, its requests and its cookies (web.rs).
+    #[cfg(windows)]
+    fn load_web(self: &Arc<Inner>, url: String, generation: u32) {
+        let me = self.clone();
+        let spawned = std::thread::Builder::new().name("unbound-cef fetch".into()).spawn(move || {
+            let doc = crate::web::document(&url);
+            process::post_own(process::TID_UI, move || me.web_answered(&url, doc, generation));
+        });
+        if let Err(e) = spawned {
+            let url = self.shown.lock().unwrap().url.clone();
+            self.load_error(ERR_FAILED, &format!("no thread to fetch the page: {e}"), &url);
+            self.loading_state(false);
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn load_web(self: &Arc<Inner>, url: String, _: u32) {
+        self.load_error(ERR_NOT_IMPLEMENTED, "pages of the web are fetched on Windows only", &url);
+        self.loading_state(false);
+    }
+
+    /// The web answered `url`'s fetch (on the browser's thread): FrogLight on the document kept, or the load's error.
+    #[cfg(windows)]
+    fn web_answered(self: &Arc<Inner>, url: &str, doc: Result<crate::web::Document, String>, generation: u32) {
+        {
+            let shown = self.shown.lock().unwrap();
+            if shown.closed || shown.generation != generation {
+                return;
+            }
+        }
+        let doc = match doc {
+            Ok(doc) => doc,
+            Err(why) => {
+                trace(&format!("browser {}: {url} was not fetched: {why}", self.id));
+                self.load_error(ERR_CONNECTION_FAILED, &why, url);
+                self.loading_state(false);
+                return;
+            }
+        };
+        trace(&format!("browser {}: {} fetched ({}), kept as {}", self.id, doc.url, doc.status, doc.site.join(&doc.page).display()));
+        {
+            let mut shown = self.shown.lock().unwrap();
+            shown.status = doc.status;
+            if doc.url != url {
+                shown.url = doc.url.clone();
+            }
+        }
+        // (Redirected: the address the app shows is where the page ended.)
+        if doc.url != url {
+            self.address(&doc.url);
+        }
+        let (w, h) = self.size_for_froglight();
+        let started = crate::web::launch(self, self.id, &doc, w, h)
+            .and_then(|launch| self.start_froglight(&doc.site, &doc.page, generation, Some(&launch)));
+        if let Err(why) = started {
+            crate::web::forget(self.id);
+            self.load_error(ERR_FAILED, &why, &doc.url);
+            self.loading_state(false);
+        }
+    }
+
+    /// FrogLight's size: the view's (windowless), else the bounds the app gave.
+    fn size_for_froglight(&self) -> (i32, i32) {
+        if self.windowless {
+            self.view_size()
+        } else {
+            (self.bounds.right - self.bounds.left, self.bounds.bottom - self.bounds.top)
+        }
+    }
+
+    #[cfg(windows)]
+    fn start_froglight(self: &Arc<Inner>, site: &std::path::Path, page: &str, generation: u32, web: Option<&crate::web::Launch>) -> Result<(), String> {
         use std::os::windows::io::AsRawHandle;
         let exe = froglight_path().ok_or("FrogLight was not found (UNBOUND_CEF_FROGLIGHT, or froglight.exe beside libcef.dll)")?;
-        let (w, h) = if self.windowless { self.view_size() } else { (self.bounds.right - self.bounds.left, self.bounds.bottom - self.bounds.top) };
+        let (w, h) = self.size_for_froglight();
         let mut command = std::process::Command::new(&exe);
         command.arg("--site").arg(site).arg("--page").arg(page).arg("--hidden");
         if w > 0 && h > 0 {
             command.arg("--size").arg(format!("{w}x{h}"));
+        }
+        // A page of the web: linked to this library (web.rs), which fetches its other files and its requests (`--net
+        // site`: they all come here), as unbound-webview2 does; no budget on its scripts, as a browser's have none.
+        if let Some(web) = web {
+            command.arg("--electron").arg(&web.endpoint).arg("--electron-window").arg(web.window.to_string()).arg("--net").arg("site");
+            command.env("UNBOUND_ELECTRON_TOKEN", &web.token);
+            for (name, value) in [("LFJS_MEMORY_MB", "0"), ("LFJS_BUDGET_MS", "0")] {
+                if std::env::var_os(name).is_none() {
+                    command.env(name, value);
+                }
+            }
         }
         // Windowless: its frames come through a shared section, read by a thread of the browser's.
         let section = if self.windowless {
             let section = Arc::new(crate::frames::Section::new(self.id, self.shared_texture)?);
             command.arg("--frames-out").arg(&section.name).arg("--frames-rate").arg(self.frame_rate.to_string());
             *self.frames.lock().unwrap() = Some(section.clone());
+            // (The earlier FrogLight's texture let go: this one shares its own under the same name.)
+            let _ = TEXTURES.try_with(|t| t.borrow_mut().named.remove(&self.id));
             Some(section)
         } else {
             None
@@ -394,7 +493,7 @@ impl Inner {
     }
 
     #[cfg(not(windows))]
-    fn start_froglight(self: &Arc<Inner>, _: &std::path::Path, _: &str, _: u32) -> Result<(), String> {
+    fn start_froglight(self: &Arc<Inner>, _: &std::path::Path, _: &str, _: u32, _: Option<&()>) -> Result<(), String> {
         Err("FrogLight windows are set in the app's on Windows only".into())
     }
 
@@ -453,7 +552,8 @@ impl Inner {
         trace(&format!("browser {}: FrogLight's window {frog:#x} set in {:#x} (in the app's {:#x})", self.id, self.window, self.parent));
         let me = self.clone();
         process::post_own(process::TID_UI, move || {
-            me.load_end(200);
+            let status = me.shown.lock().unwrap().status;
+            me.load_end(status);
             me.loading_state(false);
         });
     }
@@ -556,6 +656,9 @@ impl Inner {
                                 }
                             }
                             if !device.copy_named(t.named.get(&self.id)?, texture) {
+                                // (Opened again by its name at the next frame: a FrogLight started since, on another
+                                // page of this browser's, shares a texture of the same name.)
+                                t.named.remove(&self.id);
                                 trace(&format!("browser {}: frame {} not taken from {name}", self.id, frame.number));
                                 return None;
                             }
@@ -629,6 +732,7 @@ impl Inner {
         trace(&format!("browser {}: closed", self.id));
         #[cfg(windows)]
         {
+            crate::web::forget(self.id);
             let _ = TEXTURES.try_with(|t| {
                 let mut t = t.borrow_mut();
                 t.textures.remove(&self.id);
