@@ -8,6 +8,8 @@ module = "studio"
 
 [contributes]
 modes = ["cablage"]
+# Le rapport Règles de Tadpole (RulesView : hyla sur le graphe pond du projet), ouvert dans l'inspecteur.
+panels = ["tadpole.regles"]
 "flux.nodes" = ["page", "composant", "route", "table"]
 rail = 20
 

@@ -40,3 +40,12 @@ export fun KassinaSpec(): Node {
         {if (attendu() != "") <span class={k.chip}>{attendu()}</span> else <span></span>}
     </div>;
 }
+
+/// Le panneau « Règles » de Kassina (sa fenêtre kassina.regles : les problèmes que hyla trouve sur la spec) ; en
+/// attente, ce qu'il montrera.
+export fun KassinaRegles(): Node {
+    return <div class={k.wait} id="regles-attente">
+        <h2 class={k.title}>{t.text("spec.rulesWaitTitle")}</h2>
+        <p class={k.say}>{t.text("spec.rulesWaitSay")}</p>
+    </div>;
+}

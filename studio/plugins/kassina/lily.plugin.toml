@@ -10,7 +10,7 @@ module = "spec"
 [contributes]
 modes = ["kassina.spec"]
 rail = 10
-panels = ["kassina.element", "kassina.execution", "kassina.idee"]
+panels = ["kassina.element", "kassina.execution", "kassina.idee", "kassina.regles"]
 
 [permissions]
 net = []

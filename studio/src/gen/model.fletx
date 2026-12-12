@@ -190,14 +190,14 @@ export fun plugins(): List<PluginInfo> {
     out.add(PluginInfo(id: "connecteur.s3", version: "1.0.0", kind: "module", runtime: "data", modes: noStrings(), panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["connector.name = \"Stockage S3\"", "connector.role = \"Fichiers et images\"", "connector.implements = \"froglet.Stockage\"", "connector.icon = \"logo.svg\"", "connector.category = \"Fichiers\"", "connector.source = \"officiel\"", "connector.settings = [\"bucket\", \"region\", \"secret:cle\"]"]));
     out.add(PluginInfo(id: "connecteur.sqlite", version: "1.0.0", kind: "module", runtime: "data", modes: noStrings(), panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["connector.name = \"SQLite\"", "connector.role = \"Base locale, idéale en dev\"", "connector.implements = \"froglet.Donnees\"", "connector.icon = \"logo.svg\"", "connector.category = \"Données\"", "connector.source = \"officiel\"", "connector.settings = [\"fichier\"]"]));
     out.add(PluginInfo(id: "connecteur.stripe", version: "1.0.0", kind: "module", runtime: "data", modes: noStrings(), panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["connector.name = \"Stripe\"", "connector.role = \"Paiement en ligne\"", "connector.implements = \"froglet.Paiement\"", "connector.icon = \"logo.svg\"", "connector.category = \"Paiement\"", "connector.source = \"officiel\"", "connector.settings = [\"secret:cle\", \"webhook\"]"]));
-    out.add(PluginInfo(id: "kassina", version: "0.1.0", kind: "module", runtime: "froglet", modes: ["kassina.spec"], panels: ["kassina.element", "kassina.execution", "kassina.idee"], commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 10"]));
+    out.add(PluginInfo(id: "kassina", version: "0.1.0", kind: "module", runtime: "froglet", modes: ["kassina.spec"], panels: ["kassina.element", "kassina.execution", "kassina.idee", "kassina.regles"], commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 10"]));
     out.add(PluginInfo(id: "lily.design", version: "0.1.0", kind: "module", runtime: "data", modes: ["design"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 30", "contributes.presets = [\"atelier\", \"graphite\", \"carte\"]"]));
     out.add(PluginInfo(id: "lily.editor", version: "0.1.0", kind: "module", runtime: "data", modes: ["code"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 40", "contributes.editor.languages = [\"flet\", \"fletx\", \"moss\"]"]));
     out.add(PluginInfo(id: "lily.run", version: "0.1.0", kind: "module", runtime: "data", modes: ["executer"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 45", "contributes.run.platforms = [\"web\", \"desktop\", \"ios\", \"android\"]", "contributes.run.tools = [\"console\", \"debug\", \"network\", \"elements\", \"perf\", \"tests\"]"]));
     out.add(PluginInfo(id: "lily.server", version: "0.1.0", kind: "module", runtime: "data", modes: ["serveur"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 50", "contributes.data.connectors = [\"fichiers\", \"http\"]", "contributes.exporters = [\"web\", \"natif\"]"]));
     out.add(PluginInfo(id: "lily.tests", version: "0.1.0", kind: "module", runtime: "data", modes: ["tests"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 42"]));
     out.add(PluginInfo(id: "lily.themes", version: "0.1.0", kind: "module", runtime: "data", modes: ["themes"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.rail = 43"]));
-    out.add(PluginInfo(id: "tadpole", version: "0.9.2", kind: "module", runtime: "froglet", modes: ["cablage"], panels: noStrings(), commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.flux.nodes = [\"page\", \"composant\", \"route\", \"table\"]", "contributes.rail = 20"]));
+    out.add(PluginInfo(id: "tadpole", version: "0.9.2", kind: "module", runtime: "froglet", modes: ["cablage"], panels: ["tadpole.regles"], commands: noStrings(), net: noStrings(), secrets: noStrings(), process: noStrings(), fs: noStrings(), extra: ["contributes.flux.nodes = [\"page\", \"composant\", \"route\", \"table\"]", "contributes.rail = 20"]));
     return out;
 }
 
@@ -221,6 +221,30 @@ export fun broadcast(message: HostMessage): Int {
 /// A module hears what the host sends it and what it broadcasts.
 export fun listen(module: String, receive: fun(HostMessage): Void) {
     bridge.listen(hub, module, receive);
+}
+
+/// A module that is a page of its own, in an iframe of this page: what the host sends it goes on `channel`, which
+/// the page's script routes `frame:<the iframe's id>`, as lily.app.bridge's hostWire writes it (the same text on the
+/// web and natively).
+export fun listenFrame(module: String, channel: String) {
+    bridge.listen(hub, module, fun(message: HostMessage): Void {
+        dom.send(channel, bridge.hostWire(message));
+    });
+}
+
+/// What a module page sent back on its channel (bridge.moduleWire): its RequestOverlay goes through the stack. False
+/// for a module the app does not carry or a message that is not of the wire.
+export fun heardFrame(module: String, payload: String): Bool {
+    ModuleMessage? message = bridge.moduleWire(payload);
+    if (message == null) {
+        return false;
+    }
+    for (p in plugins()) {
+        if (p.id == module) {
+            return request(p, message);
+        }
+    }
+    return false;
 }
 
 /// The last message the host sent, and to whom, for its log: "theme → demo.graphe".

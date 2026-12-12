@@ -571,6 +571,8 @@
     "page.Architecture": "Architecture",
     "spec.waitTitle": "Spec arrive avec Kassina",
     "spec.waitSay": "La spécification vivante de boutique-demo (125 éléments, 60 tâches) s'ouvrira ici dès que Kassina sera branchée, sur l'élément choisi dans le Câblage ou le Design.",
+    "spec.rulesWaitTitle": "Les règles arrivent avec Kassina",
+    "spec.rulesWaitSay": "hyla vérifiera ici la spécification de boutique-demo : élément terminé sans preuve qui passe, ressource que rien ne lit, tâche sans élément. Les règles du code sont dans le panneau Règles du Câblage.",
     "spec.waitSide": "L'arbre de la spec arrive avec Kassina.",
     "publish.overline": "Publier boutique-demo",
     "publish.title": "Publier",
