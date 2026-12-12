@@ -822,14 +822,23 @@ pub(crate) mod tests {
             let (tx, rx) = mpsc::channel();
             let io = task("io", 5, false);
             let io_at = io as usize;
+            let quit = task("quit", TID_UI, true) as usize;
+            let (quit_tx, quit_rx) = mpsc::channel();
             std::thread::spawn(move || {
                 tx.send(cef_post_task(5, io_at as *mut CefTask)).unwrap();
+                // (The loop quits once the IO thread has run its task, however busy the machine, and not before
+                // "ui later" is due.)
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !RAN.lock().unwrap().iter().any(|r| r == "io") && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                quit_tx.send(cef_post_delayed_task(TID_UI, quit as *mut CefTask, 120)).unwrap();
             });
             assert_eq!(rx.recv().unwrap(), 1);
             assert_eq!(cef_post_task(6, task("renderer", 6, false)), 0, "no renderer thread in this process");
-            assert_eq!(cef_post_delayed_task(TID_UI, task("quit", TID_UI, true), 120), 1);
             assert_eq!(cef_post_delayed_task(TID_UI, task("never", TID_UI, false), 60_000), 1);
             cef_run_message_loop();
+            assert_eq!(quit_rx.recv().unwrap(), 1);
             assert_eq!(cef_currently_on(TID_UI), 1, "the thread that initialized CEF is its UI thread");
             cef_shutdown();
             assert_eq!(cef_currently_on(TID_UI), 0, "and no more after shutdown");

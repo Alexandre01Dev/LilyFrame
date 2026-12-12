@@ -113,6 +113,10 @@ struct Shown {
     child: Option<Child>,
     /// FrogLight's window, once set in the app's.
     frog: HWND,
+    /// A windowless browser's FrogLight window: the size it was last given (`fit`), and the size of a frame that
+    /// came at another, already answered (once for each such size).
+    fitted: Option<(i32, i32)>,
+    misfit: Option<(i32, i32)>,
     /// Which FrogLight this is: a later load starts another, and the earlier one's news are then dropped.
     generation: u32,
     /// The page's HTTP status (`on_load_end`'s): 200 for a local page, the web's answer for a page of the web.
@@ -365,9 +369,17 @@ impl Inner {
     fn start_local(self: &Arc<Inner>, site: &std::path::Path, page: &str, url: &str, generation: u32) -> Result<(), String> {
         let (w, h) = self.size_for_froglight();
         // (No link to be had: the page still shows, without its messages.)
-        let launch = crate::web::launch_local(self, self.id, site, page, url, w, h)
-            .inspect_err(|why| trace(&format!("browser {}: no link for the page's messages: {why}", self.id)))
-            .ok();
+        // A windowless browser's page on disk (OBS's browser source) is not linked unless UNBOUND_CEF_SOURCE_LINK is set:
+        // linked, its FrogLight's window grows by a frame's border at ready-to-show and its frames stop coming after
+        // the first ones (an animation freezes), a fault of FrogLight's linked windows with --frames-out not found yet.
+        // Such a page has no `window.obsstudio` meanwhile.
+        let launch = if self.windowless && std::env::var_os("UNBOUND_CEF_SOURCE_LINK").is_none() {
+            None
+        } else {
+            crate::web::launch_local(self, self.id, site, page, url, w, h)
+                .inspect_err(|why| trace(&format!("browser {}: no link for the page's messages: {why}", self.id)))
+                .ok()
+        };
         self.start_froglight(site, page, generation, launch.as_ref())
     }
 
@@ -567,12 +579,9 @@ impl Inner {
             std::thread::sleep(Duration::from_millis(20));
         };
         unsafe {
-            if self.windowless {
-                let style = GetWindowLongPtrW(frog, GWL_STYLE);
-                SetWindowLongPtrW(frog, GWL_STYLE, (style & !(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_POPUP);
-                let (w, h) = self.view_size();
-                SetWindowPos(frog, 0, 0, 0, w.max(1), h.max(1), SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-            } else if self.window != 0 && IsWindow(self.window) != 0 {
+            // (A windowless browser's FrogLight window is fitted to the view at its first frame, `fit`: GLFW places the
+            // window it makes after making it, by its own style; restyled before that, it comes out 16 x 39 too big.)
+            if !self.windowless && self.window != 0 && IsWindow(self.window) != 0 {
                 let style = GetWindowLongPtrW(frog, GWL_STYLE);
                 let style = (style & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_CHILD | WS_CLIPSIBLINGS;
                 SetWindowLongPtrW(frog, GWL_STYLE, style);
@@ -591,6 +600,9 @@ impl Inner {
                 return;
             }
             shown.frog = frog;
+            // (This FrogLight's window, fitted at its first frame.)
+            shown.fitted = None;
+            shown.misfit = None;
         }
         trace(&format!("browser {}: FrogLight's window {frog:#x} set in {:#x} (in the app's {:#x})", self.id, self.window, self.parent));
         let me = self.clone();
@@ -679,6 +691,7 @@ impl Inner {
         if self.shown.lock().unwrap().closed {
             return;
         }
+        self.fit_to_frame((frame.width as i32, frame.height as i32));
         let rect = [0, 0, frame.width as i32, frame.height as i32];
         unsafe {
             if self.shared_texture {
@@ -775,11 +788,50 @@ impl Inner {
     fn resized(&self) {
         #[cfg(windows)]
         if self.windowless {
-            let frog = self.shown.lock().unwrap().frog;
-            if frog != 0 {
-                let (w, h) = self.view_size();
-                unsafe { crate::win32::SetWindowPos(frog, 0, 0, 0, w.max(1), h.max(1), crate::win32::SWP_NOZORDER | crate::win32::SWP_NOACTIVATE) };
+            self.fit();
+        }
+    }
+
+    /// A windowless browser's FrogLight window made a frameless one of the view's size, its frames' (a frame is the
+    /// window's client area). False when its window is not known yet.
+    #[cfg(windows)]
+    fn fit(&self) -> bool {
+        use crate::win32::*;
+        let frog = self.shown.lock().unwrap().frog;
+        if frog == 0 {
+            return false;
+        }
+        let (w, h) = self.view_size();
+        unsafe {
+            let style = GetWindowLongPtrW(frog, GWL_STYLE);
+            let frameless = (style & !(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_POPUP;
+            if frameless != style {
+                SetWindowLongPtrW(frog, GWL_STYLE, frameless);
             }
+            SetWindowPos(frog, 0, 0, 0, w.max(1), h.max(1), SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        self.shown.lock().unwrap().fitted = Some((w.max(1), h.max(1)));
+        true
+    }
+
+    /// A frame of FrogLight's at `size`: its window fitted at the first (GLFW has placed it by then), and again when a
+    /// frame comes at a size it was not given (once for each such size).
+    #[cfg(windows)]
+    fn fit_to_frame(&self, size: (i32, i32)) {
+        let (fitted, misfit) = {
+            let shown = self.shown.lock().unwrap();
+            (shown.fitted, shown.misfit)
+        };
+        match fitted {
+            None => {
+                self.fit();
+            }
+            Some(given) if given != size && misfit != Some(size) => {
+                self.shown.lock().unwrap().misfit = Some(size);
+                trace(&format!("browser {}: a frame of {}x{}, the window was given {}x{}: fitted again", self.id, size.0, size.1, given.0, given.1));
+                self.fit();
+            }
+            _ => {}
         }
     }
 

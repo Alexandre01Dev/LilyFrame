@@ -94,6 +94,10 @@ Everything else goes through the structures of function pointers these return an
      - With `shared_texture_enabled` the frame is copied into one of three D3D11 textures (B8G8R8A8, NT handle, no
        keyed mutex), in turn, and `on_accelerated_paint` gets a handle of its own, closed after the call. Without it,
        `on_paint` gets the pixels. `was_resized` sizes FrogLight's window to the new view.
+     - FrogLight's window is made frameless and sized to the view at its first frame, not when it is found: GLFW places
+       the window it makes by its own (framed) style just after making it, and a window restyled before that came out
+       16 x 39 pixels too big, its frames at that size. A frame of a size the window was not given has it sized again
+       (once for each such size).
      - OBS's "local file" pages come as `http://absolute/<path>`: they load as `file://` ones. `cef_uriencode` and
        `cef_uridecode` answer as Chromium's.
      - A frame takes the GPU when it can: with `shared_texture_enabled` this library says so in the section (flag at
@@ -156,6 +160,10 @@ Everything else goes through the structures of function pointers these return an
    the app's own code in the page's process (OBS's obs-browser-page.exe: `window.obsstudio`); Unbound has no such
    process, so every FrogLight is linked to this library, a page on disk too (its messages only), and the link's INIT
    carries a preload that does that code's work.
+   - Not yet a windowless browser's page on disk (a browser source's local file), unless `UNBOUND_CEF_SOURCE_LINK` is
+     set: linked, FrogLight's window grows by a frame's border at `ready-to-show` and its frames stop after the first
+     ones (an animated page freezes; checked in OBS on 12 December 2026, 30 frames a second unlinked, none linked).
+     Such a page has no `window.obsstudio` until that is fixed in FrogLight's linked windows with `--frames-out`.
    - `window.obsstudio` for OBS's pages (the app's user agent product names `OBS/`): `pluginVersion` (2.25.3, OBS
      31.1's obs-browser) and its nineteen functions. A call goes on the link (`FROM_PAGE`) and the client's
      `on_process_message_received` hears it as obs-browser-page sends it: the function's name, the callback's id
