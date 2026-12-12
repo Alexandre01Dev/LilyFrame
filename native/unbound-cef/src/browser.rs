@@ -373,11 +373,9 @@ impl Inner {
     fn start_local(self: &Arc<Inner>, site: &std::path::Path, page: &str, url: &str, generation: u32) -> Result<(), String> {
         let (w, h) = self.size_for_froglight();
         // (No link to be had: the page still shows, without its messages.)
-        // A windowless browser's page on disk (OBS's browser source) is not linked unless UNBOUND_CEF_SOURCE_LINK is set:
-        // linked, its FrogLight's window grows by a frame's border at ready-to-show and its frames stop coming after
-        // the first ones (an animation freezes), a fault of FrogLight's linked windows with --frames-out not found yet.
-        // Such a page has no `window.obsstudio` meanwhile.
-        let launch = if self.windowless && std::env::var_os("UNBOUND_CEF_SOURCE_LINK").is_none() {
+        // A windowless browser's page on disk (OBS's browser source) is linked too (`window.obsstudio`), unless
+        // UNBOUND_CEF_SOURCE_UNLINKED is set (the page then shows without its messages).
+        let launch = if self.windowless && std::env::var_os("UNBOUND_CEF_SOURCE_UNLINKED").is_some() {
             None
         } else {
             crate::web::launch_local(self, self.id, site, page, url, w, h)

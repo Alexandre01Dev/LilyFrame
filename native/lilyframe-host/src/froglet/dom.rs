@@ -782,7 +782,7 @@ impl FrogletWorld {
         }
         self.next_node += 1;
         let html_id = node.attrs.iter().find(|(k, _)| k == "id").map(|(_, v)| v.clone());
-        self.nodes.insert(id, node);
+        self.nodes.insert(id, Box::new(node));
         if let Some(v) = html_id {
             self.note_id(id, &v);
         }

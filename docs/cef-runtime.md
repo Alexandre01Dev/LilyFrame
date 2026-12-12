@@ -166,13 +166,13 @@ Everything else goes through the structures of function pointers these return an
    the app's own code in the page's process (OBS's obs-browser-page.exe: `window.obsstudio`); Unbound has no such
    process, so every FrogLight is linked to this library, a page on disk too (its messages only), and the link's INIT
    carries a preload that does that code's work.
-   - Not yet a windowless browser's page on disk (a browser source's local file), unless `UNBOUND_CEF_SOURCE_LINK` is
+   - A windowless browser's page on disk (a browser source's local file) too, unless `UNBOUND_CEF_SOURCE_UNLINKED` is
      set. Linked, the page runs the app's scripts, and OBS's first one adds its stylesheet to every source's page
-     (`body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }`): in FrogLight, any
-     stylesheet added or changed after the load loses the page's CSS animations (`document.getAnimations()` goes from
-     1 to 0, the element stays at its first keyframe), reproduced without OBS on 12 December 2026. A web page is linked
-     anyway (its fetches go through the link), so an animated web source stops at its first keyframe until that is
-     fixed in FrogLight's engine.
+     (`body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }`). Until 12 December 2026 any
+     stylesheet added after the load lost the page's CSS animations in FrogLight (`document.getAnimations()` went from
+     1 to 0, the element back to its own values): the cascade made again from its seed forgot the @keyframes of the
+     stylesheets it shared (`lilyframe-compiler/src/cascade.rs`, `Cascade::add_all`). Fixed: in OBS, the animated
+     local source, linked, and the animated web source both give 30 frames a second, all through FrogLight's texture.
    - `window.obsstudio` for OBS's pages (the app's user agent product names `OBS/`): `pluginVersion` (2.25.3, OBS
      31.1's obs-browser) and its nineteen functions. A call goes on the link (`FROM_PAGE`) and the client's
      `on_process_message_received` hears it as obs-browser-page sends it: the function's name, the callback's id

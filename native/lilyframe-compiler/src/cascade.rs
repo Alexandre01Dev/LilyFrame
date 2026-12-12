@@ -231,6 +231,9 @@ struct SheetState {
     order: i32,
     unsupported: Option<Rc<Gathered<String>>>,
     warnings: Option<Rc<Gathered<String>>>,
+    /// The @keyframes rules added so far, each by its name and its keyframes (`Cascade::add_keyframes`): the map is made
+    /// again from them, in the same order (the last of a name wins).
+    keyframes: Option<Rc<Gathered<(String, Vec<(String, Vec<Declaration>)>)>>>,
     /// How many of the cascade's @font-face faces it had (they are only added to).
     font_faces: usize,
     /// How many layers, warnings and unsupported features the states up to this one hold (`SEED_HELD_AT_MOST`).
@@ -331,6 +334,8 @@ pub struct Cascade {
     layer_journal: Vec<(u32, String)>,
     /// Each unsupported feature, in the order it was first met: what a seed's states keep (no walk of the set).
     unsupported_journal: Vec<String>,
+    /// Each @keyframes rule added, in order (its name and its keyframes): what a seed's states keep of `keyframes`.
+    keyframes_journal: Vec<(String, Vec<(String, Vec<Declaration>)>)>,
     anonymous: i32,
     order: i32,
     stateful: Option<Rc<RuleIndex>>,
@@ -1071,6 +1076,7 @@ impl Cascade {
             layer_paths: vec![(Rc::from(Vec::new()), 0)],
             layer_journal: Vec::new(),
             unsupported_journal: Vec::new(),
+            keyframes_journal: Vec::new(),
             anonymous: 0,
             order: 0,
             stateful: None,
@@ -1116,6 +1122,10 @@ impl Cascade {
             self.order = at.order;
             self.unsupported_journal = Gathered::all(&at.unsupported);
             self.unsupported = self.unsupported_journal.iter().cloned().collect();
+            // Their @keyframes, the last of a name winning, as when they were added (else they would seem removed, and
+            // the elements their animations move restyled without them).
+            self.keyframes_journal = Gathered::all(&at.keyframes);
+            self.keyframes = self.keyframes_journal.iter().cloned().collect();
             self.warnings = Gathered::all(&at.warnings);
             // The faces of the stylesheets it shares, as when they were added (else the fonts would seem to change).
             self.font_faces = seed.font_faces[..at.font_faces].to_vec();
@@ -1131,8 +1141,11 @@ impl Cascade {
             Some(at) => (at.warnings.clone(), at.unsupported.clone(), at.layers.clone(), at.held),
             None => (None, None, None, 0),
         };
+        // (And what each adds to the @keyframes, the same way.)
+        let mut keyframes = states.last().and_then(|at| at.keyframes.clone());
         for i in &inputs[common..] {
             let (warnings_before, unsupported_before, layers_before) = (self.warnings.len(), self.unsupported_journal.len(), self.layer_journal.len());
+            let keyframes_before = self.keyframes_journal.len();
             self.add(&i.css, i.origin, &i.source, i.media.as_deref(), None);
             let new_warnings = self.warnings.get(warnings_before..).map_or_else(|| self.warnings.clone(), <[String]>::to_vec);
             let new_unsupported = self.unsupported_journal[unsupported_before..].to_vec();
@@ -1141,6 +1154,7 @@ impl Cascade {
             warned = Gathered::after(&warned, new_warnings);
             unsupported = Gathered::after(&unsupported, new_unsupported);
             layers = Gathered::after(&layers, new_layers);
+            keyframes = Gathered::after(&keyframes, self.keyframes_journal[keyframes_before..].to_vec());
             states.push(Rc::new(SheetState {
                 entries: self.entries.len(),
                 layers: layers.clone(),
@@ -1148,6 +1162,7 @@ impl Cascade {
                 order: self.order,
                 unsupported: unsupported.clone(),
                 warnings: warned.clone(),
+                keyframes: keyframes.clone(),
                 font_faces: self.font_faces.len(),
                 held,
             }));
@@ -1332,16 +1347,19 @@ impl Cascade {
         }
     }
 
-    /// An @keyframes rule: the last of a name wins (CSS Animations 1 §4); its keyframes are read per element.
+    /// An @keyframes rule: the last of a name wins (CSS Animations 1 §4); its keyframes are read per element. Noted in
+    /// the journal too (what a seed's states keep).
     fn add_keyframes(&mut self, prelude: &str, rules: &[Rule]) {
-        let frames = rules
+        let frames: Vec<(String, Vec<Declaration>)> = rules
             .iter()
             .filter_map(|r| match r {
                 Rule::Style { selectors, declarations } => Some((selectors.clone(), declarations.clone())),
                 _ => None,
             })
             .collect();
-        self.keyframes.insert(prelude.trim().trim_matches(['"', '\'']).to_string(), frames);
+        let name = prelude.trim().trim_matches(['"', '\'']).to_string();
+        self.keyframes_journal.push((name.clone(), frames.clone()));
+        self.keyframes.insert(name, frames);
     }
 
     /// An @counter-style rule of a name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not
@@ -3267,6 +3285,38 @@ mod tests {
             long = Gathered::after(&long, vec![i.to_string()]);
         }
         drop(long);
+    }
+
+    /// A cascade made again from the seed had none of the @keyframes of the stylesheets it shared with the seed's last
+    /// compilation: a script's `<style>`, whatever it said, made the page's @keyframes seem removed, and every element
+    /// animated by them was restyled without its animations (FrogLight froze a page's CSS animation for good at the
+    /// first stylesheet added after load). Made again from the seed, with a stylesheet more or with the same ones, the
+    /// cascade has the @keyframes a cascade made whole has, the last of a name winning, and no @keyframes changed.
+    #[test]
+    fn a_cascade_made_again_from_its_seed_keeps_the_keyframes_of_the_stylesheets_it_shares() {
+        let media = Media { width: 800.0, height: 600.0, dark: false, scripting: true };
+        let sheet = |source: &str, css: &str| SheetInput { css: css.into(), origin: Origin::Author, source: source.into(), media: None };
+        let inputs = vec![
+            sheet("a.css", "@keyframes slide { from { transform: translateX(40px) } to { transform: translateX(680px) } } .dot { animation: slide 2s }"),
+            sheet("b.css", "@keyframes fade { from { opacity: 0 } to { opacity: 1 } } @keyframes slide { to { left: 10px } }"),
+        ];
+        let seed = RefCell::new(CascadeSeed::default());
+        let mut first = Cascade::new(media, None);
+        first.add_all(inputs.clone(), Some(&seed));
+        assert_eq!(first.keyframes.len(), 2);
+        // A stylesheet added (`<style>.nothing{color:red}</style>`): the first two shared with the seed.
+        let mut added = inputs.clone();
+        added.push(sheet("c.css", ".nothing { color: red }"));
+        let mut again = Cascade::new(media, None);
+        again.add_all(added.clone(), Some(&seed));
+        let mut whole = Cascade::new(media, None);
+        whole.add_all(added.clone(), None);
+        assert_eq!(again.keyframes, whole.keyframes);
+        assert!(!again.changed_since(&first).inline_animation, "no @keyframes changed");
+        // The same stylesheets once more: all of them shared.
+        let mut same = Cascade::new(media, None);
+        same.add_all(added, Some(&seed));
+        assert_eq!(same.keyframes, whole.keyframes);
     }
 
     #[test]
