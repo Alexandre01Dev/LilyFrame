@@ -9,6 +9,10 @@ description = "FrogLight: a LilyFrame page in a FrogEngine window, in Rust, with
 name = "froglight"
 path = "src/main.rs"
 
+[features]
+# Set by native/froglight-core only, which builds these sources as the DLL `froglight --hot` reloads (src/hot.rs).
+hot-core = []
+
 [dependencies]
 lilyframe_host = { path = "../lilyframe-host" }
 lilyframe_ui = { path = "../lilyframe-ui" }
