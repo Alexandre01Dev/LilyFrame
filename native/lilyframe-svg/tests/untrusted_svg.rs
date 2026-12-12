@@ -257,6 +257,14 @@ fn fan(kind: &str, levels: usize, px: u32) -> String {
     s
 }
 
+/// Whether this machine has a face for the fans' text (no family named: the engine's fallbacks, Segoe UI then Arial).
+/// Without one (a Linux machine with DejaVu alone) a text places no glyph, so it draws and paints nothing: its fan spends
+/// `MAX_INSTANCED` alone, and what a text paints cannot be counted there.
+fn draws_text() -> bool {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><text y="48" font-size="48" fill="red">WW</text></svg>"#;
+    lilyframe_svg::render(svg, 64, 64).is_some_and(|rgba| rgba.chunks(4).any(|p| p[3] > 0))
+}
+
 #[test]
 fn what_instances_paint_takes_its_area_from_the_budget() {
     // The audit of 2026-11-26, E-1-ter: the budget counted elements and viewports, not what they paint. 5 levels of 10
@@ -267,6 +275,7 @@ fn what_instances_paint_takes_its_area_from_the_budget() {
     // a second; a viewport of nothing draws nothing.
     use lilyframe_svg::{MAX_INSTANCED, MAX_PAINTED};
     on_small_stack(|| {
+        let text = draws_text();
         for (kind, levels) in [("use_big", 5), ("use_big", 9), ("symbols_overflow", 5), ("symbols_zero", 5), ("svg_children", 5), ("use_text", 5), ("use_gradient", 5)] {
             let svg = fan(kind, levels, 512);
             let t = Instant::now();
@@ -280,6 +289,9 @@ fn what_instances_paint_takes_its_area_from_the_budget() {
                 // uses not followed: nothing fans out.
                 assert_eq!((drawn, painted), (0, 0), "{kind}");
                 assert!(instanced < 10, "{kind}: {instanced}");
+            } else if kind == "use_text" && !text {
+                // No face for the text here: no glyph placed, nothing painted, the fan stopped by MAX_INSTANCED alone.
+                assert_eq!((instanced, painted, drawn), (MAX_INSTANCED, 0, 0), "{kind}, {levels} levels, no face for the text");
             } else {
                 assert_eq!((instanced, painted), (MAX_INSTANCED, MAX_PAINTED), "{kind}, {levels} levels: the budgets not spent");
                 // What the budget allowed is drawn.
@@ -296,7 +308,12 @@ fn a_thousand_instances_painting_the_canvas_spend_the_budget() {
     // 1,111 of the budget and painted 1,000 canvases (2.9 s).
     use lilyframe_svg::{MAX_INSTANCED, MAX_PAINTED};
     on_small_stack(|| {
+        let text = draws_text();
         for kind in ["use_big", "symbols_overflow", "svg_children", "use_text", "use_gradient"] {
+            if kind == "use_text" && !text {
+                eprintln!("{kind}: not checked, no face for the text on this machine");
+                continue;
+            }
             let svg = fan(kind, 3, 512);
             let (_, spent) = lilyframe_svg::render_with_budgets(&svg, 512, 512).expect("drawn");
             assert_eq!(spent, (MAX_INSTANCED, MAX_PAINTED), "{kind}: what 1,000 instances paint not counted");
