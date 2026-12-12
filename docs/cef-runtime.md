@@ -158,7 +158,10 @@ run, then puts the scene back):
 The real chat docks (`scripts\obs-docks.ps1 -Docks <title>,<address>,...`, run on a second portable copy,
 `H:\lf-build\obs-unbound-test`, so as to leave the first one to its user):
 
-- YouTube's live chat (`https://www.youtube.com/live_chat?v=<id>`): see the user agent above.
+- YouTube's live chat (`https://www.youtube.com/live_chat?v=<id>`): with Chromium's user agent, the chat's app comes
+  (the document, 2.5 MB of sheets, 10 MB of scripts) and draws its own message in French ("Le chat a été désactivé
+  ...", the locale's Accept-Language); its scripts report `InjectionToken(SHEET_CONTROLLER_TOKEN)` and an
+  `Uncaught undefined` back to YouTube, and the centred line runs past the dock's right edge.
 - Twitch's popout chat (`https://www.twitch.tv/popout/<channel>/chat?popout=`): the document (200 KB) and its 60-odd
   files (sheets, fonts, 3 MB of scripts) come, the title becomes "Twitch", but the dock stays white: its scripts end on
   `RangeError: Maximum call stack size exceeded` in FrogLight's JS bridge, and the page asks Kasada's bot check
