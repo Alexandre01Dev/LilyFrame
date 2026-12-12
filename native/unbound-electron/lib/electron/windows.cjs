@@ -602,7 +602,7 @@ class WebContents extends EventEmitter {
         break;
       case 'bridge-settle':
       case 'bridge-callback':
-        if (this._nodePreload) this._nodePreload.bridge.handle(msg);
+        if (this._nodePreload) this._nodePreload.handle(msg);
         break;
       case 'console':
         this.emit('console-message', this._event({ level: msg.level, message: msg.message, lineNumber: msg.line || 0, sourceId: msg.source || '' }), msg.levelNumber || 0, msg.message, msg.line || 0, msg.source || '');

@@ -116,3 +116,63 @@ test('a sandbox:false preload reads with fs and exposes an API the page calls', 
   assert.deepEqual(seen.loaded, { loadSeen: true, loadedEvent: true });
   assert.equal(seen.pageHasRequire, 'undefined');
 });
+
+test("the modules a preload requires are its own, and see its global as globalThis.window while its code runs", () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { EventEmitter } = require('node:events');
+  const { NodePreload } = require('../lib/node-preload.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-node-preload-window-'));
+  // (As Discord's native modules: what the preload set on its global, read through globalThis.window when they load.)
+  fs.writeFileSync(path.join(dir, 'late.cjs'), 'exports.native = globalThis.window && globalThis.window.Native;\n');
+  fs.writeFileSync(path.join(dir, 'early.cjs'), 'exports.hasWindow = typeof globalThis.window;\n');
+  fs.writeFileSync(
+    path.join(dir, 'preload.cjs'),
+    "const { contextBridge } = require('electron');\n" +
+      "const early = require('./early.cjs');\n" +
+      "contextBridge.exposeInMainWorld('api', { early: () => early.hasWindow, late: () => require('./late.cjs').native, nested: () => require('./uses-electron.cjs').renderer, viaModule: () => { const M = require('module'); const m = new M(__filename); m.filename = __filename; m.paths = []; return m.require(require('path').join(__dirname, 'late.cjs')).native; } });\n" +
+      "process.once('loaded', () => { global.Native = { ok: 1 }; });\n",
+  );
+  const wc = Object.assign(new EventEmitter(), { id: 1, _win: { _bounds: { width: 10, height: 10 } }, getURL: () => 'https://example.com/', getUserAgent: () => 'ua' });
+  // (The main process loaded the same module first, for itself: the preload's is loaded again, as a renderer's is.)
+  assert.equal(require(path.join(dir, 'late.cjs')).native, undefined);
+  fs.writeFileSync(path.join(dir, 'uses-electron.cjs'), "exports.renderer = typeof require('electron').ipcRenderer;\n");
+  const pre = new NodePreload(wc, [path.join(dir, 'preload.cjs')], {}, { ipcMain: null, fromId: () => null });
+  assert.deepEqual(pre.run(), []);
+  assert.equal(typeof globalThis.window, 'undefined', 'the main process keeps no window');
+  const api = Object.fromEntries(pre.exposed()).api;
+  const call = (id) => JSON.parse(pre.callFromPage({ id, a: [] })).v;
+  assert.equal(call(api.early.id), 'object');
+  assert.deepEqual(call(api.late.id), { ok: 1 });
+  assert.equal(call(api.nested.id), 'object', "a module the preload requires gets the renderer's electron");
+  // (Discord's native module loader: a Module of its own, made with require('module'), and its require.)
+  assert.deepEqual(call(api.viaModule.id), { ok: 1 });
+  assert.equal(typeof globalThis.window, 'undefined');
+  pre.dispose();
+});
+
+test('a native addon loaded again gets a copy of its first exports, not a second load', () => {
+  const path = require('node:path');
+  const { loadAddonsOnce } = require('../lib/node-preload.cjs');
+  let loads = 0;
+  const target = {
+    dlopen(module) {
+      loads++;
+      module.exports = { n: 1, fn() {} };
+    },
+  };
+  loadAddonsOnce({ target });
+  loadAddonsOnce({ target });
+  const file = path.join(__dirname, 'no-such-addon.node');
+  const main = {};
+  target.dlopen(main, file);
+  main.exports.n = 2; // (the main process's module wraps and changes what the addon gave it)
+  delete main.exports.fn;
+  const preload = {};
+  target.dlopen(preload, file);
+  assert.equal(loads, 1);
+  assert.equal(preload.exports.n, 1);
+  assert.equal(typeof preload.exports.fn, 'function');
+  assert.notEqual(preload.exports, main.exports);
+});
