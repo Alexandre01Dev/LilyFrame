@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 /// Paint properties: carried to the core's style for the host to draw, or reported as not drawn.
 pub const PAINT: &[&str] = &[
-    "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
+    "object-fit", "object-position", "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
     "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "border-shape", "corner-shape", "corner-top-left-shape", "corner-top-right-shape", "corner-bottom-right-shape", "corner-bottom-left-shape", "corner-start-start-shape", "corner-start-end-shape", "corner-end-start-shape", "corner-end-end-shape", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
@@ -229,6 +229,26 @@ impl Compilation {
                     c.outline_color = None;
                 } else if let Some(color) = try_color(value) {
                     c.outline_color = color;
+                }
+            }
+            // A replaced element's picture in its box (CSS Images 3 §5.5, §5.6; not inherited): written on its image as a
+            // background's size and position are (`object_fit_size`).
+            "object-fit" => {
+                if wide {
+                    c.object_fit = if inherit { parent.object_fit.clone() } else { "fill".into() };
+                } else if matches!(value, "fill" | "contain" | "cover" | "none" | "scale-down") {
+                    c.object_fit = value.into();
+                } else {
+                    self.invalid(property, value);
+                }
+            }
+            "object-position" => {
+                if wide {
+                    c.object_position = if inherit { parent.object_position.clone() } else { "50% 50%".into() };
+                } else if !value.is_empty() && value.split_whitespace().count() <= 4 {
+                    c.object_position = value.into();
+                } else {
+                    self.invalid(property, value);
                 }
             }
             "outline-offset" => {

@@ -36,6 +36,11 @@ pub const HOST_TAKES_TEXTURES: u32 = 1;
 pub const KIND_PIXELS: u32 = 0;
 pub const KIND_OPAQUE_PIXELS: u32 = 1;
 pub const KIND_TEXTURE: u32 = 2;
+/// The host's input section (`<name>-input`, unbound-cef's frames.rs): "UBI1", how many records were written at 4,
+/// the records from HEADER, each its length (u32) then that many bytes of JSON.
+const INPUT_MAGIC: u32 = u32::from_le_bytes(*b"UBI1");
+const INPUT_RECORDS: usize = 256;
+const INPUT_RECORD: usize = 128;
 
 /// The shared texture a frame of `width` x `height` goes through, for the section `name`.
 pub fn texture_name(name: &str, width: i32, height: i32) -> String {
@@ -62,10 +67,16 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
+/// Frames in a row the engine may refuse to share before the frames are read back for good: a second's worth, more than
+/// a change of size takes.
+const GPU_REFUSED_MOST: u32 = 30;
+
 pub struct FramesOut {
     name: String,
     /// The frames go through the GPU (`engine_share_framebuffer`): the host takes them, and the engine could so far.
     through_gpu: bool,
+    /// Frames the engine refused to share in a row (`GPU_REFUSED_MOST` and they are read back from then on).
+    gpu_refused: u32,
     mapping: *mut c_void,
     event: *mut c_void,
     view: *mut u8,
@@ -79,6 +90,10 @@ pub struct FramesOut {
     /// whole loop (the page's animations then step at that rate).
     pace: Option<std::time::Duration>,
     due: std::time::Instant,
+    /// The host's input section (`<name>-input`), when it made one, and how many of its records were read.
+    input_mapping: *mut c_void,
+    input: *mut u8,
+    input_read: u32,
 }
 
 impl FramesOut {
@@ -108,9 +123,21 @@ impl FramesOut {
             let through = std::env::temp_dir().join(format!("froglight-frames-out-{}.bmp", std::process::id()));
             let pace = rate.filter(|r| *r > 0.0).map(|r| std::time::Duration::from_secs_f64(1.0 / r));
             let through_gpu = (view.add(HOST) as *const u32).read_volatile() & HOST_TAKES_TEXTURES != 0;
+            // (An older host makes no input section: the page then gets no input.)
+            let input_mapping = win::OpenFileMappingW(win::FILE_MAP_ALL_ACCESS, 0, wide(&format!("{name}-input")).as_ptr());
+            let mut input = if input_mapping.is_null() { std::ptr::null_mut() } else { win::MapViewOfFile(input_mapping, win::FILE_MAP_ALL_ACCESS, 0, 0, 0) as *mut u8 };
+            if !input.is_null() && (input as *const u32).read_volatile() != INPUT_MAGIC {
+                win::UnmapViewOfFile(input as *const c_void);
+                input = std::ptr::null_mut();
+            }
+            if input.is_null() && !input_mapping.is_null() {
+                win::CloseHandle(input_mapping);
+            }
+            let input_read = if input.is_null() { 0 } else { (*(input.add(4) as *const AtomicU32)).load(Ordering::Acquire) };
             Ok(FramesOut {
                 name: name.to_string(),
                 through_gpu,
+                gpu_refused: 0,
                 mapping,
                 event,
                 view,
@@ -121,8 +148,46 @@ impl FramesOut {
                 said_too_big: false,
                 pace,
                 due: std::time::Instant::now(),
+                input_mapping: if input.is_null() { std::ptr::null_mut() } else { input_mapping },
+                input,
+                input_read,
             })
         }
+    }
+
+    /// What the host gave the page since the last call (OBS's "Interact" window): JSON of lilyframe-host's
+    /// `view_link::Input`, oldest first. More than INPUT_RECORDS behind, the oldest are lost; a record the host wrote
+    /// over while it was read is dropped.
+    pub fn inputs(&mut self) -> Vec<String> {
+        if self.input.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: the host made the section HEADER + INPUT_RECORDS * INPUT_RECORD bytes, its count at 4, aligned.
+        let count = unsafe { &*(self.input.add(4) as *const AtomicU32) };
+        let written = count.load(Ordering::Acquire);
+        let mut from = self.input_read;
+        if written.wrapping_sub(from) as usize > INPUT_RECORDS {
+            from = written.wrapping_sub(INPUT_RECORDS as u32);
+        }
+        let mut out = Vec::new();
+        let mut n = from;
+        while n != written {
+            let at = HEADER + (n as usize % INPUT_RECORDS) * INPUT_RECORD;
+            // SAFETY: inside the section (above); the record's length is bounded before its bytes are read.
+            let text = unsafe {
+                let len = ((self.input.add(at) as *const u32).read_volatile() as usize).min(INPUT_RECORD - 4);
+                std::slice::from_raw_parts(self.input.add(at + 4), len).to_vec()
+            };
+            out.push((n, text));
+            n = n.wrapping_add(1);
+        }
+        self.input_read = written;
+        // (Written over meanwhile: the host went round the ring past it.)
+        let now = count.load(Ordering::Acquire);
+        out.into_iter()
+            .filter(|(n, _)| (now.wrapping_sub(*n) as usize) <= INPUT_RECORDS)
+            .filter_map(|(_, text)| String::from_utf8(text).ok())
+            .collect()
     }
 
     fn word(&self, offset: usize) -> &AtomicU32 {
@@ -146,14 +211,21 @@ impl FramesOut {
             match e.optional.engine_share_framebuffer {
                 Some(share) => match unsafe { share(c(&texture_name(&self.name, width, height)).as_ptr(), width, height) } {
                     0 => {
+                        self.gpu_refused = 0;
                         self.publish_slot(width, height, KIND_TEXTURE);
                         return;
                     }
                     // The host has not taken the last frame: this one is dropped, not waited for.
                     1 => return,
+                    // Not shared: this frame read back. A frame drawn while the window changes size can be refused
+                    // (larger than the window's buffer); a backend that shares none refuses every frame, and its frames
+                    // are read back from then on.
                     _ => {
-                        eprintln!("froglight: --frames-out: the engine's backend shares no texture: its frames are read back");
-                        self.through_gpu = false;
+                        self.gpu_refused += 1;
+                        if self.gpu_refused >= GPU_REFUSED_MOST {
+                            eprintln!("froglight: --frames-out: the engine's backend shares no texture: its frames are read back");
+                            self.through_gpu = false;
+                        }
                     }
                 },
                 None => self.through_gpu = false,
@@ -244,6 +316,10 @@ impl Drop for FramesOut {
     fn drop(&mut self) {
         unsafe {
             win::UnmapViewOfFile(self.view as *const c_void);
+            if !self.input.is_null() {
+                win::UnmapViewOfFile(self.input as *const c_void);
+                win::CloseHandle(self.input_mapping);
+            }
             win::CloseHandle(self.mapping);
             win::CloseHandle(self.event);
         }

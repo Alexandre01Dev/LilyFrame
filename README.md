@@ -5,7 +5,7 @@ Rust, with no third-party dependency in its default build. Hosts reach it throug
 - FrogLight, a Rust application that shows a page in a FrogEngine window without .NET;
 - the C# host of FrogEngine.
 
-The repository also holds the C# side: the interface model, the MOSS style language and the static HTML emitter.
+The repository also holds the C# side: the interface model, the MOSS style language (`.moss` files, [docs/moss.md](docs/moss.md)) and the static HTML emitter.
 
 The flow of a page: `lilyframe-compiler` turns HTML and CSS into nodes; `lilyframe-ui` lays them out and paints them
 (the core); `lilyframe-host` does what a host needs around them; an application shows the result.

@@ -1070,6 +1070,11 @@
   const LINK_REL = ['alternate', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'canonical', 'dns-prefetch', 'icon', 'manifest',
     'modulepreload', 'next', 'preconnect', 'prefetch', 'preload', 'prerender', 'stylesheet'];
   const HYPERLINK_REL = ['noopener', 'noreferrer', 'opener'];
+  // The sandbox flags iframe.sandbox.supports() answers true for: Chromium's (127), so a page's feature test does not
+  // throw (YouTube's log sender tests each flag before it makes its frame).
+  const IFRAME_SANDBOX = ['allow-downloads', 'allow-forms', 'allow-modals', 'allow-orientation-lock', 'allow-pointer-lock',
+    'allow-popups', 'allow-popups-to-escape-sandbox', 'allow-presentation', 'allow-same-origin', 'allow-scripts',
+    'allow-storage-access-by-user-activation', 'allow-top-navigation', 'allow-top-navigation-by-user-activation'];
   iface('HTMLLinkElement', 'link', (c) => {
     reflect(c, 'href:u rel relList:t:rel media hreflang type as:s sizes:t integrity imageSrcset:s:imagesrcset imageSizes:s:imagesizes ' +
       'referrerPolicy:s:referrerpolicy disabled:b fetchPriority:s:fetchpriority blocking:t charset rev target', { relList: LINK_REL });
@@ -1510,11 +1515,37 @@
       settle(href === '' ? null : imageRecordAt(href, raw, doc, blob, N.getAttr(id, 'crossorigin')));
     });
   }
+  // The pictures of the web an element's style attribute names (a background's, a mask's, a border's image): asked of
+  // the network as an img's are (the main process first, then the bridge's own `net`), each once, then every element of
+  // the page whose style names one restyled once it has come (its record, as an img's: the host draws it from the bytes
+  // it was given). Before, only an img fetched a picture of another origin: a background a script set,
+  // `style="background-image: url(https://…)"` (React's style prop: Lunar Client's news cards), stayed grey unless an
+  // img of the same address had loaded it.
+  const STYLE_URLS = /url\(\s*(['"]?)(https?:\/\/[^'")\s]+)\1\s*\)/gi;
+  const styleImagesAsked = new Set();
+  function loadStyleImages(e, text = N.getAttr(e, 'style')) {
+    if (!text || !text.includes('url(') || N.owner(e) !== N.main()) return;
+    for (const m of text.matchAll(STYLE_URLS)) {
+      const raw = m[2];
+      if (styleImagesAsked.has(raw)) continue;
+      styleImagesAsked.add(raw);
+      const done = (rec) => queueTask(() => { if (rec) restyleNaming(raw); });
+      if (imageResources.has(raw) || otherOriginImageLater(raw, raw, null, done)) continue;
+      if (netRoute(raw)) fetchRemoteImage(raw, raw).then(done, () => {});
+    }
+  }
+  function restyleNaming(raw) {
+    for (const e of N.elements(N.main(), 0, '')) {
+      const style = N.getAttr(e, 'style');
+      if (style !== null && style.includes(raw)) hostImageReady(e);
+    }
+  }
   {
     const previous = attributeSteps;
     attributeSteps = (e, local, ns, old, value) => {
       previous(e, local, ns, old, value);
       if (ns === null && (local === 'src' || local === 'srcset') && isHtml(e, 'img')) updateImageData(e);
+      if (ns === null && local === 'style' && value !== null) loadStyleImages(e, value);
     };
   }
   iface('HTMLImageElement', 'img', (c) => {
@@ -1565,7 +1596,7 @@
     };
   });
   iface('HTMLIFrameElement', 'iframe', (c) => {
-    reflect(c, 'src:u srcdoc name sandbox:t allow allowFullscreen:b:allowfullscreen width height referrerPolicy:s:referrerpolicy align scrolling frameBorder:s:frameborder longDesc:u:longdesc marginHeight:s:marginheight marginWidth:s:marginwidth');
+    reflect(c, 'src:u srcdoc name sandbox:t allow allowFullscreen:b:allowfullscreen width height referrerPolicy:s:referrerpolicy align scrolling frameBorder:s:frameborder longDesc:u:longdesc marginHeight:s:marginheight marginWidth:s:marginwidth', { sandbox: IFRAME_SANDBOX });
     enumerated(c, 'loading', 'loading', ['lazy', 'eager'], 'eager', 'eager');
     Object.defineProperties(c.prototype, {
       contentWindow: { get() { return null; }, configurable: true },

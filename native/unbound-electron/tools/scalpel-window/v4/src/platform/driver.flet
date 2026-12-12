@@ -191,7 +191,10 @@ fun perform(e: Effect) {
         } else if (e.kind == "unbound") {
             runPanes[e.id] = e.pane;
             liveRuns = liveRuns + 1;
-            const request = "{\"id\":" + str(e.id) + ",\"bundle\":" + json.quote(e.bundle) + ",\"settings\":null,\"vscode\":false}";
+            // (install: the offer named the official Electron to download, and the user started the run.)
+            var install = "false";
+            if (installs.containsKey(e.bundle) && installs[e.bundle] == 1) { install = "true"; }
+            const request = "{\"id\":" + str(e.id) + ",\"bundle\":" + json.quote(e.bundle) + ",\"settings\":null,\"vscode\":false,\"install\":" + install + "}";
             unbound.start(request);
         } else if (e.kind == "unbound-stop") {
             unbound.stop(e.id);
@@ -211,6 +214,8 @@ fun perform(e: Effect) {
 var runPanes: Map<Int, Int> = {};
 /// How many runs may still say something (0: nothing is polled).
 var liveRuns = 0;
+/// The bundles whose run first installs the official Electron of their version (1), as their offer said.
+var installs: Map<String, Int> = {};
 
 fun jsonAt(a: Json, i: Int): Json {
     const v = a.at(i);
@@ -243,7 +248,37 @@ fun probed(pane: Int, pid: Int, bundle: String) {
         const text = said("Its code, Contents/Resources/app.asar ({files} files, {mb} MB), is unpacked to a scratch folder and started on unbound-electron, as a packaged app.");
         code = text.replace("{files}", str(intOf(found, "files"))).replace("{mb}", mb.toFixed(1));
     }
+    const runtime = found.get("runtime");
+    if (runtime != null) {
+        const r: Json = runtime;
+        code = code + " " + runnerSaid(r, bundle);
+    }
     dispatch(pane, md.probedInput(pid, "", code));
+}
+
+/// What runs the app's main process (the probe's runtime), said: its own Electron as Node, the official Electron of
+/// its version (cached, or downloaded first: the run then installs it), or Node, where its native modules may not load.
+fun runnerSaid(r: Json, bundle: String): String {
+    const runner = textOf(r, "runner");
+    const version = textOf(r, "electron");
+    installs[bundle] = 0;
+    if (runner == "app") {
+        return said("Its main process runs on the app's own Electron as Node, so its native modules load.");
+    }
+    if (runner == "cached") {
+        const text = said("Its main process runs on the official Electron {version}, already installed, so its native modules load.");
+        return text.replace("{version}", version);
+    }
+    if (runner == "missing") {
+        const got = r.get("install");
+        if (got != null) {
+            const install: Json = got;
+            installs[bundle] = 1;
+            const text = said("Its native modules are built for Electron {version}, whose own Node the app does not lend: starting it first downloads the official Electron {version} (about {mb} MB) from {url}, checks its SHA-256 and keeps it in {dir} for the next runs.");
+            return text.replace("{version}", version).replace("{mb}", str(intOf(install, "approxMb"))).replace("{url}", textOf(install, "url")).replace("{dir}", textOf(install, "dir"));
+        }
+    }
+    return said("Its main process runs on Node: native modules built for its Electron may not load.");
 }
 
 /// What the live runs said since the last time: each event to its run's pane (v1's dispatch of scalpel-unbound's).

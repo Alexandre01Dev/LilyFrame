@@ -263,7 +263,7 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
 /// of it), a filter, a backdrop-filter, a mix-blend-mode, a mask, and `context_reasons`, as Blink 158's
 /// `ComputedStyle::CalculateIsStackingContextWithoutContainment` and `LayoutObject::IsStackingContext`
 /// (computed_style.cc, layout_object.h @158.0.8127.100; read, not copied): will-change: z-index where z-index applies (a
-/// positioned box, a flex or grid item); layout or paint containment, and content-visibility, on a box eligible for
+/// positioned box, a flex or grid item), and an integer z-index on a flex or grid item; layout or paint containment, and content-visibility, on a box eligible for
 /// them (not an inline box, a table row, row group or column). The C# `StackingContext`.
 pub fn stacking_context(c: &Computed, s: &UiStyle, below_one: bool) -> bool {
     use crate::computed::context;
@@ -292,6 +292,10 @@ pub fn stacking_context(c: &Computed, s: &UiStyle, below_one: bool) -> bool {
             & (context::ISOLATION | context::CLIP_PATH | context::PERSPECTIVE | context::PRESERVE_3D | context::VIEW_TRANSITION | context::WILL_CHANGE)
             != 0
         || (reasons & context::WILL_CHANGE_Z_INDEX != 0 && z_index_applies)
+        // A flex or grid item with an integer z-index, positioned or not (CSS Flexbox 1 §4.3, CSS Grid 1 §9.5): painted
+        // as a positioned box is, at its z-index (a button's label of `z-index: 1` over the button's absolutely
+        // positioned shine and gradient, Lunar Client's launch button; it was drawn under them, washed out).
+        || (z_index_applies && c.z_index.is_some())
         || (reasons & (context::CONTAIN_LAYOUT | context::CONTENT_VISIBILITY) != 0 && contained)
 }
 

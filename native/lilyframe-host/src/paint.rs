@@ -275,6 +275,11 @@ pub fn image_size(size: &str, area: Rect, iw: f32, ih: f32) -> (f32, f32) {
         let scale = if parts[0] == "cover" { (area.w / iw).max(area.h / ih) } else { (area.w / iw).min(area.h / ih) };
         return (iw * scale, ih * scale);
     }
+    // An img's `object-fit: scale-down` (the compiler writes it as its size): the smaller of its natural size and contain.
+    if parts.len() == 1 && parts[0] == "scale-down" {
+        let scale = (area.w / iw).min(area.h / ih).min(1.0);
+        return (iw * scale, ih * scale);
+    }
     let w = parts.first().and_then(|p| length(p, area.w));
     let h = parts.get(1).and_then(|p| length(p, area.h));
     match (w, h) {
@@ -353,6 +358,8 @@ mod tests {
         assert_eq!(image_size("contain", area, 100.0, 100.0), (100.0, 100.0));
         assert_eq!(image_size("50% auto", area, 100.0, 50.0), (100.0, 50.0));
         assert_eq!(image_size("auto", area, 30.0, 20.0), (30.0, 20.0));
+        assert_eq!(image_size("scale-down", area, 30.0, 20.0), (30.0, 20.0));
+        assert_eq!(image_size("scale-down", area, 400.0, 100.0), (200.0, 50.0));
         assert_eq!(image_position("center", area, 100.0, 100.0), (50.0, 0.0));
         assert_eq!(image_position("right bottom", area, 100.0, 50.0), (100.0, 50.0));
         assert_eq!(image_position("top", area, 100.0, 50.0), (50.0, 0.0));

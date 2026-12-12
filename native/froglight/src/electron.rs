@@ -314,6 +314,11 @@ impl ElectronWindow {
     fn limits(&mut self, e: &Engine, window: i32, min: Option<(i32, i32)>, max: Option<(i32, i32)>) {
         self.limits = (min, max);
         let Some(set) = self.calls.size_limits else {
+            // (Windows: kept by the window's own procedure, win_polish's WM_GETMINMAXINFO.)
+            #[cfg(windows)]
+            if crate::win_polish::set_size_limits(min, max) {
+                return;
+            }
             if min.is_some() || max.is_some() {
                 self.missing("glfwSetWindowSizeLimits");
             }

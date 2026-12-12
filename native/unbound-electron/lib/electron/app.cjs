@@ -230,7 +230,8 @@ class App extends EventEmitter {
       case 'temp':
         return os.tmpdir();
       case 'exe':
-        return process.execPath;
+        // (The app's executable, as Electron gives it; the main process may run on another, as a plain Node.)
+        return process.env.UNBOUND_ELECTRON_EXE || process.execPath;
       case 'module':
         return process.execPath;
       case 'desktop':

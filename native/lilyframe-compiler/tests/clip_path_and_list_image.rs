@@ -101,3 +101,38 @@ fn the_masks_first_layer_is_its_picture_sized_placed_and_repeated() {
     assert!(mask("none").is_none());
     assert!(!page.elements.iter().any(|e| e.not_drawn.iter().any(|r| r.starts_with("mask") || r.starts_with("-webkit-mask"))));
 }
+
+/// An img's object-fit and object-position are its picture's size and position in its box (CSS Images 3 §5.5, §5.6),
+/// written as a background's: fill stretches it (the initial value), cover and contain keep its proportions, none is its
+/// natural size, scale-down the smaller of none and contain. (Before, every img was stretched to its box: Lunar Client's
+/// launch banner, `object-fit: cover` in a box wider than its picture, was squashed.)
+#[test]
+fn an_imgs_object_fit_and_object_position_place_its_picture() {
+    let page = compile(
+        "<!DOCTYPE html><html><head><style>img { width: 200px; height: 50px; }\
+         #cover { object-fit: cover; } #contain { object-fit: contain; object-position: left top; }\
+         #none { object-fit: none; object-position: 10px 20%; } #down { object-fit: scale-down; } #bad { object-fit: stretch; }\
+         </style></head><body>\
+         <img id=\"fill\" src=\"p.png\"><img id=\"cover\" src=\"p.png\"><img id=\"contain\" src=\"p.png\">\
+         <img id=\"none\" src=\"p.png\"><img id=\"down\" src=\"p.png\"><img id=\"bad\" src=\"p.png\">\
+         </body></html>",
+        CompileOptions {
+            best_effort: true,
+            resolve_image: Some(Rc::new(|src: &str| (src == "p.png").then(|| "C:/site/p.png".to_string()))),
+            image_size: Some(Rc::new(|src: &str| (src == "p.png").then_some((100.0, 100.0)))),
+            ..CompileOptions::default()
+        },
+    );
+    let placed = |id: &str| {
+        let n = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"));
+        let image = page.tree[n].image.as_ref().unwrap_or_else(|| panic!("#{id} has no picture"));
+        (image.size.clone(), image.position.clone())
+    };
+    let at = |size: &str, position: &str| (size.to_string(), position.to_string());
+    assert_eq!(placed("fill"), at("100% 100%", "50% 50%"));
+    assert_eq!(placed("cover"), at("cover", "50% 50%"));
+    assert_eq!(placed("contain"), at("contain", "left top"));
+    assert_eq!(placed("none"), at("auto", "10px 20%"));
+    assert_eq!(placed("down"), at("scale-down", "50% 50%"));
+    assert_eq!(placed("bad"), at("100% 100%", "50% 50%"));
+}

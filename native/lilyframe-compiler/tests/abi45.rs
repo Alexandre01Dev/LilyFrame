@@ -175,6 +175,22 @@ fn stacking_contexts_the_core_does_not_see_are_marked() {
     assert!(!marked(&p, "hd"));
 }
 
+/// A flex or grid item with an integer z-index is a stacking context, positioned or not (CSS Flexbox 1 §4.3, CSS Grid 1
+/// §9.5), so it is painted at its z-index: Lunar Client's launch button keeps its label (`z-index: 1`, a static flex
+/// item) over its absolutely positioned gradient, which covered it. A static block's z-index applies to nothing.
+#[test]
+fn a_z_indexed_flex_or_grid_item_is_a_stacking_context() {
+    let p = page(
+        "#fx { display: flex } #gd { display: grid } .z { z-index: 1 } .a { z-index: auto }",
+        "<div id=fx><div id=fz class=z>a</div><div id=fa class=a>b</div></div><div id=gd><div id=gz class=z>c</div></div>
+         <div><div id=bz class=z>d</div></div>",
+    );
+    assert!(marked(&p, "fz"));
+    assert!(!marked(&p, "fa"));
+    assert!(marked(&p, "gz"));
+    assert!(!marked(&p, "bz"));
+}
+
 /// A radius past the core's coordinates (LF_UI_MAX_COORDINATE, 1e9) is 1e9: Tailwind 4's `rounded-full`,
 /// `calc(infinity * 1px)` minified to `2147483647px`, went to the core as it was, and the core refused the whole batch
 /// (status 4, INVALID_STYLE: Claude desktop's window page, once its style sheet was read). Drawn the same: the corners

@@ -23,11 +23,6 @@ pending! { "3":
 }
 
 pending! { "4":
-    cef_register_scheme_handler_factory -> i32 = 0;
-    cef_clear_scheme_handler_factories -> i32 = 0;
-    cef_stream_reader_create_for_file -> *mut c_void = std::ptr::null_mut();
-    cef_get_mime_type -> *mut c_void = std::ptr::null_mut();
-    cef_parse_url -> i32 = 0;
     cef_parse_json -> *mut c_void = std::ptr::null_mut();
     cef_base64encode -> *mut c_void = std::ptr::null_mut();
 }

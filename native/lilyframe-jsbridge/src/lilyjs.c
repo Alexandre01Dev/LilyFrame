@@ -425,8 +425,48 @@ static JSValue read_payload(JSContext *ctx, const uint8_t *payload, size_t lengt
 }
 
 /* A function read from bytecode, run (consumed by JS_EvalFunction); a module's imports resolved first. */
+static JSValue global_function(JSContext *ctx, const char *name);
+/* import.meta.url: the module's address (the DOM's __lily_module_url), its name otherwise. Set on every module before
+   it runs: those a module imports (module_loader) and a page's own module script, evaluated by __lily_eval
+   (run_function), whose import.meta was otherwise left empty (`new URL('a.webp', import.meta.url)` threw). */
+static void set_import_meta(JSContext *ctx, JSModuleDef *m, const char *name)
+{
+    JSValue meta = JS_GetImportMeta(ctx, m);
+    if (!JS_IsException(meta)) {
+        JSValue url = JS_UNDEFINED;
+        JSValue address = global_function(ctx, "__lily_module_url");
+        if (!JS_IsUndefined(address)) {
+            JSValue arg = JS_NewString(ctx, name);
+            url = JS_Call(ctx, address, JS_UNDEFINED, 1, &arg);
+            JS_FreeValue(ctx, arg);
+            JS_FreeValue(ctx, address);
+            if (JS_IsException(url)) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                url = JS_UNDEFINED;
+            }
+        }
+        if (!JS_IsString(url)) {
+            JS_FreeValue(ctx, url);
+            url = JS_NewString(ctx, name);
+        }
+        JS_DefinePropertyValueStr(ctx, meta, "url", url, JS_PROP_C_W_E);
+        JS_FreeValue(ctx, meta);
+    }
+}
+
 static JSValue run_function(JSContext *ctx, JSValue function, uint32_t flags)
 {
+    if ((flags & LILYJS_BYTECODE_MODULE) && JS_VALUE_GET_TAG(function) == JS_TAG_MODULE) {
+        JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(function);
+        JSAtom atom = JS_GetModuleName(ctx, m);
+        const char *name = JS_AtomToCString(ctx, atom);
+        JS_FreeAtom(ctx, atom);
+        if (name != NULL) {
+            set_import_meta(ctx, m, name);
+            JS_FreeCString(ctx, name);
+        } else
+            JS_FreeValue(ctx, JS_GetException(ctx));
+    }
     if ((flags & LILYJS_BYTECODE_MODULE) && JS_ResolveModule(ctx, function) < 0) {
         JS_FreeValue(ctx, function);
         return JS_EXCEPTION;
@@ -587,18 +627,21 @@ static JSValue evaluate_in(lilyjs *js, JSContext *ctx, const char *code, size_t 
     }
     const char *name = filename ? filename : "<script>";
     int type = module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
-    if (cache != 2)
-        return JS_Eval(ctx, code, length, name, type);
+    if (cache != 2) {
+        if (!module)
+            return JS_Eval(ctx, code, length, name, type);
+        /* (Compiled first: its import.meta is set before it runs.) */
+        JSValue compiled = JS_Eval(ctx, code, length, name, type | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(compiled))
+            return compiled;
+        return run_function(ctx, compiled, LILYJS_BYTECODE_MODULE);
+    }
     /* Compiled, its bytecode written to the cache, then run as a host's bytecode runs (run_payload). */
     JSValue function = JS_Eval(ctx, code, length, name, type | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(function))
         return function;
     to_cache(ctx, code, length, function, module, cache_path);
-    if (module && JS_ResolveModule(ctx, function) < 0) {
-        JS_FreeValue(ctx, function);
-        return JS_EXCEPTION;
-    }
-    return JS_EvalFunction(ctx, function);
+    return run_function(ctx, function, module ? LILYJS_BYTECODE_MODULE : 0);
 }
 
 static void set_buffer(char **buffer, size_t *length, const char *text, size_t text_length)
@@ -1280,28 +1323,7 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
         return NULL;
     JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(module);
     JS_FreeValue(ctx, module);
-    /* import.meta.url: the module's address (the DOM's __lily_module_url), its name otherwise. */
-    JSValue meta = JS_GetImportMeta(ctx, m);
-    if (!JS_IsException(meta)) {
-        JSValue url = JS_UNDEFINED;
-        JSValue address = global_function(ctx, "__lily_module_url");
-        if (!JS_IsUndefined(address)) {
-            JSValue arg = JS_NewString(ctx, name);
-            url = JS_Call(ctx, address, JS_UNDEFINED, 1, &arg);
-            JS_FreeValue(ctx, arg);
-            JS_FreeValue(ctx, address);
-            if (JS_IsException(url)) {
-                JS_FreeValue(ctx, JS_GetException(ctx));
-                url = JS_UNDEFINED;
-            }
-        }
-        if (!JS_IsString(url)) {
-            JS_FreeValue(ctx, url);
-            url = JS_NewString(ctx, name);
-        }
-        JS_DefinePropertyValueStr(ctx, meta, "url", url, JS_PROP_C_W_E);
-        JS_FreeValue(ctx, meta);
-    }
+    set_import_meta(ctx, m, name);
     return m;
 }
 

@@ -293,6 +293,7 @@
     Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, ClipboardItem, ImageData, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, TextMetrics, Headers, Request,
     OffscreenCanvas, OffscreenCanvasRenderingContext2D, ImageBitmap, createImageBitmap,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
+    MediaMetadata, MediaSession, MediaDevices, Notification,
     WebSocket,
     ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,
     ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
@@ -1324,6 +1325,7 @@
       materializeHandlersOf(id);
       trackNamed(id);
       if (isHtml(id, 'img')) updateImageData(id);
+      loadStyleImages(id);
       if (definitions.size || validCustomElementName(N.string(id, 0))) tryUpgrade(id);
       if (isHtml(id, 'iframe')) { loadFrame(id, true); syncFrameIndices(); }
       if (isHtml(id, 'link')) elementAhead(id);
@@ -1367,6 +1369,7 @@
       materializeHandlersOf(c);
       trackNamed(c);
       if (isHtml(c, 'img')) updateImageData(c);
+      loadStyleImages(c);
       if (definitions.size || validCustomElementName(N.string(c, 0))) tryUpgrade(c);
       if (isHtml(c, 'iframe')) { loadFrame(c, true); syncFrameIndices(); }
       if (isHtml(c, 'link')) elementAhead(c);

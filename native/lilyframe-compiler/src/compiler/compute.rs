@@ -248,7 +248,7 @@ impl Compilation {
                 s.rgba = FILL_MARKER;
             }
             let mut image = Image::new(&address);
-            image.size = "100% 100%".into();
+            (image.size, image.position) = object_fit(c);
             image.repeat = "no-repeat".into();
             image.alpha = if c.visible { c.group_opacity() } else { 0.0 };
             return Some(image);
@@ -1949,4 +1949,20 @@ fn content_box(c: &Computed, cw: f64, ch: f64, sized: bool) -> (f64, f64) {
     }
     let h = content(s.height, ch, down).unwrap_or(if sized { 0.0 } else { f64::NAN });
     (w.max(0.0), if h.is_nan() { h } else { h.max(0.0) })
+}
+
+/// An img's picture in its content box as its object-fit and object-position place it (CSS Images 3 §5.5, §5.6), as the
+/// size and position a background's are written in: fill stretches it to the box (`100% 100%`), contain and cover keep
+/// its proportions, none keeps its natural size, scale-down is the smaller of none and contain (the host's
+/// `paint::image_size`). Before, every img was stretched: Lunar Client's launch banner (`object-fit: cover` in a box
+/// wider than its picture) was drawn squashed instead of cut.
+pub(crate) fn object_fit(c: &Computed) -> (String, String) {
+    let size = match &*c.object_fit {
+        "contain" => "contain",
+        "cover" => "cover",
+        "none" => "auto",
+        "scale-down" => "scale-down",
+        _ => "100% 100%",
+    };
+    (size.into(), c.object_position.to_string())
 }
