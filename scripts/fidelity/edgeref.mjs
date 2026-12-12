@@ -3,6 +3,8 @@
 // text line's rectangle in the window (Range.getClientRects over each text node, with its colour), and the elements whose
 // group opacity is below 1 (for the engine bug that fades such layers twice under Edge text).
 // node edgeref.mjs <scratchpad> <conformance-data> <run folder name> [page ...]
+// EDGEREF_SITES and EDGEREF_OUT stand for <conformance-data>/sites and <conformance-data>/report/<run> (all.mjs, for a
+// suite whose sites and references live elsewhere).
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
@@ -10,7 +12,8 @@ import { systemCommand } from './system-command.mjs';
 import { Cdp, EDGE, serve, sleep } from './edge.mjs';
 const [S, R, RUN, ...only] = process.argv.slice(2);
 const PROFILE = path.join(S, 'lily-probe-profile-edgeref');
-const OUT = path.join(R, 'report', RUN);
+const OUT = process.env.EDGEREF_OUT || path.join(R, 'report', RUN);
+const SITES = process.env.EDGEREF_SITES || path.join(R, 'sites');
 // Text lines in window coordinates: one rectangle per line box fragment of each visible text node.
 const FRAME = `globalThis.document.getElementById('f').contentWindow`;
 const LINES = `(() => {
@@ -41,7 +44,8 @@ const cdp = new Cdp(`ws://127.0.0.1:${port[0]}${port[1]}`); await cdp.open;
 const version = (await cdp.send('Browser.getVersion')).product;
 let done = 0;
 for (const name of pages) {
-  const dir = path.join(OUT, 'site-' + name), site = path.join(R, 'sites', name);
+  const dir = path.join(OUT, 'site-' + name), site = path.join(SITES, name);
+  fs.mkdirSync(dir, { recursive: true });
   if (!fs.existsSync(path.join(site, 'index.html'))) continue;
   const scrolls = fs.existsSync(path.join(dir, 'scrolls.txt')) ? fs.readFileSync(path.join(dir, 'scrolls.txt'), 'utf8').split(/\r?\n/).filter(Boolean).map(Number) : [0];
   const server = await serve(site);

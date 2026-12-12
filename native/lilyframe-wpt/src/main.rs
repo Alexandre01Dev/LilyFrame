@@ -45,10 +45,36 @@ fn git_head(folder: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The pages of the checkout the arguments choose: the folders of `--domain` (every domain without it), `--filter`.
+/// `--list <pages.tsv>`: the pages `list --all` wrote (path, domain, why not tried, reference), instead of the checkout
+/// walked again: tens of thousands of files read, minutes on a Windows disk whose cache is cold.
+fn listed(file: &str) -> Vec<select::TestPage> {
+    let text = std::fs::read_to_string(file).unwrap_or_else(|e| {
+        eprintln!("lilyframe-wpt: {file}: {e}");
+        std::process::exit(66)
+    });
+    let mut reasons: std::collections::HashMap<String, &'static str> = std::collections::HashMap::new();
+    text.lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let field = |i: usize| f.get(i).copied().unwrap_or("");
+            let skipped = (!field(2).is_empty()).then(|| *reasons.entry(field(2).to_string()).or_insert_with(|| Box::leak(field(2).to_string().into_boxed_str())));
+            select::TestPage {
+                path: field(0).to_string(),
+                domain: field(1).to_string(),
+                skipped,
+                reference: (!field(3).is_empty()).then(|| field(3).to_string()),
+            }
+        })
+        .collect()
+}
+
+/// The pages of the checkout the arguments choose: the folders of `--domain` (every domain without it), `--filter`;
+/// from `--list` when it is given.
 fn chosen(args: &Args, wpt: &Path) -> Vec<select::TestPage> {
     let folders: Vec<String> = match args.value("--domain") {
         Some(list) => list.split(',').map(|d| d.trim().replace('\\', "/").trim_matches('/').to_string()).filter(|d| !d.is_empty()).collect(),
+        None if args.value("--list").is_some() => Vec::new(),
         None => select::default_folders(wpt),
     };
     for folder in &folders {
@@ -56,7 +82,16 @@ fn chosen(args: &Args, wpt: &Path) -> Vec<select::TestPage> {
             eprintln!("lilyframe-wpt: {folder} is not in the checkout ({}).", wpt.display());
         }
     }
-    let mut pages = select::pages(wpt, &folders);
+    let mut pages = match args.value("--list") {
+        Some(file) => {
+            let mut pages = listed(file);
+            if !folders.is_empty() {
+                pages.retain(|p| folders.iter().any(|f| p.domain == *f || p.path.starts_with(&format!("{f}/"))));
+            }
+            pages
+        }
+        None => select::pages(wpt, &folders),
+    };
     if let Some(filter) = args.value("--filter") {
         pages.retain(|p| select::matches(filter, &p.path));
     }
