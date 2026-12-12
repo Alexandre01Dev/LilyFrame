@@ -255,12 +255,14 @@ impl LiveStates {
         if crate::trace::live() {
             let copied = copied.map_or("whole".to_string(), |n| format!("{n} elements"));
             eprintln!(
-                "trace: live: DOM ({} elements) brought up to date in {:.2} ms ({copied}), restructured in {:.2} ms, places in {:.2} ms ({})",
+                "trace: live: DOM ({} elements) brought up to date in {:.2} ms ({copied}), restructured in {:.2} ms, places in {:.2} ms ({}); the tree's arena {} nodes of {}",
                 dom.nodes.len(),
                 (t1 - t0).as_secs_f64() * 1000.0,
                 (t2 - t1).as_secs_f64() * 1000.0,
                 t2.elapsed().as_secs_f64() * 1000.0,
-                self.how
+                self.how,
+                self.page.tree.nodes.len(),
+                self.page.tree.nodes.capacity()
             );
         }
     }
@@ -776,7 +778,7 @@ fn spliced(
     recorded.extend(at.naming.iter().map(|&n| at.places[n] as usize));
     recorded.sort_unstable();
     recorded.dedup();
-    let records = recorded.into_iter().map(|p| (p, record(tree, at.nodes[p], &at.places))).collect();
+    let records = recorded.into_iter().map(|p| (p, at.nodes[p])).collect();
     let elements_added = splices
         .iter()
         .flat_map(|s| s.to..s.to + s.inserted)
@@ -850,7 +852,7 @@ fn rebuilt(
             let n = next.nodes[p];
             was(p).is_none() || patched.contains(&n) || names_places(&tree[n])
         })
-        .map(|p| (p, record(tree, next.nodes[p], &next.places)))
+        .map(|p| (p, next.nodes[p]))
         .collect();
     let elements_added = (0..count).filter(|&p| was(p).is_none()).filter_map(|p| element_of(next.nodes[p]).map(|e| (e, p))).collect();
     Ok((TreeChange { old_count, count, splices, removed_roots, inserted_parents, records, elements_added }, next))
@@ -904,9 +906,11 @@ pub struct Splice {
 
 /// `items` (one by old place) spliced as `splices` say, `fresh` (the new ones, in order) put in their places: in one
 /// pass, the kept ones moved once. (Spliced one splice at a time, each moved the whole tail: the 5,908 elements put to
-/// sleep at once in a page of 57,000 nodes took 0.9 s.)
+/// sleep at once in a page of 57,000 nodes took 0.9 s.) A few splices of fewer new items than old ones are made in
+/// place; otherwise the items are moved into a new vector as `fresh` makes the new ones, none of them gathered first (a
+/// page's first build of 57,000 nodes into one of 11).
 pub fn splice_all<T>(items: &mut Vec<T>, splices: &[Splice], fresh: impl IntoIterator<Item = T>) {
-    if splices.len() <= 4 {
+    if splices.len() <= 4 && splices.iter().map(|s| s.inserted).sum::<usize>() <= items.len() {
         let mut fresh: Vec<T> = fresh.into_iter().collect();
         let mut k = fresh.len();
         for s in splices.iter().rev() {
@@ -947,9 +951,11 @@ pub struct TreeChange {
     pub removed_roots: Vec<usize>,
     /// Each new node's parent's place now: the splices' new nodes after one another.
     pub inserted_parents: Vec<usize>,
-    /// The records of the new nodes, of the kept ones whose content changed and of those naming others by their place,
-    /// by their place now, in order.
-    pub records: Vec<(usize, Vec<u8>)>,
+    /// The nodes recorded: the new ones, the kept ones whose content changed and those naming others by their place,
+    /// by their place now, in order, with their node in the compilation's tree. Their records are made one at a time
+    /// as the page takes them (`LiveStates::record_of`, `Page::rebase`), not all held at once: a script's first build
+    /// of 57,000 nodes held 198 MB of records, each a whole style and more, beside the page made from them.
+    pub records: Vec<(usize, NodeId)>,
     /// The elements whose node is new, with its place now (elements by their ids in the DOM); the others' places are
     /// their nodes' (`place`).
     pub elements_added: Vec<(ElementId, usize)>,
@@ -985,9 +991,9 @@ impl TreeChange {
         self.inserted_parents.len()
     }
 
-    /// The record of the node at this new place, when it has one.
-    pub fn record(&self, new: usize) -> Option<&[u8]> {
-        self.records.binary_search_by_key(&new, |r| r.0).ok().map(|i| self.records[i].1.as_slice())
+    /// The compilation's node recorded at this new place, when it has a record.
+    pub fn recorded(&self, new: usize) -> Option<NodeId> {
+        self.records.binary_search_by_key(&new, |r| r.0).ok().map(|i| self.records[i].1)
     }
 
     /// The new places, the splices' after one another (each new node's, in pre-order).
@@ -2976,7 +2982,12 @@ mod tests {
 
         /// The page the change rebases is the page made again from its tree, and the scripts' elements follow it.
         fn check(&mut self, what: &str, change: &TreeChange) {
-            self.page.rebase(change).unwrap_or_else(|why| panic!("{what}: {why}"));
+            // The records the two states make are alike.
+            for &(p, n) in &change.records {
+                assert_eq!(self.spliced.record_of(n), self.walked.record_of(self.walked.at.nodes[p]), "{what}: the record of node {p}");
+            }
+            let spliced = &self.spliced;
+            self.page.rebase_with(change, &|n| spliced.record_of(n)).unwrap_or_else(|why| panic!("{what}: {why}"));
             let again = page_of(&self.spliced.page.tree, self.spliced.at.nodes[0]);
             assert_eq!(self.page.nodes.len(), again.nodes.len(), "{what}: the page's nodes");
             if let Some(p) = (0..again.nodes.len()).find(|&p| self.page.nodes[p] != again.nodes[p]) {

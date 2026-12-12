@@ -232,11 +232,20 @@ const FLAG_APP_REGION_NO_DRAG: u32 = 256;
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8> {
     let n = &tree[id];
-    let mut props: Vec<(u16, Vec<u8>)> = Vec::new();
+    // Written in one buffer as they come: how many props (set at the end), then each one's tag, length (set once it is
+    // written) and body. (A buffer per prop gathered and copied made a page's first build of 57,000 nodes allocate a
+    // quarter of a gigabyte of them.) Room for a whole style and a short text.
+    let mut w = Writer { bytes: Vec::with_capacity(std::mem::size_of::<crate::ui::UiStyle>() + 256) };
+    w.u16(0);
+    let mut count: u16 = 0;
     let mut add = |tag: u16, body: &dyn Fn(&mut Writer)| {
-        let mut w = Writer::default();
+        w.u16(tag);
+        let at = w.bytes.len();
+        w.i32(0);
         body(&mut w);
-        props.push((tag, w.bytes));
+        let length = (w.bytes.len() - at - 4) as i32;
+        w.bytes[at..at + 4].copy_from_slice(&length.to_le_bytes());
+        count += 1;
     };
     // Past the core's depth, under an element display: none flattening goes beside: display: none too (`core_hidden`).
     if core_hidden(tree, id) {
@@ -538,13 +547,7 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     if let Some(shadows) = n.shadows.as_ref().filter(|s| !s.is_empty()) {
         add(prop::BOX_SHADOW, &|b| write_box_shadows(b, shadows));
     }
-    let mut w = Writer::default();
-    w.u16(props.len() as u16);
-    for (tag, bytes) in props {
-        w.u16(tag);
-        w.i32(bytes.len() as i32);
-        w.raw(&bytes);
-    }
+    w.bytes[..2].copy_from_slice(&count.to_le_bytes());
     w.bytes
 }
 

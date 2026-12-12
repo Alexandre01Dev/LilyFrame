@@ -67,6 +67,8 @@
 //! host says so). Untrusted Froglet is the C# side's to run on its VM (or WASM), never here (plan, part H).
 
 pub mod dom;
+/// A turn's subtrees built again matched to the ones they replaced, for the host to hear only what differs.
+mod reconcile;
 /// std.system's host: what a page granted `system` reads of the machine (Scalpel).
 pub mod process;
 pub mod process_files;
@@ -933,6 +935,61 @@ struct Node {
     text: Option<String>,
     children: Vec<i32>,
     parent: Option<i32>,
+    /// The id the host knows it by (`FrogletWorld::host_id`).
+    alias: Alias,
+}
+
+/// The id the host knows a node by: its own, until a subtree the logic built again took the ids of the one it replaced
+/// (`FrogletWorld::settle`), so that the host keeps its elements and hears only what differs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Alias {
+    /// Its own id, never sent to the host.
+    #[default]
+    Fresh,
+    /// Its own id, sent (in an `insert` record, or the page's own node).
+    Own,
+    /// Another id: the one of the node whose place it took.
+    Took(i32),
+    /// None: its id went to the node that took its place. Put in the page again, it is sent with a new one.
+    Gave,
+}
+
+/// The world's tables by node id, handle, listener or timer: numbers it gives out itself, one after the other, never a
+/// page's choice. Hashed by a multiply (rustc's FxHash) rather than SipHash: each DOM call and each walk looks nodes up,
+/// and SipHash was a tenth of worst's hover.
+pub(crate) type IdMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<IdHasher>>;
+pub(crate) type IdSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<IdHasher>>;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        // (The product's high bits hold all of the number's: turned down to the low ones the table's slot is taken from.)
+        self.0.rotate_left(26)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut b = [0u8; 8];
+            b[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(b));
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = self.0.wrapping_add(n).wrapping_mul(0xf135_7aea_2e62_a9c5);
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_i32(&mut self, n: i32) {
+        self.write_u64(u64::from(n as u32));
+    }
+    fn write_i64(&mut self, n: i64) {
+        self.write_u64(n as u64);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
 }
 
 /// What the logic asked of the page that needs the page laid out with its last changes: done at the next pump, once
@@ -955,16 +1012,20 @@ pub struct FrogletWorld {
     rt: *mut c_void,
     /// The page's nodes (elements and texts) by the host's ids, as the effects left them. Boxed: the table holds a
     /// pointer by slot, not the node (a page of 57,000 nodes had a table of 131,072 slots of 112 bytes, half empty).
-    nodes: HashMap<i32, Box<Node>>,
+    nodes: IdMap<i32, Box<Node>>,
     /// The document's element (`<html>`); its body (`body()`) is where keys, text and resizes go when nothing has the focus.
     root: Option<i32>,
     /// The DOM's elements by their `id` attribute (the first one, as getElementById), each one's `id`, its handlers
     /// (`data-on-<type>` → action).
     by_html_id: HashMap<String, i32>,
-    html_id: HashMap<i32, String>,
-    handlers: HashMap<i32, Vec<(String, String)>>,
+    html_id: IdMap<i32, String>,
+    handlers: IdMap<i32, Vec<(String, String)>>,
     /// The id of the next node made (above the DOM's).
     next_node: i32,
+    /// The nodes known to the host by another node's id (`Alias::Took`): that id → the node.
+    took: IdMap<i32, i32>,
+    /// What the turn changed of the page's structure (`settle`).
+    batch: reconcile::Batch,
     /// The DOM's changes not yet taken (`JsWorld::take_records`, or as JSON `__lily_mutations`).
     records: Vec<Record>,
     /// How many of `records` were counted, and their size as JSON would have them (`records_bytes`).
@@ -1102,12 +1163,14 @@ impl FrogletWorld {
         FrogletWorld {
             lib,
             rt,
-            nodes: HashMap::new(),
+            nodes: IdMap::default(),
             root: None,
             by_html_id: HashMap::new(),
-            html_id: HashMap::new(),
-            handlers: HashMap::new(),
+            html_id: IdMap::default(),
+            handlers: IdMap::default(),
             next_node: 1 << 24,
+            took: IdMap::default(),
+            batch: reconcile::Batch::default(),
             records: Vec::new(),
             records_counted: std::cell::Cell::new((0, 0)),
             writing: std::time::Duration::ZERO,
@@ -1206,6 +1269,7 @@ impl FrogletWorld {
                     tag: tag.map(str::to_string),
                     text: n.get("x").or_else(|| n.get("r")).and_then(Json::str).map(str::to_string),
                     parent: up,
+                    alias: Alias::Own,
                     ..Node::default()
                 };
                 if let Some(Json::Object(attrs)) = n.get("a") {
@@ -1342,15 +1406,53 @@ impl FrogletWorld {
         }
     }
 
-    /// A node as the host's `insert` record has it (its subtree, as the world has it).
-    fn sent_node(&self, e: i32) -> SentNode {
-        let Some(node) = self.nodes.get(&e) else { return SentNode { id: e, kind: NodeKind::Text(String::new()) } };
+    /// A node as the host's `insert` record has it (its subtree, as the world has it), each node by the id the host is
+    /// to know it by from now on: its own, the one it took, or a new one when it gave its own away.
+    fn sent_node(&mut self, e: i32) -> SentNode {
+        let id = self.sent_id(e);
+        let Some(node) = self.nodes.get(&e) else { return SentNode { id, kind: NodeKind::Text(String::new()) } };
         let Some(tag) = &node.tag else {
-            return SentNode { id: e, kind: NodeKind::Text(node.text.clone().unwrap_or_default()) };
+            return SentNode { id, kind: NodeKind::Text(node.text.clone().unwrap_or_default()) };
         };
         let raw = (tag == "script" || tag == "style").then(|| node.text.clone().unwrap_or_default());
-        let children = if raw.is_some() { Vec::new() } else { node.children.iter().map(|&c| self.sent_node(c)).collect() };
-        SentNode { id: e, kind: NodeKind::Element { tag: tag.clone(), attrs: node.attrs.clone(), raw, children } }
+        let (tag, attrs) = (tag.clone(), node.attrs.clone());
+        let children = if raw.is_some() { Vec::new() } else { node.children.clone().into_iter().map(|c| self.sent_node(c)).collect() };
+        SentNode { id, kind: NodeKind::Element { tag, attrs, raw, children } }
+    }
+
+    /// The id the host is to know `e` by as it is sent: noted as sent, and a new one when it gave its own away.
+    fn sent_id(&mut self, e: i32) -> i32 {
+        let Some(node) = self.nodes.get_mut(&e) else { return e };
+        match node.alias {
+            Alias::Fresh | Alias::Own => {
+                node.alias = Alias::Own;
+                e
+            }
+            Alias::Took(h) => h,
+            Alias::Gave => {
+                let h = self.next_node;
+                self.next_node = self.next_node.saturating_add(1);
+                node.alias = Alias::Took(h);
+                self.took.insert(h, e);
+                h
+            }
+        }
+    }
+
+    /// The id the host knows `e` by (its own for a node it was never sent).
+    pub(crate) fn host_id(&self, e: i32) -> i32 {
+        match self.nodes.get(&e).map(|n| n.alias) {
+            Some(Alias::Took(h)) => h,
+            _ => e,
+        }
+    }
+
+    /// The node the host's id `h` names, if any.
+    pub(crate) fn world_id(&self, h: i32) -> Option<i32> {
+        if let Some(&e) = self.took.get(&h) {
+            return Some(e);
+        }
+        self.nodes.get(&h).filter(|n| matches!(n.alias, Alias::Fresh | Alias::Own)).map(|_| h)
     }
 
     /// The markup's node made in the world (fresh ids), put in `parent`, and as the host's `insert` record has it.
@@ -1359,12 +1461,12 @@ impl FrogletWorld {
         self.next_node = self.next_node.saturating_add(1);
         match f {
             Frag::Text(text) => {
-                self.nodes.insert(id, Box::new(Node { text: Some(text.clone()), ..Node::default() }));
+                self.nodes.insert(id, Box::new(Node { text: Some(text.clone()), alias: Alias::Own, ..Node::default() }));
                 self.attach(id, parent, before);
                 SentNode { id, kind: NodeKind::Text(text.clone()) }
             }
             Frag::Element { tag, attrs, children } => {
-                self.nodes.insert(id, Box::new(Node { tag: Some(tag.clone()), attrs: attrs.clone(), ..Node::default() }));
+                self.nodes.insert(id, Box::new(Node { tag: Some(tag.clone()), attrs: attrs.clone(), alias: Alias::Own, ..Node::default() }));
                 self.attach(id, parent, before);
                 self.index_one(id);
                 let children = children.iter().map(|c| self.make(c, id, None)).collect();
@@ -1499,6 +1601,7 @@ impl FrogletWorld {
     fn focused(&self) -> Option<i32> {
         crate::scripts::host_op("active", "")
             .and_then(|a| a.trim().parse::<i32>().ok())
+            .and_then(|h| self.world_id(h))
             .filter(|e| self.nodes.get(e).is_some_and(|n| n.tag.as_deref().is_some_and(|t| t != "html" && !t.starts_with('#'))))
             .or_else(|| self.body())
     }
@@ -1514,7 +1617,7 @@ impl FrogletWorld {
         let Some(m) = json::parse(arg) else { return Ok(String::new()) };
         self.prevented = false;
         let kind = m.get("type").and_then(Json::str).unwrap_or("");
-        let target = m.get("target").and_then(Json::int).map(|t| t as i32);
+        let target = m.get("target").and_then(Json::int).map(|t| t as i32).map(|t| self.world_id(t).unwrap_or(t));
         let init = m.get("init");
         let num = |k: &str| init.and_then(|i| i.get(k)).and_then(Json::num).unwrap_or(0.0);
         let flag = |k: &str| init.and_then(|i| i.get(k)).is_some_and(|v| matches!(v, Json::Bool(true)));
@@ -1747,7 +1850,7 @@ impl FrogletWorld {
                     for c in self.nodes.get_mut(&element).map(|n| std::mem::take(&mut n.children)).unwrap_or_default() {
                         self.forget(c);
                     }
-                    self.nodes.insert(node, Box::new(Node { text: Some(text.clone()), ..Node::default() }));
+                    self.nodes.insert(node, Box::new(Node { text: Some(text.clone()), alias: Alias::Own, ..Node::default() }));
                     self.attach(node, element, None);
                     self.record(Record::Text { i: element, x: text.clone(), t: Some(node) });
                 }
@@ -1879,10 +1982,10 @@ impl FrogletWorld {
         for op in std::mem::take(&mut self.later) {
             match op {
                 Later::Focus(e) => {
-                    crate::scripts::host_op("focus", &e.to_string());
+                    crate::scripts::host_op("focus", &self.host_id(e).to_string());
                 }
                 Later::Scroll(e, x, y) => {
-                    crate::scripts::host_op("scroll", &format!("[{e},{x},{y}]"));
+                    crate::scripts::host_op("scroll", &format!("[{},{x},{y}]", self.host_id(e)));
                 }
                 Later::Reveal(e) => self.reveal(e),
                 Later::PopState(state) => {
@@ -1897,7 +2000,7 @@ impl FrogletWorld {
     /// `e` scrolled into sight in the nearest box around it that scrolls (as `scrollIntoView({block: "nearest"})`).
     fn reveal(&mut self, e: i32) {
         let layout = |id: i32| -> Vec<f64> {
-            crate::scripts::host_op("layout", &id.to_string())
+            crate::scripts::host_op("layout", &self.host_id(id).to_string())
                 .and_then(|l| json::parse(&l))
                 .map(|l| l.array().iter().map(|v| v.num().unwrap_or(0.0)).collect())
                 .unwrap_or_default()
@@ -1923,12 +2026,31 @@ impl FrogletWorld {
             } else {
                 return;
             };
-            crate::scripts::host_op("scroll", &format!("[{box_id},{},{}]", b[21], to.max(0.0).round()));
+            crate::scripts::host_op("scroll", &format!("[{},{},{}]", self.host_id(box_id), b[21], to.max(0.0).round()));
             return;
         }
     }
 
+    /// A change for the host, its nodes named by the ids the host knows them by (`host_id`); an `insert` record's node
+    /// is sent so already (`sent_node`).
     fn record(&mut self, record: Record) {
+        let record = if self.took.is_empty() {
+            record
+        } else {
+            let h = |e: i32| self.host_id(e);
+            match record {
+                Record::Attr { i, n, v } => Record::Attr { i: h(i), n, v },
+                Record::Prop { i, n, v } => Record::Prop { i: h(i), n, v },
+                Record::Text { i, x, t } => Record::Text { i: h(i), x, t: t.map(h) },
+                Record::Data { i, x } => Record::Data { i: h(i), x },
+                Record::Raw { i, x } => Record::Raw { i: h(i), x },
+                Record::Insert { p, b, n } => Record::Insert { p: h(p), b: b.map(h), n },
+                Record::Remove { p, i } => Record::Remove { p: h(p), i: h(i) },
+                Record::Img { i } => Record::Img { i: h(i) },
+                Record::Sel { i, s, e } => Record::Sel { i: h(i), s, e },
+                other => other,
+            }
+        };
         self.records.push(record);
     }
 
@@ -1939,12 +2061,13 @@ impl FrogletWorld {
         let (from, bytes) = if counted <= self.records.len() { (counted, bytes) } else { (0, 0) };
         let bytes = bytes + self.records[from..].iter().map(Record::size).sum::<usize>();
         self.records_counted.set((self.records.len(), bytes));
-        bytes
+        bytes + self.batch.deferred_bytes
     }
 
     /// The records not yet taken, as JSON without the array's brackets (the tests compare them so).
     #[cfg(test)]
-    fn records_text(&self) -> String {
+    fn records_text(&mut self) -> String {
+        self.settle();
         let list = crate::record::to_json_list(&self.records);
         list[1..list.len() - 1].to_string()
     }
@@ -1983,7 +2106,7 @@ impl FrogletWorld {
                 .copied()
                 .filter(|e| self.nodes.get(e).is_some_and(|n| n.tag.as_deref() == Some("iframe")));
             let taken = element.and_then(|e| {
-                crate::scripts::host_op("frame.post", &format!("{e}\n/\n{}", frame_message("message", &channel, &payload)))
+                crate::scripts::host_op("frame.post", &format!("{}\n/\n{}", self.host_id(e), frame_message("message", &channel, &payload)))
             });
             if taken.as_deref() != Some("1") {
                 self.console("error", &format!("froglet: no iframe '{id}' of this page's origin took the message on {channel}"));
@@ -2216,6 +2339,7 @@ impl JsWorld for FrogletWorld {
             "__lily_viewport" => self.resized(arg).map(|_| String::new()),
             "__lily_event" => self.event(arg),
             "__lily_mutations" => {
+                self.settle();
                 let records = std::mem::take(&mut self.records);
                 Ok(crate::record::to_json_list(&records))
             }
@@ -2234,6 +2358,7 @@ impl JsWorld for FrogletWorld {
     /// The records as they are made: no JSON written for the host to read back (a page building 60,000 rows again
     /// wrote 3.6 MB of it at each hover).
     fn take_records(&mut self) -> Option<Vec<Record>> {
+        self.settle();
         let writing = std::mem::take(&mut self.writing);
         if self.records.len() > 1000 && std::env::var_os("LF_TRACE_LIVE").is_some() {
             eprintln!("trace: live: {} records, the inserted subtrees made in {:.2} ms", self.records.len(), writing.as_secs_f64() * 1000.0);

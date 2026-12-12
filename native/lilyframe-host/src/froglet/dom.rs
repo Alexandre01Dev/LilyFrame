@@ -26,10 +26,10 @@
 //! closure a script ever gave stayed alive until the runtime ended, and the table's 65,536 slots ran out (scalpel v3's
 //! moves, eight timers each, after some 8,000).
 
-use super::{FrogletWorld, Later, MAX_MARKUP_DEPTH, MIN_INTERVAL_MS, Node, Timer, short};
+use super::{FrogletWorld, IdMap, IdSet, Later, MAX_MARKUP_DEPTH, MIN_INTERVAL_MS, Node, Timer, short};
 use crate::json::{self, Json};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::time::Instant;
 
@@ -192,23 +192,23 @@ impl Ev {
 #[derive(Default)]
 pub struct DomState {
     /// Listeners by target handle: (type, the logic's listener index).
-    listeners: HashMap<i64, Vec<(String, i64)>>,
+    listeners: IdMap<i64, Vec<(String, i64)>>,
     registrations: usize,
     /// onMessage's listeners.
     messages: Vec<i64>,
     /// The timers the logic set: id → its callback's listener index.
-    timer_listeners: HashMap<i64, i64>,
+    timer_listeners: IdMap<i64, i64>,
     next_timer: i64,
-    events: HashMap<i64, Ev>,
+    events: IdMap<i64, Ev>,
     event_order: VecDeque<i64>,
     next_event: i64,
     /// Each template's content (a fragment of copies of its children), made when first asked.
-    templates: HashMap<i32, i32>,
+    templates: IdMap<i32, i32>,
     /// What the user typed or the logic set in a control (`value`), and a checkbox's checkedness.
-    values: HashMap<i32, String>,
-    checked: HashMap<i32, bool>,
+    pub(super) values: IdMap<i32, String>,
+    pub(super) checked: IdMap<i32, bool>,
     /// Nodes out of the page, by the turn they left it or were made.
-    detached: HashMap<i32, u64>,
+    detached: IdMap<i32, u64>,
     turn: u64,
     /// The nodes the last collection found in the page (or in a template's content): the next one runs once
     /// `DETACHED_KEEP` more are held, so the nodes out of the page stay near the bound, not the bound past what the last
@@ -223,7 +223,7 @@ pub struct DomState {
     /// (detaching the page, forgetting listeners) clears it.
     failed: String,
     /// How many places above name each listener index (one function may be added to several targets and timers).
-    named: HashMap<i64, u32>,
+    named: IdMap<i64, u32>,
     /// The indices nothing names any more, let go (`<prefix>_dom_forget`) once no call into the library is open:
     /// otherwise the library keeps every function a page ever gave the host (every setTimeout's closure) until its
     /// runtime ends, and refuses the 65,537th.
@@ -461,6 +461,17 @@ pub(super) unsafe extern "C" fn dom_host(context: *mut c_void, call: *const DomC
 
 /// Whether `name` is an attribute name a page script may set, and `value` a value it may give it (the web build's
 /// `attr`): Err with why not.
+/// `s` in lower case, borrowed when it is already: the checks below run for each attribute and each element moved, the
+/// names nearly always lower case.
+fn lower(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) { std::borrow::Cow::Owned(s.to_ascii_lowercase()) } else { std::borrow::Cow::Borrowed(s) }
+}
+
+/// Whether `tag` is one of `list`, in any case.
+fn tag_in(list: &[&str], tag: &str) -> bool {
+    list.iter().any(|t| t.eq_ignore_ascii_case(tag))
+}
+
 pub fn check_attribute(name: &str, value: &str) -> Result<(), String> {
     let valid = !name.is_empty()
         && name.len() <= 256
@@ -469,7 +480,7 @@ pub fn check_attribute(name: &str, value: &str) -> Result<(), String> {
     if !valid {
         return Err(format!("'{}' is not an attribute name.", short(name)));
     }
-    let lower = name.to_ascii_lowercase();
+    let lower = lower(name);
     if lower.starts_with("on") || lower == "srcdoc" {
         return Err(format!("The attribute {name} is refused (event handler attributes and srcdoc)."));
     }
@@ -494,7 +505,7 @@ pub fn check_attribute(name: &str, value: &str) -> Result<(), String> {
 
 /// A style's text a page script may give (the web build's `css`): no script URL, no CSS expression or binding.
 pub fn check_css(value: &str) -> Result<(), String> {
-    let lower = value.to_ascii_lowercase();
+    let lower = lower(value);
     let followed = |word: &str, by: char| {
         lower.match_indices(word).any(|(at, _)| lower[at + word.len()..].trim_start().starts_with(by))
     };
@@ -643,11 +654,11 @@ impl FrogletWorld {
     }
 
     /// The top of the page's tree.
-    fn page_top(&self) -> Option<i32> {
+    pub(super) fn page_top(&self) -> Option<i32> {
         self.doc_node().or(self.root)
     }
 
-    fn top_of(&self, e: i32) -> i32 {
+    pub(super) fn top_of(&self, e: i32) -> i32 {
         let mut at = e;
         let mut steps = 0;
         while let Some(p) = self.nodes.get(&at).and_then(|n| n.parent) {
@@ -660,7 +671,7 @@ impl FrogletWorld {
         at
     }
 
-    fn in_page(&self, e: i32) -> bool {
+    pub(super) fn in_page(&self, e: i32) -> bool {
         self.nodes.contains_key(&e) && Some(self.top_of(e)) == self.page_top()
     }
 
@@ -811,8 +822,15 @@ impl FrogletWorld {
             return refuse("The document's own elements stay where they are.");
         }
         self.spend(1 + text.len() as u64 / 64)?;
+        let in_page = self.touch(e);
+        if in_page {
+            self.note_children(e);
+        }
         let old = self.nodes.get_mut(&e).map(|n| std::mem::take(&mut n.children)).unwrap_or_default();
         for c in old {
+            if in_page {
+                self.note_removed(c);
+            }
             if let Some(n) = self.nodes.get_mut(&c) {
                 n.parent = None;
             }
@@ -825,7 +843,10 @@ impl FrogletWorld {
             self.attach(t, e, None);
             Some(t)
         };
-        if self.in_page(e) {
+        if in_page {
+            if let Some(n) = t.and_then(|t| self.nodes.get_mut(&t)) {
+                n.alias = super::Alias::Own;
+            }
             self.record(crate::record::Record::Text { i: e, x: text.to_string(), t });
         }
         Ok(())
@@ -833,6 +854,7 @@ impl FrogletWorld {
 
     /// An attribute set (Some) or removed (None), unchecked: the callers check.
     fn write_attr(&mut self, e: i32, name: &str, value: Option<&str>) {
+        let in_page = self.touch(e);
         if let Some(node) = self.nodes.get_mut(&e) {
             match (value, node.attrs.iter().position(|(k, _)| k == name)) {
                 (Some(v), Some(i)) => node.attrs[i].1 = v.to_string(),
@@ -848,7 +870,7 @@ impl FrogletWorld {
         {
             self.note_id(e, v);
         }
-        if self.in_page(e) {
+        if in_page {
             self.record(crate::record::Record::Attr { i: e, n: name.to_string(), v: value.map(str::to_string) });
         }
     }
@@ -857,7 +879,7 @@ impl FrogletWorld {
         if !self.is_element(e) {
             return refuse("Only an element has attributes.");
         }
-        let name = name.to_ascii_lowercase();
+        let name = lower(name);
         if let Some(v) = value {
             check_attribute(&name, v).map_err(|m| (1, m))?;
         }
@@ -868,13 +890,13 @@ impl FrogletWorld {
 
     /// `node` (or a fragment's children) put in `parent` before its child `before` (at its end without one).
     fn insert(&mut self, parent: i32, node: i32, before: Option<i32>) -> Result<(), Fail> {
-        let Some(ptag) = self.tag_of(parent).map(str::to_ascii_lowercase) else { return refuse("A text node takes no children.") };
-        if DOM_REFUSED_PARENTS.contains(&ptag.as_str()) {
-            return refuse(format!("A {ptag} element cannot take children."));
+        let Some(ptag) = self.tag_of(parent) else { return refuse("A text node takes no children.") };
+        if tag_in(DOM_REFUSED_PARENTS, ptag) {
+            return refuse(format!("A {} element cannot take children.", ptag.to_ascii_lowercase()));
         }
         // (The document's own node: reached as the root's parent by before, after and replaceWith on the root. A
         // browser refuses a second child of the document, HierarchyRequestError.)
-        if Some(parent) == self.doc_node() || ptag == "#document" {
+        if Some(parent) == self.doc_node() || ptag.eq_ignore_ascii_case("#document") {
             return refuse("The document takes no other child than its root.");
         }
         if node == parent || self.ancestors(parent).contains(&node) {
@@ -898,11 +920,11 @@ impl FrogletWorld {
             vec![node]
         };
         let above = self.depth_above(parent) + 1;
-        let into_page = self.in_page(parent);
+        let into_page = self.touch(parent);
         for &m in &moving {
             for n in std::iter::once(m).chain(self.under(m)?) {
                 if let Some(tag) = self.tag_of(n)
-                    && DOM_REFUSED_ELEMENTS.contains(&tag.to_ascii_lowercase().as_str())
+                    && tag_in(DOM_REFUSED_ELEMENTS, tag)
                 {
                     return refuse(format!("A {} element cannot be put in the page.", short(tag)));
                 }
@@ -913,22 +935,37 @@ impl FrogletWorld {
             }
         }
         for m in moving {
-            let was_in_page = self.in_page(m);
             let old_parent = self.nodes.get(&m).and_then(|n| n.parent);
+            // (What it leaves changes: the subtree put in the page this turn that held it written as it was, or the one
+            // taken out that held it no longer matched.)
+            let was_in_page = match old_parent {
+                Some(p) => self.touch(p) && self.in_page(m),
+                None => self.in_page(m),
+            };
+            self.note_placed(m);
             if was_in_page
                 && !into_page
                 && let Some(p) = old_parent
             {
+                self.note_children(p);
                 self.record(crate::record::Record::Remove { p, i: m });
             }
             self.detach(m);
             self.dom().detached.remove(&m);
             self.attach(m, parent, before);
             if into_page {
-                let at = std::time::Instant::now();
-                let n = self.sent_node(m);
-                self.writing += at.elapsed();
-                self.record(crate::record::Record::Insert { p: parent, b: before, n });
+                self.note_children(parent);
+                if was_in_page {
+                    if let Some(p) = old_parent {
+                        self.note_children(p);
+                    }
+                    let at = std::time::Instant::now();
+                    let n = self.sent_node(m);
+                    self.writing += at.elapsed();
+                    self.record(crate::record::Record::Insert { p: parent, b: before, n });
+                } else {
+                    self.record_insert(parent, before, m);
+                }
             }
         }
         Ok(())
@@ -947,7 +984,9 @@ impl FrogletWorld {
         if self.is_frame_part(e) {
             return refuse("The document's own elements stay where they are.");
         }
-        if self.in_page(e) {
+        if self.touch(e) {
+            self.note_children(p);
+            self.note_removed(e);
             self.record(crate::record::Record::Remove { p, i: e });
         }
         self.detach(e);
@@ -1066,7 +1105,7 @@ impl FrogletWorld {
         if !self.records.is_empty() {
             crate::scripts::reflow_records(&mut self.records);
         }
-        crate::scripts::host_op("layout", &e.to_string())
+        crate::scripts::host_op("layout", &self.host_id(e).to_string())
             .and_then(|l| json::parse(&l))
             .map(|l| l.array().iter().map(|v| v.num().unwrap_or(0.0)).collect())
             .unwrap_or_default()
@@ -1089,6 +1128,8 @@ impl FrogletWorld {
                 match head {
                     Some(head) => {
                         let t = self.new_node(Node { tag: Some("title".into()), ..Node::default() })?;
+                        self.touch(head);
+                        self.note_children(head);
                         self.attach(t, head, None);
                         let n = self.sent_node(t);
                         self.record(crate::record::Record::Insert { p: head, b: None, n });
@@ -1229,6 +1270,7 @@ impl FrogletWorld {
             18 => Answer::Node(
                 crate::scripts::host_op("active", "")
                     .and_then(|a| a.trim().parse::<i32>().ok())
+                    .and_then(|h| self.world_id(h))
                     .filter(|&e| self.is_element(e) && self.in_page(e) && self.tag_of(e) != Some("body"))
                     .map(handle),
             ),
@@ -1279,10 +1321,11 @@ impl FrogletWorld {
                             return refuse(format!("The text of a {ptag} element cannot be set."));
                         }
                     }
+                    let in_page = self.touch(e);
                     if let Some(n) = self.nodes.get_mut(&e) {
                         n.text = Some(t1.clone());
                     }
-                    if self.in_page(e) {
+                    if in_page {
                         self.record(crate::record::Record::Data { i: e, x: t1.clone() });
                     }
                 } else {
@@ -1349,15 +1392,22 @@ impl FrogletWorld {
                 if self.holds_frame_part(e) {
                     return refuse("The document's own elements stay where they are.");
                 }
+                let in_page = self.touch(e);
+                if in_page {
+                    self.note_children(e);
+                }
                 let children = self.nodes.get_mut(&e).map(|n| std::mem::take(&mut n.children)).unwrap_or_default();
                 self.spend(children.len() as u64)?;
                 for child in children {
                     if let Some(n) = self.nodes.get_mut(&child) {
                         n.parent = None;
                     }
+                    if in_page {
+                        self.note_removed(child);
+                    }
                     self.let_go(child);
                 }
-                if self.in_page(e) {
+                if in_page {
                     self.record(crate::record::Record::Text { i: e, x: String::new(), t: None });
                 }
                 Answer::Nothing
@@ -1446,7 +1496,7 @@ impl FrogletWorld {
                 let control = matches!(self.tag_of(e), Some("input" | "textarea" | "select" | "option" | "button" | "output" | "data"));
                 if control {
                     self.dom().values.insert(e, t1.clone());
-                    if self.in_page(e) {
+                    if self.touch(e) {
                         self.record(crate::record::Record::Prop { i: e, n: "value".into(), v: crate::record::PropValue::Text(t1.clone()) });
                     } else if self.tag_of(e) == Some("input") {
                         // Not in the page yet (a component's field given its value before it is appended): the page
@@ -1467,7 +1517,7 @@ impl FrogletWorld {
                 let e = self.element_handle(c.node)?;
                 let on = c.number == 1;
                 self.dom().checked.insert(e, on);
-                if self.in_page(e) {
+                if self.touch(e) {
                     self.record(crate::record::Record::Prop { i: e, n: "checked".into(), v: crate::record::PropValue::On(on) });
                 }
                 Answer::Nothing
@@ -1494,7 +1544,7 @@ impl FrogletWorld {
             }
             82 => {
                 let e = self.element_handle(c.node)?;
-                let active = crate::scripts::host_op("active", "").and_then(|a| a.trim().parse::<i32>().ok());
+                let active = crate::scripts::host_op("active", "").and_then(|a| a.trim().parse::<i32>().ok()).and_then(|h| self.world_id(h));
                 if active == Some(e)
                     && let Some(body) = self.body()
                 {
@@ -2106,7 +2156,7 @@ impl FrogletWorld {
             let target = match moved.array().first() {
                 Some(Json::Null) => None,
                 Some(t) => match t.int() {
-                    Some(t) if self.nodes.contains_key(&(t as i32)) => Some(t as i32),
+                    Some(t) if self.world_id(t as i32).is_some() => self.world_id(t as i32),
                     _ => continue,
                 },
                 None => continue,
@@ -2120,7 +2170,7 @@ impl FrogletWorld {
         let Some(m) = json::parse(arg) else { return Ok(String::new()) };
         self.prevented = false;
         let kind = m.get("type").and_then(Json::str).unwrap_or("").to_string();
-        let target = m.get("target").and_then(Json::int).map(|t| t as i32).filter(|t| self.nodes.contains_key(t));
+        let target = m.get("target").and_then(Json::int).and_then(|t| self.world_id(t as i32));
         let init = m.get("init");
         let class = m.get("class").and_then(Json::str).unwrap_or("");
         let base = Ev::from_init("", init);
@@ -2244,12 +2294,14 @@ impl FrogletWorld {
 
     /// Nodes out of the page past `DETACHED_KEEP`: the ones out the longest let go, down to half of it.
     pub(super) fn collect(&mut self) {
+        // (The turn's subtrees matched first: the ones it took out of the page are among the nodes let go.)
+        self.settle();
         let Some(dom) = self.dom.as_mut() else { return };
         dom.turn += 1;
         if self.nodes.len() < dom.live_at + DETACHED_KEEP {
             return;
         }
-        let mut live: HashSet<i32> = HashSet::new();
+        let mut live: IdSet<i32> = IdSet::default();
         let mut stack: Vec<i32> = self.page_top().into_iter().collect();
         stack.extend(self.dom.as_ref().expect("a page script's world").templates.iter().filter(|(t, _)| self.nodes.contains_key(t)).map(|(_, &f)| f));
         while let Some(n) = stack.pop() {
@@ -2268,13 +2320,20 @@ impl FrogletWorld {
             .collect();
         roots.sort_unstable();
         let mut out = self.nodes.len() - live.len();
+        let mut dead = Vec::new();
         for (_, r) in roots {
             if out <= DETACHED_KEEP / 2 {
                 break;
             }
             for n in self.subtree(r) {
-                if self.nodes.remove(&n).is_some() {
+                if let Some(node) = self.nodes.remove(&n) {
                     out -= 1;
+                    if let super::Alias::Took(h) = node.alias
+                        && self.took.get(&h) == Some(&n)
+                    {
+                        self.took.remove(&h);
+                    }
+                    dead.push(node);
                 }
                 let dom = self.dom();
                 dom.values.remove(&n);
@@ -2290,11 +2349,21 @@ impl FrogletWorld {
             }
         }
         self.dom().live_at = live.len();
-        // (The tables given back down to what they hold and the next collection's worth: they grew to the bound.)
+        // (The nodes let go freed on a thread of their own: a page that builds its 57,000 nodes again at each hover had
+        // the main thread free them, a quarter of a million blocks, before the hover could be drawn.)
+        if dead.len() >= DETACHED_KEEP {
+            let _ = std::thread::Builder::new().name("froglet-collect".into()).spawn(move || drop(dead));
+        }
+        // (The tables given back once they are far larger than what they hold and the next collection's worth: they grew
+        // to the bound. Not each time: a page that builds itself again at each turn grows them back at once.)
         let room = self.nodes.len() + DETACHED_KEEP;
-        self.nodes.shrink_to(room);
+        if self.nodes.capacity() > 4 * room {
+            self.nodes.shrink_to(2 * room);
+        }
         let dom = self.dom();
-        dom.detached.shrink_to(DETACHED_KEEP);
+        if dom.detached.capacity() > 4 * (dom.detached.len() + DETACHED_KEEP) {
+            dom.detached.shrink_to(2 * (dom.detached.len() + DETACHED_KEEP));
+        }
         dom.values.shrink_to(dom.values.len());
         self.forget_unnamed();
     }
@@ -3039,6 +3108,7 @@ fn drawn_rect_value(layout: &[f64], op: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn attributes_are_checked_as_the_web_build_checks_them() {
@@ -4040,10 +4110,11 @@ mod tests {
         a
     }
 
-    /// The page's tree under `e` as (id, tag, attributes, text) lines, in the world and in the model.
+    /// The page's tree under `e` as (id, tag, attributes, text) lines, in the world (by the ids the host knows its
+    /// nodes by) and in the model.
     fn world_tree(w: &FrogletWorld, e: i32, out: &mut Vec<String>) {
         let n = &w.nodes[&e];
-        out.push(format!("{e} {:?} {:?} {:?}", n.tag, sorted(&n.attrs), n.text));
+        out.push(format!("{} {:?} {:?} {:?}", w.host_id(e), n.tag, sorted(&n.attrs), n.text));
         for &c in &n.children {
             assert_eq!(w.nodes[&c].parent, Some(e), "{c}'s parent is not {e}");
             world_tree(w, c, out);
@@ -4210,11 +4281,14 @@ mod tests {
                         assert!(original.contains(&id), "page {page} step {step}: a <{tag}> of the logic's in the page");
                     }
                 }
-                // The page from its records alone.
-                let records = { let r = w.records_text(); w.records.clear(); r };
-                let parsed = json::parse(&format!("[{records}]")).expect("the records are JSON");
-                for r in parsed.array() {
-                    model.apply(r);
+                // The page from its records alone, taken after a few calls (a turn of several calls: the subtrees it
+                // builds again matched to the ones they replace, `settle`).
+                if rng.below(3) == 0 || step % 10 == 9 || step == 249 {
+                    let records = { let r = w.records_text(); w.records.clear(); r };
+                    let parsed = json::parse(&format!("[{records}]")).expect("the records are JSON");
+                    for r in parsed.array() {
+                        model.apply(r);
+                    }
                 }
                 if step % 10 == 9 || step == 249 {
                     let (mut a, mut b) = (Vec::new(), Vec::new());
@@ -4228,6 +4302,177 @@ mod tests {
             }
         }
         eprintln!("{calls} calls on 150 pages, {refusals} refused, the page and its records in step after each");
+    }
+
+    /// A list of `rows` items made out of the page (worst's rows: an element, a class, a text), item `hover` marked.
+    fn rows_list(w: &mut FrogletWorld, rows: usize, hover: usize, text: &str) -> (i64, Vec<i64>) {
+        let ul = ask(w, 13, 0, 0, 0, Some(b"ul"), None).1;
+        let mut items = Vec::new();
+        for i in 0..rows {
+            let li = ask(w, 13, 0, 0, 0, Some(b"li"), None).1;
+            let class = if i == hover { "row hov" } else { "row" };
+            assert_eq!(ask(w, 48, li, 0, 0, Some(b"class"), Some(class.as_bytes())).0, 0);
+            assert_eq!(ask(w, 41, li, 0, 0, Some(format!("{text} {i}").as_bytes()), None).0, 0);
+            assert_eq!(ask(w, 52, ul, li, 0, None, None).0, 0);
+            items.push(li);
+        }
+        (ul, items)
+    }
+
+    /// The end of a turn: its records applied to the model, which must then be the world's page; their kinds.
+    fn end_turn(w: &mut FrogletWorld, model: &mut Model) -> Vec<String> {
+        let records = {
+            let r = w.records_text();
+            w.records.clear();
+            r
+        };
+        let parsed = json::parse(&format!("[{records}]")).expect("the records are JSON");
+        for r in parsed.array() {
+            model.apply(r);
+        }
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        world_tree(w, 0, &mut a);
+        model_tree(model, 0, &mut b);
+        assert_eq!(a, b, "the page rebuilt from the records differs from the world's");
+        for (&h, &e) in &w.took {
+            assert_eq!(w.host_id(e), h, "{e} is not known by {h}");
+        }
+        parsed.array().iter().map(|r| r.get("o").and_then(Json::str).unwrap().to_string()).collect()
+    }
+
+    /// A turn that empties a box and fills it again with a list built the same way (worst's hover) sends only what
+    /// differs, whether the list went out whole (64 nodes and more) or as it was built: the new items take the ids the
+    /// host knows the old ones by, and the page rebuilt from the records stays the world's.
+    #[test]
+    fn a_list_built_again_the_same_way_sends_only_what_differs() {
+        for rows in [40, 10] {
+            let mut w = world(PAGE);
+            let mut model = Model::default();
+            model.materialize(json::parse(PAGE).unwrap().get("document").unwrap());
+            let section = ask(&mut w, 13, 0, 0, 0, Some(b"section"), None).1;
+            assert_eq!(ask(&mut w, 52, handle(6), section, 0, None, None).0, 0);
+            let (ul, mut items) = rows_list(&mut w, rows, 0, "row");
+            assert_eq!(ask(&mut w, 52, section, ul, 0, None, None).0, 0);
+            assert!(end_turn(&mut w, &mut model).iter().any(|k| k == "insert"));
+            let mut hovered = 0;
+            for hover in [3, 4, 4] {
+                let old = items.clone();
+                assert_eq!(ask(&mut w, 55, section, 0, 0, None, None).0, 0);
+                let (ul, new) = rows_list(&mut w, rows, hover, "row");
+                assert_eq!(ask(&mut w, 52, section, ul, 0, None, None).0, 0);
+                let kinds = end_turn(&mut w, &mut model);
+                let moved = if hover == hovered { 0 } else { 2 };
+                assert_eq!(kinds, vec!["attr".to_string(); moved], "{rows} rows, hover {hovered} -> {hover}");
+                for (o, n) in old.iter().zip(&new) {
+                    let (o, n) = (node_of(*o).unwrap(), node_of(*n).unwrap());
+                    assert_eq!(w.world_id(w.host_id(n)), Some(n), "the host's id of a new item names it");
+                    assert_ne!(w.world_id(w.host_id(n)), Some(o));
+                }
+                hovered = hover;
+                items = new;
+            }
+            // One text differs: one data record.
+            assert_eq!(ask(&mut w, 55, section, 0, 0, None, None).0, 0);
+            let (ul, new) = rows_list(&mut w, rows, hovered, "row");
+            assert_eq!(ask(&mut w, 41, new[2], 0, 0, Some(b"other"), None).0, 0);
+            assert_eq!(ask(&mut w, 52, section, ul, 0, None, None).0, 0);
+            assert_eq!(end_turn(&mut w, &mut model), vec!["data".to_string()]);
+            items = new;
+            // A list of another length, an old item changed once out of the page, the list changed once in it: sent
+            // whole, and the page still the world's; then the same list again, matched.
+            let cases = [(true, false, false), (true, true, false), (true, false, true), (false, false, false)];
+            for (whole, old_changed, new_changed) in cases {
+                let len = rows + 1;
+                assert_eq!(ask(&mut w, 55, section, 0, 0, None, None).0, 0);
+                if old_changed {
+                    assert_eq!(ask(&mut w, 48, items[1], 0, 0, Some(b"class"), Some(b"gone")).0, 0);
+                }
+                let (ul, new) = rows_list(&mut w, len, hovered, "row");
+                assert_eq!(ask(&mut w, 52, section, ul, 0, None, None).0, 0);
+                if new_changed {
+                    assert_eq!(ask(&mut w, 48, new[1], 0, 0, Some(b"title"), Some(b"t")).0, 0);
+                }
+                let kinds = end_turn(&mut w, &mut model);
+                assert_eq!(kinds.iter().any(|k| k == "insert"), whole, "{rows} rows, {len}: {kinds:?}");
+                items = new;
+            }
+            // An old item put back in the page is a node of its own again, by another id than its successor's.
+            let back = ask(&mut w, 13, 0, 0, 0, Some(b"li"), None).1;
+            assert_eq!(ask(&mut w, 52, section, back, 0, None, None).0, 0);
+            end_turn(&mut w, &mut model);
+            w.collect();
+            end_turn(&mut w, &mut model);
+        }
+    }
+
+    /// Random pages whose elements are emptied and filled again with copies of what they held (some copies changed
+    /// before or after they are put back, some old children changed once out): after each turn the page rebuilt from
+    /// the records is the world's, and many of the turns were matched (`settle`).
+    #[test]
+    fn children_replaced_by_their_copies_keep_the_page_and_its_records_in_step() {
+        fn under(w: &FrogletWorld, e: i32, out: &mut Vec<i32>) {
+            out.push(e);
+            for &c in &w.nodes[&e].children {
+                under(w, c, out);
+            }
+        }
+        fn change(w: &mut FrogletWorld, rng: &mut Rng, top: i64) {
+            let mut nodes = Vec::new();
+            under(w, node_of(top).unwrap(), &mut nodes);
+            let n = *rng.pick(&nodes);
+            if w.is_element(n) {
+                let value = *rng.pick(&["x", "y z", ""]);
+                ask(w, 48, handle(n), 0, 0, Some(b"class"), Some(value.as_bytes()));
+            } else {
+                ask(w, 41, handle(n), 0, 0, Some(rng.pick(&["a", "b", ""]).as_bytes()), None);
+            }
+        }
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let (mut turns, mut matched) = (0, 0);
+        for _ in 0..200 {
+            let load = random_page(&mut rng);
+            let mut w = world(&load);
+            let mut model = Model::default();
+            model.materialize(json::parse(&load).unwrap().get("document").unwrap());
+            for turn in 0..20 {
+                let mut elements: Vec<i32> = w.nodes.keys().copied().filter(|&e| w.in_page(e) && w.is_element(e)).collect();
+                elements.sort_unstable();
+                let p = *rng.pick(&elements);
+                let kids: Vec<i64> = w.nodes[&p].children.iter().map(|&c| handle(c)).collect();
+                let copies: Vec<Reply> = kids.iter().map(|&k| ask(&mut w, 71, k, 0, 1, None, None)).collect();
+                if kids.is_empty() || copies.iter().any(|c| c.0 != 0) || ask(&mut w, 55, handle(p), 0, 0, None, None).0 != 0 {
+                    end_turn(&mut w, &mut model);
+                    continue;
+                }
+                let copies: Vec<i64> = copies.iter().map(|c| c.1).collect();
+                for _ in 0..rng.below(3) {
+                    let c = *rng.pick(&copies);
+                    change(&mut w, &mut rng, c);
+                }
+                if rng.below(5) == 0 {
+                    let k = *rng.pick(&kids);
+                    change(&mut w, &mut rng, k);
+                }
+                for &c in &copies {
+                    // (Refused for a few: a <title> or a <script> of the logic's.)
+                    ask(&mut w, 52, handle(p), c, 0, None, None);
+                }
+                if rng.below(5) == 0 {
+                    let c = *rng.pick(&copies);
+                    change(&mut w, &mut rng, c);
+                }
+                let kinds = end_turn(&mut w, &mut model);
+                turns += 1;
+                if !kinds.iter().any(|k| k == "insert" || k == "remove" || k == "text") {
+                    matched += 1;
+                }
+                if turn % 7 == 6 {
+                    w.collect();
+                }
+            }
+        }
+        eprintln!("{turns} turns, {matched} matched");
+        assert!(matched * 4 > turns, "{matched} of {turns} turns matched");
     }
 
     /// clientWidth/Height and offsetLeft/Top/Width/Height (ops 89 to 94): an element's box from the layout, 0 where
