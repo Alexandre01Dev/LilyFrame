@@ -296,6 +296,9 @@ pub struct Computed {
     pub outline_style: Atom,
     pub outline_width: f64,
     pub outline_offset: f64,
+    /// object-fit and object-position (CSS Images 3 §5.5, §5.6): a replaced element's picture in its content box.
+    pub object_fit: Atom,
+    pub object_position: Atom,
     pub outline_color: Option<u32>,
     pub box_shadows: Option<Vec<Shadow>>,
     /// text-shadow (inherited): its shadows, a None colour its text's (currentcolor); None for none.
@@ -526,6 +529,8 @@ impl Computed {
             outline_style: "none".into(),
             outline_width: 3.0,
             outline_offset: 0.0,
+            object_fit: "fill".into(),
+            object_position: "50% 50%".into(),
             outline_color: None,
             box_shadows: None,
             text_shadows: None,

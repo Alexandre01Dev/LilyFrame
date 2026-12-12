@@ -272,6 +272,7 @@
           } else alreadyStarted.add(node);
         }
         if (!moved && N.kind(node) === 1 && isHtml(node, 'img')) updateImageData(node);
+        if (!moved && N.kind(node) === 1) loadStyleImages(node);
         if (!moved && N.kind(node) === 1 && isHtml(node, 'style')) {
           streamOpenStyles.add(node);
           s.styles.add(node);

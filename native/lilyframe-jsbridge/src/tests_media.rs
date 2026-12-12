@@ -1727,6 +1727,38 @@ fn a_page_from_the_webs_picture_of_another_origin_is_asked_of_its_network_first(
     assert!(!later.is_empty() && later.iter().all(|a| a.contains("\"url\":\"https://pictures.test/a.png\"") && a.contains("\"destination\":\"image\"")), "{later:?}");
 }
 
+/// A picture of the web that an element's style attribute names (React's `style={{ backgroundImage }}`: Lunar Client's
+/// news cards) is asked of the page's network and given to the host to draw, as an img's is; set by a script, or written
+/// in an element the parser or innerHTML made. (Before, only an img fetched one: the cards stayed grey.)
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_picture_of_the_web_a_style_attribute_names_is_fetched() {
+    let png = crate::image::png::encode(&[0u8, 0, 255, 255].repeat(6), 3, 2);
+    let mut w = World::granted("capability net https://elsewhere.test");
+    for name in ["set", "parsed", "inner"] {
+        w.host.web_pictures.insert(format!("https://pictures.test/{name}.png"), png.clone());
+    }
+    w.call("__lily_load", r##"{"href":"https://app.test/index.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[{"i":4,"t":"div","a":{"style":"background-image: url(https://pictures.test/parsed.png)"},"c":[]}]}]}]}}"##);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const d = document.createElement('div'); document.body.appendChild(d);
+         d.style.backgroundImage = 'url(\"https://pictures.test/set.png\")';
+         document.body.insertAdjacentHTML('beforeend', `<p style='background: url(https://pictures.test/inner.png) center / cover'>x</p>`);
+         for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 10));
+         return 'ok';",
+    );
+    assert_eq!(r, "\"ok\"");
+    for name in ["set", "parsed", "inner"] {
+        let url = format!("https://pictures.test/{name}.png");
+        let kept = w.host.kept_images.get(&url).and_then(|b| crate::image::unbase64(b.as_bytes()));
+        assert_eq!(kept.as_deref(), Some(&png[..]), "{url}: {:?}", w.host.kept_images.keys());
+    }
+    // Each asked once, however many elements name it.
+    let later = w.host.asked.iter().filter(|(op, a)| op == "fetch.later" && a.contains("set.png")).count();
+    assert_eq!(later, 1);
+}
+
 /// createPattern tiles an image's pixels from the user space's origin as its repetition says (null and "" repeat); an
 /// unknown repetition is a SyntaxError, a missing one a TypeError, as Blink's. (Before: a pattern filled nothing.)
 #[cfg(any(target_os = "macos", windows))]
