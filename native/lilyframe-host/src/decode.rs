@@ -113,6 +113,380 @@ pub fn decode_here(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     platform::decode_here(bytes, format(bytes)?)
 }
 
+// ---- Animated GIF and WebP: every frame composed onto the image's canvas, as Chromium plays them (Blink's
+// BitmapImage over its ImageDecoder: each frame's delay, disposal and blending, its loop count). ----
+
+/// The most pixels the composed frames of one animated image may hold together (2^24: 64 MB of RGBA, a 400 px square's
+/// 104 frames, Discord's splash being 64). Past it, the frames decoded so far are played and the rest left out (Blink
+/// decodes lazily within a cache; a host that keeps every frame for its loop keeps a bounded number instead). A canvas
+/// larger than the bound is shown still (its first frame).
+pub const MAX_ANIMATION_PIXELS: u64 = 1 << 24;
+/// How long an animation's frames are decoded for: those decoded by then are played (the image's decode is waited
+/// for `MAX_TIME` only, past which nothing at all would show).
+pub const MAX_ANIMATION_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// An image's frames, each a full canvas (`width` by `height`, straight RGBA, top row first) with how long it shows.
+/// A still image is one frame. `plays`: how many times the frames run (None: for ever), the last frame kept after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Animation {
+    pub width: u32,
+    pub height: u32,
+    pub frames: Vec<Vec<u8>>,
+    /// Each frame's delay in ms, Blink's clamp applied (`frame_delay`).
+    pub delays: Vec<u32>,
+    pub plays: Option<u32>,
+}
+
+impl Animation {
+    fn still(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Animation { width, height, frames: vec![rgba], delays: vec![0], plays: Some(1) }
+    }
+
+    /// Whether it has more than one frame to show.
+    pub fn is_animated(&self) -> bool {
+        self.frames.len() > 1
+    }
+
+    /// The frame shown `elapsed` ms after the animation started, and when the next frame comes (ms after its start;
+    /// None once the last play has ended: its last frame stays).
+    pub fn frame_at(&self, elapsed: f64) -> (usize, Option<f64>) {
+        let total: f64 = self.delays.iter().map(|&d| f64::from(d)).sum();
+        if self.frames.len() < 2 || total <= 0.0 {
+            return (0, None);
+        }
+        let elapsed = elapsed.max(0.0);
+        let cycle = (elapsed / total).floor();
+        if let Some(plays) = self.plays
+            && cycle >= f64::from(plays)
+        {
+            return (self.frames.len() - 1, None);
+        }
+        let mut at = cycle * total;
+        for (i, &d) in self.delays.iter().enumerate() {
+            at += f64::from(d);
+            if elapsed < at {
+                return (i, Some(at));
+            }
+        }
+        (self.frames.len() - 1, Some(at))
+    }
+}
+
+/// A frame's delay as Blink keeps it: one of 10 ms or less shows 100 ms (`ImageDecoder::FrameDurationAtIndex`, after
+/// Firefox: "annoying ads" asking for frames as fast as they can); any other as the file says.
+pub fn frame_delay(ms: u32) -> u32 {
+    if ms <= 10 { 100 } else { ms }
+}
+
+/// An image's frames: `decode_here` for a still one (its only frame); every frame of an animated GIF or WebP composed
+/// (within `MAX_ANIMATION_PIXELS`). None as `decode_here`. On the calling thread (a worker made to decode).
+pub fn decode_frames_here(bytes: &[u8]) -> Option<Animation> {
+    size(bytes)?;
+    let format = format(bytes)?;
+    let animated = match format {
+        Format::Gif => gif_layout(bytes).filter(|g| g.frames.len() > 1).and_then(|g| gif_animation(bytes, &g)),
+        Format::WebP => webp_layout(bytes).filter(|w| w.frames.len() > 1).and_then(|w| webp_animation(bytes, &w)),
+        _ => None,
+    };
+    if let Some(animation) = animated {
+        return Some(animation);
+    }
+    let (w, h, rgba) = platform::decode_here(bytes, format)?;
+    Some(Animation::still(w, h, rgba))
+}
+
+/// What is done with a frame's area once its time is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposal {
+    /// Left as it is: the next frame drawn over it.
+    Keep,
+    /// Cleared to transparent (a GIF's "restore to background", which browsers draw transparent; WebP's dispose bit).
+    Background,
+    /// The canvas put back as it was before the frame (a GIF's "restore to previous").
+    Previous,
+}
+
+/// One frame of an animated file, as its container places it on the canvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+    /// As the file says (ms), before `frame_delay`.
+    pub delay: u32,
+    pub disposal: Disposal,
+    /// Drawn over what is there (its alpha blended); else its pixels replace the area's (WebP's "do not blend").
+    pub blend: bool,
+    /// A WebP frame's bitstream (its ALPH, VP8 or VP8L chunks); a GIF's frames are the codec's by index.
+    pub data: std::ops::Range<usize>,
+}
+
+/// An animated file's layout: its canvas, its frames, how many times they play (None: for ever).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub width: u32,
+    pub height: u32,
+    pub frames: Vec<Placement>,
+    pub plays: Option<u32>,
+}
+
+/// Frames composed onto a canvas one after another, each kept whole.
+struct Composer {
+    width: u32,
+    height: u32,
+    canvas: Vec<u8>,
+    animation: Animation,
+    started: std::time::Instant,
+}
+
+impl Composer {
+    fn new(width: u32, height: u32, plays: Option<u32>) -> Option<Self> {
+        if !allowed(width, height) || u64::from(width) * u64::from(height) * 2 > MAX_ANIMATION_PIXELS {
+            return None;
+        }
+        let length = width as usize * height as usize * 4;
+        let mut canvas = Vec::new();
+        canvas.try_reserve_exact(length).ok()?;
+        canvas.resize(length, 0);
+        Some(Composer { width, height, canvas, animation: Animation { width, height, frames: Vec::new(), delays: Vec::new(), plays }, started: std::time::Instant::now() })
+    }
+
+    /// Whether one more frame stays within `MAX_ANIMATION_PIXELS` and `MAX_ANIMATION_TIME`.
+    fn has_room(&self) -> bool {
+        (self.animation.frames.len() as u64 + 1) * u64::from(self.width) * u64::from(self.height) <= MAX_ANIMATION_PIXELS
+            && self.started.elapsed() < MAX_ANIMATION_TIME
+    }
+
+    /// A frame's pixels (`w` by `h`) drawn where `place` says (cut to the canvas), the canvas kept as a frame, then its
+    /// area disposed of.
+    fn add(&mut self, place: &Placement, w: u32, h: u32, rgba: &[u8]) -> Option<()> {
+        if rgba.len() != w as usize * h as usize * 4 {
+            return None;
+        }
+        let before = (place.disposal == Disposal::Previous).then(|| self.canvas.clone());
+        let (cw, ch) = (self.width as usize, self.height as usize);
+        let (left, top) = (place.left as usize, place.top as usize);
+        let right = (left + w as usize).min(cw);
+        let bottom = (top + h as usize).min(ch);
+        for y in top..bottom {
+            for x in left..right {
+                let s = ((y - top) * w as usize + (x - left)) * 4;
+                let d = (y * cw + x) * 4;
+                let src = &rgba[s..s + 4];
+                let dst = &mut self.canvas[d..d + 4];
+                if !place.blend || src[3] == 255 {
+                    dst.copy_from_slice(src);
+                } else if src[3] != 0 {
+                    over(src, dst);
+                }
+            }
+        }
+        let mut frame = Vec::new();
+        frame.try_reserve_exact(self.canvas.len()).ok()?;
+        frame.extend_from_slice(&self.canvas);
+        self.animation.frames.push(frame);
+        self.animation.delays.push(frame_delay(place.delay));
+        match (place.disposal, before) {
+            (Disposal::Previous, Some(before)) => self.canvas = before,
+            (Disposal::Background, _) => {
+                let right = (place.left as usize + place.width as usize).min(cw);
+                let bottom = (place.top as usize + place.height as usize).min(ch);
+                for y in top.min(ch)..bottom {
+                    self.canvas[(y * cw + left.min(cw)) * 4..(y * cw + right) * 4].fill(0);
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    fn finish(self) -> Option<Animation> {
+        (self.animation.frames.len() > 1).then_some(self.animation)
+    }
+}
+
+/// `src` drawn over `dst`, both straight RGBA (Porter-Duff source-over).
+fn over(src: &[u8], dst: &mut [u8]) {
+    let sa = f32::from(src[3]) / 255.0;
+    let da = f32::from(dst[3]) / 255.0 * (1.0 - sa);
+    let a = sa + da;
+    if a <= 0.0 {
+        dst.fill(0);
+        return;
+    }
+    for c in 0..3 {
+        dst[c] = ((f32::from(src[c]) * sa + f32::from(dst[c]) * da) / a).round().clamp(0.0, 255.0) as u8;
+    }
+    dst[3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+/// A sequence of GIF data sub-blocks from `at`: where it ends (past its terminator).
+fn gif_sub_blocks(d: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let n = *d.get(at)? as usize;
+        at += 1 + n;
+        if n == 0 {
+            return Some(at);
+        }
+    }
+}
+
+/// A GIF's frames read from its blocks (nothing decoded): each image descriptor's place and the graphic control
+/// extension before it (delay, disposal), the NETSCAPE2.0 loop count (absent: played once; 0: for ever; n: n more
+/// times, Blink's repetition count). A file cut short keeps the frames whose data it holds.
+pub fn gif_layout(d: &[u8]) -> Option<Layout> {
+    if !(d.starts_with(b"GIF87a") || d.starts_with(b"GIF89a")) {
+        return None;
+    }
+    let (width, height) = (le16(d, 6)?, le16(d, 8)?);
+    let flags = *d.get(10)?;
+    let mut at = 13 + if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 };
+    let mut frames = Vec::new();
+    let mut plays = Some(1);
+    let mut control: Option<(u32, Disposal)> = None;
+    while let Some(&block) = d.get(at) {
+        match block {
+            0x21 => {
+                let label = *d.get(at + 1)?;
+                if label == 0xF9 && *d.get(at + 2)? >= 4 {
+                    let packed = *d.get(at + 3)?;
+                    let delay = le16(d, at + 4)? * 10;
+                    let disposal = match (packed >> 2) & 7 {
+                        2 => Disposal::Background,
+                        3 => Disposal::Previous,
+                        _ => Disposal::Keep,
+                    };
+                    control = Some((delay, disposal));
+                } else if label == 0xFF
+                    && *d.get(at + 2)? == 11
+                    && matches!(d.get(at + 3..at + 14), Some(b"NETSCAPE2.0" | b"ANIMEXTS1.0"))
+                    && *d.get(at + 14)? >= 3
+                    && *d.get(at + 15)? == 1
+                {
+                    let loops = le16(d, at + 16)?;
+                    plays = if loops == 0 { None } else { Some(loops + 1) };
+                }
+                at = gif_sub_blocks(d, at + 2)?;
+            }
+            0x2C => {
+                let (left, top, w, h) = (le16(d, at + 1)?, le16(d, at + 3)?, le16(d, at + 5)?, le16(d, at + 7)?);
+                let packed = *d.get(at + 9)?;
+                let local = if packed & 0x80 != 0 { 3 << ((packed & 7) + 1) } else { 0 };
+                // (The LZW minimum code size, then the image's data.)
+                let Some(end) = gif_sub_blocks(d, at + 10 + local + 1) else { break };
+                let (delay, disposal) = control.take().unwrap_or((0, Disposal::Keep));
+                frames.push(Placement { left, top, width: w, height: h, delay, disposal, blend: true, data: at..end });
+                at = end;
+            }
+            _ => break,
+        }
+    }
+    Some(Layout { width, height, frames, plays })
+}
+
+/// An animated GIF composed: each frame's pixels from the system's decoder (its own area, transparent where its
+/// palette says), drawn over the canvas. None where the system cannot give them (the caller shows the first frame).
+fn gif_animation(bytes: &[u8], layout: &Layout) -> Option<Animation> {
+    let mut composer = Composer::new(layout.width, layout.height, layout.plays)?;
+    let mut failed = false;
+    let decoded = platform::frames_here(bytes, Format::Gif, layout.frames.len(), &mut |i, w, h, rgba| {
+        if !composer.has_room() {
+            return false;
+        }
+        let place = &layout.frames[i];
+        if composer.add(place, w, h, &rgba).is_none() {
+            failed = true;
+            return false;
+        }
+        true
+    });
+    if !decoded || (failed && composer.animation.frames.is_empty()) {
+        return None;
+    }
+    composer.finish()
+}
+
+/// A WebP's frames read from its chunks (nothing decoded): VP8X's canvas, ANIM's loop count (0: for ever; n: played n
+/// times, Skia's repetition count n - 1), each ANMF's place, duration, blending and disposal and its bitstream. None
+/// for a WebP that is not animated (VP8X's animation flag).
+pub fn webp_layout(d: &[u8]) -> Option<Layout> {
+    if d.len() < 30 || &d[..4] != b"RIFF" || &d[8..12] != b"WEBP" || &d[12..16] != b"VP8X" || d[20] & 0x02 == 0 {
+        return None;
+    }
+    let (width, height) = (le24(d, 24)? + 1, le24(d, 27)? + 1);
+    let end = d.len().min((le32(d, 4)? as usize).saturating_add(8));
+    let mut at = 12;
+    let mut frames = Vec::new();
+    let mut plays = None;
+    while at + 8 <= end {
+        let size = le32(d, at + 4)? as usize;
+        let body = at + 8;
+        let Some(next) = body.checked_add(size).filter(|&n| n <= end) else { break };
+        match &d[at..at + 4] {
+            b"ANIM" if size >= 6 => {
+                let loops = le16(d, body + 4)?;
+                plays = (loops != 0).then_some(loops);
+            }
+            b"ANMF" if size >= 16 => {
+                let flags = d[body + 15];
+                frames.push(Placement {
+                    left: le24(d, body)? * 2,
+                    top: le24(d, body + 3)? * 2,
+                    width: le24(d, body + 6)? + 1,
+                    height: le24(d, body + 9)? + 1,
+                    delay: le24(d, body + 12)?,
+                    disposal: if flags & 1 != 0 { Disposal::Background } else { Disposal::Keep },
+                    blend: flags & 2 == 0,
+                    data: body + 16..next,
+                });
+            }
+            _ => {}
+        }
+        at = next + (size & 1);
+    }
+    Some(Layout { width, height, frames, plays })
+}
+
+/// A WebP frame's bitstream as a still WebP of its own (a VP8X header first when it has an ALPH chunk, whose alpha a
+/// lone VP8 chunk cannot say).
+pub fn webp_still(data: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let alpha = data.starts_with(b"ALPH");
+    let mut body = Vec::with_capacity(data.len() + 32);
+    body.extend_from_slice(b"WEBP");
+    if alpha {
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&10u32.to_le_bytes());
+        body.extend_from_slice(&[0x10, 0, 0, 0]);
+        body.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+        body.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+    }
+    body.extend_from_slice(data);
+    let mut out = Vec::with_capacity(body.len() + 8);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+/// An animated WebP composed: each frame's bitstream decoded as a still WebP by the system's decoder (Windows' WebP
+/// codec gives an animated file's frames already composed, by rules of its own: each is decoded here instead, and
+/// composed by the format's), then drawn by its blending and disposed of by its disposal.
+fn webp_animation(bytes: &[u8], layout: &Layout) -> Option<Animation> {
+    let mut composer = Composer::new(layout.width, layout.height, layout.plays)?;
+    for place in &layout.frames {
+        if !composer.has_room() {
+            break;
+        }
+        let still = webp_still(bytes.get(place.data.clone())?, place.width, place.height);
+        let Some((w, h, rgba)) = platform::decode_here(&still, Format::WebP) else { break };
+        if (w, h) != (place.width, place.height) || composer.add(place, w, h, &rgba).is_none() {
+            break;
+        }
+    }
+    composer.finish()
+}
+
 // ---- As Chromium shows an image: turned by its EXIF orientation, its alpha rounded as Blink keeps it. (The JS bridge
 // compiles this file too, `#[path]` in its src/image/mod.rs: canvases draw images by these same rules.) ----
 
@@ -495,80 +869,141 @@ mod platform {
         pixels
     }
 
-    fn wic(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
-        type CreateDecoder = unsafe extern "system" fn(*mut c_void, *const Guid, *const Guid, *mut *mut c_void) -> i32;
-        type InitializeDecoder = unsafe extern "system" fn(*mut c_void, *mut c_void, u32) -> i32;
-        type CreateFormatConverter = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
-        type GetFrame = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
-        type Initialize = unsafe extern "system" fn(*mut c_void, *mut c_void, *const Guid, u32, *mut c_void, f64, u32) -> i32;
-        type GetSize = unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32) -> i32;
-        type CopyPixels = unsafe extern "system" fn(*mut c_void, *const c_void, u32, u32, *mut u8) -> i32;
-        let size = u32::try_from(bytes.len()).ok()?;
-        // SAFETY: each call is WIC's documented one (wincodec.h's table order), on objects this owns, with valid outputs.
-        unsafe {
-            let mut factory = std::ptr::null_mut();
-            if CoCreateInstance(&CLSID_WIC_IMAGING_FACTORY, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IWIC_IMAGING_FACTORY, &mut factory) < 0 {
-                return None;
-            }
-            let factory = Com(factory);
-            let stream = Com(SHCreateMemStream(bytes.as_ptr(), size));
-            if stream.0.is_null() {
-                return None;
-            }
-            // IWICImagingFactory: CreateDecoder (7), CreateFormatConverter (10). The decoder of the format the file's
-            // signature says, made by its container's name and then given the stream (IWICBitmapDecoder::Initialize,
-            // 4; metadata read on demand): never CreateDecoderFromStream, which asks every codec installed whose file
-            // this is.
-            let mut decoder = std::ptr::null_mut();
-            if method::<CreateDecoder>(factory.0, 7)(factory.0, &container(format), std::ptr::null(), &mut decoder) < 0 {
-                return None;
-            }
-            let decoder = Com(decoder);
-            if method::<InitializeDecoder>(decoder.0, 4)(decoder.0, stream.0, 0) < 0 {
-                return None;
-            }
-            // IWICBitmapDecoder::GetFrame (13): the first frame only (an animated GIF's, an icon's first image).
-            let mut frame = std::ptr::null_mut();
-            if method::<GetFrame>(decoder.0, 13)(decoder.0, 0, &mut frame) < 0 {
-                return None;
-            }
-            let frame = Com(frame);
-            // Its size as the decoder read it, refused past the bounds before anything is converted or allocated (a
-            // format whose header this did not read: BMP, WebP, ICO).
-            // And never larger than the header said: the page's budgets and the size it is uploaded at were worked out
-            // from the header (the check of 61935a0, N1: a GIF of 46 KB, its screen 1 by 1 and its frame 8,192 by 8,192,
-            // was counted one pixel, decoded to 257 MB and uploaded whole for a 10 px drawing). A codec may give less
-            // (an icon's other image, a GIF's frame smaller than its screen).
-            let (dw, dh) = super::declared(bytes)?;
-            let (mut fw, mut fh) = (0u32, 0u32);
-            if method::<GetSize>(frame.0, 3)(frame.0, &mut fw, &mut fh) < 0 || !super::allowed(fw, fh) || fw > dw || fh > dh {
-                return None;
-            }
-            let mut converter = std::ptr::null_mut();
-            if method::<CreateFormatConverter>(factory.0, 10)(factory.0, &mut converter) < 0 {
-                return None;
-            }
-            let converter = Com(converter);
-            // IWICFormatConverter::Initialize (8): to straight RGBA, no dithering, no palette.
-            if method::<Initialize>(converter.0, 8)(converter.0, frame.0, &PIXEL_FORMAT_32BPP_RGBA, 0, std::ptr::null_mut(), 0.0, 0) < 0 {
-                return None;
-            }
-            // IWICBitmapSource::GetSize (3), CopyPixels (7).
-            let (mut w, mut h) = (0u32, 0u32);
-            if method::<GetSize>(converter.0, 3)(converter.0, &mut w, &mut h) < 0 || (w, h) != (fw, fh) {
-                return None;
-            }
-            let stride = w.checked_mul(4)?;
-            let length = stride.checked_mul(h)?;
-            // (An allocation the machine cannot make is an image not shown, not the process ended.)
-            let mut rgba = Vec::new();
-            rgba.try_reserve_exact(length as usize).ok()?;
-            rgba.resize(length as usize, 0u8);
-            if method::<CopyPixels>(converter.0, 7)(converter.0, std::ptr::null(), stride, length, rgba.as_mut_ptr()) < 0 {
-                return None;
-            }
-            Some((w, h, rgba))
+    /// The frames of a file in order, from the first, `count` at most (fewer when the decoder has fewer), each given to
+    /// `keep(index, width, height, rgba)` until it says no more; false when the decoder could not be made (nothing
+    /// given). Each frame bounded as `wic`'s first (within the size its header says).
+    pub fn frames_here(bytes: &[u8], format: super::Format, count: usize, keep: &mut dyn FnMut(usize, u32, u32, Vec<u8>) -> bool) -> bool {
+        type GetFrameCount = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
+        // SAFETY: COM entered and left on this thread only.
+        let entered = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
+        let opened = if entered >= 0 || entered == RPC_E_CHANGED_MODE {
+            (|| {
+                let bound = super::declared(bytes)?;
+                let wic = Wic::open(bytes, format)?;
+                // IWICBitmapDecoder::GetFrameCount (12).
+                let mut frames = 0u32;
+                // SAFETY: a live decoder, a valid output.
+                if unsafe { method::<GetFrameCount>(wic.decoder.0, 12)(wic.decoder.0, &mut frames) } < 0 {
+                    return None;
+                }
+                for index in 0..count.min(frames as usize) {
+                    let Some((w, h, rgba)) = wic.frame(index as u32, bound) else { break };
+                    if !keep(index, w, h, rgba) {
+                        break;
+                    }
+                }
+                Some(())
+            })()
+            .is_some()
+        } else {
+            false
+        };
+        if entered >= 0 {
+            // SAFETY: balances the CoInitializeEx above.
+            unsafe { CoUninitialize() };
         }
+        opened
+    }
+
+    /// A file's decoder, made by its format's name and given the bytes (its stream and factory held with it).
+    struct Wic {
+        decoder: Com,
+        _stream: Com,
+        factory: Com,
+    }
+
+    impl Wic {
+        fn open(bytes: &[u8], format: super::Format) -> Option<Wic> {
+            type CreateDecoder = unsafe extern "system" fn(*mut c_void, *const Guid, *const Guid, *mut *mut c_void) -> i32;
+            type InitializeDecoder = unsafe extern "system" fn(*mut c_void, *mut c_void, u32) -> i32;
+            let size = u32::try_from(bytes.len()).ok()?;
+            // SAFETY: each call is WIC's documented one (wincodec.h's table order), on objects this owns, with valid
+            // outputs.
+            unsafe {
+                let mut factory = std::ptr::null_mut();
+                if CoCreateInstance(&CLSID_WIC_IMAGING_FACTORY, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IWIC_IMAGING_FACTORY, &mut factory) < 0 {
+                    return None;
+                }
+                let factory = Com(factory);
+                let stream = Com(SHCreateMemStream(bytes.as_ptr(), size));
+                if stream.0.is_null() {
+                    return None;
+                }
+                // IWICImagingFactory: CreateDecoder (7). The decoder of the format the file's signature says, made by
+                // its container's name and then given the stream (IWICBitmapDecoder::Initialize, 4; metadata read on
+                // demand): never CreateDecoderFromStream, which asks every codec installed whose file this is.
+                let mut decoder = std::ptr::null_mut();
+                if method::<CreateDecoder>(factory.0, 7)(factory.0, &container(format), std::ptr::null(), &mut decoder) < 0 {
+                    return None;
+                }
+                let decoder = Com(decoder);
+                if method::<InitializeDecoder>(decoder.0, 4)(decoder.0, stream.0, 0) < 0 {
+                    return None;
+                }
+                Some(Wic { decoder, _stream: stream, factory })
+            }
+        }
+
+        /// The pixels of one frame (an animated GIF's own area, an icon's image), refused past `bound`.
+        fn frame(&self, index: u32, (dw, dh): (u32, u32)) -> Option<(u32, u32, Vec<u8>)> {
+            type CreateFormatConverter = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
+            type GetFrame = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
+            type Initialize = unsafe extern "system" fn(*mut c_void, *mut c_void, *const Guid, u32, *mut c_void, f64, u32) -> i32;
+            type GetSize = unsafe extern "system" fn(*mut c_void, *mut u32, *mut u32) -> i32;
+            type CopyPixels = unsafe extern "system" fn(*mut c_void, *const c_void, u32, u32, *mut u8) -> i32;
+            let (factory, decoder) = (&self.factory, &self.decoder);
+            // SAFETY: each call is WIC's documented one (wincodec.h's table order), on objects this owns, with valid
+            // outputs.
+            unsafe {
+                // IWICBitmapDecoder::GetFrame (13).
+                let mut frame = std::ptr::null_mut();
+                if method::<GetFrame>(decoder.0, 13)(decoder.0, index, &mut frame) < 0 {
+                    return None;
+                }
+                let frame = Com(frame);
+                // Its size as the decoder read it, refused past the bounds before anything is converted or allocated (a
+                // format whose header this did not read: BMP, WebP, ICO).
+                // And never larger than the header said: the page's budgets and the size it is uploaded at were worked
+                // out from the header (the check of 61935a0, N1: a GIF of 46 KB, its screen 1 by 1 and its frame 8,192
+                // by 8,192, was counted one pixel, decoded to 257 MB and uploaded whole for a 10 px drawing). A codec
+                // may give less (an icon's other image, a GIF's frame smaller than its screen).
+                let (mut fw, mut fh) = (0u32, 0u32);
+                if method::<GetSize>(frame.0, 3)(frame.0, &mut fw, &mut fh) < 0 || !super::allowed(fw, fh) || fw > dw || fh > dh {
+                    return None;
+                }
+                let mut converter = std::ptr::null_mut();
+                // IWICImagingFactory::CreateFormatConverter (10).
+                if method::<CreateFormatConverter>(factory.0, 10)(factory.0, &mut converter) < 0 {
+                    return None;
+                }
+                let converter = Com(converter);
+                // IWICFormatConverter::Initialize (8): to straight RGBA, no dithering, no palette.
+                if method::<Initialize>(converter.0, 8)(converter.0, frame.0, &PIXEL_FORMAT_32BPP_RGBA, 0, std::ptr::null_mut(), 0.0, 0) < 0 {
+                    return None;
+                }
+                // IWICBitmapSource::GetSize (3), CopyPixels (7).
+                let (mut w, mut h) = (0u32, 0u32);
+                if method::<GetSize>(converter.0, 3)(converter.0, &mut w, &mut h) < 0 || (w, h) != (fw, fh) {
+                    return None;
+                }
+                let stride = w.checked_mul(4)?;
+                let length = stride.checked_mul(h)?;
+                // (An allocation the machine cannot make is an image not shown, not the process ended.)
+                let mut rgba = Vec::new();
+                rgba.try_reserve_exact(length as usize).ok()?;
+                rgba.resize(length as usize, 0u8);
+                if method::<CopyPixels>(converter.0, 7)(converter.0, std::ptr::null(), stride, length, rgba.as_mut_ptr()) < 0 {
+                    return None;
+                }
+                Some((w, h, rgba))
+            }
+        }
+    }
+
+    /// The first frame only (an animated GIF's, an icon's first image).
+    fn wic(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
+        let bound = super::declared(bytes)?;
+        Wic::open(bytes, format)?.frame(0, bound)
     }
 }
 
@@ -700,6 +1135,11 @@ mod platform {
         }
     }
 
+    /// A GIF's frames one by one: not read yet on macOS (ImageIO's frames would be; the GIF shows its first).
+    pub fn frames_here(_: &[u8], _: super::Format, _: usize, _: &mut dyn FnMut(usize, u32, u32, Vec<u8>) -> bool) -> bool {
+        false
+    }
+
     pub fn decode_here(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
         let (dw, dh) = super::declared(bytes)?;
         if !super::allowed(dw, dh) {
@@ -797,6 +1237,10 @@ mod platform {
 
     pub fn decode_here(_: &[u8], _: super::Format) -> Option<(u32, u32, Vec<u8>)> {
         None
+    }
+
+    pub fn frames_here(_: &[u8], _: super::Format, _: usize, _: &mut dyn FnMut(usize, u32, u32, Vec<u8>) -> bool) -> bool {
+        false
     }
 
     #[cfg(test)]
@@ -1321,5 +1765,200 @@ mod tests {
             canonical(&mut again);
             assert_eq!(again, rgba);
         }
+    }
+
+    /// An animated GIF of a 2 by 2 screen and four frames, its data stored with LZW clear codes every two pixels (codes
+    /// three bits wide throughout): its palette red, green, blue, black.
+    fn animated_gif() -> Vec<u8> {
+        fn lzw(indices: &[u8]) -> Vec<u8> {
+            let mut codes = Vec::new();
+            for pair in indices.chunks(2) {
+                codes.push(4u32);
+                codes.extend(pair.iter().map(|&i| u32::from(i)));
+            }
+            codes.push(5);
+            let (mut bytes, mut acc, mut bits) = (Vec::new(), 0u32, 0);
+            for c in codes {
+                acc |= c << bits;
+                bits += 3;
+                while bits >= 8 {
+                    bytes.push(acc as u8);
+                    acc >>= 8;
+                    bits -= 8;
+                }
+            }
+            if bits > 0 {
+                bytes.push(acc as u8);
+            }
+            let mut out = vec![2, bytes.len() as u8];
+            out.extend_from_slice(&bytes);
+            out.push(0);
+            out
+        }
+        let frame = |gif: &mut Vec<u8>, (x, y, w, h): (u8, u8, u8, u8), delay: u8, disposal: u8, transparent: Option<u8>, indices: &[u8]| {
+            let packed = (disposal << 2) | u8::from(transparent.is_some());
+            gif.extend_from_slice(&[0x21, 0xF9, 4, packed, delay, 0, transparent.unwrap_or(0), 0]);
+            gif.extend_from_slice(&[0x2C, x, 0, y, 0, w, 0, h, 0, 0]);
+            gif.extend_from_slice(&lzw(indices));
+        };
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[2, 0, 2, 0, 0x81, 0, 0]);
+        gif.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0]);
+        // Played three times (two more after the first).
+        gif.extend_from_slice(&[0x21, 0xFF, 11]);
+        gif.extend_from_slice(b"NETSCAPE2.0");
+        gif.extend_from_slice(&[3, 1, 2, 0, 0]);
+        // All red, no delay (Blink's 100 ms), kept.
+        frame(&mut gif, (0, 0, 2, 2), 0, 1, None, &[0, 0, 0, 0]);
+        // Green at the top right for 200 ms, then cleared to the background (transparent).
+        frame(&mut gif, (1, 0, 1, 1), 20, 2, None, &[1]);
+        // The bottom row: transparent (index 3) then blue, for 30 ms, then the canvas put back as it was.
+        frame(&mut gif, (0, 1, 2, 1), 3, 3, Some(3), &[3, 2]);
+        // Green at the top left for 40 ms.
+        frame(&mut gif, (0, 0, 1, 1), 4, 1, None, &[1]);
+        gif.push(0x3B);
+        gif
+    }
+
+    const R: [u8; 4] = [255, 0, 0, 255];
+    const G: [u8; 4] = [0, 255, 0, 255];
+    const B: [u8; 4] = [0, 0, 255, 255];
+    const T: [u8; 4] = [0, 0, 0, 0];
+
+    fn pixels(p: &[[u8; 4]]) -> Vec<u8> {
+        p.concat()
+    }
+
+    /// Transparent pixels' colours made 0 (a codec may keep any colour under alpha 0).
+    fn cleared(mut rgba: Vec<u8>) -> Vec<u8> {
+        for p in rgba.chunks_exact_mut(4) {
+            if p[3] == 0 {
+                p.fill(0);
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn a_gifs_blocks_say_its_frames_places_delays_disposals_and_loops() {
+        let layout = gif_layout(&animated_gif()).expect("a GIF");
+        assert_eq!((layout.width, layout.height, layout.plays), (2, 2, Some(3)));
+        let places: Vec<_> = layout.frames.iter().map(|f| (f.left, f.top, f.width, f.height, f.delay, f.disposal)).collect();
+        assert_eq!(
+            places,
+            [
+                (0, 0, 2, 2, 0, Disposal::Keep),
+                (1, 0, 1, 1, 200, Disposal::Background),
+                (0, 1, 2, 1, 30, Disposal::Previous),
+                (0, 0, 1, 1, 40, Disposal::Keep)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_animated_gif_is_composed_frame_by_frame_as_chromium_plays_it() {
+        if !cfg!(windows) {
+            return;
+        }
+        let a = decode_frames_here(&animated_gif()).expect("decoded");
+        assert_eq!((a.width, a.height, a.plays), (2, 2, Some(3)));
+        assert_eq!(a.delays, [100, 200, 30, 40], "no delay is Blink's 100 ms");
+        let frames: Vec<Vec<u8>> = a.frames.into_iter().map(cleared).collect();
+        assert_eq!(
+            frames,
+            [
+                pixels(&[R, R, R, R]),
+                pixels(&[R, G, R, R]),
+                // The green area cleared; the transparent pixel keeps the red under it.
+                pixels(&[R, T, R, B]),
+                // The blue row put back as it was before it (red).
+                pixels(&[G, T, R, R]),
+            ]
+        );
+        // The still path still gives the first frame.
+        let (_, _, first) = decode_here(&animated_gif()).expect("decoded");
+        assert_eq!(first, pixels(&[R, R, R, R]));
+    }
+
+    #[test]
+    fn an_animated_webps_chunks_say_its_frames() {
+        let layout = webp_layout(include_bytes!("../tests/images/animated-lossless.webp")).expect("an animated WebP");
+        assert_eq!((layout.width, layout.height, layout.plays), (8, 8, Some(3)));
+        let places: Vec<_> = layout.frames.iter().map(|f| (f.left, f.top, f.width, f.height, f.delay, f.disposal, f.blend)).collect();
+        assert_eq!(
+            places,
+            [
+                (0, 0, 2, 2, 50, Disposal::Background, false),
+                (2, 2, 2, 2, 5, Disposal::Background, true),
+                (4, 4, 2, 2, 120, Disposal::Keep, true),
+                (0, 0, 8, 8, 70, Disposal::Keep, false)
+            ]
+        );
+        // A still WebP has no layout: it is decoded as one frame.
+        assert!(webp_layout(&webp_still(&[], 1, 1)).is_none());
+    }
+
+    #[test]
+    fn an_animated_lossless_webp_is_composed_to_the_frames_it_was_made_of() {
+        if !(cfg!(windows) && platform::has_decoder(Format::WebP)) {
+            return;
+        }
+        let a = decode_frames_here(include_bytes!("../tests/images/animated-lossless.webp")).expect("decoded");
+        assert_eq!((a.width, a.height, a.plays), (8, 8, Some(3)));
+        assert_eq!(a.delays, [50, 100, 120, 70], "5 ms is Blink's 100 ms");
+        // A red 2 px square along the diagonal over transparency, then all blue at half alpha (make-animated-webp.py).
+        for (i, frame) in a.frames.iter().take(3).enumerate() {
+            let mut want = vec![0u8; 8 * 8 * 4];
+            for y in 0..2 {
+                for x in 0..2 {
+                    let at = ((2 * i + y) * 8 + 2 * i + x) * 4;
+                    want[at..at + 4].copy_from_slice(&R);
+                }
+            }
+            assert_eq!(cleared(frame.clone()), want, "frame {i}");
+        }
+        assert_eq!(a.frames[3], [0, 0, 255, 128].repeat(64));
+    }
+
+    #[test]
+    fn an_animated_lossy_webps_alpha_is_kept_from_its_alph_chunk() {
+        if !(cfg!(windows) && platform::has_decoder(Format::WebP)) {
+            return;
+        }
+        let a = decode_frames_here(include_bytes!("../tests/images/animated-lossy.webp")).expect("decoded");
+        assert_eq!((a.width, a.height, a.plays, a.frames.len()), (16, 16, None, 2));
+        let near = |p: &[u8], want: [u8; 4]| p.iter().zip(want).all(|(&a, b)| (i32::from(a) - i32::from(b)).abs() <= 12);
+        assert!(a.frames[0].chunks_exact(4).all(|p| near(p, [255, 255, 255, 255])), "all white");
+        // The first frame disposed of (cleared), the half transparent green square alone.
+        let at = |x: usize, y: usize| &a.frames[1][(y * 16 + x) * 4..(y * 16 + x) * 4 + 4];
+        assert!(near(at(8, 8), [0, 200, 0, 128]), "{:?}", at(8, 8));
+        assert_eq!(at(0, 0)[3], 0, "transparent outside it");
+    }
+
+    #[test]
+    fn the_frame_shown_follows_the_delays_and_stops_after_the_last_play() {
+        let a = Animation { width: 1, height: 1, frames: vec![vec![0; 4]; 3], delays: vec![100, 50, 50], plays: Some(2) };
+        assert_eq!(a.frame_at(0.0), (0, Some(100.0)));
+        assert_eq!(a.frame_at(99.0), (0, Some(100.0)));
+        assert_eq!(a.frame_at(100.0), (1, Some(150.0)));
+        assert_eq!(a.frame_at(199.0), (2, Some(200.0)));
+        assert_eq!(a.frame_at(210.0), (0, Some(300.0)), "the second play");
+        assert_eq!(a.frame_at(400.0), (2, None), "the last frame kept once both plays are over");
+        let forever = Animation { plays: None, ..a.clone() };
+        assert_eq!(forever.frame_at(100_010.0), (0, Some(100_100.0)));
+        assert_eq!(frame_delay(0), 100);
+        assert_eq!(frame_delay(10), 100);
+        assert_eq!(frame_delay(11), 11);
+        assert_eq!(frame_delay(16), 16);
+    }
+
+    #[test]
+    fn a_still_image_is_one_frame() {
+        if !cfg!(any(windows, target_os = "macos")) {
+            return;
+        }
+        let a = decode_frames_here(&png()).expect("decoded");
+        assert!(!a.is_animated());
+        assert_eq!(a.frame_at(1000.0), (0, None));
     }
 }

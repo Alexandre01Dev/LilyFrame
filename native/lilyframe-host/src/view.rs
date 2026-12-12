@@ -164,6 +164,11 @@ pub trait Host: Textures {
     fn svg_moving(&self) -> bool {
         false
     }
+    /// When the next frame of an animated raster image (GIF, WebP) drawn in the last frame comes, on `svg_motion_time`'s
+    /// clock: the view asks to be drawn again then (`wake_at`). None: nothing animated drawn, or their loops played.
+    fn images_next_change(&self) -> Option<f64> {
+        None
+    }
     /// Whether the page has that image (without uploading it).
     fn has_image(&self, key: &str) -> bool;
     /// Whether an address is an SVG (drawn at the size it is shown at).
@@ -3726,6 +3731,15 @@ impl View {
         // The page laid out and drawn (its iframes' pages too): the cursor where the pointer rests, if what is under it
         // changed (Chromium's EventHandler::ScheduleCursorUpdate, after LayoutObject::StyleDidChange).
         self.update_cursor();
+        // An animated image drawn: the window drawn again when its next frame comes (not at every frame between).
+        if let Some(at) = host.images_next_change() {
+            let now = self.motion_now();
+            let ahead = (at - (now - self.svg_motion_epoch.unwrap_or(now))).max(0.0);
+            // (A clock of frames, a capture's, or a parent's: it moves only as frames are drawn.)
+            let ahead = if self.motion_virtual_clock || self.motion_clock.is_some() { 0.0 } else { ahead };
+            let when = Instant::now() + std::time::Duration::from_secs_f64(ahead / 1000.0);
+            self.wake = Some(self.wake.map_or(when, |w| w.min(when)));
+        }
         self.frames += 1;
         Ok(())
     }
