@@ -1,11 +1,18 @@
-// De bout en bout, dans FrogLight : la page Commandes comme un utilisateur la voit.
+// De bout en bout, dans FrogLight : la page Commandes comme un utilisateur la voit, et ce que ses gestes changent.
 test("la page Commandes montre la semaine") {
     expect(page.getByText("Commandes")).toBeVisible();
     expect(page.getByText("Léa Martin")).toBeVisible();
     expect(page.getByRole("button", { name: "Exporter" })).toBeVisible();
 }
 
-test("la recherche prend la saisie") {
+test("Exporter montre l'avancement") {
+    page.getByRole("button", { name: "Exporter" }).click();
+    expect(page.getByRole("button", { name: "Export…" })).toBeVisible();
+}
+
+test("la recherche filtre les commandes") {
     page.getByPlaceholder("Chercher un client").fill("Léa");
     expect(page.getByPlaceholder("Chercher un client")).toHaveValue("Léa");
+    expect(page.getByText("Léa Martin")).toBeVisible();
+    expect(page.getByText("Hugo Dubois")).toBeHidden();
 }

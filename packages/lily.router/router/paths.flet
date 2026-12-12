@@ -1,0 +1,442 @@
+/// lily.router.paths — address patterns, and what a pattern takes from a path. Nothing of the DOM.
+///
+/// A pattern is a path whose segments may be parameters, written as canon.http's server routes write them:
+///
+/// - `{id}` takes one segment, decoded (`/u/caf%C3%A9` gives `café`);
+/// - `{id:int}` takes one segment made of digits, a leading `-` allowed: `/reservations/benevole` does not match
+///   `/reservations/{id:int}`, so a word and a number can share a place;
+/// - `{*path}` takes every segment left, slashes included, and comes last; it may take nothing (`/docs` fits
+///   `/docs/{*path}` with `path` empty).
+///
+/// A path is read without its empty segments: `/a//b/` is `/a/b`, and "" is `/`. When several patterns fit one path,
+/// the most precise wins ([`rank`]): a literal before `{id:int}`, before `{id}`, before the end of the path, before
+/// `{*rest}`, compared segment by segment from the left.
+///
+/// Records, functions and the String members every backend has (no bytes: the web build has none), so that it runs on
+/// the VM, IL, native C and the web build alike.
+
+include std.json as json;
+
+/// A pattern's segment: 0 a literal, 1 `{name}`, 2 `{name:int}`, 3 `{*name}`; `text` is the literal or the name.
+export record Segment { kind: Int, text: String }
+
+/// A pattern as read once; `error` says why it could not be ("" when it could), and then it matches nothing.
+export record Pattern { source: String, segments: List<Segment>, error: String }
+
+/// Names and their values, in order. A query may give one name several times; [`get`] answers the first.
+export record Params { names: List<String>, values: List<String> }
+
+/// An address cut in two: its path and its query (without the `?`). The fragment is left out.
+export record Address { path: String, query: String }
+
+export fun params(names: List<String>, values: List<String>): Params {
+    return Params(names: names, values: values);
+}
+
+/// Params with nothing in them.
+export fun noParams(): Params {
+    List<String> names = [];
+    List<String> values = [];
+    return Params(names: names, values: values);
+}
+
+/// The first value given to `name`, or null.
+export fun get(p: Params, name: String): String? {
+    for (i in 0..p.names.length) {
+        if (p.names[i] == name) {
+            return p.values[i];
+        }
+    }
+    return null;
+}
+
+/// The segments of a path, without the empty ones: "/a//b/" gives `a`, `b`; "/" and "" give none.
+export fun segmentsOf(path: String): List<String> {
+    List<String> parts = [];
+    String rest = path;
+    while (rest != "") {
+        Int slash = rest.indexOf("/");
+        String part = if (slash < 0) rest else rest.substring(0, slash);
+        rest = if (slash < 0) "" else rest.substring(slash + 1, rest.length - slash - 1);
+        if (part != "") {
+            parts.add(part);
+        }
+    }
+    return parts;
+}
+
+/// The path as the router compares it: one leading slash, no empty segment, no trailing slash ("" is "/").
+export fun normalize(path: String): String {
+    String out = "";
+    for (part in segmentsOf(path)) {
+        out = out + "/" + part;
+    }
+    return if (out == "") "/" else out;
+}
+
+/// "/a/b?x=1#top" -> path "/a/b", query "x=1".
+export fun splitAddress(address: String): Address {
+    String rest = address;
+    Int hash = rest.indexOf("#");
+    if (hash >= 0) {
+        rest = rest.substring(0, hash);
+    }
+    Int mark = rest.indexOf("?");
+    if (mark < 0) {
+        return Address(path: rest, query: "");
+    }
+    return Address(path: rest.substring(0, mark), query: rest.substring(mark + 1, rest.length - mark - 1));
+}
+
+fun letters(): String {
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_";
+}
+
+fun digits(): String {
+    return "0123456789";
+}
+
+fun isName(text: String): Bool {
+    if (text == "") {
+        return false;
+    }
+    for (i in 0..text.length) {
+        String c = text.substring(i, 1);
+        if (letters().indexOf(c) < 0 && (i == 0 || digits().indexOf(c) < 0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fun refused(source: String, why: String): Pattern {
+    List<Segment> none = [];
+    return Pattern(source: source, segments: none, error: why);
+}
+
+/// Reads a pattern. A pattern that cannot be read says why in `error` and matches nothing.
+export fun compile(source: String): Pattern {
+    List<Segment> segments = [];
+    if (!source.startsWith("/")) {
+        return refused(source, "a pattern starts with '/'");
+    }
+    List<String> names = [];
+    List<String> parts = segmentsOf(source);
+    for (i in 0..parts.length) {
+        String part = parts[i];
+        Int open = part.indexOf("{");
+        Int close = part.indexOf("}");
+        if (open < 0 && close < 0) {
+            segments.add(Segment(kind: 0, text: part));
+            continue;
+        }
+        if (open != 0 || close != part.length - 1) {
+            return refused(source, "'${part}': a parameter takes a whole segment, written {name}");
+        }
+        String inner = part.substring(1, part.length - 2);
+        Int kind = 1;
+        if (inner.startsWith("*")) {
+            kind = 3;
+            inner = inner.substring(1, inner.length - 1);
+            if (i != parts.length - 1) {
+                return refused(source, "'${part}' takes the rest of the path: it comes last");
+            }
+        } else {
+            Int colon = inner.indexOf(":");
+            if (colon >= 0) {
+                String type = inner.substring(colon + 1, inner.length - colon - 1).trim();
+                inner = inner.substring(0, colon);
+                if (type != "int") {
+                    return refused(source, "'${part}': unknown type '${type}' (int is the only one)");
+                }
+                kind = 2;
+            }
+        }
+        inner = inner.trim();
+        if (!isName(inner)) {
+            return refused(source, "'${part}': a parameter needs a name made of letters, digits and _");
+        }
+        if (names.contains(inner)) {
+            return refused(source, "'${inner}' is a parameter twice");
+        }
+        names.add(inner);
+        segments.add(Segment(kind: kind, text: inner));
+    }
+    return Pattern(source: source, segments: segments, error: "");
+}
+
+/// Whether `path` fits `p`; when it does, the parameters it takes are added to `out`, and when it does not, `out` is
+/// left as it was.
+export fun matches(p: Pattern, path: String, out: Params): Bool {
+    if (p.error != "") {
+        return false;
+    }
+    List<String> given = segmentsOf(path);
+    List<String> names = [];
+    List<String> values = [];
+    Bool rest = false;
+    for (i in 0..p.segments.length) {
+        Segment s = p.segments[i];
+        if (s.kind == 3) {
+            String taken = "";
+            for (j in i..given.length) {
+                taken = taken + (if (j > i) "/" else "") + percentDecode(given[j], false);
+            }
+            names.add(s.text);
+            values.add(taken);
+            rest = true;
+            break;
+        }
+        if (i >= given.length) {
+            return false;
+        }
+        String value = percentDecode(given[i], false);
+        if (s.kind == 0) {
+            if (value != s.text) {
+                return false;
+            }
+        } else {
+            if (s.kind == 2 && !isInt(value)) {
+                return false;
+            }
+            names.add(s.text);
+            values.add(value);
+        }
+    }
+    if (!rest && given.length != p.segments.length) {
+        return false;
+    }
+    for (i in 0..names.length) {
+        out.names.add(names[i]);
+        out.values.add(values[i]);
+    }
+    return true;
+}
+
+/// How precise a pattern is: higher wins when several fit one path. Segment by segment from the left, a literal
+/// beats `{id:int}`, which beats `{id}`, which beats the end of the path, which beats `{*rest}`. The first twenty
+/// segments count.
+export fun rank(p: Pattern): Int {
+    Int out = 0;
+    for (i in 0..20) {
+        Int digit = 2;
+        if (i < p.segments.length) {
+            Int kind = p.segments[i].kind;
+            digit = if (kind == 0) 5 else if (kind == 2) 4 else if (kind == 1) 3 else 1;
+        }
+        out = out * 6 + digit;
+    }
+    return out;
+}
+
+/// The path a pattern gives with these values, each encoded; `{*rest}` keeps its slashes. A name without a value
+/// leaves its segment empty. A pattern that cannot be read comes back as written.
+export fun fill(pattern: String, values: Params): String {
+    Pattern p = compile(pattern);
+    if (p.error != "") {
+        return pattern;
+    }
+    String out = "";
+    for (s in p.segments) {
+        if (s.kind == 0) {
+            out = out + "/" + s.text;
+        } else if (s.kind == 3) {
+            String taken = get(values, s.text) ?? "";
+            String joined = "";
+            Bool first = true;
+            for (piece in segmentsOf(taken)) {
+                joined = joined + (if (first) "" else "/") + percentEncode(piece);
+                first = false;
+            }
+            out = out + (if (joined == "") "" else "/" + joined);
+        } else {
+            out = out + "/" + percentEncode(get(values, s.text) ?? "");
+        }
+    }
+    return if (out == "") "/" else out;
+}
+
+/// The parameters of a query (`tab=lines&name=caf%C3%A9+noir&flag`), decoded, `+` read as a space.
+export fun parseQuery(query: String): Params {
+    Params out = noParams();
+    String rest = if (query.startsWith("?")) query.substring(1, query.length - 1) else query;
+    while (rest != "") {
+        Int amp = rest.indexOf("&");
+        String pair = if (amp < 0) rest else rest.substring(0, amp);
+        rest = if (amp < 0) "" else rest.substring(amp + 1, rest.length - amp - 1);
+        if (pair == "") {
+            continue;
+        }
+        Int eq = pair.indexOf("=");
+        String name = if (eq < 0) pair else pair.substring(0, eq);
+        String value = if (eq < 0) "" else pair.substring(eq + 1, pair.length - eq - 1);
+        out.names.add(percentDecode(name, true));
+        out.values.add(percentDecode(value, true));
+    }
+    return out;
+}
+
+/// Whether `text` is a whole number: digits, a leading `-` allowed.
+export fun isInt(text: String): Bool {
+    Int start = if (text.startsWith("-")) 1 else 0;
+    if (text.length <= start) {
+        return false;
+    }
+    for (i in start..text.length) {
+        if (digits().indexOf(text.substring(i, 1)) < 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// The number `text` writes, or 0 when it is not one ([`isInt`]).
+export fun toInt(text: String): Int {
+    if (!isInt(text)) {
+        return 0;
+    }
+    Bool negative = text.startsWith("-");
+    Int out = 0;
+    for (i in (if (negative) 1 else 0)..text.length) {
+        out = out * 10 + digits().indexOf(text.substring(i, 1));
+    }
+    return if (negative) -out else out;
+}
+
+// The web build has no bytes (no toUtf8, no UInt8) and no character codes: a printable ASCII character's code is its
+// place in this text plus 32, and any other character is made from its code by std.json (`"\u00e9"`).
+fun ascii(): String {
+    return " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+}
+
+fun hexDigits(): String {
+    return "0123456789ABCDEF";
+}
+
+fun hex2(n: Int): String {
+    return hexDigits().substring(n / 16, 1) + hexDigits().substring(n % 16, 1);
+}
+
+fun hex4(n: Int): String {
+    return hex2(n / 256) + hex2(n % 256);
+}
+
+fun hexValue(c: String): Int {
+    Int upper = hexDigits().indexOf(c);
+    return if (upper >= 0) upper else "0123456789abcdef".indexOf(c);
+}
+
+/// `text` as a URL segment or query value: letters, digits and `-._~` stay, the other ASCII characters become `%XX`.
+/// The characters beyond ASCII stay as they are: browsers take them in an address and encode them when they send it.
+export fun percentEncode(text: String): String {
+    String out = "";
+    for (i in 0..text.length) {
+        String c = text.substring(i, 1);
+        Int code = ascii().indexOf(c);
+        Bool plain = letters().indexOf(c) >= 0 && c != "_" || digits().indexOf(c) >= 0 || c == "-" || c == "." ||
+            c == "_" || c == "~";
+        if (code < 0 || plain) {
+            out = out + c;
+        } else {
+            out = out + "%" + hex2(code + 32);
+        }
+    }
+    return out;
+}
+
+// The byte that the `%XX` at `i` writes, or -1 when there is none.
+fun byteAt(text: String, i: Int): Int {
+    if (i + 2 >= text.length || text.substring(i, 1) != "%") {
+        return -1;
+    }
+    Int high = hexValue(text.substring(i + 1, 1));
+    Int low = hexValue(text.substring(i + 2, 1));
+    return if (high < 0 || low < 0) -1 else high * 16 + low;
+}
+
+// The character whose code point is `cp`.
+fun charOf(cp: Int): String {
+    if (cp >= 32 && cp < 127) {
+        return ascii().substring(cp - 32, 1);
+    }
+    String escaped = "";
+    if (cp < 65536) {
+        escaped = "\\u" + hex4(cp);
+    } else {
+        Int v = cp - 65536;
+        escaped = "\\u" + hex4(55296 + v / 1024) + "\\u" + hex4(56320 + v % 1024);
+    }
+    return json.parse("\"" + escaped + "\"").text;
+}
+
+// UTF-8 bytes as text; a byte that does not start a whole, well-formed sequence stays written as `%XX`.
+fun fromBytes(bytes: List<Int>): String {
+    String out = "";
+    Int k = 0;
+    while (k < bytes.length) {
+        Int b = bytes[k];
+        Int need = -1;
+        Int cp = 0;
+        Int least = 0;
+        if (b < 128) {
+            need = 0;
+            cp = b;
+        } else if (b >= 194 && b <= 223) {
+            need = 1;
+            cp = b - 192;
+            least = 128;
+        } else if (b >= 224 && b <= 239) {
+            need = 2;
+            cp = b - 224;
+            least = 2048;
+        } else if (b >= 240 && b <= 244) {
+            need = 3;
+            cp = b - 240;
+            least = 65536;
+        }
+        Bool fine = need >= 0 && k + need < bytes.length;
+        if (fine) {
+            for (j in 1..(need + 1)) {
+                Int c = bytes[k + j];
+                if (c < 128 || c > 191) {
+                    fine = false;
+                } else {
+                    cp = cp * 64 + (c - 128);
+                }
+            }
+        }
+        if (fine && (cp < least || cp > 1114111 || (cp >= 55296 && cp <= 57343))) {
+            fine = false;
+        }
+        if (fine) {
+            out = out + charOf(cp);
+            k = k + need + 1;
+        } else {
+            out = out + "%" + hex2(b);
+            k = k + 1;
+        }
+    }
+    return out;
+}
+
+/// `%XX` decoded as UTF-8 (and `+` as a space when `plusIsSpace`, as in a query); a `%` without two hex digits, or
+/// bytes that are not UTF-8, are kept as written.
+export fun percentDecode(text: String, plusIsSpace: Bool = false): String {
+    String out = "";
+    Int i = 0;
+    while (i < text.length) {
+        if (byteAt(text, i) >= 0) {
+            List<Int> bytes = [];
+            while (byteAt(text, i) >= 0) {
+                bytes.add(byteAt(text, i));
+                i = i + 3;
+            }
+            out = out + fromBytes(bytes);
+            continue;
+        }
+        String c = text.substring(i, 1);
+        out = out + (if (c == "+" && plusIsSpace) " " else c);
+        i = i + 1;
+    }
+    return out;
+}
