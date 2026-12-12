@@ -255,6 +255,11 @@ Slice 3b, with the browser source showing a local file (`test-page/source.html`:
   against 1.6 %, GPU local memory 80 MB instead of 65 (committed 106 against 98), started in 2.6 s instead of 4.1 to
   10.9 s, 30 frames a second, all through FrogLight's texture. The page's background is transparent: the scene shows
   under it. (The first run counted three processes that were not OBS's in its memory; the figures are the other two.)
+- Again on 12 December 2026 at 19:23 (the second OBS copy, `scripts\obs-perf-root.ps1`, with slice 5, the schemes,
+  the input and the cookies in; the machine busy with other builds): 3 processes instead of 7, working set 223 MB
+  instead of 462, private bytes 268 MB instead of 328, CPU 15.6 % of a core instead of 21 % (15 to 16 % over the
+  runs), GPU 2.1 % against 1.8 %, GPU local memory 81 MB instead of 64, started in 5.4 to 9.3 s instead of 15.9 to
+  44.3 s, 27 to 30 frames a second. (One of OBS's own runs drew no source, 413 MB and 0 % GPU: left out.)
 
 Slice 3a, with a custom browser dock (`file:///H:/lf-build/obs-unbound/test-page/index.html`) added:
 
