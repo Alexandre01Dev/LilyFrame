@@ -631,7 +631,7 @@ impl FrogletWorld {
         if work > MAX_DOM_WORK {
             return bound(format!("The page's work for one call went past {MAX_DOM_WORK} steps."));
         }
-        if self.records.len() > MAX_RECORD_BYTES {
+        if self.records_bytes() > MAX_RECORD_BYTES {
             return bound(format!("The page's changes went past {MAX_RECORD_BYTES} bytes in one turn."));
         }
         Ok(())
@@ -826,8 +826,7 @@ impl FrogletWorld {
             Some(t)
         };
         if self.in_page(e) {
-            let t = t.map(|t| format!(",\"t\":{t}")).unwrap_or_default();
-            self.record(&format!("{{\"o\":\"text\",\"i\":{e},\"x\":{}{t}}}", json::quote(text)));
+            self.record(crate::record::Record::Text { i: e, x: text.to_string(), t });
         }
         Ok(())
     }
@@ -850,8 +849,7 @@ impl FrogletWorld {
             self.note_id(e, v);
         }
         if self.in_page(e) {
-            let v = value.map_or_else(|| "null".to_string(), json::quote);
-            self.record(&format!("{{\"o\":\"attr\",\"i\":{e},\"n\":{},\"v\":{v}}}", json::quote(name)));
+            self.record(crate::record::Record::Attr { i: e, n: name.to_string(), v: value.map(str::to_string) });
         }
     }
 
@@ -921,16 +919,16 @@ impl FrogletWorld {
                 && !into_page
                 && let Some(p) = old_parent
             {
-                self.record(&format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{m}}}"));
+                self.record(crate::record::Record::Remove { p, i: m });
             }
             self.detach(m);
             self.dom().detached.remove(&m);
             self.attach(m, parent, before);
             if into_page {
-                let mut out = String::new();
-                self.node_json(m, &mut out);
-                let b = before.map(|b| format!(",\"b\":{b}")).unwrap_or_default();
-                self.record(&format!("{{\"o\":\"insert\",\"p\":{parent}{b},\"n\":{out}}}"));
+                let at = std::time::Instant::now();
+                let n = self.sent_node(m);
+                self.writing += at.elapsed();
+                self.record(crate::record::Record::Insert { p: parent, b: before, n });
             }
         }
         Ok(())
@@ -950,7 +948,7 @@ impl FrogletWorld {
             return refuse("The document's own elements stay where they are.");
         }
         if self.in_page(e) {
-            self.record(&format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{e}}}"));
+            self.record(crate::record::Record::Remove { p, i: e });
         }
         self.detach(e);
         self.let_go(e);
@@ -1066,10 +1064,7 @@ impl FrogletWorld {
     /// placed them with default sizes). A host that does not reflow (no answer) keeps them for the end of the call.
     fn layout_of(&mut self, e: i32) -> Vec<f64> {
         if !self.records.is_empty() {
-            let records = format!("[{}]", self.records);
-            if crate::scripts::host_op("reflow", &records).is_some() {
-                self.records.clear();
-            }
+            crate::scripts::reflow_records(&mut self.records);
         }
         crate::scripts::host_op("layout", &e.to_string())
             .and_then(|l| json::parse(&l))
@@ -1095,9 +1090,8 @@ impl FrogletWorld {
                     Some(head) => {
                         let t = self.new_node(Node { tag: Some("title".into()), ..Node::default() })?;
                         self.attach(t, head, None);
-                        let mut out = String::new();
-                        self.node_json(t, &mut out);
-                        self.record(&format!("{{\"o\":\"insert\",\"p\":{head},\"n\":{out}}}"));
+                        let n = self.sent_node(t);
+                        self.record(crate::record::Record::Insert { p: head, b: None, n });
                         Some(t)
                     }
                     None => None,
@@ -1289,7 +1283,7 @@ impl FrogletWorld {
                         n.text = Some(t1.clone());
                     }
                     if self.in_page(e) {
-                        self.record(&format!("{{\"o\":\"data\",\"i\":{e},\"x\":{}}}", json::quote(&t1)));
+                        self.record(crate::record::Record::Data { i: e, x: t1.clone() });
                     }
                 } else {
                     self.set_text(e, &t1)?;
@@ -1364,7 +1358,7 @@ impl FrogletWorld {
                     self.let_go(child);
                 }
                 if self.in_page(e) {
-                    self.record(&format!("{{\"o\":\"text\",\"i\":{e},\"x\":\"\"}}"));
+                    self.record(crate::record::Record::Text { i: e, x: String::new(), t: None });
                 }
                 Answer::Nothing
             }
@@ -1453,7 +1447,7 @@ impl FrogletWorld {
                 if control {
                     self.dom().values.insert(e, t1.clone());
                     if self.in_page(e) {
-                        self.record(&format!("{{\"o\":\"prop\",\"i\":{e},\"n\":\"value\",\"v\":{}}}", json::quote(&t1)));
+                        self.record(crate::record::Record::Prop { i: e, n: "value".into(), v: crate::record::PropValue::Text(t1.clone()) });
                     } else if self.tag_of(e) == Some("input") {
                         // Not in the page yet (a component's field given its value before it is appended): the page
                         // gets the element with its attributes only, so the value goes with them.
@@ -1474,7 +1468,7 @@ impl FrogletWorld {
                 let on = c.number == 1;
                 self.dom().checked.insert(e, on);
                 if self.in_page(e) {
-                    self.record(&format!("{{\"o\":\"prop\",\"i\":{e},\"n\":\"checked\",\"v\":{on}}}"));
+                    self.record(crate::record::Record::Prop { i: e, n: "checked".into(), v: crate::record::PropValue::On(on) });
                 }
                 Answer::Nothing
             }
@@ -3530,7 +3524,7 @@ mod tests {
             assert_eq!(ask(&mut w, op, html, div, -1, None, None).0, 1, "op {op} on the root");
             assert_eq!(w.nodes[&0].children, [1], "op {op}: the document's children");
         }
-        assert!(w.records.is_empty(), "{}", w.records);
+        assert!(w.records.is_empty(), "{}", w.records_text());
         // Beside the body, in the root: as a browser takes it.
         let (_, div, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None);
         assert_eq!(ask(&mut w, 59, handle(6), div, -1, None, None).0, 0);
@@ -3548,7 +3542,7 @@ mod tests {
             assert_eq!(w.nodes[&1].children, [2, 6], "op {op} on {node:#x}: the root's children");
             assert_eq!(w.nodes[&0].children, [1], "op {op} on {node:#x}: the document's children");
         }
-        assert!(w.records.is_empty(), "{}", w.records);
+        assert!(w.records.is_empty(), "{}", w.records_text());
         let body = handle(6);
         assert_eq!(ask(&mut w, 41, body, -1, -1, t("plain"), None).0, 0);
         assert_eq!(ask(&mut w, 55, body, -1, -1, None, None).0, 0);
@@ -3680,7 +3674,7 @@ mod tests {
         // Unknown operations.
         assert!(refused(&ask(&mut w, 9999, div, -1, -1, None, None)));
         // Nothing of it reached the page.
-        let records = std::mem::take(&mut w.records);
+        let records = { let r = w.records_text(); w.records.clear(); r };
         for word in ["onclick", "javascript", "srcdoc", "expression", "\"script\"", "\"iframe\""] {
             assert!(!records.contains(word), "{word} reached the page: {records}");
         }
@@ -4166,7 +4160,7 @@ mod tests {
                     }
                 }
                 // The page from its records alone.
-                let records = std::mem::take(&mut w.records);
+                let records = { let r = w.records_text(); w.records.clear(); r };
                 let parsed = json::parse(&format!("[{records}]")).expect("the records are JSON");
                 for r in parsed.array() {
                     model.apply(r);
@@ -4311,7 +4305,7 @@ mod tests {
         assert_eq!(ask(&mut w, 166, div, -1, -1, t("a b"), t("v")).0, 1, "data-a b is no attribute name");
         assert_eq!(ask(&mut w, 166, div, -1, -1, t("A-B"), t("v")).0, 0, "a hyphen before an upper-case letter is kept");
         assert!(w.nodes[&7].attrs.iter().any(|(k, _)| k == "data--a--b"));
-        let records = std::mem::take(&mut w.records);
+        let records = { let r = w.records_text(); w.records.clear(); r };
         assert!(records.contains("data-row-id") && !records.contains("\"rowId\""), "{records}");
     }
 
@@ -4356,7 +4350,7 @@ mod tests {
         // Again with the same value: nothing written.
         let _ = std::mem::take(&mut w.records);
         assert_eq!(ask(&mut w, 170, 0, section, -1, t(value), None).0, 0);
-        assert_eq!(w.records, "", "a bind that changes nothing writes nothing");
+        assert_eq!(w.records_text(), "", "a bind that changes nothing writes nothing");
         // Another value: removed, hidden, the class off.
         let r = ask(&mut w, 170, 0, section, -1, t("{\"name\":\"Bob\",\"flag\":false,\"link\":null}"), None);
         assert_eq!(r.0, 0, "{:?}", r.2);
@@ -4388,7 +4382,7 @@ mod tests {
         assert_eq!(ask(&mut w, 170, 0, fragment, -1, t("{}"), None).0, 1);
         let (_, text, ..) = ask(&mut w, 19, DOCUMENT, -1, -1, t("x"), None);
         assert_eq!(ask(&mut w, 170, 0, text, -1, t("{}"), None).0, 1);
-        let records = std::mem::take(&mut w.records);
+        let records = { let r = w.records_text(); w.records.clear(); r };
         for word in ["onclick", "javascript", "JaVaScRiPt", "alert"] {
             assert!(!records.contains(word), "{word} reached the page: {records}");
         }

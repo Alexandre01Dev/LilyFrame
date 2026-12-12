@@ -1348,7 +1348,7 @@ impl Inspector {
         let Some(live) = t.live.as_mut() else { return Err("the page cannot be changed (a bundle)".into()) };
         let id = live.js_id(e).ok_or("the element is not in the page's site")?;
         let record = obj(vec![("o", s("attr")), ("i", n(id as f64)), ("n", s(name)), ("v", value.map_or(Json::Null, s))]);
-        live.apply(&record);
+        live.apply_json(&record);
         self.ask_recompile(t);
         Ok(())
     }
@@ -1463,7 +1463,7 @@ impl Inspector {
         } else {
             let Some(live) = t.live.as_mut() else { return Err("the page cannot be changed (a bundle)".into()) };
             let (Some(id), Some(pid)) = (live.js_id(e), live.js_id(parent)) else { return Err("the element is not in the page's site".into()) };
-            live.apply(&obj(vec![("o", s("remove")), ("p", n(pid as f64)), ("i", n(id as f64))]));
+            live.apply_json(&obj(vec![("o", s("remove")), ("p", n(pid as f64)), ("i", n(id as f64))]));
             self.ask_recompile(t);
         }
         if self.selected == Some(node) {
@@ -1505,7 +1505,7 @@ impl Inspector {
                     if let Some(b) = before.and_then(|b| live.js_id(b)) {
                         record.push(("b", n(b as f64)));
                     }
-                    live.apply(&obj(record));
+                    live.apply_json(&obj(record));
                     self.ask_recompile(t);
                     Ok(())
                 } else {
