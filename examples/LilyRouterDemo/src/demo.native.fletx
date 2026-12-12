@@ -1,0 +1,8 @@
+/// The lily.router demo in LilyFrame's native host: demo.fletx without its App, which a C library cannot export (a Node
+/// has no C mapping). The host calls start. Built by frog build --lib src/demo.fletx --shared.
+include std.dom;
+import views.{Shell};
+
+export fun start() {
+    document.body.append(Shell());
+}

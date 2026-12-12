@@ -6,4 +6,5 @@ project lily.router {
     froglet     = "0.1"
     description = "LilyFrame's router: address patterns with typed parameters, navigation, links, guards"
     include std
+    platforms desktop, mobile, web
 }

@@ -303,8 +303,8 @@ export fun toInt(text: String): Int {
     return if (negative) -out else out;
 }
 
-// The web build has no bytes (no toUtf8, no UInt8) and no character codes: a printable ASCII character's code is its
-// place in this text plus 32, and any other character is made from its code by std.json (`"\u00e9"`).
+// No tier gives a character's code, and the web has no bytes (no toUtf8 or fromUtf8): a printable ASCII character's
+// code is its place in this text plus 32. Any other character is made by `codePoint`, one way per platform.
 fun ascii(): String {
     return " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 }
@@ -359,6 +359,39 @@ fun charOf(cp: Int): String {
     if (cp >= 32 && cp < 127) {
         return ascii().substring(cp - 32, 1);
     }
+    return codePoint(cp);
+}
+
+fun byteOf(value: Int): UInt8 {
+    UInt8 b = value;
+    return b;
+}
+
+/// A code point (not a surrogate) as a String: its UTF-8 bytes given to fromUtf8. std.json would do on every tier but
+/// the C backend, where std.json's strings do not link yet (frog 0.1.2).
+fun codePoint(cp: Int): String {
+    List<UInt8> bytes = [];
+    if (cp < 128) {
+        bytes.add(byteOf(cp));
+    } else if (cp < 2048) {
+        bytes.add(byteOf(192 + cp / 64));
+        bytes.add(byteOf(128 + cp % 64));
+    } else if (cp < 65536) {
+        bytes.add(byteOf(224 + cp / 4096));
+        bytes.add(byteOf(128 + (cp / 64) % 64));
+        bytes.add(byteOf(128 + cp % 64));
+    } else {
+        bytes.add(byteOf(240 + cp / 262144));
+        bytes.add(byteOf(128 + (cp / 4096) % 64));
+        bytes.add(byteOf(128 + (cp / 64) % 64));
+        bytes.add(byteOf(128 + cp % 64));
+    }
+    return fromUtf8(bytes);
+}
+
+/// On the web, which has no fromUtf8: a JSON string's `\u` escapes, a surrogate pair above U+FFFF.
+@platform(web)
+fun codePoint(cp: Int): String {
     String escaped = "";
     if (cp < 65536) {
         escaped = "\\u" + hex4(cp);

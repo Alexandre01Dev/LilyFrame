@@ -1,0 +1,97 @@
+/// The lily.router demo's views: five routes, one guard, links, and the browser's Back. demo.fletx shows them in a
+/// browser, demo.native.fletx in LilyFrame's native host.
+include std.dom;
+include std.ui;
+import lily.router.{Route, Match, Decision, route, startRouter, guard, go, back, param, intParam, query, currentPath,
+    RouterView, RouteLink};
+
+store {
+    user: String = ""
+}
+
+fun Home(): Node {
+    return <section>
+        <h1>Accueil</h1>
+        <p>Les réservations demandent d'être connecté ; la documentation est ouverte.</p>
+    </section>;
+}
+
+fun Login(next: String): Node {
+    return <section>
+        <h1>Connexion</h1>
+        <button id="sign-in" onClick={fun(e: Event) {
+            setUser("ada");
+            go(if (next == "") "/reservations" else next);
+        }}>Se connecter comme ada</button>
+    </section>;
+}
+
+fun Reservations(): Node {
+    return <section>
+        <h1>Réservations</h1>
+        <ul>
+            <li><RouteLink to="/reservations/7">Réservation 7</RouteLink></li>
+            <li><RouteLink to="/reservations/42?tab=lignes">Réservation 42, onglet lignes</RouteLink></li>
+        </ul>
+    </section>;
+}
+
+fun Reservation(id: Int, tab: String): Node {
+    return <section>
+        <h1 id="title">Réservation {id}</h1>
+        <p id="tab">Onglet : {tab}</p>
+        <button id="back" onClick={fun(e: Event) { back(); }}>Retour</button>
+    </section>;
+}
+
+fun Doc(path: String): Node {
+    return <section>
+        <h1>Documentation</h1>
+        <p id="doc">Page : {if (path == "") "sommaire" else path}</p>
+    </section>;
+}
+
+fun NotFound(): Node {
+    return <section>
+        <h1 id="title">Introuvable</h1>
+        <p>Aucune page à l'adresse {currentPath()}.</p>
+    </section>;
+}
+
+fun routes(): List<Route> {
+    return [
+        route("/", fun(m: Match): Node { return Home(); }),
+        route("/login", fun(m: Match): Node { return Login(query(m, "next") ?? ""); }),
+        route("/reservations", fun(m: Match): Node { return Reservations(); }),
+        route("/reservations/{id:int}", fun(m: Match): Node { return Reservation(intParam(m, "id"), query(m, "tab") ?? "résumé"); }),
+        route("/docs/{*path}", fun(m: Match): Node { return Doc(param(m, "path")); })
+    ];
+}
+
+// The router knows no user: this guard is the app's own.
+fun mustSignIn(to: Match): Decision {
+    if (to.path.startsWith("/reservations") && user() == "") {
+        return Decision.Redirect("/login?next=" + to.path);
+    }
+    return Decision.Allow;
+}
+
+fun who(): String {
+    return if (user() == "") "visiteur" else user();
+}
+
+/// The whole page: the router started on the routes, the links, the current view.
+export fun Shell(): Node {
+    guard(mustSignIn);
+    startRouter(routes());
+    return <div>
+        <nav>
+            <RouteLink to="/">Accueil</RouteLink>
+            <RouteLink to="/reservations">Réservations</RouteLink>
+            <RouteLink to="/docs/guide/routeur">Documentation</RouteLink>
+            <RouteLink to="/nulle-part">Lien cassé</RouteLink>
+            <span id="who">{who()}</span>
+        </nav>
+        <main><RouterView notFound={NotFound}/></main>
+    </div>;
+}
