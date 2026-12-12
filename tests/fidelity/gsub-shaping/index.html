@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Glyph substitution (GSUB): ligatures, small caps, scripts</title><style>
+body { margin: 16px; font: 22px/1.4 Calibri, "Segoe UI", sans-serif; color: #111; }
+p { margin: 4px 0; }
+.label { font: 12px Arial, sans-serif; color: #667; margin-top: 10px; }
+.noliga { font-variant-ligatures: none; }
+.dlig { font-variant-ligatures: discretionary-ligatures; }
+.smcp { font-variant-caps: small-caps; }
+.c2sc { font-feature-settings: "c2sc", "smcp"; }
+.onum { font-variant-numeric: oldstyle-nums; }
+.tnum { font-variant-numeric: tabular-nums; }
+.frac { font-variant-numeric: diagonal-fractions; }
+.gab { font-family: Gabriola, serif; font-size: 30px; }
+.ss06 { font-feature-settings: "ss06"; }
+.ar { font-family: "Segoe UI", Tahoma, sans-serif; direction: rtl; }
+.hi { font-family: "Nirmala UI", "Mangal", sans-serif; }
+</style></head><body>
+<div class="label">Standard ligatures (liga), on and off</div>
+<p>office fluffy affine ffi ffl fi fl</p>
+<p class="noliga">office fluffy affine ffi ffl fi fl</p>
+<div class="label">Small caps (smcp, c2sc)</div>
+<p class="smcp">Small Caps Heading 2026</p>
+<p class="c2sc">ALL SMALL CAPS</p>
+<div class="label">Numerals (onum, tnum, frac)</div>
+<p class="onum">0123456789</p>
+<p class="tnum">1111 / 8888</p>
+<p class="frac">1/2 3/4 5/8</p>
+<div class="label">Gabriola, a stylistic set (ss06)</div>
+<p class="gab ss06">Gabriola stylistic set six</p>
+<div class="label">Arabic joining (init, medi, fina)</div>
+<p class="ar">مرحبا بالعالم العربي</p>
+<div class="label">Devanagari conjuncts (half forms, akhand)</div>
+<p class="hi">क्षत्रिय ज्ञान श्री द्वार</p>
+</body></html>

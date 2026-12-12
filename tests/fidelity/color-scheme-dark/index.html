@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="dark"><title>color-scheme: dark</title><style>
+:root { color-scheme: dark; }
+body { margin: 16px; font: 16px "Segoe UI", Arial, sans-serif; }
+.card { border: 1px solid #555; border-radius: 6px; padding: 10px; margin: 8px 0; width: 420px; }
+.light { color-scheme: light; background: Canvas; color: CanvasText; }
+</style></head><body>
+<h1>Dark by color-scheme alone</h1>
+<p>No colour is given: the canvas and the text follow the scheme, light text on a dark canvas.</p>
+<div class="card">A card with a border only. <a href="#">A link</a> and <mark>marked text</mark>.</div>
+<p><button>Button</button> <input value="Field"> <select><option>Select</option></select> <input type="checkbox" checked> <input type="range"></p>
+<textarea rows="2" cols="30">Text area</textarea>
+<div class="card light">A card back in the light scheme: Canvas and CanvasText.</div>
+<p style="color: CanvasText; background: Canvas">System colours: Canvas and CanvasText.</p>
+<p style="color: GrayText">GrayText</p>
+</body></html>

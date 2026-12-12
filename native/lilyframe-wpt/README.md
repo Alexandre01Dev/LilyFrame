@@ -34,8 +34,13 @@ A pass:
 ```
 lilyframe-wpt run --wpt <wpt checkout> --cache <cache folder> --out <folder> [--label "main 2663499"]
                   [--domain css/css-flexbox,css/CSS2/floats] [--filter <text or css/*/pattern-*.html>]
-                  [--jobs N] [--timeout 20] [--causes 20]
+                  [--jobs N] [--timeout 20] [--causes 20] [--list pages.tsv]
 ```
+
+`--list` takes the pages from `lilyframe-wpt list --all --wpt <checkout> > pages.tsv` instead of walking the checkout
+again (its tens of thousands of files read: minutes on a Windows disk whose cache is cold, for a pass of about one
+minute); `--domain` and `--filter` still choose among them. Write the list again when the checkout changes.
+`scripts/fidelity/all.mjs` keeps one per WPT commit.
 
 One process a page (a page that panics, overflows its stack or never ends is that page's result: `panic`, `crash`,
 `timeout`), as many at once as there are processors. It writes, in `--out`:
