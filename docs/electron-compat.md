@@ -1009,10 +1009,23 @@ preload again).
   `bridge-call` `REQUEST`, as `sendSync`) and returns its value or throws its error. A function the page passes (a
   callback) is called with a message and returns `undefined` to the preload.
 
-Not as in Electron: the preload shares the main process's Node (module cache, `process.env`, uncaught errors and
-unhandled rejections, which are the main process's), modules it requires get the main process's `electron`,
+- The files it requires are loaded again for it, as a renderer has its own (its own `require` chain, through
+  `require('module')`'s `Module`, `_load` and `createRequire` too: Discord's native module loader makes its own
+  `Module`); they get the renderer's `electron`, and see the preload's global as `globalThis.window` while preload code
+  runs (only then: the main process otherwise has no `window`). A native addon the main process loaded already is not
+  loaded twice (Node aborts on a second registration): the preload's copy gets a copy of its first exports.
+
+Not as in Electron: the preload shares the main process's Node (builtins, `process.env`, uncaught errors and
+unhandled rejections, which are the main process's), a native addon's own state is the main process's copy's,
 `ipcRenderer.sendSync` answers only what a listener sets before it returns, MessagePorts sent to it by
 `webContents.postMessage` do not arrive, and native addons it loads must be built for this Node, not Electron's.
+
+On Windows, native addons get the HandleScope Electron opens around Node's loop (`lib/uv-scope.cjs`): each addon is
+prepared before Node loads it, its imports of libuv's callback-taking functions pointed at a small addon of
+unbound-electron's (`lib/uv-scope/unbound-uv-scope.c`, built with LLVM's clang at first use, carried built by
+`make-package`) that calls the callbacks of Node's loop inside `napi_open_handle_scope`. Without it, an addon making a
+JavaScript value straight from a libuv callback (Discord's `discord_utils.node`) aborted the process ("Cannot create a
+handle without a HandleScope"). `UNBOUND_ELECTRON_UV_SCOPE=0` turns it off; a path names a build to load.
 Without `contextIsolation` the preload runs in the page, sandboxed, as before.
 
 ### IPC on the main side
