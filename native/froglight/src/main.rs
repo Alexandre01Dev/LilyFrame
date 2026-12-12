@@ -359,6 +359,9 @@ struct Args {
     /// `--project-result <file>`: with `--app --grant project`, the frog its page may run (std.project) and for what;
     /// given by `frog new --gui` / `frog config --gui`.
     project_window: ProjectWindowArgs,
+    /// `--unbound-launcher <unbound-electron.js>`, `--unbound-node <node>`: with `--app --grant unbound`, the launcher its
+    /// page may start Electron apps' code on (std.unbound: Scalpel) and the Node that runs it (`node` on PATH by default).
+    unbound: UnboundArgs,
     page: String,
     /// `--eval <function>`: one of the page's functions called once its scripts ran (`runScenario`).
     eval: Option<String>,
@@ -662,6 +665,66 @@ impl ProjectWindowArgs {
     }
 }
 
+/// The `--unbound-*` options of this process, set once parsed (every page's world, the CPU renderer's included, reads them).
+static UNBOUND_ARGS: std::sync::OnceLock<UnboundArgs> = std::sync::OnceLock::new();
+
+/// FrogLight's `--unbound-*` options: what Scalpel's std.unbound may start.
+#[derive(Default, Clone)]
+struct UnboundArgs {
+    launcher: Option<String>,
+    node: Option<String>,
+}
+
+impl UnboundArgs {
+    /// The access std.unbound's host gets: None (said why) without `--unbound-launcher`, or for a launcher or a Node
+    /// that is not one. FrogLight, its engine and its JS bridge as this process finds them are given to the runs.
+    fn access(&self) -> Option<lilyframe_host::froglet::unbound::UnboundAccess> {
+        let Some(launcher) = &self.launcher else {
+            eprintln!("froglight: `unbound` needs unbound-electron's launcher (--unbound-launcher <absolute path to bin/unbound-electron.js>): not granted");
+            return None;
+        };
+        let access = lilyframe_host::froglet::unbound::UnboundAccess::new(
+            std::path::Path::new(launcher),
+            self.node.as_deref().map(std::path::Path::new),
+        );
+        match access {
+            Ok(access) => {
+                let froglight = std::env::current_exe().ok();
+                let bridge = std::env::var_os("FROG_JSBRIDGE").filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(|| {
+                    let dir = froglight.as_ref()?.parent()?.to_path_buf();
+                    ["lilyframe_jsbridge.dll", "liblilyframe_jsbridge.dylib", "liblilyframe_jsbridge.so"].iter().map(|n| dir.join(n)).find(|p| p.exists())
+                });
+                Some(access.with_binaries(froglight, engine::find(), bridge))
+            }
+            Err(why) => {
+                eprintln!("{why} `unbound` not granted");
+                None
+            }
+        }
+    }
+}
+
+/// The access std.unbound's host is given: only with `--grant unbound` (by name), only for an app (`--app`), and only
+/// for the launcher `--unbound-launcher` names (`UnboundArgs::access`). None otherwise, saying why.
+fn unbound_access(
+    grants: &lilyframe_host::grants::Grants,
+    app: bool,
+    unbound: Option<&UnboundArgs>,
+) -> Option<lilyframe_host::froglet::unbound::UnboundAccess> {
+    if !grants.unbound {
+        return None;
+    }
+    if !app {
+        eprintln!("froglight: `unbound` is for an app (--app), not a site's page: the page does not start an app's code");
+        return None;
+    }
+    let Some(unbound) = unbound else {
+        eprintln!("froglight: `unbound` needs unbound-electron's launcher (--unbound-launcher): not granted");
+        return None;
+    };
+    unbound.access()
+}
+
 /// The access std.project's host is given: only with `--grant project` (by name), only for an app (`--app`), and
 /// only for the one frog `--project-frog` names (`ProjectWindowArgs::access`). None otherwise, saying why.
 fn project_access(
@@ -817,6 +880,16 @@ fn froglet_world(
             if let Some(access) = project_access(grants, app, project) {
                 world.grant_project(access);
                 eprintln!("froglet: the page may run frog's project commands (--grant project)");
+            }
+            // std.unbound (op 192): Scalpel starts an Electron app's code on unbound-electron. An app's only, by name
+            // only, with the launcher given on the command line.
+            if let Some(access) = unbound_access(grants, app, UNBOUND_ARGS.get()) {
+                eprintln!(
+                    "froglet: the page may start Electron apps' code on {} with {} (--grant unbound)",
+                    access.launcher().display(),
+                    access.node().display()
+                );
+                world.grant_unbound(access);
             }
             let stats = world.stats();
             eprintln!(
@@ -1077,6 +1150,7 @@ fn parse() -> Result<Args, String> {
         frames_out: None,
         frames_rate: None,
         project_window: ProjectWindowArgs::default(),
+        unbound: UnboundArgs::default(),
         test: None,
         test_grep: None,
         test_list: false,
@@ -1212,6 +1286,8 @@ fn parse() -> Result<Args, String> {
             "--project-name" => a.project_window.name = value(&mut i)?,
             "--project-result" => a.project_window.result = Some(value(&mut i)?),
             "--project-root" => a.project_window.root = Some(value(&mut i)?),
+            "--unbound-launcher" => a.unbound.launcher = Some(value(&mut i)?),
+            "--unbound-node" => a.unbound.node = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
             "--capture-steps" => {
@@ -1576,11 +1652,17 @@ fn froglight_main() {
         }
     }
     let mut args = match parse() {
-        Ok(a) => a,
+        Ok(a) => {
+            let _ = UNBOUND_ARGS.set(a.unbound.clone());
+            a
+        }
         Err(e) => {
             eprintln!("froglight: {e}");
             eprintln!(
                 "usage: froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp] [--memory] … (see docs/froglight.md)"
+            );
+            eprintln!(
+                "       an app: froglight --site <folder> --page <page> --app --grant froglet-native[,system][,project][,unbound] [--project-frog <frog>] [--unbound-launcher <bin/unbound-electron.js> [--unbound-node <node>]]"
             );
             std::process::exit(64);
         }
@@ -1678,6 +1760,8 @@ fn froglight_main() {
     }
     let res = run(args, &bundle, remote_ui);
     lilyframe_host::plugins::shutdown_all();
+    // std.unbound's runs (Scalpel's apps on unbound-electron): their trees ended, their scratch folders removed.
+    lilyframe_host::froglet::unbound::stop_all();
     if let Err(e) = res {
         eprintln!("froglight: {e}");
         std::process::exit(1);
@@ -1853,7 +1937,10 @@ fn navigate(url: &str, site_root: Option<&str>) {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(again(&page, false)).spawn()) {
-        Ok(_) => std::process::exit(0),
+        Ok(_) => {
+            lilyframe_host::froglet::unbound::stop_all();
+            std::process::exit(0)
+        }
         Err(e) => eprintln!("navigate: FrogLight could not be started again: {e}"),
     }
 }
@@ -5434,6 +5521,38 @@ mod tests {
         assert!(super::project_access(&others, true, Some(&window)).is_none(), "granted by the other grants");
         assert!(super::project_access(&others, false, Some(&window)).is_none());
         assert!(super::project_access(&not_granted, false, Some(&window)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--grant unbound` is refused without the grant, without `--app`, without the launcher, and for a launcher that is
+    /// not an existing absolute script; granted with all of them.
+    #[test]
+    fn the_unbound_grant_needs_the_app_and_the_launcher() {
+        let dir = std::env::temp_dir().join(format!("froglight-unbound-grant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let launcher = dir.join("unbound-electron.js");
+        std::fs::write(&launcher, b"").unwrap();
+        let node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+        std::fs::write(&node, b"").unwrap();
+        let given = super::UnboundArgs {
+            launcher: Some(launcher.to_string_lossy().into_owned()),
+            node: Some(node.to_string_lossy().into_owned()),
+        };
+        let granted = lilyframe_host::grants::Grants { unbound: true, ..Default::default() };
+        let not_granted = lilyframe_host::grants::Grants::default();
+        let access = super::unbound_access(&granted, true, Some(&given)).expect("an app granted unbound, given a launcher");
+        assert_eq!(access.node(), node.as_path());
+        assert!(super::unbound_access(&not_granted, true, Some(&given)).is_none(), "refused without --grant unbound");
+        assert!(super::unbound_access(&granted, false, Some(&given)).is_none(), "refused without --app");
+        assert!(super::unbound_access(&granted, true, None).is_none());
+        assert!(super::unbound_access(&granted, true, Some(&super::UnboundArgs::default())).is_none(), "refused without --unbound-launcher");
+        let relative = super::UnboundArgs { launcher: Some("unbound-electron.js".into()), ..given.clone() };
+        assert!(super::unbound_access(&granted, true, Some(&relative)).is_none(), "a relative launcher");
+        let not_script = super::UnboundArgs { launcher: Some(node.to_string_lossy().into_owned()), ..given.clone() };
+        assert!(super::unbound_access(&granted, true, Some(&not_script)).is_none(), "a program, not the launcher's script");
+        let others = lilyframe_host::grants::Grants { system: true, project: true, froglet_native: true, node: true, ..Default::default() };
+        assert!(super::unbound_access(&others, true, Some(&given)).is_none(), "granted by the other grants");
+        drop(access);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

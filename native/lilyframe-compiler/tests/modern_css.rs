@@ -283,6 +283,43 @@ fn light_dark_follows_the_element_s_used_colour_scheme() {
     assert_eq!(node(&dark, "n").style.rgba, 0x0000_FFFF);
 }
 
+/// A text whose colour no rule gives is CanvasText (CSS Color 4 §6.2, `color`'s initial value): white where its used
+/// colour scheme is dark, as Chromium's, so that a page of `color-scheme: light dark` reads on its dark background. A
+/// colour given stays, inherited too, whatever scheme a descendant takes.
+#[test]
+fn text_with_no_colour_given_follows_the_used_colour_scheme() {
+    let css = ":root { color-scheme: light dark; } .light { color-scheme: light; } .given { color: rgb(1, 2, 3); } .inside { color-scheme: dark; } .dark { color-scheme: dark; }";
+    let body = "<p id=t>text</p><p id=l class=light>light</p><p id=g class=given>given <span id=i class=inside>inside</span></p><p id=d class=dark>dark</p>";
+    let text = |p: &CompiledPage, id: &str| {
+        let n = p.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no {id}"));
+        let leaf = p.tree.descendants_and_self(n).into_iter().find(|&c| p.tree[c].text.is_some()).unwrap();
+        p.tree[leaf].text_style.rgba
+    };
+    let (light, dark) = (schemed(false, css, body), schemed(true, css, body));
+    assert_eq!(text(&light, "t"), 0x0000_00FF);
+    assert_eq!(text(&dark, "t"), 0xFFFF_FFFF);
+    // color-scheme: light offers no dark one.
+    assert_eq!(text(&dark, "l"), 0x0000_00FF);
+    assert_eq!(text(&dark, "g"), 0x0102_03FF);
+    assert_eq!(text(&dark, "i"), 0x0102_03FF);
+    // Without a dark platform, `dark` alone still makes it white; the page without color-scheme stays black.
+    assert_eq!(text(&light, "d"), 0xFFFF_FFFF);
+    let plain = schemed(true, "", "<p id=p>plain</p>");
+    assert_eq!(text(&plain, "p"), 0x0000_00FF);
+    // The window's canvas the page leaves to the host: Canvas's dark colour where the root's scheme is dark, white
+    // otherwise; transparent stays transparent (an iframe, a windowless browser's frames).
+    let canvas = |dark: bool, css: &str, given: u32| {
+        let mut page = schemed(dark, css, "<p>x</p>");
+        let root = lilyframe_compiler::site::viewport_root_in(&mut page, given, false).unwrap();
+        page.tree[root].style.rgba
+    };
+    assert_eq!(canvas(true, ":root { color-scheme: light dark }", 0xFFFF_FFFF), 0x1212_12FF);
+    assert_eq!(canvas(false, ":root { color-scheme: light dark }", 0xFFFF_FFFF), 0xFFFF_FFFF);
+    assert_eq!(canvas(true, ":root { color-scheme: light dark }", 0), 0);
+    assert_eq!(canvas(true, "", 0xFFFF_FFFF), 0xFFFF_FFFF);
+    assert_eq!(canvas(true, ":root { color-scheme: dark; background: rgb(1, 2, 3) }", 0xFFFF_FFFF), 0x0102_03FF);
+}
+
 #[test]
 fn small_large_and_dynamic_viewport_units_are_of_their_viewports() {
     let html = "<!doctype html><html><head><style>body { margin: 0 }        #s { width: 10svw; height: 10svh; } #l { width: 10lvw; height: 10lvh; } #d { width: 10dvw; height: 10dvh; }        #v { width: 10vw; height: 10vh; } #m { width: 10svmin; height: 10lvmax; } #i { width: 10dvi; height: 10svb; }        </style></head><body><div id=s></div><div id=l></div><div id=d></div><div id=v></div><div id=m></div><div id=i></div></body></html>";

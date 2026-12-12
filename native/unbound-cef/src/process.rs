@@ -59,6 +59,12 @@ pub struct CefBrowserProcessHandler {
 pub struct Settings {
     pub multi_threaded_message_loop: bool,
     pub external_message_pump: bool,
+    /// The whole user agent the app gives, or empty (Chromium's then, with `user_agent_product`).
+    pub user_agent: String,
+    /// The product the app puts in Chromium's user agent in place of `Chrome/<version>` (OBS: `Chrome/127.0.0.0 OBS/31.1.2`).
+    pub user_agent_product: String,
+    /// The app's locale (`fr-FR`), or empty.
+    pub locale: String,
     pub log_file: String,
 }
 
@@ -75,15 +81,16 @@ impl Settings {
             // log_file: after the loop flags (16 bytes, padded to 24 with chrome_runtime), cache_path, root_cache_path,
             // the two persist flags, user_agent, user_agent_product and locale.
             let log_file_at = if shift == 4 { 240 } else { 232 };
-            let log_file = if log_file_at + 24 <= size {
-                crate::strings::to_string(at.add(log_file_at) as *const CefStringUtf16)
-            } else {
-                String::new()
+            let string = |offset: usize| {
+                if offset + 24 <= size { crate::strings::to_string(at.add(offset) as *const CefStringUtf16) } else { String::new() }
             };
             Settings {
                 multi_threaded_message_loop: int(88 + shift) != 0,
                 external_message_pump: int(92 + shift) != 0,
-                log_file,
+                user_agent: string(log_file_at - 72),
+                user_agent_product: string(log_file_at - 48),
+                locale: string(log_file_at - 24),
+                log_file: string(log_file_at),
             }
         }
     }
@@ -136,6 +143,45 @@ struct State {
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
+
+/// The user agent a page of this process is given and its requests carry: the app's own, or Chromium's on Windows
+/// with the app's product (`Chrome/127.0.0.0`, CEF 127's, when it gives none). A page of the web that reads another
+/// (WinHTTP's own) takes the browser for an old one: YouTube's live chat answers "update your browser".
+pub fn user_agent() -> String {
+    let settings = STATE.lock().unwrap_or_else(|e| e.into_inner()).settings.clone();
+    user_agent_of(&settings)
+}
+
+pub fn user_agent_of(settings: &Settings) -> String {
+    if !settings.user_agent.trim().is_empty() {
+        return settings.user_agent.clone();
+    }
+    let product = match settings.user_agent_product.trim() {
+        "" => "Chrome/127.0.0.0",
+        given => given,
+    };
+    format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) {product} Safari/537.36")
+}
+
+/// The Accept-Language of the requests, as Chromium makes it from the app's locale (`fr-FR` gives
+/// `fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7`); `en-US,en;q=0.9` without one.
+pub fn accept_language() -> String {
+    let locale = STATE.lock().unwrap_or_else(|e| e.into_inner()).settings.locale.clone();
+    accept_language_of(&locale)
+}
+
+pub fn accept_language_of(locale: &str) -> String {
+    let locale = locale.trim().replace('_', "-");
+    let language = locale.split('-').next().unwrap_or("").to_ascii_lowercase();
+    if locale.is_empty() || language == "en" {
+        return if locale.contains('-') && locale != "en-US" { format!("{locale},en;q=0.9") } else { "en-US,en;q=0.9".into() };
+    }
+    if locale.contains('-') {
+        format!("{locale},{language};q=0.9,en-US;q=0.8,en;q=0.7")
+    } else {
+        format!("{language},en-US;q=0.9,en;q=0.8")
+    }
+}
 
 /// The process's command line as CEF holds it after cef_initialize (what the app's callback made of it).
 pub fn global_args() -> Option<Args> {
@@ -658,6 +704,41 @@ mod tests {
         assert_eq!(unsafe { cef_execute_process(std::ptr::null(), app, std::ptr::null_mut()) }, -1);
         assert_eq!(APP_REFS.load(Ordering::SeqCst), 0);
         unsafe { drop(Box::from_raw(app)) };
+    }
+
+    #[test]
+    fn the_user_agent_is_chromium_s_with_the_app_s_product() {
+        let mut s = Settings::default();
+        assert_eq!(
+            user_agent_of(&s),
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36"
+        );
+        s.user_agent_product = "Chrome/127.0.6533.120 OBS/31.1.2".into();
+        assert!(user_agent_of(&s).ends_with("(KHTML, like Gecko) Chrome/127.0.6533.120 OBS/31.1.2 Safari/537.36"));
+        s.user_agent = "Mine/1.0".into();
+        assert_eq!(user_agent_of(&s), "Mine/1.0");
+        assert_eq!(accept_language_of("fr-FR"), "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7");
+        assert_eq!(accept_language_of("fr"), "fr,en-US;q=0.9,en;q=0.8");
+        assert_eq!(accept_language_of(""), "en-US,en;q=0.9");
+        assert_eq!(accept_language_of("en-US"), "en-US,en;q=0.9");
+        assert_eq!(accept_language_of("en-GB"), "en-GB,en;q=0.9");
+    }
+
+    #[test]
+    fn settings_strings_are_read_at_their_place() {
+        for size in [SETTINGS_SIZE_WITH_CHROME_RUNTIME, SETTINGS_SIZE_WITHOUT] {
+            let mut raw = settings(size, false);
+            let log_file_at = if size >= SETTINGS_SIZE_WITH_CHROME_RUNTIME { 240 } else { 232 };
+            let texts: Vec<Vec<u16>> = ["agent", "product", "fr-FR", "log.txt"].iter().map(|t| t.encode_utf16().collect()).collect();
+            for (i, text) in texts.iter().enumerate() {
+                let at = log_file_at - 72 + 24 * i;
+                raw[at..at + 8].copy_from_slice(&(text.as_ptr() as usize).to_le_bytes());
+                raw[at + 8..at + 16].copy_from_slice(&text.len().to_le_bytes());
+            }
+            let read = unsafe { Settings::read(raw.as_ptr()) };
+            assert_eq!((read.user_agent.as_str(), read.user_agent_product.as_str()), ("agent", "product"));
+            assert_eq!((read.locale.as_str(), read.log_file.as_str()), ("fr-FR", "log.txt"));
+        }
     }
 
     #[test]

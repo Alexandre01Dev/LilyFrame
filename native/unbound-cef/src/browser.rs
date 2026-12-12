@@ -788,7 +788,9 @@ fn end_child(shown: &mut Shown) {
     shown.frog = 0;
 }
 
-/// FrogLight: UNBOUND_CEF_FROGLIGHT, else froglight.exe beside this library, else beside the app.
+/// FrogLight: UNBOUND_CEF_FROGLIGHT, else froglight.exe in the `froglight` folder beside this library (as
+/// tools/package.ps1 lays it out, with its engine and its JS bridge beside it: an app such as OBS then keeps only
+/// libcef.dll among its own files), else beside this library, else beside the app.
 #[cfg(windows)]
 fn froglight_path() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -796,6 +798,7 @@ fn froglight_path() -> Option<PathBuf> {
         candidates.push(PathBuf::from(p));
     }
     if let Some(dir) = crate::win32::library_folder() {
+        candidates.push(dir.join("froglight").join("froglight.exe"));
         candidates.push(dir.join("froglight.exe"));
     }
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
