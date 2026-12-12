@@ -1070,6 +1070,11 @@
   const LINK_REL = ['alternate', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'canonical', 'dns-prefetch', 'icon', 'manifest',
     'modulepreload', 'next', 'preconnect', 'prefetch', 'preload', 'prerender', 'stylesheet'];
   const HYPERLINK_REL = ['noopener', 'noreferrer', 'opener'];
+  // The sandbox flags iframe.sandbox.supports() answers true for: Chromium's (127), so a page's feature test does not
+  // throw (YouTube's log sender tests each flag before it makes its frame).
+  const IFRAME_SANDBOX = ['allow-downloads', 'allow-forms', 'allow-modals', 'allow-orientation-lock', 'allow-pointer-lock',
+    'allow-popups', 'allow-popups-to-escape-sandbox', 'allow-presentation', 'allow-same-origin', 'allow-scripts',
+    'allow-storage-access-by-user-activation', 'allow-top-navigation', 'allow-top-navigation-by-user-activation'];
   iface('HTMLLinkElement', 'link', (c) => {
     reflect(c, 'href:u rel relList:t:rel media hreflang type as:s sizes:t integrity imageSrcset:s:imagesrcset imageSizes:s:imagesizes ' +
       'referrerPolicy:s:referrerpolicy disabled:b fetchPriority:s:fetchpriority blocking:t charset rev target', { relList: LINK_REL });
@@ -1591,7 +1596,7 @@
     };
   });
   iface('HTMLIFrameElement', 'iframe', (c) => {
-    reflect(c, 'src:u srcdoc name sandbox:t allow allowFullscreen:b:allowfullscreen width height referrerPolicy:s:referrerpolicy align scrolling frameBorder:s:frameborder longDesc:u:longdesc marginHeight:s:marginheight marginWidth:s:marginwidth');
+    reflect(c, 'src:u srcdoc name sandbox:t allow allowFullscreen:b:allowfullscreen width height referrerPolicy:s:referrerpolicy align scrolling frameBorder:s:frameborder longDesc:u:longdesc marginHeight:s:marginheight marginWidth:s:marginwidth', { sandbox: IFRAME_SANDBOX });
     enumerated(c, 'loading', 'loading', ['lazy', 'eager'], 'eager', 'eager');
     Object.defineProperties(c.prototype, {
       contentWindow: { get() { return null; }, configurable: true },

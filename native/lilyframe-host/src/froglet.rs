@@ -76,6 +76,7 @@ pub mod process_windows;
 pub mod project;
 /// std.unbound's host: Scalpel starts an Electron app's code on unbound-electron (the one launcher it was given).
 pub mod unbound;
+pub mod unbound_runtime;
 
 use crate::json::{self, Json};
 use crate::record::{Node as SentNode, NodeKind, Record};

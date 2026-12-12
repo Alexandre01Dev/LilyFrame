@@ -9,8 +9,8 @@
 //! | Verb | Argument | Answer |
 //! |---|---|---|
 //! | `available` | | `true` |
-//! | `probe` | the app's bundle (the folder holding its executable, with `resources/app.asar` or `resources/app`; a macOS `.app` with `Contents/Resources/…`) | `{kind: "asar"\|"folder", path, resources, files, bytes}` or `{problem}` |
-//! | `start` | `{id, bundle, settings: {args, env} \| null, vscode}` | `{"ok":true}` at once; the work runs on a thread of its own |
+//! | `probe` | the app's bundle (the folder holding its executable, with `resources/app.asar` or `resources/app`; a macOS `.app` with `Contents/Resources/…`) | `{kind: "asar"\|"folder", path, resources, files, bytes, runtime}` or `{problem}`; `runtime` is what runs its main process (`unbound_runtime.rs`) |
+//! | `start` | `{id, bundle, settings: {args, env} \| null, vscode, install}` (`install`: fetch the official Electron the probe's `runtime.install` names first) | `{"ok":true}` at once; the work runs on a thread of its own |
 //! | `poll` | | the events queued since the last poll, oldest first (at most `MAX_POLL_LINES` lines of log): `unbound-started {id, pid, dir, home}`, `unbound-log {id, lines}`, `unbound-exit {id, code, signal, stopped}`, `unbound-failed {id, message}` |
 //! | `stop` | the run's id | `ok`: its tree ended, its scratch folder removed once it has exited |
 //!
@@ -305,6 +305,24 @@ pub fn reach(target: &Path, at: &Path) -> std::io::Result<()> {
 
 /// A folder copied with all it holds (links followed).
 #[cfg_attr(unix, allow(dead_code))]
+/// `from` made again at `to`: its folders new ones, its files hard links (a copy where none can be made).
+fn link_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = std::fs::metadata(from)?;
+    if !meta.is_dir() {
+        // (A small file may be written in place, a database or a state: a copy keeps the app's own untouched.)
+        if meta.len() < (1 << 20) {
+            return std::fs::copy(from, to).map(|_| ());
+        }
+        return std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()));
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        link_tree(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -408,68 +426,6 @@ pub fn probe(bundle: &Path, free: u64) -> Result<Source, String> {
     ))
 }
 
-/// The Electron fuse wire's sentinel (@electron/fuses): after it a version byte, the number of fuses, then one byte
-/// per fuse, the first RunAsNode ('1' on, '0' off, 'r' removed).
-const FUSE_SENTINEL: &[u8] = b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";
-
-/// The RunAsNode fuse of the executable `file`: Some(true) when it is an Electron that runs as a plain Node with
-/// ELECTRON_RUN_AS_NODE=1, Some(false) when its fuse is off or removed, None when it has no fuse wire.
-pub fn run_as_node_fuse(file: &Path) -> std::io::Result<Option<bool>> {
-    let mut input = std::fs::File::open(file)?;
-    let keep = FUSE_SENTINEL.len() + 2;
-    let mut window: Vec<u8> = Vec::new();
-    let mut chunk = vec![0u8; 4 << 20];
-    loop {
-        let read = input.read(&mut chunk)?;
-        window.extend_from_slice(&chunk[..read]);
-        if let Some(at) = window.windows(FUSE_SENTINEL.len()).position(|w| w == FUSE_SENTINEL) {
-            let mut fuses = window[at + FUSE_SENTINEL.len()..].to_vec();
-            // (The wire may end past this chunk: its version, its count and its first fuse are all it takes.)
-            while fuses.len() < 3 {
-                let mut byte = [0u8; 1];
-                if input.read(&mut byte)? == 0 {
-                    return Ok(None);
-                }
-                fuses.push(byte[0]);
-            }
-            return Ok(Some(fuses[1] >= 1 && fuses[2] == b'1'));
-        }
-        if read == 0 {
-            return Ok(None);
-        }
-        let cut = window.len().saturating_sub(keep);
-        window.drain(..cut);
-    }
-}
-
-/// The Electron executable of `bundle` (a Windows `.exe` beside `resources`, a macOS bundle's `Contents/MacOS`, a
-/// Linux executable without extension), the first with a fuse wire, and whether it runs as a plain Node. Its own Node
-/// has the ABI of the app's native modules (NODE_MODULE_VERSION), which no Node from nodejs.org has.
-pub fn app_electron(bundle: &Path) -> Option<(PathBuf, bool)> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    for dir in [bundle.to_path_buf(), bundle.join("Contents").join("MacOS")] {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
-        files.sort();
-        for file in files {
-            let extension = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
-            let fits = match extension.as_deref() {
-                Some("exe") => true,
-                None => true,
-                _ => false,
-            };
-            // (An Electron is tens of MB: a small file is a helper, its fuses not worth reading.)
-            if fits && std::fs::metadata(&file).map(|m| m.len() > (8 << 20)).unwrap_or(false) {
-                candidates.push(file);
-            }
-        }
-    }
-    candidates.into_iter().find_map(|file| match run_as_node_fuse(&file) {
-        Ok(Some(on)) => Some((file, on)),
-        _ => None,
-    })
-}
-
 /// A run's settings (scalpel-run-settings.cjs's runOf): FrogLight's arguments, for every window
 /// (UNBOUND_ELECTRON_FROGLIGHT_ARGS), and the main process's variables.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -485,6 +441,9 @@ pub struct Request {
     pub bundle: PathBuf,
     pub settings: Option<Settings>,
     pub vscode: bool,
+    /// Install the official Electron of the app's version first when it is missing (the probe's `runtime.install`,
+    /// offered to the user by the page).
+    pub install: bool,
 }
 
 fn safe_name(name: &str) -> bool {
@@ -500,6 +459,7 @@ pub fn parse_request(text: &str) -> Result<Request, String> {
     let id = json.get("id").and_then(Json::int).ok_or("std.unbound: the request has no integer `id`.")?;
     let bundle = json.get("bundle").and_then(Json::str).filter(|b| !b.is_empty() && !b.contains('\0')).ok_or("std.unbound: the request has no `bundle`.")?;
     let vscode = json.get("vscode").and_then(Json::boolean).unwrap_or(false);
+    let install = json.get("install").and_then(Json::boolean).unwrap_or(false);
     let settings = match json.get("settings") {
         None | Some(Json::Null) => None,
         Some(s @ Json::Object(_)) => {
@@ -531,7 +491,7 @@ pub fn parse_request(text: &str) -> Result<Request, String> {
         }
         Some(_) => return Err("std.unbound: `settings` is neither an object nor null.".to_owned()),
     };
-    Ok(Request { id, bundle: PathBuf::from(bundle), settings, vscode })
+    Ok(Request { id, bundle: PathBuf::from(bundle), settings, vscode, install })
 }
 
 /// FrogLight's arguments as UNBOUND_ELECTRON_FROGLIGHT_ARGS reads them (lib/froglight.cjs's extraArgs): a JSON array of
@@ -1076,7 +1036,14 @@ impl Job {
                 mb(source.bytes),
                 dir.display()
             ));
-            let resources = dir.join("resources");
+            // (A Windows or Linux app, its resources beside its executable, is made again at
+            // `<scratch>/install/<its folder>`, so what it derives from its executable's place (Discord: its modules beside
+            // it, its updater's database in the folder above) is there; else the resources alone, at `<scratch>/resources`.)
+            let mirrored = source.resources == request.bundle.join("resources") && request.bundle.file_name().is_some();
+            let resources = match request.bundle.file_name() {
+                Some(name) if mirrored => dir.join("install").join(name).join("resources"),
+                _ => dir.join("resources"),
+            };
             let app = resources.join("app.asar");
             let stopped = self.stopped.clone();
             let (files, bytes) = extract_asar(&source.path, &app, &move || stopped.load(Ordering::SeqCst))?;
@@ -1088,6 +1055,36 @@ impl Job {
                 let at = resources.join(entry.file_name());
                 if let Err(e) = reach(&entry.path(), &at) {
                     say(format!("{} is not reachable beside the app: {e}", entry.file_name().to_string_lossy()));
+                }
+            }
+            // (Beside `resources`, the bundle's other entries, and for a Squirrel install the files of the folder above it. Folders are made
+            // anew, their small files copied and their large ones hard links, so what the app writes there, an updater's
+            // database or its new versions, stays in the scratch folder.)
+            if mirrored {
+                let mirror = resources.parent().unwrap_or(&dir).to_path_buf();
+                if let Ok(entries) = std::fs::read_dir(&request.bundle) {
+                    for entry in entries.flatten() {
+                        if entry.file_name() == "resources" {
+                            continue;
+                        }
+                        self.check()?;
+                        if let Err(e) = link_tree(&entry.path(), &mirror.join(entry.file_name())) {
+                            say(format!("{} is not reachable beside the app: {e}", entry.file_name().to_string_lossy()));
+                        }
+                    }
+                }
+                // (A Squirrel.Windows install, `<root>/app-1.2.3/`, keeps its updater's state in the root: its files too.)
+                let squirrel = request.bundle.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.strip_prefix("app-").is_some_and(|v| !v.is_empty() && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
+                });
+                if let (true, Some(parent), Some(root)) = (squirrel, request.bundle.parent(), mirror.parent()) {
+                    if let Ok(entries) = std::fs::read_dir(parent) {
+                        for entry in entries.flatten() {
+                            if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                                let _ = link_tree(&entry.path(), &root.join(entry.file_name()));
+                            }
+                        }
+                    }
                 }
             }
             say(format!("unpacked: {files} files, {} MB", mb(bytes)));
@@ -1117,6 +1114,18 @@ impl Job {
             ("UNBOUND_ELECTRON_PACKAGED", "1".to_owned()),
         ]);
         own_env.extend(isolated_env);
+        // (On Windows an app finds its data through USERPROFILE, APPDATA and LOCALAPPDATA, not HOME: they point into
+        // the scratch home too, so the app's own data, %APPDATA%\<app>, is neither read nor changed.)
+        #[cfg(windows)]
+        {
+            let roaming = home.join("AppData").join("Roaming");
+            let local = home.join("AppData").join("Local");
+            std::fs::create_dir_all(&roaming).map_err(|e| format!("no AppData folder: {e}"))?;
+            std::fs::create_dir_all(&local).map_err(|e| format!("no AppData folder: {e}"))?;
+            own_env.push(("USERPROFILE", shown(&home)));
+            own_env.push(("APPDATA", shown(&roaming)));
+            own_env.push(("LOCALAPPDATA", shown(&local)));
+        }
         if let Some(settings) = &request.settings {
             if !settings.args.is_empty() || !settings.env.is_empty() {
                 let mut words: Vec<String> = settings.args.clone();
@@ -1130,24 +1139,43 @@ impl Job {
                 short_path(&dir.join("vscode"))
             ));
         }
-        // (The app's own Electron, as a plain Node, loads its native modules, built for that Electron's ABI; Node from
-        // nodejs.org refuses them with a NODE_MODULE_VERSION error. An app that turned its RunAsNode fuse off
-        // leaves only that Node.)
-        let runner = match app_electron(&request.bundle) {
-            Some((exe, true)) => {
+        // (The app's native modules are built for its Electron's ABI: its main process runs on its own executable as a
+        // plain Node, else on the official Electron of its version, installed when the user asked; else on Node.)
+        let (choice, found) = super::unbound_runtime::choose(&request.bundle);
+        // (app.getPath('exe') is the app's executable, as in Electron: its copy beside the unpacked resources when there
+        // is one, so the paths the app derives from it stay in the scratch folder.)
+        if let Some((exe, _)) = &found {
+            let copy = exe.file_name().and_then(|n| resources.parent().map(|m| m.join(n))).filter(|c| c.is_file());
+            own_env.push(("UNBOUND_ELECTRON_EXE", shown(copy.as_deref().unwrap_or(exe))));
+        }
+        let choice = match choice {
+            super::unbound_runtime::Runner::Missing(version) if request.install => {
+                let stopped = self.stopped.clone();
+                let exe = super::unbound_runtime::install(&version, &|line| say(line), &move || stopped.load(Ordering::SeqCst))?;
+                self.check()?;
+                super::unbound_runtime::Runner::Cached(exe)
+            }
+            other => other,
+        };
+        let runner = match choice {
+            super::unbound_runtime::Runner::App(exe) => {
                 say(format!("its main process runs on its own Electron as Node ({}), whose native modules load", short_path(&exe)));
                 own_env.push(("ELECTRON_RUN_AS_NODE", "1".to_owned()));
                 exe
             }
-            Some((exe, false)) => {
+            super::unbound_runtime::Runner::Cached(exe) => {
+                say(format!("its main process runs on the official Electron of its version, as Node ({})", short_path(&exe)));
+                own_env.push(("ELECTRON_RUN_AS_NODE", "1".to_owned()));
+                exe
+            }
+            super::unbound_runtime::Runner::Missing(version) => {
                 say(format!(
-                    "its main process runs on {}: {} has its RunAsNode fuse off, so the native modules built for it may not load",
-                    short_path(&self.node),
-                    short_path(&exe)
+                    "its main process runs on {}: its native modules, built for Electron {version}, may not load (installing the official Electron {version} lets them)",
+                    short_path(&self.node)
                 ));
                 self.node.clone()
             }
-            None => self.node.clone(),
+            super::unbound_runtime::Runner::Node => self.node.clone(),
         };
         let plan = run_env(&|name| std::env::var(name).ok(), &own_env, request.settings.as_ref());
         let mut command = Command::new(&runner);
@@ -1310,7 +1338,11 @@ pub fn operate(access: &mut UnboundAccess, verb: &str, argument: &str) -> Result
     match verb {
         "available" => Ok("true".to_owned()),
         "probe" => Ok(match probe(Path::new(argument.trim()), free_bytes(&access.scratch)) {
-            Ok(source) => source.to_json(),
+            Ok(source) => {
+                let json = source.to_json();
+                let runtime = super::unbound_runtime::runtime_json(Path::new(argument.trim()));
+                format!("{},\"runtime\":{runtime}}}", &json[..json.len() - 1])
+            }
             Err(problem) => format!("{{\"problem\":{}}}", quote(&problem)),
         }),
         "start" => access.start(argument),
@@ -1499,37 +1531,6 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn run_as_node_fuse_reads_the_first_fuse_even_across_chunks() {
-        let dir = folder("fuses");
-        let wire = |fuses: &[u8], before: usize| {
-            let mut bytes = vec![b'x'; before];
-            bytes.extend_from_slice(FUSE_SENTINEL);
-            bytes.push(1);
-            bytes.push(fuses.len() as u8);
-            bytes.extend_from_slice(fuses);
-            bytes.extend_from_slice(&[0u8; 32]);
-            bytes
-        };
-        let on = dir.join("on.exe");
-        std::fs::write(&on, wire(b"101111011", 100)).unwrap();
-        assert_eq!(run_as_node_fuse(&on).unwrap(), Some(true));
-        let off = dir.join("off.exe");
-        std::fs::write(&off, wire(b"001000011", 100)).unwrap();
-        assert_eq!(run_as_node_fuse(&off).unwrap(), Some(false));
-        // The sentinel cut by the 4 MB read, and the wire ending right after it.
-        let across = dir.join("across.exe");
-        let mut bytes = vec![b'x'; (4 << 20) - 10];
-        bytes.extend_from_slice(FUSE_SENTINEL);
-        bytes.extend_from_slice(&[1, 9, b'1']);
-        std::fs::write(&across, bytes).unwrap();
-        assert_eq!(run_as_node_fuse(&across).unwrap(), Some(true));
-        let none = dir.join("none.exe");
-        std::fs::write(&none, vec![b'x'; 1000]).unwrap();
-        assert_eq!(run_as_node_fuse(&none).unwrap(), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     fn folder(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lilyframe-unbound-{name}-{}", std::process::id()));

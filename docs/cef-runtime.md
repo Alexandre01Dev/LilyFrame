@@ -82,7 +82,7 @@ Everything else goes through the structures of function pointers these return an
      - Closing (`close_browser`, `try_close_browser`, `cef_shutdown`): `do_close`, FrogLight ended,
        `on_before_close`. The host and frame answer until the app releases the browser, as CEF's do.
      - `cef_process_message_create` and its `cef_list_value_t` keep nulls, booleans, numbers and strings. A frame's
-       `send_process_message` logs the message and releases it (slice 5 sends it).
+       `send_process_message` gives the message to its page (slice 5).
    - **3b, done** (`src/frames.rs`, `src/d3d.rs`, `src/uri.rs`; FrogLight's `src/frames_out.rs`): windowless
      browsers (OBS's browser source).
      - FrogLight runs hidden with `--frames-out <section> --frames-rate <n> --size WxH`, the view's size from the render
@@ -94,6 +94,10 @@ Everything else goes through the structures of function pointers these return an
      - With `shared_texture_enabled` the frame is copied into one of three D3D11 textures (B8G8R8A8, NT handle, no
        keyed mutex), in turn, and `on_accelerated_paint` gets a handle of its own, closed after the call. Without it,
        `on_paint` gets the pixels. `was_resized` sizes FrogLight's window to the new view.
+     - FrogLight's window is made frameless and sized to the view at its first frame, not when it is found: GLFW places
+       the window it makes by its own (framed) style just after making it, and a window restyled before that came out
+       16 x 39 pixels too big, its frames at that size. A frame of a size the window was not given has it sized again
+       (once for each such size).
      - OBS's "local file" pages come as `http://absolute/<path>`: they load as `file://` ones. `cef_uriencode` and
        `cef_uridecode` answer as Chromium's.
      - A frame takes the GPU when it can: with `shared_texture_enabled` this library says so in the section (flag at
@@ -106,8 +110,14 @@ Everything else goes through the structures of function pointers these return an
        alpha), or, from an older engine, through `engine_debug_capture_framebuffer`'s BMP (no alpha: opaque).
      - The page is drawn on a transparent background, as a CEF windowless browser draws one without a background of
        its own (the app's `background_color` is not read yet).
-   - Still pending: input to windowless browsers (`send_mouse_*`, `send_key_event`),
-     `cef_request_context_create_context`.
+   - **Input, done** (`src/input.rs`; FrogLight's `frames_out.rs` and `push_given`): a windowless browser's
+     `send_mouse_move_event`, `send_mouse_click_event`, `send_mouse_wheel_event` and `send_key_event` (OBS's
+     Interact window) become FrogLight's own input events: GLFW's buttons, keys and modifiers from CEF's event flags
+     and Windows key codes, a wheel notch per 120, RAWKEYDOWN/KEYDOWN as a key press (a repeat while held), CHAR as
+     the typed character, KEYUP as the release. Each is a JSON record (`view_link::Input`) in a ring beside the frames'
+     section (`<section>-input`, 256 records of 128 bytes, counted after they are written); FrogLight is woken by a
+     `WM_NULL` and reads them each turn. A windowed browser's FrogLight has its own window and takes its input there.
+   - Still pending: `cef_request_context_create_context`.
 4. The pages' sources.
    - **The web, done** (`src/web.rs`, with unbound-webview2's `net.rs`, `link.rs`, `scheme.rs` and `cookies.rs`, the
      same files through `#[path]`): an `http(s)://` page, in a windowed or a windowless browser.
@@ -126,9 +136,43 @@ Everything else goes through the structures of function pointers these return an
        does (a new FrogLight).
      - `on_load_end` gets the web's status. A page that does not come gets `on_load_error` with
        `ERR_CONNECTION_FAILED` (-104).
-   - Still pending: the scheme handler factories OBS registers (`cef_register_scheme_handler_factory`), the parsers
-     (`cef_parse_url`, `cef_parse_json`, base64, MIME types), the cookie jar kept between runs.
-5. The page's side: the process messages between the app and its page, and the `obsstudio` object (V8 values).
+     - A port other than the scheme's own is part of the spool's folder (`<host>+<port>`): two servers of one host
+       never share their files.
+     - The jar is kept between runs: `cef_settings_t`'s `cache_path` (else `root_cache_path`) holds
+       `unbound-cef-cookies.json`, read at `cef_initialize` and written each time a `Set-Cookie` or `document.cookie`
+       changes it, and at `cef_shutdown`. Session cookies end with the process (`persist_session_cookies` off); no
+       folder given, the jar lives in memory only, as CEF's profile.
+   - **The app's schemes, done** (`src/schemes.rs`): `cef_register_scheme_handler_factory` keeps the app's factory for
+     a scheme and domain (every domain when none is named), `cef_clear_scheme_handler_factories` lets them go. Every
+     address web.rs fetches (a page, its files, its requests) is asked of a factory registered for it first: its
+     handler is driven as CEF drives it, each call on CEF's IO thread (`create`; `open`, or the older
+     `process_request`; `get_response_headers`; `read`, or the older `read_response`, until it says it is done), a
+     callback waited for 30 s at most, and its answer is the web's (status, headers with its MIME type, bytes, a
+     `redirectUrl` followed). A factory that makes no handler leaves the address to the web, as in CEF. The factory
+     is given the asking page's browser and main frame (OBS's declines a request of no browser), the handler a
+     `cef_request_t` (address, method, headers, flags, referrer), and it fills a `cef_response_t`. `cef_parse_url`
+     and `cef_get_mime_type` answer as Chromium's GURL and MIME table, `cef_stream_reader_create_for_file` reads a
+     file as OBS's handler serves it (the wrapper's `CefStreamResourceHandler`). OBS's own factory
+     (`http://absolute/`) is asked only for files a page of the web names there: a browser source's local file still
+     runs from disk.
+   - Still pending: `cef_parse_json`, base64.
+5. **The page's side, done** (`src/page_messages.rs`): the process messages between the app and its page. CEF runs
+   the app's own code in the page's process (OBS's obs-browser-page.exe: `window.obsstudio`); Unbound has no such
+   process, so every FrogLight is linked to this library, a page on disk too (its messages only), and the link's INIT
+   carries a preload that does that code's work.
+   - Not yet a windowless browser's page on disk (a browser source's local file), unless `UNBOUND_CEF_SOURCE_LINK` is
+     set: linked, FrogLight's window grows by a frame's border at `ready-to-show` and its frames stop after the first
+     ones (an animated page freezes; checked in OBS on 12 December 2026, 30 frames a second unlinked, none linked).
+     Such a page has no `window.obsstudio` until that is fixed in FrogLight's linked windows with `--frames-out`.
+   - `window.obsstudio` for OBS's pages (the app's user agent product names `OBS/`): `pluginVersion` (2.25.3, OBS
+     31.1's obs-browser) and its nineteen functions. A call goes on the link (`FROM_PAGE`) and the client's
+     `on_process_message_received` hears it as obs-browser-page sends it: the function's name, the callback's id
+     first, then its arguments.
+   - The app's messages to its page (`frame.send_process_message(PID_RENDERER, …)`) go on the link (`TO_PAGE`):
+     `executeCallback` calls the callback with the answer's JSON, `DispatchJSEvent` dispatches a `CustomEvent` on
+     `window` (its `detail` the JSON), `Visibility` and `Active` call `obsstudio.onVisibilityChange` and
+     `onActiveChange`. `execute_java_script`'s code is run by the preload too. What is sent before the page is
+     linked waits for it (before a browser has a FrogLight, for its first, 64 messages at most).
 
 ## OBS against it
 
@@ -163,9 +207,18 @@ The real chat docks (`scripts\obs-docks.ps1 -Docks <title>,<address>,...`, run o
   ...", the locale's Accept-Language); its scripts report `InjectionToken(SHEET_CONTROLLER_TOKEN)` and an
   `Uncaught undefined` back to YouTube, and the centred line runs past the dock's right edge.
 - Twitch's popout chat (`https://www.twitch.tv/popout/<channel>/chat?popout=`): the document (200 KB) and its 60-odd
-  files (sheets, fonts, 3 MB of scripts) come, the title becomes "Twitch", but the dock stays white: its scripts end on
-  `RangeError: Maximum call stack size exceeded` in FrogLight's JS bridge, and the page asks Kasada's bot check
-  (`k.twitchcdn.net/.../p.js`, `x-kpsdk-*` headers), which a browser that is not Chromium may not pass.
+  files (sheets, fonts, 3 MB of scripts) come and the chat shows, with Twitch's cookie banner over it. It stayed white
+  until the scripts got Chromium's depth of stack: React's commit recursed past the 1 MiB QuickJS had (a frame of
+  QuickJS built by MSVC takes about 3 KiB; lilyframe-host's `SCRIPT_STACK`, 32 MiB). Kasada's bot check
+  (`k.twitchcdn.net/.../p.js`) answers one GraphQL query "failed integrity check" (`DropChannelCampaignsProgress`);
+  the chat itself does not need it. Its five cookies are kept in `plugin_config\obs-browser\unbound-cef-cookies.json`.
+- The browser source's Interact window, driven by a Lua script of OBS's (`scripts\interact-test.ps1`,
+  `interact-test.lua`, `test-page\input.html`): the page hears the move, the click that focuses its field, "Ab"
+  typed with shift held, a wheel notch (`deltaY` 100) and a right click.
+- `window.obsstudio` (`scripts\interact-test.ps1 -Page obsstudio.html -Script obsstudio-test.lua -ControlLevel 2`):
+  `pluginVersion` 2.25.3, `getControlLevel`, `getStatus`, `getCurrentScene` and `getScenes` answered through their
+  callbacks, `onVisibilityChange(true)`, and the event a Lua script dispatches through obs-browser's
+  `javascript_event` procedure.
 
 ## The package
 
@@ -202,6 +255,11 @@ Slice 3b, with the browser source showing a local file (`test-page/source.html`:
   against 1.6 %, GPU local memory 80 MB instead of 65 (committed 106 against 98), started in 2.6 s instead of 4.1 to
   10.9 s, 30 frames a second, all through FrogLight's texture. The page's background is transparent: the scene shows
   under it. (The first run counted three processes that were not OBS's in its memory; the figures are the other two.)
+- Again on 12 December 2026 at 19:23 (the second OBS copy, `scripts\obs-perf-root.ps1`, with slice 5, the schemes,
+  the input and the cookies in; the machine busy with other builds): 3 processes instead of 7, working set 223 MB
+  instead of 462, private bytes 268 MB instead of 328, CPU 15.6 % of a core instead of 21 % (15 to 16 % over the
+  runs), GPU 2.1 % against 1.8 %, GPU local memory 81 MB instead of 64, started in 5.4 to 9.3 s instead of 15.9 to
+  44.3 s, 27 to 30 frames a second. (One of OBS's own runs drew no source, 413 MB and 0 % GPU: left out.)
 
 Slice 3a, with a custom browser dock (`file:///H:/lf-build/obs-unbound/test-page/index.html`) added:
 

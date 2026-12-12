@@ -33,8 +33,9 @@
 ///   the page); `Memory` keeps it in the router alone (no history: tests, a host without one).
 /// - **Hooks**: [`onNavigated`] is called after each navigation (a title, a scroll, a log).
 ///
-/// Records and functions only, so that it can run on every backend. Checked on the VM (`frog test`), the web build in
-/// Edge, and that build in FrogLight (examples/LilyRouterDemo).
+/// Records and functions only, so that it runs on every backend. Checked on the VM (`frog test`), IL and C (`frog run
+/// --il|--native --entry <test>`), and through examples/LilyRouterDemo: the web build in Edge, and FrogLight running
+/// the page with its logic in C (`frog build --lib`) and in JavaScript.
 
 include std.dom;
 include std.ui;
@@ -225,7 +226,8 @@ store {
     revision: Int = 0
 }
 
-// Module state, in one-element lists so that every backend can replace it.
+// Module state, in one-element lists so that every backend can replace it; a list of records is written by removeAt
+// and add, as the C backend does not assign into one by index yet.
 var setup: List<Setup> = [emptySetup()];
 var shown: List<Match> = [];
 var memory: List<String> = [];
@@ -238,9 +240,16 @@ fun emptySetup(): Setup {
     return Setup(table: table(), views: views, mode: Mode.Hash);
 }
 
+fun replaceSetup(next: Setup) {
+    // A typed local: the web build reads the module's lists without their type.
+    List<Setup> current = setup;
+    current.removeAt(0);
+    current.add(next);
+}
+
 /// Where the next [`startRouter`] keeps the address: `Mode.Hash` unless this says otherwise.
 export fun routerMode(mode: Mode) {
-    setup[0] = Setup(table: setup[0].table, views: setup[0].views, mode: mode);
+    replaceSetup(Setup(table: setup[0].table, views: setup[0].views, mode: mode));
 }
 
 /// Starts the router on these routes and shows the route of the current address. The mode is [`routerMode`]'s
@@ -258,7 +267,7 @@ export fun startRouter(routes: List<Route>) {
         }
         views.add(r.view);
     }
-    setup[0] = Setup(table: t, views: views, mode: mode);
+    replaceSetup(Setup(table: t, views: views, mode: mode));
     if (mode != Mode.Memory && !installed[0]) {
         installed[0] = true;
         window.addEventListener("popstate", fun(e: Event) {
@@ -411,11 +420,11 @@ fun commit(m: Match, asked: String, how: Int) {
             history.replaceState("lily.router", url);
         }
     }
-    if (shown.length == 0) {
-        shown.add(m);
-    } else {
-        shown[0] = m;
+    List<Match> last = shown;
+    if (last.length > 0) {
+        last.removeAt(0);
     }
+    last.add(m);
     setRevision(revision() + 1);
     for (listener in listened) {
         listener(m);

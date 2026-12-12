@@ -1,0 +1,5 @@
+# frog build --lib writes the native site here.
+dist/
+# What a FrogLight run leaves: the window log, a failed test's capture.
+glfw_debug.log
+*.failure.bmp

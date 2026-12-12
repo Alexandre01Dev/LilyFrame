@@ -8,7 +8,7 @@
 //! `test("name", async ({ page }) => { … });`, chained calls, strings, numbers, `{ name: "…" }`, `const x = …;`;
 //! `await` is accepted and ignored (every line waits on its own, as Playwright's locators do).
 
-use lilyframe_host::page::Control;
+use lilyframe_host::page::{Control, Node};
 use lilyframe_host::view::View;
 
 /// What the driver asks main.rs to do for it, with the page's scripts and the engine it holds.
@@ -546,6 +546,30 @@ fn css_matches(view: &View, n: usize, part: &str) -> bool {
     true
 }
 
+/// A node whose name is its own tag. A compiled page names an element after its id, else after its tag
+/// (lilyframe-compiler's build.rs): `<title>` is named "title", as `<h1 id="title">` is.
+fn named_after_tag(node: &Node) -> bool {
+    node.tag.as_deref().is_some_and(|t| node.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(t)))
+}
+
+/// Among nodes found by an id (`#title`, `[id=title]`, getByTestId), a real id wins over a tag that only stands for
+/// one: `#title` is the `<h1 id="title">`, not the head's `<title>`. An element whose id is its own tag
+/// (`<nav id="nav">`) is still found when no other element holds that id.
+fn prefer_real_ids(nodes: &[Node], found: &mut Vec<usize>) {
+    if found.iter().any(|&n| !named_after_tag(&nodes[n])) {
+        found.retain(|&n| !named_after_tag(&nodes[n]));
+    }
+}
+
+/// Whether a CSS part reads an id: `#x`, `tag#x`, `[id=x]`, `[data-testid=x]` (not `text=…`, whatever its text).
+fn reads_id(part: &str) -> bool {
+    if part.starts_with("text=") {
+        return false;
+    }
+    let head = part.split('[').next().unwrap_or("");
+    head.contains('#') || ["[id", "[data-testid", "[data-test-id"].iter().any(|a| part.contains(a))
+}
+
 fn resolve_one(view: &View, scope: &[usize], sel: &Sel) -> Vec<usize> {
     let mut pool = Vec::new();
     for &s in scope {
@@ -577,7 +601,11 @@ fn resolve_one(view: &View, scope: &[usize], sel: &Sel) -> Vec<usize> {
             Sel::HasText(_) => unreachable!(),
         }
     };
-    pool.into_iter().filter(|&n| keep(n)).collect()
+    let mut found: Vec<usize> = pool.into_iter().filter(|&n| keep(n)).collect();
+    if matches!(sel, Sel::TestId(_)) {
+        prefer_real_ids(&view.page.nodes, &mut found);
+    }
+    found
 }
 
 fn resolve(view: &View, loc: &Locator) -> Vec<usize> {
@@ -606,6 +634,9 @@ fn resolve(view: &View, loc: &Locator) -> Vec<usize> {
                     }
                     pool.sort_unstable();
                     pool.dedup();
+                    if reads_id(part) {
+                        prefer_real_ids(&view.page.nodes, &mut pool);
+                    }
                     cur = pool;
                     whole = cur.clone();
                 }
@@ -1233,6 +1264,21 @@ mod tests {
         let Value::Chain(c) = &b[0].body[0].0 else { panic!() };
         assert_eq!(c[1].0, "getByLabel");
         assert_eq!(c[2].0, "fill");
+    }
+
+    #[test]
+    fn a_real_id_wins_over_a_tag() {
+        let el = |tag: &str, name: &str| Node { tag: Some(tag.to_owned()), name: Some(name.to_owned()), ..Node::default() };
+        // <title> (no id), <h1 id="title">, <nav id="nav">.
+        let nodes = vec![el("title", "title"), el("h1", "title"), el("nav", "nav")];
+        let mut found = vec![0, 1];
+        prefer_real_ids(&nodes, &mut found);
+        assert_eq!(found, [1], "#title is the heading, not the head's <title>");
+        let mut alone = vec![2];
+        prefer_real_ids(&nodes, &mut alone);
+        assert_eq!(alone, [2], "<nav id=\"nav\"> is still found by #nav");
+        assert!(reads_id("#title") && reads_id("h1#title") && reads_id("[id=title]") && reads_id("[data-testid=x]"));
+        assert!(!reads_id("main") && !reads_id("text=#1") && !reads_id("text=\"a [id\""));
     }
 
     #[test]

@@ -46,6 +46,22 @@ function packaged() {
   return process.env.UNBOUND_ELECTRON_PACKAGED === '1';
 }
 
+/**
+ * A file the app requires beside its executable (`path.join(process.execPath, '..', 'updater.node')`, as Discord does)
+ * when the main process runs on another one (an Electron as Node, UNBOUND_ELECTRON_EXE naming the app's): the same name
+ * beside the app's executable, when it is there and not beside this one.
+ */
+function besideApp(specifier) {
+  const exe = process.env.UNBOUND_ELECTRON_EXE;
+  if (!exe || !path.isAbsolute(specifier)) return null;
+  const runner = path.dirname(process.execPath);
+  const app = path.dirname(exe);
+  const relative = path.relative(runner, specifier);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || path.resolve(runner) === path.resolve(app)) return null;
+  const there = path.join(app, relative);
+  return require('fs').existsSync(there) ? there : null;
+}
+
 function register({ kind = 'main' } = {}) {
   if (registered) return registered;
   const target = kind === 'utility' ? UTILITY : MAIN;
@@ -62,7 +78,13 @@ function register({ kind = 'main' } = {}) {
       if (ORIGINAL_FS.has(specifier)) {
         return nextResolve(specifier.endsWith('/promises') ? 'node:fs/promises' : 'node:fs', context);
       }
-      return nextResolve(specifier, context);
+      try {
+        return nextResolve(specifier, context);
+      } catch (error) {
+        const beside = besideApp(specifier);
+        if (beside) return nextResolve(beside, context);
+        throw error;
+      }
     },
     // (An app's own hook may resolve to `node:original-fs` itself, as VS Code's bootstrap-esm does for every ESM `fs`
     // once `process.versions.electron` is set: Node has no such builtin, so it is served here as Node's fs.)
@@ -91,7 +113,12 @@ function patchProcess(kind) {
   if (kind === 'main') {
     // (Electron's default app, which `electron <app>` runs the app in, says so; a packaged app has no such property.)
     if (!packaged()) define('defaultApp', true);
-    define('resourcesPath', process.env.UNBOUND_ELECTRON_RESOURCES || path.dirname(process.execPath));
+    // (An Electron run as Node has a resourcesPath of its own, its own folder's: the app's, when given, wins.)
+    if (process.env.UNBOUND_ELECTRON_RESOURCES) {
+      Object.defineProperty(process, 'resourcesPath', { value: process.env.UNBOUND_ELECTRON_RESOURCES, writable: true, configurable: true, enumerable: false });
+    } else {
+      define('resourcesPath', path.dirname(process.execPath));
+    }
   }
   define('noAsar', true);
   define('mas', false);
@@ -145,4 +172,4 @@ function patchProcess(kind) {
   }
 }
 
-module.exports = { register, packaged, esmSource, MAIN, UTILITY, ESM_URL };
+module.exports = { register, packaged, esmSource, besideApp, MAIN, UTILITY, ESM_URL };

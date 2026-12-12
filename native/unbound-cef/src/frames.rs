@@ -9,6 +9,12 @@
 //! A slot's kind: 0, its pixels with the page's alpha; 1, its pixels, opaque; 2, no pixels: the frame is in the
 //! Direct3D 11 texture FrogLight's engine shares as `<name>-gpu-<width>x<height>` (a keyed mutex: FrogLight gives it
 //! with key 1, this library gives it back with key 0), which only comes when this library said it takes them.
+//!
+//! The input the app gives the page (input.rs: OBS's "Interact" window) goes the other way, through the section
+//! `<name>-input`: `magic` "UBI1" at 0, `written` (how many records were written) at 4; record `n` at
+//! 64 + (n % INPUT_RECORDS) * INPUT_RECORD, its length (u32) then that many bytes of JSON, one of lilyframe-host's
+//! `view_link::Input`. FrogLight reads what came since it last looked, at each turn of its loop (this library posts its
+//! window a message to wake it); more than INPUT_RECORDS behind, it loses the oldest.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -29,6 +35,10 @@ pub fn texture_name(name: &str, width: u32, height: u32) -> String {
 }
 /// A slot holds a 3840 x 2160 frame (the pages are mapped as they are written).
 pub const CAPACITY: usize = 3840 * 2160 * 4;
+pub const INPUT_MAGIC: u32 = u32::from_le_bytes(*b"UBI1");
+/// The input records the section holds, and the bytes of each (its length's 4, then its JSON).
+pub const INPUT_RECORDS: usize = 256;
+pub const INPUT_RECORD: usize = 128;
 
 const PAGE_READWRITE: u32 = 4;
 const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
@@ -74,6 +84,9 @@ pub struct Section {
     mapping: isize,
     event: isize,
     view: *mut u8,
+    /// The input section (`<name>-input`) and its view.
+    input_mapping: isize,
+    input: *mut u8,
 }
 
 // The view is shared memory read through atomics and copies; the handles are the process's.
@@ -102,7 +115,21 @@ impl Section {
                 CloseHandle(mapping);
                 return Err(format!("the event {name}-frame was not made"));
             }
-            let me = Section { name, mapping, event, view };
+            let input_name = format!("{name}-input");
+            let input_bytes = HEADER + INPUT_RECORDS * INPUT_RECORD;
+            let input_mapping = CreateFileMappingW(-1, std::ptr::null(), PAGE_READWRITE, 0, input_bytes as u32, wide(&input_name).as_ptr());
+            let input = if input_mapping == 0 { std::ptr::null_mut() } else { MapViewOfFile(input_mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0) as *mut u8 };
+            if input.is_null() {
+                if input_mapping != 0 {
+                    CloseHandle(input_mapping);
+                }
+                CloseHandle(event);
+                UnmapViewOfFile(view as *const c_void);
+                CloseHandle(mapping);
+                return Err(format!("the shared section {input_name} was not made"));
+            }
+            let me = Section { name, mapping, event, view, input_mapping, input };
+            me.input_word(0).store(INPUT_MAGIC, Ordering::Release);
             me.word(4).store(CAPACITY as u32, Ordering::Relaxed);
             me.word(HOST).store(if textures { HOST_TAKES_TEXTURES } else { 0 }, Ordering::Relaxed);
             me.word(0).store(MAGIC, Ordering::Release);
@@ -112,6 +139,27 @@ impl Section {
 
     fn word(&self, offset: usize) -> &AtomicU32 {
         unsafe { &*(self.view.add(offset) as *const AtomicU32) }
+    }
+
+    fn input_word(&self, offset: usize) -> &AtomicU32 {
+        unsafe { &*(self.input.add(offset) as *const AtomicU32) }
+    }
+
+    /// One input for the page (JSON of at most INPUT_RECORD - 4 bytes; a longer one is dropped): written, then
+    /// counted, so that FrogLight reads it whole. Called from one thread at a time (the app's UI thread).
+    pub fn send_input(&self, json: &str) -> bool {
+        let bytes = json.as_bytes();
+        if bytes.len() > INPUT_RECORD - 4 {
+            return false;
+        }
+        let written = self.input_word(4).load(Ordering::Relaxed);
+        let at = HEADER + (written as usize % INPUT_RECORDS) * INPUT_RECORD;
+        unsafe {
+            (self.input.add(at) as *mut u32).write_volatile(bytes.len() as u32);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.input.add(at + 4), bytes.len());
+        }
+        self.input_word(4).store(written.wrapping_add(1), Ordering::Release);
+        true
     }
 
     /// Waits up to `ms` for FrogLight's next frame: whether one came.
@@ -164,6 +212,8 @@ impl Drop for Section {
             UnmapViewOfFile(self.view as *const c_void);
             CloseHandle(self.mapping);
             CloseHandle(self.event);
+            UnmapViewOfFile(self.input as *const c_void);
+            CloseHandle(self.input_mapping);
         }
     }
 }
@@ -211,5 +261,26 @@ mod tests {
         assert_eq!((f.width, f.height, f.kind, f.opaque()), (800, 600, KIND_TEXTURE, false));
         assert!(f.pixels.is_empty());
         assert_eq!(f.texture.unwrap(), format!("{}-gpu-800x600", s.name));
+    }
+
+    /// Inputs are written where FrogLight's frames_out.rs reads them: their records in turn, then their count; the
+    /// ring wraps; a record too long for its place is refused.
+    #[test]
+    fn inputs_are_counted_after_their_records() {
+        let s = Section::new(-9, false).unwrap();
+        assert_eq!(s.input_word(0).load(Ordering::Acquire), INPUT_MAGIC);
+        let record = |n: usize| unsafe {
+            let at = s.input.add(HEADER + (n % INPUT_RECORDS) * INPUT_RECORD);
+            let len = (at as *const u32).read_volatile() as usize;
+            String::from_utf8(std::slice::from_raw_parts(at.add(4), len).to_vec()).unwrap()
+        };
+        for n in 0..INPUT_RECORDS + 3 {
+            assert!(s.send_input(&format!("{{\"e\":\"move\",\"x\":{n},\"y\":0}}")));
+        }
+        assert_eq!(s.input_word(4).load(Ordering::Acquire) as usize, INPUT_RECORDS + 3);
+        assert_eq!(record(INPUT_RECORDS + 2), format!("{{\"e\":\"move\",\"x\":{},\"y\":0}}", INPUT_RECORDS + 2));
+        assert_eq!(record(3), "{\"e\":\"move\",\"x\":3,\"y\":0}");
+        assert!(!s.send_input(&"x".repeat(INPUT_RECORD)));
+        assert_eq!(s.input_word(4).load(Ordering::Acquire) as usize, INPUT_RECORDS + 3);
     }
 }

@@ -155,6 +155,38 @@ fn push(e: Event) {
     EVENTS.with(|q| q.borrow_mut().push(e));
 }
 
+/// Input another process gave the page as its window's (a page host's view, macOS; a windowless browser's app,
+/// unbound-cef's frames section on Windows): queued as the window's own; the modifiers a scroll or a pinch was made
+/// with kept in `held_mods`.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn push_given(input: lilyframe_host::view_link::Input, held_mods: &mut i32) {
+    use lilyframe_host::view_link::Input as Given;
+    match input {
+        Given::Move { x, y } => push(Event::Move(x, y)),
+        Given::Button { button, action, mods } => push(Event::Button(button, action, mods)),
+        Given::Scroll { dx, dy, mods } => {
+            *held_mods = mods;
+            push(Event::Scroll(dx, dy));
+        }
+        Given::Precise { dx, dy, phase, momentum, mods } => {
+            *held_mods = mods;
+            push(Event::Precise(dx, dy, phase, momentum));
+        }
+        Given::Pinch { magnification, x, y, phase, mods } => {
+            *held_mods = mods;
+            push(Event::Pinch(magnification, x, y, phase));
+        }
+        Given::Key { key, action, mods, typed } => {
+            push(Event::Key(key, action, mods));
+            if let Some(c) = typed {
+                push(Event::Char(c));
+            }
+        }
+        Given::Char { codepoint } => push(Event::Char(codepoint)),
+        Given::Leave => push(Event::Leave),
+    }
+}
+
 /// The process's arguments, the program's name first: std::env's, or on Android those the activity gave
 /// (android.rs: an app's process has no command line of its own).
 fn process_args() -> Vec<String> {
@@ -3278,34 +3310,20 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 shown = None;
             }
             for input in polled.inputs {
-                use lilyframe_host::view_link::Input as Given;
-                match input {
-                    Given::Move { x, y } => push(Event::Move(x, y)),
-                    Given::Button { button, action, mods } => push(Event::Button(button, action, mods)),
-                    Given::Scroll { dx, dy, mods } => {
-                        held_mods = mods;
-                        push(Event::Scroll(dx, dy));
-                    }
-                    Given::Precise { dx, dy, phase, momentum, mods } => {
-                        held_mods = mods;
-                        push(Event::Precise(dx, dy, phase, momentum));
-                    }
-                    Given::Pinch { magnification, x, y, phase, mods } => {
-                        held_mods = mods;
-                        push(Event::Pinch(magnification, x, y, phase));
-                    }
-                    Given::Key { key, action, mods, typed } => {
-                        push(Event::Key(key, action, mods));
-                        if let Some(c) = typed {
-                            push(Event::Char(c));
-                        }
-                    }
-                    Given::Char { codepoint } => push(Event::Char(codepoint)),
-                    Given::Leave => push(Event::Leave),
-                }
+                push_given(input, &mut held_mods);
             }
             if let Some(w) = electron_window.as_mut() {
                 w.focus_override = Some(vo.focused().unwrap_or(false));
+            }
+        }
+        // A windowless browser's FrogLight (unbound-cef): the input its app gave the page (OBS's "Interact" window),
+        // as its own window's, in the view's pixels.
+        #[cfg(windows)]
+        if let Some(out) = frames_out.as_mut() {
+            for text in out.inputs() {
+                if let Some((input, _)) = lilyframe_host::view_link::Input::parse(&text) {
+                    push_given(input, &mut held_mods);
+                }
             }
         }
         if resident::active() {
