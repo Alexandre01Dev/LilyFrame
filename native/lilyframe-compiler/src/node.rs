@@ -809,6 +809,18 @@ impl Tree {
         self.nodes.shrink_to_fit();
     }
 
+    /// The styles no other node shares (each node a pass built has its own, 976 bytes) shared as `intern_styles` shares
+    /// them; the ones already shared kept. A script that built a page of 57,000 nodes after its first compile left 26 MB
+    /// of copies of a few hundred styles.
+    pub fn intern_unshared(&mut self) {
+        let mut table = HashMap::new();
+        for node in &mut self.nodes {
+            if Rc::strong_count(&node.style.0) == 1 {
+                node.style = node.style.interned(&mut table);
+            }
+        }
+    }
+
     pub fn add_node(&mut self, node: Node) -> NodeId {
         self.nodes.push(node);
         self.nodes.len() - 1
