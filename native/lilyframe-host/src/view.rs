@@ -21,6 +21,7 @@ use crate::selection::{SelectionStyle, TextSelection};
 
 #[path = "view_dormant.rs"]
 mod dormant;
+pub(crate) use dormant::enabled as dormant_enabled;
 
 
 /// A glyph as the host rasterized it, in logical pixels: its atlas, size, bearings and UVs.

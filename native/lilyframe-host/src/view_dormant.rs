@@ -258,6 +258,60 @@ impl View {
         change.is_some_and(|c| self.take_dormant_change(c))
     }
 
+    /// The elements a large change held out of the page (`LiveStates::hold_back`) brought in a part at a time once that
+    /// change is shown: the page laid out, what is far from the screen put to sleep (`sleep_offscreen`), then the next
+    /// part built and shown (`LiveStates::release_held`), until all of it is in; all the rest at once when nothing
+    /// slept (or the window has no size yet). Err: the view is left half changed, and the page must be compiled again.
+    pub(crate) fn bring_in_held(&mut self) -> Result<(), String> {
+        let started = std::time::Instant::now();
+        let (mut parts, mut slept_parts, mut laid_out) = (0usize, 0usize, 0.0f64);
+        while self.page.live().is_some_and(crate::live::LiveStates::holds_back) {
+            let (w, h) = (self.bounds.w as f64, self.bounds.h as f64);
+            let mut slept = false;
+            if w > 0.0 && h > 0.0 {
+                let t = std::time::Instant::now();
+                self.doc.layout(&self.page, w, h).map_err(|e| e.0)?;
+                laid_out += t.elapsed().as_secs_f64() * 1000.0;
+                self.dormant_key = None;
+                slept = self.sleep_offscreen();
+                if self.recompile_wanted {
+                    return Err("what is far from the screen could not sleep".into());
+                }
+                // (A scroll container's offset the core may have clamped put back once laid out again: none to put back
+                // when they are all at 0, as at a page's first build.)
+                if slept {
+                    if self.dormant_scrolls.iter().any(|&(_, x, y)| x != 0.0 || y != 0.0) {
+                        self.doc.layout(&self.page, w, h).map_err(|e| e.0)?;
+                        self.restore_dormant_scrolls();
+                    } else {
+                        self.dormant_scrolls.clear();
+                    }
+                }
+            }
+            let budget = if slept { crate::live::HOLD_PART } else { usize::MAX };
+            let Some(live) = self.page.live_mut() else { break };
+            match live.release_held(budget) {
+                Ok(Some(change)) => self.rebase(&change)?,
+                Ok(None) => break,
+                Err(why) => return Err(why.to_string()),
+            }
+            parts += 1;
+            slept_parts += usize::from(slept);
+        }
+        // (What it rests at is new: looked at again once it rests.)
+        self.dormant_key = None;
+        if crate::trace::enabled() {
+            eprintln!(
+                "trace: dormant: held elements brought in {parts} parts ({slept_parts} after a sleep) in {:.1} ms, {laid_out:.1} of it laid out ({} asleep, {} nodes, {:.1} MB)",
+                started.elapsed().as_secs_f64() * 1000.0,
+                self.page.live().map_or(0, |l| l.asleep_count()),
+                self.page.nodes.len(),
+                crate::trace::private_mb()
+            );
+        }
+        Ok(())
+    }
+
     /// The core's document made afresh (`Document::start_afresh`) once most of the page is dormant: what it kept for
     /// the nodes put aside given back, the focus put back after its next layout (`refocus`).
     fn doc_afresh(&mut self) {

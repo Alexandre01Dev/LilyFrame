@@ -32,6 +32,43 @@ pub struct LiveStates {
     /// The elements asleep (`sleep`), each with its children as they were in the page's copy of the DOM, out of it while
     /// it sleeps, and the width and height it was laid out at.
     asleep: HashMap<ElementId, (Vec<(ElementId, std::sync::Arc<lilyframe_compiler::html::Element>)>, f64, f64)>,
+    /// The elements a large change brought held out of the page's copy of the DOM until the parts before them are
+    /// laid out (`hold_back`, `release_held`), by their parents there, in document order.
+    held: std::collections::VecDeque<Held>,
+    /// The parents of the elements held and the elements above them: none of them may sleep while they are held (put
+    /// back, they would go under an element asleep).
+    held_above: HashSet<ElementId>,
+    /// How many new elements a change brings, at least, for some to be held, and how many go in a part (`hold_back`):
+    /// `HOLD_MIN` and `HOLD_PART` when far elements sleep (None), another pair in a test.
+    hold: Option<(usize, usize)>,
+}
+
+/// How many new elements a change brings, at least, for all but its first `HOLD_PART` to be held out of the page's
+/// copy of the DOM while the parts before them are laid out and put to sleep (`LiveStates::hold_back`); how many go in
+/// at each part after (`LiveStates::release_held`).
+const HOLD_MIN: usize = 16_384;
+pub(crate) const HOLD_PART: usize = 8_192;
+
+/// Elements held out of the page's copy of the DOM (`LiveStates::hold_back`): their parent, its children as the site
+/// has them, and those of them held, in order, each with the element `Nodes::detach` took out of the copy.
+struct Held {
+    parent: ElementId,
+    children: Vec<ElementId>,
+    held: std::collections::VecDeque<(ElementId, std::sync::Arc<Element>)>,
+}
+
+/// `children` but for those `held` (a part of them, in the same order).
+fn without_held(children: &[ElementId], held: &std::collections::VecDeque<(ElementId, std::sync::Arc<Element>)>) -> Vec<ElementId> {
+    let mut next = held.iter().map(|h| h.0).peekable();
+    let mut out = Vec::with_capacity(children.len().saturating_sub(held.len()));
+    for &c in children {
+        if next.peek() == Some(&c) {
+            next.next();
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The elements of a site's DOM its scripts' records changed since the page's states last took them
@@ -100,7 +137,17 @@ impl LiveStates {
         page.set_restructures(true);
         // Its host runs the transitions of visibility: a change holds what is drawn while one runs.
         page.set_holds_visibility(true);
-        LiveStates { page, at, epoch, whole: whole_by_default(), how: "", asleep: HashMap::new() }
+        LiveStates {
+            page,
+            at,
+            epoch,
+            whole: whole_by_default(),
+            how: "",
+            asleep: HashMap::new(),
+            held: Default::default(),
+            held_above: HashSet::new(),
+            hold: None,
+        }
     }
 
     /// The places walked again whole at every change from now on (`LF_LIVE_WHOLE`): what a test compares the places
@@ -215,9 +262,10 @@ impl LiveStates {
     /// place: the page must then be compiled again. `LF_TRACE_LIVE` says how long each part took.
     pub fn restructure(&mut self, dom: &Dom, touched: &Touched, changes: &DomChanges) -> Result<TreeChange, &'static str> {
         let t0 = std::time::Instant::now();
+        let unheld = self.unhold_all();
         let (copied, woken) = self.follow(dom, touched);
         let t1 = std::time::Instant::now();
-        let r = self.page.restructure(&with_woken(changes, &woken))?;
+        let r = self.page.restructure(&with_unheld(with_woken(changes, &woken), &unheld))?;
         let t2 = std::time::Instant::now();
         let out = self.retree(r.remap.as_deref(), &r.patched);
         self.trace(dom, copied, t0, t1, t2);
@@ -228,11 +276,18 @@ impl LiveStates {
     /// identical (avoiding a full-page `retree` and `View::rebase`).
     pub fn restructure_dom(&mut self, dom: &Dom, touched: &Touched, changes: &DomChanges) -> Result<DomRestructured, &'static str> {
         let t0 = std::time::Instant::now();
+        let unheld = self.unhold_all();
+        let kept = self.page.dom.nodes.len();
         let (copied, woken) = self.follow(dom, touched);
+        if copied.is_some() {
+            self.hold_back(kept);
+        }
         let t1 = std::time::Instant::now();
-        let r = self.page.restructure(&with_woken(changes, &woken))?;
+        let r = self.page.restructure(&with_unheld(with_woken(changes, &woken), &unheld))?;
         let t2 = std::time::Instant::now();
+        // (With elements held, a tree change: what shows it brings them in, `View::bring_in_held`.)
         let can_in_place = !changes.sheets
+            && self.held.is_empty()
             && r.in_place
             && !r.patched.iter().any(|&n| {
                 let x = &self.page.tree[n];
@@ -413,7 +468,7 @@ impl LiveStates {
     pub fn sleeper_at(&mut self, place: usize) -> Option<ElementId> {
         let n = *self.at.nodes.get(place)?;
         let e = self.page.element_of_node(n)?;
-        (!self.asleep.contains_key(&e) && self.page.may_sleep(e)).then_some(e)
+        (!self.asleep.contains_key(&e) && !self.held_above.contains(&e) && self.page.may_sleep(e)).then_some(e)
     }
 
     /// Puts elements to sleep (`ASLEEP`), each with the height of its border box as laid out: its children out of the
@@ -424,7 +479,7 @@ impl LiveStates {
         let mut changes = DomChanges::default();
         let mut under: Vec<ElementId> = Vec::new();
         for &(e, height, width) in plan {
-            if self.asleep.contains_key(&e) || !self.page.may_sleep(e) {
+            if self.asleep.contains_key(&e) || self.held_above.contains(&e) || !self.page.may_sleep(e) {
                 continue;
             }
             let copy = &mut self.page.dom;
@@ -483,6 +538,179 @@ impl LiveStates {
         let woken: Vec<(ElementId, Option<String>)> = list.into_iter().map(|e| (e, self.wake_in_copy(e))).collect();
         let r = self.page.restructure(&with_woken(&DomChanges::default(), &woken))?;
         self.retree(r.remap.as_deref(), &r.patched).map(Some)
+    }
+
+    /// Whether elements a change brought are held out of the page's copy of the DOM (`hold_back`).
+    pub fn holds_back(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Large changes held back from `min` new elements on, `part` of them in at a time (`hold_back`), whether far
+    /// elements sleep or not.
+    #[cfg(test)]
+    fn hold_large_changes(&mut self, min: usize, part: usize) {
+        self.hold = Some((min, part));
+    }
+
+    /// When a change brings many new elements (`HOLD_MIN`) and the page's elements far from the screen sleep
+    /// (`view::dormant_enabled`), all but the first `HOLD_PART` of them in document order held out of the page's copy
+    /// of the DOM (`cut`): the page is built, laid out and put to sleep a part at a time (`release_held`,
+    /// `View::bring_in_held`) rather than built whole at once (a script's first build of 57,000 nodes held 340 MB of
+    /// the Rust heap at its peak, most of it far from the screen). Only new elements, none with an element of before
+    /// under it, and only when no rule reads what follows an element or is under it (`CompiledPage::may_hold_back`):
+    /// each part is built as it is once all of the change is in. `kept`: how many elements the copy had before.
+    fn hold_back(&mut self, kept: usize) {
+        let (min, part) = match self.hold {
+            Some(hold) => hold,
+            None if crate::view::dormant_enabled() => (HOLD_MIN, HOLD_PART),
+            None => return,
+        };
+        let len = self.page.dom.nodes.len();
+        if !self.held.is_empty() || len < kept + min {
+            return;
+        }
+        // (An element of before moved under a new one would be built again there, not moved: nothing held then.)
+        let copy = &self.page.dom.nodes;
+        if (1..kept).any(|e| copy.get(e).and_then(|x| x.parent).is_some_and(|p| p >= kept)) || !self.page.may_hold_back() {
+            return;
+        }
+        let (held, kept_in) = self.cut(DOCUMENT, kept, part);
+        if crate::trace::live() {
+            let tops: usize = held.iter().map(|h| h.held.len()).sum();
+            eprintln!(
+                "trace: live: {} new elements, {kept_in} in, {tops} held with what is under them under {} parents",
+                len - kept,
+                held.len()
+            );
+        }
+        self.held = held.into();
+        self.note_held_above();
+    }
+
+    /// The new elements (`new_from` on) under `root` past its first `budget` new descendants in document order taken
+    /// out of the page's copy of the DOM: each one met past them, with what is under it (`Nodes::detach`, and out of
+    /// its parent's children there; an element of before is walked into). The parents they were taken from, the
+    /// deepest first (in document order but for an element of before after them), and how many new descendants stay.
+    fn cut(&mut self, root: ElementId, new_from: usize, budget: usize) -> (Vec<Held>, usize) {
+        let copy = &mut self.page.dom.nodes;
+        let mut out: Vec<Held> = Vec::new();
+        let mut count = 0usize;
+        // Each element walked into: the place of its next child, and those of its children held.
+        let mut stack: Vec<(ElementId, usize, std::collections::VecDeque<(ElementId, std::sync::Arc<Element>)>)> =
+            vec![(root, 0, Default::default())];
+        while let Some(top) = stack.last_mut() {
+            let Some(c) = copy.get(top.0).and_then(|x| x.children.get(top.1)).copied() else {
+                let Some((e, _, held)) = stack.pop() else { break };
+                if !held.is_empty()
+                    && let Some(element) = copy.get_mut(e)
+                {
+                    let children = std::mem::take(&mut element.children);
+                    element.children = without_held(&children, &held);
+                    out.push(Held { parent: e, children, held });
+                }
+                continue;
+            };
+            top.1 += 1;
+            if c >= new_from && count >= budget {
+                top.2.push_back((c, copy.detach(c)));
+                continue;
+            }
+            if c >= new_from {
+                count += 1;
+            }
+            stack.push((c, 0, Default::default()));
+        }
+        (out, count)
+    }
+
+    /// The next part of the elements held (`hold_back`): at most `budget` of them put back in the page's copy of the
+    /// DOM in document order (one with more under it put back with the first ones under it, the others held on:
+    /// `cut`), compiled into the page's tree. The places changed; None when nothing was held.
+    pub fn release_held(&mut self, budget: usize) -> Result<Option<TreeChange>, &'static str> {
+        let t0 = std::time::Instant::now();
+        let mut changes = DomChanges::default();
+        let mut count = 0usize;
+        while count < budget
+            && let Some(mut entry) = self.held.pop_front()
+        {
+            let parent = entry.parent;
+            let empty = self.page.dom.nodes.get(parent).is_none_or(|p| p.children.is_empty());
+            changes.note_children(parent, Some(empty));
+            let mut under: Vec<Held> = Vec::new();
+            while count < budget
+                && let Some((c, element)) = entry.held.pop_front()
+            {
+                if !self.page.dom.nodes.attach(c, element) {
+                    return Err("an element held out of the page's DOM was replaced");
+                }
+                count += 1;
+                let (cut, kept_in) = self.cut(c, 0, budget - count);
+                count += kept_in;
+                under.extend(cut);
+            }
+            if let Some(p) = self.page.dom.nodes.get_mut(parent) {
+                p.children = without_held(&entry.children, &entry.held);
+            }
+            if !entry.held.is_empty() {
+                self.held.push_front(entry);
+            }
+            for h in under.into_iter().rev() {
+                self.held.push_front(h);
+            }
+        }
+        self.note_held_above();
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let t1 = std::time::Instant::now();
+        let r = self.page.restructure(&changes)?;
+        let t2 = std::time::Instant::now();
+        let change = self.retree(r.remap.as_deref(), &r.patched);
+        if crate::trace::live() {
+            let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64() * 1000.0;
+            eprintln!(
+                "trace: live: {count} held elements brought in ({} parents still holding some): put back in {:.1} ms, restructured in {:.1} ms, places in {:.1} ms ({})",
+                self.held.len(),
+                ms(t0, t1),
+                ms(t1, t2),
+                ms(t2, std::time::Instant::now()),
+                self.how
+            );
+        }
+        change.map(Some)
+    }
+
+    /// Every element held (`hold_back`) put back in the page's copy of the DOM, not compiled (a change came before
+    /// they all were): the parents they go back in, each with whether it had no child there before.
+    fn unhold_all(&mut self) -> Vec<(ElementId, bool)> {
+        let mut parents = Vec::new();
+        for entry in std::mem::take(&mut self.held) {
+            let copy = &mut self.page.dom.nodes;
+            let empty = copy.get(entry.parent).is_none_or(|p| p.children.is_empty());
+            for (c, element) in entry.held {
+                copy.attach(c, element);
+            }
+            if let Some(p) = copy.get_mut(entry.parent) {
+                p.children = entry.children;
+            }
+            parents.push((entry.parent, empty));
+        }
+        self.held_above.clear();
+        parents
+    }
+
+    /// `held_above` made again from the elements held.
+    fn note_held_above(&mut self) {
+        self.held_above.clear();
+        for h in &self.held {
+            let mut e = Some(h.parent);
+            while let Some(x) = e {
+                if !self.held_above.insert(x) {
+                    break;
+                }
+                e = self.page.dom.nodes.get(x).and_then(|n| n.parent);
+            }
+        }
     }
 
     /// Forgets the elements asleep among `freed` (the site freed them).
@@ -2477,6 +2705,17 @@ impl TrackedDom {
 
 /// A change with the elements woken in it (`LiveStates::follow`, `LiveStates::wake`), each with the height it slept at:
 /// its children and its attribute changed, built again with what is under it.
+/// `changes` with the parents the elements held were put back in (`LiveStates::unhold_all`).
+fn with_unheld<'a>(mut changes: std::borrow::Cow<'a, DomChanges>, unheld: &[(ElementId, bool)]) -> std::borrow::Cow<'a, DomChanges> {
+    if !unheld.is_empty() {
+        let c = changes.to_mut();
+        for &(e, empty) in unheld {
+            c.note_children(e, Some(empty));
+        }
+    }
+    changes
+}
+
 fn with_woken<'a>(changes: &'a DomChanges, woken: &[(ElementId, Option<String>)]) -> std::borrow::Cow<'a, DomChanges> {
     if woken.is_empty() {
         return std::borrow::Cow::Borrowed(changes);
@@ -2629,6 +2868,73 @@ mod tests {
         assert_eq!(first_difference(&states.page.dom, live.dom()), None);
         let b = live.dom()[lis[150]].children[0];
         assert_eq!(live.dom()[live.dom()[b].children[0]].text.as_deref(), Some("row 150 changed"));
+    }
+
+    /// A script's large insert held back and brought in a part at a time (`hold_back`, `release_held`), the first rows
+    /// put to sleep between two parts, the element the held ones go back in kept awake: once all of it is in and every
+    /// row woken, the page and its copy of the DOM are those of the same insert compiled at once.
+    #[test]
+    fn a_large_insert_brought_in_by_parts_is_the_page_of_it_compiled_at_once() {
+        let html = "<!doctype html><style>b:hover{color:red} .s{margin:4px} .r{padding:2px}</style><body><div id=w></div><p id=after>after</p></body>";
+        let open = || {
+            let options = desktop_options(800.0, 600.0);
+            let mut live = LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+            let states = live.compile().unwrap().live.expect("a page with :hover has states");
+            (live, states)
+        };
+        let insert = |live: &mut LiveSite, states: &mut LiveStates| {
+            let w = live.dom().find_by_id(DOCUMENT, "w").unwrap();
+            let wid = live.js_id(w).unwrap();
+            let mut next = 70_000;
+            let mut id = || {
+                next += 1;
+                next
+            };
+            let sections: Vec<String> = (0..30)
+                .map(|s| {
+                    let rows: Vec<String> = (0..5)
+                        .map(|r| format!(r#"{{"i":{},"t":"div","a":{{"class":"r"}},"c":[{{"i":{},"t":"b","a":{{}},"c":[{{"i":{},"x":"row {s}.{r}"}}]}},{{"i":{},"x":" text"}}]}}"#, id(), id(), id(), id()))
+                        .collect();
+                    format!(r#"{{"i":{},"t":"div","a":{{"class":"s"}},"c":[{}]}}"#, id(), rows.join(","))
+                })
+                .collect();
+            let made = format!(r#"{{"i":{},"t":"div","a":{{"class":"all"}},"c":[{}]}}"#, id(), sections.join(","));
+            live.apply(&record_of(&format!(r#"{{"o":"insert","p":{wid},"b":null,"n":{made}}}"#)));
+            live.reconcile();
+            let (touched, changes) = (live.take_touched(), live.take_changes());
+            assert!(matches!(states.restructure_dom(live.dom(), &touched, &changes), Ok(DomRestructured::Tree(_))));
+            live.dom()[w].children[0]
+        };
+        let (mut live, mut states) = open();
+        states.hold_large_changes(50, 40);
+        let all = insert(&mut live, &mut states);
+        assert!(states.holds_back(), "most of the insert held");
+        assert!(states.page.dom.nodes.is_detached(*live.dom()[all].children.last().unwrap()), "the last section held");
+        // The first section put to sleep (the first part ends in the second's rows); the elements the held ones go back
+        // in may not sleep.
+        let places: HashMap<ElementId, usize> = states.element_places().into_iter().collect();
+        let sections = live.dom()[all].children.clone();
+        assert_eq!(states.sleeper_at(places[&sections[0]]), Some(sections[0]));
+        for e in [all, sections[1]] {
+            assert_eq!(states.sleeper_at(places[&e]), None, "a parent of held elements stays awake");
+        }
+        let first = [(sections[0], 40.0, 800.0)];
+        assert!(states.sleep(&first).unwrap().is_some());
+        let mut parts = 0;
+        while states.holds_back() {
+            assert!(states.release_held(40).unwrap().is_some());
+            parts += 1;
+        }
+        assert!(parts >= 5, "brought in by parts: {parts}");
+        assert!(states.wake(None).unwrap().is_some());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        let (mut twin_live, mut twin) = open();
+        insert(&mut twin_live, &mut twin);
+        assert!(!twin.holds_back());
+        assert_eq!(states.at.nodes.len(), twin.at.nodes.len());
+        for p in 0..twin.at.nodes.len() {
+            assert_eq!(states.record_of(states.at.nodes[p]), twin.record_of(twin.at.nodes[p]), "place {p}");
+        }
     }
 
     #[test]

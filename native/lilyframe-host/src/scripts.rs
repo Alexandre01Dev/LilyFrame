@@ -2135,6 +2135,14 @@ impl Scripts {
                     eprintln!("scripts: the page's changes could not be shown in place ({e}): compiled again");
                     return false;
                 }
+                // What the change brought held back to be built a part at a time (`LiveStates::hold_back`): all of it in.
+                if view.page.live().is_some_and(crate::live::LiveStates::holds_back)
+                    && let Err(e) = view.bring_in_held()
+                {
+                    self.structures_compiled += 1;
+                    eprintln!("scripts: the page's changes could not be brought in by parts ({e}): compiled again");
+                    return false;
+                }
                 let synced = Instant::now();
                 self.sync_view_rebase(view);
                 if crate::trace::live() {

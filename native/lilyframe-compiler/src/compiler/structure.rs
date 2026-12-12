@@ -1420,6 +1420,16 @@ impl CompiledPage {
         c.element_of.get(&n).copied().filter(|e| c.node_of.get(e) == Some(&n))
     }
 
+    /// Whether the elements a large change of the DOM brings may be built a part at a time, the others held out of the
+    /// page's copy of the DOM while the parts before them are laid out (the host's offscreen dormancy,
+    /// `LiveStates::hold_back`): each part is then built as it is once all of it is there. Not with a rule reading what
+    /// follows an element or is under it (`Cascade::reads_later_or_under`), nor a counter's value shown (a reversed
+    /// list numbers its items by those after them).
+    pub fn may_hold_back(&mut self) -> bool {
+        let Some(c) = self.compilation.as_deref_mut() else { return false };
+        c.has_asked.is_empty() && !c.counters_read && !c.cascade.reads_later_or_under()
+    }
+
     /// Whether `element` (one with a node) may sleep (`ASLEEP`): its children taken out of the page's copy of the DOM
     /// change nothing anything else matches or numbers. Not with a `:has()` asked of the page (what it finds above
     /// them), nor a counter's value shown (the numbers after them), nor a rule naming `:empty` whose subject it may be.

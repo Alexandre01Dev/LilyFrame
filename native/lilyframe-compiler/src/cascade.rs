@@ -2206,6 +2206,23 @@ impl Cascade {
         reach
     }
 
+    /// Whether a rule of the page reads what comes after an element or under it: a `:has()`, an `:empty`, or a
+    /// pseudo-class matching by the siblings after it (`:last-child`, `:nth-last-of-type()`…), in any compound or in a
+    /// pseudo-class's list. Without any, an element is matched as it will be once all that follows it is there
+    /// (`CompiledPage::may_hold_back`): what matches by place or by a sibling combinator reads the siblings before it.
+    pub fn reads_later_or_under(&self) -> bool {
+        const LATER: &[&str] = &["has", "empty", "last-child", "only-child", "last-of-type", "only-of-type", "nth-last-child", "nth-last-of-type"];
+        fn reads(compound: &selector::Compound) -> bool {
+            compound.parts.iter().any(|part| match part {
+                Simple::Pseudo(p) => {
+                    LATER.contains(&p.name.as_str()) || p.selectors.iter().flat_map(|list| &list.selectors).any(|c| c.compounds.iter().any(reads))
+                }
+                _ => false,
+            })
+        }
+        self.entries.iter().any(|e| e.selector.compounds.iter().any(reads))
+    }
+
     /// What a change of an element's children can restyle among its children and next siblings that stay: the elements
     /// a compound that matches by place (`:first-child`, `:nth-child()`, `:last-of-type`…) or by its previous siblings
     /// (the one after `+` or `~`) may be, by their types, ids and classes; as the rule's subject, the element; before a
