@@ -24,9 +24,11 @@ fn opened(name: &str, height: u32) -> (View, Instant) {
     )
     .unwrap();
     let at = Instant::now();
-    let opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 300.0, 200.0, Some(ViewOptions::default())).unwrap();
+    let opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 300.0, 200.0, Some(ViewOptions { scrollbar: ScrollbarStyle::macos(), ..ViewOptions::default() })).unwrap();
     std::fs::remove_dir_all(&dir).ok();
     let mut view = opened.view;
+    // (Opened with macOS's bars from the start: Windows' default, Fluent's, opens already faded, and `bar_style`
+    // changes the look, not when the bar was last used.)
     view.bar_style(ScrollbarStyle::macos());
     view.frame(&mut FakeHost, &mut DrawList::new(), Rect::new(0.0, 0.0, 300.0, 200.0), 1.0).expect("a frame");
     (view, at)
