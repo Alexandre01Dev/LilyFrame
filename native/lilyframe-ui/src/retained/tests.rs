@@ -2244,10 +2244,10 @@ fn the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main() {
     assert_eq!(total, LAYOUT_ENTRIES_ON_MAIN);
 }
 
-/// `the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main`'s count on main 6ff451b (322), with the two
-/// fixtures of 2026-12-12 (a column's automatic minimum height, a percentage basis in a column of automatic height):
-/// 12 and 12 entries more. The 39 fixtures before them still leave 322.
-const LAYOUT_ENTRIES_ON_MAIN: usize = 346;
+/// `the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main`'s count on main 6ff451b (322), with the three
+/// fixtures of 2026-12-12 (a column's automatic minimum height, a percentage basis in a column of automatic height, an
+/// absolute box aligned on its static position): 12, 12 and 11 entries more. The 39 fixtures before them still leave 322.
+const LAYOUT_ENTRIES_ON_MAIN: usize = 357;
 
 #[test]
 fn a_slot_does_not_carry_its_style() {
