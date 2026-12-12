@@ -74,6 +74,8 @@ pub mod process_files;
 pub mod process_windows;
 /// std.project's host: frog's project window runs the frog that opened it (a fixed list of its commands).
 pub mod project;
+/// std.unbound's host: Scalpel starts an Electron app's code on unbound-electron (the one launcher it was given).
+pub mod unbound;
 
 use crate::json::{self, Json};
 use crate::record::{Node as SentNode, NodeKind, Record};
@@ -947,6 +949,8 @@ pub struct FrogletWorld {
     system_later: process::Later,
     /// std.project, when the host granted the page `project` (`grant_project`): the frog it may run.
     project: Option<project::ProjectAccess>,
+    /// std.unbound, when the host granted the page `unbound` (`grant_unbound`): the launcher it may start.
+    unbound: Option<unbound::UnboundAccess>,
 }
 
 impl FrogletWorld {
@@ -959,6 +963,17 @@ impl FrogletWorld {
     /// Whether std.project was granted.
     pub fn project_granted(&self) -> bool {
         self.project.is_some()
+    }
+
+    /// Grants the page std.unbound (FrogLight's `--app --grant unbound --unbound-launcher …`): its logic starts Electron
+    /// apps' code on unbound-electron through the launcher given (`froglet/unbound.rs`). Never granted by default.
+    pub fn grant_unbound(&mut self, access: unbound::UnboundAccess) {
+        self.unbound = Some(access);
+    }
+
+    /// Whether std.unbound was granted.
+    pub fn unbound_granted(&self) -> bool {
+        self.unbound.is_some()
     }
 
     /// Whether the page asked std.project to close its window.
@@ -1057,6 +1072,7 @@ impl FrogletWorld {
             system: None,
             system_later: process::Later::default(),
             project: None,
+            unbound: None,
         }
     }
 
