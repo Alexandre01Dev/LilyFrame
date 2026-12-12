@@ -4,6 +4,7 @@
 project scalpel {
     include std
     capability system "Scalpel shows the processes running on this machine and the memory each holds."
+    capability process "Scalpel starts an Electron app's code again on unbound-electron, beside the app, to compare them."
 
     sources = "src"
     site    = "dist"

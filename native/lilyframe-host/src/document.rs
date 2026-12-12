@@ -784,10 +784,10 @@ impl Document {
                 style,
                 semantics: semantic::ALL,
                 // A MathML box's layout (bundle prop MATH, document ABI 42).
-                extras: page.nodes[n].math.as_ref().map_or(0, Op::extras_of) | core::Multicol::extras_of(page.nodes[n].multicol.as_ref()),
-                math: page.nodes[n].math.unwrap_or_default(),
+                extras: page.nodes[n].math.as_deref().map_or(0, Op::extras_of) | core::Multicol::extras_of(page.nodes[n].multicol.as_deref()),
+                math: page.nodes[n].math.as_deref().copied().unwrap_or_default(),
                 // Its columns (document ABI 44).
-                multicol: page.nodes[n].multicol.unwrap_or_default(),
+                multicol: page.nodes[n].multicol.as_deref().copied().unwrap_or_default(),
             });
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
@@ -1127,8 +1127,8 @@ impl Document {
             let style = self.style_of(page, p);
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
-            let math = page.nodes[p].math.unwrap_or_default();
-            let multicol = page.nodes[p].multicol;
+            let math = page.nodes[p].math.as_deref().copied().unwrap_or_default();
+            let multicol = page.nodes[p].multicol.as_deref().copied();
             let extras = Op::extras_of(&math) | core::Multicol::extras_of(multicol.as_ref());
             ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras, math, multicol: multicol.unwrap_or_default() });
         }
@@ -1266,7 +1266,7 @@ impl Document {
                 // A display patch carries the box's columns (document ABI 44): its own, or none again.
                 extras: if p.fields & field::DISPLAY != 0 { core::EXTRA_MULTICOL } else { 0 },
                 math: core::Math::default(),
-                multicol: if p.fields & field::DISPLAY != 0 { page.nodes[n].multicol.unwrap_or_default() } else { core::Multicol::default() },
+                multicol: if p.fields & field::DISPLAY != 0 { page.nodes[n].multicol.as_deref().copied().unwrap_or_default() } else { core::Multicol::default() },
             });
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();

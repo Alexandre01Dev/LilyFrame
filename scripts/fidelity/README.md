@@ -92,6 +92,44 @@ offset in px), with the overlays' folder. The same tools are the `image-diff` sk
 bench serves them, the DevTools protocol).
 `runs/<date>.json` names the commits measured and the causes found by looking at the pictures; keep one per run.
 
+## Every suite in one command
+
+[`all.mjs`](all.mjs) runs the three suites that cover HTML and CSS against Edge, one after the other, each in `workers`
+resident FrogLights or bench workers, and writes one report: `<runs>/<stamp>-<label>/report.md` and `summary.json`.
+
+- **bench**: `fast.mjs` on every suite of the config (the corpus, `lily-tests`, `tests/fidelity`), pixels within 8.
+  A suite with `"takeEdge": true` gets Edge's pictures first for its pages that have none or an older one
+  (`edgeref.mjs`).
+- **boxes**: `lilyframe-wpt run --list`, every box of the WPT pages within 0.5 px of Edge's walk (cached). The list of
+  pages is made once per WPT commit (`runs/wpt-pages-<commit>.tsv`).
+- **reftests**: `native/lilyframe-wpt/reftest.mjs`, each WPT reftest and its reference drawn in the same FrogLight
+  (`froglight --batch`, the reference column `site:<folder>|<page>`), judged on the pixels with the test's fuzzy
+  tolerance; the first failures of each domain get a mask.
+
+The report gives each suite's result against the run before (pages won and lost, bench pages moved), the WPT pass rates
+by domain and the bench's worst pages. On 2026-12-12, 8 processes on a loaded machine: 6 minutes in all (bench 64 s,
+boxes 84 s, reftests 199 s), against 13 the first time (the WPT checkout walked for its list, reftests in static queues).
+
+```powershell
+# all.json: { "froglight": "<froglight.exe>", "engine": "<Engine.dll>", "wptBench": "<lilyframe-wpt.exe>", "workers": 8,
+#   "runs": "<folder>", "wpt": "<conformance-data>\\wpt", "wptEdgeCache": "<conformance-data>\\wpt-edge-cache",
+#   "reftestFrames": 3, "suites": [ { "name": "corpus", "sites": "...", "edge": "...", "cs": "..." },
+#                                   { "name": "cases", "sites": "<repo>\\tests\\fidelity", "edge": "<folder>", "takeEdge": true } ] }
+node scripts/fidelity/all.mjs all.json --label after
+node scripts/fidelity/all.mjs all.json --only bench,reftests --label quick
+```
+
+## One page while it changes: the hot-reload loop
+
+[`watch.mjs`](watch.mjs) keeps a headless Edge and FrogLight's hot reload (`froglight --site <dir> --watch
+--watch-capture`) open on one site folder: each time a file of it is saved, FrogLight reloads and captures, Edge shoots
+the page again, and a `FIDELITY {json}` line gives the pixels within 8, the figure before, both times and the regions
+that differ, with a mask to open (`diffreport.mjs`). `--once` compares once and stops.
+
+```powershell
+node scripts/fidelity/watch.mjs tests/fidelity/vertical-text --froglight <froglight.exe> --engine <Engine.dll> --out out
+```
+
 ### Proving a page's loss on the shadows alone
 
 When drawing box-shadow lowers a page's score, the audit asks for two proofs per page: with the shadows off

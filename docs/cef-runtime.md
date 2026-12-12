@@ -53,12 +53,167 @@ Everything else goes through the structures of function pointers these return an
 
 1. **Done**: the API hash and version, strings, lists, maps and multimaps (`src/version.rs`, `src/strings.rs`), with
    tests.
-2. The process: `cef_execute_process` (the page's process runs nothing: FrogLight is the page's process),
-   `cef_initialize` with the app's `cef_app_t`, the message loop, `cef_post_task` on the UI thread, shutdown.
-3. A browser: `cef_browser_host_create_browser_sync` starting FrogLight in the window OBS gives (or windowless, the
-   browser source: frames painted to the app's `on_paint`), its `cef_browser_t`, `cef_frame_t`, the client's life
-   span and load handlers.
-4. The pages' sources: scheme handler factories, files, then the web (as unbound-webview2's `net.rs`).
-5. The page's side: the process messages between the app and its page, and the `obsstudio` object.
+2. **Done** (`src/process.rs`, `src/command_line.rs`, `src/refcount.rs`): the process.
+   - `cef_execute_process`: a sub-process (`--type=...`) exits at once with 0, since FrogLight is the page's process;
+     the browser process gets -1.
+   - `cef_initialize` keeps the app's `cef_app_t`, gives it the command line (`on_before_command_line_processing`),
+     takes its browser process handler and calls `on_context_initialized` on the UI thread.
+   - The UI thread is the one that initialized CEF and runs `cef_run_message_loop` (or CEF's own thread with
+     `multi_threaded_message_loop`). The loop runs the tasks and dispatches the thread's window messages.
+     `cef_do_message_loop_work` runs one pass. The file, launcher and IO threads are made on their first task.
+     `cef_post_task` and `cef_post_delayed_task` run an app's task on its thread, then release it.
+   - `cef_shutdown` stops the threads and releases the tasks never run, the handler and the app.
+   - The command line parses as Chromium's on Windows. `cef_log` and this library's own lines go to the app's
+     `log_file`, or to the file `UNBOUND_CEF_LOG` names.
+   - `cef_settings_t` is read by its `size`: 448 bytes with `chrome_runtime` (CEF 127 with the Alloy bootstrap, as
+     OBS), 440 without.
+   - The other 21 functions OBS imports are in `src/pending.rs`: each answers null or 0 and says so in the log, so
+     that Windows loads the library. No browser is made yet.
+3. A browser, in two parts.
+   - **3a, done** (`src/browser.rs`, `src/objects.rs`, `src/values.rs`, `src/win32.rs`, `src/vtables.rs` made by
+     `tools/vtables.py` from the headers):
+     - `cef_browser_host_create_browser(_sync)` make the `cef_browser_t`, its `cef_browser_host_t` and main
+       `cef_frame_t`, then tell the client's life span handler (`on_after_created`) and load handler.
+     - A windowed browser gets its own window inside the app's (class `UnboundCefBrowser`), as CEF's does: the app
+       sizes it (`get_window_handle`), and FrogLight's window fills it. A local page (`file://`) runs in that
+       FrogLight (`--site`, `--page`, `--hidden`, no console). FrogLight's window is the process's `GLFW30` that is
+       not the engine's hidden `SharedContext` one. A kill-on-close job ends FrogLight with the app.
+     - A page of the web comes with slice 4.
+     - Closing (`close_browser`, `try_close_browser`, `cef_shutdown`): `do_close`, FrogLight ended,
+       `on_before_close`. The host and frame answer until the app releases the browser, as CEF's do.
+     - `cef_process_message_create` and its `cef_list_value_t` keep nulls, booleans, numbers and strings. A frame's
+       `send_process_message` logs the message and releases it (slice 5 sends it).
+   - **3b, done** (`src/frames.rs`, `src/d3d.rs`, `src/uri.rs`; FrogLight's `src/frames_out.rs`): windowless
+     browsers (OBS's browser source).
+     - FrogLight runs hidden with `--frames-out <section> --frames-rate <n> --size WxH`, the view's size from the render
+       handler's `get_view_rect`. The section (`Local\unbound-cef-<pid>-<browser>`, made by this library) holds two
+       slots of 3840 x 2160 BGRA pixels, each with its width, height, frame number and opacity; FrogLight writes a
+       frame into the slot not last published, publishes it, then sets the event `<section>-frame`.
+     - FrogLight hands over at most `--frames-rate` frames a second (`windowless_frame_rate`, 30 when 0), which paces
+       its loop. A thread of this library waits on the event and posts each new frame to the UI thread.
+     - With `shared_texture_enabled` the frame is copied into one of three D3D11 textures (B8G8R8A8, NT handle, no
+       keyed mutex), in turn, and `on_accelerated_paint` gets a handle of its own, closed after the call. Without it,
+       `on_paint` gets the pixels. `was_resized` sizes FrogLight's window to the new view.
+     - OBS's "local file" pages come as `http://absolute/<path>`: they load as `file://` ones. `cef_uriencode` and
+       `cef_uridecode` answer as Chromium's.
+     - A frame takes the GPU when it can: with `shared_texture_enabled` this library says so in the section (flag at
+       48), and FrogLight's engine copies its back buffer into a texture of its own, shared under the name
+       `<section>-gpu-<W>x<H>` with a keyed mutex (`engine_share_framebuffer`, FrogEngine-CPP engine_frame_share.cpp,
+       Direct3D 11). The slot then holds no pixels (kind 2); this library opens that texture by its name, takes it
+       with key 1, copies it into the ring's next texture on the GPU and gives it back with key 0. FrogLight never
+       waits: a frame whose texture this library has not given back yet is skipped.
+     - Otherwise FrogLight reads the frame back with the engine's `engine_read_framebuffer` (RGBA with the page's
+       alpha), or, from an older engine, through `engine_debug_capture_framebuffer`'s BMP (no alpha: opaque).
+     - The page is drawn on a transparent background, as a CEF windowless browser draws one without a background of
+       its own (the app's `background_color` is not read yet).
+   - Still pending: input to windowless browsers (`send_mouse_*`, `send_key_event`),
+     `cef_request_context_create_context`.
+4. The pages' sources.
+   - **The web, done** (`src/web.rs`, with unbound-webview2's `net.rs`, `link.rs`, `scheme.rs` and `cookies.rs`, the
+     same files through `#[path]`): an `http(s)://` page, in a windowed or a windowless browser.
+     - Its document is fetched on a thread of its own (WinHTTP, with the cookies the jar holds for it; its
+       `Set-Cookie` answers go into the jar), and kept in a spool folder that mirrors the address
+       (`%TEMP%\unbound-cef-<pid>\<scheme>\<host>\<path>`). A redirect moves the address the app shows
+       (`on_address_change`).
+     - FrogLight runs on that file, linked to this library as an Electron window to its main process (`--electron
+       <endpoint> --electron-window <id>`, the token in `UNBOUND_ELECTRON_TOKEN`, `--net site`). The link's INIT names
+       the spool's folder as the page's origin (`schemeSite`) and says the page is of the network (no native logic,
+       no script budget).
+     - The page's other files (scripts, sheets, pictures) come as `protocol` requests: fetched into their place in
+       the spool, their path answered. Its own requests (`fetch`, `XMLHttpRequest`) come as `protocol-fetch`: made
+       with its origin, answered whole. `document.cookie` reads and writes the same jar (`cookie-get`, `cookie-set`).
+     - A link followed or `location` set (`navigate`): the browser loads that address again, as the app's `load_url`
+       does (a new FrogLight).
+     - `on_load_end` gets the web's status. A page that does not come gets `on_load_error` with
+       `ERR_CONNECTION_FAILED` (-104).
+   - Still pending: the scheme handler factories OBS registers (`cef_register_scheme_handler_factory`), the parsers
+     (`cef_parse_url`, `cef_parse_json`, base64, MIME types), the cookie jar kept between runs.
+5. The page's side: the process messages between the app and its page, and the `obsstudio` object (V8 values).
 
-Not done: anything past slice 1. OBS has not been run against it yet.
+## OBS against it
+
+Checked on 12 December 2026 with a portable copy of OBS 31.1.2 (`H:\lf-build\obs-unbound`, `portable_mode.txt`; the
+installed OBS is untouched), its `libcef.dll` swapped for this one, and a scene holding one browser source.
+
+Slice 4, with the browser source on a page of the web (`scripts\obs-web.ps1 -Url <address>` points it there for one
+run, then puts the scene back):
+
+- A test site served on `http://127.0.0.1:8777/` (`H:\lf-build\obs-unbound\test-web`: a sheet, an SVG picture, a
+  script that sets and reads a cookie, `fetch`es a JSON file and, with `?go`, sets `location` a second later). OBS's
+  preview shows the page styled, the picture, `cookie: seen=yes` and the fetched text, over the scene (transparent
+  background). The trace has the document, then each file as a `protocol` request, `cookie-set`, `cookie-get`, the
+  `protocol-fetch`, FrogLight's `did-finish-load` and the page's title. With `?go`, the `navigate` request: the browser
+  loads `next.html` in a new FrogLight, which shows it.
+- `https://example.com/` over TLS: the page and its script (`/s.js`, which adds the text in other languages) come and
+  show. Windows being in dark mode, its `light-dark()` background is the dark one and, since FrogLight resolves
+  `color`'s initial CanvasText against the used colour scheme (lilyframe-compiler `computed::canvas_text`), its text is
+  light, as Chromium's.
+- The scripts run only with the JS bridge beside FrogLight (`lilyframe_jsbridge.dll`, or `FROG_JSBRIDGE`); without
+  it FrogLight says so and the page shows without them.
+- Every request carries Chromium's user agent (`Mozilla/5.0 (Windows NT 10.0; Win64; x64) ... Chrome/127.0.0.0
+  Safari/537.36`, or the app's `user_agent` / `user_agent_product` from `cef_settings_t`) and an `Accept-Language` made
+  from its `locale`, and the page's `navigator.userAgent` is the same. With WinHTTP's own agent, YouTube's live chat
+  answered with its "your browser is too old" page.
+
+The real chat docks (`scripts\obs-docks.ps1 -Docks <title>,<address>,...`, run on a second portable copy,
+`H:\lf-build\obs-unbound-test`, so as to leave the first one to its user):
+
+- YouTube's live chat (`https://www.youtube.com/live_chat?v=<id>`): with Chromium's user agent, the chat's app comes
+  (the document, 2.5 MB of sheets, 10 MB of scripts) and draws its own message in French ("Le chat a été désactivé
+  ...", the locale's Accept-Language); its scripts report `InjectionToken(SHEET_CONTROLLER_TOKEN)` and an
+  `Uncaught undefined` back to YouTube, and the centred line runs past the dock's right edge.
+- Twitch's popout chat (`https://www.twitch.tv/popout/<channel>/chat?popout=`): the document (200 KB) and its 60-odd
+  files (sheets, fonts, 3 MB of scripts) come, the title becomes "Twitch", but the dock stays white: its scripts end on
+  `RangeError: Maximum call stack size exceeded` in FrogLight's JS bridge, and the page asks Kasada's bot check
+  (`k.twitchcdn.net/.../p.js`, `x-kpsdk-*` headers), which a browser that is not Chromium may not pass.
+
+## The package
+
+`tools\package.ps1 -Out <folder> [-Engine <Engine.dll>] [-Obs <OBS folder>]` builds FrogLight, the JS bridge and this
+library (release, `-j 4`, FrogLight and the bridge in one target folder) and lays them out as OBS loads them:
+
+```
+<OBS>\obs-plugins\64bit\libcef.dll           this library (OBS's own kept once as libcef.cef127.dll)
+<OBS>\obs-plugins\64bit\froglight\froglight.exe
+                                    \lilyframe_jsbridge.dll   (FrogLight takes it from beside itself only)
+                                    \Engine.dll, libwinpthread-1.dll   (FrogEngine-CPP's, MinGW)
+```
+
+The library finds FrogLight as `UNBOUND_CEF_FROGLIGHT`, else `froglight\froglight.exe` beside itself, else
+`froglight.exe` beside itself. `-Obs` copies into an OBS folder (it must hold `obs-plugins\64bit\obs-browser.dll`);
+putting OBS's CEF back is copying `libcef.cef127.dll` over `libcef.dll`. Checked on 12 December 2026: built, installed
+into the second copy, OBS showed example.com through the packaged FrogLight with no `UNBOUND_CEF_FROGLIGHT` or
+`FROG_ENGINE` set.
+
+Slice 3b, with the browser source showing a local file (`test-page/source.html`: a dot moved by a CSS animation):
+
+- OBS's preview shows the page, moving, painted through `on_accelerated_paint` at 30 frames a second (the log counts
+  them every 5 s). OBS exits with 0 and writes no crash report.
+- Windows's per-process "Dedicated GPU memory" of OBS grows by a texture at each paint (2.5 GB in 35 s): OBS opens a
+  texture made in its own process each time. The process's "Local Usage" (47 MB) and "Total Committed" (78 MB) and
+  the adapter's memory stay flat: the counter's accounting, not memory (`src/d3d.rs`).
+- Against OBS's own CEF, same scene, 3 runs each (memory 15 s after the start, CPU and GPU over the next 30 s), with
+  FrogLight's frames read back through a BMP file: 5 processes instead of 7, working set 240 MB instead of 452, private
+  bytes 270 MB instead of 321, GPU local memory 79 MB instead of 64, CPU 30 % of a core instead of 18 %, GPU 3 %
+  instead of 2 %.
+- With the frames on the GPU (FrogEngine-CPP bb51c7c's `engine_share_framebuffer`, `scripts\obs-perf.ps1 -Engine`),
+  same measure: 3 processes instead of 7 (OBS and two FrogLights, no console host left), working set 203 MB instead of
+  452, private bytes 247 MB instead of 321, CPU 14 % of a core instead of 18 % (12 to 17 % over the runs), GPU 2 %
+  against 1.6 %, GPU local memory 80 MB instead of 65 (committed 106 against 98), started in 2.6 s instead of 4.1 to
+  10.9 s, 30 frames a second, all through FrogLight's texture. The page's background is transparent: the scene shows
+  under it. (The first run counted three processes that were not OBS's in its memory; the figures are the other two.)
+
+Slice 3a, with a custom browser dock (`file:///H:/lf-build/obs-unbound/test-page/index.html`) added:
+
+- The dock shows the page, drawn by FrogLight inside OBS's window (checked on screen), and follows the dock's size.
+- OBS's messages to the source's page (`Visibility`, `Active`, `DispatchJSEvent`) are logged.
+- Closing OBS's window: both browsers close, FrogLight ends, OBS exits with 0 and writes no crash report.
+
+Slice 2 alone:
+
+- OBS loads `obs-browser.dll`, which reports CEF 127.0.6533.120 from `cef_version_info`.
+- The log (`UNBOUND_CEF_LOG`) shows, in order: `cef_initialize` (single-threaded loop), the command line with the
+  switches OBS's app added (`--disable-features=...`, `--autoplay-policy=no-user-gesture-required`),
+  `cef_register_scheme_handler_factory` (slice 4), `cef_run_message_loop`, `on_context_initialized`, then
+  `cef_browser_host_create_browser_sync` (slice 3): the browser source is where slice 2 ends.
+- Closing OBS's window: the loop quits, `cef_shutdown` runs, OBS exits with 0 and writes no crash report.

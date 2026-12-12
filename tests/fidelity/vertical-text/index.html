@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Vertical writing modes</title><style>
+body { margin: 16px; font: 16px Arial, sans-serif; color: #111; }
+.box { display: inline-block; vertical-align: top; width: 150px; height: 220px; margin: 0 8px 8px 0; border: 2px solid #36c; padding: 6px; }
+.rl { writing-mode: vertical-rl; }
+.lr { writing-mode: vertical-lr; }
+.up { text-orientation: upright; }
+.sideways { writing-mode: sideways-rl; }
+.ja { font-family: "Yu Gothic", "Meiryo", "MS Gothic", sans-serif; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+.flex { display: flex; gap: 6px; }
+.flex div { background: #fed; border: 1px solid #c63; padding: 2px; }
+</style></head><body>
+<div class="box rl"><h1>Heading</h1>A paragraph of Latin text in vertical-rl, its lines going right to left.</div>
+<div class="box lr">The same Latin text in vertical-lr, its lines going left to right.</div>
+<div class="box rl up">UPRIGHT text</div>
+<div class="box rl ja">縦書きの日本語の文章です。句読点、「かぎ括弧」とABCの混在。</div>
+<div class="box sideways">Sideways right to left.</div>
+<div class="box rl flex"><div>flex one</div><div>flex two</div></div>
+</body></html>

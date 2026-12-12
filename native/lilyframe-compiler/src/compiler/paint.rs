@@ -44,10 +44,14 @@ impl Compilation {
             "color" => {
                 if matches!(value, "inherit" | "unset" | "currentcolor" | "revert" | "revert-layer") {
                     c.color = parent.color;
-                } else if value == "initial" {
-                    c.color = BLACK;
+                    c.color_canvas_text = parent.color_canvas_text;
+                } else if value == "initial" || value == "canvastext" {
+                    // CanvasText: black here, white where the used colour scheme is dark (`apply`).
+                    c.color = crate::computed::canvas_text(self.used_dark(c));
+                    c.color_canvas_text = true;
                 } else if let Some(color) = try_color(value) {
                     c.color = color.unwrap_or(parent.color);
+                    c.color_canvas_text = color.is_none() && parent.color_canvas_text;
                 } else {
                     self.invalid(property, value);
                 }

@@ -14,7 +14,6 @@
 //! freed one by one: when the pools outgrow what the full layout that opened the era needed by a fixed factor, the
 //! whole workspace is cleared (a new era) and the next layout computes everything again.
 
-use std::borrow::Cow;
 
 use super::style::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
@@ -1239,22 +1238,89 @@ fn contained(style: &Style, row: bool) -> Option<f64> {
     })
 }
 
+/// A node's style as the pass reads it: the source's own, or a copy in another frame's terms (`frame.rs`) or of a
+/// base-size variant's, boxed. A `Cow<Style>` held a whole `Style` in each frame of the layout's recursion
+/// (`compute_core`, `block`): some 7.8 KB a level, and the 128 levels the core accepts ran a 1 MiB stack out. The
+/// boxes are kept for the next copy once given back (`SPARE_STYLES`), so a warm layout still allocates nothing.
+pub(crate) enum StyleView<'s> {
+    Borrowed(&'s Style),
+    /// Always `Some` but while it is given back.
+    Owned(Option<Box<Style>>),
+}
+
+thread_local! {
+    /// The boxes of the copies given back, for the next ones: as many as were alive at once, one per level at most.
+    static SPARE_STYLES: std::cell::RefCell<Vec<Box<Style>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl StyleView<'_> {
+    fn owned(style: Style) -> Self {
+        let spare = SPARE_STYLES.with(|spare| spare.borrow_mut().pop());
+        StyleView::Owned(Some(match spare {
+            Some(mut boxed) => {
+                *boxed = style;
+                boxed
+            }
+            None => Box::new(style),
+        }))
+    }
+
+    /// The style made a copy of its own, to be changed (as `Cow::to_mut`).
+    fn to_mut(&mut self) -> &mut Style {
+        if let StyleView::Borrowed(style) = *self {
+            *self = StyleView::owned(*style);
+        }
+        match self {
+            StyleView::Owned(Some(style)) => style,
+            _ => unreachable!("made a copy above"),
+        }
+    }
+
+    /// The style as a value of its own (as `Cow::into_owned`).
+    fn into_owned(self) -> Style {
+        *self
+    }
+}
+
+impl std::ops::Deref for StyleView<'_> {
+    type Target = Style;
+
+    fn deref(&self) -> &Style {
+        match self {
+            StyleView::Borrowed(style) => style,
+            StyleView::Owned(Some(style)) => style,
+            StyleView::Owned(None) => unreachable!("given back"),
+        }
+    }
+}
+
+impl Drop for StyleView<'_> {
+    fn drop(&mut self) {
+        if let StyleView::Owned(boxed) = self
+            && let Some(boxed) = boxed.take()
+        {
+            // (A thread ending gives its spares back with it; past that, the box is freed as it would be.)
+            let _ = SPARE_STYLES.try_with(|spare| spare.borrow_mut().push(boxed));
+        }
+    }
+}
+
 /// A source node's style in `frame`'s terms (`frame.rs`); as it is in a document of one writing mode.
 fn view<'s, S: LayoutSource>(
     source: &'s S,
     node: u32,
     uniform: bool,
     frame: frame::Frame,
-) -> Cow<'s, Style> {
+) -> StyleView<'s> {
     let style = source.style(node);
     if uniform {
-        return Cow::Borrowed(style);
+        return StyleView::Borrowed(style);
     }
     let root = source.writing_root(node);
     if !root && frame == frame::Frame::HORIZONTAL {
-        Cow::Borrowed(style)
+        StyleView::Borrowed(style)
     } else {
-        Cow::Owned(frame::logical(style, frame, root))
+        StyleView::owned(frame::logical(style, frame, root))
     }
 }
 
@@ -1377,12 +1443,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The style of a pass node in the frame being laid out: borrowed from the source, or a copy of a base-size
     /// variant's, or a copy in the frame's terms (`frame.rs`).
-    fn style(&self, node: u32) -> Cow<'s, Style> {
+    fn style(&self, node: u32) -> StyleView<'s> {
         if node & VARIANT == 0 {
             view(self.source, node, self.uniform, self.frame)
         } else {
             let variant = &self.ws.variants[(node & !VARIANT) as usize];
-            Cow::Owned(frame::relogical(&variant.style, variant.frame, self.frame))
+            StyleView::owned(frame::relogical(&variant.style, variant.frame, self.frame))
         }
     }
 

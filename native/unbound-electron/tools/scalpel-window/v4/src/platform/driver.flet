@@ -7,6 +7,7 @@
 include std.dom;
 include std.json as json;
 include std.system as system;
+include std.unbound as unbound;
 include model.model as md;
 include model.trees_model as tm;
 include model.sampling as sl;
@@ -185,14 +186,94 @@ fun perform(e: Effect) {
             if (e.tracy) { title = said("Tracy: example capture"); }
             dispatch(e.pane, md.reportInput(makeExample(e.tracy), title, e.tracy));
         } else if (e.kind == "unbound-probe") {
-            // (An app's bundle is files, and std.system reads none: the screen says what it can and cannot do from here.)
-            dispatch(e.pane, md.probeInput(e.pid, said("This window only reads the machine, so it cannot read the app's files nor start a program: the run is started from the Node window.")));
+            // (The app's bundle read by the host, std.unbound: FrogLight's `--grant unbound`; without it, said why.)
+            probed(e.pane, e.pid, e.bundle);
+        } else if (e.kind == "unbound") {
+            runPanes[e.id] = e.pane;
+            liveRuns = liveRuns + 1;
+            const request = "{\"id\":" + str(e.id) + ",\"bundle\":" + json.quote(e.bundle) + ",\"settings\":null,\"vscode\":false}";
+            unbound.start(request);
+        } else if (e.kind == "unbound-stop") {
+            unbound.stop(e.id);
         } else if (e.kind == "open-report" || e.kind == "save") {
             // (The model asks neither of a window that chose no file: std.system has no dialog and writes no file.)
             dispatch(e.pane, md.errorInput("report", said("This window cannot choose a file: it only reads the machine. Open the web version (drop the files on its page) or the Node window to read a report.")));
         }
     } catch (error: Error) {
         dispatch(e.pane, md.errorInput(e.kind, error.message));
+    }
+}
+
+// ---- An app started again on unbound-electron (std.unbound: scalpel-unbound.cjs's probe, start and stop, done by
+// FrogLight's host; the only Node started is unbound-electron's, the app's main process). ----
+
+/// The pane each live run belongs to, by the run's number: its events go there.
+var runPanes: Map<Int, Int> = {};
+/// How many runs may still say something (0: nothing is polled).
+var liveRuns = 0;
+
+fun jsonAt(a: Json, i: Int): Json {
+    const v = a.at(i);
+    if (v == null) { return json.parse("{}"); }
+    const known: Json = v;
+    return known;
+}
+
+/// A run that said its last: its pane hears no more of it.
+fun runOver(id: Int) {
+    if (runPanes[id] != 0) { liveRuns = liveRuns - 1; }
+    runPanes[id] = 0;
+}
+
+/// An app's bundle read: what its code is, or why it cannot start.
+fun probed(pane: Int, pid: Int, bundle: String) {
+    if (!unbound.available()) {
+        dispatch(pane, md.probedInput(pid, said("This window is not granted unbound: start Scalpel with --grant unbound (scalpel.cmd does)."), ""));
+        return;
+    }
+    const found = json.parse(unbound.probe(bundle));
+    const problem = textOf(found, "problem");
+    if (problem != "") {
+        dispatch(pane, md.probedInput(pid, problem, ""));
+        return;
+    }
+    var code = said("Its code, the folder Contents/Resources/app, is started on unbound-electron from there, as a packaged app.");
+    if (textOf(found, "kind") == "asar") {
+        const mb = Float(intOf(found, "bytes")) / 1048576.0;
+        const text = said("Its code, Contents/Resources/app.asar ({files} files, {mb} MB), is unpacked to a scratch folder and started on unbound-electron, as a packaged app.");
+        code = text.replace("{files}", str(intOf(found, "files"))).replace("{mb}", mb.toFixed(1));
+    }
+    dispatch(pane, md.probedInput(pid, "", code));
+}
+
+/// What the live runs said since the last time: each event to its run's pane (v1's dispatch of scalpel-unbound's).
+fun pollRuns() {
+    if (liveRuns <= 0) { return; }
+    const events = json.parse(unbound.poll());
+    if (!events.isArray) { return; }
+    for (i in 0..events.length) {
+        const ev = jsonAt(events, i);
+        const id = intOf(ev, "id");
+        if (!runPanes.containsKey(id) || runPanes[id] == 0) { continue; }
+        const pane = runPanes[id];
+        const type = textOf(ev, "type");
+        if (type == "unbound-started") {
+            dispatch(pane, md.runStartedInput(id, intOf(ev, "pid")));
+        } else if (type == "unbound-log") {
+            var lines: List<String> = [];
+            const got = ev.get("lines");
+            if (got != null) {
+                const list: Json = got;
+                for (j in 0..list.length) { lines.add(jsonAt(list, j).text); }
+            }
+            dispatch(pane, md.runLogInput(id, lines));
+        } else if (type == "unbound-exit") {
+            dispatch(pane, md.runExitInput(id, intOf(ev, "code"), textOf(ev, "signal")));
+            runOver(id);
+        } else if (type == "unbound-failed") {
+            dispatch(pane, md.runFailedInput(id, textOf(ev, "message")));
+            runOver(id);
+        }
     }
 }
 
@@ -450,5 +531,12 @@ export fun drive(view: fun(Int, View, Tree?): Void, tiles: fun(Tiles): Void, lan
     held = md.initial(md.options(language, offsetMinutes) with { now: nowMs(), system: systemName(), files: false });
     showLang();
     openPane(0, null);
-    setInterval(fun() { took(md.tick(current(), nowMs())); }, 1000);
+    setInterval(fun() {
+        took(md.tick(current(), nowMs()));
+        try {
+            pollRuns();
+        } catch (error: Error) {
+            // (A host that answers no poll: the runs' panes say nothing more.)
+        }
+    }, 1000);
 }

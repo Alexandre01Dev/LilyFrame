@@ -235,7 +235,15 @@ public static class MossModuleDescriber
         Describe(text, filePath, CssTokenExports.Default);
 
     /// <summary>The same with an explicit policy for the tokens' CSS custom properties.</summary>
-    public static MossModuleDescription Describe(string text, string? filePath, CssTokenExports tokenExports)
+    public static MossModuleDescription Describe(string text, string? filePath, CssTokenExports tokenExports) =>
+        Describe(text, filePath, tokenExports, MossClassNames.Atomic);
+
+    /// <summary>
+    /// The same, its classes named as <paramref name="classNames"/> says: <see cref="MossClassNames.Stable"/> for a
+    /// development build whose page takes an edited value without reloading its logic.
+    /// </summary>
+    public static MossModuleDescription Describe(string text, string? filePath, CssTokenExports tokenExports,
+        MossClassNames classNames)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(tokenExports);
@@ -244,7 +252,7 @@ public static class MossModuleDescriber
         CssEmission? emission = null;
         if (compilation.IsSuccess)
         {
-            emission = AtomicCssEmitter.Emit(compilation.Styles, tokenExports);
+            emission = AtomicCssEmitter.Emit(compilation.Styles, tokenExports, classNames);
             diagnostics.AddRange(emission.Diagnostics);
         }
 

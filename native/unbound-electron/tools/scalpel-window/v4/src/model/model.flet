@@ -38,7 +38,7 @@ include model.pick as pk;
 include model.detail as dt;
 include model.compare as cp;
 include i18n.i18n as i18n;
-import model.view.{View, Status, Trees, TreeItem, Tree, Measure, Trend, Row, Spark, Group, RoleTable, Since, FrameWindow, Picked, ReportView, PickView, ProcessView, HeapsView, FramesView, CompareView, SplitView, SplitSide, UnboundView};
+import model.view.{View, Status, Trees, TreeItem, Tree, Measure, Trend, Row, Spark, Group, RoleTable, Since, FrameWindow, Picked, ReportView, PickView, ProcessView, HeapsView, FramesView, CompareView, SplitView, SplitSide, UnboundView, RunView};
 
 // ---- The state. ----
 
@@ -50,7 +50,7 @@ import model.view.{View, Status, Trees, TreeItem, Tree, Measure, Trend, Row, Spa
 export record Screen {
     name: String, sel: Int, node: String, typing: String?, forCompare: Bool, pid: Int, app: String, filter: String,
     filtering: Bool, picked: List<Int>, problem: String, focus: String, nodeA: String, openA: List<String>,
-    nodeB: String, openB: List<String>
+    nodeB: String, openB: List<String>, probed: Bool, code: String
 }
 
 /// A tree opened (v1's slot): what the list said of it, its name (a pid's tree is named by its program once sampled),
@@ -68,14 +68,17 @@ export record Mark { sample: Sample, at: Int }
 ///   (answer `sampleInput`);
 /// - `pane`: a new pane beside this one, on `give` (a tree going on by itself) or on the running trees (addPane);
 /// - `processes`: every process, for the pick screen (not ported: nothing to answer);
-/// - `unbound-probe`: an app's bundle read for the experimental unbound run (`pid`, `bundle`; not ported);
+/// - `unbound-probe`: an app's bundle read for the experimental unbound run (`pid`, `bundle`; answer `probedInput`);
+/// - `unbound`: run `id` started, the app below `pid` started again on unbound-electron from `bundle` (std.unbound;
+///   its events come back as `runStartedInput`, `runLogInput`, `runExitInput`, `runFailedInput`);
+/// - `unbound-stop`: run `id` stopped, its scratch folder deleted;
 /// - `open-report` (the dialog for a report's files), `load-report` (`example`, `tracy`: the example report or Tracy
 ///   capture), handed to the report's own code;
 /// - `save`: the tree's sample saved as `file` (see the file's head);
 /// - `quit`: the pane closes (removePane), the app with the last one.
 export record Effect {
     pane: Int, kind: String, slot: String, pid: Int, except: List<Int>, pids: List<Int>, gpu: List<Int>, give: Slot?,
-    bundle: String, file: String, example: Bool, tracy: Bool
+    bundle: String, file: String, example: Bool, tracy: Bool, id: Int
 }
 
 /// A pane's model (v1's state): its screens, the trees listed and their memory, its slots a and b, the mark, how its
@@ -86,8 +89,12 @@ export record Pane {
     memoryAsked: String, listing: Bool, listedAt: Int, every: Int, auto: Bool, a: Slot?, b: Slot?, mark: Mark?,
     pivot: String, measure: String, open: List<String>, tables: Bool, explain: Bool, busy: Int, message: String?,
     now: Int, lang: String, quit: Bool, effects: List<Effect>, procs: List<ProcRow>, procsListed: Bool,
-    report: ReportView?
+    report: ReportView?, run: Run?, runs: Int
 }
+
+/// An unbound run (v1's s.unbound): its number, the app and its pid, the run's pid once started (0 before), its phase
+/// (starting, running, ended, failed), its last lines of output, how it ended or why it failed.
+export record Run { id: Int, app: String, of: Int, pid: Int, phase: String, log: List<String>, end: String }
 
 /// What the window was started with: its language, the clock (ms since 1970) and the local time's offset from UTC
 /// (std.system's clock), auto's interval in seconds, whether a tree can go to a pane of its own (n), and the file `s`
@@ -114,7 +121,7 @@ export record Input {
     type: String, key: String, id: String, index: Int, pid: Int, depth: Int, lang: String, measure: String,
     now: Int, slot: String, at: Int, sample: Sample?, trees: List<TreeInfo>, memory: List<Memory>,
     effect: String, message: String, file: String, give: Slot?, rows: List<ProcRow>, text: String, report: ReportView?,
-    title: String, tracy: Bool
+    title: String, tracy: Bool, lines: List<String>
 }
 
 /// What a pane's functions read of the window: the language's dictionary, the language, the options.
@@ -126,9 +133,10 @@ fun input(type: String): Input {
     const noTrees: List<TreeInfo> = [];
     const noMemory: List<Memory> = [];
     const noRows: List<ProcRow> = [];
+    const noLines: List<String> = [];
     return Input(type: type, key: "", id: "", index: 0, pid: 0, depth: 0, lang: "", measure: "", now: 0, slot: "",
         at: 0, sample: null, trees: noTrees, memory: noMemory, effect: "", message: "", file: "", give: null, rows: noRows,
-        text: "", report: null, title: "", tracy: false);
+        text: "", report: null, title: "", tracy: false, lines: noLines);
 }
 
 /// A key, by its name ('up', 'enter', 'q', 'L', '1'…).
@@ -181,6 +189,25 @@ export fun focusInput(slot: String): Input { return input("focus") with { slot: 
 export fun splitToggleInput(slot: String, id: String): Input { return input("toggle") with { slot: slot, id: id }; }
 /// An unbound app's bundle read, or what kept it from being: `text` says it, "" when it was.
 export fun probeInput(pid: Int, text: String): Input { return input("unbound-probe") with { pid: pid, text: text }; }
+
+/// An unbound app's bundle read: `problem` why it cannot start ("" when it can), `code` what its code is, said.
+export fun probedInput(pid: Int, problem: String, code: String): Input {
+    return input("unbound-probe") with { pid: pid, text: problem, message: code, slot: "probed" };
+}
+
+/// Run `id` started: the pid of its main process (unbound-electron's Node).
+export fun runStartedInput(id: Int, pid: Int): Input { return input("unbound-started") with { index: id, pid: pid }; }
+
+/// Run `id`'s output, line by line.
+export fun runLogInput(id: Int, lines: List<String>): Input { return input("unbound-log") with { index: id, lines: lines }; }
+
+/// Run `id` ended: its exit code, or the signal that ended it ("" when none did), and whether it was stopped.
+export fun runExitInput(id: Int, code: Int, signal: String): Input {
+    return input("unbound-exit") with { index: id, at: code, text: signal };
+}
+
+/// Run `id` did not start: why.
+export fun runFailedInput(id: Int, message: String): Input { return input("unbound-failed") with { index: id, message: message }; }
 /// A report read, to show: its view, what it is called (a file's name, or the example's), and whether it is a Tracy
 /// capture (`tracy`).
 export fun reportInput(view: ReportView, title: String, tracy: Bool): Input {
@@ -192,7 +219,7 @@ export fun reportInput(view: ReportView, title: String, tracy: Bool): Input {
 fun effect(kind: String): Effect {
     const none: List<Int> = [];
     return Effect(pane: 0, kind: kind, slot: "", pid: 0, except: none, pids: none, gpu: none, give: null, bundle: "",
-        file: "", example: false, tracy: false);
+        file: "", example: false, tracy: false, id: 0);
 }
 
 // ---- Words. ----
@@ -296,10 +323,19 @@ fun ask(s: Pane, e: Effect): Pane {
 fun screen(name: String): Screen {
     const none: List<Int> = [];
     return Screen(name: name, sel: 0, node: "", typing: null, forCompare: false, pid: 0, app: "", filter: "",
-        filtering: false, picked: none, problem: "", focus: "a", nodeA: "", openA: [""], nodeB: "", openB: [""]);
+        filtering: false, picked: none, problem: "", focus: "a", nodeA: "", openA: [""], nodeB: "", openB: [""],
+        probed: false, code: "");
 }
 
-fun quit(s: Pane): Pane { return ask(s with { quit: true }, effect("quit")); }
+fun quit(s: Pane): Pane { return ask(stopRun(s) with { quit: true }, effect("quit")); }
+
+/// The pane's unbound run stopped (v1's stopUnbound): its tree and scratch folder go with it.
+fun stopRun(s: Pane): Pane {
+    const found = s.run;
+    if (found == null) { return s; }
+    const r: Run = found;
+    return ask(s with { run: null }, effect("unbound-stop") with { id: r.id });
+}
 
 fun pop(s: Pane): Pane {
     if (s.screens.length == 1) { return quit(s); }
@@ -307,7 +343,10 @@ fun pop(s: Pane): Pane {
     var screens: List<Screen> = [];
     for (i in 0..s.screens.length - 1) { screens.add(s.screens[i]); }
     var next = s with { screens: screens, message: null };
-    if (leaving.name == "compare") { next = next with { b: null }; }
+    if (leaving.name == "compare") {
+        next = next with { b: null };
+        if (s.run != null) { next = stopRun(next) with { auto: false }; }
+    }
     if (leaving.name == "tree") { next = next with { auto: false }; }
     return next;
 }
@@ -805,17 +844,106 @@ fun splitToggle(s: Pane, c: Ctx, e: Input): Pane {
 
 fun unboundKey(s: Pane, c: Ctx, key: String): Pane {
     if (isBack(key) || key == "left") { return pop(s); }
-    if (key == "x" || key == "enter") {
-        return s with { message: tr(c, "Starting the run needs a program started and its files read: this window only reads the machine. Start it from the Node window (node tools/scalpel.cjs --window), then x on the app.") };
+    if (key == "x" || key == "enter") { return startRun(s, c); }
+    return s;
+}
+
+/// x on the unbound screen (v1's startUnbound): the app's tree and the run's side by side, the run asked for. From the
+/// app's tree that tree is kept, its sample too; from the list it is opened under the comparison.
+fun startRun(s: Pane, c: Ctx): Pane {
+    const sc = here(s);
+    if (sc.problem != "") { return s with { message: tr2(c, "{app} cannot start: {problem}", "app", sc.app, "problem", sc.problem) }; }
+    if (!sc.probed) { return s with { message: tr1(c, "still reading {app}'s bundle…", "app", sc.app) }; }
+    const t = treeForPid(s, sc.pid);
+    const id = s.runs + 1;
+    const a = s.a;
+    var keep = false;
+    if (a != null && s.screens.length >= 2) {
+        const x: Slot = a;
+        keep = x.tree.pid == sc.pid && x.sample != null && s.screens[1].name == "tree";
+    }
+    var screens: List<Screen> = [s.screens[0]];
+    var next = s;
+    if (keep) {
+        screens.add(s.screens[1]);
+    } else {
+        screens.add(screen("tree"));
+        next = next with { a: slotOf(t), mark: null, open: [""] };
+    }
+    screens.add(screen("compare"));
+    const noLog: List<String> = [];
+    const run = Run(id: id, app: sc.app, of: sc.pid, pid: 0, phase: "starting", log: noLog, end: "");
+    next = next with { screens: screens, b: null, auto: true, run: run, runs: id, message: null };
+    next = ask(next, effect("unbound") with { id: id, pid: sc.pid, bundle: sc.node });
+    if (!keep) { next = sample(next, "a"); }
+    return next;
+}
+
+/// The most lines of a run's output kept (v1's LOG_LINES) and shown (LOG_SHOWN).
+const RUN_LINES = 400;
+const RUN_SHOWN = 12;
+
+/// What the run's events change (v1's onUnbound): its pid (then its tree sampled beside the app's), its output, its
+/// end. Another run's are ignored.
+fun onRun(s: Pane, c: Ctx, e: Input): Pane {
+    const found = s.run;
+    if (found == null) { return s; }
+    const r: Run = found;
+    if (r.id != e.index) { return s; }
+    if (e.type == "unbound-started") {
+        const tree = tm.pidTree(e.pid) with { kind: "unbound-electron", name: r.app + " · unbound-electron " + str(e.pid), label: tr(c, "experimental") };
+        return sample(s with { run: r with { pid: e.pid, phase: "running" }, b: slotOf(tree) }, "b");
+    }
+    if (e.type == "unbound-log") {
+        var all: List<String> = [];
+        for (x in r.log) { all.add(x); }
+        for (x in e.lines) { all.add(x); }
+        var log: List<String> = [];
+        var from = all.length - RUN_LINES;
+        if (from < 0) { from = 0; }
+        for (i in from..all.length) { log.add(all[i]); }
+        return s with { run: r with { log: log } };
+    }
+    if (e.type == "unbound-exit") {
+        var how = tr1(c, "ended, code {code}", "code", str(e.at));
+        if (e.text != "") { how = tr1(c, "ended ({signal})", "signal", e.text); }
+        var b = s.b;
+        const kept = s.b;
+        if (kept != null) {
+            const x: Slot = kept;
+            b = x with { gone: true };
+        }
+        return s with { run: r with { phase: "ended", end: how }, b: b, message: tr2(c, "{app} on unbound-electron {how}: its log is below", "app", r.app, "how", how) };
+    }
+    if (e.type == "unbound-failed") {
+        return s with { run: r with { phase: "failed", end: e.message }, message: tr2(c, "{app} on unbound-electron: {error}", "app", r.app, "error", e.message) };
     }
     return s;
 }
+
+/// The run as the comparison shows it (v1's unboundStatus): its phase said, the end of its output, the warning.
+fun runView(s: Pane, c: Ctx): RunView? {
+    const found = s.run;
+    if (found == null) { return null; }
+    const r: Run = found;
+    var state = tr(c, "starting…");
+    if (r.phase == "running") { state = tr1(c, "running, pid {pid}", "pid", str(r.pid)); }
+    if (r.phase == "ended") { state = r.end; }
+    if (r.phase == "failed") { state = tr(c, "did not start"); }
+    var log: List<String> = [];
+    var from = r.log.length - RUN_SHOWN;
+    if (from < 0) { from = 0; }
+    for (i in from..r.log.length) { log.add(r.log[i]); }
+    return RunView(app: r.app, phase: r.phase, state: state, pid: r.pid, log: log, warning: tr(c, UNBOUND_WARNING));
+}
+
+const UNBOUND_WARNING = "The app's JavaScript backend still runs (its main process, in Node): only the interface is compiled, its windows FrogLight's instead of Chromium's. For the best performance possible, develop the backend in Froglet.";
 
 /// What the effect that read the app's bundle found: nothing, or why it cannot start.
 fun onProbe(s: Pane, e: Input): Pane {
     const sc = here(s);
     if (sc.name != "unbound" || sc.pid != e.pid) { return s; }
-    return patchHere(s, sc with { problem: e.text });
+    return patchHere(s, sc with { problem: e.text, probed: e.slot == "probed" || e.text != "", code: e.message });
 }
 
 /// A report read: shown as a screen over the one shown (a report's `o` again replaces it).
@@ -1023,7 +1151,12 @@ fun onKey(s: Pane, c: Ctx, key: String): Pane {
     if (name == "process" || name == "heaps" || name == "frames") { return scrollKey(s, c, key, rowCount(s)); }
     if (name == "pick") { return pickKey(s, c, key); }
     if (name == "compare") {
-        if (isBack(key) || key == "left") { return pop(s); }
+        if (isBack(key) || key == "left") {
+            const found = s.run;
+            if (found == null) { return pop(s); }
+            const r: Run = found;
+            return pop(s) with { message: tr1(c, "{app} on unbound-electron stopped, its scratch folder deleted", "app", r.app) };
+        }
         if (key == "w") { return splitOf(s); }
         return orSelf(actionKey(s, c, key), s);
     }
@@ -1235,6 +1368,7 @@ fun onEvent(s: Pane, c: Ctx, e: Input): Pane {
     if (t == "filter") { return onFilter(s, e); }
     if (t == "check") { return onCheck(s, e); }
     if (t == "unbound-probe") { return onProbe(s, e); }
+    if (t == "unbound-started" || t == "unbound-log" || t == "unbound-exit" || t == "unbound-failed") { return onRun(s, c, e); }
     if (t == "report") { return onReport(s, c, e); }
     if (t == "focus") {
         const sc = here(s);
@@ -1360,7 +1494,8 @@ fun newPaneState(model: Model, id: Int): Pane {
     return Pane(id: id, screens: [screen("trees")], trees: noTrees, listed: false, memory: null, memoryAsked: "",
         listing: false, listedAt: model.now, every: o.every, auto: false, a: null, b: null, mark: null, pivot: "role",
         measure: hw.measureKeysOn(o.system)[0], open: [""], tables: true, explain: false, busy: 0, message: null, now: model.now,
-        lang: model.lang, quit: false, effects: noEffects, procs: noRows, procsListed: false, report: null);
+        lang: model.lang, quit: false, effects: noEffects, procs: noRows, procsListed: false, report: null, run: null,
+        runs: 0);
 }
 
 fun ctxOf(model: Model): Ctx { return Ctx(dict: model.dict, lang: model.lang, options: model.options); }
@@ -1855,7 +1990,7 @@ export fun view(model: Model, pane: Int): View {
     }
     var compare: CompareView? = null;
     if (sc.name == "compare") {
-        compare = cp.compareView(nameOf(s.a), nameOf(s.b), sampleOf(s.a), sampleOf(s.b), waitingFor(s, c), c.dict);
+        compare = cp.compareView(nameOf(s.a), nameOf(s.b), sampleOf(s.a), sampleOf(s.b), waitingFor(s, c), c.dict) with { run: runView(s, c) };
     }
     var split: SplitView? = null;
     if (sc.name == "split") { split = splitView(s, c); }
@@ -1971,7 +2106,11 @@ fun unboundView(s: Pane, c: Ctx): UnboundView {
         scratch = tr1(c, "It runs as a portable VS Code in a scratch folder: its own user data, extensions and shared data, no extension installed, no updates, no telemetry; {app}'s own data and ~/.vscode are neither read nor changed.", "app", sc.app);
     }
     var steps: List<String> = [];
-    steps.add(tr1(c, "Its code is read from {path}…", "path", shortPath(sc.node)));
+    if (sc.code != "") {
+        steps.add(sc.code);
+    } else {
+        steps.add(tr1(c, "Its code is read from {path}…", "path", shortPath(sc.node)));
+    }
     steps.add(scratch);
     steps.add(tr2(c, "{app} keeps running as it is; both trees are sampled side by side, every {n} s. The comparison is rough: one is in use, the other on its first screen.", "app", sc.app, "n", str(s.every)));
     steps.add(tr(c, "Leaving the comparison stops the run and deletes its scratch folder."));
@@ -1980,8 +2119,8 @@ fun unboundView(s: Pane, c: Ctx): UnboundView {
     limits.add(tr(c, "Native modules built for Electron load only if they use Node-API."));    var problem: String? = null;
     if (sc.problem != "") { problem = sc.problem; }
     return UnboundView(app: sc.app, pid: sc.pid, bundle: sc.node, title: tr(c, "Experimental: not the best way to optimize an application"),
-        warning: tr(c, "The app's JavaScript backend still runs (its main process, in Node): only the interface is compiled, its windows FrogLight's instead of Chromium's. For the best performance possible, develop the backend in Froglet."),
-        steps: steps, limits: limits, problem: problem, command: "node tools/scalpel.cjs --window");
+        warning: tr(c, UNBOUND_WARNING), steps: steps, limits: limits, problem: problem, command: "",
+        ready: sc.probed && sc.problem == "", reading: !sc.probed);
 }
 
 fun loadingTree(name: String): Tree {

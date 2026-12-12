@@ -41,6 +41,8 @@ mod frame_shots;
 #[cfg(windows)]
 mod heapprof;
 mod host;
+/// `--watch`: the page brought up to date at each save of its site's files.
+mod hotreload;
 mod identity;
 mod inspector;
 mod js;
@@ -56,11 +58,15 @@ mod resident;
 mod private_dir;
 mod proc_server;
 mod screen;
+mod pwserve;
+mod pwtest;
 mod snapshot;
 mod sys;
 // Android: the activity's arguments and window, and the fingers as the page's pointer, scroll and pinch (android.rs).
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod android;
+#[cfg(windows)]
+mod frames_out;
 #[cfg(target_os = "macos")]
 mod view_out;
 #[cfg(target_os = "macos")]
@@ -316,6 +322,15 @@ struct Args {
     size: Option<(i32, i32)>,
     scroll: Option<f32>,
     capture: Option<String>,
+    /// `--watch`: the site's files watched, the page brought up to date at each save (hotreload.rs).
+    watch: bool,
+    /// `--watch-capture <shot.bmp>`: after each change brought up, the window captured there.
+    watch_capture: Option<String>,
+    /// `--fletvm <runner library>` (else FROGLIGHT_FLETVM): a Froglet page's logic run from its bytecode
+    /// (`<site>/.lily/froglet/<name>.fletbc`, `frog build --bytecode`) by FletVm's page runner, built as a library
+    /// (`frog build --lib Tools/FletVm/PageLogic.flet --name fletvm_page`), in place of its native library: with
+    /// --watch, each new build of the logic is reloaded in the window. For development.
+    fletvm: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
     /// `--channel <transport>` (else FROGLIGHT_CHANNEL): where a Froglet page's sends go, in place of its script's
@@ -344,6 +359,9 @@ struct Args {
     /// `--project-result <file>`: with `--app --grant project`, the frog its page may run (std.project) and for what;
     /// given by `frog new --gui` / `frog config --gui`.
     project_window: ProjectWindowArgs,
+    /// `--unbound-launcher <unbound-electron.js>`, `--unbound-node <node>`: with `--app --grant unbound`, the launcher its
+    /// page may start Electron apps' code on (std.unbound: Scalpel) and the Node that runs it (`node` on PATH by default).
+    unbound: UnboundArgs,
     page: String,
     /// `--eval <function>`: one of the page's functions called once its scripts ran (`runScenario`).
     eval: Option<String>,
@@ -443,6 +461,29 @@ struct Args {
     /// `--view-out <socket>` (macOS): this window is a WebContentsView's page host, its page shown by the window its view
     /// is in, which connects to that socket (view_out.rs); its own window is never shown.
     view_out: Option<String>,
+    /// `--frames-out <name>` (Windows): this hidden window's frames handed to the process that made the shared section
+    /// `name` (frames_out.rs: unbound-cef's windowless browsers).
+    frames_out: Option<String>,
+    /// `--frames-rate <n>`: the most frames a second `--frames-out` hands over (the host's; none: as drawn).
+    frames_rate: Option<f64>,
+    /// `--test <file.flet | folder>`: the page tested through the Playwright-named API of pwtest.rs, hidden, off screen.
+    test: Option<String>,
+    /// `--test-grep <text>`: only the tests whose name holds it; `--test-list`: the tests listed, none run;
+    /// `--test-reporter jsonl`: events as `PWTEST {json}` lines (the Studio's).
+    test_grep: Option<String>,
+    test_list: bool,
+    test_json: bool,
+    /// `--test-isolation file`: one page for the whole file (default `test`: a fresh page for each test).
+    test_isolate: bool,
+    /// `--test-serve`: a FrogLight kept on for tests (pwserve.rs); `--test-server`: this --test sent to it;
+    /// `--test-addr`: where (127.0.0.1:7979).
+    test_serve: bool,
+    test_server: bool,
+    test_addr: String,
+    /// `--test-workers n`: that many servers run the files at once (started if they are not on); `--test-watch`: run
+    /// again each time the site or a test changes.
+    test_workers: usize,
+    test_watch: bool,
 }
 
 /// A `--key` / `--chord` value (`enter`, `ctrl+backquote`, `cmd+p`): its key and modifiers. Every part must be a
@@ -501,6 +542,23 @@ fn key_code(name: &str) -> Option<i32> {
 }
 
 /// The GLFW key that types a character on a US layout (letters, digits, space), 0 for any other (typed text).
+/// A key or a chord as Playwright names them ("Enter", "Control+A", "ArrowDown", "Shift+Tab", "a").
+fn playwright_chord(v: &str) -> Option<(i32, i32)> {
+    let mut mods = 0;
+    let mut key = None;
+    let parts: Vec<&str> = if v == "+" { vec!["+"] } else { v.split('+').collect() };
+    for part in parts {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "controlormeta" => mods |= keys::MOD_CONTROL,
+            "shift" => mods |= keys::MOD_SHIFT,
+            "alt" => mods |= keys::MOD_ALT,
+            "meta" | "super" | "win" => mods |= keys::MOD_SUPER,
+            p => key = key_code(p.strip_prefix("arrow").unwrap_or(p)),
+        }
+    }
+    key.map(|k| (k, mods))
+}
+
 fn key_of_char(c: char) -> i32 {
     match c {
         'a'..='z' | 'A'..='Z' => c.to_ascii_uppercase() as i32,
@@ -607,6 +665,66 @@ impl ProjectWindowArgs {
     }
 }
 
+/// The `--unbound-*` options of this process, set once parsed (every page's world, the CPU renderer's included, reads them).
+static UNBOUND_ARGS: std::sync::OnceLock<UnboundArgs> = std::sync::OnceLock::new();
+
+/// FrogLight's `--unbound-*` options: what Scalpel's std.unbound may start.
+#[derive(Default, Clone)]
+struct UnboundArgs {
+    launcher: Option<String>,
+    node: Option<String>,
+}
+
+impl UnboundArgs {
+    /// The access std.unbound's host gets: None (said why) without `--unbound-launcher`, or for a launcher or a Node
+    /// that is not one. FrogLight, its engine and its JS bridge as this process finds them are given to the runs.
+    fn access(&self) -> Option<lilyframe_host::froglet::unbound::UnboundAccess> {
+        let Some(launcher) = &self.launcher else {
+            eprintln!("froglight: `unbound` needs unbound-electron's launcher (--unbound-launcher <absolute path to bin/unbound-electron.js>): not granted");
+            return None;
+        };
+        let access = lilyframe_host::froglet::unbound::UnboundAccess::new(
+            std::path::Path::new(launcher),
+            self.node.as_deref().map(std::path::Path::new),
+        );
+        match access {
+            Ok(access) => {
+                let froglight = std::env::current_exe().ok();
+                let bridge = std::env::var_os("FROG_JSBRIDGE").filter(|p| !p.is_empty()).map(std::path::PathBuf::from).or_else(|| {
+                    let dir = froglight.as_ref()?.parent()?.to_path_buf();
+                    ["lilyframe_jsbridge.dll", "liblilyframe_jsbridge.dylib", "liblilyframe_jsbridge.so"].iter().map(|n| dir.join(n)).find(|p| p.exists())
+                });
+                Some(access.with_binaries(froglight, engine::find(), bridge))
+            }
+            Err(why) => {
+                eprintln!("{why} `unbound` not granted");
+                None
+            }
+        }
+    }
+}
+
+/// The access std.unbound's host is given: only with `--grant unbound` (by name), only for an app (`--app`), and only
+/// for the launcher `--unbound-launcher` names (`UnboundArgs::access`). None otherwise, saying why.
+fn unbound_access(
+    grants: &lilyframe_host::grants::Grants,
+    app: bool,
+    unbound: Option<&UnboundArgs>,
+) -> Option<lilyframe_host::froglet::unbound::UnboundAccess> {
+    if !grants.unbound {
+        return None;
+    }
+    if !app {
+        eprintln!("froglight: `unbound` is for an app (--app), not a site's page: the page does not start an app's code");
+        return None;
+    }
+    let Some(unbound) = unbound else {
+        eprintln!("froglight: `unbound` needs unbound-electron's launcher (--unbound-launcher): not granted");
+        return None;
+    };
+    unbound.access()
+}
+
 /// The access std.project's host is given: only with `--grant project` (by name), only for an app (`--app`), and
 /// only for the one frog `--project-frog` names (`ProjectWindowArgs::access`). None otherwise, saying why.
 fn project_access(
@@ -674,6 +792,26 @@ fn open_page(
     }
 }
 
+/// `--fletvm` (else FROGLIGHT_FLETVM), for a Froglet page: FletVm's page runner, which runs the page's logic from its
+/// bytecode (`froglet_world`). Set once, by main.
+static FLETVM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Where a Froglet page's sends go: its script's data-channel and data-route-* (as the web build's runtime reads them),
+/// the host's --channel (else FROGLIGHT_CHANNEL) in place of the data-channel (a relative fetch: URL has no meaning for a
+/// page read from a folder). The token its fetch requests carry, in the header its data-fetch-token names, comes from
+/// FROGLIGHT_FETCH_TOKEN: a page read from a folder has no #token= in its address, and an environment variable stays out
+/// of the process list.
+fn froglet_channels(document: Option<&str>, args: &Args) -> lilyframe_host::froglet_fetch::Channels {
+    let page = document.map(lilyframe_host::froglet_fetch::page_channels).unwrap_or_default();
+    let channel = args.channel.clone().or_else(|| std::env::var("FROGLIGHT_CHANNEL").ok().filter(|c| !c.trim().is_empty()));
+    let token = std::env::var("FROGLIGHT_FETCH_TOKEN").ok().filter(|t| !t.is_empty());
+    let (channels, notes) = lilyframe_host::froglet_fetch::Channels::resolve(&page, channel.as_deref(), token.as_deref());
+    for note in notes {
+        eprintln!("{note}");
+    }
+    channels
+}
+
 fn froglet_world(
     script: &lilyframe_host::froglet::Script,
     site: Option<&str>,
@@ -695,15 +833,35 @@ fn froglet_world(
         return None;
     };
     // Only a library in the site's own `.lily/froglet` folder, a site of this disk (not a folder that mirrors a server
-    // or an app's protocol handler), for a page that did not come from the web: lilyframe-host's `locate`.
-    let path = match lilyframe_host::froglet::locate(std::path::Path::new(site), script) {
-        Ok(path) => path,
+    // or an app's protocol handler), for a page that did not come from the web: lilyframe-host's `locate`. With
+    // --fletvm, the logic's bytecode there (`locate_bytecode`, refused alike) when its build wrote one, run by FletVm's
+    // page runner: each new build of it is a new world, reloaded in the window (--watch, hotreload.rs).
+    let bytecode = FLETVM.get().and_then(|runner| match lilyframe_host::froglet::locate_bytecode(std::path::Path::new(site), script) {
+        Ok(bytecode) => Some((runner, bytecode)),
         Err(why) => {
-            eprintln!("{why}");
-            return None;
+            eprintln!("{why}: its native library runs instead (--fletvm)");
+            None
+        }
+    });
+    let on_fletvm = bytecode.is_some();
+    let (path, opened) = match bytecode {
+        Some((runner, bytecode)) => {
+            let opened = lilyframe_host::froglet::FrogletWorld::open_bytecode(std::path::Path::new(runner), &bytecode);
+            (bytecode, opened)
+        }
+        None => {
+            let path = match lilyframe_host::froglet::locate(std::path::Path::new(site), script) {
+                Ok(path) => path,
+                Err(why) => {
+                    eprintln!("{why}");
+                    return None;
+                }
+            };
+            let opened = lilyframe_host::froglet::FrogletWorld::open(&path, &script.prefix);
+            (path, opened)
         }
     };
-    match lilyframe_host::froglet::FrogletWorld::open(&path, &script.prefix) {
+    match opened {
         Ok(mut world) => {
             if let Some(channels) = channels {
                 world.set_channels(channels);
@@ -723,10 +881,21 @@ fn froglet_world(
                 world.grant_project(access);
                 eprintln!("froglet: the page may run frog's project commands (--grant project)");
             }
+            // std.unbound (op 192): Scalpel starts an Electron app's code on unbound-electron. An app's only, by name
+            // only, with the launcher given on the command line.
+            if let Some(access) = unbound_access(grants, app, UNBOUND_ARGS.get()) {
+                eprintln!(
+                    "froglet: the page may start Electron apps' code on {} with {} (--grant unbound)",
+                    access.launcher().display(),
+                    access.node().display()
+                );
+                world.grant_unbound(access);
+            }
             let stats = world.stats();
             eprintln!(
-                "froglet: the page's logic runs from {} (loaded in {:.2} ms, its runtime made in {:.3} ms)",
+                "froglet: the page's logic runs from {}{} (loaded in {:.2} ms, its runtime made in {:.3} ms)",
                 path.display(),
+                if on_fletvm { " on FletVm" } else { "" },
                 stats.load.as_secs_f64() * 1000.0,
                 stats.create.as_secs_f64() * 1000.0
             );
@@ -913,6 +1082,9 @@ fn parse() -> Result<Args, String> {
         size: None,
         scroll: None,
         capture: None,
+        watch: false,
+        watch_capture: None,
+        fletvm: std::env::var("FROGLIGHT_FLETVM").ok().filter(|p| !p.trim().is_empty()),
         site: None,
         channel: None,
         app: false,
@@ -975,7 +1147,20 @@ fn parse() -> Result<Args, String> {
         electron: None,
         electron_window: 0,
         view_out: None,
+        frames_out: None,
+        frames_rate: None,
         project_window: ProjectWindowArgs::default(),
+        unbound: UnboundArgs::default(),
+        test: None,
+        test_grep: None,
+        test_list: false,
+        test_json: false,
+        test_isolate: true,
+        test_serve: false,
+        test_server: false,
+        test_addr: pwserve::DEFAULT_ADDR.to_owned(),
+        test_workers: 0,
+        test_watch: false,
     };
     let args: Vec<String> = process_args().into_iter().skip(1).collect();
     let mut i = 0;
@@ -1005,6 +1190,12 @@ fn parse() -> Result<Args, String> {
                 a.steps.push(Step::Window(w.parse().map_err(|_| "--resize-window WxH")?, h.parse().map_err(|_| "--resize-window WxH")?));
             }
             "--capture" => a.capture = Some(value(&mut i)?),
+            "--watch" => a.watch = true,
+            "--fletvm" => a.fletvm = Some(value(&mut i)?),
+            "--watch-capture" => {
+                a.watch = true;
+                a.watch_capture = Some(value(&mut i)?);
+            }
             "--layout-width" => {
                 let v = value(&mut i)?;
                 a.layout_width = Some(if v.trim().eq_ignore_ascii_case("device") {
@@ -1083,6 +1274,8 @@ fn parse() -> Result<Args, String> {
                 unsafe { std::env::set_var("LILYFRAME_USER_AGENT", agent.trim()) };
             }
             "--view-out" => a.view_out = Some(value(&mut i)?),
+            "--frames-out" => a.frames_out = Some(value(&mut i)?),
+            "--frames-rate" => a.frames_rate = Some(value(&mut i)?.parse().map_err(|_| "--frames-rate <frames a second>")?),
             // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
             "--allow-clipboard-read" => a.grant.clipboard_read = true,
             "--project" => a.project = Some(value(&mut i)?),
@@ -1093,6 +1286,8 @@ fn parse() -> Result<Args, String> {
             "--project-name" => a.project_window.name = value(&mut i)?,
             "--project-result" => a.project_window.result = Some(value(&mut i)?),
             "--project-root" => a.project_window.root = Some(value(&mut i)?),
+            "--unbound-launcher" => a.unbound.launcher = Some(value(&mut i)?),
+            "--unbound-node" => a.unbound.node = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
             "--capture-steps" => {
@@ -1228,6 +1423,16 @@ fn parse() -> Result<Args, String> {
             }
             "--type" => a.type_text = Some(value(&mut i)?),
             "--stats" => a.stats = true,
+            "--test" => a.test = Some(value(&mut i)?),
+            "--test-grep" => a.test_grep = Some(value(&mut i)?),
+            "--test-list" => a.test_list = true,
+            "--test-reporter" => a.test_json = value(&mut i)? == "jsonl",
+            "--test-isolation" => a.test_isolate = value(&mut i)? != "file",
+            "--test-serve" => a.test_serve = true,
+            "--test-server" => a.test_server = true,
+            "--test-addr" => a.test_addr = value(&mut i)?,
+            "--test-workers" => a.test_workers = value(&mut i)?.parse().map_err(|_| "--test-workers n")?,
+            "--test-watch" => a.test_watch = true,
             "--steps-after" => a.steps_after = value(&mut i)?.parse().map_err(|_| "--steps-after ms")?,
             "--hidden" => a.hidden = true,
             "--inspect" => a.inspect = true,
@@ -1298,6 +1503,10 @@ fn parse() -> Result<Args, String> {
     // shown itself.
     if a.view_out.is_some() {
         a.renderer = Some(0);
+        a.hidden = true;
+    }
+    // A window whose frames another process shows is never shown itself.
+    if a.frames_out.is_some() {
         a.hidden = true;
     }
     Ok(a)
@@ -1443,15 +1652,26 @@ fn froglight_main() {
         }
     }
     let mut args = match parse() {
-        Ok(a) => a,
+        Ok(a) => {
+            let _ = UNBOUND_ARGS.set(a.unbound.clone());
+            a
+        }
         Err(e) => {
             eprintln!("froglight: {e}");
             eprintln!(
                 "usage: froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp] [--memory] … (see docs/froglight.md)"
             );
+            eprintln!(
+                "       an app: froglight --site <folder> --page <page> --app --grant froglet-native[,system][,project][,unbound] [--project-frog <frog>] [--unbound-launcher <bin/unbound-electron.js> [--unbound-node <node>]]"
+            );
             std::process::exit(64);
         }
     };
+    // Frames handed to another process (`--frames-out`): the page's canvas transparent where it paints none, as a CEF
+    // windowless browser's, which the app composites (OBS's browser source over its scene).
+    if args.frames_out.is_some() {
+        lilyframe_host::live::set_window_canvas(0);
+    }
     if let Some(plan) = args.batch.clone() {
         if let Err(e) = batch::run(args, &plan) {
             eprintln!("froglight: {e}");
@@ -1470,6 +1690,52 @@ fn froglight_main() {
                 std::process::exit(1);
             }
         }
+    }
+    // Several test files (a folder), several servers at once, or a watch: run on the FrogLights kept on for tests,
+    // started as needed (pwserve.rs).
+    if !args.test_list
+        && let (Some(path), Some(site)) = (&args.test, &args.site)
+        && (args.test_workers > 0 || args.test_watch || std::path::Path::new(path).is_dir())
+    {
+        let plan = pwserve::Plan {
+            addr: args.test_addr.clone(),
+            workers: args.test_workers.max(1),
+            site: site.clone(),
+            page: args.page.clone(),
+            files: pwserve::test_files(path),
+            grep: args.test_grep.clone(),
+            isolate: args.test_isolate,
+        };
+        if plan.files.is_empty() {
+            eprintln!("froglight test: no test file in {path}");
+            std::process::exit(64);
+        }
+        if args.test_watch {
+            pwserve::watch(&plan, path);
+        }
+        std::process::exit(pwserve::run_plan(&plan));
+    }
+    // A test file sent to the FrogLight kept on for tests, when one listens.
+    if args.test_server
+        && !args.test_list
+        && let (Some(file), Some(site)) = (&args.test, &args.site)
+    {
+        match pwserve::client(&args.test_addr, site, &args.page, file, args.test_grep.as_deref(), args.test_isolate) {
+            Some(code) => std::process::exit(code),
+            None => println!("froglight test: no test server on {}: run here", args.test_addr),
+        }
+    }
+    // A test server started with no site opens a blank page until its first request.
+    if args.test_serve && args.site.is_none() && args.bundle.is_none() {
+        let blank = std::env::temp_dir().join("froglight-test-serve");
+        let _ = std::fs::create_dir_all(&blank);
+        let _ = std::fs::write(blank.join("index.html"), "<!DOCTYPE html><html><body></body></html>");
+        args.site = Some(blank.to_string_lossy().into_owned());
+        args.page = "index.html".to_owned();
+    }
+    // Tests run hidden, as a capture does.
+    if args.test.is_some() || args.test_serve {
+        args.hidden = true;
     }
     let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
         eprintln!(
@@ -1494,6 +1760,8 @@ fn froglight_main() {
     }
     let res = run(args, &bundle, remote_ui);
     lilyframe_host::plugins::shutdown_all();
+    // std.unbound's runs (Scalpel's apps on unbound-electron): their trees ended, their scratch folders removed.
+    lilyframe_host::froglet::unbound::stop_all();
     if let Err(e) = res {
         eprintln!("froglight: {e}");
         std::process::exit(1);
@@ -1669,7 +1937,10 @@ fn navigate(url: &str, site_root: Option<&str>) {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(again(&page, false)).spawn()) {
-        Ok(_) => std::process::exit(0),
+        Ok(_) => {
+            lilyframe_host::froglet::unbound::stop_all();
+            std::process::exit(0)
+        }
         Err(e) => eprintln!("navigate: FrogLight could not be started again: {e}"),
     }
 }
@@ -2128,7 +2399,28 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         Some(size) => size,
         None => args.size.unwrap_or((opened.viewport.0 as i32, opened.viewport.1 as i32)),
     };
-    let capture = args.capture.clone();
+    let mut tester = match &args.test {
+        Some(file) => Some(pwtest::Driver::load(file, args.test_grep.as_deref(), args.test_json)?),
+        None => None,
+    };
+    if let Some(t) = tester.as_ref().filter(|_| args.test_list) {
+        t.list();
+        std::process::exit(0);
+    }
+    if let Some(t) = tester.as_mut() {
+        t.set_isolation(args.test_isolate);
+        println!("froglight test: {} ({} tests)", args.test.as_deref().unwrap_or(""), t.count());
+    }
+    let mut server = if args.test_serve { Some(pwserve::Server::bind(&args.test_addr)?) } else { None };
+    // The page the tests open again for a fresh context (the site, its page), and a request to open it.
+    let mut test_page: Option<(String, String)> = args.site.clone().map(|s| (s, args.page.clone()));
+    let mut reload_to: Option<(String, String)> = None;
+    // A test runs as a capture does: hidden, off screen, on the virtual clock, as fast as it can draw.
+    let capture = args
+        .capture
+        .clone()
+        .or_else(|| args.test.as_ref().map(|t| format!("{t}.frame.bmp")))
+        .or_else(|| args.test_serve.then(|| "test-serve.frame.bmp".to_owned()));
     // macOS: a window of FrogLight's own (not an Electron one: its main process says when) shown at its first frame.
     let mut show_at_first_frame =
         cfg!(target_os = "macos") && electron_start.is_none() && capture.is_none() && !args.hidden && !window_motion::hidden_by_env();
@@ -2250,19 +2542,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         None => None,
     };
     let froglet_page = froglet_script.is_some();
+    // A Froglet page's world is made from its script (below): a test's fresh page is that page kept (no reload).
+    if froglet_page {
+        test_page = None;
+    }
+    if let Some(runner) = args.fletvm.clone().filter(|_| froglet_page) {
+        let _ = FLETVM.set(runner);
+    }
     let mut world = if let Some(script) = &froglet_script {
-        // Where its sends go: its script's data-channel and data-route-* (as the web build's runtime reads them), the
-        // host's --channel (else FROGLIGHT_CHANNEL) in place of the data-channel (a relative fetch: URL has no meaning
-        // for a page read from a folder). The token its fetch requests carry, in the header its data-fetch-token names,
-        // comes from FROGLIGHT_FETCH_TOKEN: a page read from a folder has no #token= in its address, and an environment
-        // variable stays out of the process list.
-        let page = dom.as_ref().map(|d| lilyframe_host::froglet_fetch::page_channels(&d.document)).unwrap_or_default();
-        let channel = args.channel.clone().or_else(|| std::env::var("FROGLIGHT_CHANNEL").ok().filter(|c| !c.trim().is_empty()));
-        let token = std::env::var("FROGLIGHT_FETCH_TOKEN").ok().filter(|t| !t.is_empty());
-        let (channels, notes) = lilyframe_host::froglet_fetch::Channels::resolve(&page, channel.as_deref(), token.as_deref());
-        for note in notes {
-            eprintln!("{note}");
-        }
+        let channels = froglet_channels(dom.as_ref().map(|d| d.document.as_str()), &args);
         froglet_world(script, args.site.as_deref(), &grants, Some(channels), args.app, Some(&args.project_window))
     } else if has_scripts && args.scripts {
         js::JsBridge::new()
@@ -2282,6 +2570,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
     }
     trace("scripts' world made");
+    // --watch (hotreload.rs): the site's files watched from here on, for a page compiled from its site.
+    let watcher = match (&args.site, args.watch) {
+        (Some(site), true) => {
+            println!("froglight: watching {site}: each change brought up in this window, one HOTRELOAD line each");
+            Some(hotreload::Watcher::start(site, js::wake))
+        }
+        (None, true) => {
+            eprintln!("froglight: --watch needs the page's site (--site <folder>): a bundle is not watched");
+            None
+        }
+        _ => None,
+    };
+    let mut hot: Option<hotreload::Pending> = None;
 
     // The app's name, id and icon (identity.rs), before its window: the id is a window hint (X11's WM_CLASS, Wayland's
     // app_id), Windows wants the AppUserModelID before a window shows, and the icon given to the application reaches the
@@ -2628,6 +2929,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut steps_done = 0usize;
     // A `--shot` step's file: captured once the next frame is drawn (the step's changes laid out).
     let mut pending_shot: Option<String> = None;
+    #[cfg(windows)]
+    let mut frames_out = args.frames_out.as_deref().and_then(|name| match frames_out::FramesOut::open(name, args.frames_rate) {
+        Ok(f) => Some(f),
+        Err(why) => {
+            eprintln!("froglight: --frames-out: {why}");
+            None
+        }
+    });
     // When the last scripted step ran: a web view repaints what it did a little later.
     let mut last_step_at = Instant::now();
     let mut wait_until = Instant::now();
@@ -2661,6 +2970,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut spares_due = false;
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
+    let mut exit_tester = false;
     let mut app_chrome = app::AppChrome::default();
     app_chrome.title_from_main = electron_start.is_some();
     // macOS: the last press on the page's title bar (a second one soon after is a double click), and whether the release
@@ -3469,6 +3779,24 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
             }
         }
+        // --watch: a save seen, brought up the cheapest way that shows it (hotreload.rs). A page that nothing compiles
+        // again in place (no scripts' world, no reopening) is opened again.
+        if let Some(files) = watcher.as_ref().filter(|_| tester.is_none() && hot.is_none()).and_then(|w| w.take()) {
+            // (A Froglet page on FletVm, --fletvm: its world made again on the new page, which opens its bytecode again;
+            // also when the last one could not be made, the logic's top level failing.)
+            let fletvm_page = froglet_page && FLETVM.get().is_some() && world.as_ref().is_none_or(|w| w.froglet_on_fletvm());
+            let (mut kind, restart) = hotreload::decide(&files, world.is_some() && !froglet_page, froglet_page, fletvm_page);
+            if kind != hotreload::Kind::Reload && reopen.is_none() && world.is_none() {
+                kind = hotreload::Kind::Reload;
+            }
+            let kept = hotreload::keep(&view);
+            match kind {
+                hotreload::Kind::Reload => reload_to = args.site.clone().map(|s| (s, args.page.clone())),
+                hotreload::Kind::Restyle | hotreload::Kind::Reopen => view.recompile_wanted = true,
+            }
+            hot = Some(hotreload::Pending::new(kind, files, restart, kept));
+            settle = settle.max(3);
+        }
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
         // (A page host's frame that had no surface to draw into: drawn again soon, view_out.rs.)
         #[cfg(target_os = "macos")]
@@ -3483,6 +3811,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
             || remote_ui.as_ref().is_some_and(|r| r.pending())
+            // (A change --watch saw, drawn even in a hidden window: its report and capture wait for its frames.)
+            || hot.is_some()
             // (The window's buttons hovered, pressed or left: drawn at once, not on the next heartbeat.)
             || app_chrome.buttons_changed(e, window, &view);
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
@@ -4200,8 +4530,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // pixels (texture_create_from_pixels: nothing is written into a texture in place), so the same list over the same
         // textures is the same picture. What is captured, benched or tested still draws every frame.
         let picture = picture_key(&list, fb_w, fb_h, draw_scale);
-        // Hidden: laid out for its scripts, not drawn.
-        if hidden_window || unseen {
+        // Hidden: laid out for its scripts, not drawn (but for a change --watch brought up, until it is reported).
+        if (hidden_window || unseen) && hot.is_none() {
             last_frame = Instant::now();
             skipped += 1;
             frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
@@ -4213,7 +4543,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || args.redraw_always
             || splash.is_some()
             || pending_shot.is_some()
-            || args.capture_steps.is_some();
+            || args.capture_steps.is_some()
+            // (A change --watch brought up: its frames counted to its report, its capture drawn.)
+            || hot.is_some();
         if target.is_none() && !drawn_anyway && shown == Some(picture) {
             last_frame = Instant::now();
             skipped += 1;
@@ -4265,8 +4597,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             },
             None => (None, 0xFFFF_FFFF),
         };
+        // (Frames handed to another process, `--frames-out`: on a transparent background, as a CEF windowless browser
+        // paints a page without one, which the app composites: OBS's browser source over its scene.)
         #[cfg(not(target_os = "macos"))]
-        let (out_fbo, clear): (Option<u32>, u32) = (None, 0xFFFF_FFFF);
+        let (out_fbo, clear): (Option<u32>, u32) = (None, if args.frames_out.is_some() { 0 } else { 0xFFFF_FFFF });
         unsafe {
             match out_fbo.or(target) {
                 Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),
@@ -4353,6 +4687,165 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         {
             shots.take(e, fb_w, fb_h, view.frames);
         }
+        // The tests' driver (pwtest.rs), once a frame, after it is drawn: what it asks done, as the user's input.
+        if let Some(driver) = tester.as_mut() {
+            let frame_now = view.frames;
+            for todo in driver.tick(&mut view, frame_now) {
+                match todo {
+                    pwtest::Do::Click(x, y, button, count) => {
+                        for _ in 0..count {
+                            scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), button);
+                        }
+                    }
+                    pwtest::Do::Move(x, y) => scripted_move(&mut world, &mut scripts, &mut view, &mut host, (x, y)),
+                    pwtest::Do::Press(chord) => match playwright_chord(&chord) {
+                        Some((k, mods)) => {
+                            let name = keys::name(k, mods);
+                            let typed = (keys::printable(k) && mods & (keys::MOD_CONTROL | keys::MOD_ALT | keys::MOD_SUPER) == 0)
+                                .then(|| name.chars().next())
+                                .flatten();
+                            scripted_key(&mut world, &mut scripts, &mut view, &mut host, k, mods, typed);
+                        }
+                        None => println!("        press: unknown key {chord}"),
+                    },
+                    pwtest::Do::Type(text) => {
+                        for c in text.chars() {
+                            let mods = if c.is_ascii_uppercase() { keys::MOD_SHIFT } else { 0 };
+                            scripted_key(&mut world, &mut scripts, &mut view, &mut host, key_of_char(c), mods, Some(c));
+                        }
+                    }
+                    pwtest::Do::Viewport(w, h) => viewport = Some((w, h)),
+                    pwtest::Do::Screenshot(path, clip) => {
+                        let full = if clip.is_some() || path.starts_with('?') {
+                            format!("{}.full.bmp", args.test.as_deref().unwrap_or("test"))
+                        } else {
+                            path.clone()
+                        };
+                        #[cfg(target_os = "macos")]
+                        let ok = capture_window(e, compositor.as_ref(), &full, fb_w, fb_h, win_w);
+                        #[cfg(not(target_os = "macos"))]
+                        let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(&full).as_ptr(), fb_w, fb_h) } == 0;
+                        if !ok {
+                            println!("        screenshot: not captured");
+                        }
+                        driver.after_capture(&full, &path, clip, scale);
+                        if full != path && !path.starts_with('?') {
+                            let _ = std::fs::remove_file(&full);
+                        }
+                    }
+                    pwtest::Do::Reload => match &test_page {
+                        Some(p) => reload_to = Some(p.clone()),
+                        None => driver.reloaded(),
+                    },
+                    pwtest::Do::Exit(code) => {
+                        if let Some(sv) = server.as_mut() {
+                            // The file is done; the server waits for the next one, or ends past its budget.
+                            sv.served += 1;
+                            let (_, private) = sys::memory();
+                            if sv.served >= pwserve::RECYCLE_FILES || private >= pwserve::RECYCLE_BYTES {
+                                println!("froglight test server: recycled after {} files, private {}", sv.served, sys::mb(private));
+                                unsafe { (e.window_destroy)(window) };
+                                std::process::exit(0);
+                            }
+                            exit_tester = true;
+                            continue;
+                        }
+                        unsafe { (e.window_destroy)(window) };
+                        std::process::exit(code);
+                    }
+                }
+            }
+        }
+        if exit_tester {
+            tester = None;
+            exit_tester = false;
+        }
+        // A test server with no file running: the next request, if one came (else a short sleep, not a busy loop).
+        if tester.is_none()
+            && let Some(sv) = server.as_mut()
+        {
+            match sv.poll() {
+                Some((request, stream)) => match pwtest::Driver::load(&request.file, request.grep.as_deref(), true) {
+                    Ok(mut d) => {
+                        d.set_isolation(request.isolate);
+                        d.serve_to(stream);
+                        test_page = Some((request.site.clone(), request.page.clone()));
+                        tester = Some(d);
+                    }
+                    Err(err) => {
+                        let mut stream = stream;
+                        let _ = std::io::Write::write_all(
+                            &mut stream,
+                            format!("froglight test: {err}\nPWTEST {{\"event\":\"end\",\"passed\":0,\"failed\":1,\"total\":0,\"ms\":0}}\n").as_bytes(),
+                        );
+                    }
+                },
+                None => std::thread::sleep(Duration::from_millis(15)),
+            }
+        }
+        // A fresh page for the next test: the site compiled again, a new view, a new JS world, nothing kept.
+        if let Some((site, page)) = reload_to.take() {
+            let (ww, wh) = viewport.map(|(w, h)| (w as f64, h as f64)).unwrap_or((width as f64, height as f64));
+            match lilyframe_host::open_site(&site, &page, ww, wh, Some(snapshot_options.clone())) {
+                Ok(mut o) => {
+                    let mut v = o.view;
+                    if let Some(bar) = args.scrollbar.clone() {
+                        v.bar_style(bar);
+                    }
+                    let page_file = page.split(['?', '#']).next().unwrap_or(&page).to_owned();
+                    v.frame_site = frame_site(Some(&site), &page_file, &site, &o.meta);
+                    // (A test's fresh page runs on the virtual clock; a page brought up by --watch on the window's.)
+                    v.motion_virtual_clock = hot.is_none() || capture.is_some();
+                    v.worlds = view.worlds.take();
+                    view = v;
+                    let displayed = host.images.displayed;
+                    host.images = ImageStore::new(std::mem::take(&mut o.images));
+                    host.images.displayed = displayed;
+                    host.images.set_site(o.site.clone());
+                    host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
+                    dom = o.dom.take();
+                    bytecode = std::mem::take(&mut o.scripts);
+                    live = o.live.take();
+                    let page_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
+                    scripts = None;
+                    // (A Froglet page on FletVm, --fletvm: its world made again, which opens the logic's bytecode as
+                    // it is now. The last one let go first: the runner runs one page at a time.)
+                    drop(world.take());
+                    world = match froglet_script.as_ref().filter(|_| FLETVM.get().is_some()) {
+                        Some(script) => {
+                            let channels = froglet_channels(dom.as_ref().map(|d| d.document.as_str()), &args);
+                            froglet_world(script, Some(&site), &grants, Some(channels), args.app, Some(&args.project_window))
+                        }
+                        None if page_scripts && args.scripts => js::JsBridge::new(),
+                        None => None,
+                    };
+                    scripts_started_at = None;
+                    script_viewport = None;
+                    reopen = None;
+                    splash = None;
+                    if world.is_none() {
+                        if let (Some(d), Some(_)) = (&dom, &live) {
+                            reopen = Some(lilyframe_host::live::Reopen::new(&site, &page, &d.map));
+                        }
+                        (dom, bytecode, live) = (None, Vec::new(), None);
+                    }
+                    settle = 3;
+                    if let Some(t) = tester.as_mut() {
+                        t.reloaded();
+                    }
+                }
+                Err(err) => {
+                    // (Brought up by --watch: the page as it was stays, the error reported.)
+                    if let Some(h) = hot.as_mut() {
+                        h.failed(err.to_string());
+                    }
+                    println!("froglight test: {site}/{page} not opened: {err}");
+                    if let Some(t) = tester.as_mut() {
+                        t.reloaded();
+                    }
+                }
+            }
+        }
         // A capture at each step a scenario logs (TODO-STEP <name>), once its changes are laid out and drawn.
         if let (Some(prefix), Some(s)) = (&args.capture_steps, scripts.as_ref()) {
             let messages = s.messages();
@@ -4370,7 +4863,35 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             steps_seen = messages.len();
         }
-        if let Some(shot) = &capture {
+        // --watch: a change on screen once its frames are drawn; what the new page lost put back on the first, the
+        // change reported (and the window captured) on the last.
+        // (A page compiled again by its scripts' turn or its reopening: once it has been, not before.)
+        if let Some(h) = hot.as_mut() {
+            if h.kept.is_some() && view.recompile_wanted {
+                settle = settle.max(h.frames + 1);
+            } else if let Some(kept) = h.kept.take() {
+                let fields = hotreload::restore(&mut view, &kept, h.kind == hotreload::Kind::Reload);
+                h.restored(fields);
+                settle = settle.max(h.frames + 1);
+            } else {
+                h.frames = h.frames.saturating_sub(1);
+            }
+            if h.frames == 0 {
+                let shot = args.watch_capture.as_deref().map(|path| {
+                    #[cfg(target_os = "macos")]
+                    let ok = capture_window(e, compositor.as_ref(), path, fb_w, fb_h, win_w);
+                    #[cfg(not(target_os = "macos"))]
+                    let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(path).as_ptr(), fb_w, fb_h) } == 0;
+                    (path, ok)
+                });
+                let (line, event) = h.reports(shot);
+                println!("{line}");
+                // (And to the agents on the inspector's endpoint, --inspect-port: docs/inspector.md.)
+                inspector.announce(&event);
+                hot = None;
+            }
+        }
+        if let Some(shot) = capture.as_ref().filter(|_| tester.is_none() && server.is_none()) {
             let frames = view.frames;
             // After the frames asked for, and once what moves on its own has come to rest (a scroll easing: the C#
             // host reaches it by drawing at the screen's rate; this capture draws as fast as it can).
@@ -4417,6 +4938,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });
                 }
             }
+        }
+        #[cfg(windows)]
+        if let Some(out) = frames_out.as_mut() {
+            out.publish(e, fb_w, fb_h);
         }
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         let present_started = Instant::now();
@@ -4996,6 +5521,38 @@ mod tests {
         assert!(super::project_access(&others, true, Some(&window)).is_none(), "granted by the other grants");
         assert!(super::project_access(&others, false, Some(&window)).is_none());
         assert!(super::project_access(&not_granted, false, Some(&window)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--grant unbound` is refused without the grant, without `--app`, without the launcher, and for a launcher that is
+    /// not an existing absolute script; granted with all of them.
+    #[test]
+    fn the_unbound_grant_needs_the_app_and_the_launcher() {
+        let dir = std::env::temp_dir().join(format!("froglight-unbound-grant-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let launcher = dir.join("unbound-electron.js");
+        std::fs::write(&launcher, b"").unwrap();
+        let node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+        std::fs::write(&node, b"").unwrap();
+        let given = super::UnboundArgs {
+            launcher: Some(launcher.to_string_lossy().into_owned()),
+            node: Some(node.to_string_lossy().into_owned()),
+        };
+        let granted = lilyframe_host::grants::Grants { unbound: true, ..Default::default() };
+        let not_granted = lilyframe_host::grants::Grants::default();
+        let access = super::unbound_access(&granted, true, Some(&given)).expect("an app granted unbound, given a launcher");
+        assert_eq!(access.node(), node.as_path());
+        assert!(super::unbound_access(&not_granted, true, Some(&given)).is_none(), "refused without --grant unbound");
+        assert!(super::unbound_access(&granted, false, Some(&given)).is_none(), "refused without --app");
+        assert!(super::unbound_access(&granted, true, None).is_none());
+        assert!(super::unbound_access(&granted, true, Some(&super::UnboundArgs::default())).is_none(), "refused without --unbound-launcher");
+        let relative = super::UnboundArgs { launcher: Some("unbound-electron.js".into()), ..given.clone() };
+        assert!(super::unbound_access(&granted, true, Some(&relative)).is_none(), "a relative launcher");
+        let not_script = super::UnboundArgs { launcher: Some(node.to_string_lossy().into_owned()), ..given.clone() };
+        assert!(super::unbound_access(&granted, true, Some(&not_script)).is_none(), "a program, not the launcher's script");
+        let others = lilyframe_host::grants::Grants { system: true, project: true, froglet_native: true, node: true, ..Default::default() };
+        assert!(super::unbound_access(&others, true, Some(&given)).is_none(), "granted by the other grants");
+        drop(access);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

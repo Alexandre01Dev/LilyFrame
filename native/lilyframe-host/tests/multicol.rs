@@ -38,7 +38,7 @@ const PAGE: &str = r#"<!doctype html><html><body style="margin: 0">
 fn a_container_lays_its_children_out_in_columns_and_its_rule_is_drawn_between_them() {
     let Some(mut view) = open(PAGE, "two", 800.0) else { return };
     let m = node(&view, "m");
-    assert_eq!(view.page.nodes[m].multicol.map(|c| c.column_count), Some(2));
+    assert_eq!(view.page.nodes[m].multicol.as_deref().map(|c| c.column_count), Some(2));
     let list = draw(&mut view, 800.0);
     let (a, b) = (view.doc.box_of(node(&view, "a")).unwrap(), view.doc.box_of(node(&view, "b")).unwrap());
     // Two columns of 200 (420 less the gap of 20, halved), side by side.
@@ -71,7 +71,7 @@ fn a_width_that_changes_the_columns_patches_them() {
     assert_eq!(view.doc.box_of(node(&view, "b")).unwrap().y, 0.0);
     draw(&mut view, 500.0);
     let m = node(&view, "m");
-    assert_eq!(view.page.nodes[m].multicol.map(|c| c.column_count), Some(1));
+    assert_eq!(view.page.nodes[m].multicol.as_deref().map(|c| c.column_count), Some(1));
     // One column: the second child under the first.
     assert_eq!(view.doc.box_of(node(&view, "b")).unwrap().y, 50.0);
 }

@@ -115,10 +115,27 @@ fun hardwareCard(pane: Int): List<Node> {
     return out;
 }
 
+/// An unbound run beside the app (v1's drawUnboundStatus): its state, the end of its output, the warning.
+fun runCard(run: mv.RunView, compact: Bool): Node {
+    var lines: List<Node> = [];
+    for (l in run.log) { lines.add(<div>{l}</div>); }
+    var log: List<Node> = [];
+    if (lines.length > 0) { log.add(<div class={s.command}>{lines}</div>); }
+    return <div class={s.card}>
+        <div class={s.cardTitle(compact: compact)}>{m.tr1("{app} on unbound-electron", "app", run.app)}<span class={s.sub}>{run.state}</span></div>
+        <div class={s.cardBody(compact: compact)}><p class={s.cautionText}>{run.warning}</p>{log}</div>
+    </div>;
+}
+
 fun compareBody(pane: Int): List<Node> {
     var out: List<Node> = [];
     const c = m.compareOf(pane);
     const compact = m.placeOf(pane).compact;
+    const run = c.run;
+    if (run != null) {
+        const known: mv.RunView = run;
+        out.add(runCard(known, compact));
+    }
     if (c.loading) {
         out.add(emptyCard(c.waiting));
         return out;

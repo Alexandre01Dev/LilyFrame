@@ -5975,7 +5975,7 @@ impl View {
     }
 
     /// A field the user edited: shown as ield_changed does, and its value kept for the page's input handlers.
-    pub(crate) fn field_edited(&mut self, n: usize) {
+    pub fn field_edited(&mut self, n: usize) {
         self.field_changed(n);
         if let Some(value) = self.fields.get(&n).map(|f| f.value_string()) {
             if self.field_inputs.last() != Some(&(n, value.clone())) {

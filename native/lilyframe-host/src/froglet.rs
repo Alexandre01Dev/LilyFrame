@@ -74,8 +74,11 @@ pub mod process_files;
 pub mod process_windows;
 /// std.project's host: frog's project window runs the frog that opened it (a fixed list of its commands).
 pub mod project;
+/// std.unbound's host: Scalpel starts an Electron app's code on unbound-electron (the one launcher it was given).
+pub mod unbound;
 
 use crate::json::{self, Json};
+use crate::record::{Node as SentNode, NodeKind, Record};
 use crate::scripts::JsWorld;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
@@ -276,6 +279,66 @@ pub fn library_path(site: &Path, script: &Script) -> PathBuf {
 ///   in a site's tree (a cloned repository, an unpacked archive) naming a library elsewhere on the disk;
 /// - a prefix that is no lower-case C identifier (`script_of` gives only such ones; a `Script` made by hand may not).
 pub fn locate(site: &Path, script: &Script) -> Result<PathBuf, String> {
+    locate_file(site, script, library_path, "--lib")
+}
+
+/// Where a site's build put the logic of `script` as Froglet bytecode: `<site>/.lily/froglet/<prefix>.fletbc`
+/// (`frog build --bytecode`), which a host runs on FletVm in development (`FrogletWorld::open_bytecode`).
+pub fn bytecode_path(site: &Path, script: &Script) -> PathBuf {
+    site.join(LIBRARY_DIR).join(format!("{}.fletbc", script.prefix))
+}
+
+/// The bytecode of `script` that a host may run for a page of the site `site`: `bytecode_path` as it is on this disk, or
+/// why none, refused as `locate` refuses a library (FletVm runs it as the page's logic, with the library's powers).
+pub fn locate_bytecode(site: &Path, script: &Script) -> Result<PathBuf, String> {
+    locate_file(site, script, bytecode_path, "--bytecode")
+}
+
+/// Whether a page's logic as bytecode is a page script (std.dom, ABI 2): its bytecode names each std.dom native it calls
+/// as a plain string, `"std.dom." + the member's flat name` (`std.dom.document`, `std.dom.$Element.textContent=`).
+pub fn uses_std_dom(bytecode: &[u8]) -> bool {
+    bytecode.windows(8).any(|w| w == b"std.dom.")
+}
+
+/// FletVm's std.dom runner beside its page runner `page_runner` (`--fletvm`): `fletvm_dom.<dll|so|dylib>` in the same
+/// folder (`libfletvm_dom.<so|dylib>` when only that is there, as the C compilers of those systems name a library).
+pub fn dom_runner_beside(page_runner: &Path) -> PathBuf {
+    let platform = if cfg!(windows) {
+        "dll"
+    } else if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let ext = page_runner.extension().and_then(|e| e.to_str()).unwrap_or(platform);
+    let folder = page_runner.parent().unwrap_or(Path::new(""));
+    let plain = folder.join(format!("{FLETVM_DOM_RUNNER}.{ext}"));
+    let prefixed = folder.join(format!("lib{FLETVM_DOM_RUNNER}.{ext}"));
+    if !plain.is_file() && prefixed.is_file() { prefixed } else { plain }
+}
+
+/// The FletVm runner that runs the bytecode at `bytecode`, with its exports' prefix: the page runner `page_runner`
+/// (`FLETVM_RUNNER`, a page logic's contract, ABI 1), or for a page script's bytecode (`uses_std_dom`) the std.dom
+/// runner beside it (`FLETVM_DOM_RUNNER`, ABI 2), or why neither runs it (the bytecode unreadable, the std.dom runner
+/// not built).
+pub fn fletvm_runner(page_runner: &Path, bytecode: &Path) -> Result<(PathBuf, &'static str), String> {
+    let bytes = std::fs::read(bytecode).map_err(|e| format!("froglet: cannot read {}: {e}", bytecode.display()))?;
+    if !uses_std_dom(&bytes) {
+        return Ok((page_runner.to_path_buf(), FLETVM_RUNNER));
+    }
+    let dom = dom_runner_beside(page_runner);
+    if !dom.is_file() {
+        return Err(format!(
+            "froglet: {} is a std.dom page's logic and FletVm's std.dom runner is not at {} (build it: frog build --lib \
+             Tools/FletVm/PageDom.flet --name {FLETVM_DOM_RUNNER})",
+            bytecode.display(),
+            dom.display()
+        ));
+    }
+    Ok((dom, FLETVM_DOM_RUNNER))
+}
+
+fn locate_file(site: &Path, script: &Script, file: fn(&Path, &Script) -> PathBuf, build: &str) -> Result<PathBuf, String> {
     if !is_prefix(&script.prefix) {
         return Err(format!("froglet: '{}' is no library's name (a C identifier in lower case)", script.prefix));
     }
@@ -298,9 +361,10 @@ pub fn locate(site: &Path, script: &Script) -> Result<PathBuf, String> {
             ));
         }
     }
-    let path = library_path(&real_site, script);
-    let shown = library_path(site, script);
-    let missing = || format!("froglet: no library at {} (build it: frog build --lib {}.flet -o {LIBRARY_DIR})", shown.display(), script.prefix);
+    let path = file(&real_site, script);
+    let shown = file(site, script);
+    let (what, output) = if build == "--lib" { ("library", format!(" -o {LIBRARY_DIR}")) } else { ("bytecode", String::new()) };
+    let missing = || format!("froglet: no {what} at {} (build it: frog build {build} {}.flet{output})", shown.display(), script.prefix);
     if std::fs::symlink_metadata(&path).is_err() {
         return Err(missing());
     }
@@ -390,6 +454,18 @@ type HandleEventFn =
 type TimerFn = unsafe extern "C" fn(*mut c_void, i64, *mut FletString) -> i32;
 type MessageFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *mut FletString) -> i32;
 type LiveCellsFn = unsafe extern "C" fn() -> u64;
+/// A FletVm runner's `open(path)` (Froglet's Tools/FletVm/PageLogic.flet, PageDom.flet): "" when the bytecode runs, else
+/// why not.
+type OpenFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut FletString) -> i32;
+
+/// The prefix of the library FletVm's page runner is built as (`frog build --lib Tools/FletVm/PageLogic.flet --name
+/// fletvm_page`): the contract's exports, and `open`, which reads a page's bytecode in place of its native code.
+pub const FLETVM_RUNNER: &str = "fletvm_page";
+
+/// The prefix of FletVm's std.dom runner (`frog build --lib Tools/FletVm/PageDom.flet --name fletvm_dom`): a page
+/// script's exports (ABI 2, std.dom), and `open`, which reads a page script's bytecode (`uses_std_dom`) in place of its
+/// native code; its std.dom calls go to the page as a native page script's do.
+pub const FLETVM_DOM_RUNNER: &str = "fletvm_dom";
 
 /// A Froglet library's entry points, loaded for the process (never freed).
 pub struct Library {
@@ -416,6 +492,8 @@ pub struct Library {
     /// `<prefix>_debug_live_cells`: the Froglet cells alive in its runtime, in a library built with
     /// -DFROGLET_TRACK_ALLOCATIONS only (for the tests that bound a page script's memory).
     debug_live_cells: Option<LiveCellsFn>,
+    /// `<prefix>_open`: a FletVm runner's (`FLETVM_RUNNER`, `FLETVM_DOM_RUNNER`), a page's bytecode opened in its runtime.
+    open_bytecode: Option<OpenFn>,
     /// Whether a world holds its runtime (Froglet's ABI: one runtime at a time).
     in_use: AtomicBool,
     /// How long loading it took.
@@ -479,6 +557,7 @@ fn open(path: &Path, prefix: &str) -> Result<Library, String> {
             dom_forget: if page { sym("dom_forget").map(|p| std::mem::transmute::<*mut c_void, dom::ForgetFn>(p)) } else { None },
             start_void: if page { Some(std::mem::transmute::<*mut c_void, dom::StartVoidFn>(need("start")?)) } else { None },
             debug_live_cells: sym("debug_live_cells").map(|p| std::mem::transmute::<*mut c_void, LiveCellsFn>(p)),
+            open_bytecode: if prefix == FLETVM_RUNNER || prefix == FLETVM_DOM_RUNNER { sym("open").map(|p| std::mem::transmute::<*mut c_void, OpenFn>(p)) } else { None },
             in_use: AtomicBool::new(false),
             load_time: started.elapsed(),
         })
@@ -884,8 +963,12 @@ pub struct FrogletWorld {
     handlers: HashMap<i32, Vec<(String, String)>>,
     /// The id of the next node made (above the DOM's).
     next_node: i32,
-    /// The DOM's changes not yet taken (`__lily_mutations`): JSON records, comma-separated.
-    records: String,
+    /// The DOM's changes not yet taken (`JsWorld::take_records`, or as JSON `__lily_mutations`).
+    records: Vec<Record>,
+    /// How many of `records` were counted, and their size as JSON would have them (`records_bytes`).
+    records_counted: std::cell::Cell<(usize, usize)>,
+    /// Time spent writing the subtrees of `insert` records, for `LF_TRACE_LIVE`.
+    pub(crate) writing: std::time::Duration,
     timers: Vec<Timer>,
     /// What waits for the next pump (`focus`, `reveal`, `scroll`).
     later: Vec<Later>,
@@ -916,6 +999,8 @@ pub struct FrogletWorld {
     system_later: process::Later,
     /// std.project, when the host granted the page `project` (`grant_project`): the frog it may run.
     project: Option<project::ProjectAccess>,
+    /// std.unbound, when the host granted the page `unbound` (`grant_unbound`): the launcher it may start.
+    unbound: Option<unbound::UnboundAccess>,
 }
 
 impl FrogletWorld {
@@ -928,6 +1013,17 @@ impl FrogletWorld {
     /// Whether std.project was granted.
     pub fn project_granted(&self) -> bool {
         self.project.is_some()
+    }
+
+    /// Grants the page std.unbound (FrogLight's `--app --grant unbound --unbound-launcher …`): its logic starts Electron
+    /// apps' code on unbound-electron through the launcher given (`froglet/unbound.rs`). Never granted by default.
+    pub fn grant_unbound(&mut self, access: unbound::UnboundAccess) {
+        self.unbound = Some(access);
+    }
+
+    /// Whether std.unbound was granted.
+    pub fn unbound_granted(&self) -> bool {
+        self.unbound.is_some()
     }
 
     /// Whether the page asked std.project to close its window.
@@ -973,6 +1069,32 @@ impl FrogletWorld {
         Ok(FrogletWorld::from_parts(lib, rt, create))
     }
 
+    /// The page's world on its logic's bytecode `bytecode` (`frog build --bytecode`, `locate_bytecode`), run by FletVm:
+    /// its page runner, the library at `runner` (`FLETVM_RUNNER`), or for a page script (std.dom, `uses_std_dom`) the
+    /// std.dom runner beside it (`FLETVM_DOM_RUNNER`, `fletvm_runner`). For development: a new build of the logic is a
+    /// new world that opens the new bytecode, with no native code compiled and no host started again (FrogLight's
+    /// --watch).
+    pub fn open_bytecode(runner: &Path, bytecode: &Path) -> Result<FrogletWorld, String> {
+        let (runner, prefix) = fletvm_runner(runner, bytecode)?;
+        let mut world = FrogletWorld::open(&runner, prefix)?;
+        let open = world
+            .lib
+            .open_bytecode
+            .ok_or_else(|| format!("froglet: {} is no FletVm runner (it has no {prefix}_open)", runner.display()))?;
+        let path = bytecode.to_string_lossy().into_owned();
+        let rt = world.rt;
+        let started = Instant::now();
+        // SAFETY: the runtime this world holds; a UTF-8 text with its length; where to write the result.
+        let why = world.call_text(|out| unsafe { open(rt, path.as_ptr(), path.len(), out) })?;
+        // (Opening is the logic's top-level code: counted as its creation, not as a call.)
+        world.stats.create += started.elapsed();
+        (world.stats.calls, world.stats.time) = (0, Duration::ZERO);
+        if !why.is_empty() {
+            return Err(format!("froglet: the page's bytecode did not run on FletVm: {why}"));
+        }
+        Ok(world)
+    }
+
     /// A world on a library's runtime already made.
     fn from_parts(lib: &'static Library, rt: *mut c_void, create: Duration) -> FrogletWorld {
         FrogletWorld {
@@ -984,7 +1106,9 @@ impl FrogletWorld {
             html_id: HashMap::new(),
             handlers: HashMap::new(),
             next_node: 1 << 24,
-            records: String::new(),
+            records: Vec::new(),
+            records_counted: std::cell::Cell::new((0, 0)),
+            writing: std::time::Duration::ZERO,
             timers: Vec::new(),
             later: Vec::new(),
             clock: (0.0, Instant::now()),
@@ -1001,6 +1125,7 @@ impl FrogletWorld {
             system: None,
             system_later: process::Later::default(),
             project: None,
+            unbound: None,
         }
     }
 
@@ -1041,6 +1166,11 @@ impl FrogletWorld {
     /// Whether the library is a page script (std.dom) rather than a logic returning effects.
     pub fn is_page_script(&self) -> bool {
         self.dom.is_some()
+    }
+
+    /// Whether the logic runs from its bytecode on FletVm's page runner (`open_bytecode`), not as native code.
+    pub fn on_fletvm(&self) -> bool {
+        self.lib.open_bytecode.is_some()
     }
 
     fn note(&mut self, line: String) {
@@ -1112,7 +1242,7 @@ impl FrogletWorld {
                     node.attrs.retain(|(k, _)| k != name);
                     node.attrs.push((name.to_string(), value.to_string()));
                 }
-                self.record(&format!("{{\"o\":\"attr\",\"i\":{root},\"n\":\"{name}\",\"v\":\"{value}\"}}"));
+                self.record(Record::Attr { i: root, n: name.to_string(), v: Some(value.to_string()) });
             }
         }
         Ok(())
@@ -1211,63 +1341,32 @@ impl FrogletWorld {
     }
 
     /// A node as the host's `insert` record has it (its subtree, as the world has it).
-    fn node_json(&self, e: i32, out: &mut String) {
-        let Some(node) = self.nodes.get(&e) else { return };
+    fn sent_node(&self, e: i32) -> SentNode {
+        let Some(node) = self.nodes.get(&e) else { return SentNode { id: e, kind: NodeKind::Text(String::new()) } };
         let Some(tag) = &node.tag else {
-            out.push_str(&format!("{{\"i\":{e},\"x\":{}}}", json::quote(node.text.as_deref().unwrap_or(""))));
-            return;
+            return SentNode { id: e, kind: NodeKind::Text(node.text.clone().unwrap_or_default()) };
         };
-        out.push_str(&format!("{{\"i\":{e},\"t\":{},\"a\":{{", json::quote(tag)));
-        for (i, (k, v)) in node.attrs.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            out.push_str(&format!("{}:{}", json::quote(k), json::quote(v)));
-        }
-        out.push('}');
-        if tag == "script" || tag == "style" {
-            out.push_str(&format!(",\"r\":{}}}", json::quote(node.text.as_deref().unwrap_or(""))));
-            return;
-        }
-        out.push_str(",\"c\":[");
-        for (i, &c) in node.children.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            self.node_json(c, out);
-        }
-        out.push_str("]}");
+        let raw = (tag == "script" || tag == "style").then(|| node.text.clone().unwrap_or_default());
+        let children = if raw.is_some() { Vec::new() } else { node.children.iter().map(|&c| self.sent_node(c)).collect() };
+        SentNode { id: e, kind: NodeKind::Element { tag: tag.clone(), attrs: node.attrs.clone(), raw, children } }
     }
 
-    /// The markup's node made in the world (fresh ids), put in `parent`, and written as the host's NODE.
-    fn make(&mut self, f: &Frag, parent: i32, before: Option<i32>, out: &mut String) {
+    /// The markup's node made in the world (fresh ids), put in `parent`, and as the host's `insert` record has it.
+    fn make(&mut self, f: &Frag, parent: i32, before: Option<i32>) -> SentNode {
         let id = self.next_node;
         self.next_node = self.next_node.saturating_add(1);
         match f {
             Frag::Text(text) => {
                 self.nodes.insert(id, Node { text: Some(text.clone()), ..Node::default() });
                 self.attach(id, parent, before);
-                out.push_str(&format!("{{\"i\":{id},\"x\":{}}}", json::quote(text)));
+                SentNode { id, kind: NodeKind::Text(text.clone()) }
             }
             Frag::Element { tag, attrs, children } => {
                 self.nodes.insert(id, Node { tag: Some(tag.clone()), attrs: attrs.clone(), ..Node::default() });
                 self.attach(id, parent, before);
                 self.index_one(id);
-                out.push_str(&format!("{{\"i\":{id},\"t\":{},\"a\":{{", json::quote(tag)));
-                for (i, (k, v)) in attrs.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&format!("{}:{}", json::quote(k), json::quote(v)));
-                }
-                out.push_str("},\"c\":[");
-                for (i, c) in children.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    self.make(c, id, None, out);
-                }
-                out.push_str("]}");
+                let children = children.iter().map(|c| self.make(c, id, None)).collect();
+                SentNode { id, kind: NodeKind::Element { tag: tag.clone(), attrs: attrs.clone(), raw: None, children } }
             }
         }
     }
@@ -1275,10 +1374,10 @@ impl FrogletWorld {
     /// The markup's nodes put in `parent` before `before` (at its end without one): made, and recorded for the host.
     fn insert_nodes(&mut self, parent: i32, before: Option<i32>, nodes: &[Frag]) {
         for f in nodes {
-            let mut node = String::new();
-            self.make(f, parent, before, &mut node);
-            let b = before.map(|b| format!(",\"b\":{b}")).unwrap_or_default();
-            self.record(&format!("{{\"o\":\"insert\",\"p\":{parent}{b},\"n\":{node}}}"));
+            let at = std::time::Instant::now();
+            let n = self.make(f, parent, before);
+            self.writing += at.elapsed();
+            self.record(Record::Insert { p: parent, b: before, n });
         }
     }
 
@@ -1648,12 +1747,11 @@ impl FrogletWorld {
                     }
                     self.nodes.insert(node, Node { text: Some(text.clone()), ..Node::default() });
                     self.attach(node, element, None);
-                    self.record(&format!("{{\"o\":\"text\",\"i\":{element},\"x\":{},\"t\":{node}}}", json::quote(&text)));
+                    self.record(Record::Text { i: element, x: text.clone(), t: Some(node) });
                 }
                 Effect::Attr { id, name, value } => {
                     let Some(element) = self.element(&id) else { continue };
-                    let v = value.as_deref().map_or_else(|| "null".to_string(), json::quote);
-                    self.record(&format!("{{\"o\":\"attr\",\"i\":{element},\"n\":{},\"v\":{v}}}", json::quote(&name)));
+                    self.record(Record::Attr { i: element, n: name.clone(), v: value.clone() });
                     if let Some(node) = self.nodes.get_mut(&element) {
                         match (&value, node.attrs.iter().position(|(k, _)| *k == name)) {
                             (Some(v), Some(i)) => node.attrs[i].1 = v.clone(),
@@ -1693,7 +1791,7 @@ impl FrogletWorld {
                         self.forget(c);
                     }
                     // (A text record without a text node: the children taken out.)
-                    self.record(&format!("{{\"o\":\"text\",\"i\":{element},\"x\":\"\"}}"));
+                    self.record(Record::Text { i: element, x: String::new(), t: None });
                     self.insert_nodes(element, None, &nodes);
                 }
                 Effect::Insert { parent, before, nodes } => {
@@ -1711,7 +1809,7 @@ impl FrogletWorld {
                         continue;
                     }
                     let p = self.nodes.get(&e).and_then(|n| n.parent).unwrap_or(-1);
-                    self.record(&format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{e}}}"));
+                    self.record(Record::Remove { p, i: e });
                     self.detach(e);
                     self.forget(e);
                 }
@@ -1739,10 +1837,8 @@ impl FrogletWorld {
                     }
                     self.detach(e);
                     self.attach(e, p, b);
-                    let mut node = String::new();
-                    self.node_json(e, &mut node);
-                    let b = b.map(|b| format!(",\"b\":{b}")).unwrap_or_default();
-                    self.record(&format!("{{\"o\":\"insert\",\"p\":{p}{b},\"n\":{node}}}"));
+                    let n = self.sent_node(e);
+                    self.record(Record::Insert { p, b, n });
                 }
                 Effect::Prevent => self.prevented = true,
                 Effect::Focus(id) => {
@@ -1830,11 +1926,25 @@ impl FrogletWorld {
         }
     }
 
-    fn record(&mut self, json: &str) {
-        if !self.records.is_empty() {
-            self.records.push(',');
-        }
-        self.records.push_str(json);
+    fn record(&mut self, record: Record) {
+        self.records.push(record);
+    }
+
+    /// The size of the records not yet taken, about as JSON has them (`MAX_RECORD_BYTES` bounds them): those added since
+    /// it was last asked counted, all of them again once some were taken.
+    pub(crate) fn records_bytes(&self) -> usize {
+        let (counted, bytes) = self.records_counted.get();
+        let (from, bytes) = if counted <= self.records.len() { (counted, bytes) } else { (0, 0) };
+        let bytes = bytes + self.records[from..].iter().map(Record::size).sum::<usize>();
+        self.records_counted.set((self.records.len(), bytes));
+        bytes
+    }
+
+    /// The records not yet taken, as JSON without the array's brackets (the tests compare them so).
+    #[cfg(test)]
+    fn records_text(&self) -> String {
+        let list = crate::record::to_json_list(&self.records);
+        list[1..list.len() - 1].to_string()
     }
 
     fn console(&mut self, level: &str, text: &str) {
@@ -2105,7 +2215,7 @@ impl JsWorld for FrogletWorld {
             "__lily_event" => self.event(arg),
             "__lily_mutations" => {
                 let records = std::mem::take(&mut self.records);
-                Ok(format!("[{records}]"))
+                Ok(crate::record::to_json_list(&records))
             }
             "__lily_next" => Ok(self.next()),
             "__lily_pump" => self.pump(arg.trim().parse().unwrap_or(f64::NAN)),
@@ -2117,6 +2227,16 @@ impl JsWorld for FrogletWorld {
 
     fn run_jobs(&mut self) -> Result<(), String> {
         Ok(())
+    }
+
+    /// The records as they are made: no JSON written for the host to read back (a page building 60,000 rows again
+    /// wrote 3.6 MB of it at each hover).
+    fn take_records(&mut self) -> Option<Vec<Record>> {
+        let writing = std::mem::take(&mut self.writing);
+        if self.records.len() > 1000 && std::env::var_os("LF_TRACE_LIVE").is_some() {
+            eprintln!("trace: live: {} records, the inserted subtrees made in {:.2} ms", self.records.len(), writing.as_secs_f64() * 1000.0);
+        }
+        Some(std::mem::take(&mut self.records))
     }
 
     /// No bytecode: the logic is the library.
@@ -2300,6 +2420,72 @@ mod tests {
 
     fn logic() -> Script {
         Script { src: "logic.flet".into(), prefix: "logic".into() }
+    }
+
+    /// The logic's bytecode sits where its library does, and is refused as the library is (`locate_bytecode`).
+    #[test]
+    fn a_page_s_bytecode_sits_beside_its_library_and_is_refused_alike() {
+        let site = scratch("bytecode");
+        assert!(locate_bytecode(&site, &logic()).unwrap_err().contains("frog build --bytecode logic.flet"));
+        std::fs::create_dir_all(site.join(LIBRARY_DIR)).unwrap();
+        std::fs::write(bytecode_path(&site, &logic()), b"x").unwrap();
+        assert!(locate_bytecode(&site, &logic()).unwrap().ends_with("logic.fletbc"));
+        // (The library is not the bytecode: either is looked for under its own name.)
+        assert!(locate(&site, &logic()).unwrap_err().contains("no library"));
+        let upper = Script { src: "Logic.flet".into(), prefix: "Logic".into() };
+        assert!(locate_bytecode(&site, &upper).is_err());
+        let _ = std::fs::remove_dir_all(&site);
+    }
+
+    /// FletVm's page runner (FLETVM_PAGE: `frog build --lib Tools/FletVm/PageLogic.flet --name fletvm_page`) runs the
+    /// counter page's bytecode (FLETVM_COUNTER: `frog build --bytecode` of Froglet's Tests/Froglet.Js.Tests/Web/counter/
+    /// logic.flet) as its native library would, and a second world, made once the first is let go, opens the bytecode
+    /// as it is then: how FrogLight reloads a page's logic (--fletvm --watch). Skipped without both.
+    #[test]
+    fn fletvm_runs_a_page_s_bytecode_and_a_new_world_opens_its_new_build() {
+        let (Some(runner), Some(counter)) = (std::env::var_os("FLETVM_PAGE"), std::env::var_os("FLETVM_COUNTER")) else {
+            eprintln!("FLETVM_PAGE and FLETVM_COUNTER not set: skipped");
+            return;
+        };
+        let (runner, counter) = (PathBuf::from(runner), PathBuf::from(counter));
+        let missing = FrogletWorld::open_bytecode(&runner, &counter.with_extension("missing")).err().unwrap();
+        assert!(missing.contains("cannot read"), "{missing}");
+        let mut world = FrogletWorld::open_bytecode(&runner, &counter).unwrap();
+        assert!(world.on_fletvm());
+        assert!(world.call_raw("start", &[]).unwrap().contains("text\tcount\tCount: 0\n"));
+        world.call_raw("handle", &["click", "increment", "increment"]).unwrap();
+        let two = world.call_raw("handle", &["click", "increment", "increment"]).unwrap();
+        assert!(two.contains("Count: 2"), "{two}");
+        assert_eq!(world.stats().calls, 3);
+        // One runtime at a time: the next world once this one is let go.
+        assert!(FrogletWorld::open_bytecode(&runner, &counter).err().unwrap().contains("one runtime at a time"));
+        drop(world);
+        let mut again = FrogletWorld::open_bytecode(&runner, &counter).unwrap();
+        assert!(again.call_raw("start", &[]).unwrap().contains("Count: 0"), "a new world starts the page again");
+    }
+
+    /// A page script's bytecode (it names std.dom natives) goes to FletVm's std.dom runner beside the page runner, a page
+    /// logic's to the page runner itself; without the std.dom runner, the failure says how to build it.
+    #[test]
+    fn a_page_script_s_bytecode_goes_to_the_std_dom_runner_beside_the_page_runner() {
+        let dir = std::env::temp_dir().join(format!("lfh-froglet-dom-runner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        let page_runner = dir.join(format!("{FLETVM_RUNNER}.{ext}"));
+        let (logic, script) = (dir.join("logic.fletbc"), dir.join("script.fletbc"));
+        std::fs::write(&logic, b"FLETBC\0std.print\0").unwrap();
+        std::fs::write(&script, b"FLETBC\0std.dom.$Element.textContent=\0").unwrap();
+        assert!(!uses_std_dom(&std::fs::read(&logic).unwrap()) && uses_std_dom(&std::fs::read(&script).unwrap()));
+
+        assert_eq!(fletvm_runner(&page_runner, &logic).unwrap(), (page_runner.clone(), FLETVM_RUNNER));
+        let missing = fletvm_runner(&page_runner, &script).unwrap_err();
+        assert!(missing.contains("frog build --lib Tools/FletVm/PageDom.flet --name fletvm_dom"), "{missing}");
+        let dom = dir.join(format!("{FLETVM_DOM_RUNNER}.{ext}"));
+        std::fs::write(&dom, b"").unwrap();
+        assert_eq!(fletvm_runner(&page_runner, &script).unwrap(), (dom, FLETVM_DOM_RUNNER));
+        assert!(fletvm_runner(&page_runner, &dir.join("gone.fletbc")).unwrap_err().contains("cannot read"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A link at `link` to the folder `target`: a junction on Windows (no privilege needed), a symbolic link elsewhere.
@@ -2733,6 +2919,7 @@ mod tests {
             dom_forget: None,
             start_void: None,
             debug_live_cells: None,
+            open_bytecode: None,
             in_use: AtomicBool::new(false),
             load_time: Duration::ZERO,
         }));
@@ -2890,7 +3077,7 @@ mod tests {
                 }
                 let effects = parse_effects(&batch).unwrap_or_else(|e| panic!("{batch:?}: {e}"));
                 w.apply(effects).unwrap();
-                let records = format!("[{}]", std::mem::take(&mut w.records));
+                let records = crate::record::to_json_list(&std::mem::take(&mut w.records));
                 host.apply(&records);
                 // The same tree from the document down.
                 let (mut a, mut b) = (String::new(), String::new());
@@ -2952,7 +3139,7 @@ mod tests {
         w.apply(parse_effects("html\tlist\t<li id=\"r1\" data-on-click=\"pick\">one</li><li id=\"r2\">two</li>").unwrap()).unwrap();
         let first = 1 << 24;
         assert_eq!(
-            w.records,
+            w.records_text(),
             format!(
                 "{{\"o\":\"text\",\"i\":7,\"x\":\"\"}},{{\"o\":\"insert\",\"p\":7,\"n\":{{\"i\":{first},\"t\":\"li\",\"a\":{{\"id\":\"r1\",\"data-on-click\":\"pick\"}},\"c\":[{{\"i\":{},\"x\":\"one\"}}]}}}},{{\"o\":\"insert\",\"p\":7,\"n\":{{\"i\":{},\"t\":\"li\",\"a\":{{\"id\":\"r2\"}},\"c\":[{{\"i\":{},\"x\":\"two\"}}]}}}}",
                 first + 1,
@@ -2964,11 +3151,11 @@ mod tests {
         w.records.clear();
         // Moved before its sibling: the whole node sent again, before it.
         w.apply(parse_effects("move\tr2\tlist\tr1").unwrap()).unwrap();
-        assert_eq!(w.records, format!("{{\"o\":\"insert\",\"p\":7,\"b\":{first},\"n\":{{\"i\":{},\"t\":\"li\",\"a\":{{\"id\":\"r2\"}},\"c\":[{{\"i\":{},\"x\":\"two\"}}]}}}}", first + 2, first + 3));
+        assert_eq!(w.records_text(), format!("{{\"o\":\"insert\",\"p\":7,\"b\":{first},\"n\":{{\"i\":{},\"t\":\"li\",\"a\":{{\"id\":\"r2\"}},\"c\":[{{\"i\":{},\"x\":\"two\"}}]}}}}", first + 2, first + 3));
         assert_eq!(w.nodes[&7].children, vec![first + 2, first]);
         w.records.clear();
         w.apply(parse_effects("remove\tr1").unwrap()).unwrap();
-        assert_eq!(w.records, format!("{{\"o\":\"remove\",\"p\":7,\"i\":{first}}}"));
+        assert_eq!(w.records_text(), format!("{{\"o\":\"remove\",\"p\":7,\"i\":{first}}}"));
         assert!(!w.by_html_id.contains_key("r1") && !w.handlers.contains_key(&first) && !w.nodes.contains_key(&(first + 1)));
         w.records.clear();
         // Skipped (a warning each): an unknown id, a child not of that parent, the document's parts, into itself, markup
@@ -2986,7 +3173,7 @@ mod tests {
             "move\tsheet\troot\t",
         ] {
             w.apply(parse_effects(skipped).unwrap()).unwrap();
-            assert_eq!(w.records, "", "{skipped}");
+            assert_eq!(w.records_text(), "", "{skipped}");
         }
         // A subtree grown deeper than markup may be, by two inserts: not moved (its record would be past the host's
         // JSON depth, the whole batch of records lost); its deepest part is.
@@ -2996,9 +3183,9 @@ mod tests {
         w.apply(parse_effects(&format!("insert\tlist\t\t{}\ninsert\tdeep-in\t\t{}", nest("deep", 150), nest("deeper", 150))).unwrap()).unwrap();
         w.records.clear();
         w.apply(parse_effects("move\tdeep\troot\t").unwrap()).unwrap();
-        assert_eq!(w.records, "");
+        assert_eq!(w.records_text(), "");
         w.apply(parse_effects("move\tdeeper\troot\t").unwrap()).unwrap();
-        assert!(w.records.starts_with("{\"o\":\"insert\",\"p\":5,"), "{}", &w.records[..80.min(w.records.len())]);
+        assert!(w.records_text().starts_with("{\"o\":\"insert\",\"p\":5,"), "{}", &w.records_text()[..80.min(w.records_text().len())]);
     }
 
     #[test]

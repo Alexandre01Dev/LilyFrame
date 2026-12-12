@@ -9,6 +9,11 @@ use std::rc::Rc;
 
 pub const BLACK: u32 = 0x000000FF;
 
+/// CanvasText (CSS Color 4 §6.2, `color`'s initial value) in a light colour scheme and in a dark one, as Chromium's.
+pub fn canvas_text(dark: bool) -> u32 {
+    if dark { 0xFFFF_FFFF } else { BLACK }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineHeightKind {
     #[default]
@@ -327,6 +332,9 @@ pub struct Computed {
     pub container_type: u8,
     /// color-scheme (inherited, CSS Color Adjust 1 §2): bit 1 light, 2 dark, 4 only; 0 normal.
     pub color_scheme: u8,
+    /// `color` is CanvasText, its initial value (inherited with it): resolved against each element's used colour
+    /// scheme, black for light and white for dark, as Chromium's; false once a rule gives a colour.
+    pub color_canvas_text: bool,
     /// Its anchor positioning (`anchor-name`, `position-anchor`, insets and sizes read from an anchor); not inherited.
     pub anchor: Option<Rc<crate::anchor::AnchorSpec>>,
     /// container-name (not inherited): its names, None for none.
@@ -551,6 +559,7 @@ impl Computed {
             corner_shape: [1.0; 4],
             container_type: 0,
             color_scheme: 0,
+            color_canvas_text: true,
             anchor: None,
             container_names: None,
             backdrop_filter: None,
@@ -610,6 +619,7 @@ impl Computed {
         c.text_other = parent.text_other.clone();
         c.custom = parent.custom.clone();
         c.color = parent.color;
+        c.color_canvas_text = parent.color_canvas_text;
         c.visible = parent.visible;
         c.collapsed = parent.collapsed;
         c.pointer_none = parent.pointer_none;

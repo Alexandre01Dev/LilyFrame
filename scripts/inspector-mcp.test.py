@@ -296,6 +296,11 @@ class StandIn:
                 if r["op"] == "node.select":
                     c.sendall(mcp.encode_frame(0x1, json.dumps([{"event": "hovered", "node": "e1"}, {"event": "picked", "node": r["node"]}]).encode()))
 
+    def push(self, event):
+        """An event of the host's own, to every connection (a change FrogLight's --watch brought up)."""
+        for c in self.conns:
+            c.sendall(mcp.encode_frame(0x1, json.dumps([event]).encode()))
+
     def restart(self, token):
         self.token = token
         for c in self.conns:
@@ -373,6 +378,22 @@ class Endpoint(unittest.TestCase):
             inspector.connection().request("slow", timeout=0.2)
         stand_in.listener.close()
 
+    def test_a_hot_reload_is_waited_for_and_read_once(self):
+        stand_in = StandIn("t0")
+        self.write_info(stand_in.url())
+        inspector = mcp.Inspector()
+        inspector.request("hello")
+        reload = {"event": "hotreload", "status": "reloaded", "kind": "restyle", "ms": 41.0, "files": ["site.css"]}
+        threading.Timer(0.2, lambda: (stand_in.push({"event": "changed"}), stand_in.push(reload))).start()
+        answer = mcp.tool_hot_reload(inspector, {"wait_seconds": 5})
+        self.assertEqual(answer["last"], reload)
+        self.assertEqual(answer["reloads"], [reload], "other events are left out")
+        self.assertEqual(mcp.tool_hot_reload(inspector, {"wait_seconds": 0})["reloads"], [], "read once")
+        started = time.time()
+        self.assertIn("--watch", mcp.tool_hot_reload(inspector, {"wait_seconds": 0.3})["note"])
+        self.assertLess(time.time() - started, 3, "waits no longer than asked")
+        stand_in.listener.close()
+
     def test_a_wrong_token_is_refused_with_a_hint(self):
         stand_in = StandIn("right")
         with self.assertRaises(mcp.InspectorError) as e:
@@ -446,6 +467,50 @@ class AgainstFrogLight(unittest.TestCase):
             out, _ = froglight.communicate(timeout=10)
         self.assertIn("inspector: agents at ws://127.0.0.1:", out)
         self.assertIn("inspector: open", out, "the selection opened the inspector")
+
+
+@unittest.skipUnless(os.environ.get("FROGLIGHT"), "FROGLIGHT names no FrogLight binary")
+class HotReloadAgainstFrogLight(unittest.TestCase):
+    """A site's style sheet saved while FrogLight watches it (--watch): the model waits for it and gets the change,
+    with the window's capture."""
+
+    def test_a_saved_style_sheet_is_answered(self):
+        folder = tempfile.mkdtemp()
+        site = os.path.join(folder, "site")
+        os.makedirs(site)
+        with open(os.path.join(site, "index.html"), "w") as f:
+            f.write('<!DOCTYPE html><html><head><title>Watched</title><link rel="stylesheet" href="site.css"></head>'
+                    '<body><h1>Watched</h1></body></html>')
+        with open(os.path.join(site, "site.css"), "w") as f:
+            f.write("h1 { color: green }")
+        shot = os.path.join(folder, "shot.bmp")
+        env = dict(os.environ, LILYFRAME_CACHE=folder, LILY_INSPECT_MOTION="0")
+        froglight = subprocess.Popen(
+            [os.environ["FROGLIGHT"], "--site", site, "--size", "640x480", "--hidden", "--inspect-port", "0",
+             "--watch-capture", shot, "--exit-after", "40"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            info = os.path.join(folder, "inspector", "agent.json")
+            until = time.time() + 20
+            while not os.path.exists(info):
+                self.assertLess(time.time(), until, "FrogLight wrote agent.json")
+                time.sleep(0.1)
+            time.sleep(1.5)
+            os.environ["LILYFRAME_CACHE"] = folder
+            inspector = mcp.Inspector()
+            inspector.request("hello")
+            with open(os.path.join(site, "site.css"), "w") as f:
+                f.write("h1 { color: red; font-size: 60px }")
+            answer = mcp.tool_hot_reload(inspector, {"wait_seconds": 15})
+            last = answer.get("last")
+            self.assertIsNotNone(last, answer)
+            self.assertEqual((last["status"], last["kind"], last["files"]), ("reloaded", "restyle", ["site.css"]))
+            self.assertTrue(last["logicStatePreserved"])
+            self.assertTrue(last["captured"] and os.path.exists(last["capture"]), last)
+        finally:
+            froglight.terminate()
+            out, _ = froglight.communicate(timeout=10)
+        self.assertIn('HOTRELOAD {"event":"reloaded","kind":"restyle"', out)
 
 
 if __name__ == "__main__":

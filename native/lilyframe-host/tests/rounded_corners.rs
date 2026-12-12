@@ -977,7 +977,7 @@ fn radii_in_percentages_are_fitted_on_both_axes_together() {
     // the width and the height alike, so the cases above passed a fit made on the width alone (the counter-check of
     // 345a2f2, its mutant U37).
     let (mut view, dir) = open_page("oval-fit-height", "<!doctype html><style>body{margin:0}div{width:200px;height:100px;border-radius:1%;background:#2a7}</style><div></div>");
-    let n = view.page.nodes.iter().position(|n| n.radii_percent == [1.0; 4]).expect("the box");
+    let n = view.page.nodes.iter().position(|n| n.radii_percent.as_deref() == Some(&[1.0; 4])).expect("the box");
     view.page.nodes[n].style.set_radii([60.0; 4]);
     let (rx, ry) = view.page.nodes[n].radii_xy(200.0, 100.0);
     let f = 100.0 / 122.0;

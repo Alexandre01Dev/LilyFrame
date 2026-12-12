@@ -20,12 +20,12 @@ fn node_of(css: &str) -> Node {
 fn vertical_percentages_come_with_the_record() {
     let n = node_of("border-radius: 50%");
     assert!(n.contexts_marked, "a 976-byte style");
-    assert_eq!((n.radii_percent, n.radii_y_percent), ([50.0; 4], Some([50.0; 4])));
+    assert_eq!((n.radii_percent.as_deref().copied(), n.radii_y_percent.as_deref().copied()), (Some([50.0; 4]), Some([50.0; 4])));
     // A vertical percentage alone, and a horizontal one alone: the prop either way.
-    assert_eq!(node_of("border-radius: 10px / 50%").radii_y_percent, Some([50.0; 4]));
+    assert_eq!(node_of("border-radius: 10px / 50%").radii_y_percent.as_deref(), Some(&[50.0; 4]));
     let n = node_of("border-radius: 50% / 10px");
-    assert_eq!((n.radii_percent, n.radii_y_percent), ([50.0; 4], Some([0.0; 4])));
-    assert_eq!(node_of("border-radius: 30% 10px / 20px 40%").radii_y_percent, Some([0.0, 40.0, 0.0, 40.0]));
+    assert_eq!((n.radii_percent.as_deref().copied(), n.radii_y_percent.as_deref().copied()), (Some([50.0; 4]), Some([0.0; 4])));
+    assert_eq!(node_of("border-radius: 30% 10px / 20px 40%").radii_y_percent.as_deref(), Some(&[0.0, 40.0, 0.0, 40.0]));
     // No percentage: none.
     assert_eq!(node_of("border-radius: 10px / 20px").radii_y_percent, None);
     assert_eq!(node_of("").radii_y_percent, None);
@@ -67,10 +67,10 @@ fn an_older_bundles_percentage_goes_both_ways_and_a_radius_of_none_is_square() {
     // No px down with the same percentage both ways (none here): a corner written with one radius, a circle of its px;
     // with another percentage down, that percentage alone.
     let mut n = node_of("border-radius: 10px / 50%");
-    n.radii_y_percent = Some([0.0, 50.0, 50.0, 0.0]);
+    n.radii_y_percent = Some(Box::new([0.0, 50.0, 50.0, 0.0]));
     assert_eq!(n.radii_xy(200.0, 100.0), ([10.0; 4], [10.0, 50.0, 50.0, 10.0]));
     // No radius one way: a square corner, none the other way either.
     let mut n = node_of("border-radius: 50% / 10px");
-    n.radii_percent = [0.0, 50.0, 0.0, 50.0];
+    n.radii_percent = Some(Box::new([0.0, 50.0, 0.0, 50.0]));
     assert_eq!(n.radii_xy(200.0, 100.0), ([0.0, 100.0, 0.0, 100.0], [0.0, 10.0, 0.0, 10.0]));
 }

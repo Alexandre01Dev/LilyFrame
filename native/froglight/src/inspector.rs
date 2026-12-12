@@ -335,6 +335,17 @@ impl Panel {
         self.agents && !self.agent_conns.is_empty()
     }
 
+    /// An event of the host's own (`{"event":…}`, one JSON object), sent to the agents connected now: a change
+    /// `--watch` brought up (`hotreload`). Nothing when no endpoint serves agents.
+    pub fn announce(&mut self, event: &str) {
+        if !self.agents {
+            return;
+        }
+        if let Some(server) = self.server.as_mut() {
+            server.broadcast(&format!("[{event}]"));
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
