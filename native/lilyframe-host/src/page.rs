@@ -1711,12 +1711,7 @@ impl Page {
             ancestors.push(a);
             up = self.nodes[a].parent;
         }
-        // Spliced, from the last splice back (the earlier ones' places still hold).
-        let mut k = fresh.len();
-        for s in change.splices.iter().rev() {
-            self.nodes.splice(s.at..s.at + s.removed, fresh.drain(k - s.inserted..k));
-            k -= s.inserted;
-        }
+        crate::live::splice_all(&mut self.nodes, &change.splices, fresh);
         if self.nodes.len() != change.count {
             return Err(format!("{} places spliced for {}", self.nodes.len(), change.count));
         }

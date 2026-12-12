@@ -214,6 +214,10 @@ impl Compilation {
         {
             animations.get_or_insert_with(Vec::new).extend(entry);
         }
+        // Asleep (`ASLEEP`): an empty box as tall as its border box was, its children out of the page's copy.
+        if let Some(height) = self.dom[element].attr(super::structure::ASLEEP).and_then(|v| v.parse::<f64>().ok()) {
+            asleep_box(&mut style, height);
+        }
         // Where its lines go (a container's text-align places the lines it lays out), and its last one.
         style.text_align = text_align_of(&c);
         table_spans(&self.dom[element], &tag, &mut style);
@@ -2955,6 +2959,14 @@ pub(crate) fn border_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate
     node.radii_y_percent = Default::default();
     (shape.width, shape.rgba, shape.borders) = (width, node.style.border_rgba, [b.top, b.right, b.bottom, b.left]);
     Some(Box::new(shape))
+}
+
+/// A sleeping element's box (`structure::ASLEEP`): its border box `height` tall whatever it holds, no ratio.
+fn asleep_box(style: &mut UiStyle, height: f64) {
+    let h = crate::ui::UiLength { unit: crate::ui::UiLengthUnit::Points, reserved: 0, value: height.max(0.0) };
+    style.box_sizing = crate::ui::UiBoxSizing::BorderBox;
+    (style.height, style.min_height, style.max_height) = (h, h, h);
+    style.aspect_ratio = 0.0;
 }
 
 /// An element's corner-shape (CSS Borders 4 §6) where a corner is rounded and not round: drawn as a border-shape of two

@@ -29,6 +29,9 @@ pub struct LiveStates {
     whole: bool,
     /// How the last change's places were found (`LF_TRACE_LIVE`).
     how: &'static str,
+    /// The elements asleep (`sleep`), each with its children as they were in the page's copy of the DOM, out of it while
+    /// it sleeps, and the width and height it was laid out at.
+    asleep: HashMap<ElementId, (Vec<ElementId>, f64, f64)>,
 }
 
 /// The elements of a site's DOM its scripts' records changed since the page's states last took them
@@ -97,7 +100,7 @@ impl LiveStates {
         page.set_restructures(true);
         // Its host runs the transitions of visibility: a change holds what is drawn while one runs.
         page.set_holds_visibility(true);
-        LiveStates { page, at, epoch, whole: whole_by_default(), how: "" }
+        LiveStates { page, at, epoch, whole: whole_by_default(), how: "", asleep: HashMap::new() }
     }
 
     /// The places walked again whole at every change from now on (`LF_LIVE_WHOLE`): what a test compares the places
@@ -212,9 +215,9 @@ impl LiveStates {
     /// place: the page must then be compiled again. `LF_TRACE_LIVE` says how long each part took.
     pub fn restructure(&mut self, dom: &Dom, touched: &Touched, changes: &DomChanges) -> Result<TreeChange, &'static str> {
         let t0 = std::time::Instant::now();
-        let copied = self.follow(dom, touched);
+        let (copied, woken) = self.follow(dom, touched);
         let t1 = std::time::Instant::now();
-        let r = self.page.restructure(changes)?;
+        let r = self.page.restructure(&with_woken(changes, &woken))?;
         let t2 = std::time::Instant::now();
         let out = self.retree(r.remap.as_deref(), &r.patched);
         self.trace(dom, copied, t0, t1, t2);
@@ -225,9 +228,9 @@ impl LiveStates {
     /// identical (avoiding a full-page `retree` and `View::rebase`).
     pub fn restructure_dom(&mut self, dom: &Dom, touched: &Touched, changes: &DomChanges) -> Result<DomRestructured, &'static str> {
         let t0 = std::time::Instant::now();
-        let copied = self.follow(dom, touched);
+        let (copied, woken) = self.follow(dom, touched);
         let t1 = std::time::Instant::now();
-        let r = self.page.restructure(changes)?;
+        let r = self.page.restructure(&with_woken(changes, &woken))?;
         let t2 = std::time::Instant::now();
         let can_in_place = !changes.sheets
             && r.in_place
@@ -266,12 +269,19 @@ impl LiveStates {
     /// added (how many were copied); copied whole (None) when the copy is of another compilation's DOM (the page was
     /// compiled again since, and this one kept) or longer than it. `LF_VERIFY_LIVE_DOM` checks the copy against the DOM
     /// (and copies it whole when they differ).
-    fn follow(&mut self, dom: &Dom, touched: &Touched) -> Option<usize> {
+    ///
+    /// The elements asleep that the records touched, or under which they touched something, are woken first (their
+    /// children back in the copy), and all of them when the copy is made whole: returned with the height each slept at,
+    /// for the change to build them again (`with_woken`).
+    fn follow(&mut self, dom: &Dom, touched: &Touched) -> (Option<usize>, Vec<(ElementId, Option<String>)>) {
+        let whole = touched.epoch != self.epoch || self.page.dom.nodes.len() > dom.nodes.len();
+        let woken = if whole { self.asleep.keys().copied().collect() } else { self.asleep_under(dom, &touched.elements) };
+        let woken: Vec<(ElementId, Option<String>)> = woken.into_iter().map(|e| (e, self.wake_in_copy(e))).collect();
         let copy = &mut self.page.dom;
-        if touched.epoch != self.epoch || copy.nodes.len() > dom.nodes.len() {
+        if whole {
             *copy = dom.clone();
             self.epoch = touched.epoch;
-            return None;
+            return (None, woken);
         }
         let kept = copy.nodes.len();
         let mut copied = 0;
@@ -282,14 +292,152 @@ impl LiveStates {
             }
         }
         copy.nodes.extend_from_slice(&dom.nodes[kept..]);
-        if std::env::var_os("LF_VERIFY_LIVE_DOM").is_some() {
+        // A woken element's children as the site has them, under it (those it had when it fell asleep were taken out of
+        // the copy, and may have been copied since).
+        for &(e, _) in &woken {
+            let children = copy.nodes[e].children.clone();
+            for c in children {
+                copy.nodes[c].parent = Some(e);
+            }
+        }
+        if self.asleep.is_empty() && std::env::var_os("LF_VERIFY_LIVE_DOM").is_some() {
             if let Some(e) = first_difference(copy, dom) {
                 eprintln!("verify: the page's copy of the DOM differs from the site's at element {e} ({}): copied whole", dom.nodes.get(e).map_or("", |x| x.tag.as_str()));
                 *copy = dom.clone();
-                return None;
+                return (None, woken);
             }
         }
-        Some(copied + dom.nodes.len() - kept)
+        (Some(copied + dom.nodes.len() - kept), woken)
+    }
+
+    /// The elements asleep at or above `elements` in the site's DOM (`dom`).
+    fn asleep_under(&self, dom: &Dom, elements: &[ElementId]) -> Vec<ElementId> {
+        let mut found = HashSet::new();
+        if self.asleep.is_empty() {
+            return Vec::new();
+        }
+        for &t in elements {
+            let mut e = Some(t);
+            while let Some(x) = e {
+                if self.asleep.contains_key(&x) {
+                    found.insert(x);
+                    break;
+                }
+                e = dom.nodes.get(x).and_then(|n| n.parent);
+            }
+        }
+        found.into_iter().collect()
+    }
+
+    /// An element asleep woken in the page's copy of the DOM: its children back under it, its attribute taken off; the
+    /// height it slept at (its attribute's value).
+    fn wake_in_copy(&mut self, e: ElementId) -> Option<String> {
+        let (children, _, _) = self.asleep.remove(&e)?;
+        let copy = &mut self.page.dom;
+        let node = copy.nodes.get_mut(e)?;
+        let height = node.attr(lilyframe_compiler::compiler::ASLEEP).map(str::to_string);
+        node.remove_attr(lilyframe_compiler::compiler::ASLEEP);
+        node.children = children;
+        let children = node.children.clone();
+        for c in children {
+            if let Some(child) = copy.nodes.get_mut(c) {
+                child.parent = Some(e);
+            }
+        }
+        height
+    }
+
+    /// How many elements sleep (`sleep`).
+    pub fn asleep_count(&self) -> usize {
+        self.asleep.len()
+    }
+
+    /// The elements asleep: each one's place (None: none, out of the page), and the width and height it slept at.
+    pub fn asleep_places(&self) -> Vec<(Option<usize>, ElementId, f64, f64)> {
+        let nodes = self.page.element_nodes();
+        self.asleep
+            .iter()
+            .map(|(&e, &(_, width, height))| (nodes.and_then(|m| m.get(&e)).and_then(|&n| self.at.place(n)), e, width, height))
+            .collect()
+    }
+
+    /// The element whose node is at `place`, if one made it and it may sleep (`CompiledPage::may_sleep`).
+    pub fn sleeper_at(&mut self, place: usize) -> Option<ElementId> {
+        let n = *self.at.nodes.get(place)?;
+        let e = self.page.element_of_node(n)?;
+        (!self.asleep.contains_key(&e) && self.page.may_sleep(e)).then_some(e)
+    }
+
+    /// Puts elements to sleep (`ASLEEP`), each with the height of its border box as laid out: its children out of the
+    /// page's copy of the DOM, built again as an empty box that tall, what was under it forgotten by the compilation
+    /// (nothing of it in the tree, the host's page or the core's document). The places changed; None when no element
+    /// given may sleep.
+    pub fn sleep(&mut self, plan: &[(ElementId, f64, f64)]) -> Result<Option<TreeChange>, &'static str> {
+        let mut changes = DomChanges::default();
+        let mut under: Vec<ElementId> = Vec::new();
+        for &(e, height, width) in plan {
+            if self.asleep.contains_key(&e) || !self.page.may_sleep(e) {
+                continue;
+            }
+            let copy = &mut self.page.dom;
+            let children = std::mem::take(&mut copy.nodes[e].children);
+            for &c in &children {
+                copy.nodes[c].parent = None;
+                under.extend(copy.descendants_and_self(c));
+            }
+            copy.nodes[e].set_attr(lilyframe_compiler::compiler::ASLEEP, format!("{height}"));
+            changes.note_children(e, Some(false));
+            changes.attributes.insert(e);
+            changes.note_previous(e, lilyframe_compiler::compiler::ASLEEP, None);
+            self.asleep.insert(e, (children, width, height));
+        }
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let t0 = std::time::Instant::now();
+        let r = self.page.restructure(&changes)?;
+        let t1 = std::time::Instant::now();
+        // (After the change: taking their nodes out reads the compilation's maps of them.)
+        self.page.forget_elements(&under);
+        let t2 = std::time::Instant::now();
+        let change = self.retree(r.remap.as_deref(), &r.patched);
+        if crate::trace::live() {
+            let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64() * 1000.0;
+            eprintln!(
+                "trace: live: sleep: {} elements, {} under them: restructured in {:.1} ms, forgotten in {:.1} ms, places in {:.1} ms ({})",
+                self.asleep.len(),
+                under.len(),
+                ms(t0, t1),
+                ms(t1, t2),
+                ms(t2, std::time::Instant::now()),
+                self.how
+            );
+        }
+        change.map(Some)
+    }
+
+    /// Wakes elements asleep (all of them for None): their children back in the page's copy of the DOM, built again.
+    /// The places changed; None when none was asleep.
+    pub fn wake(&mut self, elements: Option<&[ElementId]>) -> Result<Option<TreeChange>, &'static str> {
+        let list: Vec<ElementId> = match elements {
+            Some(l) => l.iter().copied().filter(|e| self.asleep.contains_key(e)).collect(),
+            None => self.asleep.keys().copied().collect(),
+        };
+        if list.is_empty() {
+            return Ok(None);
+        }
+        let woken: Vec<(ElementId, Option<String>)> = list.into_iter().map(|e| (e, self.wake_in_copy(e))).collect();
+        let r = self.page.restructure(&with_woken(&DomChanges::default(), &woken))?;
+        self.retree(r.remap.as_deref(), &r.patched).map(Some)
+    }
+
+    /// Forgets the elements asleep among `freed` (the site freed them).
+    fn forget_asleep(&mut self, freed: &[ElementId]) {
+        if !self.asleep.is_empty() {
+            for e in freed {
+                self.asleep.remove(e);
+            }
+        }
     }
 
     /// The page's places after its tree changed (`remap`: the nodes' new ids when the tree was compacted; `patched`:
@@ -700,6 +848,36 @@ pub struct Splice {
     pub inserted: usize,
     /// The new place of the first new node.
     pub to: usize,
+}
+
+/// `items` (one by old place) spliced as `splices` say, `fresh` (the new ones, in order) put in their places: in one
+/// pass, the kept ones moved once. (Spliced one splice at a time, each moved the whole tail: the 5,908 elements put to
+/// sleep at once in a page of 57,000 nodes took 0.9 s.)
+pub fn splice_all<T>(items: &mut Vec<T>, splices: &[Splice], fresh: impl IntoIterator<Item = T>) {
+    if splices.len() <= 4 {
+        let mut fresh: Vec<T> = fresh.into_iter().collect();
+        let mut k = fresh.len();
+        for s in splices.iter().rev() {
+            items.splice(s.at..s.at + s.removed, fresh.drain(k - s.inserted..k));
+            k -= s.inserted;
+        }
+        return;
+    }
+    let old = std::mem::take(items);
+    let mut out = Vec::with_capacity(old.len() + splices.iter().map(|s| s.inserted).sum::<usize>() - splices.iter().map(|s| s.removed).sum::<usize>());
+    let mut fresh = fresh.into_iter();
+    let mut old = old.into_iter().enumerate().peekable();
+    for s in splices {
+        while old.peek().is_some_and(|(i, _)| *i < s.at) {
+            out.push(old.next().unwrap().1);
+        }
+        for _ in 0..s.removed {
+            old.next();
+        }
+        out.extend(fresh.by_ref().take(s.inserted));
+    }
+    out.extend(old.map(|(_, x)| x));
+    *items = out;
 }
 
 /// What compiling scripts' changes into a page's tree, or a restyle that restructured it, did in the page's places
@@ -1237,8 +1415,7 @@ impl LiveSite {
     /// sends a node put back whole (`materialize`), so the host needs nothing of it meanwhile. Without this, every node a
     /// script took out stayed in the host's DOM, in the states' copy of it, and in the compilation's maps, as long as
     /// the page: Scalpel's tables, written again each second, grew FrogLight by some 100 MB an hour.
-    pub fn reclaim(&mut self, states: Option<&mut LiveStates>) -> Vec<i32> {
-        let mut page = states.map(|s| &mut s.page);
+    pub fn reclaim(&mut self, mut states: Option<&mut LiveStates>) -> Vec<i32> {
         let mut roots = std::mem::take(&mut self.detached);
         // (One taken out twice is freed once.)
         roots.sort_unstable();
@@ -1257,7 +1434,7 @@ impl LiveSite {
                 stack.extend(self.dom[e].children.iter().copied());
             }
             // Still drawn, by the compilation's map (a compilation that kept its old tree): tried again next time.
-            if page.as_ref().is_some_and(|p| p.draws_any(&freed[start..])) {
+            if states.as_ref().is_some_and(|s| s.page.draws_any(&freed[start..])) {
                 freed.truncate(start);
                 self.detached.push(root);
             }
@@ -1269,8 +1446,9 @@ impl LiveSite {
             }
             self.dom.free(e);
         }
-        if let Some(page) = page.as_mut() {
-            page.forget_elements(&freed);
+        if let Some(s) = states.as_mut() {
+            s.page.forget_elements(&freed);
+            s.forget_asleep(&freed);
         }
         freed_ids
     }
@@ -2232,6 +2410,21 @@ impl TrackedDom {
     }
 }
 
+/// A change with the elements woken in it (`LiveStates::follow`, `LiveStates::wake`), each with the height it slept at:
+/// its children and its attribute changed, built again with what is under it.
+fn with_woken<'a>(changes: &'a DomChanges, woken: &[(ElementId, Option<String>)]) -> std::borrow::Cow<'a, DomChanges> {
+    if woken.is_empty() {
+        return std::borrow::Cow::Borrowed(changes);
+    }
+    let mut c = changes.clone();
+    for (e, height) in woken {
+        c.note_children(*e, Some(true));
+        c.attributes.insert(*e);
+        c.note_previous(*e, lilyframe_compiler::compiler::ASLEEP, height.as_deref());
+    }
+    std::borrow::Cow::Owned(c)
+}
+
 /// The first element where two DOMs differ (their lengths aside: past the shorter one's end), None when they are the same.
 fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
     let same = |x: &Element, y: &Element| {
@@ -2392,7 +2585,7 @@ mod tests {
             live.apply(&record_of(r));
             let touched = live.take_touched();
             assert!(!touched.elements.is_empty());
-            assert!(states.follow(live.dom(), &touched).is_some(), "copied whole within one compilation");
+            assert!(states.follow(live.dom(), &touched).0.is_some(), "copied whole within one compilation");
             assert_eq!(first_difference(&states.page.dom, live.dom()), None, "after {r}");
         }
         // The changes compiled in place from the copy.
@@ -2407,7 +2600,7 @@ mod tests {
         let _newer = live.compile().unwrap();
         live.apply(&record_of(&format!(r#"{{"o":"attr","i":{a},"n":"class","v":"after"}}"#)));
         let touched = live.take_touched();
-        assert_eq!(states.follow(live.dom(), &touched), None);
+        assert_eq!(states.follow(live.dom(), &touched).0, None);
         assert_eq!(first_difference(&states.page.dom, live.dom()), None);
         assert_eq!(live.dom()[live.element(a).unwrap()].attr("class"), Some("after"));
     }
@@ -2440,7 +2633,7 @@ mod tests {
         assert_eq!(once.len(), touched.elements.len(), "an element noted twice");
         assert!(touched.elements.contains(&live.element(u).unwrap()));
         assert!(touched.elements.len() <= live.dom().nodes.len());
-        assert!(states.follow(live.dom(), &touched).is_some());
+        assert!(states.follow(live.dom(), &touched).0.is_some());
         assert_eq!(first_difference(&states.page.dom, live.dom()), None);
         // A node put under itself, and under a node that is under it: not applied; the DOM is still a tree.
         let before = nodes_and_self(live.dom(), DOCUMENT).len();
@@ -2545,7 +2738,7 @@ mod tests {
 
         // The states' copy is the scripts' DOM, and the page compiled in place is the page compiled again.
         let touched = live.take_touched();
-        assert!(states.follow(live.dom(), &touched).is_some());
+        assert!(states.follow(live.dom(), &touched).0.is_some());
         assert_eq!(first_difference(&states.page.dom, live.dom()), None);
         let fresh = live.compile().unwrap().live.expect("states");
         assert_eq!(records_of(&states.page), records_of(&fresh.page));

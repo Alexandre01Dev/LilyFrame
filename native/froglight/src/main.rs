@@ -3811,6 +3811,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 sys::trim();
             }
+            // A long page's elements far from the screen put to sleep once it rests (`FROG_DORMANT=1`, `View::
+            // sleep_offscreen`): laid out again in a frame, nothing on screen moving.
+            if now.duration_since(quiet_since) >= Duration::from_millis(700) && view.sleep_offscreen() {
+                settle = settle.max(1);
+                continue;
+            }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
             let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
             // (A pass of the memory budget waiting its turn: the loop comes round for it.)
