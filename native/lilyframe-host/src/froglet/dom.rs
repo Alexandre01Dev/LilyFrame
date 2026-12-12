@@ -797,6 +797,45 @@ impl FrogletWorld {
         (deepest, count)
     }
 
+    /// A node put somewhere, walked once with what is under it in the tree's order (what `under` and `extent` give,
+    /// without their lists): how many nodes are under it, how many levels its subtree has (1 for a leaf), and the first
+    /// element of it a page may not put in the page. The worst page's build appends each row, then the list of rows:
+    /// walked three times, its nodes took most of a hover's appends.
+    fn moving_extent(&self, m: i32) -> (usize, usize, Option<&str>) {
+        let refused_tag = |t: &&str| tag_in(DOM_REFUSED_ELEMENTS, t);
+        let mut refused = self.tag_of(m).filter(refused_tag);
+        let Some(node) = self.nodes.get(&m).filter(|n| !n.children.is_empty()) else { return (0, 1, refused) };
+        let (mut under, mut deepest) = (0, 1);
+        let mut stack: Vec<(i32, usize)> = node.children.iter().rev().map(|&c| (c, 2)).collect();
+        while let Some((n, depth)) = stack.pop() {
+            under += 1;
+            deepest = deepest.max(depth);
+            if let Some(node) = self.nodes.get(&n) {
+                if refused.is_none() {
+                    refused = node.tag.as_deref().filter(refused_tag);
+                }
+                stack.extend(node.children.iter().rev().map(|&c| (c, depth + 1)));
+            }
+        }
+        (under, deepest, refused)
+    }
+
+    /// Whether `a` is `e` or one of the nodes above it (`ancestors(e).contains(&a)`, without the list).
+    fn is_self_or_above(&self, a: i32, e: i32) -> bool {
+        let (mut at, mut seen) = (e, 1);
+        loop {
+            if at == a {
+                return true;
+            }
+            let Some(p) = self.nodes.get(&at).and_then(|n| n.parent) else { return false };
+            if seen > 4096 {
+                return false;
+            }
+            seen += 1;
+            at = p;
+        }
+    }
+
     fn depth_above(&self, e: i32) -> usize {
         let mut depth = 0;
         let mut at = e;
@@ -860,7 +899,7 @@ impl FrogletWorld {
     }
 
     /// The node's children replaced by `text` (none when ""): `textContent`.
-    fn set_text(&mut self, e: i32, text: &str) -> Result<(), Fail> {
+    fn set_text(&mut self, e: i32, text: String) -> Result<(), Fail> {
         if self.holds_frame_part(e) {
             return refuse("The document's own elements stay where they are.");
         }
@@ -879,18 +918,19 @@ impl FrogletWorld {
             }
             self.let_go(c);
         }
+        let recorded = in_page.then(|| text.clone());
         let t = if text.is_empty() {
             None
         } else {
-            let t = self.new_node(Node { text: Some(text.to_string()), ..Node::default() })?;
+            let t = self.new_node(Node { text: Some(text), ..Node::default() })?;
             self.attach(t, e, None);
             Some(t)
         };
-        if in_page {
+        if let Some(x) = recorded {
             if let Some(n) = t.and_then(|t| self.nodes.get_mut(&t)) {
                 n.alias = super::Alias::Own;
             }
-            self.record(crate::record::Record::Text { i: e, x: text.to_string(), t });
+            self.record(crate::record::Record::Text { i: e, x, t });
         }
         Ok(())
     }
@@ -898,6 +938,11 @@ impl FrogletWorld {
     /// An attribute set (Some) or removed (None), unchecked: the callers check.
     fn write_attr(&mut self, e: i32, name: &str, value: Option<&str>) {
         let in_page = self.touch(e);
+        self.write_touched_attr(e, in_page, name, value);
+    }
+
+    /// `write_attr` once `e` was touched (`touch`, whether it is in the page).
+    fn write_touched_attr(&mut self, e: i32, in_page: bool, name: &str, value: Option<&str>) {
         if let Some(node) = self.nodes.get_mut(&e) {
             match (value, node.attrs.iter().position(|(k, _)| k == name)) {
                 (Some(v), Some(i)) => node.attrs[i].1 = v.to_string(),
@@ -916,6 +961,28 @@ impl FrogletWorld {
         if in_page {
             self.record(crate::record::Record::Attr { i: e, n: name.to_string(), v: value.map(str::to_string) });
         }
+    }
+
+    /// `set_attr` of a value given in the call's own texts (setAttribute): a new attribute of an element out of the page,
+    /// what a page's build sets (42,000 a hover on the worst page), keeps them as its name and value instead of copies.
+    fn set_attr_owned(&mut self, e: i32, name: String, value: String) -> Result<(), Fail> {
+        if !self.is_element(e) {
+            return refuse("Only an element has attributes.");
+        }
+        let name = if name.bytes().any(|b| b.is_ascii_uppercase()) { name.to_ascii_lowercase() } else { name };
+        check_attribute(&name, &value).map_err(|m| (1, m))?;
+        self.spend(1)?;
+        let in_page = self.touch(e);
+        if !in_page
+            && name != "id"
+            && let Some(node) = self.nodes.get_mut(&e)
+            && !node.attrs.iter().any(|(k, _)| *k == name)
+        {
+            node.attrs.push((name, value));
+            return Ok(());
+        }
+        self.write_touched_attr(e, in_page, &name, Some(&value));
+        Ok(())
     }
 
     fn set_attr(&mut self, e: i32, name: &str, value: Option<&str>) -> Result<(), Fail> {
@@ -942,7 +1009,7 @@ impl FrogletWorld {
         if Some(parent) == self.doc_node() || ptag.eq_ignore_ascii_case("#document") {
             return refuse("The document takes no other child than its root.");
         }
-        if node == parent || self.ancestors(parent).contains(&node) {
+        if self.is_self_or_above(node, parent) {
             return refuse("A node cannot go into itself.");
         }
         if self.is_frame_part(node) {
@@ -957,27 +1024,26 @@ impl FrogletWorld {
                 before = self.next_sibling(node);
             }
         }
-        let moving: Vec<i32> = if self.tag_of(node) == Some("#fragment") {
-            self.nodes.get(&node).map(|n| n.children.clone()).unwrap_or_default()
+        let fragment_children;
+        let moving: &[i32] = if self.tag_of(node) == Some("#fragment") {
+            fragment_children = self.nodes.get(&node).map(|n| n.children.clone()).unwrap_or_default();
+            &fragment_children
         } else {
-            vec![node]
+            std::slice::from_ref(&node)
         };
         let above = self.depth_above(parent) + 1;
         let into_page = self.touch(parent);
-        for &m in &moving {
-            for n in std::iter::once(m).chain(self.under(m)?) {
-                if let Some(tag) = self.tag_of(n)
-                    && tag_in(DOM_REFUSED_ELEMENTS, tag)
-                {
-                    return refuse(format!("A {} element cannot be put in the page.", short(tag)));
-                }
+        for &m in moving {
+            let (under, depth, refused) = self.moving_extent(m);
+            self.spend(under as u64)?;
+            if let Some(tag) = refused {
+                return refuse(format!("A {} element cannot be put in the page.", short(tag)));
             }
-            let (depth, _) = self.extent(m);
             if above + depth > MAX_DOM_DEPTH || (into_page && depth > MAX_MARKUP_DEPTH) {
                 return bound(format!("The page's trees nest {MAX_DOM_DEPTH} deep at most ({MAX_MARKUP_DEPTH} for one insertion)."));
             }
         }
-        for m in moving {
+        for &m in moving {
             let old_parent = self.nodes.get(&m).and_then(|n| n.parent);
             // (What it leaves changes: the subtree put in the page this turn that held it written as it was, or the one
             // taken out that held it no longer matched.)
@@ -1183,7 +1249,7 @@ impl FrogletWorld {
             }
         };
         if let Some(t) = title {
-            self.set_text(t, text)?;
+            self.set_text(t, text.to_string())?;
         }
         crate::scripts::host_op("title", text);
         Ok(())
@@ -1288,7 +1354,7 @@ impl FrogletWorld {
                 if !valid {
                     return refuse(format!("'{}' is not an element name.", short(&t1)));
                 }
-                let tag = t1.to_ascii_lowercase();
+                let tag = if t1.bytes().any(|b| b.is_ascii_uppercase()) { t1.to_ascii_lowercase() } else { t1 };
                 if DOM_REFUSED_ELEMENTS.contains(&tag.as_str()) {
                     return refuse(format!("A {tag} element cannot be created."));
                 }
@@ -1352,17 +1418,15 @@ impl FrogletWorld {
             }
             41 => {
                 let e = self.node_handle(c.node)?;
-                let tag = self.tag_of(e).unwrap_or("").to_ascii_lowercase();
-                if DOM_REFUSED_PARENTS.contains(&tag.as_str()) {
-                    return refuse(format!("The text of a {tag} element cannot be set."));
+                if let Some(tag) = self.tag_of(e).filter(|t| tag_in(DOM_REFUSED_PARENTS, t)) {
+                    return refuse(format!("The text of a {} element cannot be set.", tag.to_ascii_lowercase()));
                 }
                 if self.tag_of(e).is_none() {
                     // A text node's data, unless it is a refused element's (the web build's `tdata`).
-                    if let Some(p) = self.nodes.get(&e).and_then(|n| n.parent) {
-                        let ptag = self.tag_of(p).unwrap_or("").to_ascii_lowercase();
-                        if DOM_REFUSED_PARENTS.contains(&ptag.as_str()) {
-                            return refuse(format!("The text of a {ptag} element cannot be set."));
-                        }
+                    if let Some(p) = self.nodes.get(&e).and_then(|n| n.parent)
+                        && let Some(ptag) = self.tag_of(p).filter(|t| tag_in(DOM_REFUSED_PARENTS, t))
+                    {
+                        return refuse(format!("The text of a {} element cannot be set.", ptag.to_ascii_lowercase()));
                     }
                     let in_page = self.touch(e);
                     if let Some(n) = self.nodes.get_mut(&e) {
@@ -1372,7 +1436,7 @@ impl FrogletWorld {
                         self.record(crate::record::Record::Data { i: e, x: t1.clone() });
                     }
                 } else {
-                    self.set_text(e, &t1)?;
+                    self.set_text(e, t1)?;
                 }
                 Answer::Nothing
             }
@@ -1396,7 +1460,7 @@ impl FrogletWorld {
             }
             48 => {
                 let e = self.element_handle(c.node)?;
-                self.set_attr(e, &t1, Some(&t2))?;
+                self.set_attr_owned(e, t1, t2)?;
                 Answer::Nothing
             }
             49 => {
@@ -1977,7 +2041,7 @@ impl FrogletWorld {
                     if DOM_REFUSED_PARENTS.contains(&tag.as_str()) {
                         return refuse(format!("The text of a {tag} element cannot be set."));
                     }
-                    self.set_text(e, &text)?;
+                    self.set_text(e, text)?;
                 }
             } else if name == "data-show" {
                 let hide = !bind_on(bind_look(value, &path));
@@ -3307,6 +3371,114 @@ mod tests {
 
     fn t(text: &str) -> Option<&[u8]> {
         Some(text.as_bytes())
+    }
+
+    /// The worst page's build (H:\lf-build\worst: 3,000 rows of 7 nodes, 3,000 lines of 13) made through the host's
+    /// page calls three times, the second and third in place of the first, each call timed by op: what the host takes
+    /// for one hover's page calls. `cargo test --release --lib -- --ignored --nocapture worst_build`.
+    #[test]
+    #[ignore]
+    fn worst_build_page_calls_timed() {
+        let mut w = world(PAGE);
+        let body = ask(&mut w, 14, DOCUMENT, 0, 0, None, None).1;
+        for id in ["side", "main"] {
+            let d = ask(&mut w, 13, DOCUMENT, -1, -1, t("div"), None).1;
+            ask(&mut w, 48, d, 0, 0, t("id"), t(id));
+            ask(&mut w, 52, body, d, 0, None, None);
+        }
+        let _ = w.take_records();
+        let classes = |i: usize, selected: usize| {
+            let mut out = String::from("row");
+            for k in 0..12 {
+                out += &format!(" u{}", (i * 7 + k * 131) % 3000);
+            }
+            if i == selected {
+                out += " sel";
+            }
+            out
+        };
+        let mut listener = 1i64;
+        for round in 0..3 {
+            let mut times: Vec<(u64, Duration)> = vec![(0, Duration::ZERO); 64];
+            let mut op = |w: &mut FrogletWorld, op: u32, node: i64, other: i64, t1: Option<&[u8]>, t2: Option<&[u8]>| {
+                let at = std::time::Instant::now();
+                let r = ask(w, op, node, other, -1, t1, t2);
+                times[op as usize].0 += 1;
+                times[op as usize].1 += at.elapsed();
+                assert_eq!(r.0, 0, "op {op}: {:?}", r.2);
+                r.1
+            };
+            let started = std::time::Instant::now();
+            let selected = round;
+            let side = op(&mut w, 10, DOCUMENT, 0, t("side"), None);
+            let main = op(&mut w, 10, DOCUMENT, 0, t("main"), None);
+            let list = op(&mut w, 13, DOCUMENT, -1, t("div"), None);
+            op(&mut w, 45, list, 0, t("list"), None);
+            for i in 0..3000 {
+                let r = op(&mut w, 13, DOCUMENT, -1, t("div"), None);
+                op(&mut w, 45, r, 0, Some(classes(i, selected).as_bytes()), None);
+                let style = format!("padding:2px 6px;border-bottom:1px solid #8884;color:{}", if i == selected { "#fff" } else { "#ccc" });
+                op(&mut w, 48, r, 0, t("style"), Some(style.as_bytes()));
+                let svg = op(&mut w, 13, DOCUMENT, -1, t("svg"), None);
+                op(&mut w, 48, svg, 0, t("viewBox"), t("0 0 16 16"));
+                op(&mut w, 48, svg, 0, t("width"), t("14"));
+                op(&mut w, 48, svg, 0, t("height"), t("14"));
+                let path = op(&mut w, 13, DOCUMENT, -1, t("path"), None);
+                op(&mut w, 48, path, 0, t("d"), t("M2 2h12v12H2z M5 5l6 6 M11 5l-6 6"));
+                op(&mut w, 48, path, 0, t("stroke"), t("currentColor"));
+                op(&mut w, 48, path, 0, t("fill"), t("none"));
+                op(&mut w, 52, svg, path, None, None);
+                op(&mut w, 52, r, svg, None, None);
+                let name = op(&mut w, 13, DOCUMENT, -1, t("span"), None);
+                op(&mut w, 41, name, 0, Some(format!("item {i} of the list").as_bytes()), None);
+                op(&mut w, 52, r, name, None, None);
+                let badge = op(&mut w, 13, DOCUMENT, -1, t("span"), None);
+                op(&mut w, 48, badge, 0, t("style"), t("margin-left:auto;font-size:11px;opacity:.7"));
+                op(&mut w, 41, badge, 0, Some(((i * 37) % 101).to_string().as_bytes()), None);
+                op(&mut w, 52, r, badge, None, None);
+                for kind in ["pointermove", "click"] {
+                    op(&mut w, 30, r, listener, t(kind), None);
+                    listener += 1;
+                }
+                op(&mut w, 52, list, r, None, None);
+            }
+            op(&mut w, 55, side, 0, None, None);
+            op(&mut w, 52, side, list, None, None);
+            op(&mut w, 55, main, 0, None, None);
+            let title = op(&mut w, 13, DOCUMENT, -1, t("h2"), None);
+            op(&mut w, 41, title, 0, Some(format!("selected {selected}, clicks {round}").as_bytes()), None);
+            op(&mut w, 52, main, title, None, None);
+            let pre = op(&mut w, 13, DOCUMENT, -1, t("pre"), None);
+            for l in 0..3000 {
+                let line = op(&mut w, 13, DOCUMENT, -1, t("div"), None);
+                op(&mut w, 45, line, 0, Some(classes(l + 1, selected).as_bytes()), None);
+                for k in 0..6 {
+                    let s = op(&mut w, 13, DOCUMENT, -1, t("span"), None);
+                    let color = format!("color:#{}", if (l + k) % 2 == 0 { "9cf" } else { "fc9" });
+                    op(&mut w, 48, s, 0, t("style"), Some(color.as_bytes()));
+                    op(&mut w, 41, s, 0, Some(format!("word{k} ").as_bytes()), None);
+                    op(&mut w, 52, line, s, None, None);
+                }
+                if l == selected {
+                    op(&mut w, 48, line, 0, t("style"), t("background:#553"));
+                }
+                op(&mut w, 52, pre, line, None, None);
+            }
+            op(&mut w, 52, main, pre, None, None);
+            let calls = started.elapsed();
+            let at = std::time::Instant::now();
+            let records = w.take_records().map_or(0, |r| r.len());
+            let settled = at.elapsed();
+            let mut list: Vec<(usize, u64, Duration)> = times.iter().enumerate().filter(|t| t.1.0 > 0).map(|(o, t)| (o, t.0, t.1)).collect();
+            list.sort_by_key(|o| std::cmp::Reverse(o.2));
+            let ops: Vec<String> = list.iter().map(|&(o, n, d)| format!("op {o} x{n} {:.1} ms", d.as_secs_f64() * 1e3)).collect();
+            eprintln!(
+                "round {round}: page calls {:.1} ms, records taken {:.1} ms ({records} records): {}",
+                calls.as_secs_f64() * 1e3,
+                settled.as_secs_f64() * 1e3,
+                ops.join(", ")
+            );
+        }
     }
 
     /// getElementById (op 10) as a browser answers it, whatever gave the id and wherever the element went: every
