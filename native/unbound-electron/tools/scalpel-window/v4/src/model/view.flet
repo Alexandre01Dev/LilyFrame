@@ -176,8 +176,12 @@ export record CmpRow {
 export record CmpHardware { key: String, label: String, about: String, aText: String, bText: String, ratio: Float? }
 export record CompareView {
     loading: Bool, waiting: String, names: List<String>, processes: List<Int>, rows: List<CmpRow>,
-    roles: List<CmpRow>, total: CmpRow?, categories: List<CmpRow>, hardware: List<CmpHardware>
+    roles: List<CmpRow>, total: CmpRow?, categories: List<CmpRow>, hardware: List<CmpHardware>, run: RunView?
 }
+
+/// An unbound run as the comparison shows it (v1's unboundStatus): the app, its phase (starting, running, ended,
+/// failed) and that phase said, the end of its output, the warning.
+export record RunView { app: String, phase: String, state: String, pid: Int, log: List<String>, warning: String }
 
 /// The two trees of a split, each as the tree screen draws it (its rows apart: shared.fletx keeps them by pane).
 export record SplitSide { slot: String, focused: Bool, tint: String, tree: Tree }
@@ -186,7 +190,7 @@ export record SplitView { focus: String, sides: List<SplitSide> }
 /// An unbound run offered: the app, what the run does and its limits, and what this window can say about starting it.
 export record UnboundView {
     app: String, pid: Int, bundle: String, title: String, warning: String, steps: List<String>, limits: List<String>,
-    problem: String?, command: String
+    problem: String?, command: String, ready: Bool, reading: Bool
 }
 
 export record View {

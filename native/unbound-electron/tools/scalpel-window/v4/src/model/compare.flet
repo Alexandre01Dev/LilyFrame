@@ -78,7 +78,7 @@ export fun compareView(aName: String, bName: String, a: Sample?, b: Sample?, wai
     const noHardware: List<CmpHardware> = [];
     if (a == null || b == null) {
         return CompareView(loading: true, waiting: waiting, names: ls.s2(aName, bName), processes: ls.n2(0, 0), rows: noRows, roles: noRows,
-            total: null, categories: noRows, hardware: noHardware);
+            total: null, categories: noRows, hardware: noHardware, run: null);
     }
     const sa: Sample = a;
     const sb: Sample = b;
@@ -127,5 +127,5 @@ export fun compareView(aName: String, bName: String, a: Sample?, b: Sample?, wai
     }
     return CompareView(loading: false, waiting: "", names: ls.s2(aName, bName), processes: ls.n2(ra.processes, rb.processes), rows: rows,
         roles: orderByMax(roles), total: row(tr(dict, "total"), ra.footprint, rb.footprint, null, null),
-        categories: orderByMax(categories), hardware: hardware);
+        categories: orderByMax(categories), hardware: hardware, run: null);
 }

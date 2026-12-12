@@ -238,7 +238,7 @@ export fun compareOf(pane: Int): CompareView {
     const noNames: List<String> = [];
     const noCounts: List<Int> = [];
     const none = CompareView(loading: true, waiting: "", names: noNames, processes: noCounts, rows: noRows, roles: noRows,
-        total: null, categories: noRows, hardware: noHardware);
+        total: null, categories: noRows, hardware: noHardware, run: null);
     const key = at(pane);
     if (compares().containsKey(key)) { return compares()[key]; }
     return none;
@@ -255,7 +255,7 @@ export fun splitOf(pane: Int): SplitView {
 export fun unboundOf(pane: Int): UnboundView {
     const noSteps: List<String> = [];
     const none = UnboundView(app: "", pid: 0, bundle: "", title: "", warning: "", steps: noSteps, limits: noSteps,
-        problem: null, command: "");
+        problem: null, command: "", ready: false, reading: false);
     const key = at(pane);
     if (unbounds().containsKey(key)) { return unbounds()[key]; }
     return none;
@@ -456,8 +456,14 @@ fun toolsFrom(v: View): List<Tool> {
     if (screen == "unbound") {
         piece(t, "note", tr("Starting an Electron app again on unbound-electron, beside itself"), false);
         piece(t, "gap", "", true);
-        // (This window only reads the machine: the button is there, said off, as v3's is while the bundle is read.)
-        toolWith(t, "enter", tr("Start on unbound-electron"), false, true, "primary", "⏎", "", "");
+        // (Off while the bundle is read, or when it cannot start: as v3's.)
+        var ready = false;
+        const u = v.unbound;
+        if (u != null) {
+            const known: UnboundView = u;
+            ready = known.ready;
+        }
+        toolWith(t, "enter", tr("Start on unbound-electron"), false, !ready, "primary", "⏎", "", "");
         return t;
     }
     if (screen == "compare") {
