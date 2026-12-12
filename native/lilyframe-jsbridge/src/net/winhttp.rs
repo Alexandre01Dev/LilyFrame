@@ -599,6 +599,7 @@ pub fn send(
 pub fn connect_socket(
     url: &Url,
     protocols: &[String],
+    page_origin: Option<&str>,
     policy: &Policy,
     cancel: &Arc<Cancel>,
     connected: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>,
@@ -609,6 +610,11 @@ pub fn connect_socket(
     let mut headers = Vec::new();
     if !protocols.is_empty() {
         headers.push(("Sec-WebSocket-Protocol".to_string(), protocols.join(", ")));
+    }
+    // The page's origin, as a browser sends it with every WebSocket (RFC 6455 4.1, Fetch's "Origin" header): servers
+    // refuse the handshake without it (Discord's remote-auth gateway answers 403, its login QR code never came).
+    if let Some(origin) = page_origin {
+        headers.push(("Origin".to_string(), origin.to_string()));
     }
     let req = Request { url: url.clone(), method: "GET".into(), headers, body: Vec::new(), connect_timeout_ms: policy.connect_timeout_ms, idle_timeout_ms: policy.idle_timeout_ms };
     for _ in 0..QUARANTINE_ATTEMPTS {

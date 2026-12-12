@@ -751,6 +751,8 @@ impl Socket for AppleSocket {
 pub fn connect_socket(
     url: &Url,
     protocols: &[String],
+    // The page's origin, not sent here: the system's WebSocket task takes no header (winhttp.rs sends it).
+    _page_origin: Option<&str>,
     policy: &Policy,
     cancel: &Arc<Cancel>,
     connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,

@@ -330,6 +330,13 @@ fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
 }
 
 fn websocket(mut s: TcpStream, req: &HttpRequest) -> std::io::Result<()> {
+    // ?origin=X: refused (403) unless the handshake's Origin is X, as servers that check it do.
+    if let Some(want) = req.query("origin")
+        && req.header("origin") != Some(want.as_str())
+    {
+        respond(&mut s, "403 Forbidden", &[], format!("origin {:?}", req.header("origin")).as_bytes());
+        return Ok(());
+    }
     let key = req.header("sec-websocket-key").unwrap_or("");
     let accept = base64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()));
     let offered: Vec<&str> = req.header("sec-websocket-protocol").map(|p| p.split(',').map(str::trim).collect()).unwrap_or_default();
@@ -659,6 +666,19 @@ fn xml_http_request_over_the_network_with_response_types_upload_progress_timeout
     // Synchronous to the network: refused, the thread never blocks.
     let r = p.run(&format!("const x = new XMLHttpRequest(); x.open('GET', '{base}/text', false); try {{ x.send(); return 'sent'; }} catch (e) {{ return e.name; }}"));
     assert_eq!(r, r#""InvalidAccessError""#);
+    p.assert_no_leak();
+}
+
+#[test]
+fn a_websocket_handshake_carries_the_pages_origin() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "http://app.test:8080/index.html");
+    let r = p.run(&format!(
+        "const open = (u) => new Promise((resolve) => {{ const ws = new WebSocket(u); ws.onopen = () => {{ ws.close(); resolve('open'); }}; ws.onclose = (e) => resolve('closed ' + e.code); }});
+         return [await open('ws://127.0.0.1:{0}/ws?origin=http://app.test:8080'), await open('ws://127.0.0.1:{0}/ws?origin=http://other.test')];",
+        s.port
+    ));
+    assert_eq!(r, r#"["open","closed 1006"]"#);
     p.assert_no_leak();
 }
 
