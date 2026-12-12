@@ -4714,7 +4714,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(path).as_ptr(), fb_w, fb_h) } == 0;
                     (path, ok)
                 });
-                println!("{}", h.report(shot));
+                let (line, event) = h.reports(shot);
+                println!("{line}");
+                // (And to the agents on the inspector's endpoint, --inspect-port: docs/inspector.md.)
+                inspector.announce(&event);
                 hot = None;
             }
         }

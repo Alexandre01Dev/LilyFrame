@@ -408,6 +408,18 @@ def tool_events(i, a):
     return {"events": events} if events else {"events": [], "note": "nothing happened since the last call"}
 
 
+def tool_hot_reload(i, a):
+    """The next change FrogLight's --watch brought up (or the ones since the last call), as its `hotreload` events."""
+    i.connection()
+    wait = float(a.get("wait_seconds") if a.get("wait_seconds") is not None else 30)
+    reloads = lambda e: e.get("event") == "hotreload"
+    events = i.conn.take_events(wait=min(max(wait, 0.0), 120.0), until=reloads if wait else None)
+    reloads_seen = [e for e in events if reloads(e)]
+    if reloads_seen:
+        return {"reloads": reloads_seen, "last": reloads_seen[-1]}
+    return {"reloads": [], "note": "no change brought up in that time (is FrogLight started with --watch?)"}
+
+
 def tool_select(i, a):
     node = node_of(i, a)
     i.request("node.select", node=node)
@@ -594,6 +606,13 @@ TOOLS = [
      "page) before answering.",
      schema({"wait_seconds": {"type": "number", "description": "Wait up to this long (120 at most) for a pick."},
              "include_hover": {"type": "boolean", "description": "Also the `hovered` events of pick mode."}})),
+    ("inspect_hot_reload", tool_hot_reload,
+     "After saving a file of the site (FrogLight started with --watch): waits for the change to be on screen and "
+     "answers it: status (reloaded or failed, with error), kind (restyle keeps all state; reopen; reload restarts the "
+     "scripts), ms from the save seen to the frame drawn, files, fieldsKept, logicStatePreserved, needsRestart (a "
+     "Froglet page's markup or logic), and the capture's path when started with --watch-capture. Events another call "
+     "already read are not answered again.",
+     schema({"wait_seconds": {"type": "number", "description": "Wait up to this long (120 at most, default 30); 0: only what already came."}})),
     ("inspect_select", tool_select,
      "Selects an element in the inspector (the inspector opens and shows it, as if the user had picked it) and "
      "answers its context, as inspect_context.",

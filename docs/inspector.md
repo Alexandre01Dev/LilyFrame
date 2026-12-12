@@ -92,7 +92,9 @@ recompilations wherever the host can keep them so:
 
 The events, besides those above: `changed {label, count}` (a change made or undone), `device` (device mode's state),
 `docked {side}`, `pick {on}` (pick mode turned on or off by the host), `agent {connected, name}` (an agent came or
-left; `connected`: whether one still is) and `select {node, by}`. `hello` also answers `agents`, how many are
+left; `connected`: whether one still is), `select {node, by}` and, from a FrogLight started with `--watch`,
+`hotreload {status, kind, ms, files, fieldsKept, logicStatePreserved, needsRestart?, error?, capture?, captured?}` (a
+save of the site brought up on screen: froglight.md, "Hot reload"). `hello` also answers `agents`, how many are
 connected, and `selected`, what the host has selected, so that a UI opened later shows both.
 
 `node.describe` gives:
@@ -274,6 +276,7 @@ The protocol is the extension surface. Anything that speaks it can inspect and c
   |---|---|
   | `inspect_context` | `agent.context`: what the user is looking at. A model calls it first. |
   | `inspect_events` | The events since the last call; with `wait_seconds`, waits for the user to pick an element. |
+  | `inspect_hot_reload` | After a save (FrogLight with `--watch`): waits for the change to be on screen and answers its `hotreload` events. |
   | `inspect_select`, `inspect_highlight` | Shows the user an element (the inspector opens), by `node` or `selector`. |
   | `inspect_query`, `inspect_tree`, `inspect_describe` | Finds elements, walks the tree, describes one (boxes, rules, computed values). |
   | `inspect_set_style` | A property set: inline by default, `where: "rule"` in the rule that applies, or a named `rule` and `decl`. |
