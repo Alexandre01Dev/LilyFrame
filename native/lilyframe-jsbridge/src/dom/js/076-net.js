@@ -246,7 +246,7 @@
       requireCapability('net', `new WebSocket('${where}')`);
       let id;
       try {
-        id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure() }));
+        id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure(), origin: pageOrigin() }));
       } catch (e) {
         const [name, message] = netErrorParts(e);
         throw fail(name === 'NetworkError' ? 'SecurityError' : name, `Failed to construct 'WebSocket': ${message}`);

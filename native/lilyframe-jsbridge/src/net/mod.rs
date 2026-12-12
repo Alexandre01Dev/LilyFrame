@@ -925,6 +925,17 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
     }
 }
 
+/// The `Origin` a WebSocket's handshake carries: the page's origin as the bridge's script gives it, kept only when it is
+/// one (`null`, or an http(s) URL's origin, nothing past it); anything else sends none.
+fn page_origin(given: Option<&str>) -> Option<String> {
+    let given = given?;
+    if given == "null" {
+        return Some(given.to_string());
+    }
+    let url = Url::parse(given).ok()?;
+    ((url.scheme == "http" || url.scheme == "https") && url.origin() == given).then(|| given.to_string())
+}
+
 fn start_socket(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
     let j = Json::parse(arg).map_err(|e| format!("SyntaxError: {e}"))?;
     let realm = net.realm(&j)?;
@@ -938,6 +949,7 @@ fn start_socket(net: &Net, policy: Policy, arg: &str) -> Result<String, String> 
     }
     let secure_page = j.get("secure").and_then(Json::bool) == Some(true);
     policy.check(&url, secure_page)?;
+    let page_origin = page_origin(j.get("origin").and_then(Json::str));
     let running = Arc::new(Running::new(&net.shared, &policy)?);
     let id = net.id();
     let cancel = Arc::new(Cancel::default());
@@ -947,7 +959,7 @@ fn start_socket(net: &Net, policy: Policy, arg: &str) -> Result<String, String> 
     net.sockets.borrow_mut().insert(id, SocketSide { realm, tx, queued: queued.clone(), limit: policy.max_buffered_bytes });
     let shared = net.shared.clone();
     let spawned = std::thread::Builder::new().name("lfjs-ws".into()).stack_size(STACK).spawn(move || {
-        run_socket(&shared, realm, id, &cancel, &policy, url, protocols, rx, queued, &running);
+        run_socket(&shared, realm, id, &cancel, &policy, url, protocols, page_origin, rx, queued, &running);
         shared.finish(id);
     });
     if spawned.is_err() {
@@ -967,6 +979,7 @@ fn run_socket(
     policy: &Policy,
     url: Url,
     protocols: Vec<String>,
+    page_origin: Option<String>,
     rx: Receiver<WsCommand>,
     queued: Arc<AtomicUsize>,
     running: &Arc<Running>,
@@ -998,7 +1011,7 @@ fn run_socket(
     }
     cancel.arm(policy.connect_timeout_ms.saturating_add(policy.idle_timeout_ms));
     let connected = |remote: Option<std::net::IpAddr>| check_remote(policy, &url, remote).map_err(|e| NetError::new(Kind::Network, e));
-    let (socket, protocol, remote) = match sys::connect_socket(&url, &protocols, policy, cancel, &connected) {
+    let (socket, protocol, remote) = match sys::connect_socket(&url, &protocols, page_origin.as_deref(), policy, cancel, &connected) {
         Ok(s) => s,
         Err(e) => return failed(&e),
     };
